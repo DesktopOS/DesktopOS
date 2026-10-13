@@ -598,9 +598,11 @@ public:
   // overlay to its anchor owner, without making it modal. See Window.dialog and Window.popup.
   //
   // `payer` is the client process its buffers are charged to, which its dialogs and popups share.
+  // `fullscreen` asks for a tiled window to open fullscreen, which Workspaces::open may override.
   desktop::ChannelHandle createWindow(std::string title, ::WindowRole role, std::string application,
                                       Payer payer, uint32_t parent = 0, uint32_t popupOwner = 0,
-                                      Rectangle popup = {}, bool tooltip = false);
+                                      Rectangle popup = {}, bool tooltip = false,
+                                      bool fullscreen = false);
 
   desktop::ChannelHandle openPopup(uint32_t owner, std::string application, Payer payer, int32_t &x,
                                    int32_t &y, uint32_t aw, uint32_t ah, uint32_t &width,
@@ -1177,7 +1179,8 @@ Screen::~Screen() = default;
 
 desktop::ChannelHandle Screen::createWindow(std::string title, ::WindowRole role,
                                             std::string application, Payer payer, uint32_t parent,
-                                            uint32_t popupOwner, Rectangle popup, bool tooltip) {
+                                            uint32_t popupOwner, Rectangle popup, bool tooltip,
+                                            bool fullscreen) {
   auto panel = role == ::WindowRole::PANEL;
   auto overlay = role == ::WindowRole::OVERLAY;
 
@@ -1296,8 +1299,14 @@ desktop::ChannelHandle Screen::createWindow(std::string title, ::WindowRole role
     using desktop::compositor::Frame;
     Rectangle middle{width / 4, height / 4, std::max(width / 2, Frame::kMinimumWidth),
                      std::max(height / 2, Frame::kMinimumHeight)};
-    auto opened = workspaces_.open(identifier, application, seat_.focus(), middle);
+    auto opened = workspaces_.open(identifier, application, seat_.focus(), middle, fullscreen);
     windows_.back().returned = opened == desktop::compositor::Workspaces::Opened::kReturned;
+    if (workspaces_.shown().fullScreen() == identifier) {
+      // As the fullscreen command does: no closing image, workspace slide or drop hint may cover
+      // the fullscreen app.
+      scene_.settleEffects();
+      scene_.hint({}, 0);
+    }
   }
 
   // A stop that asked every window to close is over once one opens.
@@ -3328,8 +3337,17 @@ public:
       co_return;
     }
 
-    auto window = screen_.createWindow(context.params().getTitle().cStr(),
-                                       context.params().getRole(), application_, std::move(payer));
+    // Only a tiled window can be fullscreen: the panel and overlays have no normal placement to
+    // go back to.
+    auto role = context.params().getRole();
+    auto fullscreen = context.params().getFullscreen();
+    if (fullscreen && role != ::WindowRole::TILED) {
+      context.fail(desktop::SystemCallError::kInvalid);
+      co_return;
+    }
+
+    auto window = screen_.createWindow(context.params().getTitle().cStr(), role, application_,
+                                       std::move(payer), 0, 0, {}, false, fullscreen);
     if (!window.isValid()) {
       context.fail(desktop::SystemCallError::kNoMemory);
       co_return;

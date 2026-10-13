@@ -40,6 +40,9 @@ struct Remembered {
   uint32_t stack = 0;
   Rectangle area;
 
+  // Whether the window was fullscreen, so the next one is too, whatever its client asked for.
+  bool fullscreen = false;
+
   // When it was last remembered, so the stalest is forgotten first.
   uint64_t used = 0;
 };
@@ -183,11 +186,15 @@ public:
   // the stack holding `beside` as Layout::add does. A person's choice to float or tile the
   // application's windows overrides either: one floated goes back only to floating, at `floating`
   // when nothing is remembered, and one tiled only to a stack. Dialogs are not placed this way.
+  //
+  // The window enters fullscreen when it goes back to a place it was fullscreen in, or, when
+  // nothing remembered is used, when `fullscreen` asks for it; a remembered place that was not
+  // fullscreen overrides the request.
   Opened open(uint32_t window, std::string_view application, uint32_t beside,
-              const Rectangle &floating);
+              const Rectangle &floating, bool fullscreen = false);
 
-  // Forgets a window wherever it is, remembering where it was for its application. Returns what
-  // Layout::remove does.
+  // Forgets a window wherever it is, remembering where it was for its application and whether it
+  // was fullscreen. Returns what Layout::remove does.
   uint32_t forget(uint32_t window);
 
   // Records that a person floated a window or put it in the tree, so its application's next window
@@ -201,16 +208,17 @@ public:
   // Its windows stay where they are. False for an unknown position.
   bool reset(size_t position);
 
-  // Everything that persists: each workspace's name and tree, where applications go back to in it,
-  // and which is shown, with the float choices. A window still open counts as closed where it is,
-  // so its application goes back there.
+  // Everything that persists: each workspace's name and tree, where applications go back to in it
+  // and whether fullscreen, and which is shown, with the float choices. A window still open counts
+  // as closed where it is, so its application goes back there.
   settings::Value save() const;
 
   // Replaces the workspaces with saved ones, and shows the one that was shown. Every stack starts
   // collapsed, so the screen is empty until windows open. Windows open now are placed again in the
-  // workspace shown, tiled ones as open() would and floating ones where they are. False, changing
-  // nothing, with `why` set, for an invalid document. Case variants of an application are merged,
-  // with the last entry's placement or float choice used.
+  // workspace shown, tiled ones as open() would and floating ones where they are; the one
+  // fullscreen in the workspace that was shown asks to be again. False, changing nothing, with
+  // `why` set, for an invalid document. Case variants of an application are merged, with the last
+  // entry's placement or float choice used.
   bool restore(const settings::Value &saved, std::string &why);
 
   // Counts every change to the names, order or shown workspace, from 1, so a follower can wait
@@ -223,6 +231,11 @@ public:
   }
 
 private:
+  // Places a window as open() does, setting `fullscreen` to what a remembered place says when one
+  // is used.
+  Opened place(uint32_t window, std::string_view application, uint32_t beside,
+               const Rectangle &floating, bool &fullscreen);
+
   // Moves a window into `to` without regard to where it was.
   static void receive(Workspace &to, uint32_t window, bool floating, const Rectangle &area);
 

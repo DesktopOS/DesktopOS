@@ -191,7 +191,14 @@ interface Compositor {
   # handle with kCharge (kAccessDenied without one), and kTransfer, which sending it takes. The compositor makes the buffers and passes
   # their charge on (see pagesetCharge), so the program drawing them is the one a page limit or the
   # out-of-memory killer counts them against. Its dialogs and popups are charged to the same process.
-  createWindow @0 (title :Text, role :WindowRole = tiled, payer :UInt32 $Rpc.handle(process))
+  #
+  # `fullscreen` asks for a tiled window to open fullscreen, as if Super+Enter were pressed on it
+  # once it opened, so a person can still take it out and put it back. A request, not an order:
+  # where the application's last window in the workspace is remembered, it goes back to that
+  # placement, fullscreen or not, as a person left it. kInvalid for the panel or an overlay. See
+  # services/windows.md, Where windows go back to.
+  createWindow @0 (title :Text, role :WindowRole = tiled, payer :UInt32 $Rpc.handle(process),
+                   fullscreen :Bool = false)
       -> (window :UInt32 $Rpc.handle(channel));
 
   # Asks every window to close and returns how many were asked.

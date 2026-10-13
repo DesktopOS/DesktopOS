@@ -13668,6 +13668,124 @@ static int keepWorkspaces() {
   return failures;
 }
 
+// A window can ask to open fullscreen, and where its application's last window was left outweighs
+// the request. The suite cannot press Super+Enter, so fullscreen is told by size: the whole
+// display, where a tiled window has a caption. The workspace shown is reset before and after, so
+// neither an earlier run nor this one leaves a place for the suite. See services/windows.md, Where
+// windows go back to.
+static int openFullscreen() {
+  debugf("Opening a window fullscreen:\n");
+  desktop::base::Executor executor;
+  if (!executor.valid()) {
+    return 1;
+  }
+  desktop::base::Channel channel;
+  if (auto status = openService("windows", channel); status != desktop::SystemCallError::kSuccess) {
+    debugf("  opening \"windows\" failed with %ld.\n", static_cast<long>(status));
+    return 1;
+  }
+
+  int failures = 0;
+  auto fail = [&failures](const char *what) {
+    debugf("  %s\n", what);
+    ++failures;
+  };
+  desktop::base::rpc::Client transport(executor, std::move(channel),
+                                       desktop::rpc::Compositor::kInterfaceId);
+  desktop::rpc::Compositor::Client compositor(transport);
+  transport.start();
+
+  // Forgets where the suite's windows go back to in the workspace shown.
+  auto reset = [&] {
+    executor.spawn([](desktop::base::Executor &executor,
+                      desktop::rpc::Compositor::Client &compositor,
+                      auto &fail) -> desktop::base::Task {
+      auto listing = compositor.workspacesRequest();
+      listing.setSince(0);
+      auto listed = co_await listing.send();
+      auto request = compositor.resetWorkspaceRequest();
+      request.setWorkspace(listed.ok() ? listed.results().getShown() : 0);
+      if (!listed.ok() || !(co_await request.send()).ok()) {
+        fail("the workspace shown could not be reset.");
+      }
+      executor.stop();
+    }(executor, compositor, fail));
+    executor.run();
+  };
+
+  // Opens a window, reads the size it was given, and closes it. The redraw answers after a pass
+  // that reaped the window, so the next opens with this one remembered.
+  using desktop::window::Presentation;
+  auto openAndClose = [&](const char *title, Presentation presentation) {
+    desktop::window::Window window(executor);
+    desktop::window::Configuration configuration;
+    executor.spawn([](desktop::base::Executor &executor, desktop::window::Window &window,
+                      const char *title, Presentation presentation,
+                      desktop::window::Configuration &configuration,
+                      auto &fail) -> desktop::base::Task {
+      if (co_await window.open(title, desktop::window::Role::kTiled, presentation)) {
+        configuration = window.configuration();
+      } else {
+        fail("a window did not open.");
+      }
+      executor.stop();
+    }(executor, window, title, presentation, configuration, fail));
+    executor.run();
+    window.stop();
+    executor.drain();
+    window.close();
+
+    executor.spawn([](desktop::base::Executor &executor,
+                      desktop::rpc::Compositor::Client &compositor) -> desktop::base::Task {
+      co_await compositor.redrawRequest().send();
+      executor.stop();
+    }(executor, compositor));
+    executor.run();
+    return configuration;
+  };
+
+  reset();
+
+  // Only a tiled window has a place to come back to from fullscreen.
+  executor.spawn([](desktop::base::Executor &executor, desktop::rpc::Compositor::Client &compositor,
+                    auto &fail) -> desktop::base::Task {
+    auto request = compositor.createWindowRequest();
+    request.setTitle("Fullscreen overlay");
+    request.setRole(::WindowRole::OVERLAY);
+    request.setFullscreen(true);
+    request.handles.payer =
+        desktop::base::ProcessRef(desktop::kCurrentProcess)
+            .duplicate(desktop::ProcessRights::kCharge | desktop::ProcessRights::kTransfer);
+    if ((co_await request.send()).status() != desktop::SystemCallError::kInvalid) {
+      fail("a fullscreen overlay was not refused with kInvalid.");
+    }
+    executor.stop();
+  }(executor, compositor, fail));
+  executor.run();
+
+  auto tiled = openAndClose("Tiled", Presentation::kNormal);
+  auto overridden = openAndClose("Asks after closing tiled", Presentation::kFullscreen);
+  if (overridden.width != tiled.width || overridden.height != tiled.height) {
+    fail("a request for fullscreen outweighed the tiled place remembered.");
+  }
+
+  reset();
+  auto requested = openAndClose("Asks with nothing remembered", Presentation::kFullscreen);
+  if (requested.width < tiled.width || requested.height <= tiled.height) {
+    fail("a request for fullscreen with nothing remembered was not given the display.");
+  }
+  auto returned = openAndClose("Returns fullscreen", Presentation::kNormal);
+  if (returned.width != requested.width || returned.height != requested.height) {
+    fail("a window did not go back fullscreen after one closed fullscreen.");
+  }
+
+  reset();
+  transport.stop();
+  executor.drain();
+  transport.close();
+  return failures;
+}
+
 // A tab hidden behind another has its commits answered at most about once a second, so an
 // animation no one can see costs little, while the tab shown is answered as before. See
 // services/windows.md.
@@ -23377,6 +23495,10 @@ int main(int argc, char *argv[], char *[]) {
   }
 
   if (auto result = runTest("keepWorkspaces", keepWorkspaces)) {
+    return result;
+  }
+
+  if (auto result = runTest("openFullscreen", openFullscreen)) {
     return result;
   }
 

@@ -510,11 +510,20 @@ Super+Enter toggles once per press; holding the keys does not toggle again.
 Since fullscreen hides the caption buttons, Super+Enter restores the normal placement.
 The panel, overlays and dialogs cannot enter fullscreen on their own.
 
+A program can ask for a window to open fullscreen with `Compositor.createWindow`'s
+`fullscreen` (`window::Presentation::kFullscreen` in the window library). It opens in its
+normal place, as any other, and enters fullscreen as if Super+Enter had been pressed on it,
+so the same keys and actions take it out and put it back. The request gives way to what a
+person did: when the window goes back to where its application's last one closed (see
+[Where windows go back to](#where-windows-go-back-to)), it is fullscreen only if that one
+was. Only a tiled window can ask; the panel or an overlay asking is refused.
+
 The workspace keeps the window's normal tile or floating rectangle, so toggling back
 restores its placement. Moving or floating the window, selecting another tab,
 focusing an unrelated window, closing the fullscreen window or sending it to another
 workspace leaves fullscreen. Switching workspaces keeps each workspace's fullscreen
-state until it is shown again. Fullscreen state is not saved across compositor restarts.
+state until it is shown again. Which window is fullscreen is not saved across compositor
+restarts, but whether each application's last window was is, as part of where it goes back to.
 Presentation uses the physical display extent, including at fractional density;
 clients receive the resulting content size through the ordinary configure event.
 
@@ -678,7 +687,8 @@ a file with case variants, the last entry supplies the placement or float choice
 save writes a single entry for that application.
 
 When a window closes, its workspace remembers where it was for its application: the stack it
-was a tab of, which is kept and collapses if it is left empty, or the area it floated at. Only
+was a tab of, which is kept and collapses if it is left empty, or the area it floated at, and
+whether it was fullscreen. Only
 the last window of an application to close counts, and a stack no application goes back to
 goes as before. When an application with no window open in the workspace shown opens one, it
 goes back there: into that stack, which takes back its space if it had collapsed, or floating
@@ -687,6 +697,12 @@ rather than applied. A window of an application with one already open there join
 stack as before, as does any window when nothing is remembered or the stack has gone. A
 person's choice to float or tile the application's windows (see
 [Floating windows](#floating-windows)) overrides both.
+
+Whether the window opens fullscreen follows the same memory, ahead of its client's
+[request](#layout-and-decorations): when the application has no window open in the workspace
+shown and something is remembered for it there, the window is fullscreen if the remembered one
+was and not otherwise, even when its stack has gone or a float choice places it elsewhere.
+Otherwise it is fullscreen only if its client asked.
 
 A workspace remembers at most 64 applications, forgetting the one remembered longest ago and
 the stack only it kept. Reset Arrangement in the shell's workspace menu, which is
@@ -698,7 +714,8 @@ build machine.
 ### Keeping workspaces
 
 `WorkspaceFile` ([workspace-file.h](compositor/workspace-file.h)) keeps every workspace's
-name and tree of stacks, with their dividers, where each application goes back to in it, which
+name and tree of stacks, with their dividers, where each application goes back to in it and
+whether fullscreen, which
 is shown, and the float choices in `/User/Settings/Workspaces.json`. It is JSON rewritten whole
 under a temporary name and renamed over the old one, a second after the arrangement last
 changed, and only when it would differ. A window still open counts as closed where it is: of
@@ -709,14 +726,17 @@ The compositor reads the file once `/User` appears, which can be after it starts
 nothing before then, so a saved arrangement is never replaced by the empty one it starts with.
 Restored workspaces have every stack collapsed, so the screen is empty and no application is
 started; each window then opens where its application goes back to. Windows already open when
-the file is read are placed again in the workspace shown. A file that cannot be read, is not
+the file is read are placed again in the workspace shown, and the one fullscreen there asks to
+be again. A file that cannot be read, is not
 JSON, or does not describe workspaces is logged and replaced at the next save.
 
 `Compositor.closeAll`, which is how a stop begins, saves at once and then stops saving until
 another window opens, so the file holds what was on screen rather than the empty screen the
 closing programs leave, and does not wait on a delay the stop might not allow. The host tests
 check saving and restoring through JSON; the suite's `keepWorkspaces` checks that the file is
-written under `/User` with a place for the suite named as the Loader names it.
+written under `/User` with a place for the suite named as the Loader names it, and
+`openFullscreen` that a request for fullscreen is granted with nothing remembered and gives way
+to a remembered place.
 
 ## Input and current limits
 

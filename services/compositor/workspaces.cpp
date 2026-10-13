@@ -247,7 +247,16 @@ bool Workspaces::send(uint32_t window, size_t position, uint32_t &successor) {
 }
 
 Workspaces::Opened Workspaces::open(uint32_t window, std::string_view application, uint32_t beside,
-                                    const Rectangle &floating) {
+                                    const Rectangle &floating, bool fullscreen) {
+  auto opened = place(window, application, beside, floating, fullscreen);
+  if (fullscreen) {
+    shown().fullScreen(window);
+  }
+  return opened;
+}
+
+Workspaces::Opened Workspaces::place(uint32_t window, std::string_view application, uint32_t beside,
+                                     const Rectangle &floating, bool &fullscreen) {
   auto &here = shown();
   if (application.empty()) {
     here.layout.add(window, beside);
@@ -261,7 +270,9 @@ Workspaces::Opened Workspaces::open(uint32_t window, std::string_view applicatio
            here.holds(entry.first);
   });
   if (auto found = here.remembered.find(application); !another && found != here.remembered.end()) {
+    // What a person left the application's last window as outweighs what its client asks for.
     const auto &place = found->second;
+    fullscreen = place.fullscreen;
     if (place.stack == 0 && choice != false) {
       here.floating.add(window, place.area);
       return Opened::kReturned;
@@ -298,6 +309,7 @@ uint32_t Workspaces::forget(uint32_t window) {
 void Workspaces::remember(Workspace &workspace, const std::string &application, uint32_t window) {
   Remembered place;
   place.used = ++clock_;
+  place.fullscreen = workspace.fullScreen() == window;
   if (workspace.floating.holds(window)) {
     place.area = workspace.floating.areaOf(window);
   } else {
@@ -396,6 +408,7 @@ settings::Value Workspaces::save() const {
       }
       counted.push_back(application);
       Remembered place;
+      place.fullscreen = workspace.fullScreen() == window;
       if (workspace.floating.holds(window)) {
         place.area = workspace.floating.areaOf(window);
       } else {
@@ -411,6 +424,9 @@ settings::Value Workspaces::save() const {
         entry.emplace_back("stack", Value(static_cast<int64_t>(place.stack)));
       } else {
         entry.emplace_back("area", rectangleValue(place.area));
+      }
+      if (place.fullscreen) {
+        entry.emplace_back("fullscreen", Value(true));
       }
       places.emplace_back(application, Value(std::move(entry)));
     }
@@ -491,6 +507,12 @@ bool Workspaces::restore(const settings::Value &saved, std::string &why) {
       } else {
         return refuse("a place is neither a stack nor an area");
       }
+      if (const auto *fullscreen = entry.find("fullscreen")) {
+        if (!fullscreen->isBoolean()) {
+          return refuse("a place's fullscreen is not true or false");
+        }
+        place.fullscreen = fullscreen->asBoolean();
+      }
       if (application.empty()) {
         return refuse("a place has no application");
       }
@@ -527,6 +549,7 @@ bool Workspaces::restore(const settings::Value &saved, std::string &why) {
     Rectangle area;
   };
   std::vector<Open> placing;
+  auto fullscreen = shown().fullScreen();
   for (const auto &workspace : workspaces_) {
     for (auto window : workspace.layout.windows()) {
       placing.push_back({window, false, {}});
@@ -549,10 +572,13 @@ bool Workspaces::restore(const settings::Value &saved, std::string &why) {
   for (const auto &window : placing) {
     if (window.floats) {
       shown().floating.add(window.window, window.area);
+      if (window.window == fullscreen) {
+        shown().fullScreen(fullscreen);
+      }
     } else {
       auto application =
           applications_.contains(window.window) ? applications_[window.window] : std::string();
-      open(window.window, application, shown().focus, middle);
+      open(window.window, application, shown().focus, middle, window.window == fullscreen);
     }
   }
   return true;

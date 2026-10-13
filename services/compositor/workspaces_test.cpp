@@ -507,6 +507,98 @@ int main() {
           later.shown().floating.areaOf(8) == Rectangle{5, 5, 300, 200});
   }
 
+  // A client's request for fullscreen applies until a person's arrangement of its application is
+  // remembered, which then decides instead.
+  {
+    Workspaces workspaces;
+    workspaces.resize(1000, 800);
+    auto &here = workspaces.shown();
+    Rectangle middle{250, 200, 500, 400};
+    workspaces.open(1, "Editor", 0, middle);
+    workspaces.open(2, "Game", 1, middle, true);
+    check("a requested fullscreen window opens fullscreen", here.fullScreen() == 2);
+    check("in the tree, where it goes when it leaves", here.layout.holds(2));
+    here.fullScreen(0);
+    check("and it can leave", !here.fullScreen() && here.layout.shown(2));
+    here.fullScreen(2);
+    workspaces.forget(2);
+    check("closing it fullscreen remembers that", here.remembered.find("Game")->second.fullscreen);
+    workspaces.open(3, "Game", 1, middle, true);
+    check("so the next goes back fullscreen", here.fullScreen() == 3);
+
+    here.fullScreen(0);
+    workspaces.forget(3);
+    check("closing it after leaving remembers that too",
+          !here.remembered.find("Game")->second.fullscreen);
+    workspaces.open(4, "Game", 1, middle, true);
+    check("which outweighs the request", !here.fullScreen() && here.layout.holds(4));
+    workspaces.open(5, "Game", 1, middle, true);
+    check("a second window, going back nowhere, has its request", here.fullScreen() == 5);
+    workspaces.forget(5);
+    workspaces.forget(4);
+
+    workspaces.open(6, "Viewer", 1, middle);
+    here.fullScreen(6);
+    workspaces.forget(6);
+    workspaces.open(7, "Viewer", 1, middle);
+    check("an application that never asked goes back fullscreen too", here.fullScreen() == 7);
+
+    here.fullScreen(0);
+    here.layout.remove(7);
+    Rectangle floating{10, 20, 300, 200};
+    here.floating.add(7, floating);
+    workspaces.floated(7, true);
+    workspaces.forget(7);
+    workspaces.open(8, "Viewer", 1, middle, true);
+    check("a remembered floating place outweighs the request",
+          !here.fullScreen() && here.floating.areaOf(8) == floating);
+    here.fullScreen(8);
+    workspaces.forget(8);
+    workspaces.open(9, "Viewer", 1, middle);
+    check("and fullscreen over a floating place is remembered",
+          here.fullScreen() == 9 && here.floating.areaOf(9) == floating);
+
+    auto saved = workspaces.save();
+    const auto &places = *saved.find("workspaces")->asArray()[0].find("remembered");
+    check("an open fullscreen window is saved as fullscreen",
+          places.find("Viewer")->find("fullscreen")->asBoolean());
+    check("and one that is not saves no flag",
+          places.find("Editor")->find("fullscreen") == nullptr);
+    Workspaces restored;
+    restored.resize(1000, 800);
+    std::string why;
+    check("a fullscreen place restores", restored.restore(saved, why));
+    restored.open(11, "Viewer", 0, middle);
+    check("and its application goes back fullscreen", restored.shown().fullScreen() == 11);
+
+    auto changed = saved;
+    changed.find("workspaces")
+        ->asArray()[0]
+        .find("remembered")
+        ->find("Viewer")
+        ->set("fullscreen", desktop::settings::Value(1));
+    check("a fullscreen that is not true or false is refused", !restored.restore(changed, why));
+
+    workspaces.open(10, "", 1, middle, true);
+    check("a window with no application has its request", here.fullScreen() == 10);
+  }
+
+  // A window fullscreen when an arrangement is restored asks to be again.
+  {
+    Workspaces workspaces;
+    workspaces.resize(1000, 800);
+    Rectangle middle{250, 200, 500, 400};
+    workspaces.open(1, "Editor", 0, middle);
+    auto saved = workspaces.save();
+
+    Workspaces later;
+    later.resize(1000, 800);
+    later.open(7, "Game", 0, middle, true);
+    std::string why;
+    check("restoring with a fullscreen window open succeeds", later.restore(saved, why));
+    check("and it stays fullscreen", later.shown().fullScreen() == 7);
+  }
+
   if (failures) {
     printf("%d workspace check(s) failed\n", failures);
     return 1;

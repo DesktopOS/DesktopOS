@@ -35,6 +35,13 @@ enum class Role : uint8_t {
   kOverlay,
 };
 
+// How a tiled window asks to open: in its place in the layout, or fullscreen. See
+// Compositor.createWindow in services/compositor/window.capnp.
+enum class Presentation : uint8_t {
+  kNormal,
+  kFullscreen,
+};
+
 // Keyboard and pointer events delivered to a window. Matches services/compositor/window.capnp,
 // redefined so drawing programs need not include the generated schema, as with the other libraries
 // here.
@@ -181,7 +188,12 @@ public:
   // window, the single undecorated desktop panel, or an overlay the client positions. An overlay
   // starts one logical unit wide at the top left and is placed with setGeometry, which only
   // overlays may call.
-  base::Async<bool> open(const char *title, Role role = Role::kTiled);
+  //
+  // kFullscreen asks for a tiled window to open fullscreen. The person can take it out and put it
+  // back with Super+Enter, and where they left its application's last window outweighs the request.
+  // False for a panel or overlay asking for it.
+  base::Async<bool> open(const char *title, Role role = Role::kTiled,
+                         Presentation presentation = Presentation::kNormal);
 
   // Changes the caption and this window's tab in a stack. Empty clears it. False if not open,
   // stopped, or above kMaximumTitleBytes. Acknowledges the change without waiting for presentation;
