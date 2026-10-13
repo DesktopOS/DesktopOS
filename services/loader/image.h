@@ -113,7 +113,7 @@ desktop::base::Vmar placeImage(desktop::base::AddressSpaceRef space, desktop::Pr
 // pages, since there is no way to write into another address space directly.
 desktop::base::Vmar buildStack(desktop::base::AddressSpaceRef space, desktop::ProcessHandle payer,
                                const Payload &payload, const Layout &layout, const char *name,
-                               const std::vector<std::string> &arguments,
+                               const char *path, const std::vector<std::string> &arguments,
                                const std::vector<std::string> &environment,
                                const Bootstrap &handles, uintptr_t &stackTop);
 } // namespace desktop::loader

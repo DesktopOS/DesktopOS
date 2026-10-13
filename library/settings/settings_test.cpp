@@ -288,6 +288,110 @@ void stateTests() {
   ::rmdir(root);
 }
 
+// Application domains: a bundle's schema beside its program, the place a bundle takes over a
+// system application of its name, the scope the Settings window loads, the size limit on a bundle's
+// schema, and which programs have a domain at all.
+void bundleTests() {
+  using desktop::settings::Diagnostic;
+  using desktop::settings::Registry;
+  using desktop::settings::Roots;
+  using desktop::settings::Value;
+  namespace domain = desktop::settings::domain;
+
+  char base[128];
+  std::snprintf(base, sizeof(base), "/tmp/desktopos-bundle-test-%ld",
+                static_cast<long>(::getpid()));
+  const std::string root(base);
+  const Roots roots{root + "/System", root + "/User", root + "/Bundles"};
+
+  check(writeTree(
+            roots.system + "/System/Display.schema.json",
+            R"json({"type":"object","properties":{"scale":{"type":"number","default":2.0}}})json"),
+        "could not seed the system schema");
+  check(
+      writeTree(
+          roots.system + "/Apps/Terminal.schema.json",
+          R"json({"type":"object","properties":{"font":{"type":"string","default":"Mono"}}})json"),
+      "could not seed a system application's schema");
+  check(writeTree(
+            roots.system + "/Apps/Game.schema.json",
+            R"json({"type":"object","properties":{"level":{"type":"integer","default":1}}})json"),
+        "could not seed a replaced application's schema");
+  check(writeTree(
+            roots.bundles + "/Game/Settings.schema.json",
+            R"json({"type":"object","properties":{"level":{"type":"integer","default":5}}})json"),
+        "could not seed a bundle's schema");
+  check(
+      writeTree(
+          roots.bundles + "/Doom/Settings.schema.json",
+          R"json({"type":"object","properties":{"music":{"type":"boolean","default":true}}})json"),
+      "could not seed a second bundle's schema");
+  check(writeTree(roots.bundles + "/Plain/Plain", "program"),
+        "could not seed a bundle without one");
+
+  Registry system(roots, Registry::Scope::kSystem);
+  std::vector<Diagnostic> diagnostics;
+  check(system.load(diagnostics) && diagnostics.empty() && system.domains().size() == 1 &&
+            system.domains()[0] == "system.display",
+        "the system scope loaded something other than the system's domains");
+
+  Registry everything(roots);
+  diagnostics.clear();
+  check(everything.load(diagnostics) && diagnostics.empty(), "every domain did not load");
+  check(everything.domains().size() == 4 && everything.domain("apps.terminal") &&
+            everything.domain("apps.doom") && everything.domain("apps.game"),
+        "the application and bundle domains were not all found, once each");
+  check(everything.get("apps.game.level") && everything.get("apps.game.level")->asInteger() == 5,
+        "a bundle did not take the place of the system application of its name");
+  Diagnostic error;
+  check(everything.set("apps.doom.music", Value(false), error) &&
+            readAll((roots.user + "/Apps/Doom.json").c_str()) == "{\n  \"music\": false\n}\n",
+        "a bundle's setting was not written to the user tree");
+  auto opened = domain::open(roots, "apps.doom", error);
+  check(opened && opened->get("music") && !opened->get("music")->asBoolean(),
+        "a bundle's domain did not open by name");
+
+  domain::Application application;
+  check(domain::forProgram(roots, "/Desktop/Apps/Terminal", application) &&
+            application.name == "apps.terminal" &&
+            application.schema == roots.system + "/Apps/Terminal.schema.json",
+        "a system application's domain was not found");
+  check(domain::forProgram(roots, "/Volumes/Stick/Doom/Doom", application) &&
+            application.name == "apps.doom" &&
+            application.schema == "/Volumes/Stick/Doom/Settings.schema.json",
+        "a bundle away from the bundles root did not find its own schema");
+  for (const char *path : {"/Desktop/Services/Compositor", "/User/Apps/Doom/Other",
+                           "/User/Apps/my-game/my-game", "/Desktop/Apps/Doom/Doom", "Doom"}) {
+    check(!domain::forProgram(roots, path, application), "a program without a domain had one");
+  }
+  auto own = domain::openProgram(roots, roots.bundles + "/Game/Game", error);
+  check(own && own->get("level") && own->get("level")->asInteger() == 5,
+        "a program did not open its bundle's domain");
+
+  std::string large = R"({"type":"object","description":")";
+  large.append(domain::kMaximumBundleSchema, 'x');
+  large += "\"}";
+  check(writeTree(roots.bundles + "/Large/Settings.schema.json", large.c_str()),
+        "could not seed a large bundle schema");
+  Registry limited(roots);
+  diagnostics.clear();
+  check(limited.load(diagnostics) && diagnostics.size() == 1 && !limited.domain("apps.large"),
+        "a bundle schema over the limit was not refused and reported");
+
+  for (const char *leaf :
+       {"/System/System/Display.schema.json", "/System/Apps/Terminal.schema.json",
+        "/System/Apps/Game.schema.json", "/Bundles/Game/Settings.schema.json",
+        "/Bundles/Doom/Settings.schema.json", "/Bundles/Plain/Plain",
+        "/Bundles/Large/Settings.schema.json", "/User/Apps/Doom.json"}) {
+    ::unlink((root + leaf).c_str());
+  }
+  for (const char *leaf :
+       {"/System/System", "/System/Apps", "/System", "/Bundles/Game", "/Bundles/Doom",
+        "/Bundles/Plain", "/Bundles/Large", "/Bundles", "/User/Apps", "/User", ""}) {
+    ::rmdir((root + leaf).c_str());
+  }
+}
+
 // A schema file from the source tree: it parses, and its defaults satisfy it.
 void schemaFileTests(const char *path) {
   using desktop::settings::Diagnostic;
@@ -332,7 +436,7 @@ void registryTests() {
   std::snprintf(base, sizeof(base), "/tmp/desktopos-registry-test-%ld",
                 static_cast<long>(::getpid()));
   const std::string root(base);
-  const Roots roots{root + "/System", root + "/User"};
+  const Roots roots{root + "/System", root + "/User", root + "/Bundles"};
 
   // Two domains, plus a values file beside a schema: the schema declares the domain and its
   // defaults, and the file beside it overrides some of them for this install.
@@ -540,6 +644,7 @@ int main(int argc, char **argv) {
   layerTests();
   pathTests();
   stateTests();
+  bundleTests();
   for (int index = 1; index < argc; ++index) {
     schemaFileTests(argv[index]);
   }

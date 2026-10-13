@@ -3,10 +3,13 @@
 Run `Settings` from the DesktopOS shell.
 
 The window is generated from the installed schemas. [The form](form.h) walks
-every domain in `/Desktop/Settings` and builds one control per leaf key using the
+every system domain -- each `system.*` schema in `/Desktop/Settings/System` --
+and builds one control per leaf key using the
 [native controls](../../library/ui/README.md). A drop-down list at the top names
 each domain, and the window shows the settings of the one chosen there; choosing
-another shows its settings instead. The schema chooses each control:
+another shows its settings instead. Applications' domains are not shown: an
+application presents its own settings in a window of its own, though the
+command line below reaches them. The schema chooses each control:
 
 | Schema | Control |
 |---|---|

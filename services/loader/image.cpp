@@ -286,7 +286,7 @@ desktop::base::Vmar placeImage(desktop::base::AddressSpaceRef space, desktop::Pr
 
 desktop::base::Vmar buildStack(desktop::base::AddressSpaceRef space, desktop::ProcessHandle payer,
                                const Payload &payload, const Layout &layout, const char *name,
-                               const std::vector<std::string> &arguments,
+                               const char *path, const std::vector<std::string> &arguments,
                                const std::vector<std::string> &environment,
                                const Bootstrap &handles, uintptr_t &stackTop) {
   // System V auxiliary vector tags, fixed by the ABI; the C library's <elf.h> uses the same values.
@@ -365,6 +365,7 @@ desktop::base::Vmar buildStack(desktop::base::AddressSpaceRef space, desktop::Pr
   (void)desktop::base::randomRead(seed, sizeof(seed), 0);
   auto randomAddress = pushBytes(seed, sizeof(seed));
   auto nameAddress = pushBytes(name, strlen(name) + 1);
+  auto pathAddress = pushBytes(path, strlen(path) + 1);
 
   std::vector<uintptr_t> environmentAddresses(environment.size());
   for (size_t i = environment.size(); i; --i) {
@@ -397,7 +398,7 @@ desktop::base::Vmar buildStack(desktop::base::AddressSpaceRef space, desktop::Pr
       {kAuxHardwareCapabilities2, desktop::base::hardwareCapabilities2()},
       {kAuxSecure, 0},
       {kAuxRandom, randomAddress},
-      {kAuxExecFn, nameAddress},
+      {kAuxExecFn, pathAddress},
       {desktop::base::kAuxBootstrap, static_cast<uintptr_t>(handles.serviceRegistry)},
       {desktop::base::kAuxProvider, static_cast<uintptr_t>(handles.provider)},
       {desktop::base::kAuxModules, static_cast<uintptr_t>(handles.modules)},

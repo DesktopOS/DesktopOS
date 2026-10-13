@@ -129,6 +129,7 @@ relocatable, so the same directory runs as `/User/Apps/Doom/Doom` or
 /User/Apps/Doom/Libraries/      its private libraries, optional
 /User/Apps/Doom/Manifest.json   what it uses and its launcher entries, optional
 /User/Apps/Doom/Icons.icons     its entries' icons, optional; see sdk.md#bundle-icons
+/User/Apps/Doom/Settings.schema.json  its settings, optional; see sdk.md#bundle-settings
 ```
 
 - **Bare names.** An application name resolves to `/User/Apps/<name>/<name>` if that
@@ -216,6 +217,10 @@ arguments, environment and auxiliary entries, including bootstrap handles and
 `AT_HWCAP`/`AT_HWCAP2`, which the kernel gave the Loader in Linux's encoding so
 `getauxval` answers as ports expect; on aarch64 they are the only way a program
 learns its processor's extensions, since the ID registers trap at EL0.
+`AT_EXECFN` is the path the program was found at, such as `/User/Apps/Doom/Doom`
+or `/Desktop/Apps/Settings`, whatever name it was asked for by; it is how a
+bundle finds what was installed beside its program, and libbase keeps it as
+`base::programPath()`.
 
 The initial stack is at least 1 MiB. An executable's `PT_GNU_STACK.p_memsz`
 can request a larger size, rounded up to a page, through the linker's

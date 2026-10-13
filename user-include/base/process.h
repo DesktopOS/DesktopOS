@@ -109,6 +109,12 @@ Export SystemHandle systemHandle();
 Export uint64_t hardwareCapabilities();
 Export uint64_t hardwareCapabilities2();
 
+// Where the Loader found this program, from AT_EXECFN: /Desktop/Apps/Settings, or
+// /User/Apps/Doom/Doom for a program in a bundle, which is how a bundle finds what was installed
+// beside its program. The first process, which the kernel starts, gets the name it was started by.
+// Empty if there is none.
+Export const char *programPath();
+
 class ProcessRef;
 
 // An owned process handle. Closing it does not end the process; it only drops this reference, and

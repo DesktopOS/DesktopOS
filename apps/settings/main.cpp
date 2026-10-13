@@ -151,7 +151,8 @@ int run(int argc, char **argv) {
     return runCommand(argc, argv);
   }
 
-  Registry registry;
+  // The system's settings only: an application shows its own in a window of its own.
+  Registry registry({}, Registry::Scope::kSystem);
   if (!openRegistry(registry)) {
     return 1;
   }

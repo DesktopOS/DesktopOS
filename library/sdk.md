@@ -154,6 +154,20 @@ Its colors are drawn as authored unless the manifest's `colors` maps them to rol
 draws an entry's icon 16 units square, so a 16-unit `viewBox` draws one unit to a unit; a set that
 does not open, or an icon it does not hold, draws the generic application picture instead.
 
+## Bundle settings
+
+A bundle with settings of its own carries their schema beside its program as
+`Settings.schema.json`, at most 64 KiB, and links the `settings` package. The schema declares the
+domain `apps.<program>`, and the program opens it with `domain::openApplication`, which finds the
+schema from where the Loader says the program is, so the bundle reads its own wherever it is
+installed. What a person changes goes to `/User/Settings/Apps/<Program>.json`.
+[settings.md](settings.md#application-domains) describes the domain, and
+[`apps/testsuite/sdk/settings.cpp`](../apps/testsuite/sdk/settings.cpp) is a bundle that uses one.
+
+The system's Settings window does not show an application's settings; a bundle presents its own.
+What it remembers rather than what a person chooses belongs in `/User/State/<Program>` instead (see
+[settings.md](settings.md#program-state)).
+
 ## Ports
 
 Software that is not part of the OS is built outside this repository against the SDK

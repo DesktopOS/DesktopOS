@@ -9,11 +9,12 @@
 
 namespace desktop::settings {
 
-// The two trees domains are resolved in. Data rather than constants so tests can use a scratch
-// directory.
+// Where domains are resolved: the system and user settings trees, and the directory of application
+// bundles a bare name finds first. Data rather than constants so tests can use a scratch directory.
 struct Export Roots {
   std::string system = "/Desktop/Settings";
   std::string user = "/User/Settings";
+  std::string bundles = "/User/Apps";
 };
 
 // A settings domain: a schema and the files that override it.
@@ -29,6 +30,12 @@ struct Export Roots {
 //
 // A domain's files only hold the keys below its name. System/Display.json says
 // `{"scale": 2.0}`, not `{"system": {"display": ...}}`, since the name is the file's path.
+//
+// An application's domain is apps.<program>. A system application's schema is in the system tree,
+// as /Desktop/Settings/Apps/Terminal.schema.json; a bundle carries its own beside its program, as
+// /User/Apps/Doom/Settings.schema.json. Either way the user file is /User/Settings/Apps/Doom.json.
+// A bundle in the bundles root declares the same name a system application of its name would, and
+// wins, as the Loader runs it in the system application's place.
 namespace domain {
 
 // The relative path for a name, capitalizing each dotted component: "system.display" is
@@ -40,10 +47,23 @@ Export std::string pathFor(std::string_view name);
 // if a component does not map to a name.
 Export std::string nameFor(std::string_view path);
 
-// Where a name resolves under the given roots: the schema in the system tree, and the pair of
-// values files a Store loads.
+// Where a name resolves under the given roots: the schema -- a bundle's, for an application with a
+// bundle in the bundles root, else the system tree's -- and the pair of values files a Store loads.
 Export std::string schemaFile(const Roots &roots, std::string_view name);
 Export SettingsPaths filesFor(const Roots &roots, std::string_view name);
+
+// The largest schema a bundle may carry. A bundle is not trusted, and its schema is read by the
+// Settings command and the program alike.
+inline constexpr size_t kMaximumBundleSchema = 64 * 1024;
+
+// The domain of the program the Loader found at `path`, and its schema: a bundle's own for a
+// program in a bundle, wherever the bundle is, or the system tree's for one in /Desktop/Apps. False
+// for anything else, such as a service, or a program whose name is not a usable domain component.
+struct Export Application {
+  std::string name;
+  std::string schema;
+};
+Export bool forProgram(const Roots &roots, std::string_view path, Application &into);
 
 // Opens one domain without walking the system tree: reads its schema and loads its two files. Used
 // by services reading their own settings.
@@ -54,14 +74,31 @@ Export SettingsPaths filesFor(const Roots &roots, std::string_view name);
 // works.
 Export std::unique_ptr<Store> open(const Roots &roots, std::string_view name, Diagnostic &error);
 
+// Opens the domain of the program at `path`, as forProgram finds it.
+Export std::unique_ptr<Store> openProgram(const Roots &roots, std::string_view path,
+                                          Diagnostic &error);
+
+// Opens the calling program's own domain, as forProgram finds it from base::programPath(), so a
+// bundle run from anywhere reads the schema it carries. Null, with the reason, when the program has
+// no domain or its schema cannot be read.
+Export std::unique_ptr<Store> openApplication(Diagnostic &error, const Roots &roots = {});
+
 } // namespace domain
 
 // Every installed domain by name, and the combined fully-qualified key space.
 //
-// Used by the Settings GUI, the CLI and automation. Programs wanting one domain use domain::open.
+// Used by the Settings window, the CLI and automation. Programs wanting one domain use domain::open
+// or domain::openApplication.
 class Export Registry {
 public:
-  explicit Registry(Roots roots = {});
+  // Which domains load() finds. The Settings window shows the system's settings only; applications
+  // keep their own settings in windows of their own. The command line reaches every domain.
+  enum class Scope {
+    kSystem,     // system.*, from the system tree's System directory.
+    kEverything, // Those, every application domain in the system tree, and each bundle's.
+  };
+
+  explicit Registry(Roots roots = {}, Scope scope = Scope::kEverything);
   ~Registry();
 
   Registry(Registry &&) noexcept;
@@ -71,10 +108,11 @@ public:
 
   const Roots &roots() const noexcept;
 
-  // Loads every domain with a schema in the system tree, in tree order. A domain whose schema does
-  // not parse is skipped and reported; one whose settings files are absent or invalid is kept at
-  // its defaults and also reported. False means the schema tree could not be read, leaving the
-  // registry empty.
+  // Loads every domain in scope: the system tree's in tree order, then the bundles' in name order,
+  // a bundle taking the place of a system application's domain of the same name. A domain whose
+  // schema does not parse is skipped and reported; one whose settings files are absent or invalid
+  // is kept at its defaults and also reported. False means the system tree could not be read,
+  // leaving the registry empty; an absent bundles root is not an error.
   bool load(std::vector<Diagnostic> &diagnostics);
 
   // Domain names in the order load() found them.

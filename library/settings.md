@@ -48,6 +48,50 @@ one application. A domain's files hold only the keys below its name: `System/Dis
 `{"scale": 2.0}`, not `{"system": {"display": {"scale": 2.0}}}`, because the name is already the
 path the file was found at.
 
+A schema lives in the source tree beside whatever owns the settings it describes --
+`services/compositor/display.json` -- and the `settings_schemas` map in `meson.build` gives it its
+installed path. `/Desktop` is sealed, so the system tree is read only on a running system; the user
+tree is the writable one.
+
+`Registry` walks `/Desktop/Settings` and the bundles in `/User/Apps`, loads a `Store` per domain,
+and resolves fully-qualified keys to the longest declared domain that prefixes them. It is what the
+Settings window, the CLI and automation use; the window asks for the system's domains only (see
+[Application domains](#application-domains)). A program that wants one domain does not need it and
+opens that domain's `Store` directly with `domain::open`.
+
+A domain whose schema will not parse is left out of the registry and reported. A domain whose
+settings files are absent or invalid is kept at its schema defaults and also reported, so the GUI
+and CLI can still describe and repair it.
+
+## Application domains
+
+An application's domain is `apps.<program>`, its name the program's with the first letter lowered.
+Its user file is in the user tree like any other; where its schema is depends on where the program
+is installed:
+
+| | system application | bundle |
+|---|---|---|
+| program | `/Desktop/Apps/Terminal` | `/User/Apps/Doom/Doom` |
+| schema | `/Desktop/Settings/Apps/Terminal.schema.json` | `/User/Apps/Doom/Settings.schema.json` |
+| user layer | `/User/Settings/Apps/Terminal.json` | `/User/Settings/Apps/Doom.json` |
+
+A bundle carries its schema beside its program, so it brings its settings with it wherever it is
+installed. A bundle in `/User/Apps` declares the same name a system application of its name would,
+and wins, as the Loader runs it in that application's place
+([loader.md](loader.md#application-bundles)); the two then share a user file, as they share a name.
+A bundle's schema may be at most 64 KiB, since a bundle is not trusted and the Settings command
+reads its schema as the program does.
+
+A program opens its own domain with `domain::openApplication`, which finds it from where the
+Loader says the program is ([`base::programPath`](../user-include/base/process.h)), so a bundle run
+from a stick under `/Volumes` reads the schema it carries rather than whatever `/User/Apps` holds.
+Another program opens it by name with `domain::open`, which looks in `/User/Apps` first and then the
+system tree, in the Loader's order.
+
+**The Settings window shows only the system's domains.** An application shows its own settings in a
+window of its own. The `Settings` command reaches every domain, application and bundle domains
+included, so a script or a test can read and change them.
+
 ## Settings files
 
 A settings file is a JSON object. Unlike a schema, it may also hold `//` and `/* */` comments and
@@ -62,20 +106,6 @@ trailing commas, so a person editing one can say why a value is there:
 
 A file holding only white space sets nothing, as an absent one does. A parse error names the file,
 line and column.
-
-A schema lives in the source tree beside whatever owns the settings it describes --
-`services/compositor/display.json` -- and the `settings_schemas` map in `meson.build` gives it its
-installed path. `/Desktop` is sealed, so the system tree is read only on a running system; the user
-tree is the writable one.
-
-`Registry` walks `/Desktop/Settings`, loads a `Store` per domain, and resolves fully-qualified keys
-to the longest declared domain that prefixes them. It is what the GUI, the CLI and automation use. A
-program that wants one domain does not need it and opens that domain's `Store` directly with
-`domain::open`.
-
-A domain whose schema will not parse is left out of the registry and reported. A domain whose
-settings files are absent or invalid is kept at its schema defaults and also reported, so the GUI
-and CLI can still describe and repair it.
 
 ## Read-only domains
 

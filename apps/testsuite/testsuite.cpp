@@ -8568,6 +8568,18 @@ static int useBundles() {
   expect({"PngFixture"}, 0, "installed libpng and zlib through the SDK");
   expect({"JpegFixture"}, 0, "installed libjpeg and TurboJPEG through the SDK");
 
+  // A bundle's own settings domain, from the schema beside its program: its default, then what the
+  // user file says, written through the Settings command. Reset first and last, since the volume
+  // keeps writes.
+  expect({"Settings", "reset", "apps.settingsFixture.answer"}, 0, "resetting a bundle's setting");
+  expect({"SettingsFixture"}, 7, "a bundle reads the default its own schema declares");
+  expect({"Settings", "set", "apps.settingsFixture.answer", "42"}, 0, "setting a bundle's setting");
+  expect({"SettingsFixture"}, 42, "a bundle reads its setting from the user file");
+  expect({"Settings", "set", "apps.settingsFixture.answer", "100"}, 1,
+         "a bundle's schema refusing a value");
+  expect({"Settings", "reset", "apps.settingsFixture.answer"}, 0, "resetting a bundle's setting");
+  expect({"SettingsFixture"}, 7, "a bundle's setting put back");
+
   // Bundle libraries are read at each launch, not kept: replacing the bundle's copy with the
   // system's changes the next launch's answer. Put back afterwards, since the volume keeps writes.
   constexpr const char *kBundled = "/User/Apps/BundleFixture/Libraries/libbundlefixture.so";

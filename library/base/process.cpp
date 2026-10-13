@@ -27,10 +27,12 @@ uint64_t StandardOutValue;
 uint64_t StandardErrorValue;
 uint64_t HardwareCapabilities;
 uint64_t HardwareCapabilities2;
+uint64_t ProgramPathValue;
 
-// AT_HWCAP and AT_HWCAP2, fixed by the ABI.
+// AT_HWCAP, AT_HWCAP2 and AT_EXECFN, fixed by the ABI.
 constexpr uintptr_t kAuxHardwareCapabilities = 16;
 constexpr uintptr_t kAuxHardwareCapabilities2 = 26;
+constexpr uintptr_t kAuxExecFn = 31;
 } // namespace
 
 // The System V layout the loader wrote and crt1.S passes on: the count, that many argument
@@ -71,6 +73,7 @@ void recordProcessHandles(uintptr_t *entryStack) {
   StandardErrorValue = auxiliaryValue(entryStack, kAuxStandardError);
   HardwareCapabilities = auxiliaryValue(entryStack, kAuxHardwareCapabilities);
   HardwareCapabilities2 = auxiliaryValue(entryStack, kAuxHardwareCapabilities2);
+  ProgramPathValue = auxiliaryValue(entryStack, kAuxExecFn);
 }
 
 ChannelHandle bootstrapChannel() { return ChannelHandle(BootstrapValue); }
@@ -88,4 +91,11 @@ ChannelHandle standardErrorChannel() { return ChannelHandle(StandardErrorValue);
 uint64_t hardwareCapabilities() { return HardwareCapabilities; }
 
 uint64_t hardwareCapabilities2() { return HardwareCapabilities2; }
+
+// The string is on the initial stack, above everything the first thread's frames use, so it lasts
+// as long as the process.
+const char *programPath() {
+  const auto *path = reinterpret_cast<const char *>(ProgramPathValue);
+  return path ? path : "";
+}
 } // namespace desktop::base

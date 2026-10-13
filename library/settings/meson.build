@@ -1,7 +1,7 @@
 # The settings library owns the JSON adapter and the schema-driven store. Boost.JSON remains an
 # implementation detail: callers depend on Value, Schema and Store rather than on the parser's
-# types. The watcher follows files through libbase-cpp, so it is the one source the host
-# test build leaves out.
+# types. The watcher follows files through libbase-cpp, and application.cpp reads what libbase
+# recorded at startup, so those are the sources the host test build leaves out.
 
 settings_library_flags = user_flags + user_visibility_flags + user_type_visibility_flags + user_include + boost_include + [
   '-fmacro-prefix-map=../library/=',
@@ -18,6 +18,7 @@ settings_library = static_library(
     'registry.cpp',
     'state.cpp',
     'watcher.cpp',
+    'application.cpp',
   ),
   sources: system_call_generated_headers,
   cpp_args: settings_library_flags + user_cxx_flags + first_party_warning_flags,

@@ -1189,6 +1189,7 @@ if testing
       'UiFixture',
       'PngFixture',
       'JpegFixture',
+      'SettingsFixture',
     ],
     input: sdk_export,
     depend_files: files(
@@ -1200,6 +1201,7 @@ if testing
       'apps/testsuite/sdk/ui.cpp',
       'apps/testsuite/sdk/png.c',
       'apps/testsuite/sdk/jpeg.c',
+      'apps/testsuite/sdk/settings.cpp',
     ),
     command: [
       find_program(src_root / 'tools' / 'build-with-sdk.py'),
@@ -1217,6 +1219,7 @@ if testing
       'UiFixture=@OUTPUT3@',
       'PngFixture=@OUTPUT4@',
       'JpegFixture=@OUTPUT5@',
+      'SettingsFixture=@OUTPUT6@',
     ],
     build_by_default: true,
   )
@@ -1989,8 +1992,9 @@ boot_disk = custom_target(
 
 # Test builds place bundles built through the SDK: BundleFixture carrying its own
 # libbundlefixture.so, BundleBare with no Libraries directory, which binds against the system's, and
-# UiFixture, which links libui and Skia, PngFixture, which uses libpng and zlib, and
-# JpegFixture, which uses libjpeg and TurboJPEG.
+# UiFixture, which links libui and Skia, PngFixture, which uses libpng and zlib,
+# JpegFixture, which uses libjpeg and TurboJPEG, and SettingsFixture, which carries a settings schema.
+sdk_settings_schema = files('apps/testsuite/sdk/settings.schema.json')[0]
 data_bundle_entries = []
 data_bundle_inputs = []
 if testing
@@ -2016,8 +2020,22 @@ if testing
     '--entry',
     '/Apps/JpegFixture/JpegFixture',
     sdk_fixtures[5],
+    '--entry',
+    '/Apps/SettingsFixture/SettingsFixture',
+    sdk_fixtures[6],
+    '--entry',
+    '/Apps/SettingsFixture/Settings.schema.json',
+    sdk_settings_schema,
   ]
-  data_bundle_inputs = [sdk_fixtures[0], sdk_fixtures[2], sdk_fixtures[3], sdk_fixtures[4], sdk_fixtures[5]]
+  data_bundle_inputs = [
+    sdk_fixtures[0],
+    sdk_fixtures[2],
+    sdk_fixtures[3],
+    sdk_fixtures[4],
+    sdk_fixtures[5],
+    sdk_fixtures[6],
+    sdk_settings_schema,
+  ]
 endif
 
 data_image = custom_target(

@@ -23,6 +23,13 @@ executable(
   dependencies: [dependency('ui'), dependency('skia')],
 )
 
+# A bundle with a settings domain of its own; its schema is installed beside it.
+executable(
+  'SettingsFixture',
+  'settings.cpp',
+  dependencies: [dependency('settings')],
+)
+
 executable(
   'PngFixture',
   'png.c',

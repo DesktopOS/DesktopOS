@@ -493,6 +493,10 @@ struct Launched {
   desktop::base::AddressSpace space;
   desktop::base::Vmar stack;
 
+  // Where the program was found -- /Desktop/Apps/Settings, /User/Apps/Doom/Doom -- which the
+  // process reads as AT_EXECFN to find what was installed beside it. See library/loader.md.
+  std::string path;
+
   // The address ranges holding the image: one for a static program, or one per object plus the
   // module table for a dynamic one. Objects opened after startup are appended.
   std::vector<desktop::base::Vmar> image;
@@ -721,7 +725,7 @@ void buildProcess(const loader::Located &image, const loader::Source &libraries,
   uintptr_t stackTop = 0;
   launched.stack = phase("Building the initial stack", [&] {
     return loader::buildStack(launched.space, launched.process.handle(), payload, layout, name,
-                              arguments, environment, bootstrap, stackTop);
+                              launched.path.c_str(), arguments, environment, bootstrap, stackTop);
   });
 
   desktop::base::logDebug(
@@ -1025,14 +1029,17 @@ public:
                        std::move(environment));
     }
 
-    return startWith(name, service, grants, std::move(uses), image, std::move(libraries), nullptr,
-                     std::move(streams), std::move(arguments), std::move(environment));
+    auto path = std::string(service ? kServicesDirectory : kAppsDirectory) + '/' + name;
+    return startWith(name, std::move(path), service, grants, std::move(uses), image,
+                     std::move(libraries), nullptr, std::move(streams), std::move(arguments),
+                     std::move(environment));
   }
 
   // The rest of starting a program, once its image and library source are known. Everything from
   // here is the same for archive and volume programs.
-  Session *startWith(const char *name, bool service, Grants grants, std::vector<std::string> uses,
-                     const loader::Located &image, std::shared_ptr<const loader::Source> libraries,
+  Session *startWith(const char *name, std::string path, bool service, Grants grants,
+                     std::vector<std::string> uses, const loader::Located &image,
+                     std::shared_ptr<const loader::Source> libraries,
                      std::unique_ptr<MappedImage> program, Streams streams = {},
                      std::vector<std::string> arguments = {},
                      std::vector<std::string> environment = {}) {
@@ -1080,6 +1087,7 @@ public:
       // for the executable, and the source's for each library.
       session->launched.program = std::move(program);
       session->launched.libraries = libraries;
+      session->launched.path = std::move(path);
 
       desktop::base::traceBegin(kTrace, "buildProcess");
       buildProcess(image, *libraries, name, registry.second, provided.second, system,
@@ -1416,7 +1424,7 @@ public:
 
     loader::Located image{program->payload, program->pages};
     desktop::base::traceBegin(kTrace, "startWith");
-    auto *session = startWith(name.c_str(), asService, grants, std::move(uses), image,
+    auto *session = startWith(name.c_str(), path, asService, grants, std::move(uses), image,
                               std::move(libraries), std::move(program), std::move(streams),
                               std::move(arguments), std::move(environment));
     desktop::base::traceEnd(kTrace, "startWith");

@@ -61,8 +61,8 @@ public:
   std::function<void()> save;
 
   // Builds the controls from every domain's schema and fills them with current values. Domains are
-  // ordered with `system` first, then the rest, each alphabetically, so the window does not open on
-  // one application's preferences.
+  // ordered with `system` first, then the rest, each alphabetically. The window's registry holds
+  // only the system's domains (see main.cpp), but the order holds for any registry it is given.
   void build(const Registry &registry) {
     fields_.clear();
     groups_.clear();
