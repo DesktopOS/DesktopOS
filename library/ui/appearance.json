@@ -116,8 +116,8 @@
         },
         "hud": {
           "type": "object",
-          "title": "Launcher and notifications",
-          "description": "The dark, translucent surfaces the desktop shows over everything: the launcher and the volume and brightness notifications.",
+          "title": "Desktop bar, launcher and menus",
+          "description": "The dark, translucent surfaces that are the desktop's own: the bar and the menus and sliders it opens, the launcher, the volume and brightness notifications, and windows' menus.",
           "additionalProperties": false,
           "properties": {
             "background": {"type": "string", "format": "color", "default": "#1C2026", "title": "Background"},

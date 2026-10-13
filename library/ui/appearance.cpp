@@ -51,6 +51,7 @@ Colors hudColors(const Colors &colors) {
   Colors made = colors;
   made.face = hud.background;
   made.faceOpacity = static_cast<uint8_t>((std::min<uint32_t>(hud.opacity, 100) * 255 + 50) / 100);
+  made.flat = true;
   made.window = hud.field;
   made.text = hud.text;
   made.secondaryText = hud.secondaryText;

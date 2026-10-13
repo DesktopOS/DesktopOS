@@ -300,8 +300,8 @@ image, on the GPU from a shared image whose stored alpha is sampled instead of f
 scene's host tests check the blend and a change showing through. `Window.attach` takes only
 `xrgb8888`, so a buffer drawn on the GPU is opaque. The client library's `Window::setTranslucent`
 chooses the format for later acquisitions, and a [window host](../library/ui/README.md#window-host)
-whose palette has a translucent face (`Colors::faceOpacity`) sets it. HUD surfaces use it for their
-dark, see-through look; blurring what is behind them is not done.
+whose palette has a translucent face (`Colors::faceOpacity`) sets it. The desktop panel and HUD
+surfaces use it for their dark, see-through look; blurring what is behind them is not done.
 
 `commit` submits a buffer, render scale, configuration generation and damage list
 as one operation. A stale generation or zero scale returns `kInvalid` before

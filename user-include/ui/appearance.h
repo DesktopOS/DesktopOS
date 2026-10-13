@@ -47,6 +47,10 @@ struct Colors {
   // buffers.
   uint8_t faceOpacity = 0xff;
 
+  // Whether controls are flat plates rather than bevels: true only in a palette hudColors() makes,
+  // whose dark surface a bevel drawn in its colors would not show.
+  bool flat = false;
+
   // HUD surfaces: the launcher and the volume and brightness notifications. Dark and translucent,
   // the one deliberate departure from the classic look; see library/ui/style.md#hud-surfaces.
   struct Hud {
@@ -77,8 +81,8 @@ struct Colors {
 };
 
 // A palette for a HUD surface, from `colors.hud`: the face is the HUD's background at its opacity,
-// text and selections are the HUD's, and a field's well is the search field color with its bevel
-// drawn in the same color, so controls are flat on the dark surface. See
+// text and selections are the HUD's, a field's well is the search field color with its bevel drawn
+// in the same color, and buttons, icons and sliders are drawn flat (Colors::flat). See
 // library/ui/style.md#hud-surfaces.
 Export Colors hudColors(const Colors &colors);
 

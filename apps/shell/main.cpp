@@ -54,9 +54,8 @@ class Application {
 public:
   Application(base::Executor &executor, char **environment, bool smoke, bool wirelessSmoke)
       : executor_(executor), environment_(environment), smoke_(smoke),
-        wirelessSmoke_(wirelessSmoke), bar_(
-                                           executor, [this] { return view(); }, fonts_, pictures_,
-                                           appearance_.current().colors, barOptions()) {
+        wirelessSmoke_(wirelessSmoke),
+        bar_(executor, [this] { return view(); }, fonts_, pictures_, barColors_, barOptions()) {
     // Buttons and menus are as wide as their labels, measured with the faces the windows draw with.
     model_.measure = [this](std::string_view value) {
       auto *current = fonts_.current();
@@ -238,10 +237,10 @@ private:
     options.decorate = [this](SkCanvas &canvas, ui::Faces &faces,
                               const window::Configuration &configuration) {
       float scale = faces.scale() / 120.0f;
-      const auto &colors = appearance_.current().colors;
+      const auto &colors = barColors_;
       auto rule = static_cast<float>(configuration.height) - kRule;
       SkPaint edge;
-      edge.setColor(drawing::opaque(colors.shadow));
+      edge.setColor(drawing::opaque(colors.latched));
       canvas.drawRect(SkRect::MakeXYWH(0, rule * scale, configuration.width * scale, kRule * scale),
                       edge);
       // After the launcher's icon, which the workspace name before it moves along.
@@ -1093,7 +1092,6 @@ private:
     popup.title = brightness ? "Brightness" : "Volume";
     popup.padding = Model::kPadding;
     popup.interactive = false;
-    popup.colors = hudColors_;
     return popup;
   }
 
@@ -1280,7 +1278,6 @@ private:
     popup.title = "Launcher";
     popup.padding = Model::kPadding;
     popup.focus = true;
-    popup.colors = hudColors_;
     popup.intercept = [this](const window::Event &event) { return launcher_.key(event); };
     popup.failed = {model_.lifetime.token(), [this] {
                       launcherOpen_ = false;
@@ -1420,6 +1417,9 @@ private:
                                     std::move(dismissed));
     popup.title = title;
     popup.padding = Model::kPadding;
+    if (dialog) {
+      popup.colors = std::make_shared<const ui::Colors>(appearance_.current().colors);
+    }
     popup.belowWindow = true;
     popup.align = kind == Surface::Workspaces ? ui::PopupAlign::Start : ui::PopupAlign::Center;
     popup.escape = kind == Surface::Join;
@@ -1442,7 +1442,7 @@ private:
       popup.decorate = [this](SkCanvas &canvas, ui::Faces &, const window::Configuration &) {
         auto size = canvas.getBaseLayerSize();
         SkPaint outline;
-        outline.setColor(drawing::opaque(appearance_.current().colors.shadow));
+        outline.setColor(drawing::opaque(barColors_.latched));
         outline.setStyle(SkPaint::kStroke_Style);
         canvas.drawRect(
             SkRect::MakeWH(static_cast<float>(size.width()), static_cast<float>(size.height())),
@@ -1500,7 +1500,7 @@ private:
   // open keeps the old one.
   void restyle() {
     fonts_.restyle(appearance_.current());
-    hudColors_ = std::make_shared<const ui::Colors>(ui::hudColors(appearance_.current().colors));
+    barColors_ = ui::hudColors(appearance_.current().colors);
     invalidate();
   }
 
@@ -1541,6 +1541,9 @@ private:
   ui::Pictures pictures_ = ui::Pictures::installed();
   Model model_;
   std::string status_;
+  // The bar is dark and translucent, a HUD surface's palette, and so is every surface it opens but
+  // the dialogs. See apps/shell/README.md.
+  ui::Colors barColors_ = ui::hudColors(appearance_.current().colors);
   ui::WindowHost bar_;
 
   // The menu, slider or dialog showing, if any, and how many have been shown. One at a time: the
@@ -1555,8 +1558,7 @@ private:
   bool noticing_ = false;
   base::Timer noticeTimer_;
 
-  // The launcher: whether it is open, what it shows, and the installed programs it lists. Its
-  // colors are the HUD's.
+  // The launcher: whether it is open, what it shows, and the installed programs it lists.
   bool launcherOpen_ = false;
   launcher::Panel launcher_{launcherOptions(), launcherHooks()};
   std::vector<std::string> installed_;
@@ -1564,8 +1566,6 @@ private:
   std::unique_ptr<applications::Watcher> catalogWatcher_;
   std::map<std::string, std::unique_ptr<drawing::Icons>> iconSets_;
   std::map<std::string, std::shared_ptr<const drawing::Icon>> appIcons_;
-  std::shared_ptr<const ui::Colors> hudColors_ =
-      std::make_shared<const ui::Colors>(ui::hudColors(appearance_.current().colors));
 };
 } // namespace desktop::shell
 int main(int argc, char **argv, char **envp) {

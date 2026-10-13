@@ -95,11 +95,25 @@ public:
     return {measure ? std::max(72.0f, std::ceil(measure(node.element.label)) + 16) : 0, 22};
   }
   // A rule at rest, a raise under the pointer, a sink while held. The button Enter would press has
-  // a darkShadow rule instead, with the raise or sink one unit inside it.
+  // a darkShadow rule instead, with the raise or sink one unit inside it. In a flat palette it is a
+  // plate instead: the field color at rest, `latched` under the pointer and the selection while
+  // held, with the selection as the rule of the button Enter would press.
   void paint(Painter &p, const Tree &, const Node &node, const Shown &shown) const override {
     const auto &e = node.element;
     const auto b = node.bounds;
     const auto &colors = p.colors;
+    if (colors.flat) {
+      p.box(b, shown.held ? colors.selection : shown.pointed ? colors.latched : colors.window);
+      if (shown.entered) {
+        p.ring(b, colors.selection, colors.selection);
+      }
+      float x = b.x + (b.width - p.width(e.label)) / 2;
+      p.label(e.label, x, b.y, b.height, shown.available);
+      if (shown.focused) {
+        p.dotted(inset(b, 4), colors.text);
+      }
+      return;
+    }
     p.box(b, colors.face);
     auto edge = b;
     if (shown.entered) {
@@ -221,14 +235,21 @@ public:
     return result;
   }
   // A pressable icon is a toolbar button: nothing at rest, a raise under the pointer, a sink while
-  // held. An icon with no action is a reading, drawn in the normal color, since greying it would
-  // suggest the reading is not valid.
+  // held, or in a flat palette a plate, `latched` under the pointer and the selection while held.
+  // An icon with no action is a reading, drawn in the normal color, since greying it would suggest
+  // the reading is not valid.
   void paint(Painter &p, const Tree &, const Node &node, const Shown &shown) const override {
     const auto &e = node.element;
     const auto b = node.bounds;
     const auto &colors = p.colors;
     const auto &pictures = p.pictures;
-    if (e.action.valid()) {
+    if (e.action.valid() && colors.flat) {
+      if (shown.held) {
+        p.box(b, colors.selection);
+      } else if (shown.pointed) {
+        p.box(b, colors.latched);
+      }
+    } else if (e.action.valid()) {
       if (shown.held) {
         p.sink(b);
       } else if (shown.pointed) {

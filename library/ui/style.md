@@ -147,8 +147,9 @@ A stack of windows divides the title bar evenly into tabs, each with its own ico
 buttons. The tab shown is the gradient; the others are the face inside a one-unit `shadow` rule, as a
 control at rest, with their titles in `text`.
 
-The panel is 29 tall: 22-unit controls with 3 above and below, and a one-unit rule under them. The
-tray is a one-unit sink around the battery and clock.
+The panel is 29 tall: 22-unit controls with 3 above and below, and a one-unit rule under them in
+`colors.hud.rule`. It is drawn in the [HUD look](#hud-surfaces), as are the menus, sliders and
+tooltips it opens; its dialogs are framed and classic.
 
 With GPU composition, floating surfaces have soft shadows, popups and dialogs reveal from their
 top edge, and placement hints ease between targets and briefly confirm a drop. Caption focus
@@ -159,14 +160,19 @@ ownership and CPU behavior.
 
 ## HUD surfaces
 
-The launcher and the volume and brightness notifications are
-[HUD surfaces](../../services/windows.md#hud-surfaces), and are the one deliberate departure from
-the classic look: dark, translucent, without frame or title bar, so they read as the desktop's own
-rather than an application's. Their colors are `colors.hud` in `system.appearance`: a background
-covering `colors.hud.opacity` percent of what is beneath, and opaque text, secondary text, search
-field, selection and rules. `Colors::faceOpacity` carries the opacity into a palette for the UI
-host, which then draws into [translucent buffers](../../services/windows.md#translucent-windows).
-Only the background is translucent; nothing behind it is blurred.
+The desktop's own surfaces are the one deliberate departure from the classic look: the panel and
+the menus, sliders and tooltips it opens, the launcher and the volume and brightness notifications,
+which are [HUD surfaces](../../services/windows.md#hud-surfaces), and windows' menus. They are dark,
+translucent and without frame or title bar, so they read as the desktop's own rather than an
+application's. Their colors are `colors.hud` in `system.appearance`: a background covering
+`colors.hud.opacity` percent of what is beneath, and opaque text, secondary text, search field,
+selection and rules. `ui::hudColors` makes their palette. Its `Colors::faceOpacity` carries the
+opacity to the UI host, which then draws into
+[translucent buffers](../../services/windows.md#translucent-windows), and its `Colors::flat` draws
+controls as plates rather than bevels: a push button is a plate in the field color, a toolbar icon
+has none at rest, and either is `latched` under the pointer and the selection while held. A
+trackbar is a `latched` track with a thumb in the secondary text color, brightening to the text
+color under the pointer. Only the background is translucent; nothing behind it is blurred.
 
 ## Icons
 
@@ -180,7 +186,6 @@ describes the pipeline.
 
 - **Splitter.** Tiles each draw a full border, so neighbours have 6 units of border between them
   rather than sharing one 3-unit splitter.
-- **The panel.** It has no tray: the clock and battery sit on the bar without a sunken well.
 - **Missing controls.** See the [implemented controls](README.md). Spin boxes, group boxes,
   menu bars, submenus, toolbars, list views and status bars remain future work.
 - **Trackbar ticks.** Horizontal and vertical trackbars have no ticks, so their thumbs are

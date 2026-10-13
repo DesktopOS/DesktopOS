@@ -617,7 +617,10 @@ void paintTooltip(SkCanvas &canvas, std::string_view text, Rect area, Faces &fac
   float scale = float(faces.scale()) / window::kUnitScale;
   canvas.clear(drawing::opaque(colors.window));
   canvas.scale(scale, scale);
-  ring(canvas, area, colors.shadow, colors.shadow);
+  // A flat palette's shadow is its field color, which would not show around a tooltip filled with
+  // it.
+  auto edge = colors.flat ? colors.latched : colors.shadow;
+  ring(canvas, area, edge, edge);
   canvas.clipRect(rect(inset(area, 1)));
   Writer writer{canvas, faces.text(), faces, colors, scale};
   auto &metrics = faces.text().metrics();

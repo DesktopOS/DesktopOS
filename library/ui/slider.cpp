@@ -73,20 +73,27 @@ public:
   // A trackbar with no ticks: a sunken channel in `latched`, and a face-grey thumb with a rule at
   // rest that raises while the pointer is on the slider or holds it. With no ticks on either side,
   // the thumb is square-ended, as Windows draws such a trackbar. Focus is a dotted rectangle
-  // around the thumb's row or column.
+  // around the thumb's row or column. In a flat palette the channel is a plain `latched` track and
+  // the thumb a plate in the secondary text color, brightening to the text color while the pointer
+  // is on the slider or holds it.
   void paint(Painter &p, const Tree &tree, const Node &node, const Shown &shown) const override {
     const auto b = node.bounds;
     const auto &colors = p.colors;
     auto bar = Trackbar::of(node);
     p.box(bar.channel, colors.latched);
-    p.sink(bar.channel);
-    p.box(bar.thumb, colors.face);
-    if (!shown.available) {
-      p.ring(bar.thumb, colors.shadow, colors.shadow);
-    } else if (shown.pointed || tree.captured() == node.id) {
-      p.raise(bar.thumb);
+    auto engaged = shown.pointed || tree.captured() == node.id;
+    if (colors.flat) {
+      p.box(bar.thumb, !shown.available ? colors.grayText
+                       : engaged        ? colors.text
+                                        : colors.secondaryText);
     } else {
-      p.ring(bar.thumb, colors.shadow, colors.shadow);
+      p.sink(bar.channel);
+      p.box(bar.thumb, colors.face);
+      if (shown.available && engaged) {
+        p.raise(bar.thumb);
+      } else {
+        p.ring(bar.thumb, colors.shadow, colors.shadow);
+      }
     }
     if (shown.focused) {
       auto focus = track_.orientation == Orientation::Horizontal

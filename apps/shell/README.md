@@ -5,6 +5,10 @@ The top bar is one row: the shown workspace's name and the launcher's icon on th
 spacer, then the battery if there is one, the brightness icon if the display has a backlight the
 system sets, the volume icon once Audio answers, the Wi-Fi icon when a radio is present, and a
 local-time clock at the far right.
+It is dark and translucent, drawn with the HUD palette (`ui::hudColors`) as the launcher and
+notifications are, and so are the menus, sliders and tooltips it opens; the Rename and Wi-Fi
+dialogs keep the classic palette, since the compositor frames them as windows. See
+[HUD surfaces](../../library/ui/style.md#hud-surfaces).
 Nothing is positioned manually, which gives the icons hit testing; a row divides
 leftover width among zero-width children, and the spacer is the only one.
 
