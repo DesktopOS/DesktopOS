@@ -22,6 +22,12 @@ X86_64_SOURCES = [
     "x86_64/floatundixf.S",
 ]
 
+# Appended to GENERIC_SOURCES inside `if (NOT FUCHSIA)`, which holds here, rather than listed in the
+# block this reads. __clear_cache is what a program that writes code calls before running it.
+GENERIC_APPENDED_SOURCES = [
+    "clear_cache.c",
+]
+
 # Use generic builtins plus aarch64/fp_mode.c. Exclude OS-specific CPU discovery,
 # PAC emulation and SME routines, which this target does not use.
 AARCH64_SOURCES = [
@@ -33,11 +39,11 @@ AARCH64_SOURCES = [
 ARCHITECTURES = {
     "x86_64": (
         ["GENERIC_SOURCES", "GENERIC_TF_SOURCES", "x86_ARCH_SOURCES"],
-        X86_64_SOURCES,
+        GENERIC_APPENDED_SOURCES + X86_64_SOURCES,
     ),
     "aarch64": (
         ["GENERIC_SOURCES", "GENERIC_TF_SOURCES"],
-        AARCH64_SOURCES,
+        GENERIC_APPENDED_SOURCES + AARCH64_SOURCES,
     ),
 }
 

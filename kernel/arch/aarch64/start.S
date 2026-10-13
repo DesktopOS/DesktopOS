@@ -49,6 +49,13 @@
 .set SCTLR_C, (1 << 2)   // data cache enable
 .set SCTLR_SA, (1 << 3)  // stack alignment check
 .set SCTLR_I, (1 << 12)  // instruction cache enable
+.set SCTLR_UCT, (1 << 15) // CTR_EL0 readable at EL0
+.set SCTLR_UCI, (1 << 26) // cache maintenance by address allowed at EL0
+
+// User code that writes instructions, as a JIT does, reads the cache line sizes from CTR_EL0 and
+// cleans and invalidates by address (compiler-rt's __clear_cache). Both trap at EL0 unless enabled
+// here, and their reset values are architecturally unknown.
+.set SCTLR_SET, (SCTLR_M | SCTLR_C | SCTLR_SA | SCTLR_I | SCTLR_UCT | SCTLR_UCI)
 
 .set PTE_TABLE, 3        // valid + table/page descriptor
 .set INITIAL_STACK_SIZE, (0x600 * 8)
@@ -196,7 +203,7 @@ tablesReady:
     isb
 
     mrs x0, sctlr_el1
-    mov x1, #(SCTLR_M | SCTLR_C | SCTLR_SA | SCTLR_I)
+    ldr x1, =SCTLR_SET
     orr x0, x0, x1
     msr sctlr_el1, x0
     isb
