@@ -172,6 +172,25 @@ enum WindowRole {
   overlay @2;
 }
 
+# How a tiled window asks to open. A person can still move it anywhere else afterward.
+enum Presentation {
+  # In the tree, or where its application's last window was; see services/windows.md, Where windows
+  # go back to.
+  normal @0;
+
+  # Fullscreen, as if Super+Enter were pressed on it once it opened, so a person can still take it
+  # out and put it back. A request, not an order: where the application's last window in the
+  # workspace is remembered, it goes back to that placement, fullscreen or not, as a person left it.
+  fullscreen @1;
+
+  # Floating in the middle of the area below the panel, at half its width and height until its
+  # client sizes it with Window.setSize: for a window beside the application's own, such as its
+  # settings. Like a dialog, it is outside what the compositor remembers for the application, so
+  # nothing remembered or chosen for the application's other windows moves it, and where a person
+  # leaves it moves none of them. See services/windows.md, Floating windows.
+  floating @2;
+}
+
 # Where the compositor places a HUD surface; see Window.hud.
 enum HudPlacement {
   # Centered across the output, its top edge a fifth of the way down and never under the panel, so
@@ -227,13 +246,10 @@ interface Compositor {
   # their charge on (see pagesetCharge), so the program drawing them is the one a page limit or the
   # out-of-memory killer counts them against. Its dialogs and popups are charged to the same process.
   #
-  # `fullscreen` asks for a tiled window to open fullscreen, as if Super+Enter were pressed on it
-  # once it opened, so a person can still take it out and put it back. A request, not an order:
-  # where the application's last window in the workspace is remembered, it goes back to that
-  # placement, fullscreen or not, as a person left it. kInvalid for the panel or an overlay. See
-  # services/windows.md, Where windows go back to.
+  # `presentation` asks how a tiled window opens; see Presentation. kInvalid for the panel or an
+  # overlay asking for anything but normal.
   createWindow @0 (title :Text, role :WindowRole = tiled, payer :UInt32 $Rpc.handle(process),
-                   fullscreen :Bool = false)
+                   presentation :Presentation = normal)
       -> (window :UInt32 $Rpc.handle(channel));
 
   # Asks every window to close and returns how many were asked.

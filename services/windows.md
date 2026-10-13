@@ -528,7 +528,7 @@ Since fullscreen hides the caption buttons, Super+Enter restores the normal plac
 The panel, overlays and dialogs cannot enter fullscreen on their own.
 
 A program can ask for a window to open fullscreen with `Compositor.createWindow`'s
-`fullscreen` (`window::Presentation::kFullscreen` in the window library). It opens in its
+`presentation` (`window::Presentation::kFullscreen` in the window library). It opens in its
 normal place, as any other, and enters fullscreen as if Super+Enter had been pressed on it,
 so the same keys and actions take it out and put it back. The request gives way to what a
 person did: when the window goes back to where its application's last one closed (see
@@ -573,6 +573,17 @@ by dropping it, is remembered for its application: its next window opens floatin
 the middle at half the size until its client sizes it, or tiled. This holds in every
 workspace and whether or not the application has other windows open, and overrides
 where it would otherwise go back to.
+
+A program can ask for a window to open floating with `Compositor.createWindow`'s
+`presentation` (`window::Presentation::kFloating` in the window library), for a window
+that sits beside the application's own rather than among them, such as an application's
+settings window ([`FormWindow`](../user-include/ui/settings/window.h) asks for every one
+but the Settings window's). It floats in the middle at half the size until its client
+sizes it, whatever is remembered or chosen for its application, and is kept apart from
+the application as a dialog is: closing it remembers nothing for the application, and
+neither Super+F nor dropping it records a choice for the application's windows. A person
+can still put it in the tree. Only a tiled window can ask; the panel or an overlay
+asking is refused.
 
 `Window.setSize` asks for a content size while floating, which the compositor grants
 held inside the area and no smaller than a frame can be. A floating window takes it at
@@ -695,7 +706,8 @@ compositor connection the window was made on, which is its name in `/Desktop/App
 it with each connection (`Provider.connect` in
 [service_registry.capnp](loader/service_registry.capnp)), so a program cannot claim another's
 name or a name of its own choosing. Dialogs float over their parents and are not remembered,
-and the panel and overlays are placed as before.
+nor are windows that asked to float (see [Floating windows](#floating-windows)), and the
+panel and overlays are placed as before.
 
 Application names and paths use the filesystem's [ASCII case-insensitive matching](../user-include/filesystem/name.h)
 for placement memory, float choices and other windows already open. Non-ASCII bytes compare
@@ -752,8 +764,9 @@ another window opens, so the file holds what was on screen rather than the empty
 closing programs leave, and does not wait on a delay the stop might not allow. The host tests
 check saving and restoring through JSON; the suite's `keepWorkspaces` checks that the file is
 written under `/User` with a place for the suite named as the Loader names it, and
-`openFullscreen` that a request for fullscreen is granted with nothing remembered and gives way
-to a remembered place.
+`openPresented` that a request for fullscreen is granted with nothing remembered and gives way
+to a remembered place, and that a window that asked to float takes the size it asks for at
+once and leaves its application's place as it was.
 
 ## The desktop
 

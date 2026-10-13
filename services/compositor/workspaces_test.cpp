@@ -285,6 +285,35 @@ int main() {
           workspaces.open(6, "Editor", 5, middle) == Workspaces::Opened::kFloating);
   }
 
+  // A window that asks to float, such as an application's settings window, floats whatever is
+  // remembered or chosen for its application, and leaves both as they were.
+  {
+    Workspaces workspaces;
+    workspaces.resize(1000, 800);
+    auto &here = workspaces.shown();
+    Rectangle middle{250, 200, 500, 400};
+    workspaces.open(1, "Editor", 0, middle);
+    workspaces.open(2, "Terminal", 1, middle);
+    workspaces.floated(2, false);
+    workspaces.forget(2);
+    auto stack = here.remembered["Terminal"].stack;
+    check("a window asking to float floats though its application tiles",
+          workspaces.open(3, "Terminal", 1, middle, Workspaces::Request::kFloating) ==
+                  Workspaces::Opened::kFloating &&
+              here.floating.areaOf(3) == middle);
+    check("and belongs to no application", workspaces.applicationOf(3).empty());
+
+    workspaces.floated(3, true);
+    here.floating.add(3, {10, 20, 300, 200});
+    workspaces.forget(3);
+    check("closing it forgets nothing about its application",
+          here.remembered["Terminal"].stack == stack &&
+              here.remembered["Terminal"].area.width == 0);
+    check("nor does floating it make its application float",
+          workspaces.open(4, "Terminal", 1, middle) == Workspaces::Opened::kTiled &&
+              here.layout.stack(4) == stack);
+  }
+
   // Application names and paths match as filesystem names do, including while windows are open
   // and when saving the focused window's place.
   for (const auto &[name, variant] : std::vector<std::pair<std::string, std::string>>{
@@ -515,7 +544,7 @@ int main() {
     auto &here = workspaces.shown();
     Rectangle middle{250, 200, 500, 400};
     workspaces.open(1, "Editor", 0, middle);
-    workspaces.open(2, "Game", 1, middle, true);
+    workspaces.open(2, "Game", 1, middle, Workspaces::Request::kFullscreen);
     check("a requested fullscreen window opens fullscreen", here.fullScreen() == 2);
     check("in the tree, where it goes when it leaves", here.layout.holds(2));
     here.fullScreen(0);
@@ -523,16 +552,16 @@ int main() {
     here.fullScreen(2);
     workspaces.forget(2);
     check("closing it fullscreen remembers that", here.remembered.find("Game")->second.fullscreen);
-    workspaces.open(3, "Game", 1, middle, true);
+    workspaces.open(3, "Game", 1, middle, Workspaces::Request::kFullscreen);
     check("so the next goes back fullscreen", here.fullScreen() == 3);
 
     here.fullScreen(0);
     workspaces.forget(3);
     check("closing it after leaving remembers that too",
           !here.remembered.find("Game")->second.fullscreen);
-    workspaces.open(4, "Game", 1, middle, true);
+    workspaces.open(4, "Game", 1, middle, Workspaces::Request::kFullscreen);
     check("which outweighs the request", !here.fullScreen() && here.layout.holds(4));
-    workspaces.open(5, "Game", 1, middle, true);
+    workspaces.open(5, "Game", 1, middle, Workspaces::Request::kFullscreen);
     check("a second window, going back nowhere, has its request", here.fullScreen() == 5);
     workspaces.forget(5);
     workspaces.forget(4);
@@ -549,7 +578,7 @@ int main() {
     here.floating.add(7, floating);
     workspaces.floated(7, true);
     workspaces.forget(7);
-    workspaces.open(8, "Viewer", 1, middle, true);
+    workspaces.open(8, "Viewer", 1, middle, Workspaces::Request::kFullscreen);
     check("a remembered floating place outweighs the request",
           !here.fullScreen() && here.floating.areaOf(8) == floating);
     here.fullScreen(8);
@@ -579,7 +608,7 @@ int main() {
         ->set("fullscreen", desktop::settings::Value(1));
     check("a fullscreen that is not true or false is refused", !restored.restore(changed, why));
 
-    workspaces.open(10, "", 1, middle, true);
+    workspaces.open(10, "", 1, middle, Workspaces::Request::kFullscreen);
     check("a window with no application has its request", here.fullScreen() == 10);
   }
 
@@ -593,7 +622,7 @@ int main() {
 
     Workspaces later;
     later.resize(1000, 800);
-    later.open(7, "Game", 0, middle, true);
+    later.open(7, "Game", 0, middle, Workspaces::Request::kFullscreen);
     std::string why;
     check("restoring with a fullscreen window open succeeds", later.restore(saved, why));
     check("and it stays fullscreen", later.shown().fullScreen() == 7);

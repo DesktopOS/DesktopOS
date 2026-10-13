@@ -98,6 +98,19 @@ namespace {
 
   return ::WindowRole::TILED;
 }
+
+::Presentation presentationOf(Presentation presentation) {
+  switch (presentation) {
+  case Presentation::kFullscreen:
+    return ::Presentation::FULLSCREEN;
+  case Presentation::kFloating:
+    return ::Presentation::FLOATING;
+  case Presentation::kNormal:
+    break;
+  }
+
+  return ::Presentation::NORMAL;
+}
 } // namespace
 
 base::Async<bool> Window::open(const char *title, Role role, Presentation presentation) {
@@ -131,7 +144,7 @@ base::Async<bool> Window::open(const char *title, Role role, Presentation presen
     auto request = client.createWindowRequest();
     request.setTitle(title);
     request.setRole(roleOf(role));
-    request.setFullscreen(presentation == Presentation::kFullscreen);
+    request.setPresentation(presentationOf(presentation));
 
     // This program pays for its own buffers. The handle lets the compositor make it do so and
     // nothing else; kTransfer is only what sending it takes.

@@ -119,10 +119,17 @@ public:
   enum class Opened {
     // In the tree: a stack it went back to, or the one it was opened beside.
     kTiled,
-    // Floating at the area open() was given, since its application's windows float.
+    // Floating at the area open() was given, since its application's windows float or it asked to.
     kFloating,
     // Floating where its application's last window here was.
     kReturned,
+  };
+
+  // How a window asks to open, as Presentation in window.capnp.
+  enum class Request {
+    kNormal,
+    kFullscreen,
+    kFloating,
   };
 
   // Starts with one workspace, with the default name.
@@ -188,17 +195,22 @@ public:
   // when nothing is remembered, and one tiled only to a stack. Dialogs are not placed this way.
   //
   // The window enters fullscreen when it goes back to a place it was fullscreen in, or, when
-  // nothing remembered is used, when `fullscreen` asks for it; a remembered place that was not
-  // fullscreen overrides the request.
+  // nothing remembered is used, when it asks to; a remembered place that was not fullscreen
+  // overrides the request.
+  //
+  // A window that asks to float floats at `floating`, and is kept apart from its application as a
+  // dialog is: nothing remembered or chosen for the application moves it, and closing it, floating
+  // it or putting it in the tree records nothing for the application.
   Opened open(uint32_t window, std::string_view application, uint32_t beside,
-              const Rectangle &floating, bool fullscreen = false);
+              const Rectangle &floating, Request request = Request::kNormal);
 
   // Forgets a window wherever it is, remembering where it was for its application and whether it
   // was fullscreen. Returns what Layout::remove does.
   uint32_t forget(uint32_t window);
 
   // Records that a person floated a window or put it in the tree, so its application's next window
-  // opens the same way. Does nothing for a window opened without an application.
+  // opens the same way. Does nothing for a window opened without an application, or asking to
+  // float.
   void floated(uint32_t window, bool floats);
 
   // The application a window was opened for, or empty.

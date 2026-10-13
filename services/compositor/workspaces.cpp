@@ -247,7 +247,13 @@ bool Workspaces::send(uint32_t window, size_t position, uint32_t &successor) {
 }
 
 Workspaces::Opened Workspaces::open(uint32_t window, std::string_view application, uint32_t beside,
-                                    const Rectangle &floating, bool fullscreen) {
+                                    const Rectangle &floating, Request request) {
+  if (request == Request::kFloating) {
+    // Not recorded as the application's, so it counts for nothing remembered about it.
+    shown().floating.add(window, floating);
+    return Opened::kFloating;
+  }
+  auto fullscreen = request == Request::kFullscreen;
   auto opened = place(window, application, beside, floating, fullscreen);
   if (fullscreen) {
     shown().fullScreen(window);
@@ -578,7 +584,8 @@ bool Workspaces::restore(const settings::Value &saved, std::string &why) {
     } else {
       auto application =
           applications_.contains(window.window) ? applications_[window.window] : std::string();
-      open(window.window, application, shown().focus, middle, window.window == fullscreen);
+      open(window.window, application, shown().focus, middle,
+           window.window == fullscreen ? Request::kFullscreen : Request::kNormal);
     }
   }
   return true;

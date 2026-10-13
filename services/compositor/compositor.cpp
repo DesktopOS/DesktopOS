@@ -604,7 +604,7 @@ public:
   // overlay to its anchor owner, without making it modal. See Window.dialog and Window.popup.
   //
   // `payer` is the client process its buffers are charged to, which its dialogs and popups share.
-  // `fullscreen` asks for a tiled window to open fullscreen, which Workspaces::open may override.
+  // `presentation` is how a tiled window asks to open, which Workspaces::open decides.
   // A HUD surface's placement and requested content size, in logical units; see Window.hud.
   struct Hud {
     desktop::compositor::HudPlace place = desktop::compositor::HudPlace::kLauncher;
@@ -617,8 +617,8 @@ public:
   desktop::ChannelHandle createWindow(std::string title, ::WindowRole role, std::string application,
                                       Payer payer, uint32_t parent = 0, uint32_t popupOwner = 0,
                                       Rectangle popup = {}, bool tooltip = false,
-                                      bool fullscreen = false, const Hud *hud = nullptr,
-                                      bool menu = false);
+                                      ::Presentation presentation = ::Presentation::NORMAL,
+                                      const Hud *hud = nullptr, bool menu = false);
 
   desktop::ChannelHandle openPopup(uint32_t owner, std::string application, Payer payer, int32_t &x,
                                    int32_t &y, uint32_t aw, uint32_t ah, uint32_t &width,
@@ -1346,7 +1346,8 @@ Screen::~Screen() = default;
 desktop::ChannelHandle Screen::createWindow(std::string title, ::WindowRole role,
                                             std::string application, Payer payer, uint32_t parent,
                                             uint32_t popupOwner, Rectangle popup, bool tooltip,
-                                            bool fullscreen, const Hud *hud, bool menu) {
+                                            ::Presentation presentation, const Hud *hud,
+                                            bool menu) {
   auto panel = role == ::WindowRole::PANEL;
   auto overlay = role == ::WindowRole::OVERLAY;
 
@@ -1495,14 +1496,19 @@ desktop::ChannelHandle Screen::createWindow(std::string title, ::WindowRole role
         identifier,
         (popupOwner || hud) ? popup : Rectangle{0, 0, kOverlayStartExtent, kOverlayStartExtent}});
   } else {
-    // Where its application's last window was, or a tab of the stack being typed at, so opening a
-    // window moves nothing else. Always in the workspace shown, which is where it is being typed.
+    // Where its application's last window was, or a tab of the stack being typed at, or floating
+    // in the middle when it asks to, so opening a window moves nothing else. Always in the
+    // workspace shown, which is where it is being typed.
     auto width = layout().width();
     auto height = layout().height();
     using desktop::compositor::Frame;
     Rectangle middle{width / 4, height / 4, std::max(width / 2, Frame::kMinimumWidth),
                      std::max(height / 2, Frame::kMinimumHeight)};
-    auto opened = workspaces_.open(identifier, application, seat_.focus(), middle, fullscreen);
+    using Request = desktop::compositor::Workspaces::Request;
+    auto request = presentation == ::Presentation::FULLSCREEN ? Request::kFullscreen
+                   : presentation == ::Presentation::FLOATING ? Request::kFloating
+                                                              : Request::kNormal;
+    auto opened = workspaces_.open(identifier, application, seat_.focus(), middle, request);
     windows_.back().returned = opened == desktop::compositor::Workspaces::Opened::kReturned;
     if (workspaces_.shown().fullScreen() == identifier) {
       // As the fullscreen command does: no closing image, workspace slide or drop hint may cover
@@ -1589,7 +1595,7 @@ desktop::ChannelHandle Screen::openHud(std::string application, Payer payer, uin
   auto area = hudArea(hud);
   error = desktop::SystemCallError::kNoMemory;
   auto channel = createWindow({}, ::WindowRole::OVERLAY, std::move(application), std::move(payer),
-                              0, 0, area, !interactive, false, &hud);
+                              0, 0, area, !interactive, ::Presentation::NORMAL, &hud);
   if (channel.isValid()) {
     x = static_cast<int32_t>(area.x);
     y = static_cast<int32_t>(area.y);
@@ -1645,7 +1651,7 @@ desktop::ChannelHandle Screen::openMenu(uint32_t owner, std::string application,
   }
   error = desktop::SystemCallError::kNoMemory;
   auto channel = createWindow({}, ::WindowRole::OVERLAY, std::move(application), std::move(payer),
-                              0, owner, area, false, false, nullptr, true);
+                              0, owner, area, false, ::Presentation::NORMAL, nullptr, true);
   if (channel.isValid()) {
     // The size asked for, which arrangements place again, rather than what this output held it to.
     auto &made = windows_.back();
@@ -3769,17 +3775,20 @@ public:
       co_return;
     }
 
-    // Only a tiled window can be fullscreen: the panel and overlays have no normal placement to
-    // go back to.
+    // Only a tiled window can ask to be fullscreen or float: the panel and overlays are outside
+    // the tree, with no normal placement to go back to.
     auto role = context.params().getRole();
-    auto fullscreen = context.params().getFullscreen();
-    if (fullscreen && role != ::WindowRole::TILED) {
+    auto presentation = context.params().getPresentation();
+    auto known = presentation == ::Presentation::NORMAL ||
+                 presentation == ::Presentation::FULLSCREEN ||
+                 presentation == ::Presentation::FLOATING;
+    if (!known || (presentation != ::Presentation::NORMAL && role != ::WindowRole::TILED)) {
       context.fail(desktop::SystemCallError::kInvalid);
       co_return;
     }
 
     auto window = screen_.createWindow(context.params().getTitle().cStr(), role, application_,
-                                       std::move(payer), 0, 0, {}, false, fullscreen);
+                                       std::move(payer), 0, 0, {}, false, presentation);
     if (!window.isValid()) {
       context.fail(desktop::SystemCallError::kNoMemory);
       co_return;

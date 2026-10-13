@@ -29,7 +29,7 @@ kept in `/User/Settings/Apps/Terminal.json`.
 | `wheelRows` | Rows one wheel notch scrolls, three by default. |
 
 **Settings** in the Terminal's [menu](#menu), or Super+,, shows them in a window of their own,
-the form the Settings window uses over this one domain; the schemes are a map there, to choose,
+floating, the form the Settings window uses over this one domain; the schemes are a map there, to choose,
 add and remove. The window is a program of its own, `Terminal --settings`, which the Terminal
 launches through the Loader, so it stays open when the Terminal that opened it closes. While the
 one a Terminal opened is still open, asking that Terminal again opens no other; another Terminal

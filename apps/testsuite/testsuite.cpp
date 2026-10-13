@@ -14008,11 +14008,12 @@ static int keepWorkspaces() {
 
 // A window can ask to open fullscreen, and where its application's last window was left outweighs
 // the request. The suite cannot press Super+Enter, so fullscreen is told by size: the whole
-// display, where a tiled window has a caption. The workspace shown is reset before and after, so
-// neither an earlier run nor this one leaves a place for the suite. See services/windows.md, Where
-// windows go back to.
-static int openFullscreen() {
-  debugf("Opening a window fullscreen:\n");
+// display, where a tiled window has a caption. A window can also ask to float, told by its taking
+// the size it asks for at once, which a tiled one only keeps, and it leaves where the application
+// goes back to as it was. The workspace shown is reset before and after, so neither an earlier run
+// nor this one leaves a place for the suite. See services/windows.md, Where windows go back to.
+static int openPresented() {
+  debugf("Opening a window fullscreen or floating:\n");
   desktop::base::Executor executor;
   if (!executor.valid()) {
     return 1;
@@ -14084,18 +14085,20 @@ static int openFullscreen() {
 
   reset();
 
-  // Only a tiled window has a place to come back to from fullscreen.
+  // Only a tiled window has a place in the tree to come back to or float out of.
   executor.spawn([](desktop::base::Executor &executor, desktop::rpc::Compositor::Client &compositor,
                     auto &fail) -> desktop::base::Task {
-    auto request = compositor.createWindowRequest();
-    request.setTitle("Fullscreen overlay");
-    request.setRole(::WindowRole::OVERLAY);
-    request.setFullscreen(true);
-    request.handles.payer =
-        desktop::base::ProcessRef(desktop::kCurrentProcess)
-            .duplicate(desktop::ProcessRights::kCharge | desktop::ProcessRights::kTransfer);
-    if ((co_await request.send()).status() != desktop::SystemCallError::kInvalid) {
-      fail("a fullscreen overlay was not refused with kInvalid.");
+    for (auto presentation : {::Presentation::FULLSCREEN, ::Presentation::FLOATING}) {
+      auto request = compositor.createWindowRequest();
+      request.setTitle("Presented overlay");
+      request.setRole(::WindowRole::OVERLAY);
+      request.setPresentation(presentation);
+      request.handles.payer =
+          desktop::base::ProcessRef(desktop::kCurrentProcess)
+              .duplicate(desktop::ProcessRights::kCharge | desktop::ProcessRights::kTransfer);
+      if ((co_await request.send()).status() != desktop::SystemCallError::kInvalid) {
+        fail("an overlay asking to be fullscreen or float was not refused with kInvalid.");
+      }
     }
     executor.stop();
   }(executor, compositor, fail));
@@ -14115,6 +14118,32 @@ static int openFullscreen() {
   auto returned = openAndClose("Returns fullscreen", Presentation::kNormal);
   if (returned.width != requested.width || returned.height != requested.height) {
     fail("a window did not go back fullscreen after one closed fullscreen.");
+  }
+
+  // A window that asked to float takes the size it asks for at once, and closing it leaves the
+  // suite going back to its tiled place.
+  reset();
+  tiled = openAndClose("Tiled", Presentation::kNormal);
+  {
+    desktop::window::Window window(executor);
+    executor.spawn([](desktop::base::Executor &executor, desktop::window::Window &window,
+                      auto &fail) -> desktop::base::Task {
+      if (!co_await window.open("Floats", desktop::window::Role::kTiled, Presentation::kFloating)) {
+        fail("a window asking to float did not open.");
+      } else if (!co_await window.setSize(400, 300) || !co_await window.reconfigured() ||
+                 window.configuration().width != 400 || window.configuration().height != 300) {
+        fail("a window asking to float did not take the size it asked for.");
+      }
+      executor.stop();
+    }(executor, window, fail));
+    executor.run();
+    window.stop();
+    executor.drain();
+    window.close();
+  }
+  auto back = openAndClose("Returns tiled", Presentation::kNormal);
+  if (back.width != tiled.width || back.height != tiled.height) {
+    fail("a window that floated as it asked changed where its application goes back to.");
   }
 
   reset();
@@ -23995,7 +24024,7 @@ int main(int argc, char *argv[], char *[]) {
     return result;
   }
 
-  if (auto result = runTest("openFullscreen", openFullscreen)) {
+  if (auto result = runTest("openPresented", openPresented)) {
     return result;
   }
 

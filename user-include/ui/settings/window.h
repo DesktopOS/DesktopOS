@@ -33,6 +33,9 @@ public:
     std::string name = "Settings";
     // Presents one frame, applies the form and stops, for a test that the window works at all.
     bool smoke = false;
+    // How the window opens: an application's settings window floats beside the application's own
+    // windows, and the Settings window asks for kNormal.
+    window::Presentation presentation = window::Presentation::kFloating;
   };
 
   FormWindow(base::Executor &executor, Registry registry, Options options)
@@ -57,8 +60,10 @@ public:
 
   base::Task start(base::Channel channel = {}) {
     Work held(*this);
-    auto opened = channel.valid() ? co_await host.window().attach(std::move(channel))
-                                  : co_await host.window().open(options_.name.c_str());
+    auto opened = channel.valid()
+                      ? co_await host.window().attach(std::move(channel))
+                      : co_await host.window().open(options_.name.c_str(), window::Role::kTiled,
+                                                    options_.presentation);
     if (!running_) {
       co_return;
     }

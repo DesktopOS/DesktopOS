@@ -45,11 +45,12 @@ enum class HudPlacement : uint8_t {
   kNotification,
 };
 
-// How a tiled window asks to open: in its place in the layout, or fullscreen. See
-// Compositor.createWindow in services/compositor/window.capnp.
+// How a tiled window asks to open: in its place in the layout, fullscreen, or floating. See
+// Presentation in services/compositor/window.capnp.
 enum class Presentation : uint8_t {
   kNormal,
   kFullscreen,
+  kFloating,
 };
 
 // Keyboard and pointer events delivered to a window. Matches services/compositor/window.capnp,
@@ -220,7 +221,8 @@ public:
   //
   // kFullscreen asks for a tiled window to open fullscreen. The person can take it out and put it
   // back with Super+Enter, and where they left its application's last window outweighs the request.
-  // False for a panel or overlay asking for it.
+  // kFloating opens it floating in the middle, apart from what is remembered for its application's
+  // other windows. False for a panel or overlay asking for either.
   base::Async<bool> open(const char *title, Role role = Role::kTiled,
                          Presentation presentation = Presentation::kNormal);
 
