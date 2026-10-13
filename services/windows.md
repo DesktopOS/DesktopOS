@@ -731,7 +731,7 @@ build machine.
 `WorkspaceFile` ([workspace-file.h](compositor/workspace-file.h)) keeps every workspace's
 name and tree of stacks, with their dividers, where each application goes back to in it and
 whether fullscreen, which
-is shown, and the float choices in `/User/Settings/Workspaces.json`. It is JSON rewritten whole
+is shown, and the float choices in `/User/State/Compositor/Workspaces.json`. It is JSON rewritten whole
 under a temporary name and renamed over the old one, a second after the arrangement last
 changed, and only when it would differ. A window still open counts as closed where it is: of
 several of one application's, the one last focused in its workspace, or else the first in

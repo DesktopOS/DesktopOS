@@ -78,7 +78,7 @@ public:
 
   static std::string typeName(Type type);
 
-  friend bool operator==(const Value &left, const Value &right) noexcept;
+  Export friend bool operator==(const Value &left, const Value &right) noexcept;
   friend bool operator!=(const Value &left, const Value &right) noexcept {
     return !(left == right);
   }

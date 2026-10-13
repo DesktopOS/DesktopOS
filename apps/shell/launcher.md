@@ -45,7 +45,7 @@ Matching ignores case. A row's score is its best tier, best first:
 Within a tier, rows are ordered by usage history, then applications before other rows, then
 alphabetically. History is kept per row identity (below) as a count and last-used time, which
 counts half as much for each 30 days since, and records choices made in the launcher only, commands
-run with **Run** included. It is kept in `/User/Settings/Launcher.json`, at most 256 rows, and
+run with **Run** included. It is kept in `/User/State/Shell/Launcher.json`, at most 256 rows, and
 nothing is written there until the file has been read. Browsing a menu without typing uses the
 menu's own order, so history never reorders a menu.
 

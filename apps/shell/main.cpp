@@ -15,7 +15,6 @@
 #include <dirent.h>
 #include <drawing/icons.h>
 #include <drawing/skia.h>
-#include <fcntl.h>
 #include <keyboard.capnp.h>
 #include <loader.rpc.h>
 #include <map>
@@ -24,11 +23,10 @@
 #include <power.capnp.h>
 #include <power.rpc.h>
 #include <service_registry.rpc.h>
-#include <settings/json.h>
+#include <settings/state.h>
 #include <string>
 #include <sys/stat.h>
 #include <ui/host.h>
-#include <unistd.h>
 #include <utility>
 #include <vector>
 #include <window.rpc.h>
@@ -1250,9 +1248,9 @@ private:
     }
   }
 
-  // History is kept with the person's other settings, on the user volume, which may attach after
-  // the shell starts; until it has been read, nothing is written over it.
-  static constexpr const char *kHistoryFile = "/User/Settings/Launcher.json";
+  // History is kept in the shell's state on the user volume, which may attach after the shell
+  // starts; until it has been read, nothing is written over it.
+  static std::string historyFile() { return settings::state::file("Shell", "Launcher.json"); }
 
   void loadHistory() {
     if (historyRead_) {
@@ -1263,27 +1261,20 @@ private:
       return;
     }
     historyRead_ = true;
-    std::string text;
-    const int descriptor = ::open(kHistoryFile, O_RDONLY);
-    if (descriptor < 0) {
-      return;
-    }
-    char buffer[4096];
-    for (;;) {
-      auto count = ::read(descriptor, buffer, sizeof(buffer));
-      if (count <= 0) {
-        break;
-      }
-      text.append(buffer, static_cast<size_t>(count));
-    }
-    ::close(descriptor);
-
     settings::Value value;
     settings::Diagnostic error;
-    const settings::Value *uses = nullptr;
-    if (!settings::parseJson(text, value, error) || !(uses = value.find("uses")) ||
-        !uses->isObject()) {
-      base::logWarning("%s is not the launcher's history; it is started again.", kHistoryFile);
+    bool missing = false;
+    if (!settings::state::read(historyFile(), value, missing, error)) {
+      if (!missing) {
+        base::logWarning("The launcher's history could not be read (%s); it is started again.",
+                         error.format().c_str());
+      }
+      return;
+    }
+    const auto *uses = value.find("uses");
+    if (!uses || !uses->isObject()) {
+      base::logWarning("%s is not the launcher's history; it is started again.",
+                       historyFile().c_str());
       return;
     }
     std::map<std::string, launcher::History::Use> restored;
@@ -1307,25 +1298,12 @@ private:
                                       {"count", settings::Value(static_cast<int64_t>(use.count))},
                                       {"last", settings::Value(use.last)}}));
     }
-    std::string text;
     settings::Diagnostic error;
-    if (!settings::formatJson(
+    if (!settings::state::write(
+            historyFile(),
             settings::Value(settings::Value::Object{{"uses", settings::Value(std::move(uses))}}),
-            text, error)) {
-      return;
-    }
-    ::mkdir("/User/Settings", 0700);
-    auto temporary = std::string(kHistoryFile) + ".new";
-    const int descriptor = ::open(temporary.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0600);
-    if (descriptor < 0) {
-      return;
-    }
-    auto written = ::write(descriptor, text.data(), text.size());
-    ::close(descriptor);
-    if (written != static_cast<ssize_t>(text.size()) ||
-        ::rename(temporary.c_str(), kHistoryFile) != 0) {
-      base::logWarning("Could not keep the launcher's history in %s.", kHistoryFile);
-      ::unlink(temporary.c_str());
+            error)) {
+      base::logWarning("Could not keep the launcher's history: %s.", error.format().c_str());
     }
   }
 

@@ -13679,7 +13679,7 @@ static int useWorkspaces() {
 // this window made. Leaves the name as it found it. See services/windows.md, Keeping workspaces.
 static int keepWorkspaces() {
   debugf("Keeping workspaces:\n");
-  constexpr const char *kFile = "/User/Settings/Workspaces.json";
+  constexpr const char *kFile = "/User/State/Compositor/Workspaces.json";
   constexpr const char *kApplication = "TestSuite";
   desktop::base::Executor executor;
   if (!executor.valid()) {

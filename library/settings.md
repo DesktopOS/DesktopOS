@@ -233,10 +233,25 @@ The GUI is generated from the schemas rather than written out: a schema property
 put a control in the window. [apps/settings/README.md](../apps/settings/README.md) says which schema
 shape produces which control, and which `x-ui-` annotations it reads.
 
+## Program state
+
+What a program remembers for itself -- the launcher's history, how the workspaces were arranged --
+is state, not a setting: no person chooses it, so no schema describes it, the Settings window does
+not show it, and nothing merges it with a system layer. Each program keeps it in a directory of its
+own, named for the program:
+
+```
+/User/State/Shell/Launcher.json
+/User/State/Compositor/Workspaces.json
+```
+
+[`settings/state.h`](../user-include/settings/state.h) names a program's file and reads and writes
+it as JSON, replacing the file in one request the way a settings file is saved and making the
+directory on the first write. A program on the user volume that wants a setting rather than state
+declares a domain for it; see [Domains](#domains).
+
 ## Other JSON
 
 Manifests are JSON too, under `/Desktop/Manifests` and as a bundle's `Manifest.json`, but are read
 by the Loader's parser ([services/loader/manifest.cpp](../services/loader/manifest.cpp)) rather
-than through this library. Files a program keeps that are not settings, such
-as `Workspaces.json`, use [`parseJson` and `formatJson`](../user-include/settings/json.h) for the
-same value model without a schema.
+than through this library.

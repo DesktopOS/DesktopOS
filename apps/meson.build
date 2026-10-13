@@ -833,6 +833,7 @@ ui_test = executable(
     '../library/ui/text.cpp',
     '../library/settings/value.cpp',
     '../library/settings/path.cpp',
+    '../library/settings/files.cpp',
     '../library/settings/settings.cpp',
     '../library/settings/json.cpp',
     '../library/settings/registry.cpp',

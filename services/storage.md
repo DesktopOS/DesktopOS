@@ -405,7 +405,8 @@ Only the chosen copy is mounted at boot, so only its seal is verified then.
 The **user volume** holds everything that belongs to the person rather than the
 sealed system. `/User` links to its mount point under `/Volumes`, and `/Home`
 links to `/User/Home`, a directory the VFS creates if absent. User settings are
-under `/User/Settings` (see [library/settings.md](../library/settings.md)), and
+under `/User/Settings` and what programs remember for themselves under `/User/State` (see
+[library/settings.md](../library/settings.md#program-state)), and
 fonts in `/User/Fonts` replace or add to the system's (see
 [library/font/README.md](../library/font/README.md#where-fonts-are-found)), as
 application bundles in `/User/Apps` do (see

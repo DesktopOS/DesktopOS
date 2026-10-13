@@ -1,15 +1,12 @@
 #include <settings/store.h>
 
+#include "files.h"
+
 #include <algorithm>
-#include <cerrno>
 #include <cmath>
-#include <cstring>
-#include <fcntl.h>
 #include <functional>
 #include <limits>
-#include <sys/stat.h>
 #include <tuple>
-#include <unistd.h>
 #include <utility>
 
 #include <settings/json.h>
@@ -388,105 +385,6 @@ bool checkRemovals(const Value *schema, const Value &value, const std::string &p
     if (!checkRemovals(schema ? memberSchema(*schema, name) : nullptr, member, memberPath, error)) {
       return false;
     }
-  }
-  return true;
-}
-
-bool readTextFile(const std::string &path, std::string &text, bool &missing, Diagnostic &error) {
-  missing = false;
-  text.clear();
-  if (path.empty()) {
-    missing = true;
-    return true;
-  }
-  const int descriptor = ::open(path.c_str(), O_RDONLY);
-  if (descriptor < 0) {
-    if (errno == ENOENT) {
-      missing = true;
-      return true;
-    }
-    error = {path, std::string("could not open settings file: ") + std::strerror(errno)};
-    return false;
-  }
-
-  char buffer[4096];
-  while (true) {
-    const auto count = ::read(descriptor, buffer, sizeof(buffer));
-    if (count == 0) {
-      break;
-    }
-    if (count < 0) {
-      if (errno == EINTR) {
-        continue;
-      }
-      error = {path, std::string("could not read settings file: ") + std::strerror(errno)};
-      ::close(descriptor);
-      return false;
-    }
-    text.append(buffer, static_cast<size_t>(count));
-  }
-  if (::close(descriptor) != 0) {
-    error = {path, std::string("could not close settings file: ") + std::strerror(errno)};
-    return false;
-  }
-  return true;
-}
-
-// Creates the directories in a file's path, like `mkdir -p`. Nothing else creates the user layer's
-// interior directories, so the first save of a domain does. An existing directory is fine; any
-// other failure is left for the open below to report, so one failure yields one diagnostic.
-void ensureDirectories(const std::string &path) {
-  for (size_t position = path.find('/', 1); position != std::string::npos;
-       position = path.find('/', position + 1)) {
-    ::mkdir(path.substr(0, position).c_str(), 0700);
-  }
-}
-
-bool writeTextFile(const std::string &path, std::string_view text, Diagnostic &error) {
-  if (path.empty()) {
-    error = {"", "no user settings path was configured"};
-    return false;
-  }
-  ensureDirectories(path);
-
-  // The temporary file is named for this process so two writers never share one. It is removed
-  // before being created because a process that died between creating and renaming it leaves the
-  // file behind, and a later process given the same ID would otherwise never be able to save.
-  // O_EXCL still prevents clobbering a live writer.
-  const auto temporary = path + ".tmp." + std::to_string(static_cast<long long>(::getpid()));
-  ::unlink(temporary.c_str());
-  const int descriptor = ::open(temporary.c_str(), O_WRONLY | O_CREAT | O_EXCL, 0600);
-  if (descriptor < 0) {
-    error = {path,
-             std::string("could not create temporary settings file: ") + std::strerror(errno)};
-    return false;
-  }
-
-  size_t written = 0;
-  while (written < text.size()) {
-    const auto count = ::write(descriptor, text.data() + written, text.size() - written);
-    if (count <= 0) {
-      if (count < 0 && errno == EINTR) {
-        continue;
-      }
-      error = {path, std::string("could not write settings file: ") + std::strerror(errno)};
-      ::close(descriptor);
-      ::unlink(temporary.c_str());
-      return false;
-    }
-    written += static_cast<size_t>(count);
-  }
-  const bool synced = ::fsync(descriptor) == 0;
-  const bool closed = ::close(descriptor) == 0;
-  if (!synced || !closed) {
-    error = {path, std::string("could not commit settings file: ") + std::strerror(errno)};
-    ::unlink(temporary.c_str());
-    return false;
-  }
-  if (::rename(temporary.c_str(), path.c_str()) != 0) {
-    error = {path, std::string("could not replace settings file: ") + std::strerror(errno)};
-    ::unlink(temporary.c_str());
-    return false;
   }
   return true;
 }
@@ -892,8 +790,8 @@ bool Store::load(const SettingsPaths &paths, Diagnostic &error) {
   impl_->paths = paths;
   std::string systemText, userText;
   bool missing = false;
-  return readTextFile(paths.system, systemText, missing, error) &&
-         readTextFile(paths.user, userText, missing, error) &&
+  return files::read(paths.system, systemText, missing, error) &&
+         files::read(paths.user, userText, missing, error) &&
          impl_->replaceText(systemText, userText, paths.system, paths.user, error);
 }
 
@@ -922,7 +820,7 @@ bool Store::save(Diagnostic &error) const {
   if (!formatJson(impl_->user, text, error)) {
     return false;
   }
-  return writeTextFile(impl_->paths.user, text, error);
+  return files::write(impl_->paths.user, text, error);
 }
 
 const Value *Store::get(std::string_view path) const noexcept {

@@ -12,19 +12,20 @@
 #include <base/timer.h>
 #include <functional>
 #include <memory>
-#include <settings/value.h>
+#include <optional>
+#include <settings/state.h>
 #include <string>
 
 namespace desktop::compositor {
 
-// Keeps the workspaces in a file under /User: read once /User is there, and rewritten whole a
-// second after the arrangement last changed. Nothing is written before the file has been read, so
-// a compositor that starts before the user volume attaches cannot replace a saved arrangement with
-// its empty one. See services/windows.md, Keeping workspaces.
+// Keeps the workspaces in the compositor's state on the user volume: read once /User is there, and
+// rewritten whole a second after the arrangement last changed. Nothing is written before the file
+// has been read, so a compositor that starts before the user volume attaches cannot replace a saved
+// arrangement with its empty one. See services/windows.md, Keeping workspaces.
 class WorkspaceFile {
 public:
   // Where the file is.
-  static constexpr const char *kPath = "/User/Settings/Workspaces.json";
+  static std::string path() { return settings::state::file("Compositor", "Workspaces.json"); }
 
   using Save = std::function<settings::Value()>;
   using Restore = std::function<void(const settings::Value &)>;
@@ -63,7 +64,7 @@ private:
   bool held_ = false;
 
   // What was last read or written, so a change that comes back to it writes nothing.
-  std::string written_;
+  std::optional<settings::Value> written_;
 
   // Follows /User until it appears. Declared last so it is destroyed first, while the rest is
   // still there for a callback in progress.

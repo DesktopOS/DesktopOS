@@ -1,6 +1,7 @@
 #include <settings/json.h>
 #include <settings/path.h>
 #include <settings/registry.h>
+#include <settings/state.h>
 #include <settings/store.h>
 
 #include <algorithm>
@@ -258,6 +259,35 @@ void pathTests() {
         "a subscriber to an array did not hear its elements change");
 }
 
+// A program's state: its file is named for it under /User/State, a write makes the directory and
+// reads back, and an absent file is reported as missing rather than as an error.
+void stateTests() {
+  using desktop::settings::Diagnostic;
+  using desktop::settings::Value;
+  namespace state = desktop::settings::state;
+
+  check(state::file("Shell", "Launcher.json") == "/User/State/Shell/Launcher.json",
+        "a state file was not named for its program");
+  char root[128];
+  std::snprintf(root, sizeof(root), "/tmp/desktopos-state-test-%ld", static_cast<long>(::getpid()));
+  const std::string file = std::string(root) + "/Program/Saved.json";
+  Value read;
+  Diagnostic error;
+  bool missing = false;
+  check(!state::read(file, read, missing, error) && missing,
+        "an absent state file was not missing");
+  const Value saved(Value::Object{{"count", Value(3)}, {"names", Value(Value::Array{Value("a")})}});
+  check(state::write(file, saved, error), "a state file was not written");
+  check(state::read(file, read, missing, error) && !missing && read == saved,
+        "a state file did not read back");
+  check(writeSeed(file.c_str(), "{"), "could not break the state file");
+  check(!state::read(file, read, missing, error) && !missing && error.source == file,
+        "a state file that is not JSON was not reported");
+  ::unlink(file.c_str());
+  ::rmdir((std::string(root) + "/Program").c_str());
+  ::rmdir(root);
+}
+
 // A schema file from the source tree: it parses, and its defaults satisfy it.
 void schemaFileTests(const char *path) {
   using desktop::settings::Diagnostic;
@@ -509,6 +539,7 @@ int main(int argc, char **argv) {
   formatTests();
   layerTests();
   pathTests();
+  stateTests();
   for (int index = 1; index < argc; ++index) {
     schemaFileTests(argv[index]);
   }
