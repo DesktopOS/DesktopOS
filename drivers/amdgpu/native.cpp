@@ -810,8 +810,12 @@ void NativeContext::release(uint32_t resourceId) {
 
   // amdgpu_gem_object_close: the mappings go now, their entries once the submissions so far have
   // completed, and the memory then too.
-  for (auto range : context_->unmapAll(*object->buffer, object->resourceId)) {
+  auto ranges = context_->unmapAll(*object->buffer, object->resourceId);
+  for (auto range : ranges) {
     remember(Change::kReleased, object->resourceId, range.address, range.size);
+  }
+  if (!ranges.empty()) {
+    (void)context_->flush();
   }
   std::array<uint32_t, kTimelines> issued{};
   for (uint32_t timeline = 1; timeline < kTimelines; ++timeline) {

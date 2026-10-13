@@ -182,7 +182,7 @@ bool Context::completed(const std::array<uint32_t, DESKTOP_GPU_MAX_TIMELINES> &i
   return true;
 }
 
-void Context::retire(const Mapping &mapping) {
+void Context::retire(Mapping mapping) {
   std::erase_if(mappings_, [&](const Mapping &other) {
     return (other.address == mapping.address) && (other.buffer == mapping.buffer) &&
            (other.owner == mapping.owner);

@@ -233,8 +233,9 @@ private:
 
   // Whether every submission in `issued` has completed.
   bool completed(const std::array<uint32_t, DESKTOP_GPU_MAX_TIMELINES> &issued) const;
-  // Moves a mapping to unmapped_, or clears it at once if nothing is in flight.
-  void retire(const Mapping &mapping);
+  // Moves a mapping to unmapped_, or clears it at once if nothing is in flight. A copy, since it
+  // erases the mapping from mappings_.
+  void retire(Mapping mapping);
   // Forgets unmapped ranges within `size` bytes from `address`, whose entries a mapping replaces.
   void reuse(uint64_t address, uint64_t size);
 
