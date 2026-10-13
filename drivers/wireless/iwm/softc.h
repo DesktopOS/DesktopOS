@@ -47,7 +47,5 @@ int iwm_nic_lock(struct iwm_softc *);
 void iwm_nic_unlock(struct iwm_softc *);
 uint32_t iwm_read_prph(struct iwm_softc *, uint32_t);
 void iwm_nic_error(struct iwm_softc *);
-void iwm_protect_session(struct iwm_softc *, struct iwm_node *, uint32_t, uint32_t);
-void iwm_unprotect_session(struct iwm_softc *, struct iwm_node *);
 
 #endif

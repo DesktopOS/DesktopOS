@@ -9,8 +9,8 @@
 #include "../bsd/host.h"
 #include "../dma.h"
 #include "../radio.h"
+#include "beacon.h"
 #include "killswitch.h"
-#include "session.h"
 #include "timeouts.h"
 
 #include <algorithm>
@@ -310,7 +310,7 @@ public:
     bsd_wlan_set_signal_floor(interface, kSignalFloor);
     kept->interrupts->attached(kept->softc, interface);
     iwm_watch_timeouts(kept->softc);
-    iwm_protect_association(kept->softc);
+    iwm_carry_beacon_timing(kept->softc);
     bsd_host_unlock();
     auto &mac = kept->radio->address;
     if (std::all_of(std::begin(mac), std::end(mac), [](uint8_t byte) { return byte == 0; })) {

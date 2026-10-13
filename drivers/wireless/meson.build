@@ -226,7 +226,7 @@ program_archives += {
     ),
     static_library(
       'iwm-softc',
-      files('iwm/killswitch.c', 'iwm/session.c', 'iwm/timeouts.c'),
+      files('iwm/killswitch.c', 'iwm/beacon.c', 'iwm/timeouts.c'),
       # if_iwmreg.h defines static functions only if_iwm.c calls.
       c_args: user_program_flags + user_visibility_flags + openbsd_flags + first_party_warning_flags + [
         '-Wno-unused-function',

@@ -2,7 +2,7 @@
  *   Desktop Operating System
  *   Copyright (C) Andrew Harper
  *
- *   Keeping iwm's firmware on channel once associated
+ *   Giving iwm the access point's beacon timing before it associates
  *   Desktop Drivers
  **********************************************************/
 #pragma once
@@ -13,9 +13,9 @@ extern "C" {
 
 struct device;
 
-// Has the iwm softc `self` hold its firmware on the access point's channel for a while after each
-// association, until it has followed the access point's beacons. Needs the kernel lock.
-void iwm_protect_association(struct device *self);
+// Has the iwm softc `self` start each association knowing the access point's DTIM period, from
+// the last beacon heard, or else assuming one. Needs the kernel lock.
+void iwm_carry_beacon_timing(struct device *self);
 
 #ifdef __cplusplus
 }
