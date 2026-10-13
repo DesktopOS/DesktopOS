@@ -29,6 +29,7 @@ constexpr uint16_t kLeft = 62;
 constexpr uint16_t kPageDown = 69;
 constexpr uint16_t kEnter = 42;
 constexpr uint16_t kEscape = 59;
+constexpr uint16_t kSpace = 43;
 
 constexpr uint8_t kRelease = 0;
 constexpr uint8_t kPress = 1;
@@ -66,6 +67,7 @@ Shortcuts make() {
   shortcuts.bind(kLeft, Modifier::kShift | Modifier::kControl, Command::kCarryToPreviousWorkspace);
   shortcuts.bind(kTwo, Modifier::kNone, Command::kShowWorkspace, 1);
   shortcuts.bind(kEscape, Modifier::kNone, Command::kReleaseCapture);
+  shortcuts.bind(kSpace, Modifier::kNone, Command::kLauncher);
   return shortcuts;
 }
 } // namespace
@@ -166,6 +168,14 @@ int main() {
     command("Enter release remains consumed", shortcuts, kEnter, kRelease, Command::kNone);
     shortcuts.take(kLeftSuper, kPress);
     command("pressing again toggles back", shortcuts, kEnter, kPress, Command::kFullScreen);
+  }
+  {
+    auto shortcuts = make();
+    shortcuts.take(kLeftSuper, kPress);
+    command("Super+Space asks for the launcher", shortcuts, kSpace, kPress, Command::kLauncher);
+    command("holding Super+Space does not close it again", shortcuts, kSpace, kRepeat,
+            Command::kNone);
+    command("Space release remains consumed", shortcuts, kSpace, kRelease, Command::kNone);
   }
   for (auto super : {kLeftSuper, kRightSuper}) {
     for (auto [code, wanted] :

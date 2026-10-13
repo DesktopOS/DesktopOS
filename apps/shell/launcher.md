@@ -241,8 +241,9 @@ takes the field's place at the left, after the workspace button. The status line
 1. The build-time manifest check. Done.
 2. Done: the manifest's `application` section, skipped by the system services; entries for Settings,
    Terminal, `top` and `python`; the catalog library.
-3. Compositor: Super+F floats; Super+Space, brightness and volume events to the panel; HUD
-   surfaces with their focus and fullscreen rules.
+3. Done: Super+F floats; Super+Space, brightness and volume events to the panel
+   ([Panel events](../../services/windows.md#panel-events)); [HUD
+   surfaces](../../services/windows.md#hud-surfaces) with their focus and fullscreen rules.
 4. Translucent window buffers, and the HUD colors.
 5. The launcher in the Shell; the bar's power menu and launch field go.
 6. Volume and brightness notifications.

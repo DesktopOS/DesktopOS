@@ -42,6 +42,11 @@ enum class Input {
 
   // Keyboard capture began or ended; see Seat::setKeyboardCapture.
   kKeyboardCaptureChanged,
+
+  // Sent to the panel only: Super+Space, and a brightness or volume key the compositor applied.
+  kLauncher,
+  kBrightnessKey,
+  kVolumeKey,
 };
 
 // Pointer positions are local logical units; relative motion is in device counts.

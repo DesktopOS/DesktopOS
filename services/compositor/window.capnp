@@ -79,6 +79,16 @@ enum InputKind {
   # This window gained or lost keyboard capture, in `captured`; see setKeyboardCapture. Clear
   # held keys on either transition.
   keyboardCaptureChanged @15;
+
+  # Sent to the panel only. Super+Space was pressed: open the launcher, or close it if it is open.
+  # See apps/shell/launcher.md.
+  launcher @16;
+
+  # Sent to the panel only. A brightness or volume key was pressed, and the compositor has applied
+  # it; the new level arrives through Compositor.brightness or Audio.masterVolume, which the panel
+  # follows. For showing a notification that only the keys cause.
+  brightnessKey @17;
+  volumeKey @18;
 }
 
 # One input event.
@@ -146,6 +156,17 @@ enum WindowRole {
   # Outside the layout, so it takes no space and moves nothing. It is drawn last and hit-tested
   # first, and its position is set with setGeometry rather than chosen by the compositor.
   overlay @2;
+}
+
+# Where the compositor places a HUD surface; see Window.hud.
+enum HudPlacement {
+  # Centered across the output, its top edge a fifth of the way down and never under the panel, so
+  # a surface that grows or shrinks keeps its top where it was. For the launcher.
+  launcher @0;
+
+  # At the right edge just under the panel, or under the top of the output while a fullscreen window
+  # hides the panel. For volume and brightness notifications.
+  notification @1;
 }
 
 # One composition pass: drawing the damaged rectangles, then presenting them. For measuring the
@@ -361,7 +382,10 @@ interface Window {
   # takes it at once about its middle, which a configure reports; a tiled window keeps it for when
   # it is floated.
   #
-  # kNoCall for the panel and overlays, which have no frame, and kInvalid for a zero size.
+  # A HUD surface takes the size at once instead, placed again where Window.hud's placement puts
+  # it, which a configure reports.
+  #
+  # kNoCall for the panel and other overlays, which have no frame, and kInvalid for a zero size.
   setSize @8 (width :UInt32, height :UInt32) -> (width :UInt32, height :UInt32);
 
   # Requests exclusive relative pointer input. See services/windows.md for eligibility,
@@ -441,4 +465,19 @@ interface Window {
   attach @17 (resource :UInt32 $Rpc.handle(channel), width :UInt32, height :UInt32,
               format :PixelFormat, stride :UInt32, offset :UInt32, modifier :UInt64)
       -> (buffer :UInt32);
+
+  # Opens a HUD surface of the panel: an overlay with no frame that the compositor places by
+  # `placement`, drawn above every other window, fullscreen ones included, and in no workspace.
+  # `width` and `height` are its content size in logical units, held inside the output; setSize
+  # changes it later, placed again by the same rule. The reply is the granted rectangle in output
+  # coordinates. Its own Window channel, which closes with the panel's.
+  #
+  # An interactive one takes keyboard focus, whether or not the panel has it, and on closing gives it
+  # back to the window that had it, if that is still shown and nothing else took focus meanwhile. A
+  # passive one is outside the seat, as a tooltip is: pointer input and focus pass through it.
+  #
+  # kNoCall for any window but the panel, kInvalid for a zero dimension, and kNoMemory past the
+  # overlay limit or when its channel cannot be created. See services/windows.md, HUD surfaces.
+  hud @18 (width :UInt32, height :UInt32, placement :HudPlacement, interactive :Bool)
+      -> (window :UInt32 $Rpc.handle(channel), x :Int32, y :Int32, width :UInt32, height :UInt32);
 }

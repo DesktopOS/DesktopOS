@@ -487,7 +487,8 @@ desktop::compositor::Shortcuts makeShortcuts() {
   shortcuts.bind(code(::Key::UP), Modifier::kNone, Command::kFocusUp);
   shortcuts.bind(code(::Key::DOWN), Modifier::kNone, Command::kFocusDown);
   shortcuts.bind(code(::Key::ENTER), Modifier::kNone, Command::kFullScreen);
-  shortcuts.bind(code(::Key::SPACE), Modifier::kNone, Command::kFloat);
+  shortcuts.bind(code(::Key::SPACE), Modifier::kNone, Command::kLauncher);
+  shortcuts.bind(code(::Key::F), Modifier::kNone, Command::kFloat);
   shortcuts.bind(code(::Key::ESCAPE), Modifier::kNone, Command::kReleaseCapture);
   shortcuts.bind(code(::Key::ESCAPE), Modifier::kShift, Command::kReleaseCapture);
 
@@ -599,14 +600,43 @@ public:
   //
   // `payer` is the client process its buffers are charged to, which its dialogs and popups share.
   // `fullscreen` asks for a tiled window to open fullscreen, which Workspaces::open may override.
+  // A HUD surface's placement and requested content size, in logical units; see Window.hud.
+  struct Hud {
+    desktop::compositor::HudPlace place = desktop::compositor::HudPlace::kLauncher;
+    uint32_t width = 0;
+    uint32_t height = 0;
+  };
+
+  // `hud`, when given, makes the overlay a HUD surface at `popup`, its area; see openHud.
   desktop::ChannelHandle createWindow(std::string title, ::WindowRole role, std::string application,
                                       Payer payer, uint32_t parent = 0, uint32_t popupOwner = 0,
                                       Rectangle popup = {}, bool tooltip = false,
-                                      bool fullscreen = false);
+                                      bool fullscreen = false, const Hud *hud = nullptr);
 
   desktop::ChannelHandle openPopup(uint32_t owner, std::string application, Payer payer, int32_t &x,
                                    int32_t &y, uint32_t aw, uint32_t ah, uint32_t &width,
                                    uint32_t &height, bool tooltip, desktop::SystemCallError &error);
+
+  // Opens a HUD surface of the panel, for Window.hud: `width` and `height` become the granted size
+  // and `x` and `y` its place, in logical output coordinates. A passive one is kept out of the seat
+  // as a tooltip is; an interactive one takes focus and remembers who had it.
+  desktop::ChannelHandle openHud(std::string application, Payer payer, uint32_t &width,
+                                 uint32_t &height, ::HudPlacement placement, bool interactive,
+                                 int32_t &x, int32_t &y, desktop::SystemCallError &error);
+
+  // A HUD surface's area for a content size, placed below the panel unless a fullscreen window
+  // hides it.
+  Rectangle hudArea(const Hud &hud) const;
+
+  // Handles Window.setSize on a HUD surface: places it again at the new size, granted in `width`
+  // and `height`. False for any other window.
+  bool resizeHud(uint32_t window, uint32_t &width, uint32_t &height);
+
+  // Whether a window is a HUD surface, which no workspace or fullscreen window hides.
+  bool isHud(uint32_t window) {
+    const auto *entry = entryFor(window);
+    return entry && entry->hud;
+  }
 
   // The dialog that takes a window's presses and focus, the newest open over it and then the newest
   // over that, or zero if it has none.
@@ -724,6 +754,15 @@ public:
 
   // Carries out a window management shortcut, with the argument it was bound with.
   void command(desktop::compositor::Command command, uint32_t argument = 0);
+
+  // Posts one of the panel's own events, if there is a panel, on its input queue.
+  void tellPanel(desktop::compositor::Input kind) {
+    if (auto *panel = windowFor(panel_)) {
+      desktop::compositor::Event event;
+      event.kind = kind;
+      panel->post(event);
+    }
+  }
 
   // A rectangle in the logical units of the area below the panel, as output pixels.
   Rectangle onScreen(const Rectangle &area) const;
@@ -929,6 +968,12 @@ private:
     uint32_t popupScale = 0;
     bool withdrawn = false;
     bool tooltip = false; // Drawn in the scene, excluded from the seat and keyboard focus.
+
+    // A HUD surface of the panel (Window.hud), how it is placed, and for an interactive one the
+    // window that had focus when it opened, which gets it back when it closes.
+    bool hud = false;
+    Hud hudRequest;
+    uint32_t returnFocus = 0;
   };
 
   // Whether a pass carries a window's commits: always for one on screen, and at most once each
@@ -1180,7 +1225,7 @@ Screen::~Screen() = default;
 desktop::ChannelHandle Screen::createWindow(std::string title, ::WindowRole role,
                                             std::string application, Payer payer, uint32_t parent,
                                             uint32_t popupOwner, Rectangle popup, bool tooltip,
-                                            bool fullscreen) {
+                                            bool fullscreen, const Hud *hud) {
   auto panel = role == ::WindowRole::PANEL;
   auto overlay = role == ::WindowRole::OVERLAY;
 
@@ -1205,7 +1250,7 @@ desktop::ChannelHandle Screen::createWindow(std::string title, ::WindowRole role
 
   auto identifier = nextWindow_++;
   WindowService::Reposition placer;
-  if (overlay && !popupOwner) {
+  if (overlay && !popupOwner && !hud) {
     placer = [this, identifier](int32_t &x, int32_t &y, uint32_t &width, uint32_t &height) {
       return reposition(identifier, x, y, width, height);
     };
@@ -1231,6 +1276,11 @@ desktop::ChannelHandle Screen::createWindow(std::string title, ::WindowRole role
       return createWindow(std::move(title), ::WindowRole::TILED, application, payer, identifier);
     };
   }
+  if (hud) {
+    resize = [this, identifier](uint32_t &width, uint32_t &height) {
+      return resizeHud(identifier, width, height);
+    };
+  }
   if (!overlay && !panel) {
     capture = [this, identifier](bool enabled) { return capturePointer(identifier, enabled); };
     keyboard = [this, identifier](bool enabled) { return captureKeyboard(identifier, enabled); };
@@ -1250,6 +1300,13 @@ desktop::ChannelHandle Screen::createWindow(std::string title, ::WindowRole role
       [this, identifier](desktop::SystemCallError &error) {
         return connectWindow(identifier, error);
       });
+  if (panel) {
+    service->setHud([this, application, payer](
+                        uint32_t &width, uint32_t &height, ::HudPlacement placement,
+                        bool interactive, int32_t &x, int32_t &y, desktop::SystemCallError &error) {
+      return openHud(application, payer, width, height, placement, interactive, x, y, error);
+    });
+  }
   service->setPayer(std::move(payer));
   auto server =
       std::make_unique<desktop::rpc::Window::Server>(executor_, std::move(pair.first), *service);
@@ -1260,8 +1317,15 @@ desktop::ChannelHandle Screen::createWindow(std::string title, ::WindowRole role
   server->onEnded([](void *screen) { static_cast<Screen *>(screen)->wake(); }, this);
   server->start();
 
+  // Who had focus before an interactive HUD surface takes it, which is read before focus() below.
+  auto previousFocus = seat_.focus();
   windows_.push_back(Entry{std::move(service), std::move(server)});
   windows_.back().tooltip = tooltip;
+  if (hud) {
+    windows_.back().hud = true;
+    windows_.back().hudRequest = *hud;
+    windows_.back().returnFocus = tooltip ? 0 : previousFocus;
+  }
   if (popupOwner) {
     auto &entry = windows_.back();
     entry.popupOwner = popupOwner;
@@ -1288,9 +1352,9 @@ desktop::ChannelHandle Screen::createWindow(std::string title, ::WindowRole role
   } else if (overlay) {
     // Outside the layout, so it takes no space from other windows. Owned popups start at their
     // granted placement. Independent overlays start small at the top left until setGeometry.
-    overlays_.push_back(
-        Overlay{identifier,
-                popupOwner ? popup : Rectangle{0, 0, kOverlayStartExtent, kOverlayStartExtent}});
+    overlays_.push_back(Overlay{
+        identifier,
+        (popupOwner || hud) ? popup : Rectangle{0, 0, kOverlayStartExtent, kOverlayStartExtent}});
   } else {
     // Where its application's last window was, or a tab of the stack being typed at, so opening a
     // window moves nothing else. Always in the workspace shown, which is where it is being typed.
@@ -1367,6 +1431,50 @@ desktop::ChannelHandle Screen::openPopup(uint32_t owner, std::string application
   return channel;
 }
 
+Rectangle Screen::hudArea(const Hud &hud) const {
+  Rectangle output{0, 0, desktop::compositor::logicalFor(scene_.output().width, scale_),
+                   desktop::compositor::logicalFor(scene_.output().height, scale_)};
+  auto top =
+      (panel_ && !workspaces_.shown().fullScreen()) ? std::min(kPanelHeight, output.height) : 0u;
+  return desktop::compositor::hudArea(output, top, hud.place, hud.width, hud.height);
+}
+
+desktop::ChannelHandle Screen::openHud(std::string application, Payer payer, uint32_t &width,
+                                       uint32_t &height, ::HudPlacement placement, bool interactive,
+                                       int32_t &x, int32_t &y, desktop::SystemCallError &error) {
+  // A closed HUD surface still counts against the overlay limit until it is swept.
+  reap();
+  Hud hud{placement == ::HudPlacement::NOTIFICATION ? desktop::compositor::HudPlace::kNotification
+                                                    : desktop::compositor::HudPlace::kLauncher,
+          width, height};
+  auto area = hudArea(hud);
+  error = desktop::SystemCallError::kNoMemory;
+  auto channel = createWindow({}, ::WindowRole::OVERLAY, std::move(application), std::move(payer),
+                              0, 0, area, !interactive, false, &hud);
+  if (channel.isValid()) {
+    x = static_cast<int32_t>(area.x);
+    y = static_cast<int32_t>(area.y);
+    width = area.width;
+    height = area.height;
+  }
+  return channel;
+}
+
+bool Screen::resizeHud(uint32_t window, uint32_t &width, uint32_t &height) {
+  auto *entry = entryFor(window);
+  if (!entry || !entry->hud) {
+    return false;
+  }
+  entry->hudRequest.width = width;
+  entry->hudRequest.height = height;
+  auto area = hudArea(entry->hudRequest);
+  width = area.width;
+  height = area.height;
+  arrange();
+  wake();
+  return true;
+}
+
 desktop::ChannelHandle Screen::connectWindow(uint32_t identifier, desktop::SystemCallError &error) {
   // Enough for a Vulkan surface, its swapchain, and the one it replaces.
   constexpr size_t kMaximumConnections = 8;
@@ -1415,6 +1523,15 @@ void Screen::reap() {
     auto identifier = entry->service->identifier();
     if (entry->popupOwner && seat_.focus() == identifier && entryFor(entry->popupOwner)) {
       successor = entry->popupOwner;
+    }
+    // An interactive HUD surface closing with focus gives it back to the window that had it, if
+    // that is still open and shown. Checked before erasing, but it may close in this same sweep.
+    if (entry->hud && seat_.focus() == identifier && entry->returnFocus &&
+        entry->returnFocus != identifier) {
+      auto *returning = entryFor(entry->returnFocus);
+      if (returning && !returning->server->finished() && visible(entry->returnFocus)) {
+        successor = entry->returnFocus;
+      }
     }
     if (panel_ == identifier) {
       panel_ = 0;
@@ -1731,6 +1848,7 @@ void Screen::key(uint16_t code, uint8_t action) {
   if (up || (code == static_cast<uint16_t>(::Key::BRIGHTNESS_DOWN))) {
     if ((action != static_cast<uint8_t>(::KeyAction::RELEASE)) && brightnessKey_) {
       brightnessKey_(up);
+      tellPanel(desktop::compositor::Input::kBrightnessKey);
     }
     return;
   }
@@ -1739,6 +1857,7 @@ void Screen::key(uint16_t code, uint8_t action) {
   if (up || (code == static_cast<uint16_t>(::Key::VOLUME_DOWN))) {
     if ((action != static_cast<uint8_t>(::KeyAction::RELEASE)) && volumeKey_) {
       volumeKey_(up);
+      tellPanel(desktop::compositor::Input::kVolumeKey);
     }
     return;
   }
@@ -1866,6 +1985,10 @@ void Screen::command(desktop::compositor::Command command, uint32_t argument) {
     wake();
     return;
   }
+
+  case Command::kLauncher:
+    tellPanel(desktop::compositor::Input::kLauncher);
+    return;
 
   case Command::kFloat: {
     // A floating window joins the stack under its middle as a tab; a tiled one floats over the
@@ -2184,6 +2307,9 @@ bool Screen::visible(uint32_t window) {
   if (!entry || entry->withdrawn) {
     return false;
   }
+  if (entry->hud) {
+    return true;
+  }
   if (workspaces_.holding(window) && !workspaces_.visible(window)) {
     return false;
   }
@@ -2193,7 +2319,7 @@ bool Screen::visible(uint32_t window) {
 
 void Screen::focus(uint32_t window) {
   if (auto fullscreen = workspaces_.shown().fullScreen();
-      fullscreen && !belongsTo(window, fullscreen)) {
+      fullscreen && !belongsTo(window, fullscreen) && !isHud(window)) {
     workspaces_.shown().fullScreen(0);
     arrange(window);
     wake();
@@ -2317,7 +2443,12 @@ void Screen::arrange(uint32_t successor) {
 
   // An overlay whose screen shrank. Clamped again so a menu does not end up half off a resized
   // display.
+  // A HUD surface is placed again, since the panel may have come or gone with a fullscreen window.
   for (auto &overlay : overlays_) {
+    if (const auto *entry = entryFor(overlay.window); entry && entry->hud) {
+      overlay.area = hudArea(entry->hudRequest);
+      continue;
+    }
     overlay.area = hold(static_cast<int32_t>(overlay.area.x), static_cast<int32_t>(overlay.area.y),
                         overlay.area.width, overlay.area.height);
   }
@@ -2351,6 +2482,11 @@ void Screen::arrange(uint32_t successor) {
                        ? frame
                        : scene_.frame().content(frame);
 
+    // A HUD surface is the panel's, and closes with it.
+    if (entry.hud && !panel_ && !entry.withdrawn) {
+      entry.withdrawn = true;
+      entry.service->close();
+    }
     if (entry.popupOwner) {
       auto *owner = entryFor(entry.popupOwner);
       if (!owner || owner->content != entry.popupOwnerContent || entry.popupScale != scale_ ||
@@ -2417,8 +2553,16 @@ void Screen::arrange(uint32_t successor) {
   // Overlays go last in both orders, which is what makes them overlays. Drawing follows the scene's
   // order and pointing follows the seat's, and both favor the last entry; otherwise a window
   // created after an overlay would cover it, since place() puts new windows last.
+  // HUD surfaces go above the other overlays, so a menu left open does not cover the launcher.
   for (const auto &overlay : overlays_) {
-    toTop(overlay.window);
+    if (!isHud(overlay.window)) {
+      toTop(overlay.window);
+    }
+  }
+  for (const auto &overlay : overlays_) {
+    if (isHud(overlay.window)) {
+      toTop(overlay.window);
+    }
   }
 
   // The seat is updated last, since which window is under the pointer depends on where the windows

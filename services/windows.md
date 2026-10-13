@@ -492,7 +492,8 @@ The suite's `hideTabs` checks both the hidden and the shown rate.
 | Super+Left, Right, Up or Down | Focus the stack across that side of the focused one |
 | Super+Shift+Left, Right, Up or Down | Move the focused window one step that way |
 | Super+Enter | Toggle the focused window in or out of fullscreen |
-| Super+Space | Float the focused window, or put a floating one back in the tree |
+| Super+F | Float the focused window, or put a floating one back in the tree |
+| Super+Space | Open or close the launcher; see [Panel events](#panel-events) |
 | Super+Q, Super+W | Ask the focused window to close, as its frame's close button does |
 
 The stack across a side is, of those along that edge, the one sharing most of it. A
@@ -545,13 +546,13 @@ machine). Floating windows overlap in the order they were last pressed or focuse
 and the one in front is raised by either. Each is held wholly inside the area below
 the panel, shrunk if it must be, but no smaller than a tile can be dragged to.
 
-A window floats when Super+Space is pressed on it, over the middle of the stack it
+A window floats when Super+F is pressed on it, over the middle of the stack it
 leaves, or when its caption or tab is dropped in the middle of a stack, with its
 caption centered under the pointer. It floats at the size its client asked for
-with `Window.setSize`, or at half the width and height of the area below the panel. Super+Space on a floating window puts it back as a tab of the
+with `Window.setSize`, or at half the width and height of the area below the panel. Super+F on a floating window puts it back as a tab of the
 stack under its middle.
 
-Whichever way a person floats a window or puts one back in the tree, by Super+Space or
+Whichever way a person floats a window or puts one back in the tree, by Super+F or
 by dropping it, is remembered for its application: its next window opens floating, in
 the middle at half the size until its client sizes it, or tiled. This holds in every
 workspace and whether or not the application has other windows open, and overrides
@@ -613,7 +614,7 @@ open, it is modal to its parent: a press of any button anywhere on the parent, f
 included, focuses the dialog instead and reaches neither the parent's client nor its
 frame, and focusing the parent by keyboard focuses the dialog. A dialog of a dialog
 takes them in turn, the newest over each. Motion and scrolling still reach the parent.
-A dialog always floats: Super+Space leaves it be, and dropping it on a stack's
+A dialog always floats: Super+F leaves it be, and dropping it on a stack's
 caption only moves it. An overlay has no dialogs. A dialog outlives a parent that
 closes first, and is then an ordinary floating window. The suite's `useDialogs`
 checks the sizes, the focus and the refusals.
@@ -1017,6 +1018,18 @@ The virtio driver maps evdev codes 114 and 115. USB keyboards can report keyboar
 page usages `0x81` and `0x80`; separate HID Consumer Control reports are not
 supported.
 
+### Panel events
+
+Three of the compositor's keys are the panel's to answer, so they reach the panel's input queue
+as events of their own rather than as keys: `launcher` for Super+Space, which opens or closes the
+[launcher](../apps/shell/launcher.md), and `brightnessKey` and `volumeKey` for each press or
+repeat of a brightness or volume key, after the compositor has applied it, so the panel can show a
+notification that only the keys cause. The level itself arrives through `Compositor.brightness` or
+`Audio.masterVolume`, which the panel already follows. Super+Space answers only its press, as
+Super+Enter does ([shortcuts.h](compositor/shortcuts.h), tested on the build machine). Without a
+panel they go nowhere; during [keyboard capture](#keyboard-capture) Super+Space reaches the
+captured window, as other shortcuts do.
+
 ### Cursors
 
 Cursors are named: the names are the icons in the Cursors set,
@@ -1193,7 +1206,7 @@ is client input even along its top edge. A second request for one is refused.
 
 **overlay** is an undecorated surface outside the layout. A client creates an
 independently positioned one with `createWindow`, or an owner-anchored one with
-[`Window.popup`](#anchored-popups). A dialog is a framed window owned by another window; see [Dialogs](#dialogs).
+[`Window.popup`](#anchored-popups); the panel also opens [HUD surfaces](#hud-surfaces). A dialog is a framed window owned by another window; see [Dialogs](#dialogs).
 
 An overlay is outside the layout, so it takes room from nothing and moves nothing
 -- a tiled window beside one is configured as though it were not there. It is
@@ -1269,3 +1282,30 @@ The shell's menus and level sliders use anchored popups, and a
 context menus in them for Settings and the Shell. Toolkit interaction
 and painting are documented in [declarative controls](../library/ui/README.md#interaction)
 and [text editing](../library/ui/README.md#text-editing).
+
+## HUD surfaces
+
+`Window.hud` opens a HUD surface of the panel: an overlay with no frame for the desktop's own
+transient windows, the [launcher](../apps/shell/launcher.md) and volume and brightness
+notifications. Only the panel may open one; any other window gets `kNoCall`.
+
+- **Placement is the compositor's.** The client gives a content size and a placement:
+  `launcher`, centered across with its top edge a fifth of the way down and below the panel, so a
+  list that grows or shrinks keeps its top; or `notification`, eight units in from the right edge
+  and under the panel. Either is held inside the output, moved up before it is shrunk
+  (`hudArea` in [popup.h](compositor/popup.h), tested on the build machine). `setSize` changes
+  the size and places it again by the same rule; `setGeometry` is `kNoCall`. Every arrangement
+  places them again, so a fullscreen window hiding the panel moves a notification to the top.
+- **Above everything.** HUD surfaces belong to no workspace, a fullscreen window does not hide
+  them, and they are drawn and pointed at above other overlays.
+- **Interactive** ones take keyboard focus as they open, whether or not the panel has it, without
+  leaving fullscreen. When one closes with focus, focus goes back to the window that had it when it
+  opened, if that is still open and shown; otherwise the usual successor rule applies. Dismissal is
+  the client's, as for an independently positioned overlay: it is told `unfocused` when a press
+  elsewhere or a workspace change moves focus.
+- **Passive** ones are outside the seat, like [tooltips](#anchored-popups): pointer input and
+  focus pass through them.
+- **They close with the panel**, which sends each `close`.
+
+They count against the overlay limit. The suite's `useHud` checks who may open one, placement,
+resizing, focus taken and given back, passive focus and closing with the panel.

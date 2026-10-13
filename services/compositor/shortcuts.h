@@ -48,6 +48,9 @@ enum class Command {
   // Float the focused window, or put a floating one back in the tree.
   kFloat,
 
+  // Tell the panel to open or close the launcher. See apps/shell/launcher.md.
+  kLauncher,
+
   // End relative pointer and keyboard capture.
   kReleaseCapture,
 
@@ -106,8 +109,8 @@ public:
   // A key pressed while Super is held is kept with its repeats and release, even if Super comes up
   // first, so no window sees half of a keystroke. A key held since before Super went down was seen
   // by its window and is released to it normally. A press or repeat of a bound key gives its
-  // command, except fullscreen toggles only on the press. Shift and Control count whether or not
-  // a window saw them go down.
+  // command, except that the toggles, fullscreen and the launcher, answer only the press. Shift and
+  // Control count whether or not a window saw them go down.
   //
   // `captured` says the focused window has captured the keyboard. Then a Super press passes, and
   // so does a key pressed while a Super that passed is held, unless it is bound to
@@ -139,7 +142,7 @@ public:
         return {false};
       }
       auto result = bound(code);
-      if (action == 2 && result.command == Command::kFullScreen) {
+      if (action == 2 && isToggle(result.command)) {
         result.command = Command::kNone;
       }
       return result;
@@ -161,6 +164,11 @@ public:
   bool held() const { return !down_.empty(); }
 
 private:
+  // Commands a held key would flip back and forth if its repeats gave them too.
+  static bool isToggle(Command command) {
+    return (command == Command::kFullScreen) || (command == Command::kLauncher);
+  }
+
   struct Binding {
     uint16_t code;
     uint8_t modifiers;

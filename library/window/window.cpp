@@ -331,6 +331,30 @@ base::Async<bool> Window::openPopup(Window &popup, PopupArea anchor, uint32_t wi
   co_return co_await popup.attach(made.handles.window.take());
 }
 
+base::Async<bool> Window::openHud(Window &hud, uint32_t width, uint32_t height,
+                                  HudPlacement placement, bool interactive, PopupArea *granted) {
+  if (!state_ || hud.state_ || hud.acquiring_) {
+    co_return false;
+  }
+  auto request = state_->window.hudRequest();
+  request.setWidth(width);
+  request.setHeight(height);
+  request.setPlacement(placement == HudPlacement::kNotification ? ::HudPlacement::NOTIFICATION
+                                                                : ::HudPlacement::LAUNCHER);
+  request.setInteractive(interactive);
+  auto made = co_await request.send();
+  if (!made.ok()) {
+    base::logWarning("The compositor refused a HUD surface with %ld.",
+                     static_cast<long>(made.status()));
+    co_return false;
+  }
+  if (granted) {
+    *granted = {made.results().getX(), made.results().getY(), made.results().getWidth(),
+                made.results().getHeight()};
+  }
+  co_return co_await hud.attach(made.handles.window.take());
+}
+
 base::Async<bool> Window::setSize(uint32_t width, uint32_t height, uint32_t *grantedWidth,
                                   uint32_t *grantedHeight) {
   if (!state_) {
@@ -522,6 +546,12 @@ Input kindOf(::InputKind kind) {
     return Input::kCut;
   case ::InputKind::PASTE:
     return Input::kPaste;
+  case ::InputKind::LAUNCHER:
+    return Input::kLauncher;
+  case ::InputKind::BRIGHTNESS_KEY:
+    return Input::kBrightnessKey;
+  case ::InputKind::VOLUME_KEY:
+    return Input::kVolumeKey;
   }
 
   return Input::kMotion;

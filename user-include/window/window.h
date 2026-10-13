@@ -35,6 +35,16 @@ enum class Role : uint8_t {
   kOverlay,
 };
 
+// Where the compositor places a HUD surface; see Window::openHud and Window.hud in
+// services/compositor/window.capnp.
+enum class HudPlacement : uint8_t {
+  // Centered across, its top edge a fifth of the way down and below the panel.
+  kLauncher,
+
+  // At the right edge, under the panel, or under the top while a fullscreen window hides it.
+  kNotification,
+};
+
 // How a tiled window asks to open: in its place in the layout, or fullscreen. See
 // Compositor.createWindow in services/compositor/window.capnp.
 enum class Presentation : uint8_t {
@@ -71,6 +81,14 @@ enum class Input {
 
   // Keyboard capture began or ended, in `captured`; clear held keys on either transition.
   kKeyboardCaptureChanged,
+
+  // Sent to the panel only. Super+Space was pressed: open or close the launcher.
+  kLauncher,
+
+  // Sent to the panel only. A brightness or volume key was pressed and applied; the level arrives
+  // through Compositor.brightness or Audio.masterVolume.
+  kBrightnessKey,
+  kVolumeKey,
 };
 
 // Pointer positions are in this window's logical units; relative motion is in device counts.
@@ -223,11 +241,21 @@ public:
   base::Async<bool> openPopup(Window &popup, PopupArea anchor, uint32_t width, uint32_t height,
                               PopupArea *granted = nullptr, bool tooltip = false);
 
+  // Opens `hud` as a HUD surface of this window, which must be the panel: an overlay with no frame
+  // that the compositor places by `placement`, above every other window, fullscreen ones included.
+  // `hud` must not be open. An interactive one takes keyboard focus and gives it back to the window
+  // that had it when it closes; a passive one takes no input. setSize changes its size later, and
+  // it is placed again by the same rule. `granted` is in output coordinates. False if this window
+  // is not the panel or the compositor refused. See services/windows.md, HUD surfaces.
+  base::Async<bool> openHud(Window &hud, uint32_t width, uint32_t height, HudPlacement placement,
+                            bool interactive, PopupArea *granted = nullptr);
+
   // Asks for this window's content size in logical units while it floats, and returns what the
   // granted width and height. A floating window or dialog takes it at once, which arrives
   // through the configuration path; a tiled one keeps it for when it is floated. A fullscreen
   // window keeps its normal placement and preferred size, returning the display content size.
-  // False for the panel and overlays, or a refused request.
+  // A HUD surface takes the size at once and is placed again. False for the panel and other
+  // overlays, or a refused request.
   base::Async<bool> setSize(uint32_t width, uint32_t height, uint32_t *grantedWidth = nullptr,
                             uint32_t *grantedHeight = nullptr);
 

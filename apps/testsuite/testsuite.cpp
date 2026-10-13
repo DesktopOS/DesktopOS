@@ -12983,6 +12983,112 @@ static int useClipboard() {
   return failures;
 }
 
+// HUD surfaces: only the panel opens them, the compositor places them, an interactive one takes
+// focus and gives it back to the window that had it, a passive one takes none, and they close with
+// the panel. Drawing over fullscreen windows is the compositor's visible() rule; placement is
+// checked on the build machine too. See services/windows.md, HUD surfaces.
+static int useHud() {
+  debugf("Opening HUD surfaces:\n");
+  using desktop::window::HudPlacement;
+  using desktop::window::Input;
+  using desktop::window::PopupArea;
+  using desktop::window::Role;
+  using desktop::window::Window;
+  desktop::base::Executor executor;
+  Window panel(executor), tiled(executor), launcher(executor), notification(executor),
+      refused(executor);
+  int failures = 0;
+  executor.spawn([](desktop::base::Executor &executor, Window &panel, Window &tiled,
+                    Window &launcher, Window &notification, Window &refused,
+                    int &failures) -> desktop::base::Task {
+    auto check = [&](bool held, const char *what) {
+      if (!held) {
+        desktop::base::logError("HUD surfaces: %s", what);
+        ++failures;
+      }
+    };
+    std::vector<desktop::window::Event> events;
+    auto has = [&](Input kind) {
+      return std::ranges::any_of(events, [kind](const auto &event) { return event.kind == kind; });
+    };
+    auto waitFor = [&](Window &window, Input kind) -> desktop::base::Async<bool> {
+      while (co_await window.input(events)) {
+        if (has(kind)) {
+          co_return true;
+        }
+      }
+      co_return false;
+    };
+
+    // The panel first, so the tiled window opened after it has focus.
+    if (!co_await panel.open("HUD panel", Role::kPanel) || !co_await tiled.open("HUD neighbour")) {
+      check(false, "the panel or its neighbour did not open");
+      executor.stop();
+      co_return;
+    }
+    check(co_await waitFor(tiled, Input::kFocused), "the neighbour starts focused");
+    auto screen = panel.configuration().width;
+
+    check(!co_await tiled.openHud(refused, 300, 200, HudPlacement::kLauncher, true),
+          "a window that is not the panel cannot open a HUD surface");
+    check(!co_await panel.openHud(refused, 0, 200, HudPlacement::kLauncher, true),
+          "a zero-size HUD surface is refused");
+
+    PopupArea granted;
+    if (!co_await panel.openHud(launcher, 300, 200, HudPlacement::kLauncher, true, &granted)) {
+      check(false, "the panel could not open an interactive HUD surface");
+      executor.stop();
+      co_return;
+    }
+    check(granted.width == 300 && granted.height == 200 &&
+              granted.x == int32_t((screen - 300) / 2) && granted.y >= 29 + 8,
+          "the launcher is centered below the panel");
+    check(co_await waitFor(launcher, Input::kFocused), "an interactive HUD surface takes focus");
+    check(co_await waitFor(tiled, Input::kUnfocused), "the neighbour yields focus to it");
+    uint32_t width = 0, height = 0;
+    check(co_await launcher.setSize(300, 120, &width, &height) && width == 300 && height == 120,
+          "a HUD surface takes a new size");
+    check(co_await launcher.reconfigured() && launcher.configuration().height == 120,
+          "the new size is configured");
+    check(!co_await launcher.setGeometry(0, 0, 10, 10),
+          "a HUD surface is not placed by its client");
+    launcher.close();
+    check(co_await waitFor(tiled, Input::kFocused),
+          "closing an interactive HUD surface gives focus back");
+
+    if (co_await panel.openHud(notification, 200, 60, HudPlacement::kNotification, false,
+                               &granted)) {
+      check(granted.x + 200 + 8 == int32_t(screen) && granted.y == 29 + 8,
+            "a notification is at the right, under the panel");
+      check(co_await tiled.setKeyboardCapture(true),
+            "a passive HUD surface leaves focus where it was");
+      check(co_await tiled.setKeyboardCapture(false), "keyboard capture releases");
+      notification.close();
+    } else {
+      check(false, "the panel could not open a passive HUD surface");
+    }
+
+    if (co_await panel.openHud(launcher, 300, 200, HudPlacement::kLauncher, true)) {
+      panel.close();
+      check(co_await waitFor(launcher, Input::kClose), "a HUD surface closes with the panel");
+      launcher.close();
+    } else {
+      check(false, "the panel could not open a HUD surface again");
+    }
+    tiled.close();
+    executor.stop();
+  }(executor, panel, tiled, launcher, notification, refused, failures));
+  executor.run();
+  for (auto *window : {&refused, &notification, &launcher, &tiled, &panel}) {
+    window->stop();
+  }
+  executor.drain();
+  for (auto *window : {&refused, &notification, &launcher, &tiled, &panel}) {
+    window->close();
+  }
+  return failures;
+}
+
 // Owner-relative popup placement, focus, dismissal, and the shared combo host's shutdown.
 static int usePopups() {
   debugf("Opening anchored popups:\n");
@@ -23629,6 +23735,9 @@ int main(int argc, char *argv[], char *[]) {
   }
 
   if (auto result = runTest("usePopups", usePopups)) {
+    return result;
+  }
+  if (auto result = runTest("useHud", useHud)) {
     return result;
   }
   if (auto result = runTest("useDialogs", useDialogs)) {

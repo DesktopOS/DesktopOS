@@ -70,6 +70,12 @@ const char *nameOf(Input kind) {
     return "cut";
   case Input::kPaste:
     return "paste";
+  case Input::kLauncher:
+    return "launcher";
+  case Input::kBrightnessKey:
+    return "brightnessKey";
+  case Input::kVolumeKey:
+    return "volumeKey";
   }
 
   return "?";
@@ -116,6 +122,25 @@ int main() {
           constrained == desktop::compositor::Rectangle{0, 0, 400, 140});
     auto filling = popupArea(screen, -20, 0, 300, 500, 400);
     check("screen-sized anchors still grant a bounded popup", filling == screen);
+  }
+  {
+    using desktop::compositor::hudArea;
+    using desktop::compositor::HudPlace;
+    using desktop::compositor::Rectangle;
+    Rectangle screen{0, 0, 1000, 600};
+    check("the launcher is centered a fifth of the way down",
+          hudArea(screen, 29, HudPlace::kLauncher, 500, 300) == Rectangle{250, 120, 500, 300});
+    check("the launcher keeps its top as it grows",
+          hudArea(screen, 29, HudPlace::kLauncher, 500, 400) == Rectangle{250, 120, 500, 400});
+    check("the launcher stays below a tall panel",
+          hudArea(screen, 200, HudPlace::kLauncher, 500, 100) == Rectangle{250, 208, 500, 100});
+    check("a launcher too tall moves up, then shrinks",
+          hudArea(screen, 29, HudPlace::kLauncher, 500, 550) == Rectangle{250, 50, 500, 550} &&
+              hudArea(screen, 29, HudPlace::kLauncher, 1200, 900) == screen);
+    check("a notification is under the panel at the right",
+          hudArea(screen, 29, HudPlace::kNotification, 200, 60) == Rectangle{792, 37, 200, 60});
+    check("a notification rises to the top without the panel",
+          hudArea(screen, 0, HudPlace::kNotification, 200, 60) == Rectangle{792, 8, 200, 60});
   }
 
   using desktop::compositor::Placement;
