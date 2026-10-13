@@ -1,6 +1,7 @@
 # Settings
 
-Run `Settings` from the DesktopOS shell.
+Run `Settings` from the DesktopOS shell. Its window opens
+[floating](../../services/windows.md#floating-windows) in the middle of the screen.
 
 The window is generated from the installed schemas. [The form](../../user-include/ui/settings/form.h) walks
 every system domain -- each `system.*` schema in `/Desktop/Settings/System` --
@@ -122,9 +123,7 @@ edited in the window.
 An application shows its own settings in a window of its own, built the same way:
 [`FormWindow`](../../user-include/ui/settings/window.h) over a `Registry` that holds
 only the application's domain, opened with `domain::openApplication` and given to
-it with `Registry::adopt`. It opens floating, beside the application's windows rather than as a
-tab among them ([Floating windows](../../services/windows.md#floating-windows)); the Settings
-window opens tiled. `Terminal --settings` is the Terminal's, which the Terminal's menu
+it with `Registry::adopt`. `Terminal --settings` is the Terminal's, which the Terminal's menu
 and Super+, open; see [services/terminal.md](../../services/terminal.md#settings). The form, the text
 spelling it shares with the command line, and the window are headers in libui, under
 [user-include/ui/settings](../../user-include/ui/settings).

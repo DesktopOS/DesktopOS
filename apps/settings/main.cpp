@@ -160,9 +160,7 @@ int run(int argc, char **argv) {
   if (!executor.valid()) {
     return 1;
   }
-  FormWindow application(
-      executor, std::move(registry),
-      {.name = "Settings", .smoke = smoke, .presentation = desktop::window::Presentation::kNormal});
+  FormWindow application(executor, std::move(registry), {.name = "Settings", .smoke = smoke});
   executor.spawn(application.start());
   executor.run();
   application.stop();

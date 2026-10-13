@@ -576,9 +576,9 @@ where it would otherwise go back to.
 
 A program can ask for a window to open floating with `Compositor.createWindow`'s
 `presentation` (`window::Presentation::kFloating` in the window library), for a window
-that sits beside the application's own rather than among them, such as an application's
-settings window ([`FormWindow`](../user-include/ui/settings/window.h) asks for every one
-but the Settings window's). It floats in the middle at half the size until its client
+that sits beside the application's own rather than among them: the Settings window and
+every application's settings window ask to, as [`FormWindow`](../user-include/ui/settings/window.h)
+does. It floats in the middle at half the size until its client
 sizes it, whatever is remembered or chosen for its application, and is kept apart from
 the application as a dialog is: closing it remembers nothing for the application, and
 neither Super+F nor dropping it records a choice for the application's windows. A person

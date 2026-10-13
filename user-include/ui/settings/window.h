@@ -14,7 +14,8 @@
 namespace desktop::settings {
 // A window showing a Form over a registry's domains: the Settings window over the system's, or an
 // application's settings window over its own domain (Registry::adopt). It follows each domain's
-// user file while open, writes edits on Apply, and draws in the system's appearance.
+// user file while open, writes edits on Apply, and draws in the system's appearance. It opens
+// floating rather than as a tab, beside whatever windows it is the settings of.
 //
 // Owns the window and coroutine resources. Stop, drain the executor, then close.
 class FormWindow {
@@ -33,9 +34,6 @@ public:
     std::string name = "Settings";
     // Presents one frame, applies the form and stops, for a test that the window works at all.
     bool smoke = false;
-    // How the window opens: an application's settings window floats beside the application's own
-    // windows, and the Settings window asks for kNormal.
-    window::Presentation presentation = window::Presentation::kFloating;
   };
 
   FormWindow(base::Executor &executor, Registry registry, Options options)
@@ -63,7 +61,7 @@ public:
     auto opened = channel.valid()
                       ? co_await host.window().attach(std::move(channel))
                       : co_await host.window().open(options_.name.c_str(), window::Role::kTiled,
-                                                    options_.presentation);
+                                                    window::Presentation::kFloating);
     if (!running_) {
       co_return;
     }
