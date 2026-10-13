@@ -143,9 +143,31 @@ temporary file, flush and sync that file, then rename it over the user file. The
 file in one request, so a reader never finds it missing; see
 [files.md](../services/files.md#watching-directories).
 
-Observers subscribe to a dotted path prefix. A subscription to `display.*` receives changes below
-`display`; callbacks receive the changed path and optional before/after values. A store belongs to
-one thread, normally the one running the program's executor.
+Observers subscribe to a path prefix. A subscription to `display` receives changes to `display` and
+below it, and one to `display.*` only those below; callbacks receive the changed path and optional
+before/after values. A change inside an array is reported per element, as `servers[0]`, and reaches
+a subscriber to the array. A store belongs to one thread, normally the one running the program's
+executor.
+
+## Key paths
+
+A key path names a value by the members leading to it, separated by dots:
+`system.display.scale`. A member name that a bare component cannot spell -- one holding a dot, a
+double quote, a bracket, a backslash or white space, or an empty one -- is written in double quotes,
+inside which `\"` and `\\` stand for a quote and a backslash, as jq writes them. In a domain
+`apps.example` whose profiles and key bindings are maps keyed by name:
+
+```
+Settings get 'apps.example.profiles."my.host".font'
+Settings remove 'apps.example.keys."Ctrl+."'
+```
+
+Map keys such as hardware addresses need no quotes:
+`system.network.interfaces.52:54:00:12:34:56.enabled`. Any component may be quoted, but the paths
+the library reports -- in change notifications, diagnostics and `Settings list` -- quote only what
+has to be. A program building a path from a name uses
+[`path::join`](../user-include/settings/path.h) rather than concatenating, so a name with a dot in
+it stays one component.
 
 ## Following changes
 

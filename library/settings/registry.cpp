@@ -5,6 +5,7 @@
 #include <cstring>
 #include <dirent.h>
 #include <fcntl.h>
+#include <settings/path.h>
 #include <sys/stat.h>
 #include <unistd.h>
 #include <utility>
@@ -149,7 +150,7 @@ void collectKeys(const Value &node, const std::string &prefix, std::vector<std::
     return;
   }
   for (const auto &entry : properties->asObject()) {
-    auto key = prefix.empty() ? entry.first : prefix + "." + entry.first;
+    auto key = path::join(prefix, entry.first);
     into.push_back(key);
     collectKeys(entry.second, key, into);
   }
@@ -256,8 +257,13 @@ struct Registry::Impl {
   }
 
   // The longest declared name that is a whole dotted prefix of the key, so a domain nested below
-  // another takes only the keys beneath it.
-  Store *owner(std::string_view key, std::string &relative) const noexcept {
+  // another takes only the keys beneath it. A domain name's components never need quotes, so once
+  // the key is spelled canonically the name is a textual prefix of it.
+  Store *owner(std::string_view written, std::string &relative) const noexcept {
+    std::string key;
+    if (!path::canonical(written, key)) {
+      return nullptr;
+    }
     Store *best = nullptr;
     size_t longest = 0;
     for (size_t index = 0; index < names.size(); ++index) {
@@ -270,7 +276,7 @@ struct Registry::Impl {
       best = stores[index].get();
     }
     if (best != nullptr) {
-      relative = std::string(key.substr(longest + 1));
+      relative = key.substr(longest + 1);
     }
     return best;
   }

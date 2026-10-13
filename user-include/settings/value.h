@@ -69,7 +69,8 @@ public:
   void set(std::string key, Value value);
   bool erase(std::string_view key) noexcept;
 
-  // Dotted paths are the public CLI/API spelling. An empty path addresses the value itself.
+  // Key paths, spelled as settings/path.h describes: dotted, with a member name quoted when it has
+  // to be. An empty path addresses the value itself.
   const Value *atPath(std::string_view path) const noexcept;
   Value *atPath(std::string_view path) noexcept;
   bool setPath(std::string_view path, Value value);

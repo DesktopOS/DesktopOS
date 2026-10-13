@@ -431,6 +431,7 @@ workspaces_test = executable(
     'compositor/floating.cpp',
     'compositor/scene.cpp',
     '../library/settings/value.cpp',
+    '../library/settings/path.cpp',
     '../library/settings/json.cpp',
   ) + compositor_frame_source,
   link_with: [drawing_host_library, font_native_library, freetype_native_library, skia_native_library],

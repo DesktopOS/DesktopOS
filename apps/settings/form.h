@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <memory>
+#include <settings/path.h>
 #include <settings/registry.h>
 #include <string>
 #include <ui/controls.h>
@@ -364,7 +365,7 @@ private:
       return;
     }
     for (const auto &entry : properties->asObject()) {
-      addProperty(entry.second, prefix + "." + entry.first, entry.first, store,
+      addProperty(entry.second, path::join(prefix, entry.first), entry.first, store,
                   readOnly || marked(entry.second));
     }
   }

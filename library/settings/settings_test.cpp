@@ -1,4 +1,5 @@
 #include <settings/json.h>
+#include <settings/path.h>
 #include <settings/registry.h>
 #include <settings/store.h>
 
@@ -195,6 +196,66 @@ void layerTests() {
             schema.node("profiles.Anything.size")->find("default"),
         "a map entry's members were not described by the schema");
   ::unlink(path);
+}
+
+// Key paths: a member name a bare component cannot spell is quoted, everything that takes a path
+// accepts it, and paths come back out quoted only where they must be.
+void pathTests() {
+  using desktop::settings::Diagnostic;
+  using desktop::settings::Schema;
+  using desktop::settings::Store;
+  using desktop::settings::Value;
+  namespace path = desktop::settings::path;
+
+  std::vector<std::string> names;
+  check(path::split(R"(profiles."my.host".font)", names) && names.size() == 3 &&
+            names[1] == "my.host",
+        "a quoted component did not split");
+  check(path::split(R"("a\"b\\c".d)", names) && names[0] == "a\"b\\c", "escapes did not split");
+  check(path::split("", names) && names.empty(), "the empty path had components");
+  for (const char *bad : {"a..b", ".a", "a.", R"(a."b)", R"(a"b")", "a[0]", R"("a"b)", R"("\x")"}) {
+    check(!path::split(bad, names), "a malformed path split");
+  }
+  check(path::component("52:54:00:12:34:57") == "52:54:00:12:34:57" &&
+            path::component("Ctrl+.") == R"("Ctrl+.")" && path::component("") == R"("")" &&
+            path::component("a b") == R"("a b")" && path::component("q\"") == R"("q\"")",
+        "a component was not quoted only when it had to be");
+  std::string canonical;
+  check(path::canonical(R"("system".display."scale")", canonical) &&
+            canonical == "system.display.scale",
+        "a needlessly quoted path was not made canonical");
+
+  Schema schema;
+  Diagnostic error;
+  check(Schema::parse(R"json({"type": "object", "properties": {
+          "keys": {"type": "object", "default": {"Ctrl+.": "repeat"},
+                   "additionalProperties": {"type": "string"}},
+          "servers": {"type": "array", "items": {"type": "string"}, "default": ["a"]}}})json",
+                      schema, error),
+        "the path schema was refused");
+  Store store(schema);
+  check(store.loadText("", "", error), "the path schema's defaults were refused");
+  check(store.get(R"(keys."Ctrl+.")") && store.get(R"(keys."Ctrl+.")")->asString() == "repeat",
+        "a quoted key did not read its value");
+  check(schema.node(R"(keys."Ctrl+.")") != nullptr, "a quoted key was not described");
+
+  std::vector<std::string> heard;
+  store.subscribe("keys", [&](std::string_view changed, const Value *, const Value *) {
+    heard.emplace_back(changed);
+  });
+  size_t servers = 0;
+  store.subscribe("servers", [&](std::string_view, const Value *, const Value *) { ++servers; });
+  check(store.set(R"(keys."Ctrl+Shift+.")", Value("reverse"), error) &&
+            store.get(R"(keys."Ctrl+Shift+.")"),
+        "a quoted key could not be set");
+  check(heard.size() == 1 && heard[0] == R"(keys."Ctrl+Shift+.")",
+        "a change to a quoted key was not reported canonically");
+  check(store.remove(R"(keys."Ctrl+.")", error) && !store.get(R"(keys."Ctrl+.")"),
+        "a quoted key could not be removed");
+  check(store.reset(R"(keys."Ctrl+.")", error) && store.get(R"(keys."Ctrl+.")"),
+        "a quoted key could not be reset");
+  check(store.set("servers", Value(Value::Array{Value("b")}), error) && servers == 1,
+        "a subscriber to an array did not hear its elements change");
 }
 
 // A schema file from the source tree: it parses, and its defaults satisfy it.
@@ -447,6 +508,7 @@ int main(int argc, char **argv) {
   registryTests();
   formatTests();
   layerTests();
+  pathTests();
   for (int index = 1; index < argc; ++index) {
     schemaFileTests(argv[index]);
   }

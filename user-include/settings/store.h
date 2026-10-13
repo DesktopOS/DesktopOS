@@ -58,6 +58,9 @@ public:
   // named setting cannot be removed, only reset.
   bool remove(std::string_view path, Diagnostic &error);
 
+  // Calls the handler with the path of each value that changes at or below a prefix, or only below
+  // it for a prefix ending ".*". An empty prefix hears every change. Paths are canonical (see
+  // settings/path.h), and a change inside an array is reported per element, as servers[0].
   size_t subscribe(std::string prefix, ChangeHandler handler);
   void unsubscribe(size_t token);
 

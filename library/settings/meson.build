@@ -9,7 +9,7 @@ settings_library_flags = user_flags + user_visibility_flags + user_type_visibili
 
 settings_library = static_library(
   'settings',
-  files('value.cpp', 'settings.cpp', 'json.cpp', 'registry.cpp', 'watcher.cpp'),
+  files('value.cpp', 'path.cpp', 'settings.cpp', 'json.cpp', 'registry.cpp', 'watcher.cpp'),
   sources: system_call_generated_headers,
   cpp_args: settings_library_flags + user_cxx_flags + first_party_warning_flags,
   pic: true,
@@ -59,7 +59,7 @@ user_library_schemas += {'settings': []}
 
 settings_test = executable(
   'settings-test',
-  files('settings_test.cpp', 'value.cpp', 'settings.cpp', 'json.cpp', 'registry.cpp'),
+  files('settings_test.cpp', 'value.cpp', 'path.cpp', 'settings.cpp', 'json.cpp', 'registry.cpp'),
   native: true,
   cpp_args: [
     '-std=gnu++23',

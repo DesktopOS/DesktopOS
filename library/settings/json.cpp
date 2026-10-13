@@ -10,6 +10,7 @@
 #include <cstdint>
 #include <exception>
 #include <limits>
+#include <settings/path.h>
 
 namespace desktop::settings {
 namespace {
@@ -66,8 +67,7 @@ bool fromJson(const boost::json::value &source, Value &into, Diagnostic &error,
     converted.reserve(object->size());
     for (const auto &entry : *object) {
       Value element;
-      auto elementPath = path.empty() ? std::string(entry.key())
-                                      : std::string(path) + "." + std::string(entry.key());
+      auto elementPath = path::join(path, std::string_view(entry.key()));
       if (!fromJson(entry.value(), element, error, elementPath, nulls)) {
         return false;
       }
@@ -204,8 +204,7 @@ bool append(const Value &value, std::string &into, bool pretty, size_t depth, Di
       }
       into.append(boost::json::serialize(boost::json::string_view(key)));
       into.append(pretty ? ": " : ":");
-      if (!append(member, into, pretty, depth + 1, error,
-                  path.empty() ? key : std::string(path) + "." + key)) {
+      if (!append(member, into, pretty, depth + 1, error, path::join(path, key))) {
         return false;
       }
     }

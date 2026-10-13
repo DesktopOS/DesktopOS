@@ -13,16 +13,10 @@
 #include <utility>
 
 #include <settings/json.h>
+#include <settings/path.h>
 
 namespace desktop::settings {
 namespace {
-
-std::string joinPath(std::string_view path, std::string_view key) {
-  if (path.empty()) {
-    return std::string(key);
-  }
-  return std::string(path) + "." + std::string(key);
-}
 
 // A settings file is a JSON object, with comments allowed. A file holding nothing but white space
 // sets nothing, as an absent one does, so a file a person has only created is not an error.
@@ -225,7 +219,7 @@ bool validateNode(const Value &value, const Value &schema, std::string_view path
       if (required->isArray()) {
         for (const auto &requiredKey : required->asArray()) {
           if (requiredKey.isString() && !value.find(requiredKey.asString())) {
-            addDiagnostic(diagnostics, joinPath(path, requiredKey.asString()), "is required");
+            addDiagnostic(diagnostics, path::join(path, requiredKey.asString()), "is required");
             valid = false;
           }
         }
@@ -239,7 +233,7 @@ bool validateNode(const Value &value, const Value &schema, std::string_view path
       if (properties && properties->isObject()) {
         childSchema = properties->find(entry.first);
       }
-      auto childPath = joinPath(path, entry.first);
+      auto childPath = path::join(path, entry.first);
       if (childSchema) {
         valid &= validateNode(entry.second, *childSchema, childPath, diagnostics);
       } else if (additional && additional->isBoolean() && !additional->asBoolean()) {
@@ -383,7 +377,7 @@ bool checkRemovals(const Value *schema, const Value &value, const std::string &p
     return true;
   }
   for (const auto &[name, member] : value.asObject()) {
-    const auto memberPath = joinPath(path, name);
+    const auto memberPath = path::join(path, name);
     if (member.isNull()) {
       if (schema && !takesEntries(*schema, name)) {
         error = {memberPath, "only a map entry can be removed with null"};
@@ -513,7 +507,7 @@ bool findReadOnly(const Value &schema, const Value &value, const std::string &pa
   }
   for (const auto &entry : value.asObject()) {
     const auto *child = memberSchema(schema, entry.first);
-    if (child && findReadOnly(*child, entry.second, joinPath(path, entry.first), found)) {
+    if (child && findReadOnly(*child, entry.second, path::join(path, entry.first), found)) {
       return true;
     }
   }
@@ -555,17 +549,17 @@ bool resolve(const Schema &schema, const Value &system, const Value &user, const
 // Erases a member, then each object the erasure leaves empty, so a file keeps no {} that sets
 // nothing. False when there was no such member.
 bool erasePruning(Value &layer, std::string_view path) {
-  if (!layer.erasePath(path)) {
+  std::vector<std::string> names;
+  if (!path::split(path, names) || !layer.erasePath(path)) {
     return false;
   }
-  for (auto separator = path.rfind('.'); separator != std::string_view::npos;
-       separator = path.rfind('.')) {
-    path = path.substr(0, separator);
-    const auto *parent = layer.atPath(path);
+  for (names.pop_back(); !names.empty(); names.pop_back()) {
+    const auto parentPath = path::join(names);
+    const auto *parent = layer.atPath(parentPath);
     if (!parent || !parent->isObject() || !parent->asObject().empty()) {
       break;
     }
-    layer.erasePath(path);
+    layer.erasePath(parentPath);
   }
   return true;
 }
@@ -578,11 +572,11 @@ void collectChanges(const Value *before, const Value *after, std::string_view pa
   if (before && after && before->isObject() && after->isObject()) {
     for (const auto &entry : before->asObject()) {
       const auto *other = after->find(entry.first);
-      collectChanges(&entry.second, other, joinPath(path, entry.first), changes);
+      collectChanges(&entry.second, other, path::join(path, entry.first), changes);
     }
     for (const auto &entry : after->asObject()) {
       if (!before->find(entry.first)) {
-        collectChanges(nullptr, &entry.second, joinPath(path, entry.first), changes);
+        collectChanges(nullptr, &entry.second, path::join(path, entry.first), changes);
       }
     }
     return;
@@ -600,16 +594,20 @@ void collectChanges(const Value *before, const Value *after, std::string_view pa
   changes.emplace_back(std::string(path), before, after);
 }
 
-bool interested(std::string_view prefix, std::string_view path) {
+// Whether a change path is one a subscription asked for. Both are canonical (see subscribe), so a
+// textual prefix ending at a component boundary -- a dot, or the bracket of an array element -- is
+// a prefix of components.
+bool interested(std::string_view prefix, bool descendants, std::string_view path) {
   if (prefix.empty()) {
     return true;
   }
-  if (prefix.ends_with(".*")) {
-    prefix.remove_suffix(1);
-    return path.starts_with(prefix);
+  if (!path.starts_with(prefix)) {
+    return false;
   }
-  return path == prefix ||
-         (path.size() > prefix.size() && path.starts_with(prefix) && path[prefix.size()] == '.');
+  if (path.size() == prefix.size()) {
+    return !descendants;
+  }
+  return path[prefix.size()] == '.' || path[prefix.size()] == '[';
 }
 
 } // namespace
@@ -693,7 +691,7 @@ bool Schema::parse(std::string_view json, Schema &into, Diagnostic &error) {
         return false;
       }
       for (const auto &entry : properties->asObject()) {
-        if (!check(entry.second, joinPath(path, entry.first))) {
+        if (!check(entry.second, path::join(path, entry.first))) {
           return false;
         }
       }
@@ -703,7 +701,7 @@ bool Schema::parse(std::string_view json, Schema &into, Diagnostic &error) {
         error = {std::string(path), "schema items must be an object"};
         return false;
       }
-      if (!check(*items, joinPath(path, "items"))) {
+      if (!check(*items, path::join(path, "items"))) {
         return false;
       }
     }
@@ -712,7 +710,7 @@ bool Schema::parse(std::string_view json, Schema &into, Diagnostic &error) {
         error = {std::string(path), "schema additionalProperties must be a boolean or object"};
         return false;
       }
-      if (additional->isObject() && !check(*additional, joinPath(path, "additionalProperties"))) {
+      if (additional->isObject() && !check(*additional, path::join(path, "additionalProperties"))) {
         return false;
       }
     }
@@ -770,24 +768,18 @@ bool Schema::parse(std::string_view json, Schema &into, Diagnostic &error) {
 }
 
 const Value *Schema::node(std::string_view path) const noexcept {
-  if (path.empty()) {
-    return &document_;
+  std::vector<std::string> names;
+  if (!path::split(path, names)) {
+    return nullptr;
   }
   const Value *current = &document_;
-  size_t offset = 0;
-  while (true) {
-    auto separator = path.find('.', offset);
-    auto key = path.substr(offset, separator == std::string_view::npos ? std::string_view::npos
-                                                                       : separator - offset);
-    current = memberSchema(*current, key);
+  for (const auto &name : names) {
+    current = memberSchema(*current, name);
     if (!current) {
       return nullptr;
     }
-    if (separator == std::string_view::npos) {
-      return current;
-    }
-    offset = separator + 1;
   }
+  return current;
 }
 
 bool Schema::readOnly(std::string_view path) const noexcept {
@@ -795,16 +787,18 @@ bool Schema::readOnly(std::string_view path) const noexcept {
     const auto *flag = node ? node->find("readOnly") : nullptr;
     return flag && flag->isBoolean() && flag->asBoolean();
   };
-  if (marked(&document_)) {
-    return true;
+  std::vector<std::string> names;
+  if (marked(&document_) || !path::split(path, names)) {
+    return marked(&document_);
   }
-  for (size_t end = path.find('.'); !path.empty(); end = path.find('.', end + 1)) {
-    const auto prefix = path.substr(0, end);
-    if (marked(node(prefix))) {
-      return true;
+  const Value *current = &document_;
+  for (const auto &name : names) {
+    current = memberSchema(*current, name);
+    if (!current) {
+      return false;
     }
-    if (end == std::string_view::npos) {
-      break;
+    if (marked(current)) {
+      return true;
     }
   }
   return false;
@@ -832,6 +826,8 @@ struct Store::Impl {
   struct Observer {
     size_t token;
     std::string prefix;
+    bool descendants;
+    bool usable;
     ChangeHandler handler;
   };
   std::vector<Observer> observers;
@@ -856,7 +852,7 @@ struct Store::Impl {
     const auto current = observers;
     for (const auto &[path, oldValue, newValue] : changes) {
       for (const auto &observer : current) {
-        if (interested(observer.prefix, path)) {
+        if (observer.usable && interested(observer.prefix, observer.descendants, path)) {
           observer.handler(path, oldValue, newValue);
         }
       }
@@ -997,12 +993,15 @@ bool Store::remove(std::string_view path, Diagnostic &error) {
     error = {std::string(path), "is read only"};
     return false;
   }
-  const auto separator = path.rfind('.');
-  const auto parentPath =
-      separator == std::string_view::npos ? std::string_view() : path.substr(0, separator);
-  const auto name = separator == std::string_view::npos ? path : path.substr(separator + 1);
-  const auto *parent = impl_->schema.node(parentPath);
-  if (path.empty() || !parent || !takesEntries(*parent, name)) {
+  std::vector<std::string> names;
+  if (!path::split(path, names) || names.empty()) {
+    error = {std::string(path), "is not a usable key path"};
+    return false;
+  }
+  const auto name = std::move(names.back());
+  names.pop_back();
+  const auto *parent = impl_->schema.node(path::join(names));
+  if (!parent || !takesEntries(*parent, name)) {
     error = {std::string(path), "is not a map entry; reset a named setting instead"};
     return false;
   }
@@ -1024,8 +1023,17 @@ bool Store::remove(std::string_view path, Diagnostic &error) {
 }
 
 size_t Store::subscribe(std::string prefix, ChangeHandler handler) {
+  // Matched against canonical change paths, so spelled canonically too. One that does not split
+  // can name nothing, and hears nothing.
+  const bool descendants = prefix.ends_with(".*");
+  if (descendants) {
+    prefix.resize(prefix.size() - 2);
+  }
+  std::string canonical;
+  const bool usable = path::canonical(prefix, canonical);
   const auto token = impl_->nextToken++;
-  impl_->observers.push_back({token, std::move(prefix), std::move(handler)});
+  impl_->observers.push_back(
+      {token, std::move(canonical), descendants, usable, std::move(handler)});
   return token;
 }
 

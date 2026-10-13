@@ -1,19 +1,11 @@
 #include <settings/value.h>
 
 #include <algorithm>
+#include <settings/path.h>
 #include <stdexcept>
 
 namespace desktop::settings {
 namespace {
-bool validPath(std::string_view path) {
-  if (path.empty()) {
-    return true;
-  }
-  if (path.front() == '.' || path.back() == '.') {
-    return false;
-  }
-  return path.find("..") == std::string_view::npos;
-}
 
 bool equal(const Value &left, const Value &right) noexcept {
   if (left.isNumber() && right.isNumber()) {
@@ -171,27 +163,18 @@ bool Value::erase(std::string_view key) noexcept {
 }
 
 const Value *Value::atPath(std::string_view path) const noexcept {
-  if (!validPath(path)) {
+  std::vector<std::string> names;
+  if (!path::split(path, names)) {
     return nullptr;
   }
-  if (path.empty()) {
-    return this;
-  }
   const Value *current = this;
-  size_t offset = 0;
-  while (true) {
-    auto separator = path.find('.', offset);
-    auto key = path.substr(offset, separator == std::string_view::npos ? std::string_view::npos
-                                                                       : separator - offset);
-    current = current->find(key);
+  for (const auto &name : names) {
+    current = current->find(name);
     if (!current) {
       return nullptr;
     }
-    if (separator == std::string_view::npos) {
-      return current;
-    }
-    offset = separator + 1;
   }
+  return current;
 }
 
 Value *Value::atPath(std::string_view path) noexcept {
@@ -199,50 +182,43 @@ Value *Value::atPath(std::string_view path) noexcept {
 }
 
 bool Value::setPath(std::string_view path, Value value) {
-  if (!validPath(path)) {
+  std::vector<std::string> names;
+  if (!path::split(path, names)) {
     return false;
   }
-  if (path.empty()) {
+  if (names.empty()) {
     *this = std::move(value);
     return true;
   }
-
-  auto current = this;
-  size_t offset = 0;
-  while (true) {
-    auto separator = path.find('.', offset);
-    auto key = path.substr(offset, separator == std::string_view::npos ? std::string_view::npos
-                                                                       : separator - offset);
-    if (separator == std::string_view::npos) {
-      current->set(std::string(key), std::move(value));
-      return true;
-    }
-    if (!current->isObject()) {
-      return false;
-    }
-    auto *next = current->find(key);
+  auto *current = this;
+  for (size_t index = 0; index + 1 < names.size(); ++index) {
+    auto *next = current->find(names[index]);
     if (!next) {
-      current->set(std::string(key), Value(Object{}));
-      next = current->find(key);
+      current->set(names[index], Value(Object{}));
+      next = current->find(names[index]);
     }
     if (!next->isObject()) {
       return false;
     }
     current = next;
-    offset = separator + 1;
   }
+  if (!current->isObject()) {
+    return false;
+  }
+  current->set(std::move(names.back()), std::move(value));
+  return true;
 }
 
 bool Value::erasePath(std::string_view path) noexcept {
-  if (!validPath(path) || path.empty()) {
+  std::vector<std::string> names;
+  if (!path::split(path, names) || names.empty()) {
     return false;
   }
-  auto separator = path.rfind('.');
-  if (separator == std::string_view::npos) {
-    return erase(path);
+  const Value *parent = this;
+  for (size_t index = 0; parent && index + 1 < names.size(); ++index) {
+    parent = parent->find(names[index]);
   }
-  auto *parent = atPath(path.substr(0, separator));
-  return parent && parent->erase(path.substr(separator + 1));
+  return parent && const_cast<Value *>(parent)->erase(names.back());
 }
 
 std::string Value::typeName(Type type) {
