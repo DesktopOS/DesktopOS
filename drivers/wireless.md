@@ -450,6 +450,16 @@ address could not be read is declined.
   wireless layer logs each join's steps the same way: the access point, channel and
   signal it authenticates with, and every change of state into or out of
   authentication, association and `RUN`.
+- **Protecting the session after association.** iwm holds the firmware on the access
+  point's channel with a time event of two beacon intervals from the start of
+  authentication. Joins on the laptop after a reboot or suspend sometimes reached `RUN`
+  and then heard nothing at all, beacons included, with the handshake's reply never
+  sent, until the transmit timeout restarted the hardware. The working explanation is
+  a time event that ended before the firmware had heard a beacon to follow.
+  [iwm/session.c](wireless/iwm/session.c) sits between iwm and net80211's state
+  machine and, as iwm hands over `RUN`, protects the session again for ten beacon
+  intervals, and logs how long the association took and whether the first time event
+  was still running. Whether this ends the stalls is not yet confirmed on the laptop.
 
 The platform's kill switch and stopping the machine are described in
 [Turning the radio off](#turning-the-radio-off).

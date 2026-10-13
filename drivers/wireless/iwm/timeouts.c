@@ -4,62 +4,18 @@
  * interface's watchdog, which counts each queue's timer down once a second, and in the second a
  * timer is about to run out logs the state behind it first.
  */
-#include <sys/param.h>
-#include <sys/malloc.h>
-#include <sys/mbuf.h>
-#include <sys/rwlock.h>
-#include <sys/socket.h>
-#include <sys/sockio.h>
-#include <sys/systm.h>
-#include <sys/endian.h>
-
-#include <sys/refcnt.h>
-#include <sys/task.h>
-#include <machine/bus.h>
-#include <machine/intr.h>
-
-#include <dev/pci/pcireg.h>
-#include <dev/pci/pcivar.h>
-
-#include <net/if.h>
-#include <net/if_media.h>
-
-#include <netinet/in.h>
-#include <netinet/if_ether.h>
-
-#include <net80211/ieee80211_var.h>
-#include <net80211/ieee80211_amrr.h>
-#include <net80211/ieee80211_ra.h>
-#include <net80211/ieee80211_ra_vht.h>
-#include <net80211/ieee80211_radiotap.h>
-
-/* What if_iwm.c defines before its own headers, which use it. */
-#define le16_to_cpup(_a_) (le16toh(*(const uint16_t *)(_a_)))
-#define le32_to_cpup(_a_) (le32toh(*(const uint32_t *)(_a_)))
-
-#include <dev/pci/if_iwmreg.h>
-#include <dev/pci/if_iwmvar.h>
-
+#include "softc.h"
 #include "timeouts.h"
-
-/* As if_iwm.c names its device. */
-#define DEVNAME(_s) ((_s)->sc_dev.dv_xname)
-
-/* if_iwm.c's, declared there rather than in a header. */
-int iwm_nic_lock(struct iwm_softc *);
-void iwm_nic_unlock(struct iwm_softc *);
-uint32_t iwm_read_prph(struct iwm_softc *, uint32_t);
-void iwm_nic_error(struct iwm_softc *);
 
 /* iwm_watchdog, which every iwm interface has. */
 static void (*iwm_watchdog_original)(struct ifnet *);
 
 /*
- * For each queue with frames outstanding, how far the driver has written and how far the
- * hardware's scheduler has read: a scheduler that read the frame leaves it with the firmware, one
- * that did not never started the queue. Then whether frames the hardware has received wait for an
- * interrupt that never ran the handler, the interrupt registers, and the firmware's error log,
- * which iwm_nic_error says is empty unless the firmware stopped on an error.
+ * For each queue with frames outstanding, how far the driver has written and the hardware
+ * scheduler's read pointer. Then how far the received ring has come since the hardware last
+ * started, which stops moving while the radio hears nothing, and whether the hardware has closed
+ * buffers the interrupt handler has not taken; the interrupt registers; and the firmware's error
+ * log, which iwm_nic_error says is empty unless the firmware stopped on an error.
  */
 static void iwm_report_timeout(struct iwm_softc *sc) {
   struct ieee80211com *ic = &sc->sc_ic;
