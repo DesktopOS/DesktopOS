@@ -11,7 +11,7 @@
 namespace desktop::shell {
 
 // What the bar and the surfaces it opens are made of: the brightness and volume sliders, the
-// workspace menu with its rename dialog, and Wi-Fi. The launcher is apart, in launcher.h.
+// workspace menu with its rename dialog, and Wi-Fi. The launcher is apart; see launcher.md.
 //
 // The views share the state they are drawn from: the battery the bar draws is the reading the shell
 // last asked for, and the sliders show the values their services own.

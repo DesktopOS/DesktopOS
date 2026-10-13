@@ -1,10 +1,3 @@
-/**********************************************************
- *   Desktop Operating System
- *   Copyright (C) Andrew Harper
- *
- *   The launcher's rows
- *   Desktop Shell
- **********************************************************/
 #pragma once
 #include <cmath>
 #include <functional>
@@ -14,11 +7,11 @@
 #include <ui/controls.h>
 #include <ui/paint.h>
 
-// How the launcher draws a row of its list: a picture, the name, where a search result lives, and
-// an arrow on a menu, over the selection color when it is selected. Rows never take keyboard focus,
-// which stays in the search field; a click chooses one and the wheel scrolls the list. See
-// apps/shell/launcher.md.
-namespace desktop::shell::launcher {
+// How a launcher draws a row of its list: a picture, the name, where a search result lives or the
+// keys that choose it, and an arrow on a menu, over the selection color when it is selected. Rows
+// never take keyboard focus, which stays in the search field; a click chooses one and the wheel
+// scrolls the list. See library/ui/launcher.md.
+namespace desktop::ui::launcher {
 
 // The picture at the start of a row.
 enum class Picture : uint8_t { kNone, kApplication, kLauncher, kPower };
@@ -28,7 +21,8 @@ struct Look {
   std::string detail;
   Picture picture = Picture::kNone;
 
-  // An application's own icon, drawn in place of the generic picture; see launcher.md#icons.
+  // An application's own icon, drawn in place of the generic picture; see
+  // apps/shell/launcher.md#icons.
   std::shared_ptr<const drawing::Icon> icon;
   bool menu = false;
   bool selected = false;
@@ -44,6 +38,22 @@ public:
 
   ui::Role role() const override { return ui::Role::Button; }
   bool focusable() const override { return false; }
+
+  // Chosen without taking focus from the field, by a click or by an accessibility provider.
+  ui::Semantics semantics(const ui::Tree &tree, const ui::Node &node) const override {
+    auto result = ui::Control::semantics(tree, node);
+    if (result.enabled) {
+      result.actions = {ui::Act::Activate};
+    }
+    return result;
+  }
+  bool act(ui::Tree &tree, ui::Node &node, ui::Act act) const override {
+    if (act != ui::Act::Activate || !enabled(node.element)) {
+      return false;
+    }
+    activate(tree, node);
+    return true;
+  }
   ui::Size measure(const ui::Tree &, const ui::Node &, ui::Constraints) const override {
     return {0, kHeight};
   }
@@ -130,4 +140,4 @@ inline ui::Element row(std::string key, Look look, ui::Action chosen,
   return element;
 }
 
-} // namespace desktop::shell::launcher
+} // namespace desktop::ui::launcher

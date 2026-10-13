@@ -866,16 +866,6 @@ program_extra_flags += {'Shell': skia_public_flags}
 app_programs += ['Shell']
 package_manifests += files('shell/shell.json')
 
-# The launcher's model, which decides what it shows and how it answers keys, apart from drawing. It
-# runs on the build machine, like the compositor's shortcuts.
-shell_launcher_test = executable(
-  'shell-launcher-test',
-  files('shell/launcher_test.cpp'),
-  native: true,
-  cpp_args: ['-std=gnu++23'] + first_party_warning_flags,
-)
-test('shell launcher', shell_launcher_test)
-
 # A manual application-playback diagnostic through the Audio service.
 program_sources += {'sound-tone': files('audio/sound-tone.cpp')}
 program_schemas += {'sound-tone': ['playback', 'service_registry', 'terminal', 'logger']}

@@ -16,6 +16,7 @@ ui_library = static_library(
     'fonts.cpp',
     'host.cpp',
     'input.cpp',
+    'launcher.cpp',
     'layout.cpp',
     'paint.cpp',
     'pictures.cpp',
@@ -81,3 +82,16 @@ ui_shared_library = custom_target(
 user_libraries += {'ui': ui_shared_library[0]}
 user_library_schemas += {'ui': []}
 user_library_requires += {'ui': ['window', 'settings', 'drawing', 'font', 'skia']}
+
+# A launcher's model, which decides what it shows and how it answers keys, apart from drawing. It
+# runs on the build machine, like the compositor's shortcuts.
+launcher_test = executable(
+  'launcher-test',
+  files('launcher_test.cpp'),
+  native: true,
+  cpp_args: [
+    '-std=gnu++23',
+    '-I' + meson.project_source_root() / 'user-include',
+  ] + first_party_warning_flags,
+)
+test('launcher model', launcher_test)

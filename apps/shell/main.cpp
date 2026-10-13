@@ -1,5 +1,3 @@
-#include "launcher.h"
-#include "launcher_view.h"
 #include "model.h"
 #include "notice.h"
 #include <algorithm>
@@ -27,6 +25,7 @@
 #include <string>
 #include <sys/stat.h>
 #include <ui/host.h>
+#include <ui/launcher/panel.h>
 #include <utility>
 #include <vector>
 #include <window.rpc.h>
@@ -35,6 +34,7 @@
 #include <wirelessnetworks.rpc.h>
 
 namespace desktop::shell {
+namespace launcher = ui::launcher;
 
 // What a surface the bar opens holds: the brightness and volume sliders, workspace controls, or
 // Wi-Fi controls. The launcher is apart from these; see apps/shell/launcher.md.
@@ -263,7 +263,7 @@ private:
       // apps/shell/README.md.
       if (smoke_) {
         openLauncher();
-        query_.set("s");
+        launcher_.type("s");
         invalidate();
         return;
       }
@@ -1100,8 +1100,6 @@ private:
   // The launcher: a tree of menus and actions, searched as it is typed in, shown as a HUD surface
   // the compositor places. See apps/shell/launcher.md.
 
-  static int64_t seconds() { return static_cast<int64_t>(std::time(nullptr)); }
-
   void toggleLauncher() {
     if (launcherOpen_) {
       closeLauncher();
@@ -1112,10 +1110,7 @@ private:
 
   void openLauncher() {
     closeSurface();
-    loadHistory();
-    launcher_.reset(seconds());
-    query_.set("");
-    first_ = 0;
+    launcher_.reset();
     launcherOpen_ = true;
     invalidate();
   }
@@ -1125,7 +1120,6 @@ private:
       return;
     }
     launcherOpen_ = false;
-    query_.set("");
     invalidate();
   }
 
@@ -1141,7 +1135,7 @@ private:
       }
       ::closedir(directory);
     }
-    launcher_.setInstalled([this](std::string_view name) {
+    launcher_.model().setInstalled([this](std::string_view name) {
       auto wanted = folded(std::string(name));
       if (std::ranges::find(installed_, wanted) != installed_.end()) {
         return true;
@@ -1242,235 +1236,52 @@ private:
                                     [this] { executor_.spawn(stopMachine(true)); }));
     root.children.push_back(std::move(power));
 
-    launcher_.setRoot(std::move(root));
+    launcher_.model().setRoot(std::move(root));
     if (launcherOpen_) {
       invalidate();
     }
   }
 
-  // History is kept in the shell's state on the user volume, which may attach after the shell
-  // starts; until it has been read, nothing is written over it.
-  static std::string historyFile() { return settings::state::file("Shell", "Launcher.json"); }
-
-  void loadHistory() {
-    if (historyRead_) {
-      return;
-    }
-    struct stat user{};
-    if (::stat("/User", &user) != 0 || !S_ISDIR(user.st_mode)) {
-      return;
-    }
-    historyRead_ = true;
-    settings::Value value;
-    settings::Diagnostic error;
-    bool missing = false;
-    if (!settings::state::read(historyFile(), value, missing, error)) {
-      if (!missing) {
-        base::logWarning("The launcher's history could not be read (%s); it is started again.",
-                         error.format().c_str());
-      }
-      return;
-    }
-    const auto *uses = value.find("uses");
-    if (!uses || !uses->isObject()) {
-      base::logWarning("%s is not the launcher's history; it is started again.",
-                       historyFile().c_str());
-      return;
-    }
-    std::map<std::string, launcher::History::Use> restored;
-    for (const auto &[identity, use] : uses->asObject()) {
-      const auto *count = use.find("count");
-      const auto *last = use.find("last");
-      if (count && count->isInteger() && count->asInteger() > 0 && last && last->isInteger()) {
-        restored[identity] = {static_cast<uint32_t>(count->asInteger()), last->asInteger()};
-      }
-    }
-    launcher_.history().restore(std::move(restored));
+  static launcher::Panel::Options launcherOptions() {
+    return {.history = settings::state::file("Shell", "Launcher.json"), .commands = true};
   }
 
-  void saveHistory() {
-    if (!historyRead_) {
-      return;
-    }
-    settings::Value::Object uses;
-    for (const auto &[identity, use] : launcher_.history().uses()) {
-      uses.emplace_back(identity, settings::Value(settings::Value::Object{
-                                      {"count", settings::Value(static_cast<int64_t>(use.count))},
-                                      {"last", settings::Value(use.last)}}));
-    }
-    settings::Diagnostic error;
-    if (!settings::state::write(
-            historyFile(),
-            settings::Value(settings::Value::Object{{"uses", settings::Value(std::move(uses))}}),
-            error)) {
-      base::logWarning("Could not keep the launcher's history: %s.", error.format().c_str());
-    }
+  // Closing it, and the commands and pictures it shows. Applications get their own icons, the Apps
+  // menu the launcher's, and Power's rows the power picture.
+  launcher::Panel::Hooks launcherHooks() {
+    return {.invalidate = [this] { invalidate(); },
+            .close = [this] { closeLauncher(); },
+            .command =
+                [this](std::vector<std::string> command) {
+                  status_.clear();
+                  auto name = command.front();
+                  executor_.spawn(launch(std::move(name), std::move(command)));
+                },
+            .look =
+                [this](const launcher::Row &row, launcher::Look &look) {
+                  if (row.item && row.item->application) {
+                    look.picture = launcher::Picture::kApplication;
+                    if (auto found = appIcons_.find(row.identity); found != appIcons_.end()) {
+                      look.icon = found->second;
+                    }
+                  } else if (row.identity == "apps") {
+                    look.picture = launcher::Picture::kLauncher;
+                  } else if (row.identity.starts_with("power")) {
+                    look.picture = launcher::Picture::kPower;
+                  }
+                }};
   }
-
-  // Carries out what the model asked for after a key or a click.
-  void apply(const launcher::Outcome &outcome, bool chose) {
-    auto run = outcome.action ? outcome.action->run : std::function<void()>();
-    auto command = outcome.command;
-    if (outcome.query) {
-      query_.set(*outcome.query);
-      first_ = 0;
-    }
-    if (chose) {
-      saveHistory();
-    }
-    if (outcome.close) {
-      closeLauncher();
-    }
-    if (run) {
-      run();
-    }
-    if (!command.empty()) {
-      status_.clear();
-      auto name = command.front();
-      executor_.spawn(launch(std::move(name), std::move(command)));
-    }
-    invalidate();
-  }
-
-  // The launcher's keys, before its search field sees them: what moves the selection, chooses,
-  // goes into and out of menus, and closes it. Right and Backspace are the field's unless nothing
-  // is typed.
-  bool launcherKey(const window::Event &event) {
-    if (event.kind != window::Input::kKey ||
-        event.keyAction == static_cast<uint8_t>(::KeyAction::RELEASE)) {
-      return false;
-    }
-    launcher::Key key;
-    switch (static_cast<::Key>(event.key)) {
-    case ::Key::UP:
-      key = launcher::Key::kUp;
-      break;
-    case ::Key::DOWN:
-      key = launcher::Key::kDown;
-      break;
-    case ::Key::ENTER:
-    case ::Key::KP_ENTER:
-      key = launcher::Key::kEnter;
-      break;
-    case ::Key::RIGHT:
-      key = launcher::Key::kRight;
-      break;
-    case ::Key::BACKSPACE:
-      key = launcher::Key::kBackspace;
-      break;
-    case ::Key::ESCAPE:
-      key = launcher::Key::kEscape;
-      break;
-    default:
-      return false;
-    }
-    auto now = seconds();
-    launcher_.type(query_.get(), now);
-    auto outcome = launcher_.key(key, now);
-    auto taken = key == launcher::Key::kUp || key == launcher::Key::kDown ||
-                 key == launcher::Key::kEnter || key == launcher::Key::kEscape || outcome.changed ||
-                 outcome.close;
-    apply(outcome, key == launcher::Key::kEnter);
-    return taken;
-  }
-
-  // The rows shown, at most kLauncherRows, scrolled so the selected one is among them.
-  static constexpr size_t kLauncherRows = 10;
-  static constexpr float kLauncherWidth = 520;
-  static constexpr float kLauncherGap = 6;
 
   ui::Popup launcherPopup() {
-    auto now = seconds();
-    if (launcher_.type(query_.get(), now)) {
-      first_ = 0;
-    }
-    const auto &rows = launcher_.rows();
-    auto selected = launcher_.selected();
-    if (selected < first_) {
-      first_ = selected;
-    } else if (selected >= first_ + kLauncherRows) {
-      first_ = selected + 1 - kLauncherRows;
-    }
-    first_ = std::min(first_, rows.size() > kLauncherRows ? rows.size() - kLauncherRows : 0);
-
-    auto path = launcher_.path();
-    std::string hint = "Search";
-    if (!path.empty()) {
-      hint = path.front();
-      for (size_t index = 1; index < path.size(); ++index) {
-        hint += " › " + path[index];
-      }
-    }
-    auto field = ui::field("search", hint, query_.bind(), {.compact = true, .maxLength = 256});
-    std::vector<ui::Element> children;
-
-    auto wheel = [this](float distance) {
-      auto count = launcher_.rows().size();
-      if (count <= kLauncherRows) {
-        return false;
-      }
-      auto by = static_cast<int64_t>(std::lround(distance / launcher::RowControl::kHeight));
-      by = by ? by : (distance > 0 ? 1 : -1);
-      auto next = std::clamp<int64_t>(static_cast<int64_t>(first_) + by, 0,
-                                      static_cast<int64_t>(count - kLauncherRows));
-      if (static_cast<size_t>(next) == first_) {
-        return false;
-      }
-      first_ = static_cast<size_t>(next);
-      // The selection stays shown, so scrolling past it moves it.
-      auto selected = launcher_.selected();
-      if (selected < first_ || selected >= first_ + kLauncherRows) {
-        launcher_.selectIndex(selected < first_ ? first_ : first_ + kLauncherRows - 1);
-      }
-      invalidate();
-      return true;
-    };
-
-    auto shown = std::min(rows.size(), first_ + kLauncherRows);
-    for (size_t index = first_; index < shown; ++index) {
-      const auto &row = rows[index];
-      launcher::Look look;
-      look.name = row.name;
-      look.detail = row.path;
-      look.menu = row.kind == launcher::Row::Kind::kMenu;
-      look.selected = index == selected;
-      look.confirming = look.selected && launcher_.confirming() == row.identity;
-      if (row.item && row.item->application) {
-        look.picture = launcher::Picture::kApplication;
-        if (auto found = appIcons_.find(row.identity); found != appIcons_.end()) {
-          look.icon = found->second;
-        }
-      } else if (row.identity == "apps") {
-        look.picture = launcher::Picture::kLauncher;
-      } else if (row.identity.starts_with("power")) {
-        look.picture = launcher::Picture::kPower;
-      }
-      children.push_back(
-          launcher::row("row-" + std::to_string(index), std::move(look),
-                        {model_.lifetime.token(),
-                         [this, index] { apply(launcher_.choose(index, seconds()), true); }},
-                        wheel));
-    }
-    if (rows.empty()) {
-      auto empty = ui::label("empty", "Nothing here", ui::LabelStyle::Secondary);
-      empty.height = launcher::RowControl::kHeight;
-      children.push_back(std::move(empty));
-    }
-
-    // The field, then the rows touching one another, as a list's are.
-    auto count = static_cast<float>(std::max<size_t>(1, shown - first_));
-    auto height = 2 * Model::kPadding + 22 + kLauncherGap + count * launcher::RowControl::kHeight;
-    auto content = ui::column(
-        "launcher", {std::move(field), ui::column("rows", std::move(children), {.gap = 0})},
-        {.gap = kLauncherGap});
-    auto popup =
-        ui::hud("launcher", std::move(content), kLauncherWidth, height, ui::HudPlace::Launcher,
-                {model_.lifetime.token(), [this] { closeLauncher(); }});
+    auto content = launcher_.content();
+    auto popup = ui::hud("launcher", std::move(content), launcher_.width(),
+                         launcher_.height(Model::kPadding), ui::HudPlace::Launcher,
+                         {model_.lifetime.token(), [this] { closeLauncher(); }});
     popup.title = "Launcher";
     popup.padding = Model::kPadding;
     popup.focus = true;
     popup.colors = hudColors_;
-    popup.intercept = [this](const window::Event &event) { return launcherKey(event); };
+    popup.intercept = [this](const window::Event &event) { return launcher_.key(event); };
     popup.failed = {model_.lifetime.token(), [this] {
                       launcherOpen_ = false;
                       status_ = "Could not open the launcher";
@@ -1744,13 +1555,10 @@ private:
   bool noticing_ = false;
   base::Timer noticeTimer_;
 
-  // The launcher: whether it is open, what is typed in it, the first row shown, its model, and the
-  // installed programs it lists. Its colors are the HUD's.
+  // The launcher: whether it is open, what it shows, and the installed programs it lists. Its
+  // colors are the HUD's.
   bool launcherOpen_ = false;
-  ui::State<std::string> query_{""};
-  size_t first_ = 0;
-  launcher::Launcher launcher_;
-  bool historyRead_ = false;
+  launcher::Panel launcher_{launcherOptions(), launcherHooks()};
   std::vector<std::string> installed_;
   applications::Catalog catalog_;
   std::unique_ptr<applications::Watcher> catalogWatcher_;

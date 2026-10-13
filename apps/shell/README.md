@@ -16,8 +16,7 @@ popup button switches to that popup. This uses the shared
 
 The launcher's icon, or Super+Space, opens the [launcher](launcher.md): the installed
 applications, the power actions and a Run row for any other program, searched as they are typed.
-Its model is [launcher.h](launcher.h), tested on the build machine, and its rows are drawn by
-[launcher_view.h](launcher_view.h).
+It is a [launcher](../../library/ui/launcher.md) of the UI library's.
 
 The shell launches through the Loader with `terminal` set: a program that
 declares no use of `windows`, such as `zsh` or `top`, runs in a new Terminal window

@@ -7,55 +7,20 @@ The same surface and colors show the [volume and brightness notifications](READM
 
 ## Behavior
 
-The launcher shows a list of menus, **Apps** and **Power**. Choosing one, with the arrow keys and
-Enter or by clicking, replaces the list with that menu's contents. **Apps** lists the applications
+The launcher shows a list of menus, **Apps** and **Power**. **Apps** lists the applications
 installed on the system volume and the user volume, in alphabetical order. **Power** lists Sleep,
-Shut Down and Restart, which call the [Power service](../../services/power.md).
+Shut Down and Restart, which call the [Power service](../../services/power.md); Shut Down and
+Restart are [destructive](../../library/ui/launcher.md#destructive-actions), so reached through a
+search they ask for a second Enter. Browsing, searching, the keys and the order of matches are
+every launcher's, described in [library/ui/launcher.md](../../library/ui/launcher.md); Super+Space
+also closes this one.
 
-Typing filters at any time and from any level: the search field always has the keyboard, and the
-list shows every match in the whole tree, each with the menu it lives in ("Power"). Menus match as
-well, so "pow" offers **Power ›**. Enter chooses the selected row, which is the top match until the
-arrow keys move the selection.
+Choosing an action or clicking elsewhere closes the launcher. Focus then goes back to the window
+that had it when the launcher opened; a program the launcher starts takes focus when its window
+opens. Launch and power failures appear on the bar after the launcher's icon, since they can arrive
+after the launcher has closed.
 
-| Key | Effect |
-|---|---|
-| Up, Down | Move the selection, wrapping; focus stays in the field |
-| Enter | Choose the selected row; on a menu, open it |
-| Right with an empty field | Open the selected menu |
-| Backspace with an empty field | Go up a level |
-| Escape | Clear the field; if it is empty, go up a level; at the top, close |
-| Super+Space | Close |
-
-Choosing an action closes the launcher, as does a click anywhere else, which takes its focus. Focus
-then goes back to the window that had it when the launcher opened; a program the launcher starts
-takes focus when its window opens. Launch and power failures appear on the bar after the
-launcher's icon, since they can arrive after the launcher has closed.
-
-### Matching and order
-
-Matching ignores case. A row's score is its best tier, best first:
-
-1. The text is the row's whole name.
-2. The text is a prefix of the name.
-3. The text is a prefix of a later word in the name.
-4. The text is a prefix of one of the row's keywords or of a later word in one, so "reboot" finds
-   Restart.
-5. The text's characters appear in order in the name ("sttg" finds Settings).
-
-Within a tier, rows are ordered by usage history, then applications before other rows, then
-alphabetically. History is kept per row identity (below) as a count and last-used time, which
-counts half as much for each 30 days since, and records choices made in the launcher only, commands
-run with **Run** included. It is kept in `/User/State/Shell/Launcher.json`, at most 256 rows, and
-nothing is written there until the file has been read. Browsing a menu without typing uses the
-menu's own order, so history never reorders a menu.
-
-### Destructive actions
-
-Shut Down and Restart are destructive; Sleep is not. Chosen by browsing into Power, a destructive
-action runs at once. Reached through a search, the first Enter turns the row into a confirmation
-("Shut Down?", "Press Enter again") and only a second Enter runs it, so typing "s" and pressing
-Enter can never stop the machine on its own. Moving the selection or typing forgets the
-confirmation.
+History is kept in `/User/State/Shell/Launcher.json`, and counts commands run with **Run** too.
 
 ### Running a command
 
@@ -80,15 +45,10 @@ A menu can keep its children out of search from other levels (`Item::searched`),
 whose contents are expensive to find, such as Wi-Fi networks, is found by its own name without
 being searched into. Every menu so far is searched.
 
-The model, [launcher.h](launcher.h) (tree navigation, matching, ordering, confirmation and key
-handling), is pure policy, like the compositor's
-[shortcuts.h](../../services/compositor/shortcuts.h), and is tested on the build machine
-(`shell launcher`). [launcher_view.h](launcher_view.h) draws the rows: an icon, the name, the menu a
-search result lives in, and an arrow on a menu. Rows never take keyboard focus from the search
-field; a click chooses one, the wheel scrolls the list, and at most ten are shown, scrolled to keep
-the selected one in view. The Shell declares the launcher with `ui::hud`
-([declared popups](../../library/ui/README.md#declared-popups)), whose `intercept` gives it the keys
-above before the field sees them, and grows and shrinks it with the list.
+The Shell shows the tree in a [launcher panel](../../library/ui/launcher.md#code), which it
+declares with `ui::hud` ([declared popups](../../library/ui/README.md#declared-popups)) and grows
+and shrinks with the list, and gives application rows their icons, the Apps menu the launcher's
+picture and Power's rows the power picture.
 
 ## Application entries
 
@@ -202,8 +162,8 @@ Super+Space and the brightness and volume keys reach the Shell as
 
 ## Testing
 
-- On the build machine: the model's matching, ordering, confirmation, keys and history
-  (`shell launcher`); parsing the `application` section (`service manifests`); the catalog's
+- On the build machine: the model's matching, ordering, confirmation, keys, history and Run row
+  (`launcher model`); parsing the `application` section (`service manifests`); the catalog's
   shadowing, refusals and lookups (`application catalog`); HUD placement (the seat test); blending a
   translucent window (the scene test); the Super+Space binding (the shortcuts test); and the bar's
   launcher icon (`declarative controls`).
@@ -217,5 +177,4 @@ Super+Space and the brightness and volume keys reach the Shell as
 
 - Super+Space reaching the panel is tested only as far as the compositor's binding; the suite cannot
   press keys.
-- A row's selection is not reported to accessibility (`Semantics` has no selected state).
 - Entries a person defines, menus from services, and bundles on removable volumes are not listed.

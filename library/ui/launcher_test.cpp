@@ -4,11 +4,11 @@
  *
  *   Launcher model tests
  **********************************************************/
-#include "launcher.h"
+#include <ui/launcher/model.h>
 
 #include <cstdio>
 
-namespace desktop::shell::launcher {
+namespace desktop::ui::launcher {
 namespace {
 
 int failures = 0;
@@ -80,6 +80,7 @@ int run() {
   check(splitCommand("  ").empty(), "spaces alone are no words");
 
   Launcher launcher(tree());
+  launcher.setCommands(true);
   launcher.setInstalled([](std::string_view name) { return name == "vi" || name == "top"; });
 
   // Browsing.
@@ -111,6 +112,7 @@ int run() {
   // Searching from inside a menu searches everything.
   {
     Launcher fresh(tree());
+    fresh.setCommands(true);
     fresh.key(Key::kEnter, 0); // Apps
     fresh.type("s", 0);
     auto found = names(fresh);
@@ -191,6 +193,19 @@ int run() {
   check(launcher.rows().front().name == "top" && launcher.rows().back().name == "Run \"top\"",
         "a whole match keeps the Run row last");
 
+  // A menu that runs no commands, such as an application's, offers no Run row and finds none run
+  // before, and its rows carry the keys that choose them.
+  {
+    auto root = tree();
+    root.children[1].children[0].shortcut = "Super+S";
+    Launcher plain(std::move(root));
+    plain.history().record(std::string(kCommandPrefix) + "sleep", 0);
+    plain.type("sl", 0);
+    check(names(plain) == std::vector<std::string>{"Sleep"},
+          "without commands, only the tree's rows match");
+    check(plain.rows().front().shortcut == "Super+S", "a row has its item's shortcut");
+  }
+
   // A new tree keeps the open menu.
   launcher.reset(0);
   launcher.key(Key::kDown, 0);
@@ -206,6 +221,6 @@ int run() {
   return failures ? 1 : 0;
 }
 } // namespace
-} // namespace desktop::shell::launcher
+} // namespace desktop::ui::launcher
 
-int main() { return desktop::shell::launcher::run(); }
+int main() { return desktop::ui::launcher::run(); }

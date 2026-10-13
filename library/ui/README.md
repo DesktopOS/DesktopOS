@@ -7,6 +7,9 @@
 which therefore links `libwindow.so`. A program outside the tree finds it through the SDK's `ui`
 package.
 
+[Launchers](launcher.md), searchable menus such as the Shell's launcher, are built on these
+controls.
+
 ## State and identity
 
 Applications declare rows, columns, scroll regions, labels, text fields, buttons,

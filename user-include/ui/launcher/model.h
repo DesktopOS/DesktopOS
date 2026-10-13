@@ -1,10 +1,3 @@
-/**********************************************************
- *   Desktop Operating System
- *   Copyright (C) Andrew Harper
- *
- *   The launcher's model
- *   Desktop Shell
- **********************************************************/
 #pragma once
 #include <algorithm>
 #include <cmath>
@@ -16,11 +9,12 @@
 #include <string_view>
 #include <vector>
 
-// What the launcher shows and how it answers keys, apart from drawing it: the tree of menus and
+// What a launcher shows and how it answers keys, apart from drawing it: the tree of menus and
 // actions, matching and ordering typed text, usage history, confirming destructive actions, and
-// running a typed command. Pure policy, like the compositor's shortcuts, so it is tested on the
-// build machine. See apps/shell/launcher.md.
-namespace desktop::shell::launcher {
+// running a typed command. The Shell's launcher and every application's menu are one of these.
+// Pure policy, like the compositor's shortcuts, so it is tested on the build machine. See
+// library/ui/launcher.md.
+namespace desktop::ui::launcher {
 
 // One entry of the tree: a menu, which opens to list its children, or an action.
 struct Item {
@@ -34,6 +28,10 @@ struct Item {
 
   // Other words it is found by, such as "reboot" for Restart.
   std::vector<std::string> keywords;
+
+  // The keys that choose it without opening the menu, as its row shows them, such as "Super+,".
+  // Only shown; the program answers the keys itself.
+  std::string shortcut;
 
   // Ordered before other rows that match as well, among those chosen as often.
   bool application = false;
@@ -134,7 +132,7 @@ inline bool laterWordStarts(std::string_view text, std::string_view prefix) {
 }
 
 // How well `query` matches a row, best first; kNone when it does not. See
-// apps/shell/launcher.md#matching-and-order.
+// library/ui/launcher.md#matching-and-order.
 enum class Tier : uint8_t { kWhole = 1, kPrefix, kWord, kKeyword, kScattered, kNone };
 
 inline Tier match(std::string_view name, const std::vector<std::string> &keywords,
@@ -207,6 +205,7 @@ struct Row {
   std::string path;
 
   std::string identity;
+  std::string shortcut;
   bool destructive = false;
 
   // The item it is, for a menu or an action; a command row has none.
@@ -217,16 +216,16 @@ struct Row {
 
   bool operator==(const Row &other) const {
     return kind == other.kind && name == other.name && path == other.path &&
-           identity == other.identity && destructive == other.destructive && item == other.item &&
-           command == other.command;
+           identity == other.identity && shortcut == other.shortcut &&
+           destructive == other.destructive && item == other.item && command == other.command;
   }
 };
 
 // The keys the launcher answers. Anything else is the search field's.
 enum class Key : uint8_t { kUp, kDown, kHome, kEnd, kEnter, kRight, kBackspace, kEscape };
 
-// What an answer asks of the Shell: to show the rows again, to put new text in the field, to close
-// the launcher, and to run an action or a command.
+// What an answer asks of the launcher's owner: to show the rows again, to put new text in the
+// field, to close the launcher, and to run an action or a command.
 struct Outcome {
   bool changed = false;
   bool close = false;
@@ -262,6 +261,13 @@ public:
     }
     refresh();
     select(selected);
+  }
+
+  // Offers what is typed as a command to run, in a Run row, and finds commands run before. Off
+  // unless set: only the Shell's launcher runs commands.
+  void setCommands(bool offered) {
+    commands_ = offered;
+    refresh();
   }
 
   // Says whether a name is an installed program, which promotes the Run row for it.
@@ -433,6 +439,7 @@ private:
             .name = item.name,
             .path = std::move(path),
             .identity = item.identity,
+            .shortcut = item.shortcut,
             .destructive = item.destructive,
             .item = &item};
   }
@@ -482,7 +489,7 @@ private:
     // Commands run before, found by their text.
     bool remembered = false;
     for (const auto &[identity, use] : history_.uses()) {
-      if (!identity.starts_with(kCommandPrefix)) {
+      if (!commands_ || !identity.starts_with(kCommandPrefix)) {
         continue;
       }
       auto text = identity.substr(kCommandPrefix.size());
@@ -521,7 +528,7 @@ private:
     // matches as well as a whole name does. A remembered command with the same text stands for it.
     std::optional<Row> run;
     auto words = splitCommand(query);
-    if (!remembered && !words.empty()) {
+    if (commands_ && !remembered && !words.empty()) {
       run = Row{.kind = Row::Kind::kCommand,
                 .name = "Run \"" + std::string(query) + "\"",
                 .path = {},
@@ -550,7 +557,8 @@ private:
   std::string confirming_;
   int64_t now_ = 0;
   History history_;
+  bool commands_ = false;
   std::function<bool(std::string_view)> installed_;
 };
 
-} // namespace desktop::shell::launcher
+} // namespace desktop::ui::launcher

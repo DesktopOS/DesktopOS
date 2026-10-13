@@ -1,0 +1,247 @@
+#include <algorithm>
+#include <base/log.h>
+#include <cmath>
+#include <ctime>
+#include <keyboard.capnp.h>
+#include <settings/state.h>
+#include <sys/stat.h>
+#include <ui/launcher/panel.h>
+#include <utility>
+
+namespace desktop::ui::launcher {
+namespace {
+
+// The compact field's height, and the space between it and the rows.
+constexpr float kFieldHeight = 22;
+constexpr float kGap = 6;
+
+int64_t seconds() { return static_cast<int64_t>(std::time(nullptr)); }
+
+} // namespace
+
+Panel::Panel(Options options, Hooks hooks)
+    : options_(std::move(options)), hooks_(std::move(hooks)) {
+  model_.setCommands(options_.commands);
+}
+
+void Panel::reset() {
+  loadHistory();
+  model_.reset(seconds());
+  query_.set("");
+  first_ = 0;
+}
+
+void Panel::type(std::string text) { query_.set(std::move(text)); }
+
+Element Panel::content() {
+  auto now = seconds();
+  if (model_.type(query_.get(), now)) {
+    first_ = 0;
+  }
+  const auto &rows = model_.rows();
+  auto limit = std::max<size_t>(1, options_.rows);
+  auto selected = model_.selected();
+  if (selected < first_) {
+    first_ = selected;
+  } else if (selected >= first_ + limit) {
+    first_ = selected + 1 - limit;
+  }
+  first_ = std::min(first_, rows.size() > limit ? rows.size() - limit : 0);
+
+  auto path = model_.path();
+  auto hint = options_.hint;
+  if (!path.empty()) {
+    hint = path.front();
+    for (size_t index = 1; index < path.size(); ++index) {
+      hint += " › " + path[index];
+    }
+  }
+  auto field = ui::field("search", hint, query_.bind(), {.compact = true, .maxLength = 256});
+
+  std::vector<Element> children;
+  auto wheel = [this, token = lifetime_.token()](float distance) {
+    auto live = token.lock();
+    return live && *live && this->wheel(distance);
+  };
+  auto end = std::min(rows.size(), first_ + limit);
+  for (size_t index = first_; index < end; ++index) {
+    const auto &row = rows[index];
+    Look look;
+    look.name = row.name;
+    // Where a search result lives; browsing, the keys that choose it.
+    look.detail = row.path.empty() ? row.shortcut : row.path;
+    look.menu = row.kind == Row::Kind::kMenu;
+    look.selected = index == selected;
+    look.confirming = look.selected && model_.confirming() == row.identity;
+    if (hooks_.look) {
+      hooks_.look(row, look);
+    }
+    children.push_back(launcher::row(
+        "row-" + std::to_string(index), std::move(look),
+        {lifetime_.token(), [this, index] { apply(model_.choose(index, seconds()), true); }},
+        wheel));
+  }
+  if (rows.empty()) {
+    auto empty = label("empty", "Nothing here", LabelStyle::Secondary);
+    empty.height = RowControl::kHeight;
+    children.push_back(std::move(empty));
+  }
+  shown_ = std::max<size_t>(1, end - first_);
+
+  // The field, then the rows touching one another, as a list's are.
+  return column("launcher", {std::move(field), column("rows", std::move(children), {.gap = 0})},
+                {.gap = kGap});
+}
+
+float Panel::height(float padding) const {
+  return 2 * padding + kFieldHeight + kGap + static_cast<float>(shown_) * RowControl::kHeight;
+}
+
+bool Panel::wheel(float distance) {
+  auto count = model_.rows().size();
+  auto limit = std::max<size_t>(1, options_.rows);
+  if (count <= limit) {
+    return false;
+  }
+  auto by = static_cast<int64_t>(std::lround(distance / RowControl::kHeight));
+  by = by ? by : (distance > 0 ? 1 : -1);
+  auto next = std::clamp<int64_t>(static_cast<int64_t>(first_) + by, 0,
+                                  static_cast<int64_t>(count - limit));
+  if (static_cast<size_t>(next) == first_) {
+    return false;
+  }
+  first_ = static_cast<size_t>(next);
+  // The selection stays shown, so scrolling past it moves it.
+  auto selected = model_.selected();
+  if (selected < first_ || selected >= first_ + limit) {
+    model_.selectIndex(selected < first_ ? first_ : first_ + limit - 1);
+  }
+  if (hooks_.invalidate) {
+    hooks_.invalidate();
+  }
+  return true;
+}
+
+// Carries out what the model asked for after a key or a click. The hooks may close the surface, so
+// what the outcome names is copied out first.
+void Panel::apply(const Outcome &outcome, bool chose) {
+  auto run = outcome.action ? outcome.action->run : std::function<void()>();
+  auto command = outcome.command;
+  if (outcome.query) {
+    query_.set(*outcome.query);
+    first_ = 0;
+  }
+  if (chose) {
+    saveHistory();
+  }
+  if (outcome.close && hooks_.close) {
+    hooks_.close();
+  }
+  if (run) {
+    run();
+  }
+  if (!command.empty() && hooks_.command) {
+    hooks_.command(std::move(command));
+  }
+  if (hooks_.invalidate) {
+    hooks_.invalidate();
+  }
+}
+
+// Right and Backspace are the field's unless nothing is typed.
+bool Panel::key(const window::Event &event) {
+  if (event.kind != window::Input::kKey ||
+      event.keyAction == static_cast<uint8_t>(::KeyAction::RELEASE)) {
+    return false;
+  }
+  Key key;
+  switch (static_cast<::Key>(event.key)) {
+  case ::Key::UP:
+    key = Key::kUp;
+    break;
+  case ::Key::DOWN:
+    key = Key::kDown;
+    break;
+  case ::Key::ENTER:
+  case ::Key::KP_ENTER:
+    key = Key::kEnter;
+    break;
+  case ::Key::RIGHT:
+    key = Key::kRight;
+    break;
+  case ::Key::BACKSPACE:
+    key = Key::kBackspace;
+    break;
+  case ::Key::ESCAPE:
+    key = Key::kEscape;
+    break;
+  default:
+    return false;
+  }
+  auto now = seconds();
+  model_.type(query_.get(), now);
+  auto outcome = model_.key(key, now);
+  auto taken = key == Key::kUp || key == Key::kDown || key == Key::kEnter || key == Key::kEscape ||
+               outcome.changed || outcome.close;
+  apply(outcome, key == Key::kEnter);
+  return taken;
+}
+
+// History is kept in the owner's state on the user volume, which may attach after the owner
+// starts; until it has been read, nothing is written over it.
+void Panel::loadHistory() {
+  if (historyRead_ || options_.history.empty()) {
+    return;
+  }
+  struct stat user{};
+  if (::stat("/User", &user) != 0 || !S_ISDIR(user.st_mode)) {
+    return;
+  }
+  historyRead_ = true;
+  settings::Value value;
+  settings::Diagnostic error;
+  bool missing = false;
+  if (!settings::state::read(options_.history, value, missing, error)) {
+    if (!missing) {
+      base::logWarning("The launcher's history could not be read (%s); it is started again.",
+                       error.format().c_str());
+    }
+    return;
+  }
+  const auto *uses = value.find("uses");
+  if (!uses || !uses->isObject()) {
+    base::logWarning("%s is not a launcher's history; it is started again.",
+                     options_.history.c_str());
+    return;
+  }
+  std::map<std::string, History::Use> restored;
+  for (const auto &[identity, use] : uses->asObject()) {
+    const auto *count = use.find("count");
+    const auto *last = use.find("last");
+    if (count && count->isInteger() && count->asInteger() > 0 && last && last->isInteger()) {
+      restored[identity] = {static_cast<uint32_t>(count->asInteger()), last->asInteger()};
+    }
+  }
+  model_.history().restore(std::move(restored));
+}
+
+void Panel::saveHistory() {
+  if (!historyRead_) {
+    return;
+  }
+  settings::Value::Object uses;
+  for (const auto &[identity, use] : model_.history().uses()) {
+    uses.emplace_back(identity, settings::Value(settings::Value::Object{
+                                    {"count", settings::Value(static_cast<int64_t>(use.count))},
+                                    {"last", settings::Value(use.last)}}));
+  }
+  settings::Diagnostic error;
+  if (!settings::state::write(
+          options_.history,
+          settings::Value(settings::Value::Object{{"uses", settings::Value(std::move(uses))}}),
+          error)) {
+    base::logWarning("Could not keep the launcher's history: %s.", error.format().c_str());
+  }
+}
+
+} // namespace desktop::ui::launcher
