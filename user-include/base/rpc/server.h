@@ -231,7 +231,7 @@ concept Answerable = requires(const T &value) {
 // Export because unhandled_exception below is defined out of line, and every handler coroutine's
 // frame calls it.
 struct Export Handled {
-  struct promise_type {
+  struct promise_type : ReadyLink {
     // These names are required by the language.
     //
     // Variadic because handlers take different arguments: a generated service method takes the

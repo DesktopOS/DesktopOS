@@ -8,6 +8,7 @@
 #pragma once
 #include <atomic>
 #include <base/port.h>
+#include <base/readylink.h>
 #include <base/system/handle.h>
 #include <base/system/object.h>
 #include <base/system/systemcall.h>
@@ -53,7 +54,7 @@ struct Operation {
 struct Task {
   // These names are required by the language (the compiler looks them up by spelling), so they stay
   // snake_case.
-  struct promise_type {
+  struct promise_type : ReadyLink {
     Task get_return_object() {
       return Task{std::coroutine_handle<promise_type>::from_promise(*this)};
     }
@@ -84,7 +85,9 @@ class Export Executor {
 public:
   Executor();
 
-  // No destructor: the port closes itself.
+  // Takes any coroutines still queued off the queue without resuming them, so a frame that outlives
+  // this does not touch it when destroyed.
+  ~Executor();
 
   // Whether the port was created; without it there is nothing to run on.
   //
@@ -94,8 +97,10 @@ public:
 
   PortHandle port() const { return port_.handle(); }
 
-  // Queues a continuation to be resumed by this executor's thread. If the queue is full it is
-  // resumed immediately instead, deeper on the stack but never dropped.
+  // Queues a continuation to be resumed by this executor's thread, never inside this call. The
+  // queue runs through the coroutines' frames (see ReadyLink), so it has no bound and allocates
+  // nothing. Readying a coroutine that is already queued, or one whose promise is not a ReadyLink,
+  // ends the program.
   void ready(std::coroutine_handle<> handle);
 
   // Queues a task's first step.
@@ -122,18 +127,16 @@ public:
   void drain();
 
 private:
-  // Bounded because a queue that could fail to grow would drop continuations. Overflow resumes
-  // inline instead.
-  static constexpr size_t kQueued = 64;
-
   // Wakes the port's wait with a user packet naming this, unless one is already on its way, which
   // keeps posting from filling the port. The caller holds postLock_.
   void wakeLocked();
   void runPosted();
 
-  std::coroutine_handle<> queued_[kQueued];
-  size_t head_ = 0;
-  size_t count_ = 0;
+  // Takes the coroutine at the front of the ready queue, or returns null if it is empty.
+  std::coroutine_handle<> next();
+
+  // The ready queue's head: its next is the front and its previous the back.
+  ReadyLink queue_;
   Port port_;
   std::atomic<bool> running_ = false;
 

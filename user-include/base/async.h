@@ -6,6 +6,7 @@
  *   Desktop Base Library
  **********************************************************/
 #pragma once
+#include <base/readylink.h>
 #include <coroutine>
 #include <exception>
 #include <utility>
@@ -21,7 +22,7 @@ public:
   struct promise_type;
   using Frame = std::coroutine_handle<promise_type>;
 
-  struct promise_type {
+  struct promise_type : ReadyLink {
     // These names are required by the language.
     T value{};
     std::exception_ptr thrown;

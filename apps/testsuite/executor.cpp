@@ -2,10 +2,11 @@
  *   Desktop Operating System
  *   Copyright (C) Andrew Harper
  *
- *   Executors and other threads
+ *   Executor queueing and other threads
  *   Desktop Test Suite
  **********************************************************/
 #include <atomic>
+#include <base/async.h>
 #include <base/delivery.h>
 #include <base/executor.h>
 #include <base/log.h>
@@ -13,9 +14,10 @@
 #include <thread>
 #include <vector>
 
-// Work posted to an executor from other threads runs on its thread in order, stop from another
-// thread wakes a run waiting on its port, and a Delivery hands a worker thread's result to a
-// coroutine. See library/executor.md, Other threads.
+// Readying only queues, however many are queued, and a frame destroyed while queued is not
+// resumed. Work posted to an executor from other threads runs on its thread in order, stop from
+// another thread wakes a run waiting on its port, and a Delivery hands a worker thread's result to
+// a coroutine. See library/executor.md.
 namespace desktop::executor_test {
 namespace {
 struct Checks {
@@ -27,6 +29,55 @@ struct Checks {
     }
   }
 };
+
+// Holds the coroutine awaiting it, for the test to ready by hand.
+struct Held {
+  std::coroutine_handle<> waiter;
+  bool await_ready() const noexcept { return false; }
+  void await_suspend(std::coroutine_handle<> handle) noexcept { waiter = handle; }
+  void await_resume() const noexcept {}
+};
+
+// Parameters rather than captures, which would dangle once the temporary lambda is gone.
+base::Task counted(const bool &spawning, int &ran, int &ranInside) {
+  ++ran;
+  ranInside += spawning;
+  co_return;
+}
+
+void queueing(Checks &checks) {
+  base::Executor executor;
+
+  // Hundreds, readied from inside a running coroutine.
+  constexpr int kSpawned = 500;
+  bool spawning = false;
+  int ran = 0, ranInside = 0;
+  auto spawner = [&]() -> base::Task {
+    spawning = true;
+    for (int index = 0; index < kSpawned; ++index) {
+      executor.spawn(counted(spawning, ran, ranInside));
+    }
+    spawning = false;
+    co_return;
+  };
+  executor.spawn(spawner());
+  executor.drain();
+  checks.check(ran == kSpawned && !ranInside, "readying queues without resuming, however many");
+
+  Held held;
+  bool resumed = false;
+  auto waiting = [&]() -> base::Async<int> {
+    co_await held;
+    resumed = true;
+    co_return 0;
+  };
+  {
+    auto frame = waiting();
+    executor.ready(held.waiter);
+  }
+  executor.drain();
+  checks.check(!resumed, "a frame destroyed while queued is not resumed");
+}
 
 void posting(Checks &checks) {
   base::Executor executor;
@@ -104,6 +155,13 @@ void delivering(Checks &checks) {
 }
 } // namespace
 } // namespace desktop::executor_test
+
+int useExecutorQueue() {
+  using namespace desktop::executor_test;
+  Checks checks;
+  queueing(checks);
+  return checks.failures;
+}
 
 int useExecutorThreads() {
   using namespace desktop::executor_test;

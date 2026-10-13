@@ -7,6 +7,8 @@
  **********************************************************/
 #include <base/executor.h>
 #include <base/handle.h>
+#include <base/log.h>
+#include <cstdlib>
 #include <new>
 #include <utility>
 
@@ -15,10 +17,20 @@ namespace desktop::base {
 // Uses the system call directly rather than Port::create, so a failure is reported through valid()
 // and the caller decides. Past construction, this class throws.
 Executor::Executor() {
+  queue_.next_ = queue_.previous_ = &queue_;
+
   PortHandle port;
   if (portCreate(&port) == SystemCallError::kSuccess) {
     port_ = Port(port);
   }
+}
+
+Executor::~Executor() {
+  while (queue_.next_ != &queue_) {
+    queue_.next_->unlink();
+  }
+
+  queue_.next_ = queue_.previous_ = nullptr;
 }
 
 void Executor::ready(std::coroutine_handle<> handle) {
@@ -26,14 +38,35 @@ void Executor::ready(std::coroutine_handle<> handle) {
     return;
   }
 
-  // The queue is full, so it runs here, deeper on the stack, rather than being dropped.
-  if (count_ == kQueued) {
-    handle.resume();
-    return;
+  // Undefined for a promise that is not a ReadyLink, which the mark is there to catch; see
+  // <base/readylink.h>.
+  auto &link = std::coroutine_handle<ReadyLink>::from_address(handle.address()).promise();
+  if (link.mark_ != ReadyLink::kMark) {
+    logFatal("A coroutine was readied whose promise is not a ReadyLink.");
+    abort();
   }
 
-  queued_[(head_ + count_) % kQueued] = handle;
-  ++count_;
+  // Queued twice, it would be resumed a second time wherever it next waits, as though that wait had
+  // finished.
+  if (link.queued()) {
+    logFatal("A coroutine was readied while already queued.");
+    abort();
+  }
+
+  link.previous_ = queue_.previous_;
+  link.next_ = &queue_;
+  queue_.previous_->next_ = &link;
+  queue_.previous_ = &link;
+}
+
+std::coroutine_handle<> Executor::next() {
+  auto *link = queue_.next_;
+  if (link == &queue_) {
+    return {};
+  }
+
+  link->unlink();
+  return std::coroutine_handle<ReadyLink>::from_promise(*link);
 }
 
 void Executor::stop() {
@@ -84,10 +117,12 @@ void Executor::run(void (*stray)(const PortPacket &)) {
   while (running_) {
     // Run everything that does not need the kernel first. Resuming one continuation from another is
     // a call and return; only waiting traps.
-    while (count_ && running_) {
-      auto handle = queued_[head_];
-      head_ = (head_ + 1) % kQueued;
-      --count_;
+    while (running_) {
+      auto handle = next();
+      if (!handle) {
+        break;
+      }
+
       handle.resume();
     }
 
@@ -154,10 +189,7 @@ void Executor::run(void (*stray)(const PortPacket &)) {
 }
 
 void Executor::drain() {
-  while (count_) {
-    auto handle = queued_[head_];
-    head_ = (head_ + 1) % kQueued;
-    --count_;
+  while (auto handle = next()) {
     handle.resume();
   }
 }

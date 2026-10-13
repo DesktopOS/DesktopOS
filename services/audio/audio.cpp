@@ -50,12 +50,10 @@ public:
   }
   void await_resume() const noexcept {}
   void notify() {
-    // Snapshot before waking: ready() may resume inline and register another wait.
-    auto pending = waiters_;
-    auto count = std::exchange(count_, 0);
-    for (size_t index = 0; index < count; ++index) {
-      executor_.ready(pending[index]);
+    for (size_t index = 0; index < count_; ++index) {
+      executor_.ready(waiters_[index]);
     }
+    count_ = 0;
   }
 
 private:

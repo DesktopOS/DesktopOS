@@ -6,8 +6,17 @@ operation lifetimes and RPC state are not synchronized for concurrent use.
 called from any (see [other threads](#other-threads)). Separate executors in separate threads or
 processes can run concurrently.
 
-The executor drains ready continuations before waiting on its port. Queue overflow
-resumes a continuation inline, so callers must allow reentrancy.
+The executor drains ready continuations before waiting on its port. `ready` only
+queues: it never resumes a coroutine inside the call, so its caller need not allow
+for reentrancy. The queue is linked through the coroutines' own frames, by a
+[`ReadyLink`](../user-include/base/readylink.h) that every promise type here
+(`Task`, `Async` and the RPC server's `Handled`) derives from first, so it has no
+bound and queueing allocates nothing. Reaching that link from a type-erased handle
+relies on Clang's frame layout, which a mark checked by `ready` guards; a new
+coroutine type an executor resumes must derive from it too. Readying a coroutine
+that is already queued ends the program, since the second resumption would run it
+past whatever it waits on next. A frame destroyed while queued leaves the queue,
+and an executor destroyed with coroutines queued lets them go unresumed.
 
 ## Other threads
 
@@ -161,9 +170,8 @@ belongs to one executor.
 waiting for one kind of change: a link coming up, a ring retiring work, a count
 reaching zero. A coroutine awaits it directly and rechecks its condition when
 woken, `while (!condition) co_await waiters;`, and whatever makes the change
-calls `notify()`, which queues every coroutine waiting at that moment. It takes
-the list before queueing any, because a full ready queue resumes inline and the
-resumed coroutine may wait again; that wait belongs to the next `notify()`.
+calls `notify()`, which queues every coroutine waiting at that moment. A woken
+coroutine that waits again waits for the next `notify()`.
 
 ## Waking an executor from another thread
 

@@ -30,9 +30,7 @@ public:
   // Queues every coroutine waiting now. One that waits again while this runs waits for the next
   // notify.
   void notify() {
-    // Taken first: ready() may resume inline and register another wait.
-    auto pending = std::exchange(waiting_, {});
-    for (auto waiter : pending) {
+    for (auto waiter : std::exchange(waiting_, {})) {
       executor_.ready(waiter);
     }
   }
