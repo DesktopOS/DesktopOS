@@ -30,6 +30,8 @@ constexpr uint16_t kPageDown = 69;
 constexpr uint16_t kEnter = 42;
 constexpr uint16_t kEscape = 59;
 constexpr uint16_t kSpace = 43;
+constexpr uint16_t kM = 13;
+constexpr uint16_t kComma = 45;
 
 constexpr uint8_t kRelease = 0;
 constexpr uint8_t kPress = 1;
@@ -68,6 +70,8 @@ Shortcuts make() {
   shortcuts.bind(kTwo, Modifier::kNone, Command::kShowWorkspace, 1);
   shortcuts.bind(kEscape, Modifier::kNone, Command::kReleaseCapture);
   shortcuts.bind(kSpace, Modifier::kNone, Command::kLauncher);
+  shortcuts.bind(kM, Modifier::kNone, Command::kMenu);
+  shortcuts.bind(kComma, Modifier::kNone, Command::kSettings);
   return shortcuts;
 }
 } // namespace
@@ -176,6 +180,15 @@ int main() {
     command("holding Super+Space does not close it again", shortcuts, kSpace, kRepeat,
             Command::kNone);
     command("Space release remains consumed", shortcuts, kSpace, kRelease, Command::kNone);
+  }
+  for (auto [code, wanted] : {std::pair{kM, Command::kMenu}, {kComma, Command::kSettings}}) {
+    auto shortcuts = make();
+    expect("the key alone reaches the app", shortcuts, code, kPress, true);
+    shortcuts.take(code, kRelease);
+    shortcuts.take(kLeftSuper, kPress);
+    command("Super with it asks the window", shortcuts, code, kPress, wanted);
+    command("holding it does not ask again", shortcuts, code, kRepeat, Command::kNone);
+    command("its release remains consumed", shortcuts, code, kRelease, Command::kNone);
   }
   for (auto super : {kLeftSuper, kRightSuper}) {
     for (auto [code, wanted] :

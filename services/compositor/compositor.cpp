@@ -491,6 +491,8 @@ desktop::compositor::Shortcuts makeShortcuts() {
   shortcuts.bind(code(::Key::DOWN), Modifier::kNone, Command::kFocusDown);
   shortcuts.bind(code(::Key::ENTER), Modifier::kNone, Command::kFullScreen);
   shortcuts.bind(code(::Key::SPACE), Modifier::kNone, Command::kLauncher);
+  shortcuts.bind(code(::Key::M), Modifier::kNone, Command::kMenu);
+  shortcuts.bind(code(::Key::COMMA), Modifier::kNone, Command::kSettings);
   shortcuts.bind(code(::Key::F), Modifier::kNone, Command::kFloat);
   shortcuts.bind(code(::Key::ESCAPE), Modifier::kNone, Command::kReleaseCapture);
   shortcuts.bind(code(::Key::ESCAPE), Modifier::kShift, Command::kReleaseCapture);
@@ -610,11 +612,13 @@ public:
     uint32_t height = 0;
   };
 
-  // `hud`, when given, makes the overlay a HUD surface at `popup`, its area; see openHud.
+  // `hud`, when given, makes the overlay a HUD surface at `popup`, its area; see openHud. `menu`
+  // makes an owned popup its owner's menu, which takes setSize; see openMenu.
   desktop::ChannelHandle createWindow(std::string title, ::WindowRole role, std::string application,
                                       Payer payer, uint32_t parent = 0, uint32_t popupOwner = 0,
                                       Rectangle popup = {}, bool tooltip = false,
-                                      bool fullscreen = false, const Hud *hud = nullptr);
+                                      bool fullscreen = false, const Hud *hud = nullptr,
+                                      bool menu = false);
 
   desktop::ChannelHandle openPopup(uint32_t owner, std::string application, Payer payer, int32_t &x,
                                    int32_t &y, uint32_t aw, uint32_t ah, uint32_t &width,
@@ -634,6 +638,21 @@ public:
   // Handles Window.setSize on a HUD surface: places it again at the new size, granted in `width`
   // and `height`. False for any other window.
   bool resizeHud(uint32_t window, uint32_t &width, uint32_t &height);
+
+  // Opens `owner`'s menu, for Window.menu: a popup of `width` by `height` logical units placed
+  // below the owner's caption icon. They become the granted size, and `x` and `y` its place in the
+  // owner's content coordinates. Refused as Window.popup refuses an interactive popup.
+  desktop::ChannelHandle openMenu(uint32_t owner, std::string application, Payer payer,
+                                  uint32_t &width, uint32_t &height, int32_t &x, int32_t &y,
+                                  desktop::SystemCallError &error);
+
+  // Where a menu of a content size goes for its owner, in logical output coordinates: its top left
+  // corner at the left of the owner's caption icon and the bottom of its caption, or the owner's
+  // content's top left without a caption, held inside the output as a popup is.
+  Rectangle menuArea(const Rectangle &anchor, uint32_t width, uint32_t height) const;
+
+  // Handles Window.setSize on a menu, as resizeHud does on a HUD surface.
+  bool resizeMenu(uint32_t window, uint32_t &width, uint32_t &height);
 
   // Whether a window is a HUD surface, which no workspace or fullscreen window hides.
   bool isHud(uint32_t window) {
@@ -991,6 +1010,16 @@ private:
     bool hud = false;
     Hud hudRequest;
     uint32_t returnFocus = 0;
+
+    // A window's menu (Window.menu): a popup of its owner's, and the content size it asks for, in
+    // logical units.
+    bool menu = false;
+    uint32_t menuWidth = 0;
+    uint32_t menuHeight = 0;
+
+    // What this window's menu hangs from, in output pixels: the caption icon's left edge and the
+    // caption's height, or the content's top left corner with no height. Set by every arrangement.
+    Rectangle menuAnchor;
   };
 
   // Whether a pass carries a window's commits: always for one on screen, and at most once each
@@ -1317,7 +1346,7 @@ Screen::~Screen() = default;
 desktop::ChannelHandle Screen::createWindow(std::string title, ::WindowRole role,
                                             std::string application, Payer payer, uint32_t parent,
                                             uint32_t popupOwner, Rectangle popup, bool tooltip,
-                                            bool fullscreen, const Hud *hud) {
+                                            bool fullscreen, const Hud *hud, bool menu) {
   auto panel = role == ::WindowRole::PANEL;
   auto overlay = role == ::WindowRole::OVERLAY;
 
@@ -1373,6 +1402,11 @@ desktop::ChannelHandle Screen::createWindow(std::string title, ::WindowRole role
       return resizeHud(identifier, width, height);
     };
   }
+  if (menu) {
+    resize = [this, identifier](uint32_t &width, uint32_t &height) {
+      return resizeMenu(identifier, width, height);
+    };
+  }
   if (!overlay && !panel) {
     capture = [this, identifier](bool enabled) { return capturePointer(identifier, enabled); };
     keyboard = [this, identifier](bool enabled) { return captureKeyboard(identifier, enabled); };
@@ -1397,6 +1431,13 @@ desktop::ChannelHandle Screen::createWindow(std::string title, ::WindowRole role
                         uint32_t &width, uint32_t &height, ::HudPlacement placement,
                         bool interactive, int32_t &x, int32_t &y, desktop::SystemCallError &error) {
       return openHud(application, payer, width, height, placement, interactive, x, y, error);
+    });
+  }
+  if (!overlay) {
+    service->setMenu([this, identifier, application, payer](uint32_t &width, uint32_t &height,
+                                                            int32_t &x, int32_t &y,
+                                                            desktop::SystemCallError &error) {
+      return openMenu(identifier, application, payer, width, height, x, y, error);
     });
   }
   service->setPayer(std::move(payer));
@@ -1425,6 +1466,10 @@ desktop::ChannelHandle Screen::createWindow(std::string title, ::WindowRole role
     entry.popupOwner = popupOwner;
     entry.popupOwnerContent = entryFor(popupOwner)->content;
     entry.popupScale = scale_;
+    // Its size before the arrangement below places it; openMenu then records the size asked for.
+    entry.menu = menu;
+    entry.menuWidth = popup.width;
+    entry.menuHeight = popup.height;
   }
   if (parent) {
     // A dialog starts at a small size centered over its parent, which setSize changes once its
@@ -1562,6 +1607,67 @@ bool Screen::resizeHud(uint32_t window, uint32_t &width, uint32_t &height) {
   entry->hudRequest.width = width;
   entry->hudRequest.height = height;
   auto area = hudArea(entry->hudRequest);
+  width = area.width;
+  height = area.height;
+  arrange();
+  wake();
+  return true;
+}
+
+Rectangle Screen::menuArea(const Rectangle &anchor, uint32_t width, uint32_t height) const {
+  using desktop::compositor::logicalFor;
+  Rectangle output{0, 0, logicalFor(scene_.output().width, scale_),
+                   logicalFor(scene_.output().height, scale_)};
+  auto top = logicalFor(anchor.y, scale_);
+  auto bottom = logicalFor(anchor.y + anchor.height, scale_);
+  return desktop::compositor::popupArea(output, int32_t(logicalFor(anchor.x, scale_)), int32_t(top),
+                                        bottom - top, width, height);
+}
+
+desktop::ChannelHandle Screen::openMenu(uint32_t owner, std::string application, Payer payer,
+                                        uint32_t &width, uint32_t &height, int32_t &x, int32_t &y,
+                                        desktop::SystemCallError &error) {
+  auto *entry = entryFor(owner);
+  auto *focused = entryFor(seat_.focus());
+  if (!entry || (seat_.focus() != owner && (!focused || focused->popupOwner != owner)) ||
+      entry->content.empty() || !visible(owner)) {
+    error = desktop::SystemCallError::kNotReady;
+    return {};
+  }
+  auto area = menuArea(entry->menuAnchor, width, height);
+  auto ox = int32_t(desktop::compositor::logicalFor(entry->content.x, scale_));
+  auto oy = int32_t(desktop::compositor::logicalFor(entry->content.y, scale_));
+  for (auto &previous : windows_) {
+    if (previous.popupOwner == owner && !previous.withdrawn) {
+      previous.withdrawn = true;
+      previous.service->close();
+    }
+  }
+  error = desktop::SystemCallError::kNoMemory;
+  auto channel = createWindow({}, ::WindowRole::OVERLAY, std::move(application), std::move(payer),
+                              0, owner, area, false, false, nullptr, true);
+  if (channel.isValid()) {
+    // The size asked for, which arrangements place again, rather than what this output held it to.
+    auto &made = windows_.back();
+    made.menuWidth = width;
+    made.menuHeight = height;
+    x = int32_t(area.x) - ox;
+    y = int32_t(area.y) - oy;
+    width = area.width;
+    height = area.height;
+  }
+  return channel;
+}
+
+bool Screen::resizeMenu(uint32_t window, uint32_t &width, uint32_t &height) {
+  auto *entry = entryFor(window);
+  auto *owner = entry && entry->menu ? entryFor(entry->popupOwner) : nullptr;
+  if (!owner) {
+    return false;
+  }
+  entry->menuWidth = width;
+  entry->menuHeight = height;
+  auto area = menuArea(owner->menuAnchor, width, height);
   width = area.width;
   height = area.height;
   arrange();
@@ -1919,6 +2025,14 @@ void Screen::pointer(uint8_t motion, int32_t x, int32_t y, uint16_t button, uint
     arrange(gesture.selected);
   }
 
+  if (gesture.menu) {
+    if (auto *window = windowFor(gesture.window)) {
+      desktop::compositor::Event event;
+      event.kind = desktop::compositor::Input::kMenu;
+      event.dismissedPopup = gesture.dismissedPopup;
+      window->post(event);
+    }
+  }
   if (gesture.closed) {
     closeWindow(gesture.window);
   }
@@ -2082,6 +2196,17 @@ void Screen::command(desktop::compositor::Command command, uint32_t argument) {
 
   case Command::kLauncher:
     tellPanel(desktop::compositor::Input::kLauncher);
+    return;
+
+  // To the window whose caption is active: a popup's owner, so Super+M closes the menu it shows.
+  case Command::kMenu:
+  case Command::kSettings:
+    if (auto *window = windowFor(seat_.active())) {
+      desktop::compositor::Event event;
+      event.kind = command == Command::kMenu ? desktop::compositor::Input::kMenu
+                                             : desktop::compositor::Input::kSettings;
+      window->post(event);
+    }
     return;
 
   case Command::kFloat: {
@@ -2556,6 +2681,13 @@ void Screen::arrange(uint32_t successor) {
     if (identifier == panel_) {
       area = {0, 0, width, reserved};
     } else if (const auto *overlay = overlayFor(identifier)) {
+      // A menu follows its owner's icon, which a tab joining or leaving the stack moves. The owner
+      // was made first, so this arrangement has already placed it.
+      if (const auto *owner = entry.menu ? entryFor(entry.popupOwner) : nullptr) {
+        auto placed = std::ranges::find_if(
+            overlays_, [identifier](const Overlay &each) { return each.window == identifier; });
+        placed->area = menuArea(owner->menuAnchor, entry.menuWidth, entry.menuHeight);
+      }
       area = overlay->area;
     }
 
@@ -2624,6 +2756,18 @@ void Screen::arrange(uint32_t successor) {
     auto tabs = tiled && !fullscreen ? workspace->layout.tabs(identifier) : std::vector<uint32_t>{};
     if (tabs.size() < 2) {
       tabs.clear();
+    }
+
+    // Below the caption icon of this window's own tab, or at the content's corner without one.
+    entry.menuAnchor = {content.x, content.y, 0, 0};
+    if (frame != content) {
+      auto index = static_cast<uint32_t>(std::ranges::find(tabs, identifier) - tabs.begin());
+      auto count = tabs.empty() ? 1u : static_cast<uint32_t>(tabs.size());
+      auto icon = scene_.frame().iconOf(frame, count, index < count ? index : 0);
+      auto caption = scene_.frame().captionOf(frame);
+      if (!icon.empty()) {
+        entry.menuAnchor = {icon.x, caption.y, icon.width, caption.height};
+      }
     }
     // A HUD surface is the panel's to the seat, so a press on the panel that takes focus from it
     // says it dismissed it, as one on an anchored popup's owner does.

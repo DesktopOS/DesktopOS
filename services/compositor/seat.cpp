@@ -119,6 +119,7 @@ std::string_view cursorFor(Part part) {
     return {};
   case Part::kNone:
   case Part::kCaption:
+  case Part::kMenu:
   case Part::kClose:
   case Part::kFullScreen:
     break;
@@ -504,11 +505,11 @@ Gesture Seat::pointer(uint8_t motion, int32_t x, int32_t y, uint16_t button, uin
       auto part = partAt(pointing_.window, x_, y_, &tab);
       const auto *placement = placementOf(pointing_.window);
 
-      // A press on another tab's caption shows that tab, which takes focus in place of the window
-      // pressed. Selected on the press, as tabs are elsewhere, rather than on the release that acts
-      // a button.
+      // A press on another tab's caption or icon shows that tab, which takes focus in place of the
+      // window pressed. Selected on the press, as tabs are elsewhere, rather than on the release
+      // that acts a button.
       auto chosen = pointing_.window;
-      if (part == Part::kCaption && tab < placement->tabs.size() &&
+      if ((part == Part::kCaption || part == Part::kMenu) && tab < placement->tabs.size() &&
           placement->tabs[tab] != pointing_.window) {
         chosen = placement->tabs[tab];
         gesture.selected = chosen;
@@ -517,7 +518,8 @@ Gesture Seat::pointer(uint8_t motion, int32_t x, int32_t y, uint16_t button, uin
       // Wherever it landed, and first: pressing a window selects it, including its border and
       // caption.
       const auto *focused = placementOf(focus_);
-      dismissedPopup = part == Part::kContent && focused && focused->popupOwner == chosen;
+      dismissedPopup = (part == Part::kContent || part == Part::kMenu) && focused &&
+                       focused->popupOwner == chosen;
       refocus(chosen, into);
 
       // The grab and the frame state follow the window that will be shown, since the one pressed
@@ -535,6 +537,13 @@ Gesture Seat::pointer(uint8_t motion, int32_t x, int32_t y, uint16_t button, uin
         grabFrame_ = placement->frame;
 
         gesture.window = grabbed_;
+
+        // The icon asks for the menu on the press, as a menu opens, and its release reaches no
+        // one. A press that closed the window's popup says so, so the menu stays closed.
+        if (part == Part::kMenu) {
+          gesture.menu = true;
+          gesture.dismissedPopup = dismissedPopup;
+        }
 
         // Pressed rather than hovered, which draws differently.
         pointing_.hovered = Part::kNone;

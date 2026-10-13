@@ -166,6 +166,15 @@ Rectangle Frame::iconOf(const Rectangle &frame, uint32_t tabs, uint32_t index) c
   return {strip.x + padding_, strip.y + (strip.height - icon_) / 2, icon_, icon_};
 }
 
+Rectangle Frame::menuOf(const Rectangle &frame, uint32_t tabs, uint32_t index) const {
+  auto icon = iconOf(frame, tabs, index);
+  if (icon.empty()) {
+    return {};
+  }
+  auto strip = tabOf(frame, tabs, index);
+  return {strip.x, strip.y, std::min(strip.width, 2 * padding_ + icon_), strip.height};
+}
+
 Part Frame::hit(const Rectangle &frame, int32_t x, int32_t y, uint32_t tabs, uint32_t *tab) const {
   if (x < 0 || y < 0) {
     return Part::kNone;
@@ -228,6 +237,9 @@ Part Frame::hit(const Rectangle &frame, int32_t x, int32_t y, uint32_t tabs, uin
         if (!buttonOf(frame, part, count, index).meet(point).empty()) {
           return part;
         }
+      }
+      if (!menuOf(frame, count, index).meet(point).empty()) {
+        return Part::kMenu;
       }
       return Part::kCaption;
     }

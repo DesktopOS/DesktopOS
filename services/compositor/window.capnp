@@ -92,6 +92,16 @@ enum InputKind {
   # follows. For showing a notification that only the keys cause.
   brightnessKey @17;
   volumeKey @18;
+
+  # This window's menu was asked for: its caption icon was pressed, or Super+M while it or its
+  # popup had focus. The window opens its menu with Window.menu, or closes the one it has open.
+  # `dismissedPopup` says the press that sent it took focus from this window's popup, which closed
+  # it, so the menu stays closed rather than opening again. See services/windows.md, Window menus.
+  menu @19;
+
+  # Super+, was pressed while this window or its popup had focus: show this application's
+  # settings. A standard request like copy and paste, ordered with other input.
+  settings @20;
 }
 
 # One input event.
@@ -134,9 +144,10 @@ struct InputEvent {
   # or held keys, on either transition.
   captured @11 :Bool;
 
-  # True on a left-button press in the owner's content that takes focus from its popup.
-  # The popup is dismissed by that press. Clients can consume a press on its trigger to
-  # avoid reopening it, even if the popup's closure has already reached its own input queue.
+  # True on a left-button press in the owner's content that takes focus from its popup, and on
+  # a `menu` from a press on the caption icon that did. The popup is dismissed by that press.
+  # Clients can consume a press on its trigger to avoid reopening it, even if the popup's
+  # closure has already reached its own input queue.
   dismissedPopup @12 :Bool;
 }
 
@@ -385,8 +396,8 @@ interface Window {
   # takes it at once about its middle, which a configure reports; a tiled window keeps it for when
   # it is floated.
   #
-  # A HUD surface takes the size at once instead, placed again where Window.hud's placement puts
-  # it, which a configure reports.
+  # A HUD surface or a menu takes the size at once instead, placed again where Window.hud's
+  # placement or Window.menu's rule puts it, which a configure reports.
   #
   # kNoCall for the panel and other overlays, which have no frame, and kInvalid for a zero size.
   setSize @8 (width :UInt32, height :UInt32) -> (width :UInt32, height :UInt32);
@@ -482,5 +493,17 @@ interface Window {
   # kNoCall for any window but the panel, kInvalid for a zero dimension, and kNoMemory past the
   # overlay limit or when its channel cannot be created. See services/windows.md, HUD surfaces.
   hud @18 (width :UInt32, height :UInt32, placement :HudPlacement, interactive :Bool)
+      -> (window :UInt32 $Rpc.handle(channel), x :Int32, y :Int32, width :UInt32, height :UInt32);
+
+  # Opens this window's menu: a popup, as Window.popup makes one, that the compositor places with
+  # its top left corner below the caption icon, or at the content's top left where there is no
+  # caption. `width` and `height` are its content size in logical units; setSize changes it later,
+  # placed again by the same rule. The reply is the granted rectangle in this window's content
+  # coordinates. Focus, dismissal and the one-popup limit are a popup's.
+  #
+  # kNoCall for an overlay, kNotReady for a hidden or unfocused owner, kInvalid for a zero or
+  # oversized dimension, and kNoMemory if its channel cannot be created. See services/windows.md,
+  # Window menus.
+  menu @19 (width :UInt32, height :UInt32)
       -> (window :UInt32 $Rpc.handle(channel), x :Int32, y :Int32, width :UInt32, height :UInt32);
 }

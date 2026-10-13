@@ -508,6 +508,8 @@ The suite's `hideTabs` checks both the hidden and the shown rate.
 | Super+Enter | Toggle the focused window in or out of fullscreen |
 | Super+F | Float the focused window, or put a floating one back in the tree |
 | Super+Space | Open or close the launcher; see [Panel events](#panel-events) |
+| Super+M | Ask the focused window for its menu, as its caption icon does; see [Window menus](#window-menus) |
+| Super+, | Ask the focused window for its application's settings |
 | Super+Q, Super+W | Ask the focused window to close, as its frame's close button does |
 
 The stack across a side is, of those along that edge, the one sharing most of it. A
@@ -800,7 +802,9 @@ one is held, are kept from windows along with those keys' repeats and releases
 held when Super goes down was seen by its window and is released to it. A window
 with [keyboard capture](#keyboard-capture) receives them instead.
 Super+C/X/V send `copy`, `cut` and `paste` requests to the focused window on the same
-input queue. Presses and repeats issue requests; releases do not. These bindings
+input queue, and Super+, sends `settings`, which asks for the application's settings window.
+Presses and repeats of Super+C/X/V issue requests; Super+, answers only its press, and no
+release issues one. These bindings
 match only without Shift or Control. Requests follow the current keyboard focus,
 including popup focus, and queue overflow discards them like key events. Clients
 implement the requested operation; the compositor does not edit application state.
@@ -819,7 +823,8 @@ come from the Window [icon set](../icons/README.md). The caption icon, and each 
 is the program's own from its launcher entries, which the Compositor follows through the
 [application catalog](../user-include/applications/catalog.h) by the name the Loader gave the window
 (see [launcher.md](../apps/shell/launcher.md#icons)); a program with none shows the Window set's
-generic icon. The pointer protocol
+generic icon. A press on the icon, or beside it in the caption's padding, asks the window for its
+[menu](#window-menus) and does not move the window. The pointer protocol
 supports relative and absolute motion; the default QEMU configuration supplies a
 tablet. Key repeats are forwarded from the device.
 
@@ -1333,6 +1338,36 @@ The shell's menus and level sliders use anchored popups, and a
 context menus in them for Settings and the Shell. Toolkit interaction
 and painting are documented in [declarative controls](../library/ui/README.md#interaction)
 and [text editing](../library/ui/README.md#text-editing).
+
+## Window menus
+
+An application's menu is the one place its commands live: the system has no menu bar and asks
+applications for no other kind. The application draws it, as a
+[launcher](../library/ui/launcher.md) anchored to its window; the compositor decides when it is
+asked for and where it goes.
+
+- **Asking.** A press on a window's caption icon, or on the padding beside it, and Super+M send the
+  window `menu` on its input queue. The press asks on the press, as a menu opens, focusing the
+  window and showing its tab first; its release reaches no one. Super+M asks the window whose
+  caption is active, so with the menu focused it reaches the menu's owner, which closes it. A press
+  on the icon that takes focus from the window's popup closes that popup and carries
+  `dismissedPopup`, so a client that sees it leaves its menu closed rather than opening it again.
+  Super+M answers only its press ([shortcuts.h](compositor/shortcuts.h)). A window with no menu
+  ignores the request.
+- **Opening.** `Window.menu` opens an [anchored popup](#anchored-popups) whose place the compositor
+  chooses: its top left corner at the left edge of the caption icon of the window's own tab, and
+  at the bottom of the caption, which is the content's top edge. A window with no caption, as a
+  fullscreen one or the panel, has its menu at its content's top left corner. Placement is
+  otherwise a popup's, below and then above, held inside the output (`popupArea` in
+  [popup.h](compositor/popup.h)). A menu takes `setSize`, placed again by the same rule, and every
+  arrangement places it again, so it follows its icon when a tab joins or leaves the stack.
+- **Everything else is a popup's**: the owner must be focused or own the focused popup and be shown,
+  a new popup or menu withdraws the one before, and focus loss or an owner that moves, resizes or
+  hides withdraws it and posts `close`. An overlay, a menu included, has no menu: `kNoCall`.
+
+The suite's `useMenus` checks placement, resizing, replacing and the refusals. The icon press, the
+seat's handling of it and the keys are tested on the build machine (the frame, seat and shortcuts
+tests).
 
 ## HUD surfaces
 

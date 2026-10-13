@@ -83,6 +83,8 @@ const char *nameOf(Part part) {
     return "content";
   case Part::kCaption:
     return "caption";
+  case Part::kMenu:
+    return "menu";
   case Part::kClose:
     return "close";
   case Part::kFullScreen:
@@ -238,6 +240,20 @@ void hits() {
   check("at the left of it", icon.x < close.x);
   check("centred in it", icon.y - strip.y == strip.bottom() - icon.bottom());
   check("and the title starts after it", icon.right() < close.x);
+
+  // Pressing at or around the icon asks for the menu: the caption's height, the padding included.
+  auto menu = frame.menuOf(whole);
+  check("the icon's press area holds it", menu.holds(icon) && strip.holds(menu));
+  check("as tall as the caption", menu.y == strip.y && menu.height == strip.height);
+  checkPart("the icon asks for the menu",
+            frame.hit(whole, static_cast<int32_t>(icon.x + 1), static_cast<int32_t>(icon.y + 1)),
+            Part::kMenu);
+  checkPart("as does the padding beside it",
+            frame.hit(whole, static_cast<int32_t>(strip.x), static_cast<int32_t>(strip.y)),
+            Part::kMenu);
+  checkPart("the title after it is caption",
+            frame.hit(whole, static_cast<int32_t>(menu.right()), static_cast<int32_t>(icon.y + 1)),
+            Part::kCaption);
 
   // A frame too narrow for the button has none, and its whole caption is caption. Nothing can
   // be dragged this small, but a frame is drawn at whatever size it is given.
@@ -609,6 +625,13 @@ void tabs() {
     auto close = frame.buttonOf(whole, Part::kClose, 3, index);
     check("each tab has a close button", !close.empty() && tab.holds(close));
     check("and an icon", tab.holds(frame.iconOf(whole, 3, index)));
+    auto icon = frame.iconOf(whole, 3, index);
+    uint32_t pressed = 99;
+    checkPart("a tab's icon asks for its menu",
+              frame.hit(whole, static_cast<int32_t>(icon.x + 1), static_cast<int32_t>(icon.y + 1),
+                        3, &pressed),
+              Part::kMenu);
+    check("in its own tab", pressed == index);
 
     uint32_t found = 99;
     checkPart("a tab's button",

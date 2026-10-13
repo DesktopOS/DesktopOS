@@ -39,12 +39,14 @@ struct Output {
 };
 
 // Parts of a window. The border and caption belong to the compositor; only kContent belongs to the
-// client, and presses elsewhere never reach it. Each tab has kCaption, kClose and kFullScreen
-// parts, which Frame::hit tells apart by index.
+// client, and presses elsewhere never reach it. Each tab has kCaption, kMenu, kClose and
+// kFullScreen parts, which Frame::hit tells apart by index. kMenu is the caption icon, which asks
+// the window for its menu.
 enum class Part {
   kNone,
   kContent,
   kCaption,
+  kMenu,
   kClose,
   kFullScreen,
   kLeft,
@@ -177,8 +179,12 @@ public:
                      uint32_t index = 0) const;
   Rectangle iconOf(const Rectangle &frame, uint32_t tabs = 1, uint32_t index = 0) const;
 
-  // The part of a frame of `tabs` tabs at a point. For kCaption, kClose and kFullScreen, `tab` is
-  // set to the index of the tab the point is in.
+  // What a press on the icon reaches, kMenu: the caption's height and the icon's width with the
+  // padding on either side, so the press need not land on the picture itself. Empty with the icon.
+  Rectangle menuOf(const Rectangle &frame, uint32_t tabs = 1, uint32_t index = 0) const;
+
+  // The part of a frame of `tabs` tabs at a point. For kCaption, kMenu, kClose and kFullScreen,
+  // `tab` is set to the index of the tab the point is in.
   Part hit(const Rectangle &frame, int32_t x, int32_t y, uint32_t tabs = 1,
            uint32_t *tab = nullptr) const;
 

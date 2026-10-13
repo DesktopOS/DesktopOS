@@ -76,6 +76,10 @@ const char *nameOf(Input kind) {
     return "brightnessKey";
   case Input::kVolumeKey:
     return "volumeKey";
+  case Input::kMenu:
+    return "menu";
+  case Input::kSettings:
+    return "settings";
   }
 
   return "?";
@@ -254,6 +258,36 @@ int main() {
     seat.focusOn(1, out);
     seat.pointer(kAbsolute, 30, 10, kLeft, kPress, 0, 0, out);
     check("an ordinary owner press does not dismiss a popup", !out.back().event.dismissedPopup);
+  }
+
+  // A press on a caption icon asks its window for its menu on the press, says whether it closed
+  // that window's popup, and in a stack shows the tab whose icon it was.
+  {
+    Seat seat;
+    seat.attach(400, 300, 120);
+    seat.axes(true, 400, 300);
+    std::vector<Delivery> out;
+    Placement owner{1, {0, 0, 200, 300}, {3, 23, 194, 274}, 120, {1, 2}};
+    Placement popup{3, {20, 60, 100, 80}, {20, 60, 100, 80}, 120, {}, 0, 1};
+    seat.place({owner, popup}, out);
+    seat.focusOn(1, out);
+    auto gesture = seat.pointer(kAbsolute, 8, 12, kLeft, kPress, 0, 0, out);
+    check("a press on the icon asks for the menu",
+          gesture.menu && gesture.window == 1 && !gesture.dismissedPopup && !gesture.selected);
+    gesture = seat.pointer(kNone, 0, 0, kLeft, kRelease, 0, 0, out);
+    check("and its release asks nothing", !gesture.menu);
+
+    seat.focusOn(3, out);
+    gesture = seat.pointer(kAbsolute, 8, 12, kLeft, kPress, 0, 0, out);
+    check("one that takes focus from the window's popup says so",
+          gesture.menu && gesture.window == 1 && gesture.dismissedPopup);
+    checkValue("and focuses the window", seat.focus(), 1);
+    seat.pointer(kNone, 0, 0, kLeft, kRelease, 0, 0, out);
+
+    gesture = seat.pointer(kAbsolute, 3 + 97 + 5, 12, kLeft, kPress, 0, 0, out);
+    check("another tab's icon asks that tab's window",
+          gesture.menu && gesture.window == 2 && gesture.selected == 2);
+    seat.pointer(kNone, 0, 0, kLeft, kRelease, 0, 0, out);
   }
 
   // An absolute device's range is scaled onto the screen, and the cursor is kept inside it.
@@ -524,9 +558,9 @@ int main() {
     seat.place({Placement{1, frame, content, 120}}, out);
     out.clear();
 
-    // Over the caption is over the window but inside no content.
+    // Over the caption, past its icon, is over the window but inside no content.
     auto caption = chrome.captionOf(frame);
-    seat.pointer(kAbsolute, static_cast<int32_t>(caption.x + 4),
+    seat.pointer(kAbsolute, static_cast<int32_t>(caption.x + caption.width / 2),
                  static_cast<int32_t>(caption.y + 2), 0, 0, 0, 0, out);
     checkValue("the caption is that window", seat.under(), 1);
     check("and the part of it the caption", seat.part() == Part::kCaption);

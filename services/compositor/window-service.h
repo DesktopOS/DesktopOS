@@ -86,6 +86,10 @@ class WindowService : public desktop::rpc::Window::Service {
       return ::InputKind::BRIGHTNESS_KEY;
     case desktop::compositor::Input::kVolumeKey:
       return ::InputKind::VOLUME_KEY;
+    case desktop::compositor::Input::kMenu:
+      return ::InputKind::MENU;
+    case desktop::compositor::Input::kSettings:
+      return ::InputKind::SETTINGS;
     }
 
     return ::InputKind::MOTION;
@@ -129,6 +133,11 @@ public:
       std::function<desktop::ChannelHandle(uint32_t &, uint32_t &, ::HudPlacement, bool, int32_t &,
                                            int32_t &, desktop::SystemCallError &)>;
 
+  // Opens this window's menu at a content size in logical units, changed to the granted rectangle
+  // in this window's content coordinates. See Window.menu.
+  using Menu = std::function<desktop::ChannelHandle(uint32_t &, uint32_t &, int32_t &, int32_t &,
+                                                    desktop::SystemCallError &)>;
+
   // The longest cursor name a client may send: longer than any name in the set, and short enough
   // that storing one per window costs nothing.
   static constexpr size_t kMaximumCursorName = 64;
@@ -166,6 +175,9 @@ public:
 
   // Lets this window open HUD surfaces; only the panel's service is given this.
   void setHud(Hud hud) { hud_ = std::move(hud); }
+
+  // Lets this window open its menu; every window but an overlay is given this.
+  void setMenu(Menu menu) { menu_ = std::move(menu); }
 
   // The client process that pays for this window's buffers; see Compositor.createWindow. Shared by
   // the windows one connection makes, and the dialogs and popups they open.
@@ -423,6 +435,32 @@ public:
     auto error = desktop::SystemCallError::kNoMemory;
     auto channel = hud_(width, height, context.params().getPlacement(),
                         context.params().getInteractive(), x, y, error);
+    if (!channel.isValid()) {
+      context.fail(error);
+      co_return;
+    }
+    context.handles.window = desktop::base::Channel(channel);
+    context.results().setX(x);
+    context.results().setY(y);
+    context.results().setWidth(width);
+    context.results().setHeight(height);
+    context.reply();
+    co_return;
+  }
+
+  desktop::base::rpc::Handled menu(MenuContext context) override {
+    if (!menu_) {
+      context.fail(desktop::SystemCallError::kNoCall);
+      co_return;
+    }
+    auto width = context.params().getWidth(), height = context.params().getHeight();
+    if (!width || !height || width > kMaximumExtent || height > kMaximumExtent) {
+      context.fail(desktop::SystemCallError::kInvalid);
+      co_return;
+    }
+    int32_t x = 0, y = 0;
+    auto error = desktop::SystemCallError::kNoMemory;
+    auto channel = menu_(width, height, x, y, error);
     if (!channel.isValid()) {
       context.fail(error);
       co_return;
@@ -947,6 +985,7 @@ private:
   Connect connect_;
   Popup popup_;
   Hud hud_;
+  Menu menu_;
   std::string *clipboard_;
   uint32_t identifier_;
   std::string title_;

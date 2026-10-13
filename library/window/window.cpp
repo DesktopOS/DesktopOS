@@ -358,6 +358,26 @@ base::Async<bool> Window::openHud(Window &hud, uint32_t width, uint32_t height,
   co_return co_await hud.attach(made.handles.window.take());
 }
 
+base::Async<bool> Window::openMenu(Window &menu, uint32_t width, uint32_t height,
+                                   PopupArea *granted) {
+  if (!state_ || menu.state_ || menu.acquiring_) {
+    co_return false;
+  }
+  auto request = state_->window.menuRequest();
+  request.setWidth(width);
+  request.setHeight(height);
+  auto made = co_await request.send();
+  if (!made.ok()) {
+    base::logWarning("The compositor refused a menu with %ld.", static_cast<long>(made.status()));
+    co_return false;
+  }
+  if (granted) {
+    *granted = {made.results().getX(), made.results().getY(), made.results().getWidth(),
+                made.results().getHeight()};
+  }
+  co_return co_await menu.attach(made.handles.window.take());
+}
+
 base::Async<bool> Window::setSize(uint32_t width, uint32_t height, uint32_t *grantedWidth,
                                   uint32_t *grantedHeight) {
   if (!state_) {
@@ -555,6 +575,10 @@ Input kindOf(::InputKind kind) {
     return Input::kBrightnessKey;
   case ::InputKind::VOLUME_KEY:
     return Input::kVolumeKey;
+  case ::InputKind::MENU:
+    return Input::kMenu;
+  case ::InputKind::SETTINGS:
+    return Input::kSettings;
   }
 
   return Input::kMotion;

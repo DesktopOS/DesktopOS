@@ -47,6 +47,11 @@ enum class Input {
   kLauncher,
   kBrightnessKey,
   kVolumeKey,
+
+  // The window's menu was asked for, by its caption icon or Super+M; and Super+, asking for its
+  // application's settings. See services/windows.md, Window menus.
+  kMenu,
+  kSettings,
 };
 
 // Pointer positions are local logical units; relative motion is in device counts.
@@ -111,6 +116,11 @@ struct Gesture {
 
   // A press on a tab other than the one shown: the window to show. It already has keyboard focus.
   uint32_t selected = 0;
+
+  // A press on a caption icon: ask `window` for its menu. `dismissedPopup` says the press took
+  // focus from that window's popup, which closed it.
+  bool menu = false;
+  bool dismissedPopup = false;
 
   // A caption or tab held and moved past Seat::kDragThreshold, and where the pointer is, in `x` and
   // `y`: `moving` on every report while it lasts, and `dropped` on the release that ends it.

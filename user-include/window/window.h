@@ -89,6 +89,14 @@ enum class Input {
   // through Compositor.brightness or Audio.masterVolume.
   kBrightnessKey,
   kVolumeKey,
+
+  // This window's menu was asked for: its caption icon was pressed, or Super+M. Open it with
+  // openMenu, or close the one open. With `dismissedPopup`, the press closed the menu, which
+  // stays closed. See services/windows.md, Window menus.
+  kMenu,
+
+  // Super+, asked for this application's settings, a standard request like copy and paste.
+  kSettings,
 };
 
 // Pointer positions are in this window's logical units; relative motion is in device counts.
@@ -113,7 +121,8 @@ struct Event {
   // kCaptureChanged: clear held buttons and pending relative motion on either transition.
   // kKeyboardCaptureChanged: clear held keys on either transition.
   bool captured = false;
-  // A left-button press in this owner's content dismissed its focused popup.
+  // A left-button press in this owner's content, or a kMenu from its caption icon, dismissed its
+  // focused popup.
   bool dismissedPopup = false;
 };
 
@@ -243,6 +252,14 @@ public:
   base::Async<bool> openPopup(Window &popup, PopupArea anchor, uint32_t width, uint32_t height,
                               PopupArea *granted = nullptr, bool tooltip = false);
 
+  // Opens `menu` as this window's menu: a popup, with a popup's focus and dismissal, that the
+  // compositor places with its top left corner below the caption icon, or at the content's top left
+  // without a caption. `menu` must not be open. setSize changes its size later, and it is placed
+  // again by the same rule. `granted` is owner-relative. False if this window is an overlay, is not
+  // focused or shown, or the compositor refused. See services/windows.md, Window menus.
+  base::Async<bool> openMenu(Window &menu, uint32_t width, uint32_t height,
+                             PopupArea *granted = nullptr);
+
   // Opens `hud` as a HUD surface of this window, which must be the panel: an overlay with no frame
   // that the compositor places by `placement`, above every other window, fullscreen ones included.
   // `hud` must not be open. An interactive one takes keyboard focus and gives it back to the window
@@ -256,8 +273,8 @@ public:
   // granted width and height. A floating window or dialog takes it at once, which arrives
   // through the configuration path; a tiled one keeps it for when it is floated. A fullscreen
   // window keeps its normal placement and preferred size, returning the display content size.
-  // A HUD surface takes the size at once and is placed again. False for the panel and other
-  // overlays, or a refused request.
+  // A HUD surface or a menu takes the size at once and is placed again. False for the panel and
+  // other overlays, or a refused request.
   base::Async<bool> setSize(uint32_t width, uint32_t height, uint32_t *grantedWidth = nullptr,
                             uint32_t *grantedHeight = nullptr);
 

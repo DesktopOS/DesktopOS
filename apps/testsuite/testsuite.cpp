@@ -13113,6 +13113,95 @@ static int useHud() {
   return failures;
 }
 
+// A window's menu: placed below its caption icon, resized and placed again, replacing the window's
+// other popup, and refused to an overlay and an unfocused window. The keys and the icon that ask
+// for it are the compositor's and are tested on the build machine.
+static int useMenus() {
+  debugf("Opening window menus:\n");
+  using desktop::window::Input;
+  using desktop::window::PopupArea;
+  using desktop::window::Role;
+  using desktop::window::Window;
+  desktop::base::Executor executor;
+  Window owner(executor), other(executor), menu(executor), second(executor), refused(executor);
+  int failures = 0;
+  executor.spawn([](desktop::base::Executor &executor, Window &owner, Window &other, Window &menu,
+                    Window &second, Window &refused, int &failures) -> desktop::base::Task {
+    auto check = [&](bool held, const char *what) {
+      if (!held) {
+        desktop::base::logError("Window menus: %s", what);
+        ++failures;
+      }
+    };
+    std::vector<desktop::window::Event> events;
+    auto waitFor = [&](Window &window, Input kind) -> desktop::base::Async<bool> {
+      while (co_await window.input(events)) {
+        if (std::ranges::any_of(events, [kind](const auto &event) { return event.kind == kind; })) {
+          co_return true;
+        }
+      }
+      co_return false;
+    };
+
+    if (!co_await other.open("Menu neighbour") || !co_await owner.open("Menu owner")) {
+      check(false, "the windows did not open");
+      executor.stop();
+      co_return;
+    }
+    check(co_await waitFor(owner, Input::kFocused), "the owner starts focused");
+    check(!co_await other.openMenu(refused, 200, 100), "an unfocused window cannot open its menu");
+    check(!co_await owner.openMenu(refused, 0, 100), "a zero-size menu is refused");
+
+    PopupArea granted;
+    if (!co_await owner.openMenu(menu, 200, 100, &granted)) {
+      check(false, "the owner could not open its menu");
+      executor.stop();
+      co_return;
+    }
+    // The owner opened as the second tab of its neighbour's stack, so its icon is two units into
+    // the second half of the caption, whose bottom is the content's top.
+    auto half = int32_t(owner.configuration().width / 2);
+    if (granted.y != 0 || granted.x < half - 1 || granted.x > half + 4 || granted.width != 200 ||
+        granted.height != 100) {
+      desktop::base::logError("Window menus: granted %d,%d %ux%u in a window %u wide", granted.x,
+                              granted.y, granted.width, granted.height,
+                              owner.configuration().width);
+      check(false, "the menu hangs below its own tab's caption icon");
+    }
+    check(co_await waitFor(menu, Input::kFocused), "the menu takes focus");
+    check(menu.configuration().width == 200 && menu.configuration().height == 100,
+          "it is configured at the size it opened at");
+    check(!co_await menu.openMenu(refused, 100, 100), "a menu has no menu of its own");
+    uint32_t width = 0, height = 0;
+    check(co_await menu.setSize(200, 160, &width, &height) && width == 200 && height == 160,
+          "a menu takes a new size");
+    check(co_await menu.reconfigured() && menu.configuration().height == 160,
+          "the new size is configured");
+    check(!co_await menu.setGeometry(0, 0, 10, 10), "a menu is not placed by its client");
+
+    if (co_await owner.openMenu(second, 200, 100)) {
+      check(co_await waitFor(menu, Input::kClose), "a second menu closes the first");
+      second.close();
+      check(co_await waitFor(owner, Input::kFocused), "closing the menu gives focus back");
+    } else {
+      check(false, "the owner could not open its menu again");
+    }
+    menu.close();
+    owner.close();
+    other.close();
+    executor.stop();
+  }(executor, owner, other, menu, second, refused, failures));
+  executor.run();
+  for (auto *window : {&refused, &second, &menu, &owner, &other}) {
+    window->stop();
+  }
+  executor.drain();
+  for (auto *window : {&refused, &second, &menu, &owner, &other}) {
+    window->close();
+  }
+  return failures;
+}
+
 // Owner-relative popup placement, focus, dismissal, and the shared combo host's shutdown.
 static int usePopups() {
   debugf("Opening anchored popups:\n");
@@ -23792,6 +23881,9 @@ int main(int argc, char *argv[], char *[]) {
     return result;
   }
   if (auto result = runTest("useHud", useHud)) {
+    return result;
+  }
+  if (auto result = runTest("useMenus", useMenus)) {
     return result;
   }
   if (auto result = runTest("useDialogs", useDialogs)) {
