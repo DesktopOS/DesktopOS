@@ -121,6 +121,31 @@ bool lessByName(const Entry &left, const Entry &right) {
 
 Catalog::Catalog(Roots roots) : roots_(std::move(roots)) {}
 
+IconSource Catalog::iconOf(const Entry &entry) const {
+  if (entry.icon.empty()) {
+    return {};
+  }
+  return {entry.bundle.empty() ? roots_.icons : entry.bundle + '/' + kBundleIcons, entry.icon};
+}
+
+const Entry *Catalog::forProgram(std::string_view application) const {
+  const Entry *first = nullptr;
+  for (const auto &entry : entries_) {
+    auto same = entry.bundle.empty() ? filesystem::sameName(entry.program, application)
+                                     : entry.path == application;
+    if (!same) {
+      continue;
+    }
+    if (!entry.icon.empty()) {
+      return &entry;
+    }
+    if (!first) {
+      first = &entry;
+    }
+  }
+  return first;
+}
+
 bool Catalog::read() {
   if (!systemRead_) {
     systemRead_ = true;

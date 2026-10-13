@@ -73,6 +73,7 @@ int run() {
   write(roots.system + "/Settings", "program");
   write(roots.system + "/Terminal", "program");
   write(roots.system + "/ls", "program");
+  roots.icons = std::string(base) + "/Apps.icons";
   write(roots.manifests + "/settings.json",
         R"({"program":"Settings","uses":["windows"],"application":{"launch":[
              {"name":"Settings","keywords":["preferences"],"icon":"settings"}]}})");
@@ -104,6 +105,16 @@ int run() {
   expect(hasProblem(catalog, "does not hold Absent"),
          "A manifest naming a program the system does not hold is reported.");
   expect(!catalog.read(), "Reading again with nothing changed reports no change.");
+  if (const auto *settings = catalog.forProgram("settings")) {
+    expect(catalog.iconOf(*settings) == IconSource{roots.icons, "settings"},
+           "A system program's icon is in the system's Apps set.");
+  } else {
+    expect(false, "A window's program finds its entry, ignoring case.");
+  }
+  expect(catalog.forProgram("Terminal") && catalog.forProgram("Terminal")->name == "terminal" &&
+             catalog.iconOf(*catalog.forProgram("Terminal")) == IconSource{},
+         "A program whose entries name no icon finds its first, with none.");
+  expect(catalog.forProgram("ls") == nullptr, "A program with no entries finds none.");
 
   // Bundles.
   makeDirectory(roots.user);
@@ -131,6 +142,9 @@ int run() {
     expect((doom.path == roots.user + "/Doom/Doom") && (doom.bundle == roots.user + "/Doom"),
            "A bundle's entry starts the bundle's program.");
   }
+  expect(catalog.forProgram(roots.user + "/Doom/Doom") != nullptr &&
+             catalog.forProgram("Doom") == nullptr,
+         "A bundle's program is found by its path, as the Loader names it.");
   expect(hasProblem(catalog, "Broken/Manifest.json"), "An invalid section is reported.");
   expect(hasProblem(catalog, "Greedy/Manifest.json"),
          "A manifest the Loader would refuse for a bundle is reported.");

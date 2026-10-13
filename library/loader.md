@@ -127,7 +127,8 @@ relocatable, so the same directory runs as `/User/Apps/Doom/Doom` or
 /User/Apps/Doom/                the bundle
 /User/Apps/Doom/Doom            its program, named after the bundle
 /User/Apps/Doom/Libraries/      its private libraries, optional
-/User/Apps/Doom/Manifest.json   what it uses, optional
+/User/Apps/Doom/Manifest.json   what it uses and its launcher entries, optional
+/User/Apps/Doom/Icons.icons     its entries' icons, optional; see sdk.md#bundle-icons
 ```
 
 - **Bare names.** An application name resolves to `/User/Apps/<name>/<name>` if that

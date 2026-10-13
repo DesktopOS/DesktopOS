@@ -6,6 +6,7 @@ system reads the bundles, not the SVGs, so nothing that draws parses XML or load
 
 | Set | Manifest | Installed at | Used by |
 |---|---|---|---|
+| Apps | [apps.json](apps.json) | `/Desktop/Icons/Apps.icons` | the icons of the system's applications, which their manifests' launcher entries name; drawn as authored, with no color roles. See [launcher.md](../apps/shell/launcher.md#icons) |
 | Controls | [controls.json](controls.json) | `/Desktop/Icons/Controls.icons` | the UI framework's control and status pictures through `ui::Pictures`; see [icons](../library/ui/README.md#icons-and-alignment) |
 | Cursors | [cursors.json](cursors.json) | `/Desktop/Icons/Cursors.icons` | the Compositor's pointer; the names are what `Window.setCursor` accepts ([cursors](../services/windows.md#cursors)) |
 | Window | [window.json](window.json) | `/Desktop/Icons/Window.icons` | the Compositor's window frames |

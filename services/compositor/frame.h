@@ -10,6 +10,7 @@
 #include <cstdint>
 #include <drawing/icons.h>
 #include <drawing/skia.h>
+#include <memory>
 #include <optional>
 #include <string>
 #include <ui/appearance.h>
@@ -83,6 +84,11 @@ struct Chrome {
   std::vector<std::string> tabs;
   uint32_t selected = 0;
   uint32_t tab = 0;
+
+  // The program's own icon, and in a stack each tab's, from its launcher entries
+  // (apps/shell/launcher.md#icons). Null draws the generic program icon.
+  std::shared_ptr<const drawing::Icon> icon;
+  std::vector<std::shared_ptr<const drawing::Icon>> tabIcons;
 
   bool operator==(const Chrome &) const = default;
 };
@@ -192,7 +198,8 @@ private:
                 const Rectangle &clip, float focus) const;
   void paintButton(SkCanvas &canvas, const Rectangle &where, Part part, bool hovered, bool pressed,
                    const Rectangle &clip) const;
-  void paintIcon(SkCanvas &canvas, const Rectangle &where, const Rectangle &clip) const;
+  void paintIcon(SkCanvas &canvas, const Rectangle &where, const Rectangle &clip,
+                 const drawing::Icon *own) const;
   void paintTitle(SkCanvas &canvas, const Rectangle &where, std::string_view title, uint32_t color,
                   const Rectangle &clip) const;
 

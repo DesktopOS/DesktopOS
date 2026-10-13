@@ -9,6 +9,7 @@
 #include <functional>
 #include <memory>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace desktop::base {
@@ -25,6 +26,22 @@ struct Roots {
 
   // The user volume's bundles, each a directory holding a program of the same name.
   std::string user = "/User/Apps";
+
+  // The system's application icons, which a system program's entries name theirs in. A bundle's are
+  // its own, in kBundleIcons inside it.
+  std::string icons = "/Desktop/Icons/Apps.icons";
+};
+
+// The name of a bundle's own icon set, beside its program, compiled with the SDK's mkicons.py.
+inline constexpr const char *kBundleIcons = "Icons.icons";
+
+// Where an entry's icon is: the compiled set it is in and its name there. Both empty when the entry
+// names none.
+struct IconSource {
+  std::string set;
+  std::string name;
+
+  bool operator==(const IconSource &) const = default;
 };
 
 // One launch entry of an installed program: a row the launcher shows. See
@@ -79,6 +96,14 @@ public:
   const std::vector<std::string> &bundles() const { return bundles_; }
 
   const Roots &roots() const { return roots_; }
+
+  // Where an entry's icon is.
+  IconSource iconOf(const Entry &entry) const;
+
+  // The first entry naming an icon of the program a window belongs to, which the Loader names by
+  // its name for a program under /Desktop and by its path for a bundle (services/workspaces.md),
+  // or the first entry of that program, or null.
+  const Entry *forProgram(std::string_view application) const;
 
 private:
   Roots roots_;

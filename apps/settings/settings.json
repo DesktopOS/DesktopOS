@@ -3,7 +3,11 @@
   "uses": ["windows"],
   "application": {
     "launch": [
-      { "name": "Settings", "keywords": ["preferences", "control panel", "appearance", "display"] }
+      {
+        "name": "Settings",
+        "keywords": ["preferences", "control panel", "appearance", "display"],
+        "icon": "settings"
+      }
     ]
   }
 }

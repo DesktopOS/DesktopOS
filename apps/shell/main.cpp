@@ -13,10 +13,12 @@
 #include <cstdio>
 #include <ctime>
 #include <dirent.h>
+#include <drawing/icons.h>
 #include <drawing/skia.h>
 #include <fcntl.h>
 #include <keyboard.capnp.h>
 #include <loader.rpc.h>
+#include <map>
 #include <optional>
 #include <playback.rpc.h>
 #include <power.capnp.h>
@@ -1153,6 +1155,29 @@ private:
     });
   }
 
+  // An entry's own icon, from the system's Apps set or the bundle's, or null for the generic
+  // picture. A bundle need not have a set of its own, which is not worth a logged failure.
+  std::shared_ptr<const drawing::Icon> iconOf(const applications::Entry &entry) {
+    auto source = catalog_.iconOf(entry);
+    if (source.set.empty()) {
+      return nullptr;
+    }
+    auto set = iconSets_.find(source.set);
+    if (set == iconSets_.end()) {
+      struct stat about{};
+      std::unique_ptr<drawing::Icons> opened;
+      if (::stat(source.set.c_str(), &about) == 0) {
+        opened = drawing::Icons::openPath(source.set);
+      }
+      set = iconSets_.emplace(source.set, std::move(opened)).first;
+    }
+    if (!set->second) {
+      return nullptr;
+    }
+    auto found = set->second->find(source.name);
+    return found ? std::make_shared<const drawing::Icon>(std::move(*found)) : nullptr;
+  }
+
   static std::string folded(std::string name) {
     for (auto &character : name) {
       character = launcher::fold(character);
@@ -1170,6 +1195,9 @@ private:
     apps.name = "Apps";
     apps.identity = "apps";
     apps.keywords = {"applications", "programs"};
+    // A bundle's icons may have changed with it, so every set is opened again.
+    iconSets_.clear();
+    appIcons_.clear();
     for (const auto &entry : catalog_.entries()) {
       launcher::Item app;
       app.name = entry.name;
@@ -1177,6 +1205,9 @@ private:
       app.identity = "apps/" + (entry.bundle.empty() ? entry.program : entry.path);
       for (const auto &argument : entry.arguments) {
         app.identity += ' ' + argument;
+      }
+      if (auto icon = iconOf(entry)) {
+        appIcons_.emplace(app.identity, std::move(icon));
       }
       app.keywords = entry.keywords;
       app.application = true;
@@ -1428,6 +1459,9 @@ private:
       look.confirming = look.selected && launcher_.confirming() == row.identity;
       if (row.item && row.item->application) {
         look.picture = launcher::Picture::kApplication;
+        if (auto found = appIcons_.find(row.identity); found != appIcons_.end()) {
+          look.icon = found->second;
+        }
       } else if (row.identity == "apps") {
         look.picture = launcher::Picture::kLauncher;
       } else if (row.identity.starts_with("power")) {
@@ -1742,6 +1776,8 @@ private:
   std::vector<std::string> installed_;
   applications::Catalog catalog_;
   std::unique_ptr<applications::Watcher> catalogWatcher_;
+  std::map<std::string, std::unique_ptr<drawing::Icons>> iconSets_;
+  std::map<std::string, std::shared_ptr<const drawing::Icon>> appIcons_;
   std::shared_ptr<const ui::Colors> hudColors_ =
       std::make_shared<const ui::Colors>(ui::hudColors(appearance_.current().colors));
 };

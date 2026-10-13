@@ -411,7 +411,7 @@ package_manifests += files('vulkan/graphitepresent.json')
 # top is the one with a launcher entry (apps/shell/launcher.md#application-entries); the Loader opens
 # it in a Terminal, since it does not use windows.
 stats_applications = {
-  'top': ', "application": { "launch": [{ "name": "top", "keywords": ["processes", "activity", "task manager", "monitor"] }] }',
+  'top': ', "application": { "launch": [{ "name": "top", "keywords": ["processes", "activity", "task manager", "monitor"], "icon": "top" }] }',
 }
 
 foreach name : ['ps', 'free', 'uptime', 'sysctl', 'mount', 'lsdev', 'top', 'df']

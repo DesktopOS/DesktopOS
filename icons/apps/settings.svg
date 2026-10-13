@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16">
+  <!-- A gear: eight teeth around a grey wheel with a hole through it, outlined dark so it holds on a
+       light face or a dark one. -->
+  <g transform="translate(8 8)">
+    <rect x="-1.5" y="-7.5" width="3" height="15" fill="#5a5a5a"/>
+    <rect x="-1.5" y="-7.5" width="3" height="15" fill="#5a5a5a" transform="rotate(45)"/>
+    <rect x="-1.5" y="-7.5" width="3" height="15" fill="#5a5a5a" transform="rotate(90)"/>
+    <rect x="-1.5" y="-7.5" width="3" height="15" fill="#5a5a5a" transform="rotate(135)"/>
+    <circle cx="0" cy="0" r="5.5" fill="#5a5a5a"/>
+    <circle cx="0" cy="0" r="4.5" fill="#c0c0c0"/>
+    <circle cx="0" cy="0" r="2" fill="#5a5a5a"/>
+  </g>
+</svg>

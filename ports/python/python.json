@@ -2,6 +2,6 @@
   "program": "python",
   "uses": ["network"],
   "application": {
-    "launch": [{ "name": "Python", "keywords": ["interpreter", "repl"] }]
+    "launch": [{ "name": "Python", "keywords": ["interpreter", "repl"], "icon": "python" }]
   }
 }

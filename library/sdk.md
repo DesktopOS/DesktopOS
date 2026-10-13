@@ -29,6 +29,7 @@ that a test build builds its in-tree consumer (below).
 | `share/desktop-sdk.json` | Architecture, build mode, OS commit, the build's tools, compile flags per language, the include roots, and both link styles |
 | `share/meson-cross.ini`, `share/toolchain.cmake`, `share/cmake/` | Cross files naming the wrappers. CMake's platform file, `share/cmake/Platform/DesktopOS.cmake`, also makes the SDK the place `find_library`, `find_path` and CMake's Find modules look: `lib/`, and `include/build-generated/` for headers |
 | `share/link-and-split.py` | The link step, shared with the tree |
+| `share/mkicons.py` | The icon compiler, for a bundle's own icon set; see [Bundle icons](#bundle-icons) |
 
 Everything inside is found relative to the SDK directory, so it can be moved. The tools
 it names are not copied: `bin/` and the driver run the build's LLVM and binutils where
@@ -137,6 +138,21 @@ The CMake toolchain file is not exercised by the suite. On 2026-10-03, with CMak
 entries. On 2026-10-09, with CMake 4.4.3 and both production SDKs, the ports
 repository's LibVNCServer build found the SDK's zlib, libjpeg-turbo and OpenSSL through
 `FindZLIB`, `FindJPEG` and `FindOpenSSL`. Autotools and plain Makefiles have not been tried.
+
+## Bundle icons
+
+A bundle's launcher entries name their icons in the bundle's own set, `Icons.icons` beside its
+program ([launcher.md](../apps/shell/launcher.md#icons)). It is compiled from SVG with the same
+compiler as the system's sets, which reads a manifest of the icon names and their sources in the
+format [icons/README.md](../icons/README.md#manifest) describes:
+
+```
+python3 <sdk>/share/mkicons.py --manifest icons.json --output Icons.icons
+```
+
+Its colors are drawn as authored unless the manifest's `colors` maps them to roles. The launcher
+draws an entry's icon 16 units square, so a 16-unit `viewBox` draws one unit to a unit; a set that
+does not open, or an icon it does not hold, draws the generic application picture instead.
 
 ## Ports
 

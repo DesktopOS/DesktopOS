@@ -94,7 +94,7 @@ program_sources += {
 # does not link the window library.
 program_libraries += {
   'Terminal': ['window', 'font', 'skia', 'drawing', 'settings', 'ui'],
-  'Compositor': ['font', 'skia', 'drawing', 'settings', 'ui', 'gpu'],
+  'Compositor': ['font', 'skia', 'drawing', 'settings', 'ui', 'gpu', 'applications'],
   # A format program contains only the format; reading, caching and paging come from the library.
   # ArchiveFs is absent since an archive is already in memory.
   'FatFs': ['filesystem'],

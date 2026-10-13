@@ -368,19 +368,21 @@ void Frame::paintButton(SkCanvas &canvas, const Rectangle &where, Part part, boo
   glyph->draw(canvas, palette());
 }
 
-void Frame::paintIcon(SkCanvas &canvas, const Rectangle &where, const Rectangle &clip) const {
+void Frame::paintIcon(SkCanvas &canvas, const Rectangle &where, const Rectangle &clip,
+                      const drawing::Icon *own) const {
   auto within = where.meet(clip);
-  if (within.empty() || !program_) {
+  const auto *icon = own ? own : (program_ ? &*program_ : nullptr);
+  if (within.empty() || !icon || icon->size().isEmpty()) {
     return;
   }
 
-  // The same icon for every window, as there is one arrow for every pointer: the protocol does not
-  // say which program a window belongs to.
+  // The program's own icon, from its launcher entries, or the generic one, as there is one arrow
+  // for every pointer.
   SkAutoCanvasRestore restore(&canvas, true);
   canvas.clipRect(drawing::rectangle(within));
   canvas.translate(where.x, where.y);
-  canvas.scale(where.width / program_->size().width(), where.height / program_->size().height());
-  program_->draw(canvas, palette());
+  canvas.scale(where.width / icon->size().width(), where.height / icon->size().height());
+  icon->draw(canvas, palette());
 }
 
 void Frame::paintCaption(SkCanvas &canvas, const Rectangle &frame, const Chrome &chrome,
@@ -442,7 +444,10 @@ void Frame::paintTab(SkCanvas &canvas, const Rectangle &frame, const Chrome &chr
   }
 
   auto icon = iconOf(frame, count, index);
-  paintIcon(canvas, icon, clip);
+  const auto *own = alone                            ? chrome.icon.get()
+                    : index < chrome.tabIcons.size() ? chrome.tabIcons[index].get()
+                                                     : nullptr;
+  paintIcon(canvas, icon, clip, own);
 
   // The title fits between the icon and the buttons, with an ellipsis when shortened.
   auto left = (icon.empty() ? strip.x : icon.right()) + padding_;

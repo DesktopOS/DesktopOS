@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16">
+  <!-- A chart of activity: green bars of different heights on a dark panel with a grey edge. -->
+  <rect x="0.5" y="1.5" width="15" height="13" fill="#808080"/>
+  <rect x="1.5" y="2.5" width="13" height="11" fill="#102010"/>
+  <rect x="3" y="8" width="2" height="4.5" fill="#33cc33"/>
+  <rect x="6" y="5" width="2" height="7.5" fill="#33cc33"/>
+  <rect x="9" y="9.5" width="2" height="3" fill="#33cc33"/>
+  <rect x="12" y="4" width="1.5" height="8.5" fill="#33cc33"/>
+</svg>

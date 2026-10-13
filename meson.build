@@ -996,6 +996,8 @@ sdk_command = [
   src_root / 'tools' / 'desktop-cc.py',
   '--link-tool',
   src_root / 'tools' / 'link-and-split.py',
+  '--icon-tool',
+  src_root / 'tools' / 'mkicons.py',
   # In-tree programs are -fno-pic, since they are linked at a fixed address; a build system asks for
   # -fPIC for a shared library's objects, and the caller's flags come last.
   '--program-flag=-fno-pic',
@@ -1167,7 +1169,7 @@ sdk_export = custom_target(
   depfile: 'sdk.d',
   input: sdk_inputs,
   depends: sdk_depends,
-  depend_files: files('tools/desktop-cc.py', 'tools/link-and-split.py'),
+  depend_files: files('tools/desktop-cc.py', 'tools/link-and-split.py', 'tools/mkicons.py'),
   command: sdk_command,
   build_by_default: false,
 )

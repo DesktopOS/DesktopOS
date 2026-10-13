@@ -782,7 +782,11 @@ device queues. Pointer coordinates are whole logical units, so sub-unit precisio
 is lost at higher scales.
 
 The Compositor draws one software cursor after the scene, positioned by its hotspot. Frame buttons
-and the caption icon come from the Window [icon set](../icons/README.md). The pointer protocol
+come from the Window [icon set](../icons/README.md). The caption icon, and each tab's in a stack,
+is the program's own from its launcher entries, which the Compositor follows through the
+[application catalog](../user-include/applications/catalog.h) by the name the Loader gave the window
+(see [launcher.md](../apps/shell/launcher.md#icons)); a program with none shows the Window set's
+generic icon. The pointer protocol
 supports relative and absolute motion; the default QEMU configuration supplies a
 tablet. Key repeats are forwarded from the device.
 

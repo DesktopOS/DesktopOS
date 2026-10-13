@@ -21,6 +21,8 @@
 #include "window-service.h"
 #include "workspace-file.h"
 #include "workspaces.h"
+#include <applications/catalog.h>
+#include <sys/stat.h>
 
 #include <acpi.capnp.h>
 #include <acpi.rpc.h>
@@ -870,6 +872,10 @@ public:
   // Called once, when windows can be served.
   void keepWorkspaces();
 
+  // Reads the installed programs' launcher entries, and follows bundles arriving and leaving, so a
+  // window's frame shows its program's own icon. Called once, when windows can be served.
+  void followApplications();
+
 private:
   // How many passes are kept for Compositor.passes.
   static constexpr size_t kPassesKept = 1024;
@@ -968,6 +974,11 @@ private:
     uint32_t popupScale = 0;
     bool withdrawn = false;
     bool tooltip = false; // Drawn in the scene, excluded from the seat and keyboard focus.
+
+    // The Loader's name for the program it belongs to, and that program's own icon, from its
+    // launcher entries, or null for the generic one.
+    std::string application;
+    std::shared_ptr<const desktop::drawing::Icon> icon;
 
     // A HUD surface of the panel (Window.hud), how it is placed, and for an interactive one the
     // window that had focus when it opened, which gets it back when it closes.
@@ -1145,6 +1156,16 @@ private:
   // is destroyed first.
   std::unique_ptr<desktop::compositor::WorkspaceFile> file_;
 
+  // The installed programs' launcher entries, which give a window's frame its program's icon, the
+  // icon sets they name, opened as they are first needed, and each program's icon once looked up.
+  desktop::applications::Catalog catalog_;
+  std::unique_ptr<desktop::applications::Watcher> catalogWatcher_;
+  std::map<std::string, std::unique_ptr<desktop::drawing::Icons>> iconSets_;
+  std::map<std::string, std::shared_ptr<const desktop::drawing::Icon>> icons_;
+
+  // A program's own icon, or null for the generic one.
+  std::shared_ptr<const desktop::drawing::Icon> iconFor(const std::string &application);
+
   // The arrangement may have changed, so the file may need saving.
   void arranged() {
     if (file_) {
@@ -1179,6 +1200,55 @@ void Screen::keepWorkspaces() {
   file_ = std::make_unique<desktop::compositor::WorkspaceFile>(
       executor_, [this] { return workspaces_.save(); },
       [this](const desktop::settings::Value &saved) { restoreWorkspaces(saved); });
+}
+
+void Screen::followApplications() {
+  catalogWatcher_ = std::make_unique<desktop::applications::Watcher>(executor_, catalog_, [this] {
+    // A bundle came, went or changed: its icons are read again, and every window's looked up.
+    iconSets_.clear();
+    icons_.clear();
+    for (auto &entry : windows_) {
+      entry.icon = iconFor(entry.application);
+    }
+    redecorate();
+    wake();
+  });
+  for (auto &entry : windows_) {
+    entry.icon = iconFor(entry.application);
+  }
+  redecorate();
+}
+
+std::shared_ptr<const desktop::drawing::Icon> Screen::iconFor(const std::string &application) {
+  if (application.empty() || !catalogWatcher_) {
+    return nullptr;
+  }
+  if (auto found = icons_.find(application); found != icons_.end()) {
+    return found->second;
+  }
+  std::shared_ptr<const desktop::drawing::Icon> icon;
+  if (const auto *entry = catalog_.forProgram(application)) {
+    auto source = catalog_.iconOf(*entry);
+    if (!source.set.empty()) {
+      auto set = iconSets_.find(source.set);
+      if (set == iconSets_.end()) {
+        // A bundle need not have a set of its own, which is not worth a logged failure.
+        struct stat about{};
+        std::unique_ptr<desktop::drawing::Icons> opened;
+        if (::stat(source.set.c_str(), &about) == 0) {
+          opened = desktop::drawing::Icons::openPath(source.set);
+        }
+        set = iconSets_.emplace(source.set, std::move(opened)).first;
+      }
+      if (set->second) {
+        if (auto found = set->second->find(source.name)) {
+          icon = std::make_shared<const desktop::drawing::Icon>(std::move(*found));
+        }
+      }
+    }
+  }
+  icons_.emplace(application, icon);
+  return icon;
 }
 
 // Clamps a client's logical rectangle to the screen: moved first, and shrunk only if it still does
@@ -1321,6 +1391,8 @@ desktop::ChannelHandle Screen::createWindow(std::string title, ::WindowRole role
   auto previousFocus = seat_.focus();
   windows_.push_back(Entry{std::move(service), std::move(server)});
   windows_.back().tooltip = tooltip;
+  windows_.back().application = application;
+  windows_.back().icon = iconFor(application);
   if (hud) {
     windows_.back().hud = true;
     windows_.back().hudRequest = *hud;
@@ -2588,6 +2660,7 @@ void Screen::redecorate() {
 
     Chrome chrome;
     chrome.title = entry.service->title();
+    chrome.icon = entry.icon;
     chrome.active = identifier == active;
     chrome.hovered = identifier == drawn_.window ? drawn_.hovered : Part::kNone;
     chrome.pressed = identifier == drawn_.window ? drawn_.pressed : Part::kNone;
@@ -2600,6 +2673,7 @@ void Screen::redecorate() {
       for (uint32_t index = 0; index < tabs.size(); ++index) {
         const auto *other = entryFor(tabs[index]);
         chrome.tabs.push_back(other ? other->service->title() : std::string());
+        chrome.tabIcons.push_back(other ? other->icon : nullptr);
         if (tabs[index] == identifier) {
           chrome.selected = index;
         }
@@ -4210,6 +4284,7 @@ int main(int, char *argv[], char *[]) {
   desktop::rpc::Provider::Server server(executor, desktop::base::Channel(provider), answering);
   server.start();
   screen.keepWorkspaces();
+  screen.followApplications();
 
   executor.spawn(watchDisplay(display, screen, screen.generation()));
   executor.spawn(watchShowing(display, screen));

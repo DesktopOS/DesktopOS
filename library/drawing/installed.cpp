@@ -30,7 +30,11 @@ std::unique_ptr<Icons> Icons::open(std::string_view name) {
   std::string path = kDirectory;
   path.append(name);
   path.append(kExtension);
+  return openPath(path);
+}
 
+std::unique_ptr<Icons> Icons::openPath(std::string_view named) {
+  std::string path(named);
   auto file = ::open(path.c_str(), O_RDONLY);
   if (file < 0) {
     desktop::base::logError("Icons: %s could not be opened.", path.c_str());

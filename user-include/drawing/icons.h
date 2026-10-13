@@ -76,6 +76,10 @@ public:
   // missing font.
   static std::unique_ptr<Icons> open(std::string_view name);
 
+  // By the file's absolute path, as a bundle's own set, <bundle>/Icons.icons, is found. Null, and
+  // logged, as open's.
+  static std::unique_ptr<Icons> openPath(std::string_view path);
+
   // A copy of a bundle already in memory. Null when it does not check.
   static std::unique_ptr<Icons> copy(std::span<const uint8_t> bytes);
 

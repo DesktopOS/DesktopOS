@@ -27,6 +27,9 @@ struct Look {
   std::string name;
   std::string detail;
   Picture picture = Picture::kNone;
+
+  // An application's own icon, drawn in place of the generic picture; see launcher.md#icons.
+  std::shared_ptr<const drawing::Icon> icon;
   bool menu = false;
   bool selected = false;
   bool confirming = false;
@@ -78,9 +81,11 @@ public:
     case Picture::kNone:
       break;
     }
-    if (picture && *picture) {
-      p.picture(**picture, {b.x + kInset, b.y + (b.height - kPicture) / 2, kPicture, kPicture},
-                ink);
+    ui::Rect cell{b.x + kInset, b.y + (b.height - kPicture) / 2, kPicture, kPicture};
+    if (look_.icon) {
+      p.picture(*look_.icon, cell, ink);
+    } else if (picture && *picture) {
+      p.picture(**picture, cell, ink);
     }
 
     auto right = b.x + b.width - kInset;

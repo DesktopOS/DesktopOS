@@ -329,6 +329,7 @@ def main() -> int:
     parser.add_argument("--tool", action="append", default=[], help="NAME=PATH of a build tool")
     parser.add_argument("--driver", required=True)
     parser.add_argument("--link-tool", required=True)
+    parser.add_argument("--icon-tool", required=True)
     parser.add_argument("--compile-flag", action="append", default=[])
     parser.add_argument("--c-flag", action="append", default=[])
     parser.add_argument("--cxx-flag", action="append", default=[])
@@ -379,6 +380,8 @@ def main() -> int:
     export.copy(options.driver, os.path.join("bin", "desktop-cc"))
     export.symlink(os.path.join("bin", "desktop-c++"), "desktop-cc")
     export.copy(options.link_tool, os.path.join("share", "link-and-split.py"))
+    # The icon compiler, so a bundle can carry its own set, as the system's are made.
+    export.copy(options.icon_tool, os.path.join("share", "mkicons.py"))
     # GNU format for the reason cross/aarch64-elf.ini gives.
     # ranlib is llvm-ar's s operation: a host ranlib cannot index bitcode members either.
     wrappers = (
