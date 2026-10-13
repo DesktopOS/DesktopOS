@@ -41,6 +41,7 @@
 #include <terminal.capnp.h>
 #include <terminal.rpc.h>
 #include <ui/appearance.h>
+#include <ui/settings/window.h>
 #include <utility>
 #include <vector>
 #include <window.capnp.h>
@@ -741,12 +742,41 @@ desktop::base::Task runChild(desktop::base::Executor &executor, Callers &callers
 }
 } // namespace
 
+// Terminal --settings [--smoke]: the Terminal's settings window, a form over its own domain. With
+// --smoke it presents one frame, applies and exits, for a test.
+int settingsWindow(bool smoke) {
+  desktop::settings::Diagnostic error;
+  auto store = desktop::settings::domain::openApplication(error);
+  if (!store) {
+    desktop::base::logError("The Terminal's settings could not be read: %s.",
+                            error.format().c_str());
+    return 1;
+  }
+  desktop::base::Executor executor;
+  if (!executor.valid()) {
+    return 1;
+  }
+  desktop::settings::Registry registry;
+  registry.adopt("apps.terminal", std::move(store));
+  desktop::settings::FormWindow window(executor, std::move(registry),
+                                       {.name = "Terminal Settings", .smoke = smoke});
+  executor.spawn(window.start());
+  executor.run();
+  window.stop();
+  executor.drain();
+  window.close();
+  return window.result;
+}
+
 // Terminal [--hold] [program [arguments...]]
 //
 // Runs the program named, or the one its settings name (zsh unless changed), in a new window. The
 // terminal ends when the program does, unless --hold keeps the window open until it is closed, so a
 // program's last output can still be read.
 int main(int argc, char *argv[], char *envp[]) {
+  if ((argc > 1) && (std::strcmp(argv[1], "--settings") == 0)) {
+    return settingsWindow((argc > 2) && (std::strcmp(argv[2], "--smoke") == 0));
+  }
   auto hold = (argc > 1) && (std::strcmp(argv[1], "--hold") == 0);
   std::vector<const char *> arguments(argv + 1 + (hold ? 1 : 0), argv + argc);
 

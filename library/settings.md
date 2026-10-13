@@ -89,7 +89,8 @@ Another program opens it by name with `domain::open`, which looks in `/User/Apps
 system tree, in the Loader's order.
 
 **The Settings window shows only the system's domains.** An application shows its own settings in a
-window of its own. The `Settings` command reaches every domain, application and bundle domains
+window of its own, which can be the same generated form over its one domain
+([application settings windows](../apps/settings/README.md#application-settings-windows)). The `Settings` command reaches every domain, application and bundle domains
 included, so a script or a test can read and change them.
 
 ## Settings files

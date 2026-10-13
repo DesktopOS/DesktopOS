@@ -1,5 +1,4 @@
 #include "../shell/model.h"
-#include "form.h"
 #include "include/core/SkPicture.h"
 #include "include/core/SkPictureRecorder.h"
 #include <cstdio>
@@ -12,6 +11,7 @@
 #include <sys/stat.h>
 #include <ui/appearance.h>
 #include <ui/paint.h>
+#include <ui/settings/form.h>
 #include <unistd.h>
 
 namespace desktop::settings {
@@ -446,7 +446,8 @@ void removeTree(const std::string &root) {
   for (const char *leaf :
        {"/System/System/Display.schema.json", "/System/System/Boot.schema.json",
         "/System/Apps/Example.schema.json", "/System/Apps/Sliders.schema.json",
-        "/User/Apps/Sliders.json", "/User/System/Display.json", "/User/Apps/Example.json"}) {
+        "/User/Apps/Sliders.json", "/User/System/Display.json", "/User/Apps/Example.json",
+        "/System/Apps/Maps.schema.json", "/User/Apps/Maps.json"}) {
     ::unlink((root + leaf).c_str());
   }
   for (const char *leaf :
@@ -462,7 +463,8 @@ std::unique_ptr<Registry> scratchRegistry(const std::string &root) {
                       writeTree(root + "/System/Apps/Example.schema.json", kExampleSchema) &&
                       writeTree(root + "/System/System/Boot.schema.json", kBootSchema);
   check(seeded, "the form test schema tree was written");
-  auto registry = std::make_unique<Registry>(Roots{root + "/System", root + "/User"});
+  auto registry =
+      std::make_unique<Registry>(Roots{root + "/System", root + "/User", root + "/Bundles"});
   std::vector<Diagnostic> diagnostics;
   check(registry->load(diagnostics) && diagnostics.empty(), "the form test schema tree loaded");
   return registry;
@@ -619,6 +621,81 @@ void sliderForm() {
         "Restore defaults restores the slider thumb and readout");
   removeTree(root);
 }
+// A map's entries: those the schema ships, one added and one removed, the shipped ones put back by
+// Restore defaults, one another writer adds, and a key choosing among them.
+void mapForm() {
+  const auto root = scratchRoot();
+  auto registry = scratchRegistry(root);
+  check(writeTree(root + "/System/Apps/Maps.schema.json", R"json({
+    "type": "object", "properties": {
+      "chosen": {"type": "string", "default": "Classic", "x-ui-keys-of": "schemes"},
+      "schemes": {"type": "object", "title": "Schemes",
+        "default": {"Classic": {}, "Paper": {"background": "#FFFFFF"}},
+        "additionalProperties": {"type": "object", "additionalProperties": false, "properties": {
+          "background": {"type": "string", "format": "color", "default": "#000000"},
+          "rows": {"type": "integer", "default": 24}}}}
+    }
+  })json"),
+        "map form fixture written");
+  std::vector<Diagnostic> diagnostics;
+  check(registry->load(diagnostics), "map form fixture loaded");
+  Form form;
+  form.build(*registry);
+  form.select("apps.maps");
+  auto *map = form.mapAt("apps.maps.schemes");
+  check(map && Form::entryNames(*map) == std::vector<std::string>{"Classic", "Paper"},
+        "a map lists the entries its schema ships");
+  check(form.field("apps.maps.schemes.Paper.background") &&
+            form.field("apps.maps.schemes.Paper.background")->content.get() == "#FFFFFF" &&
+            form.field("apps.maps.schemes.Classic.rows")->content.get() == "24",
+        "shipped entries show their settings, with their entry schema's defaults filled in");
+  ui::Tree tree;
+  tree.update(form.view());
+  tree.layout(640, 480);
+  check(tree.find("apps.maps.schemes-entries") &&
+            tree.find("apps.maps.schemes-entries")->element.role() == ui::Role::ComboBox &&
+            tree.find("apps.maps.schemes.Classic.rows") &&
+            !tree.find("apps.maps.schemes.Paper.rows"),
+        "a map shows its entries to choose from and only the chosen entry's settings");
+  check(tree.find("apps.maps.chosen") &&
+            tree.find("apps.maps.chosen")->element.role() == ui::Role::ComboBox,
+        "a key naming a map's entries is a drop-down of them");
+
+  // An added name with a dot in it is one entry, and a shipped entry can go.
+  check(!form.addEntry(*map, "Paper") && !form.addEntry(*map, "") &&
+            form.addEntry(*map, "my.scheme"),
+        "a name already used, or none, is refused and a new one added");
+  auto *rows = form.field(R"(apps.maps.schemes."my.scheme".rows)");
+  check(rows && rows->content.get() == "24", "an added entry starts at its schema's defaults");
+  rows->content.set("30");
+  check(form.removeEntry(*map, "Classic") &&
+            Form::entryNames(*map) == std::vector<std::string>{"Paper", "my.scheme"},
+        "a shipped entry is removed from the list");
+  Diagnostic error;
+  check(form.apply(*registry, error), "Apply writes a map's changes");
+  const auto *added = registry->get(R"(apps.maps.schemes."my.scheme".rows)");
+  const auto *background = registry->get(R"(apps.maps.schemes."my.scheme".background)");
+  check(added && added->asInteger() == 30 && background && background->asString() == "#000000" &&
+            !registry->get("apps.maps.schemes.Classic") && registry->get("apps.maps.schemes.Paper"),
+        "an added entry keeps its edit and defaults, and a removed shipped one is gone");
+
+  // Restore defaults is the schema's entries again: the added one goes and Classic comes back.
+  form.restoreDefaults();
+  check(Form::entryNames(*map) == std::vector<std::string>{"Paper", "Classic"},
+        "Restore defaults shows the shipped entries");
+  check(form.apply(*registry, error) && registry->get("apps.maps.schemes.Classic") &&
+            !registry->get(R"(apps.maps.schemes."my.scheme")") &&
+            registry->get("apps.maps.schemes.Paper.background")->asString() == "#FFFFFF",
+        "Apply puts the shipped entries back");
+
+  // Another writer's entry appears in a map nobody is editing.
+  check(registry->set("apps.maps.schemes.Night.rows", Value(40), error) &&
+            form.refresh(*registry, "apps.maps") &&
+            Form::entryNames(*map) == std::vector<std::string>{"Classic", "Paper", "Night"},
+        "an entry added elsewhere appears");
+  removeTree(root);
+}
+
 void colorPicker() {
   for (uint32_t rgb :
        {0u, 0xffffffu, 0xff0000u, 0x00ff00u, 0x0000ffu, 0x808080u, 0x123456u, 0xa5f013u}) {
@@ -2597,6 +2674,7 @@ int tests(const char *output) {
   editing();
   horizontalSliders();
   sliderForm();
+  mapForm();
   choices();
   menus();
   popupLists();

@@ -1,5 +1,5 @@
-#include "application.h"
-#include "text.h"
+#include <ui/settings/text.h>
+#include <ui/settings/window.h>
 
 #include <base/process.h>
 #include <cstdio>
@@ -160,7 +160,7 @@ int run(int argc, char **argv) {
   if (!executor.valid()) {
     return 1;
   }
-  Application application(executor, std::move(registry), smoke);
+  FormWindow application(executor, std::move(registry), {.name = "Settings", .smoke = smoke});
   executor.spawn(application.start());
   executor.run();
   application.stop();

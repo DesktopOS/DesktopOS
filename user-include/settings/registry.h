@@ -115,6 +115,10 @@ public:
   // leaving the registry empty; an absent bundles root is not an error.
   bool load(std::vector<Diagnostic> &diagnostics);
 
+  // Adds a domain opened elsewhere, replacing one of the same name: how an application shows its
+  // own domain, opened with domain::openApplication, in a settings window.
+  void adopt(std::string name, std::unique_ptr<Store> store);
+
   // Domain names in the order load() found them.
   const std::vector<std::string> &domains() const noexcept;
 

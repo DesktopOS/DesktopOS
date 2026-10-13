@@ -2,7 +2,7 @@
 
 Run `Settings` from the DesktopOS shell.
 
-The window is generated from the installed schemas. [The form](form.h) walks
+The window is generated from the installed schemas. [The form](../../user-include/ui/settings/form.h) walks
 every system domain -- each `system.*` schema in `/Desktop/Settings/System` --
 and builds one control per leaf key using the
 [native controls](../../library/ui/README.md). A drop-down list at the top names
@@ -19,6 +19,8 @@ command line below reaches them. The schema chooses each control:
 | `"type": "string", "format": "color"` | a color picker with a swatch and hex field |
 | a bounded number or integer with `"x-ui-control": "slider"` | a horizontal slider with a value readout |
 | `"type": "object"` | a heading, and the properties below it |
+| an object with only `additionalProperties`, a map | a heading, a drop-down of its entries with Remove, a name field with Add, and the chosen entry's settings |
+| a string with `"x-ui-keys-of": "<map>"` | a drop-down of that map's entries, the map's key relative to the domain |
 | a fixed-length array | a bounded scroll of one control per element |
 | anything else | a text field |
 
@@ -59,7 +61,8 @@ shapes no installed schema uses yet are covered by
 [the host test](controls_test.cpp) with its own fixtures.
 
 The drop-down lists domains with `system` first, then the rest, each alphabetically,
-and the window opens on the first. Edits in a domain are kept while another is shown.
+and the window opens on the first. A form over one domain, as an application's
+settings window is, has no drop-down. Edits in a domain are kept while another is shown.
 Values are loaded from the installed domains and saved under `/User/Settings`.
 Apply writes only the controls that were edited in the window, validating each
 domain's update against its JSON Schema before atomically replacing that domain's
@@ -94,7 +97,39 @@ body scrolls while the selector and footer stay visible, provided the window has
 fixed heights. The scroll bar's arrows, channel and thumb work with the pointer. Labels clip
 rather than wrap, including status and help text in narrow windows.
 
-`Settings --smoke` presents one frame and closes with a preview update queued. The
+## Maps
+
+A map is a collection a person adds to, such as the Terminal's color schemes: an
+object whose members its schema does not name, only their shape. The form lists
+its entries in a drop-down and shows the chosen entry's settings below. Add makes
+an entry of the name typed beside it, with its settings at the entry schema's
+defaults; a name already in the map, or none, is refused with the reason in the
+status line. Remove takes the chosen entry out, whether a person added it or the
+schema ships it. Like any edit, both stay in the window until Apply, which writes
+an added entry as an empty object with any settings edited since, and a removed
+shipped entry as the `null` that removes it (see
+[library/settings.md](../../library/settings.md#persistence-and-precedence)).
+Restore defaults shows the schema's entries again with their shipped settings,
+dropping the others; Apply then puts each shipped entry back with `reset`.
+
+A map being edited keeps its entries when its domain changes elsewhere, with its
+controls refreshed as any others are; one nobody is editing is read again whole,
+so an entry another program adds appears. A map inside a map's entry is not
+edited in the window.
+
+## Application settings windows
+
+An application shows its own settings in a window of its own, built the same way:
+[`FormWindow`](../../user-include/ui/settings/window.h) over a `Registry` that holds
+only the application's domain, opened with `domain::openApplication` and given to
+it with `Registry::adopt`. `Terminal --settings` is the Terminal's, which its
+launcher entry **Terminal Settings** opens; see
+[services/terminal.md](../../services/terminal.md#settings). The form, the text
+spelling it shares with the command line, and the window are headers in libui, under
+[user-include/ui/settings](../../user-include/ui/settings).
+
+`Settings --smoke` presents one frame and closes with a preview update queued, as
+`Terminal --settings --smoke` does. The
 target integration suite separately checks shutdown while an update is awaiting
 its timer and a frame is awaiting presentation.
 
@@ -123,7 +158,7 @@ written, a key changed elsewhere and not edited here keeps its new value. A
 change that lands between that read and the write can still be written over;
 the gap is one file read and one write, not the watcher's delay.
 
-[`Form::refresh`](form.h) holds the rules above and is covered by the
-[host test](controls_test.cpp); the watching itself is in
-[application.h](application.h), because `Watcher` uses libbase-cpp and is not in
-the host build.
+[`Form::refresh`](../../user-include/ui/settings/form.h) holds the rules above and is
+covered by the [host test](controls_test.cpp); the watching itself is in
+[window.h](../../user-include/ui/settings/window.h), because `Watcher` uses libbase-cpp
+and is not in the host build.

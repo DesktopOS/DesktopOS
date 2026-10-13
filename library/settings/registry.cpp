@@ -470,6 +470,17 @@ bool Registry::load(std::vector<Diagnostic> &diagnostics) {
   return true;
 }
 
+void Registry::adopt(std::string name, std::unique_ptr<Store> store) {
+  for (size_t index = 0; index < impl_->names.size(); ++index) {
+    if (impl_->names[index] == name) {
+      impl_->stores[index] = std::move(store);
+      return;
+    }
+  }
+  impl_->names.push_back(std::move(name));
+  impl_->stores.push_back(std::move(store));
+}
+
 const std::vector<std::string> &Registry::domains() const noexcept { return impl_->names; }
 
 Store *Registry::domain(std::string_view name) noexcept { return impl_->find(name); }

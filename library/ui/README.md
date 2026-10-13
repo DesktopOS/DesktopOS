@@ -499,7 +499,8 @@ exits, while a menu is dismissed. `stop` ends drawing, input and popups. The own
 `idle`, through `Options::idle` or `drain`, before closing and destroying the host, and counts
 it in its executor's shutdown condition. Callbacks must not destroy the host.
 
-[Settings](../../apps/settings/application.h) shows its window this way, and the
+[Settings](../../user-include/ui/settings/window.h) shows its window this way, as does an
+application's settings window, and the
 [Shell](../../apps/shell/main.cpp) its bar, whose menus, sliders and dialogs are
 [declared popups](#declared-popups).
 

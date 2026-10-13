@@ -1,6 +1,5 @@
 #include "../../services/compositor/window-service.h"
 #include "../../services/terminal/screen.h"
-#include "../settings/application.h"
 #include "../shell/model.h"
 #include "../ui-demo/application.h"
 #include <base/channel.h>
@@ -19,6 +18,7 @@
 #include <string>
 #include <string_view>
 #include <sys/stat.h>
+#include <ui/settings/window.h>
 #include <unistd.h>
 #include <window/fence.h>
 #include <window/window.h>
@@ -1276,7 +1276,8 @@ settings::Registry settingsRegistry(const std::string &root, bool &ready) {
     }
   )json");
 
-  settings::Registry registry({root + "/System", root + "/User"});
+  // Its own bundles directory too, so the bundles the suite installs in /User/Apps stay out of it.
+  settings::Registry registry({root + "/System", root + "/User", root + "/Bundles"});
   std::vector<settings::Diagnostic> diagnostics;
   if (!registry.load(diagnostics)) {
     ready = false;
@@ -1290,12 +1291,12 @@ settings::Registry settingsRegistry(const std::string &root, bool &ready) {
 
 // The form is generated from the schemas, so the control the test types into is looked up by the
 // key its schema property declares rather than named here.
-std::string desktopName(settings::Application &application) {
+std::string desktopName(settings::FormWindow &application) {
   auto *field = application.form.field("apps.example.name");
   return field ? field->content.get() : std::string();
 }
 
-base::Task settingsTests(Harness &test, settings::Application &application, bool cancel) {
+base::Task settingsTests(Harness &test, settings::FormWindow &application, bool cancel) {
   test.service.reconfigure(480, 660, 150);
   test.executor.spawn(application.start(std::move(test.libraryPair.second)));
   co_await test.submitted;
@@ -1310,11 +1311,10 @@ base::Task settingsTests(Harness &test, settings::Application &application, bool
   compositor::Event event;
   event.kind = compositor::Input::kFocused;
   test.service.post(event);
-  // Two Tabs: the first reaches the drop-down choosing the domain, the second the name field.
+  // One Tab reaches the name field: a window over one domain has no drop-down choosing one.
   event.kind = compositor::Input::kKey;
   event.code = static_cast<uint16_t>(::Key::TAB);
   event.action = static_cast<uint8_t>(::KeyAction::PRESS);
-  test.service.post(event);
   test.service.post(event);
   event.code = static_cast<uint16_t>(::Key::LEFT_SHIFT);
   test.service.post(event);
@@ -1616,7 +1616,7 @@ int testWindowPresentation() {
     // A run that stopped part way leaves its tree, and the edits saved in it, on the user volume.
     removeSettingsTree(root);
     bool ready = false;
-    settings::Application application(test.executor, settingsRegistry(root, ready), false);
+    settings::FormWindow application(test.executor, settingsRegistry(root, ready), {});
     test.check(ready, "the Settings test schema tree loads its domains");
     test.executor.spawn(settingsTests(test, application, cancel));
     test.executor.run();
@@ -1640,6 +1640,21 @@ int testWindowPresentation() {
     if (base::spawn(request, &id) || base::waitFor(id, true, &ended, &status) || ended != id ||
         status != 0) {
       base::logError("%s failed its smoke test.", program);
+      ++failures;
+    }
+  }
+  // An application's settings window: the same form, over the Terminal's own domain.
+  {
+    const char *arguments[] = {"Terminal", "--settings", "--smoke"};
+    base::SpawnRequest request;
+    request.name = "Terminal";
+    request.arguments = arguments;
+    request.argumentCount = 3;
+    uint64_t id = 0, ended = 0;
+    int status = -1;
+    if (base::spawn(request, &id) || base::waitFor(id, true, &ended, &status) || ended != id ||
+        status != 0) {
+      base::logError("Terminal's settings window failed its smoke test.");
       ++failures;
     }
   }

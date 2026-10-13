@@ -28,7 +28,10 @@ kept in `/User/Settings/Apps/Terminal.json`.
 | `scrollback` | Rows kept to scroll back to, 4,096 by default. |
 | `wheelRows` | Rows one wheel notch scrolls, three by default. |
 
-Each running Terminal follows the file, so a change of scheme recolors the screen and its
+**Terminal Settings** in the launcher, which runs `Terminal --settings`, shows them in a window
+of their own, the form the Settings window uses over this one domain; the schemes are a map
+there, to choose, add and remove. Each running Terminal follows the file, so a change of scheme
+recolors the screen and its
 scrollback at once, and fewer scrollback rows drop the oldest at once. A scheme name no
 scheme has, or a domain that will not open, leaves the built-in colors, which are the
 `Classic` scheme's. The system ships `Classic` and `Paper`; a person's own schemes add to

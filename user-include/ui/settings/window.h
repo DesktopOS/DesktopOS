@@ -1,19 +1,26 @@
 #pragma once
-#include "form.h"
 #include <base/async.h>
 #include <base/log.h>
 #include <base/timer.h>
+#include <memory>
 #include <settings/registry.h>
 #include <settings/watcher.h>
+#include <string>
+#include <ui/appearance.h>
 #include <ui/host.h>
+#include <ui/settings/form.h>
 #include <utility>
 
 namespace desktop::settings {
+// A window showing a Form over a registry's domains: the Settings window over the system's, or an
+// application's settings window over its own domain (Registry::adopt). It follows each domain's
+// user file while open, writes edits on Apply, and draws in the system's appearance.
+//
 // Owns the window and coroutine resources. Stop, drain the executor, then close.
-class Application {
+class FormWindow {
   struct Work {
-    Application &owner;
-    explicit Work(Application &owner) : owner(owner) { ++owner.work; }
+    FormWindow &owner;
+    explicit Work(FormWindow &owner) : owner(owner) { ++owner.work; }
     ~Work() {
       --owner.work;
       owner.stopIfIdle();
@@ -21,12 +28,19 @@ class Application {
   };
 
 public:
-  explicit Application(base::Executor &executor, Registry registry, bool smoke = false)
-      : registry_(std::move(registry)), executor_(executor),
+  struct Options {
+    // The window's name, as its frame shows it.
+    std::string name = "Settings";
+    // Presents one frame, applies the form and stops, for a test that the window works at all.
+    bool smoke = false;
+  };
+
+  FormWindow(base::Executor &executor, Registry registry, Options options)
+      : registry_(std::move(registry)), executor_(executor), options_(std::move(options)),
         host(
             executor, [this] { return form.view(); }, fonts_, pictures_, appearance_.colors,
             hostOptions()),
-        smoke_(smoke) {
+        smoke_(options_.smoke) {
     form.save = [this] {
       if (!running_ || form.busy) {
         return;
@@ -44,19 +58,19 @@ public:
   base::Task start(base::Channel channel = {}) {
     Work held(*this);
     auto opened = channel.valid() ? co_await host.window().attach(std::move(channel))
-                                  : co_await host.window().open("Settings");
+                                  : co_await host.window().open(options_.name.c_str());
     if (!running_) {
       co_return;
     }
     if (!opened) {
-      fail("Could not open Settings.");
+      fail("Could not open the settings window.");
       co_return;
     }
     loadModel();
     follow();
-    styleFrom(registry_.domain("system.appearance"));
+    style();
     if (!fonts_.open(appearance_)) {
-      fail("Could not load the Settings font.");
+      fail("Could not load the settings window's font.");
       co_return;
     }
     host.start();
@@ -64,6 +78,7 @@ public:
   void stop() {
     running_ = false;
     watchers_.clear();
+    ownAppearance_.reset();
     form.lifetime.cancel();
     host.stop();
     timer_.close();
@@ -74,7 +89,7 @@ public:
 private:
   ui::WindowHost::Options hostOptions() {
     ui::WindowHost::Options options;
-    options.name = "Settings";
+    options.name = options_.name;
     options.ended = [this](ui::WindowHost::End end) {
       if (end != ui::WindowHost::End::Closed) {
         result = 1;
@@ -160,11 +175,21 @@ private:
     }
   }
 
-  // Draws in the installed appearance and follows changes to it. The registry already holds and
-  // watches the domain, so this reads that store rather than opening a second one. Without it, the
-  // built-in defaults apply.
-  void styleFrom(Store *store) {
+  // Draws in the installed appearance and follows changes to it. A registry that already holds and
+  // watches the domain is read rather than a second store opened; any other opens its own.
+  void style() {
+    auto *store = registry_.domain("system.appearance");
     if (store == nullptr) {
+      ownAppearance_ = std::make_unique<ui::AppearanceSettings>();
+      appearance_ = ownAppearance_->current();
+      ownAppearance_->follow(executor_, [this] {
+        if (!running_ || ownAppearance_->current() == appearance_) {
+          return;
+        }
+        appearance_ = ownAppearance_->current();
+        fonts_.restyle(appearance_);
+        host.invalidate();
+      });
       return;
     }
     appearance_ = ui::Appearance::from(*store);
@@ -183,6 +208,9 @@ private:
   // Declared after the registry, so they stop before the stores they reload are destroyed.
   std::vector<std::unique_ptr<Watcher>> watchers_;
   base::Executor &executor_;
+  Options options_;
+  // The appearance, when the registry does not hold it.
+  std::unique_ptr<ui::AppearanceSettings> ownAppearance_;
   // What the host draws with, declared before it so they outlive it.
   ui::Appearance appearance_;
   ui::Fonts fonts_;
