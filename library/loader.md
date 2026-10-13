@@ -68,6 +68,12 @@ System handle, before its first thread starts; see
 is both, such as Terminal, has one manifest for both. Programs that need only the
 baseline, such as zsh and the toybox commands, have none.
 
+The build runs every manifest it installs through the same parser
+([manifest_check.cpp](../services/loader/manifest_check.cpp)) before it writes either image. The
+volume's manifests and the boot archive's must each form a catalog, and every boot manifest must
+be installed, so a mistake that would make the Loader refuse the installed catalog fails the build
+instead.
+
 The Loader's own opens are not checked, and carry the scopes they need: its open of
 `devices` to rescan after mounting the system volume carries `rescan`.
 

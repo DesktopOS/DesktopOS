@@ -1798,10 +1798,20 @@ endif
 # this build's system volume from another build's with the same UUID. See services/storage.md.
 desktop_command += ['--seal-output', '@OUTPUT1@']
 
+# Every manifest through the parser the Loader, Device Manager and Vfs read them with, as one
+# catalog per image; see services/loader/manifest_check.cpp. Both images depend on it.
+manifests_checked = custom_target(
+  'manifests.checked',
+  output: 'manifests.checked',
+  input: package_manifests + boot_service_manifests,
+  command: [manifest_check, '--stamp', '@OUTPUT@', '--installed'] + package_manifests + ['--boot'] + boot_service_manifests,
+)
+
 desktop_image_outputs = custom_target(
   'Desktop.img',
   output: ['Desktop.img', 'Desktop.seal'],
   depend_files: mkdisk_source,
+  depends: manifests_checked,
   input: desktop_inputs,
   command: desktop_command,
   build_by_default: true,

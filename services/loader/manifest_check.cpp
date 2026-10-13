@@ -1,0 +1,128 @@
+/**********************************************************
+ *   Desktop Operating System
+ *   Copyright (C) Andrew Harper
+ *
+ *   Build-time manifest check
+ **********************************************************/
+
+// Runs every manifest the build installs through the parser the system reads them with, so a
+// mistake fails the build rather than the boot: the Loader refuses an installed catalog with a
+// manifest that does not parse or conflicts with another, and the Device Manager and Vfs skip one.
+//
+//   manifest-check --stamp <output> --installed <manifest>... --boot <manifest>...
+//
+// `--installed` names the manifests on the system volume and `--boot` those in the boot archive.
+// Each set must form a catalog, and every boot manifest must be installed too, since the Loader
+// requires each bootstrap declaration to be unchanged in the installed catalog. The stamp is
+// written only when everything passes, which is what the build depends on.
+#include "manifest.h"
+
+#include <cstdio>
+#include <fstream>
+#include <iterator>
+#include <string>
+#include <string_view>
+#include <vector>
+
+namespace desktop::loader {
+namespace {
+
+bool readFile(const std::string &path, std::string &text) {
+  std::ifstream file(path, std::ios::binary);
+  if (!file) {
+    return false;
+  }
+  text.assign(std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>());
+  return !file.bad();
+}
+
+// Parses each of `paths` and adds it to `catalog`, reporting every failure rather than the first.
+bool check(const std::vector<std::string> &paths, std::vector<Declaration> &catalog) {
+  bool passed = true;
+  for (const auto &path : paths) {
+    std::string text;
+    if (!readFile(path, text)) {
+      std::fprintf(stderr, "%s: could not be read.\n", path.c_str());
+      passed = false;
+      continue;
+    }
+
+    Declaration declaration;
+    std::string error;
+    if (!parseManifest(text, declaration, error)) {
+      std::fprintf(stderr, "%s: %s.\n", path.c_str(), error.c_str());
+      passed = false;
+      continue;
+    }
+
+    if (!addDeclaration(std::move(declaration), catalog, error)) {
+      std::fprintf(stderr, "%s: %s.\n", path.c_str(), error.c_str());
+      passed = false;
+    }
+  }
+  return passed;
+}
+
+int run(int argc, char **argv) {
+  std::string stamp;
+  std::vector<std::string> installed;
+  std::vector<std::string> boot;
+  std::vector<std::string> *list = nullptr;
+  for (int index = 1; index < argc; ++index) {
+    std::string_view argument = argv[index];
+    if (argument == "--stamp" && (index + 1 < argc)) {
+      stamp = argv[++index];
+    } else if (argument == "--installed") {
+      list = &installed;
+    } else if (argument == "--boot") {
+      list = &boot;
+    } else if (list && !argument.starts_with("--")) {
+      list->emplace_back(argument);
+    } else {
+      std::fprintf(stderr, "manifest-check: unexpected argument %s.\n", argv[index]);
+      return 2;
+    }
+  }
+
+  if (stamp.empty()) {
+    std::fprintf(stderr, "manifest-check: --stamp is required.\n");
+    return 2;
+  }
+
+  std::vector<Declaration> installedCatalog;
+  std::vector<Declaration> bootCatalog;
+  bool passed = check(installed, installedCatalog);
+  passed = check(boot, bootCatalog) && passed;
+
+  for (const auto &declaration : bootCatalog) {
+    bool found = false;
+    for (const auto &candidate : installedCatalog) {
+      if (candidate.program == declaration.program) {
+        found = true;
+        if (candidate != declaration) {
+          std::fprintf(stderr,
+                       "%s is declared differently in the boot archive and on the volume.\n",
+                       declaration.program.c_str());
+          passed = false;
+        }
+      }
+    }
+    if (!found) {
+      std::fprintf(stderr, "%s is declared in the boot archive but not installed.\n",
+                   declaration.program.c_str());
+      passed = false;
+    }
+  }
+
+  if (!passed) {
+    return 1;
+  }
+
+  std::ofstream output(stamp, std::ios::trunc);
+  output << installed.size() << " installed and " << boot.size() << " boot manifests checked\n";
+  return output ? 0 : 1;
+}
+} // namespace
+} // namespace desktop::loader
+
+int main(int argc, char **argv) { return desktop::loader::run(argc, argv); }

@@ -325,6 +325,21 @@ manifest_test = executable(
 )
 test('service manifests', manifest_test)
 
+# The same parser run over every manifest the build installs; the top-level meson.build makes the
+# images depend on it, so a mistake fails the build rather than the boot.
+manifest_check = executable(
+  'manifest-check',
+  files('loader/manifest_check.cpp', 'loader/manifest.cpp', 'loader/json.cpp'),
+  native: true,
+  sources: system_call_generated_headers,
+  cpp_args: [
+    '-std=gnu++23',
+    '-I' + meson.project_source_root() / 'common-include',
+    '-I' + meson.project_build_root() / 'common-include',
+    '-I' + meson.project_source_root() / 'user-include',
+  ] + boost_include + first_party_warning_flags,
+)
+
 # The log filter, the one part of the Logger that makes decisions. Boost.JSON's implementation unit
 # is included for the system.log schema, as above.
 log_filter_test = executable(
