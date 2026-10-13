@@ -12,17 +12,20 @@
 #include <boost/json/value.hpp>
 #include <filesystem/name.h>
 #include <iterator>
+#include <string>
 #include <utility>
 
 namespace desktop::loader {
 namespace {
 
 // The keys a manifest may use. Anything else is rejected by name, so the error identifies the key
-// rather than leaving the author to discover it had no effect.
+// rather than leaving the author to discover it had no effect. `application` is known but not read
+// here: parseApplication is its parser, for the desktop's readers.
 bool isKnownKey(std::string_view key) {
   return (key == "program") || (key == "services") || (key == "system") || (key == "devices") ||
          (key == "class") || (key == "bus") || (key == "filesystems") || (key == "dma") ||
-         (key == "start") || (key == "uses") || (key == "priority") || (key == "presents");
+         (key == "start") || (key == "uses") || (key == "priority") || (key == "presents") ||
+         (key == "application");
 }
 
 // The manifest's names for the priorities a service may be given.
@@ -594,6 +597,194 @@ bool checkBundleDeclaration(const Declaration &declaration, std::string_view bun
         ((use.name == "loader") && use.scoped)) {
       error = "use \"" + entry + "\" is granted only by the system's manifests";
       return false;
+    }
+  }
+
+  return true;
+}
+namespace {
+
+// Text a manifest gives the desktop: not empty unless `empty` allows it, within `limit` bytes, and
+// with no control characters, which no row or argument has a use for and a NUL would end early.
+bool checkText(const boost::json::value &value, size_t limit, bool empty, std::string_view what,
+               std::string &into, std::string &error) {
+  if (!value.is_string()) {
+    error = std::string(what) + " is a string";
+    return false;
+  }
+
+  const auto &text = value.get_string();
+  if (!empty && text.empty()) {
+    error = std::string(what) + " is empty";
+    return false;
+  }
+
+  if (text.size() > limit) {
+    error = std::string(what) + " is longer than " + std::to_string(limit) + " bytes";
+    return false;
+  }
+
+  for (auto character : text) {
+    auto byte = static_cast<unsigned char>(character);
+    if ((byte < 0x20) || (byte == 0x7f)) {
+      error = std::string(what) + " contains a control character";
+      return false;
+    }
+  }
+
+  into.assign(text.data(), text.size());
+  return true;
+}
+
+// An array of strings, each checked as checkText does, of at most `count` entries.
+bool checkTexts(const boost::json::value &value, size_t count, size_t limit, bool empty,
+                std::string_view what, std::vector<std::string> &into, std::string &error) {
+  if (!value.is_array()) {
+    error = std::string(what) + " is an array of strings";
+    return false;
+  }
+
+  if (value.get_array().size() > count) {
+    error = std::string(what) + " has more than " + std::to_string(count) + " entries";
+    return false;
+  }
+
+  for (const auto &entry : value.get_array()) {
+    if (!checkText(entry, limit, empty, what, into.emplace_back(), error)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+// An icon is named as the icon sets name them: lower-case letters, digits and hyphens.
+bool isIconName(std::string_view name) {
+  return std::all_of(name.begin(), name.end(), [](char character) {
+    return ((character >= 'a') && (character <= 'z')) ||
+           ((character >= '0') && (character <= '9')) || (character == '-');
+  });
+}
+
+bool parseLaunchEntry(const boost::json::value &value, LaunchEntry &entry, std::string &error) {
+  auto object = value.if_object();
+  if (!object) {
+    error = "a launch entry is an object";
+    return false;
+  }
+
+  for (const auto &member : *object) {
+    auto key = member.key();
+    if ((key != "name") && (key != "arguments") && (key != "keywords") && (key != "icon")) {
+      error = "unknown launch entry key \"" + std::string(key) + "\"";
+      return false;
+    }
+  }
+
+  auto name = object->if_contains("name");
+  if (!name) {
+    error = "a launch entry's \"name\" is required";
+    return false;
+  }
+  if (!checkText(*name, LaunchEntry::kMaximumName, false, "a launch entry's \"name\"", entry.name,
+                 error)) {
+    return false;
+  }
+
+  // An argument may be empty, as one on a command line may.
+  if (auto arguments = object->if_contains("arguments");
+      arguments &&
+      !checkTexts(*arguments, LaunchEntry::kMaximumArguments, LaunchEntry::kMaximumArgument, true,
+                  "\"arguments\"", entry.arguments, error)) {
+    return false;
+  }
+
+  if (auto keywords = object->if_contains("keywords");
+      keywords &&
+      !checkTexts(*keywords, LaunchEntry::kMaximumKeywords, LaunchEntry::kMaximumKeyword, false,
+                  "\"keywords\"", entry.keywords, error)) {
+    return false;
+  }
+
+  if (auto icon = object->if_contains("icon"); icon) {
+    if (!checkText(*icon, LaunchEntry::kMaximumIcon, false, "\"icon\"", entry.icon, error)) {
+      return false;
+    }
+    if (!isIconName(entry.icon)) {
+      error = "icon \"" + entry.icon + "\" is not lower-case letters, digits and hyphens";
+      return false;
+    }
+  }
+
+  return true;
+}
+} // namespace
+
+bool parseApplication(std::string_view text, Application &application, std::string &error) {
+  application = Application();
+
+  boost::json::value document;
+  try {
+    document = boost::json::parse(boost::json::string_view(text.data(), text.size()));
+  } catch (const std::exception &thrown) {
+    error = thrown.what();
+    return false;
+  }
+
+  auto object = document.if_object();
+  if (!object) {
+    error = "a manifest is a JSON object";
+    return false;
+  }
+
+  auto section = object->if_contains("application");
+  if (!section) {
+    return true;
+  }
+
+  auto members = section->if_object();
+  if (!members) {
+    error = "\"application\" is an object";
+    return false;
+  }
+
+  for (const auto &member : *members) {
+    if (member.key() != "launch") {
+      error = "unknown application key \"" + std::string(member.key()) + "\"";
+      return false;
+    }
+  }
+
+  // A section that declares nothing is probably incomplete, as an empty "services" is.
+  auto launch = members->if_contains("launch");
+  if (!launch) {
+    error = "\"application\" declares nothing";
+    return false;
+  }
+
+  if (!launch->is_array() || launch->get_array().empty()) {
+    error = "\"launch\" is a non-empty array of entries";
+    return false;
+  }
+
+  if (launch->get_array().size() > LaunchEntry::kMaximumEntries) {
+    error = "\"launch\" has more than " + std::to_string(LaunchEntry::kMaximumEntries) + " entries";
+    return false;
+  }
+
+  for (const auto &value : launch->get_array()) {
+    auto &entry = application.launch.emplace_back();
+    if (!parseLaunchEntry(value, entry, error)) {
+      application = Application();
+      return false;
+    }
+
+    // Two rows with one name could not be told apart.
+    for (size_t index = 0; index + 1 < application.launch.size(); ++index) {
+      if (application.launch[index].name == entry.name) {
+        error = "launch entry \"" + entry.name + "\" is repeated";
+        application = Application();
+        return false;
+      }
     }
   }
 

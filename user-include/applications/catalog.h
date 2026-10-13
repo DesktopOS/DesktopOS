@@ -1,0 +1,115 @@
+/**********************************************************
+ *   Desktop Operating System
+ *   Copyright (C) Andrew Harper
+ *
+ *   Application catalog
+ **********************************************************/
+#pragma once
+#include <desktop/export.h>
+#include <functional>
+#include <memory>
+#include <string>
+#include <vector>
+
+namespace desktop::base {
+class Executor;
+}
+
+namespace desktop::applications {
+
+// Where the catalog looks. Tests point these at a directory of their own.
+struct Roots {
+  // The system's package manifests, and the directory holding the programs they name.
+  std::string manifests = "/Desktop/Manifests/Packages";
+  std::string system = "/Desktop/Apps";
+
+  // The user volume's bundles, each a directory holding a program of the same name.
+  std::string user = "/User/Apps";
+};
+
+// One launch entry of an installed program: a row the launcher shows. See
+// apps/shell/launcher.md#application-entries.
+struct Entry {
+  std::string name;
+
+  // The program as its manifest names it, and the absolute path that starts it: under
+  // Roots::system for a system program, the bundle's program for a bundle. Launching by the path
+  // runs what is listed, whatever a bare name would resolve to.
+  std::string program;
+  std::string path;
+
+  std::vector<std::string> arguments;
+  std::vector<std::string> keywords;
+
+  // An icon's name, or empty for the generic one. A bundle's icons are its own.
+  std::string icon;
+
+  // The bundle's directory, or empty for a system program.
+  std::string bundle;
+
+  bool operator==(const Entry &) const = default;
+};
+
+// Every launch entry of the programs installed on the system volume and in bundles under
+// Roots::user, read from their manifests' `application` sections.
+//
+// A bundle whose name matches a system program replaces that program's entries, as bare-name
+// resolution does (library/loader.md#application-bundles), even when it declares none of its own.
+// A manifest whose `application` section is invalid, a bundle manifest the Loader would refuse,
+// and a system manifest naming a program the system's Apps directory does not hold are left out,
+// each with a problem saying why.
+//
+// Reads with the C library, on the calling thread, like the settings Registry. Built on the build
+// machine too, so it is tested there.
+class Export Catalog {
+public:
+  explicit Catalog(Roots roots = {});
+
+  // Reads the system's manifests on the first call, since the system volume is sealed, and the
+  // bundles' on every call. True if the entries changed.
+  bool read();
+
+  // In order of name, ignoring case, then path.
+  const std::vector<Entry> &entries() const { return entries_; }
+
+  // What the last read left out, one sentence each.
+  const std::vector<std::string> &problems() const { return problems_; }
+
+  // The bundle directories the last read found.
+  const std::vector<std::string> &bundles() const { return bundles_; }
+
+  const Roots &roots() const { return roots_; }
+
+private:
+  Roots roots_;
+  bool systemRead_ = false;
+  std::vector<Entry> system_;
+  std::vector<std::string> systemProblems_;
+  std::vector<Entry> entries_;
+  std::vector<std::string> problems_;
+  std::vector<std::string> bundles_;
+};
+
+// Rereads a Catalog when bundles arrive or leave under Roots::user, or a bundle's manifest
+// changes, and calls `changed` when its entries did. Reads once at construction, without calling
+// `changed`. Problems are logged when they first appear.
+//
+// Runs on the executor it is given, which must be the thread that owns the catalog. Uses
+// libbase-cpp, so it is not part of the host build.
+class Export Watcher {
+public:
+  Watcher(base::Executor &executor, Catalog &catalog, std::function<void()> changed);
+
+  // Stops following. `changed` is not called again.
+  ~Watcher();
+
+  Watcher(const Watcher &) = delete;
+  Watcher &operator=(const Watcher &) = delete;
+
+  struct State;
+
+private:
+  std::shared_ptr<State> state_;
+};
+
+} // namespace desktop::applications

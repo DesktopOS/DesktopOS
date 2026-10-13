@@ -1,0 +1,161 @@
+/**********************************************************
+ *   Desktop Operating System
+ *   Copyright (C) Andrew Harper
+ *
+ *   Application catalog tests
+ **********************************************************/
+#include <applications/catalog.h>
+
+#include <cstdio>
+#include <cstdlib>
+#include <fcntl.h>
+#include <string>
+#include <sys/stat.h>
+#include <unistd.h>
+
+namespace desktop::applications {
+namespace {
+
+int failures = 0;
+
+void expect(bool condition, const char *what) {
+  if (!condition) {
+    std::fprintf(stderr, "FAILED: %s\n", what);
+    ++failures;
+  }
+}
+
+void write(const std::string &path, const std::string &text) {
+  const int descriptor = ::open(path.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0600);
+  if ((descriptor < 0) ||
+      (::write(descriptor, text.data(), text.size()) != static_cast<ssize_t>(text.size()))) {
+    std::fprintf(stderr, "Could not write %s.\n", path.c_str());
+    std::exit(1);
+  }
+  ::close(descriptor);
+}
+
+void makeDirectory(const std::string &path) { ::mkdir(path.c_str(), 0700); }
+
+// A bundle directory holding a program named after it, and a manifest if `manifest` is not empty.
+void makeBundle(const Roots &roots, const std::string &name, const std::string &manifest) {
+  makeDirectory(roots.user + '/' + name);
+  write(roots.user + '/' + name + '/' + name, "program");
+  if (!manifest.empty()) {
+    write(roots.user + '/' + name + "/Manifest.json", manifest);
+  }
+}
+
+bool hasProblem(const Catalog &catalog, const std::string &containing) {
+  for (const auto &problem : catalog.problems()) {
+    if (problem.find(containing) != std::string::npos) {
+      return true;
+    }
+  }
+  return false;
+}
+
+int run() {
+  char base[] = "/tmp/applications-test-XXXXXX";
+  if (!::mkdtemp(base)) {
+    std::fprintf(stderr, "Could not make a directory.\n");
+    return 1;
+  }
+
+  Roots roots{
+      .manifests = std::string(base) + "/Manifests",
+      .system = std::string(base) + "/Apps",
+      .user = std::string(base) + "/User",
+  };
+  makeDirectory(roots.manifests);
+  makeDirectory(roots.system);
+
+  write(roots.system + "/Settings", "program");
+  write(roots.system + "/Terminal", "program");
+  write(roots.system + "/ls", "program");
+  write(roots.manifests + "/settings.json",
+        R"({"program":"Settings","uses":["windows"],"application":{"launch":[
+             {"name":"Settings","keywords":["preferences"],"icon":"settings"}]}})");
+  write(roots.manifests + "/terminal.json",
+        R"({"program":"Terminal","application":{"launch":[{"name":"terminal"},
+             {"name":"Top","arguments":["--hold","top"]}]}})");
+  write(roots.manifests + "/network.json", R"({"program":"Network","services":["network"]})");
+  write(roots.manifests + "/absent.json",
+        R"({"program":"Absent","application":{"launch":[{"name":"Absent"}]}})");
+  write(roots.manifests + "/notes.txt", "not a manifest");
+
+  // Only system programs, before the user volume has an Apps directory.
+  Catalog catalog(roots);
+  expect(catalog.read(), "The first read reports a change.");
+  const auto &entries = catalog.entries();
+  expect(entries.size() == 3, "Each launch entry of a present system program is listed.");
+  if (entries.size() == 3) {
+    expect((entries[0].name == "Settings") && (entries[1].name == "terminal") &&
+               (entries[2].name == "Top"),
+           "Entries are in order of name, ignoring case.");
+    expect(entries[0].path == roots.system + "/Settings", "A system entry starts the system's.");
+    expect(entries[0].program == "Settings", "An entry names its program.");
+    expect(entries[0].keywords == std::vector<std::string>{"preferences"} &&
+               entries[0].icon == "settings" && entries[0].bundle.empty(),
+           "A system entry carries its keywords and icon, and no bundle.");
+    expect(entries[2].arguments == std::vector<std::string>{"--hold", "top"},
+           "An entry carries its arguments.");
+  }
+  expect(hasProblem(catalog, "does not hold Absent"),
+         "A manifest naming a program the system does not hold is reported.");
+  expect(!catalog.read(), "Reading again with nothing changed reports no change.");
+
+  // Bundles.
+  makeDirectory(roots.user);
+  makeBundle(roots, "Doom",
+             R"({"program":"Doom","uses":["windows"],"application":{"launch":[{"name":"Doom"}]}})");
+  makeBundle(roots, "settings",
+             R"({"program":"settings","application":{"launch":[{"name":"My Settings"}]}})");
+  makeBundle(roots, "Plain", "");
+  makeBundle(roots, "Broken", R"({"program":"Broken","application":{"launch":[{"name":""}]}})");
+  makeBundle(roots, "Greedy",
+             R"({"program":"Greedy","uses":["volumes"],"application":{"launch":[{"name":"G"}]}})");
+  makeDirectory(roots.user + "/Empty");
+  write(roots.user + "/Loose", "a file, not a bundle");
+
+  expect(catalog.read(), "Adding bundles reports a change.");
+  std::vector<std::string> names;
+  for (const auto &entry : catalog.entries()) {
+    names.push_back(entry.name);
+  }
+  expect(names == std::vector<std::string>{"Doom", "My Settings", "terminal", "Top"},
+         "A bundle's entries are listed and replace those of the system program it shares a name "
+         "with, ignoring case.");
+  if (!catalog.entries().empty()) {
+    const auto &doom = catalog.entries().front();
+    expect((doom.path == roots.user + "/Doom/Doom") && (doom.bundle == roots.user + "/Doom"),
+           "A bundle's entry starts the bundle's program.");
+  }
+  expect(hasProblem(catalog, "Broken/Manifest.json"), "An invalid section is reported.");
+  expect(hasProblem(catalog, "Greedy/Manifest.json"),
+         "A manifest the Loader would refuse for a bundle is reported.");
+  expect(!hasProblem(catalog, "Plain"), "A bundle without a manifest is not a problem.");
+  expect(catalog.bundles().size() == 5, "Only directories holding their program are bundles.");
+
+  // A bundle that declares nothing still replaces the system program.
+  write(roots.user + "/settings/Manifest.json", R"({"program":"settings"})");
+  expect(catalog.read(), "A changed bundle manifest reports a change.");
+  names.clear();
+  for (const auto &entry : catalog.entries()) {
+    names.push_back(entry.name);
+  }
+  expect(names == std::vector<std::string>{"Doom", "terminal", "Top"},
+         "A bundle without entries hides the system program's.");
+
+  std::string command = std::string("rm -rf ") + base;
+  std::system(command.c_str());
+
+  if (failures) {
+    std::fprintf(stderr, "%d application catalog checks failed.\n", failures);
+  }
+  return failures ? 1 : 0;
+}
+} // namespace
+} // namespace desktop::applications
+
+int main() { return desktop::applications::run(); }

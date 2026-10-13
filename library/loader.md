@@ -58,7 +58,8 @@ Program, bundle and directory names here match ignoring ASCII case, as the file
 system's do ([name.h](../user-include/filesystem/name.h)), so `settings` and
 `Settings` start the same program under the same declaration, and an installed
 program's session takes the declared spelling.
-An application's manifest declares `program` and `uses` and nothing else, and is
+An application's manifest declares `program`, `uses` and, to be listed in the
+launcher, `application`, and is
 installed in `/Desktop/Manifests/Packages` beside the services'; `services` is what
 makes a manifest a service's, and the keys only a service can use (`system`,
 `devices`, `class`, `presents`, `bus`, `dma`, `filesystems`, `start`, `priority`) require it.
@@ -67,6 +68,12 @@ System handle, before its first thread starts; see
 [Priority](../kernel/scheduling.md#who-runs-above-normal). A program that
 is both, such as Terminal, has one manifest for both. Programs that need only the
 baseline, such as zsh and the toybox commands, have none.
+
+`application` describes the program to people and the desktop: its launcher entries
+([launcher.md](../apps/shell/launcher.md#application-entries)). The Loader, Device Manager
+and Vfs accept the key without reading inside it, so nothing in it can fail a launch or the
+installed catalog; `parseApplication` in [manifest.h](../services/loader/manifest.h) is its
+parser, for the [application catalog](../user-include/applications/catalog.h).
 
 The build runs every manifest it installs through the same parser
 ([manifest_check.cpp](../services/loader/manifest_check.cpp)) before it writes either image. The
@@ -140,8 +147,8 @@ relocatable, so the same directory runs as `/User/Apps/Doom/Doom` or
   so a replaced library is used by the next launch.
 - **Manifest.** `Manifest.json` declares what the bundle's program uses (see
   [Declared use](#declared-use)): `{"program": "Doom", "uses": ["windows", "audio"]}`.
-  `program` must be the bundle's name, and nothing but `program` and `uses` may
-  appear. A bundle may not use what only the system's manifests grant: `devices` with
+  `program` must be the bundle's name, and nothing but `program`, `uses` and
+  `application` may appear. A bundle may not use what only the system's manifests grant: `devices` with
   any scope but `gpu`, `volumes`, a wildcard, a `driver.` or `filesystem.` service, or a scope of
   `loader`. The manifest is not authenticated, so it limits honest programs rather
   than confining hostile ones; what makes it a boundary is that the system-only

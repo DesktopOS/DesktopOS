@@ -1,1 +1,7 @@
-{ "program": "python", "uses": ["network"] }
+{
+  "program": "python",
+  "uses": ["network"],
+  "application": {
+    "launch": [{ "name": "Python", "keywords": ["interpreter", "repl"] }]
+  }
+}

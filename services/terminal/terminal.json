@@ -1,4 +1,7 @@
 {
   "program": "Terminal",
-  "uses": ["windows"]
+  "uses": ["windows"],
+  "application": {
+    "launch": [{ "name": "Terminal", "keywords": ["shell", "console", "command line", "zsh"] }]
+  }
 }

@@ -8,6 +8,8 @@
 // Runs every manifest the build installs through the parser the system reads them with, so a
 // mistake fails the build rather than the boot: the Loader refuses an installed catalog with a
 // manifest that does not parse or conflicts with another, and the Device Manager and Vfs skip one.
+// Each manifest's `application` section is checked too, though the system never refuses one for it,
+// since the launcher would otherwise leave the program out with only a line in the log.
 //
 //   manifest-check --stamp <output> --installed <manifest>... --boot <manifest>...
 //
@@ -56,6 +58,12 @@ bool check(const std::vector<std::string> &paths, std::vector<Declaration> &cata
     }
 
     if (!addDeclaration(std::move(declaration), catalog, error)) {
+      std::fprintf(stderr, "%s: %s.\n", path.c_str(), error.c_str());
+      passed = false;
+    }
+
+    Application application;
+    if (!parseApplication(text, application, error)) {
       std::fprintf(stderr, "%s: %s.\n", path.c_str(), error.c_str());
       passed = false;
     }

@@ -91,6 +91,43 @@ struct Declaration {
   bool operator==(const Declaration &) const = default;
 };
 
+// One way the launcher starts a program: an entry of `launch` in a manifest's `application`
+// section. See apps/shell/launcher.md#application-entries.
+struct LaunchEntry {
+  // Bounds on what a manifest may declare, since a bundle's is read from the user volume.
+  static constexpr size_t kMaximumEntries = 16;
+  static constexpr size_t kMaximumName = 64;
+  static constexpr size_t kMaximumArguments = 32;
+  static constexpr size_t kMaximumArgument = 256;
+  static constexpr size_t kMaximumKeywords = 16;
+  static constexpr size_t kMaximumKeyword = 32;
+  static constexpr size_t kMaximumIcon = 64;
+
+  // The row's text.
+  std::string name;
+
+  // Passed after the program's name, without expansion.
+  std::vector<std::string> arguments;
+
+  // Other words the launcher matches the entry by.
+  std::vector<std::string> keywords;
+
+  // An icon's name, or empty for the generic one.
+  std::string icon;
+
+  bool operator==(const LaunchEntry &) const = default;
+};
+
+// A manifest's `application` section: what describes the program to people and the desktop rather
+// than what it may do. The Loader, Device Manager and Vfs know the key but never read inside it, so
+// nothing here can fail a launch or the installed catalog; parseApplication is for the desktop's
+// readers.
+struct Application {
+  std::vector<LaunchEntry> launch;
+
+  bool operator==(const Application &) const = default;
+};
+
 // Parses one manifest. False, with `error` set to the reason, if it is invalid.
 //
 // The text is a bounded payload, so boot archive entries and files mapped from the system volume
@@ -100,6 +137,12 @@ struct Declaration {
 // leaves a service running with an unchosen default, and the point of declaring permissions is that
 // they are visible.
 bool parseManifest(std::string_view text, Declaration &declaration, std::string &error);
+
+// Parses one manifest's `application` section into `application`, which is left empty when the
+// manifest has none. False, with `error` set to the reason, if the text is not JSON or the section
+// is invalid; the rest of the manifest is parseManifest's to check. As strict as parseManifest: an
+// unknown key, a wrong type, an empty or repeated name, or a bound exceeded is an error.
+bool parseApplication(std::string_view text, Application &application, std::string &error);
 
 // Adds a parsed declaration to the set the Loader will use. A program has one declaration and a
 // service name has one provider; refusing conflicts makes a program's authority independent of

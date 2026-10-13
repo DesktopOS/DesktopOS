@@ -408,6 +408,12 @@ program_extra_flags += {'graphitepresent': skia_public_flags + ['-I' + src_root 
 app_programs += ['graphitepresent']
 package_manifests += files('vulkan/graphitepresent.json')
 
+# top is the one with a launcher entry (apps/shell/launcher.md#application-entries); the Loader opens
+# it in a Terminal, since it does not use windows.
+stats_applications = {
+  'top': ', "application": { "launch": [{ "name": "top", "keywords": ["processes", "activity", "task manager", "monitor"] }] }',
+}
+
 foreach name : ['ps', 'free', 'uptime', 'sysctl', 'mount', 'lsdev', 'top', 'df']
   program_sources += {name: files('stats' / (name + '.cpp')) + stats_text_source}
   program_schemas += {name: stats_schemas}
@@ -416,7 +422,7 @@ foreach name : ['ps', 'free', 'uptime', 'sysctl', 'mount', 'lsdev', 'top', 'df']
   package_manifests += configure_file(
     input: 'stats/manifest.json.in',
     output: name + '.json',
-    configuration: {'PROGRAM': name},
+    configuration: {'PROGRAM': name, 'APPLICATION': stats_applications.get(name, '')},
   )
 endforeach
 

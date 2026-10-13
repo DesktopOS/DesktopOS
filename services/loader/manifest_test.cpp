@@ -398,6 +398,85 @@ int run() {
     expectBundle(R"({"program":"Doom","uses":["driver.nvme"]})", false, "system");
     expectBundle(R"({"program":"Doom","uses":["filesystem.fat"]})", false, "system");
     expectBundle(R"({"program":"Doom","uses":["loader:end"]})", false, "system");
+    expectBundle(R"({"program":"Doom","application":{"launch":[{"name":"Doom"}]}})", true, "");
+  }
+
+  // The application section: parseManifest knows the key and reads nothing inside it, so a mistake
+  // there leaves the declaration valid; parseApplication is strict.
+  {
+    loader::Declaration ignored;
+    std::string ignoredError;
+    if (!loader::parseManifest(R"({"program":"Program","application":{"launch":7}})", ignored,
+                               ignoredError)) {
+      std::fprintf(stderr, "parseManifest read inside the application section: %s.\n",
+                   ignoredError.c_str());
+      ++failures;
+    }
+
+    loader::Application application;
+    std::string applicationError;
+    if (!loader::parseApplication(R"({"program":"Program","uses":["windows"]})", application,
+                                  applicationError) ||
+        !application.launch.empty()) {
+      std::fprintf(stderr, "A manifest without an application section was refused.\n");
+      ++failures;
+    }
+
+    if (!loader::parseApplication(
+            R"({"program":"Settings","application":{"launch":[
+                 {"name":"Settings","keywords":["preferences"],"icon":"settings"},
+                 {"name":"Display Settings","arguments":["display",""]}]}})",
+            application, applicationError) ||
+        (application.launch.size() != 2) || (application.launch[0].name != "Settings") ||
+        (application.launch[0].keywords != std::vector<std::string>{"preferences"}) ||
+        (application.launch[0].icon != "settings") ||
+        (application.launch[1].arguments != std::vector<std::string>{"display", ""}) ||
+        !application.launch[1].icon.empty()) {
+      std::fprintf(stderr, "An application section was read wrongly: %s.\n",
+                   applicationError.c_str());
+      ++failures;
+    }
+
+    auto expectApplicationRefused = [&](std::string_view text, const char *expected) {
+      loader::Application refused;
+      std::string error;
+      if (loader::parseApplication(text, refused, error) ||
+          (error.find(expected) == std::string::npos) || !refused.launch.empty()) {
+        std::fprintf(stderr, "An application section was judged wrongly (%s), expecting \"%s\".\n",
+                     error.c_str(), expected);
+        ++failures;
+      }
+    };
+
+    expectApplicationRefused(R"({"application":[]})", "is an object");
+    expectApplicationRefused(R"({"application":{}})", "declares nothing");
+    expectApplicationRefused(R"({"application":{"launch":[],"opens":[]}})", "unknown");
+    expectApplicationRefused(R"({"application":{"launch":[]}})", "non-empty");
+    expectApplicationRefused(R"({"application":{"launch":[{}]}})", "required");
+    expectApplicationRefused(R"({"application":{"launch":[{"name":""}]}})", "empty");
+    expectApplicationRefused(R"({"application":{"launch":[{"name":"A","keyword":["b"]}]}})",
+                             "unknown launch entry key");
+    expectApplicationRefused(R"({"application":{"launch":[{"name":"A"},{"name":"A"}]}})",
+                             "repeated");
+    expectApplicationRefused(R"({"application":{"launch":[{"name":"A\nB"}]}})", "control");
+    expectApplicationRefused(R"({"application":{"launch":[{"name":"A","arguments":["\u0000"]}]}})",
+                             "control");
+    expectApplicationRefused(R"({"application":{"launch":[{"name":"A","keywords":[""]}]}})",
+                             "empty");
+    expectApplicationRefused(R"({"application":{"launch":[{"name":"A","icon":"Settings"}]}})",
+                             "lower-case");
+    expectApplicationRefused(R"({"application":{"launch":[{"name":"A","arguments":"x"}]}})",
+                             "array");
+
+    std::string longName(loader::LaunchEntry::kMaximumName + 1, 'x');
+    expectApplicationRefused(R"({"application":{"launch":[{"name":")" + longName + R"("}]}})",
+                             "longer");
+
+    std::string many;
+    for (size_t index = 0; index <= loader::LaunchEntry::kMaximumEntries; ++index) {
+      many += (index ? "," : "") + std::string(R"({"name":")") + std::to_string(index) + R"("})";
+    }
+    expectApplicationRefused(R"({"application":{"launch":[)" + many + "]}}", "more than");
   }
 
   std::vector<loader::Declaration> declarations;

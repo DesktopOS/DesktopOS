@@ -25,6 +25,7 @@ subdir('base-cpp')
 subdir('gpu')
 subdir('vulkan')
 subdir('settings')
+subdir('applications')
 
 # Libraries above the base system, which link against it and the interfaces they use. A program
 # names these in program_libraries.

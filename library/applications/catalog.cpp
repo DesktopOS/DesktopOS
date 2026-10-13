@@ -1,0 +1,221 @@
+/**********************************************************
+ *   Desktop Operating System
+ *   Copyright (C) Andrew Harper
+ *
+ *   Application catalog
+ **********************************************************/
+#include <applications/catalog.h>
+
+#include "manifest.h"
+#include <algorithm>
+#include <dirent.h>
+#include <fcntl.h>
+#include <filesystem/name.h>
+#include <string_view>
+#include <sys/stat.h>
+#include <unistd.h>
+#include <utility>
+
+namespace desktop::applications {
+namespace {
+
+// The name of a bundle's manifest, as the Loader reads it.
+constexpr std::string_view kBundleManifest = "Manifest.json";
+
+// Manifests are a few hundred bytes; a bundle's is untrusted, so one far larger is refused before
+// it is read rather than parsed.
+constexpr size_t kMaximumManifest = 64 * 1024;
+
+std::vector<std::string> listDirectory(const std::string &path) {
+  std::vector<std::string> names;
+  DIR *directory = ::opendir(path.c_str());
+  if (!directory) {
+    return names;
+  }
+
+  while (auto *entry = ::readdir(directory)) {
+    std::string_view name = entry->d_name;
+    if ((name != ".") && (name != "..")) {
+      names.emplace_back(name);
+    }
+  }
+  ::closedir(directory);
+  return names;
+}
+
+bool isFile(const std::string &path) {
+  struct stat information{};
+  return (::stat(path.c_str(), &information) == 0) && S_ISREG(information.st_mode);
+}
+
+bool isDirectory(const std::string &path) {
+  struct stat information{};
+  return (::stat(path.c_str(), &information) == 0) && S_ISDIR(information.st_mode);
+}
+
+// False if the file is missing, unreadable or too large; `missing` says which.
+bool readFile(const std::string &path, std::string &text, bool &missing) {
+  missing = false;
+  const int descriptor = ::open(path.c_str(), O_RDONLY);
+  if (descriptor < 0) {
+    missing = true;
+    return false;
+  }
+
+  text.clear();
+  char buffer[4096];
+  bool ok = true;
+  for (;;) {
+    auto count = ::read(descriptor, buffer, sizeof(buffer));
+    if (count < 0) {
+      ok = false;
+      break;
+    }
+    if (count == 0) {
+      break;
+    }
+    text.append(buffer, static_cast<size_t>(count));
+    if (text.size() > kMaximumManifest) {
+      ok = false;
+      break;
+    }
+  }
+  ::close(descriptor);
+  return ok;
+}
+
+bool isJson(std::string_view name) { return (name.size() > 5) && name.ends_with(".json"); }
+
+void addEntries(const loader::Application &application, const std::string &program,
+                const std::string &path, const std::string &bundle, std::vector<Entry> &into) {
+  for (const auto &launch : application.launch) {
+    into.push_back({
+        .name = launch.name,
+        .program = program,
+        .path = path,
+        .arguments = launch.arguments,
+        .keywords = launch.keywords,
+        .icon = launch.icon,
+        .bundle = bundle,
+    });
+  }
+}
+
+bool lessByName(const Entry &left, const Entry &right) {
+  auto lower = [](unsigned char character) {
+    return ((character >= 'A') && (character <= 'Z')) ? character + ('a' - 'A') : character;
+  };
+  auto compared = std::lexicographical_compare_three_way(
+      left.name.begin(), left.name.end(), right.name.begin(), right.name.end(),
+      [&](char a, char b) { return lower(a) <=> lower(b); });
+  if (compared != 0) {
+    return compared < 0;
+  }
+  if (left.name != right.name) {
+    return left.name < right.name;
+  }
+  return left.path < right.path;
+}
+
+} // namespace
+
+Catalog::Catalog(Roots roots) : roots_(std::move(roots)) {}
+
+bool Catalog::read() {
+  if (!systemRead_) {
+    systemRead_ = true;
+    for (const auto &name : listDirectory(roots_.manifests)) {
+      if (!isJson(name)) {
+        continue;
+      }
+
+      auto path = roots_.manifests + '/' + name;
+      std::string text;
+      bool missing = false;
+      if (!readFile(path, text, missing)) {
+        systemProblems_.push_back(path + " could not be read.");
+        continue;
+      }
+
+      // The build checks every system manifest (library/loader.md#declared-use), so a failure here
+      // is a volume that did not come from the build.
+      loader::Declaration declaration;
+      loader::Application application;
+      std::string error;
+      if (!loader::parseManifest(text, declaration, error) ||
+          !loader::parseApplication(text, application, error)) {
+        systemProblems_.push_back(path + " is not a manifest: " + error + ".");
+        continue;
+      }
+
+      if (application.launch.empty()) {
+        continue;
+      }
+
+      auto program = roots_.system + '/' + declaration.program;
+      if (!isFile(program)) {
+        systemProblems_.push_back(path + " has launch entries, but " + roots_.system +
+                                  " does not hold " + declaration.program + ".");
+        continue;
+      }
+      addEntries(application, declaration.program, program, {}, system_);
+    }
+  }
+
+  std::vector<Entry> entries;
+  std::vector<std::string> problems = systemProblems_;
+  std::vector<std::string> bundles;
+
+  for (const auto &name : listDirectory(roots_.user)) {
+    auto directory = roots_.user + '/' + name;
+    auto program = directory + '/' + name;
+    if (!isDirectory(directory) || !isFile(program)) {
+      continue;
+    }
+    bundles.push_back(directory);
+
+    auto path = directory + '/' + std::string(kBundleManifest);
+    std::string text;
+    bool missing = false;
+    if (!readFile(path, text, missing)) {
+      // A bundle without a manifest runs with the baseline and has no entries.
+      if (!missing) {
+        problems.push_back(path + " could not be read.");
+      }
+      continue;
+    }
+
+    // One the Loader would refuse could not be started from the launcher either.
+    loader::Declaration declaration;
+    loader::Application application;
+    std::string error;
+    if (!loader::parseManifest(text, declaration, error) ||
+        !loader::checkBundleDeclaration(declaration, name, error) ||
+        !loader::parseApplication(text, application, error)) {
+      problems.push_back(path + " is not a bundle manifest: " + error + ".");
+      continue;
+    }
+    addEntries(application, declaration.program, program, directory, entries);
+  }
+
+  for (const auto &entry : system_) {
+    auto replaced = std::ranges::any_of(bundles, [&](const std::string &bundle) {
+      auto slash = bundle.rfind('/');
+      return filesystem::sameName(std::string_view(bundle).substr(slash + 1), entry.program);
+    });
+    if (!replaced) {
+      entries.push_back(entry);
+    }
+  }
+
+  std::ranges::sort(entries, lessByName);
+  std::ranges::sort(bundles);
+
+  auto changed = entries != entries_;
+  entries_ = std::move(entries);
+  problems_ = std::move(problems);
+  bundles_ = std::move(bundles);
+  return changed;
+}
+
+} // namespace desktop::applications

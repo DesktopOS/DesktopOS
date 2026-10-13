@@ -1,1 +1,1 @@
-{ "program": "@PROGRAM@", "uses": ["stats"] }
+{ "program": "@PROGRAM@", "uses": ["stats"]@APPLICATION@ }

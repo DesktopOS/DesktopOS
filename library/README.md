@@ -15,6 +15,7 @@ See [loader.md](loader.md) for dynamic linking and process startup, and
 | `libpci.so` | PCI configuration and interrupt helpers | `libc++.so`, `libbase.so` |
 | `libvirtio.so` | Virtio transports and queues | `libpci.so`, `libc++.so`, `libbase.so` |
 | `libsettings.so` | Schema-driven settings values, TOML persistence and JSON adapters | `libc++.so`, `libbase.so` |
+| `libapplications.so` | The application catalog: installed programs' launcher entries | Base C++ libraries |
 
 `libbase` and `libbase-cpp` share the `<base/...>` headers and `desktop::base`
 namespace. The C library uses operations tables for facilities that require RPC;

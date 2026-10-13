@@ -1,6 +1,7 @@
 # Launcher (proposal)
 
-This is a proposal; nothing here is implemented. It replaces the bar's launch field and power menu
+This is a proposal being implemented in [phases](#phases), each marked there when it has landed. It
+replaces the bar's launch field and power menu
 with a launcher in the [Shell](README.md) process, opened by Super+Space or an icon at the left of
 the bar.
 
@@ -152,12 +153,13 @@ an error.
 
 ## Application catalog
 
-A library, used by the Shell for now, that reads `/Desktop/Manifests/Packages` once (the system
-volume is sealed) and each `/User/Apps/<name>/Manifest.json`, and watches `/User/Apps` for bundles
-arriving and leaving. A bundle whose name matches a system program replaces that program's
-entries, as bare-name resolution does. It launches by the resolved path, so what is listed is what
-runs. A bundle whose manifest does not parse is left out and logged. Bundles under `/Volumes` are
-not listed.
+`libapplications.so` ([catalog.h](../../user-include/applications/catalog.h)), used by the Shell
+for now, reads `/Desktop/Manifests/Packages` once (the system volume is sealed) and each
+`/User/Apps/<name>/Manifest.json`, and its `Watcher` follows `/User/Apps` and each bundle's manifest.
+A bundle whose name matches a system program replaces that program's entries, as bare-name
+resolution does, even when it declares none. An entry carries the absolute path of its program, so
+what is listed is what runs. A bundle whose manifest does not parse, or that the Loader would refuse,
+is left out and logged. Bundles under `/Volumes` are not listed.
 
 It becomes a service if a file manager or the compositor needs the same view kept consistent
 between processes.
@@ -236,8 +238,8 @@ takes the field's place at the left, after the workspace button. The status line
 
 ## Phases
 
-1. The build-time manifest check.
-2. The manifest's `application` section, skipped by the system services; entries for Settings,
+1. The build-time manifest check. Done.
+2. Done: the manifest's `application` section, skipped by the system services; entries for Settings,
    Terminal, `top` and `python`; the catalog library.
 3. Compositor: Super+F floats; Super+Space, brightness and volume events to the panel; HUD
    surfaces with their focus and fullscreen rules.
