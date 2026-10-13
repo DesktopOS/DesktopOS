@@ -70,6 +70,17 @@ Appearance Appearance::from(const Store &store) {
   color(store, "caption.inactiveStart", c.caption.inactiveStart);
   color(store, "caption.inactiveEnd", c.caption.inactiveEnd);
   color(store, "caption.inactiveText", c.caption.inactiveText);
+  color(store, "hud.background", c.hud.background);
+  color(store, "hud.field", c.hud.field);
+  color(store, "hud.text", c.hud.text);
+  color(store, "hud.secondaryText", c.hud.secondaryText);
+  color(store, "hud.selection", c.hud.selection);
+  color(store, "hud.selectionText", c.hud.selectionText);
+  color(store, "hud.rule", c.hud.rule);
+  if (const Value *opacity = store.get("colors.hud.opacity");
+      opacity && opacity->isInteger() && opacity->asInteger() >= 0 && opacity->asInteger() <= 100) {
+    c.hud.opacity = static_cast<uint32_t>(opacity->asInteger());
+  }
   font(store, "ui", result.ui);
   font(store, "caption", result.caption);
   font(store, "monospace", result.monospace);

@@ -21,12 +21,15 @@ struct Damage {
 
 # How a window buffer's pixels are laid out. The client names one in Window.acquire and
 # Window.attach; for attach, a DRM format modifier says how the pixels are tiled.
-#
-# One so far. A translucent window would add premultiplied 0xAARRGGBB.
 enum PixelFormat {
   # Opaque, four bytes a pixel in little-endian 0xXXRRGGBB, as the display takes them. The unused
   # byte is ignored.
   xrgb8888 @0;
+
+  # Translucent, four bytes a pixel in little-endian 0xAARRGGBB with the color premultiplied by the
+  # alpha. The compositor blends it over what is beneath. Window.acquire only; Window.attach takes
+  # xrgb8888. See services/windows.md, Translucent windows.
+  argb8888 @1;
 }
 
 # Keyboard and pointer events a window receives.

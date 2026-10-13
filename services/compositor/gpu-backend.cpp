@@ -102,7 +102,8 @@ GpuBackend::~GpuBackend() {
 
 const std::string &GpuBackend::deviceName() const { return context_->deviceName(); }
 
-std::optional<WindowMemory> GpuBackend::make(uint32_t width, uint32_t height, std::string &why) {
+std::optional<WindowMemory> GpuBackend::make(uint32_t width, uint32_t height, bool translucent,
+                                             std::string &why) {
   if (!display_) {
     why = "the GPU backend is closed";
     return std::nullopt;
@@ -110,7 +111,7 @@ std::optional<WindowMemory> GpuBackend::make(uint32_t width, uint32_t height, st
 
   auto shared = std::make_shared<Shared>();
   shared->image = context_->makeSharedImage(
-      display_->recorder(), {static_cast<int>(width), static_cast<int>(height)}, why);
+      display_->recorder(), {static_cast<int>(width), static_cast<int>(height)}, why, translucent);
   if (!shared->image) {
     return std::nullopt;
   }
@@ -139,7 +140,7 @@ std::optional<WindowMemory> GpuBackend::make(uint32_t width, uint32_t height, st
     auto *pixels = reinterpret_cast<uint32_t *>(
         shared->mapping.map(memory.pages, size, desktop::MemoryPermissions::kReadWrite,
                             static_cast<desktop::MemoryCache>(cache), 0, shared->mapping.start()));
-    memory.raster = drawing::borrowRaster({pixels, width, height, stride});
+    memory.raster = drawing::borrowRaster({pixels, width, height, stride, translucent});
   } catch (const std::exception &thrown) {
     why = thrown.what();
     return std::nullopt;
@@ -150,6 +151,7 @@ std::optional<WindowMemory> GpuBackend::make(uint32_t width, uint32_t height, st
   }
 
   memory.stride = stride;
+  memory.translucent = translucent;
   memory.texture = shared->image->image();
   memory.keep = std::move(shared);
   return memory;

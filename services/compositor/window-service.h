@@ -202,8 +202,8 @@ public:
   // to another backend. Damages nothing: the caller redraws everything.
   void reshow() {
     if (const auto *buffer = find(showing_)) {
-      scene_.show(identifier_,
-                  {buffers_.drawn(buffer->memory), showingScale_, buffer->memory.keep});
+      scene_.show(identifier_, {buffers_.drawn(buffer->memory), showingScale_, buffer->memory.keep,
+                                buffer->memory.translucent});
     }
   }
 
@@ -608,8 +608,9 @@ public:
     auto width = context.params().getWidth();
     auto height = context.params().getHeight();
 
+    auto format = context.params().getFormat();
     if (width == 0 || height == 0 || width > kMaximumExtent || height > kMaximumExtent ||
-        context.params().getFormat() != ::PixelFormat::XRGB8888) {
+        (format != ::PixelFormat::XRGB8888 && format != ::PixelFormat::ARGB8888)) {
       context.fail(desktop::SystemCallError::kInvalid);
       co_return;
     }
@@ -620,7 +621,7 @@ public:
     }
 
     std::string why;
-    auto memory = buffers_.make(width, height, why);
+    auto memory = buffers_.make(width, height, format == ::PixelFormat::ARGB8888, why);
     desktop::PagesetHandle copy;
 
     try {
@@ -836,7 +837,8 @@ private:
     showing_ = pending.buffer;
 
     showingScale_ = pending.context.params().getScale();
-    scene_.show(identifier_, {buffers_.drawn(buffer->memory), showingScale_, buffer->memory.keep});
+    scene_.show(identifier_, {buffers_.drawn(buffer->memory), showingScale_, buffer->memory.keep,
+                              buffer->memory.translucent});
 
     // A window's first frame is shown in full. After that, a commit reports which pixels changed,
     // and a commit that changed none is answered without drawing anything.

@@ -591,6 +591,8 @@ base::Task WindowHost::render() {
     if (!running_) {
       break;
     }
+    // A palette with a translucent face draws into translucent buffers; see Colors::faceOpacity.
+    window_.setTranslucent(colors_.faceOpacity < 0xff);
     auto frame = co_await window_.acquire();
     if (!running_) {
       break;
@@ -642,8 +644,8 @@ base::Task WindowHost::render() {
     }
     if (!stale.isEmpty()) {
       base::TraceScope span(TraceCategory::kUi, "ui paint");
-      auto raster =
-          drawing::wrapRaster({surface.pixels, surface.width, surface.height, surface.stride});
+      auto raster = drawing::wrapRaster(
+          {surface.pixels, surface.width, surface.height, surface.stride, surface.premultiplied});
       if (!raster) {
         end(End::Failed, "a frame could not be painted");
         break;

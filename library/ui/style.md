@@ -156,6 +156,17 @@ when the blocked parent is pressed. The frame and control metrics stay fixed.
 See [GPU desktop effects](../../services/windows.md#gpu-desktop-effects) for their timing,
 ownership and CPU behavior.
 
+## HUD surfaces
+
+The launcher and the volume and brightness notifications are
+[HUD surfaces](../../services/windows.md#hud-surfaces), and are the one deliberate departure from
+the classic look: dark, translucent, without frame or title bar, so they read as the desktop's own
+rather than an application's. Their colors are `colors.hud` in `system.appearance`: a background
+covering `colors.hud.opacity` percent of what is beneath, and opaque text, secondary text, search
+field, selection and rules. `Colors::faceOpacity` carries the opacity into a palette for the UI
+host, which then draws into [translucent buffers](../../services/windows.md#translucent-windows).
+Only the background is translucent; nothing behind it is blurred.
+
 ## Icons
 
 Icons are drawn straight on, as Windows 2000 and Mac OS 9 drew most of theirs. They use flat fills,

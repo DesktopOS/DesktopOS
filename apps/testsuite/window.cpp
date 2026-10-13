@@ -54,7 +54,7 @@ public:
       error = SystemCallError::kNoCall;
       return std::nullopt;
     }
-    return make(layout.width, layout.height, why);
+    return make(layout.width, layout.height, false, why);
   }
 
   bool attaching = false;

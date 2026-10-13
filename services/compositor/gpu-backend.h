@@ -59,7 +59,8 @@ public:
   uint32_t height() const { return height_; }
 
   // A buffer the client maps and the GPU samples, which the CPU can also read.
-  std::optional<WindowMemory> make(uint32_t width, uint32_t height, std::string &why);
+  std::optional<WindowMemory> make(uint32_t width, uint32_t height, bool translucent,
+                                   std::string &why);
 
   // A buffer the client drew on the GPU, given by a channel to its GpuResource, which the GPU
   // samples in place: only in a layout without compression metadata, linear or one the display can

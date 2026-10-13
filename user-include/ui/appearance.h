@@ -42,6 +42,26 @@ struct Colors {
   uint32_t scrollThumbPointed = 0x00404040;
   uint32_t desktop = 0x0027313b;
 
+  // How opaque the face a window is cleared with is, out of 255. Below 255 only in a palette made
+  // for a translucent window, such as hudColors() makes, whose host then acquires translucent
+  // buffers.
+  uint8_t faceOpacity = 0xff;
+
+  // HUD surfaces: the launcher and the volume and brightness notifications. Dark and translucent,
+  // the one deliberate departure from the classic look; see library/ui/style.md#hud-surfaces.
+  struct Hud {
+    uint32_t background = 0x001c2026;
+    uint32_t opacity = 88; // percent
+    uint32_t field = 0x002a3039;
+    uint32_t text = 0x00eef1f5;
+    uint32_t secondaryText = 0x0098a2b0;
+    uint32_t selection = 0x00335fb8;
+    uint32_t selectionText = 0x00ffffff;
+    uint32_t rule = 0x0038404b;
+
+    bool operator==(const Hud &) const = default;
+  } hud;
+
   struct Caption {
     uint32_t activeStart = 0x000a246a;
     uint32_t activeEnd = 0x004972a5;

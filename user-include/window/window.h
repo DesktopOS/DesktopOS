@@ -129,12 +129,14 @@ struct Configuration {
   uint32_t pixelHeight() const { return pixelsFor(height, scale); }
 };
 
-// The memory this window draws into, mapped and sized to the configuration.
+// The memory this window draws into, mapped and sized to the configuration. Opaque 0xXXRRGGBB
+// pixels, or premultiplied 0xAARRGGBB ones for a translucent window (Window::setTranslucent).
 struct Surface {
   uint32_t *pixels = nullptr;
   uint32_t width = 0;
   uint32_t height = 0;
   uint32_t stride = 0; // bytes between rows
+  bool premultiplied = false;
 
   bool valid() const { return pixels != nullptr; }
 
@@ -295,6 +297,12 @@ public:
   // frame without submitting it makes its buffer available for another acquisition.
   base::Async<Frame> acquire();
 
+  // Makes later acquisitions premultiplied 0xAARRGGBB buffers, which the compositor blends over
+  // what is beneath, or opaque ones again. Buffers of the other kind are not reused. See
+  // services/windows.md, Translucent windows.
+  void setTranslucent(bool translucent) { translucent_ = translucent; }
+  bool translucent() const { return translucent_; }
+
   // Consumes the lease. Damage is relative to the last accepted image, in pixels.
   // A configuration change requires acquiring and fully redrawing a new frame.
   base::Async<CommitResult> commit(Frame frame, const Rectangle *damage, size_t count);
@@ -316,5 +324,6 @@ private:
   uint64_t commits_ = 0;
   bool acquiring_ = false;
   bool stopped_ = false;
+  bool translucent_ = false;
 };
 } // namespace desktop::window

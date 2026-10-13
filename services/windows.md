@@ -284,10 +284,24 @@ the current one; otherwise it waits for a change. A resize or layout change upda
 the content dimensions and generation.
 
 `acquire(width, height, format)` allocates a buffer in the compositor and returns its ID,
-pageset and stride. The only `PixelFormat` is opaque `xrgb8888`, the default, and any
-other value is `kInvalid`. The pages cover at least `stride * height` bytes, which is what
+pageset and stride. `PixelFormat` is opaque `xrgb8888`, the default, or premultiplied
+`argb8888` for a [translucent window](#translucent-windows). The pages cover at least `stride * height` bytes, which is what
 a client maps; a GPU allocation may extend past that. Clients must use the returned
 stride rather than assume tightly packed rows.
+
+### Translucent windows
+
+A buffer acquired as `argb8888` holds premultiplied 0xAARRGGBB pixels, which the compositor blends
+over what is beneath the window rather than copying. Such a window hides nothing, so composition
+draws the windows below it and the desktop wherever it lies over them, and a change beneath it shows
+through without its client committing again. A shadow is never drawn under a window's own frame,
+which a translucent window would show. Blending works on both backends: on the CPU from the raster
+image, on the GPU from a shared image whose stored alpha is sampled instead of forced to one. The
+scene's host tests check the blend and a change showing through. `Window.attach` takes only
+`xrgb8888`, so a buffer drawn on the GPU is opaque. The client library's `Window::setTranslucent`
+chooses the format for later acquisitions, and a [window host](../library/ui/README.md#window-host)
+whose palette has a translucent face (`Colors::faceOpacity`) sets it. HUD surfaces use it for their
+dark, see-through look; blurring what is behind them is not done.
 
 `commit` submits a buffer, render scale, configuration generation and damage list
 as one operation. A stale generation or zero scale returns `kInvalid` before
@@ -1068,7 +1082,7 @@ limited to 256 pixels a side and 48 KiB
 client with a larger cursor scales it down and raises the scale. The scene's host tests check
 where a picture is drawn and its transparency; the suite checks the refusals.
 
-Current limits include one output, opaque window buffers, clients drawing on the CPU,
+Current limits include one output, opaque buffers drawn on the GPU, clients drawing on the CPU,
 no direct scanout, no hardware cursor and no subsurfaces. [workspaces.md](workspaces.md) proposes what comes next. Multiple terminal sessions also need a
 terminal/session API; creating another window alone does not create one.
 

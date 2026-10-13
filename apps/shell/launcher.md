@@ -197,20 +197,16 @@ hand focus to the newest window and are hidden under fullscreen, which is why ne
 
 ### Translucency
 
-Window buffers are opaque `xrgb8888` today ([windows.md](../../services/windows.md#window-roles)).
-Translucency needs a premultiplied `argb8888` format for window buffers and the GPU window surface,
-which the compositor blends instead of copying. The GPU backend already blends windows at an opacity
-for its fades ([GPU desktop effects](../../services/windows.md#gpu-desktop-effects)), so it draws HUD
-surfaces translucent; the CPU backend and a GPU backend with effects off draw them opaque, at the
-same color. Blurring what is behind is a further GPU-only effect, not part of the first version,
-and its cost is unmeasured.
+A buffer acquired as premultiplied `argb8888` is blended over what is beneath it on both backends
+([Translucent windows](../../services/windows.md#translucent-windows)). Blending a HUD-sized surface
+is cheap on the CPU too, so no backend draws it opaque. Blurring what is behind is not done; it
+would be a GPU-only effect, and its cost is unmeasured.
 
 ### Colors
 
-New keys in `system.appearance` ([appearance.json](../../library/ui/appearance.json)) for the HUD's
-background, its opacity as a percentage (colors are `#RRGGBB`), text, secondary text and selection.
-[style.md](../../library/ui/style.md) gains a section describing HUD surfaces as the one deliberate
-departure from the classic look.
+`colors.hud` in `system.appearance` ([appearance.json](../../library/ui/appearance.json)): the
+background, its opacity as a percentage (colors are `#RRGGBB`), search field, text, secondary text,
+selection and rules. See [style.md](../../library/ui/style.md#hud-surfaces).
 
 ### Shortcuts reaching the Shell
 
@@ -244,7 +240,7 @@ takes the field's place at the left, after the workspace button. The status line
 3. Done: Super+F floats; Super+Space, brightness and volume events to the panel
    ([Panel events](../../services/windows.md#panel-events)); [HUD
    surfaces](../../services/windows.md#hud-surfaces) with their focus and fullscreen rules.
-4. Translucent window buffers, and the HUD colors.
+4. Done: translucent window buffers, and the HUD colors.
 5. The launcher in the Shell; the bar's power menu and launch field go.
 6. Volume and brightness notifications.
 7. Application icons: the Apps set, bundle icons through the SDK, and frame caption icons.

@@ -581,8 +581,8 @@ public:
   // presents reaching the screen. See services/windows.md, Backends.
   void chooseBackend();
 
-  std::optional<desktop::compositor::WindowMemory> make(uint32_t width, uint32_t height,
-                                                        std::string &why) override;
+  std::optional<desktop::compositor::WindowMemory>
+  make(uint32_t width, uint32_t height, bool translucent, std::string &why) override;
   const sk_sp<SkImage> &drawn(const desktop::compositor::WindowMemory &memory) const override;
   std::optional<desktop::compositor::WindowMemory>
   attach(desktop::base::Channel resource, const desktop::compositor::GpuLayout &layout,
@@ -2772,9 +2772,9 @@ void Screen::chooseBackend() {
 }
 
 std::optional<desktop::compositor::WindowMemory> Screen::make(uint32_t width, uint32_t height,
-                                                              std::string &why) {
+                                                              bool translucent, std::string &why) {
   if (onGpu()) {
-    if (auto memory = gpu_->make(width, height, why)) {
+    if (auto memory = gpu_->make(width, height, translucent, why)) {
       return memory;
     }
 
@@ -2784,7 +2784,7 @@ std::optional<desktop::compositor::WindowMemory> Screen::make(uint32_t width, ui
              " window buffer could not be shared: " + why);
     wake();
   }
-  return rasterBuffers_.make(width, height, why);
+  return rasterBuffers_.make(width, height, translucent, why);
 }
 
 const sk_sp<SkImage> &Screen::drawn(const desktop::compositor::WindowMemory &memory) const {

@@ -26,13 +26,17 @@ namespace desktop::compositor {
 // resources through a closing fade after the client channel has gone.
 struct Buffer {
   Buffer() = default;
-  Buffer(sk_sp<SkImage> image, uint32_t scale, std::shared_ptr<void> keep = {})
-      : keep(std::move(keep)), image(std::move(image)), scale(scale) {}
+  Buffer(sk_sp<SkImage> image, uint32_t scale, std::shared_ptr<void> keep = {},
+         bool translucent = false)
+      : keep(std::move(keep)), image(std::move(image)), scale(scale), translucent(translucent) {}
 
   // Before the image so its backing resources are destroyed after it.
   std::shared_ptr<void> keep;
   sk_sp<SkImage> image;
   uint32_t scale = kUnitScale;
+
+  // Premultiplied pixels blended over what is beneath, rather than opaque ones that hide it.
+  bool translucent = false;
 
   uint32_t width() const { return image ? static_cast<uint32_t>(image->width()) : 0; }
   uint32_t height() const { return image ? static_cast<uint32_t>(image->height()) : 0; }
@@ -247,6 +251,9 @@ private:
     uint32_t parent = 0;
     Transition dim;
     Transition attention;
+
+    // Whether it hides everything beneath its frame: fully faded in and drawn from opaque pixels.
+    bool opaque() const { return opacity.value == 1 && !buffer.translucent; }
 
     bool castsShadow() const {
       return surface == Surface::kFloating || surface == Surface::kPopup ||

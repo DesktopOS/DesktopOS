@@ -534,8 +534,8 @@ struct VulkanSharedImage::Owned {
 };
 
 std::unique_ptr<VulkanSharedImage>
-VulkanContext::makeSharedImage(skgpu::graphite::Recorder &recorder, SkISize size,
-                               std::string &why) {
+VulkanContext::makeSharedImage(skgpu::graphite::Recorder &recorder, SkISize size, std::string &why,
+                               bool premultiplied) {
   auto &device = *device_;
   if (!device.shareType) {
     why = device.unshareable;
@@ -720,10 +720,12 @@ VulkanContext::makeSharedImage(skgpu::graphite::Recorder &recorder, SkISize size
   shared->owned_ = owned.get();
 
   // Unknown asks Graphite to swizzle sampled alpha to one. Opaque would trust the stored alpha,
-  // while a window buffer's top byte is unused and may contain whatever the client left there.
-  // Graphite owns what was made from here, and calls the release callback even when wrapping fails.
+  // while an opaque window buffer's top byte is unused and may contain whatever the client left
+  // there. A premultiplied one's top byte is its alpha. Graphite owns what was made from here, and
+  // calls the release callback even when wrapping fails.
   shared->image_ = SkImages::WrapTexture(
-      &recorder, texture, kUnknown_SkAlphaType, nullptr, skgpu::Origin::kTopLeft,
+      &recorder, texture, premultiplied ? kPremul_SkAlphaType : kUnknown_SkAlphaType, nullptr,
+      skgpu::Origin::kTopLeft,
       [](void *context) { delete static_cast<VulkanSharedImage::Owned *>(context); },
       owned.release());
   if (!shared->image_) {

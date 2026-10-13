@@ -229,7 +229,7 @@ bool paint(SkCanvas &canvas, const Tree &tree, Faces &faces, const Pictures &pic
     return false;
   }
   SkAutoCanvasRestore restore(&canvas, true);
-  canvas.clear(drawing::opaque(colors.face));
+  canvas.clear(SkColorSetA(drawing::opaque(colors.face), colors.faceOpacity));
   canvas.scale(scale, scale);
   Painter painter(canvas, faces, pictures, colors);
   if (const auto *control = tree.root().element.control.get()) {
@@ -507,7 +507,8 @@ SkRegion Damage::changed(const Tree &tree, Faces &faces, const Pictures &picture
     pending_[id] = {drawn.hash, drawn.bounds, drawn.comparable};
   };
   // A slash starts no node's path, so these names are no node's.
-  piece("/background", false, [&] { canvas.clear(drawing::opaque(colors.face)); });
+  piece("/background", false,
+        [&] { canvas.clear(SkColorSetA(drawing::opaque(colors.face), colors.faceOpacity)); });
   const auto &root = tree.root();
   if (root.element.control) {
     piece("/padding", true, [&] { root.element.control->paintPadding(painter, tree, root); });

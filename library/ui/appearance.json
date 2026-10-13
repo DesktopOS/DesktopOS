@@ -113,6 +113,22 @@
             "inactiveEnd": {"type": "string", "format": "color", "default": "#D4D0C8", "title": "Unfocused, right"},
             "inactiveText": {"type": "string", "format": "color", "default": "#3C3B38", "title": "Unfocused title"}
           }
+        },
+        "hud": {
+          "type": "object",
+          "title": "Launcher and notifications",
+          "description": "The dark, translucent surfaces the desktop shows over everything: the launcher and the volume and brightness notifications.",
+          "additionalProperties": false,
+          "properties": {
+            "background": {"type": "string", "format": "color", "default": "#1C2026", "title": "Background"},
+            "opacity": {"type": "integer", "minimum": 50, "maximum": 100, "default": 88, "title": "Opacity", "x-ui-unit": "%", "description": "How much of the background covers what is beneath. Text and the selection stay opaque."},
+            "field": {"type": "string", "format": "color", "default": "#2A3039", "title": "Search field"},
+            "text": {"type": "string", "format": "color", "default": "#EEF1F5", "title": "Text"},
+            "secondaryText": {"type": "string", "format": "color", "default": "#98A2B0", "title": "Secondary text"},
+            "selection": {"type": "string", "format": "color", "default": "#335FB8", "title": "Selection"},
+            "selectionText": {"type": "string", "format": "color", "default": "#FFFFFF", "title": "Selected text"},
+            "rule": {"type": "string", "format": "color", "default": "#38404B", "title": "Rules", "description": "Separators and the level meter's track."}
+          }
         }
       }
     },

@@ -30,6 +30,10 @@ struct WindowMemory {
   // charge.
   bool charged = false;
 
+  // Whether the pixels are premultiplied 0xAARRGGBB, which the Scene blends over what is beneath,
+  // rather than opaque. See PixelFormat in window.capnp.
+  bool translucent = false;
+
   // Whatever keeps the images valid, such as the compositor's own mapping of the pages. Before the
   // images, so it is destroyed after them, and after the pages, so it goes before them.
   std::shared_ptr<void> keep;
@@ -56,8 +60,9 @@ class Buffers {
 public:
   virtual ~Buffers() = default;
 
-  // Memory for a `width` by `height` buffer, or nothing with `why`.
-  virtual std::optional<WindowMemory> make(uint32_t width, uint32_t height, std::string &why) = 0;
+  // Memory for a `width` by `height` buffer, translucent or opaque, or nothing with `why`.
+  virtual std::optional<WindowMemory> make(uint32_t width, uint32_t height, bool translucent,
+                                           std::string &why) = 0;
 
   // The image the Scene draws a buffer with, for the canvas it composes into now.
   virtual const sk_sp<SkImage> &drawn(const WindowMemory &memory) const = 0;
@@ -76,7 +81,8 @@ public:
 // Buffers in ordinary pages, which the compositor maps and draws on the CPU.
 class RasterBuffers : public Buffers {
 public:
-  std::optional<WindowMemory> make(uint32_t width, uint32_t height, std::string &why) override {
+  std::optional<WindowMemory> make(uint32_t width, uint32_t height, bool translucent,
+                                   std::string &why) override {
     auto stride = width * static_cast<uint32_t>(sizeof(uint32_t));
     auto size = static_cast<size_t>(stride) * height;
 
@@ -89,7 +95,7 @@ public:
       auto *pixels = reinterpret_cast<uint32_t *>(
           mapping->map(memory.pages, size, desktop::MemoryPermissions::kReadWrite,
                        desktop::MemoryCache::kWriteBack, 0, mapping->start()));
-      memory.raster = desktop::drawing::borrowRaster({pixels, width, height, stride});
+      memory.raster = desktop::drawing::borrowRaster({pixels, width, height, stride, translucent});
       if (!memory.raster) {
         why = "no image of its pixels";
         return std::nullopt;
@@ -97,6 +103,7 @@ public:
       memory.keep = std::move(mapping);
       memory.stride = stride;
       memory.charged = true;
+      memory.translucent = translucent;
       return memory;
     } catch (const std::exception &thrown) {
       why = thrown.what();

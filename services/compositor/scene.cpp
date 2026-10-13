@@ -215,6 +215,8 @@ void Scene::drawShadow(SkCanvas &canvas, const Rectangle &area, const Rectangle 
   }
   SkAutoCanvasRestore restore(&canvas, true);
   canvas.clipRect(drawing::rectangle(what));
+  // Never under the window itself, which a translucent window would show; an opaque one covers it.
+  canvas.clipRect(drawing::rectangle(area), SkClipOp::kDifference);
   SkPaint paint;
   // A normal blur mask on a filled rectangle takes Graphite's analytic rectangle path. Keep the
   // offset in the geometry and the alpha in the paint: an image filter would instead allocate
@@ -562,7 +564,7 @@ void Scene::draw(SkCanvas &canvas, const Window &window, const Rectangle &what) 
   SkAutoCanvasRestore restore(&canvas, true);
   canvas.clipRect(drawing::rectangle(part));
   SkPaint paint;
-  paint.setBlendMode(SkBlendMode::kSrc);
+  paint.setBlendMode(buffer.translucent ? SkBlendMode::kSrcOver : SkBlendMode::kSrc);
   canvas.drawImageRect(buffer.image, drawing::rectangle(target),
                        SkSamplingOptions(smoothResampling_ && window.resampled()
                                              ? SkFilterMode::kLinear
@@ -871,21 +873,21 @@ void Scene::drawWindows(SkCanvas &canvas, const Rectangle &what, std::optional<b
 
   for (size_t index = windows_.size(); index > 0; --index) {
     const auto &window = windows_[index - 1];
-    if (selected(window) && window.shown() && window.opacity.value == 1 &&
-        window.frame.holds(what)) {
+    if (selected(window) && window.shown() && window.opaque() && window.frame.holds(what)) {
       from = index - 1;
       background = false;
       break;
     }
   }
 
-  // Only opaque windows hide the background; fading surfaces blend with what is beneath.
+  // Only opaque windows hide the background; fading and translucent surfaces blend with what is
+  // beneath.
   if (background) {
     SkRegion uncovered(SkIRect::MakeXYWH(static_cast<int32_t>(what.x), static_cast<int32_t>(what.y),
                                          static_cast<int32_t>(what.width),
                                          static_cast<int32_t>(what.height)));
     for (const auto &window : windows_) {
-      if (selected(window) && window.shown() && window.opacity.value == 1) {
+      if (selected(window) && window.shown() && window.opaque()) {
         auto area = window.frame;
         uncovered.op(SkIRect::MakeXYWH(static_cast<int32_t>(area.x), static_cast<int32_t>(area.y),
                                        static_cast<int32_t>(area.width),

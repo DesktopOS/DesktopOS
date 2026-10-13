@@ -172,9 +172,9 @@ base::Async<bool> Window::attach(base::Channel channel) {
 base::Async<bool> Window::retire() {
   for (size_t index = 0; index < buffers_.size();) {
     auto buffer = buffers_[index];
-    if (!buffer->ownership.available() ||
-        (buffer->surface.width == configuration_.pixelWidth() &&
-         buffer->surface.height == configuration_.pixelHeight())) {
+    if (!buffer->ownership.available() || (buffer->surface.width == configuration_.pixelWidth() &&
+                                           buffer->surface.height == configuration_.pixelHeight() &&
+                                           buffer->surface.premultiplied == translucent_)) {
       ++index;
       continue;
     }
@@ -219,7 +219,8 @@ base::Async<Frame> Window::acquire() {
     auto configuration = configuration_;
     for (auto &buffer : buffers_) {
       if (buffer->surface.width == configuration.pixelWidth() &&
-          buffer->surface.height == configuration.pixelHeight() && buffer->ownership.acquire()) {
+          buffer->surface.height == configuration.pixelHeight() &&
+          buffer->surface.premultiplied == translucent_ && buffer->ownership.acquire()) {
         co_return Frame(buffer, configuration,
                         buffer->ownership.age(commits_, configuration.generation));
       }
@@ -228,6 +229,7 @@ base::Async<Frame> Window::acquire() {
     auto request = state_->window.acquireRequest();
     request.setWidth(configuration.pixelWidth());
     request.setHeight(configuration.pixelHeight());
+    request.setFormat(translucent_ ? ::PixelFormat::ARGB8888 : ::PixelFormat::XRGB8888);
     auto acquired = co_await request.send();
     if (!acquired.ok()) {
       co_return Frame{};
@@ -246,7 +248,8 @@ base::Async<Frame> Window::acquire() {
         auto *pixels = reinterpret_cast<uint32_t *>(
             buffer->mapping.map(buffer->pages, extent, desktop::MemoryPermissions::kReadWrite,
                                 desktop::MemoryCache::kWriteBack, 0, buffer->mapping.start()));
-        buffer->surface = {pixels, configuration.pixelWidth(), configuration.pixelHeight(), stride};
+        buffer->surface = {pixels, configuration.pixelWidth(), configuration.pixelHeight(), stride,
+                           translucent_};
         mapped = true;
       } catch (const std::exception &thrown) {
         base::logError("Could not map a window buffer: %s.", thrown.what());

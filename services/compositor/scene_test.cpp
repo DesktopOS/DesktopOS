@@ -237,6 +237,40 @@ void dropHint() {
   check("taking it away restores what was under it", screen.pixels == before);
 }
 
+// A translucent window's premultiplied pixels blend over what is beneath it, which it does not
+// hide, and a change beneath it shows through when only the window below is damaged.
+void translucentWindows() {
+  using desktop::compositor::kUnitScale;
+  using Surface = desktop::compositor::Scene::Surface;
+  Picture screen(40, 30, kNothing);
+  Picture below(40, 30, kRed);
+  // Half-transparent blue, premultiplied: 0x80 alpha, blue at half strength.
+  Picture glass(20, 10, 0x80000080);
+  TestScene scene;
+  scene.attach(screen.asOutput(kUnitScale));
+  scene.place(1, {0, 0, 40, 30}, {0, 0, 40, 30});
+  scene.show(1, below.asBuffer(kUnitScale));
+  scene.place(2, {10, 10, 20, 10}, {10, 10, 20, 10}, Surface::kPopup);
+  scene.show(2, {desktop::drawing::borrowRaster(
+                     {glass.pixels.data(), glass.width, glass.height, glass.stride(), true}),
+                 kUnitScale,
+                 {},
+                 true});
+  (void)scene.composite();
+  auto mixed = screen.at(15, 15);
+  check("a translucent window blends with what is beneath",
+        ((mixed >> 16) & 0xff) > 0x60 && ((mixed >> 16) & 0xff) < 0xa0 && (mixed & 0xff) > 0x60);
+  check("and covers nothing outside itself", screen.at(5, 5) == kRed);
+
+  // The window below changes; the translucent one above it is not committed again.
+  std::fill(below.pixels.begin(), below.pixels.end(), kGreen);
+  scene.damageWindow(1, {0, 0, 40, 30});
+  (void)scene.composite();
+  auto shown = screen.at(15, 15);
+  check("a change beneath a translucent window shows through it",
+        ((shown >> 8) & 0xff) > 0x60 && ((shown >> 16) & 0xff) < 0x20);
+}
+
 // Effect damage must produce the same pixels as drawing the entire screen, including shadows
 // outside frames, blended window surfaces, and interrupted hints. A raster canvas exercises that
 // scene contract on the build machine; enabling effects here does not select a live CPU backend.
@@ -806,6 +840,7 @@ int main() {
   scaledDamage();
   smoothResampling();
   dropHint();
+  translucentWindows();
   effectsDamage();
   focusAndModalEffects();
   windowFades();
