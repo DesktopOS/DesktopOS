@@ -1607,7 +1607,7 @@ endif
 # The settings schemas, the contract the GUI, CLI and automation read rather than embedding copies,
 # carrying the shipped defaults. Each entry maps a domain name to its owner's schema; the installed
 # path follows the domain, so services/compositor/display.json becomes
-# /Desktop/Settings/System/Display.json and covers the keys under system.display. See
+# /Desktop/Settings/System/Display.schema.json and covers the keys under system.display. See
 # library/settings.md.
 #
 # system.boot and system.log are generated above and also placed in the boot archive at the same
@@ -1631,15 +1631,15 @@ foreach name, schema_file : settings_schemas
   foreach component : name.split('.')
     components += component.substring(0, 1).to_upper() + component.substring(1)
   endforeach
-  desktop_command += ['--entry', '/Settings/' + '/'.join(components) + '.json', schema_file]
+  desktop_command += ['--entry', '/Settings/' + '/'.join(components) + '.schema.json', schema_file]
   desktop_inputs += schema_file
 endforeach
 
 # Test images keep the network service off the uplink the simulated radio's access points bridge
 # to, as a system override; see drivers/wireless.md.
 if testing
-  test_network_settings = files('drivers/wireless/sim/network.toml')[0]
-  desktop_command += ['--entry', '/Settings/System/Network.toml', test_network_settings]
+  test_network_settings = files('drivers/wireless/sim/network.json')[0]
+  desktop_command += ['--entry', '/Settings/System/Network.json', test_network_settings]
   desktop_inputs += test_network_settings
 endif
 
@@ -1824,10 +1824,10 @@ desktop_seal = desktop_image_outputs[1]
 
 boot_archive_command += [
   '--entry',
-  '/Desktop/Settings/System/Boot.json',
+  '/Desktop/Settings/System/Boot.schema.json',
   boot_configuration,
   '--entry',
-  '/Desktop/Settings/System/Log.json',
+  '/Desktop/Settings/System/Log.schema.json',
   log_configuration,
   '--entry',
   '/Desktop/System/System.seal',

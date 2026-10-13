@@ -61,10 +61,10 @@ where, and a stack may be given a name.
   round trip to every frame of a drag. The model is host-testable classes beside `Scene`, `Layout`
   and `Seat`, not more of `compositor.cpp`.
 - **The Windows key (Super) is the modifier for window management**, as it already is for stacks.
-- **Layouts are saved in a file under `/User`, not in the settings store**, which is key-value TOML
-  and suits preferences rather than a tree of state. One small document is read once at start and
-  rewritten whole, so a structured text file (JSON or TOML) written to a temporary name and renamed
-  over the old one is enough; nothing needs queries or concurrent writers.
+- **Layouts are saved in a file under `/User`, not in the settings store**, which holds preferences
+  a schema describes and a person changes, not state a program keeps. One small document is read
+  once at start and rewritten whole, so a JSON file written to a temporary name and renamed over the
+  old one is enough; nothing needs queries or concurrent writers.
 - **Multiple displays get a saved layout per set of connected displays**, rather than reflowing one
   layout across them: deterministic, and what docking needs. This waits on the compositor driving
   more than one output.

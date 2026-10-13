@@ -3518,8 +3518,8 @@ static int readBootArchive() {
       "/Desktop/Manifests/Packages/xhci.json",
       "/Desktop/Manifests/Packages/usbstorage.json",
       "/Desktop/Manifests/Packages/virtioblock.json",
-      "/Desktop/Settings/System/Boot.json",
-      "/Desktop/Settings/System/Log.json",
+      "/Desktop/Settings/System/Boot.schema.json",
+      "/Desktop/Settings/System/Log.schema.json",
       // The system volume's seal, which the namespace selects /Desktop by.
       "/Desktop/System/System.seal",
   };
@@ -6451,7 +6451,7 @@ static desktop::base::Task zshLauncher(desktop::base::Executor &executor,
       "Hello; print -- external:$?; "
       // Checks path handling: relative paths use the inherited PWD, and PATH lookup finds the
       // installed toybox links.
-      "cd /Desktop/Settings/System || exit 11; wc -c Log.json; "
+      "cd /Desktop/Settings/System || exit 11; wc -c Log.schema.json; "
       "basename /one/two/three; "
       // Every pipeline stage is a separately launched program. Absolute names are used where zsh
       // has a builtin of the same name, since a builtin cannot run concurrently with the Stream
@@ -6673,7 +6673,7 @@ static int useZsh() {
       "external:7",
       // A relative name a child could only resolve from an inherited directory, printed by a
       // command the shell found on PATH under its own name.
-      "Log.json",
+      "Log.schema.json",
       "three",
       "pipeline-basic:alpha",
       "pipeline-basic:beta",
@@ -7667,7 +7667,7 @@ static int usePython() {
           "print(chr(233).encode('utf-8') == bytes([195, 169]))\n"
           // Reading a file, through the descriptor table in library/base-cpp/files.cpp via _io
           // rather than the C library's stdio.
-          "print(open('/Desktop/Settings/System/Log.json').read().find('level') >= 0)\n"},
+          "print(open('/Desktop/Settings/System/Log.schema.json').read().find('level') >= 0)\n"},
          0, "a/b\nTrue\nTrue\n[7]\nTrue\nTrue\n");
 
   // The standard library, from the zip beside the binary: zipimport reading
@@ -7738,7 +7738,7 @@ static int usePython() {
           // asked about a regular file, which is always ready, so this checks the bitmap-to-list
           // conversion rather than waiting.
           "import os, select\n"
-          "f = open('/Desktop/Settings/System/Log.json')\n"
+          "f = open('/Desktop/Settings/System/Log.schema.json')\n"
           "print(select.select([f], [], [], 0)[0] == [f])\n"
           "p = select.poll()\n"
           "p.register(f.fileno(), select.POLLIN)\n"
@@ -7759,7 +7759,7 @@ static int usePython() {
           "seen = []\n"
           "def work():\n"
           "    for _ in range(20):\n"
-          "        seen.append(len(open('/Desktop/Settings/System/Log.json').read()))\n"
+          "        seen.append(len(open('/Desktop/Settings/System/Log.schema.json').read()))\n"
           "ts = [threading.Thread(target=work) for _ in range(4)]\n"
           "[t.start() for t in ts]\n"
           "[t.join() for t in ts]\n"
@@ -8361,7 +8361,7 @@ static int useSettingsCommand() {
 // load is reported and changes nothing. Starts with neither the file nor, unless another domain
 // uses it, its directory. See library/settings.md.
 static desktop::base::Task settingsCaller(desktop::base::Executor &executor, int &failures) {
-  const std::string file = "/User/Settings/System/Display.toml";
+  const std::string file = "/User/Settings/System/Display.json";
   (void)std::remove(file.c_str());
   (void)::rmdir("/User/Settings/System");
 
@@ -8424,7 +8424,7 @@ static desktop::base::Task settingsCaller(desktop::base::Executor &executor, int
 
   ::mkdir("/User/Settings", 0700);
   ::mkdir("/User/Settings/System", 0700);
-  write("scale = 1.5\n");
+  write("{\"scale\": 1.5}\n");
   (void)co_await expect({1.5}, 0, "writing the user file");
 
   long code = -1;
@@ -8432,10 +8432,10 @@ static desktop::base::Task settingsCaller(desktop::base::Executor &executor, int
   failures += code != 0;
   (void)co_await expect({1.5, 1.25}, 0, "Settings set in another process");
 
-  write("scale = \n");
+  write("{\"scale\": }\n");
   (void)co_await expect({1.5, 1.25}, 1, "writing a file that does not parse");
 
-  write("scale = 9.0\n");
+  write("{\"scale\": 9.0}\n");
   (void)co_await expect({1.5, 1.25}, 2, "writing a value the schema refuses");
 
   const auto *kept = store->get("scale");
@@ -8775,7 +8775,7 @@ static int useToybox() {
       {"echo", {"toybox", "echo", "toybox-is-running"}, "toybox-is-running", 0},
 
       // A command that reads a file, which is a mapping and a memcpy rather than a system call.
-      {"cat", {"toybox", "cat", "/Desktop/Settings/System/Log.json"}, "\"level\"", 0},
+      {"cat", {"toybox", "cat", "/Desktop/Settings/System/Log.schema.json"}, "\"level\"", 0},
 
       // Listing a directory, walking the namespace a component at a time.
       {"ls", {"toybox", "ls", "/Desktop/Apps"}, "toybox", 0},
@@ -8788,7 +8788,10 @@ static int useToybox() {
       // Tests openat(). find walks with lib/dirtree.c, which opens each directory relative to its
       // parent's descriptor and fstatat()s each entry against it, which needs the Openat sysdep and
       // fsfd_target::fd_path.
-      {"find", {"toybox", "find", "/Desktop/Settings"}, "/Desktop/Settings/System/Log.json", 0},
+      {"find",
+       {"toybox", "find", "/Desktop/Settings"},
+       "/Desktop/Settings/System/Log.schema.json",
+       0},
 
       // Tests the Sleep sysdep. mlibc has no ENOSYS fallback for it: without the sysdep,
       // nanosleep() reaches __ensure() and kills the process.
@@ -8802,11 +8805,11 @@ static int useToybox() {
       // read-only.
       {"mkdir", {"toybox", "mkdir", onTestData("/toys")}, "", 0},
       {"cp",
-       {"toybox", "cp", "/Desktop/Settings/System/Log.json", onTestData("/toys/copied")},
+       {"toybox", "cp", "/Desktop/Settings/System/Log.schema.json", onTestData("/toys/copied")},
        "",
        0},
       {"cp preserving an empty xattr set",
-       {"toybox", "cp", "--preserve=xattr", "/Desktop/Settings/System/Log.json",
+       {"toybox", "cp", "--preserve=xattr", "/Desktop/Settings/System/Log.schema.json",
         onTestData("/toys/preserved")},
        "",
        0},
@@ -8821,7 +8824,8 @@ static int useToybox() {
        "",
        0},
       {"install",
-       {"toybox", "install", "/Desktop/Settings/System/Log.json", onTestData("/toys/installed")},
+       {"toybox", "install", "/Desktop/Settings/System/Log.schema.json",
+        onTestData("/toys/installed")},
        "",
        0},
       {"install directory", {"toybox", "install", "-d", onTestData("/toys/installed-dir")}, "", 0},
@@ -8886,8 +8890,8 @@ static int useToybox() {
   // A modification time read from the volume. mkfatimage writes the records, so the date depends on
   // when the image was built, but it cannot be 1980, which is what a zero record decodes to.
   long dated = -1;
-  auto listing =
-      runToybox({"toybox", "ls", "-l", "/Desktop/Settings/System/Log.json"}, dated, failures);
+  auto listing = runToybox({"toybox", "ls", "-l", "/Desktop/Settings/System/Log.schema.json"},
+                           dated, failures);
   if (dated) {
     desktop::base::logError("toybox ls -l exited with %ld.", dated);
     ++failures;

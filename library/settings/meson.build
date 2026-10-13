@@ -1,9 +1,9 @@
-# The settings library owns the serialization adapters and the schema-driven store. TOML and JSON
-# remain implementation details: callers depend on Value, Schema and Store rather than on either
-# parser's types. The watcher follows files through libbase-cpp, so it is the one source the host
+# The settings library owns the JSON adapter and the schema-driven store. Boost.JSON remains an
+# implementation detail: callers depend on Value, Schema and Store rather than on the parser's
+# types. The watcher follows files through libbase-cpp, so it is the one source the host
 # test build leaves out.
 
-settings_library_flags = user_flags + user_visibility_flags + user_type_visibility_flags + user_include + boost_include + toml_include + [
+settings_library_flags = user_flags + user_visibility_flags + user_type_visibility_flags + user_include + boost_include + [
   '-fmacro-prefix-map=../library/=',
 ]
 
@@ -65,7 +65,7 @@ settings_test = executable(
     '-std=gnu++23',
     '-I' + meson.project_source_root() / 'common-include',
     '-I' + meson.project_source_root() / 'user-include',
-  ] + boost_include + toml_include + first_party_warning_flags,
+  ] + boost_include + first_party_warning_flags,
 )
 # The installed schemas that live in the source tree, checked here so a broken one fails before an
 # image is built rather than when the Registry loads it on a running system.

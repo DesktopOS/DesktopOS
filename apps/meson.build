@@ -839,7 +839,7 @@ ui_test = executable(
   sources: icon_headers,
   native: true,
   link_with: [drawing_host_library, font_native_library, freetype_native_library, skia_native_library],
-  cpp_args: skia_flags + font_native_flags + boost_include + toml_include + icon_native_flags + first_party_warning_flags + [
+  cpp_args: skia_flags + font_native_flags + boost_include + icon_native_flags + first_party_warning_flags + [
     '-DAPPEARANCE_SCHEMA="' + meson.project_source_root() / 'library/ui/appearance.json' + '"',
   ],
 )

@@ -17,8 +17,8 @@
 namespace desktop::settings::archived {
 
 // Archive paths, which are also where the system volume installs the same schemas.
-inline constexpr std::string_view kBootDomain = "/Desktop/Settings/System/Boot.json";
-inline constexpr std::string_view kLogDomain = "/Desktop/Settings/System/Log.json";
+inline constexpr std::string_view kBootDomain = "/Desktop/Settings/System/Boot.schema.json";
+inline constexpr std::string_view kLogDomain = "/Desktop/Settings/System/Log.schema.json";
 
 // Each top-level property's `default`, by property name. Properties without a default are omitted.
 // False with `error` set if the text is not JSON, not an object schema, or not marked read-only.

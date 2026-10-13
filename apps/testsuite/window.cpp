@@ -1217,7 +1217,7 @@ bool writeFile(const std::string &path, std::string_view text) {
 
 // Leaves nothing behind on the user volume, which keeps its state across runs.
 void removeSettingsTree(const std::string &root) {
-  for (const char *leaf : {"/System/Apps/Example.json", "/User/Apps/Example.toml"}) {
+  for (const char *leaf : {"/System/Apps/Example.schema.json", "/User/Apps/Example.json"}) {
     ::unlink((root + leaf).c_str());
   }
   for (const char *leaf : {"/System/Apps", "/System", "/User/Apps", "/User", ""}) {
@@ -1228,7 +1228,7 @@ void removeSettingsTree(const std::string &root) {
 settings::Registry settingsRegistry(const std::string &root, bool &ready) {
   // A fixture rather than a real domain: what these tests drive is the window -- input, focus,
   // presentation and shutdown -- using a text field, checkbox and radio group.
-  ready = writeFile(root + "/System/Apps/Example.json", R"json(
+  ready = writeFile(root + "/System/Apps/Example.schema.json", R"json(
     {
       "type": "object",
       "properties": {

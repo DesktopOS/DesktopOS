@@ -8,22 +8,14 @@
 #include <functional>
 #include <limits>
 #include <sys/stat.h>
-
-// toml11 declares file-stream overloads alongside its string parser, so <fstream> has to be
-// declared before it. The settings implementation itself performs file I/O through the OS
-// syscalls below rather than through a stream.
-#include <fstream>
-#include <toml.hpp>
 #include <tuple>
 #include <unistd.h>
 #include <utility>
 
 #include <settings/json.h>
-#include <settings/toml.h>
 
 namespace desktop::settings {
 namespace {
-using TomlValue = toml::ordered_value;
 
 std::string joinPath(std::string_view path, std::string_view key) {
   if (path.empty()) {
@@ -32,199 +24,21 @@ std::string joinPath(std::string_view path, std::string_view key) {
   return std::string(path) + "." + std::string(key);
 }
 
-void sourceLocation(const toml::source_location &location, Diagnostic &error) {
-  if (location.is_ok()) {
-    error.line = location.first_line_number();
-    error.column = location.first_column_number();
-  }
-}
-
-bool fromToml(const TomlValue &source, Value &into, Diagnostic &error, std::string_view path) {
-  if (source.is_boolean()) {
-    into = Value(source.as_boolean());
-    return true;
-  }
-  if (source.is_integer()) {
-    into = Value(source.as_integer());
-    return true;
-  }
-  if (source.is_floating()) {
-    if (!std::isfinite(source.as_floating())) {
-      error.path = std::string(path);
-      error.message = "non-finite TOML numbers are not supported in settings";
-      sourceLocation(source.location(), error);
-      return false;
-    }
-    into = Value(source.as_floating());
-    return true;
-  }
-  if (source.is_string()) {
-    into = Value(source.as_string());
-    return true;
-  }
-  if (source.is_array()) {
-    Value::Array converted;
-    converted.reserve(source.as_array().size());
-    for (size_t index = 0; index < source.as_array().size(); ++index) {
-      Value element;
-      auto elementPath = std::string(path) + "[" + std::to_string(index) + "]";
-      if (!fromToml(source.as_array()[index], element, error, elementPath)) {
-        return false;
-      }
-      converted.push_back(std::move(element));
-    }
-    into = Value(std::move(converted));
-    return true;
-  }
-  if (source.is_table()) {
-    Value::Object converted;
-    converted.reserve(source.as_table().size());
-    for (const auto &entry : source.as_table()) {
-      Value element;
-      auto elementPath = joinPath(path, entry.first);
-      if (!fromToml(entry.second, element, error, elementPath)) {
-        return false;
-      }
-      converted.emplace_back(entry.first, std::move(element));
-    }
-    into = Value(std::move(converted));
-    return true;
-  }
-
-  error.path = std::string(path);
-  error.message = "TOML date and time values are not supported in settings; use a string with a "
-                  "schema format instead";
-  sourceLocation(source.location(), error);
-  return false;
-}
-
-TomlValue toToml(const Value &value) {
-  if (value.isBoolean()) {
-    return TomlValue(value.asBoolean());
-  }
-  if (value.isInteger()) {
-    return TomlValue(value.asInteger());
-  }
-  if (value.type() == Value::Type::kNumber) {
-    return TomlValue(value.asNumber());
-  }
-  if (value.isString()) {
-    return TomlValue(value.asString());
-  }
-  if (value.isArray()) {
-    toml::ordered_array array;
-    for (const auto &element : value.asArray()) {
-      array.push_back(toToml(element));
-    }
-    return TomlValue(std::move(array));
-  }
-
-  toml::ordered_table table;
-  for (const auto &entry : value.asObject()) {
-    table.emplace(entry.first, toToml(entry.second));
-  }
-  return TomlValue(std::move(table));
-}
-
-bool parseTomlDocument(std::string_view text, TomlValue &document, Value &value,
-                       Diagnostic &error) {
-  if (text.empty()) {
-    document = TomlValue(toml::ordered_table{});
+// A settings file is a JSON object, with comments allowed. A file holding nothing but white space
+// sets nothing, as an absent one does, so a file a person has only created is not an error.
+bool parseLayer(std::string_view text, Value &value, Diagnostic &error) {
+  if (text.find_first_not_of(" \t\r\n") == std::string_view::npos) {
     value = Value(Value::Object{});
     return true;
   }
-
-  try {
-    document = toml::parse_str<toml::ordered_type_config>(std::string(text));
-  } catch (const toml::syntax_error &thrown) {
-    error.message = thrown.what();
-    if (!thrown.errors().empty() && !thrown.errors().front().locations().empty()) {
-      sourceLocation(thrown.errors().front().locations().front().first, error);
-    }
-    return false;
-  } catch (const std::exception &thrown) {
-    error.message = std::string("the TOML document could not be parsed: ") + thrown.what();
+  if (!parseJsonWithComments(text, value, error)) {
     return false;
   }
-
-  if (!document.is_table()) {
-    error.message = "a settings document must be a TOML table";
+  if (!value.isObject()) {
+    error = {"", "a settings file must hold a JSON object"};
     return false;
   }
-  return fromToml(document, value, error, {});
-}
-
-bool setTomlPath(TomlValue &root, std::string_view path, const Value &value) {
-  if (path.empty()) {
-    auto comments = root.comments();
-    root = toToml(value);
-    root.comments() = std::move(comments);
-    return true;
-  }
-  if (!root.is_table()) {
-    return false;
-  }
-
-  auto current = &root;
-  size_t offset = 0;
-  while (true) {
-    auto separator = path.find('.', offset);
-    auto key = path.substr(offset, separator == std::string_view::npos ? std::string_view::npos
-                                                                       : separator - offset);
-    if (key.empty()) {
-      return false;
-    }
-    if (separator == std::string_view::npos) {
-      if (current->contains(std::string(key))) {
-        auto &existing = (*current)[std::string(key)];
-        auto comments = existing.comments();
-        existing = toToml(value);
-        existing.comments() = std::move(comments);
-      } else {
-        (*current)[std::string(key)] = toToml(value);
-      }
-      return true;
-    }
-
-    auto keyString = std::string(key);
-    if (!current->contains(keyString)) {
-      (*current)[keyString] = TomlValue(toml::ordered_table{});
-    }
-    current = &(*current)[keyString];
-    if (!current->is_table()) {
-      return false;
-    }
-    offset = separator + 1;
-  }
-}
-
-bool eraseTomlPath(TomlValue &root, std::string_view path) {
-  if (path.empty() || !root.is_table()) {
-    return false;
-  }
-  auto separator = path.rfind('.');
-  if (separator == std::string_view::npos) {
-    return root.as_table().erase(std::string(path)) != 0;
-  }
-  auto parentPath = path.substr(0, separator);
-  auto *parent = &root;
-  size_t offset = 0;
-  while (true) {
-    auto nextSeparator = parentPath.find('.', offset);
-    auto key =
-        parentPath.substr(offset, nextSeparator == std::string_view::npos ? std::string_view::npos
-                                                                          : nextSeparator - offset);
-    if (!parent->is_table() || !parent->contains(std::string(key))) {
-      return false;
-    }
-    parent = &(*parent)[std::string(key)];
-    if (nextSeparator == std::string_view::npos) {
-      break;
-    }
-    offset = nextSeparator + 1;
-  }
-  return parent->is_table() &&
-         parent->as_table().erase(std::string(path.substr(separator + 1))) != 0;
+  return true;
 }
 
 Value merge(const Value &lower, const Value &higher) {
@@ -670,10 +484,6 @@ bool interested(std::string_view prefix, std::string_view path) {
          (path.size() > prefix.size() && path.starts_with(prefix) && path[prefix.size()] == '.');
 }
 
-struct ParsedLayer {
-  TomlValue document{toml::ordered_table{}};
-  Value value{Value::Object{}};
-};
 } // namespace
 
 std::string Diagnostic::format() const {
@@ -699,25 +509,6 @@ std::string Diagnostic::format() const {
   }
   result += message;
   return result;
-}
-
-bool parseToml(std::string_view text, Value &into, Diagnostic &error) {
-  TomlValue document;
-  return parseTomlDocument(text, document, into, error);
-}
-
-bool formatToml(const Value &value, std::string &into, Diagnostic &error) {
-  if (!value.isObject()) {
-    error = {"", "a settings document must be an object"};
-    return false;
-  }
-  try {
-    into = toml::format(toToml(value));
-    return true;
-  } catch (const std::exception &thrown) {
-    error = {"", std::string("the value could not be serialized as TOML: ") + thrown.what()};
-    return false;
-  }
 }
 
 Schema::Schema() : document_(Value::Object{}) {}
@@ -913,7 +704,6 @@ struct Store::Impl {
   Value user{Value::Object{}};
   Value runtime{Value::Object{}};
   Value effective{Value::Object{}};
-  TomlValue userDocument{toml::ordered_table{}};
   bool loaded = false;
 
   struct Observer {
@@ -945,16 +735,16 @@ bool Store::load(const SettingsPaths &paths, Diagnostic &error) {
     return false;
   }
 
-  ParsedLayer systemLayer, userLayer;
-  if (!parseTomlDocument(systemText, systemLayer.document, systemLayer.value, error)) {
+  Value systemLayer, userLayer;
+  if (!parseLayer(systemText, systemLayer, error)) {
     error.source = paths.system;
     return false;
   }
-  if (!parseTomlDocument(userText, userLayer.document, userLayer.value, error)) {
+  if (!parseLayer(userText, userLayer, error)) {
     error.source = paths.user;
     return false;
   }
-  auto candidate = merge(merge(systemLayer.value, userLayer.value), impl_->runtime);
+  auto candidate = merge(merge(systemLayer, userLayer), impl_->runtime);
   Value resolved;
   if (!validateEffective(impl_->schema, std::move(candidate), resolved, error)) {
     return false;
@@ -962,9 +752,8 @@ bool Store::load(const SettingsPaths &paths, Diagnostic &error) {
 
   auto before = impl_->effective;
   impl_->paths = paths;
-  impl_->system = std::move(systemLayer.value);
-  impl_->user = std::move(userLayer.value);
-  impl_->userDocument = std::move(userLayer.document);
+  impl_->system = std::move(systemLayer);
+  impl_->user = std::move(userLayer);
   impl_->effective = std::move(resolved);
   impl_->loaded = true;
 
@@ -986,24 +775,23 @@ bool Store::loadText(std::string_view systemText, std::string_view userText, Dia
     error = {"", "cannot load settings with an invalid schema"};
     return false;
   }
-  ParsedLayer systemLayer, userLayer;
-  if (!parseTomlDocument(systemText, systemLayer.document, systemLayer.value, error)) {
+  Value systemLayer, userLayer;
+  if (!parseLayer(systemText, systemLayer, error)) {
     error.source = "system settings";
     return false;
   }
-  if (!parseTomlDocument(userText, userLayer.document, userLayer.value, error)) {
+  if (!parseLayer(userText, userLayer, error)) {
     error.source = "user settings";
     return false;
   }
-  auto candidate = merge(merge(systemLayer.value, userLayer.value), impl_->runtime);
+  auto candidate = merge(merge(systemLayer, userLayer), impl_->runtime);
   Value resolved;
   if (!validateEffective(impl_->schema, std::move(candidate), resolved, error)) {
     return false;
   }
   auto before = impl_->effective;
-  impl_->system = std::move(systemLayer.value);
-  impl_->user = std::move(userLayer.value);
-  impl_->userDocument = std::move(userLayer.document);
+  impl_->system = std::move(systemLayer);
+  impl_->user = std::move(userLayer);
   impl_->effective = std::move(resolved);
   impl_->loaded = true;
   std::vector<std::tuple<std::string, const Value *, const Value *>> changes;
@@ -1033,10 +821,7 @@ bool Store::save(Diagnostic &error) const {
     return false;
   }
   std::string text;
-  try {
-    text = toml::format(impl_->userDocument);
-  } catch (const std::exception &thrown) {
-    error = {"", std::string("the user settings could not be serialized: ") + thrown.what()};
+  if (!formatJson(impl_->user, text, error)) {
     return false;
   }
   return writeTextFile(impl_->paths.user, text, error);
@@ -1053,10 +838,8 @@ bool Store::setMany(const std::vector<SettingUpdate> &updates, Diagnostic &error
     return false;
   }
   Value nextUser = impl_->user;
-  TomlValue nextDocument = impl_->userDocument;
   for (const auto &update : updates) {
-    if (!nextUser.setPath(update.path, update.value) ||
-        !setTomlPath(nextDocument, update.path, update.value)) {
+    if (!nextUser.setPath(update.path, update.value)) {
       error = {update.path, "cannot set a child of a non-object value"};
       return false;
     }
@@ -1068,7 +851,6 @@ bool Store::setMany(const std::vector<SettingUpdate> &updates, Diagnostic &error
   }
   auto before = impl_->effective;
   impl_->user = std::move(nextUser);
-  impl_->userDocument = std::move(nextDocument);
   impl_->effective = std::move(resolved);
 
   std::vector<std::tuple<std::string, const Value *, const Value *>> changes;
@@ -1128,10 +910,19 @@ bool Store::reset(std::string_view path, Diagnostic &error) {
     error = {std::string(path), "is read only"};
     return false;
   }
+  // Objects the erased member leaves empty go with it, so the file keeps no `{}` that sets nothing.
   Value nextUser = impl_->user;
-  TomlValue nextDocument = impl_->userDocument;
-  nextUser.erasePath(path);
-  eraseTomlPath(nextDocument, path);
+  for (auto erased = path; nextUser.erasePath(erased);) {
+    const auto separator = erased.rfind('.');
+    if (separator == std::string_view::npos) {
+      break;
+    }
+    erased = erased.substr(0, separator);
+    const auto *parent = nextUser.atPath(erased);
+    if (!parent || !parent->isObject() || !parent->asObject().empty()) {
+      break;
+    }
+  }
   auto candidate = merge(merge(impl_->system, nextUser), impl_->runtime);
   Value resolved;
   if (!validateEffective(impl_->schema, std::move(candidate), resolved, error)) {
@@ -1139,7 +930,6 @@ bool Store::reset(std::string_view path, Diagnostic &error) {
   }
   auto before = impl_->effective;
   impl_->user = std::move(nextUser);
-  impl_->userDocument = std::move(nextDocument);
   impl_->effective = std::move(resolved);
   std::vector<std::tuple<std::string, const Value *, const Value *>> changes;
   collectChanges(&before, &impl_->effective, {}, changes);

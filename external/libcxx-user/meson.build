@@ -58,8 +58,7 @@ libcxx_user_config.set('_LIBCPP_LIBC_LLVM_LIBC', 0)
 
 # On. This switch is misleadingly named: besides <filesystem> it gates the whole
 # body of <fstream>, so with it off a program has no std::ifstream or
-# std::ofstream either, which is why library/settings/settings.cpp used to
-# redefine it around its toml11 include.
+# std::ofstream either.
 #
 # What stands behind it is library/base/mlibc/sysdeps.cpp over the file
 # operations table in user-include/base/files.h, which reaches VFS. Measured

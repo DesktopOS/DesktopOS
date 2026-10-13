@@ -17,7 +17,7 @@ syntax and command-line options. For example:
 
 ```sh
 toybox printf '%s\n' '{"items":[1,2,3]}' | jq '.items | add'
-jq -r '.level' /Desktop/Settings/System/Log.json
+jq -r '.properties.level.default' /Desktop/Settings/System/Log.schema.json
 jq -n --arg name DesktopOS '{name: $name}'
 ```
 

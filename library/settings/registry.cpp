@@ -12,8 +12,8 @@
 namespace desktop::settings {
 namespace {
 
-constexpr std::string_view kSchemaExtension = ".json";
-constexpr std::string_view kSettingsExtension = ".toml";
+constexpr std::string_view kSchemaExtension = ".schema.json";
+constexpr std::string_view kSettingsExtension = ".json";
 
 bool alphanumeric(char character) {
   return (character >= 'a' && character <= 'z') || (character >= 'A' && character <= 'Z') ||
@@ -79,8 +79,9 @@ bool isDirectory(const std::string &path) {
 }
 
 // Every schema file below a directory, as extensionless paths relative to the system root, sorted
-// so domain order does not depend on the filesystem. The .toml files beside them hold values, not
-// declarations, so only .json files name domains. False only if the directory cannot be opened.
+// so domain order does not depend on the filesystem. The plain .json files beside them hold values,
+// not declarations, so only .schema.json files name domains. False only if the directory cannot be
+// opened.
 bool collectSchemas(const std::string &directory, const std::string &prefix,
                     std::vector<std::string> &into) {
   DIR *handle = ::opendir(directory.c_str());

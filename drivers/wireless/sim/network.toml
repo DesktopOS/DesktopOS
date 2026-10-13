@@ -1,5 +1,0 @@
-# system.network in test images: the network service leaves the simulated access points' uplink
-# alone, so WirelessSim can bridge to it. The address is the one tools/run.py gives that device.
-# See drivers/wireless.md, Testing under QEMU.
-[interfaces."52:54:00:12:34:57"]
-enabled = false

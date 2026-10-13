@@ -444,9 +444,9 @@ std::string scratchRoot() {
 
 void removeTree(const std::string &root) {
   for (const char *leaf :
-       {"/System/System/Display.json", "/System/System/Boot.json", "/System/Apps/Example.json",
-        "/System/Apps/Sliders.json", "/User/Apps/Sliders.toml", "/User/System/Display.toml",
-        "/User/Apps/Example.toml"}) {
+       {"/System/System/Display.schema.json", "/System/System/Boot.schema.json",
+        "/System/Apps/Example.schema.json", "/System/Apps/Sliders.schema.json",
+        "/User/Apps/Sliders.json", "/User/System/Display.json", "/User/Apps/Example.json"}) {
     ::unlink((root + leaf).c_str());
   }
   for (const char *leaf :
@@ -458,9 +458,9 @@ void removeTree(const std::string &root) {
 // The registry the form tests are built on. Returned by pointer because the form holds schema nodes
 // that belong to it, so it has to outlive every tree built from it.
 std::unique_ptr<Registry> scratchRegistry(const std::string &root) {
-  const bool seeded = writeTree(root + "/System/System/Display.json", kDisplaySchema) &&
-                      writeTree(root + "/System/Apps/Example.json", kExampleSchema) &&
-                      writeTree(root + "/System/System/Boot.json", kBootSchema);
+  const bool seeded = writeTree(root + "/System/System/Display.schema.json", kDisplaySchema) &&
+                      writeTree(root + "/System/Apps/Example.schema.json", kExampleSchema) &&
+                      writeTree(root + "/System/System/Boot.schema.json", kBootSchema);
   check(seeded, "the form test schema tree was written");
   auto registry = std::make_unique<Registry>(Roots{root + "/System", root + "/User"});
   std::vector<Diagnostic> diagnostics;
@@ -547,7 +547,7 @@ void horizontalSliders() {
 void sliderForm() {
   const auto root = scratchRoot();
   auto registry = scratchRegistry(root);
-  check(writeTree(root + "/System/Apps/Sliders.json", R"json({
+  check(writeTree(root + "/System/Apps/Sliders.schema.json", R"json({
     "type": "object", "properties": {
       "speed": {"type": "number", "minimum": 0.25, "maximum": 4, "default": 1.037,
                 "x-ui-control": "slider", "x-ui-step": 0.05},
@@ -1127,9 +1127,9 @@ void appearance() {
 
   Store edited(schema);
   check(edited.loadText("",
-                        "[colors]\nface = \"#102030\"\n[fonts.ui]\nsize = 14\n"
-                        "[fonts.monospace]\nsize = 16\n"
-                        "[wallpaper]\nimage = \"/User/Home/Beach.jpg\"\nplacement = \"tile\"\n",
+                        R"({"colors": {"face": "#102030"},
+                            "fonts": {"ui": {"size": 14}, "monospace": {"size": 16}},
+                            "wallpaper": {"image": "/User/Home/Beach.jpg", "placement": "tile"}})",
                         error),
         "a user appearance loads");
   auto look = ui::Appearance::from(edited);

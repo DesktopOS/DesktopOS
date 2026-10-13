@@ -19,15 +19,16 @@ struct Export Roots {
 // A settings domain: a schema and the files that override it.
 //
 // A domain's name is the dotted prefix of its keys and also its path in each tree. "system.display"
-// is /Desktop/Settings/System/Display.json, optionally /Desktop/Settings/System/Display.toml, and
-// /User/Settings/System/Display.toml, and owns "system.display.scale".
+// is /Desktop/Settings/System/Display.schema.json, optionally
+// /Desktop/Settings/System/Display.json, and /User/Settings/System/Display.json, and owns
+// "system.display.scale".
 //
 // The schema is the system layer: it sits in the system tree, and its defaults are what the system
-// ships. The TOML beside it is for installations that differ and is normally absent. A .toml with
-// no .json declares no domain and is not read.
+// ships. The values file beside it is for installations that differ and is normally absent. A
+// values file with no schema beside it declares no domain and is not read.
 //
-// A domain's files only hold the keys below its name. System/Display.toml says `scale = 2.0`, not
-// `[system.display]`, since the name is the file's path.
+// A domain's files only hold the keys below its name. System/Display.json says
+// `{"scale": 2.0}`, not `{"system": {"display": ...}}`, since the name is the file's path.
 namespace domain {
 
 // The relative path for a name, capitalizing each dotted component: "system.display" is
@@ -39,8 +40,8 @@ Export std::string pathFor(std::string_view name);
 // if a component does not map to a name.
 Export std::string nameFor(std::string_view path);
 
-// Where a name resolves under the given roots: the JSON schema in the system tree, and the TOML
-// pair a Store loads.
+// Where a name resolves under the given roots: the schema in the system tree, and the pair of
+// values files a Store loads.
 Export std::string schemaFile(const Roots &roots, std::string_view name);
 Export SettingsPaths filesFor(const Roots &roots, std::string_view name);
 

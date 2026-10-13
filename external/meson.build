@@ -150,22 +150,6 @@ libcxx_config_include = meson.current_build_dir()
 subdir('libcxx-user')
 
 #############################################################
-# toml11
-#
-# User settings use toml11's ordered representation. It is header-only in this
-# build, so the settings library owns the adapter rather than exporting TOML
-# implementation details through its public API.
-#############################################################
-
-toml11 = meson.current_source_dir() / 'toml11'
-if not fs.exists(toml11 / 'include' / 'toml.hpp')
-  error(
-    'The toml11 submodule is empty.\n' + 'Populate it with: git submodule update --init external/toml11',
-  )
-endif
-toml_include = ['-isystem' + toml11 / 'include']
-
-#############################################################
 # Source lists
 #
 # The subset of libc++ both configurations share. The omitted translation units

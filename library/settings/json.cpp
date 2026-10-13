@@ -1,9 +1,12 @@
 #include <settings/json.h>
 
-#include <boost/json/parse.hpp>
+#include <algorithm>
+#include <boost/json/parser.hpp>
 #include <boost/json/serialize.hpp>
 #include <boost/json/src.hpp>
 #include <boost/json/value.hpp>
+#include <charconv>
+#include <cmath>
 #include <cstdint>
 #include <exception>
 #include <limits>
@@ -74,40 +77,35 @@ bool fromJson(const boost::json::value &source, Value &into, Diagnostic &error,
   return false;
 }
 
-boost::json::value toJson(const Value &value) {
-  if (value.isBoolean()) {
-    return value.asBoolean();
-  }
-  if (value.isInteger()) {
-    return value.asInteger();
-  }
-  if (value.type() == Value::Type::kNumber) {
-    return value.asNumber();
-  }
-  if (value.isString()) {
-    return boost::json::string(value.asString());
-  }
-  if (value.isArray()) {
-    boost::json::array array;
-    for (const auto &element : value.asArray()) {
-      array.push_back(toJson(element));
+// The line and column of a byte offset, both counted from one.
+void locate(std::string_view text, size_t offset, Diagnostic &error) {
+  error.line = 1;
+  error.column = 1;
+  for (size_t index = 0; index < offset && index < text.size(); ++index) {
+    if (text[index] == '\n') {
+      ++error.line;
+      error.column = 1;
+    } else {
+      ++error.column;
     }
-    return array;
   }
-
-  boost::json::object object;
-  for (const auto &entry : value.asObject()) {
-    object.emplace(entry.first, toJson(entry.second));
-  }
-  return object;
 }
-} // namespace
 
-bool parseJson(std::string_view text, Value &into, Diagnostic &error) {
+bool parse(std::string_view text, Value &into, Diagnostic &error, bool comments) {
+  boost::json::parse_options options;
+  options.allow_comments = comments;
+  options.allow_trailing_commas = comments;
+  boost::json::parser parser({}, options);
+  boost::system::error_code failure;
   try {
-    auto parsed = boost::json::parse(boost::json::string_view(text.data(), text.size()));
+    const auto consumed = parser.write(text.data(), text.size(), failure);
+    if (failure) {
+      error = {"", "the document is not valid JSON: " + failure.message()};
+      locate(text, consumed, error);
+      return false;
+    }
     Value converted;
-    if (!fromJson(parsed, converted, error, {})) {
+    if (!fromJson(parser.release(), converted, error, {})) {
       return false;
     }
     into = std::move(converted);
@@ -118,14 +116,119 @@ bool parseJson(std::string_view text, Value &into, Diagnostic &error) {
   }
 }
 
-bool formatJson(const Value &value, std::string &into, Diagnostic &error, bool pretty) {
-  (void)pretty;
-  try {
-    into = boost::json::serialize(toJson(value));
-    return true;
-  } catch (const std::exception &thrown) {
-    error = {"", std::string("the value could not be serialized as JSON: ") + thrown.what()};
+// The shortest text that reads back as the same double, always with a fraction or exponent so that
+// it reads back as a number rather than an integer: 2.0, not 2 or Boost's 2E0.
+bool appendNumber(double value, std::string &into) {
+  if (!std::isfinite(value)) {
     return false;
   }
+  char buffer[32];
+  const auto result = std::to_chars(buffer, buffer + sizeof(buffer), value);
+  const std::string_view text(buffer, static_cast<size_t>(result.ptr - buffer));
+  into.append(text);
+  if (text.find_first_of(".e") == std::string_view::npos) {
+    into.append(".0");
+  }
+  return true;
+}
+
+bool scalar(const Value &value) { return !value.isObject() && !value.isArray(); }
+
+void newline(std::string &into, size_t depth) {
+  into.push_back('\n');
+  into.append(depth * 2, ' ');
+}
+
+// Pretty output expands objects one member to a line and keeps an array of scalars on one line,
+// which is how a person would write a settings file.
+bool append(const Value &value, std::string &into, bool pretty, size_t depth, Diagnostic &error,
+            std::string_view path) {
+  switch (value.type()) {
+  case Value::Type::kBoolean:
+    into.append(value.asBoolean() ? "true" : "false");
+    return true;
+  case Value::Type::kInteger:
+    into.append(std::to_string(value.asInteger()));
+    return true;
+  case Value::Type::kNumber:
+    if (!appendNumber(value.asNumber(), into)) {
+      error = {std::string(path), "non-finite numbers cannot be written as JSON"};
+      return false;
+    }
+    return true;
+  case Value::Type::kString:
+    into.append(boost::json::serialize(boost::json::string_view(value.asString())));
+    return true;
+  case Value::Type::kArray: {
+    const auto &array = value.asArray();
+    const bool expand =
+        pretty && !std::all_of(array.begin(), array.end(),
+                               [](const Value &element) { return scalar(element); });
+    into.push_back('[');
+    for (size_t index = 0; index < array.size(); ++index) {
+      if (index != 0) {
+        into.append(pretty && !expand ? ", " : ",");
+      }
+      if (expand) {
+        newline(into, depth + 1);
+      }
+      if (!append(array[index], into, pretty, depth + 1, error,
+                  std::string(path) + "[" + std::to_string(index) + "]")) {
+        return false;
+      }
+    }
+    if (expand) {
+      newline(into, depth);
+    }
+    into.push_back(']');
+    return true;
+  }
+  case Value::Type::kObject: {
+    const auto &object = value.asObject();
+    into.push_back('{');
+    for (size_t index = 0; index < object.size(); ++index) {
+      const auto &[key, member] = object[index];
+      if (index != 0) {
+        into.push_back(',');
+      }
+      if (pretty) {
+        newline(into, depth + 1);
+      }
+      into.append(boost::json::serialize(boost::json::string_view(key)));
+      into.append(pretty ? ": " : ":");
+      if (!append(member, into, pretty, depth + 1, error,
+                  path.empty() ? key : std::string(path) + "." + key)) {
+        return false;
+      }
+    }
+    if (pretty && !object.empty()) {
+      newline(into, depth);
+    }
+    into.push_back('}');
+    return true;
+  }
+  }
+  return false;
+}
+} // namespace
+
+bool parseJson(std::string_view text, Value &into, Diagnostic &error) {
+  return parse(text, into, error, false);
+}
+
+bool parseJsonWithComments(std::string_view text, Value &into, Diagnostic &error) {
+  return parse(text, into, error, true);
+}
+
+bool formatJson(const Value &value, std::string &into, Diagnostic &error, bool pretty) {
+  std::string text;
+  if (!append(value, text, pretty, 0, error, {})) {
+    return false;
+  }
+  if (pretty) {
+    text.push_back('\n');
+  }
+  into = std::move(text);
+  return true;
 }
 } // namespace desktop::settings

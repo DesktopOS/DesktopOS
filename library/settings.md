@@ -3,14 +3,15 @@
 The settings library keeps configuration semantics separate from its file formats. Public callers
 use [`Value`](../user-include/settings/value.h), [`Schema`](../user-include/settings/schema.h),
 [`Store`](../user-include/settings/store.h) and
-[`Registry`](../user-include/settings/registry.h); TOML and JSON are adapters around that model.
+[`Registry`](../user-include/settings/registry.h); [JSON](../user-include/settings/json.h) is the
+one serialization of that model, for schemas and settings files alike.
 
 ## Value model
 
 The model contains ordered objects, arrays, strings, signed integers, floating-point numbers and
 booleans. It has no null value. A missing object member means unset, automatic, inherited or use
-the next-precedence layer. TOML dates and times are rejected; a schema can describe a date-time as
-a string with a JSON Schema `format` annotation.
+the next-precedence layer, so JSON `null` is refused. A schema can describe a date-time as a string
+with a JSON Schema `format` annotation.
 
 `Schema` accepts the JSON Schema shape used by settings files. The validator currently implements
 types, properties, required members, additional properties, array items, enum and const values,
@@ -27,23 +28,39 @@ name is the dotted prefix every key in it carries, and is also its location with
 
 | | |
 |---|---|
-| schema | `/Desktop/Settings/System/Display.json` |
-| system overrides | `/Desktop/Settings/System/Display.toml`, normally absent |
-| user layer | `/User/Settings/System/Display.toml` |
+| schema | `/Desktop/Settings/System/Display.schema.json` |
+| system overrides | `/Desktop/Settings/System/Display.json`, normally absent |
+| user layer | `/User/Settings/System/Display.json` |
 | keys | `system.display.scale` |
 
 **The schema is the system layer.** It sits in the system tree beside the values that would
-override it, and the defaults it declares are what the system ships, so a TOML beside it is only for
-an install that wants to differ from them. A `.toml` with no `.json` next to it declares no domain
-and is not read.
+override it, and the defaults it declares are what the system ships, so a values file beside it is
+only for an install that wants to differ from them. A values file with no `.schema.json` next to it
+declares no domain and is not read.
 
 The mapping between a name and a path capitalizes the first letter of each dotted component, and is
 reversible: `domain::pathFor("system.display")` is `System/Display` and `domain::nameFor` is its
 inverse. A component that is not alphanumeric, or that begins with a digit, is not a domain name.
 
 Names begin with `system` for settings the system owns and `apps.<app>` for settings that belong to
-one application. A domain's files hold only the keys below its name: `System/Display.toml` says
-`scale = 2.0`, not `[system.display]`, because the name is already the path the file was found at.
+one application. A domain's files hold only the keys below its name: `System/Display.json` says
+`{"scale": 2.0}`, not `{"system": {"display": {"scale": 2.0}}}`, because the name is already the
+path the file was found at.
+
+## Settings files
+
+A settings file is a JSON object. Unlike a schema, it may also hold `//` and `/* */` comments and
+trailing commas, so a person editing one can say why a value is there:
+
+```
+// The panel is a 14-inch 1080p screen.
+{
+  "scale": 1.5,
+}
+```
+
+A file holding only white space sets nothing, as an absent one does. A parse error names the file,
+line and column.
 
 A schema lives in the source tree beside whatever owns the settings it describes --
 `services/compositor/display.json` -- and the `settings_schemas` map in `meson.build` gives it its
@@ -74,7 +91,7 @@ Their templates are `services/loader/boot.json.in` and `services/logger/log.json
 `trace_categories` option, and a log level of info in a test build or warning in the product.
 
 Because those readers see only the defaults, both schemas carry `"readOnly": true`. A `readOnly`
-node applies to everything below it. `Store` refuses any layer -- system TOML, user TOML or runtime
+node applies to everything below it. `Store` refuses any layer -- system file, user file or runtime
 override -- that sets a read-only key, so `set` and `reset` fail with "is read only", and a file
 that sets one is reported and the domain kept at its defaults. The GUI shows read-only keys as
 labels and `Settings describe` prints `Read only`. `archived::defaults` refuses a schema that is not
@@ -88,7 +105,7 @@ The boot command line's `log=` and `trace=` still override these values for one 
 `Store` resolves layers in this order:
 
 ```
-schema defaults -> system TOML -> user TOML -> runtime overrides
+schema defaults -> system file -> user file -> runtime overrides
 ```
 
 An absent member falls through to the next layer. Schema defaults are applied after merging, so a
@@ -97,9 +114,11 @@ its own default, such as `{}`, then takes its members' defaults too. A failed pa
 validation leaves the active value tree and its notifications unchanged. `setMany` validates the
 complete candidate before changing anything, so a multi-field update is atomic in memory.
 
-The user layer is kept as toml11's `ordered_value`. Saving updates the selected values while
-retaining ordering and comments that toml11 associates with the document; it does not promise
-byte-for-byte formatting. Writes create the directories the user tree needs, go to a same-directory
+Saving writes the whole user layer back as JSON, two-space indented with one member to a line, in
+the order the file and later `set` calls gave the members. A `reset` that leaves an object empty
+removes the object too. **Comments do not survive a save**: a file a person annotated keeps its
+values but loses its comments the first time `Settings set`, the Settings window or a program
+changes it. The system file is on the sealed `/Desktop` and is never rewritten. Writes create the directories the user tree needs, go to a same-directory
 temporary file, flush and sync that file, then rename it over the user file. The rename replaces the
 file in one request, so a reader never finds it missing; see
 [files.md](../services/files.md#watching-directories).
@@ -122,7 +141,7 @@ display->subscribe("scale", [](std::string_view, const Value *, const Value *aft
 Watcher watcher(executor, *display, {}, "system.display");
 ```
 
-Only the user file is followed. The schema and the system TOML are on the sealed `/Desktop`, so on a
+Only the user file is followed. The schema and the system file are on the sealed `/Desktop`, so on a
 running system `/User/Settings` is the only place a domain's values change. The file is followed from
 before it exists, through a `/User/Settings` that has no directory for the domain yet and a `/User`
 whose volume has not attached or was removed. A file appearing overrides the system values, a file removed falls
@@ -171,8 +190,10 @@ The GUI is generated from the schemas rather than written out: a schema property
 put a control in the window. [apps/settings/README.md](../apps/settings/README.md) says which schema
 shape produces which control, and which `x-ui-` annotations it reads.
 
-## Machine-oriented JSON
+## Other JSON
 
-Service manifests remain JSON under `/Desktop/Manifests`. Their parsers do not use TOML, and the
-common settings value model deliberately remains available for JSON-oriented schema consumers
-without making TOML part of a manifest's interface.
+Manifests are JSON too, under `/Desktop/Manifests` and as a bundle's `Manifest.json`, but are read
+by the Loader's parser ([services/loader/manifest.cpp](../services/loader/manifest.cpp)) rather
+than through this library. Files a program keeps that are not settings, such
+as `Workspaces.json`, use [`parseJson` and `formatJson`](../user-include/settings/json.h) for the
+same value model without a schema.

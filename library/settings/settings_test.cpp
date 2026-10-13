@@ -1,7 +1,6 @@
 #include <settings/json.h>
 #include <settings/registry.h>
 #include <settings/store.h>
-#include <settings/toml.h>
 
 #include <algorithm>
 #include <cerrno>
@@ -167,9 +166,9 @@ void registryTests() {
   const std::string root(base);
   const Roots roots{root + "/System", root + "/User"};
 
-  // Two domains, plus a .toml beside a schema: the schema declares the domain and its defaults, and
-  // the TOML beside it overrides some of them for this install.
-  check(writeTree(roots.system + "/System/Display.json",
+  // Two domains, plus a values file beside a schema: the schema declares the domain and its
+  // defaults, and the file beside it overrides some of them for this install.
+  check(writeTree(roots.system + "/System/Display.schema.json",
                   R"json({"type":"object","properties":{
                     "scale":{"type":"number","minimum":0.5,"maximum":4.0,"default":2.0},
                     "color":{"type":"object","properties":{
@@ -177,14 +176,14 @@ void registryTests() {
                     "night":{"type":"object","default":{},"properties":{
                       "hours":{"type":"integer","default":8}}}}})json"),
         "could not seed the display schema");
-  check(writeTree(roots.system + "/Apps/Example.json",
+  check(writeTree(roots.system + "/Apps/Example.schema.json",
                   R"json({"type":"object","properties":{
                     "enabled":{"type":"boolean","default":true}}})json"),
         "could not seed the app schema");
-  check(writeTree(roots.system + "/System/Display.toml", "scale = 1.5\n"),
+  check(writeTree(roots.system + "/System/Display.json", "{\"scale\": 1.5}\n"),
         "could not seed the system layer");
-  // A TOML with no schema beside it declares nothing and must not become a domain.
-  check(writeTree(roots.system + "/System/Orphan.toml", "value = 1\n"),
+  // A values file with no schema beside it declares nothing and must not become a domain.
+  check(writeTree(roots.system + "/System/Orphan.json", "{\"value\": 1}\n"),
         "could not seed an orphan settings file");
 
   Registry registry(roots);
@@ -193,7 +192,7 @@ void registryTests() {
   check(diagnostics.empty(), "a well-formed schema tree reported diagnostics");
   check(registry.domains().size() == 2 && registry.domains()[0] == "apps.example" &&
             registry.domains()[1] == "system.display",
-        "domains were not discovered in tree order, or a schemaless TOML became one");
+        "domains were not discovered in tree order, or a schemaless file became one");
 
   // The system layer overrides the schema default, and a key the system layer does not set falls
   // back to the default.
@@ -233,7 +232,7 @@ void registryTests() {
         "a key was not described by its schema");
 
   // A read-only domain uses its defaults, and neither a write nor a file overrides them.
-  check(writeTree(roots.system + "/System/Boot.json",
+  check(writeTree(roots.system + "/System/Boot.schema.json",
                   R"json({"type":"object","readOnly":true,"properties":{
                     "initialProgram":{"type":"string","default":"/Apps/Shell"}}})json"),
         "could not seed the read-only schema");
@@ -250,7 +249,7 @@ void registryTests() {
   check(fixed.domain("system.boot")->schema().readOnly("initialProgram") &&
             !fixed.domain("system.display")->schema().readOnly("scale"),
         "readOnly was not inherited from the schema root");
-  check(writeTree(roots.user + "/System/Boot.toml", "initialProgram = \"/Apps/Other\"\n"),
+  check(writeTree(roots.user + "/System/Boot.json", "{\"initialProgram\": \"/Apps/Other\"}\n"),
         "could not seed a read-only override");
   Registry overridden(roots);
   diagnostics.clear();
@@ -259,9 +258,9 @@ void registryTests() {
         "a file overriding a read-only key was not refused and reported");
 
   for (const char *leaf :
-       {"/System/System/Display.json", "/System/System/Display.toml", "/System/System/Orphan.toml",
-        "/System/System/Boot.json", "/User/System/Boot.toml", "/System/Apps/Example.json",
-        "/User/System/Display.toml"}) {
+       {"/System/System/Display.schema.json", "/System/System/Display.json",
+        "/System/System/Orphan.json", "/System/System/Boot.schema.json", "/User/System/Boot.json",
+        "/System/Apps/Example.schema.json", "/User/System/Display.json"}) {
     ::unlink((root + leaf).c_str());
   }
   for (const char *leaf :
@@ -283,15 +282,18 @@ int main(int argc, char **argv) {
   check(schema.valid(), "parsed schema is not valid");
 
   Value parsed;
-  check(desktop::settings::parseToml("[display]\nscale = 1.5\nrotation = 90\n", parsed, error),
-        "TOML was refused");
-  check(parsed.atPath("display.scale") && parsed.atPath("display.scale")->asNumber() == 1.5,
-        "TOML value was not converted");
-  check(!desktop::settings::parseToml("when = 2026-09-18T12:00:00Z\n", parsed, error),
-        "TOML date-time entered the settings model");
+  check(desktop::settings::parseJsonWithComments(
+            "// why\n{\"display\": {/* the panel */ \"scale\": 1.5, \"rotation\": 90,},}\n", parsed,
+            error),
+        "commented JSON with trailing commas was refused");
+  check(parsed.atPath("display.scale") && parsed.atPath("display.scale")->asNumber() == 1.5 &&
+            parsed.atPath("display.rotation")->isInteger(),
+        "commented JSON was not converted");
+  check(!desktop::settings::parseJson("{\"a\": 1} // why", parsed, error),
+        "plain JSON accepted a comment");
 
   Store store(schema);
-  check(store.loadText("[display]\nscale = 2.0\n", "[display]\nscale = 1.5\n", error),
+  check(store.loadText(R"({"display": {"scale": 2.0}})", R"({"display": {"scale": 1.5}})", error),
         "layered settings were refused");
   check(store.get("display.scale") && store.get("display.scale")->asNumber() == 1.5,
         "user settings did not override system settings");
@@ -300,12 +302,15 @@ int main(int argc, char **argv) {
   check(store.get("display.color.profile") &&
             store.get("display.color.profile")->asString() == "sRGB",
         "nested schema default was not applied");
-  check(!store.loadText("[display]\nscale = [\n", "", error),
-        "invalid TOML was accepted during reload");
-  check(error.source == "system settings" && error.line != 0,
-        "TOML diagnostics did not identify their source location");
+  check(!store.loadText("{\n  \"display\": {\n    \"scale\": [\n", "", error),
+        "invalid JSON was accepted during reload");
+  check(error.source == "system settings" && error.line == 4,
+        "JSON diagnostics did not identify their source location");
   check(store.get("display.scale")->asNumber() == 1.5,
         "invalid reload replaced the active configuration");
+  check(!store.loadText("[1, 2]", "", error), "a settings file that is not an object was accepted");
+  Store blank(schema);
+  check(blank.loadText(" \n", "", error), "a settings file of white space was refused");
 
   size_t notifications = 0;
   store.subscribe("display.*",
@@ -325,21 +330,26 @@ int main(int argc, char **argv) {
         "reset incorrectly removed a runtime override");
 
   char path[128];
-  std::snprintf(path, sizeof(path), "/tmp/desktopos-settings-test-%ld.toml",
+  std::snprintf(path, sizeof(path), "/tmp/desktopos-settings-test-%ld.json",
                 static_cast<long>(::getpid()));
-  check(writeSeed(path, "[display]\n# keep this rationale\nscale = 1.5\n"),
+  check(writeSeed(path, "{\n  // keep this rationale\n  \"display\": {\"scale\": 1.5}\n}\n"),
         "could not seed settings file");
   Store fileStore(schema);
-  check(fileStore.load({"", path}, error), "settings file was refused");
+  check(fileStore.load({"", path}, error), "a commented settings file was refused");
   check(fileStore.set("display.scale", Value(1.25), error), "file setting was refused");
+  check(fileStore.set("display.color.profile", Value("P3"), error), "a nested setting was refused");
   check(fileStore.save(error), "settings file was not saved atomically");
-  check(readAll(path).find("keep this rationale") != std::string::npos,
-        "user comment was discarded during save");
-  check(writeSeed(path, "[display]\nscale = 2.0\n"), "could not edit settings externally");
+  check(readAll(path) == "{\n  \"display\": {\n    \"scale\": 1.25,\n    \"color\": {\n      "
+                         "\"profile\": \"P3\"\n    }\n  }\n}\n",
+        "a saved settings file was not the pretty JSON expected");
+  check(fileStore.reset("display.color.profile", error) && fileStore.save(error) &&
+            readAll(path) == "{\n  \"display\": {\n    \"scale\": 1.25\n  }\n}\n",
+        "reset left an object that sets nothing");
+  check(writeSeed(path, R"({"display": {"scale": 2.0}})"), "could not edit settings externally");
   check(fileStore.reload(error), "valid external settings edit was refused");
   check(fileStore.get("display.scale")->asNumber() == 2.0,
         "valid external settings edit was not applied");
-  check(writeSeed(path, "[display]\nscale = 3.0\n"), "could not seed invalid external edit");
+  check(writeSeed(path, R"({"display": {"scale": 3.0}})"), "could not seed invalid external edit");
   check(!fileStore.reload(error), "invalid external settings edit was accepted");
   check(fileStore.get("display.scale")->asNumber() == 2.0,
         "invalid external edit replaced the active configuration");
@@ -355,8 +365,20 @@ int main(int argc, char **argv) {
   check(desktop::settings::parseJson(R"({"enabled":true,"count":3})", json, error),
         "JSON was refused");
   std::string encoded;
-  check(desktop::settings::formatJson(json, encoded, error), "JSON was not serialized");
-  check(encoded.find("\"count\":3") != std::string::npos, "JSON output was incomplete");
+  check(desktop::settings::formatJson(json, encoded, error, false) &&
+            encoded == R"({"enabled":true,"count":3})",
+        "compact JSON output was not as expected");
+  Value numbers(Value::Object{{"scale", Value(2.0)},
+                              {"small", Value(0.1)},
+                              {"servers", Value(Value::Array{Value("a"), Value("b")})},
+                              {"empty", Value(Value::Object{})}});
+  check(desktop::settings::formatJson(numbers, encoded, error) &&
+            encoded == "{\n  \"scale\": 2.0,\n  \"small\": 0.1,\n  \"servers\": [\"a\", \"b\"],\n"
+                       "  \"empty\": {}\n}\n",
+        "pretty JSON output was not as expected");
+  check(desktop::settings::parseJson(encoded, json, error) && json == numbers &&
+            json.find("scale")->type() == Value::Type::kNumber,
+        "pretty JSON did not read back as the same values");
   check(!desktop::settings::parseJson(R"({"unset":null})", json, error),
         "JSON null entered the settings model");
 

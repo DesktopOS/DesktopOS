@@ -68,7 +68,7 @@ timer-backed preview update. Restore defaults puts the shown domain's controls b
 to what its schema declares, without writing; a control it changes counts as edited. Closing during an update cancels it and drains outstanding
 window work.
 
-The settings data model, schema validator, TOML adapter, domain layout and
+The settings data model, schema validator, JSON adapter, domain layout and
 layered store are documented in
 [library/settings.md](../../library/settings.md). The command-line interface uses
 the same domains, with fully-qualified keys: `Settings get system.display.scale`,
@@ -100,7 +100,7 @@ its timer and a frame is awaiting presentation.
 While the window is open it keeps a
 [`Watcher`](../../user-include/settings/watcher.h) for every domain, so a value
 changed by `Settings set`, by another program or by editing
-`/User/Settings/<Domain>.toml` is shown without reopening the window. See
+`/User/Settings/<Domain>.json` is shown without reopening the window. See
 [Following changes](../../library/settings.md#following-changes) for when a
 change is noticed.
 

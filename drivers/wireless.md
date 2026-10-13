@@ -515,8 +515,8 @@ access point (net80211, host AP mode)  ── bridge ──>  second virtio-net 
   a station that roams keeps its lease. `tools/run.py test`
   adds a second virtio network device for this, at `52:54:00:12:34:57` on a QEMU user
   network of its own, `10.0.3.0/24`, and names it on the boot command line as
-  `wirelesstest=`. Test images ship `/Desktop/Settings/System/Network.toml`
-  ([sim/network.toml](wireless/sim/network.toml)) disabling that device, so the
+  `wirelesstest=`. Test images ship `/Desktop/Settings/System/Network.json`
+  ([sim/network.json](wireless/sim/network.json)) disabling that device, so the
   network service leaves it alone from boot.
 
 **Testing.** The native `simulated wireless medium` Meson test

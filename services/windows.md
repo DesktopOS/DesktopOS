@@ -245,7 +245,7 @@ to the 120ths everything below it counts in. Its schema declares the default of
 The compositor follows the setting with a settings
 [`Watcher`](../library/settings.md#following-changes) and applies a new value when
 it is saved, whether by the Settings command or window or by editing
-`/User/Settings/System/Display.toml`. That includes a user file found once `/User`
+`/User/Settings/System/Display.json`. That includes a user file found once `/User`
 attaches after the compositor started. A new scale is applied to the whole output
 the way a new mode is: the logical screen changes size, and every window is laid
 out again and reconfigured with the new scale.
