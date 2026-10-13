@@ -14,10 +14,14 @@
 namespace desktop::settings {
 namespace {
 bool fromJson(const boost::json::value &source, Value &into, Diagnostic &error,
-              std::string_view path) {
+              std::string_view path, bool nulls) {
   if (source.is_null()) {
-    error = {std::string(path), "null is not a supported settings value"};
-    return false;
+    if (!nulls) {
+      error = {std::string(path), "null is not a supported settings value"};
+      return false;
+    }
+    into = Value::null();
+    return true;
   }
   if (const auto *value = source.if_bool()) {
     into = Value(*value);
@@ -49,7 +53,7 @@ bool fromJson(const boost::json::value &source, Value &into, Diagnostic &error,
     for (size_t index = 0; index < array->size(); ++index) {
       Value element;
       auto elementPath = std::string(path) + "[" + std::to_string(index) + "]";
-      if (!fromJson((*array)[index], element, error, elementPath)) {
+      if (!fromJson((*array)[index], element, error, elementPath, nulls)) {
         return false;
       }
       converted.push_back(std::move(element));
@@ -64,7 +68,7 @@ bool fromJson(const boost::json::value &source, Value &into, Diagnostic &error,
       Value element;
       auto elementPath = path.empty() ? std::string(entry.key())
                                       : std::string(path) + "." + std::string(entry.key());
-      if (!fromJson(entry.value(), element, error, elementPath)) {
+      if (!fromJson(entry.value(), element, error, elementPath, nulls)) {
         return false;
       }
       converted.emplace_back(std::string(entry.key()), std::move(element));
@@ -91,10 +95,11 @@ void locate(std::string_view text, size_t offset, Diagnostic &error) {
   }
 }
 
-bool parse(std::string_view text, Value &into, Diagnostic &error, bool comments) {
+// The settings-file dialect adds comments, trailing commas and null to plain JSON.
+bool parse(std::string_view text, Value &into, Diagnostic &error, bool settingsFile) {
   boost::json::parse_options options;
-  options.allow_comments = comments;
-  options.allow_trailing_commas = comments;
+  options.allow_comments = settingsFile;
+  options.allow_trailing_commas = settingsFile;
   boost::json::parser parser({}, options);
   boost::system::error_code failure;
   try {
@@ -105,7 +110,7 @@ bool parse(std::string_view text, Value &into, Diagnostic &error, bool comments)
       return false;
     }
     Value converted;
-    if (!fromJson(parser.release(), converted, error, {})) {
+    if (!fromJson(parser.release(), converted, error, {}, settingsFile)) {
       return false;
     }
     into = std::move(converted);
@@ -146,6 +151,9 @@ bool append(const Value &value, std::string &into, bool pretty, size_t depth, Di
   switch (value.type()) {
   case Value::Type::kBoolean:
     into.append(value.asBoolean() ? "true" : "false");
+    return true;
+  case Value::Type::kNull:
+    into.append("null");
     return true;
   case Value::Type::kInteger:
     into.append(std::to_string(value.asInteger()));
@@ -216,7 +224,7 @@ bool parseJson(std::string_view text, Value &into, Diagnostic &error) {
   return parse(text, into, error, false);
 }
 
-bool parseJsonWithComments(std::string_view text, Value &into, Diagnostic &error) {
+bool parseSettingsJson(std::string_view text, Value &into, Diagnostic &error) {
   return parse(text, into, error, true);
 }
 

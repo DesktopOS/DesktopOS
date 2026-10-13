@@ -13,7 +13,7 @@ namespace desktop::settings::text {
 
 // A value as a person reads it. Scalars are spelled the way they are written back -- a string bare
 // rather than quoted, and a number in the fewest digits that still read back as itself, so a scale
-// of two is "2" and not JSON's "2E0". Arrays and objects have no such spelling and stay JSON.
+// of two is "2" and not "2.0". Arrays and objects have no such spelling and stay JSON.
 inline std::string format(const Value &value) {
   char buffer[32];
   switch (value.type()) {

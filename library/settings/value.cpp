@@ -58,7 +58,7 @@ bool equal(const Value &left, const Value &right) noexcept {
   if (left.isBoolean()) {
     return left.asBoolean() == right.asBoolean();
   }
-  return false;
+  return left.isNull();
 }
 } // namespace
 
@@ -70,6 +70,12 @@ Value::Value(std::string value) : value_(std::move(value)) {}
 Value::Value(std::string_view value) : value_(std::string(value)) {}
 Value::Value(Array value) : value_(std::move(value)) {}
 Value::Value(Object value) : value_(std::move(value)) {}
+
+Value Value::null() {
+  Value value;
+  value.value_ = nullptr;
+  return value;
+}
 
 Value::Type Value::type() const noexcept {
   switch (value_.index()) {
@@ -85,6 +91,8 @@ Value::Type Value::type() const noexcept {
     return Type::kNumber;
   case 5:
     return Type::kBoolean;
+  case 6:
+    return Type::kNull;
   }
   return Type::kObject;
 }
@@ -97,6 +105,7 @@ bool Value::isNumber() const noexcept {
   return isInteger() || std::holds_alternative<double>(value_);
 }
 bool Value::isBoolean() const noexcept { return std::holds_alternative<bool>(value_); }
+bool Value::isNull() const noexcept { return std::holds_alternative<std::nullptr_t>(value_); }
 
 bool Value::asBoolean() const { return std::get<bool>(value_); }
 int64_t Value::asInteger() const { return std::get<int64_t>(value_); }
@@ -250,6 +259,8 @@ std::string Value::typeName(Type type) {
     return "number";
   case Type::kBoolean:
     return "boolean";
+  case Type::kNull:
+    return "null";
   }
   return "unknown";
 }

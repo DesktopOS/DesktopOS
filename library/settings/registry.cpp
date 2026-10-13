@@ -369,6 +369,16 @@ bool Registry::reset(std::string_view key, Diagnostic &error) {
   return store->reset(relative, error) && store->save(error);
 }
 
+bool Registry::remove(std::string_view key, Diagnostic &error) {
+  std::string relative;
+  auto *store = impl_->owner(key, relative);
+  if (store == nullptr) {
+    error = {std::string(key), "is not in any settings domain"};
+    return false;
+  }
+  return store->remove(relative, error) && store->save(error);
+}
+
 const Value *Registry::describe(std::string_view key) const noexcept {
   std::string relative;
   const auto *store = impl_->owner(key, relative);

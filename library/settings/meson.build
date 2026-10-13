@@ -73,8 +73,14 @@ test(
   'settings configuration',
   settings_test,
   args: files(
-    '../ui/appearance.json',
+    '../../apps/install/settings.json',
+    '../../services/audio/volume.json',
     '../../services/compositor/display.json',
+    '../../services/compositor/mouse.json',
+    '../../services/compositor/touchpad.json',
     '../../services/network/settings.json',
+    '../../services/power/settings.json',
+    '../../services/wireless/settings.json',
+    '../ui/appearance.json',
   ),
 )

@@ -90,10 +90,11 @@ public:
   const Store *owner(std::string_view key, std::string &relative) const noexcept;
   Store *owner(std::string_view key, std::string &relative) noexcept;
 
-  // Fully-qualified access. set() and reset() write the owning domain's user file.
+  // Fully-qualified access. set(), reset() and remove() write the owning domain's user file.
   const Value *get(std::string_view key) const noexcept;
   bool set(std::string_view key, Value value, Diagnostic &error);
   bool reset(std::string_view key, Diagnostic &error);
+  bool remove(std::string_view key, Diagnostic &error);
 
   // The schema node describing a fully-qualified key, or null when nothing describes it.
   const Value *describe(std::string_view key) const noexcept;

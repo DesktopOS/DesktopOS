@@ -1,10 +1,10 @@
 #include "application.h"
+#include "text.h"
 
 #include <base/process.h>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
-#include <settings/json.h>
 #include <string>
 
 namespace desktop::settings {
@@ -29,64 +29,14 @@ void usage() {
                        "       Settings get <key>\n"
                        "       Settings set <key> <value>\n"
                        "       Settings reset <key>\n"
+                       "       Settings remove <key>\n"
                        "       Settings describe <key>\n"
                        "       Settings list\n"
                        "\n"
                        "A key is a domain and a path within it, such as system.display.scale.\n");
 }
 
-// A value as a person reads it. Scalars are spelled the way they are written back: a string bare
-// rather than quoted, and a number in the shortest form that means it, so `get` of a scale of two
-// prints "2" and not JSON's "2E0". Arrays and objects have no such spelling and stay JSON.
-std::string format(const Value &value) {
-  char buffer[32];
-  switch (value.type()) {
-  case Value::Type::kString:
-    return value.asString();
-  case Value::Type::kBoolean:
-    return value.asBoolean() ? "true" : "false";
-  case Value::Type::kInteger:
-    std::snprintf(buffer, sizeof(buffer), "%lld", static_cast<long long>(value.asInteger()));
-    return buffer;
-  case Value::Type::kNumber:
-    // The fewest digits that still read back as this number, so that a value printed by `get` can
-    // be handed straight back to `set`. Six covers everything a person types; the loop is what
-    // stops a number that needs more from being printed as one it is not.
-    for (int digits = 6; digits <= 17; ++digits) {
-      std::snprintf(buffer, sizeof(buffer), "%.*g", digits, value.asNumber());
-      if (std::strtod(buffer, nullptr) == value.asNumber()) {
-        break;
-      }
-    }
-    return buffer;
-  default:
-    break;
-  }
-  std::string json;
-  Diagnostic error;
-  if (!formatJson(value, json, error, false)) {
-    std::fprintf(stderr, "error: %s\n", error.format().c_str());
-    return {};
-  }
-  return json;
-}
-
-void printValue(const Value &value) { std::printf("%s\n", format(value).c_str()); }
-
-// A command-line word as a value. JSON first, so that numbers, booleans and arrays are themselves;
-// anything else is the string it reads as, which is what makes `set ... My Desktop` work.
-bool parseCommandValue(const char *text, Value &value, Diagnostic &error) {
-  if (std::strcmp(text, "null") == 0) {
-    error = {"", "null is not a supported settings value"};
-    return false;
-  }
-  Diagnostic jsonError;
-  if (parseJson(text, value, jsonError)) {
-    return true;
-  }
-  value = Value(std::string(text));
-  return true;
-}
+void printValue(const Value &value) { std::printf("%s\n", text::format(value).c_str()); }
 
 int describe(const Registry &registry, const char *key) {
   const auto *node = registry.describe(key);
@@ -114,7 +64,7 @@ int describe(const Registry &registry, const char *key) {
       if (index != 0) {
         std::printf(", ");
       }
-      std::printf("%s", format(enumeration->asArray()[index]).c_str());
+      std::printf("%s", text::format(enumeration->asArray()[index]).c_str());
     }
     std::printf("\n");
   }
@@ -152,9 +102,15 @@ int runCommand(int argc, char **argv) {
     return 0;
   }
   if (command == "set" && argc == 4) {
+    // JSON first, so that numbers, booleans and arrays are themselves; anything else is the string
+    // it reads as, which is what makes `set ... My Desktop` work. null would be the string "null",
+    // which is never what was meant.
     Value value;
-    if (!parseCommandValue(argv[3], value, error) ||
-        !registry.set(argv[2], std::move(value), error)) {
+    if (std::strcmp(argv[3], "null") == 0) {
+      std::fprintf(stderr, "error: null is not a value; remove a map entry instead\n");
+      return 1;
+    }
+    if (!text::parse(argv[3], {}, value) || !registry.set(argv[2], std::move(value), error)) {
       std::fprintf(stderr, "error: %s\n", error.format().c_str());
       return 1;
     }
@@ -162,6 +118,13 @@ int runCommand(int argc, char **argv) {
   }
   if (command == "reset" && argc == 3) {
     if (!registry.reset(argv[2], error)) {
+      std::fprintf(stderr, "error: %s\n", error.format().c_str());
+      return 1;
+    }
+    return 0;
+  }
+  if (command == "remove" && argc == 3) {
+    if (!registry.remove(argv[2], error)) {
       std::fprintf(stderr, "error: %s\n", error.format().c_str());
       return 1;
     }

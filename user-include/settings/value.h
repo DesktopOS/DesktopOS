@@ -11,8 +11,11 @@
 
 namespace desktop::settings {
 
-// The serialization-independent value set shared by settings and manifests. There is deliberately
-// no null alternative: an absent object member represents an unset or inherited setting.
+// The serialization-independent value set shared by settings and manifests. An absent object
+// member represents an unset or inherited setting, so null is not a value a reader ever sees: it
+// appears only in a settings file's layer, where a map entry set to null removes that entry from
+// the layers below. An effective value, a schema and a manifest never hold one, and parseJson
+// refuses it. See library/settings.md, Persistence and precedence.
 class Export Value {
 public:
   enum class Type : uint8_t {
@@ -22,6 +25,7 @@ public:
     kInteger,
     kNumber,
     kBoolean,
+    kNull,
   };
 
   using Array = std::vector<Value>;
@@ -37,6 +41,7 @@ public:
   explicit Value(Object value);
 
   Value(const char *value) : Value(std::string_view(value)) {}
+  static Value null();
   Value(int value) : Value(static_cast<int64_t>(value)) {}
   Value(unsigned int value) : Value(static_cast<int64_t>(value)) {}
 
@@ -47,6 +52,7 @@ public:
   bool isInteger() const noexcept;
   bool isNumber() const noexcept;
   bool isBoolean() const noexcept;
+  bool isNull() const noexcept;
 
   bool asBoolean() const;
   int64_t asInteger() const;
@@ -77,7 +83,7 @@ public:
   }
 
 private:
-  using Storage = std::variant<Object, Array, std::string, int64_t, double, bool>;
+  using Storage = std::variant<Object, Array, std::string, int64_t, double, bool, std::nullptr_t>;
   Storage value_;
 };
 

@@ -27,6 +27,8 @@ public:
 
   bool valid() const noexcept { return valid_; }
   const Value &document() const noexcept { return document_; }
+  // The schema node describing a path: a named property's, or for a member a node does not name,
+  // its additionalProperties.
   const Value *node(std::string_view path) const noexcept;
 
   // Whether the node at a path, or any ancestor, is marked `"readOnly": true`. A read-only value is
@@ -34,14 +36,17 @@ public:
   // cannot change it.
   bool readOnly(std::string_view path) const noexcept;
 
-  // Applies schema defaults without changing explicitly supplied values.
-  void applyDefaults(Value &value) const;
+  // What the schema declares before any file sets a value: each node's default, with its named
+  // properties' defaults below it. A map entry's defaults are not here, since the entry exists only
+  // once a layer adds it; a Store fills them in then.
+  const Value &defaults() const noexcept { return defaults_; }
 
   // Validates a value and appends one diagnostic for each violated constraint.
   bool validate(const Value &value, std::vector<Diagnostic> &diagnostics) const;
 
 private:
   Value document_;
+  Value defaults_;
   bool valid_ = false;
 };
 

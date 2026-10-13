@@ -9,9 +9,10 @@ one serialization of that model, for schemas and settings files alike.
 ## Value model
 
 The model contains ordered objects, arrays, strings, signed integers, floating-point numbers and
-booleans. It has no null value. A missing object member means unset, automatic, inherited or use
-the next-precedence layer, so JSON `null` is refused. A schema can describe a date-time as a string
-with a JSON Schema `format` annotation.
+booleans. A missing object member means unset, automatic, inherited or use the next-precedence
+layer, so a reader never sees null: it appears only in a settings file, where it removes a map
+entry (see [Persistence and precedence](#persistence-and-precedence)), and `parseJson` refuses it.
+A schema can describe a date-time as a string with a JSON Schema `format` annotation.
 
 `Schema` accepts the JSON Schema shape used by settings files. The validator currently implements
 types, properties, required members, additional properties, array items, enum and const values,
@@ -108,11 +109,30 @@ The boot command line's `log=` and `trace=` still override these values for one 
 schema defaults -> system file -> user file -> runtime overrides
 ```
 
-An absent member falls through to the next layer. Schema defaults are applied after merging, so a
-setting the system ships no file for still has the value its schema declares. An object that takes
-its own default, such as `{}`, then takes its members' defaults too. A failed parse or
+The schema's defaults are the bottom layer -- every `default` it declares, with each named
+property's defaults below its parent's -- and each layer above is applied to the one below as a
+[JSON merge patch](https://www.rfc-editor.org/rfc/rfc7396):
+
+- **Objects merge member by member.** An absent member falls through to the layer below, so a file
+  that sets one member of an object leaves the others as they were. This holds for maps -- objects
+  whose members the schema does not name, described by `additionalProperties` -- as much as for
+  named properties, so a user file that adds a profile keeps the profiles the schema ships, and one
+  that changes a shipped profile's font keeps its size.
+- **Anything else replaces what was below it**, arrays included. A list a person sets, such as
+  `system.network.time.servers`, is the whole list.
+- **`null` removes a map entry** from the layers below. It may stand only where the schema names no
+  property; a named setting is put back with `reset`, and a null inside an array is refused, since
+  an array is replaced whole. `Store::remove` and `Settings remove` write one. `reset` erases it, so
+  the entry comes back. A null never reaches a reader.
+
+A map entry or array element exists only once a layer adds it, so after the layers are applied
+each one takes the defaults its `additionalProperties` or `items` schema declares. A failed parse or
 validation leaves the active value tree and its notifications unchanged. `setMany` validates the
 complete candidate before changing anything, so a multi-field update is atomic in memory.
+
+So a schema should make a collection a person adds to -- profiles, key bindings, color schemes --
+an object keyed by name, not an array: a key is what lets a layer change or remove one entry and
+keep the rest. An array is for a value that is a list.
 
 Saving writes the whole user layer back as JSON, two-space indented with one member to a line, in
 the order the file and later `set` calls gave the members. A `reset` that leaves an object empty
@@ -167,13 +187,14 @@ The `Settings` application exposes the same schemas and stores through:
 Settings get <key>
 Settings set <key> <value>
 Settings reset <key>
+Settings remove <key>
 Settings describe <key>
 Settings list
 ```
 
 A key is fully qualified, so `Settings get system.display.scale` names its domain and its path
-within it, and `Settings list` prints every key every installed schema declares. `set` and `reset`
-write the owning domain's user file.
+within it, and `Settings list` prints every key every installed schema declares. `set`, `reset`
+and `remove` write the owning domain's user file.
 
 The system declares `system.display`, the `system.appearance` colors and fonts
 ([library/ui/style.md](ui/style.md)) and wallpaper

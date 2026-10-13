@@ -48,7 +48,15 @@ public:
   bool set(std::string_view path, Value value, Diagnostic &error);
   bool setMany(const std::vector<SettingUpdate> &updates, Diagnostic &error);
   bool setRuntime(std::string_view path, Value value, Diagnostic &error);
+
+  // Puts a value back to what the layers below the user's give it, by erasing it from the user
+  // layer.
   bool reset(std::string_view path, Diagnostic &error);
+
+  // Removes a map entry -- a member its schema does not name -- including one the schema or system
+  // layer ships, by writing null over it in the user layer. reset() brings a removed entry back. A
+  // named setting cannot be removed, only reset.
+  bool remove(std::string_view path, Diagnostic &error);
 
   size_t subscribe(std::string prefix, ChangeHandler handler);
   void unsubscribe(size_t token);

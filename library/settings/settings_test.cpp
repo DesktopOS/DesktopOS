@@ -116,6 +116,87 @@ void formatTests() {
         "a non-string format was accepted");
 }
 
+// Layers patch the schema's defaults rather than replacing them: a map a file adds to keeps the
+// entries the schema ships, an entry takes its members' defaults, an array is replaced whole, and
+// null removes a shipped entry until reset brings it back.
+void layerTests() {
+  using desktop::settings::Diagnostic;
+  using desktop::settings::Schema;
+  using desktop::settings::Store;
+  using desktop::settings::Value;
+
+  Schema schema;
+  Diagnostic error;
+  check(Schema::parse(R"json({"type": "object", "properties": {
+          "profiles": {
+            "type": "object",
+            "default": {"Default": {"font": "Mono"}, "Large": {"font": "Mono", "size": 18}},
+            "additionalProperties": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "font": {"type": "string", "default": "Sans"},
+                "size": {"type": "integer", "default": 12}}}},
+          "servers": {"type": "array", "items": {"type": "string"}, "default": ["a", "b"]},
+          "night": {"type": "object", "default": {"hours": 6}, "properties": {
+            "hours": {"type": "integer", "default": 8},
+            "warm": {"type": "boolean", "default": true}}}}})json",
+                      schema, error),
+        "the layering schema was refused");
+
+  Store store(schema);
+  check(store.loadText("", "", error), "the layering schema's defaults were refused");
+  check(store.get("profiles.Default.size") && store.get("profiles.Default.size")->asInteger() == 12,
+        "a shipped map entry did not take its members' defaults");
+  check(store.get("night.hours")->asInteger() == 6 && store.get("night.warm")->asBoolean(),
+        "a node's default for a member did not win over the member's own");
+
+  check(
+      store.loadText("", R"({"profiles": {"Mine": {"size": 14}, "Default": {"size": 10}}})", error),
+      "a user map was refused");
+  check(store.get("profiles.Large.size") && store.get("profiles.Large.size")->asInteger() == 18,
+        "adding a map entry wiped the entries the schema ships");
+  check(store.get("profiles.Mine.font") && store.get("profiles.Mine.font")->asString() == "Sans",
+        "a user's map entry did not take its members' defaults");
+  check(store.get("profiles.Default.size")->asInteger() == 10 &&
+            store.get("profiles.Default.font")->asString() == "Mono",
+        "changing one member of a shipped entry did not keep the others");
+
+  check(store.loadText("", R"({"servers": ["c"]})", error) &&
+            store.get("servers")->asArray().size() == 1,
+        "an array was not replaced whole");
+
+  check(store.loadText("", R"({"profiles": {"Large": null}})", error) &&
+            !store.get("profiles.Large") && store.get("profiles.Default"),
+        "null did not remove just the shipped entry");
+  check(!store.loadText("", R"({"night": {"hours": null}})", error),
+        "null removed a named setting");
+  check(!store.loadText("", R"({"servers": ["c", null]})", error), "an array held null");
+  check(!store.set("profiles.Default", Value::null(), error), "set accepted null");
+
+  char path[128];
+  std::snprintf(path, sizeof(path), "/tmp/desktopos-layers-test-%ld.json",
+                static_cast<long>(::getpid()));
+  ::unlink(path);
+  Store file(schema);
+  check(file.load({"", path}, error), "an absent layers file was refused");
+  check(file.remove("profiles.Large", error) && file.save(error) &&
+            readAll(path) == "{\n  \"profiles\": {\n    \"Large\": null\n  }\n}\n" &&
+            !file.get("profiles.Large"),
+        "removing a shipped entry did not write null over it");
+  check(file.reset("profiles.Large", error) && file.get("profiles.Large"),
+        "reset did not bring a removed entry back");
+  check(file.set("profiles.Mine.size", Value(20), error) && file.remove("profiles.Mine", error) &&
+            file.save(error) && readAll(path) == "{}\n",
+        "removing an entry only the user added left something behind");
+  check(!file.remove("night.hours", error) && !file.remove("profiles.Nothing", error),
+        "remove accepted a named setting or an entry that is not there");
+  check(schema.node("profiles.Anything.size") &&
+            schema.node("profiles.Anything.size")->find("default"),
+        "a map entry's members were not described by the schema");
+  ::unlink(path);
+}
+
 // A schema file from the source tree: it parses, and its defaults satisfy it.
 void schemaFileTests(const char *path) {
   using desktop::settings::Diagnostic;
@@ -131,13 +212,9 @@ void schemaFileTests(const char *path) {
     return;
   }
 
-  Value defaults(Value::Object{});
-  schema.applyDefaults(defaults);
-  std::vector<Diagnostic> diagnostics;
-  if (!schema.validate(defaults, diagnostics)) {
-    for (const auto &diagnostic : diagnostics) {
-      std::fprintf(stderr, "%s: %s\n", path, diagnostic.format().c_str());
-    }
+  desktop::settings::Store store(std::move(schema));
+  if (!store.loadText("", "", error)) {
+    std::fprintf(stderr, "%s: %s\n", path, error.format().c_str());
     ++failures;
   }
 }
@@ -224,6 +301,18 @@ void registryTests() {
   check(reopened.get("system.display.scale")->asNumber() == 1.5,
         "reset did not fall back to the system layer");
 
+  // A user file that does not parse leaves the domain at its other layers, reported, and a write
+  // replaces the broken file.
+  check(writeTree(roots.user + "/System/Display.json", "{\"scale\": "), "could not break the file");
+  Registry broken(roots);
+  diagnostics.clear();
+  check(broken.load(diagnostics) && diagnostics.size() == 1, "a broken user file was not reported");
+  check(broken.set("system.display.scale", Value(3.0), error),
+        "a broken user file was not repaired");
+  check(readAll((roots.user + "/System/Display.json").c_str()) == "{\n  \"scale\": 3.0\n}\n",
+        "the repaired file did not hold the write");
+  check(broken.reset("system.display.scale", error), "the repair could not be reset");
+
   const auto keys = registry.keys();
   check(std::find(keys.begin(), keys.end(), "system.display.color.temperature") != keys.end(),
         "a nested key was missing from the key space");
@@ -282,7 +371,7 @@ int main(int argc, char **argv) {
   check(schema.valid(), "parsed schema is not valid");
 
   Value parsed;
-  check(desktop::settings::parseJsonWithComments(
+  check(desktop::settings::parseSettingsJson(
             "// why\n{\"display\": {/* the panel */ \"scale\": 1.5, \"rotation\": 90,},}\n", parsed,
             error),
         "commented JSON with trailing commas was refused");
@@ -357,6 +446,7 @@ int main(int argc, char **argv) {
 
   registryTests();
   formatTests();
+  layerTests();
   for (int index = 1; index < argc; ++index) {
     schemaFileTests(argv[index]);
   }

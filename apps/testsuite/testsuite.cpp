@@ -8340,6 +8340,8 @@ static int useSettingsCommand() {
   expect({"Settings", "describe", "system.display.nonesuch"}, 1, {});
 
   // A write outside the schema's range must not reach the file.
+  // A named setting is reset, not removed; only map entries are.
+  expect({"Settings", "remove", "system.display.scale"}, 1, {});
   expect({"Settings", "set", "system.display.scale", "9.0"}, 1, {});
   exact({"Settings", "get", "system.display.scale"}, "2\n");
 

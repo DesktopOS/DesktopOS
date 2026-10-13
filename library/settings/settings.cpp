@@ -31,7 +31,7 @@ bool parseLayer(std::string_view text, Value &value, Diagnostic &error) {
     value = Value(Value::Object{});
     return true;
   }
-  if (!parseJsonWithComments(text, value, error)) {
+  if (!parseSettingsJson(text, value, error)) {
     return false;
   }
   if (!value.isObject()) {
@@ -41,18 +41,21 @@ bool parseLayer(std::string_view text, Value &value, Diagnostic &error) {
   return true;
 }
 
-Value merge(const Value &lower, const Value &higher) {
-  if (!lower.isObject() || !higher.isObject()) {
+// Applies a higher layer to a lower one as a JSON merge patch (RFC 7396): objects merge member by
+// member, a null member removes what the lower layer had there, and anything else replaces it,
+// arrays included. The result holds no null.
+Value patch(const Value &lower, const Value &higher) {
+  if (!higher.isObject()) {
     return higher;
   }
-  Value merged = lower;
-  for (const auto &entry : higher.asObject()) {
-    if (const auto *existing = merged.find(entry.first);
-        existing && existing->isObject() && entry.second.isObject()) {
-      merged.set(entry.first, merge(*existing, entry.second));
-    } else {
-      merged.set(entry.first, entry.second);
+  Value merged = lower.isObject() ? lower : Value(Value::Object{});
+  for (const auto &[name, member] : higher.asObject()) {
+    if (member.isNull()) {
+      merged.erase(name);
+      continue;
     }
+    const auto *existing = merged.find(name);
+    merged.set(name, patch(existing ? *existing : Value(Value::Object{}), member));
   }
   return merged;
 }
@@ -251,57 +254,148 @@ bool validateNode(const Value &value, const Value &schema, std::string_view path
   return valid;
 }
 
-bool hasDefaults(const Value &schema) {
+// The value a schema node declares before any file sets it: its own default, with each named
+// property's defaults beneath it. A default the node gives a member wins over the member's own,
+// being the more specific. False when the node declares none.
+bool defaultsOf(const Value &schema, Value &into) {
   if (!schema.isObject()) {
     return false;
   }
-  if (schema.find("default")) {
-    return true;
+  bool found = false;
+  if (const auto *declared = schema.find("default")) {
+    into = *declared;
+    found = true;
   }
   const auto *properties = schema.find("properties");
-  if (!properties || !properties->isObject()) {
-    return false;
+  if (!properties || !properties->isObject() || (found && !into.isObject())) {
+    return found;
   }
-  for (const auto &entry : properties->asObject()) {
-    if (hasDefaults(entry.second)) {
-      return true;
+  for (const auto &[name, child] : properties->asObject()) {
+    Value member;
+    if (!defaultsOf(child, member)) {
+      continue;
     }
+    if (!found) {
+      into = Value(Value::Object{});
+      found = true;
+    }
+    if (const auto *given = into.find(name)) {
+      member = patch(member, *given);
+    }
+    into.set(name, std::move(member));
   }
-  return false;
+  return found;
 }
 
-void applyDefaults(const Value &schema, Value &value) {
+// What the defaults layer cannot hold: a map entry or array element exists only once a layer adds
+// it, so it takes the defaults its entry schema declares when it appears. Named members are walked
+// for the maps and arrays below them.
+void complete(const Value &schema, Value &value) {
   if (!schema.isObject()) {
     return;
   }
   if (value.isObject()) {
-    if (const auto *properties = schema.find("properties"); properties && properties->isObject()) {
-      for (const auto &entry : properties->asObject()) {
-        const auto *child = value.find(entry.first);
-        if (!child) {
-          if (const auto *defaultValue = entry.second.find("default")) {
-            // A default object, such as {}, still takes its members' own defaults.
-            value.set(entry.first, *defaultValue);
-            applyDefaults(entry.second, *value.find(entry.first));
-          } else if (hasDefaults(entry.second)) {
-            Value nested(Value::Object{});
-            applyDefaults(entry.second, nested);
-            if (!nested.asObject().empty()) {
-              value.set(entry.first, std::move(nested));
-            }
-          }
-        } else {
-          applyDefaults(entry.second, *value.find(entry.first));
+    const auto *properties = schema.find("properties");
+    const auto *additional = schema.find("additionalProperties");
+    for (auto &[name, member] : value.asObject()) {
+      if (const auto *named =
+              (properties && properties->isObject()) ? properties->find(name) : nullptr) {
+        complete(*named, member);
+      } else if (additional && additional->isObject()) {
+        if (Value entry; defaultsOf(*additional, entry)) {
+          member = patch(entry, member);
         }
+        complete(*additional, member);
       }
     }
   } else if (value.isArray()) {
-    if (const auto *items = schema.find("items")) {
-      for (auto &element : value.asArray()) {
-        applyDefaults(*items, element);
+    const auto *items = schema.find("items");
+    if (!items || !items->isObject()) {
+      return;
+    }
+    Value item;
+    const bool defaulted = defaultsOf(*items, item);
+    for (auto &element : value.asArray()) {
+      if (defaulted && element.isObject()) {
+        element = patch(item, element);
       }
+      complete(*items, element);
     }
   }
+}
+
+// The schema below a member of an object the given node describes: a named property's, else a map
+// entry's, else none.
+const Value *memberSchema(const Value &schema, std::string_view name) {
+  if (!schema.isObject()) {
+    return nullptr;
+  }
+  if (const auto *properties = schema.find("properties"); properties && properties->isObject()) {
+    if (const auto *named = properties->find(name)) {
+      return named;
+    }
+  }
+  const auto *additional = schema.find("additionalProperties");
+  return (additional && additional->isObject()) ? additional : nullptr;
+}
+
+// Whether an object the node describes may hold a member it does not name: a map entry.
+bool takesEntries(const Value &schema, std::string_view name) {
+  if (!schema.isObject()) {
+    return true;
+  }
+  if (const auto *properties = schema.find("properties"); properties && properties->isObject()) {
+    if (properties->find(name)) {
+      return false;
+    }
+  }
+  const auto *additional = schema.find("additionalProperties");
+  return !additional || !additional->isBoolean() || additional->asBoolean();
+}
+
+bool holdsNull(const Value &value) {
+  if (value.isNull()) {
+    return true;
+  }
+  if (value.isArray()) {
+    return std::any_of(value.asArray().begin(), value.asArray().end(), holdsNull);
+  }
+  if (value.isObject()) {
+    return std::any_of(value.asObject().begin(), value.asObject().end(),
+                       [](const auto &entry) { return holdsNull(entry.second); });
+  }
+  return false;
+}
+
+// A null is a removal, so it may stand only where a lower layer could have put an entry the
+// schema does not name. A named setting is put back with reset instead, and an array is replaced
+// whole, so a null inside one would remove nothing.
+bool checkRemovals(const Value *schema, const Value &value, const std::string &path,
+                   Diagnostic &error) {
+  if (value.isArray()) {
+    if (holdsNull(value)) {
+      error = {path, "an array cannot hold null"};
+      return false;
+    }
+    return true;
+  }
+  if (!value.isObject()) {
+    return true;
+  }
+  for (const auto &[name, member] : value.asObject()) {
+    const auto memberPath = joinPath(path, name);
+    if (member.isNull()) {
+      if (schema && !takesEntries(*schema, name)) {
+        error = {memberPath, "only a map entry can be removed with null"};
+        return false;
+      }
+      continue;
+    }
+    if (!checkRemovals(schema ? memberSchema(*schema, name) : nullptr, member, memberPath, error)) {
+      return false;
+    }
+  }
+  return true;
 }
 
 bool readTextFile(const std::string &path, std::string &text, bool &missing, Diagnostic &error) {
@@ -404,7 +498,8 @@ bool writeTextFile(const std::string &path, std::string_view text, Diagnostic &e
 }
 
 // The first path a layer sets beneath a readOnly node, or false if none. An empty object sets
-// nothing, which lets a read-only domain load when its files are absent.
+// nothing, which lets a read-only domain load when its files are absent; a null removes something,
+// so it counts as setting.
 bool findReadOnly(const Value &schema, const Value &value, const std::string &path,
                   std::string &found) {
   const auto *flag = schema.find("readOnly");
@@ -413,12 +508,11 @@ bool findReadOnly(const Value &schema, const Value &value, const std::string &pa
     found = path;
     return true;
   }
-  const auto *properties = schema.find("properties");
-  if (!value.isObject() || !properties || !properties->isObject()) {
+  if (!value.isObject()) {
     return false;
   }
   for (const auto &entry : value.asObject()) {
-    const auto *child = properties->find(entry.first);
+    const auto *child = memberSchema(schema, entry.first);
     if (child && findReadOnly(*child, entry.second, joinPath(path, entry.first), found)) {
       return true;
     }
@@ -426,12 +520,28 @@ bool findReadOnly(const Value &schema, const Value &value, const std::string &pa
   return false;
 }
 
-bool validateEffective(const Schema &schema, Value candidate, Value &effective, Diagnostic &error) {
-  if (std::string path; findReadOnly(schema.document(), candidate, {}, path)) {
+// A layer's own rules, which hold before it is applied: it sets nothing read only, and removes only
+// map entries.
+bool checkLayer(const Schema &schema, const Value &layer, Diagnostic &error) {
+  if (std::string path; findReadOnly(schema.document(), layer, {}, path)) {
     error = {path, "is read only"};
     return false;
   }
-  schema.applyDefaults(candidate);
+  return checkRemovals(&schema.document(), layer, {}, error);
+}
+
+// The value the layers make: the schema's defaults, then each layer patched over the one below,
+// then each map entry and array element given its own defaults. Fails, leaving `effective` alone,
+// when a layer breaks its rules or the result does not match the schema.
+bool resolve(const Schema &schema, const Value &system, const Value &user, const Value &runtime,
+             Value &effective, Diagnostic &error) {
+  for (const auto *layer : {&system, &user, &runtime}) {
+    if (!checkLayer(schema, *layer, error)) {
+      return false;
+    }
+  }
+  auto candidate = patch(patch(patch(schema.defaults(), system), user), runtime);
+  complete(schema.document(), candidate);
   std::vector<Diagnostic> diagnostics;
   if (!schema.validate(candidate, diagnostics)) {
     error = diagnostics.empty() ? Diagnostic{"", "settings do not match their schema"}
@@ -439,6 +549,24 @@ bool validateEffective(const Schema &schema, Value candidate, Value &effective, 
     return false;
   }
   effective = std::move(candidate);
+  return true;
+}
+
+// Erases a member, then each object the erasure leaves empty, so a file keeps no {} that sets
+// nothing. False when there was no such member.
+bool erasePruning(Value &layer, std::string_view path) {
+  if (!layer.erasePath(path)) {
+    return false;
+  }
+  for (auto separator = path.rfind('.'); separator != std::string_view::npos;
+       separator = path.rfind('.')) {
+    path = path.substr(0, separator);
+    const auto *parent = layer.atPath(path);
+    if (!parent || !parent->isObject() || !parent->asObject().empty()) {
+      break;
+    }
+    layer.erasePath(path);
+  }
   return true;
 }
 
@@ -634,6 +762,8 @@ bool Schema::parse(std::string_view json, Schema &into, Diagnostic &error) {
   if (!check(document, {})) {
     return false;
   }
+  into.defaults_ = Value(Value::Object{});
+  defaultsOf(document, into.defaults_);
   into.document_ = std::move(document);
   into.valid_ = true;
   return true;
@@ -649,8 +779,7 @@ const Value *Schema::node(std::string_view path) const noexcept {
     auto separator = path.find('.', offset);
     auto key = path.substr(offset, separator == std::string_view::npos ? std::string_view::npos
                                                                        : separator - offset);
-    const auto *properties = current->find("properties");
-    current = properties ? properties->find(key) : nullptr;
+    current = memberSchema(*current, key);
     if (!current) {
       return nullptr;
     }
@@ -681,12 +810,6 @@ bool Schema::readOnly(std::string_view path) const noexcept {
   return false;
 }
 
-void Schema::applyDefaults(Value &value) const {
-  if (valid_) {
-    ::desktop::settings::applyDefaults(document_, value);
-  }
-}
-
 bool Schema::validate(const Value &value, std::vector<Diagnostic> &diagnostics) const {
   if (!valid_) {
     diagnostics.push_back({"", "the schema is not valid"});
@@ -713,6 +836,47 @@ struct Store::Impl {
   };
   std::vector<Observer> observers;
   size_t nextToken = 1;
+
+  // Resolves a candidate set of layers and, if it is valid, makes it current and tells each
+  // subscriber what changed. A failure changes nothing.
+  bool replace(Value nextSystem, Value nextUser, Value nextRuntime, Diagnostic &error) {
+    Value resolved;
+    if (!resolve(schema, nextSystem, nextUser, nextRuntime, resolved, error)) {
+      return false;
+    }
+    auto before = std::move(effective);
+    system = std::move(nextSystem);
+    user = std::move(nextUser);
+    runtime = std::move(nextRuntime);
+    effective = std::move(resolved);
+    loaded = true;
+
+    std::vector<std::tuple<std::string, const Value *, const Value *>> changes;
+    collectChanges(&before, &effective, {}, changes);
+    const auto current = observers;
+    for (const auto &[path, oldValue, newValue] : changes) {
+      for (const auto &observer : current) {
+        if (interested(observer.prefix, path)) {
+          observer.handler(path, oldValue, newValue);
+        }
+      }
+    }
+    return true;
+  }
+
+  bool replaceText(std::string_view systemText, std::string_view userText,
+                   std::string_view systemSource, std::string_view userSource, Diagnostic &error) {
+    Value systemLayer, userLayer;
+    if (!parseLayer(systemText, systemLayer, error)) {
+      error.source = systemSource;
+      return false;
+    }
+    if (!parseLayer(userText, userLayer, error)) {
+      error.source = userSource;
+      return false;
+    }
+    return replace(std::move(systemLayer), std::move(userLayer), runtime, error);
+  }
 };
 
 Store::Store(Schema schema) : impl_(std::make_unique<Impl>(std::move(schema))) {}
@@ -727,47 +891,14 @@ bool Store::load(const SettingsPaths &paths, Diagnostic &error) {
     error = {"", "cannot load settings with an invalid schema"};
     return false;
   }
-
+  // Kept even when loading fails, so a store left at its defaults can still save over a broken
+  // user file and repair it.
+  impl_->paths = paths;
   std::string systemText, userText;
   bool missing = false;
-  if (!readTextFile(paths.system, systemText, missing, error) ||
-      !readTextFile(paths.user, userText, missing, error)) {
-    return false;
-  }
-
-  Value systemLayer, userLayer;
-  if (!parseLayer(systemText, systemLayer, error)) {
-    error.source = paths.system;
-    return false;
-  }
-  if (!parseLayer(userText, userLayer, error)) {
-    error.source = paths.user;
-    return false;
-  }
-  auto candidate = merge(merge(systemLayer, userLayer), impl_->runtime);
-  Value resolved;
-  if (!validateEffective(impl_->schema, std::move(candidate), resolved, error)) {
-    return false;
-  }
-
-  auto before = impl_->effective;
-  impl_->paths = paths;
-  impl_->system = std::move(systemLayer);
-  impl_->user = std::move(userLayer);
-  impl_->effective = std::move(resolved);
-  impl_->loaded = true;
-
-  std::vector<std::tuple<std::string, const Value *, const Value *>> changes;
-  collectChanges(&before, &impl_->effective, {}, changes);
-  auto observers = impl_->observers;
-  for (const auto &[path, oldValue, newValue] : changes) {
-    for (const auto &observer : observers) {
-      if (interested(observer.prefix, path)) {
-        observer.handler(path, oldValue, newValue);
-      }
-    }
-  }
-  return true;
+  return readTextFile(paths.system, systemText, missing, error) &&
+         readTextFile(paths.user, userText, missing, error) &&
+         impl_->replaceText(systemText, userText, paths.system, paths.user, error);
 }
 
 bool Store::loadText(std::string_view systemText, std::string_view userText, Diagnostic &error) {
@@ -775,36 +906,7 @@ bool Store::loadText(std::string_view systemText, std::string_view userText, Dia
     error = {"", "cannot load settings with an invalid schema"};
     return false;
   }
-  Value systemLayer, userLayer;
-  if (!parseLayer(systemText, systemLayer, error)) {
-    error.source = "system settings";
-    return false;
-  }
-  if (!parseLayer(userText, userLayer, error)) {
-    error.source = "user settings";
-    return false;
-  }
-  auto candidate = merge(merge(systemLayer, userLayer), impl_->runtime);
-  Value resolved;
-  if (!validateEffective(impl_->schema, std::move(candidate), resolved, error)) {
-    return false;
-  }
-  auto before = impl_->effective;
-  impl_->system = std::move(systemLayer);
-  impl_->user = std::move(userLayer);
-  impl_->effective = std::move(resolved);
-  impl_->loaded = true;
-  std::vector<std::tuple<std::string, const Value *, const Value *>> changes;
-  collectChanges(&before, &impl_->effective, {}, changes);
-  auto observers = impl_->observers;
-  for (const auto &[path, oldValue, newValue] : changes) {
-    for (const auto &observer : observers) {
-      if (interested(observer.prefix, path)) {
-        observer.handler(path, oldValue, newValue);
-      }
-    }
-  }
-  return true;
+  return impl_->replaceText(systemText, userText, "system settings", "user settings", error);
 }
 
 bool Store::reload(Diagnostic &error) {
@@ -839,31 +941,16 @@ bool Store::setMany(const std::vector<SettingUpdate> &updates, Diagnostic &error
   }
   Value nextUser = impl_->user;
   for (const auto &update : updates) {
+    if (holdsNull(update.value)) {
+      error = {update.path, "null is not a value; remove a map entry instead"};
+      return false;
+    }
     if (!nextUser.setPath(update.path, update.value)) {
       error = {update.path, "cannot set a child of a non-object value"};
       return false;
     }
   }
-  auto candidate = merge(merge(impl_->system, nextUser), impl_->runtime);
-  Value resolved;
-  if (!validateEffective(impl_->schema, std::move(candidate), resolved, error)) {
-    return false;
-  }
-  auto before = impl_->effective;
-  impl_->user = std::move(nextUser);
-  impl_->effective = std::move(resolved);
-
-  std::vector<std::tuple<std::string, const Value *, const Value *>> changes;
-  collectChanges(&before, &impl_->effective, {}, changes);
-  auto observers = impl_->observers;
-  for (const auto &[path, oldValue, newValue] : changes) {
-    for (const auto &observer : observers) {
-      if (interested(observer.prefix, path)) {
-        observer.handler(path, oldValue, newValue);
-      }
-    }
-  }
-  return true;
+  return impl_->replace(impl_->system, std::move(nextUser), impl_->runtime, error);
 }
 
 bool Store::set(std::string_view path, Value value, Diagnostic &error) {
@@ -875,30 +962,16 @@ bool Store::setRuntime(std::string_view path, Value value, Diagnostic &error) {
     error = {"", "settings have not been loaded"};
     return false;
   }
+  if (holdsNull(value)) {
+    error = {std::string(path), "null is not a value"};
+    return false;
+  }
   Value nextRuntime = impl_->runtime;
   if (!nextRuntime.setPath(path, std::move(value))) {
     error = {std::string(path), "cannot set a child of a non-object value"};
     return false;
   }
-  auto candidate = merge(merge(impl_->system, impl_->user), nextRuntime);
-  Value resolved;
-  if (!validateEffective(impl_->schema, std::move(candidate), resolved, error)) {
-    return false;
-  }
-  auto before = impl_->effective;
-  impl_->runtime = std::move(nextRuntime);
-  impl_->effective = std::move(resolved);
-  std::vector<std::tuple<std::string, const Value *, const Value *>> changes;
-  collectChanges(&before, &impl_->effective, {}, changes);
-  auto observers = impl_->observers;
-  for (const auto &[changedPath, oldValue, newValue] : changes) {
-    for (const auto &observer : observers) {
-      if (interested(observer.prefix, changedPath)) {
-        observer.handler(changedPath, oldValue, newValue);
-      }
-    }
-  }
-  return true;
+  return impl_->replace(impl_->system, impl_->user, std::move(nextRuntime), error);
 }
 
 bool Store::reset(std::string_view path, Diagnostic &error) {
@@ -910,38 +983,44 @@ bool Store::reset(std::string_view path, Diagnostic &error) {
     error = {std::string(path), "is read only"};
     return false;
   }
-  // Objects the erased member leaves empty go with it, so the file keeps no `{}` that sets nothing.
   Value nextUser = impl_->user;
-  for (auto erased = path; nextUser.erasePath(erased);) {
-    const auto separator = erased.rfind('.');
-    if (separator == std::string_view::npos) {
-      break;
-    }
-    erased = erased.substr(0, separator);
-    const auto *parent = nextUser.atPath(erased);
-    if (!parent || !parent->isObject() || !parent->asObject().empty()) {
-      break;
-    }
-  }
-  auto candidate = merge(merge(impl_->system, nextUser), impl_->runtime);
-  Value resolved;
-  if (!validateEffective(impl_->schema, std::move(candidate), resolved, error)) {
+  erasePruning(nextUser, path);
+  return impl_->replace(impl_->system, std::move(nextUser), impl_->runtime, error);
+}
+
+bool Store::remove(std::string_view path, Diagnostic &error) {
+  if (!impl_->loaded) {
+    error = {"", "settings have not been loaded"};
     return false;
   }
-  auto before = impl_->effective;
-  impl_->user = std::move(nextUser);
-  impl_->effective = std::move(resolved);
-  std::vector<std::tuple<std::string, const Value *, const Value *>> changes;
-  collectChanges(&before, &impl_->effective, {}, changes);
-  auto observers = impl_->observers;
-  for (const auto &[changedPath, oldValue, newValue] : changes) {
-    for (const auto &observer : observers) {
-      if (interested(observer.prefix, changedPath)) {
-        observer.handler(changedPath, oldValue, newValue);
-      }
-    }
+  if (impl_->schema.readOnly(path)) {
+    error = {std::string(path), "is read only"};
+    return false;
   }
-  return true;
+  const auto separator = path.rfind('.');
+  const auto parentPath =
+      separator == std::string_view::npos ? std::string_view() : path.substr(0, separator);
+  const auto name = separator == std::string_view::npos ? path : path.substr(separator + 1);
+  const auto *parent = impl_->schema.node(parentPath);
+  if (path.empty() || !parent || !takesEntries(*parent, name)) {
+    error = {std::string(path), "is not a map entry; reset a named setting instead"};
+    return false;
+  }
+
+  // An entry the layers below the user's put there is removed by a null; one only the user layer
+  // has is simply erased, leaving no null that removes nothing.
+  auto below = patch(impl_->schema.defaults(), impl_->system);
+  Value nextUser = impl_->user;
+  if (below.atPath(path)) {
+    if (!nextUser.setPath(path, Value::null())) {
+      error = {std::string(path), "cannot set a child of a non-object value"};
+      return false;
+    }
+  } else if (!erasePruning(nextUser, path)) {
+    error = {std::string(path), "is not set"};
+    return false;
+  }
+  return impl_->replace(impl_->system, std::move(nextUser), impl_->runtime, error);
 }
 
 size_t Store::subscribe(std::string prefix, ChangeHandler handler) {
