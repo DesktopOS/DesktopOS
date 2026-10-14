@@ -17,7 +17,7 @@ bool Input::accept(Tree &tree, const window::Event &event, const Id &popupTrigge
       clipboard_.reset();
     }
     clicks_ = 0;
-    leftShift_ = rightShift_ = caps_ = false;
+    leftShift_ = rightShift_ = false;
     leftControl_ = rightControl_ = leftAlt_ = rightAlt_ = false;
     tree.focusWindow(event.kind == window::Input::kFocused);
     // A held press ends with the window's focus, and with lost input, which may have held its
@@ -124,11 +124,6 @@ bool Input::accept(Tree &tree, const window::Event &event, const Id &popupTrigge
   case ::Key::RIGHT_ALT:
     rightAlt_ = press;
     return false;
-  case ::Key::CAPS_LOCK:
-    if (press && !repeat) {
-      caps_ = !caps_;
-    }
-    return false;
   default:
     break;
   }
@@ -202,21 +197,8 @@ bool Input::accept(Tree &tree, const window::Event &event, const Id &popupTrigge
   default:
     break;
   }
-  char character = 0;
-  if (physical >= ::Key::A && physical <= ::Key::Z) {
-    character = (shift != caps_ ? 'A' : 'a') + event.key - static_cast<uint16_t>(::Key::A);
-  } else if (physical >= ::Key::DIGIT0 && physical <= ::Key::DIGIT9) {
-    auto index = event.key - static_cast<uint16_t>(::Key::DIGIT0);
-    character = shift ? ")!@#$%^&*("[index] : '0' + index;
-  } else if (physical >= ::Key::GRAVE && physical <= ::Key::SLASH) {
-    auto index = event.key - static_cast<uint16_t>(::Key::GRAVE);
-    character = shift ? "~_+{}|:\"<>?"[index] : "`-=[]\\;',./"[index];
-  } else if (physical >= ::Key::KP_DIVIDE && physical <= ::Key::KP_EQUAL) {
-    // The keypad types as Num Lock does when on, which nothing tracks; Shift does not change it.
-    // Its Enter, between + and 0, became Enter above.
-    character = "/*-+_0123456789.="[event.key - static_cast<uint16_t>(::Key::KP_DIVIDE)];
-  }
-  return character && tree.text(std::string(1, character));
+  // What the key types, from the compositor's keymap (window::Event::text).
+  return !event.text.empty() && tree.text(event.text);
 }
 base::Async<bool> Input::clipboard(Tree &tree, window::Window &window) {
   auto generation = clipboardGeneration_;

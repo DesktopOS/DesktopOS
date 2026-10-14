@@ -8,6 +8,7 @@
 #pragma once
 #include "scene.h"
 #include <cstdint>
+#include <string>
 #include <string_view>
 #include <vector>
 
@@ -77,6 +78,9 @@ struct Event {
   int32_t dy = 0;
   bool captured = false;
   bool dismissedPopup = false;
+
+  // For kKey, the text it types; see window.capnp's InputEvent.
+  std::string text;
 };
 
 struct Delivery {
@@ -225,8 +229,8 @@ public:
   Gesture pointer(uint8_t motion, int32_t x, int32_t y, uint16_t button, uint8_t action,
                   int32_t scrollVertical, int32_t scrollHorizontal, std::vector<Delivery> &into);
 
-  // One key, delivered to the focused window, or dropped if none is focused.
-  void key(uint16_t code, uint8_t action, std::vector<Delivery> &into);
+  // One key and the text it types, delivered to the focused window, or dropped if none is focused.
+  void key(uint16_t code, uint8_t action, std::string_view text, std::vector<Delivery> &into);
 
   // Focuses a window, as when one is created. A press does the same thing implicitly; this is for
   // windows no one has clicked yet.

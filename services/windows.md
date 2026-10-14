@@ -844,6 +844,19 @@ generic icon. A press on the icon, or beside it in the caption's padding, asks t
 supports relative and absolute motion; the default QEMU configuration supplies a
 tablet. Key repeats are forwarded from the device.
 
+### Keyboard text
+
+Each `key` event carries `text`: the UTF-8 the key types, from the compositor's keymap
+([window/keymap.h](../user-include/window/keymap.h)), which the seat keeps and which sees every key,
+including those the compositor keeps from windows. The layout is US. Shift and Caps Lock are
+followed by the keymap, so Caps Lock is one state for the seat rather than one per window, and
+it reverses Shift for letters only. The keypad types digits and operators, as with Num Lock on. A
+release, a modifier, and a key whose meaning is not text (Enter, Tab, Backspace, Escape, the
+arrows, the function keys) carry none. Control and Alt do not change the text, so a client sees
+which letter Control+C is and decides what Control means: text fields ignore text typed with
+Control or Alt, and the [Terminal](terminal.md) turns it into a control byte. Other layouts,
+dead keys and input methods are not implemented; see [text](../library/text.md).
+
 ### Clipboard
 
 `Window.writeClipboard` and `Window.readClipboard` share plain text across windows

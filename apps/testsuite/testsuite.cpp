@@ -149,6 +149,7 @@
 #include <window.capnp.h>
 #include <window.rpc.h>
 #include <window/geometry.h>
+#include <window/keymap.h>
 #include <window/window.h>
 
 namespace desktop {
@@ -9187,6 +9188,13 @@ static int useInputRedirection() {
   return failures;
 }
 
+// The text a key types, as the compositor's keymap sends it with each key event, for tests that
+// feed a terminal's Input directly. One keymap, as there is one keyboard.
+static std::string typedBy(::Key key, ::KeyAction action) {
+  static desktop::window::Keymap keymap;
+  return keymap.key(static_cast<uint16_t>(key), static_cast<uint8_t>(action));
+}
+
 // Exercises the Terminal code that turns key events into echoed canonical lines. It is ordinary
 // code, not device code, so every editing rule is deterministic and needs no QEMU input.
 static int useTerminalInput() {
@@ -9194,7 +9202,7 @@ static int useTerminalInput() {
   int failures = 0;
 
   auto accept = [&](::Key key, ::KeyAction action, const char *expected) {
-    auto echo = input.accept(key, action);
+    auto echo = input.accept(key, action, typedBy(key, action));
     if (echo != expected) {
       debugf("  key %u action %u echoed %llu byte(s), expected %llu.\n", static_cast<unsigned>(key),
              static_cast<unsigned>(action), static_cast<unsigned long long>(echo.size()),
@@ -9246,6 +9254,10 @@ static int useTerminalInput() {
     ++failures;
   }
 
+  // Caps Lock off again: the keymap is the keyboard's, and every check after this starts with it
+  // off.
+  accept(::Key::CAPS_LOCK, ::KeyAction::PRESS, "");
+
   // Keys needing a cursor do nothing to a line the terminal is editing, nor do ordinary keys held
   // with Control.
   accept(::Key::UP, ::KeyAction::PRESS, "");
@@ -9260,25 +9272,29 @@ static int useTerminalInput() {
   // Canonical Ctrl-D commits an unterminated partial line, and on an empty line produces exactly
   // one zero-length read rather than closing the terminal permanently.
   desktop::terminal::Input eof;
-  eof.accept(::Key::A, ::KeyAction::PRESS);
-  eof.accept(::Key::B, ::KeyAction::PRESS);
-  eof.accept(::Key::LEFT_CONTROL, ::KeyAction::PRESS);
-  eof.accept(::Key::D, ::KeyAction::PRESS);
-  eof.accept(::Key::LEFT_CONTROL, ::KeyAction::RELEASE);
+  eof.accept(::Key::A, ::KeyAction::PRESS, typedBy(::Key::A, ::KeyAction::PRESS));
+  eof.accept(::Key::B, ::KeyAction::PRESS, typedBy(::Key::B, ::KeyAction::PRESS));
+  eof.accept(::Key::LEFT_CONTROL, ::KeyAction::PRESS,
+             typedBy(::Key::LEFT_CONTROL, ::KeyAction::PRESS));
+  eof.accept(::Key::D, ::KeyAction::PRESS, typedBy(::Key::D, ::KeyAction::PRESS));
+  eof.accept(::Key::LEFT_CONTROL, ::KeyAction::RELEASE,
+             typedBy(::Key::LEFT_CONTROL, ::KeyAction::RELEASE));
   if (!eof.readable() || (eof.read(64) != "ab") || eof.readable()) {
     debugf("  canonical Ctrl-D did not commit an unterminated line.\n");
     ++failures;
   }
 
-  eof.accept(::Key::LEFT_CONTROL, ::KeyAction::PRESS);
-  eof.accept(::Key::D, ::KeyAction::PRESS);
-  eof.accept(::Key::LEFT_CONTROL, ::KeyAction::RELEASE);
+  eof.accept(::Key::LEFT_CONTROL, ::KeyAction::PRESS,
+             typedBy(::Key::LEFT_CONTROL, ::KeyAction::PRESS));
+  eof.accept(::Key::D, ::KeyAction::PRESS, typedBy(::Key::D, ::KeyAction::PRESS));
+  eof.accept(::Key::LEFT_CONTROL, ::KeyAction::RELEASE,
+             typedBy(::Key::LEFT_CONTROL, ::KeyAction::RELEASE));
   if (!eof.readable() || !eof.read(64).empty() || eof.readable()) {
     debugf("  canonical Ctrl-D was not a one-shot empty read.\n");
     ++failures;
   }
-  eof.accept(::Key::C, ::KeyAction::PRESS);
-  eof.accept(::Key::ENTER, ::KeyAction::PRESS);
+  eof.accept(::Key::C, ::KeyAction::PRESS, typedBy(::Key::C, ::KeyAction::PRESS));
+  eof.accept(::Key::ENTER, ::KeyAction::PRESS, typedBy(::Key::ENTER, ::KeyAction::PRESS));
   if (eof.read(64) != "c\n") {
     debugf("  input did not resume after canonical Ctrl-D.\n");
     ++failures;
@@ -9286,24 +9302,30 @@ static int useTerminalInput() {
 
   // ISIG Ctrl-C is an event, flushes pending input and echoes visibly in canonical mode.
   desktop::terminal::Input interrupted;
-  interrupted.accept(::Key::A, ::KeyAction::PRESS);
-  interrupted.accept(::Key::LEFT_CONTROL, ::KeyAction::PRESS);
-  if ((interrupted.accept(::Key::C, ::KeyAction::PRESS) != "^C\n") ||
+  interrupted.accept(::Key::A, ::KeyAction::PRESS, typedBy(::Key::A, ::KeyAction::PRESS));
+  interrupted.accept(::Key::LEFT_CONTROL, ::KeyAction::PRESS,
+                     typedBy(::Key::LEFT_CONTROL, ::KeyAction::PRESS));
+  if ((interrupted.accept(::Key::C, ::KeyAction::PRESS, typedBy(::Key::C, ::KeyAction::PRESS)) !=
+       "^C\n") ||
       !interrupted.takeInterrupt() || interrupted.takeInterrupt() || interrupted.readable()) {
     debugf("  canonical Ctrl-C did not flush input and produce one interrupt event.\n");
     ++failures;
   }
-  interrupted.accept(::Key::LEFT_CONTROL, ::KeyAction::RELEASE);
+  interrupted.accept(::Key::LEFT_CONTROL, ::KeyAction::RELEASE,
+                     typedBy(::Key::LEFT_CONTROL, ::KeyAction::RELEASE));
 
   desktop::terminal::Input bounded;
   for (size_t i = 0; i < desktop::terminal::Input::kMaximumLine - 1; ++i) {
-    if (bounded.accept(::Key::A, ::KeyAction::PRESS) != "a") {
+    if (bounded.accept(::Key::A, ::KeyAction::PRESS, typedBy(::Key::A, ::KeyAction::PRESS)) !=
+        "a") {
       ++failures;
       break;
     }
   }
-  if (!bounded.accept(::Key::A, ::KeyAction::PRESS).empty() ||
-      (bounded.accept(::Key::ENTER, ::KeyAction::PRESS) != "\n") ||
+  if (!bounded.accept(::Key::A, ::KeyAction::PRESS, typedBy(::Key::A, ::KeyAction::PRESS))
+           .empty() ||
+      (bounded.accept(::Key::ENTER, ::KeyAction::PRESS,
+                      typedBy(::Key::ENTER, ::KeyAction::PRESS)) != "\n") ||
       (bounded.read(desktop::terminal::Input::kMaximumLine).size() !=
        desktop::terminal::Input::kMaximumLine)) {
     debugf("  the canonical line bound was not enforced at %llu bytes.\n",
@@ -9321,7 +9343,7 @@ static int useTerminalModes() {
   int failures = 0;
 
   auto accept = [&](::Key key, ::KeyAction action, const char *expected) {
-    auto echo = input.accept(key, action);
+    auto echo = input.accept(key, action, typedBy(key, action));
     if (echo != expected) {
       debugf("  key %u action %u echoed %llu byte(s), expected %llu.\n", static_cast<unsigned>(key),
              static_cast<unsigned>(action), static_cast<unsigned long long>(echo.size()),
@@ -9444,19 +9466,19 @@ static int useTerminalModes() {
 
   // Input typed while the mode changed belongs to this terminal, in both directions.
   desktop::terminal::Input carried;
-  carried.accept(::Key::L, ::KeyAction::PRESS);
-  carried.accept(::Key::S, ::KeyAction::PRESS);
-  carried.accept(::Key::ENTER, ::KeyAction::PRESS);
-  carried.accept(::Key::X, ::KeyAction::PRESS);
+  carried.accept(::Key::L, ::KeyAction::PRESS, typedBy(::Key::L, ::KeyAction::PRESS));
+  carried.accept(::Key::S, ::KeyAction::PRESS, typedBy(::Key::S, ::KeyAction::PRESS));
+  carried.accept(::Key::ENTER, ::KeyAction::PRESS, typedBy(::Key::ENTER, ::KeyAction::PRESS));
+  carried.accept(::Key::X, ::KeyAction::PRESS, typedBy(::Key::X, ::KeyAction::PRESS));
   carried.setMode(raw);
   if (!carried.readable() || (carried.read(64) != "ls\nx")) {
     debugf("  a line typed ahead did not survive the mode changing to raw.\n");
     ++failures;
   }
 
-  carried.accept(::Key::Y, ::KeyAction::PRESS);
-  carried.accept(::Key::ENTER, ::KeyAction::PRESS);
-  carried.accept(::Key::Z, ::KeyAction::PRESS);
+  carried.accept(::Key::Y, ::KeyAction::PRESS, typedBy(::Key::Y, ::KeyAction::PRESS));
+  carried.accept(::Key::ENTER, ::KeyAction::PRESS, typedBy(::Key::ENTER, ::KeyAction::PRESS));
+  carried.accept(::Key::Z, ::KeyAction::PRESS, typedBy(::Key::Z, ::KeyAction::PRESS));
   carried.setMode({});
   if (!carried.readable() || (carried.read(64) != "y\n") || carried.readable()) {
     debugf("  a line typed ahead did not survive the mode changing back.\n");
@@ -9473,7 +9495,7 @@ static int useTerminalModes() {
     mode.echo = false;
     viewing.setMode(mode);
     auto view = [&](::Key key, ::KeyAction action, ViewCommand command) {
-      auto echo = viewing.accept(key, action);
+      auto echo = viewing.accept(key, action, typedBy(key, action));
       if (!echo.empty() || viewing.viewCommand() != command) {
         debugf("  scrollback key %u did not produce the expected local action.\n",
                static_cast<unsigned>(key));

@@ -1337,8 +1337,11 @@ base::Task settingsTests(Harness &test, settings::FormWindow &application, bool 
   test.service.post(event);
   event.code = static_cast<uint16_t>(::Key::LEFT_SHIFT);
   test.service.post(event);
+  // Posted straight to the window's queue, so with the text the compositor's keymap would send.
   event.code = static_cast<uint16_t>(::Key::B);
+  event.text = "B";
   test.service.post(event);
+  event.text.clear();
   test.check(co_await eventually(test, [&] { return desktopName(application) == "My DesktopB"; }),
              "Settings receives Tab and holds Shift before overflow");
   event.code = static_cast<uint16_t>(::Key::BACKSPACE);
@@ -1365,11 +1368,12 @@ base::Task settingsTests(Harness &test, settings::FormWindow &application, bool 
   test.service.post(event);
   event.kind = compositor::Input::kKey;
   event.code = static_cast<uint16_t>(::Key::A);
+  event.text = "a";
   test.service.post(event);
+  event.text.clear();
   test.check(co_await eventually(test, [&] { return desktopName(application) != "My Desktop"; }),
              "Settings processes input following overflow");
-  test.check(desktopName(application) == "aMy Desktop",
-             "input loss clears held Shift before editing");
+  test.check(desktopName(application) == "aMy Desktop", "keys type the text sent with them");
   test.check(ui::names(application.host.tree().focus(), "apps.example.name"),
              "Settings binding refresh preserves focus");
   auto seed = test.raw.writeClipboardRequest();

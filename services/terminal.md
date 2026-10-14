@@ -61,14 +61,15 @@ echo, signal-key handling and a minimum read size. Changing canonical mode prese
 queued input, converting buffered lines to raw bytes or raw bytes to lines.
 Closing the connection that last set the mode restores canonical defaults.
 
-Canonical mode edits with Backspace and commits input on Enter. Ctrl-D makes a
+What a key types is the text its event carries, from the compositor's keymap
+([keyboard text](windows.md#keyboard-text)); Tab types a tab. Canonical mode edits with
+Backspace, which removes a whole UTF-8 character, and commits input on Enter. Ctrl-D makes a
 partial line readable without a newline, or completes one empty read if the line
 is empty. Raw mode passes Ctrl-D as byte `0x04`.
 
-Control combinations produce control bytes; Alt prefixes Escape. In raw mode,
-navigation keys and F1 to F12 produce terminal escape sequences, the function keys
-xterm's. The keypad types its digits and operators whatever the state of Num Lock,
-which nothing tracks, and its Enter is Enter. The keyboard schema carries named keys
+Control with a key typing one ASCII character produces its control byte; Alt prefixes Escape. In
+raw mode, navigation keys and F1 to F12 produce terminal escape sequences, the function keys
+xterm's. The keypad's Enter is Enter. The keyboard schema carries named keys
 rather than device scan codes.
 
 `VMIN` is retained in the mode but not enforced: raw input is readable as soon as

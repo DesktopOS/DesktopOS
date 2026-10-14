@@ -623,7 +623,7 @@ void Seat::focusOn(uint32_t window, std::vector<Delivery> &into) {
   refocus(window, into);
 }
 
-void Seat::key(uint16_t code, uint8_t action, std::vector<Delivery> &into) {
+void Seat::key(uint16_t code, uint8_t action, std::string_view text, std::vector<Delivery> &into) {
   if (!focus_) {
     return;
   }
@@ -632,6 +632,7 @@ void Seat::key(uint16_t code, uint8_t action, std::vector<Delivery> &into) {
   event.kind = Input::kKey;
   event.code = code;
   event.action = action;
+  event.text = text;
   into.push_back({focus_, event});
 }
 } // namespace desktop::compositor

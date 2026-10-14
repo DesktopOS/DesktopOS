@@ -9,8 +9,6 @@
 
 namespace desktop::terminal {
 namespace {
-bool isLetter(::Key key) { return (key >= ::Key::A) && (key <= ::Key::Z); }
-
 // The character Control produces: the letter or punctuation between @ and _, with the two bits that
 // make it printable cleared.
 char controlled(char character) {
@@ -26,83 +24,27 @@ char controlled(char character) {
 
   return character;
 }
+
+// The length of the UTF-8 character `text` ends with, so Backspace removes a character rather than
+// a byte of one.
+size_t lastCharacter(const std::string &text) {
+  size_t length = 0;
+  while (length < text.size() && length < 4) {
+    ++length;
+    if ((static_cast<unsigned char>(text[text.size() - length]) & 0xc0) != 0x80) {
+      break;
+    }
+  }
+  return length;
+}
 } // namespace
 
-char Input::characterFor(::Key key) const {
-  auto shifted = leftShift_ || rightShift_;
-  if (isLetter(key)) {
-    auto lower =
-        static_cast<char>('a' + static_cast<unsigned>(key) - static_cast<unsigned>(::Key::A));
-    return shifted != capsLock_ ? static_cast<char>(lower - 'a' + 'A') : lower;
+std::string Input::typed(::Key key, std::string_view text) const {
+  // Tab's meaning is not text, so the keymap gives none, but a terminal sends it as a character.
+  if (key == ::Key::TAB) {
+    return "\t";
   }
-
-  switch (key) {
-  case ::Key::DIGIT0:
-    return shifted ? ')' : '0';
-  case ::Key::DIGIT1:
-    return shifted ? '!' : '1';
-  case ::Key::DIGIT2:
-    return shifted ? '@' : '2';
-  case ::Key::DIGIT3:
-    return shifted ? '#' : '3';
-  case ::Key::DIGIT4:
-    return shifted ? '$' : '4';
-  case ::Key::DIGIT5:
-    return shifted ? '%' : '5';
-  case ::Key::DIGIT6:
-    return shifted ? '^' : '6';
-  case ::Key::DIGIT7:
-    return shifted ? '&' : '7';
-  case ::Key::DIGIT8:
-    return shifted ? '*' : '8';
-  case ::Key::DIGIT9:
-    return shifted ? '(' : '9';
-  case ::Key::GRAVE:
-    return shifted ? '~' : '`';
-  case ::Key::MINUS:
-    return shifted ? '_' : '-';
-  case ::Key::EQUAL:
-    return shifted ? '+' : '=';
-  case ::Key::LEFT_BRACKET:
-    return shifted ? '{' : '[';
-  case ::Key::RIGHT_BRACKET:
-    return shifted ? '}' : ']';
-  case ::Key::BACKSLASH:
-    return shifted ? '|' : '\\';
-  case ::Key::SEMICOLON:
-    return shifted ? ':' : ';';
-  case ::Key::APOSTROPHE:
-    return shifted ? '"' : '\'';
-  case ::Key::COMMA:
-    return shifted ? '<' : ',';
-  case ::Key::PERIOD:
-    return shifted ? '>' : '.';
-  case ::Key::SLASH:
-    return shifted ? '?' : '/';
-  case ::Key::SPACE:
-    return ' ';
-  case ::Key::TAB:
-    return '\t';
-  // The keypad types as Num Lock does when on, which nothing tracks; Shift does not change it.
-  case ::Key::KP_DIVIDE:
-    return '/';
-  case ::Key::KP_MULTIPLY:
-    return '*';
-  case ::Key::KP_SUBTRACT:
-    return '-';
-  case ::Key::KP_ADD:
-    return '+';
-  case ::Key::KP_DECIMAL:
-    return '.';
-  case ::Key::KP_EQUAL:
-    return '=';
-  default:
-    if ((key >= ::Key::KP0) && (key <= ::Key::KP9)) {
-      return static_cast<char>('0' + static_cast<unsigned>(key) -
-                               static_cast<unsigned>(::Key::KP0));
-    }
-    return 0;
-  }
+  return std::string(text);
 }
 
 // The sequences in services/terminal.md, the same ones the screen interprets for output. Only sent
@@ -172,12 +114,12 @@ std::string Input::send(std::string bytes) {
   return mode_.echo ? bytes : std::string{};
 }
 
-std::string Input::edit(::Key key, char character) {
+std::string Input::edit(::Key key, const std::string &text) {
   if (key == ::Key::BACKSPACE) {
     if (editing_.empty()) {
       return {};
     }
-    editing_.pop_back();
+    editing_.resize(editing_.size() - lastCharacter(editing_));
 
     // Move back, blank the cell, and move back again. The screen's backspace moves without erasing,
     // like a terminal's, which is what line editors expect.
@@ -197,13 +139,13 @@ std::string Input::edit(::Key key, char character) {
     return mode_.echo ? "\n" : "";
   }
 
-  if (!character || (editing_.size() + 1 >= kMaximumLine) ||
-      (queued_ + editing_.size() + 2 > kMaximumQueued)) {
+  if (text.empty() || (editing_.size() + text.size() >= kMaximumLine) ||
+      (queued_ + editing_.size() + text.size() + 1 > kMaximumQueued)) {
     return {};
   }
 
-  editing_ += character;
-  return mode_.echo ? std::string(1, character) : std::string{};
+  editing_ += text;
+  return mode_.echo ? text : std::string{};
 }
 
 void Input::resetKeys() {
@@ -213,7 +155,7 @@ void Input::resetKeys() {
   viewCommand_ = ViewCommand::kNone;
 }
 
-std::string Input::accept(::Key key, ::KeyAction action) {
+std::string Input::accept(::Key key, ::KeyAction action, std::string_view text) {
   viewCommand_ = ViewCommand::kNone;
   if (key == ::Key::KP_ENTER) {
     key = ::Key::ENTER;
@@ -237,11 +179,6 @@ std::string Input::accept(::Key key, ::KeyAction action) {
     return {};
   case ::Key::RIGHT_ALT:
     rightAlt_ = held;
-    return {};
-  case ::Key::CAPS_LOCK:
-    if (action == ::KeyAction::PRESS) {
-      capsLock_ = !capsLock_;
-    }
     return {};
   default:
     break;
@@ -270,7 +207,8 @@ std::string Input::accept(::Key key, ::KeyAction action) {
     }
   }
 
-  if (characterFor(key) || sequenceFor(key) || key == ::Key::ENTER || key == ::Key::BACKSPACE) {
+  auto typing = typed(key, text);
+  if (!typing.empty() || sequenceFor(key) || key == ::Key::ENTER || key == ::Key::BACKSPACE) {
     viewCommand_ = ViewCommand::kLive;
   }
 
@@ -299,7 +237,7 @@ std::string Input::accept(::Key key, ::KeyAction action) {
 
     // Control combinations are ignored by the line discipline, since they would be invisible bytes
     // that could not be edited out of the line.
-    return control() ? std::string{} : edit(key, characterFor(key));
+    return control() ? std::string{} : edit(key, typing);
   }
 
   std::string bytes;
@@ -308,15 +246,19 @@ std::string Input::accept(::Key key, ::KeyAction action) {
   } else if (key == ::Key::BACKSPACE) {
     bytes = "\177";
   } else {
-    auto character = characterFor(key);
-    if (!character) {
+    if (typing.empty()) {
       return {};
     }
 
+    // Alt prefixes Escape, and Control turns a single ASCII character into its control byte.
     if (alt()) {
       bytes = "\33";
     }
-    bytes.push_back(control() ? controlled(character) : character);
+    if (control() && typing.size() == 1) {
+      bytes.push_back(controlled(typing[0]));
+    } else {
+      bytes += typing;
+    }
   }
 
   return send(std::move(bytes));

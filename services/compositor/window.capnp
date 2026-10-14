@@ -149,6 +149,11 @@ struct InputEvent {
   # Clients can consume a press on its trigger to avoid reopening it, even if the popup's
   # closure has already reached its own input queue.
   dismissedPopup @12 :Bool;
+
+  # For `key`: the UTF-8 the key types under the compositor's keyboard layout, Shift and Caps Lock,
+  # whatever Control and Alt are doing; empty for a release, a modifier and a key whose meaning is not
+  # text. Clients read this rather than map keys themselves. See services/windows.md#keyboard-text.
+  text @13 :Text;
 }
 
 # The kind of window, which determines its placement and decoration.

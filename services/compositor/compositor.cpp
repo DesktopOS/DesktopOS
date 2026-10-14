@@ -78,6 +78,7 @@
 #include <vector>
 #include <window.capnp.h>
 #include <window.rpc.h>
+#include <window/keymap.h>
 
 // Owns the display and decides what is on screen. See services/windows.md.
 //
@@ -1165,6 +1166,9 @@ private:
   // The Super keys and what is typed while one is held, which are the compositor's rather than any
   // window's.
   desktop::compositor::Shortcuts shortcuts_ = makeShortcuts();
+
+  // The seat's keyboard layout and its Shift and Caps Lock state: the text sent with each key.
+  desktop::window::Keymap keymap_;
   // Wakes a pass for a hidden tab's commit held back by carries().
   desktop::base::Timer hiddenTimer_;
   bool hiddenArmed_ = false;
@@ -2058,6 +2062,8 @@ void Screen::pointer(uint8_t motion, int32_t x, int32_t y, uint16_t button, uint
 }
 
 void Screen::key(uint16_t code, uint8_t action) {
+  // Before anything can keep the key, so Shift and Caps Lock are followed whatever they did.
+  auto text = keymap_.key(code, action);
   if (!idle_.passKey(code, action)) {
     return;
   }
@@ -2088,7 +2094,7 @@ void Screen::key(uint16_t code, uint8_t action) {
   }
 
   std::vector<Delivery> deliveries;
-  seat_.key(code, action, deliveries);
+  seat_.key(code, action, text, deliveries);
   deliver(deliveries);
 }
 

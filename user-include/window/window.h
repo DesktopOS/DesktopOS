@@ -125,6 +125,8 @@ struct Event {
   // A left-button press in this owner's content, or a kMenu from its caption icon, dismissed its
   // focused popup.
   bool dismissedPopup = false;
+  // kKey: the UTF-8 the key types, empty if none; see window.capnp's InputEvent.
+  std::string text;
 };
 
 // The window's configuration from the compositor: logical units and a scale, never pixels, since a

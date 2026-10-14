@@ -460,8 +460,9 @@ their window hosts.
 without a measure, interaction assumes eight logical units per character. Selection
 uses the active selection colors while the field has keyboard focus and a muted
 fill on window focus loss. Caret rules align to the drawing target's device pixels.
-`Tree::text` is separate from physical key navigation. The US physical-key adapter
-handles Shift and Caps Lock; other Control/Alt combinations do not insert text.
+`Tree::text` is separate from physical key navigation. The input adapter inserts the text each key
+event carries ([keyboard text](../../services/windows.md#keyboard-text)), and none while Control or Alt
+is held.
 Super+C/X/V copy, cut and paste through the [session clipboard](../../services/windows.md#clipboard).
 The compositor delivers standard editing requests on the window input queue.
 Ctrl+C/X/V do not invoke clipboard operations. Copy and cut use the selection;

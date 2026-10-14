@@ -8,11 +8,12 @@ window_library_flags = user_flags + user_visibility_flags + user_type_visibility
 
 window_library = static_library(
   'window',
-  files('surface.cpp', 'window.cpp'),
+  files('surface.cpp', 'window.cpp', 'keymap.cpp'),
   # The interface headers end with their generated .calls.h, and window.capnp.h is
   # written by a target of its own; neither can be compiled against before it
   # exists.
   sources: system_call_generated_headers + [
+    capnp_generated['keyboard'][0],
     capnp_generated['window'][0],
     capnp_rpc_generated['window'],
     capnp_generated['service_registry'][0],
@@ -80,3 +81,17 @@ buffer_state_test = executable(
   cpp_args: ['-std=gnu++23'] + first_party_warning_flags,
 )
 test('window buffer ownership', buffer_state_test)
+
+keymap_test = executable(
+  'keymap-test',
+  files('keymap.cpp', 'keymap_test.cpp'),
+  sources: capnp_generated['keyboard'][0],
+  native: true,
+  cpp_args: [
+    '-std=gnu++23',
+    '-I' + meson.project_source_root() / 'user-include',
+    '-I' + meson.project_source_root() / 'common-include',
+    '-DCAPNP_LITE=1',
+  ] + capnp_include + first_party_warning_flags,
+)
+test('keyboard text', keymap_test)

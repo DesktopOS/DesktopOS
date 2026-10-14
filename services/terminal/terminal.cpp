@@ -264,8 +264,8 @@ public:
       // Converts the window library's ordinals back to drivers/keyboard.capnp's enums. The library
       // uses ordinals so programs drawing into windows need no schema; this program uses the
       // schema, since the line discipline works with named keys.
-      auto echo =
-          input_.accept(static_cast<::Key>(event.key), static_cast<::KeyAction>(event.keyAction));
+      auto echo = input_.accept(static_cast<::Key>(event.key),
+                                static_cast<::KeyAction>(event.keyAction), event.text);
       using ViewCommand = desktop::terminal::Input::ViewCommand;
       auto page = static_cast<int64_t>(screen_.rows() > 1 ? screen_.rows() - 1 : 1);
       switch (input_.viewCommand()) {

@@ -165,9 +165,10 @@ int main() {
     checkValue("the popup receives keyboard focus", seat.focus(), 3);
     checkValue("the popup owner's caption stays active", seat.active(), 1);
     out.clear();
-    seat.key(7, kPress, out);
+    seat.key(7, kPress, "g", out);
     checkValue("popup focus sends one key delivery", static_cast<long>(out.size()), 1);
     checkDelivery("keys still reach the popup", out, 0, 3, Input::kKey);
+    checkValue("with the text they type", static_cast<long>(out[0].event.text == "g"), 1);
     seat.focusOn(2, out);
     checkValue("another focused window activates its own caption", seat.active(), 2);
     seat.focusOn(3, out);
@@ -380,7 +381,7 @@ int main() {
     checkValue("and nothing is said about it", static_cast<long>(out.size()), 0);
 
     // Keys go only to the focused window.
-    seat.key(7, kPress, out);
+    seat.key(7, kPress, "g", out);
     checkValue("one key, one delivery", static_cast<long>(out.size()), 1);
     checkDelivery("to the focused window", out, 0, 2, Input::kKey);
     checkValue("carrying the key", out[0].event.code, 7);
@@ -399,7 +400,7 @@ int main() {
     checkDelivery("tells the one that had it", out, 0, 1, Input::kUnfocused);
 
     out.clear();
-    seat.key(7, kPress, out);
+    seat.key(7, kPress, "g", out);
     checkValue("and a key with nobody to read it goes nowhere", static_cast<long>(out.size()), 0);
   }
 

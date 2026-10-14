@@ -94,6 +94,12 @@ font library is gone; appearance settings name families as the fonts do.
 [Terminal](../services/terminal.md) cells follow `wcwidth`, as the programs writing to it count:
 wide characters take two cells, and combining marks join the character before them.
 
+## Keyboard text
+
+Key events carry the UTF-8 the key types, from the compositor's US keymap
+([keyboard text](../services/windows.md#keyboard-text)); the Terminal and the toolkit read it rather
+than mapping keys themselves.
+
 ## Phases
 
 The remaining phases:
@@ -102,4 +108,3 @@ The remaining phases:
    presented as emoji.
 2. **Toolkit text.** Labels and captions lay out as paragraphs. Text fields accept any UTF-8, and
    move, select and delete by grapheme cluster with Unicode word boundaries.
-3. **Keyboard text from the compositor.** Key events carry the text they produce.

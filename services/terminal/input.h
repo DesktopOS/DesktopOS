@@ -11,6 +11,7 @@
 #include <deque>
 #include <keyboard.capnp.h>
 #include <string>
+#include <string_view>
 
 namespace desktop::terminal {
 
@@ -28,7 +29,9 @@ struct Mode {
   uint8_t minimum = 1;
 };
 
-// US keyboard translation and the single input queue shared by the terminal's callers.
+// Key events turned into terminal input, and the single input queue shared by the terminal's
+// callers. What a key types comes from the compositor's keymap; this adds what a terminal sends for
+// the rest: Control and Alt combinations, navigation keys and the line discipline.
 //
 // Display and RPC are kept outside, so every editing rule can be tested without a device or another
 // process.
@@ -42,9 +45,10 @@ public:
   static constexpr size_t kMaximumLine = 4096;
   static constexpr size_t kMaximumQueued = 64 * 1024;
 
-  // Applies one key event and returns exactly what should be echoed. Empty is a modifier, release,
+  // Applies one key event, with the text it types as the compositor's keymap gives it
+  // (window::Event::text), and returns exactly what should be echoed. Empty is a modifier, release,
   // unsupported key, echo turned off, or input refused because its bound is full.
-  std::string accept(::Key key, ::KeyAction action);
+  std::string accept(::Key key, ::KeyAction action, std::string_view text);
 
   // The last event's local view action. Shift+Page Up/Down and Shift+Home/End are consumed in both
   // modes; ordinary typing requests the live view even when echo is disabled.
@@ -76,12 +80,13 @@ public:
   void setMode(const Mode &mode);
 
 private:
-  char characterFor(::Key key) const;
+  // What a key types: its text, or a tab for Tab.
+  std::string typed(::Key key, std::string_view text) const;
 
   // The bytes a navigation key sends, or null for a key that is not one.
   static const char *sequenceFor(::Key key);
 
-  std::string edit(::Key key, char character);
+  std::string edit(::Key key, const std::string &text);
   std::string send(std::string bytes);
 
   bool control() const { return leftControl_ || rightControl_; }
@@ -98,7 +103,6 @@ private:
 
   bool leftShift_ = false;
   bool rightShift_ = false;
-  bool capsLock_ = false;
   bool leftControl_ = false;
   bool rightControl_ = false;
   bool leftAlt_ = false;

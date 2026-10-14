@@ -952,6 +952,7 @@ private:
       if (event.kind == desktop::compositor::Input::kKey) {
         built.setKey(static_cast<::Key>(event.code));
         built.setKeyAction(static_cast<::KeyAction>(event.action));
+        built.setText(event.text);
       } else if (event.kind == desktop::compositor::Input::kButton) {
         built.setButton(static_cast<::Button>(event.code));
         built.setButtonAction(static_cast<::ButtonAction>(event.action));
