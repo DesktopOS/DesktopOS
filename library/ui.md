@@ -85,8 +85,9 @@ Some existing limits affect the first native framework:
   [`Delivery`](executor.md#other-threads), so trees and callbacks stay on the owning UI thread.
   There is no worker pool.
 - The [font library](font/README.md) has rasterization but no shaping, bidirectional
-  layout or family lookup. Text editing must account for grapheme boundaries,
-  selection, caret placement and composition; drawing codepoints is insufficient.
+  layout or family lookup; the [text proposal](text.md) covers them. Text editing must
+  account for grapheme boundaries, selection, caret placement and composition; drawing
+  codepoints is insufficient.
 
 Define input, clipboard and accessibility as capability-controlled protocols.
 Clients should receive only their own input and explicitly authorized data.
@@ -117,10 +118,8 @@ backends. It is not a claim that Skia makes the current scene faster. The compar
 is historical; profile Skia's text integration and realistic UI
 scenes as they develop.
 
-HarfBuzz and ICU are candidates for shaping and Unicode behavior alongside the
-existing FreeType port. Provide a font catalog and fallback policy; the toolkit
-also needs paragraph layout and editing behavior. Skia text modules are another
-reuse option to evaluate rather than automatically duplicating that work.
+Shaping, Unicode behavior, fallback and paragraph layout are to come from HarfBuzz and ICU
+through Skia's text modules; see the [text proposal](text.md).
 
 There is useful dependency-porting overlap with Chromium here, but do not require
 Chromium to link to the OS's exact Skia shared object. Its pinned version and
