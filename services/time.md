@@ -79,10 +79,33 @@ cannot be had, as in a program with no libbase-cpp or before the service can sta
 UTC, and the C library asks again at most once a minute. `time` is in the Loader's
 [baseline](../library/loader.md#declared-use), since the C library opens it on any program's behalf.
 
+Asking is a call that starts the service, so a program the Time service needs in order to start --
+the Loader, Vfs and the file systems serving `/Desktop` -- must not ask for local time with `TZ`
+unset: it would wait on a service waiting on it. None does today; `timegm` and `gmtime`, which
+the file systems use for their timestamps, do not ask. Nor does the Time service itself.
+
+## Python and C++
+
+- **Python.** `zoneinfo` reads the TZif files under `/Desktop/Data/Zoneinfo`, which the
+  `TZPATH` in the port's generated sysconfig data names (see
+  [ports/python](../ports/python/README.md#configuration-and-standard-library)). The `time`
+  module and naive `datetime` conversions use the C library's local time, so they follow `TZ`
+  and the system's zone.
+- **C++.** libc++'s `std::chrono::locate_zone`, `zoned_time` and the rest read the database's
+  text form, `tzdata.zi` with `leap-seconds.list`, which the build makes with tz's own awk
+  scripts and installs beside the TZif files. `current_zone()` takes `TZ` when it names a zone
+  in the database, and otherwise the name the Time service publishes, read from the same page as
+  the C library, or UTC while that cannot be had; a POSIX TZ string names no zone to libc++, so
+  it falls through to the system's. libc++ builds this from an overlaid `tzdb.cpp`
+  (`overlay_libcxx_tzdb` in [mlibc-overlay.py](../tools/mlibc-overlay.py)). Upstream still calls
+  the interface experimental, so a program compiles with `-fexperimental-library`, or defines
+  `_LIBCPP_ENABLE_EXPERIMENTAL` before including libc++, to see it. Each program parses
+  `tzdata.zi` the first time it asks for a zone.
+
 **What is checked.** `zone-test` (`meson test 'time zones'`) compares zone.cpp with tzcode's own
 `localtime.c`, built from the submodule, reading the same files: every installed zone at a sample
 every week and a few hours from 1900 to 2100, `mktime` at every third, and POSIX TZ strings over the
 same span. The build machine's C library is not the reference, since macOS's misreads zones whose
 rules changed recently. `useTimeZones` in the suite checks the installed data and the C library's
-choices on the running system, and that a running program follows `system.time.zone` as it
-changes.
+choices on the running system, that a running program follows `system.time.zone` as it changes,
+and libc++'s zones and current zone; `usePython` checks `zoneinfo` and the `time` module's zone.

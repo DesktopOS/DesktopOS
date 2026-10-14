@@ -78,9 +78,13 @@ libcxx_user_config.set('_LIBCPP_LIBC_LLVM_LIBC', 0)
 # st_mode from the read-only bit, so a change reports success and does nothing.
 libcxx_user_config.set('_LIBCPP_HAS_FILESYSTEM', 1)
 
-# std::random_device has no entropy source, and there is no time zone database.
+# std::random_device has no entropy source.
 libcxx_user_config.set('_LIBCPP_HAS_RANDOM_DEVICE', 0)
-libcxx_user_config.set('_LIBCPP_HAS_TIME_ZONE_DATABASE', 0)
+
+# The time zone database is /Desktop/Data/Zoneinfo's tzdata.zi, and the current zone the Time
+# service's (see external/meson.build's libcxx_tzdb_overlay). Upstream still calls the interface
+# experimental, so a program declares it with -fexperimental-library.
+libcxx_user_config.set('_LIBCPP_HAS_TIME_ZONE_DATABASE', 1)
 
 # Localization is what the streams are built on, and a program having std::cout
 # is most of the point of user mode having libc++ at all.

@@ -233,6 +233,51 @@ def overlay_mimalloc_alloc_aligned(source: str) -> str:
     return source.replace(condition, "if mi_likely(page != NULL && page->free != NULL)")
 
 
+def overlay_libcxx_tzdb(source: str) -> str:
+    """libc++'s time zone database: the installed copy, and the system's zone as the Time service
+    publishes it in place of /etc/localtime and /etc/timezone. See services/time.md."""
+    source = replace_function(
+        source,
+        "[[gnu::weak]] string_view __libcpp_tzdb_directory()",
+        """[[gnu::weak]] string_view __libcpp_tzdb_directory() { return "/Desktop/Data/Zoneinfo/"; }""",
+    )
+    source = replace_function(
+        source,
+        "[[nodiscard]] static string __current_zone_etc_localtime()",
+        """// The zone the Time service publishes, copied from its page under the page's sequence count, or
+// UTC while the page cannot be had.
+[[nodiscard]] static string __current_zone_system() {
+  const desktop::base::PublishedZone* __page = nullptr;
+  const auto* __files                         = desktop::base::fileOperations();
+  if (__files && __files->systemZone && !__files->systemZone(&__page)) {
+    for (int __attempt = 0; __attempt < 1000; ++__attempt) {
+      auto __sequence = __atomic_load_n(&__page->sequence, __ATOMIC_ACQUIRE);
+      char __name[sizeof(__page->name)];
+      __builtin_memcpy(__name, __page->name, sizeof(__name));
+      __atomic_thread_fence(__ATOMIC_ACQUIRE);
+      if (!(__sequence & 1) && __atomic_load_n(&__page->sequence, __ATOMIC_RELAXED) == __sequence) {
+        __name[sizeof(__name) - 1] = '\\0';
+        return __name;
+      }
+    }
+  }
+  return "UTC";
+}""",
+    )
+    source = replace_function(source, "[[nodiscard]] static string __current_zone_etc_timezone()", "")
+    old = """  __name = chrono::__current_zone_etc_localtime();
+  if (__name.empty())
+    __name = chrono::__current_zone_etc_timezone();
+"""
+    if source.count(old) != 1:
+        raise RuntimeError("libc++ tzdb overlay could not find the current zone's fallbacks")
+    source = source.replace(old, "  __name = chrono::__current_zone_system();\n")
+    include = '#include "include/tzdb/time_zone_private.h"'
+    if source.count(include) != 1:
+        raise RuntimeError("libc++ tzdb overlay could not find its includes")
+    return source.replace(include, "#include <base/files.h>\n" + include)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument(
@@ -248,6 +293,7 @@ def main() -> None:
             "mimalloc-prim",
             "mimalloc-alloc",
             "mimalloc-alloc-aligned",
+            "libcxx-tzdb",
         ],
     )
     parser.add_argument("input", type=Path)
@@ -275,6 +321,8 @@ def main() -> None:
         source = overlay_mimalloc_alloc(source)
     elif args.kind == "mimalloc-alloc-aligned":
         source = overlay_mimalloc_alloc_aligned(source)
+    elif args.kind == "libcxx-tzdb":
+        source = overlay_libcxx_tzdb(source)
     args.output.write_text(source)
 
 

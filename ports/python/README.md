@@ -33,6 +33,13 @@ rejects incompatible versions. Matching version strings alone is insufficient.
 everything else is included. Unmatched exclusions fail generation. The archive is
 required for interpreter startup, including the `encodings` package.
 
+The archive also holds a generated `_sysconfigdata__desktopos_`, the module upstream's
+build writes from its Makefile for `sysconfig`. It sets only `TZPATH`, to
+`/Desktop/Data/Zoneinfo`, which is where `zoneinfo` finds the
+[time zone database](../../services/time.md); `sysconfig` reports every other variable
+as `None`. `time.localtime` and naive `datetime` conversions use the C library's local
+time, so they follow `TZ` and the system's zone.
+
 ## Extension modules
 
 The bootstrap set from `Modules/Setup.bootstrap.in` is built in, because core
@@ -98,7 +105,6 @@ process, collecting each once; group and any-child waits are unsupported.
 | Signals and alarms | No asynchronous delivery; timer/signal compatibility calls do not provide it |
 | Runtime symlink/hard-link/FIFO creation | No creation API |
 | Unlink-while-open temporary files | Removing a file releases its storage; use explicit cleanup or memory-backed alternatives |
-| `zoneinfo` | No timezone database; fixed-offset aware datetimes remain possible |
 | `pwd`, `grp` | Not built, though the C library has a [one-user database](../../library/README.md#the-c-library); `$HOME` supplies home lookup |
 | ptys and full termios | No pty service; only the documented terminal subset |
 | Interrupting `time.sleep` | The futex-based sleep does not return `EINTR` |

@@ -35,6 +35,9 @@ tz_zoneinfo = custom_target(
     tz_root / 'zone1970.tab',
     tz_root / 'zonenow.tab',
     tz_root / 'iso3166.tab',
+    tz_root / 'leap-seconds.list',
+    tz_root / 'ziguard.awk',
+    tz_root / 'zishrink.awk',
   ),
   depend_files: files('../../tools/zoneinfo.py'),
   command: [

@@ -14,6 +14,9 @@ cxx_library_flags = user_flags + user_visibility_flags + user_include + [
   # target_include_directories(... PRIVATE).
   '-I' + libcxx_src,
   '-I' + libcxxabi_src,
+  # The time zone sources reach their private headers as "include/tzdb/...", relative to
+  # src/experimental, which the overlaid tzdb.cpp in the build directory is not beside.
+  '-I' + libcxx_src / 'experimental',
   # libunwind's sources reach their own headers the same way.
   # from_chars_floating_point.h includes <shared/fp_bits.h>, which llvm-libc publishes for libc++.
   # It is header-only and includes none of llvm-libc's C headers. The directory is the repository

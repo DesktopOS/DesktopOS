@@ -229,15 +229,22 @@
 //
 // Two clocks, CLOCK_REALTIME and CLOCK_MONOTONIC. nanosleep is a futex wait and never returns
 // EINTR, so time.sleep() runs to completion whatever a handler does.
+//
+// Local time is the C library's (services/time.md): localtime fills struct tm's tm_zone and
+// tm_gmtoff, and tzset rereads TZ. HAVE_DECL_TZNAME stays off, so the time module works out
+// timezone, altzone and tzname from localtime in January and July rather than from the globals.
 
 #define HAVE_CLOCK 1
 #define HAVE_CLOCK_GETTIME 1
 #define HAVE_MKTIME 1
 #define HAVE_NANOSLEEP 1
 #define HAVE_STRFTIME 1
+#define HAVE_STRUCT_TM_TM_ZONE 1
 #define HAVE_TIMEGM 1
 #define HAVE_TIMES 1
+#define HAVE_TM_ZONE 1
 #define HAVE_WCSFTIME 1
+#define HAVE_WORKING_TZSET 1
 
 /* ---- Threads ----------------------------------------------------------------------------- */
 // pthreads over kernel futexes (library/base/mlibc/thread.cpp), so the GIL and threading work

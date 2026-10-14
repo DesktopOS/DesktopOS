@@ -2,18 +2,24 @@
  *   Desktop Operating System
  *   Copyright (C) Andrew Harper
  **********************************************************/
+// libc++'s time zones are, upstream, still an experimental interface, which a program declares
+// before including any of libc++; -fexperimental-library says the same for a whole program.
+#define _LIBCPP_ENABLE_EXPERIMENTAL
+
 #include <base/log.h>
+#include <chrono>
 #include <cstdlib>
 #include <cstring>
 #include <ctime>
+#include <exception>
 #include <settings/registry.h>
 #include <string>
 
 // Local time in the C library: the zones under /Desktop/Data/Zoneinfo, TZ naming one of them, a
 // file or a POSIX TZ string, the system's zone the Time service publishes when TZ is unset, and
-// mktime() choosing among readings. Every zone is checked against tzcode on the build machine
-// (library/base/mlibc/zone_test.cpp); this checks the installed data and how the C library
-// chooses and uses it. See services/time.md.
+// mktime() choosing among readings; and libc++'s std::chrono zones over the same data. Every zone
+// is checked against tzcode on the build machine (library/base/mlibc/zone_test.cpp); this checks
+// the installed data and how the C library and libc++ choose and use it. See services/time.md.
 namespace desktop::zone_test {
 namespace {
 struct Checks {
@@ -76,6 +82,34 @@ void posixStrings(Checks &checks) {
   unsetenv("TZ");
 }
 
+// libc++'s current zone's name, or what went wrong.
+std::string currentChronoZone() {
+  try {
+    return std::string(std::chrono::current_zone()->name());
+  } catch (const std::exception &thrown) {
+    return thrown.what();
+  }
+}
+
+// libc++'s std::chrono zones, read from the installed tzdata.zi, and its current zone from TZ.
+void chronoZones(Checks &checks) {
+  using namespace std::chrono;
+  try {
+    const auto *york = locate_zone("America/New_York");
+    auto info = york->get_info(sys_seconds{seconds{1783000000}});
+    checks.check(info.offset == hours{-4} && info.abbrev == "EDT",
+                 "std::chrono's New York in July is not EDT");
+    checks.check(locate_zone("US/Eastern") == york, "std::chrono's links do not lead to zones");
+  } catch (const std::exception &thrown) {
+    base::logError("std::chrono's zones failed: %s.", thrown.what());
+    ++checks.failures;
+  }
+
+  setenv("TZ", "Asia/Kolkata", 1);
+  checks.check(currentChronoZone() == "Asia/Kolkata", "std::chrono's current zone is not TZ's");
+  unsetenv("TZ");
+}
+
 // Waits up to five seconds for local time at the epoch to read `wanted`, as the Time service
 // publishes a change to the setting.
 bool becomes(const std::string &wanted) {
@@ -103,6 +137,8 @@ void systemZone(Checks &checks) {
   checks.check(store->set("zone", settings::Value("Asia/Tokyo"), error) && store->save(error),
                "the zone could not be set");
   checks.check(becomes("1970-01-01 09:00:00 +0900 JST"), "the system zone did not become Tokyo");
+  checks.check(currentChronoZone() == "Asia/Tokyo",
+               "std::chrono's current zone is not the system's");
   tzset();
   checks.check(!strcmp(tzname[0], "JST") && timezone == -32400 && !daylight,
                "tzset() did not describe Tokyo");
@@ -177,6 +213,7 @@ int useTimeZones() {
   Checks checks;
   zoneFiles(checks);
   posixStrings(checks);
+  chronoZones(checks);
   systemZone(checks);
   conversions(checks);
   return checks.failures;

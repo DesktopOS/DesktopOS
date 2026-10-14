@@ -330,6 +330,20 @@ def write_stdlib(source_root: pathlib.Path, port_root: pathlib.Path, output: pat
             " has. Say so there rather than leaving a line that does nothing."
         )
 
+    # sysconfig's configuration variables, which upstream's build writes as
+    # _sysconfigdata_<abiflags>_<platform>_<multiarch> from its Makefile. Only what a module in the
+    # archive reads is here: zoneinfo finds the time zone database through TZPATH. Every other
+    # variable is None, where without the module sysconfig would raise.
+    generated = output.parent / "stdlib-generated" / "_sysconfigdata__desktopos_.py"
+    generated.parent.mkdir(parents=True, exist_ok=True)
+    generated.write_text(
+        "# Written by tools/python-port.py. See ports/python/README.md.\n"
+        "build_time_vars = {\n"
+        "    'TZPATH': '/Desktop/Data/Zoneinfo',\n"
+        "}\n"
+    )
+    sources.append((pathlib.Path(generated.name), generated))
+
     import compileall
     import py_compile
     import zipfile

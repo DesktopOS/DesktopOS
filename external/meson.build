@@ -1082,6 +1082,21 @@ mlibc_spawn_overlay = custom_target(
   command: [mlibc_overlay_tool, 'spawn', '@INPUT@', '@OUTPUT@'],
 )
 
+# libc++'s time zone database, which upstream builds into its experimental library, so a program
+# sees it only with -fexperimental-library. Built into libc++.so here, from the installed zones and
+# with the system's zone as the Time service publishes it; see services/time.md.
+libcxx_tzdb_overlay = custom_target(
+  'libcxx-tzdb-overlay',
+  input: 'llvm-project/libcxx/src/experimental/tzdb.cpp',
+  output: 'libcxx-tzdb.cpp',
+  command: [mlibc_overlay_tool, 'libcxx-tzdb', '@INPUT@', '@OUTPUT@'],
+)
+libcxx_user_sources += [libcxx_tzdb_overlay] + files(
+  'llvm-project/libcxx/src/experimental/chrono_exception.cpp',
+  'llvm-project/libcxx/src/experimental/time_zone.cpp',
+  'llvm-project/libcxx/src/experimental/tzdb_list.cpp',
+)
+
 mlibc_rtld_main_overlay = custom_target(
   'mlibc-rtld-main-overlay',
   input: mlibc / 'options' / 'rtld' / 'generic' / 'main.cpp',

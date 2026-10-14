@@ -4,9 +4,9 @@
     zoneinfo.py ZIC SOURCE DIRECTORY STAMP
 
 ZIC is the zic built from SOURCE, the tz submodule. DIRECTORY is emptied and refilled with a TZif
-file per zone and per backward-compatible name, in zic's compact (-b slim) form, and the tables
-describing the zones. STAMP is written last, so the build has a file to depend on. See
-ports/tz/README.md.
+file per zone and per backward-compatible name, in zic's compact (-b slim) form, the tables
+describing the zones, and the text form libc++ reads, tzdata.zi with leap-seconds.list. STAMP is
+written last, so the build has a file to depend on. See ports/tz/README.md.
 """
 
 from __future__ import annotations
@@ -33,8 +33,9 @@ DATA = [
 ]
 
 # Tables installed beside the zones: which zones cover which countries, with their coordinates and
-# comments, and the countries' names. A zone picker reads them.
-TABLES = ["zone1970.tab", "zonenow.tab", "iso3166.tab"]
+# comments, and the countries' names, which a zone picker reads; and the leap seconds, which libc++
+# reads with tzdata.zi.
+TABLES = ["zone1970.tab", "zonenow.tab", "iso3166.tab", "leap-seconds.list"]
 
 
 def release(source: Path) -> str:
@@ -44,6 +45,43 @@ def release(source: Path) -> str:
         if match:
             return match.group(1)
     raise RuntimeError("tz NEWS names no release")
+
+
+def text_form(source: Path, release_name: str) -> str:
+    """tzdata.zi, as the Makefile makes it for the main data form: ziguard.awk over the data, then
+    zishrink.awk over that. Run in SOURCE with relative names, as the Makefile is, since the names
+    reach the file's comments."""
+    awk = shutil.which("awk")
+    if not awk:
+        raise RuntimeError("tzdata.zi needs awk")
+    main_form = subprocess.run(
+        [awk, "-v", "DATAFORM=main", "-v", "PACKRATDATA=", "-v", "PACKRATLIST=", "-f", "ziguard.awk", *DATA],
+        cwd=source,
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout
+    return subprocess.run(
+        [
+            awk,
+            "-v",
+            "dataform=main",
+            "-v",
+            "deps=" + " ".join(["ziguard.awk", *DATA, "zishrink.awk"]),
+            "-v",
+            "redo=posix_only",
+            "-v",
+            "version=" + release_name,
+            "-f",
+            "zishrink.awk",
+        ],
+        cwd=source,
+        input=main_form,
+        check=True,
+        capture_output=True,
+        text=True,
+        env={"LC_ALL": "C", "PATH": "/usr/bin:/bin"},
+    ).stdout
 
 
 def main() -> int:
@@ -63,6 +101,7 @@ def main() -> int:
     for name in TABLES:
         shutil.copyfile(source / name, directory / name)
     (directory / "+VERSION").write_text(release(source) + "\n")
+    (directory / "tzdata.zi").write_text(text_form(source, release(source)))
 
     stamp.write_text(release(source) + "\n")
     return 0

@@ -7671,6 +7671,16 @@ static int usePython() {
           "print(open('/Desktop/Settings/System/Log.schema.json').read().find('level') >= 0)\n"},
          0, "a/b\nTrue\nTrue\n[7]\nTrue\nTrue\n");
 
+  // Time zones: zoneinfo reading the installed database through the TZPATH sysconfig reports,
+  // and time.localtime the C library's zone from TZ. See services/time.md.
+  expect({"zsh", "-fc",
+          "TZ=Asia/Kolkata python -c \"from zoneinfo import ZoneInfo\n"
+          "from datetime import datetime\n"
+          "print(datetime.fromtimestamp(1783000000, ZoneInfo('America/New_York')).isoformat())\n"
+          "import time\n"
+          "print(time.strftime('%H:%M %Z', time.localtime(0)))\""},
+         0, "2026-07-02T09:46:40-04:00\n05:30 IST\n");
+
   // The standard library, from the zip beside the binary: zipimport reading
   // /Desktop/Apps/python314.zip from a sealed volume.
   expect({"python", "-c",

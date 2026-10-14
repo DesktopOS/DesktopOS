@@ -28,10 +28,6 @@ ctypes
 pty
 tty
 
-# No timezone database in the image, so this would read nothing.
-
-zoneinfo
-
 # --- Not this port -----------------------------------------------------------------------------
 #
 # Out of scope rather than impossible. test/ alone is 36 MB of the 52.
