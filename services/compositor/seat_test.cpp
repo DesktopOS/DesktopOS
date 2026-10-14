@@ -783,6 +783,22 @@ int main() {
     checkValue("fullscreen targets its tab's window", gesture.window, 3);
     check("fullscreen clicks reach no client", out.empty());
 
+    // So does Float.
+    auto floats = chrome.buttonOf(frame, Part::kFloat, 3, 2);
+    check("each tab has room for Float", !floats.empty());
+    auto [floatX, floatY] = middle(floats);
+    out.clear();
+    seat.pointer(kAbsolute, floatX, floatY, kLeft, kPress, 0, 0, out);
+    check("float presses without acting yet",
+          seat.pointing().pressed == Part::kFloat && !gesture.floated);
+    gesture = seat.pointer(kAbsolute, fullX, fullY, kLeft, kRelease, 0, 0, out);
+    check("releasing over Fullscreen cancels float", !gesture.floated && !gesture.fullScreen);
+    seat.pointer(kAbsolute, floatX, floatY, kLeft, kPress, 0, 0, out);
+    gesture = seat.pointer(kNone, 0, 0, kLeft, kRelease, 0, 0, out);
+    check("float acts on release alone", gesture.floated && !gesture.fullScreen && !gesture.closed);
+    checkValue("float targets its tab's window", gesture.window, 3);
+    check("float clicks reach no client", out.empty());
+
     // A hidden tab focused is gone from the placements; focus goes to the successor named.
     out.clear();
     Rectangle beside{700, 100, 200, 300};

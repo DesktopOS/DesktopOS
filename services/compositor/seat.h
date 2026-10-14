@@ -114,6 +114,9 @@ struct Gesture {
   // A press and release on the same fullscreen button, targeting its tab's window.
   bool fullScreen = false;
 
+  // A press and release on the same float button, targeting its tab's window.
+  bool floated = false;
+
   // A press on a tab other than the one shown: the window to show. It already has keyboard focus.
   uint32_t selected = 0;
 

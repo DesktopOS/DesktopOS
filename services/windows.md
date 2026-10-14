@@ -506,7 +506,7 @@ The suite's `hideTabs` checks both the hidden and the shown rate.
 | Super+Left, Right, Up or Down | Focus the stack across that side of the focused one |
 | Super+Shift+Left, Right, Up or Down | Move the focused window one step that way |
 | Super+Enter | Toggle the focused window in or out of fullscreen |
-| Super+F | Float the focused window, or put a floating one back in the tree |
+| Super+F | Float the focused window, or put a floating one back in the tree, as its frame's float button does |
 | Super+Space | Open or close the launcher; see [Panel events](#panel-events) |
 | Super+M | Ask the focused window for its menu, as its caption icon does; see [Window menus](#window-menus) |
 | Super+, | Ask the focused window for its application's settings |
@@ -562,14 +562,16 @@ machine). Floating windows overlap in the order they were last pressed or focuse
 and the one in front is raised by either. Each is held wholly inside the area below
 the panel, shrunk if it must be, but no smaller than a tile can be dragged to.
 
-A window floats when Super+F is pressed on it, over the middle of the stack it
-leaves, or when its caption or tab is dropped in the middle of a stack, with its
-caption centered under the pointer. It floats at the size its client asked for
-with `Window.setSize`, or at half the width and height of the area below the panel. Super+F on a floating window puts it back as a tab of the
-stack under its middle.
+A window floats when Super+F is pressed on it or its float button is clicked, over the
+middle of the stack it leaves, or when its caption or tab is dropped in the middle of a
+stack, with its caption centered under the pointer. It floats at the size its client asked for
+with `Window.setSize`, or at half the width and height of the area below the panel. Super+F or
+the float button on a floating window puts it back as a tab of the stack under its middle.
+The float button is the leftmost caption button. Each tab's acts on its own window, as Super+F
+does on the focused one, and it is latched while its window floats.
 
-Whichever way a person floats a window or puts one back in the tree, by Super+F or
-by dropping it, is remembered for its application: its next window opens floating, in
+Whichever way a person floats a window or puts one back in the tree, by Super+F, the float
+button or by dropping it, is remembered for its application: its next window opens floating, in
 the middle at half the size until its client sizes it, or tiled. This holds in every
 workspace and whether or not the application has other windows open, and overrides
 where it would otherwise go back to.
@@ -581,7 +583,7 @@ every application's settings window ask to, as [`FormWindow`](../user-include/ui
 does. It floats in the middle at half the size until its client
 sizes it, whatever is remembered or chosen for its application, and is kept apart from
 the application as a dialog is: closing it remembers nothing for the application, and
-neither Super+F nor dropping it records a choice for the application's windows. A person
+neither Super+F, the float button nor dropping it records a choice for the application's windows. A person
 can still put it in the tree. Only a tiled window can ask; the panel or an overlay
 asking is refused.
 
@@ -608,7 +610,7 @@ pixels before insetting content, avoiding inconsistent rounding along shared edg
 
 Frames are drawn as [the visual style](../library/ui/style.md#windows-and-the-panel)
 describes, in the `system.appearance` colors: a flat border, gradient caption, and
-close and fullscreen buttons, with the caption divided into tabs for a stack. There is no maximize
+close, fullscreen and float buttons, with the caption divided into tabs for a stack. There is no maximize
 button, since a tiled window already has the room the screen can give it, and no
 minimize, since a stack holds the windows not being looked at.
 The icon is shared by all windows. Metrics live in the frame code rather than in

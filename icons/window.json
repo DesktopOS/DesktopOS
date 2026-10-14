@@ -5,6 +5,7 @@
   },
   "icons": {
     "close": { "source": "window/close.svg" },
+    "float": { "source": "window/float.svg" },
     "full-screen": { "source": "window/full-screen.svg" },
     "program": { "source": "window/program.svg" }
   }

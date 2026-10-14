@@ -39,8 +39,8 @@ struct Output {
 };
 
 // Parts of a window. The border and caption belong to the compositor; only kContent belongs to the
-// client, and presses elsewhere never reach it. Each tab has kCaption, kMenu, kClose and
-// kFullScreen parts, which Frame::hit tells apart by index. kMenu is the caption icon, which asks
+// client, and presses elsewhere never reach it. Each tab has kCaption, kMenu, kClose, kFullScreen
+// and kFloat parts, which Frame::hit tells apart by index. kMenu is the caption icon, which asks
 // the window for its menu.
 enum class Part {
   kNone,
@@ -49,6 +49,7 @@ enum class Part {
   kMenu,
   kClose,
   kFullScreen,
+  kFloat,
   kLeft,
   kRight,
   kTop,
@@ -78,6 +79,9 @@ bool movesBottomEdge(Part part);
 // A window alone in its stack shows `title`. One sharing a stack shows every window's title as a
 // tab, in `tabs`, with `selected` the index of the one shown; `tab` is the index of the tab that
 // `hovered` and `pressed` are in.
+//
+// `floating` latches the float button. Only a window alone in its caption can float, so it is the
+// window's rather than each tab's.
 struct Chrome {
   std::string title;
   bool active = false;
@@ -86,6 +90,7 @@ struct Chrome {
   std::vector<std::string> tabs;
   uint32_t selected = 0;
   uint32_t tab = 0;
+  bool floating = false;
 
   // The program's own icon, and in a stack each tab's, from its launcher entries
   // (apps/shell/launcher.md#icons). Null draws the generic program icon.
@@ -101,10 +106,11 @@ struct Chrome {
 class Frame {
 public:
   // In logical units at scale 1.0: a 3-unit border and a 20-unit caption, a unit thinner and two
-  // taller than Windows 2000's, with close and fullscreen buttons 16 wide and 14 tall, spaced 2
-  // apart and inset 2 from the right, and a 16-unit icon at the left. The buttons and icon are
-  // centred in the caption, so the icon has two units above and below it. Fullscreen sits left of
-  // Close. A caption with several tabs has the same in each.
+  // taller than Windows 2000's, with close, fullscreen and float buttons 16 wide and 14 tall,
+  // spaced 2 apart and inset 2 from the right, and a 16-unit icon at the left. The buttons and icon
+  // are centred in the caption, so the icon has two units above and below it. From the right they
+  // are Close, Fullscreen and Float, and a narrow tab drops them in the opposite order. A caption
+  // with several tabs has the same in each.
   //
   // There is no maximize button, since a tiled window already has all the space available, and no
   // minimize, since a stack holds windows that are not being looked at. See layout.h.
@@ -183,7 +189,7 @@ public:
   // padding on either side, so the press need not land on the picture itself. Empty with the icon.
   Rectangle menuOf(const Rectangle &frame, uint32_t tabs = 1, uint32_t index = 0) const;
 
-  // The part of a frame of `tabs` tabs at a point. For kCaption, kMenu, kClose and kFullScreen,
+  // The part of a frame of `tabs` tabs at a point. For kCaption, kMenu and the caption buttons,
   // `tab` is set to the index of the tab the point is in.
   Part hit(const Rectangle &frame, int32_t x, int32_t y, uint32_t tabs = 1,
            uint32_t *tab = nullptr) const;
@@ -203,7 +209,7 @@ private:
   void paintTab(SkCanvas &canvas, const Rectangle &frame, const Chrome &chrome, uint32_t index,
                 const Rectangle &clip, float focus) const;
   void paintButton(SkCanvas &canvas, const Rectangle &where, Part part, bool hovered, bool pressed,
-                   const Rectangle &clip) const;
+                   bool latched, const Rectangle &clip) const;
   void paintIcon(SkCanvas &canvas, const Rectangle &where, const Rectangle &clip,
                  const drawing::Icon *own) const;
   void paintTitle(SkCanvas &canvas, const Rectangle &where, std::string_view title, uint32_t color,
@@ -222,6 +228,7 @@ private:
   std::unique_ptr<drawing::Text> text_;
   std::optional<drawing::Icon> close_;
   std::optional<drawing::Icon> fullScreen_;
+  std::optional<drawing::Icon> float_;
   std::optional<drawing::Icon> program_;
   uint32_t scale_;
   uint32_t ring_;

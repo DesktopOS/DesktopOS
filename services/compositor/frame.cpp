@@ -15,6 +15,7 @@
 #include <font/font.h>
 #include <font/utf8.h>
 #include <icons/window.h>
+#include <iterator>
 #include <string_view>
 
 namespace desktop::compositor {
@@ -34,6 +35,9 @@ uint32_t focusColor(uint32_t inactive, uint32_t active, float focus) {
   }
   return result;
 }
+
+// The caption buttons from the right, which is also the order a narrowing tab keeps them in.
+constexpr Part kButtons[] = {Part::kClose, Part::kFullScreen, Part::kFloat};
 
 std::optional<drawing::Icon> find(const drawing::Icons *set, std::string_view name) {
   return set ? set->find(name) : std::nullopt;
@@ -78,6 +82,7 @@ Frame::Frame(uint32_t scale, desktop::font::Face *title, const drawing::Icons *p
       text_(title ? std::make_unique<drawing::Text>(*title) : nullptr),
       close_(find(pictures, icons::window::kClose)),
       fullScreen_(find(pictures, icons::window::kFullScreen)),
+      float_(find(pictures, icons::window::kFloat)),
       program_(find(pictures, icons::window::kProgram)), scale_(scale ? scale : kUnitScale) {
   ring_ =
       static_cast<uint32_t>(drawing::strokePixels(kRing, static_cast<float>(scale_) / kUnitScale));
@@ -139,13 +144,13 @@ Rectangle Frame::tabOf(const Rectangle &frame, uint32_t tabs, uint32_t index) co
 
 Rectangle Frame::buttonOf(const Rectangle &frame, Part part, uint32_t tabs, uint32_t index) const {
   auto strip = tabOf(frame, tabs, index);
-  if ((part != Part::kClose && part != Part::kFullScreen) || strip.empty() ||
-      strip.height < buttonHeight_) {
+  auto position = std::find(std::begin(kButtons), std::end(kButtons), part);
+  if (position == std::end(kButtons) || strip.empty() || strip.height < buttonHeight_) {
     return {};
   }
 
-  // Preserve the icon and Close on narrow tabs; Fullscreen needs room for both buttons.
-  auto buttons = part == Part::kFullScreen ? 2u : 1u;
+  // Preserve the icon on narrow tabs, and the buttons to the right of this one before it.
+  auto buttons = static_cast<uint32_t>(position - std::begin(kButtons)) + 1;
   auto taken = buttons * (buttonWidth_ + buttonInset_);
   if (strip.width <= 2 * padding_ + icon_ + taken) {
     return {};
@@ -233,7 +238,7 @@ Part Frame::hit(const Rectangle &frame, int32_t x, int32_t y, uint32_t tabs, uin
       if (tab != nullptr) {
         *tab = index;
       }
-      for (auto part : {Part::kClose, Part::kFullScreen}) {
+      for (auto part : kButtons) {
         if (!buttonOf(frame, part, count, index).meet(point).empty()) {
           return part;
         }
@@ -338,16 +343,17 @@ void Frame::paintTitle(SkCanvas &canvas, const Rectangle &where, std::string_vie
 }
 
 void Frame::paintButton(SkCanvas &canvas, const Rectangle &where, Part part, bool hovered,
-                        bool pressed, const Rectangle &clip) const {
+                        bool pressed, bool latched, const Rectangle &clip) const {
   if (where.empty()) {
     return;
   }
 
   // Drawn like the toolkit's push buttons, so frame buttons and in-window buttons look alike: a
   // face fill with a rule at rest, a raise under the pointer and a sink while held, all in one
-  // ring, so the button does not move or resize between states.
-  fill(canvas, where, clip, colors_.face);
-  if (pressed) {
+  // ring, so the button does not move or resize between states. A latched button is sunk on
+  // `latched`, as a latched toolbar button is, and on the face while pointed at or held.
+  fill(canvas, where, clip, latched && !hovered && !pressed ? colors_.latched : colors_.face);
+  if (pressed || latched) {
     bevel(canvas, where, clip, colors_.raiseShadow, colors_.highlight);
   } else if (hovered) {
     bevel(canvas, where, clip, colors_.highlight, colors_.raiseShadow);
@@ -355,7 +361,9 @@ void Frame::paintButton(SkCanvas &canvas, const Rectangle &where, Part part, boo
     bevel(canvas, where, clip, colors_.shadow, colors_.shadow);
   }
 
-  const auto &glyph = part == Part::kFullScreen ? fullScreen_ : close_;
+  const auto &glyph = part == Part::kFullScreen ? fullScreen_
+                      : part == Part::kFloat    ? float_
+                                                : close_;
   if (!glyph) {
     return;
   }
@@ -368,8 +376,8 @@ void Frame::paintButton(SkCanvas &canvas, const Rectangle &where, Part part, boo
     return;
   }
 
-  // A pressed button shifts its glyph down and to the right, which is what makes it look pressed.
-  auto shift = pressed ? static_cast<float>(ring_) : 0.0f;
+  // A sunk button shifts its glyph down and to the right, which is what makes it look pressed.
+  auto shift = pressed || latched ? static_cast<float>(ring_) : 0.0f;
   auto left = where.x + (static_cast<float>(where.width) - width) / 2 + shift;
   auto top = where.y + (static_cast<float>(where.height) - height) / 2 + shift;
 
@@ -464,7 +472,7 @@ void Frame::paintTab(SkCanvas &canvas, const Rectangle &frame, const Chrome &chr
   // The title fits between the icon and the buttons, with an ellipsis when shortened.
   auto left = (icon.empty() ? strip.x : icon.right()) + padding_;
   auto edge = strip.right();
-  for (auto part : {Part::kClose, Part::kFullScreen}) {
+  for (auto part : kButtons) {
     auto button = buttonOf(frame, part, count, index);
     if (!button.empty()) {
       edge = button.x > padding_ ? button.x - padding_ : button.x;
@@ -477,9 +485,9 @@ void Frame::paintTab(SkCanvas &canvas, const Rectangle &frame, const Chrome &chr
   }
 
   auto mine = chrome.tab == index;
-  for (auto part : {Part::kClose, Part::kFullScreen}) {
+  for (auto part : kButtons) {
     paintButton(canvas, buttonOf(frame, part, count, index), part, mine && chrome.hovered == part,
-                mine && chrome.pressed == part, clip);
+                mine && chrome.pressed == part, part == Part::kFloat && chrome.floating, clip);
   }
 }
 

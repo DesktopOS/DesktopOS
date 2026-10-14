@@ -89,6 +89,8 @@ const char *nameOf(Part part) {
     return "close";
   case Part::kFullScreen:
     return "fullscreen";
+  case Part::kFloat:
+    return "float";
   case Part::kLeft:
     return "left";
   case Part::kRight:
@@ -144,6 +146,7 @@ constexpr uint32_t kActiveLeft = kColors.caption.activeStart;
 // so frame buttons and in-window controls look alike.
 constexpr uint32_t kFlat = kColors.shadow;
 constexpr uint32_t kRaiseShadow = kColors.raiseShadow;
+constexpr uint32_t kLatched = kColors.latched;
 constexpr uint32_t kNothing = 0x00123456;
 
 // The client's area, which the frame must not touch.
@@ -226,6 +229,14 @@ void hits() {
             frame.hit(whole, static_cast<int32_t>(fullScreen.x + 1),
                       static_cast<int32_t>(fullScreen.y + 1)),
             Part::kFullScreen);
+  auto floats = frame.buttonOf(whole, Part::kFloat);
+  check("float sits beside Fullscreen inside the caption",
+        !floats.empty() && frame.captionOf(whole).holds(floats) && floats.right() < fullScreen.x &&
+            floats.y == close.y);
+  checkPart(
+      "float is hit separately",
+      frame.hit(whole, static_cast<int32_t>(floats.x + 1), static_cast<int32_t>(floats.y + 1)),
+      Part::kFloat);
   checkRectangle("there is nothing else to press", frame.buttonOf(whole, Part::kCaption), {});
 
   // Vertically centered in the caption.
@@ -261,6 +272,15 @@ void hits() {
   check("a narrow frame has no close button", frame.buttonOf(narrow, Part::kClose).empty());
   check("a narrow frame has no fullscreen button",
         frame.buttonOf(narrow, Part::kFullScreen).empty());
+  check("a narrow frame has no float button", frame.buttonOf(narrow, Part::kFloat).empty());
+
+  // A narrowing frame loses Float first, keeping the buttons nearer Close.
+  Rectangle tight = whole;
+  while (tight.width > 0 && !frame.buttonOf(tight, Part::kFloat).empty()) {
+    --tight.width;
+  }
+  check("a frame too narrow for Float keeps Fullscreen",
+        !frame.buttonOf(tight, Part::kFullScreen).empty());
   checkPart("and its caption is all caption",
             frame.hit(narrow, static_cast<int32_t>(narrow.right() - frame.border() - 1),
                       static_cast<int32_t>(frame.border() + 1)),
@@ -386,6 +406,27 @@ void painting() {
       }
     }
   }
+
+  // A floating window's float button is latched: sunk on its own color, and on the face while
+  // pointed at.
+  auto floats = frame.buttonOf(whole, Part::kFloat);
+  auto within = Rectangle{floats.x + frame.border() / 2, floats.y + floats.height / 2, 1, 1};
+  check("a tiled window's float button rests", picture.at(within.x, within.y) == kFace);
+  Picture latched(400, 300, kNothing);
+  auto sunk = latched.asRaster();
+  Chrome floating = chrome;
+  floating.floating = true;
+  paint(frame, sunk, whole, floating, whole);
+  check("a floating window's is latched", latched.at(within.x, within.y) == kLatched);
+  check("and sunk", latched.at(floats.x, floats.y) == kRaiseShadow);
+  check("which leaves Close alone", latched.at(inside.x, inside.y) == kFace);
+
+  Picture latchedOver(400, 300, kNothing);
+  auto sunkOver = latchedOver.asRaster();
+  floating.hovered = Part::kFloat;
+  paint(frame, sunkOver, whole, floating, whole);
+  check("pointed at, it keeps the sink", latchedOver.at(floats.x, floats.y) == kRaiseShadow &&
+                                             latchedOver.at(within.x, within.y) == kFace);
 }
 
 // The amount of ink in a close button's glyph at a scale, which measures how large the X is drawn.
@@ -543,7 +584,7 @@ void titles() {
   paint(frame, tight, whole, overlong, whole);
 
   // The title's room ends a padding short of the first button, so that strip is untouched.
-  auto close = frame.buttonOf(whole, Part::kFullScreen);
+  auto close = frame.buttonOf(whole, Part::kFloat);
   auto padding = desktop::compositor::pixelsFor(Frame::kCaptionPadding, 240);
   bool overran = false;
   for (uint32_t y = caption.y; y < caption.bottom(); ++y) {

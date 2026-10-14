@@ -2045,6 +2045,9 @@ void Screen::pointer(uint8_t motion, int32_t x, int32_t y, uint16_t button, uint
   if (gesture.fullScreen) {
     command(desktop::compositor::Command::kFullScreen, gesture.window);
   }
+  if (gesture.floated) {
+    command(desktop::compositor::Command::kFloat, gesture.window);
+  }
 
   recursor();
   if (seat_.placed() && !seat_.relativeOwner()) {
@@ -2217,7 +2220,9 @@ void Screen::command(desktop::compositor::Command command, uint32_t argument) {
 
   case Command::kFloat: {
     // A floating window joins the stack under its middle as a tab; a tiled one floats over the
-    // middle of its stack. A dialog always floats over its parent.
+    // middle of its stack. A dialog always floats over its parent. A float button names its own
+    // tab's window, which need not be the focused one.
+    focused = argument ? argument : focused;
     if (const auto *entry = entryFor(focused); entry && entry->parent) {
       return;
     }
@@ -2840,6 +2845,7 @@ void Screen::redecorate() {
 
     // A stack's caption names every window in it.
     const auto *workspace = workspaces_.holding(identifier);
+    chrome.floating = workspace && workspace->floating.holds(identifier);
     if (auto tabs = workspace ? workspace->layout.tabs(identifier) : std::vector<uint32_t>{};
         tabs.size() > 1) {
       for (uint32_t index = 0; index < tabs.size(); ++index) {
