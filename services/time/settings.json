@@ -1,0 +1,28 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Date and Time",
+  "description": "The time zone, and setting the clock from time servers over SNTP.",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "zone": {
+      "type": "string",
+      "title": "Time zone",
+      "description": "The time zone local times are shown in, by its name in the time zone database, such as America/Los_Angeles or Europe/London. A program whose TZ environment variable is set uses that instead.",
+      "default": "UTC"
+    },
+    "synchronize": {
+      "type": "boolean",
+      "title": "Set the clock automatically",
+      "description": "Whether the network service sets the clock from the servers below once the network is up, and hourly after that.",
+      "default": true
+    },
+    "servers": {
+      "type": "array",
+      "title": "Time servers",
+      "description": "Servers to ask in order, each a host name or an IPv4 or IPv6 address, optionally with a port, such as pool.ntp.org, 192.0.2.123:1123 or [2001:db8::123]:1123.",
+      "default": ["pool.ntp.org"],
+      "items": {"type": "string"}
+    }
+  }
+}

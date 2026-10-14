@@ -4,6 +4,7 @@ The clock is UTC everywhere below the C library. The kernel's real-time clock co
 the epoch, the battery-backed clock is read as UTC, and the network service sets it over SNTP (see
 [the clock](network.md#the-clock)). A time zone only changes how a program shows an instant or reads
 one back, so it lives in the C library, which reads the zone's rules from the installed database.
+The system's zone is a setting, which the Time service publishes to every program.
 
 ## The database
 
@@ -24,14 +25,16 @@ the build.
 | a zone's name, such as `America/New_York` | that zone's file, under `TZDIR` if it is set and absolute, else `/Desktop/Data/Zoneinfo` |
 | an absolute path | that file |
 | a POSIX TZ string, such as `EST5EDT,M3.2.0,M11.1.0` | those rules, tried when no file has the name |
-| empty, unset or anything else | UTC |
+| unset | [the system's zone](#the-systems-zone) |
+| empty or anything else | UTC |
 
 A leading colon is dropped, and a name containing `..` names no file. A daylight name with no
 dates, as in `EST5EDT` when no file has that name, takes the United States' rules, as glibc and
 mlibc do.
 
-The rules are chosen again whenever `TZ` changes, which every conversion checks, so a program need
-not call `tzset()` after `setenv`. `tzname`, `timezone` and `daylight` describe the rules as they
+The rules are chosen again whenever `TZ` or the system's zone changes, which every conversion
+checks, so a program need not call `tzset()` after `setenv`, and follows a change of the setting
+without restarting. `tzname`, `timezone` and `daylight` describe the rules as they
 now stand: a file's footer when it has one, so `daylight` is zero for a zone that has abolished
 daylight saving time even if it once had it.
 
@@ -51,9 +54,33 @@ daylight saving time even if it once had it.
   often the rules change.
 - `timegm` and `gmtime` ignore the zone, and `timelocal` is `mktime`.
 
+## The system's zone
+
+`zone` in the `system.time` settings names the system's zone, `UTC` by default. The same domain
+holds the [clock's](network.md#the-clock) `synchronize` and `servers`, so the Settings window shows
+them together as Date and Time. `Settings set system.time.zone Europe/Paris` sets any installed
+zone from the command line.
+
+The Time service ([time.cpp](time/time.cpp)) reads the setting, follows it with a
+`settings::Watcher`, and publishes the zone's TZif file in one read-only page that every program
+maps: `PublishedZone` in [base/zone.h](../user-include/base/zone.h), holding the zone's name, the
+file, and a sequence count that is odd while the service rewrites the page. A setting that names no
+installed zone publishes UTC and logs a warning. The service starts on demand, the first time a
+program asks for local time with `TZ` unset.
+
+The C library asks for the page through `FileOperations.systemZone`, which
+[zone.cpp](../library/base-cpp/zone.cpp) in libbase-cpp answers with `Time.zone`
+([time.capnp](time/time.capnp)) once per program, keeping the mapping until the program ends. After
+that, each conversion reads the page's count, and copies and parses the zone again only when the
+count has moved and is even, so a change reaches every program without a message. While the page
+cannot be had, as in a program with no libbase-cpp or before the service can start, local time is
+UTC, and the C library asks again at most once a minute. `time` is in the Loader's
+[baseline](../library/loader.md#declared-use), since the C library opens it on any program's behalf.
+
 **What is checked.** `zone-test` (`meson test 'time zones'`) compares zone.cpp with tzcode's own
 `localtime.c`, built from the submodule, reading the same files: every installed zone at a sample
 every week and a few hours from 1900 to 2100, `mktime` at every third, and POSIX TZ strings over the
 same span. The build machine's C library is not the reference, since macOS's misreads zones whose
 rules changed recently. `useTimeZones` in the suite checks the installed data and the C library's
-choices on the running system.
+choices on the running system, and that a running program follows `system.time.zone` as it
+changes.

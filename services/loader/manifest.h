@@ -16,9 +16,9 @@
 namespace desktop::loader {
 
 // The services every program may open without declaring them: what the C and C++ base libraries
-// reach on a program's behalf for logging, files, starting programs and dlopen.
-// See library/loader.md#declared-use.
-inline constexpr std::string_view kBaseline[] = {"logger", "vfs", "loader"};
+// reach on a program's behalf for logging, files, starting programs and dlopen, and the system's
+// time zone for local time. See library/loader.md#declared-use.
+inline constexpr std::string_view kBaseline[] = {"logger", "vfs", "loader", "time"};
 
 // Package manifest declaration. `program` is a logical name under /Desktop/Services for a program
 // that provides services, and under /Desktop/Apps for one that only uses them. Services, device

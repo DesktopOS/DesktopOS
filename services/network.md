@@ -325,11 +325,12 @@ SNTP servers (RFC 4330) once the network is up, then hourly.
   15. The offset is the usual `((T2 - T1) + (T3 - T4)) / 2`, with the arrival measured on the
   monotonic clock. Offsets under a millisecond are recorded but not applied; anything larger
   steps the clock at once. There is no slewing and no filtering over several samples.
-- **Servers.** `time.servers` in the `system.network` settings lists them in order, each a
-  host name or address with an optional port; the default is `pool.ntp.org`. Names go
-  through the service's own [resolver](#name-resolution), and up to four of a name's
-  addresses are asked, two seconds each, before the next server. `time.enabled` turns the
-  automatic rounds off. Servers that DHCP's option 42 names are not used.
+- **Servers.** `servers` in the `system.time` settings lists them in order, each a host name
+  or address with an optional port; the default is `pool.ntp.org`. Names go through the
+  service's own [resolver](#name-resolution), and up to four of a name's addresses are asked,
+  two seconds each, before the next server. `synchronize` turns the automatic rounds off.
+  Servers that DHCP's option 42 names are not used. The domain's `zone` is the
+  [Time service's](time.md).
 - **When.** A round starts when the network first has somewhere to send (an IPv4 address or
   a global IPv6 address on the default interface), when the settings change, and when a
   program calls `Network.synchronize`, which waits for a round started after the request.

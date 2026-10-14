@@ -150,7 +150,7 @@ property's defaults below its parent's -- and each layer above is applied to the
   named properties, so a user file that adds a profile keeps the profiles the schema ships, and one
   that changes a shipped profile's font keeps its size.
 - **Anything else replaces what was below it**, arrays included. A list a person sets, such as
-  `system.network.time.servers`, is the whole list.
+  `system.time.servers`, is the whole list.
 - **`null` removes a map entry** from the layers below. It may stand only where the schema names no
   property; a named setting is put back with `reset`, and a null inside an array is refused, since
   an array is replaced whole. `Store::remove` and `Settings remove` write one. `reset` erases it, so

@@ -6,12 +6,14 @@
 #include <cstdlib>
 #include <cstring>
 #include <ctime>
+#include <settings/registry.h>
 #include <string>
 
 // Local time in the C library: the zones under /Desktop/Data/Zoneinfo, TZ naming one of them, a
-// file or a POSIX TZ string, and mktime() choosing among readings. Every zone is checked against
-// tzcode on the build machine (library/base/mlibc/zone_test.cpp); this checks the installed data
-// and how the C library chooses and uses it. See services/time.md.
+// file or a POSIX TZ string, the system's zone the Time service publishes when TZ is unset, and
+// mktime() choosing among readings. Every zone is checked against tzcode on the build machine
+// (library/base/mlibc/zone_test.cpp); this checks the installed data and how the C library
+// chooses and uses it. See services/time.md.
 namespace desktop::zone_test {
 namespace {
 struct Checks {
@@ -66,13 +68,57 @@ void posixStrings(Checks &checks) {
   setenv("TZ", "<+0330>-3:30", 1);
   checks.check(local(0) == "1970-01-01 03:30:00 +0330 +0330", "a fixed angle-bracketed offset");
 
-  // Unknown, empty and unset all mean UTC.
+  // Unknown and empty mean UTC.
   for (const char *tz : {"No/Such_Zone", "", "../../Apps/zsh"}) {
     setenv("TZ", tz, 1);
     checks.check(local(0) == "1970-01-01 00:00:00 +0000 UTC", "an unusable TZ is not UTC");
   }
   unsetenv("TZ");
-  checks.check(local(0) == "1970-01-01 00:00:00 +0000 UTC", "an unset TZ is not UTC");
+}
+
+// Waits up to five seconds for local time at the epoch to read `wanted`, as the Time service
+// publishes a change to the setting.
+bool becomes(const std::string &wanted) {
+  for (unsigned tries = 0; tries < 100; ++tries) {
+    if (local(0) == wanted) {
+      return true;
+    }
+    timespec pause{0, 50'000'000};
+    nanosleep(&pause, nullptr);
+  }
+  return false;
+}
+
+// With TZ unset, the zone system.time names, followed as it changes, and UTC when it names none.
+void systemZone(Checks &checks) {
+  settings::Diagnostic error;
+  auto store = settings::domain::open({}, "system.time", error);
+  if (!checks.check(store != nullptr, "the time settings could not be opened")) {
+    return;
+  }
+
+  unsetenv("TZ");
+  checks.check(becomes("1970-01-01 00:00:00 +0000 UTC"), "the default system zone is not UTC");
+
+  checks.check(store->set("zone", settings::Value("Asia/Tokyo"), error) && store->save(error),
+               "the zone could not be set");
+  checks.check(becomes("1970-01-01 09:00:00 +0900 JST"), "the system zone did not become Tokyo");
+  tzset();
+  checks.check(!strcmp(tzname[0], "JST") && timezone == -32400 && !daylight,
+               "tzset() did not describe Tokyo");
+
+  // TZ still wins.
+  setenv("TZ", "UTC0", 1);
+  checks.check(local(0) == "1970-01-01 00:00:00 +0000 UTC", "TZ did not override the system zone");
+  unsetenv("TZ");
+
+  checks.check(store->set("zone", settings::Value("No/Such_Zone"), error) && store->save(error),
+               "the zone could not be set");
+  checks.check(becomes("1970-01-01 00:00:00 +0000 UTC"),
+               "a system zone that is not installed is not UTC");
+
+  checks.check(store->reset("zone", error) && store->save(error), "the zone could not be reset");
+  checks.check(becomes("1970-01-01 00:00:00 +0000 UTC"), "the reset system zone is not UTC");
 }
 
 void conversions(Checks &checks) {
@@ -131,6 +177,7 @@ int useTimeZones() {
   Checks checks;
   zoneFiles(checks);
   posixStrings(checks);
+  systemZone(checks);
   conversions(checks);
   return checks.failures;
 }

@@ -7,6 +7,8 @@
  **********************************************************/
 #include "zone.h"
 
+#include <base/files.h>
+#include <base/zone.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
@@ -25,7 +27,8 @@
 
 // mlibc's time functions, in place of its options/ansi/generic/time.cpp: the clocks and the
 // calendar as mlibc has them, and local time from zone.h's rules, chosen as services/time.md
-// describes. A TZ that is set wins; otherwise local time is UTC.
+// describes. A TZ that is set wins; otherwise local time is the system's zone, which the Time
+// service publishes.
 
 // What tzset() reports. Before it runs, UTC.
 int daylight;
@@ -99,16 +102,8 @@ bool loadNamed(const char *name) {
   return length > 0 && static_cast<size_t>(length) < sizeof(path) && loadFile(path);
 }
 
-// TZ as tzcode reads it: a zone's file if there is one by that name, and otherwise a POSIX TZ
-// string. A leading colon is dropped, and empty or unusable means UTC.
-void choose(const char *tz) {
-  if (tz && *tz == ':') {
-    ++tz;
-  }
-  if (!tz || !*tz || (!loadNamed(tz) && !zoneRules.loadPosix(tz))) {
-    zoneRules.reset();
-  }
-
+// Sets what tzset() reports from the rules.
+void describe() {
   auto standard = zoneRules.standard();
   auto summer = zoneRules.daylight();
   tzname[0] = const_cast<char *>(standard.abbreviation);
@@ -117,24 +112,114 @@ void choose(const char *tz) {
   daylight = zoneRules.hasDaylight();
 }
 
-// Chooses the rules again if TZ has changed. Called with the lock held, before every conversion,
-// so a program that changes TZ need not call tzset() itself.
+// TZ as tzcode reads it: a zone's file if there is one by that name, and otherwise a POSIX TZ
+// string. A leading colon is dropped, and empty or unusable means UTC.
+void choose(const char *tz) {
+  if (*tz == ':') {
+    ++tz;
+  }
+  if (!*tz || (!loadNamed(tz) && !zoneRules.loadPosix(tz))) {
+    zoneRules.reset();
+  }
+  describe();
+}
+
+// The Time service's page, once it has been had. Asking for it is a message, so while it cannot be
+// had it is asked for again at most once a minute.
+constexpr int64_t kSystemRetrySeconds = 60;
+const desktop::base::PublishedZone *systemPage = nullptr;
+int64_t systemRetry = INT64_MIN;
+
+// The page the rules were last loaded from, and its count then.
+const desktop::base::PublishedZone *chosenPage = nullptr;
+uint32_t chosenSequence = 0;
+
+const desktop::base::PublishedZone *findSystemPage() {
+  if (systemPage) {
+    return systemPage;
+  }
+
+  timespec now{};
+  clock_gettime(CLOCK_MONOTONIC, &now);
+  if (now.tv_sec < systemRetry) {
+    return nullptr;
+  }
+  systemRetry = now.tv_sec + kSystemRetrySeconds;
+
+  const auto *files = desktop::base::fileOperations();
+  const desktop::base::PublishedZone *page = nullptr;
+  if (files && files->systemZone && !files->systemZone(&page)) {
+    systemPage = page;
+  }
+  return systemPage;
+}
+
+// Loads the zone on the page, unless the service was rewriting it, as the page's count says. An
+// empty zone is UTC.
+bool loadPage(const desktop::base::PublishedZone &page, uint32_t &sequence) {
+  sequence = __atomic_load_n(&page.sequence, __ATOMIC_ACQUIRE);
+  auto length = __atomic_load_n(&page.length, __ATOMIC_RELAXED);
+  if ((sequence & 1) || length > sizeof(page.data)) {
+    return false;
+  }
+
+  auto *copy = static_cast<uint8_t *>(malloc(length ? length : 1));
+  if (!copy) {
+    return false;
+  }
+  memcpy(copy, page.data, length);
+  __atomic_thread_fence(__ATOMIC_ACQUIRE);
+  bool settled = __atomic_load_n(&page.sequence, __ATOMIC_RELAXED) == sequence;
+  if (settled && (!length || !zoneRules.loadTzif(copy, length))) {
+    zoneRules.reset();
+  }
+  free(copy);
+  return settled;
+}
+
+// The system's zone, when TZ is not set: the Time service's, or UTC while it cannot be had.
+void chooseSystem(const desktop::base::PublishedZone *page) {
+  uint32_t sequence = 0;
+  bool loaded = false;
+  // The service writes a few kilobytes between its counts, so a reader that catches it writing
+  // succeeds within a few tries.
+  for (unsigned attempt = 0; page && !loaded && attempt < 1000; ++attempt) {
+    loaded = loadPage(*page, sequence);
+  }
+  if (!loaded) {
+    zoneRules.reset();
+  }
+  describe();
+
+  chosenPage = page;
+  chosenSequence = loaded ? sequence : 0;
+}
+
+// Chooses the rules again if TZ, or the system's zone when it is unset, has changed. Called with
+// the lock held, before every conversion, so a program that changes TZ need not call tzset()
+// itself, and a change of the system's zone reaches every program without a message.
 void refresh() {
   const char *tz = getenv("TZ");
-  if (chosen && (tz ? (!chosenUnset && !strcmp(tz, chosenFor)) : chosenUnset)) {
-    return;
-  }
 
   // Loading may fail along the way without the conversion failing.
   int saved = errno;
-  choose(tz);
-  errno = saved;
-
-  chosenUnset = !tz;
-  chosen = !tz || strlen(tz) < kChosenLimit;
-  if (tz && chosen) {
-    strcpy(chosenFor, tz);
+  if (!tz) {
+    const auto *page = findSystemPage();
+    if (!chosen || !chosenUnset || page != chosenPage ||
+        (page && __atomic_load_n(&page->sequence, __ATOMIC_ACQUIRE) != chosenSequence)) {
+      chooseSystem(page);
+      chosen = true;
+      chosenUnset = true;
+    }
+  } else if (!chosen || chosenUnset || strcmp(tz, chosenFor)) {
+    choose(tz);
+    chosenUnset = false;
+    chosen = strlen(tz) < kChosenLimit;
+    if (chosen) {
+      strcpy(chosenFor, tz);
+    }
   }
+  errno = saved;
 }
 
 // Seconds since the epoch of a struct tm's fields as if they were UTC, with any out of their

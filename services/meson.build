@@ -233,6 +233,7 @@ package_manifests += files(
   'vfs/vfs.json',
   'stats/stats.json',
   'power/power.json',
+  'time/time.json',
 )
 
 # The service the suite checks the Loader's service handling against. Its manifest grants it most
@@ -267,6 +268,13 @@ service_programs += ['Power']
 # have no architecture: Power describes batteries on both machines using the types the Acpi service
 # fills in, so the generated code must exist wherever Power does.
 capnp_schemas += {'power': 'services/power/power.capnp'}
+
+# Publishes the system's time zone for every program's C library; see time.md.
+program_sources += {'Time': files('time/time.cpp')}
+program_schemas += {'Time': ['time', 'vfs', 'filesystem', 'service_registry', 'logger']}
+program_libraries += {'Time': ['settings']}
+service_programs += ['Time']
+capnp_schemas += {'time': 'services/time/time.capnp'}
 capnp_schemas += {'acpi': 'services/acpi/acpi.capnp'}
 
 # The ACPI service, x86-64 only: the aarch64 boards describe themselves with a devicetree the kernel

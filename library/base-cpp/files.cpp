@@ -3364,7 +3364,8 @@ constexpr base::FileOperations kOperations = {.open = openFile,
                                               .resolveName = resolveName,
                                               .resolveAddress = resolveAddress,
                                               .addressesConfigured = addressesConfigured,
-                                              .interfaceAddresses = interfaceAddresses};
+                                              .interfaceAddresses = interfaceAddresses,
+                                              .systemZone = systemZone};
 
 // Installed before the program's code runs, which is the point of linking this library. A static
 // constructor gives that timing, and it only stores one pointer, so it can be noexcept.

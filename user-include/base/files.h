@@ -8,6 +8,7 @@
 #pragma once
 #include <base/system/handle.h>
 #include <base/system/systemcall.h>
+#include <base/zone.h>
 #include <desktop/export.h>
 #include <errno.h>
 #include <stddef.h>
@@ -295,6 +296,12 @@ struct FileOperations {
   int (*interfaceAddresses)(void (*found)(void *context, const char *name, bool up, bool loopback,
                                           int family, const uint8_t *address, uint8_t prefixLength),
                             void *context);
+
+  // The page the Time service publishes the system's time zone in, mapped read-only for as long as
+  // the program runs, for local time when TZ is not set. Asks the service the first time and hands
+  // back the same page after that. An errno value: EAGAIN when the service could not be reached.
+  // See services/time.md.
+  int (*systemZone)(const PublishedZone **page);
 };
 
 // Installs the operations; whatever provides files does this once before use. Null uninstalls.

@@ -169,9 +169,6 @@ public:
 
   const std::vector<std::unique_ptr<Interface>> &all() const { return interfaces_; }
 
-  // The system.network settings, or null when they could not be read.
-  settings::Store *settings() const { return settings_.get(); }
-
   // The DNS servers of every interface whose link is up, once each, the default interface's first,
   // since that is where traffic for the rest of the world leaves. An interface keeps its lease
   // while its link is down, as when a cable is pulled or a radio leaves its network, but servers
@@ -685,38 +682,58 @@ private:
   bool waiting_ = false;
 };
 
-// Applies the time settings to the clock now and whenever they change.
-void followTimeSettings(Interfaces &interfaces, Clock &clock) {
-  auto apply = [&interfaces, &clock] {
-    auto *settings = interfaces.settings();
+// The system.time settings the clock follows: whether to synchronize, and the servers, applied
+// now and whenever they change. The zone in the same domain is the Time service's.
+class TimeSettings {
+public:
+  TimeSettings(base::Executor &executor, Clock &clock) : clock_(clock) {
+    settings::Diagnostic error;
+    settings_ = settings::domain::open({}, "system.time", error);
+    if (!settings_ || !error.message.empty()) {
+      base::logWarning("The time settings could not be read: %s.", error.format().c_str());
+    }
+
+    apply();
+    if (settings_) {
+      for (const char *key : {"synchronize", "servers"}) {
+        settings_->subscribe(key, [this](std::string_view, const settings::Value *,
+                                         const settings::Value *) { apply(); });
+      }
+      watcher_ = std::make_unique<settings::Watcher>(
+          executor, *settings_, settings::Roots{}, "system.time",
+          [](const settings::Diagnostic &error) {
+            base::logWarning("The time settings were not applied: %s.", error.format().c_str());
+          });
+    }
+  }
+
+private:
+  void apply() {
     auto enabled = true;
     std::vector<TimeServer> servers;
-    if (const auto *value = settings ? settings->get("time.enabled") : nullptr;
+    if (const auto *value = settings_ ? settings_->get("synchronize") : nullptr;
         value && value->isBoolean()) {
       enabled = value->asBoolean();
     }
-    if (const auto *value = settings ? settings->get("time.servers") : nullptr;
+    if (const auto *value = settings_ ? settings_->get("servers") : nullptr;
         value && value->isArray()) {
       for (const auto &server : value->asArray()) {
         TimeServer parsed;
         if (server.isString() && parseTimeServer(server.asString(), parsed)) {
           servers.push_back(std::move(parsed));
         } else {
-          base::logWarning(
-              "time.servers names a server that is not a host name or address, with or "
-              "without a port.");
+          base::logWarning("system.time.servers names a server that is not a host name or "
+                           "address, with or without a port.");
         }
       }
     }
-    clock.configure(enabled, std::move(servers));
-  };
-
-  apply();
-  if (auto *settings = interfaces.settings()) {
-    settings->subscribe("time", [apply](std::string_view, const settings::Value *,
-                                        const settings::Value *) { apply(); });
+    clock_.configure(enabled, std::move(servers));
   }
-}
+
+  Clock &clock_;
+  std::unique_ptr<settings::Store> settings_;
+  std::unique_ptr<settings::Watcher> watcher_;
+};
 
 // Tells the clock about every change to the network's configuration.
 base::Task followNetwork(Stack &stack, Clock &clock) {
@@ -789,7 +806,7 @@ int main(int, char *[], char *[]) {
     network::Sockets sockets(stack);
     network::Resolver resolver(stack, [&interfaces] { return interfaces.dnsServers(); });
     network::Clock clock(stack, resolver);
-    network::followTimeSettings(interfaces, clock);
+    network::TimeSettings timeSettings(executor, clock);
     network::ProviderImplementation provided(stack, interfaces, sockets, resolver, clock);
     rpc::Provider::Server server(executor, desktop::base::Channel(provider), provided);
     server.start();

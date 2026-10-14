@@ -12,6 +12,7 @@
 #include <base/pageset.h>
 #include <base/rpc/client.h>
 #include <base/vmar.h>
+#include <base/zone.h>
 #include <memory>
 #include <mutex>
 #include <network.capnp.h>
@@ -144,6 +145,10 @@ int addressesConfigured(bool *ipv4, bool *ipv6);
 int interfaceAddresses(void (*found)(void *context, const char *name, bool up, bool loopback,
                                      int family, const uint8_t *address, uint8_t prefixLength),
                        void *context);
+
+// The page the Time service publishes the system's zone in, the FileOperations entry of the same
+// name. See zone.cpp.
+int systemZone(const base::PublishedZone **page);
 
 // The process's connection to the network service, opened on first use under its own lock.
 class NetworkConnection {

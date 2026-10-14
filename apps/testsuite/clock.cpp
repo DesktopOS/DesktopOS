@@ -93,7 +93,7 @@ base::Async<bool> name(Fixture &fixture, rpc::Network::Client &network,
   for (const auto &server : servers) {
     array.emplace_back(server);
   }
-  if (!fixture.store.set("time.servers", settings::Value(std::move(array)), error) ||
+  if (!fixture.store.set("servers", settings::Value(std::move(array)), error) ||
       !fixture.store.save(error)) {
     co_return false;
   }
@@ -180,8 +180,8 @@ void fixture(Checks &checks, const std::string &good, const std::string &refusin
   }
 
   settings::Diagnostic error;
-  auto store = settings::domain::open({}, "system.network", error);
-  if (!checks.check(store != nullptr, "the network settings could not be opened")) {
+  auto store = settings::domain::open({}, "system.time", error);
+  if (!checks.check(store != nullptr, "the time settings could not be opened")) {
     return;
   }
 
@@ -206,7 +206,7 @@ void fixture(Checks &checks, const std::string &good, const std::string &refusin
       (void)co_await exercise(state, networkClient, testClient);
 
       // Back to the defaults, which persist in the volume otherwise.
-      checks.check(store->reset("time", error) && store->save(error),
+      checks.check(store->reset("servers", error) && store->save(error),
                    "the time settings could not be reset");
       testTransport.stop();
       networkTransport.stop();

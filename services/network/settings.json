@@ -44,28 +44,6 @@
           }
         }
       }
-    },
-    "time": {
-      "type": "object",
-      "title": "Time",
-      "description": "Setting the clock from time servers over SNTP.",
-      "default": {},
-      "additionalProperties": false,
-      "properties": {
-        "enabled": {
-          "type": "boolean",
-          "title": "Set the clock automatically",
-          "description": "Whether the network service sets the clock from the servers below once the network is up, and hourly after that.",
-          "default": true
-        },
-        "servers": {
-          "type": "array",
-          "title": "Time servers",
-          "description": "Servers to ask in order, each a host name or an IPv4 or IPv6 address, optionally with a port, such as pool.ntp.org, 192.0.2.123:1123 or [2001:db8::123]:1123.",
-          "default": ["pool.ntp.org"],
-          "items": {"type": "string"}
-        }
-      }
     }
   }
 }

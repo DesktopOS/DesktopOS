@@ -766,6 +766,8 @@ base_cpp_schemas = [
   'loader',
   # sockets.cpp opens sockets through the network service.
   'network',
+  # zone.cpp asks the Time service for the system's time zone.
+  'time',
 ]
 
 # Filled in by library/, keyed by the names programs use in program_libraries: the shared object to
@@ -1626,6 +1628,7 @@ settings_schemas = {
   'system.mouse': files('services/compositor/mouse.json')[0],
   'system.network': files('services/network/settings.json')[0],
   'system.power': files('services/power/settings.json')[0],
+  'system.time': files('services/time/settings.json')[0],
   'system.touchpad': files('services/compositor/touchpad.json')[0],
   'system.wireless': files('services/wireless/settings.json')[0],
   'system.log': log_configuration,
