@@ -137,7 +137,8 @@ and centered, the title in `fonts.caption`, and 16 × 14 caption buttons drawn l
 Close sits 2 from the right edge, then Fullscreen and Float to its left with 2-unit gaps. Close has
 an 8 × 8 glyph; Fullscreen has a 10 × 10 glyph of four arrows pointing outward diagonally; Float has
 a 10 × 10 glyph of one window lifted over another. A floating window's Float is latched, as a latched
-toolbar button is. A tab too narrow for every button drops Float, then Fullscreen. The bar is a
+toolbar button is. A dialog has only Close. A tab too narrow for every button drops Float, then
+Fullscreen. The bar is a
 gradient from `caption.activeStart` to `caption.activeEnd`, or the inactive pair when the window is
 unfocused.
 The default active gradient uses white text over dark blues; the inactive gradient uses dark

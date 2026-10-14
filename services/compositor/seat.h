@@ -172,6 +172,8 @@ std::string_view cursorFor(Part part);
 // `modal` is the dialog open over this window, if one is: a press anywhere on the window focuses
 // the dialog instead and reaches neither the window's client nor its frame, and no button reaches
 // it. Motion and scrolling still do.
+//
+// `dialog` says the window is itself a dialog, whose frame has only a close button.
 struct Placement {
   uint32_t window = 0;
   Rectangle frame;
@@ -181,6 +183,7 @@ struct Placement {
   uint32_t modal = 0;
   // A popup's owner, whose caption stays active while this window receives the keyboard.
   uint32_t popupOwner = 0;
+  bool dialog = false;
 };
 
 // One pointer, one keyboard, one focus.
@@ -333,6 +336,7 @@ private:
   uint32_t threshold_ = kDragThreshold;
   uint32_t grabTab_ = 0;
   uint32_t grabTabs_ = 1;
+  bool grabDialog_ = false;
   std::vector<uint32_t> grabWindows_;
   int32_t grabX_ = 0;
   int32_t grabY_ = 0;

@@ -142,10 +142,12 @@ Rectangle Frame::tabOf(const Rectangle &frame, uint32_t tabs, uint32_t index) co
   return {strip.x + left, strip.y, edge(index + 1) - left, strip.height};
 }
 
-Rectangle Frame::buttonOf(const Rectangle &frame, Part part, uint32_t tabs, uint32_t index) const {
+Rectangle Frame::buttonOf(const Rectangle &frame, Part part, uint32_t tabs, uint32_t index,
+                          bool dialog) const {
   auto strip = tabOf(frame, tabs, index);
   auto position = std::find(std::begin(kButtons), std::end(kButtons), part);
-  if (position == std::end(kButtons) || strip.empty() || strip.height < buttonHeight_) {
+  if (position == std::end(kButtons) || (dialog && part != Part::kClose) || strip.empty() ||
+      strip.height < buttonHeight_) {
     return {};
   }
 
@@ -180,7 +182,8 @@ Rectangle Frame::menuOf(const Rectangle &frame, uint32_t tabs, uint32_t index) c
   return {strip.x, strip.y, std::min(strip.width, 2 * padding_ + icon_), strip.height};
 }
 
-Part Frame::hit(const Rectangle &frame, int32_t x, int32_t y, uint32_t tabs, uint32_t *tab) const {
+Part Frame::hit(const Rectangle &frame, int32_t x, int32_t y, uint32_t tabs, uint32_t *tab,
+                bool dialog) const {
   if (x < 0 || y < 0) {
     return Part::kNone;
   }
@@ -239,7 +242,7 @@ Part Frame::hit(const Rectangle &frame, int32_t x, int32_t y, uint32_t tabs, uin
         *tab = index;
       }
       for (auto part : kButtons) {
-        if (!buttonOf(frame, part, count, index).meet(point).empty()) {
+        if (!buttonOf(frame, part, count, index, dialog).meet(point).empty()) {
           return part;
         }
       }
@@ -473,7 +476,7 @@ void Frame::paintTab(SkCanvas &canvas, const Rectangle &frame, const Chrome &chr
   auto left = (icon.empty() ? strip.x : icon.right()) + padding_;
   auto edge = strip.right();
   for (auto part : kButtons) {
-    auto button = buttonOf(frame, part, count, index);
+    auto button = buttonOf(frame, part, count, index, chrome.dialog);
     if (!button.empty()) {
       edge = button.x > padding_ ? button.x - padding_ : button.x;
     }
@@ -486,8 +489,9 @@ void Frame::paintTab(SkCanvas &canvas, const Rectangle &frame, const Chrome &chr
 
   auto mine = chrome.tab == index;
   for (auto part : kButtons) {
-    paintButton(canvas, buttonOf(frame, part, count, index), part, mine && chrome.hovered == part,
-                mine && chrome.pressed == part, part == Part::kFloat && chrome.floating, clip);
+    paintButton(canvas, buttonOf(frame, part, count, index, chrome.dialog), part,
+                mine && chrome.hovered == part, mine && chrome.pressed == part,
+                part == Part::kFloat && chrome.floating, clip);
   }
 }
 

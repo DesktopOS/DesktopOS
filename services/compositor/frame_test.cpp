@@ -274,6 +274,17 @@ void hits() {
         frame.buttonOf(narrow, Part::kFullScreen).empty());
   check("a narrow frame has no float button", frame.buttonOf(narrow, Part::kFloat).empty());
 
+  // A dialog has only Close, in the same place, and the rest is caption.
+  checkRectangle("a dialog's Close is where a window's is",
+                 frame.buttonOf(whole, Part::kClose, 1, 0, true), close);
+  check("a dialog has no fullscreen button",
+        frame.buttonOf(whole, Part::kFullScreen, 1, 0, true).empty());
+  check("nor a float button", frame.buttonOf(whole, Part::kFloat, 1, 0, true).empty());
+  checkPart("where they would be is caption",
+            frame.hit(whole, static_cast<int32_t>(floats.x + 1), static_cast<int32_t>(floats.y + 1),
+                      1, nullptr, true),
+            Part::kCaption);
+
   // A narrowing frame loses Float first, keeping the buttons nearer Close.
   Rectangle tight = whole;
   while (tight.width > 0 && !frame.buttonOf(tight, Part::kFloat).empty()) {
@@ -427,6 +438,15 @@ void painting() {
   paint(frame, sunkOver, whole, floating, whole);
   check("pointed at, it keeps the sink", latchedOver.at(floats.x, floats.y) == kRaiseShadow &&
                                              latchedOver.at(within.x, within.y) == kFace);
+
+  // A dialog draws Close alone: the caption runs on where Fullscreen and Float would be.
+  Picture dialog(400, 300, kNothing);
+  auto framed = dialog.asRaster();
+  Chrome dialogChrome = chrome;
+  dialogChrome.dialog = true;
+  paint(frame, framed, whole, dialogChrome, whole);
+  check("a dialog draws no float button", dialog.at(within.x, within.y) != kFace);
+  check("and keeps Close", dialog.at(inside.x, inside.y) == kFace);
 }
 
 // The amount of ink in a close button's glyph at a scale, which measures how large the X is drawn.

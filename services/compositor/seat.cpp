@@ -100,7 +100,7 @@ Part Seat::partAt(uint32_t window, int32_t x, int32_t y, uint32_t *tab) const {
 
   return placement->frame == placement->content
              ? Part::kContent
-             : chrome_.hit(placement->frame, x, y, tabsOf(*placement), tab);
+             : chrome_.hit(placement->frame, x, y, tabsOf(*placement), tab, placement->dialog);
 }
 
 std::string_view cursorFor(Part part) {
@@ -445,7 +445,8 @@ Gesture Seat::pointer(uint8_t motion, int32_t x, int32_t y, uint16_t button, uin
     // A held caption button follows the pointer: it releases visually when the pointer leaves and
     // presses again when it returns, so the user can see a press being cancelled before releasing.
     uint32_t tab = 0;
-    auto over = isButton(grab_) && chrome_.hit(grabFrame_, x_, y_, grabTabs_, &tab) == grab_ &&
+    auto over = isButton(grab_) &&
+                chrome_.hit(grabFrame_, x_, y_, grabTabs_, &tab, grabDialog_) == grab_ &&
                 tab == grabTab_;
     pointing_.pressed = over ? grab_ : Part::kNone;
 
@@ -536,6 +537,7 @@ Gesture Seat::pointer(uint8_t motion, int32_t x, int32_t y, uint16_t button, uin
         grab_ = part;
         grabTab_ = tab;
         grabTabs_ = tabsOf(*placement);
+        grabDialog_ = placement->dialog;
         grabWindows_ = placement->tabs;
         grabX_ = x_;
         grabY_ = y_;

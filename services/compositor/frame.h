@@ -82,6 +82,9 @@ bool movesBottomEdge(Part part);
 //
 // `floating` latches the float button. Only a window alone in its caption can float, so it is the
 // window's rather than each tab's.
+//
+// A `dialog`'s caption has only Close, since a dialog always floats over its parent and cannot be
+// fullscreen.
 struct Chrome {
   std::string title;
   bool active = false;
@@ -91,6 +94,7 @@ struct Chrome {
   uint32_t selected = 0;
   uint32_t tab = 0;
   bool floating = false;
+  bool dialog = false;
 
   // The program's own icon, and in a stack each tab's, from its launcher entries
   // (apps/shell/launcher.md#icons). Null draws the generic program icon.
@@ -180,9 +184,10 @@ public:
   // others round off. The whole strip for a single tab, and for none.
   Rectangle tabOf(const Rectangle &frame, uint32_t tabs, uint32_t index) const;
 
-  // The caption buttons and the icon of one tab. Empty where the tab has no room for them.
-  Rectangle buttonOf(const Rectangle &frame, Part part, uint32_t tabs = 1,
-                     uint32_t index = 0) const;
+  // The caption buttons and the icon of one tab. Empty where the tab has no room for them, and for
+  // a dialog's buttons other than Close.
+  Rectangle buttonOf(const Rectangle &frame, Part part, uint32_t tabs = 1, uint32_t index = 0,
+                     bool dialog = false) const;
   Rectangle iconOf(const Rectangle &frame, uint32_t tabs = 1, uint32_t index = 0) const;
 
   // What a press on the icon reaches, kMenu: the caption's height and the icon's width with the
@@ -190,9 +195,9 @@ public:
   Rectangle menuOf(const Rectangle &frame, uint32_t tabs = 1, uint32_t index = 0) const;
 
   // The part of a frame of `tabs` tabs at a point. For kCaption, kMenu and the caption buttons,
-  // `tab` is set to the index of the tab the point is in.
-  Part hit(const Rectangle &frame, int32_t x, int32_t y, uint32_t tabs = 1,
-           uint32_t *tab = nullptr) const;
+  // `tab` is set to the index of the tab the point is in. A dialog's frame has only Close.
+  Part hit(const Rectangle &frame, int32_t x, int32_t y, uint32_t tabs = 1, uint32_t *tab = nullptr,
+           bool dialog = false) const;
 
   // Draws chrome in pixel coordinates, clipped to what and the canvas. Content is untouched.
   // `focus` blends the inactive and active caption colors (0 to 1); negative uses chrome.active.

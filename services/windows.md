@@ -522,7 +522,7 @@ Fullscreen presents one tiled or floating window over the entire display, withou
 its caption, borders or tab strip. The panel, other windows and independent overlays
 are hidden from drawing and pointer input. The app's owned dialogs and popups remain
 available. The fullscreen button beside Close enters fullscreen for its own window or tab,
-using the same command as Super+Enter.
+using the same command as Super+Enter. A dialog has none.
 Super+Enter toggles once per press; holding the keys does not toggle again.
 Since fullscreen hides the caption buttons, Super+Enter restores the normal placement.
 The panel, overlays and dialogs cannot enter fullscreen on their own.
@@ -567,8 +567,8 @@ middle of the stack it leaves, or when its caption or tab is dropped in the midd
 stack, with its caption centered under the pointer. It floats at the size its client asked for
 with `Window.setSize`, or at half the width and height of the area below the panel. Super+F or
 the float button on a floating window puts it back as a tab of the stack under its middle.
-The float button is the leftmost caption button. Each tab's acts on its own window, as Super+F
-does on the focused one, and it is latched while its window floats.
+The float button is the leftmost caption button, and a dialog has none. Each tab's acts on its own
+window, as Super+F does on the focused one, and it is latched while its window floats.
 
 Whichever way a person floats a window or puts one back in the tree, by Super+F, the float
 button or by dropping it, is remembered for its application: its next window opens floating, in
@@ -644,8 +644,9 @@ included, focuses the dialog instead and reaches neither the parent's client nor
 frame, and focusing the parent by keyboard focuses the dialog. A dialog of a dialog
 takes them in turn, the newest over each. Motion and scrolling still reach the parent.
 A dialog always floats: Super+F leaves it be, and dropping it on a stack's
-caption only moves it. An overlay has no dialogs. A dialog outlives a parent that
-closes first, and is then an ordinary floating window. The suite's `useDialogs`
+caption only moves it. Nor can it be fullscreen, so its caption has only Close. An overlay
+has no dialogs. A dialog outlives a parent that closes first, and is then drawn and focused
+as an ordinary floating window, though it still cannot be tiled or fullscreen. The suite's `useDialogs`
 checks the sizes, the focus and the refusals.
 
 ### Workspaces

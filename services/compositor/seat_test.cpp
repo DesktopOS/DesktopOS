@@ -875,7 +875,9 @@ int main() {
     Rectangle dialog{200, 200, 300, 200};
     Placement blocked{1, parent, chrome.content(parent), 120};
     blocked.modal = 2;
-    seat.place({blocked, Placement{2, dialog, chrome.content(dialog), 120}}, out);
+    Placement opened{2, dialog, chrome.content(dialog), 120};
+    opened.dialog = true;
+    seat.place({blocked, opened}, out);
     seat.focusOn(2, out);
     out.clear();
 
@@ -913,6 +915,22 @@ int main() {
     }
     check("the dialog itself is pressed as usual", heard);
     seat.pointer(kNone, 0, 0, kLeft, kRelease, 0, 0, out);
+
+    // A dialog's caption has only Close, so where Fullscreen and Float would be is caption.
+    using desktop::compositor::Part;
+    for (auto part : {Part::kFullScreen, Part::kFloat}) {
+      auto button = chrome.buttonOf(dialog, part);
+      seat.pointer(kAbsolute, static_cast<int32_t>(button.x + 2),
+                   static_cast<int32_t>(button.y + 2), 0, 0, 0, 0, out);
+      check("a dialog has only Close", seat.pointing().hovered == Part::kNone);
+      seat.pointer(kNone, 0, 0, kLeft, kPress, 0, 0, out);
+      auto gesture = seat.pointer(kNone, 0, 0, kLeft, kRelease, 0, 0, out);
+      check("and a click there is no button's", !gesture.fullScreen && !gesture.floated);
+    }
+    auto close = chrome.buttonOf(dialog, Part::kClose, 1, 0, true);
+    seat.pointer(kAbsolute, static_cast<int32_t>(close.x + 2), static_cast<int32_t>(close.y + 2), 0,
+                 0, 0, 0, out);
+    check("its Close remains", seat.pointing().hovered == Part::kClose);
   }
 
   // A press inside a window keeps the pointer there until release, so a drag leaving the window

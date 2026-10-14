@@ -2784,7 +2784,8 @@ void Screen::arrange(uint32_t successor) {
     // says it dismissed it, as one on an anchored popup's owner does.
     if (!entry.tooltip) {
       placements.push_back({identifier, frame, content, scale_, std::move(tabs),
-                            dialogOf(identifier), entry.hud ? panel_ : entry.popupOwner});
+                            dialogOf(identifier), entry.hud ? panel_ : entry.popupOwner,
+                            isDialog(identifier)});
     }
   }
 
@@ -2846,6 +2847,7 @@ void Screen::redecorate() {
     // A stack's caption names every window in it.
     const auto *workspace = workspaces_.holding(identifier);
     chrome.floating = workspace && workspace->floating.holds(identifier);
+    chrome.dialog = isDialog(identifier);
     if (auto tabs = workspace ? workspace->layout.tabs(identifier) : std::vector<uint32_t>{};
         tabs.size() > 1) {
       for (uint32_t index = 0; index < tabs.size(); ++index) {
