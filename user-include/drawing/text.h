@@ -13,6 +13,7 @@
 #include <desktop/export.h>
 #include <memory>
 #include <string_view>
+#include <vector>
 
 // One line of text in one font, shaped by HarfBuzz through Skia, with characters the font lacks
 // drawn from other installed fonts. See library/drawing/README.md#text and library/text.md.
@@ -22,6 +23,25 @@ namespace desktop::drawing {
 // for the process. On the build machine, the tree's fonts/ directory. Families are named as the
 // fonts name themselves.
 Export sk_sp<SkFontMgr> installedFonts();
+
+// Where UTF-8 text divides, as byte offsets, from ICU through SkUnicode. Each list is sorted,
+// begins with zero and ends with the text's length.
+struct Breaks {
+  // The start of each grapheme cluster, the character a person sees: e and a combining accent, a
+  // flag, or a family of emoji joined by zero-width joiners is one.
+  std::vector<size_t> graphemes;
+
+  // Word boundaries (Unicode's UAX #29): a word, a run of white space and each punctuation mark
+  // are segments of their own.
+  std::vector<size_t> words;
+
+  // Where a line may wrap (UAX #14), after the white space that ends a line.
+  std::vector<size_t> lines;
+
+  // Per byte, whether it is part of white space, so a caller can tell a word segment from a gap.
+  std::vector<bool> space;
+};
+Export Breaks breaks(std::string_view text);
 
 // Metrics in whole pixels. Ascent and descent are distances above and below the baseline, and
 // lineHeight the baseline spacing, at least their sum. Advance is the advance of a zero, which is

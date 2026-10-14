@@ -479,6 +479,12 @@ base::Task titleTests(Harness &test) {
   test.check(!rejected.ok() && rejected.status() == SystemCallError::kInvalid &&
                  test.service.title().size() == window::kMaximumTitleBytes,
              "server refuses oversized titles without changing the caption");
+  auto illFormed = test.raw.setTitleRequest();
+  illFormed.setTitle("caf\xe9");
+  auto refusedTitle = co_await illFormed.send();
+  test.check(!refusedTitle.ok() && refusedTitle.status() == SystemCallError::kIllegalSequence &&
+                 test.service.title().size() == window::kMaximumTitleBytes,
+             "server refuses a title that is not UTF-8");
   test.window.stop();
   test.check(!co_await test.window.setTitle("stopped"), "stopped window refuses title changes");
   test.executor.stop();
@@ -518,6 +524,11 @@ base::Task clipboardTests(Harness &test, bool hosted) {
                  co_await test.window.readClipboard(read) &&
                  read.size() == window::kMaximumClipboardBytes,
              "server independently rejects oversized writes and keeps existing text");
+  auto latin = test.raw.writeClipboardRequest();
+  latin.setText("caf\xe9");
+  auto refusedLatin = co_await latin.send();
+  test.check(!refusedLatin.ok() && refusedLatin.status() == SystemCallError::kIllegalSequence,
+             "server refuses clipboard text that is not UTF-8");
 
   ui::State<std::string> value("alpha beta");
   ui::Tree tree;
@@ -586,8 +597,16 @@ base::Task clipboardTests(Harness &test, bool hosted) {
   key(::Key::LEFT_CONTROL);
   key(::Key::A);
   (void)co_await edit(window::Input::kPaste);
+  test.check(co_await input.clipboard(tree, test.window) && value.get() == "\xc3\xa9",
+             "fields take pasted text beyond ASCII");
+  key(::Key::Z);
+  test.check(value.get() == "alpha beta", "and undo restores what the paste replaced");
+  test.check(co_await test.window.writeClipboard("a\x01"
+                                                 "b"),
+             "clipboard can hold a control character");
+  (void)co_await edit(window::Input::kPaste);
   test.check(!co_await input.clipboard(tree, test.window) && value.get() == "alpha beta",
-             "ASCII fields reject unsupported paste without deleting selection");
+             "fields reject a paste with a control character without deleting selection");
   test.check(co_await test.window.writeClipboard(""), "empty text clears the clipboard");
   (void)co_await edit(window::Input::kPaste);
   test.check(!co_await input.clipboard(tree, test.window) &&

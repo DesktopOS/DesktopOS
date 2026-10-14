@@ -1,8 +1,8 @@
 # Text and Unicode
 
-Proposal, agreed 2026-10-14. The system's one text encoding is UTF-8, and text is shaped and laid
-out by HarfBuzz and ICU through Skia's text modules. This document records the decisions and the
-phases; each phase replaces its section with the resulting contract as it lands.
+The system's one text encoding is UTF-8, and text is shaped and laid out by HarfBuzz and ICU through
+Skia's text modules. Agreed 2026-10-14 and implemented apart from what [Remaining](#remaining) lists.
+The decisions come first, then what each part of the system does.
 
 ## Decisions
 
@@ -100,11 +100,16 @@ Key events carry the UTF-8 the key types, from the compositor's US keymap
 ([keyboard text](../services/windows.md#keyboard-text)); the Terminal and the toolkit read it rather
 than mapping keys themselves.
 
-## Phases
+## Toolkit text
 
-The remaining phases:
+Labels, captions, menus and fields draw shaped text with fallback through `drawing::Text`, a line at
+a time. [`drawing::breaks`](../user-include/drawing/text.h) gives grapheme, word and line
+boundaries from ICU: text fields edit by grapheme cluster and Unicode word
+([text editing](ui/README.md#text-editing)), `ui::wrapLines` wraps where Unicode's line breaking
+allows, and window captions are cut short between graphemes. `SkParagraph` is built but not yet used
+by the toolkit; multi-line editing and a right-to-left paragraph's line order would use it.
 
-1. **Color emoji.** A COLRv1 emoji font is installed, and fallback prefers it for characters
-   presented as emoji.
-2. **Toolkit text.** Labels and captions lay out as paragraphs. Text fields accept any UTF-8, and
-   move, select and delete by grapheme cluster with Unicode word boundaries.
+## Remaining
+
+A color emoji font is not installed yet. Fallback already prefers color fonts for emoji
+presentation, so installing a COLRv1 emoji font in `/Desktop/Fonts` is what remains.

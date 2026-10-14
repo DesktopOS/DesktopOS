@@ -415,21 +415,25 @@ one to put its launcher on the left and its clock and icons on the right.
 ### Text editing
 
 Compact fields use their label as an empty-field hint and omit the separate caption.
-Single-line fields accept printable ASCII, replacing any selection on insertion or
-Backspace/Delete. `FieldOptions::maxLength` limits the resulting edited value (4096 bytes
-by default); deletion remains possible for an externally supplied longer value.
-Applications must bind printable ASCII values. Settings caps its fields to declared
-schema limits, and Shell explicitly limits launcher and workspace names to 64 bytes.
-`FieldOptions::secret` masks each byte with an asterisk; painting, caret hit testing,
+Single-line fields accept well-formed UTF-8 without control characters, replacing any
+selection on insertion or Backspace/Delete; text that is not is refused whole.
+`FieldOptions::maxLength` limits the resulting edited value in bytes (4096 by default);
+deletion remains possible for an externally supplied longer value. Settings caps its
+fields to declared schema limits, and Shell explicitly limits launcher and workspace names
+to 64 bytes. Values are drawn shaped, with fallback, by [drawing::Text](../drawing/README.md#text).
+`FieldOptions::secret` masks each character with an asterisk; painting, caret hit testing,
 selection geometry and horizontal scrolling measure those mask glyphs. Secret
 fields retain ordinary editing and paste, but expose no selection for copy or cut,
 including in their context menu. Callers release their tree's editing history when
 closing a credential dialog; masking does not provide a secret store.
 
-Left/Right collapse a selection toward that edge, or move one character. Home/End go
-to the ends. Shift extends from the selection anchor; Ctrl+Left/Right and
-Ctrl+Backspace/Delete move or delete by word. Words contain ASCII letters, digits and
-underscores; punctuation runs form separate units. Ctrl+A selects the whole value.
+Left/Right collapse a selection toward that edge, or move one character. A character
+here is what a person sees, a grapheme cluster from [drawing::breaks](../../user-include/drawing/text.h):
+an accent and its letter, a flag or a family of joined emoji moves, deletes and masks as
+one. Home/End go to the ends. Shift extends from the selection anchor; Ctrl+Left/Right and
+Ctrl+Backspace/Delete move or delete by word, by Unicode's word boundaries (UAX #29), in
+which each punctuation mark is a unit of its own and white space between words is skipped.
+A double click selects the word, run of white space or mark under the pointer. Ctrl+A selects the whole value.
 Ctrl+Z undoes and Ctrl+Y or Ctrl+Shift+Z redoes. Adjacent typing and repeated ordinary
 deletions group into undo steps; selection replacement and bulk insertion are separate
 steps. History retains at most 100 steps and survives matching declaration updates,
@@ -478,7 +482,8 @@ true after an event, as the [window host](#window-host) does; its result reports
 editing changed. It also takes `Tree::takeEdit` after each event and passes it to `Input::accept`
 as the matching editing request. This uses the existing Window lifetime rather than spawning
 detached tasks.
-There is no composition protocol, grapheme editing or international layout support.
+There is no composition protocol or input method; key text comes from the compositor's US
+[keymap](../../services/windows.md#keyboard-text).
 
 The adapter clears modifier state on focus transitions and on the window
 protocol's [input reset](../../services/windows.md#input-and-current-limits).

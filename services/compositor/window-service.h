@@ -17,6 +17,7 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <text/utf8.h>
 #include <utility>
 #include <vector>
 #include <window.capnp.h>
@@ -379,6 +380,10 @@ public:
       context.fail(desktop::SystemCallError::kInvalid);
       co_return;
     }
+    if (!desktop::text::valid({text.cStr(), text.size()})) {
+      context.fail(desktop::SystemCallError::kIllegalSequence);
+      co_return;
+    }
     clipboard_->assign(text.begin(), text.size());
     context.reply();
     co_return;
@@ -511,6 +516,10 @@ public:
       context.fail(desktop::SystemCallError::kInvalid);
       co_return;
     }
+    if (!desktop::text::valid({title.cStr(), title.size()})) {
+      context.fail(desktop::SystemCallError::kIllegalSequence);
+      co_return;
+    }
     if (std::string_view(title.cStr(), title.size()) != title_) {
       title_.assign(title.cStr(), title.size());
       if (redecorate_) {
@@ -611,6 +620,10 @@ public:
     }
 
     auto title = context.params().getTitle();
+    if (!desktop::text::valid({title.cStr(), title.size()})) {
+      context.fail(desktop::SystemCallError::kIllegalSequence);
+      co_return;
+    }
     auto error = desktop::SystemCallError::kNoMemory;
     auto channel = dialog_(std::string(title.cStr(), title.size()), error);
     if (!channel.isValid()) {

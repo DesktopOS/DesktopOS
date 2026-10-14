@@ -15,7 +15,6 @@
 #include <icons/window.h>
 #include <iterator>
 #include <string_view>
-#include <text/utf8.h>
 #include <vector>
 
 namespace desktop::compositor {
@@ -274,7 +273,8 @@ namespace {
 
 // As much of `title` as fits in `room`, with an ellipsis if truncated.
 //
-// Cut only between characters, as the decoder finds them, so a multi-byte sequence is never split.
+// Cut only between the characters a person sees (grapheme clusters), so neither a multi-byte
+// sequence nor an accent and its letter, nor a flag, is split.
 // Prefixes are measured whole rather than their characters added up, since shaping kerns and joins
 // across them; drawing::Text keeps what it has shaped, so a repaint measures nothing new.
 std::string_view fitted(drawing::Text &text, std::string_view title, uint32_t room,
@@ -294,11 +294,8 @@ std::string_view fitted(drawing::Text &text, std::string_view title, uint32_t ro
   }
   auto allowed = static_cast<int32_t>(room) - ellipsis;
 
-  std::vector<size_t> ends;
-  for (size_t offset = 0; offset < title.size();) {
-    desktop::text::next(title, offset);
-    ends.push_back(offset);
-  }
+  auto graphemes = drawing::breaks(title).graphemes;
+  std::vector<size_t> ends(graphemes.begin() + 1, graphemes.end());
 
   // The longest prefix that fits: widths grow with length, so a binary search finds it.
   size_t low = 0;

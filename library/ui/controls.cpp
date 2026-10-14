@@ -1,5 +1,6 @@
 #include <algorithm>
 #include <cmath>
+#include <drawing/text.h>
 #include <icons/cursors.h>
 #include <typeindex>
 #include <ui/control.h>
@@ -43,32 +44,33 @@ std::vector<std::string_view> wrapLines(std::string_view text, float width,
   while (true) {
     auto end = text.find('\n');
     auto paragraph = text.substr(0, end);
-    // Greedily, a word at a time: a line takes the next word while it still fits.
+    auto breaks = drawing::breaks(paragraph);
+
+    // A line without the white space it breaks after.
+    auto line = [&](size_t first, size_t last) {
+      while (last > first && breaks.space[last - 1]) {
+        --last;
+      }
+      return paragraph.substr(first, last - first);
+    };
+
+    // Greedily: a line runs to the furthest break where it still fits, or to the first break when
+    // nothing does, so a word too wide is a line of its own.
     size_t start = 0;
     while (true) {
-      size_t stop = paragraph.find(' ', start);
-      size_t fits = stop;
-      while (stop != std::string_view::npos) {
-        auto next = paragraph.find_first_not_of(' ', stop);
-        if (next == std::string_view::npos) {
-          break;
-        }
-        auto after = paragraph.find(' ', next);
-        if (measure(paragraph.substr(
-                start, (after == std::string_view::npos ? paragraph.size() : after) - start)) >
-            width) {
-          break;
-        }
-        stop = after;
-        fits = stop;
-      }
-      if (fits == std::string_view::npos) {
-        lines.push_back(paragraph.substr(start));
+      auto next = std::upper_bound(breaks.lines.begin(), breaks.lines.end(), start);
+      if (next == breaks.lines.end()) {
+        lines.push_back(line(start, paragraph.size()));
         break;
       }
-      lines.push_back(paragraph.substr(start, fits - start));
-      start = paragraph.find_first_not_of(' ', fits);
-      if (start == std::string_view::npos) {
+      auto fits = *next;
+      for (auto at = next + 1; at != breaks.lines.end() && measure(line(start, *at)) <= width;
+           ++at) {
+        fits = *at;
+      }
+      lines.push_back(line(start, fits));
+      start = fits;
+      if (start >= paragraph.size()) {
         break;
       }
     }

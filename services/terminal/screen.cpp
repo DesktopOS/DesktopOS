@@ -647,7 +647,15 @@ void Screen::place() {
   mark(cursorY_);
 }
 
-void Screen::setTitle(std::string_view title) { title_ = std::string(title); }
+// A program's title is any bytes, while a window's must be UTF-8, so what is not becomes U+FFFD as
+// on screen.
+void Screen::setTitle(std::string_view title) {
+  std::string valid;
+  for (size_t offset = 0; offset < title.size();) {
+    desktop::text::append(valid, desktop::text::next(title, offset));
+  }
+  title_ = std::move(valid);
+}
 
 desktop::base::Async<bool> Screen::flush() {
   if (!valid()) {

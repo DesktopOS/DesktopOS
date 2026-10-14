@@ -13,11 +13,13 @@
 #include "modules/skshaper/include/SkShaper.h"
 #include "modules/skshaper/include/SkShaper_harfbuzz.h"
 #include "modules/skunicode/include/SkUnicode_icu.h"
+#include <algorithm>
 #include <base/layers.h>
 #include <cmath>
 #include <drawing/text.h>
 #include <skia/fonts.h>
 #include <string>
+#include <text/utf8.h>
 #include <unordered_map>
 #include <vector>
 #ifdef ICU_DATA_DIRECTORY
@@ -59,7 +61,7 @@ private:
 
 // Shaping one line still asks ICU for line breaks, which need its data. An installed library finds
 // that itself; the build machine's is told where the build keeps it.
-sk_sp<SkUnicode> unicode() {
+sk_sp<SkUnicode> unicodeSupport() {
   static auto made = [] {
 #ifdef ICU_DATA_DIRECTORY
     u_setDataDirectory(ICU_DATA_DIRECTORY);
@@ -69,7 +71,63 @@ sk_sp<SkUnicode> unicode() {
   return made;
 }
 
+// Every character boundary, for when ICU cannot say more.
+std::vector<size_t> characters(std::string_view text) {
+  std::vector<size_t> found = {0};
+  for (size_t offset = 0; offset < text.size();) {
+    desktop::text::next(text, offset);
+    found.push_back(offset);
+  }
+  return found;
+}
+
+// Makes a boundary list complete: sorted, unique, from zero to `end`.
+void close(std::vector<size_t> &list, size_t end) {
+  list.push_back(0);
+  list.push_back(end);
+  std::sort(list.begin(), list.end());
+  list.erase(std::unique(list.begin(), list.end()), list.end());
+  while (!list.empty() && list.back() > end) {
+    list.pop_back();
+  }
+}
 } // namespace
+
+Breaks breaks(std::string_view text) {
+  Breaks found;
+  found.space.assign(text.size(), false);
+  auto unicode = unicodeSupport();
+  std::string copy(text);
+  skia_private::TArray<SkUnicode::CodeUnitFlags, true> flags;
+  if (unicode && !text.empty() &&
+      unicode->computeCodeUnitFlags(copy.data(), static_cast<int>(copy.size()), false, &flags)) {
+    for (int at = 0; at < flags.size() && static_cast<size_t>(at) <= text.size(); ++at) {
+      if (flags[at] & SkUnicode::kGraphemeStart) {
+        found.graphemes.push_back(static_cast<size_t>(at));
+      }
+      if (flags[at] & (SkUnicode::kSoftLineBreakBefore | SkUnicode::kHardLineBreakBefore)) {
+        found.lines.push_back(static_cast<size_t>(at));
+      }
+      if (static_cast<size_t>(at) < text.size() &&
+          (flags[at] & SkUnicode::kPartOfWhiteSpaceBreak)) {
+        found.space[static_cast<size_t>(at)] = true;
+      }
+    }
+    std::vector<SkUnicode::Position> words;
+    if (unicode->getUtf8Words(copy.data(), static_cast<int>(copy.size()), nullptr, &words)) {
+      found.words.assign(words.begin(), words.end());
+    }
+  } else {
+    found.graphemes = characters(text);
+  }
+  if (found.words.empty()) {
+    found.words = found.graphemes;
+  }
+  close(found.graphemes, text.size());
+  close(found.words, text.size());
+  close(found.lines, text.size());
+  return found;
+}
 
 sk_sp<SkFontMgr> installedFonts() {
   static auto fonts = [] {
@@ -178,7 +236,7 @@ std::unique_ptr<Text> Text::open(sk_sp<SkTypeface> typeface, uint32_t pixels) {
   metrics.advance = static_cast<uint32_t>(
       std::max(0, whole(state->font.measureText("0", 1, SkTextEncoding::kUTF8))));
 
-  state->shaper = SkShapers::HB::ShaperDrivenWrapper(unicode(), installedFonts());
+  state->shaper = SkShapers::HB::ShaperDrivenWrapper(unicodeSupport(), installedFonts());
   return std::unique_ptr<Text>(new Text(std::move(state)));
 }
 

@@ -20,6 +20,7 @@
 #include <map>
 #include <skia/fonts.h>
 #include <string>
+#include <unicode/uchar.h>
 
 namespace desktop::skia {
 namespace {
@@ -189,12 +190,14 @@ protected:
   }
 
   // The first family, in the order the directories were read, with a glyph for `character` in the
-  // style nearest `style`; color fonts first when emoji presentation is asked for. `family` is the
-  // one that lacked it, which the caller has already tried.
+  // style nearest `style`; color fonts first for emoji presentation, which the caller asks for (as
+  // SkParagraph does for an emoji sequence) or the character has by default (as HarfBuzz shaping
+  // relies on). `family` is the one that lacked it, which the caller has already tried.
   sk_sp<SkTypeface> onMatchFamilyStyleCharacter(const char[], const SkFontStyle &style,
                                                 const char *bcp47[], int bcp47Count,
                                                 SkUnichar character) const override {
-    auto emoji = emojiPresentation(bcp47, bcp47Count);
+    auto emoji = emojiPresentation(bcp47, bcp47Count) ||
+                 u_hasBinaryProperty(character, UCHAR_EMOJI_PRESENTATION);
     for (int pass = emoji ? 0 : 1; pass < 2; ++pass) {
       for (int index = 0; index < countFamilies(); ++index) {
         auto set = createStyleSet(index);

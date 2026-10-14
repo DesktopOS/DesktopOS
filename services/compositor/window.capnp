@@ -252,7 +252,7 @@ interface Compositor {
   # out-of-memory killer counts them against. Its dialogs and popups are charged to the same process.
   #
   # `presentation` asks how a tiled window opens; see Presentation. kInvalid for the panel or an
-  # overlay asking for anything but normal.
+  # overlay asking for anything but normal, and kIllegalSequence for a title that is not UTF-8.
   createWindow @0 (title :Text, role :WindowRole = tiled, payer :UInt32 $Rpc.handle(process),
                    presentation :Presentation = normal)
       -> (window :UInt32 $Rpc.handle(channel));
@@ -448,12 +448,14 @@ interface Window {
 
   # Shared, session-scoped plain text. Empty text clears it. Bytes are preserved without
   # normalization; there are no formats, ownership callbacks, history or persistence.
-  # kInvalid above window::kMaximumClipboardBytes (32 KiB), kNoCall without a clipboard host.
+  # kInvalid above window::kMaximumClipboardBytes (32 KiB), kIllegalSequence for text that is not
+  # UTF-8, kNoCall without a clipboard host.
   writeClipboard @11 (text :Text) -> ();
   readClipboard @12 () -> (text :Text);
 
   # Changes the caption and, in a stack, this window's tab. Empty text clears the title.
-  # kInvalid above window::kMaximumTitleBytes (4096 bytes). The reply acknowledges the
+  # kInvalid above window::kMaximumTitleBytes (4096 bytes), kIllegalSequence for a title that is
+  # not UTF-8, as for createWindow and dialog. The reply acknowledges the
   # change; drawing follows asynchronously. Configuration and content buffers are unchanged.
   setTitle @13 (title :Text) -> ();
 

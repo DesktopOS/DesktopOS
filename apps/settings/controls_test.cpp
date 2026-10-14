@@ -1042,7 +1042,33 @@ void controls() {
   tree.key(ui::Key::Delete);
   tree.key(ui::Key::Backspace);
   check(name->content.get() == "Ay Desktop", "insertion, Delete and Backspace edit at the caret");
-  check(!tree.text("\n") && !tree.text("\xc3\xa9"), "field rejects unsupported composed text");
+  check(!tree.text("\n") && !tree.text("\xff") && !tree.text("a\x7f"),
+        "a field refuses a line break, ill-formed UTF-8 and control characters");
+
+  // Any other text, edited by the character a person sees: e and a combining accent, or a flag
+  // of two regional indicators, is one character to Left, Backspace and Delete.
+  tree.key(ui::Key::End);
+  check(tree.text("\xc3\xa9") && name->content.get() == "Ay Desktop\xc3\xa9",
+        "a field takes text beyond ASCII");
+  tree.text("e\xcc\x81");
+  tree.key(ui::Key::Backspace);
+  check(name->content.get() == "Ay Desktop\xc3\xa9", "Backspace removes an accented letter whole");
+  tree.text("\xf0\x9f\x87\xba\xf0\x9f\x87\xb8");
+  tree.key(ui::Key::Left);
+  tree.key(ui::Key::Left);
+  tree.key(ui::Key::Delete);
+  check(name->content.get() == "Ay Desktop\xf0\x9f\x87\xba\xf0\x9f\x87\xb8",
+        "Left steps over a flag whole");
+  tree.key(ui::Key::End);
+  tree.key(ui::Key::Backspace);
+  check(name->content.get() == "Ay Desktop", "Backspace removes a flag whole");
+
+  // Unicode's word boundaries: letters beyond ASCII belong to the word.
+  tree.text("\xc3\xa9");
+  tree.key(ui::Key::Backspace, false, false, true);
+  check(name->content.get() == "Ay ", "Control+Backspace removes a word with an accented letter");
+  tree.key(ui::Key::Backspace, false, false, true);
+  tree.text("Ay Desktop");
   tree.key(ui::Key::Tab);
   tree.key(ui::Key::Space);
   check(!tree.key(ui::Key::Space, false, true), "a held Space repeats nothing");
@@ -1826,6 +1852,9 @@ void lengths() {
         "text wraps at the spaces where a line would grow too wide, and at newlines");
   lines = ui::wrapLines("unbreakable", 40, eight);
   check(lines.size() == 1 && lines[0] == "unbreakable", "a word too wide is a line of its own");
+  lines = ui::wrapLines("long-word", 48, eight);
+  check(lines.size() == 2 && lines[0] == "long-" && lines[1] == "word",
+        "text wraps where Unicode's line breaking allows, such as after a hyphen");
 
   auto note = ui::paragraph("note", "one two three four five");
   tree.update(ui::column("column", {note, ui::label("after", "After")}));
@@ -2331,6 +2360,11 @@ int tests(const char *output) {
     check(target && target->selected().empty(), "secret selections expose no clipboard text");
     check(tree.replace(*target, "new password") && value.get() == "new password",
           "secret fields accept replacement text for paste");
+
+    // An asterisk per character a person sees, however many bytes it takes.
+    value.set("e\xcc\x81\xc3\xa9");
+    tree.update(ui::field("password", "Password", value.bind(), {.compact = true, .secret = true}));
+    check(tree.semantics("password")->value == "**", "a secret field masks each character once");
   }
   {
     shell::Model model;

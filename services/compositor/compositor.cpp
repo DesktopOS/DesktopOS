@@ -70,6 +70,7 @@
 #include <settings/watcher.h>
 #include <string>
 #include <string_view>
+#include <text/utf8.h>
 #include <touchpad.capnp.h>
 #include <touchpad.rpc.h>
 #include <ui/appearance.h>
@@ -3799,9 +3800,14 @@ public:
       context.fail(desktop::SystemCallError::kInvalid);
       co_return;
     }
+    auto title = context.params().getTitle();
+    if (!desktop::text::valid({title.cStr(), title.size()})) {
+      context.fail(desktop::SystemCallError::kIllegalSequence);
+      co_return;
+    }
 
-    auto window = screen_.createWindow(context.params().getTitle().cStr(), role, application_,
-                                       std::move(payer), 0, 0, {}, false, presentation);
+    auto window = screen_.createWindow(title.cStr(), role, application_, std::move(payer), 0, 0, {},
+                                       false, presentation);
     if (!window.isValid()) {
       context.fail(desktop::SystemCallError::kNoMemory);
       co_return;

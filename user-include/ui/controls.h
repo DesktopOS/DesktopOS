@@ -492,9 +492,10 @@ Export Element labelled(std::string key, Element caption, std::vector<Element> c
 // the grid, as a heading does. With no text measure the first column is two fifths of the grid.
 Export Element grid(std::string key, std::vector<Element> rows, Arrangement arrangement = {});
 
-// `text` broken into lines no wider than `width` by `measure`: at its newlines, and at the spaces
-// where a line would grow wider. A word wider than `width` is a line of its own, and the spaces a
-// line breaks at belong to neither line.
+// `text` broken into lines no wider than `width` by `measure`: at its newlines, and where Unicode's
+// line breaking (UAX #14) allows, such as after a space or a hyphen, where a line would grow wider.
+// A word wider than `width` is a line of its own, and the white space a line breaks after belongs
+// to neither line.
 Export std::vector<std::string_view>
 wrapLines(std::string_view text, float width,
           const std::function<float(std::string_view)> &measure);

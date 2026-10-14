@@ -1,6 +1,8 @@
 #include <algorithm>
 #include <drawing/pixels.h>
+#include <drawing/text.h>
 #include <icons/cursors.h>
+#include <text/utf8.h>
 #include <ui/control.h>
 
 // The single-line text field: caret, selection, undo and clipboard targets. See
@@ -34,51 +36,88 @@ struct TextState : ControlState {
 // been replaced, even by an equal value. All trees share it, on the UI thread.
 uint64_t nextIdentity = 1;
 
-int wordClass(unsigned char c) {
-  if (c == ' ') {
-    return 0;
-  }
-  return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' ? 1
-                                                                                                : 2;
+// The boundary before and after `at` in a sorted boundary list.
+size_t before(const std::vector<size_t> &list, size_t at) {
+  auto found = std::lower_bound(list.begin(), list.end(), at);
+  return found == list.begin() ? 0 : *(found - 1);
 }
+size_t after(const std::vector<size_t> &list, size_t at) {
+  auto found = std::upper_bound(list.begin(), list.end(), at);
+  return found == list.end() ? list.back() : *found;
+}
+
+// Words are Unicode's word segments (UAX #29): a word, a run of white space, or a punctuation mark.
+// A gap is a segment of white space alone.
+struct Segments {
+  drawing::Breaks breaks;
+
+  explicit Segments(std::string_view value) : breaks(drawing::breaks(value)) {}
+
+  bool gap(size_t first) const { return first < breaks.space.size() && breaks.space[first]; }
+
+  // The segment holding the character at `at`, or the last one at the end.
+  std::pair<size_t, size_t> around(size_t at) const {
+    const auto &words = breaks.words;
+    if (words.size() < 2) {
+      return {0, 0};
+    }
+    at = std::min(at, words.back() - 1);
+    auto last = after(words, at);
+    return {before(words, last), last};
+  }
+
+  // Back over any gap, then over the word before it.
+  size_t left(size_t at) const {
+    if (!at) {
+      return 0;
+    }
+    auto segment = around(at - 1);
+    if (gap(segment.first) && segment.first) {
+      segment = around(segment.first - 1);
+    }
+    return segment.first;
+  }
+
+  // Past the word at `at`, then past any gap after it.
+  size_t right(size_t at) const {
+    const auto end = breaks.words.back();
+    if (at < end) {
+      at = around(at).second;
+    }
+    while (at < end && gap(at)) {
+      at = around(at).second;
+    }
+    return at;
+  }
+};
+
 std::pair<size_t, size_t> wordRange(std::string_view value, size_t at) {
-  if (value.empty()) {
-    return {0, 0};
-  }
-  at = std::min(at, value.size() - 1);
-  int kind = wordClass(value[at]);
-  size_t first = at, last = at + 1;
-  while (first && wordClass(value[first - 1]) == kind) {
-    --first;
-  }
-  while (last < value.size() && wordClass(value[last]) == kind) {
-    ++last;
-  }
-  return {first, last};
+  return value.empty() ? std::pair<size_t, size_t>{0, 0} : Segments(value).around(at);
 }
-size_t wordLeft(std::string_view value, size_t at) {
-  while (at && value[at - 1] == ' ') {
-    --at;
+size_t wordLeft(std::string_view value, size_t at) { return Segments(value).left(at); }
+size_t wordRight(std::string_view value, size_t at) { return Segments(value).right(at); }
+
+// The grapheme boundary before and after `at`: Left, Right, Backspace and Delete move by the
+// character a person sees, not by byte or code point.
+size_t previousCharacter(std::string_view value, size_t at) {
+  return before(drawing::breaks(value).graphemes, at);
+}
+size_t nextCharacter(std::string_view value, size_t at) {
+  return after(drawing::breaks(value).graphemes, at);
+}
+
+// What a field accepts: well-formed UTF-8 without control characters, since it holds one line.
+bool typable(std::string_view value) {
+  if (!text::valid(value)) {
+    return false;
   }
-  if (at) {
-    int kind = wordClass(value[at - 1]);
-    while (at && wordClass(value[at - 1]) == kind) {
-      --at;
+  for (size_t offset = 0; offset < value.size();) {
+    auto character = text::next(value, offset);
+    if (character < 0x20 || (character >= 0x7f && character < 0xa0)) {
+      return false;
     }
   }
-  return at;
-}
-size_t wordRight(std::string_view value, size_t at) {
-  if (at < value.size()) {
-    int kind = wordClass(value[at]);
-    while (at < value.size() && wordClass(value[at]) == kind) {
-      ++at;
-    }
-  }
-  while (at < value.size() && value[at] == ' ') {
-    ++at;
-  }
-  return at;
+  return true;
 }
 void remember(std::vector<TextSnapshot> &history, TextSnapshot snapshot) {
   constexpr size_t kMaximumHistory = 100;
@@ -153,13 +192,13 @@ public:
     SkAutoCanvasRestore fieldRestore(&p.canvas, true);
     p.canvas.clipRect(rect(inset(field, 2)));
     auto value = masked();
-    std::string_view shownValue(value);
-    float caret = p.width(shownValue.substr(0, state.caret));
+    std::string_view edited = state.editing.value;
+    float caret = p.width(asDrawn(edited, state.caret));
     // Text starts 4 in. An empty compact field shows its label as a grey hint.
     float x = field.x + 4 - state.offset;
     size_t first = std::min(state.caret, state.anchor), last = std::max(state.caret, state.anchor);
-    Rect selection{x + p.width(shownValue.substr(0, first)), field.y + 4,
-                   p.width(shownValue.substr(0, last)) - p.width(shownValue.substr(0, first)), 14};
+    float left = p.width(asDrawn(edited, first));
+    Rect selection{x + left, field.y + 4, p.width(asDrawn(edited, last)) - left, 14};
     bool selected = first != last && tree.focus() == node.id && shown.available;
     if (selected) {
       p.box(selection, shown.focused ? colors.selection : colors.inactiveSelectionRow);
@@ -435,10 +474,19 @@ public:
     auto b = node.bounds;
     return {b.x, of(node).options_.compact ? b.y : b.y + b.height - 22, b.width, 22};
   }
-  // Its value as drawn: asterisks when secret.
+  // Its value as drawn: an asterisk per character when secret.
   std::string masked() const {
     auto value = value_.get();
-    return options_.secret ? std::string(value.size(), '*') : value;
+    return options_.secret ? std::string(drawing::breaks(value).graphemes.size() - 1, '*') : value;
+  }
+  // The first `bytes` of the value as drawn: in a secret field, an asterisk per character in them.
+  std::string asDrawn(std::string_view value, size_t bytes) const {
+    if (!options_.secret) {
+      return std::string(value.substr(0, bytes));
+    }
+    const auto graphemes = drawing::breaks(value).graphemes;
+    auto count = std::lower_bound(graphemes.begin(), graphemes.end(), bytes) - graphemes.begin();
+    return std::string(static_cast<size_t>(count), '*');
   }
   bool secret() const { return options_.secret; }
 
@@ -457,21 +505,25 @@ public:
   // Keeps the viewport stable until the active end crosses an edge, including after a resize.
   static void reveal(const Tree &tree, Node &node) {
     auto &state = *stateOf<TextState>(node);
-    auto displayed = of(node).masked();
-    auto value = std::string_view(displayed);
+    const auto &field = of(node);
     float visible = std::max(0.0f, box(node).width - 9);
-    float caret = tree.measureText(value.substr(0, state.caret));
+    float caret = tree.measureText(field.asDrawn(state.editing.value, state.caret));
     state.offset =
-        std::clamp(state.offset, 0.0f, std::max(0.0f, tree.measureText(value) - visible));
+        std::clamp(state.offset, 0.0f, std::max(0.0f, tree.measureText(field.masked()) - visible));
     state.offset = std::max(0.0f, std::clamp(state.offset, caret - visible, caret));
   }
+  // The character boundary nearest `x`, found by measuring the value up to each.
   static size_t caretAt(const Tree &tree, const Node &node, float x) {
     const auto &state = *stateOf<TextState>(node);
-    auto displayed = of(node).masked();
-    auto value = std::string_view(displayed);
-    auto width = [&](size_t count) { return tree.measureText(value.substr(0, count)); };
+    const auto &field = of(node);
+    std::string_view value = state.editing.value;
+    const auto boundaries = drawing::breaks(value).graphemes;
+    auto width = [&](size_t index) {
+      return tree.measureText(
+          field.asDrawn(value, boundaries[std::min(index, boundaries.size() - 1)]));
+    };
     float along = x - box(node).x - 4 + state.offset;
-    size_t first = 0, last = value.size();
+    size_t first = 0, last = boundaries.size() - 1;
     while (first < last) {
       size_t middle = first + (last - first) / 2;
       if (along < (width(middle) + width(middle + 1)) / 2) {
@@ -480,14 +532,13 @@ public:
         first = middle + 1;
       }
     }
-    return first;
+    return boundaries[first];
   }
-  // Replaces [first, last) with printable ASCII, within the length limit, grouping adjacent typing
-  // and ordinary deletions into one undo step.
+  // Replaces [first, last) with text a field accepts (typable), within the length limit, grouping
+  // adjacent typing and ordinary deletions into one undo step.
   static bool replace(const Tree &tree, Node &node, size_t first, size_t last, std::string value,
                       TextEdit kind) {
-    if (!std::all_of(value.begin(), value.end(),
-                     [](unsigned char c) { return c >= 32 && c <= 126; })) {
+    if (!typable(value)) {
       return false;
     }
     auto &state = *stateOf<TextState>(node);
@@ -507,7 +558,8 @@ public:
     }
     bool grouped = kind != TextEdit::None && kind == editing.group && state.caret == state.anchor;
     // Bulk insertions and selection replacements are separate undo steps.
-    if (kind == TextEdit::Insert && (value.size() != 1 || first != last)) {
+    if (kind == TextEdit::Insert &&
+        (drawing::breaks(value).graphemes.size() != 2 || first != last)) {
       grouped = false;
       kind = TextEdit::None;
     }
@@ -549,10 +601,10 @@ public:
     if (key == Key::Backspace || key == Key::Delete) {
       if (first == last) {
         if (key == Key::Backspace) {
-          first = control ? wordLeft(editing.value, first) : (first ? first - 1 : 0);
+          first =
+              control ? wordLeft(editing.value, first) : previousCharacter(editing.value, first);
         } else {
-          last =
-              control ? wordRight(editing.value, last) : std::min(last + 1, editing.value.size());
+          last = control ? wordRight(editing.value, last) : nextCharacter(editing.value, last);
         }
       }
       return replace(tree, node, first, last, {},
@@ -565,12 +617,12 @@ public:
     case Key::Left:
       next = !shift && first != last ? first
              : control               ? wordLeft(editing.value, next)
-                                     : (next ? next - 1 : 0);
+                                     : previousCharacter(editing.value, next);
       break;
     case Key::Right:
       next = !shift && first != last ? last
              : control               ? wordRight(editing.value, next)
-                                     : std::min(next + 1, editing.value.size());
+                                     : nextCharacter(editing.value, next);
       break;
     case Key::Home:
       next = 0;
