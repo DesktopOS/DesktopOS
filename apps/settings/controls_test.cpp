@@ -10,6 +10,7 @@
 #include <iterator>
 #include <sys/stat.h>
 #include <ui/appearance.h>
+#include <ui/files/dialog.h>
 #include <ui/paint.h>
 #include <ui/settings/form.h>
 #include <unistd.h>
@@ -2059,8 +2060,190 @@ void tablePainting(const std::vector<unsigned char> &regular,
   }
 }
 
+// Browsing folders without a volume: paths, sorting, sizes, and a Browser and FileDialog given
+// listings by hand, as the Files application and the dialogs are given them by the system.
+void browsing() {
+  namespace files = ui::files;
+  check(files::normalize("b/../c/./d//", "/a") == "/a/c/d" && files::normalize("/..") == "/" &&
+            files::normalize("") == "/" && files::parent("/a/b") == "/a" &&
+            files::parent("/a") == "/" && files::leaf("/a/b") == "b" && files::leaf("/").empty() &&
+            files::join("/", "x") == "/x",
+        "paths are normalized as an address bar expects");
+  check(files::formatSize(1) == "1 byte" && files::formatSize(512) == "512 bytes" &&
+            files::formatSize(1536) == "1.5 KB" && files::formatSize(12 * 1024) == "12 KB" &&
+            files::formatSize(10189) == "10 KB" && files::formatSize(3 * 1024 * 1024) == "3.0 MB",
+        "sizes are written in units of 1024");
+  check(files::formatTime(0).empty() && files::formatTime(1760000000).size() == 16,
+        "times are a local date and minute");
+  files::Filter pictures{"Pictures", {"png", "jpg"}};
+  check(pictures.matches("A.PNG") && !pictures.matches("a.bmp") && !pictures.matches(".png") &&
+            files::Filter{"All", {}}.matches("x") && pictures.label() == "Pictures (*.png, *.jpg)",
+        "a filter matches extensions ignoring case");
+
+  std::vector<files::Entry> entries = {{"beta.txt", false, 30, 3},  {"Alpha", true, 0, 9},
+                                       {"alpha.txt", false, 10, 2}, {"zed", true, 0, 1},
+                                       {"Gamma.txt", false, 20, 1}, {".hidden", false, 5, 5}};
+  auto names = [](const std::vector<files::Entry> &list) {
+    std::string result;
+    for (const auto &entry : list) {
+      result += entry.name + ",";
+    }
+    return result;
+  };
+  auto sorted = entries;
+  files::sort(sorted, {"name", false});
+  check(names(sorted) == "Alpha,zed,.hidden,alpha.txt,beta.txt,Gamma.txt,",
+        "folders come first and names ignore case");
+  files::sort(sorted, {"name", true});
+  check(names(sorted) == "zed,Alpha,Gamma.txt,beta.txt,alpha.txt,.hidden,",
+        "descending keeps folders first");
+  files::sort(sorted, {"size", false});
+  check(names(sorted) == "Alpha,zed,.hidden,alpha.txt,Gamma.txt,beta.txt,",
+        "sizes sort files, and folders keep their names' order");
+  files::sort(sorted, {"modified", true});
+  check(names(sorted) == "Alpha,zed,.hidden,beta.txt,alpha.txt,Gamma.txt,",
+        "times sort newest first when descending");
+
+  // A browser lists through its owner; here the test answers each request itself.
+  std::vector<std::pair<std::string, uint64_t>> asked;
+  std::vector<std::string> opened;
+  files::Browser browser(
+      {.load = [&](std::string path, uint64_t request) { asked.emplace_back(path, request); },
+       .opened = [&](const files::Entry &entry) { opened.push_back(entry.name); },
+       .selected = {}});
+  auto answer = [&](files::Listing::Status status, std::vector<files::Entry> listed = {}) {
+    auto [path, request] = asked.back();
+    browser.listed(request, {status, std::move(listed)});
+    return path;
+  };
+  browser.go("/Home");
+  check(browser.loading() && browser.folder().empty(), "a browser shows nothing until listed");
+  answer(files::Listing::Status::Listed, entries);
+  check(browser.folder() == "/Home" && browser.shown().size() == 6 && !browser.selection() &&
+            browser.status() == "6 items",
+        "a listed folder shows every entry, hidden ones included by default");
+  browser.showHidden(false);
+  check(browser.shown().size() == 5 && browser.status() == "5 items, 1 hidden",
+        "hidden files can be left out");
+  ui::Lifetime owner;
+  ui::Tree tree;
+  auto view = [&] { return browser.view("browser", owner); };
+  tree.update(view());
+  tree.layout(400, 300, 0);
+  check(!tree.find("back")->element.enabled && tree.find("up")->element.enabled,
+        "Back waits for history and Up for a parent");
+
+  // Opening a folder, then going up and back.
+  browser.select("Alpha");
+  browser.open();
+  check(asked.back().first == "/Home/Alpha", "opening a folder lists it");
+  answer(files::Listing::Status::Listed, {{"inner", false, 1, 1}});
+  check(browser.folder() == "/Home/Alpha" && browser.canBack(), "the folder joins the history");
+  browser.up();
+  answer(files::Listing::Status::Listed, entries);
+  check(browser.folder() == "/Home" && browser.selection() && browser.selection()->name == "Alpha",
+        "going up selects the folder it came from");
+  browser.back();
+  check(answer(files::Listing::Status::Listed, {{"inner", false, 1, 1}}) == "/Home/Alpha" &&
+            browser.canForward(),
+        "back returns to the folder before");
+  browser.forward();
+  answer(files::Listing::Status::Listed, entries);
+  check(browser.folder() == "/Home" && !browser.canForward(), "forward goes where back left");
+
+  // Opening a file goes to the owner; a sort keeps the selection on the same entry.
+  browser.select("beta.txt");
+  browser.open();
+  check(opened == std::vector<std::string>{"beta.txt"}, "opening a file goes to the owner");
+  browser.sortBy({"size", true});
+  check(browser.shown().front().name == "zed" && browser.selection()->name == "beta.txt",
+        "sorting keeps the selected entry selected");
+
+  // An address that names a file shows its folder with the file selected; one that cannot be
+  // listed leaves the folder and says why.
+  browser.go("/Home/Alpha/inner");
+  answer(files::Listing::Status::File);
+  answer(files::Listing::Status::Listed, {{"inner", false, 1, 1}});
+  check(browser.folder() == "/Home/Alpha" && browser.selection()->name == "inner",
+        "a file's path shows it selected in its folder");
+  browser.go("missing");
+  answer(files::Listing::Status::NotFound);
+  check(browser.folder() == "/Home/Alpha" &&
+            browser.status() == "/Home/Alpha/missing does not exist.",
+        "a path that does not exist leaves the folder shown");
+  browser.go("/elsewhere");
+  auto stale = asked.back().second;
+  browser.go("/Home");
+  browser.listed(stale, {files::Listing::Status::Listed, {}});
+  check(browser.loading(), "a listing for a superseded request is ignored");
+  answer(files::Listing::Status::Listed, entries);
+
+  // The dialogs.
+  std::vector<std::string> chosen;
+  int canceled = 0;
+  asked.clear();
+  files::FileDialog dialog(
+      [&](std::string path, uint64_t request) { asked.emplace_back(path, request); });
+  auto reply = [&](files::Listing::Status status, std::vector<files::Entry> listed = {}) {
+    auto [path, request] = asked.back();
+    dialog.browser().listed(request, {status, std::move(listed)});
+    return path;
+  };
+  dialog.show({.mode = files::FileDialog::Mode::Open,
+               .path = "/Pictures/missing.png",
+               .filters = {pictures},
+               .chosen = [&](std::string path) { chosen.push_back(path); },
+               .canceled = [&] { ++canceled; }});
+  check(reply(files::Listing::Status::NotFound) == "/Pictures/missing.png" &&
+            reply(files::Listing::Status::Listed, entries) == "/Home",
+        "a dialog whose path cannot be listed starts at home");
+  check(dialog.browser().shown().size() == 2,
+        "a filter shows folders and only the files it matches");
+  ui::Tree dialogTree;
+  check(dialogTree.update(dialog.popup().content), "the dialog declares");
+  dialog.name("nothing.png");
+  dialog.accept();
+  check(chosen.empty() && !dialog.message().empty(), "Open refuses a name not in the folder");
+  dialog.name("Alpha");
+  dialog.accept();
+  check(asked.back().first == "/Home/Alpha" && dialog.name().empty(),
+        "a folder's name opens the folder");
+  reply(files::Listing::Status::Listed, {{"photo.JPG", false, 1, 1}, {"notes", false, 1, 1}});
+  dialog.browser().select("photo.JPG");
+  dialog.browser().open();
+  check(chosen == std::vector<std::string>{"/Home/Alpha/photo.JPG"} && !dialog.shown(),
+        "opening a file chooses it and closes the dialog");
+
+  dialog.show({.mode = files::FileDialog::Mode::Save,
+               .path = "/Home",
+               .name = "beta.txt",
+               .chosen = [&](std::string path) { chosen.push_back(path); },
+               .canceled = [&] { ++canceled; }});
+  reply(files::Listing::Status::Listed, entries);
+  dialog.accept();
+  check(dialog.confirming() && dialog.shown() && chosen.size() == 1,
+        "saving over a file asks first");
+  check(dialogTree.update(dialog.popup().content) && dialog.popup().content.popups.size() == 1,
+        "the question is a dialog of the dialog");
+  dialog.replace();
+  check(chosen.back() == "/Home/beta.txt" && !dialog.shown(), "agreeing replaces the file");
+  dialog.show({.mode = files::FileDialog::Mode::Save,
+               .path = "/Home",
+               .name = "new.txt",
+               .chosen = [&](std::string path) { chosen.push_back(path); },
+               .canceled = [&] { ++canceled; }});
+  reply(files::Listing::Status::Listed, entries);
+  dialog.accept();
+  check(chosen.back() == "/Home/new.txt" && !dialog.confirming(), "a new name saves at once");
+  dialog.show({.chosen = [&](std::string path) { chosen.push_back(path); },
+               .canceled = [&] { ++canceled; }});
+  dialog.cancel();
+  check(canceled == 1 && !dialog.shown(), "Cancel closes without a choice");
+}
+
 int tests(const char *output) {
   tables();
+  browsing();
   {
     ui::State<std::string> value("WWWW");
     ui::Tree tree;

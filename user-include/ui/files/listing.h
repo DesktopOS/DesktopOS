@@ -1,0 +1,87 @@
+#pragma once
+#include <base/async.h>
+#include <base/executor.h>
+#include <functional>
+#include <memory>
+#include <string>
+#include <ui/controls.h>
+#include <ui/files/browser.h>
+#include <ui/files/dialog.h>
+
+namespace desktop::settings {
+class Store;
+class Watcher;
+} // namespace desktop::settings
+
+namespace desktop::window {
+struct Event;
+}
+
+// What a Browser needs from the running system: listing folders, the `system.files` settings, and
+// the keys a browser answers. Separate from browser.h because these use the system's services,
+// which the build machine's tests do not have. See library/ui/files.md.
+namespace desktop::ui {
+class WindowHost;
+}
+
+namespace desktop::ui::files {
+
+// Lists a folder from this process's root. A symbolic link to a folder is listed as a folder.
+Export base::Async<Listing> list(base::Executor &executor, std::string path);
+
+// Lists `path` as a host's asynchronous work, so the host draws the listing when it arrives, and
+// gives it to the browser's listed() unless `owner` has been canceled. For Browser::Options::load.
+Export void load(base::Executor &executor, WindowHost &host, Browser &browser,
+                 const Lifetime &owner, std::string path, uint64_t request);
+
+// The `system.files` settings, which the Files application and the file dialogs share: whether
+// names beginning with a dot are shown. Missing or unreadable settings leave the schema's defaults,
+// which show them. The store and its watcher belong to the thread that constructs this.
+class Export FileSettings {
+public:
+  FileSettings();
+  ~FileSettings();
+  FileSettings(const FileSettings &) = delete;
+  FileSettings &operator=(const FileSettings &) = delete;
+
+  bool showHidden() const;
+
+  // Saves whether hidden files are shown in the user's settings, which every program following
+  // them hears. False, logging why, if it could not be saved.
+  bool setShowHidden(bool shown);
+
+  // Calls `changed` on the executor's thread each time the saved settings change, until this is
+  // destroyed.
+  void follow(base::Executor &executor, std::function<void()> changed);
+
+private:
+  std::unique_ptr<settings::Store> store_;
+  // Declared after the store so it is destroyed first.
+  std::unique_ptr<settings::Watcher> watcher_;
+};
+
+// The keys a browser answers that its controls do not: Alt+Left and Alt+Right go back and forward,
+// Alt+Up, and Backspace outside a text field, go up, and F5 lists the folder again. For a window
+// host's intercept, before the host sees the event.
+class Export Shortcuts {
+public:
+  // Whether the event was one of these keys, which the caller then consumes.
+  bool accept(Browser &browser, Tree &tree, const window::Event &event);
+
+private:
+  bool leftAlt_ = false, rightAlt_ = false;
+};
+
+// A file dialog shown by a window host (see FileDialog): it lists folders as the host's work,
+// shows hidden files as system.files says and follows changes to it, and answers a browser's keys.
+// The owner declares popup() on an element while shown(), and destroys this after the host drains.
+class Export SystemFileDialog : public FileDialog {
+public:
+  SystemFileDialog(base::Executor &executor, WindowHost &host, std::string home = "/Home");
+
+private:
+  Lifetime lifetime_;
+  FileSettings settings_;
+  Shortcuts shortcuts_;
+};
+} // namespace desktop::ui::files

@@ -1,0 +1,15 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Files",
+  "description": "How the Files application and the open and save dialogs show folders. See library/ui/files.md.",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "showHidden": {
+      "type": "boolean",
+      "default": true,
+      "title": "Show hidden files",
+      "description": "List names that begin with a dot, which by convention are hidden."
+    }
+  }
+}

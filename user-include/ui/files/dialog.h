@@ -1,0 +1,97 @@
+#pragma once
+#include <functional>
+#include <memory>
+#include <string>
+#include <ui/controls.h>
+#include <ui/files/browser.h>
+#include <vector>
+
+// The system's open and save dialogs: a Browser with a file name, a choice of file types, and the
+// button that chooses. An application shows one as a dialog of its own window by attaching popup()
+// to an element while shown() is true, as the Settings window does for a wallpaper. The dialog runs
+// in the application's process and returns a path. See library/ui/files.md#dialogs.
+namespace desktop::ui::files {
+
+class Export FileDialog {
+public:
+  enum class Mode : uint8_t { Open, Save };
+
+  struct Request {
+    Mode mode = Mode::Open;
+    std::string title; // Its caption; "Open" or "Save As" when empty.
+
+    // Where it starts: a folder, or a file, whose folder it shows with the file selected. Empty,
+    // or one that cannot be listed, starts in `home`.
+    std::string path;
+
+    // The name a Save starts with.
+    std::string name;
+
+    // The kinds of file it offers, the first chosen at the start. "All files" is added after them.
+    std::vector<Filter> filters;
+
+    // Hears the path chosen: an existing file for Open, and for Save a name in an existing folder,
+    // which the person has agreed to replace when it exists.
+    std::function<void(std::string path)> chosen;
+
+    // Hears the dialog closed without a choice. Optional.
+    std::function<void()> canceled;
+  };
+
+  // `load` lists folders, as Browser::Options::load does, through the owner's window host. `home`
+  // is where a dialog starts without a usable path.
+  FileDialog(std::function<void(std::string path, uint64_t request)> load,
+             std::string home = "/Home");
+  FileDialog(const FileDialog &) = delete;
+  FileDialog &operator=(const FileDialog &) = delete;
+
+  // Shows the dialog for a request, replacing any shown. The owner rebuilds its declaration.
+  void show(Request request);
+  bool shown() const { return shown_; }
+  // Closes it without a choice, as Cancel does.
+  void cancel();
+
+  // The dialog to attach to an element of the owner's declaration while shown(), declared as the
+  // popup kPopup.
+  Popup popup();
+  static constexpr const char *kPopup = "file-dialog";
+
+  // Its size in logical units.
+  static constexpr float kWidth = 600, kHeight = 420;
+
+  Browser &browser() { return browser_; }
+  // The name typed or selected, and what the status line says.
+  const std::string &name() const { return name_.get(); }
+  void name(std::string value) { name_.set(std::move(value)); }
+  const std::string &message() const { return message_; }
+
+  // What the Open or Save button does: opens a folder the name names, goes to a path typed with a
+  // slash, chooses a file, or asks before replacing one.
+  void accept();
+  // Whether a Save waits for the person to agree to replace a file.
+  bool confirming() const { return !confirming_.empty(); }
+  void replace();
+
+  // Whether names beginning with a dot are shown, as system.files.showHidden says.
+  void showHidden(bool shown) { browser_.showHidden(shown); }
+
+  // Sees the dialog's input before its host does, as Popup::intercept does.
+  std::function<bool(const window::Event &)> intercept;
+
+private:
+  Element content();
+  void finish(std::string path);
+  void filterChanged();
+
+  Lifetime lifetime_;
+  Browser browser_;
+  Request request_;
+  bool shown_ = false;
+  State<std::string> name_{std::string()};
+  State<std::string> type_{std::string()};
+  std::vector<Filter> filters_;
+  std::string message_;
+  std::string confirming_; // the path a Save would replace
+  std::string home_;
+};
+} // namespace desktop::ui::files

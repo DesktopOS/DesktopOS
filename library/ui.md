@@ -65,7 +65,7 @@ contracts rather than adding a separate display path for each toolkit.
 | Font resources | Family/style lookup, fallback, installed fonts and locale data. | Native font discovery and access for Chromium's own text stack. |
 | Clipboard and drag-and-drop | [Session plain-text clipboard](../services/windows.md#clipboard) is shared through Window capabilities. Typed formats and drag-and-drop remain proposals. | Browser clipboard and drag adapters with permission policy. |
 | Accessibility | Controls report [roles, names, values, states and actions](ui/README.md#accessibility) in the process; an OS protocol for them and for focus changes remains. | Export Chromium's accessibility tree through the same OS protocol. |
-| Desktop services and preferences | File dialogs, notifications, URL launching, theme metrics, contrast, text scale and reduced motion. | Electron/Chromium platform integration with consistent OS behavior. |
+| Desktop services and preferences | [Open and save dialogs](ui/files.md#dialogs) run in the application's process and return a path. Notifications, URL launching, theme metrics, contrast, text scale and reduced motion remain. | Electron/Chromium platform integration with consistent OS behavior. |
 
 Some existing limits affect the first native framework:
 
@@ -90,8 +90,10 @@ Some existing limits affect the first native framework:
 
 Define input, clipboard and accessibility as capability-controlled protocols.
 Clients should receive only their own input and explicitly authorized data.
-Dialogs can return selected file capabilities without granting a client the whole
-filesystem. These boundaries also help future browser confinement.
+A file dialog shown by a separate process could return a capability for the selected file without
+granting a client the whole filesystem; today's [dialogs](ui/files.md#dialogs) run in the client
+and return a path, which suits the namespace every process reaches now. These boundaries also help
+future browser confinement.
 
 ## Rendering and text
 
@@ -259,8 +261,9 @@ The next increments are proposals:
 2. **Native integration:** [native menus](ui/README.md#interaction) use
    shared controls in [owner-anchored popups](../services/windows.md#anchored-popups);
    [text editing](ui/README.md#text-editing) uses the shared clipboard through keyboard requests
-   and right-click editing menus. Add submenus,
-   Unicode text editing, typed clipboard formats, a file dialog and an accessibility provider.
+   and right-click editing menus; [open and save dialogs](ui/files.md#dialogs) share the Files
+   application's browser. Add submenus,
+   Unicode text editing, typed clipboard formats, and an accessibility provider.
    Implement services independently of the toolkit so other clients can consume
    them.
 3. **Second client:** exercise those protocols from a small client without the

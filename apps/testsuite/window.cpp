@@ -1629,7 +1629,7 @@ int testWindowPresentation() {
     removeSettingsTree(root);
     failures += test.failures;
   }
-  for (const char *program : {"Settings", "Shell"}) {
+  for (const char *program : {"Settings", "Shell", "Files"}) {
     const char *arguments[] = {program, "--smoke"};
     base::SpawnRequest request;
     request.name = program;

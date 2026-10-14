@@ -1,0 +1,13 @@
+{
+  "program": "Files",
+  "uses": ["windows"],
+  "application": {
+    "launch": [
+      {
+        "name": "Files",
+        "keywords": ["file manager", "folders", "browse", "explorer", "documents"],
+        "icon": "files"
+      }
+    ]
+  }
+}

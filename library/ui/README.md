@@ -8,7 +8,7 @@ which therefore links `libwindow.so`. A program outside the tree finds it throug
 package.
 
 [Launchers](launcher.md), searchable menus such as the Shell's launcher and each application's
-menu, are built on these controls.
+menu, are built on these controls, as are the [file browser and dialogs](files.md).
 
 ## State and identity
 
@@ -558,7 +558,9 @@ center or end, or below the bottom of the element's window with `belowWindow`, `
 opens a dialog of the element's window, and `ui::hud` opens a
 [HUD surface](../../services/windows.md#hud-surfaces), which only the desktop panel's window can
 open and which the compositor places by `Popup::place`. The popup's `content` is an ordinary
-declaration, which may declare popups of its own. Popup IDs are unique within a declaration.
+declaration, which may declare popups of its own. Popup IDs are unique within a declaration. A
+popup with `focus` takes keyboard focus on its first control when it opens, and one with `focusOn`
+on the control that path names, as a file dialog focuses its table or its name field.
 
 The host opens a popup when a declaration first includes it, once its window has presented a
 frame to place it by, and gives it a window host of its own that draws with the same fonts and

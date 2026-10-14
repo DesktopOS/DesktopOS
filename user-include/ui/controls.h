@@ -292,6 +292,7 @@ struct Popup {
 
   float padding = 8;   // Tree::layout's outer padding.
   bool focus = false;  // Focuses its first control when it opens, so keys reach it at once.
+  Id focusOn;          // Or focuses this control, by its path or the end of one.
   bool escape = false; // Escape dismisses it.
 
   // A HUD surface's placement, and whether it takes keyboard focus, which losing dismisses it as it

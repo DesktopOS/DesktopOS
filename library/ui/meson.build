@@ -1,7 +1,8 @@
 # The controls, and the adapter from a window's input to them (input.cpp) with the popups it hosts
 # (popup.cpp) and the window host built on both (host.cpp), which use libwindow.so. Key and button
 # enums are all the adapter takes from the keyboard and pointer schemas, so it needs their headers
-# and none of their code.
+# and none of their code. Folder listing (listing.cpp) calls the filesystem schema, whose code
+# libbase-cpp.so carries.
 ui_library = static_library(
   'ui',
   files(
@@ -13,11 +14,13 @@ ui_library = static_library(
     'control.cpp',
     'controls.cpp',
     'faces.cpp',
+    'files.cpp',
     'fonts.cpp',
     'host.cpp',
     'input.cpp',
     'launcher.cpp',
     'layout.cpp',
+    'listing.cpp',
     'menu.cpp',
     'paint.cpp',
     'pictures.cpp',
@@ -29,6 +32,8 @@ ui_library = static_library(
   sources: icon_headers + system_call_generated_headers + [
     capnp_generated['keyboard'][0],
     capnp_generated['pointer'][0],
+    capnp_generated['filesystem'][0],
+    capnp_rpc_generated['filesystem'],
   ],
   cpp_args: user_flags + user_visibility_flags + user_type_visibility_flags + user_include + user_cxx_flags + capnp_include + capnp_defines + skia_public_flags + icon_include_flags + first_party_warning_flags,
   pic: true,

@@ -386,8 +386,13 @@ base::Task WindowHost::openPopup(Session &session) {
     }
     co_return;
   }
-  if (shown.start() && popup.focus) {
-    shown.tree().key(Key::Tab);
+  if (shown.start()) {
+    if (const auto *target = popup.focusOn.empty() ? nullptr : shown.tree().find(popup.focusOn)) {
+      shown.tree().focusOn(target->id);
+      shown.tree().revealFocus();
+    } else if (popup.focus) {
+      shown.tree().key(Key::Tab);
+    }
   }
 }
 

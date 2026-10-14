@@ -1624,6 +1624,7 @@ settings_schemas = {
   'system.appearance': files('library/ui/appearance.json')[0],
   'system.audio': files('services/audio/volume.json')[0],
   'system.display': files('services/compositor/display.json')[0],
+  'system.files': files('library/ui/files.json')[0],
   'system.install': files('apps/install/settings.json')[0],
   'system.mouse': files('services/compositor/mouse.json')[0],
   'system.network': files('services/network/settings.json')[0],

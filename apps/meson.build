@@ -828,6 +828,7 @@ ui_test = executable(
     '../library/ui/control.cpp',
     '../library/ui/controls.cpp',
     '../library/ui/faces.cpp',
+    '../library/ui/files.cpp',
     '../library/ui/layout.cpp',
     '../library/ui/paint.cpp',
     '../library/ui/slider.cpp',
@@ -848,6 +849,13 @@ ui_test = executable(
   ],
 )
 test('declarative controls', ui_test)
+
+program_sources += {'Files': files('files/main.cpp')}
+program_libraries += {'Files': ['settings', 'ui', 'window', 'font', 'skia', 'drawing']}
+program_schemas += {'Files': ['keyboard', 'pointer']}
+program_extra_flags += {'Files': skia_public_flags}
+app_programs += ['Files']
+package_manifests += files('files/files.json')
 
 program_sources += {'Shell': files('shell/main.cpp')}
 program_libraries += {'Shell': ['settings', 'ui', 'window', 'font', 'skia', 'drawing', 'applications']}
