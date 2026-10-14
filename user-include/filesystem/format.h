@@ -291,9 +291,13 @@ public:
   // Every entry in a directory, in the format's order.
   virtual base::Async<bool> list(Reader &reader, Inode directory, std::vector<Entry> &into) = 0;
 
+  // Whether the format stores symbolic links. A format that does overrides this, readLink and
+  // createLink, and reports Kind::kSymlink in listings. For one that does not, the library answers
+  // Directory.createLink with kNoCall, which a caller can tell apart from failing to store a link.
+  virtual bool links() const { return false; }
+
   // A symbolic link's target. False for anything that is not a link, and for formats without links
-  // (the default). A format supports links by overriding this and reporting Kind::kSymlink in
-  // listings.
+  // (the default).
   virtual base::Async<bool> readLink(Reader &reader, Inode link, std::string &into) {
     (void)reader, (void)link, (void)into;
     co_return false;
@@ -358,6 +362,15 @@ public:
   virtual base::Async<bool> create(Reader &reader, Inode directory, const std::string &name,
                                    bool isDirectory, uint64_t modified, Entry &into) {
     (void)reader, (void)directory, (void)name, (void)isDirectory, (void)modified, (void)into;
+    co_return false;
+  }
+
+  // Adds a name to a directory as a symbolic link to `target`, which the library has checked is
+  // neither empty nor longer than kMaximumLinkLength (filesystem/name.h). False on the same grounds
+  // as create().
+  virtual base::Async<bool> createLink(Reader &reader, Inode directory, const std::string &name,
+                                       const std::string &target, uint64_t modified, Entry &into) {
+    (void)reader, (void)directory, (void)name, (void)target, (void)modified, (void)into;
     co_return false;
   }
 

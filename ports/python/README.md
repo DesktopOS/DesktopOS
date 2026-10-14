@@ -103,8 +103,7 @@ process, collecting each once; group and any-child waits are unsupported.
 | Sockets | TCP and UDP over IPv4 and IPv6 only, as [the C library](../../services/network.md#sockets) provides; no Unix-domain sockets (`socket.socketpair` uses its loopback fallback), `getservbyname`, `getprotobyname` or `gethostbyaddr` |
 | `ctypes` | libffi is not built; the loading it would sit on works -- see Extension modules above |
 | Signals and alarms | No asynchronous delivery; timer/signal compatibility calls do not provide it |
-| Runtime symlink/hard-link/FIFO creation | No creation API |
-| Unlink-while-open temporary files | Removing a file releases its storage; use explicit cleanup or memory-backed alternatives |
+| Hard-link and FIFO creation | No creation API; `os.symlink` works where [the file system has links](../../services/files.md#symbolic-links) |
 | `pwd`, `grp` | Not built, though the C library has a [one-user database](../../library/README.md#the-c-library); `$HOME` supplies home lookup |
 | ptys and full termios | No pty service; only the documented terminal subset |
 | Interrupting `time.sleep` | The futex-based sleep does not return `EINTR` |

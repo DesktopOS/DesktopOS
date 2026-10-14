@@ -50,6 +50,7 @@ public:
 
   base::Async<bool> list(Reader &reader, Inode directory, std::vector<Entry> &into) override;
   base::Async<Extent> extent(Reader &reader, Inode file, uint64_t offset, ExtentUse use) override;
+  bool links() const override { return true; }
   base::Async<bool> readLink(Reader &reader, Inode link, std::string &into) override;
   base::Async<bool> fetch(Reader &reader, Inode file, uint64_t offset, uint64_t length,
                           uint8_t *into) override;
@@ -62,6 +63,8 @@ public:
                                 Entry &into) override;
   base::Async<bool> create(Reader &reader, Inode directory, const std::string &name,
                            bool isDirectory, uint64_t modified, Entry &into) override;
+  base::Async<bool> createLink(Reader &reader, Inode directory, const std::string &name,
+                               const std::string &target, uint64_t modified, Entry &into) override;
   base::Async<bool> remove(Reader &reader, Inode directory, const std::string &name) override;
   base::Async<bool> orphan(Reader &reader, Inode directory, const std::string &name,
                            Inode &into) override;
@@ -165,6 +168,17 @@ private:
   // `freeing` is takeData's.
   base::Async<bool> setRecords(Reader &reader, Inode directory,
                                const std::vector<desktopfs::Record> &from, bool freeing = false);
+
+  // Replaces all of a small object's contents with new blocks and frees the ones it had: a
+  // directory's packed records, or a link's target. `size` is the byte length recorded, which the
+  // blocks cover. `freeing` is takeData's.
+  base::Async<bool> setContents(Reader &reader, Object &object,
+                                const std::vector<std::vector<uint8_t>> &blocks, uint64_t size,
+                                bool freeing);
+
+  // Names a new object in a directory: create() and createLink(). A link's target is its contents.
+  base::Async<bool> make(Reader &reader, Inode directory, const std::string &name, uint16_t type,
+                         const std::string &target, uint64_t modified, Entry &into);
 
   // Allocates and marks one unused block. Zero when the volume is full.
   //

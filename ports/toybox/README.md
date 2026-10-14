@@ -21,11 +21,12 @@ Writable volumes support file and directory creation, recursive copying,
 same-directory renaming, copy/remove moves and modification-time preservation.
 `/Desktop` is sealed and mounted read-only. Ownership and permission changes are
 accepted but not stored. Attribute lists are empty; attribute get/set returns
-`ENOTSUP`. Link creation and special files are unsupported.
+`ENOTSUP`. `ln -s` makes symbolic links on desktopfs volumes and `/tmp`, and fails
+with `EPERM` on FAT ([files.md](../../services/files.md#symbolic-links)). Hard links
+(`ln` without `-s`) and special files are unsupported.
 
 | Excluded commands | Reason |
 |---|---|
-| `ln` | Runtime hard-link and symlink creation is unavailable |
 | `xargs`, `timeout`, `nohup`, `time`, `watch`, `find -exec` | Upstream process paths require unsupported fork/exec or signal behavior |
 | `kill`, `killall` | No general POSIX signal delivery |
 | `ps`, `free`, `uptime`, `top`, `mount`, `df` | First-party implementations in `apps/stats` |

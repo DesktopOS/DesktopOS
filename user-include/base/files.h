@@ -157,6 +157,10 @@ struct FileOperations {
   // handle (moving between file systems returns it too) by copying and removing.
   int (*rename)(int fromDirectory, const char *from, int toDirectory, const char *to);
 
+  // Makes `path`, resolved like the others, a symbolic link to `target`, which is stored as given.
+  // EPERM for a file system with no links, as symlink() reports it.
+  int (*makeLink)(const char *target, int directory, const char *path);
+
   // Requests immediate writeback of a file's dirty pages.
   int (*sync)(int descriptor);
 

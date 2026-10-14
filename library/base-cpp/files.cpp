@@ -34,6 +34,7 @@
 #include <dirent.h>
 #include <filesystem.capnp.h>
 #include <filesystem.rpc.h>
+#include <filesystem/name.h>
 #include <limits.h>
 #include <memory>
 #include <mutex>
@@ -465,6 +466,7 @@ public:
   int remove(int directory, const char *path, bool isDirectory);
   int makeDirectory(int directory, const char *path);
   int rename(int fromDirectory, const char *from, int toDirectory, const char *to);
+  int makeLink(const char *target, int directory, const char *path);
   int sync(int descriptor);
   int setTimes(int directory, const char *path, bool follow, bool updateModified,
                uint64_t modified);
@@ -544,8 +546,9 @@ private:
   int normalize(const char *path, std::string &normalized) const;
 
   // Creates a name in its parent directory, as O_CREAT and mkdir() do. Takes an already resolved
-  // path, unlike makeDirectory.
-  int create(const std::string &resolved, bool directory);
+  // path, unlike makeDirectory. With `followLast`, a link at the path is followed and what it names
+  // is created, as O_CREAT does for a link to a missing file.
+  int create(const std::string &resolved, bool directory, bool followLast = false);
 
   // Sets a file's length, remapping if it grew past its pages. A mapping keeps its window, so
   // reaching the new part means mapping again. Takes the file's lock.
@@ -1006,10 +1009,13 @@ struct ParentClient {
 enum class NameChange { kCreate, kRemove, kRename };
 
 int changeName(rpc::Directory::Client &root, uint64_t rootDevice, const std::string &path,
-               NameChange operation, bool directory, const std::string &second) {
-  auto parent = vfs::openParent(root, path, rootDevice);
+               NameChange operation, bool directory, const std::string &second,
+               bool followLast = false) {
+  auto parent = vfs::openParent(root, path, rootDevice, followLast);
   if (!parent.ok()) {
-    return (parent.status == SystemCallError::kInvalid) ? EINVAL : ENOENT;
+    return (parent.status == SystemCallError::kInvalid)        ? EINVAL
+           : (parent.status == SystemCallError::kTooManyLinks) ? ELOOP
+                                                               : ENOENT;
   }
 
   ParentClient in(root, std::move(parent.directory));
@@ -1389,8 +1395,17 @@ int Files::openAt(int directory, const char *path, int flags, int *descriptor) {
   auto file = std::make_shared<FileDescription>();
   file->writable = writable;
 
+  // O_NOFOLLOW refuses a final link, and O_CREAT with O_EXCL counts one as the name existing, even
+  // when what it leads to does not. Both ask about the name rather than what it leads to, so the
+  // walk stops at it, unless the path is written as a directory.
+  auto exclusive = (flags & O_CREAT) && (flags & O_EXCL);
+  auto follow = !(flags & O_NOFOLLOW) && !exclusive;
+
   auto isDirectory = false;
-  auto error = locate(resolved.c_str(), *file, isDirectory);
+  auto error = locate(resolved.c_str(), *file, isDirectory, follow || namesDirectory(path));
+  if (!error && file->symbolic) {
+    return exclusive ? EEXIST : ELOOP;
+  }
 
   // Creating the file, a call on the containing directory. O_EXCL distinguishes "ensure this
   // exists" from "create this, failing if it exists".
@@ -1399,13 +1414,21 @@ int Files::openAt(int directory, const char *path, int flags, int *descriptor) {
       return error;
     }
 
-    if (auto made = create(resolved, false)) {
+    // A name that exists although the walk found nothing is a link to a missing file. O_CREAT
+    // makes that file, as POSIX has it. EEXIST again means another program made it meanwhile, and
+    // the walk below opens it.
+    auto made = create(resolved, false);
+    if ((made == EEXIST) && follow) {
+      made = create(resolved, false, true);
+      made = (made == EEXIST) ? 0 : made;
+    }
+    if (made) {
       return made;
     }
 
     isDirectory = false;
     error = locate(resolved.c_str(), *file, isDirectory);
-  } else if (!error && (flags & O_CREAT) && (flags & O_EXCL)) {
+  } else if (!error && exclusive) {
     return EEXIST;
   }
 
@@ -2211,12 +2234,12 @@ int Files::pages(int descriptor, PagesetHandle *pages, uint64_t *offset, uint64_
   return 0;
 }
 
-int Files::create(const std::string &resolved, bool directory) {
+int Files::create(const std::string &resolved, bool directory, bool followLast) {
   if (!reach()) {
     return ENOSYS;
   }
 
-  return changeName(*root_, rootDevice_, resolved, NameChange::kCreate, directory, "");
+  return changeName(*root_, rootDevice_, resolved, NameChange::kCreate, directory, "", followLast);
 }
 
 int Files::remove(int directory, const char *path, bool isDirectory) {
@@ -2230,7 +2253,8 @@ int Files::remove(int directory, const char *path, bool isDirectory) {
   }
 
   // The name's kind must match the request: rmdir() of a file and unlink() of a directory are both
-  // errors, and the service removes a name regardless of kind.
+  // errors, and the service removes a name regardless of kind. A link is neither, whatever it
+  // leads to, since what is removed is the link: unlink() takes it, and rmdir() refuses it.
   //
   // Looking maps a file, so the description is closed before the removal is asked for: a file
   // still mapped here would be one this process holds, which the volume keeps until it is unmapped
@@ -2238,13 +2262,19 @@ int Files::remove(int directory, const char *path, bool isDirectory) {
   auto found_directory = false;
   {
     FileDescription found;
-    if (auto error = locate(resolved.c_str(), found, found_directory)) {
+    if (auto error = locate(resolved.c_str(), found, found_directory, false)) {
       return error;
     }
   }
 
   if (found_directory != isDirectory) {
     return isDirectory ? ENOTDIR : EISDIR;
+  }
+
+  // Written as a directory, which normalize() no longer shows: "file/" names nothing, nor does
+  // "link/" name the link.
+  if (!found_directory && namesDirectory(path)) {
+    return ENOTDIR;
   }
 
   return changeName(*root_, rootDevice_, resolved, NameChange::kRemove, isDirectory, "");
@@ -2314,12 +2344,65 @@ int Files::rename(int fromDirectory, const char *from, int toDirectory, const ch
   if (error == EXDEV) {
     FileDescription sourceDescription;
     auto sourceDirectory = false;
-    if (auto found = locate(source.c_str(), sourceDescription, sourceDirectory)) {
+    if (auto found = locate(source.c_str(), sourceDescription, sourceDirectory, false)) {
       return found;
     }
     return sourceDirectory ? ENOTDIR : EISDIR;
   }
   return error;
+}
+
+int Files::makeLink(const char *target, int directory, const char *path) {
+  if (!target || !*target) {
+    return ENOENT;
+  }
+  if (strlen(target) > filesystem::kMaximumLinkLength) {
+    return ENAMETOOLONG;
+  }
+
+  std::string resolved;
+  if (auto error = resolveAt(directory, path, resolved)) {
+    return error;
+  }
+
+  if (!reach()) {
+    return ENOSYS;
+  }
+
+  // A link is made where the path says, even where a link already is: that is EEXIST, not a link
+  // made at what it leads to.
+  auto parent = vfs::openParent(*root_, resolved, rootDevice_);
+  if (!parent.ok()) {
+    return (parent.status == SystemCallError::kInvalid)        ? EINVAL
+           : (parent.status == SystemCallError::kTooManyLinks) ? ELOOP
+                                                               : ENOENT;
+  }
+
+  ParentClient in(*root_, std::move(parent.directory));
+  auto request = in.held->createLinkRequest();
+  request.setName(parent.name.c_str());
+  request.setTarget(target);
+
+  switch (request.send().wait().status()) {
+  case SystemCallError::kSuccess:
+    return 0;
+  case SystemCallError::kExists:
+    return EEXIST;
+  case SystemCallError::kAccessDenied:
+    return EROFS;
+  case SystemCallError::kNotFound:
+    return ENOENT;
+  case SystemCallError::kIllegalSequence:
+    return EILSEQ;
+  case SystemCallError::kOutOfBounds:
+    return ENAMETOOLONG;
+
+  // A file system with no links, which POSIX reports this way.
+  case SystemCallError::kNoCall:
+    return EPERM;
+  default:
+    return EIO;
+  }
 }
 
 int Files::setLength(FileDescription &file, uint64_t length) {
@@ -2963,6 +3046,9 @@ int renamePath(int fromDirectory, const char *from, int toDirectory, const char 
   return files().rename(fromDirectory, from, toDirectory, to);
 }
 
+int makeLinkAt(const char *target, int directory, const char *path) {
+  return files().makeLink(target, directory, path);
+}
 int syncFile(int descriptor) { return files().sync(descriptor); }
 
 int setFileTimes(int directory, const char *path, bool follow, bool updateModified,
@@ -3335,6 +3421,7 @@ constexpr base::FileOperations kOperations = {.open = openFile,
                                               .remove = removePath,
                                               .makeDirectory = makeDirectoryAt,
                                               .rename = renamePath,
+                                              .makeLink = makeLinkAt,
                                               .sync = syncFile,
                                               .setTimes = setFileTimes,
                                               .terminalMode = terminalMode,

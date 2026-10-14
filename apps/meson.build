@@ -206,6 +206,7 @@ program_sources += {
     'testsuite/wireless.cpp',
     'testsuite/names.cpp',
     'testsuite/temporary.cpp',
+    'testsuite/links.cpp',
     'testsuite/removed.cpp',
     'testsuite/descriptors.cpp',
     'testsuite/declared.cpp',

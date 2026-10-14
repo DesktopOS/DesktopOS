@@ -99,6 +99,13 @@ public:
     co_return;
   }
 
+  // The archive is fixed when it is built, as its links are. Read-only, the answer that says so,
+  // rather than the unimplemented default's kNotFound.
+  base::rpc::Handled createLink(CreateLinkContext context) override {
+    context.fail(SystemCallError::kAccessDenied);
+    co_return;
+  }
+
   // The archive is fixed at boot, so there is never a change to wait for.
   base::rpc::Handled watch(WatchContext context) override {
     context.fail(SystemCallError::kNoCall);

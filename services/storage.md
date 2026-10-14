@@ -369,10 +369,10 @@ Writes of 4 KB, which toybox's `cp` makes, are bound by each write's
 ## Metadata and images
 
 Desktopfs stores file type, executable/read-only flags and timestamps, but no Unix
-ownership or permission bits. Symlink targets are file contents. The host writer
-creates the links used for Toybox command names; runtime `Directory.create` exposes
-only file and directory creation. Cross-directory rename, hard links, quotas,
-extended attributes and atime are unsupported.
+ownership or permission bits. Symlink targets are object contents, one block, made
+by `Directory.createLink` or by the host writer, which creates the links used for
+Toybox command names; see [files.md](files.md#symbolic-links). Cross-directory
+rename, hard links, quotas, extended attributes and atime are unsupported.
 
 | Image | Partition | Use |
 |---|---|---|

@@ -7,6 +7,7 @@
  **********************************************************/
 #include <base/vfs.h>
 
+#include <algorithm>
 #include <base/handle.h>
 #include <base/rpc/client.h>
 #include <memory>
@@ -62,35 +63,72 @@ base::Async<std::string> linkTarget(rpc::Directory::Client &at, const std::strin
   co_return answer.ok() ? std::string(answer.results().getTarget().cStr()) : std::string();
 }
 
+// Appends a link target's components to `names`, the directories it is relative to: "." is
+// dropped, and ".." drops the directory before it, but never climbs above the walk's root, as "/.."
+// does not. Returns the fewest of the original `names` left standing.
+//
+// Lexical, which is only right because a walk passes these the components it has already opened
+// as directories: none of them is a link, so the directory before one is its parent.
+size_t appendTarget(std::vector<std::string> &names, std::string_view target) {
+  auto kept = names.size();
+  size_t at = 0;
+  while (at < target.size()) {
+    auto end = target.find('/', at);
+    if (end == std::string_view::npos) {
+      end = target.size();
+    }
+
+    auto name = target.substr(at, end - at);
+    at = end + 1;
+
+    if (name.empty() || (name == ".")) {
+      continue;
+    }
+
+    if (name == "..") {
+      if (!names.empty()) {
+        names.pop_back();
+        kept = std::min(kept, names.size());
+      }
+      continue;
+    }
+
+    names.push_back(std::string(name));
+  }
+
+  return kept;
+}
+
 // Replaces the component at `index` with the link's target.
 //
-// A target with a leading slash is walked from the caller's starting root rather than from the
-// link's directory, so absolute links mean the same thing wherever they are. False when the follow
-// limit is reached.
+// A relative target is relative to the link's directory, whose components are the `index` before
+// it. A target with a leading slash is walked from the caller's starting root rather than from the
+// link's directory, so absolute links mean the same thing wherever they are.
+//
+// `restart` says the walk must start again from its root, at index zero, rather than go on from the
+// link's directory: for an absolute target, one whose ".." climbed out of that directory, and one
+// leaving nothing to open after it (a link to "."). Then `names` may be empty, meaning the root
+// itself. False when the follow limit is reached.
 bool follow(std::vector<std::string> &names, size_t &index, const std::string &target,
             unsigned &follows, bool &restart) {
   if (++follows > kMaximumFollows) {
     return false;
   }
 
-  std::vector<std::string> inside;
-  if (!components(target, inside)) {
-    return false;
-  }
-
-  restart = !target.empty() && (target.front() == '/');
+  auto absolute = !target.empty() && (target.front() == '/');
 
   std::vector<std::string> rebuilt;
-  if (!restart) {
+  if (!absolute) {
     rebuilt.assign(names.begin(), names.begin() + static_cast<long>(index));
   }
 
-  rebuilt.insert(rebuilt.end(), inside.begin(), inside.end());
+  auto kept = appendTarget(rebuilt, target);
   rebuilt.insert(rebuilt.end(), names.begin() + static_cast<long>(index) + 1, names.end());
 
+  restart = absolute || (kept < index) || (rebuilt.size() <= index);
   names = std::move(rebuilt);
   index = restart ? 0 : index;
-  return !names.empty();
+  return true;
 }
 } // namespace
 
@@ -257,8 +295,12 @@ static base::Async<Opened> walkPath(base::Executor *executor, rpc::Directory::Cl
 
   co_return opened;
 }
+// One walk to a path's parent, following links on the way but not a final one. `resolved` receives
+// the parent's components with the links passed through replaced by their targets, which is what a
+// relative link in it is relative to.
 static base::Async<Parent> openParentOnce(base::Executor *executor, rpc::Directory::Client &from,
-                                          std::string_view path, uint64_t device) {
+                                          std::string_view path, uint64_t device,
+                                          std::vector<std::string> &resolved) {
   Parent parent;
   parent.device = device;
 
@@ -271,18 +313,17 @@ static base::Async<Parent> openParentOnce(base::Executor *executor, rpc::Directo
   parent.name = names.back();
   names.pop_back();
 
-  // One component, so its directory is the one the walk started from. Nothing is returned, since
-  // the caller already holds it.
-  if (names.empty()) {
-    parent.status = SystemCallError::kSuccess;
-    co_return parent;
-  }
-
   std::vector<std::unique_ptr<base::rpc::Client>> walked;
   std::vector<std::unique_ptr<rpc::Directory::Client>> clients;
 
   auto *at = &from;
   unsigned follows = 0;
+
+  // One component, or a link on the way that led back to the start, leaves the directory the walk
+  // started from. Nothing is returned for it, since the caller already holds it.
+  if (names.empty()) {
+    parent.status = SystemCallError::kSuccess;
+  }
 
   for (size_t index = 0; index < names.size();) {
     std::string name = names[index];
@@ -308,6 +349,9 @@ static base::Async<Parent> openParentOnce(base::Executor *executor, rpc::Directo
           if (restart) {
             at = &from;
             parent.device = device;
+            if (names.empty()) {
+              parent.status = SystemCallError::kSuccess;
+            }
           }
 
           continue;
@@ -344,6 +388,7 @@ static base::Async<Parent> openParentOnce(base::Executor *executor, rpc::Directo
     transport->close();
   }
 
+  resolved = std::move(names);
   co_return parent;
 }
 
@@ -352,7 +397,8 @@ static base::Async<Parent> walkParent(base::Executor *executor, rpc::Directory::
   std::string current(path);
 
   for (unsigned follows = 0;; ++follows) {
-    auto parent = co_await openParentOnce(executor, from, current, device);
+    std::vector<std::string> resolved;
+    auto parent = co_await openParentOnce(executor, from, current, device, resolved);
     if (!followLast || !parent.ok()) {
       co_return parent;
     }
@@ -387,30 +433,19 @@ static base::Async<Parent> walkParent(base::Executor *executor, rpc::Directory::
       co_return parent;
     }
 
+    // The target in place of the link, relative to the parent the walk actually reached, and walked
+    // again from the root. That re-walks the links on the way, but keeps this independent of the
+    // temporary clients above.
     if (target.front() == '/') {
-      current = std::move(target);
-      continue;
+      resolved.clear();
     }
-
-    // A relative target is relative to the link's directory. Rebuilding the path from the original
-    // root re-walks any intermediate links, reaching the same capability and keeping this helper
-    // independent of the temporary clients above.
-    std::vector<std::string> names;
-    if (!components(current, names) || names.empty()) {
-      parent.status = SystemCallError::kInvalid;
-      co_return parent;
-    }
-    names.pop_back();
+    appendTarget(resolved, target);
 
     current.clear();
-    for (const auto &name : names) {
+    for (const auto &name : resolved) {
       current += '/';
       current += name;
     }
-    if (!current.empty()) {
-      current += '/';
-    }
-    current += target;
   }
 }
 base::Async<Opened> openPath(base::Executor &executor, rpc::Directory::Client &from,

@@ -57,8 +57,9 @@ Higher-level calls do not replace tests of rejected rights, invalid handles,
 protection changes, cancellation, or resource ownership. Likewise, POSIX file
 operations and raw filesystem RPCs exercise different public contracts, and
 `useStandardFilesystem` covers the third over them: `std::filesystem` and the
-file streams. It asserts that `create_symlink` and `create_hard_link` return
-ENOSYS, so adding either operation to `Directory` fails that test deliberately.
+file streams. It asserts that `create_hard_link` returns ENOSYS, so adding hard
+links to `Directory` fails that test deliberately. `useSymbolicLinks` covers making
+and following links through POSIX calls on a volume and on `/tmp`.
 The runtime [plugin](plugin.cpp) and [object tests](objects.cpp) cover dynamic
 loading and cross-library symbols and exceptions beyond normal executable startup. The
 plugin also hosts the deliberate fault behind the

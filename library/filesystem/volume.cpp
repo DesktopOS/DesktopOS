@@ -279,8 +279,9 @@ struct Volume::State {
   base::Async<bool> resize(size_t index, uint64_t size);
   base::Async<bool> resizeLocked(size_t index, uint64_t size);
 
-  // Starts the flush timer on the first write rather than at mount, so a volume nothing writes to
-  // never wakes up.
+  // Starts the flush timer on the first change, to a file or to a name, rather than at mount, so a
+  // volume nothing writes to never wakes up. A name change alone must start it, or a link or
+  // directory made on a volume no file is written to would reach it only when the system stops.
   void startFlushing();
 
   // Rereads a directory after a change so what is served next is current.
@@ -374,6 +375,7 @@ public:
       context.fail(SystemCallError::kBadFormat);
       co_return;
     }
+    volume_.startFlushing();
 
     auto refreshed = co_await volume_.refresh(directory_);
     directory_.changes.record(name, ::ChangeKind::ADDED);
@@ -387,6 +389,59 @@ public:
     if (!directory) {
       context.handles.file =
           base::Channel(volume_.serveFile(volume_.openFile(directory_.inode, made)));
+    }
+
+    context.reply();
+    co_return;
+  }
+
+  base::rpc::Handled createLink(CreateLinkContext context) override {
+    if (!available(context)) {
+      co_return;
+    }
+    std::string name = context.params().getName().cStr();
+    std::string target = context.params().getTarget().cStr();
+
+    if (!volume_.format->links()) {
+      context.fail(SystemCallError::kNoCall);
+      co_return;
+    }
+
+    if (volume_.readOnly || directory_.readOnly) {
+      context.fail(SystemCallError::kAccessDenied);
+      co_return;
+    }
+
+    // A target is a path, so it is UTF-8 as names are.
+    if (!text::valid(name) || !text::valid(target)) {
+      context.fail(SystemCallError::kIllegalSequence);
+      co_return;
+    }
+
+    if (!linkTargetFits(target)) {
+      context.fail(SystemCallError::kOutOfBounds);
+      co_return;
+    }
+
+    if (findEntry(directory_.entries, name.c_str(), false) ||
+        findEntry(directory_.entries, name.c_str(), true)) {
+      context.fail(SystemCallError::kExists);
+      co_return;
+    }
+
+    Entry made;
+    if (!co_await volume_.format->createLink(*volume_.reader, directory_.inode, name, target,
+                                             volume_.now(), made)) {
+      context.fail(SystemCallError::kBadFormat);
+      co_return;
+    }
+    volume_.startFlushing();
+
+    auto refreshed = co_await volume_.refresh(directory_);
+    directory_.changes.record(name, ::ChangeKind::ADDED);
+    if (!refreshed) {
+      context.fail(SystemCallError::kUnexpected);
+      co_return;
     }
 
     context.reply();
@@ -460,6 +515,8 @@ public:
       co_return;
     }
 
+    volume_.startFlushing();
+
     // A file's own state includes its name, since that is how its record is found. A file open
     // across a rename keeps its pages and follows the new name.
     for (auto &file : volume_.files) {
@@ -512,6 +569,7 @@ public:
       context.fail(SystemCallError::kBadFormat);
       co_return;
     }
+    volume_.startFlushing();
 
     for (auto &entry : directory_.entries) {
       if (filesystem::sameName(entry.name, name)) {
@@ -572,6 +630,7 @@ public:
       context.fail(SystemCallError::kNotReady);
       co_return;
     }
+    volume_.startFlushing();
 
     auto refreshed = co_await volume_.refresh(directory_);
     directory_.changes.record(stored, ::ChangeKind::REMOVED);

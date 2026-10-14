@@ -868,6 +868,13 @@ base::Async<bool> DesktopFormat::setRecords(Reader &reader, Inode directory,
     at += length;
   }
 
+  co_return co_await setContents(reader, *object, blocks, blocks.size() * desktopfs::kBlockSize,
+                                 freeing);
+}
+
+base::Async<bool> DesktopFormat::setContents(Reader &reader, Object &object,
+                                             const std::vector<std::vector<uint8_t>> &blocks,
+                                             uint64_t size, bool freeing) {
   // New blocks for all of it, and the old ones freed: nothing is written twice.
   std::vector<desktopfs::Pointer> written;
   written.reserve(blocks.size());
@@ -878,8 +885,8 @@ base::Async<bool> DesktopFormat::setRecords(Reader &reader, Inode directory,
     }
   };
 
-  for (auto &block : blocks) {
-    auto where = co_await obtain(reader, object, freeing);
+  for (const auto &block : blocks) {
+    auto where = co_await obtain(reader, &object, freeing);
     if (!where) {
       abandon();
       co_return false;
@@ -895,14 +902,14 @@ base::Async<bool> DesktopFormat::setRecords(Reader &reader, Inode directory,
     written.push_back(pointer);
   }
 
-  // Installed only once the whole packing is written, so a failure above leaves the directory
+  // Installed only once the whole packing is written, so a failure above leaves the object
   // describing its existing blocks rather than part of a new set.
-  release(object->blocks);
-  object->blocks = std::move(written);
+  release(object.blocks);
+  object.blocks = std::move(written);
 
-  object->header.size = blocks.size() * desktopfs::kBlockSize;
-  object->loaded = true;
-  object->dirty = true;
+  object.header.size = size;
+  object.loaded = true;
+  object.dirty = true;
   dirty_ = true;
   co_return true;
 }
@@ -1428,6 +1435,25 @@ base::Async<bool> DesktopFormat::setModified(Reader &reader, const Place &target
 
 base::Async<bool> DesktopFormat::create(Reader &reader, Inode directory, const std::string &name,
                                         bool isDirectory, uint64_t modified, Entry &into) {
+  co_return co_await make(reader, directory, name,
+                          isDirectory ? desktopfs::kTypeDirectory : desktopfs::kTypeFile, {},
+                          modified, into);
+}
+
+base::Async<bool> DesktopFormat::createLink(Reader &reader, Inode directory,
+                                            const std::string &name, const std::string &target,
+                                            uint64_t modified, Entry &into) {
+  // One block, which readLink() relies on. The library's limit is below it.
+  if (target.empty() || (target.size() > desktopfs::kBlockSize)) {
+    co_return false;
+  }
+
+  co_return co_await make(reader, directory, name, desktopfs::kTypeSymlink, target, modified, into);
+}
+
+base::Async<bool> DesktopFormat::make(Reader &reader, Inode directory, const std::string &name,
+                                      uint16_t type, const std::string &target, uint64_t modified,
+                                      Entry &into) {
   if (name.empty() || (name.size() > desktopfs::kMaximumNameLength)) {
     co_return false;
   }
@@ -1446,7 +1472,7 @@ base::Async<bool> DesktopFormat::create(Reader &reader, Inode directory, const s
 
   auto number = takeObject();
   auto made = std::make_unique<Object>();
-  made->header.type = isDirectory ? desktopfs::kTypeDirectory : desktopfs::kTypeFile;
+  made->header.type = type;
   made->header.modified = modified;
   made->header.created = modified;
   made->loaded = true;
@@ -1463,15 +1489,25 @@ base::Async<bool> DesktopFormat::create(Reader &reader, Inode directory, const s
   //
   // A step failing here, as one can on a full volume, leaves an object nothing names. It is
   // removed again, with whatever it took, so its number and blocks are not lost for good.
-  if (isDirectory && !co_await setRecords(reader, number, {})) {
+  if ((type == desktopfs::kTypeDirectory) && !co_await setRecords(reader, number, {})) {
     (void)co_await forgetObject(reader, number, *object, 0, {});
     co_return false;
+  }
+
+  // A link's target is its contents, written now, since no File channel will ever write them.
+  if (type == desktopfs::kTypeSymlink) {
+    std::vector<std::vector<uint8_t>> contents(1, std::vector<uint8_t>(desktopfs::kBlockSize, 0));
+    memcpy(contents.front().data(), target.data(), target.size());
+    if (!co_await setContents(reader, *object, contents, target.size(), false)) {
+      (void)co_await forgetObject(reader, number, *object, 0, {});
+      co_return false;
+    }
   }
 
   held.push_back(desktopfs::Record{
       .object = number,
       .length = 0,
-      .type = isDirectory ? desktopfs::kTypeDirectory : desktopfs::kTypeFile,
+      .type = type,
       .flags = 0,
       .name = name,
   });

@@ -82,8 +82,9 @@ bool storable(const std::string &name) {
 
 class Volume;
 
-// A file or a directory. Shared, since a removed file lives on for as long as something holds it
-// open, which is what lets a program create a temporary file, remove its name and keep using it.
+// A file, a directory or a symbolic link. Shared, since a removed file lives on for as long as
+// something holds it open, which is what lets a program create a temporary file, remove its name
+// and keep using it.
 struct Node {
   Node(Volume &owner, ::Kind what, uint64_t number) : volume(owner), kind(what), inode(number) {}
   ~Node();
@@ -92,6 +93,7 @@ struct Node {
   Node &operator=(const Node &) = delete;
 
   bool directory() const { return kind == ::Kind::DIRECTORY; }
+  bool link() const { return kind == ::Kind::SYMLINK; }
 
   Volume &volume;
   const ::Kind kind;
@@ -103,6 +105,9 @@ struct Node {
   // holding a name cannot be removed, so while this is set the directory is alive.
   Node *parent = nullptr;
   std::string name;
+
+  // A link's target, which its size is the length of.
+  std::string target;
 
   // A file's length, and its pages. The pageset is at least a page, so an empty file can be mapped,
   // and usually larger than the file, since it grows by doubling; `claimed` is how much of it is
@@ -170,6 +175,22 @@ public:
       node->claimed = kPageSize;
     }
 
+    return node;
+  }
+
+  // A link, counted against the limit as a file of its target's length would be, so links cannot
+  // take more than the limit allows. Null if they would pass it.
+  std::shared_ptr<Node> makeLink(std::string target) {
+    auto charged = roundUp(target.size(), kPageSize);
+    if (charged > limit_ - std::min(limit_, used_)) {
+      return nullptr;
+    }
+
+    auto node = std::make_shared<Node>(*this, ::Kind::SYMLINK, nextInode_++);
+    ++count_;
+    used_ += charged;
+    node->size = target.size();
+    node->target = std::move(target);
     return node;
   }
 
@@ -293,8 +314,9 @@ public:
       co_return;
     }
 
-    // kInvalid, the answer every format gives for opening a directory as a file.
-    if ((*found)->directory()) {
+    // kInvalid, the answer every format gives for opening a directory or a link as a file. A walk
+    // then asks readLink.
+    if ((*found)->directory() || (*found)->link()) {
       context.fail(SystemCallError::kInvalid);
       co_return;
     }
@@ -307,7 +329,10 @@ public:
   base::rpc::Handled openDirectory(OpenDirectoryContext context) override {
     auto found = directory_->find(context.params().getName().cStr());
     if ((found == directory_->entries.end()) || !(*found)->directory()) {
-      context.fail(SystemCallError::kNotFound);
+      // A link is not a directory, and saying so lets a walk follow it.
+      context.fail(((found != directory_->entries.end()) && (*found)->link())
+                       ? SystemCallError::kInvalid
+                       : SystemCallError::kNotFound);
       co_return;
     }
 
@@ -316,11 +341,20 @@ public:
     co_return;
   }
 
-  // There are no links here, since nothing in the file protocol makes one.
   base::rpc::Handled readLink(ReadLinkContext context) override {
     auto found = directory_->find(context.params().getName().cStr());
-    context.fail((found == directory_->entries.end()) ? SystemCallError::kNotFound
-                                                      : SystemCallError::kInvalid);
+    if ((found == directory_->entries.end()) || !(*found)->link()) {
+      context.fail((found == directory_->entries.end()) ? SystemCallError::kNotFound
+                                                        : SystemCallError::kInvalid);
+      co_return;
+    }
+
+    const auto &link = **found;
+    context.results().setTarget(link.target.c_str());
+    context.results().setModified(link.modified);
+    context.results().setReadOnly(volume_.readOnly());
+    context.results().setInode(link.inode);
+    context.reply();
     co_return;
   }
 
@@ -409,6 +443,55 @@ public:
       context.handles.file = base::Channel(volume_.serveFile(std::move(made)));
     }
 
+    context.reply();
+    co_return;
+  }
+
+  base::rpc::Handled createLink(CreateLinkContext context) override {
+    std::string name = context.params().getName().cStr();
+    std::string target = context.params().getTarget().cStr();
+
+    if (volume_.readOnly()) {
+      context.fail(SystemCallError::kAccessDenied);
+      co_return;
+    }
+
+    if (directory_->removed) {
+      context.fail(SystemCallError::kNotFound);
+      co_return;
+    }
+
+    if (!text::valid(name) || !text::valid(target)) {
+      context.fail(SystemCallError::kIllegalSequence);
+      co_return;
+    }
+
+    if (!linkTargetFits(target)) {
+      context.fail(SystemCallError::kOutOfBounds);
+      co_return;
+    }
+
+    if (!storable(name)) {
+      context.fail(SystemCallError::kBadFormat);
+      co_return;
+    }
+
+    if (directory_->find(name.c_str()) != directory_->entries.end()) {
+      context.fail(SystemCallError::kExists);
+      co_return;
+    }
+
+    auto made = volume_.makeLink(std::move(target));
+    if (!made) {
+      context.fail(SystemCallError::kBadFormat);
+      co_return;
+    }
+
+    made->parent = directory_.get();
+    made->name = name;
+    directory_->entries.push_back(made);
+    directory_->modified = made->modified;
+    directory_->changes.record(name, ::ChangeKind::ADDED);
     context.reply();
     co_return;
   }

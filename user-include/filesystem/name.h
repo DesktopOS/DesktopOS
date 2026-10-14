@@ -53,4 +53,16 @@ constexpr int compareNames(std::string_view left, std::string_view right) {
 constexpr bool sameName(std::string_view left, std::string_view right) {
   return compareNames(left, right) == 0;
 }
+
+// The longest symbolic link target in bytes: POSIX's PATH_MAX, less the terminator readlink() does
+// not write. Directory.createLink refuses a longer one, so a format storing links can store any
+// target a caller may make.
+constexpr size_t kMaximumLinkLength = 4095;
+
+// Whether a link target is of a length Directory.createLink accepts and holds no terminator.
+// Whether it is UTF-8 is a separate question, answered with its own error.
+constexpr bool linkTargetFits(std::string_view target) {
+  return !target.empty() && (target.size() <= kMaximumLinkLength) &&
+         (target.find('\0') == std::string_view::npos);
+}
 } // namespace desktop::filesystem

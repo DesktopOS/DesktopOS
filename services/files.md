@@ -89,6 +89,44 @@ volume is available. Both feed the same image-placement machinery.
 `/tmp` and `/dev` are the mounts with no volume behind them; see
 [Temporary files](#temporary-files) and [Devices](#devices).
 
+## Symbolic links
+
+A link is a directory entry of kind `symlink` whose contents are a target path,
+stored as given and not resolved, so it may name nothing. `Directory.createLink`
+makes one and `Directory.readLink` returns its target with the link's own
+attributes. `open` and `openDirectory` refuse a link with `kInvalid`, which is what
+sends a walk to `readLink`. `remove`, `rename` and `setModified` act on the link
+itself. A target is UTF-8, as names are, and from 1 to `kMaximumLinkLength` (4095)
+bytes; see [name.h](../user-include/filesystem/name.h).
+
+Where links can be made:
+
+| File system | Links |
+|---|---|
+| desktopfs | The target is the object's contents, one block; the image writer makes them too |
+| TmpFs | Held in memory, each charged a page against the [limit](#temporary-files) |
+| FAT | None; `createLink` answers `kNoCall`, which `symlink()` reports as `EPERM` |
+| Namespace, DevFs, boot archive | Read-only; `/User` and `/Home` are links the namespace makes from its mount table |
+
+The [path walker](../library/base-cpp/vfs.cpp) follows links on the client, at most
+16 in one walk. An absolute target is walked from the walking process's root, so
+it means the same thing in any directory. A relative target's `.` and `..` are
+resolved against the directories the walk opened to reach the link; none of those is
+a link, so dropping the last of them reaches the link's parent, as POSIX resolves
+it, and `..` never climbs above the root. A path's own `..` is resolved differently:
+the C library removes it as text before walking, so `link/..` is the directory
+holding `link` rather than the parent of its target, as a shell's logical `cd` has
+it. A walk cannot return the handle it started from, so a link that leads back to
+the root itself, such as one to `/`, fails that walk with `EINVAL`.
+
+In the C library, `stat`, `open`, `chdir` and `access` follow a final link, and
+`lstat`, `readlink`, `unlink`, `rename`, `symlink` and `AT_SYMLINK_NOFOLLOW` stop at
+it, except that a path written as a directory (ending in `/`, `.` or `..`) always
+follows. `open` with `O_NOFOLLOW` fails with `ELOOP` at a link, `O_CREAT | O_EXCL`
+counts a link as an existing name, and `O_CREAT` alone through a link to a missing
+file creates that file. `rmdir` of a link fails with `ENOTDIR` whatever it leads to.
+Hard links are not supported: `link()` returns `ENOSYS`.
+
 ## Watching directories
 
 `Directory.watch(seen)` answers with the changes to one directory's names after the
@@ -205,8 +243,9 @@ the new end afterwards, since nothing revokes it, and those bytes reappear if th
 grows over them again.
 
 Names are UTF-8 and matched ignoring case, as on the volumes (see
-[storage](storage.md)), and are at most 255 bytes. There are no links and no executable attribute. A mount asking for read-only
-access makes the whole file system read-only, as for a volume.
+[storage](storage.md)), and are at most 255 bytes. There is no executable attribute.
+A mount asking for read-only access makes the whole file system read-only, as for a
+volume.
 
 ## Devices
 
@@ -326,8 +365,10 @@ on one file are serialized so a size change cannot free blocks under an outstand
 writeback.
 
 The kernel does not initiate writeback. Dirty pages are skipped during reclamation;
-the filesystem flushes on explicit requests and its timer. Device flushes provide
-the ordering required by a format's commit protocol.
+the filesystem flushes on explicit requests and its timer. The timer starts with a
+volume's first change, a write or a name made, removed or renamed, so a name change
+alone reaches the device within about five seconds, the timer's interval. Device
+flushes provide the ordering required by a format's commit protocol.
 
 Three explicit requests exist, at three scopes. `File.flush` is one file, which is
 what `fsync` reaches. `FileSystem.flush` is one volume: every open file's dirty
@@ -505,8 +546,7 @@ USB removal withdraws mounts, cancels I/O and detaches their pager-backed mappin
 Existing operations fail with `kCanceled`; dirty state is discarded because the
 medium is gone. See [storage.md](storage.md) for essential-volume behavior.
 
-Runtime link creation, cross-directory rename, hard links, atime and file locking
-remain unsupported. Removing a directory something has open is not deferred as a
+Cross-directory rename, hard links, atime and file locking remain unsupported. Removing a directory something has open is not deferred as a
 file's removal is: its cached copy goes stale, and a watch on it fails with
 `kNotFound`. Sparse holes are supported by desktopfs.
 

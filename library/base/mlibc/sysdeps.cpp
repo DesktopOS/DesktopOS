@@ -1387,6 +1387,16 @@ int Sysdeps<Readlinkat>::operator()(int directory, const char *path, void *buffe
   return error;
 }
 
+int Sysdeps<Symlink>::operator()(const char *target, const char *path) {
+  const auto *files = desktop::base::fileOperations();
+  return files ? files->makeLink(target, AT_FDCWD, path) : ENOSYS;
+}
+
+int Sysdeps<Symlinkat>::operator()(const char *target, int directory, const char *path) {
+  const auto *files = desktop::base::fileOperations();
+  return files ? files->makeLink(target, directory, path) : ENOSYS;
+}
+
 int Sysdeps<Access>::operator()(const char *path, int mode) {
   const auto *files = desktop::base::fileOperations();
   return files ? files->access(path, mode) : ENOSYS;

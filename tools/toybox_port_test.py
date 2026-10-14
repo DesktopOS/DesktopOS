@@ -55,6 +55,7 @@ class CommandsTest(unittest.TestCase):
             "dd",
             "split",
             "readlink",
+            "ln",
             "more",
             "vi",
             "hexedit",

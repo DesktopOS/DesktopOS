@@ -5,7 +5,7 @@ using Rpc = import "/base/rpc/desktop.capnp";
 # The kind of entry a directory name holds.
 #
 # An enum rather than flags, since the kinds are mutually exclusive and flags would allow a
-# meaningless fourth state. A format without symlinks never reports one.
+# meaningless fourth state. A format without symlinks never reports one; see Directory.createLink.
 enum Kind {
   file @0;
   directory @1;
@@ -147,6 +147,14 @@ interface Directory {
   # kAccessDenied read-only access, kIllegalSequence a name that is not UTF-8 (library/text.md), and
   # kBadFormat a name the format cannot store.
   create @4 (name :Text, directory :Bool) -> (file :UInt32 $Rpc.handle(channel));
+
+  # Makes `name` a symbolic link to `target`. The target is stored as given and not resolved, so it
+  # need not exist, and a relative one is relative to this directory. kExists means a duplicate name,
+  # kAccessDenied read-only access,
+  # kIllegalSequence a name or target that is not UTF-8, kOutOfBounds an empty target or one longer
+  # than kMaximumLinkLength (user-include/filesystem/name.h), kBadFormat a name the format cannot
+  # store or no room for the link, and kNoCall a file system with no links.
+  createLink @10 (name :Text, target :Text) -> ();
 
   # Removes a name. Returns kNotFound if absent or kNotReady for a nonempty directory.
   # A file stays readable and writable for whoever still has it (a File channel, a handle

@@ -61,6 +61,11 @@ Export SystemCallError openRoot(base::Channel &root, uint64_t &device);
 // components are rejected; callers must normalize them before this capability-relative walk.
 // Intermediate channels are closed; from is retained. followLast=false returns a final
 // symlink's text and attributes, while earlier symlinks are still followed.
+//
+// A link's target may hold dot and dot-dot, which are resolved against the directories the walk
+// opened to reach the link, never above `from`. An absolute target is walked from `from`. A path
+// that a link leads back to `from` itself is kInvalid, as an empty path is, and more than 16 links
+// in one walk kTooManyLinks.
 Export base::Async<Opened> openPath(base::Executor &executor, rpc::Directory::Client &from,
                                     std::string_view path, uint64_t device = 0,
                                     bool followLast = true);

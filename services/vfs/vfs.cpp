@@ -191,6 +191,13 @@ public:
     co_return;
   }
 
+  // The namespace's names come from its mount table and settings, not from callers; see
+  // services/files.md#namespace-and-mounting.
+  base::rpc::Handled createLink(CreateLinkContext context) override {
+    context.fail(SystemCallError::kAccessDenied);
+    co_return;
+  }
+
   // The namespace's own directories are synthetic, so nothing records when "/Volumes" was last
   // written. Zero is the true answer, and returning it keeps callers from reading a failure as a
   // missing directory. The inode is nonzero, as kNamespaceInode explains.

@@ -8878,6 +8878,15 @@ static int useToybox() {
        "946684802",
        0},
       {"readlink", {"toybox", "readlink", "/Desktop/Test/Relative.txt"}, "Sectors.txt", 0},
+      {"ln -s", {"toybox", "ln", "-s", "touched", onTestData("/toys/linked")}, "", 0},
+
+      // -f makes the link under a temporary name and renames it over the old one.
+      {"ln -sf", {"toybox", "ln", "-sf", "cp-time", onTestData("/toys/linked")}, "", 0},
+      {"readlink after ln -sf", {"toybox", "readlink", onTestData("/toys/linked")}, "cp-time", 0},
+      {"stat through ln -sf",
+       {"toybox", "stat", "-L", "-c", "%Y", onTestData("/toys/linked")},
+       "946684802",
+       0},
       {"dd",
        {"toybox", "dd", "if=/Desktop/Test/Sectors.txt", "of=" + onTestData("/toys/dd.out"),
         "bs=512", "count=2", "status=none"},
@@ -8895,10 +8904,11 @@ static int useToybox() {
       {"stat", {"toybox", "stat", "-c", "%s", onTestData("/toys/made")}, "40", 0},
       {"rm", {"toybox", "rm", onTestData("/toys/made")}, "", 0},
       {"rm copied trees",
-       {"toybox", "rm", "-rf", onTestData("/toys/preserved"), onTestData("/toys/configuration"),
-        onTestData("/toys/below"), onTestData("/toys/installed"), onTestData("/toys/installed-dir"),
-        onTestData("/toys/dd.out"), onTestData("/toys/partaa"), onTestData("/toys/partab"),
-        onTestData("/toys/touched"), onTestData("/toys/cp-time"), onTestData("/toys/install-time")},
+       {"toybox", "rm", "-rf", onTestData("/toys/linked"), onTestData("/toys/preserved"),
+        onTestData("/toys/configuration"), onTestData("/toys/below"), onTestData("/toys/installed"),
+        onTestData("/toys/installed-dir"), onTestData("/toys/dd.out"), onTestData("/toys/partaa"),
+        onTestData("/toys/partab"), onTestData("/toys/touched"), onTestData("/toys/cp-time"),
+        onTestData("/toys/install-time")},
        "",
        0},
       {"rmdir", {"toybox", "rmdir", onTestData("/toys")}, "", 0},
@@ -16484,17 +16494,14 @@ static int useStandardFilesystem() {
   }
   check(!ec && (nested == 6), "recursive_directory_iterator", ec);
 
-  // The missing operations. Both are ENOSYS from the missing Symlink and Link sysdeps, which have
-  // no RPC to call. Reading a link works and is covered by toybox's readlink.
   ec.clear();
   fs::create_symlink("a.txt", root / "link", ec);
-  if (ec != std::errc::function_not_supported) {
-    desktop::base::logError("std::filesystem::create_symlink answered \"%s\" (%d) rather than "
-                            "ENOSYS; the sysdep may now exist.",
-                            ec.message().c_str(), ec.value());
-    ++failures;
-  }
+  check(!ec && fs::is_symlink(fs::symlink_status(root / "link", ec)) &&
+            (fs::read_symlink(root / "link", ec) == "a.txt") &&
+            fs::equivalent(root / "link", root / "a.txt", ec) && !ec,
+        "create_symlink", ec);
 
+  // The missing operation: ENOSYS from the missing Link sysdep, which has no RPC to call.
   ec.clear();
   fs::create_hard_link(root / "a.txt", root / "hard", ec);
   if (ec != std::errc::function_not_supported) {
@@ -16506,7 +16513,7 @@ static int useStandardFilesystem() {
 
   ec.clear();
   auto removed = fs::remove_all(root, ec);
-  check(!ec && (removed == 7), "remove_all", ec);
+  check(!ec && (removed == 8), "remove_all", ec);
 
   return failures;
 }
@@ -22117,6 +22124,14 @@ static bool checkUsbFiles(const std::string &root, bool writeFile) {
   close(input);
 
   if (writeFile) {
+    // FAT has no links, which symlink() reports as EPERM rather than as a failure to write.
+    auto linkPath = root + "/Link.txt";
+    errno = 0;
+    if ((symlink("UsbFixture.txt", linkPath.c_str()) == 0) || (errno != EPERM)) {
+      desktop::base::logError("A link on FAT was not refused with EPERM (errno %d).", errno);
+      return false;
+    }
+
     auto output = open(writtenPath.c_str(), O_CREAT | O_TRUNC | O_RDWR, 0666);
     if (output < 0 || write(output, kContents, sizeof(kContents) - 1) != sizeof(kContents) - 1 ||
         fsync(output)) {
@@ -23491,6 +23506,7 @@ static int useNetworkUtilities();
 int useSockets();
 int useNameResolution();
 int useTemporaryFiles();
+int useSymbolicLinks(const std::string &dataRoot);
 int benchmarkDescriptors();
 int useConcurrentDescriptors();
 int usePositionedTransfers();
@@ -24224,6 +24240,11 @@ int main(int argc, char *argv[], char *[]) {
 
   // The same calls on /tmp, which is in memory rather than on a volume.
   if (auto result = runTest("useTemporaryFiles", useTemporaryFiles)) {
+    return result;
+  }
+
+  // Links made at run time, on the data volume and on /tmp.
+  if (auto result = runTest("useSymbolicLinks", [] { return useSymbolicLinks(testDataRoot); })) {
     return result;
   }
 
