@@ -449,7 +449,8 @@ void removeTree(const std::string &root) {
         "/System/Apps/Example.schema.json", "/System/Apps/Sliders.schema.json",
         "/User/Apps/Sliders.json", "/User/System/Display.json", "/User/Apps/Example.json",
         "/System/Apps/Maps.schema.json", "/User/Apps/Maps.json", "/System/Apps/Zones.schema.json",
-        "/User/Apps/Zones.json", "/zone1970.tab"}) {
+        "/User/Apps/Zones.json", "/zone1970.tab", "/System/Apps/Paths.schema.json",
+        "/User/Apps/Paths.json"}) {
     ::unlink((root + leaf).c_str());
   }
   for (const char *leaf :
@@ -759,6 +760,51 @@ void zoneForm() {
   tree.update(form.view());
   check(field->region.get() == "US" && field->place.get() == "Eastern",
         "a zone the table does not list is still shown");
+  removeTree(root);
+}
+
+// A path setting: a field with Browse beside it, which asks the window to choose a file of the
+// kinds the schema lists, and whose choice Apply saves.
+void fileForm() {
+  const auto root = scratchRoot();
+  auto registry = scratchRegistry(root);
+  check(writeTree(root + "/System/Apps/Paths.schema.json", R"json({
+    "type": "object", "properties": {
+      "picture": {"type": "string", "default": "", "title": "Picture", "x-ui-control": "file",
+                  "x-ui-file-types": [{"name": "Pictures", "extensions": ["png", "jpg"]}]}}
+  })json"),
+        "path form fixture written");
+  std::vector<Diagnostic> diagnostics;
+  check(registry->load(diagnostics), "path form fixture loaded");
+  Form form;
+  form.build(*registry);
+  form.select("apps.paths");
+  ui::Tree tree;
+  tree.update(form.view());
+  tree.layout(640, 480);
+  auto *browse = tree.find("apps.paths.picture-browse");
+  check(tree.find("apps.paths.picture")->element.role() == ui::Role::TextField && browse &&
+            !browse->element.enabled,
+        "a path setting is a field, and Browse is disabled with nothing to browse with");
+
+  std::string asked;
+  std::vector<ui::files::Filter> offered;
+  form.browse = [&](Form::Field &field, std::vector<ui::files::Filter> types) {
+    asked = field.key;
+    offered = std::move(types);
+    field.content.set("/Home/Beach.png");
+  };
+  tree.update(form.view());
+  tree.layout(640, 480);
+  auto bounds = tree.find("apps.paths.picture-browse")->bounds;
+  click(tree, bounds.x + 4, bounds.y + 4);
+  check(asked == "apps.paths.picture" && offered.size() == 1 && offered[0].name == "Pictures" &&
+            offered[0].extensions == std::vector<std::string>{"png", "jpg"},
+        "Browse asks for a file of the kinds the schema lists");
+  Diagnostic error;
+  check(form.apply(*registry, error) &&
+            registry->get("apps.paths.picture")->asString() == "/Home/Beach.png",
+        "Apply saves the path chosen");
   removeTree(root);
 }
 
@@ -3141,6 +3187,7 @@ int tests(const char *output) {
   sliderForm();
   mapForm();
   zoneForm();
+  fileForm();
   choices();
   menus();
   popupLists();

@@ -7,6 +7,7 @@
 #include <settings/watcher.h>
 #include <string>
 #include <ui/appearance.h>
+#include <ui/files/listing.h>
 #include <ui/host.h>
 #include <ui/settings/form.h>
 #include <utility>
@@ -15,7 +16,8 @@ namespace desktop::settings {
 // A window showing a Form over a registry's domains: the Settings window over the system's, or an
 // application's settings window over its own domain (Registry::adopt). It follows each domain's
 // user file while open, writes edits on Apply, and draws in the system's appearance. It opens
-// floating rather than as a tab, beside whatever windows it is the settings of.
+// floating rather than as a tab, beside whatever windows it is the settings of. A path setting's
+// Browse opens a file dialog over it.
 //
 // Owns the window and coroutine resources. Stop, drain the executor, then close.
 class FormWindow {
@@ -39,9 +41,9 @@ public:
   FormWindow(base::Executor &executor, Registry registry, Options options)
       : registry_(std::move(registry)), executor_(executor), options_(std::move(options)),
         host(
-            executor, [this] { return form.view(); }, fonts_, pictures_, appearance_.colors,
+            executor, [this] { return view(); }, fonts_, pictures_, appearance_.colors,
             hostOptions()),
-        smoke_(options_.smoke) {
+        dialog_(executor, host), smoke_(options_.smoke) {
     form.save = [this] {
       if (!running_ || form.busy) {
         return;
@@ -49,6 +51,23 @@ public:
       form.busy = true;
       form.status = "Updating the preview...";
       host.perform([this, lifetime = form.lifetime.token()] { return apply(lifetime); });
+      host.invalidate();
+    };
+    // The path chosen becomes the field's preview, which Apply saves like any other edit. The field
+    // is found again by its key, since the form may have been rebuilt while the dialog was open.
+    form.browse = [this](Form::Field &field, std::vector<ui::files::Filter> types) {
+      if (!running_) {
+        return;
+      }
+      dialog_.show({.title = "Choose " + field.title,
+                    .path = field.content.get(),
+                    .filters = std::move(types),
+                    .chosen = [this, key = field.key](std::string path) {
+                      if (auto *chosen = form.field(key)) {
+                        chosen->content.set(std::move(path));
+                        form.status = "Preview updated; not yet applied.";
+                      }
+                    }});
       host.invalidate();
     };
   }
@@ -90,6 +109,15 @@ public:
   void close() { host.close(); }
 
 private:
+  // The form, and the file dialog over it while one is open.
+  ui::Element view() {
+    auto root = form.view();
+    if (dialog_.shown()) {
+      root.popups.push_back(dialog_.popup());
+    }
+    return root;
+  }
+
   ui::WindowHost::Options hostOptions() {
     ui::WindowHost::Options options;
     options.name = options_.name;
@@ -223,6 +251,7 @@ public:
   ui::WindowHost host;
 
 private:
+  ui::files::SystemFileDialog dialog_;
   base::Timer timer_;
   bool smoke_ = false, running_ = true;
 };

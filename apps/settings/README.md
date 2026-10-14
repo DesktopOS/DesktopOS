@@ -23,6 +23,7 @@ command line below reaches them. The schema chooses each control:
 | an object with only `additionalProperties`, a map | a heading, a drop-down of its entries with Remove, a name field with Add, and the chosen entry's settings |
 | a string with `"x-ui-keys-of": "<map>"` | a drop-down of that map's entries, the map's key relative to the domain |
 | a string with `"x-ui-control": "zone"` | a time zone: a drop-down of regions, UTC first, and one of the chosen region's places from the database's `zone1970.tab`; see [time zones](../../services/time.md#the-systems-zone) |
+| a string with `"x-ui-control": "file"` | a path: a text field with Browse, which opens an [open dialog](../../library/ui/files.md#dialogs) offering the kinds of file `x-ui-file-types` lists, each a `name` and its `extensions`; the path chosen fills the field |
 | a fixed-length array | a bounded scroll of one control per element |
 | anything else | a text field |
 
@@ -55,8 +56,9 @@ with exact schema bounds at the endpoints. Defaults, domain switching and change
 made elsewhere follow the same rules as the other controls. See the toolkit's
 [slider interaction](../../library/ui/README.md#sliders).
 
-The window shows every installed domain, such as `system.display`, `system.power`
-and the `system.appearance` colors, fonts and wallpaper, and can change them; the
+The window shows every installed domain, such as `system.display`, `system.power`,
+`system.files` and the `system.appearance` colors, fonts and wallpaper, whose image Browse chooses
+from PNG, JPEG and BMP files, and can change them; the
 `system.boot` and `system.log` domains are read-only and shown as labels. Settings draws itself in the saved appearance and redraws when it changes,
 reading the domain through its registry rather than opening it a second time. Schema
 shapes no installed schema uses yet are covered by

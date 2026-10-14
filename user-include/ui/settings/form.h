@@ -8,6 +8,7 @@
 #include <settings/registry.h>
 #include <string>
 #include <ui/controls.h>
+#include <ui/files/browser.h>
 #include <ui/settings/text.h>
 #include <vector>
 
@@ -34,8 +35,9 @@ namespace desktop::settings {
 // Slider steps come from `x-ui-step` (one by default); `x-ui-unit` is shown in the label. A string
 // with `x-ui-keys-of` naming a map in the same domain is a drop-down of that map's entries, and one
 // with `x-ui-control: "zone"` is a time zone: a drop-down of regions and one of the chosen region's
-// places, from zoneTable. A key under `"readOnly": true` is shown as its label and value rather
-// than a control.
+// places, from zoneTable. One with `x-ui-control: "file"` is a path: a text field with Browse
+// beside it, which asks `browse` to choose a file of the kinds `x-ui-file-types` lists. A key under
+// `"readOnly": true` is shown as its label and value rather than a control.
 class Form {
 public:
   // What one control edits. Text or a flag holds the preview; sliders mirror the numeric text.
@@ -97,6 +99,11 @@ public:
   bool busy = false;
   std::string status = "Preview preferences; changes stay in this window.";
   std::function<void()> save;
+
+  // Chooses a file for a path field (`x-ui-control: "file"`), offering the kinds of file its schema
+  // lists: the window opens a file dialog, which writes the path chosen into the field's content.
+  // Unset, as on the build machine, the field's Browse button is disabled.
+  std::function<void(Field &field, std::vector<ui::files::Filter> types)> browse;
 
   // The time zone database's table of zones, which a zone picker lists: tab-separated lines whose
   // third column names a zone. See services/time.md.
@@ -1021,6 +1028,11 @@ private:
       zoneControl(field, id, into);
       return;
     }
+    if (const auto *kind = schema ? schema->find("x-ui-control") : nullptr;
+        kind && kind->isString() && kind->asString() == "file" && field.type == "string") {
+      fileControl(field, id, *schema, into);
+      return;
+    }
     if (const auto *keys = schema ? schema->find("x-ui-keys-of") : nullptr;
         keys && keys->isString() && field.type == "string") {
       if (auto *map = mapAt(path::join(field.domain, keys->asString()))) {
@@ -1157,6 +1169,40 @@ private:
                                    }}));
     }
     into.push_back(labelled(id + "-row", label(id + "-label", title(field)), std::move(controls)));
+  }
+
+  // A path to a file as its text field and Browse beside it, which asks `browse` for a file of the
+  // kinds `x-ui-file-types` lists: objects with a `name` and lower-case `extensions`.
+  void fileControl(Field &field, const std::string &id, const Value &schema,
+                   std::vector<ui::Element> &into) {
+    using namespace ui;
+    std::vector<files::Filter> types;
+    if (const auto *listed = schema.find("x-ui-file-types"); listed && listed->isArray()) {
+      for (const auto &type : listed->asArray()) {
+        const auto *name = type.isObject() ? type.find("name") : nullptr;
+        const auto *extensions = type.isObject() ? type.find("extensions") : nullptr;
+        if (!name || !name->isString() || !extensions || !extensions->isArray()) {
+          continue;
+        }
+        files::Filter filter{name->asString(), {}};
+        for (const auto &extension : extensions->asArray()) {
+          if (extension.isString()) {
+            filter.extensions.push_back(extension.asString());
+          }
+        }
+        types.push_back(std::move(filter));
+      }
+    }
+    auto chooser = button(id + "-browse", "Browse...",
+                          {lifetime.token(),
+                           [this, &field, types] {
+                             if (browse) {
+                               browse(field, types);
+                             }
+                           }},
+                          bool(browse) && !busy);
+    into.push_back(labelled(id + "-row", label(id + "-label", title(field)),
+                            {field_(field), std::move(chooser)}));
   }
 
   // A map as a heading, then its entries to choose from with Remove beside them, a name to add one
