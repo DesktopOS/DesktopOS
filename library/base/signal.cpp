@@ -40,6 +40,14 @@ bool setSignalAction(int signal, const struct sigaction *action, struct sigactio
   if (action) {
     Actions[signal] = *action;
     Recorded[signal] = true;
+
+    // A handler for a fault needs the dispatcher that runs it; see faults.cpp.
+    auto handler = (action->sa_flags & SA_SIGINFO) ? reinterpret_cast<void *>(action->sa_sigaction)
+                                                   : reinterpret_cast<void *>(action->sa_handler);
+    if (synchronousSignal(signal) && handler && (handler != reinterpret_cast<void *>(SIG_DFL)) &&
+        (handler != reinterpret_cast<void *>(SIG_IGN))) {
+      startSignalDispatcher();
+    }
   }
 
   return true;

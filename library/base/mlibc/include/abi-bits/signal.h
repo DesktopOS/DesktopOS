@@ -203,6 +203,13 @@ typedef struct __stack {
 #define BUS_MCEERR_AR 4
 #define BUS_MCEERR_AO 5
 
+/* mlibc's posix_signal.h defines these for x86-64 only; the values are the same on every Linux
+ * architecture, and the kernel's breakpoint and single-step exceptions report them on both. */
+#if defined(_DEFAULT_SOURCE) || __MLIBC_XOPEN
+#define TRAP_BRKPT 1
+#define TRAP_TRACE 2
+#endif
+
 #define ILL_ILLOPC 1
 #define ILL_ILLOPN 2
 #define ILL_ILLADR 3

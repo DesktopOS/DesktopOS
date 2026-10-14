@@ -17,6 +17,7 @@
 #include <base/spawn.h>
 #include <base/system/debug.h>
 #include <base/system/event.h>
+#include <base/system/exception.h>
 #include <base/system/futex.h>
 #include <base/system/object.h>
 #include <base/system/port.h>
@@ -1898,6 +1899,12 @@ int Sysdeps<Sigaction>::operator()(int signal, const struct sigaction *action,
   return 0;
 }
 
+// The calling thread's alternate stack, for handlers of the signals exceptions stand for; see
+// library/base/faults.cpp.
+int Sysdeps<Sigaltstack>::operator()(const stack_t *stack, stack_t *previous) {
+  return desktop::base::setAlternateStack(stack, previous);
+}
+
 // Signals a process raises at itself, the only meaning kill has here: there is no way to reach
 // another program's C library, and the kernel raises no signals. raise() and abort() arrive here.
 //
@@ -1933,6 +1940,10 @@ int Sysdeps<Kill>::operator()(pid_t pid, int signal) {
                              length);
   }
 
+  // Raised as a software exception first, with the signal as its code, so a supervisor or crash
+  // handler sees where the program ended with every thread's state. The process ends with the
+  // usual status from here unless a handler resumes it, and then by the exit below.
+  desktop::base::exceptionRaise(static_cast<uint32_t>(signal), nullptr, kSignalExitBase + signal);
   sysdep<Exit>(kSignalExitBase + signal);
   return 0;
 }

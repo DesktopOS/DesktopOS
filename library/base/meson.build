@@ -165,6 +165,7 @@ base_dynamic_library = static_library(
 base_library = static_library(
   'base',
   files(
+    'faults.cpp',
     'files.cpp',
     'spawn.cpp',
     'log.cpp',
