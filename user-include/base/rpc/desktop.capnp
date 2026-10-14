@@ -23,6 +23,7 @@ enum HandleType {
   system @8;
   interrupt @9;
   event @10;
+  suspend @11;
 }
 
 annotation handle @0xa90665240d42bad6 (field, param) :HandleType;

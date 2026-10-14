@@ -6,6 +6,7 @@
  *   System test program
  *   Desktop Core Program
  **********************************************************/
+#include "children.h"
 #include <base/channel.h>
 #include <base/clock.h>
 #include <base/commandline.h>
@@ -39,6 +40,7 @@
 #include <base/rpc/envelope.h>
 #include <base/rpc/server.h>
 #include <base/spawn.h>
+#include <base/suspend.h>
 #include <base/system/debug.h>
 #include <base/system/process.h>
 #include <base/system/random.h>
@@ -160,6 +162,7 @@ int testChannelCall();
 int testHandleInfo();
 int testSignals();
 int exceptionChild(const char *mode);
+int testExceptions();
 int testRpcHandleCleanup();
 int testPoll();
 int testGraphite(bool accelerated);
@@ -17506,16 +17509,28 @@ static int executeMemoryChild(const char *variant) {
   return 1;
 }
 
-// Launches TestSuite with `argument` and checks the kernel ended it for faulting. What the fault
-// report says is tools/faults.py's to check.
-static desktop::base::Task faultingChildLauncher(desktop::base::Executor &executor,
-                                                 desktop::rpc::Loader::Client &loader,
-                                                 const char *argument, int &failures) {
+// Launches TestSuite with `argument`, runs `watch` on it if given, and checks it exits with
+// `expected`: -1 for a child the kernel ends for faulting, whose report is tools/faults.py's to
+// check.
+static desktop::base::Task childLauncher(desktop::base::Executor &executor,
+                                         desktop::rpc::Loader::Client &loader, const char *argument,
+                                         long expected, desktop::ChildOptions options,
+                                         const std::function<int(desktop::LaunchedChild &)> &watch,
+                                         int &failures) {
   auto request = loader.launchRequest();
   request.setName("TestSuite");
   auto arguments = request.initArguments(2);
   arguments.set(0, "TestSuite");
   arguments.set(1, argument);
+  request.setDebug(options.debug);
+
+  // The far end of the crash handler channel the child's exceptions arrive on, for `watch`.
+  desktop::base::Channel crashes;
+  if (options.crashHandler) {
+    auto pair = desktop::base::Channel::create();
+    request.handles.crashHandler = std::move(pair.first);
+    crashes = std::move(pair.second);
+  }
 
   auto launched = co_await request.send();
   if (!launched.ok()) {
@@ -17527,6 +17542,18 @@ static desktop::base::Task faultingChildLauncher(desktop::base::Executor &execut
   }
 
   desktop::base::Process child = launched.handles.process.take();
+  desktop::base::Suspension suspension = launched.handles.suspension.take();
+
+  // Blocking calls are fine here: nothing else runs on this executor once the launch has replied.
+  // A watcher given a suspension closes it when it is ready for the child to run.
+  if (watch) {
+    desktop::LaunchedChild launch{child.handle(), crashes.handle(), suspension.release()};
+    failures += watch(launch);
+    if (launch.suspension.isValid()) {
+      desktop::base::handleClose(launch.suspension);
+    }
+  }
+
   if (auto status = co_await desktop::base::Awaitable(executor, child.handle());
       status != desktop::SystemCallError::kSuccess) {
     debugf("  waiting for TestSuite %s failed with %ld.\n", argument, static_cast<long>(status));
@@ -17535,19 +17562,21 @@ static desktop::base::Task faultingChildLauncher(desktop::base::Executor &execut
     co_return;
   }
 
-  // -1 is what the kernel ends a faulting process with.
   long code = 0;
   child.tryExitCode(&code);
-  if (code != -1) {
-    desktop::base::logError("TestSuite %s exited with %ld rather than being ended at -1.", argument,
-                            code);
+  if (code != expected) {
+    desktop::base::logError("TestSuite %s exited with %ld rather than %ld.", argument, code,
+                            expected);
     ++failures;
   }
 
   executor.stop();
 }
 
-static int runFaultingChild(const char *argument) {
+namespace desktop {
+// Runs TestSuite with `argument` as a child; see childLauncher. Returns the number of failures.
+int runTestSuiteChild(const char *argument, long expected, ChildOptions options,
+                      const std::function<int(LaunchedChild &)> &watch) {
   desktop::base::Channel channel;
   if (auto status = openService("loader", channel); status != desktop::SystemCallError::kSuccess) {
     debugf("  opening \"loader\" failed with %ld.\n", static_cast<long>(status));
@@ -17564,11 +17593,17 @@ static int runFaultingChild(const char *argument) {
                                        desktop::rpc::Loader::kInterfaceId);
   desktop::rpc::Loader::Client loader(transport);
   transport.start();
-  executor.spawn(faultingChildLauncher(executor, loader, argument, failures));
+  executor.spawn(childLauncher(executor, loader, argument, expected, options, watch, failures));
   executor.run();
 
   transport.close();
   return failures;
+}
+} // namespace desktop
+
+// Runs a child the kernel should end for faulting.
+static int runFaultingChild(const char *argument) {
+  return desktop::runTestSuiteChild(argument, -1, {}, {});
 }
 
 // Faults the kernel's report should place in memory the Loader or the base library labelled: inside
@@ -23866,6 +23901,10 @@ int main(int argc, char *argv[], char *[]) {
   }
 
   if (auto result = runTest("debug traps in ring three", debugTrapsEndTheProcess)) {
+    return result;
+  }
+
+  if (auto result = runTest("exceptions", desktop::testExceptions)) {
     return result;
   }
 

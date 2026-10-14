@@ -21,7 +21,9 @@
 #include <base/process.h>
 #include <base/rpc/client.h>
 #include <base/rpc/server.h>
+#include <base/suspend.h>
 #include <base/system.h>
+#include <base/system/exception.h>
 #include <base/system/system.h>
 #include <base/system/trace.h>
 #include <base/thread.h>
@@ -93,7 +95,7 @@ constexpr const char *kDeviceService = "devices";
 // services/output.md.
 constexpr const char *kLoggerService = "logger";
 
-// What runs a command-line program in a window of its own; see Streams::terminal.
+// What runs a command-line program in a window of its own; see StartOptions::terminal.
 constexpr std::string_view kTerminalProgram = "Terminal";
 
 // The name of a bundle's private libraries directory, beside its program. The same name as the
@@ -522,6 +524,13 @@ struct Launched {
   // Outstanding opens from openObject, keyed by each object's base address. Nothing is unloaded
   // while the process lives, so this only decides which closeObject calls are valid.
   std::map<uint64_t, size_t> opened;
+
+  // The process's supervisor exception channel, created before its first thread, until the
+  // session takes it; see LoaderService::supervise and kernel/exceptions.md.
+  desktop::base::Channel supervisor;
+
+  // For a launch that asked to start suspended, until launch hands it to the launcher.
+  desktop::base::Suspension suspension;
 };
 
 // Everything the loader holds for one program it started: the process, its memory, and its
@@ -567,10 +576,23 @@ struct Session {
   // Set once the process has ended and its resources are released. Only the two loops remain, and
   // neither can be destroyed until it notices its channel close.
   bool ended = false;
+
+  // Where the process's unhandled exceptions go instead of being logged here: a channel its
+  // launcher gave launch, or one it gave setCrashHandler. See Loader.launch.
+  desktop::base::Channel crashHandler;
+
+  // The process's supervisor channel, which supervise reads. Here rather than in Launched, which
+  // the reaper replaces while supervise may still be draining it.
+  desktop::base::Channel supervisor;
+
+  // While supervise runs for this session, which refers to it, so sweep keeps it.
+  bool supervising = false;
 };
 
-// Optional initial stream channels. A process given none has no terminal; see services/output.md.
-struct Streams {
+// How a launch asks for a program to start, beyond its name and arguments: its initial stream
+// channels (a process given none has no terminal; see services/output.md), whether it runs in a
+// Terminal of its own, and whether it starts suspended for a debugger.
+struct StartOptions {
   desktop::base::Channel standardIn;
   desktop::base::Channel standardOut;
   desktop::base::Channel standardError;
@@ -578,6 +600,10 @@ struct Streams {
   // Whether a program given no streams that opens no windows runs in a new Terminal instead, as
   // Loader.launch's `terminal` asks.
   bool terminal = false;
+
+  // Whether its threads are kept from running until the launcher closes the suspension the
+  // launch returns, so a debugger can attach before its first instruction. See Loader.launch.
+  bool suspended = false;
 
   bool any() const { return standardIn.valid() || standardOut.valid() || standardError.valid(); }
 
@@ -609,7 +635,7 @@ struct Grants {
 void buildProcess(const loader::Located &image, const loader::Source &libraries, const char *name,
                   desktop::base::Channel &serviceRegistry, desktop::base::Channel &provider,
                   desktop::base::System &system, desktop::ProcessPriority priority,
-                  Streams &streams, const std::vector<std::string> &arguments,
+                  StartOptions &options, const std::vector<std::string> &arguments,
                   const std::vector<std::string> &environment, Launched &launched) {
   const auto &payload = image.payload;
 
@@ -636,21 +662,21 @@ void buildProcess(const loader::Located &image, const loader::Source &libraries,
   }
 
   size_t standardInIndex = 0;
-  if (streams.standardIn.valid()) {
+  if (options.standardIn.valid()) {
     standardInIndex = count;
-    handles[count++] = streams.standardIn.handle();
+    handles[count++] = options.standardIn.handle();
   }
 
   size_t standardOutIndex = 0;
-  if (streams.standardOut.valid()) {
+  if (options.standardOut.valid()) {
     standardOutIndex = count;
-    handles[count++] = streams.standardOut.handle();
+    handles[count++] = options.standardOut.handle();
   }
 
   size_t standardErrorIndex = 0;
-  if (streams.standardError.valid()) {
+  if (options.standardError.valid()) {
     standardErrorIndex = count;
-    handles[count++] = streams.standardError.handle();
+    handles[count++] = options.standardError.handle();
   }
 
   auto created = phase("Creating the process", [&] {
@@ -665,6 +691,20 @@ void buildProcess(const loader::Located &image, const loader::Source &libraries,
 
   launched.process = std::move(created.process);
   launched.space = std::move(created.space);
+
+  // Before any thread exists, so no exception the program raises escapes its supervisor, which is
+  // this Loader. See LoaderService::supervise and kernel/exceptions.md.
+  launched.supervisor = phase("Supervising the process", [&] {
+    desktop::ChannelHandle channel;
+    desktop::base::check(desktop::base::exceptionChannelCreate(
+        launched.process.handle(), desktop::ExceptionStage::kSupervisor, 0, {}, &channel));
+    return desktop::base::Channel(channel);
+  });
+
+  // Likewise, so a launcher that asked to debug the program attaches before its first instruction.
+  if (options.suspended) {
+    launched.suspension = desktop::base::SuspensionRef::of(launched.process.handle());
+  }
 
   // Before any thread exists, so the program never runs at another level. Raising a process takes a
   // System right no program is given, so the Loader uses its own.
@@ -789,6 +829,7 @@ public:
   desktop::base::rpc::Handled openObject(OpenObjectContext context) override;
   desktop::base::rpc::Handled closeObject(CloseObjectContext context) override;
   desktop::base::rpc::Handled endPrograms(EndProgramsContext context) override;
+  desktop::base::rpc::Handled setCrashHandler(SetCrashHandlerContext context) override;
 
 private:
   LoaderService &loader_;
@@ -1001,7 +1042,7 @@ public:
   // usual case.
   //
   // This variant starts the archive's copy of a program, used to assemble the mount itself.
-  Session *startBoot(const char *name, bool service, Grants grants = {}, Streams streams = {},
+  Session *startBoot(const char *name, bool service, Grants grants = {}, StartOptions options = {},
                      std::vector<std::string> arguments = {},
                      std::vector<std::string> environment = {}) {
     ArchiveSource programs(archive_, service ? kServicesDirectory : kAppsDirectory);
@@ -1024,14 +1065,14 @@ public:
       uses = declaration->uses;
     }
 
-    if (!service && streams.needTerminal(uses)) {
+    if (!service && options.needTerminal(uses)) {
       return startBoot(kTerminalProgram.data(), false, {}, {}, terminalArguments(name, arguments),
                        std::move(environment));
     }
 
     auto path = std::string(service ? kServicesDirectory : kAppsDirectory) + '/' + name;
     return startWith(name, std::move(path), service, grants, std::move(uses), image,
-                     std::move(libraries), nullptr, std::move(streams), std::move(arguments),
+                     std::move(libraries), nullptr, std::move(options), std::move(arguments),
                      std::move(environment));
   }
 
@@ -1040,7 +1081,7 @@ public:
   Session *startWith(const char *name, std::string path, bool service, Grants grants,
                      std::vector<std::string> uses, const loader::Located &image,
                      std::shared_ptr<const loader::Source> libraries,
-                     std::unique_ptr<MappedImage> program, Streams streams = {},
+                     std::unique_ptr<MappedImage> program, StartOptions options = {},
                      std::vector<std::string> arguments = {},
                      std::vector<std::string> environment = {}) {
     // Every process the loader builds inherits the request, so one setting reaches services as well
@@ -1091,7 +1132,7 @@ public:
 
       desktop::base::traceBegin(kTrace, "buildProcess");
       buildProcess(image, *libraries, name, registry.second, provided.second, system,
-                   grants.priority, streams, arguments, environment, session->launched);
+                   grants.priority, options, arguments, environment, session->launched);
       desktop::base::traceEnd(kTrace, "buildProcess");
 
       // The program can now make registry requests. Starting the server after the process is fine,
@@ -1112,10 +1153,14 @@ public:
 
       sessions_.push_back(std::move(session));
 
-      // Releases the process's memory when it ends. Spawned last, since it refers to the session,
-      // which is only in the list from here.
+      // Releases the process's memory when it ends, and decides what happens to its unhandled
+      // exceptions until then. Spawned last, since they refer to the session, which is only in the
+      // list from here.
       auto started = sessions_.back().get();
+      started->supervisor = std::move(started->launched.supervisor);
+      started->supervising = true;
       executor_.spawn(reap(started));
+      executor_.spawn(supervise(started));
       return started;
     } catch (const std::exception &thrown) {
       desktop::base::logError("Starting %s failed: %s.", name, thrown.what());
@@ -1291,7 +1336,7 @@ public:
   // That is how a bare name prefers a bundle on the user volume to the system's program.
   desktop::base::Async<Session *> startFromNamespace(std::vector<std::string> candidates,
                                                      bool asService = false, Grants grants = {},
-                                                     Streams streams = {},
+                                                     StartOptions options = {},
                                                      std::vector<std::string> arguments = {},
                                                      std::vector<std::string> environment = {}) {
     DESKTOP_TRACE_SCOPE(kTrace, "startFromNamespace");
@@ -1324,7 +1369,7 @@ public:
     rootTransport.start();
 
     auto *session =
-        co_await startFromRoot(root, std::move(candidates), asService, grants, std::move(streams),
+        co_await startFromRoot(root, std::move(candidates), asService, grants, std::move(options),
                                std::move(arguments), std::move(environment));
 
     rootTransport.stop();
@@ -1335,7 +1380,7 @@ public:
   // startFromNamespace's work once the namespace root is reached.
   desktop::base::Async<Session *> startFromRoot(desktop::rpc::Directory::Client &root,
                                                 std::vector<std::string> candidates, bool asService,
-                                                Grants grants, Streams streams,
+                                                Grants grants, StartOptions options,
                                                 std::vector<std::string> arguments,
                                                 std::vector<std::string> environment) {
     std::string path;
@@ -1417,7 +1462,7 @@ public:
     }
 
     // Started again inside a Terminal, which launches it by the path just found.
-    if (!asService && streams.needTerminal(uses)) {
+    if (!asService && options.needTerminal(uses)) {
       co_return co_await startNamed(std::string(kTerminalProgram), false, {}, {},
                                     terminalArguments(path, arguments), std::move(environment));
     }
@@ -1425,7 +1470,7 @@ public:
     loader::Located image{program->payload, program->pages};
     desktop::base::traceBegin(kTrace, "startWith");
     auto *session = startWith(name.c_str(), path, asService, grants, std::move(uses), image,
-                              std::move(libraries), std::move(program), std::move(streams),
+                              std::move(libraries), std::move(program), std::move(options),
                               std::move(arguments), std::move(environment));
     desktop::base::traceEnd(kTrace, "startWith");
     if (session && !installed) {
@@ -1451,18 +1496,20 @@ public:
 
     // The streams the caller chose, if any. Claimed here so every exit path closes them, since they
     // are already in this process's table and a failed launch must not leak them.
-    Streams streams;
-    streams.standardIn = context.paramHandles.standardIn.take();
-    streams.standardOut = context.paramHandles.standardOut.take();
-    streams.standardError = context.paramHandles.standardError.take();
-    streams.terminal = context.params().getTerminal();
+    StartOptions options;
+    options.suspended = context.params().getDebug();
+    auto crashHandler = context.paramHandles.crashHandler.take();
+    options.standardIn = context.paramHandles.standardIn.take();
+    options.standardOut = context.paramHandles.standardOut.take();
+    options.standardError = context.paramHandles.standardError.take();
+    options.terminal = context.params().getTerminal();
 
     // Once the installed catalog is active, bare names resolve through it as well. An absolute path
     // can still launch an image outside the catalog's Apps directory.
     auto *session = requested.starts_with('/')
-                        ? co_await startFromNamespace({requested}, false, {}, std::move(streams),
+                        ? co_await startFromNamespace({requested}, false, {}, std::move(options),
                                                       std::move(arguments), std::move(environment))
-                        : co_await startNamed(requested, false, {}, std::move(streams),
+                        : co_await startNamed(requested, false, {}, std::move(options),
                                               std::move(arguments), std::move(environment));
     if (!session) {
       // At this level, a missing archive entry and an image that failed to load look the same: the
@@ -1471,11 +1518,23 @@ public:
       co_return;
     }
 
+    // Set before anything can read the process's exceptions: supervise runs on this executor, and
+    // nothing has yielded to it since the process started.
+    session->crashHandler = std::move(crashHandler);
+
     // A duplicate, since sending a handle moves it and the loader must keep its own. The caller
-    // gets all rights, which it needs to wait for the process and read its exit code.
+    // gets what waiting for the process, reading its exit code and ending it need, and for a
+    // program it asked to debug, everything: inspecting and controlling it, with the suspension
+    // that keeps it from starting until the caller is ready. See kernel/exceptions.md.
     try {
-      auto copy = session->launched.process.duplicate(desktop::ProcessRights::kAll);
-      context.handles.process = std::move(copy);
+      auto rights = options.suspended
+                        ? desktop::ProcessRights::kAll
+                        : (desktop::ProcessRights::kObserve | desktop::ProcessRights::kTerminate |
+                           desktop::ProcessRights::kDuplicate | desktop::ProcessRights::kTransfer);
+      context.handles.process = session->launched.process.duplicate(rights);
+      if (options.suspended) {
+        context.handles.suspension = std::move(session->launched.suspension);
+      }
     } catch (const std::exception &thrown) {
       context.fail(desktop::base::errorOf(thrown));
       co_return;
@@ -1739,6 +1798,20 @@ public:
   }
 
   // Releases one reference. The object stays mapped; see loader.capnp.
+  // Loader.setCrashHandler: where the calling session's own unhandled exceptions go.
+  desktop::base::rpc::Handled
+  setCrashHandler(uint64_t sessionId, desktop::rpc::Loader::SetCrashHandlerContext context) {
+    auto *session = sessionById(sessionId);
+    if (!session || session->ended) {
+      context.fail(SystemCallError::kNotFound);
+      co_return;
+    }
+
+    session->crashHandler = context.paramHandles.handler.take();
+    context.reply();
+    co_return;
+  }
+
   desktop::base::rpc::Handled closeObject(uint64_t sessionId,
                                           desktop::rpc::Loader::CloseObjectContext context) {
     auto *session = sessionById(sessionId);
@@ -2189,7 +2262,7 @@ private:
   // A bare program or service name resolves from the private archive until activation and from the
   // system install afterward. The state changes only after the installed view is fully validated.
   desktop::base::Async<Session *> startNamed(const std::string &name, bool service,
-                                             Grants grants = {}, Streams streams = {},
+                                             Grants grants = {}, StartOptions options = {},
                                              std::vector<std::string> arguments = {},
                                              std::vector<std::string> environment = {}) {
     if (catalogState_ == CatalogState::kInstalled) {
@@ -2201,11 +2274,11 @@ private:
       }
       candidates.push_back(std::string(service ? kServicesDirectory : kAppsDirectory) + '/' + name);
       co_return co_await startFromNamespace(std::move(candidates), service, grants,
-                                            std::move(streams), std::move(arguments),
+                                            std::move(options), std::move(arguments),
                                             std::move(environment));
     }
 
-    co_return startBoot(name.c_str(), service, grants, std::move(streams), std::move(arguments),
+    co_return startBoot(name.c_str(), service, grants, std::move(options), std::move(arguments),
                         std::move(environment));
   }
 
@@ -2247,6 +2320,190 @@ private:
     }
 
     return nullptr;
+  }
+
+  // How long a crash handler has to end a process it was given before the Loader does. It suspends
+  // the process while it captures it, so one that never answers would otherwise leave the process
+  // stopped for good.
+  static constexpr auto kCrashHandlerDeadline = std::chrono::seconds(30);
+
+  // Decides each exception the session's process raises that its own handler and its debugger
+  // passed on. The process's other threads are already suspended (see kernel/exceptions.md).
+  //
+  // An exception goes to the session's crash handler if it has one, with a process handle that can
+  // inspect and end the process but not change it; the handler ends the process by deciding the
+  // exception or dropping it. Otherwise the Loader logs where every thread was and ends the
+  // process, and the kernel adds its own report of the exception.
+  //
+  // Ends when the process does: teardown releases the kernel's end of the channel.
+  desktop::base::Task supervise(Session *session) {
+    for (;;) {
+      auto status =
+          co_await desktop::base::Awaitable(executor_, session->supervisor.handle(),
+                                            desktop::kSignalReady | desktop::kSignalPeerClosed);
+
+      auto gone = false;
+      for (;;) {
+        desktop::ExceptionReport report{};
+        size_t size = sizeof(report);
+        desktop::HandleInfo handles[1];
+        size_t count = 1;
+        auto read = desktop::base::channelRead(session->supervisor.handle(), &report, &size,
+                                               handles, &count);
+        if (read != SystemCallError::kSuccess) {
+          gone = (read != SystemCallError::kNotReady);
+          break;
+        }
+
+        auto exception = desktop::ExceptionHandle(static_cast<uint64_t>(handles[0].handle));
+        if ((size != sizeof(report)) || (count != 1) ||
+            (handles[0].type != desktop::ObjectType::kException)) {
+          for (size_t i = 0; i < count; ++i) {
+            desktop::base::handleClose(handles[i].handle);
+          }
+          continue;
+        }
+
+        decide(*session, report, exception);
+      }
+
+      if (gone || (status != SystemCallError::kSuccess)) {
+        break;
+      }
+    }
+
+    session->supervisor = {};
+    session->supervising = false;
+  }
+
+  // One exception supervise was offered; see there.
+  void decide(Session &session, const desktop::ExceptionReport &report,
+              desktop::ExceptionHandle exception) {
+    if (session.crashHandler.valid()) {
+      // Inspection only: the handler may end the process but not resume it.
+      desktop::ExceptionHandle forwarded;
+      auto replaced =
+          desktop::base::handleReplace(exception,
+                                       desktop::HandleRights(desktop::ExceptionRights::kTransfer |
+                                                             desktop::ExceptionRights::kObserve),
+                                       &forwarded);
+      if (replaced == SystemCallError::kSuccess) {
+        exception = forwarded;
+        try {
+          auto process = session.launched.process.duplicate(
+              desktop::ProcessRights::kObserve | desktop::ProcessRights::kInspect |
+              desktop::ProcessRights::kTerminate | desktop::ProcessRights::kTransfer);
+          desktop::Handle handles[2] = {exception, process.handle()};
+          if (desktop::base::channelWrite(session.crashHandler.handle(), &report, sizeof(report),
+                                          handles, 2) == SystemCallError::kSuccess) {
+            process.release();
+            executor_.spawn(endLater(session.id));
+            return;
+          }
+        } catch (const std::exception &thrown) {
+          desktop::base::logError("Duplicating %s for its crash handler failed: %s.",
+                                  session.name.c_str(), thrown.what());
+        }
+      }
+
+      desktop::base::logWarning("The crash handler of %s could not be given its exception.",
+                                session.name.c_str());
+    }
+
+    describeCrash(session, report);
+    desktop::base::exceptionResolve(exception, desktop::ExceptionResolution::kTerminate);
+  }
+
+  // Ends a process its crash handler has not ended within kCrashHandlerDeadline.
+  desktop::base::Task endLater(uint64_t sessionId) {
+    auto timer = desktop::base::TimerRef::create();
+    timer.setAfter(kCrashHandlerDeadline);
+    co_await desktop::base::Awaitable(executor_, timer.handle());
+
+    auto *session = sessionById(sessionId);
+    if (session && !session->ended && session->launched.process.valid()) {
+      desktop::base::logWarning("The crash handler of %s did not end it; ending it.",
+                                session->name.c_str());
+      session->launched.process.terminate(-1);
+    }
+  }
+
+  // Logs where each of the process's threads was when one raised an exception nothing handled, by
+  // the labels the kernel's fault reports use, for tools/faults.py and a person reading the log.
+  void describeCrash(const Session &session, const desktop::ExceptionReport &report) {
+    auto process = session.launched.process.handle();
+
+    // Every labelled reservation, in a few batches, to name each program counter.
+    std::vector<desktop::RegionEntry> regions;
+    for (uintptr_t after = 0;;) {
+      desktop::RegionEntry batch[desktop::kMaxRegionBatch];
+      size_t count = desktop::kMaxRegionBatch;
+      if (desktop::base::processRegions(process, after, batch, &count) !=
+          SystemCallError::kSuccess) {
+        break;
+      }
+      regions.insert(regions.end(), batch, batch + count);
+      if (count < desktop::kMaxRegionBatch) {
+        break;
+      }
+      after = batch[count - 1].start + batch[count - 1].size;
+    }
+
+    auto where = [&regions](uint64_t address) {
+      for (const auto &region : regions) {
+        if ((address >= region.start) && (address < region.start + region.size)) {
+          char text[sizeof(region.label) + 32];
+          snprintf(text, sizeof(text), " in %s+0x%llx", region.label,
+                   static_cast<unsigned long long>(address - region.base));
+          return std::string(text);
+        }
+      }
+      return std::string();
+    };
+
+    desktop::base::logWarning(
+        "%s (process %llu) raised an exception nothing handled, at pc %#llx%s.",
+        session.name.c_str(), static_cast<unsigned long long>(report.processId),
+        static_cast<unsigned long long>(report.pc), where(report.pc).c_str());
+
+    desktop::ThreadListEntry threads[16];
+    size_t count = 16;
+    if (desktop::base::threadList(report.processId, 0, threads, &count) !=
+        SystemCallError::kSuccess) {
+      return;
+    }
+
+    for (size_t i = 0; i < count; ++i) {
+      auto id = threads[i].id;
+      desktop::ThreadHandle thread;
+      desktop::ThreadGeneralState state;
+      if (desktop::base::processThread(process, id, desktop::ThreadRights::kReadState, &thread) !=
+          SystemCallError::kSuccess) {
+        continue;
+      }
+
+      // A thread still on its way to stopping cannot be read yet.
+      auto read = desktop::base::threadReadState(thread, desktop::ThreadStateKind::kGeneral, &state,
+                                                 sizeof(state));
+      desktop::base::handleClose(thread);
+      if (read != SystemCallError::kSuccess) {
+        desktop::base::logWarning("  thread %llu: still running",
+                                  static_cast<unsigned long long>(id));
+        continue;
+      }
+
+#if defined(__x86_64__)
+      uint64_t pc = state.rip;
+      uint64_t sp = state.rsp;
+#elif defined(__aarch64__)
+      uint64_t pc = state.pc;
+      uint64_t sp = state.sp;
+#endif
+      desktop::base::logWarning(
+          "  thread %llu%s: pc %#llx%s, sp %#llx%s", static_cast<unsigned long long>(id),
+          (id == report.threadId) ? " (raised it)" : "", static_cast<unsigned long long>(pc),
+          where(pc).c_str(), static_cast<unsigned long long>(sp), where(sp).c_str());
+    }
   }
 
   // Waits for one program to end and releases its resources.
@@ -2306,7 +2563,7 @@ private:
                   [&over](const Registry &registry) { return over(*registry.server); });
 
     std::erase_if(sessions_, [&over](const std::unique_ptr<Session> &session) {
-      if (!session->ended || !over(*session->server)) {
+      if (!session->ended || session->supervising || !over(*session->server)) {
         return false;
       }
 
@@ -2393,6 +2650,10 @@ desktop::base::rpc::Handled ConnectionLoader::closeObject(CloseObjectContext con
 
 desktop::base::rpc::Handled ConnectionLoader::endPrograms(EndProgramsContext context) {
   return loader_.endPrograms(session_, mayEnd_, std::move(context));
+}
+
+desktop::base::rpc::Handled ConnectionLoader::setCrashHandler(SetCrashHandlerContext context) {
+  return loader_.setCrashHandler(session_, std::move(context));
 }
 
 int run() {

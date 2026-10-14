@@ -65,6 +65,13 @@ loading and cross-library symbols and exceptions beyond normal executable startu
 plugin also hosts the deliberate fault behind the
 [fault location](../../library/loader.md#locating-a-fault) check.
 
+[Exception tests](exceptions.cpp) run each scenario in a child launched through
+[children.h](children.h), so a handler or debugger set up for one cannot see the
+suite's own faults: in-process handling, `sigaction`, suspension and inspection from
+another process, a debugger attached before the child starts, and a crash handler the
+Loader forwards to. [exceptions.md](../../kernel/exceptions.md#testing) lists what they
+cover and what they do not.
+
 Host compositor and UI tests cover local calculations. [Window integration
 tests](window.cpp) additionally exercise protocol ordering, buffer leases, and
 presentation completion; successful drawing alone does not check those contracts.

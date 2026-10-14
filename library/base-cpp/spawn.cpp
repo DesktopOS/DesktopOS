@@ -326,8 +326,9 @@ int spawn(const SpawnRequest &request, uint64_t *id) {
       continue;
     }
 
+    // Watching for the end is all the server does with it.
     ProcessHandle watched;
-    if (base::handleDuplicate(child.handle(), ProcessRights::kAll, &watched) !=
+    if (base::handleDuplicate(child.handle(), ProcessRights::kObserve, &watched) !=
         SystemCallError::kSuccess) {
       continue;
     }

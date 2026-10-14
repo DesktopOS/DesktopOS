@@ -19,14 +19,25 @@ interface Loader {
   # `terminal` asks for a program that is given no streams and declares no use of `windows` to run
   # in a new Terminal window, as a person launching a command-line program expects. The process is
   # then that Terminal's, which ends with the program's status once its window is closed.
+  #
+  # The process handle can wait for the process, read its exit code and end it. With `debug` it has
+  # every right instead, so the caller can inspect and control the process, and `suspension` keeps
+  # the process's threads from running until the caller closes it, so a debugger can attach before
+  # the first instruction. See kernel/exceptions.md.
+  #
+  # `crashHandler` receives the program's unhandled exceptions instead of the Loader logging them
+  # and ending it, as setCrashHandler describes.
   launch @0 (name          :Text,
              standardOut   :UInt32 $Rpc.handle(channel),
              standardError :UInt32 $Rpc.handle(channel),
              standardIn    :UInt32 $Rpc.handle(channel),
              arguments     :List(Text),
              environment   :List(Text),
-             terminal      :Bool)
-         -> (process :UInt32 $Rpc.handle(process));
+             terminal      :Bool,
+             crashHandler  :UInt32 $Rpc.handle(channel),
+             debug         :Bool)
+         -> (process    :UInt32 $Rpc.handle(process),
+             suspension :UInt32 $Rpc.handle(suspend));
 
   # Loads a shared object into the calling process.
   #
@@ -66,6 +77,18 @@ interface Loader {
   endPrograms @3 (scope :ProgramScope, graceMilliseconds :UInt32, keep :List(Text),
                   initiator :UInt64)
       -> (ended :UInt32, terminated :UInt32, remaining :UInt32);
+
+  # Sends the calling process's unhandled exceptions to `handler` rather than having the Loader log
+  # them and end it. The Loader supervises every process it starts (see kernel/exceptions.md), and
+  # is offered each exception the process's own handler and its debugger passed on, with the
+  # process's other threads suspended.
+  #
+  # Each arrives on `handler` as a message in the exception channel format, an ExceptionReport with
+  # the exception's handle, followed by a second handle: the process, which can inspect and end it.
+  # The exception cannot be resumed. Deciding it or closing it ends the process; a handler that does
+  # neither within 30 seconds has the process ended for it. A launcher sets this for its child with
+  # launch's `crashHandler`.
+  setCrashHandler @4 (handler :UInt32 $Rpc.handle(channel)) -> ();
 
   # Releases one reference taken by openObject. kNotFound if nothing was opened at `base`.
   #

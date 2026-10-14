@@ -37,11 +37,12 @@ FAULT = re.compile(
     r"\((?:rip|pc) (?P<pc>" + ADDRESS + ")" + WHERE + r",\s*(?P<how>[^)]*)\)"
 )
 
-# Any other exception that ends a process: an invalid opcode, a general protection fault, an alignment fault. There is
-# no fault address, so the exception's name stands in for it.
+# Any other exception that ends a process: an invalid opcode, a general protection fault, an alignment fault, or a
+# software exception a program raised (abort() raises one). There is no fault address, so the exception's name stands in
+# for it. A software exception's syndrome is the code it was raised with.
 EXCEPTION = re.compile(
     r"(?P<how>[A-Z][\w ]*?) in process (?P<process>\d+) \((?P<name>[^)]+)\) at (?:(?:rip|pc) )?"
-    r"(?P<pc>" + ADDRESS + ")" + WHERE + r" \((?:error|syndrome) [0-9a-f]+\)"
+    r"(?P<pc>" + ADDRESS + ")" + WHERE + r" \((?:error|syndrome) (?P<code>[0-9a-f]+)\)"
 )
 
 # Deliberate faults from the test suite, which make up most of the faults a passing run prints. Each is a child the
@@ -59,6 +60,11 @@ KILLED = re.compile(r"Out of memory: ending process (\d+)")
 # The children that call code written to read/write memory, which fault at an address in the heap or a reservation
 # rather than in a function. Each logs the address it is about to call, and a fault fetching from it was the point.
 CALLED = re.compile(r"Calling .* memory at (0x[0-9a-f]+); the kernel should end this process")
+
+# The children that raise a software exception, whose program counter is in the base library's system call stub rather
+# than in a function of the suite. Each logs the code it raises first, and a software exception with that code was the
+# point.
+RAISED = re.compile(r"Raising software exception (\d+); the kernel should end this process")
 
 # The rest, recognized by the function running rather than the address. The suite names every child it expects to fault
 # with a name ending in Child (see apps/testsuite/testsuite.cpp), so the symbol says whether a fault was the point of a
@@ -213,6 +219,10 @@ def self_test() -> int:
             "(syndrome 2000000)",
             ("zsh", None, None, None, "Undefined instruction"),
         ),
+        (
+            "Software exception in process 1647 (TestSuite) at pc 0x1f4f8b in libbase.so+0x93f8b (syndrome 8)",
+            ("TestSuite", None, "libbase.so", "0x93f8b", "Software exception"),
+        ),
     )
 
     failures = 0
@@ -265,6 +275,7 @@ def main() -> int:
 
     # A child's line can reach the log after the kernel's report of the fault it announced.
     called = {calling.group(1) for line in lines if (calling := CALLED.search(line))}
+    raised = {int(raising.group(1)) for line in lines if (raising := RAISED.search(line))}
 
     killed = set()
     unexpected = 0
@@ -283,7 +294,10 @@ def main() -> int:
         at = fault.groupdict().get("at")
         where = resolve(tool, files, fault)
 
-        deliberate = (name, at) in EXPECTED or process in killed or at in called or bool(DELIBERATE.search(where))
+        software = fault.group("how") == "Software exception" and int(fault.group("code"), 16) in raised
+        deliberate = (
+            (name, at) in EXPECTED or process in killed or at in called or software or bool(DELIBERATE.search(where))
+        )
 
         if deliberate and not arguments.all:
             continue

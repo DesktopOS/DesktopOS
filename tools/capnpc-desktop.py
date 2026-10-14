@@ -36,6 +36,7 @@ HANDLE_KINDS = {
     "system": ("desktop::SystemHandle", "System", "base/system.h", "kSystem"),
     "interrupt": ("desktop::InterruptHandle", "Interrupt", "base/interrupt.h", "kInterrupt"),
     "event": ("desktop::EventHandle", "Event", "base/event.h", "kEvent"),
+    "suspend": ("desktop::SuspendHandle", "Suspension", "base/suspend.h", "kSuspend"),
 }
 
 # Names the generated handle structs use for their own members, which a handle field cannot share.

@@ -348,7 +348,9 @@ labelled too, with its own start as the base:
 - `heap`: the reservation the C library allocates from, `mmap` included.
 
 When a process takes a page fault or another exception that ends it, the kernel logs a
-report, in production builds as in test builds. It looks up the reservation holding the
+report, in production builds as in test builds. An exception a handler resumes is not
+reported; one nothing handles is also logged by the Loader, which supervises the process,
+with where each of its threads was. See [exceptions](../kernel/exceptions.md). It looks up the reservation holding the
 program counter and appends where it is to the report. A page fault's report does the
 same for the fault address:
 
