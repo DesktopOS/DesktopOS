@@ -25,13 +25,10 @@ synchronous part of `sigaction` on top of it. Asynchronous signals (`SIGINT`,
   [Locating a fault](../library/loader.md#locating-a-fault). The comment there
   gives the reason the process ends rather than the thread: whatever the fault
   left inconsistent is shared with the other threads.
-- **Two x86_64 traps panic from ring three.** `breakpointHandler` and
-  `debugHandler` panic unconditionally. `int3` in ring three does not reach
-  `breakpointHandler`, because the gate's privilege level is zero
-  ([init.cpp](arch/x86_64/init.cpp)), so it is reported as a general
-  protection exception. But a program can set the trap flag with `popf`, and
-  the single-step trap that follows arrives at `debugHandler` from ring three
-  and panics the machine. This needs fixing regardless of this proposal.
+- **Debug traps end the process.** On x86_64, `int3` in ring three reaches
+  the breakpoint handler (its gate's privilege level is three) and a single
+  step from the trap flag reaches the debug handler; each ends the process like
+  any other exception.
 - **sigaction only records handlers.**
   [sysdeps.cpp](../library/base/mlibc/sysdeps.cpp) stores the action; a handler
   runs only for terminal events turned into `SIGINT`/`SIGWINCH` and for signals
@@ -42,11 +39,11 @@ synchronous part of `sigaction` on top of it. Asynchronous signals (`SIGINT`,
   cannot be turned into handles ([process.h](../common-include/base/system/process.h)).
   No call suspends a thread, reads or writes its registers, or reads another
   process's memory.
-- **The x86_64 frame is partial.** The trap frame holds the caller-saved
-  registers and the XSAVE area; `rbx`, `rbp` and `r12`–`r15` are not saved on
-  entry, so nothing can read a stopped thread's full register set
-  ([context.h](arch/x86_64/include/arch/context.h)). The aarch64 frame already
-  saves `x0`–`x30` ([context.h](arch/aarch64/include/arch/context.h)).
+- **Frames hold every register.** Both architectures' trap frames save every
+  general register on entry, the callee-saved ones included
+  ([x86_64](arch/x86_64/include/arch/context.h),
+  [aarch64](arch/aarch64/include/arch/context.h)), so a stopped thread's state
+  is all in one place.
 - **Launchers get every right.** The Loader's `launch` reply duplicates the
   child's process handle with `ProcessRights::kAll`, `kCreateThread` included
   ([loader.cpp](../services/loader/loader.cpp)), although the comment there

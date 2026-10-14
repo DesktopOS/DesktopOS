@@ -21,6 +21,18 @@
 .cfi_rel_offset r10, TrR10
     mov qword ptr [rsp+TrR11], r11
 .cfi_rel_offset r11, TrR11
+    mov qword ptr [rsp+TrRbx], rbx
+.cfi_rel_offset rbx, TrRbx
+    mov qword ptr [rsp+TrRbp], rbp
+.cfi_rel_offset rbp, TrRbp
+    mov qword ptr [rsp+TrR12], r12
+.cfi_rel_offset r12, TrR12
+    mov qword ptr [rsp+TrR13], r13
+.cfi_rel_offset r13, TrR13
+    mov qword ptr [rsp+TrR14], r14
+.cfi_rel_offset r14, TrR14
+    mov qword ptr [rsp+TrR15], r15
+.cfi_rel_offset r15, TrR15
     # XSAVE leaves reserved header bytes untouched; every fresh stack image needs them zeroed.
     xor eax, eax
 .irp offset, 512,520,528,536,544,552,560,568
@@ -53,6 +65,12 @@
     mov r9, qword ptr [rsp+TrR9]
     mov r10, qword ptr [rsp+TrR10]
     mov r11, qword ptr [rsp+TrR11]
+    mov rbx, qword ptr [rsp+TrRbx]
+    mov rbp, qword ptr [rsp+TrRbp]
+    mov r12, qword ptr [rsp+TrR12]
+    mov r13, qword ptr [rsp+TrR13]
+    mov r14, qword ptr [rsp+TrR14]
+    mov r15, qword ptr [rsp+TrR15]
 .endm
 
 
@@ -158,8 +176,8 @@
 # An entry stub for an exception: build the frame and report it. The list is arch/traps.inc, which
 # init.cpp reads too, so a vector named there gets a stub here without being spelled again.
 #
-# gate and ist are the IDT's business and are unused here.
-#define TRAP(vector, handler, gate, ist, error) \
+# gate, ist and dpl are the IDT's business and are unused here.
+#define TRAP(vector, handler, gate, ist, error, dpl) \
 .extern handler; \
 start_function handler ## Entry; \
     start_exception error; \
@@ -362,19 +380,9 @@ start_function _ZN7desktop6kernel18schedulerInterruptEv
     test rax, rax
     jz select_thread
 
-    # Store non-volatile registers. These are the outgoing thread's own values -- nothing may be
-    # loaded into one of them before this, or the thread is resumed with whatever was written over
-    # it. They are not in the trap frame: every other handler is a C++ call that preserves them, and
-    # this is the one path where the registers and the stack under them belong to different threads.
-    mov rcx, qword ptr [rax+ThNvContext]
-    mov qword ptr [rcx+NvRbx], rbx
-    mov qword ptr [rcx+NvRbp], rbp
-    mov qword ptr [rcx+NvR12], r12
-    mov qword ptr [rcx+NvR13], r13
-    mov qword ptr [rcx+NvR14], r14
-    mov qword ptr [rcx+NvR15], r15
-
-    # Store current stack pointer
+    # Store the current stack pointer. The outgoing thread's registers, the callee-saved ones
+    # included, are all in the frame on that stack, which end_exception restores when the thread is
+    # switched back to.
     mov qword ptr [rax+ThKernelStackPointer], rsp
 
 select_thread:
@@ -390,16 +398,6 @@ select_thread:
     # may it be given to anyone who will act on its kernel stack -- a run queue another processor
     # takes it off and resumes it from, or the reaper that frees it.
     call _ZN7desktop6kernel6Thread14completeSwitchEv
-
-    # Restore non-volatile registers from new thread
-    mov rax, qword ptr gs:PcbCurrentThread
-    mov rcx, qword ptr [rax+ThNvContext]
-    mov rbx, qword ptr [rcx+NvRbx]
-    mov rbp, qword ptr [rcx+NvRbp]
-    mov r12, qword ptr [rcx+NvR12]
-    mov r13, qword ptr [rcx+NvR13]
-    mov r14, qword ptr [rcx+NvR14]
-    mov r15, qword ptr [rcx+NvR15]
 
     # Restore IRQL
     cli

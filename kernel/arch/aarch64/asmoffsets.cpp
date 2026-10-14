@@ -27,23 +27,6 @@ void desktop::kernel::asmoffsets() {
   // In each ENTRY below, the first argument is the generated assembly symbol and the second the
   // C++ member. The symbols are referenced from .S files and must not change.
 
-  // NvContext
-#define ENTRY(sym, mem) OFFSET(Nv##sym, desktop::kernel::NvContext, mem)
-  ENTRY(X19, x19);
-  ENTRY(X20, x20);
-  ENTRY(X21, x21);
-  ENTRY(X22, x22);
-  ENTRY(X23, x23);
-  ENTRY(X24, x24);
-  ENTRY(X25, x25);
-  ENTRY(X26, x26);
-  ENTRY(X27, x27);
-  ENTRY(X28, x28);
-  ENTRY(Fp, fp);
-  ENTRY(Lr, lr);
-  ENTRY(Sp, sp);
-#undef ENTRY
-
   // ProcessorControlBlock
 #define ENTRY(sym, mem) OFFSET(Pcb##sym, desktop::kernel::ProcessorControlBlock, mem)
   ENTRY(CurrentThread, currentThread);
@@ -59,7 +42,6 @@ void desktop::kernel::asmoffsets() {
   OFFSET(ThContext, desktop::kernel::Thread, context_);
   OFFSET(ThFunction, desktop::kernel::Thread, function_);
   OFFSET(ThKernelStackPointer, desktop::kernel::Thread, kernelStackPointer_);
-  OFFSET(ThNvContext, desktop::kernel::Thread, nvContext_);
   OFFSET(ThReturnCode, desktop::kernel::Thread, returnCode_);
   OFFSET(ThTerminate, desktop::kernel::Thread, terminate_);
 

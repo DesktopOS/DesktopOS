@@ -11,15 +11,6 @@
 #include <desktop/types.h>
 
 namespace desktop::kernel {
-struct NvContext {
-  uint64_t rbx;
-  uint64_t rbp;
-  uint64_t r12;
-  uint64_t r13;
-  uint64_t r14;
-  uint64_t r15;
-};
-
 // Standard XSAVE layout for XCR0 = 7: x87, SSE, and the upper halves of YMM0-15.
 struct FpuState {
   uint16_t controlWord;
@@ -59,8 +50,19 @@ struct TrapFrame {
   uint64_t r10;
   uint64_t r11;
 
+  // The callee-saved registers. Compiled handlers preserve them, so an entry would not otherwise
+  // need them, but they are part of the interrupted thread's state: a thread switch happens with
+  // the frame on the outgoing stack, and the thread state calls in kernel/syscall/exception.cpp
+  // read and write a stopped thread's registers here.
+  uint64_t rbx;
+  uint64_t rbp;
+  uint64_t r12;
+  uint64_t r13;
+  uint64_t r14;
+  uint64_t r15;
+
   // Entry paths align the frame base to 64 bytes for XSAVE.
-  uint64_t unused[7];
+  uint64_t unused;
 
   FpuState fpu;
   union {

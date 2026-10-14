@@ -223,6 +223,7 @@ program_sources += {
     'testsuite/calls.cpp',
     'testsuite/handles.cpp',
     'testsuite/signals.cpp',
+    'testsuite/exceptions.cpp',
     'testsuite/rpc.cpp',
     'testsuite/window.cpp',
     'testsuite/graphite.cpp',

@@ -36,16 +36,6 @@ void desktop::kernel::asmoffsets() {
   ENTRY(PageDirectory, pageDirectory);
 #undef ENTRY
 
-  // NvContext
-#define ENTRY(sym, mem) OFFSET(Nv##sym, desktop::kernel::NvContext, mem)
-  ENTRY(Rbx, rbx);
-  ENTRY(Rbp, rbp);
-  ENTRY(R12, r12);
-  ENTRY(R13, r13);
-  ENTRY(R14, r14);
-  ENTRY(R15, r15);
-#undef ENTRY
-
   // ProcessorControlBlock
 #define ENTRY(sym, mem) OFFSET(Pcb##sym, desktop::kernel::ProcessorControlBlock, mem)
   ENTRY(CurrentThread, currentThread);
@@ -57,7 +47,6 @@ void desktop::kernel::asmoffsets() {
   OFFSET(ThContext, desktop::kernel::Thread, context_);
   OFFSET(ThFunction, desktop::kernel::Thread, function_);
   OFFSET(ThKernelStackPointer, desktop::kernel::Thread, kernelStackPointer_);
-  OFFSET(ThNvContext, desktop::kernel::Thread, nvContext_);
   OFFSET(ThReturnCode, desktop::kernel::Thread, returnCode_);
   OFFSET(ThTerminate, desktop::kernel::Thread, terminate_);
 
@@ -73,6 +62,12 @@ void desktop::kernel::asmoffsets() {
   ENTRY(R9, r9);
   ENTRY(R10, r10);
   ENTRY(R11, r11);
+  ENTRY(Rbx, rbx);
+  ENTRY(Rbp, rbp);
+  ENTRY(R12, r12);
+  ENTRY(R13, r13);
+  ENTRY(R14, r14);
+  ENTRY(R15, r15);
   ENTRY(Fpu, fpu);
 
   // Where xsave64 stores xmm0 within the image at TrFpu. Nothing stores through this; the unwind

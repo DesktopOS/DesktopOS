@@ -26,7 +26,7 @@ struct Isr : public boost::intrusive::slist_base_hook<> {
 };
 
 // One entry stub per exception in arch/traps.inc, each named after the handler it calls.
-#define TRAP(vector, handler, gate, ist, error) extern "C" void handler##Entry();
+#define TRAP(vector, handler, gate, ist, error, dpl) extern "C" void handler##Entry();
 #include <arch/traps.inc>
 #undef TRAP
 

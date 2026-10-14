@@ -336,8 +336,8 @@ static void startProcessor(uint8_t apicId) {
 }
 
 void initializeExceptionHandling() {
-#define TRAP(vector, handler, gate, ist, error)                                                    \
-  new (&Idt[vector]) IdtEntry(IdtEntry::Type::gate, handler##Entry, 0, ist);
+#define TRAP(vector, handler, gate, ist, error, dpl)                                               \
+  new (&Idt[vector]) IdtEntry(IdtEntry::Type::gate, handler##Entry, dpl, ist);
 #include <arch/traps.inc>
 #undef TRAP
 

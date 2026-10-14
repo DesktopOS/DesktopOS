@@ -59,9 +59,21 @@ extern "C" void boundRangeExceededHandler(TrapFrame *frame) {
   panic("Bound range exceeded exception", frame);
 }
 
-extern "C" void breakpointHandler(TrapFrame *frame) { panic("Breakpoint exception", frame); }
+// int3, which ring three may raise: its gate's privilege level is three (see arch/traps.inc).
+extern "C" void breakpointHandler(TrapFrame *frame) {
+  terminateOrPanic("Breakpoint exception", frame);
+}
 
-extern "C" void debugHandler(TrapFrame *frame) { panic("Debug exception", frame); }
+// A single step, the only debug exception ring three can cause: the trap flag is an ordinary flag
+// that popf sets. The kernel uses no debug registers, and every way into the kernel clears the trap
+// flag, so from ring zero this is a bug.
+//
+// DR6 accumulates: the processor sets its status bits and never clears them, so it is reset here
+// for the next exception to be read alone.
+extern "C" void debugHandler(TrapFrame *frame) {
+  asm volatile("mov %0, %%dr6" ::"r"(uint64_t{0xffff0ff0}));
+  terminateOrPanic("Debug exception", frame);
+}
 
 extern "C" void deviceNotAvailableHandler(TrapFrame *frame) {
   panic("Device not available exception", frame);

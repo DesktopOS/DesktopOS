@@ -41,10 +41,8 @@ _ZN7desktop6kernel17kernelThreadStartEv:
 // frame on the outgoing thread's kernel stack and nothing of the kernel above it, which is why it
 // is here rather than somewhere a C++ function could call it.
 //
-// Simpler than x86-64, whose trap frame only holds the registers a C++ call would clobber, so a
-// switch must save the callee-saved ones into a separate NvContext. Here the frame holds x0 through
-// x30, so the outgoing thread's whole state is already on its stack, and switching threads is just
-// switching stacks.
+// The frame holds x0 through x30, so the outgoing thread's whole state is already on its stack, and
+// switching threads is just switching stacks.
 .balign 4
 .global switchThread
 .type switchThread,@function

@@ -11,24 +11,6 @@
 #include <desktop/types.h>
 
 namespace desktop::kernel {
-// AAPCS64 callee-saved registers. A context switch through a function call only needs to save
-// these, since the compiler has already spilled everything else at the call site.
-struct NvContext {
-  uint64_t x19;
-  uint64_t x20;
-  uint64_t x21;
-  uint64_t x22;
-  uint64_t x23;
-  uint64_t x24;
-  uint64_t x25;
-  uint64_t x26;
-  uint64_t x27;
-  uint64_t x28;
-  uint64_t fp; // x29
-  uint64_t lr; // x30
-  uint64_t sp;
-};
-
 // Floating point and SIMD state. Saved in the trap frame rather than excluded from the kernel with
 // -mgeneral-regs-only, because the same flags apply to llvm-libc, whose math cannot be compiled
 // without floating point, so an interrupt can land in code using these registers.
@@ -46,8 +28,8 @@ constexpr uint32_t kInitialFpcr = 0;
 constexpr uint32_t kInitialFpsr = 0;
 
 // What the vector table pushes and an exception return pops. x0-x18 are the caller-saved registers
-// a handler may clobber; x19-x28 are saved here too rather than in NvContext, since an exception is
-// not a function call and nothing has spilled them.
+// a handler may clobber; x19-x28 are saved here too, since an exception is not a function call and
+// nothing has spilled them, and a thread switch needs nothing beyond the frame.
 struct TrapFrame {
   uint64_t x[31]; // x0-x30
 

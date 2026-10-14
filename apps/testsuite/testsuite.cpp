@@ -159,6 +159,7 @@ int testEvents();
 int testChannelCall();
 int testHandleInfo();
 int testSignals();
+int exceptionChild(const char *mode);
 int testRpcHandleCleanup();
 int testPoll();
 int testGraphite(bool accelerated);
@@ -17614,6 +17615,18 @@ static int executesNoData() {
   return failures;
 }
 
+// A breakpoint, and on x86_64 a single step, each end the child that raised it and nothing else.
+// Neither is a fault, and ring three can raise both; see exceptionChild.
+static int debugTrapsEndTheProcess() {
+  debugf("Raising a breakpoint and a single step in ring three:\n");
+
+  auto failures = runFaultingChild("--exception=breakpoint");
+#if defined(__x86_64__)
+  failures += runFaultingChild("--exception=trap-flag");
+#endif
+  return failures;
+}
+
 // Faults on eight cold compressed files on the system volume at once, two runs of each. DesktopFs
 // serves each fill as its own coroutine, and each walks the file's tree through state the fills
 // share; see services/desktopfs/desktopformat.h.
@@ -23563,6 +23576,9 @@ int main(int argc, char *argv[], char *[]) {
   if ((argc == 2) && !strncmp(argv[1], "--execute=", 10)) {
     return executeMemoryChild(argv[1] + 10);
   }
+  if ((argc == 2) && !strncmp(argv[1], "--exception=", 12)) {
+    return desktop::exceptionChild(argv[1] + 12);
+  }
   printf("Running system tests from %s.\n", argv[0]);
   debugf("Started with %d argument(s).\n", argc);
 
@@ -23846,6 +23862,10 @@ int main(int argc, char *argv[], char *[]) {
   }
 
   if (auto result = runTest("no execution from read/write memory", executesNoData)) {
+    return result;
+  }
+
+  if (auto result = runTest("debug traps in ring three", debugTrapsEndTheProcess)) {
     return result;
   }
 

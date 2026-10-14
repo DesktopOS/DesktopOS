@@ -475,7 +475,6 @@ private:
   uintptr_t *kernelStackBase_;
   uintptr_t *kernelStackPointer_;
   static constexpr unsigned kMKernelStackPages = 4;
-  std::shared_ptr<NvContext> nvContext_;
 
   // Written under the scheduler lock; atomic because getAbsolutePriority and describe read it
   // without it.
