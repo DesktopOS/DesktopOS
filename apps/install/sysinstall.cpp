@@ -12,6 +12,7 @@
 #include <base/executor.h>
 #include <base/handle.h>
 #include <base/pageset.h>
+#include <base/power.h>
 #include <base/process.h>
 #include <base/registry.h>
 #include <base/rpc/client.h>
@@ -54,6 +55,9 @@
 // the installed boot archive does not name, and the EFI system partition is changed last, once the
 // file system has verified the written slot's seal, so a failed install leaves the installed build
 // bootable.
+//
+// --reboot restarts the machine through the Power service once an install has written everything
+// and flushed the volumes; see services/power.md.
 namespace {
 
 namespace fs = std::filesystem;
@@ -111,6 +115,7 @@ struct Options {
   bool force = false;
   bool update = false;
   bool reinstall = false;
+  bool reboot = false;
   std::string slot;
   std::string from;
   std::optional<std::string> commandLine;
@@ -1273,7 +1278,9 @@ bool writeEsp(const Plan &plan, const Options &options,
   return true;
 }
 
-desktop::base::Task run(desktop::base::Executor &executor, const Options &options, int &result) {
+// Sets result to the exit status, and installed once a build has been written and flushed.
+desktop::base::Task run(desktop::base::Executor &executor, const Options &options, int &result,
+                        bool &installed) {
   result = 1;
   Services services(executor);
   Plan plan;
@@ -1411,6 +1418,7 @@ desktop::base::Task run(desktop::base::Executor &executor, const Options &option
          "make one from Linux:\n"
          "  sudo efibootmgr --create --disk /dev/<disk> --part <EFI partition number> "
          "--label DesktopOS --loader '\\EFI\\DesktopOS\\BOOTX64.EFI'\n");
+  installed = true;
   result = 0;
   executor.stop();
 }
@@ -1421,7 +1429,7 @@ int usage(int status) {
       out,
       "usage: sysinstall --list\n"
       "       sysinstall [--from SOURCE | --update] [--slot PARTUUID] [--command-line TEXT]\n"
-      "                  [--removable] [--force] [--reinstall] [--dry-run]\n"
+      "                  [--removable] [--force] [--reinstall] [--reboot] [--dry-run]\n"
       "Copies a build onto a disk it can boot from: the system volume into a GPT partition\n"
       "named \"%s\", and the boot files into \\EFI\\DesktopOS\\ on that disk's EFI\n"
       "system partition. The build is the running one unless --from or --update names another.\n"
@@ -1435,6 +1443,8 @@ int usage(int status) {
       "  --removable     also write \\EFI\\BOOT\\, for a disk nothing else boots from\n"
       "  --force         overwrite a slot holding a volume that is not a system volume\n"
       "  --reinstall     install a fetched build even if the disk already boots it\n"
+      "  --reboot        restart the machine once the install has finished; not when it\n"
+      "                  fails or finds the build already installed\n"
       "  --dry-run       say what would be written, and write nothing; a fetched build is\n"
       "                  still fetched and checked\n",
       kSlotName, kManifest);
@@ -1458,6 +1468,8 @@ int main(int argc, char *argv[], char *[]) {
       options.update = true;
     } else if (argument == "--reinstall") {
       options.reinstall = true;
+    } else if (argument == "--reboot") {
+      options.reboot = true;
     } else if ((argument == "--from") && (index + 1 < argc)) {
       options.from = argv[++index];
     } else if ((argument == "--slot") && (index + 1 < argc)) {
@@ -1476,6 +1488,11 @@ int main(int argc, char *argv[], char *[]) {
     fprintf(stderr, "sysinstall: --update fetches from the remembered source; --from names one.\n");
     return usage(1);
   }
+  if (options.reboot && (options.list || options.dryRun)) {
+    fprintf(stderr, "sysinstall: --reboot restarts after an install; %s writes nothing.\n",
+            options.list ? "--list" : "--dry-run");
+    return usage(1);
+  }
   if (curl_global_init(CURL_GLOBAL_DEFAULT) != CURLE_OK) {
     fprintf(stderr, "sysinstall: could not start libcurl.\n");
     return 1;
@@ -1488,7 +1505,20 @@ int main(int argc, char *argv[], char *[]) {
   }
 
   int result = 1;
-  executor.spawn(run(executor, options, result));
+  bool installed = false;
+  executor.spawn(run(executor, options, result, installed));
   executor.run();
-  return result;
+  if (!options.reboot || !installed) {
+    return result;
+  }
+
+  printf("Restarting...\n");
+  fflush(stdout);
+
+  // Everything is written and flushed, so Power can end this program without waiting for it. A
+  // restart returns only on failure, which leaves the install in place for a restart by hand.
+  long error = 0;
+  desktop::power::restart("sysinstall --reboot", error, true);
+  fprintf(stderr, "sysinstall: the install finished, but restarting failed (%ld).\n", error);
+  return 1;
 }

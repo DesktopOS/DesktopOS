@@ -289,7 +289,10 @@ An install:
    between the two renames leaves no `\EFI\DesktopOS\`; the firmware then moves
    on to its next boot entry, and a network boot recovers.
 
-`--dry-run` stops after step 3 and says what it would write.
+`--dry-run` stops after step 3 and says what it would write. `--reboot` restarts
+the machine through the [Power service](../services/power.md) once step 6 is done
+and the volumes are flushed; an install that fails, or finds the build already
+installed, does not restart.
 
 `tools/run.py test x86_64 --headless --install` tests this in two boots. The
 first is a network boot with a blank NVMe disk shaped like the laptop's (an EFI
@@ -310,7 +313,8 @@ directory.
 DesktopOS from its disk installs a newer one without a network boot. `SOURCE` is
 an `http` or `https` URL, read with libcurl, or a directory, holding
 `Install.txt`; `sysinstall --update` uses the source the last `--from` install
-that finished recorded in the `system.install.source` setting. Then restart.
+that finished recorded in the `system.install.source` setting. Then restart, or
+add `--reboot`.
 
 `Install.txt` is a manifest, which `tools/netboot.py stage` writes into
 `Netboot/` after the files it names, so a reader that finds it finds the files:

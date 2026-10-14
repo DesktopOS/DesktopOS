@@ -31,7 +31,8 @@ guarantee that the app has stopped writing.
 `Compositor.closeAll` sends an advisory close to every window. The Shell exits
 when its panel receives that event, as other windowed apps do. The command-line
 `shutdown` utility finishes its output before requesting the stop and sets
-`readyToStop`; the test suite does the same after its tests finish. Power passes
+`readyToStop`, as `sysinstall --reboot` does once its install is flushed; the
+test suite does the same after its tests finish. Power passes
 the requesting program's Loader session identity to `endPrograms`, which skips
 the grace wait for that program but still terminates and reaps it before
 flushing. Other apps retain the full grace period. The Loader supplies the

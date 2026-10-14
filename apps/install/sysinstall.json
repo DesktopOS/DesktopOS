@@ -1,1 +1,1 @@
-{ "program": "sysinstall", "uses": ["volumes", "network"] }
+{ "program": "sysinstall", "uses": ["volumes", "network", "power"] }

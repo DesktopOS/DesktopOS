@@ -22520,6 +22520,10 @@ static int installSystem() {
   runToybox({kProgram, "--slot", "00000000-0000-0000-0000-000000000000"}, code, failures);
   failures += code == 0;
 
+  // --reboot restarts only after an install, which a dry run never is.
+  runToybox({kProgram, "--dry-run", "--reboot"}, code, failures);
+  failures += code == 0;
+
   auto line = desktop::base::commandLine();
   auto at = line.find("installtest=write");
   if (at == std::string::npos) {
