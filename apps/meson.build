@@ -243,7 +243,19 @@ program_sources += {
 # clients rather than one. font is for drawing captions with compositor_frame_source above, and ui
 # for the terminal font the Terminal's screen takes from ui::Appearance.
 program_libraries += {
-  'TestSuite': ['window', 'font', 'skia', 'drawing', 'settings', 'ui', 'gpu', 'libssl', 'libcrypto'],
+  'TestSuite': [
+    'window',
+    'font',
+    'skia',
+    'drawing',
+    'settings',
+    'ui',
+    'gpu',
+    'libssl',
+    'libcrypto',
+    'harfbuzz',
+    'icuuc',
+  ],
 }
 
 # Both sides of an interface name it: the test service serves testservice, the Loader serves loader
@@ -802,7 +814,7 @@ test('Skia drawing', drawing_test)
 
 program_extra_flags += {
   'ui-demo': skia_public_flags,
-  'TestSuite': program_extra_flags.get('TestSuite', []) + skia_public_flags + icon_include_flags + openssl_include,
+  'TestSuite': program_extra_flags.get('TestSuite', []) + skia_public_flags + icon_include_flags + openssl_include + harfbuzz_include + icu_public_flags,
 }
 program_generated_headers += {
   'TestSuite': program_generated_headers.get('TestSuite', []) + icon_headers,

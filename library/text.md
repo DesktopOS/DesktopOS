@@ -74,16 +74,21 @@ on disk, are decoded from code page 437 and written as ASCII only; see
 
 [utf8.h](../user-include/text/utf8.h) decodes, validates and encodes UTF-8 for the rest of the tree.
 
+## Shaping and Unicode libraries
+
+[HarfBuzz](../ports/harfbuzz/README.md) is `libharfbuzz.so` and ICU's common library is
+[`libicuuc.so`](../ports/icu/README.md), whose data ICU maps from `/Desktop/Data/ICU`. Both have
+host builds, which their tests use with the installed fonts and data.
+
 ## Phases
 
 The remaining phases:
 
-1. **HarfBuzz and ICU ports**, as shared libraries with host builds for tests.
-2. **Skia's text stack.** Skia's FreeType adapter, a font manager over the catalog, `SkShaper`,
+1. **Skia's text stack.** Skia's FreeType adapter, a font manager over the catalog, `SkShaper`,
    `SkUnicode` and `SkParagraph` are enabled; `drawing::Text` draws through them and the font
    library is reduced to finding and mapping fonts. A color emoji font is installed.
-3. **Toolkit text.** Labels and captions lay out as paragraphs. Text fields accept any UTF-8, and
+2. **Toolkit text.** Labels and captions lay out as paragraphs. Text fields accept any UTF-8, and
    move, select and delete by grapheme cluster with Unicode word boundaries.
-4. **Terminal.** Cells follow `wcwidth`: wide characters take two cells and combining marks join
+3. **Terminal.** Cells follow `wcwidth`: wide characters take two cells and combining marks join
    the cell before them. Missing glyphs fall back to other fonts, emoji included.
-5. **Keyboard text from the compositor.** Key events carry the text they produce.
+4. **Keyboard text from the compositor.** Key events carry the text they produce.

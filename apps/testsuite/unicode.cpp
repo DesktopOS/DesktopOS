@@ -17,9 +17,14 @@
 #include <cwctype>
 #include <dirent.h>
 #include <fcntl.h>
+#include <fstream>
+#include <hb.h>
 #include <langinfo.h>
 #include <string>
 #include <sys/stat.h>
+#include <unicode/putil.h>
+#include <unicode/ubrk.h>
+#include <unicode/ustring.h>
 #include <unistd.h>
 #include <vector>
 
@@ -201,8 +206,71 @@ void namesOn(Checks &checks, const std::string &root) {
   checks.check(!unlink(renamed.c_str()) && !rmdir(directory.c_str()),
                "the names could not be cleaned up");
 }
+
+// HarfBuzz shaping with an installed font. Shaping itself is tested on the build machine
+// (ports/harfbuzz/harfbuzz_test.cpp); this checks the library loads and works here.
+void shaping(Checks &checks) {
+  std::ifstream file("/Desktop/Fonts/NotoSans-Regular.ttf", std::ios::binary);
+  std::string font((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+  if (!checks.check(!font.empty(), "Noto Sans could not be read")) {
+    return;
+  }
+
+  auto *blob = hb_blob_create(font.data(), static_cast<unsigned>(font.size()),
+                              HB_MEMORY_MODE_READONLY, nullptr, nullptr);
+  auto *face = hb_face_create(blob, 0);
+  auto *shaper = hb_font_create(face);
+  auto advance = [&](const char *text) {
+    auto *buffer = hb_buffer_create();
+    hb_buffer_add_utf8(buffer, text, -1, 0, -1);
+    hb_buffer_guess_segment_properties(buffer);
+    hb_shape(shaper, buffer, nullptr, 0);
+    unsigned count = 0;
+    auto *positions = hb_buffer_get_glyph_positions(buffer, &count);
+    auto first = count ? positions[0].x_advance : 0;
+    hb_buffer_destroy(buffer);
+    return first;
+  };
+  checks.check(advance("AV") < advance("AH"), "HarfBuzz did not kern A against V");
+  hb_font_destroy(shaper);
+  hb_face_destroy(face);
+  hb_blob_destroy(blob);
+}
+
+// ICU with the data installed on the system volume, which only the device has.
+void breaking(Checks &checks) {
+  checks.check(!strcmp(u_getDataDirectory(), "/Desktop/Data/ICU"), "ICU looks elsewhere for data");
+
+  // A family joined by zero-width joiners, then a flag: two graphemes of seven code points.
+  const char *text = "\xf0\x9f\x91\xa8\xe2\x80\x8d\xf0\x9f\x91\xa9\xe2\x80\x8d\xf0\x9f\x91\xa7"
+                     "\xf0\x9f\x87\xba\xf0\x9f\x87\xb8";
+  UChar units[32] = {};
+  int32_t length = 0;
+  UErrorCode status = U_ZERO_ERROR;
+  u_strFromUTF8(units, 32, &length, text, -1, &status);
+  auto *iterator = ubrk_open(UBRK_CHARACTER, "", units, length, &status);
+  if (!checks.check(U_SUCCESS(status), "ICU's break data did not open")) {
+    base::logError("Unicode: ubrk_open said %s.", u_errorName(status));
+    return;
+  }
+  int graphemes = 0;
+  while (ubrk_next(iterator) != UBRK_DONE) {
+    ++graphemes;
+  }
+  ubrk_close(iterator);
+  checks.check(graphemes == 2, "ICU did not find two graphemes");
+}
 } // namespace
 } // namespace desktop::unicode_test
+
+// HarfBuzz and ICU as installed. See shaping and breaking.
+int useTextLibraries() {
+  using namespace desktop::unicode_test;
+  Checks checks;
+  shaping(checks);
+  breaking(checks);
+  return checks.failures;
+}
 
 // File names on the volume at each root. See namesOn.
 int useUnicodeNames(const std::vector<std::string> &roots) {

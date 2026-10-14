@@ -652,6 +652,8 @@ font_native_flags = [
   '-DFONT_DIRECTORY="' + src_root / 'fonts' + '/"',
 ]
 
+subdir('ports/harfbuzz')
+subdir('ports/icu')
 subdir('ports/skia')
 subdir('ports/vulkan-loader')
 subdir('ports/zlib')
@@ -1527,6 +1529,8 @@ system_libraries = {
   'libvulkan.so.1': vulkan_loader_shared_library[0],
   'libvulkan_virtio.so': mesa_icds[0],
   'vulkan/icd.d/virtio_icd.json': mesa_icds[1],
+  'libharfbuzz.so': harfbuzz_shared_library[0],
+  'libicuuc.so': icuuc_shared_library[0],
   'libskia.so': skia_shared_library[0],
   'libdrawing.so': drawing_shared_library[0],
   'libui.so': ui_shared_library[0],
@@ -1765,11 +1769,16 @@ desktop_command += [
 ]
 desktop_inputs += [openssl_trust_store, files('external/openssl/apps/openssl.cnf')[0]]
 
+# ICU's data, where libicuuc.so opens it by its package name; see ports/icu/README.md.
+desktop_command += ['--entry', '/Data/ICU/' + icu_data_name, icu_data[0]]
+desktop_inputs += icu_data
+
 # The time zone database, a TZif file per zone; see ports/tz/README.md.
 desktop_command += ['--tree', '/Data/Zoneinfo', tz_zoneinfo_directory]
 desktop_inputs += tz_zoneinfo
 
-# Preserve the copyright notices for jq and its bundled libraries, OpenSSL, curl and OpenSSH in the image.
+# Preserve the copyright notices for jq and its bundled libraries, OpenSSL, curl, OpenSSH, HarfBuzz and
+# ICU in the image.
 foreach entry : [
   ['jq/COPYING', 'external/jq/COPYING'],
   ['jq/decNumber.html', 'external/jq/vendor/decNumber/ICU-license.html'],
@@ -1777,6 +1786,8 @@ foreach entry : [
   ['openssl', 'external/openssl/LICENSE.txt'],
   ['curl', 'external/curl/COPYING'],
   ['openssh', 'external/openssh/LICENCE'],
+  ['harfbuzz', 'external/harfbuzz/COPYING'],
+  ['icu', 'external/icu/LICENSE'],
 ]
   license_file = files(entry[1])[0]
   desktop_command += ['--entry', '/Licenses/' + entry[0], license_file]
