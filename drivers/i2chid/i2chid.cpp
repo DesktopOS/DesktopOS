@@ -30,6 +30,7 @@
 #include <hid.rpc.h>
 #include <i2c.capnp.h>
 #include <i2c.rpc.h>
+#include <iterator>
 #include <memory>
 #include <optional>
 #include <service_registry.capnp.h>
@@ -83,6 +84,13 @@ constexpr uint64_t kGpioPatience = 5000 * 1000;
 // How long a reset is given before reports are expected.
 constexpr uint64_t kResetSettle = 100 * 1000;
 
+// The waits before each further read of the HID descriptor when the device does not answer the
+// first. Some devices take 400 us after the bus's first clock edge to wake from deep sleep and
+// refuse the first transfer meanwhile, which Linux's i2c-hid allows for with one read after 400 us.
+// These go on for about a second and a half, as long as a device given a reset just before, through
+// another interface such as a touchpad's PS/2 side, might take to come back.
+constexpr uint64_t kDescriptorRetries[] = {500, 10 * 1000, 100 * 1000, 500 * 1000, 1000 * 1000};
+
 // How many failed reads in a row end polling, rather than logging one failure per interval forever.
 constexpr unsigned kFailureLimit = 16;
 
@@ -113,6 +121,20 @@ std::string hex(const uint8_t *bytes, size_t length) {
     text += digits;
   }
   return text;
+}
+
+// Why a transfer failed, from the codes I2cDevice.transfer answers with.
+std::string failure(SystemCallError status) {
+  switch (status) {
+  case SystemCallError::kUnexpected:
+    return "the device did not acknowledge";
+  case SystemCallError::kTimedOut:
+    return "the controller did not finish";
+  case SystemCallError::kInvalid:
+    return "the controller cannot transfer that length";
+  default:
+    return "the transfer failed with " + std::to_string(static_cast<long>(status));
+  }
 }
 
 // The fields of the HID descriptor this driver uses.
@@ -422,21 +444,35 @@ private:
 
   void signal() { (void)base::channelWrite(readyWrite_.handle(), nullptr, 0, nullptr, 0); }
 
-  // A write followed by a read, or nullopt if the transfer failed.
-  base::Async<std::optional<std::vector<uint8_t>>> transfer(std::vector<uint8_t> write,
-                                                            uint32_t readCount) {
+  struct Answer {
+    SystemCallError status = SystemCallError::kSuccess;
+    std::vector<uint8_t> read;
+  };
+
+  // A write followed by a read, and what was read if it succeeded.
+  base::Async<Answer> exchange(std::vector<uint8_t> write, uint32_t readCount) {
     auto request = i2c_.transferRequest();
     request.setWrite(capnp::Data::Reader(write.data(), write.size()));
     request.setReadCount(readCount);
     auto response = co_await request.send();
     if (!response.ok()) {
-      base::logDebug("%s: an I2C transfer of %zu out and %u in failed with %ld.", name_.c_str(),
-                     write.size(), readCount, static_cast<long>(response.status()));
-      co_return std::nullopt;
+      base::logDebug("%s: an I2C transfer of %zu out and %u in failed: %s.", name_.c_str(),
+                     write.size(), readCount, failure(response.status()).c_str());
+      co_return Answer{.status = response.status()};
     }
 
     auto read = response.results().getRead();
-    co_return std::vector<uint8_t>(read.begin(), read.end());
+    co_return Answer{.read = std::vector<uint8_t>(read.begin(), read.end())};
+  }
+
+  // A write followed by a read, or nullopt if the transfer failed.
+  base::Async<std::optional<std::vector<uint8_t>>> transfer(std::vector<uint8_t> write,
+                                                            uint32_t readCount) {
+    auto answer = co_await exchange(std::move(write), readCount);
+    if (answer.status != SystemCallError::kSuccess) {
+      co_return std::nullopt;
+    }
+    co_return std::move(answer.read);
   }
 
   // Writes a command: the command register, then the opcode bytes, then any arguments.
@@ -492,31 +528,54 @@ private:
     co_return static_cast<uint16_t>(answer.results().getResult().getInteger());
   }
 
+  // The first transfer to the device, so the one that finds it asleep; see kDescriptorRetries.
   base::Async<bool> readDescriptor(uint16_t at) {
     std::vector<uint8_t> address;
     appendLittle16(address, at);
-    auto bytes = co_await transfer(std::move(address), kDescriptorLength);
-    if (!bytes || (bytes->size() != kDescriptorLength)) {
-      base::logError("%s did not return its HID descriptor from register 0x%04x.", name_.c_str(),
-                     at);
+    auto answer = co_await exchange(address, kDescriptorLength);
+    std::string first;
+    for (size_t retry = 0;
+         (answer.status != SystemCallError::kSuccess) && (retry < std::size(kDescriptorRetries));
+         ++retry) {
+      if (first.empty()) {
+        first = failure(answer.status);
+      }
+      (void)co_await sleep(kDescriptorRetries[retry]);
+      answer = co_await exchange(address, kDescriptorLength);
+    }
+
+    if (answer.status != SystemCallError::kSuccess) {
+      base::logError("%s did not return its HID descriptor from register 0x%04x: %s.",
+                     name_.c_str(), at, failure(answer.status).c_str());
+      co_return false;
+    }
+    if (!first.empty()) {
+      base::logWarning("%s returned its HID descriptor only when asked again (%s at first).",
+                       name_.c_str(), first.c_str());
+    }
+
+    auto bytes = std::move(answer.read);
+    if (bytes.size() != kDescriptorLength) {
+      base::logError("%s returned %zu bytes of its HID descriptor from register 0x%04x.",
+                     name_.c_str(), bytes.size(), at);
       co_return false;
     }
 
-    if ((little16(*bytes, 0) != kDescriptorLength) || (little16(*bytes, 2) != kVersion)) {
+    if ((little16(bytes, 0) != kDescriptorLength) || (little16(bytes, 2) != kVersion)) {
       base::logError("%s's HID descriptor is not version 1.00: %s.", name_.c_str(),
-                     hex(bytes->data(), bytes->size()).c_str());
+                     hex(bytes.data(), bytes.size()).c_str());
       co_return false;
     }
 
-    descriptor_.reportDescriptorLength = little16(*bytes, 4);
-    descriptor_.reportDescriptorRegister = little16(*bytes, 6);
-    descriptor_.inputRegister = little16(*bytes, 8);
-    descriptor_.maximumInputLength = little16(*bytes, 10);
-    descriptor_.commandRegister = little16(*bytes, 16);
-    descriptor_.dataRegister = little16(*bytes, 18);
-    descriptor_.vendor = little16(*bytes, 20);
-    descriptor_.product = little16(*bytes, 22);
-    descriptor_.version = little16(*bytes, 24);
+    descriptor_.reportDescriptorLength = little16(bytes, 4);
+    descriptor_.reportDescriptorRegister = little16(bytes, 6);
+    descriptor_.inputRegister = little16(bytes, 8);
+    descriptor_.maximumInputLength = little16(bytes, 10);
+    descriptor_.commandRegister = little16(bytes, 16);
+    descriptor_.dataRegister = little16(bytes, 18);
+    descriptor_.vendor = little16(bytes, 20);
+    descriptor_.product = little16(bytes, 22);
+    descriptor_.version = little16(bytes, 24);
 
     if ((descriptor_.maximumInputLength < 2) || !descriptor_.reportDescriptorLength) {
       base::logError("%s's HID descriptor gives no input or no report descriptor.", name_.c_str());

@@ -87,6 +87,9 @@ It:
    the device's `_DSM` with UUID `3cdff6f7-4267-4555-ad05-b30a3d8938de`, revision 1,
    function 1, which `Acpi.deviceSpecific` evaluates.
 2. Reads the 30-byte HID descriptor, then the report descriptor it names, and parses it.
+   The descriptor is the first transfer to the device, so a device still asleep or coming
+   back from a reset refuses it: it is read again after 0.5, 10, 100, 500 and 1000 ms
+   before the device is given up on, and the log says why the last read failed.
    The report descriptor is logged at debug, so `log=info,I2cHid=debug` records it.
 3. Sends SET_POWER (on) and RESET, waits 100 ms, and reads the input register once to take
    the reset's empty report.
