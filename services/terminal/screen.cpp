@@ -1,10 +1,16 @@
+// wcwidth() is an X/Open function, declared only when asked for; _DEFAULT_SOURCE keeps the rest.
+#define _XOPEN_SOURCE 700
+#define _DEFAULT_SOURCE 1
+
 #include "screen.h"
 #include <algorithm>
 #include <base/log.h>
 #include <cmath>
 #include <cstring>
+#include <text/utf8.h>
 #include <ui/fonts.h>
 #include <ui/paint.h>
+#include <wchar.h>
 
 namespace desktop::terminal {
 const Screen::Cell &Screen::viewCellAt(uint32_t column, uint32_t row) const {
@@ -227,8 +233,10 @@ void Screen::blank(uint32_t row, uint32_t from, uint32_t to) {
     return;
   }
 
+  unsplit(row, from);
+  unsplit(row, to - 1);
   for (auto column = from; column < to; ++column) {
-    cellAt(column, row) = {' ', foreground_, background_, bold_};
+    cellAt(column, row) = {' ', foreground_, background_, 0, bold_};
   }
   dirty(row);
 }
@@ -274,6 +282,15 @@ void Screen::paintCells(uint32_t row, uint32_t first, uint32_t last) {
   // take the background of the cells next to them.
   auto bottom = static_cast<float>((row + 1 == rows_) ? height_ : (row + 1) * cellHeight());
 
+  // A wide character is drawn by its first cell across both, so a run beginning at a tail starts
+  // at its character, and one ending at a wide character takes its tail.
+  if (first && viewCellAt(first, row).tail) {
+    --first;
+  }
+  if (last < columns_ && last && viewCellAt(last - 1, row).wide) {
+    ++last;
+  }
+
   // Backgrounds first, a rectangle per run of one color, since most of a row is one color.
   SkPaint paint;
   for (uint32_t column = first; column < last;) {
@@ -289,17 +306,30 @@ void Screen::paintCells(uint32_t row, uint32_t first, uint32_t last) {
 
   for (uint32_t column = first; column < last; ++column) {
     const auto &cell = viewCellAt(column, row);
-    if (cell.character == ' ') {
+    if ((cell.character == ' ' && !cell.marks) || cell.tail) {
       continue;
     }
 
-    // The terminal parser supplies Unicode codepoints. Glyph overhang stays inside its cell.
+    // Glyph overhang stays inside the character's cells: two for a wide character, unless the
+    // screen has been narrowed to cut it.
     auto left = column * cellWidth();
+    auto span = (cell.wide && column + 1 < columns_) ? 2 : 1;
     SkAutoCanvasRestore restore(&canvas, true);
-    canvas.clipRect(SkRect::MakeXYWH(left, top, cellWidth(), cellHeight()));
+    canvas.clipRect(SkRect::MakeXYWH(left, top, span * cellWidth(), cellHeight()));
     auto &text = cell.bold && boldText_ ? *boldText_ : *text_;
-    text.draw(canvas, cell.character, left, top + cell_.baseline,
-              drawing::opaque(pixelFor(cell.foreground, scheme_.foreground)));
+    auto color = drawing::opaque(pixelFor(cell.foreground, scheme_.foreground));
+    if (!cell.marks) {
+      text.draw(canvas, cell.character, left, top + cell_.baseline, color);
+      continue;
+    }
+
+    // A character with marks is shaped as one string, so each mark sits where the font puts it.
+    std::string cluster;
+    desktop::text::append(cluster, cell.character);
+    for (auto mark : marks_[cell.marks]) {
+      desktop::text::append(cluster, mark);
+    }
+    text.draw(canvas, std::string_view(cluster), left, top + cell_.baseline, color);
   }
 
   if (cursorShown_ && (cursorY_ == row) && (cursorX_ >= first) && (cursorX_ < last)) {
@@ -356,8 +386,60 @@ void Screen::dirty(uint32_t row) {
   }
 }
 
-void Screen::draw(char32_t character) {
-  cellAt(x_, y_) = {character, foreground_, background_, bold_};
+void Screen::unsplit(uint32_t row, uint32_t column) {
+  if (column >= columns_) {
+    return;
+  }
+  auto first = column;
+  if (cellAt(column, row).tail && column) {
+    first = column - 1;
+  } else if (!cellAt(column, row).wide) {
+    return;
+  }
+  for (auto at = first; at < first + 2 && at < columns_; ++at) {
+    auto &cell = cellAt(at, row);
+    cell = {' ', cell.foreground, cell.background, 0, cell.bold};
+  }
+}
+
+void Screen::draw(char32_t character, int columns) {
+  unsplit(y_, x_);
+  if (columns == 2) {
+    unsplit(y_, x_ + 1);
+  }
+  cellAt(x_, y_) = {character, foreground_, background_, 0, bold_, columns == 2, false};
+  if (columns == 2) {
+    cellAt(x_ + 1, y_) = {' ', foreground_, background_, 0, bold_, false, true};
+  }
+  dirty(y_);
+}
+
+void Screen::join(char32_t mark) {
+  // The character before the cursor: the one just written, which a pending line break leaves under
+  // the cursor, or the one to its left. A mark with nothing before it on its line is dropped.
+  uint32_t column = 0;
+  if (pending_) {
+    column = x_;
+  } else if (x_) {
+    column = x_ - 1;
+  } else {
+    return;
+  }
+  if (cellAt(column, y_).tail && column) {
+    --column;
+  }
+
+  auto &cell = cellAt(column, y_);
+  auto cluster = marks_[cell.marks] + mark;
+  auto found = markIndices_.find(cluster);
+  if (found == markIndices_.end()) {
+    if (marks_.size() > UINT16_MAX) {
+      return;
+    }
+    found = markIndices_.emplace(cluster, static_cast<uint16_t>(marks_.size())).first;
+    marks_.push_back(cluster);
+  }
+  cell.marks = found->second;
   dirty(y_);
 }
 
@@ -434,6 +516,15 @@ void Screen::put(char32_t character) {
     break;
   }
 
+  // Columns as the writing program counts them (see library/text.md): a combining mark takes none
+  // and joins the character before it, and a character wcwidth() cannot place takes one.
+  auto columns = wcwidth(static_cast<wchar_t>(character));
+  if (columns == 0) {
+    join(character);
+    return;
+  }
+  columns = (columns == 2 && columns_ > 1) ? 2 : 1;
+
   // The deferred line break from the last glyph, taken now that something follows it. A screen
   // filled to its last cell has not scrolled yet, because a line ends when something follows it
   // rather than when it reaches the edge; a program filling the bottom row (such as a status line)
@@ -443,11 +534,17 @@ void Screen::put(char32_t character) {
     newline();
   }
 
-  draw(character);
+  // A wide character never straddles the edge: one that would starts the next line, as xterm does.
+  if (columns == 2 && x_ + 1 >= columns_) {
+    newline();
+  }
 
-  if (x_ + 1 < columns_) {
-    ++x_;
+  draw(character, columns);
+
+  if (x_ + columns < columns_) {
+    x_ += columns;
   } else {
+    x_ = columns_ - 1;
     pending_ = true;
   }
 }
@@ -818,7 +915,7 @@ bool Screen::resize() {
   }
 
   std::vector<Cell> kept(static_cast<size_t>(columns) * rows,
-                         Cell{' ', foreground_, background_, bold_});
+                         Cell{' ', foreground_, background_, 0, bold_});
   for (uint32_t row = 0; row < carried; ++row) {
     for (uint32_t column = 0; column < across; ++column) {
       kept[static_cast<size_t>(row) * columns + column] = cellAt(column, first + row);

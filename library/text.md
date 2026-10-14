@@ -89,6 +89,11 @@ draws through them: every label, caption, Terminal cell and demo string is shape
 fallback to other installed fonts, rendered with the hinting the system used before. The former
 font library is gone; appearance settings name families as the fonts do.
 
+## The Terminal
+
+[Terminal](../services/terminal.md) cells follow `wcwidth`, as the programs writing to it count:
+wide characters take two cells, and combining marks join the character before them.
+
 ## Phases
 
 The remaining phases:
@@ -97,6 +102,4 @@ The remaining phases:
    presented as emoji.
 2. **Toolkit text.** Labels and captions lay out as paragraphs. Text fields accept any UTF-8, and
    move, select and delete by grapheme cluster with Unicode word boundaries.
-3. **Terminal.** Cells follow `wcwidth`: wide characters take two cells and combining marks join
-   the cell before them. Missing glyphs fall back to other fonts, emoji included.
-4. **Keyboard text from the compositor.** Key events carry the text they produce.
+3. **Keyboard text from the compositor.** Key events carry the text they produce.

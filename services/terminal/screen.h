@@ -6,8 +6,10 @@
 #include <drawing/skia.h>
 #include <optional>
 #include <settings/value.h>
+#include <string>
 #include <ui/appearance.h>
 #include <ui/controls.h>
+#include <unordered_map>
 #include <vector>
 #include <window/window.h>
 
@@ -50,12 +52,21 @@ private:
   static constexpr uint32_t kPaletteInk = 0x01000000;
   static constexpr uint32_t kDefaultInk = 0x02000000;
 
-  // Retained cells preserve text across image reallocation.
+  // Retained cells preserve text across image reallocation. Columns follow wcwidth(), as the
+  // programs writing them count: a wide character takes its cell and a tail cell after it, and a
+  // combining mark joins the character before it. Cells stay plain values, moved with memmove.
   struct Cell {
     char32_t character = U' ';
     uint32_t foreground = kDefaultInk;
     uint32_t background = kDefaultInk;
+
+    // The combining marks drawn with the character: an index into marks_, zero for none.
+    uint16_t marks = 0;
     bool bold = false;
+
+    // A wide character, drawn across this cell and the next, which is its tail and draws nothing.
+    bool wide = false;
+    bool tail = false;
 
     bool operator==(const Cell &) const = default;
   };
@@ -192,7 +203,16 @@ private:
   // Blanks whole rows [row, row + count).
   void blankRows(uint32_t row, uint32_t count);
 
-  void draw(char32_t character);
+  // Stores a character of `columns` cells, one or two, at the cursor.
+  void draw(char32_t character, int columns);
+
+  // Joins a combining mark to the character before the cursor.
+  void join(char32_t mark);
+
+  // Blanks the wide character, both its cells, that `column` is part of, so a write or erase over
+  // either half leaves no half behind. Cells not part of one are left alone.
+  void unsplit(uint32_t row, uint32_t column);
+
   void newline();
   void scroll();
 
@@ -247,6 +267,12 @@ private:
 
   // The screen contents, one entry per cell, in reading order.
   std::vector<Cell> cells_;
+
+  // Combining mark sequences cells name by index, interned so that equal clusters are equal cells.
+  // Index zero is none. Kept for the screen's life, since history rows name them too; past 65535
+  // distinct sequences, further marks are dropped rather than drawn.
+  std::vector<std::u32string> marks_ = {{}};
+  std::unordered_map<std::u32string, uint16_t> markIndices_;
 
   // Oldest first. Each saved row keeps its original width and attributes; resizing does not reflow
   // it. viewOffset_ is measured backwards from the live grid's first row.

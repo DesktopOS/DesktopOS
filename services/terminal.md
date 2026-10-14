@@ -107,11 +107,18 @@ sequences. Other control bytes, including the bell, are consumed without drawing
 Canonical Backspace echo uses `\b \b` to erase a cell.
 
 Text is decoded as UTF-8, including characters split across writes, and the grid and
-scrollback retain Unicode codepoints. Each codepoint occupies one cell; combining
-marks and double-width characters do not receive special layout. Invalid UTF-8 draws
-U+FFFD for each malformed byte without consuming a following control or escape.
-An incomplete character waits for more bytes; a write boundary does not finish it.
-Glyph coverage depends on the configured monospace font, with no per-glyph fallback.
+scrollback retain Unicode codepoints. Invalid UTF-8 draws U+FFFD for each malformed byte
+without consuming a following control or escape. An incomplete character waits for more
+bytes; a write boundary does not finish it.
+
+Cells follow the C library's `wcwidth`, which the programs writing to the terminal count
+columns with ([text](../library/text.md#utf-8-in-the-c-library)). A wide character takes its
+cell and the next, and one that would straddle the right edge starts the next line, as in
+xterm. A character of width zero, such as a combining mark or a zero-width joiner, joins the
+character before it and is drawn with it as one shaped cluster; with nothing before it on its
+line it is dropped. Writing or erasing over either half of a wide character blanks both.
+Other characters take one cell. A character the monospace font lacks is drawn from another
+installed font, and one no font has is drawn as the font's missing-glyph box.
 
 | Sequence | Operation |
 |---|---|

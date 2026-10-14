@@ -831,6 +831,25 @@ base::Task terminalTests(Harness &test) {
   test.check(co_await screen.show(true) && test.pixels == unicode,
              "UTF-8 Terminal output matches Unicode glyph drawing and cell positions");
 
+  // Columns follow wcwidth(), as the programs writing them count (library/text.md): a wide
+  // character takes two cells, a combining mark none, and writing over half of a wide character
+  // blanks all of it. Each is checked against the same cells reached by moving the cursor.
+  auto drawn = [&](std::string_view text) -> base::Async<std::vector<uint32_t>> {
+    write("\33[H\33[2J");
+    write(text);
+    co_await screen.show(false);
+    co_return test.pixels;
+  };
+  test.check(co_await drawn("\xe6\x97\xa5"
+                            "a") == co_await drawn("\xe6\x97\xa5\33[3Ga"),
+             "a wide character takes two cells");
+  test.check(co_await drawn("e\xcc\x81x") == co_await drawn("e\xcc\x81\33[2Gx"),
+             "a combining mark takes no cell");
+  test.check(co_await drawn("e\xcc\x81") != co_await drawn("e"),
+             "a combining mark is drawn with its character");
+  test.check(co_await drawn("\xe6\x97\xa5\33[2Gb") == co_await drawn("\33[2Gb"),
+             "writing over half a wide character blanks all of it");
+
   screen.eraseDisplay(terminal::Erase::kAll);
   screen.moveTo(0, 0);
   write("HHH");

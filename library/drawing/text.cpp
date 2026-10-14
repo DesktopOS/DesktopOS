@@ -97,7 +97,8 @@ struct Text::State {
   };
   std::unordered_map<std::string, Shaped> shaped;
 
-  // A character drawn alone, in the font that has it.
+  // A character drawn alone, in the font that has it, or as this font's missing-glyph box (glyph
+  // zero) when no installed font does, so it takes a visible column rather than vanishing.
   struct Glyph {
     SkFont font;
     SkGlyphID id = 0;
@@ -196,7 +197,7 @@ int32_t Text::draw(SkCanvas &canvas, std::string_view text, int32_t pen, int32_t
 int32_t Text::draw(SkCanvas &canvas, char32_t character, int32_t pen, int32_t baseline,
                    SkColor color) {
   const auto &glyph = state_->glyph(character);
-  if (glyph.id) {
+  {
     SkPaint paint;
     paint.setColor(color);
     SkPoint at{0, 0};
