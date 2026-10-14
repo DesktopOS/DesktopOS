@@ -15,9 +15,10 @@ The decisions come first, then what each part of the system does.
   tree generates: the C library's classification, case mapping and `wcwidth`, and file-name case
   folding. HarfBuzz and CPython carry their own tables, which may be a different version; tests
   must not depend on characters whose properties changed between the two.
-- **ICU** (Chromium's fork, at the revision the pinned Skia's `DEPS` names) supplies grapheme, word
-  and line boundaries, bidirectional layout, normalization and, later, collation for sorting
-  names. Its data is filtered to what those need.
+- **ICU** (Chromium's fork, at the revision Chromium's `DEPS` names for the pinned Skia's milestone;
+  see [its port](../ports/icu/README.md)) supplies grapheme, word and line boundaries,
+  bidirectional layout, normalization and, later, collation for sorting names. Its data is filtered
+  to what those need.
 - **HarfBuzz**, at the revision Skia's `DEPS` names, shapes text with its built-in Unicode
   functions.
 - **Skia's text modules** replace the font library's own rasterization: Skia's FreeType typeface,

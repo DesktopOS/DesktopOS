@@ -1,10 +1,10 @@
 # ICU's common library (libicuuc): character properties, break iteration, bidirectional layout and
-# normalization, which Skia's SkUnicode reads. Chromium's ICU fork, at the revision the pinned Skia's
-# DEPS names, with its sources read from sources.gni. The data is Chromium's prebuilt
-# flutter_desktop/icudtl.dat, installed as /Desktop/Data/ICU/icudt<version>l.dat and mapped by ICU
-# itself. See README.md and library/text.md.
+# normalization, which Skia's SkUnicode reads. Chromium's ICU fork, at the revision Chromium's DEPS
+# names for the pinned Skia's milestone, with its sources read from sources.gni. The data is
+# Chromium's prebuilt flutter_desktop/icudtl.dat, installed as /Desktop/Data/ICU/icudt<version>l.dat
+# and mapped by ICU itself. See README.md and library/text.md.
 icu_root = src_root / 'external' / 'icu'
-icu_version = '74'
+icu_version = '78'
 
 # The data package's name carries the major version, so a submodule update that moves it must move
 # icu_version too.

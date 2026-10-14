@@ -65,7 +65,7 @@ From <https://github.com/googlefonts/noto-emoji> at commit
 `1ffdd21391dd1f25c081fa93a9dea0c7c029442b`, taken from `2D/fonts/`. The COLRv1 form: glyphs are
 vector paint graphs that Skia draws through FreeType at any size, a fraction of the size of the
 bitmap form. Its family is `Noto Color Emoji`. It covers Emoji 18, which is newer than the Unicode
-15.1 the C library's tables come from (library/text.md), so the newest emoji draw but `wcwidth`
+17.0 the C library's tables come from (library/text.md), so the newest emoji draw but `wcwidth`
 calls them unassigned.
 
     b8e25ea68db82f9e4d0aee921f4420be2be39887bd5c893a2ad98710531f9d0c  Noto-COLRv1.ttf
