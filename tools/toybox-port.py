@@ -308,7 +308,10 @@ def main() -> None:
     parser.add_argument("--sources", action="store_true")
     parser.add_argument("--commands", action="store_true")
     parser.add_argument("outputs", nargs="*", type=pathlib.Path)
-    arguments = parser.parse_args()
+
+    # Intermixed, since meson passes the outputs after --host-cc, which parse_args() would reject
+    # once the first two positionals have been matched.
+    arguments = parser.parse_intermixed_args()
 
     # kconfig and the preprocessor passes run in their own working directory, so every path passed to them must be
     # absolute.

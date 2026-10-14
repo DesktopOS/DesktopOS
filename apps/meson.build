@@ -482,6 +482,11 @@ endif
 # computed at configure time, as external/meson.build uses tools/mlibc-sources.py, rather than
 # copied here. The same script generates the headers below from the same miniconfig, so they cannot
 # disagree.
+#
+# Read here so that changing the configuration, or the script, reconfigures: meson does not track
+# what a run_command reads.
+fs.read(toybox_port_root / 'miniconfig')
+fs.read(src_root / 'tools' / 'toybox-port.py')
 toybox_sources_result = run_command(
   toybox_port_tool,
   toybox_source_root,
@@ -549,8 +554,11 @@ program_schemas += {
   'toybox': ['service_registry', 'vfs', 'filesystem', 'terminal', 'logger'],
 }
 
+# The generated headers relative to the build directory, where compilers run, rather than absolute:
+# the depfile then names them as the generator's outputs are named. Absolute, ninja sees two files,
+# and the first build after a miniconfig change regenerates newtoys.h without recompiling main.c.
 toybox_include_flags = [
-  '-I' + meson.current_build_dir(),
+  '-I' + fs.relative_to(meson.current_build_dir(), meson.global_build_root()),
   '-I' + toybox_port_root / 'include',
   '-I' + toybox_source_root,
 ]
