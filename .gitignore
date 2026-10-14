@@ -24,3 +24,6 @@ __pycache__/
 
 # Virtualenv holding PyYAML for llvm-libc's hdrgen
 /.venv/
+
+# The compiler, linker and binary tools, built from external/llvm-project by tools/toolchain.py
+/build-toolchain/

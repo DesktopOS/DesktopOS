@@ -629,7 +629,7 @@ def write_cross_file(path: pathlib.Path, root: pathlib.Path, root_build: pathlib
         "-nostdlib",
         "-Wl,-shared",
         "-Wl,-Bdynamic",
-        "--ld-path=/opt/homebrew/bin/ld.lld",
+        "--ld-path=" + str(root / "build-toolchain/install/bin/ld.lld"),
         "-Wl,-z,max-page-size=0x1000",
         "-Wl,-z,defs",
         "-Wl,--allow-shlib-undefined",

@@ -67,11 +67,16 @@ DELIBERATE = re.compile(r"Child\([^)]*\)")
 
 
 def symbolizer() -> str | None:
+    # The copy beside the compiler the images were built with reads its debug data best.
+    built = os.path.join(ROOT, "build-toolchain", "install", "bin", "llvm-symbolizer")
+    if os.path.exists(built):
+        return built
+
     found = shutil.which("llvm-symbolizer")
     if found:
         return found
 
-    # Not on the PATH in a default install, and the copy beside the compiler matches the compiler's output.
+    # Not on the PATH in a default install.
     for guess in ("/opt/homebrew/opt/llvm/bin/llvm-symbolizer", "/usr/local/opt/llvm/bin/llvm-symbolizer"):
         if os.path.exists(guess):
             return guess

@@ -517,11 +517,11 @@ toybox_generated = custom_target(
     toybox_port_tool,
     toybox_source_root,
     toybox_port_root,
-    # One compiler for both halves. This toolchain is a Homebrew clang targeting bare ELF through
-    # -target, so the same driver builds upstream's two host helpers and runs the preprocessor pass
-    # that expands newtoys.h. That pass includes only lib/toyflags.h, a list of bit definitions.
+    # The build machine's compiler, which builds upstream's two host helpers and also runs the
+    # preprocessor pass that expands newtoys.h. That pass includes only lib/toyflags.h, a list of bit
+    # definitions, so the target's compiler is not needed for it.
     '--host-cc',
-    meson.get_compiler('c').cmd_array()[0],
+    meson.get_compiler('c', native: true).cmd_array()[0],
     '@OUTPUT@',
   ],
 )

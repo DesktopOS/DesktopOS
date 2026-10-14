@@ -55,11 +55,12 @@ C_SOURCES = (".c", ".cc", ".cpp")
 # name rather than filtered through VENDORED.
 MESON_NAMES = ("meson.build", "meson.options")
 
-# Homebrew LLVM first: the tree is built with clang and these must be the same
-# generation as the compiler, or clang-tidy will reject flags in
-# compile_commands.json. Apple's clang-format is a fallback for a machine
-# without Homebrew LLVM.
+# The tree's own toolchain first (tools/toolchain.py), so formatting does not
+# depend on which LLVM the host has. It has clang-format but not clang-tidy, which
+# comes from Homebrew LLVM and must be close enough to the compiler to accept the
+# flags in compile_commands.json. Apple's clang-format is a last resort.
 CLANG_SEARCH_DIRS = (
+    os.path.join(ROOT, "build-toolchain", "install", "bin"),
     "/opt/homebrew/opt/llvm/bin",
     "/usr/local/opt/llvm/bin",
     "/Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin",

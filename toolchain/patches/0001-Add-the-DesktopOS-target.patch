@@ -1,0 +1,443 @@
+From 2dca99d97bfa92a64587b93b3498d919ca55b4ee Mon Sep 17 00:00:00 2001
+From: Andrew Harper <andrew@harper.fm>
+Date: Wed, 14 Oct 2026 14:22:10 -0400
+Subject: [PATCH] Add the DesktopOS target
+
+Teach LLVM the desktopos OS name (x86_64-unknown-desktopos,
+aarch64-unknown-desktopos), give clang its predefined macros
+(__desktopos__ and the unix family), and add a driver that compiles
+against a sysroot's include/ and include/c++/v1 and links programs
+and shared libraries the way the system's own are linked.
+---
+ clang/lib/Basic/Targets.cpp                   |   6 +
+ clang/lib/Basic/Targets/OSTargets.h           |  18 ++
+ clang/lib/Driver/CMakeLists.txt               |   1 +
+ clang/lib/Driver/Driver.cpp                   |   4 +
+ clang/lib/Driver/ToolChains/DesktopOS.cpp     | 176 ++++++++++++++++++
+ clang/lib/Driver/ToolChains/DesktopOS.h       |  94 ++++++++++
+ clang/lib/Lex/InitHeaderSearch.cpp            |   1 +
+ llvm/include/llvm/TargetParser/Triple.h       |   5 +-
+ llvm/include/llvm/TargetParser/TripleName.def |   1 +
+ 9 files changed, 305 insertions(+), 1 deletion(-)
+ create mode 100644 clang/lib/Driver/ToolChains/DesktopOS.cpp
+ create mode 100644 clang/lib/Driver/ToolChains/DesktopOS.h
+
+diff --git a/clang/lib/Basic/Targets.cpp b/clang/lib/Basic/Targets.cpp
+index 8c01cfca8ccb..1a69fa38f146 100644
+--- a/clang/lib/Basic/Targets.cpp
++++ b/clang/lib/Basic/Targets.cpp
+@@ -170,6 +170,9 @@ std::unique_ptr<TargetInfo> AllocateTarget(const llvm::Triple &Triple,
+     case llvm::Triple::Managarm:
+       return std::make_unique<ManagarmTargetInfo<AArch64leTargetInfo>>(Triple,
+                                                                        Opts);
++    case llvm::Triple::DesktopOS:
++      return std::make_unique<DesktopOSTargetInfo<AArch64leTargetInfo>>(Triple,
++                                                                        Opts);
+     case llvm::Triple::NetBSD:
+       return std::make_unique<NetBSDTargetInfo<AArch64leTargetInfo>>(Triple,
+                                                                      Opts);
+@@ -690,6 +693,9 @@ std::unique_ptr<TargetInfo> AllocateTarget(const llvm::Triple &Triple,
+     case llvm::Triple::Managarm:
+       return std::make_unique<ManagarmTargetInfo<X86_64TargetInfo>>(Triple,
+                                                                     Opts);
++    case llvm::Triple::DesktopOS:
++      return std::make_unique<DesktopOSTargetInfo<X86_64TargetInfo>>(Triple,
++                                                                     Opts);
+     case llvm::Triple::Serenity:
+       return std::make_unique<SerenityTargetInfo<X86_64TargetInfo>>(Triple,
+                                                                     Opts);
+diff --git a/clang/lib/Basic/Targets/OSTargets.h b/clang/lib/Basic/Targets/OSTargets.h
+index 7c4666606d89..8264fca70879 100644
+--- a/clang/lib/Basic/Targets/OSTargets.h
++++ b/clang/lib/Basic/Targets/OSTargets.h
+@@ -423,6 +423,24 @@ public:
+   }
+ };
+ 
++// DesktopOS Target
++template <typename Target>
++class LLVM_LIBRARY_VISIBILITY DesktopOSTargetInfo
++    : public OSTargetInfo<Target> {
++protected:
++  void getOSDefines(const LangOptions &Opts, const llvm::Triple &Triple,
++                    MacroBuilder &Builder) const override {
++    Builder.defineMacro("__desktopos__");
++    DefineStd(Builder, "unix", Opts);
++    if (Opts.POSIXThreads)
++      Builder.defineMacro("_REENTRANT");
++  }
++
++public:
++  DesktopOSTargetInfo(const llvm::Triple &Triple, const TargetOptions &Opts)
++      : OSTargetInfo<Target>(Triple, Opts) {}
++};
++
+ // Managarm Target
+ template <typename Target>
+ class LLVM_LIBRARY_VISIBILITY ManagarmTargetInfo : public OSTargetInfo<Target> {
+diff --git a/clang/lib/Driver/CMakeLists.txt b/clang/lib/Driver/CMakeLists.txt
+index 506536cdc04f..c54e08405bab 100644
+--- a/clang/lib/Driver/CMakeLists.txt
++++ b/clang/lib/Driver/CMakeLists.txt
+@@ -60,6 +60,7 @@ add_clang_library(clangDriver
+   ToolChains/CrossWindows.cpp
+   ToolChains/CSKYToolChain.cpp
+   ToolChains/Cuda.cpp
++  ToolChains/DesktopOS.cpp
+   ToolChains/Cygwin.cpp
+   ToolChains/Darwin.cpp
+   ToolChains/DragonFly.cpp
+diff --git a/clang/lib/Driver/Driver.cpp b/clang/lib/Driver/Driver.cpp
+index e606cdc4c1cf..dbdf552029af 100644
+--- a/clang/lib/Driver/Driver.cpp
++++ b/clang/lib/Driver/Driver.cpp
+@@ -17,6 +17,7 @@
+ #include "ToolChains/CrossWindows.h"
+ #include "ToolChains/Cuda.h"
+ #include "ToolChains/Cygwin.h"
++#include "ToolChains/DesktopOS.h"
+ #include "ToolChains/Darwin.h"
+ #include "ToolChains/DragonFly.h"
+ #include "ToolChains/FreeBSD.h"
+@@ -7164,6 +7165,9 @@ const ToolChain &Driver::getToolChain(const ArgList &Args,
+     case llvm::Triple::Managarm:
+       TC = std::make_unique<toolchains::Managarm>(*this, Target, Args);
+       break;
++    case llvm::Triple::DesktopOS:
++      TC = std::make_unique<toolchains::DesktopOS>(*this, Target, Args);
++      break;
+     case llvm::Triple::Serenity:
+       TC = std::make_unique<toolchains::Serenity>(*this, Target, Args);
+       break;
+diff --git a/clang/lib/Driver/ToolChains/DesktopOS.cpp b/clang/lib/Driver/ToolChains/DesktopOS.cpp
+new file mode 100644
+index 000000000000..3c267dae6636
+--- /dev/null
++++ b/clang/lib/Driver/ToolChains/DesktopOS.cpp
+@@ -0,0 +1,176 @@
++//===--- DesktopOS.cpp - DesktopOS ToolChain Implementation -----*- C++ -*-===//
++//
++// Part of the LLVM Project, under the Apache License v2.0 with LLVM Exceptions.
++// See https://llvm.org/LICENSE.txt for license information.
++// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
++//
++//===----------------------------------------------------------------------===//
++
++#include "DesktopOS.h"
++#include "clang/Driver/CommonArgs.h"
++#include "clang/Driver/Compilation.h"
++#include "clang/Driver/Driver.h"
++#include "clang/Driver/DriverDiagnostic.h"
++#include "clang/Options/Options.h"
++#include "llvm/Option/ArgList.h"
++
++using namespace clang::driver;
++using namespace clang::driver::toolchains;
++using namespace clang;
++using namespace llvm::opt;
++
++// Where programs are linked unless they are position independent: well above
++// zero, so a null dereference faults, and the base the system's own programs
++// use. Given as the image base, so the headers are placed by it too.
++static constexpr const char *ProgramImageBase = "0x400000";
++
++void tools::desktopos::Linker::ConstructJob(Compilation &C,
++                                            const JobAction &JA,
++                                            const InputInfo &Output,
++                                            const InputInfoList &Inputs,
++                                            const ArgList &Args,
++                                            const char *LinkingOutput) const {
++  const auto &TC = static_cast<const toolchains::DesktopOS &>(getToolChain());
++  const Driver &D = TC.getDriver();
++  const llvm::Triple &Triple = TC.getTriple();
++  ArgStringList CmdArgs;
++
++  // There is no static C library: every program links libbase.so.
++  if (Arg *A = Args.getLastArg(options::OPT_static, options::OPT_static_pie))
++    D.Diag(diag::err_drv_unsupported_opt_for_target)
++        << A->getAsString(Args) << Triple.str();
++
++  const bool IsShared = Args.hasArg(options::OPT_shared);
++  const bool IsRelocatable = Args.hasArg(options::OPT_r);
++
++  if (!D.SysRoot.empty())
++    CmdArgs.push_back(Args.MakeArgString("--sysroot=" + D.SysRoot));
++
++  CmdArgs.push_back("-m");
++  CmdArgs.push_back(getLDMOption(Triple, Args));
++
++  // Pages are 4 KiB on both architectures, which AArch64's default would not
++  // assume.
++  CmdArgs.push_back("-z");
++  CmdArgs.push_back("max-page-size=0x1000");
++
++  if (IsShared) {
++    CmdArgs.push_back("-shared");
++  } else if (!IsRelocatable) {
++    Arg *A = Args.getLastArg(options::OPT_pie, options::OPT_no_pie,
++                             options::OPT_nopie);
++    bool IsPIE =
++        A ? A->getOption().matches(options::OPT_pie) : TC.isPIEDefault(Args);
++    if (IsPIE) {
++      CmdArgs.push_back("-pie");
++    } else {
++      CmdArgs.push_back(
++          Args.MakeArgString(llvm::Twine("--image-base=") + ProgramImageBase));
++    }
++    if (Args.hasArg(options::OPT_rdynamic))
++      CmdArgs.push_back("--export-dynamic");
++  }
++
++  if (!IsRelocatable)
++    CmdArgs.push_back("--eh-frame-hdr");
++
++  if (Output.isFilename()) {
++    CmdArgs.push_back("-o");
++    CmdArgs.push_back(Output.getFilename());
++  }
++
++  Args.addAllArgs(CmdArgs, {options::OPT_L, options::OPT_u});
++  TC.AddFilePathLibArgs(Args, CmdArgs);
++
++  if (auto LTO = TC.getLTOMode(Args); LTO != LTOK_None)
++    addLTOOptions(TC, Args, CmdArgs, Output, Inputs, LTO == LTOK_Thin);
++
++  Args.addAllArgs(CmdArgs, {options::OPT_T_Group, options::OPT_s,
++                            options::OPT_t, options::OPT_r});
++
++  addLinkerCompressDebugSectionsOption(TC, Args, CmdArgs);
++
++  AddLinkerInputs(TC, Inputs, Args, CmdArgs, JA);
++
++  const bool NoStdLib = Args.hasArg(options::OPT_nostdlib) || IsRelocatable;
++  const bool NoDefaultLibs = NoStdLib || Args.hasArg(options::OPT_nodefaultlibs);
++  const bool NoStartFiles = NoStdLib || Args.hasArg(options::OPT_nostartfiles);
++
++  // A program's startup (_start, and what a dynamic linker would do inside
++  // the process elsewhere) is an archive the image links, as crt1.o is
++  // elsewhere. -u pulls it in from wherever the archive falls in the line.
++  if (!IsShared && !IsRelocatable && !NoStartFiles) {
++    CmdArgs.push_back("-u");
++    CmdArgs.push_back("_start");
++    CmdArgs.push_back("-lbase-dynamic");
++  }
++
++  if (!NoDefaultLibs) {
++    // A library records only the ones it uses; a program records them all,
++    // since its startup reaches each of them.
++    if (IsShared)
++      CmdArgs.push_back("--as-needed");
++    CmdArgs.push_back("-lbase-cpp");
++    if (!Args.hasArg(options::OPT_nostdlibxx))
++      TC.AddCXXStdlibLibArgs(Args, CmdArgs);
++    if (!Args.hasArg(options::OPT_nolibc))
++      CmdArgs.push_back("-lbase");
++    if (IsShared)
++      CmdArgs.push_back("--no-as-needed");
++    if (TC.GetRuntimeLibType(Args) == ToolChain::RLT_CompilerRT)
++      CmdArgs.push_back("-lclang_rt.builtins");
++  }
++
++  // Silence warnings when linking C code with a C++ '-stdlib' argument.
++  Args.ClaimAllArgs(options::OPT_stdlib_EQ);
++
++  const char *Exec = Args.MakeArgString(TC.GetLinkerPath());
++  C.addCommand(std::make_unique<Command>(JA, *this,
++                                         ResponseFileSupport::AtFileCurCP(),
++                                         Exec, CmdArgs, Inputs, Output));
++}
++
++DesktopOS::DesktopOS(const Driver &D, const llvm::Triple &Triple,
++                     const ArgList &Args)
++    : Generic_ELF(D, Triple, Args) {
++  getFilePaths().push_back(concat(getDriver().SysRoot, "/lib"));
++}
++
++Tool *DesktopOS::buildLinker() const {
++  return new tools::desktopos::Linker(*this);
++}
++
++void DesktopOS::AddClangSystemIncludeArgs(const ArgList &DriverArgs,
++                                          ArgStringList &CC1Args) const {
++  const Driver &D = getDriver();
++
++  if (DriverArgs.hasArg(options::OPT_nostdinc))
++    return;
++
++  if (!DriverArgs.hasArg(options::OPT_nobuiltininc))
++    addSystemInclude(DriverArgs, CC1Args, concat(D.ResourceDir, "/include"));
++
++  if (DriverArgs.hasArg(options::OPT_nostdlibinc))
++    return;
++
++  addSystemInclude(DriverArgs, CC1Args, concat(D.SysRoot, "/include"));
++}
++
++void DesktopOS::addLibCxxIncludePaths(const ArgList &DriverArgs,
++                                      ArgStringList &CC1Args) const {
++  addSystemInclude(DriverArgs, CC1Args,
++                   concat(getDriver().SysRoot, "/include/c++/v1"));
++}
++
++void DesktopOS::AddCXXStdlibLibArgs(const ArgList &Args,
++                                    ArgStringList &CmdArgs) const {
++  switch (GetCXXStdlibType(Args)) {
++  case ToolChain::CST_Libcxx:
++    CmdArgs.push_back("-lc++");
++    break;
++  case ToolChain::CST_Libstdcxx:
++    getDriver().Diag(diag::err_drv_unsupported_opt_for_target)
++        << "-stdlib=libstdc++" << getTriple().str();
++    break;
++  }
++}
+diff --git a/clang/lib/Driver/ToolChains/DesktopOS.h b/clang/lib/Driver/ToolChains/DesktopOS.h
+new file mode 100644
+index 000000000000..d462f6bd49fa
+--- /dev/null
++++ b/clang/lib/Driver/ToolChains/DesktopOS.h
+@@ -0,0 +1,94 @@
++//===--- DesktopOS.h - DesktopOS ToolChain Implementation -------*- C++ -*-===//
++//
++// Part of the LLVM Project, under the Apache License v2.0 with LLVM Exceptions.
++// See https://llvm.org/LICENSE.txt for license information.
++// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
++//
++//===----------------------------------------------------------------------===//
++
++#ifndef LLVM_CLANG_LIB_DRIVER_TOOLCHAINS_DESKTOPOS_H
++#define LLVM_CLANG_LIB_DRIVER_TOOLCHAINS_DESKTOPOS_H
++
++#include "Gnu.h"
++#include "clang/Driver/Tool.h"
++#include "clang/Driver/ToolChain.h"
++
++namespace clang {
++namespace driver {
++namespace tools {
++namespace desktopos {
++
++class LLVM_LIBRARY_VISIBILITY Linker final : public Tool {
++public:
++  Linker(const ToolChain &TC) : Tool("desktopos::Linker", "ld.lld", TC) {}
++
++  bool hasIntegratedCPP() const override { return false; }
++  bool isLinkJob() const override { return true; }
++
++  void ConstructJob(Compilation &C, const JobAction &JA,
++                    const InputInfo &Output, const InputInfoList &Inputs,
++                    const llvm::opt::ArgList &TCArgs,
++                    const char *LinkingOutput) const override;
++};
++
++} // end namespace desktopos
++} // end namespace tools
++
++namespace toolchains {
++
++// A sysroot holds the C library and system headers in include/, libc++'s in
++// include/c++/v1, and the libraries in lib/. The C library is libbase, the
++// C++ runtime (libc++abi and libunwind) is inside it, and libbase-cpp holds
++// the parts of the C runtime written in C++, so every program links all
++// three. Programs have no interpreter: the system's loader maps them and
++// their libraries and binds every relocation before they run.
++class LLVM_LIBRARY_VISIBILITY DesktopOS final : public Generic_ELF {
++public:
++  DesktopOS(const Driver &D, const llvm::Triple &Triple,
++            const llvm::opt::ArgList &Args);
++
++  void
++  AddClangSystemIncludeArgs(const llvm::opt::ArgList &DriverArgs,
++                            llvm::opt::ArgStringList &CC1Args) const override;
++  void
++  addLibCxxIncludePaths(const llvm::opt::ArgList &DriverArgs,
++                        llvm::opt::ArgStringList &CC1Args) const override;
++  void AddCXXStdlibLibArgs(const llvm::opt::ArgList &Args,
++                           llvm::opt::ArgStringList &CmdArgs) const override;
++
++  RuntimeLibType GetDefaultRuntimeLibType() const override {
++    return ToolChain::RLT_CompilerRT;
++  }
++  CXXStdlibType GetDefaultCXXStdlibType() const override {
++    return ToolChain::CST_Libcxx;
++  }
++  UnwindLibType GetDefaultUnwindLibType() const override {
++    return ToolChain::UNW_None;
++  }
++
++  const char *getDefaultLinker() const override { return "ld.lld"; }
++  std::string getDynamicLinker(const llvm::opt::ArgList &) const override {
++    return "";
++  }
++
++  bool HasNativeLLVMSupport() const override { return true; }
++  bool isPICDefault() const override { return false; }
++  bool isPIEDefault(const llvm::opt::ArgList &) const override {
++    return false;
++  }
++  bool isPICDefaultForced() const override { return false; }
++
++  UnwindTableLevel
++  getDefaultUnwindTableLevel(const llvm::opt::ArgList &Args) const override {
++    return UnwindTableLevel::Asynchronous;
++  }
++
++protected:
++  Tool *buildLinker() const override;
++};
++
++} // end namespace toolchains
++} // end namespace driver
++} // end namespace clang
++
++#endif // LLVM_CLANG_LIB_DRIVER_TOOLCHAINS_DESKTOPOS_H
+diff --git a/clang/lib/Lex/InitHeaderSearch.cpp b/clang/lib/Lex/InitHeaderSearch.cpp
+index e894086b66e7..b1a953b91fe1 100644
+--- a/clang/lib/Lex/InitHeaderSearch.cpp
++++ b/clang/lib/Lex/InitHeaderSearch.cpp
+@@ -212,6 +212,7 @@ bool InitHeaderSearch::ShouldAddDefaultIncludePaths(
+     const llvm::Triple &triple) {
+   switch (triple.getOS()) {
+   case llvm::Triple::AIX:
++  case llvm::Triple::DesktopOS:
+   case llvm::Triple::DragonFly:
+   case llvm::Triple::ELFIAMCU:
+   case llvm::Triple::Emscripten:
+diff --git a/llvm/include/llvm/TargetParser/Triple.h b/llvm/include/llvm/TargetParser/Triple.h
+index d819c4975b13..136ce99e1258 100644
+--- a/llvm/include/llvm/TargetParser/Triple.h
++++ b/llvm/include/llvm/TargetParser/Triple.h
+@@ -347,7 +347,8 @@ public:
+     Firmware,
+     QURT,
+     H2,
+-    LastOSType = H2
++    DesktopOS,
++    LastOSType = DesktopOS
+   };
+   enum EnvironmentType {
+     UnknownEnvironment,
+@@ -949,6 +950,8 @@ public:
+ 
+   bool isOSManagarm() const { return getOS() == Triple::Managarm; }
+ 
++  bool isOSDesktopOS() const { return getOS() == Triple::DesktopOS; }
++
+   bool isOSFirmware() const { return getOS() == Triple::Firmware; }
+ 
+   bool isShaderStageEnvironment() const {
+diff --git a/llvm/include/llvm/TargetParser/TripleName.def b/llvm/include/llvm/TargetParser/TripleName.def
+index bbc03b318801..cc853dff31fd 100644
+--- a/llvm/include/llvm/TargetParser/TripleName.def
++++ b/llvm/include/llvm/TargetParser/TripleName.def
+@@ -81,6 +81,7 @@ TRIPLE_OS(ChipStar, "chipstar")
+ TRIPLE_OS(Firmware, "firmware")
+ TRIPLE_OS(QURT, "qurt")
+ TRIPLE_OS(H2, "h2")
++TRIPLE_OS(DesktopOS, "desktopos")
+ 
+ #undef TRIPLE_OS
+ #undef TRIPLE_OS_ALIAS
+-- 
+2.56.0
+

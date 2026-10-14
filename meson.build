@@ -72,67 +72,37 @@ message('Building for ' + arch + ', machine ' + machine)
 
 extra_bin_dirs = ['/opt/homebrew/bin', '/usr/local/bin', '/usr/bin']
 
-cross_tool_prefix = arch + '-elf-'
-binutils_formula = cross_tool_prefix + 'binutils'
+# The compiler, linker and binary tools are built from external/llvm-project by tools/toolchain.py, so they and the
+# runtimes built below are one LLVM revision, and ThinLTO's bitcode never crosses a version. The cross file names the
+# compiler and archiver from the same directory. See toolchain/README.md.
+toolchain_bin = meson.project_source_root() / 'build-toolchain' / 'install' / 'bin'
 
-cross_tool_help = {
-  'objcopy': binutils_formula,
-  'nm': binutils_formula,
-  'readelf': binutils_formula,
-}
-
-cross_tools = {}
-foreach tool, formula : cross_tool_help
-  prog_name = cross_tool_prefix + tool
-  prog = find_program(prog_name, dirs: extra_bin_dirs, required: false)
-  if not prog.found()
-    error(
-      'Required cross tool "' + prog_name + '" was not found on PATH.\n' + 'Install it with:  brew install ' + formula,
-    )
-  endif
-  cross_tools += {tool: prog}
-endforeach
-
-cross_tools += {'ld': find_program('ld.lld', dirs: extra_bin_dirs, required: false)}
-if not cross_tools['ld'].found()
-  error(
-    'Required cross tool "ld.lld" was not found on PATH.\n' + 'Install it with:  brew install lld',
-  )
-endif
-
-# The same lld under its PE driver, which links the EFI boot loader. It is found beside ld.lld since
-# it is the same program, so a tree that can link the kernel can link the loader.
-if arch == 'x86_64'
-  lld_link = find_program('lld-link', dirs: extra_bin_dirs, required: false)
-  if not lld_link.found()
-    error(
-      'Required cross tool "lld-link" was not found on PATH.\n' + 'Install it with:  brew install lld',
-    )
-  endif
-endif
-
-# The compiler, archiver, linker and external/llvm-project are separate installs, and -flto=thin
-# makes the first three parts of one code generator. Checking that they are one LLVM here gives a
-# clear error, rather than a link failing in the bitcode verifier on a translation unit that
-# compiled cleanly. See the script.
-#
-# find_program('ar') resolves to the cross file's entry, so the check examines the llvm-ar that
-# actually writes the static libraries rather than whatever PATH finds.
+# Checked before anything is looked up, so a missing or stale toolchain is one error naming the command that builds it.
+# find_program('ar') resolves to the cross file's entry, so what is checked is what writes the static libraries.
 toolchain_check = run_command(
   find_program(meson.project_source_root() / 'tools' / 'check-toolchain.py'),
-  '--compiler',
+  '--toolchain-bin',
+  toolchain_bin,
   meson.get_compiler('c').cmd_array()[0],
-  '--archiver',
+  meson.get_compiler('cpp').cmd_array()[0],
   find_program('ar').full_path(),
-  '--linker',
-  cross_tools['ld'].full_path(),
-  '--llvm-project',
-  meson.project_source_root() / 'external' / 'llvm-project',
   check: false,
 )
 if toolchain_check.returncode() != 0
   error('\n' + toolchain_check.stderr().strip())
 endif
+
+# ld.lld links every image directly (see tools/link-and-split.py), and objcopy splits each one's debug data out.
+cross_tools = {
+  'ld': find_program(toolchain_bin / 'ld.lld'),
+  'objcopy': find_program(toolchain_bin / 'llvm-objcopy'),
+}
+
+# The same lld under its PE driver, which links the EFI boot loader.
+if arch == 'x86_64'
+  lld_link = find_program(toolchain_bin / 'lld-link')
+endif
+
 message('Toolchain: ' + toolchain_check.stdout().strip())
 
 asmoffsets_tool = find_program(meson.project_source_root() / 'tools' / 'asmoffsets.py')
