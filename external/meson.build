@@ -1496,8 +1496,8 @@ capnp_warning_flags = [
 #############################################################
 #   FreeType
 #
-#   The rasterizer beneath library/font: a face is opened over the bytes of a
-#   .ttf or .otf, glyphs are hinted and drawn, and the result is 8-bit coverage.
+#   The rasterizer beneath Skia's FreeType typeface (ports/skia/README.md#text):
+#   a face is opened over a mapped .ttf or .otf, and glyphs are hinted and drawn.
 #
 #   Configured by two files in ports/freetype, without patches:
 #
@@ -1512,7 +1512,7 @@ capnp_warning_flags = [
 #   Both are applied through upstream's -D hooks, so the submodule is compiled
 #   unmodified.
 #
-#   Source lists only. Build flags are assembled in library/font/meson.build,
+#   Source lists only. Build flags are assembled in the top-level meson.build,
 #   since user_include is not yet defined here.
 #############################################################
 

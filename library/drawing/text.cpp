@@ -1,68 +1,219 @@
-#include "include/core/SkImage.h"
-#include "include/core/SkPixmap.h"
-#include <drawing/skia.h>
-#include <text/utf8.h>
+/**********************************************************
+ *   Desktop Operating System
+ *   Copyright (C) Andrew Harper
+ *
+ *   Text
+ *   Desktop Drawing Library
+ **********************************************************/
+#include "include/core/SkFontMetrics.h"
+#include "include/core/SkFontStyle.h"
+#include "include/core/SkPaint.h"
+#include "include/core/SkTextBlob.h"
+#include "include/core/SkTypeface.h"
+#include "modules/skshaper/include/SkShaper.h"
+#include "modules/skshaper/include/SkShaper_harfbuzz.h"
+#include "modules/skunicode/include/SkUnicode_icu.h"
+#include <base/layers.h>
+#include <cmath>
+#include <drawing/text.h>
+#include <skia/fonts.h>
+#include <string>
 #include <unordered_map>
+#include <vector>
+#ifdef ICU_DATA_DIRECTORY
+#include <unicode/putil.h>
+#endif
 
+// Builds on the host as well as the target: the host build defines FONT_DIRECTORY, the tree's
+// fonts, in place of the installed ones, and ICU_DATA_DIRECTORY, where the build keeps ICU's data.
 namespace desktop::drawing {
-struct Text::State {
-  struct Mask {
-    sk_sp<SkImage> image;
-    int32_t left = 0;
-    int32_t top = 0;
-    uint32_t advance = 0;
-  };
-  font::Face &face;
-  std::unordered_map<char32_t, Mask> masks;
-  bool failed = false;
-};
-Text::Text(font::Face &face) : state_(std::make_unique<State>(State{face, {}, false})) {}
-Text::~Text() = default;
-int32_t Text::measure(std::string_view text) const {
-  int32_t width = 0;
-  for (size_t offset = 0; offset < text.size();) {
-    if (auto glyph = state_->face.glyph(desktop::text::next(text, offset))) {
-      width += glyph->advance;
-    }
-  }
-  return width;
-}
-const font::Metrics &Text::metrics() const { return state_->face.metrics(); }
-bool Text::valid() const { return !state_->failed; }
+namespace {
 
-int32_t Text::draw(SkCanvas &canvas, char32_t codepoint, int32_t pen, int32_t baseline,
-                   SkColor color) {
-  auto found = state_->masks.find(codepoint);
-  if (found == state_->masks.end()) {
-    const auto *glyph = state_->face.glyph(codepoint);
-    if (!glyph) {
-      return pen;
+// Text measured or drawn this many times over is kept shaped; a larger set is dropped and shaped
+// again, which costs time rather than memory without bound.
+constexpr size_t kShapedLimit = 512;
+
+int32_t whole(float value) { return static_cast<int32_t>(std::lround(value)); }
+
+// Shapes into a blob positioned on a baseline at zero, and adds up the advance. One line: the
+// width given the shaper is unbounded, so it never wraps.
+class Builder : public SkShaper::RunHandler {
+public:
+  float advance = 0;
+
+  sk_sp<SkTextBlob> blob() { return builder_.make(); }
+
+  void beginLine() override {}
+  void runInfo(const RunInfo &) override {}
+  void commitRunInfo() override {}
+  Buffer runBuffer(const RunInfo &info) override {
+    const auto &run = builder_.allocRunPos(info.fFont, static_cast<int>(info.glyphCount));
+    return {run.glyphs, run.points(), nullptr, nullptr, {advance, 0}};
+  }
+  void commitRunBuffer(const RunInfo &info) override { advance += info.fAdvance.fX; }
+  void commitLine() override {}
+
+private:
+  SkTextBlobBuilder builder_;
+};
+
+// Shaping one line still asks ICU for line breaks, which need its data. An installed library finds
+// that itself; the build machine's is told where the build keeps it.
+sk_sp<SkUnicode> unicode() {
+  static auto made = [] {
+#ifdef ICU_DATA_DIRECTORY
+    u_setDataDirectory(ICU_DATA_DIRECTORY);
+#endif
+    return SkUnicodes::ICU::Make();
+  }();
+  return made;
+}
+
+} // namespace
+
+sk_sp<SkFontMgr> installedFonts() {
+  static auto fonts = [] {
+    std::vector<std::string> directories;
+#ifdef FONT_DIRECTORY
+    directories.emplace_back(FONT_DIRECTORY);
+#else
+    for (const auto &root : base::kLayers) {
+      directories.emplace_back(std::string(root.path) + "/Fonts");
     }
-    State::Mask kept{{}, glyph->left, glyph->top, glyph->advance};
-    if (glyph->width && glyph->height) {
-      SkPixmap mask(SkImageInfo::MakeA8(glyph->width, glyph->height), glyph->coverage,
-                    glyph->width);
-      kept.image = SkImages::RasterFromPixmapCopy(mask);
-      if (!kept.image) {
-        state_->failed = true;
-        return pen;
+#endif
+    return skia::makeFontManager(directories);
+  }();
+  return fonts;
+}
+
+struct Text::State {
+  SkFont font;
+  Metrics metrics;
+  std::unique_ptr<SkShaper> shaper;
+
+  struct Shaped {
+    sk_sp<SkTextBlob> blob;
+    int32_t advance = 0;
+  };
+  std::unordered_map<std::string, Shaped> shaped;
+
+  // A character drawn alone, in the font that has it.
+  struct Glyph {
+    SkFont font;
+    SkGlyphID id = 0;
+    int32_t advance = 0;
+  };
+  std::unordered_map<char32_t, Glyph> glyphs;
+
+  const Shaped &shape(std::string_view text) {
+    auto found = shaped.find(std::string(text));
+    if (found != shaped.end()) {
+      return found->second;
+    }
+    if (shaped.size() >= kShapedLimit) {
+      shaped.clear();
+    }
+    Builder builder;
+    if (shaper && !text.empty()) {
+      shaper->shape(text.data(), text.size(), font, true, 1e9f, &builder);
+    }
+    Shaped made{builder.blob(), whole(builder.advance)};
+    return shaped.emplace(std::string(text), std::move(made)).first->second;
+  }
+
+  const Glyph &glyph(char32_t character) {
+    auto found = glyphs.find(character);
+    if (found != glyphs.end()) {
+      return found->second;
+    }
+    Glyph made{font, font.unicharToGlyph(static_cast<SkUnichar>(character)), 0};
+    if (!made.id) {
+      auto typeface = font.getTypeface();
+      if (auto other = installedFonts()->matchFamilyStyleCharacter(
+              nullptr, typeface ? typeface->fontStyle() : SkFontStyle(), nullptr, 0,
+              static_cast<SkUnichar>(character))) {
+        made.font.setTypeface(other);
+        made.id = made.font.unicharToGlyph(static_cast<SkUnichar>(character));
       }
     }
-    found = state_->masks.emplace(codepoint, std::move(kept)).first;
+    made.advance = whole(made.font.getWidth(made.id));
+    return glyphs.emplace(character, made).first->second;
   }
-  const auto &mask = found->second;
-  if (mask.image) {
-    SkPaint paint;
-    paint.setColor(color);
-    canvas.drawImage(mask.image, pen + mask.left, baseline - mask.top, SkSamplingOptions(), &paint);
-  }
-  return pen + mask.advance;
+};
+
+Text::Text(std::unique_ptr<State> state) : state_(std::move(state)) {}
+Text::~Text() = default;
+
+std::unique_ptr<Text> Text::open(std::string_view family, bool bold, uint32_t pixels) {
+  auto typeface = installedFonts()->matchFamilyStyle(
+      std::string(family).c_str(), bold ? SkFontStyle::Bold() : SkFontStyle::Normal());
+  return typeface ? open(std::move(typeface), pixels) : nullptr;
 }
+
+std::unique_ptr<Text> Text::open(sk_sp<SkTypeface> typeface, uint32_t pixels) {
+  if (!typeface || !pixels) {
+    return nullptr;
+  }
+  auto state = std::make_unique<State>();
+
+  // Skia's defaults are the rendering this replaces: FreeType's normal hinting, whole-pixel glyph
+  // positions and hinted advances, grayscale antialiasing.
+  state->font = SkFont(std::move(typeface), static_cast<SkScalar>(pixels));
+  state->font.setEdging(SkFont::Edging::kAntiAlias);
+  state->font.setHinting(SkFontHinting::kNormal);
+  state->font.setSubpixel(false);
+
+  SkFontMetrics measured;
+  state->font.getMetrics(&measured);
+  auto &metrics = state->metrics;
+  metrics.ascent = static_cast<uint32_t>(std::max(0, whole(-measured.fAscent)));
+  metrics.descent = static_cast<uint32_t>(std::max(0, whole(measured.fDescent)));
+
+  // At least ascent plus descent: each is rounded separately, and spacing lines by less than their
+  // ink would clip descenders against the next line.
+  auto line = whole(-measured.fAscent + measured.fDescent + measured.fLeading);
+  metrics.lineHeight =
+      std::max(static_cast<uint32_t>(std::max(0, line)), metrics.ascent + metrics.descent);
+  metrics.advance = static_cast<uint32_t>(
+      std::max(0, whole(state->font.measureText("0", 1, SkTextEncoding::kUTF8))));
+
+  state->shaper = SkShapers::HB::ShaperDrivenWrapper(unicode(), installedFonts());
+  return std::unique_ptr<Text>(new Text(std::move(state)));
+}
+
 int32_t Text::draw(SkCanvas &canvas, std::string_view text, int32_t pen, int32_t baseline,
                    SkColor color) {
-  for (size_t offset = 0; offset < text.size();) {
-    pen = draw(canvas, desktop::text::next(text, offset), pen, baseline, color);
+  const auto &shaped = state_->shape(text);
+  if (shaped.blob) {
+    SkPaint paint;
+    paint.setColor(color);
+    canvas.drawTextBlob(shaped.blob, static_cast<SkScalar>(pen), static_cast<SkScalar>(baseline),
+                        paint);
   }
-  return pen;
+  return pen + shaped.advance;
 }
+
+int32_t Text::draw(SkCanvas &canvas, char32_t character, int32_t pen, int32_t baseline,
+                   SkColor color) {
+  const auto &glyph = state_->glyph(character);
+  if (glyph.id) {
+    SkPaint paint;
+    paint.setColor(color);
+    SkPoint at{0, 0};
+    canvas.drawGlyphs({&glyph.id, 1}, {&at, 1},
+                      {static_cast<SkScalar>(pen), static_cast<SkScalar>(baseline)}, glyph.font,
+                      paint);
+  }
+  return pen + glyph.advance;
+}
+
+int32_t Text::measure(std::string_view text) const { return state_->shape(text).advance; }
+
+int32_t Text::inkTop(char32_t character) const {
+  const auto &glyph = state_->glyph(character);
+  return whole(-glyph.font.getBounds(glyph.id, nullptr).top());
+}
+
+const Metrics &Text::metrics() const { return state_->metrics; }
+const SkFont &Text::font() const { return state_->font; }
 } // namespace desktop::drawing

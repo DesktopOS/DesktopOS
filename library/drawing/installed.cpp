@@ -15,7 +15,7 @@
 #include <unistd.h>
 
 // The file-access half of icon support, kept separate from icons.cpp so the parsing half compiles
-// for the build machine, as library/font separates catalog.cpp from face.cpp.
+// for the build machine.
 namespace desktop::drawing {
 namespace {
 

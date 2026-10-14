@@ -12,11 +12,11 @@
 #include <algorithm>
 #include <cmath>
 #include <drawing/pixels.h>
-#include <font/font.h>
 #include <icons/window.h>
 #include <iterator>
 #include <string_view>
 #include <text/utf8.h>
+#include <vector>
 
 namespace desktop::compositor {
 namespace {
@@ -76,11 +76,9 @@ drawing::Palette Frame::palette() const {
       .set("background", drawing::opaque(colors_.highlight));
 }
 
-Frame::Frame(uint32_t scale, desktop::font::Face *title, const drawing::Icons *pictures,
+Frame::Frame(uint32_t scale, drawing::Text *title, const drawing::Icons *pictures,
              const ui::Colors &colors)
-    : title_(title), colors_(colors),
-      text_(title ? std::make_unique<drawing::Text>(*title) : nullptr),
-      close_(find(pictures, icons::window::kClose)),
+    : title_(title), colors_(colors), close_(find(pictures, icons::window::kClose)),
       fullScreen_(find(pictures, icons::window::kFullScreen)),
       float_(find(pictures, icons::window::kFloat)),
       program_(find(pictures, icons::window::kProgram)), scale_(scale ? scale : kUnitScale) {
@@ -276,41 +274,44 @@ namespace {
 
 // As much of `title` as fits in `room`, with an ellipsis if truncated.
 //
-// Advances by whole codepoints, as the decoder reports them, so a multi-byte sequence is never
-// split. The kept width is carried along rather than remeasured, since titles are fitted on every
-// caption repaint.
-std::string_view fitted(desktop::font::Face &face, std::string_view title, uint32_t room,
+// Cut only between characters, as the decoder finds them, so a multi-byte sequence is never split.
+// Prefixes are measured whole rather than their characters added up, since shaping kerns and joins
+// across them; drawing::Text keeps what it has shaped, so a repaint measures nothing new.
+std::string_view fitted(drawing::Text &text, std::string_view title, uint32_t room,
                         bool &shortened) {
   shortened = false;
-  if (desktop::font::measure(face, title) <= room) {
+  if (text.measure(title) <= static_cast<int32_t>(room)) {
     return title;
   }
 
-  auto ellipsis = desktop::font::measure(face, std::string_view(Frame::kEllipsis));
+  auto ellipsis = text.measure(std::string_view(Frame::kEllipsis));
   shortened = true;
 
   // No room even for the ellipsis. An empty caption is better than one suggesting the window is
   // called "...", or a title cut mid-word.
-  if (ellipsis > room) {
+  if (ellipsis > static_cast<int32_t>(room)) {
     return {};
   }
+  auto allowed = static_cast<int32_t>(room) - ellipsis;
 
-  auto allowed = room - ellipsis;
-  uint32_t width = 0;
-  size_t kept = 0;
-
+  std::vector<size_t> ends;
   for (size_t offset = 0; offset < title.size();) {
-    auto start = offset;
-    auto advance = face.advance(desktop::text::next(title, offset));
-    if (width + advance > allowed) {
-      kept = start;
-      break;
-    }
-    width += advance;
-    kept = offset;
+    desktop::text::next(title, offset);
+    ends.push_back(offset);
   }
 
-  return title.substr(0, kept);
+  // The longest prefix that fits: widths grow with length, so a binary search finds it.
+  size_t low = 0;
+  size_t high = ends.size();
+  while (low < high) {
+    auto middle = low + (high - low + 1) / 2;
+    if (text.measure(title.substr(0, ends[middle - 1])) <= allowed) {
+      low = middle;
+    } else {
+      high = middle - 1;
+    }
+  }
+  return title.substr(0, low ? ends[low - 1] : 0);
 }
 } // namespace
 
@@ -337,11 +338,11 @@ void Frame::paintTitle(SkCanvas &canvas, const Rectangle &where, std::string_vie
   bool shortened = false;
   auto shown = fitted(*title_, title, where.width, shortened);
 
-  auto pen = text_->draw(canvas, shown, static_cast<int32_t>(where.x),
-                         static_cast<int32_t>(baseline), drawing::opaque(color));
+  auto pen = title_->draw(canvas, shown, static_cast<int32_t>(where.x),
+                          static_cast<int32_t>(baseline), drawing::opaque(color));
   if (shortened) {
-    text_->draw(canvas, std::string_view(kEllipsis), pen, static_cast<int32_t>(baseline),
-                drawing::opaque(color));
+    title_->draw(canvas, std::string_view(kEllipsis), pen, static_cast<int32_t>(baseline),
+                 drawing::opaque(color));
   }
 }
 

@@ -9,11 +9,11 @@
 | `CascadiaCode-Regular.ttf` | Optional monospace face and source for the kernel console |
 | `CascadiaCode-Bold.ttf` | Bold companion for the optional Cascadia Code family |
 
-The system image installs these files under `/Desktop/Fonts`. The font library maps
-them read-only; a font of the same name in `/User/Fonts` replaces one for every program
-(see [library/font/README.md](../library/font/README.md#where-fonts-are-found)). Built font assets are committed directly; licenses and source
-revisions are recorded below. Font selection and rendering limits are described in
-[library/font/README.md](../library/font/README.md).
+The system image installs these files under `/Desktop/Fonts`, where drawing's font manager reads
+them; a font of the same family and style in `/User/Fonts` replaces one for every program started
+afterwards (see [library/drawing/README.md](../library/drawing/README.md#where-fonts-are-found)). Built font assets are committed directly;
+licenses and source revisions are recorded below. Rendering is described in
+[library/drawing/README.md](../library/drawing/README.md#text).
 
 The default monospace family is `JetBrainsMono Nerd Font Mono`. The Mono variant
 keeps the added Nerd Font icons within one terminal cell. Its regular and bold

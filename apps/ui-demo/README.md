@@ -39,7 +39,7 @@ Host tests run both scenes at scales 120, 150, 180 and 240, from tiny clipped
 windows through 640×420 logical pixels. They check row padding and guards, full
 initialization, partial-damage reconstruction, invalid storage and viewport
 clipping of transformed paths. Recording tests paint without a pixel target,
-destroy the scene and font faces, and then replay the retained picture. Output
+destroy the scene and its text, and then replay the retained picture. Output
 must match direct drawing at every scale.
 
 The host executable writes PPM previews:

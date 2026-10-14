@@ -2,9 +2,11 @@
 """Builds a Meson project against the SDK, as a project outside this tree would, and copies
 named outputs out of it. The tree's in-tree SDK consumer uses this; see library/sdk.md.
 
-Configures with the SDK's cross file the first time, then builds. The project's build is
-cleaned when the SDK has been exported again since its last build, since nothing in the
-project's own build tracks the base libraries the driver adds to every link."""
+Configures with the SDK's cross file the first time, then builds. When the SDK has been exported
+again since the project's last build, the build is set up again from nothing: configuring is when
+Meson reads the SDK's pkg-config packages, which name each library's dependencies, it caches what
+it found across a reconfigure, and nothing in the project's own build tracks them or the base
+libraries the driver adds to every link."""
 
 from __future__ import annotations
 
@@ -64,7 +66,17 @@ def main() -> int:
     except OSError:
         previous = None
     if configured and previous != export:
-        run([ninja, "-C", options.build, "-t", "clean"])
+        run(
+            [
+                meson,
+                "setup",
+                "--wipe",
+                "--cross-file",
+                os.path.join(options.sdk, "share", "meson-cross.ini"),
+                options.build,
+                options.source,
+            ]
+        )
 
     run([ninja, "-C", options.build])
     with open(marker, "w", encoding="utf-8") as handle:

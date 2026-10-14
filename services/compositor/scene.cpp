@@ -241,7 +241,7 @@ void Scene::prepareShadows() {
   }
 }
 
-void Scene::attach(const Output &output, desktop::font::Face *title, const drawing::Icons *window,
+void Scene::attach(const Output &output, drawing::Text *title, const drawing::Icons *window,
                    const ui::Colors &colors) {
   output_ = output;
   title_ = title;

@@ -2,7 +2,7 @@
 """Generate FreeType's source list from ports/freetype/modules.cfg.
 Use upstream parse_modules_cfg.py for module selection and ftmodule.h generation,
 then apply upstream filename mappings and required base sources.
-Use the ANSI ftsystem.c; font files are mapped by library/font/catalog.cpp."""
+Use the ANSI ftsystem.c; Skia hands FreeType font files it has mapped itself."""
 
 from __future__ import annotations
 

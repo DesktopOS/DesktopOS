@@ -1,0 +1,72 @@
+/**********************************************************
+ *   Desktop Operating System
+ *   Copyright (C) Andrew Harper
+ *
+ *   Text
+ *   Desktop Drawing Library
+ **********************************************************/
+#pragma once
+#include "include/core/SkCanvas.h"
+#include "include/core/SkFont.h"
+#include "include/core/SkFontMgr.h"
+#include <cstdint>
+#include <desktop/export.h>
+#include <memory>
+#include <string_view>
+
+// One line of text in one font, shaped by HarfBuzz through Skia, with characters the font lacks
+// drawn from other installed fonts. See library/drawing/README.md#text and library/text.md.
+namespace desktop::drawing {
+
+// The installed fonts: /User/Fonts, then /Desktop/Fonts, read the first time anything asks and kept
+// for the process. On the build machine, the tree's fonts/ directory. Families are named as the
+// fonts name themselves.
+Export sk_sp<SkFontMgr> installedFonts();
+
+// Metrics in whole pixels. Ascent and descent are distances above and below the baseline, and
+// lineHeight the baseline spacing, at least their sum. Advance is the advance of a zero, which is
+// every character's in a monospaced font: a terminal cell's width.
+struct Metrics {
+  uint32_t ascent = 0;
+  uint32_t descent = 0;
+  uint32_t lineHeight = 0;
+  uint32_t advance = 0;
+};
+
+class Export Text {
+public:
+  // `family` in bold or regular with an em of `pixels`, from installedFonts(). Null if the family
+  // is not installed. A bold the family does not have is its nearest style.
+  static std::unique_ptr<Text> open(std::string_view family, bool bold, uint32_t pixels);
+
+  // The same over a typeface already found.
+  static std::unique_ptr<Text> open(sk_sp<SkTypeface> typeface, uint32_t pixels);
+
+  ~Text();
+  Text(const Text &) = delete;
+  Text &operator=(const Text &) = delete;
+
+  // Draws `text` with its left end at `pen` and returns where it ends, rounded to a whole pixel.
+  // Shaped as a whole, so kerning and ligatures apply and right-to-left runs are reordered.
+  int32_t draw(SkCanvas &canvas, std::string_view text, int32_t pen, int32_t baseline,
+               SkColor color);
+
+  // Draws one character, unshaped, as a terminal cell does, and returns the pen after it.
+  int32_t draw(SkCanvas &canvas, char32_t character, int32_t pen, int32_t baseline, SkColor color);
+
+  // How far draw() would move the pen.
+  int32_t measure(std::string_view text) const;
+
+  // How far the ink of `character` rises above the baseline, for centering by ink rather than by
+  // the ascent, which leaves room for accents.
+  int32_t inkTop(char32_t character) const;
+
+  const Metrics &metrics() const;
+  const SkFont &font() const;
+
+private:
+  struct State;
+  explicit Text(std::unique_ptr<State> state);
+  std::unique_ptr<State> state_;
+};
+} // namespace desktop::drawing

@@ -57,7 +57,7 @@ system graphics ABI or a requirement for a later Chromium port.
 ## Text
 
 `libskia.so` holds Skia's text stack: its FreeType typeface over the
-[FreeType port](../../library/font/README.md), `SkShaper` over [HarfBuzz](../harfbuzz/README.md),
+FreeType port ([modules.cfg](../freetype/modules.cfg)), `SkShaper` over [HarfBuzz](../harfbuzz/README.md),
 `SkUnicode` over [ICU](../icu/README.md) and `SkParagraph`. `skia-sources.py --text` reads their
 source lists from `gn/ports.gni` and the modules' `.gni` files. `SKSHAPER_DLL` and `SKUNICODE_DLL`
 export those modules' APIs; SkParagraph's classes have no export annotation, so its sources are

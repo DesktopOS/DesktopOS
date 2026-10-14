@@ -415,7 +415,7 @@ links to `/User/Home`, a directory the VFS creates if absent. User settings are
 under `/User/Settings` and what programs remember for themselves under `/User/State` (see
 [library/settings.md](../library/settings.md#program-state)), and
 fonts in `/User/Fonts` replace or add to the system's (see
-[library/font/README.md](../library/font/README.md#where-fonts-are-found)), as
+[library/drawing/README.md](../library/drawing/README.md#where-fonts-are-found)), as
 application bundles in `/User/Apps` do (see
 [library/loader.md](../library/loader.md#application-bundles)). How services and
 drivers on it are meant to combine with the system's is proposed in

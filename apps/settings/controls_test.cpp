@@ -11,12 +11,16 @@
 #include <sys/stat.h>
 #include <ui/appearance.h>
 #include <ui/files/dialog.h>
+#include <ui/fonts.h>
 #include <ui/paint.h>
 #include <ui/settings/form.h>
 #include <unistd.h>
 
 namespace desktop::settings {
 namespace {
+// The family text is drawn in, which drawing::installedFonts() reads from the source tree.
+constexpr const char *kFamily = "Noto Sans";
+
 int failures = 0;
 void check(bool condition, const char *message) {
   if (!condition) {
@@ -1201,11 +1205,10 @@ void controls() {
 // rather than every pixel that is not the background is the whole trick: the battery's body is
 // opaque either way, so a count of marked pixels cannot tell a full battery from an empty one,
 // while a count of the fill's own color can.
-void icons(const std::vector<unsigned char> &regular, const std::vector<unsigned char> &bold) {
+void icons() {
   constexpr uint32_t kExtent = 32;
 
-  auto faces =
-      ui::Faces::open({regular.data(), regular.size()}, {bold.data(), bold.size()}, 14, 120);
+  auto faces = ui::Faces::open(kFamily, 14, 120);
   check(faces && faces->figures(), "fonts loaded for the icons");
   if (!faces || !faces->figures()) {
     return;
@@ -1222,7 +1225,7 @@ void icons(const std::vector<unsigned char> &regular, const std::vector<unsigned
         "long tooltip text wraps within the tooltip's width");
 
   // The body and its fill alone, without anything in the middle, to measure the fill by.
-  auto plain = ui::Faces::open({regular.data(), regular.size()}, {}, 14, 120);
+  auto plain = ui::Faces::open(kFamily, 14, 120, false);
   auto bare = controlPictures();
   bare.charging.reset();
   bare.plug.reset();
@@ -1329,16 +1332,11 @@ void appearance() {
         "the wallpaper's path and placement are read");
   check(look.colors.text == ui::Colors{}.text && look.caption.bold,
         "and everything else keeps its default");
-
-  check(ui::Font{}.file() == "NotoSans-Regular" &&
-            ui::Font{"Noto Sans", 12, true}.file() == "NotoSans-Bold" &&
-            ui::Appearance{}.monospace.file() == "JetBrainsMonoNerdFontMono-Regular",
-        "a family and weight name an installed font file");
 }
 
 // Flexible button positions exercise pixel phases at fractional DPI. Opposite edges
 // must have the same width even when their logical bounds fall between device pixels.
-void outlines(const std::vector<unsigned char> &regular, const std::vector<unsigned char> &bold) {
+void outlines() {
   ui::Lifetime lifetime;
   ui::Colors colors;
   for (auto [scale, thickness] :
@@ -1347,8 +1345,7 @@ void outlines(const std::vector<unsigned char> &regular, const std::vector<unsig
     auto pw = window::pixelsFor(width, scale), ph = window::pixelsFor(height, scale);
     std::vector<uint32_t> pixels(size_t(pw) * ph);
     auto surface = drawing::wrapRaster({pixels.data(), pw, ph, pw * 4});
-    auto faces =
-        ui::Faces::open({regular.data(), regular.size()}, {bold.data(), bold.size()}, 12, scale);
+    auto faces = ui::Faces::open(kFamily, 12, scale);
     check(surface && faces, "outline resources opened");
     if (!surface || !faces) {
       continue;
@@ -1380,8 +1377,7 @@ void outlines(const std::vector<unsigned char> &regular, const std::vector<unsig
   }
 }
 
-void choicePainting(const std::vector<unsigned char> &regular,
-                    const std::vector<unsigned char> &bold) {
+void choicePainting() {
   ui::Colors colors;
   ui::State<ui::CheckState> mixed(ui::CheckState::Mixed);
   ui::State<std::string> value("first"), disabledValue("disabled");
@@ -1390,8 +1386,7 @@ void choicePainting(const std::vector<unsigned char> &regular,
     auto pw = window::pixelsFor(width, scale), ph = window::pixelsFor(height, scale);
     std::vector<uint32_t> pixels(size_t(pw) * ph);
     auto target = drawing::wrapRaster({pixels.data(), pw, ph, pw * 4});
-    auto faces =
-        ui::Faces::open({regular.data(), regular.size()}, {bold.data(), bold.size()}, 12, scale);
+    auto faces = ui::Faces::open(kFamily, 12, scale);
     check(target && faces, "choice painting resources opened");
     if (!target || !faces) {
       continue;
@@ -1431,10 +1426,8 @@ void choicePainting(const std::vector<unsigned char> &regular,
   }
 }
 
-void secretPainting(const std::vector<unsigned char> &regular,
-                    const std::vector<unsigned char> &bold) {
-  auto faces =
-      ui::Faces::open({regular.data(), regular.size()}, {bold.data(), bold.size()}, 14, 120);
+void secretPainting() {
+  auto faces = ui::Faces::open(kFamily, 14, 120);
   check(bool(faces), "secret field font loaded");
   if (!faces) {
     return;
@@ -1460,15 +1453,13 @@ void secretPainting(const std::vector<unsigned char> &regular,
         "secret text, selection and caret draw only masked glyphs");
 }
 
-void popupPainting(const std::vector<unsigned char> &regular,
-                   const std::vector<unsigned char> &bold) {
+void popupPainting() {
   for (uint32_t scale : {120u, 150u, 240u}) {
     constexpr uint32_t width = 180, height = 120;
     auto pw = window::pixelsFor(width, scale), ph = window::pixelsFor(height, scale);
     std::vector<uint32_t> pixels(size_t(pw) * ph);
     auto target = drawing::wrapRaster({pixels.data(), pw, ph, pw * 4});
-    auto faces =
-        ui::Faces::open({regular.data(), regular.size()}, {bold.data(), bold.size()}, 12, scale);
+    auto faces = ui::Faces::open(kFamily, 12, scale);
     check(target && faces, "popup painting resources opened");
     if (!target || !faces) {
       continue;
@@ -1514,12 +1505,11 @@ void popupPainting(const std::vector<unsigned char> &regular,
 // Drawing only what Damage says changed, and what an older buffer lacks, gives the same pixels as
 // drawing everything, through hover, presses, typing, toggling, scrolling and an overlay, with
 // one buffer and with two in turn.
-void damage(const std::vector<unsigned char> &regular, const std::vector<unsigned char> &bold) {
+void damage() {
   constexpr uint32_t scale = 150, width = 320, height = 300;
   auto pw = static_cast<int>(window::pixelsFor(width, scale));
   auto ph = static_cast<int>(window::pixelsFor(height, scale));
-  auto faces =
-      ui::Faces::open({regular.data(), regular.size()}, {bold.data(), bold.size()}, 14, scale);
+  auto faces = ui::Faces::open(kFamily, 14, scale);
   check(bool(faces), "damage test font loaded");
   if (!faces) {
     return;
@@ -1616,8 +1606,7 @@ void damage(const std::vector<unsigned char> &regular, const std::vector<unsigne
   }
 }
 
-void raster(const std::vector<unsigned char> &regular, const std::vector<unsigned char> &bold,
-            const char *output) {
+void raster(const char *output) {
   const auto root = scratchRoot();
   auto registry = scratchRegistry(root);
   for (uint32_t scale : {120u, 150u, 240u}) {
@@ -1643,8 +1632,7 @@ void raster(const std::vector<unsigned char> &regular, const std::vector<unsigne
       tree.key(ui::Key::SelectAll);
       sk_sp<SkPicture> picture;
       {
-        auto faces = ui::Faces::open({regular.data(), regular.size()}, {bold.data(), bold.size()},
-                                     14, scale);
+        auto faces = ui::Faces::open(kFamily, 14, scale);
         check(bool(faces), "font loaded");
         if (!faces) {
           return;
@@ -1696,8 +1684,7 @@ void raster(const std::vector<unsigned char> &regular, const std::vector<unsigne
   removeTree(root);
 }
 
-void colorPainting(const std::vector<unsigned char> &regular,
-                   const std::vector<unsigned char> &bold, const char *output) {
+void colorPainting(const char *output) {
   for (uint32_t scale : {120u, 150u, 240u}) {
     for (uint32_t width : {1u, 100u, 320u}) {
       constexpr uint32_t height = 280;
@@ -1713,8 +1700,7 @@ void colorPainting(const std::vector<unsigned char> &regular,
       tree.key(ui::Key::Space);
       sk_sp<SkPicture> picture;
       {
-        auto faces = ui::Faces::open({regular.data(), regular.size()}, {bold.data(), bold.size()},
-                                     12, scale);
+        auto faces = ui::Faces::open(kFamily, 12, scale);
         check(bool(target) && bool(faces), "color picker drawing resources opened");
         if (!target || !faces) {
           return;
@@ -2013,13 +1999,11 @@ void tables() {
 
 // A table drawn whole matches one drawn only where Damage says it changed, through hovering a
 // header, selecting a row and scrolling; and its pictures, header and selection draw.
-void tablePainting(const std::vector<unsigned char> &regular,
-                   const std::vector<unsigned char> &bold, const char *output) {
+void tablePainting(const char *output) {
   constexpr uint32_t scale = 150, width = 320, height = 200;
   auto pw = static_cast<int>(window::pixelsFor(width, scale));
   auto ph = static_cast<int>(window::pixelsFor(height, scale));
-  auto faces =
-      ui::Faces::open({regular.data(), regular.size()}, {bold.data(), bold.size()}, 12, scale);
+  auto faces = ui::Faces::open(kFamily, 12, scale);
   check(bool(faces), "table test font loaded");
   if (!faces) {
     return;
@@ -3233,24 +3217,16 @@ int tests(const char *output) {
   lengths();
   cursors();
   appearance();
-  auto read = [](const char *path) {
-    std::ifstream file(path, std::ios::binary);
-    return std::vector<unsigned char>{std::istreambuf_iterator<char>(file), {}};
-  };
-  auto regular = read(FONT_DIRECTORY "NotoSans-Regular.ttf");
-  auto bold = read(FONT_DIRECTORY "NotoSans-Bold.ttf");
-  check(!regular.empty() && !bold.empty(), "font fixtures opened");
-  if (!regular.empty() && !bold.empty()) {
-    icons(regular, bold);
-    outlines(regular, bold);
-    choicePainting(regular, bold);
-    secretPainting(regular, bold);
-    popupPainting(regular, bold);
-    colorPainting(regular, bold, output);
-    damage(regular, bold);
-    tablePainting(regular, bold, output);
-    raster(regular, bold, output);
-  }
+  check(ui::Faces::open(kFamily, 12, 120) != nullptr, "the text fixtures' family is installed");
+  icons();
+  outlines();
+  choicePainting();
+  secretPainting();
+  popupPainting();
+  colorPainting(output);
+  damage();
+  tablePainting(output);
+  raster(output);
   std::printf("Declarative controls: %d failures\n", failures);
   return failures != 0;
 }

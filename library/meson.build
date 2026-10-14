@@ -32,7 +32,6 @@ subdir('applications')
 subdir('window')
 # The Vulkan drivers' window-system code presents into windows through libwindow.so.
 subdir('mesa')
-subdir('font')
 subdir('harfbuzz')
 subdir('icu')
 subdir('skia')

@@ -43,7 +43,7 @@ struct Image {
   }
 };
 
-void recordedScene(desktop::font::Bytes bytes) {
+void recordedScene() {
   for (auto scale : {120u, 150u, 180u, 240u}) {
     for (bool paths : {false, true}) {
       const desktop::demo::Drawing drawing{640, 420, scale, 180, true};
@@ -52,8 +52,10 @@ void recordedScene(desktop::font::Bytes bytes) {
       Image replayed(expected.width, expected.height);
       sk_sp<SkPicture> picture;
       {
-        auto title = desktop::font::Face::open(bytes, desktop::window::pixelsFor(22, scale));
-        auto body = desktop::font::Face::open(bytes, desktop::window::pixelsFor(14, scale));
+        auto title =
+            desktop::drawing::Text::open("Noto Sans", false, desktop::window::pixelsFor(22, scale));
+        auto body =
+            desktop::drawing::Text::open("Noto Sans", false, desktop::window::pixelsFor(14, scale));
         check(title && body, "recorded scene fonts failed");
         if (!title || !body) {
           return;
@@ -68,7 +70,7 @@ void recordedScene(desktop::font::Bytes bytes) {
               "painting into a recording canvas failed");
         picture = recorder.finishRecordingAsPicture();
       }
-      // Playback occurs after both the scene cache and its FreeType faces are destroyed.
+      // Playback occurs after both the scene and its text are destroyed.
       auto target = replayed.target();
       auto surface =
           SkSurfaces::WrapPixels(SkImageInfo::Make(target.width, target.height,
@@ -87,20 +89,13 @@ void recordedScene(desktop::font::Bytes bytes) {
 } // namespace
 
 int main(int argc, char **argv) {
-  std::ifstream file(FONT_DIRECTORY "NotoSans-Regular.ttf", std::ios::binary);
-  std::vector<uint8_t> bytes{std::istreambuf_iterator<char>(file),
-                             std::istreambuf_iterator<char>()};
-  if (bytes.empty()) {
-    std::printf("Could not read test font.\n");
-    return 1;
-  }
-  recordedScene({bytes.data(), bytes.size()});
+  recordedScene();
   for (bool paths : {false, true}) {
     for (auto scale : {120u, 150u, 180u, 240u}) {
-      auto title = desktop::font::Face::open({bytes.data(), bytes.size()},
-                                             desktop::window::pixelsFor(22, scale));
-      auto body = desktop::font::Face::open({bytes.data(), bytes.size()},
-                                            desktop::window::pixelsFor(14, scale));
+      auto title =
+          desktop::drawing::Text::open("Noto Sans", false, desktop::window::pixelsFor(22, scale));
+      auto body =
+          desktop::drawing::Text::open("Noto Sans", false, desktop::window::pixelsFor(14, scale));
       if (!title || !body) {
         return 1;
       }
@@ -180,8 +175,8 @@ int main(int argc, char **argv) {
   }
   if (argc >= 2) {
     Image image(960, 630);
-    auto title = desktop::font::Face::open({bytes.data(), bytes.size()}, 33);
-    auto body = desktop::font::Face::open({bytes.data(), bytes.size()}, 21);
+    auto title = desktop::drawing::Text::open("Noto Sans", false, 33);
+    auto body = desktop::drawing::Text::open("Noto Sans", false, 21);
     desktop::demo::SkiaScene scene(*title, *body);
     desktop::window::Rectangle ignored;
     check(paintRaster(scene, image.target(), {640, 420, 180, 180, true}, ignored, argc == 3),

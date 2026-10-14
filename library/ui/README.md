@@ -596,8 +596,8 @@ it is drawn under, and the pixels it could cover: piece by piece, for each node'
 without its children, the window's background, the root's padding, the overlay and the owner's
 decoration. A piece that is new, gone, or hashes differently from the frame last presented
 damages what it covered then and covers now; a new size or scale damages everything. Paths are
-hashed by their geometry and images by identity, since glyph masks and icons are kept between
-frames. An operation it cannot hash, such as one with a shader as the color panel's gradients
+hashed by their geometry, and images and text by identity, since icons and shaped text are kept
+between frames. An operation it cannot hash, such as one with a shader as the color panel's gradients
 have, or a clip that is not a rectangle, makes its piece count as changed every frame, so its
 pixels are always drawn. `stale` adds what the commits since an acquired buffer was shown changed,
 from its [age](../../services/windows.md#client-frames), remembering four; an older or new buffer
@@ -682,7 +682,7 @@ host draws its result when that work was handed to `perform`.
 `meson test -C build-aarch64 'declarative controls' --print-errorlogs` runs host
 checks for bindings, owner cancellation, identity, focus, hover, editing, scrolling,
 accessibility, damage and raster clipping at narrow widths and multiple scales. Recorded pictures are
-replayed after destroying the font face and glyph cache and compared with direct
+replayed after destroying their text and compared with direct
 painting. The host executable also accepts a PPM output path for visual inspection,
 with a color panel preview at `<path>.color.ppm` and a table at `<path>.table.ppm`.
 

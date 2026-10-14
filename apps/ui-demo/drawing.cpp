@@ -30,7 +30,7 @@ Rectangle pixels(int32_t x, int32_t y, uint32_t width, uint32_t height, uint32_t
 
 } // namespace
 
-SkiaScene::SkiaScene(font::Face &title, font::Face &body) : title_(title), body_(body) {}
+SkiaScene::SkiaScene(drawing::Text &title, drawing::Text &body) : title_(title), body_(body) {}
 
 bool SkiaScene::paint(SkCanvas &canvas, const Drawing &drawing, uint32_t pixelWidth,
                       uint32_t pixelHeight, window::Rectangle &moving, bool paths) {
@@ -100,6 +100,6 @@ bool SkiaScene::paint(SkCanvas &canvas, const Drawing &drawing, uint32_t pixelWi
     canvas.drawRoundRect(SkRect::MakeXYWH(-70, -60, 150, 135), 15, 15, paint);
     canvas.restore();
   }
-  return title_.valid() && body_.valid();
+  return true;
 }
 } // namespace desktop::demo

@@ -9,7 +9,6 @@ drawing_shared_library = custom_target(
   output: ['libdrawing.so', 'libdrawing.so.dbg'],
   input: [
     drawing_library,
-    font_shared_library[0],
     skia_shared_library[0],
     cxx_shared_library[0],
     base_shared_library[0],
@@ -38,7 +37,6 @@ drawing_shared_library = custom_target(
     '@INPUT1@',
     '@INPUT2@',
     '@INPUT3@',
-    '@INPUT4@',
     '-z',
     'max-page-size=0x1000',
     '--eh-frame-hdr',
@@ -46,4 +44,4 @@ drawing_shared_library = custom_target(
 )
 user_libraries += {'drawing': drawing_shared_library[0]}
 user_library_schemas += {'drawing': []}
-user_library_requires += {'drawing': ['font', 'skia']}
+user_library_requires += {'drawing': ['skia']}

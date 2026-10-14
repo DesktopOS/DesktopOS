@@ -29,7 +29,6 @@
 #include <device.capnp.h>
 #include <device.rpc.h>
 #include <exception>
-#include <font/font.h>
 #include <functional>
 #include <keyboard.capnp.h>
 #include <keyboard.rpc.h>
@@ -610,7 +609,7 @@ desktop::base::Task restyle(desktop::base::Executor &executor, Screen &screen,
                             StreamService &streams, desktop::ui::Font font) {
   if (!screen.restyle(font)) {
     desktop::base::logError("Could not lay out the terminal in %s at %u units.",
-                            font.file().c_str(), font.size);
+                            font.family.c_str(), font.size);
     executor.stop();
     co_return;
   }

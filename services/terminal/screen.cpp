@@ -3,6 +3,7 @@
 #include <base/log.h>
 #include <cmath>
 #include <cstring>
+#include <ui/fonts.h>
 #include <ui/paint.h>
 
 namespace desktop::terminal {
@@ -746,23 +747,19 @@ bool Screen::resize() {
   // pixel size. A cell has a physical size: the same text on a denser screen uses more pixels, not
   // more characters.
   //
-  // Recreated rather than kept, since each face has one size. Both font mappings outlive the faces
-  // and their drawing caches. Shared metrics keep the grid stable when a program changes weight.
-  text_.reset();
-  boldText_.reset();
+  // Recreated rather than kept, since each has one size. Shared metrics keep the grid stable when
+  // a program changes weight.
   auto pixels = desktop::window::pixelsFor(fontSize_, configuration.scale);
-  face_ = font_ ? font_->at(pixels) : nullptr;
-  boldFace_ = boldFont_ ? boldFont_->at(pixels) : nullptr;
-  if (face_ == nullptr) {
-    desktop::base::logError("No font face to draw cells with.");
+  text_ = drawing::Text::open(family_, boldBase_, pixels);
+  boldText_ = boldBase_ ? nullptr : drawing::Text::open(family_, true, pixels);
+  if (!text_) {
+    desktop::base::logError("No font to draw cells with.");
     return false;
   }
 
-  text_ = std::make_unique<drawing::Text>(*face_);
-  auto metrics = face_->metrics();
-  if (boldFace_) {
-    boldText_ = std::make_unique<drawing::Text>(*boldFace_);
-    const auto &bold = boldFace_->metrics();
+  auto metrics = text_->metrics();
+  if (boldText_) {
+    const auto &bold = boldText_->metrics();
     metrics.advance = std::max(metrics.advance, bold.advance);
     metrics.ascent = std::max(metrics.ascent, bold.ascent);
     metrics.descent = std::max(metrics.descent, bold.descent);
@@ -865,38 +862,15 @@ bool Screen::resize() {
 }
 
 bool Screen::openFonts(const desktop::ui::Font &font, bool fallback) {
-  auto family = font;
-  auto opened = desktop::font::Font::open(family.file());
-  const auto defaults = desktop::ui::Appearance{}.monospace;
-  if (!opened && fallback && font.file() != defaults.file()) {
-    desktop::base::logWarning("Using %s in place of %s.", defaults.file().c_str(),
-                              font.file().c_str());
-    family = defaults;
-    opened = desktop::font::Font::open(family.file());
-  }
-  if (!opened) {
+  auto family = fallback ? desktop::ui::installedFamily(font, desktop::ui::Appearance{}.monospace)
+                         : font.family;
+  if (!drawing::installedFonts()->matchFamily(family.c_str())->count()) {
     return false;
-  }
-
-  // Open the companion from the family that actually loaded, including the attachment fallback.
-  // A configured bold base already supplies the requested weight, so needs no second mapping.
-  auto baseFile = family.file();
-  family.bold = true;
-  std::unique_ptr<desktop::font::Font> bold;
-  if (family.file() != baseFile) {
-    bold = desktop::font::Font::open(family.file());
-    if (!bold) {
-      desktop::base::logWarning("Could not open %s; terminal bold uses %s.", family.file().c_str(),
-                                baseFile.c_str());
-    }
   }
   text_.reset();
   boldText_.reset();
-  face_.reset();
-  boldFace_.reset();
-  font_ = std::move(opened);
-  boldFont_ = std::move(bold);
-  fontFile_ = font.file();
+  family_ = std::move(family);
+  boldBase_ = font.bold;
   return true;
 }
 
@@ -904,16 +878,16 @@ bool Screen::attach(desktop::window::Window &window, const desktop::ui::Font &fo
   window_ = &window;
   fontSize_ = font.size;
   if (!openFonts(font, true)) {
-    desktop::base::logError("Could not open the terminal font %s.", font.file().c_str());
+    desktop::base::logError("The terminal font %s is not installed.", font.family.c_str());
     return false;
   }
   return resize();
 }
 
 bool Screen::restyle(const desktop::ui::Font &font) {
-  if (font.file() != fontFile_ && !openFonts(font, false)) {
-    desktop::base::logError("Could not open the font %s; keeping %s", font.file().c_str(),
-                            fontFile_.c_str());
+  if ((font.family != family_ || font.bold != boldBase_) && !openFonts(font, false)) {
+    desktop::base::logError("The font %s is not installed; keeping %s", font.family.c_str(),
+                            family_.c_str());
   }
   fontSize_ = font.size;
   return resize();

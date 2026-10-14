@@ -2,21 +2,10 @@
 
 The demo, Terminal and compositor draw with the pinned [Skia port](../../ports/skia/README.md).
 Scene and chrome painting use `SkCanvas` directly. The support library supplies
-font integration and an explicit CPU surface adapter, not another canvas API.
-
-[`drawing::Text`](../../user-include/drawing/skia.h) borrows one FreeType face and
-owns immutable A8 Skia images copied from its glyph coverage. The face must outlive
-the text object. Recreate both when the font size changes. Skia commands retain
-these images independently, so a recorded picture can outlive the text object and
-face. Image allocation failure makes `valid()` false. The cache grows with the
-codepoints used and currently has no eviction policy.
+text over Skia's text stack and an explicit CPU surface adapter, not another canvas API.
 
 [`drawing::Icons`](../../user-include/drawing/icons.h) reads the vector icon sets compiled from
 SVG at build time; see [icons](../../icons/README.md) for the format, the SVG profile and palettes.
-
-Text uses the existing [font metrics and codepoint layout](../font/README.md).
-Drawing returns the final pen position. The caller supplies the color, canvas
-transform and clip. There is no shaping, bidirectional layout or font fallback.
 
 [`drawing::wrapRaster`](../../user-include/drawing/raster.h) wraps borrowed opaque
 BGRA pixels with a byte stride. It returns an empty surface for invalid storage.
@@ -37,6 +26,46 @@ The compositor retains each submitted buffer until its release boundary. Raster
 images borrow its mapping; GPU images retain the shared resource through completion.
 See [composition backends](../../services/windows.md#backends) and the
 [UI architecture](../ui.md#rendering-and-text).
+
+## Text
+
+[`drawing::Text`](../../user-include/drawing/text.h) is one line of text in one font at one size,
+drawn through Skia's text stack ([text](../text.md)). `Text::open` takes a family, bold or regular
+and an em size in pixels, and is null when the family is not installed; a bold the family lacks is
+its nearest style. `draw` shapes the whole string with HarfBuzz, so kerning and ligatures apply and
+right-to-left runs are reordered, and characters the font lacks are drawn from other installed
+fonts. It returns the pen after the text, rounded to a whole pixel, as `measure` does without
+drawing. Shaped strings are kept, up to 512 of them before the set is dropped, so redrawing and
+remeasuring the same labels shapes nothing new. `draw` of one character is unshaped, as a terminal
+cell is. `inkTop` gives how far a character's ink rises above the baseline. `metrics` gives the
+ascent, descent and line height in whole pixels, and the advance of a zero, which is a cell's width
+in a monospaced font.
+
+Glyphs are rendered as before Skia: FreeType's normal hinting, whole-pixel glyph positions, hinted
+advances and grayscale antialiasing. Skia keeps rasterized glyphs in its own cache, so recorded
+pictures and blobs keep what they draw with after the `Text` is gone.
+
+### Where fonts are found
+
+[`drawing::installedFonts`](../../user-include/drawing/text.h) is the process's font manager:
+`/User/Fonts` if the user volume has it, then `/Desktop/Fonts` ([layers.h](../../user-include/base/layers.h)),
+read the first time anything asks; on the build machine, the tree's [fonts](../../fonts/README.md).
+It is [the Skia port's manager](../../ports/skia/README.md#text): families and styles come from the
+fonts themselves, by any family name they carry, and a family and style on the user volume hides
+the system's. Only `.ttf`, `.otf` and `.ttc` files are read. A file is mapped when its font is first
+drawn, so every process that draws with it shares the pages. A font added to or removed from either
+directory is seen by processes started afterwards.
+
+Nothing guards a user font against its volume being removed or its file being replaced while it is
+mapped: a process drawing with it may then fault, which is accepted rather than paid for with a copy
+in every process.
+
+The `system.appearance` fonts name a family. [`ui::installedFamily`](../../user-include/ui/fonts.h)
+falls back to the schema's default family when the named one is not installed, so text is still
+drawn when settings name a family that has been removed.
+
+FreeType is configured in [ports/freetype](../../ports/freetype/modules.cfg) and built by
+`external/meson.build` into `libskia.so`. The TrueType interpreter and autohinter are enabled.
 
 ## Pixel alignment
 
@@ -218,9 +247,8 @@ difference of 0.2 per channel. With the driver, `libgpu` and Mesa backend of com
 b3c043be, where each submission waits for the GPU, the same test took 5.4 ms and 66 ms. x86_64 gave the same pixel differences, and 13 ms and 86 ms. Each
 figure is one run, and the timings include synchronous readbacks.
 
-`libdrawing.so` links the font and Skia libraries and is installed on the system
-volume. None is needed by the boot archive. The font library remains independent
-of Skia and supplies file mapping, metrics and FreeType glyph coverage.
+`libdrawing.so` links `libskia.so` and is installed on the system volume. Neither is needed by the
+boot archive.
 
 Host tests cover text clipping and recorded-image lifetime, chrome clipping,
 scaled partial composition and padded strides at scales 120, 150, 180 and 240.

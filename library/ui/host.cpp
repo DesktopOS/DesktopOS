@@ -81,7 +81,7 @@ WindowHost::WindowHost(base::Executor &executor, std::function<Element()> view, 
           }
           paintTooltip(canvas, text, {0, 0, float(config.width), float(config.height)}, *faces,
                        colors_);
-          return faces->text().valid();
+          return true;
         },
         [this] { checkIdle(); });
   }

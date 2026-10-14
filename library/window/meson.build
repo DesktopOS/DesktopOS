@@ -1,6 +1,6 @@
 # Window client and schema in libwindow.so; headers are in user-include/window.
 # The Compositor serves this interface and links the schema separately.
-# Font rasterization is provided by libfont.so. See services/windows.md.
+# Text is drawn by libdrawing.so through Skia. See services/windows.md.
 
 window_library_flags = user_flags + user_visibility_flags + user_type_visibility_flags + user_include + capnp_include + capnp_defines + [
   '-fmacro-prefix-map=../library/=',

@@ -46,7 +46,6 @@ ui_shared_library = custom_target(
     window_shared_library[0],
     settings_shared_library[0],
     drawing_shared_library[0],
-    font_shared_library[0],
     skia_shared_library[0],
     base_cpp_shared_library[0],
     cxx_shared_library[0],
@@ -80,7 +79,6 @@ ui_shared_library = custom_target(
     '@INPUT5@',
     '@INPUT6@',
     '@INPUT7@',
-    '@INPUT8@',
     '-z',
     'max-page-size=0x1000',
     '--eh-frame-hdr',
@@ -88,7 +86,7 @@ ui_shared_library = custom_target(
 )
 user_libraries += {'ui': ui_shared_library[0]}
 user_library_schemas += {'ui': []}
-user_library_requires += {'ui': ['window', 'settings', 'drawing', 'font', 'skia']}
+user_library_requires += {'ui': ['window', 'settings', 'drawing', 'skia']}
 
 # A launcher's model, which decides what it shows and how it answers keys, apart from drawing. It
 # runs on the build machine, like the compositor's shortcuts.

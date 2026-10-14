@@ -36,16 +36,6 @@ void font(const Store &store, const std::string &key, Font &into) {
 }
 } // namespace
 
-std::string Font::file() const {
-  std::string name;
-  for (char c : family) {
-    if (c != ' ') {
-      name += c;
-    }
-  }
-  return name + (bold ? "-Bold" : "-Regular");
-}
-
 Colors hudColors(const Colors &colors) {
   const auto &hud = colors.hud;
   Colors made = colors;

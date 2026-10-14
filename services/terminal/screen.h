@@ -73,7 +73,8 @@ private:
 
 public:
   // Attaches a window and allocates a private image for its configuration, drawing cells in `font`:
-  // Appearance::monospace, unshaped (see library/font/README.md). False if the font will not open.
+  // Appearance::monospace, one unshaped character per cell (see library/drawing/README.md#text).
+  // False if neither that family nor the default is installed.
   bool attach(desktop::window::Window &window, const desktop::ui::Font &font);
 
   // Draws cells in a changed font, keeping the current one if the new family will not open, and
@@ -105,9 +106,7 @@ public:
   // draws a screen in several writes and the cursor would mark wherever each one happened to end.
   desktop::base::Async<bool> show(bool cursor);
 
-  bool valid() const {
-    return surface_ && text_ && text_->valid() && (!boldText_ || boldText_->valid());
-  }
+  bool valid() const { return surface_ && text_; }
   uint32_t columns() const { return columns_; }
   uint32_t rows() const { return rows_; }
   uint32_t width() const { return width_; }
@@ -151,8 +150,8 @@ public:
   bool resize();
 
 private:
-  // Opens the requested font and its bold companion as one family. On initial attachment a missing
-  // family can use the default; on restyle a missing family keeps the current mappings.
+  // Chooses the requested family. On initial attachment a missing family can use the default; on
+  // restyle a missing family keeps the current one.
   bool openFonts(const desktop::ui::Font &font, bool fallback);
 
   uint32_t *rowAt(uint32_t y) {
@@ -231,15 +230,11 @@ private:
   uint8_t *pixels_ = nullptr;
   uint32_t imageGeneration_ = 0;
 
-  // The requested base file, size, and mappings for the base and bold weights. Mappings outlive
-  // their faces, and faces outlive their drawing caches, so they are declared in this order.
-  // A bold base shares its mapping and face for both weights. See <font/font.h>.
-  std::string fontFile_;
+  // The installed family and size cells are drawn in, and its regular and bold text at the
+  // current scale. A bold base draws both weights in bold. See <drawing/text.h>.
+  std::string family_;
+  bool boldBase_ = false;
   uint32_t fontSize_ = 0;
-  std::unique_ptr<desktop::font::Font> font_;
-  std::unique_ptr<desktop::font::Font> boldFont_;
-  std::unique_ptr<desktop::font::Face> face_;
-  std::unique_ptr<desktop::font::Face> boldFace_;
   std::unique_ptr<desktop::drawing::Text> text_;
   std::unique_ptr<desktop::drawing::Text> boldText_;
 

@@ -1,6 +1,7 @@
 #include "include/core/SkImage.h"
 #include "include/core/SkPathBuilder.h"
 #include "include/core/SkRRect.h"
+#include "include/core/SkTextBlob.h"
 #include "include/effects/SkGradient.h"
 #include "include/utils/SkNoDrawCanvas.h"
 #include <algorithm>
@@ -296,8 +297,7 @@ bool paint(SkCanvas &canvas, const Tree &tree, Faces &faces, const Pictures &pic
       open && open->element.control && !tree.overlayHosted()) {
     open->element.control->paintOverlay(painter, tree, *open);
   }
-  return faces.text().valid() && faces.heading().valid() &&
-         (!faces.figures() || faces.figures()->valid());
+  return true;
 }
 bool paintOverlay(SkCanvas &canvas, const Tree &tree, Faces &faces, const Pictures &pictures,
                   const Colors &colors) {
@@ -313,7 +313,7 @@ bool paintOverlay(SkCanvas &canvas, const Tree &tree, Faces &faces, const Pictur
   canvas.translate(-area.x, -area.y);
   Painter painter(canvas, faces, pictures, colors);
   open->element.control->paintOverlay(painter, tree, *open);
-  return faces.text().valid();
+  return true;
 }
 namespace {
 // A canvas that draws nothing, keeping instead a hash of each drawing operation, with the matrix
@@ -368,7 +368,7 @@ protected:
     auto bounds = path.getBounds();
     draw(5, paint, &bounds);
   }
-  // By identity, since glyph masks and pictures are kept between frames.
+  // By identity, since pictures are kept between frames.
   void onDrawImage2(const SkImage *image, SkScalar x, SkScalar y, const SkSamplingOptions &,
                     const SkPaint *paint) override {
     add(static_cast<uint64_t>(image->uniqueID()));
@@ -387,13 +387,21 @@ protected:
     draw(7, paint ? *paint : SkPaint(), &area);
   }
 
+  // By identity too: drawing::Text keeps what it has shaped, so the same text in the same font is
+  // the same blob from frame to frame. Its bounds are conservative, covering every glyph's box.
+  void onDrawTextBlob(const SkTextBlob *blob, SkScalar x, SkScalar y,
+                      const SkPaint &paint) override {
+    add(static_cast<uint64_t>(blob->uniqueID()));
+    add(x);
+    add(y);
+    auto area = blob->bounds().makeOffset(x, y);
+    draw(8, paint, &area);
+  }
+
   void onDrawBehind(const SkPaint &) override { unknown(); }
   void onDrawDRRect(const SkRRect &, const SkRRect &, const SkPaint &) override { unknown(); }
   void onDrawArc(const SkRect &, SkScalar, SkScalar, bool, const SkPaint &) override { unknown(); }
   void onDrawRegion(const SkRegion &, const SkPaint &) override { unknown(); }
-  void onDrawTextBlob(const SkTextBlob *, SkScalar, SkScalar, const SkPaint &) override {
-    unknown();
-  }
   void onDrawPatch(const SkPoint[12], const SkColor[4], const SkPoint[4], SkBlendMode,
                    const SkPaint &) override {
     unknown();

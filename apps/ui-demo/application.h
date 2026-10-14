@@ -53,11 +53,6 @@ public:
       fail("Could not open the drawing window.");
       co_return;
     }
-    font_ = font::Font::open("NotoSans-Regular");
-    if (!font_) {
-      fail("Could not load NotoSans-Regular.");
-      co_return;
-    }
     executor.spawn(render());
     executor.spawn(input());
     executor.spawn(configure());
@@ -146,12 +141,12 @@ private:
       const auto configuration = frame.configuration();
       if (faceScale_ != configuration.scale) {
         scene_.reset();
-        title_ = font_->at(window::pixelsFor(22, configuration.scale));
-        body_ = font_->at(window::pixelsFor(14, configuration.scale));
+        title_ = drawing::Text::open(kFamily, false, window::pixelsFor(22, configuration.scale));
+        body_ = drawing::Text::open(kFamily, false, window::pixelsFor(14, configuration.scale));
         faceScale_ = configuration.scale;
       }
       if (!title_ || !body_) {
-        fail("Could not create drawing fonts.");
+        fail("Noto Sans is not installed.");
         break;
       }
       if (!scene_) {
@@ -237,9 +232,9 @@ private:
   window::Window window_{executor};
   Wake changed_{executor, false, {}};
   base::Timer timer_;
-  std::unique_ptr<font::Font> font_;
-  std::unique_ptr<font::Face> title_;
-  std::unique_ptr<font::Face> body_;
+  static constexpr const char *kFamily = "Noto Sans";
+  std::unique_ptr<drawing::Text> title_;
+  std::unique_ptr<drawing::Text> body_;
   std::unique_ptr<SkiaScene> scene_;
   uint32_t faceScale_ = 0;
   uint32_t frameLimit_ = 0;

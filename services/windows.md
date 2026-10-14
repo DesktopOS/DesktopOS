@@ -232,8 +232,8 @@ on rounding. Placement uses whole logical units; output pixels outside the
 rounded logical extent remain background.
 
 Clients report the scale they rendered at. When it differs from the output scale,
-the compositor resamples. The Terminal recreates its font faces at the configured
-scale while retaining mapped font files. Logical units provide density-independent
+the compositor resamples. The Terminal sizes its text again at the configured
+scale. Logical units provide density-independent
 layout; the configured scale does not itself measure a display's physical density.
 
 The output scale comes from the `system.display.scale` setting, which is a

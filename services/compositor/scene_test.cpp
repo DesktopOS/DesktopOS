@@ -88,7 +88,7 @@ struct Picture {
 // framebuffer.
 class TestScene : public desktop::compositor::Scene {
 public:
-  void attach(const Target &target, desktop::font::Face *title = nullptr,
+  void attach(const Target &target, desktop::drawing::Text *title = nullptr,
               const desktop::drawing::Icons *window = nullptr,
               const desktop::ui::Colors &colors = {}) {
     auto &picture = *target.picture;

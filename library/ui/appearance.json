@@ -163,7 +163,7 @@
           "title": "Window text",
           "additionalProperties": false,
           "properties": {
-            "family": {"type": "string", "minLength": 1, "default": "Noto Sans", "title": "Family", "description": "An installed family: its files are named without spaces, such as NotoSans-Regular.ttf, in /User/Fonts or /Desktop/Fonts. One that is not installed falls back to Noto Sans."},
+            "family": {"type": "string", "minLength": 1, "default": "Noto Sans", "title": "Family", "description": "A family installed in /User/Fonts or /Desktop/Fonts, by any family name its fonts carry. One that is not installed falls back to Noto Sans."},
             "size": {"type": "integer", "minimum": 8, "maximum": 24, "default": 12, "title": "Size", "x-ui-unit": "units"}
           }
         },
@@ -172,7 +172,7 @@
           "title": "Title bar text",
           "additionalProperties": false,
           "properties": {
-            "family": {"type": "string", "minLength": 1, "default": "Noto Sans", "title": "Family", "description": "An installed family: its files are named without spaces, such as NotoSans-Regular.ttf, in /User/Fonts or /Desktop/Fonts. One that is not installed falls back to Noto Sans."},
+            "family": {"type": "string", "minLength": 1, "default": "Noto Sans", "title": "Family", "description": "A family installed in /User/Fonts or /Desktop/Fonts, by any family name its fonts carry. One that is not installed falls back to Noto Sans."},
             "size": {"type": "integer", "minimum": 8, "maximum": 14, "default": 12, "title": "Size", "x-ui-unit": "units", "description": "At most 14, the largest that fits the 20-unit title bar at every scale (Frame::kLargestTitle)."},
             "bold": {"type": "boolean", "default": true, "title": "Bold"}
           }
@@ -183,7 +183,7 @@
           "description": "The fixed-width font the Terminal draws its cells in. A larger size gives fewer columns and rows in the same window.",
           "additionalProperties": false,
           "properties": {
-            "family": {"type": "string", "minLength": 1, "default": "JetBrainsMono Nerd Font Mono", "title": "Family", "description": "An installed family: its files are named without spaces, such as JetBrainsMonoNerdFontMono-Regular.ttf, in /User/Fonts or /Desktop/Fonts. One that is not installed falls back to JetBrainsMono Nerd Font Mono."},
+            "family": {"type": "string", "minLength": 1, "default": "JetBrainsMono Nerd Font Mono", "title": "Family", "description": "A family installed in /User/Fonts or /Desktop/Fonts, by any family name its fonts carry. One that is not installed falls back to JetBrainsMono Nerd Font Mono."},
             "size": {"type": "integer", "minimum": 8, "maximum": 24, "default": 12, "title": "Size", "x-ui-unit": "units"}
           }
         }

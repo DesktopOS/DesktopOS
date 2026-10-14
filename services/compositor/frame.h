@@ -17,10 +17,6 @@
 #include <vector>
 #include <window/geometry.h>
 
-namespace desktop::font {
-class Face;
-}
-
 namespace desktop::compositor {
 
 // Geometry and scale arithmetic are shared with clients, so they live in <window/geometry.h> beside
@@ -149,12 +145,10 @@ public:
   static constexpr uint32_t kMinimumWidth = 200;
   static constexpr uint32_t kMinimumHeight = 120;
 
-  // The title face may be null, in which case everything but the title is drawn. The Compositor
-  // reads its font from the system volume while the build machine's frame tests supply their own,
-  // so requiring one would prevent either from constructing a Frame until it had a font. Borrowed;
-  // must outlive the frame.
+  // The title text may be null, in which case everything but the title is drawn: the caption
+  // family may not be installed. Borrowed; must outlive the frame.
   //
-  // The face is sized by the caller, from the system.appearance caption font; the caption is 20
+  // The text is sized by the caller, from the system.appearance caption font; the caption is 20
   // units whatever the size, and a title taller than that is centred and clipped.
   //
   // `pictures` is the Window icon set (icons/window.json), for button glyphs and the caption icon.
@@ -162,7 +156,7 @@ public:
   // it found, not the set.
   //
   // `colors` are the system.appearance colors, copied.
-  explicit Frame(uint32_t scale, desktop::font::Face *title = nullptr,
+  explicit Frame(uint32_t scale, drawing::Text *title = nullptr,
                  const drawing::Icons *pictures = nullptr, const ui::Colors &colors = {});
 
   uint32_t border() const { return border_; }
@@ -228,9 +222,8 @@ private:
   sk_sp<SkImage> captionGradient(SkCanvas &canvas, uint32_t width, uint32_t height,
                                  bool active) const;
 
-  desktop::font::Face *title_;
+  drawing::Text *title_;
   ui::Colors colors_;
-  std::unique_ptr<drawing::Text> text_;
   std::optional<drawing::Icon> close_;
   std::optional<drawing::Icon> fullScreen_;
   std::optional<drawing::Icon> float_;

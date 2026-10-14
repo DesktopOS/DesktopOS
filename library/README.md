@@ -11,7 +11,6 @@ See [loader.md](loader.md) for dynamic linking and process startup, and
 | `libbase-cpp.so` | Executor, RPC, Cap'n Proto, file, log, statistics and runtime-loading clients | `libc++.so`, `libbase.so` |
 | `libfilesystem.so` | Filesystem servers, pager and block reader | Base C++ libraries |
 | `libwindow.so` | Window client | Base C++ libraries |
-| `libfont.so` | Font mapping and FreeType rasterization | `libc++.so`, `libbase.so` |
 | `libpci.so` | PCI configuration and interrupt helpers | `libc++.so`, `libbase.so` |
 | `libvirtio.so` | Virtio transports and queues | `libpci.so`, `libc++.so`, `libbase.so` |
 | `libsettings.so` | Schema-driven settings values and their JSON persistence | `libc++.so`, `libbase.so` |

@@ -51,7 +51,6 @@
 #include <display.rpc.h>
 #include <drawing/raster.h>
 #include <exception>
-#include <font/font.h>
 #include <functional>
 #include <gpu/native.h>
 #include <icons/cursors.h>
@@ -529,17 +528,17 @@ constexpr uint64_t kHiddenSlack = 10'000;
 // wakeup share an interrupt with other timers.
 constexpr uint64_t kIdleSlack = 1'000'000;
 
-// The caption face for a logical size and a scale, or null if the font is unavailable, which
-// callers must handle. Without a font the compositor still draws windows, borders and buttons, but
-// not caption text.
-std::unique_ptr<desktop::font::Face> openTitleFace(desktop::font::Font *font, uint32_t size,
-                                                   uint32_t scale) {
-  if (font == nullptr) {
+// Caption text for a font at a scale, or null if its family is not installed, which callers must
+// handle. Without it the compositor still draws windows, borders and buttons, but not caption text.
+std::unique_ptr<desktop::drawing::Text> openTitle(const std::string &family,
+                                                  const desktop::ui::Font &font, uint32_t scale) {
+  if (family.empty()) {
     return nullptr;
   }
 
   // Scaled by screen density, like every other frame measurement.
-  return font->at(desktop::window::pixelsFor(size, scale));
+  return desktop::drawing::Text::open(family, font.bold,
+                                      desktop::window::pixelsFor(font.size, scale));
 }
 
 using desktop::compositor::Chrome;
@@ -1081,8 +1080,10 @@ private:
   // The caption font, opened again only when the appearance names another. The mapping must outlive
   // every face made from it, since a Face reads the bytes without owning them, so the two are
   // declared in this order.
-  std::unique_ptr<desktop::font::Font> font_;
-  std::unique_ptr<desktop::font::Face> title_;
+  // The installed family captions are drawn in, empty when none is, and the caption text at the
+  // current scale.
+  std::string titleFamily_;
+  std::unique_ptr<desktop::drawing::Text> title_;
 
   // The frame pictures, opened once. The Scene copies the icons it needs each time it is attached,
   // so the set only needs to last until then.
@@ -2887,10 +2888,10 @@ desktop::base::Task readMode(desktop::base::Executor &executor,
 }
 
 bool Screen::attach(desktop::rpc::Display::Client &display) {
-  // Before the display, since an unreadable font only means captions without text, not a failure;
-  // Font::open has already logged which file failed. Opened once here rather than per mode, since a
-  // resize only recreates the face.
-  font_ = desktop::ui::openInstalled(appearance_.caption, desktop::ui::Appearance{}.caption);
+  // Before the display, since a missing family only means captions without text, not a failure.
+  // Chosen once here rather than per mode, since a resize only sizes the text again.
+  titleFamily_ =
+      desktop::ui::installedFamily(appearance_.caption, desktop::ui::Appearance{}.caption);
 
   // Likewise for the pictures: an unreadable set leaves frames without glyphs and no pointer, and
   // Icons::open has logged why.
@@ -2948,7 +2949,7 @@ bool Screen::resize(uint32_t width, uint32_t height, uint32_t stride) {
 
   // Recreated with each mode, since the scale belongs to the screen and caption size follows from
   // it. Cheap: the file is already mapped, so this costs a face and an empty cache.
-  title_ = openTitleFace(font_.get(), appearance_.caption.size, scale_);
+  title_ = openTitle(titleFamily_, appearance_.caption, scale_);
 
   auto surface = desktop::drawing::wrapRaster({pixels_, width, height, stride});
   if (!surface) {
@@ -3024,14 +3025,12 @@ bool Screen::rescale(uint32_t scale) {
 
 bool Screen::restyle(const desktop::ui::Appearance &appearance) {
   auto next = appearance;
-  if (auto file = next.caption.file(); file != appearance_.caption.file()) {
-    if (auto reopened = desktop::font::Font::open(file)) {
-      // The face reads the old font's bytes, so it goes first.
-      title_.reset();
-      font_ = std::move(reopened);
+  if (next.caption.family != titleFamily_) {
+    if (desktop::drawing::installedFonts()->matchFamily(next.caption.family.c_str())->count()) {
+      titleFamily_ = next.caption.family;
     } else {
-      desktop::base::logError("Could not open the caption font %s; keeping %s.", file.c_str(),
-                              appearance_.caption.file().c_str());
+      desktop::base::logError("The caption font %s is not installed; keeping %s.",
+                              next.caption.family.c_str(), titleFamily_.c_str());
       next.caption.family = appearance_.caption.family;
       next.caption.bold = appearance_.caption.bold;
     }

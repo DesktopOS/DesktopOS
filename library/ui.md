@@ -84,10 +84,9 @@ Some existing limits affect the first native framework:
   wakes its wait, and hand results to its coroutines through a
   [`Delivery`](executor.md#other-threads), so trees and callbacks stay on the owning UI thread.
   There is no worker pool.
-- The [font library](font/README.md) has rasterization but no shaping, bidirectional
-  layout or family lookup; the [text proposal](text.md) covers them. Text editing must
-  account for grapheme boundaries, selection, caret placement and composition; drawing
-  codepoints is insufficient.
+- [Text](drawing/README.md#text) is shaped with fallback through Skia's text stack ([text](text.md)).
+  Text editing must account for grapheme boundaries, selection, caret placement and composition;
+  drawing codepoints is insufficient.
 
 Define input, clipboard and accessibility as capability-controlled protocols.
 Clients should receive only their own input and explicitly authorized data.
@@ -136,7 +135,7 @@ the [drawing library](drawing/README.md#vulkan) for context and image ownership.
 and chrome drawing take a caller-owned `SkCanvas`; the CPU adapters separately
 wrap pixels and complete drawing synchronously before presentation. See
 [drawing ownership](drawing/README.md). A picture recorder can also consume the scene without providing pixel storage. Host tests
-verify playback after destroying the scene's glyph cache and FreeType faces.
+verify playback after destroying the scene and its text.
 This validates retained image ownership, not GPU synchronization.
 
 GPU drawing inside the framework remains a proposal. That backend must own its device/context
@@ -147,9 +146,8 @@ Vulkan swapchain does through `VK_DESKTOP_window_surface`; see
 generations still apply. Keep GPU details out of layout and control state; avoid a synchronous
 readback or full-frame CPU copy as the default accelerated presentation path.
 
-The current text adapter keeps owned immutable copies of FreeType masks.
-A deferred GPU text path must retain uploaded glyph resources until commands
-complete. Skia adoption alone supplies neither GPU drivers nor these resource and
+Text is drawn as Skia text blobs, which Graphite draws from its glyph atlas;
+a GPU path must retain uploaded glyph resources until commands complete. Skia adoption alone supplies neither GPU drivers nor these resource and
 synchronization contracts. Measure a GPU implementation separately; CPU timings
 do not predict GPU performance.
 

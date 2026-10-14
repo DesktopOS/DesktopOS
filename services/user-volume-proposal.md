@@ -2,7 +2,7 @@
 
 Status: partly implemented. The user volume itself, `/User` and `/Home`, `user=` and
 `/User/Settings` are described in [storage.md](storage.md#the-system-and-user-volumes),
-user fonts in [library/font/README.md](../library/font/README.md#where-fonts-are-found),
+user fonts in [library/drawing/README.md](../library/drawing/README.md#where-fonts-are-found),
 and application bundles in [library/loader.md](../library/loader.md#application-bundles).
 Services, drivers and firmware are not implemented.
 

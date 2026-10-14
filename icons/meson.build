@@ -53,7 +53,7 @@ icons_test = executable(
   'icons-test',
   files('../library/drawing/icons_test.cpp'),
   sources: icon_headers,
-  link_with: [drawing_host_library, font_native_library, freetype_native_library, skia_native_library],
+  link_with: [drawing_host_library, skia_native_library],
   native: true,
   cpp_args: [
     '-std=gnu++23',

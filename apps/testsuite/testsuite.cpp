@@ -85,7 +85,6 @@
 #include <filesystem.capnp.h>
 #include <filesystem.rpc.h>
 #include <filesystem>
-#include <font/font.h>
 #include <fstream>
 #include <functional>
 #include <gpu/native.h>
@@ -114,6 +113,7 @@
 #include <settings/registry.h>
 #include <settings/watcher.h>
 #include <signal.h>
+#include <skia/fonts.h>
 #include <spawn.h>
 #include <stats.capnp.h>
 #include <stats.rpc.h>
@@ -8485,10 +8485,12 @@ static int followsSettings() {
   return failures;
 }
 
-// Fonts on the user volume: a user file of a system font's name replaces it, a name only the user
-// volume has opens, a path is refused, and a family that is not installed falls back to the
-// default. Leaves no font files behind, since the user
-// volume keeps writes across boots. See library/font/README.md.
+// Fonts on the user volume, through the font manager drawing::installedFonts() is: a font there is
+// found, its family and style hide the system's copy rather than adding to it, the system's copy is
+// found again once it is removed, and a family that is not installed falls back to the default.
+// Each check makes a manager of its own, since installedFonts() reads the directories once. Leaves
+// no font files behind, since the user volume keeps writes across boots. See
+// library/drawing/README.md#text.
 static int useUserFonts() {
   debugf("User fonts:\n");
   int failures = 0;
@@ -8502,47 +8504,37 @@ static int useUserFonts() {
     out.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
     return bool(out.flush());
   };
-  auto bytesOf = [](const desktop::font::Font &font) {
-    auto bytes = font.bytes();
-    return std::string(reinterpret_cast<const char *>(bytes.data), bytes.size);
+  auto styles = [](const std::vector<std::string> &directories, const char *family) {
+    return desktop::skia::makeFontManager(directories)->matchFamily(family)->count();
   };
 
-  // Noto Sans stands in for a user's font, under the name of a system font nothing draws with by
-  // default, so no other program picks the replacement up while this runs.
+  // Noto Sans stands in for a user's font, under a file name of its own.
   const auto noto = readFile("/Desktop/Fonts/NotoSans-Regular.ttf");
-  const auto cascadia = readFile("/Desktop/Fonts/CascadiaCode-Bold.ttf");
-  constexpr const char *kReplacement = "/User/Fonts/CascadiaCode-Bold.ttf";
-  constexpr const char *kOnlyUser = "/User/Fonts/TestOnlyUser-Regular.ttf";
-  if (noto.empty() || cascadia.empty() || (noto == cascadia)) {
+  constexpr const char *kCopy = "/User/Fonts/TestUserCopy.ttf";
+  if (noto.empty()) {
     debugf("  the system fonts could not be read.\n");
     return 1;
   }
 
   ::mkdir("/User/Fonts", 0755);
-  if (!writeFile(kReplacement, noto) || !writeFile(kOnlyUser, noto)) {
-    debugf("  writing fonts to /User/Fonts said errno %d.\n", errno);
-    (void)std::remove(kReplacement);
-    (void)std::remove(kOnlyUser);
+  if (!writeFile(kCopy, noto)) {
+    debugf("  writing a font to /User/Fonts said errno %d.\n", errno);
+    (void)std::remove(kCopy);
     return 1;
   }
 
-  if (auto font = desktop::font::Font::open("CascadiaCode-Bold"); !font || bytesOf(*font) != noto) {
-    debugf("  a user font did not replace the system font of its name.\n");
+  if (styles({"/User/Fonts"}, "Noto Sans") != 1) {
+    debugf("  a font on the user volume was not found.\n");
+    ++failures;
+  }
+  const auto system = styles({"/Desktop/Fonts"}, "Noto Sans");
+  if (styles({"/User/Fonts", "/Desktop/Fonts"}, "Noto Sans") != system) {
+    debugf("  a user font did not replace the system's of its family and style.\n");
     ++failures;
   }
 
-  if (auto font = desktop::font::Font::open("TestOnlyUser-Regular");
-      !font || bytesOf(*font) != noto) {
-    debugf("  a font only the user volume has did not open.\n");
-    ++failures;
-  }
-
-  failures += desktop::font::Font::open("../Fonts/NotoSans-Regular") != nullptr;
-
-  (void)std::remove(kReplacement);
-  (void)std::remove(kOnlyUser);
-  if (auto font = desktop::font::Font::open("CascadiaCode-Bold");
-      !font || bytesOf(*font) != cascadia) {
+  (void)std::remove(kCopy);
+  if (styles({"/User/Fonts", "/Desktop/Fonts"}, "Noto Sans") != system) {
     debugf("  the system font did not come back when the user's was removed.\n");
     ++failures;
   }
@@ -8550,9 +8542,12 @@ static int useUserFonts() {
 
   auto missing = desktop::ui::Appearance{}.ui;
   missing.family = "Not Installed";
-  if (auto font = desktop::ui::openInstalled(missing, desktop::ui::Appearance{}.ui);
-      !font || bytesOf(*font) != noto) {
+  if (desktop::ui::installedFamily(missing, desktop::ui::Appearance{}.ui) != "Noto Sans") {
     debugf("  a family that is not installed did not fall back to the default.\n");
+    ++failures;
+  }
+  if (desktop::drawing::Text::open("../Fonts/NotoSans-Regular", false, 12)) {
+    debugf("  a path opened as a family.\n");
     ++failures;
   }
 

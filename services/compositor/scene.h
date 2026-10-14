@@ -79,7 +79,7 @@ public:
   //
   // `colors` are the system.appearance colors for frames, the desktop and the fill behind an
   // outdated buffer. Attaching again with new colors is how an appearance change is applied.
-  void attach(const Output &output, desktop::font::Face *title = nullptr,
+  void attach(const Output &output, drawing::Text *title = nullptr,
               const drawing::Icons *window = nullptr, const ui::Colors &colors = {});
   const Output &output() const { return output_; }
   const Frame &frame() const { return frame_; }
@@ -323,7 +323,7 @@ private:
   Frame frame_{kUnitScale};
 
   // Kept so a Frame recreated for a new scale uses the same face. Not owned; see attach().
-  desktop::font::Face *title_ = nullptr;
+  drawing::Text *title_ = nullptr;
 
   // Bottom to top. Later windows cover earlier ones; Layout decides the order.
   std::vector<Window> windows_;

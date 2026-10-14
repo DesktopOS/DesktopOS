@@ -9,7 +9,6 @@
 #include "installed_icons_test.h"
 
 #include <drawing/raster.h>
-#include <font/font.h>
 
 #include <memory>
 #include <stdio.h>
@@ -19,8 +18,8 @@
 // Frames are arithmetic over memory and hit tests over rectangles, so no display is needed. The
 // Frame paints into an ordinary allocation and the pixels are read back.
 //
-// The title uses the real installed Noto Sans, read from the source tree at FONT_DIRECTORY, which
-// the build sets, so captions are checked against the font that ships.
+// The title uses the real Noto Sans, which drawing::installedFonts() reads from the source tree at
+// FONT_DIRECTORY on the build machine, so captions are checked against the font that ships.
 namespace {
 
 using desktop::compositor::testing::windowIcons;
@@ -33,31 +32,13 @@ using desktop::drawing::Raster;
 
 int failures = 0;
 
-// The font file, kept as long as faces made from it. Empty if unreadable, in which case the title
-// checks are skipped rather than failing.
-std::vector<uint8_t> titleBytes;
-std::unique_ptr<desktop::font::Face> titleFace;
+// The caption text: the default caption font at the scale the Frames below use. Null if the tree's
+// fonts are unreadable, in which case the title checks fail.
+std::unique_ptr<desktop::drawing::Text> titleText;
 
-void openTitleFace() {
-  std::string path = FONT_DIRECTORY "NotoSans-Bold.ttf";
-  auto *file = fopen(path.c_str(), "rb");
-  if (file == nullptr) {
-    printf("%s could not be opened\n", path.c_str());
-    return;
-  }
-
-  uint8_t block[4096];
-  for (size_t took = fread(block, 1, sizeof(block), file); took != 0;
-       took = fread(block, 1, sizeof(block), file)) {
-    titleBytes.insert(titleBytes.end(), block, block + took);
-  }
-  fclose(file);
-
-  // The caption size on this test's screen: the default caption font at the scale the Frames below
-  // use.
-  titleFace = desktop::font::Face::open(
-      {titleBytes.data(), titleBytes.size()},
-      desktop::window::pixelsFor(desktop::ui::Appearance{}.caption.size, 240));
+void openTitleText() {
+  titleText = desktop::drawing::Text::open(
+      "Noto Sans", true, desktop::window::pixelsFor(desktop::ui::Appearance{}.caption.size, 240));
 }
 
 void check(const char *what, bool held) {
@@ -540,12 +521,12 @@ void clipping() {
 // Titles, the only text in a frame.
 //////////////////////////////////////////////////////////////
 void titles() {
-  if (titleFace == nullptr) {
+  if (titleText == nullptr) {
     check("Noto Sans Bold opens", false);
     return;
   }
 
-  Frame frame(240, titleFace.get(), windowIcons());
+  Frame frame(240, titleText.get(), windowIcons());
   Rectangle whole{0, 0, 400, 300};
   auto caption = frame.captionOf(whole);
 
@@ -637,18 +618,14 @@ void titles() {
 // frame clips, at every scale Settings accepts (0.5 to 4). Frame::kLargestTitle is the schema's
 // maximum for fonts.caption.size.
 void titleSizes() {
-  if (titleBytes.empty()) {
-    return;
-  }
-
   bool fits = true;
   for (uint32_t scale = 60; scale <= 480; ++scale) {
     Frame frame(scale);
     for (uint32_t size = 8; size <= Frame::kLargestTitle; ++size) {
-      auto face = desktop::font::Face::open({titleBytes.data(), titleBytes.size()},
-                                            desktop::window::pixelsFor(size, scale));
-      auto ink = face ? face->metrics().ascent + face->metrics().descent : 0;
-      if (!face || ink > frame.caption() + 1) {
+      auto text =
+          desktop::drawing::Text::open("Noto Sans", true, desktop::window::pixelsFor(size, scale));
+      auto ink = text ? text->metrics().ascent + text->metrics().descent : 0;
+      if (!text || ink > frame.caption() + 1) {
         printf("a %u-unit title is %u pixel(s) taller than the caption at %u/120\n", size,
                ink - frame.caption(), scale);
         fits = false;
@@ -739,7 +716,7 @@ void tabs() {
 }
 
 int main() {
-  openTitleFace();
+  openTitleText();
   titleSizes();
 
   insets();

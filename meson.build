@@ -283,7 +283,8 @@ device_table_source = files('common/device_table.cpp')
 # One implementation serves user space.
 lz4_source = files('common/lz4.cpp')
 
-# The fonts the system draws with, installed at /Desktop/Fonts and opened there by library/font:
+# The fonts the system draws with, installed at /Desktop/Fonts and found there by drawing's font
+# manager (library/drawing/README.md#text):
 # Noto Sans for the UI and JetBrainsMono Nerd Font Mono for the terminal; Cascadia Code is also
 # available. Each has regular and bold faces. Committed under
 # fonts/ rather than taken from a submodule; fonts/README.md explains why and records each font's
@@ -647,19 +648,6 @@ freetype_library = static_library(
   pic: true,
 )
 
-# Host glyph rasterization uses the target optimization level.
-font_native_library = static_library(
-  'font-native',
-  files('library/font/face.cpp'),
-  cpp_args: [
-    '-O3',
-    '-std=gnu++23',
-    '-I' + src_root / 'common-include',
-    '-I' + src_root / 'user-include',
-  ] + freetype_include + freetype_defines + first_party_warning_flags,
-  native: true,
-)
-
 # The installed fonts' location on the build machine, for tests needing a real face: the same
 # files the system volume holds; see fonts/README.md.
 font_native_flags = [
@@ -683,9 +671,20 @@ subdir('ports/tz')
 drawing_host_library = static_library(
   'drawing-host',
   files('library/drawing/text.cpp', 'library/drawing/icons.cpp'),
+  cpp_args: skia_flags + font_native_flags + icu_public_flags + first_party_warning_flags + [
+    '-DICU_DATA_DIRECTORY="' + icu_data_directory + '"',
+  ],
+  native: true,
+)
+
+drawing_text_test = executable(
+  'drawing-text-test',
+  files('library/drawing/text_test.cpp'),
+  link_with: [drawing_host_library, skia_native_library],
   cpp_args: skia_flags + font_native_flags + first_party_warning_flags,
   native: true,
 )
+test('drawing text', drawing_text_test)
 
 # The icon sets, compiled from SVG before anything that draws them: the Compositor and its tests
 # include the names generated beside each bundle.
@@ -1541,7 +1540,6 @@ system_libraries = {
   'libpci.so': pci_shared_library[0],
   'libvirtio.so': virtio_shared_library[0],
   'libwindow.so': window_shared_library[0],
-  'libfont.so': font_shared_library[0],
   'libgpu.so': gpu_shared_library[0],
   'libvulkan.so.1': vulkan_loader_shared_library[0],
   'libvulkan_virtio.so': mesa_icds[0],
@@ -1710,8 +1708,9 @@ foreach name, bundle : icon_bundles
   desktop_inputs += bundle
 endforeach
 
-# The installed fonts, which library/font opens at /Desktop/Fonts. On the volume rather than in the
-# boot archive, like libfont.so and libwindow.so, since nothing that runs before mounting draws.
+# The installed fonts, which drawing's font manager reads at /Desktop/Fonts. On the volume rather
+# than in the boot archive, like libskia.so and libwindow.so, since nothing that runs before
+# mounting draws.
 # fonts/README.md records each file's source and purpose.
 foreach name : font_files + ['OFL-JetBrainsMono.txt', 'README-JetBrainsMono-NerdFont.md']
   desktop_command += ['--entry', '/Fonts/' + name, files('fonts' / name)[0]]

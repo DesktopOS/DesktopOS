@@ -94,8 +94,8 @@ program_sources += {
 # settings through the UI library. The Compositor implements the other side of that interface and
 # does not link the window library.
 program_libraries += {
-  'Terminal': ['window', 'font', 'skia', 'drawing', 'settings', 'ui'],
-  'Compositor': ['font', 'skia', 'drawing', 'settings', 'ui', 'gpu', 'applications'],
+  'Terminal': ['window', 'skia', 'drawing', 'settings', 'ui'],
+  'Compositor': ['skia', 'drawing', 'settings', 'ui', 'gpu', 'applications'],
   # A format program contains only the format; reading, caching and paging come from the library.
   # ArchiveFs is absent since an archive is already in memory.
   'FatFs': ['filesystem'],
@@ -383,7 +383,7 @@ test('mount point naming', naming_test)
 scene_test = executable(
   'scene-test',
   files('compositor/scene_test.cpp', 'compositor/scene.cpp', 'compositor/frame.cpp', 'compositor/wallpaper.cpp'),
-  link_with: [drawing_host_library, font_native_library, freetype_native_library, skia_native_library],
+  link_with: [drawing_host_library, skia_native_library],
   sources: icon_headers,
   native: true,
   cpp_args: [
@@ -399,7 +399,7 @@ test('compositing', scene_test)
 layout_test = executable(
   'layout-test',
   files('compositor/layout_test.cpp', 'compositor/layout.cpp', 'compositor/scene.cpp', 'compositor/frame.cpp'),
-  link_with: [drawing_host_library, font_native_library, freetype_native_library, skia_native_library],
+  link_with: [drawing_host_library, skia_native_library],
   sources: icon_headers,
   native: true,
   cpp_args: [
@@ -415,7 +415,7 @@ test('window placement', layout_test)
 floating_test = executable(
   'floating-test',
   files('compositor/floating_test.cpp', 'compositor/floating.cpp') + compositor_frame_source,
-  link_with: [drawing_host_library, font_native_library, freetype_native_library, skia_native_library],
+  link_with: [drawing_host_library, skia_native_library],
   sources: icon_headers,
   native: true,
   cpp_args: [
@@ -442,7 +442,7 @@ workspaces_test = executable(
     '../library/settings/path.cpp',
     '../library/settings/json.cpp',
   ) + compositor_frame_source,
-  link_with: [drawing_host_library, font_native_library, freetype_native_library, skia_native_library],
+  link_with: [drawing_host_library, skia_native_library],
   sources: icon_headers,
   native: true,
   cpp_args: [
@@ -458,7 +458,7 @@ test('workspaces', workspaces_test)
 frame_test = executable(
   'frame-test',
   files('compositor/frame_test.cpp') + compositor_frame_source,
-  link_with: [drawing_host_library, font_native_library, freetype_native_library, skia_native_library],
+  link_with: [drawing_host_library, skia_native_library],
   sources: icon_headers,
   native: true,
   cpp_args: [
@@ -475,7 +475,7 @@ test('window frames', frame_test)
 seat_test = executable(
   'seat-test',
   files('compositor/seat_test.cpp', 'compositor/seat.cpp', 'compositor/scene.cpp', 'compositor/frame.cpp'),
-  link_with: [drawing_host_library, font_native_library, freetype_native_library, skia_native_library],
+  link_with: [drawing_host_library, skia_native_library],
   sources: icon_headers,
   native: true,
   cpp_args: [

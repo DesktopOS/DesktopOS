@@ -12,19 +12,19 @@ struct Drawing {
   bool playing = true;
 };
 
-// Draws into a caller-owned canvas in pixel coordinates. Faces must outlive the
-// scene; recreate it when fonts change. Recorded commands retain their glyph images.
+// Draws into a caller-owned canvas in pixel coordinates. The text is borrowed and must outlive the
+// scene; recreate it when fonts change. Recorded commands keep what they draw with.
 class SkiaScene {
 public:
-  SkiaScene(font::Face &title, font::Face &body);
+  SkiaScene(drawing::Text &title, drawing::Text &body);
   SkiaScene(const SkiaScene &) = delete;
   SkiaScene &operator=(const SkiaScene &) = delete;
   bool paint(SkCanvas &canvas, const Drawing &drawing, uint32_t pixelWidth, uint32_t pixelHeight,
              window::Rectangle &moving, bool paths = false);
 
 private:
-  drawing::Text title_;
-  drawing::Text body_;
+  drawing::Text &title_;
+  drawing::Text &body_;
 };
 
 // CPU presentation adapter. No surface or canvas survives the call; the target

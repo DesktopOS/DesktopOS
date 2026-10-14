@@ -91,10 +91,6 @@ struct Export Font {
   uint32_t size = 12; // logical units
   bool bold = false;
 
-  // The installed file for this family and weight, as font::Font::open names it: the family
-  // without spaces, then -Regular or -Bold. "Noto Sans" in bold is NotoSans-Bold.
-  std::string file() const;
-
   bool operator==(const Font &) const = default;
 };
 

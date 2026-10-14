@@ -21,7 +21,7 @@ phases; each phase replaces its section with the resulting contract as it lands.
 - **HarfBuzz**, at the revision Skia's `DEPS` names, shapes text with its built-in Unicode
   functions.
 - **Skia's text modules** replace the font library's own rasterization: Skia's FreeType typeface,
-  a font manager over the [font catalog](font/README.md#where-fonts-are-found), `SkShaper` over
+  a font manager over the installed fonts, `SkShaper` over
   HarfBuzz, `SkUnicode` over ICU, and `SkParagraph` for layout, fallback, ellipsis and hit
   testing. This brings color glyphs and lets Graphite draw text from its glyph atlas. Hinting is
   set to match today's whole-pixel FreeType output. Skia types stay inside clients; service
@@ -80,13 +80,21 @@ on disk, are decoded from code page 437 and written as ASCII only; see
 [`libicuuc.so`](../ports/icu/README.md), whose data ICU maps from `/Desktop/Data/ICU`. Both have
 host builds, which their tests use with the installed fonts and data.
 
+## Drawing text
+
+`libskia.so` holds Skia's FreeType typeface, `SkShaper`, `SkUnicode` and `SkParagraph`
+([Skia port](../ports/skia/README.md#text)), with a font manager over the installed fonts that
+reads families from the fonts and falls back by character. [`drawing::Text`](drawing/README.md#text)
+draws through them: every label, caption, Terminal cell and demo string is shaped by HarfBuzz with
+fallback to other installed fonts, rendered with the hinting the system used before. The former
+font library is gone; appearance settings name families as the fonts do.
+
 ## Phases
 
 The remaining phases:
 
-1. **Skia's text stack.** Skia's FreeType adapter, a font manager over the catalog, `SkShaper`,
-   `SkUnicode` and `SkParagraph` are enabled; `drawing::Text` draws through them and the font
-   library is reduced to finding and mapping fonts. A color emoji font is installed.
+1. **Color emoji.** A COLRv1 emoji font is installed, and fallback prefers it for characters
+   presented as emoji.
 2. **Toolkit text.** Labels and captions lay out as paragraphs. Text fields accept any UTF-8, and
    move, select and delete by grapheme cluster with Unicode word boundaries.
 3. **Terminal.** Cells follow `wcwidth`: wide characters take two cells and combining marks join

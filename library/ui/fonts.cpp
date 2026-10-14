@@ -1,76 +1,48 @@
 #include <base/log.h>
 #include <ui/fonts.h>
 
-// Kept apart from faces.cpp because opening an installed font needs /User/Fonts or /Desktop/Fonts,
-// which the host test build does not have.
 namespace desktop::ui {
 namespace {
-std::string boldFile(const Font &font) { return Font{font.family, font.size, true}.file(); }
+bool installed(const std::string &family) {
+  return drawing::installedFonts()->matchFamily(family.c_str())->count() > 0;
+}
 } // namespace
 
-std::unique_ptr<font::Font> openInstalled(const Font &font, const Font &fallback) {
-  if (auto opened = font::Font::open(font.file())) {
-    return opened;
+std::string installedFamily(const Font &font, const Font &fallback) {
+  if (installed(font.family) || font.family == fallback.family) {
+    return font.family;
   }
-  if (fallback.file() == font.file()) {
-    return nullptr;
-  }
-  base::logWarning("Using %s in place of %s.", fallback.file().c_str(), font.file().c_str());
-  return font::Font::open(fallback.file());
+  base::logWarning("Using %s in place of %s, which is not installed.", fallback.family.c_str(),
+                   font.family.c_str());
+  return fallback.family;
 }
 
 bool Fonts::open(const Appearance &appearance) {
   faces_.reset();
   size_ = appearance.ui.size;
-
-  // The family that opens, which is the default one when the appearance names a family that is not
-  // installed, decides the headings and figures too. file_ stays the requested one, so a restyle to
-  // the same appearance does not try again.
-  const auto fallback = Appearance{}.ui;
-  file_ = appearance.ui.file();
-  text_ = font::Font::open(file_);
-  auto family = appearance.ui;
-  if (!text_ && (fallback.file() != file_)) {
-    base::logWarning("Using %s in place of %s.", fallback.file().c_str(), file_.c_str());
-    text_ = font::Font::open(fallback.file());
-    family = fallback;
-  }
-
-  figures_ = font::Font::open(boldFile(family));
-  if (text_ && !figures_) {
-    base::logError("Could not open the font %s; headings use regular text and the battery shows no "
-                   "percentage.",
-                   boldFile(family).c_str());
-  }
-  return bool(text_);
+  family_ = installedFamily(appearance.ui, Appearance{}.ui);
+  return installed(family_);
 }
 
 void Fonts::restyle(const Appearance &appearance) {
   faces_.reset();
   size_ = appearance.ui.size;
-  auto file = appearance.ui.file();
-  if (file == file_) {
+  if (appearance.ui.family == family_) {
     return;
   }
-  auto reopened = font::Font::open(file);
-  if (!reopened) {
-    base::logError("Could not open the font %s; keeping %s", file.c_str(), file_.c_str());
+  if (!installed(appearance.ui.family)) {
+    base::logError("The font family %s is not installed; keeping %s.", appearance.ui.family.c_str(),
+                   family_.c_str());
     return;
   }
-  text_ = std::move(reopened);
-  figures_ = font::Font::open(boldFile(appearance.ui));
-  file_ = std::move(file);
+  family_ = appearance.ui.family;
 }
 
 Faces *Fonts::at(uint32_t scale) {
   if (faces_ && faces_->scale() == scale) {
     return faces_.get();
   }
-  faces_.reset();
-  if (!text_) {
-    return nullptr;
-  }
-  faces_ = Faces::open(text_->bytes(), figures_ ? figures_->bytes() : font::Bytes{}, size_, scale);
+  faces_ = Faces::open(family_, size_, scale);
   ++generation_;
   return faces_.get();
 }
