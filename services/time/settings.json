@@ -9,7 +9,8 @@
       "type": "string",
       "title": "Time zone",
       "description": "The time zone local times are shown in, by its name in the time zone database, such as America/Los_Angeles or Europe/London. A program whose TZ environment variable is set uses that instead.",
-      "default": "UTC"
+      "default": "UTC",
+      "x-ui-control": "zone"
     },
     "synchronize": {
       "type": "boolean",

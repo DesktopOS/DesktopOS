@@ -1,6 +1,8 @@
 #pragma once
 #include <algorithm>
 #include <cmath>
+#include <fstream>
+#include <map>
 #include <memory>
 #include <settings/path.h>
 #include <settings/registry.h>
@@ -30,8 +32,10 @@ namespace desktop::settings {
 // names none.
 //
 // Slider steps come from `x-ui-step` (one by default); `x-ui-unit` is shown in the label. A string
-// with `x-ui-keys-of` naming a map in the same domain is a drop-down of that map's entries. A key
-// under `"readOnly": true` is shown as its label and value rather than a control.
+// with `x-ui-keys-of` naming a map in the same domain is a drop-down of that map's entries, and one
+// with `x-ui-control: "zone"` is a time zone: a drop-down of regions and one of the chosen region's
+// places, from zoneTable. A key under `"readOnly": true` is shown as its label and value rather
+// than a control.
 class Form {
 public:
   // What one control edits. Text or a flag holds the preview; sliders mirror the numeric text.
@@ -55,6 +59,9 @@ public:
     // A slider's float binding mirrors content on declaration; gestures write back to content.
     // Keeping the stored spelling preserves values between steps until the user moves the slider.
     ui::State<float> number{0};
+    // A zone picker's region and place, as its drop-downs show them; content is the zone's name.
+    ui::State<std::string> region{std::string()};
+    ui::State<std::string> place{std::string()};
 
     // The store's value when this control last loaded from it, in the control's format. A control
     // that differs from it has been edited, and only edited controls are written back.
@@ -90,6 +97,10 @@ public:
   bool busy = false;
   std::string status = "Preview preferences; changes stay in this window.";
   std::function<void()> save;
+
+  // The time zone database's table of zones, which a zone picker lists: tab-separated lines whose
+  // third column names a zone. See services/time.md.
+  std::string zoneTable = "/Desktop/Data/Zoneinfo/zone1970.tab";
 
   // Builds the controls from every domain's schema and fills them with current values. Domains are
   // ordered with `system` first, then the rest, each alphabetically. The window's registry holds
@@ -1005,6 +1016,11 @@ private:
       return;
     }
     const auto *schema = field.array && field.node ? field.node->find("items") : field.node;
+    if (const auto *kind = schema ? schema->find("x-ui-control") : nullptr;
+        kind && kind->isString() && kind->asString() == "zone" && field.type == "string") {
+      zoneControl(field, id, into);
+      return;
+    }
     if (const auto *keys = schema ? schema->find("x-ui-keys-of") : nullptr;
         keys && keys->isString() && field.type == "string") {
       if (auto *map = mapAt(path::join(field.domain, keys->asString()))) {
@@ -1049,6 +1065,98 @@ private:
       return;
     }
     into.push_back(labelled(id + "-row", label(id + "-label", title(field)), {field_(field)}));
+  }
+
+  // The zones zoneTable lists, by region and sorted: America to New_York,
+  // Argentina/Buenos_Aires and the rest. Read once; a missing table lists none.
+  const std::map<std::string, std::vector<std::string>> &zones() {
+    if (!zonesRead_) {
+      zonesRead_ = true;
+      std::ifstream table(zoneTable);
+      std::string line;
+      while (std::getline(table, line)) {
+        if (line.empty() || line.front() == '#') {
+          continue;
+        }
+        auto first = line.find('\t');
+        auto second = first == std::string::npos ? first : line.find('\t', first + 1);
+        if (second == std::string::npos) {
+          continue;
+        }
+        auto end = line.find('\t', second + 1);
+        auto name = line.substr(second + 1, end == std::string::npos ? end : end - second - 1);
+        if (auto slash = name.find('/'); slash != std::string::npos) {
+          zones_[name.substr(0, slash)].push_back(name.substr(slash + 1));
+        }
+      }
+      for (auto &[region, places] : zones_) {
+        std::sort(places.begin(), places.end());
+      }
+    }
+    return zones_;
+  }
+
+  // A zone's name as a person reads it, with spaces for underscores, and back. Zone names have no
+  // spaces of their own.
+  static std::string spaced(std::string name) {
+    std::replace(name.begin(), name.end(), '_', ' ');
+    return name;
+  }
+  static std::string unspaced(std::string name) {
+    std::replace(name.begin(), name.end(), ' ', '_');
+    return name;
+  }
+
+  // A time zone as two drop-downs: its region, UTC first, and the region's places. Choosing a
+  // region chooses its first place. A zone the table does not list, such as US/Eastern, is still
+  // shown, as what the setting says.
+  void zoneControl(Field &field, const std::string &id, std::vector<ui::Element> &into) {
+    using namespace ui;
+    const auto &table = zones();
+    const auto &value = field.content.get();
+    auto slash = value.find('/');
+    auto region = value.substr(0, slash);
+    auto place = slash == std::string::npos ? std::string() : spaced(value.substr(slash + 1));
+
+    std::vector<std::string> regions{"UTC"};
+    for (const auto &entry : table) {
+      regions.push_back(entry.first);
+    }
+    if (!region.empty() && std::find(regions.begin(), regions.end(), region) == regions.end()) {
+      regions.push_back(region);
+    }
+    std::vector<std::string> places;
+    if (auto found = table.find(region); found != table.end()) {
+      for (const auto &name : found->second) {
+        places.push_back(spaced(name));
+      }
+    }
+    if (!place.empty() && std::find(places.begin(), places.end(), place) == places.end()) {
+      places.push_back(place);
+    }
+    field.region.set(region);
+    field.place.set(place);
+
+    std::vector<Element> controls;
+    controls.push_back(comboBox(id + "-region", std::move(regions), field.region.bind(),
+                                {lifetime.token(), [this, &field] {
+                                   auto chosen = field.region.get();
+                                   const auto &table = zones();
+                                   auto found = table.find(chosen);
+                                   field.content.set(found == table.end() || found->second.empty()
+                                                         ? chosen
+                                                         : chosen + "/" + found->second.front());
+                                   status = "Preview updated; not yet applied.";
+                                 }}));
+    if (!places.empty()) {
+      controls.push_back(comboBox(id + "-place", std::move(places), field.place.bind(),
+                                  {lifetime.token(), [this, &field] {
+                                     field.content.set(field.region.get() + "/" +
+                                                       unspaced(field.place.get()));
+                                     status = "Preview updated; not yet applied.";
+                                   }}));
+    }
+    into.push_back(labelled(id + "-row", label(id + "-label", title(field)), std::move(controls)));
   }
 
   // A map as a heading, then its entries to choose from with Remove beside them, a name to add one
@@ -1111,6 +1219,10 @@ private:
 
   // The heading of the domain shown, which the drop-down binds to.
   ui::State<std::string> shown_{std::string()};
+
+  // zoneTable's zones, once read.
+  bool zonesRead_ = false;
+  std::map<std::string, std::vector<std::string>> zones_;
 };
 
 } // namespace desktop::settings

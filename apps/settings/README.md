@@ -22,6 +22,7 @@ command line below reaches them. The schema chooses each control:
 | `"type": "object"` | a heading, and the properties below it |
 | an object with only `additionalProperties`, a map | a heading, a drop-down of its entries with Remove, a name field with Add, and the chosen entry's settings |
 | a string with `"x-ui-keys-of": "<map>"` | a drop-down of that map's entries, the map's key relative to the domain |
+| a string with `"x-ui-control": "zone"` | a time zone: a drop-down of regions, UTC first, and one of the chosen region's places from the database's `zone1970.tab`; see [time zones](../../services/time.md#the-systems-zone) |
 | a fixed-length array | a bounded scroll of one control per element |
 | anything else | a text field |
 

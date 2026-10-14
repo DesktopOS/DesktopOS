@@ -100,6 +100,7 @@ test(
     '../../services/network/settings.json',
     '../../services/power/settings.json',
     '../../services/terminal/settings.json',
+    '../../services/time/settings.json',
     '../../services/wireless/settings.json',
     '../ui/appearance.json',
   ),

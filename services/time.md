@@ -58,8 +58,10 @@ daylight saving time even if it once had it.
 
 `zone` in the `system.time` settings names the system's zone, `UTC` by default. The same domain
 holds the [clock's](network.md#the-clock) `synchronize` and `servers`, so the Settings window shows
-them together as Date and Time. `Settings set system.time.zone Europe/Paris` sets any installed
-zone from the command line.
+them together as Date and Time. Its `x-ui-control: "zone"` annotation makes the window show the
+zone as two drop-downs, a region and one of its places, listing the zones `zone1970.tab` names
+(see [Settings](../apps/settings/README.md)); `Settings set system.time.zone Europe/Paris` sets any
+installed zone from the command line.
 
 The Time service ([time.cpp](time/time.cpp)) reads the setting, follows it with a
 `settings::Watcher`, and publishes the zone's TZif file in one read-only page that every program

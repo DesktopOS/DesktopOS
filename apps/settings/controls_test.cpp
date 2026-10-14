@@ -447,7 +447,8 @@ void removeTree(const std::string &root) {
        {"/System/System/Display.schema.json", "/System/System/Boot.schema.json",
         "/System/Apps/Example.schema.json", "/System/Apps/Sliders.schema.json",
         "/User/Apps/Sliders.json", "/User/System/Display.json", "/User/Apps/Example.json",
-        "/System/Apps/Maps.schema.json", "/User/Apps/Maps.json"}) {
+        "/System/Apps/Maps.schema.json", "/User/Apps/Maps.json", "/System/Apps/Zones.schema.json",
+        "/User/Apps/Zones.json", "/zone1970.tab"}) {
     ::unlink((root + leaf).c_str());
   }
   for (const char *leaf :
@@ -693,6 +694,70 @@ void mapForm() {
             form.refresh(*registry, "apps.maps") &&
             Form::entryNames(*map) == std::vector<std::string>{"Classic", "Paper", "Night"},
         "an entry added elsewhere appears");
+  removeTree(root);
+}
+
+// A time zone as a region and a place, listed from a table shaped like the database's: UTC alone,
+// then choosing a region and a place, then a zone the table does not list.
+void zoneForm() {
+  const auto root = scratchRoot();
+  auto registry = scratchRegistry(root);
+  check(writeTree(root + "/System/Apps/Zones.schema.json", R"json({
+    "type": "object", "properties": {
+      "zone": {"type": "string", "default": "UTC", "x-ui-control": "zone"}}
+  })json"),
+        "zone form fixture written");
+  check(writeTree(root + "/zone1970.tab",
+                  "# country\tcoordinates\tzone\tcomments\n"
+                  "US\t+404251-0740023\tAmerica/New_York\tEastern (most areas)\n"
+                  "AR\t-3436-05827\tAmerica/Argentina/Buenos_Aires\n"
+                  "GB,GG,IM,JE\t+513030-0000731\tEurope/London\n"),
+        "zone table written");
+  std::vector<Diagnostic> diagnostics;
+  check(registry->load(diagnostics), "zone form fixture loaded");
+  Form form;
+  form.zoneTable = root + "/zone1970.tab";
+  form.build(*registry);
+  form.select("apps.zones");
+  auto *field = form.field("apps.zones.zone");
+
+  ui::Tree tree;
+  tree.update(form.view());
+  tree.layout(640, 480);
+  auto *region = tree.find("apps.zones.zone-region");
+  check(region && region->element.role() == ui::Role::ComboBox &&
+            !tree.find("apps.zones.zone-place"),
+        "UTC is a region with no places");
+
+  // The region after UTC is America, whose first place is chosen with it.
+  auto bounds = region->bounds;
+  click(tree, bounds.x + 4, bounds.y + 4);
+  tree.key(ui::Key::Down);
+  tree.key(ui::Key::Enter);
+  check(field && field->content.get() == "America/Argentina/Buenos_Aires",
+        "choosing a region chooses its first place");
+  tree.update(form.view());
+  tree.layout(640, 480);
+  auto *place = tree.find("apps.zones.zone-place");
+  check(place && place->element.role() == ui::Role::ComboBox &&
+            field->place.get() == "Argentina/Buenos Aires",
+        "a region's places are shown with spaces for underscores");
+  bounds = place->bounds;
+  click(tree, bounds.x + 4, bounds.y + 4);
+  tree.key(ui::Key::Down);
+  tree.key(ui::Key::Enter);
+  check(field->content.get() == "America/New_York", "choosing a place names the zone");
+
+  Diagnostic error;
+  check(form.apply(*registry, error) &&
+            registry->get("apps.zones.zone")->asString() == "America/New_York",
+        "Apply writes the zone");
+  check(registry->set("apps.zones.zone", Value("US/Eastern"), error) &&
+            form.refresh(*registry, "apps.zones"),
+        "a zone the table does not list is loaded");
+  tree.update(form.view());
+  check(field->region.get() == "US" && field->place.get() == "Eastern",
+        "a zone the table does not list is still shown");
   removeTree(root);
 }
 
@@ -2675,6 +2740,7 @@ int tests(const char *output) {
   horizontalSliders();
   sliderForm();
   mapForm();
+  zoneForm();
   choices();
   menus();
   popupLists();
