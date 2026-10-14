@@ -279,9 +279,9 @@ font_files = [
 # metadata flags consistently across participating C++ objects. Whole-program visibility is
 # appropriate only for closed static links. Architecture baselines must agree with the selected QEMU
 # CPU.
-arch_target_flags = {
-  'x86_64': ['-target', 'x86_64-pc-elf', '-march=x86-64-v3'],
-  'aarch64': ['-target', 'aarch64-unknown-elf', '-march=armv8-a'],
+arch_baseline_flags = {
+  'x86_64': ['-march=x86-64-v3'],
+  'aarch64': ['-march=armv8-a'],
 }
 
 standard_flags = [
@@ -292,7 +292,14 @@ standard_flags = [
   '-ffunction-sections',
   '-fdata-sections',
   '-fwhole-program-vtables',
-] + arch_target_flags[arch]
+] + arch_baseline_flags[arch]
+
+# The kernel is compiled for bare-metal ELF. User space is compiled for the DesktopOS target, which
+# the toolchain's patches add (toolchain/README.md#the-target): the same ABI, with the system's
+# predefined macros, and a driver that links against a sysroot such as the SDK.
+kernel_target_flags = ['-target', {'x86_64': 'x86_64-pc-elf', 'aarch64': 'aarch64-unknown-elf'}[arch]]
+user_triple = arch + '-unknown-desktopos'
+user_target_flags = ['--target=' + user_triple]
 
 # libc++ configuration booleans come from generated __config_site. __LLVM_LIBC__
 # must also be defined before libc++ headers select locale and errno support.
@@ -303,7 +310,7 @@ arch_preproc_flags = {
   'aarch64': [],
 }
 
-preproc_flags = standard_flags + arch_preproc_flags[arch] + [
+preproc_flags = standard_flags + kernel_target_flags + arch_preproc_flags[arch] + [
   '-ffreestanding',
   '-fexceptions',
   '-D__ELF__',
@@ -338,7 +345,7 @@ kernel_flags = arch_kernel_flags[arch] + [
 # exceptions. ThinLTO requires a matching compiler and linker version.
 # _LIBUNWIND_IS_NATIVE_ONLY must match in libunwind and every caller because it
 # changes unw_cursor_t's layout.
-user_flags = standard_flags + [
+user_flags = standard_flags + user_target_flags + [
   '-ffreestanding',
   '-nostdlibinc',
   '-fno-stack-protector',
@@ -941,7 +948,8 @@ test_tls_rejected_library = custom_target(
 #
 # Given as the image base rather than .text's address, so it describes the whole image. Specifying
 # .text alone would leave the ELF headers and read-only segment before it at the linker's default
-# base, a lower address nothing here chose.
+# base, a lower address nothing here chose. Clang's DesktopOS driver places programs it links at the
+# same address (toolchain/patches), so the SDK's programs and the tree's agree.
 program_load_address = '0x400000'
 
 #############################################################
@@ -959,9 +967,12 @@ sdk_directory = meson.current_build_dir() / 'sdk'
 # Hosted rather than -ffreestanding, so a port's main is the C library's entry point whatever its
 # signature, and the compiler may use the C library's functions as builtins. Nothing in the exported
 # headers depends on __STDC_HOSTED__. -Wall is the tree's warning policy, not part of the ABI.
+#
+# The driver supplies the target and the SDK as its sysroot, which replaces -nostdlibinc and the
+# tree's include roots.
 sdk_compile_flags = []
 foreach flag : user_flags + user_type_visibility_flags + capnp_defines
-  if flag != '-ffreestanding'
+  if flag not in ['-ffreestanding', '-nostdlibinc'] + user_target_flags
     sdk_compile_flags += flag
   endif
 endforeach
@@ -976,8 +987,6 @@ sdk_command = [
   mksdk_tool,
   '--source-root',
   src_root,
-  '--build-root',
-  meson.project_build_root(),
   '--output',
   sdk_directory,
   '--stamp',
@@ -988,8 +997,8 @@ sdk_command = [
   arch,
   '--build-mode',
   build_mode,
-  '--emulation',
-  {'x86_64': 'elf_x86_64', 'aarch64': 'aarch64elf'}[arch],
+  '--triple',
+  user_triple,
   '--tool=clang=' + meson.get_compiler('c').cmd_array()[0],
   '--tool=clang++=' + meson.get_compiler('cpp').cmd_array()[0],
   '--tool=ld=' + cross_tools['ld'].full_path(),
@@ -1012,8 +1021,20 @@ endforeach
 foreach flag : sdk_cxx_flags
   sdk_command += '--cxx-flag=' + flag
 endforeach
+# libc++'s roots become the sysroot's include/c++/v1, and the rest its include/.
+sdk_cxx_include = [
+  '-I' + libcxx_user_config_include,
+  '-I' + libcxx_user_override_include,
+  '-I' + libcxx_include,
+  '-I' + libcxxabi_include,
+]
+foreach flag : sdk_cxx_include
+  sdk_command += '--cxx-include=' + flag
+endforeach
 foreach flag : user_include + capnp_include
-  sdk_command += '--include=' + flag
+  if flag not in sdk_cxx_include
+    sdk_command += '--include=' + flag
+  endif
 endforeach
 
 # Generated headers outside the include roots: every interface's, and the icon names. Exported into
@@ -1074,27 +1095,10 @@ foreach header : [
   sdk_command += '--header=vk_video/' + header + '=' + src_root / 'external' / 'mesa' / 'include' / 'vk_video' / header
 endforeach
 
-# The program and shared-library links, in the order the program loop below uses.
-foreach argument : [
-  '-z',
-  'max-page-size=0x1000',
-  '--image-base=' + program_load_address,
-  '--gc-sections',
-  '--eh-frame-hdr',
-  '--undefined',
-  '_start',
-]
-  sdk_command += '--program-link-arg=' + argument
-endforeach
-foreach argument : ['-shared', '-z', 'max-page-size=0x1000', '--eh-frame-hdr']
-  sdk_command += '--shared-link-arg=' + argument
-endforeach
-foreach library : ['libbase-dynamic.a', 'libbase-cpp.so', 'libc++.so', 'libbase.so', 'libclang_rt.builtins.a']
-  sdk_command += '--program-library=' + library
-endforeach
-foreach entry : ['--as-needed', 'libbase-cpp.so', 'libc++.so', 'libbase.so', '--no-as-needed', 'libclang_rt.builtins.a']
-  sdk_command += '--shared-library-input=' + entry
-endforeach
+# What the SDK adds to clang's links. The driver supplies the rest of what the program loop below
+# passes ld.lld (the image base, page size, start archive and base libraries), so this is only the
+# tree's own choice beyond it.
+sdk_command += '--program-link-arg=-Wl,--gc-sections'
 
 # Every shared object a program can link: the system's libraries but the fixtures and drivers.
 sdk_shared_libraries = [

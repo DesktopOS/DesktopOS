@@ -567,7 +567,7 @@ def patch_radv(root: pathlib.Path, destination: pathlib.Path, ports: pathlib.Pat
 
 
 def cross_flags(root: pathlib.Path, root_build: pathlib.Path, arch: str) -> list[str]:
-    target = "aarch64-unknown-elf" if arch == "aarch64" else "x86_64-pc-elf"
+    target = arch + "-unknown-desktopos"
     arch_flag = "-march=armv8-a" if arch == "aarch64" else "-march=x86-64"
     paths = [
         root / "common-include",
@@ -623,13 +623,13 @@ def write_cross_file(path: pathlib.Path, root: pathlib.Path, root_build: pathlib
         # __builtin_cpu_supports.
         root_build / "library/compiler-rt/libclang_rt.builtins.a",
     ]
+    # The libraries are named explicitly, so the driver's own are left out with -nostdlib. -shared
+    # goes to the driver rather than the linker, which would otherwise be given a program's base.
     link_flags = [
-        "-target",
-        "aarch64-unknown-elf" if arch == "aarch64" else "x86_64-pc-elf",
+        "--target=" + arch + "-unknown-desktopos",
         "-nostdlib",
-        "-Wl,-shared",
+        "-shared",
         "-Wl,-Bdynamic",
-        "--ld-path=" + str(root / "build-toolchain/install/bin/ld.lld"),
         "-Wl,-z,max-page-size=0x1000",
         "-Wl,-z,defs",
         "-Wl,--allow-shlib-undefined",

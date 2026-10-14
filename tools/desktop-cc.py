@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
 """The SDK's compiler driver, installed as bin/desktop-cc and bin/desktop-c++.
 
-Presents an ordinary cross compiler to a build system. Compiling (-c, -E, -S, -M, -MM,
--fsyntax-only) runs the recorded clang with the SDK's target, include and language flags
-before the caller's, so the caller's own flags win. Anything else links: sources are compiled
-to temporary objects first, then ld.lld links them in the program style, or the shared style
-with -shared, with the base libraries and compiler-rt after the caller's inputs. Each image
-gets a .dbg companion, as in-tree images do.
+Presents an ordinary cross compiler to a build system. It runs the recorded clang for the
+DesktopOS target with the SDK as its sysroot, so clang finds the SDK's headers and links the
+way the system's own programs and libraries are linked (toolchain/README.md#the-target).
+Compiling (-c, -E, -S, -M, -MM, -fsyntax-only) adds the SDK's language flags before the
+caller's, so the caller's own flags win. Anything else links: sources are compiled to
+temporary objects first, then clang links them, as a program or, with -shared, a shared
+library. Each image gets a .dbg companion, as in-tree images do.
 
 Everything it needs is in share/desktop-sdk.json beside it; see library/sdk.md."""
 
@@ -59,6 +60,11 @@ COMPILE_ONLY = {"-c", "-E", "-S", "-M", "-MM", "-fsyntax-only"}
 QUERIES = {"--version", "-v", "-dumpversion", "-dumpmachine", "-###"}
 
 
+class Input(str):
+    """A link item clang takes as it is: a file, or an -L or -l option. Every other link item is
+    an argument for the linker itself, including a value that follows its option."""
+
+
 @dataclass
 class Invocation:
     """A command line, sorted into what each step needs."""
@@ -73,6 +79,8 @@ class Invocation:
     # translated linker flags. Sources appear as None until compiled.
     link_items: list[str | None] = field(default_factory=list)
     default_libraries: bool = True
+    # -nostdlib, -nodefaultlibs and -nostartfiles, which clang's link applies.
+    link_flags: list[str] = field(default_factory=list)
     query: bool = False
     linker_query: bool = False
     verbose: bool = False
@@ -117,7 +125,10 @@ def parse(args: list[str]) -> Invocation:
             invocation.static = True
         elif arg in ("-nostdlib", "-nodefaultlibs"):
             invocation.default_libraries = False
-        elif arg in ("-pie", "-no-pie", "-nostartfiles", "-pthread", "-s", "-rdynamic"):
+            invocation.link_flags.append(arg)
+        elif arg == "-nostartfiles":
+            invocation.link_flags.append(arg)
+        elif arg in ("-pie", "-no-pie", "-pthread", "-s", "-rdynamic"):
             if arg == "-rdynamic":
                 invocation.link_items.append("--export-dynamic")
             elif arg == "-pthread":
@@ -130,9 +141,9 @@ def parse(args: list[str]) -> Invocation:
         elif arg == "-Xlinker":
             invocation.link_items.append(value)
         elif arg in ("-L", "-l"):
-            invocation.link_items.append(arg + value)
+            invocation.link_items.append(Input(arg + value))
         elif arg.startswith(("-L", "-l")) and len(arg) > 2:
-            invocation.link_items.append(arg)
+            invocation.link_items.append(Input(arg))
         elif arg == "-u":
             invocation.link_items += ["--undefined", value]
         elif arg == "-e":
@@ -153,7 +164,7 @@ def parse(args: list[str]) -> Invocation:
             invocation.sources.append(arg)
             invocation.link_items.append(None)
         else:
-            invocation.link_items.append(arg)
+            invocation.link_items.append(Input(arg))
     return invocation
 
 
@@ -163,36 +174,46 @@ class Sdk:
         with open(os.path.join(root, "share", "desktop-sdk.json"), encoding="utf-8") as handle:
             self.description = json.load(handle)
 
-    def path(self, entry: str) -> str:
-        """Resolves an SDK-relative path; flags pass through unchanged."""
-        return os.path.join(self.root, entry) if entry.startswith(("lib/", "include/", "share/")) else entry
+    def target_flags(self) -> list[str]:
+        """The target and the SDK as its sysroot, which every compile and link starts with."""
+        return ["--target=" + self.description["triple"], "--sysroot=" + self.root]
 
     def tool(self, name: str) -> str:
         return self.description["tools"][name]["path"]
 
     def check_tools(self) -> None:
-        """Refuses to run when a tool is no longer the install the SDK was exported with. The
-        tree's objects are ThinLTO bitcode, so compiler and linker must be the same LLVM as
-        the one that built them, and a package upgrade replaces it at the same path."""
-        for name in ("clang", "clang++", "ld"):
+        """Refuses to run when the compiler is no longer the one the SDK was exported with. The
+        tree's objects are ThinLTO bitcode, so compiler and linker must be the same LLVM as the
+        one that built them, and tools/toolchain.py rebuilds it at the same path."""
+        stale = None
+        for name in ("clang", "clang++"):
             tool = self.description["tools"][name]
             resolved = os.path.realpath(tool["path"])
             if resolved != tool["resolved"]:
-                sys.stderr.write(
-                    f"desktop-cc: {tool['path']} is now {resolved}, but this SDK was exported with "
-                    f"{tool['resolved']}. Its libraries are bitcode for that LLVM; rebuild the OS and "
-                    "run `ninja sdk` again.\n"
-                )
-                raise SystemExit(1)
+                stale = f"{tool['path']} is now {resolved}, but this SDK was exported with {tool['resolved']}"
+        stamp = os.path.join(
+            os.path.dirname(os.path.dirname(self.description["tools"]["clang"]["resolved"])), "toolchain.json"
+        )
+        try:
+            with open(stamp, encoding="utf-8") as handle:
+                current = json.load(handle)
+        except (OSError, ValueError):
+            current = {}
+        if stale is None and current != self.description.get("toolchain", {}):
+            stale = f"the toolchain in {os.path.dirname(stamp)} was rebuilt since this SDK was exported"
+        if stale:
+            sys.stderr.write(
+                f"desktop-cc: {stale}. Its libraries are bitcode for the LLVM it was exported with; "
+                "rebuild the OS and run `ninja sdk` again.\n"
+            )
+            raise SystemExit(1)
 
     def compile_flags(self, language: str, user_args: list[str]) -> list[str]:
         flags = self.description["compile"]
-        result = list(flags["common"]) + list(flags[language]) + list(flags["program"])
+        result = self.target_flags() + list(flags["common"]) + list(flags[language]) + list(flags["program"])
         # Clang refuses whole-program vtables without LTO, so a caller turning LTO off drops it too.
         if "-fno-lto" in user_args:
             result = [flag for flag in result if flag != "-fwhole-program-vtables"]
-        for include in self.description["includes"]:
-            result.append("-I" + self.path(include))
         return result
 
 
@@ -232,6 +253,18 @@ def has_soname(items: list[str]) -> bool:
     return any(item in ("-soname", "--soname", "-h") or item.startswith(("-soname=", "--soname=")) for item in items)
 
 
+def linker_arguments(items: list[str]) -> list[str]:
+    """The caller's link items as clang arguments: inputs as they are, and everything else
+    through -Xlinker, which keeps a value containing a comma whole."""
+    result = []
+    for item in items:
+        if isinstance(item, Input):
+            result.append(item)
+        else:
+            result += ["-Xlinker", item]
+    return result
+
+
 def link(sdk: Sdk, invocation: Invocation, language: str) -> None:
     if invocation.static:
         sys.stderr.write("desktop-cc: static programs are not supported; programs link the base libraries.\n")
@@ -251,24 +284,26 @@ def link(sdk: Sdk, invocation: Invocation, language: str) -> None:
             objects.append(obj)
 
         style = "shared" if invocation.shared else "program"
-        description = sdk.description["link"][style]
         inputs = []
         compiled = iter(objects)
         for item in invocation.link_items:
-            inputs.append(next(compiled) if item is None else item)
+            inputs.append(Input(next(compiled)) if item is None else item)
         inputs = without_run_paths(inputs)
 
-        arguments = ["-m", sdk.description["emulation"], *description["arguments"]]
-        if invocation.shared and not has_soname(inputs):
-            arguments += ["-soname", os.path.basename(output)]
-        arguments += inputs
-        if invocation.default_libraries:
-            arguments += [sdk.path(entry) for entry in description["libraries"]]
+        # The driver adds the start files, base libraries and compiler-rt, and the link options
+        # every image has; the SDK adds only what the tree's own links add beyond those.
+        arguments = sdk.target_flags() + list(sdk.description["link"][style]) + invocation.link_flags
+        if invocation.shared:
+            arguments.append("-shared")
+            if not has_soname(inputs):
+                arguments += ["-Xlinker", "-soname", "-Xlinker", os.path.basename(output)]
+        arguments += linker_arguments(inputs)
 
         link_tool = load_link_tool(sdk)
         if invocation.verbose:
-            sys.stderr.write(" ".join(shlex.quote(part) for part in [sdk.tool("ld"), *arguments]) + "\n")
-        link_tool.link_and_split(sdk.tool("ld"), sdk.tool("objcopy"), output, output + ".dbg", style, arguments)
+            arguments.append("-v")
+            sys.stderr.write(" ".join(shlex.quote(part) for part in [compiler, *arguments]) + "\n")
+        link_tool.link_and_split(compiler, sdk.tool("objcopy"), output, output + ".dbg", style, arguments)
 
 
 def main(argv: list[str]) -> int:

@@ -68,6 +68,9 @@ records the compiler when it configures: `meson setup --wipe build-<arch>` does.
 - refuses `-static` and `-stdlib=libstdc++`, and defaults to asynchronous unwind tables and
   no position-independent code, as the system's own programs are built.
 
-The C library's ABI is the bare-metal target's: types, alignment and calling convention are
-unchanged. The kernel and the EFI loader stay on the bare-metal triples (`x86_64-pc-elf`,
-`aarch64-unknown-elf`), since nothing about a user-space environment applies to them.
+The ABI is the bare-metal target's: the two predefine the same types, sizes and alignments,
+differing only in the macros above. User space is compiled for it; the tree still names its
+include roots and links each image with ld.lld itself, so the driver's defaults matter to
+[the SDK](../library/sdk.md), which is laid out as such a sysroot. The kernel and the EFI
+loader stay on the bare-metal triples (`x86_64-pc-elf`, `aarch64-unknown-elf`), since
+nothing about a user-space environment applies to them.

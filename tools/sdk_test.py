@@ -72,6 +72,18 @@ class DriverTest(unittest.TestCase):
             ["a.o", "-soname", "libz.so"],
         )
 
+    def test_linker_arguments(self) -> None:
+        # Inputs reach clang as they are; linker options and their values go through -Xlinker,
+        # so a value such as -z's is not taken for an input file.
+        invocation = driver.parse(["a.o", "-Lthere", "-lthing", "-Wl,-z,now,--as-needed", "b.a"])
+        self.assertEqual(
+            driver.linker_arguments(invocation.link_items),
+            ["a.o", "-Lthere", "-lthing", "-Xlinker", "-z", "-Xlinker", "now", "-Xlinker", "--as-needed", "b.a"],
+        )
+
+    def test_link_flags_reach_clang(self) -> None:
+        self.assertEqual(driver.parse(["-nostdlib", "-nostartfiles", "a.o"]).link_flags, ["-nostdlib", "-nostartfiles"])
+
     def test_soname(self) -> None:
         self.assertTrue(driver.has_soname(["-soname", "libz.so"]))
         self.assertTrue(driver.has_soname(["--soname=libz.so"]))
@@ -103,13 +115,6 @@ class ExportTest(unittest.TestCase):
     def test_unexported_include_is_refused(self) -> None:
         with self.assertRaises(SystemExit):
             mksdk.rewrite_include("-I/src/elsewhere", self.trees)
-
-    def test_include_names(self) -> None:
-        self.assertEqual(mksdk.include_name("/src/user-include", "/src", "/src/build"), "user-include")
-        self.assertEqual(
-            mksdk.include_name("/src/build/external/libcxx-user", "/src", "/src/build"),
-            "build.external.libcxx-user",
-        )
 
     def test_library_flags(self) -> None:
         self.assertEqual(mksdk.library_flag("libui.so"), "-lui")

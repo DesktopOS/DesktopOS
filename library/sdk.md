@@ -20,20 +20,25 @@ that a test build builds its in-tree consumer (below).
 
 | Path | Contents |
 |---|---|
-| `include/<root>/` | One directory per root of the user-space include path, in the same order, named after where it came from (`user-include`, `external.llvm-project.libcxx.include`, `build.common-include`, ...). They stay separate because libc++ reaches mlibc's headers with `#include_next`. |
-| `include/build-generated/` | Generated headers outside those roots: every interface's `<schema>.capnp.h` and `<schema>.rpc.h`, and the icon names as `icons/<set>.h`; and third-party public headers on the global path, among them Khronos's `vulkan/vulkan_core.h` and `vk_video/`, which [`<vulkan/vulkan_desktop.h>`](../user-include/vulkan/vulkan_desktop.h) includes |
+| `include/` | The C library's and the system's headers, merged from the user-space include path's roots in search order, so a header an earlier root has hides a later root's, as it does in the tree (library/base/mlibc's hide mlibc's own). Also the generated headers outside those roots: every interface's `<schema>.capnp.h` and `<schema>.rpc.h`, and the icon names as `icons/<set>.h`; and third-party public headers, among them Khronos's `vulkan/vulkan_core.h` and `vk_video/`, which [`<vulkan/vulkan_desktop.h>`](../user-include/vulkan/vulkan_desktop.h) includes |
+| `include/c++/v1/` | libc++'s and libc++abi's headers, merged the same way, with user space's `__config_site` and the override of libc++'s locale backend. Kept apart from `include/` because libc++ reaches the C library's headers with `#include_next` |
 | `include/skia/include/` | Skia's public headers, found as `"include/core/..."` through the `skia` package |
 | `lib/` | The shared libraries a program can link (`libbase.so`, `libc++.so`, `libbase-cpp.so`, `libvulkan.so.1` and every library in `user_libraries`), `libbase-dynamic.a`, `libclang_rt.builtins.a`, and `libcapnp-<schema>.a` for each interface no shared library carries |
 | `lib/pkgconfig/` | A package per library and per interface; see below |
 | `bin/` | `desktop-cc`, `desktop-c++`, and `ar`, `ranlib`, `objcopy` and `strip` wrappers naming the build's tools |
-| `share/desktop-sdk.json` | Architecture, build mode, OS commit, the build's tools, compile flags per language, the include roots, and both link styles |
-| `share/meson-cross.ini`, `share/toolchain.cmake`, `share/cmake/` | Cross files naming the wrappers. CMake's platform file, `share/cmake/Platform/DesktopOS.cmake`, also makes the SDK the place `find_library`, `find_path` and CMake's Find modules look: `lib/`, and `include/build-generated/` for headers |
+| `share/desktop-sdk.json` | Architecture, target triple, build mode, OS commit, the build's tools and the toolchain's stamp, compile flags per language, and what each link style adds to clang's |
+| `share/meson-cross.ini`, `share/toolchain.cmake`, `share/cmake/` | Cross files naming the wrappers. CMake's platform file, `share/cmake/Platform/DesktopOS.cmake`, also makes the SDK the place `find_library`, `find_path` and CMake's Find modules look: `lib/`, and `include/` for headers |
 | `share/link-and-split.py` | The link step, shared with the tree |
 | `share/mkicons.py` | The icon compiler, for a bundle's own icon set; see [Bundle icons](#bundle-icons) |
 
+The SDK is a sysroot for clang's DesktopOS target ([toolchain](../toolchain/README.md#the-target)):
+`clang --target=x86_64-unknown-desktopos --sysroot=<sdk>`, or `aarch64-unknown-desktopos`,
+finds its headers and links against its libraries with no further flags, which is how a
+build system that drives clang itself would use it. The driver below adds the tree's
+compile flags and debug files on top.
+
 Everything inside is found relative to the SDK directory, so it can be moved. The tools
-it names are not copied: `bin/` and the driver run the build's LLVM and binutils where
-they are installed.
+it names are not copied: `bin/` and the driver run the toolchain the OS was built with.
 
 The export copies only files that changed, keeping their modification times, so a
 project built against the SDK recompiles only what an OS change reached, and removes
@@ -41,7 +46,8 @@ files it no longer produces. Archives are rewritten as ordinary archives, since 
 are thin archives naming members in the build tree. Headers are filtered by name, and an
 extensionless file is taken only if it reads like a header, which keeps libc++'s
 `<vector>` and leaves out `OWNERS` files and capnp's test data. Include roots that are
-build directories are copied whole, so a few unrelated generated headers come along.
+build directories are copied whole, so a few unrelated generated headers come along,
+among them the kernel's own libc++ configuration, which `include/c++/v1`'s hides.
 
 ## The compiler driver
 
@@ -50,23 +56,25 @@ link, `bin/desktop-c++`, presents an ordinary cross compiler to a build system.
 
 - **Compiling** (`-c`, `-E`, `-S`, `-M`, `-MM`, `-fsyntax-only`) and queries
   (`--version`, `-dumpmachine`, `-print-*`) run the recorded clang, or clang++ for
-  `desktop-c++`, with the SDK's flags and include roots before the caller's arguments,
-  so the caller's own `-O`, `-std` or `-fPIC` wins.
+  `desktop-c++`, with the target, the SDK as sysroot and the SDK's flags before the
+  caller's arguments, so the caller's own `-O`, `-std` or `-fPIC` wins.
 - **Linking** is anything else. Sources among the inputs are compiled to temporary
-  objects first. ld.lld then links in the program style (fixed image base `0x400000`,
-  `--gc-sections`, `--eh-frame-hdr`, `_start`) or, with `-shared`, the shared style. The
-  caller's objects, archives, `-L`, `-l` and `-Wl,` arguments keep their order, and the
-  base libraries follow: `libbase-dynamic.a`, `libbase-cpp.so`, `libc++.so`, `libbase.so`
-  and compiler-rt for a program, and the three shared ones under `--as-needed` plus
-  compiler-rt for a shared library. `-nostdlib` leaves them out. Each image gets a `.dbg`
-  companion and is stripped, as in-tree images are.
+  objects first. clang then links them as its DesktopOS driver links any program or,
+  with `-shared`, shared library: the image base `0x400000`, the startup archive
+  `libbase-dynamic.a`, then `libbase-cpp.so`, `libc++.so`, `libbase.so` and compiler-rt,
+  the shared ones under `--as-needed` for a shared library. `desktop-cc` adds
+  `--gc-sections` to a program, as the tree's links have. The caller's objects,
+  archives, `-L`, `-l` and `-Wl,` arguments keep their order, linker options reaching
+  the linker through `-Xlinker`. `-nostdlib`, `-nodefaultlibs` and `-nostartfiles`
+  leave out what they name. Each image gets a `.dbg` companion and is stripped, as
+  in-tree images are.
 - `-Wl,--version` prints ld.lld's version, which is how Meson identifies the linker.
 
 Differences from the tree, each deliberate:
 
-- **Hosted.** The tree compiles `-ffreestanding`; the SDK does not, so `main` is the C
-  library's entry point whatever its signature, and the compiler may treat C library
-  functions as builtins. Nothing in the exported headers depends on `__STDC_HOSTED__`;
+- **Hosted.** The tree compiles `-ffreestanding` and names its include roots with
+  `-nostdlibinc`; the SDK does neither, so `main` is the C library's entry point whatever
+  its signature, and the compiler may treat C library functions as builtins. Nothing in the exported headers depends on `__STDC_HOSTED__`;
   [base/process.h](../user-include/base/process.h) declares `main` only for freestanding
   code.
 - **Visibility.** Symbols keep upstream's default visibility.
@@ -87,9 +95,9 @@ Differences from the tree, each deliberate:
 The tree's objects, and so `libbase-dynamic.a`, compiler-rt and the interface archives,
 are ThinLTO bitcode, and compiler, linker and those archives must be one LLVM. Configuring
 the tree checks that ([check-toolchain.py](../tools/check-toolchain.py)); the driver
-records each tool's resolved path at export and refuses to run when one has changed, as a
-package upgrade at the same path does, asking for the OS to be rebuilt and the SDK
-exported again.
+records the compiler's resolved path and the toolchain's stamp at export, and refuses to
+run when either has changed, as rebuilding the toolchain after a submodule bump does,
+asking for the OS to be rebuilt and the SDK exported again.
 
 ## pkg-config
 

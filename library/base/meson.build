@@ -111,6 +111,7 @@ base_port_library = static_library(
     'mlibc/lookup.cpp',
     'mlibc/malloc.cpp',
     'mlibc/mimalloc_platform.cpp',
+    'mlibc/nl_types.cpp',
     'mlibc/spawn.cpp',
     'mlibc/sysdeps.cpp',
     'mlibc/thread.cpp',

@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Exports the SDK: headers, libraries, the compiler driver, cross files and pkg-config files,
-written into one relocatable directory. The top-level meson.build passes everything from the
-variables in-tree programs are built with; see library/sdk.md for the layout.
+written into one relocatable directory laid out as a sysroot for clang's DesktopOS target. The
+top-level meson.build passes everything from the variables in-tree programs are built with; see
+library/sdk.md for the layout.
 
 Copies only what changed, keeping each file's modification time, so a build consuming the SDK
 recompiles only what an OS change actually reached. Files the export no longer produces are
@@ -95,6 +96,19 @@ class Export:
             os.unlink(target)
         os.symlink(pointee, target)
 
+    def merge(self, source: str, destination: str, claimed: set[str]) -> None:
+        """Copies the headers under `source` into `destination` unless an earlier root already
+        put a file at the same path, as the earlier root would be found first on a search path.
+        `claimed` holds the paths taken so far, relative to `destination`."""
+        for directory, subdirectories, names in os.walk(source):
+            subdirectories[:] = sorted(name for name in subdirectories if not skipped_directory(name))
+            relative = os.path.relpath(directory, source)
+            for name in sorted(names):
+                path = os.path.normpath(os.path.join(relative, name))
+                if path not in claimed and wanted_header(os.path.join(directory, name)):
+                    claimed.add(path)
+                    self.copy(os.path.join(directory, name), os.path.join(destination, path))
+
     def tree(self, source: str, destination: str) -> None:
         for directory, subdirectories, names in os.walk(source):
             subdirectories[:] = sorted(name for name in subdirectories if not skipped_directory(name))
@@ -139,15 +153,6 @@ def copy_archive(export: Export, ar: str, source: str, destination: str) -> None
     if os.path.exists(target):
         os.unlink(target)
     run([ar, "--format=gnu", "qcLs", target, source])
-
-
-def include_name(path: str, source_root: str, build_root: str) -> str:
-    """Names an include root by where it came from, so include/ says what each tree is."""
-    path = os.path.normpath(path)
-    if path == build_root or path.startswith(build_root + os.sep):
-        relative = os.path.relpath(path, build_root)
-        return "build" if relative == "." else "build." + relative.replace(os.sep, ".")
-    return os.path.relpath(path, source_root).replace(os.sep, ".")
 
 
 def rewrite_include(flag: str, trees: list[tuple[str, str]]) -> str:
@@ -195,7 +200,7 @@ def meson_cross(description: dict) -> str:
 #   meson setup build --cross-file <sdk>/share/meson-cross.ini
 #
 # Paths are relative to this file, so the SDK can be moved. The compilers are the SDK's
-# driver, which supplies the target, include and link arguments itself. See library/sdk.md.
+# driver, which runs clang for the target with the SDK as its sysroot. See library/sdk.md.
 
 [constants]
 sdk = '@DIRNAME@' / '..'
@@ -276,10 +281,9 @@ set(CMAKE_DL_LIBS "")
 
 # Where find_library, find_path and find_package look, as a Unix platform file's /usr. The toolchain
 # file's CMAKE_FIND_ROOT_PATH re-roots them at the SDK, so CMake's Find modules (FindZLIB, FindJPEG,
-# FindPNG, FindOpenSSL, FindCURL) find the SDK's copies. Their headers are in build-generated rather
-# than an include root of their own.
+# FindPNG, FindOpenSSL, FindCURL) find the SDK's copies.
 set(CMAKE_SYSTEM_PREFIX_PATH "/")
-set(CMAKE_SYSTEM_INCLUDE_PATH "/include/build-generated")
+set(CMAKE_SYSTEM_INCLUDE_PATH "/include")
 set(CMAKE_SYSTEM_LIBRARY_PATH "/lib")
 
 foreach(language C CXX)
@@ -312,6 +316,17 @@ def package(name: str, library: str | None, requires: list[str], cflags: list[st
     return "\n".join(lines) + "\n"
 
 
+def toolchain_stamp(compiler: str) -> dict:
+    """What tools/toolchain.py recorded it built the compiler from, which changes when the
+    toolchain is rebuilt at the same path. Empty for a compiler installed some other way."""
+    path = os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(compiler))), "toolchain.json")
+    try:
+        with open(path, encoding="utf-8") as handle:
+            return json.load(handle)
+    except (OSError, ValueError):
+        return {}
+
+
 def depfile_escape(path: str) -> str:
     return path.replace("\\", "\\\\").replace(" ", "\\ ").replace("#", "\\#").replace("$", "$$")
 
@@ -319,13 +334,12 @@ def depfile_escape(path: str) -> str:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--source-root", required=True)
-    parser.add_argument("--build-root", required=True)
     parser.add_argument("--output", required=True, help="the SDK directory")
     parser.add_argument("--stamp", required=True)
     parser.add_argument("--depfile", required=True)
     parser.add_argument("--architecture", required=True)
     parser.add_argument("--build-mode", required=True)
-    parser.add_argument("--emulation", required=True, help="ld.lld's -m for this architecture")
+    parser.add_argument("--triple", required=True, help="the target clang compiles and links for")
     parser.add_argument("--tool", action="append", default=[], help="NAME=PATH of a build tool")
     parser.add_argument("--driver", required=True)
     parser.add_argument("--link-tool", required=True)
@@ -334,15 +348,14 @@ def main() -> int:
     parser.add_argument("--c-flag", action="append", default=[])
     parser.add_argument("--cxx-flag", action="append", default=[])
     parser.add_argument("--program-flag", action="append", default=[])
+    parser.add_argument("--cxx-include", action="append", default=[], help="an -I flag of libc++'s headers, in order")
     parser.add_argument("--include", action="append", default=[], help="an -I flag of the global path, in order")
     parser.add_argument("--tree", action="append", default=[], help="DEST=SRC: headers not on the global path")
     parser.add_argument("--header", action="append", default=[], help="DEST=SRC: a generated header")
     parser.add_argument("--shared-library", action="append", default=[])
     parser.add_argument("--archive", action="append", default=[], help="NAME=PATH")
-    parser.add_argument("--program-link-arg", action="append", default=[])
-    parser.add_argument("--program-library", action="append", default=[])
-    parser.add_argument("--shared-link-arg", action="append", default=[])
-    parser.add_argument("--shared-library-input", action="append", default=[])
+    parser.add_argument("--program-link-arg", action="append", default=[], help="a clang argument for programs")
+    parser.add_argument("--shared-link-arg", action="append", default=[], help="a clang argument for libraries")
     parser.add_argument("--package", action="append", default=[], help="NAME=LIBRARY, LIBRARY may be empty")
     parser.add_argument("--package-version", action="append", default=[], help="NAME=VERSION")
     parser.add_argument("--package-requires", action="append", default=[], help="NAME=REQUIRED")
@@ -350,22 +363,27 @@ def main() -> int:
     options = parser.parse_args()
 
     source_root = os.path.normpath(options.source_root)
-    build_root = os.path.normpath(options.build_root)
     export = Export(os.path.normpath(options.output))
     os.makedirs(export.root, exist_ok=True)
     tools = dict(pairs(options.tool))
 
-    # Headers. The global roots keep their order and stay separate trees, since libc++ finds
-    # mlibc's headers with #include_next and the override directory shadows libc++ itself.
-    includes = []
+    # Headers, where clang's DesktopOS driver looks for them in a sysroot: libc++'s in
+    # include/c++/v1 and everything else in include/, searched in that order with the compiler's
+    # own headers between them, so libc++ reaches the C library's with #include_next. Each is
+    # merged from its roots in search order, so an earlier root's header hides a later one's as
+    # it does in the tree: the libc++ override hides libc++'s own, and library/base/mlibc's
+    # hides mlibc's.
+    libcxx: set[str] = set()
+    for flag in options.cxx_include:
+        export.merge(os.path.normpath(flag[2:]), os.path.join("include", "c++", "v1"), libcxx)
+    general: set[str] = set()
     for flag in options.include:
-        path = os.path.normpath(flag[2:])
-        name = include_name(path, source_root, build_root)
-        export.tree(path, os.path.join("include", name))
-        includes.append("include/" + name)
+        export.merge(os.path.normpath(flag[2:]), "include", general)
     for destination, source in pairs(options.header):
-        export.copy(source, os.path.join("include", "build-generated", destination))
-    includes.append("include/build-generated")
+        if os.path.normpath(destination) in general:
+            raise SystemExit(f"mksdk: {destination} is already exported from an include root")
+        general.add(os.path.normpath(destination))
+        export.copy(source, os.path.join("include", destination))
     trees = [(destination, os.path.normpath(source)) for destination, source in pairs(options.tree)]
     for destination, source in trees:
         export.tree(source, os.path.join("include", destination))
@@ -397,27 +415,16 @@ def main() -> int:
         "architecture": options.architecture,
         "buildMode": options.build_mode,
         "commit": commit(source_root),
-        "emulation": options.emulation,
+        "triple": options.triple,
         "tools": {name: {"path": path, "resolved": os.path.realpath(path)} for name, path in sorted(tools.items())},
+        "toolchain": toolchain_stamp(tools["clang"]),
         "compile": {
             "common": options.compile_flag,
             "c": options.c_flag,
             "c++": options.cxx_flag,
             "program": options.program_flag,
         },
-        "includes": includes,
-        "link": {
-            "program": {
-                "arguments": options.program_link_arg,
-                "libraries": ["lib/" + name for name in options.program_library],
-            },
-            "shared": {
-                "arguments": options.shared_link_arg,
-                "libraries": [
-                    entry if entry.startswith("-") else "lib/" + entry for entry in options.shared_library_input
-                ],
-            },
-        },
+        "link": {"program": options.program_link_arg, "shared": options.shared_link_arg},
     }
     export.write(os.path.join("share", "desktop-sdk.json"), json.dumps(description, indent=2) + "\n")
     export.write(os.path.join("share", "meson-cross.ini"), meson_cross(description))
