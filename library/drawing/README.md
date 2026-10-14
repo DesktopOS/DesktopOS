@@ -41,6 +41,13 @@ cell is. `inkTop` gives how far a character's ink rises above the baseline. `met
 ascent, descent and line height in whole pixels, and the advance of a zero, which is a cell's width
 in a monospaced font.
 
+Fonts are chosen a grapheme cluster at a time, so a cluster is shaped whole in one font: a letter
+and its marks, or an emoji sequence joined by zero-width joiners, which the emoji font draws as one
+picture. A cluster the requested font cannot draw comes from the font manager's fallback, as does
+one with an emoji presentation selector (U+FE0F) even when the requested font has a glyph for its
+character. Emoji are drawn in color from `Noto Color Emoji`, a COLRv1 font that Skia renders through
+FreeType at any size ([fonts](../../fonts/README.md)).
+
 Glyphs are rendered as before Skia: FreeType's normal hinting, whole-pixel glyph positions, hinted
 advances and grayscale antialiasing. Skia keeps rasterized glyphs in its own cache, so recorded
 pictures and blobs keep what they draw with after the `Text` is gone.

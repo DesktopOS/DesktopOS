@@ -6,6 +6,7 @@
 // glibc does.
 #define _XOPEN_SOURCE 700
 
+#include "include/core/SkSurface.h"
 #include <base/log.h>
 #include <cerrno>
 #include <climits>
@@ -16,6 +17,7 @@
 #include <cwchar>
 #include <cwctype>
 #include <dirent.h>
+#include <drawing/text.h>
 #include <fcntl.h>
 #include <fstream>
 #include <hb.h>
@@ -237,6 +239,30 @@ void shaping(Checks &checks) {
   hb_blob_destroy(blob);
 }
 
+// Color emoji from the installed font, through drawing::Text's fallback: pixels neither white nor
+// gray, which black text never makes.
+void emoji(Checks &checks) {
+  auto text = desktop::drawing::Text::open("Noto Sans", false, 24);
+  if (!checks.check(text != nullptr, "Noto Sans is not installed")) {
+    return;
+  }
+  auto surface = SkSurfaces::Raster(SkImageInfo::MakeN32Premul(64, 40));
+  surface->getCanvas()->clear(SK_ColorWHITE);
+  text->draw(*surface->getCanvas(), "\xf0\x9f\x98\x80", 4, 30, SK_ColorBLACK);
+  SkPixmap pixels;
+  int colored = 0;
+  if (surface->peekPixels(&pixels)) {
+    for (int y = 0; y < 40; ++y) {
+      for (int x = 0; x < 64; ++x) {
+        auto color = pixels.getColor(x, y);
+        colored +=
+            SkColorGetR(color) != SkColorGetG(color) || SkColorGetG(color) != SkColorGetB(color);
+      }
+    }
+  }
+  checks.check(colored > 50, "an emoji was not drawn in color");
+}
+
 // ICU with the data installed on the system volume, which only the device has.
 void breaking(Checks &checks) {
   checks.check(!strcmp(u_getDataDirectory(), "/Desktop/Data/ICU"), "ICU looks elsewhere for data");
@@ -263,12 +289,13 @@ void breaking(Checks &checks) {
 } // namespace
 } // namespace desktop::unicode_test
 
-// HarfBuzz and ICU as installed. See shaping and breaking.
+// HarfBuzz, ICU and the emoji font as installed. See shaping, breaking and emoji.
 int useTextLibraries() {
   using namespace desktop::unicode_test;
   Checks checks;
   shaping(checks);
   breaking(checks);
+  emoji(checks);
   return checks.failures;
 }
 

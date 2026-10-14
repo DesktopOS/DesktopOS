@@ -8,6 +8,7 @@
 | `JetBrainsMonoNerdFontMono-Bold.ttf` | Terminal bold cells; see [terminal attributes](../services/terminal.md#screen-operations) |
 | `CascadiaCode-Regular.ttf` | Optional monospace face and source for the kernel console |
 | `CascadiaCode-Bold.ttf` | Bold companion for the optional Cascadia Code family |
+| `Noto-COLRv1.ttf` | Color emoji, which fallback draws characters presented as emoji with |
 
 The system image installs these files under `/Desktop/Fonts`, where drawing's font manager reads
 them; a font of the same family and style in `/User/Fonts` replaces one for every program started
@@ -58,3 +59,13 @@ From <https://github.com/microsoft/cascadia-code> release `v2407.24`, out of
 
     c33ef522cdfeff99907fb54f3e97152bb18bfb9b56ec2fef4d4ceec51c8974a4  CascadiaCode-Regular.ttf
     58197c5c3ba2967d4780b0ef8aee72d0cbbfa42885ddede9ec96fa7a1df5aead  CascadiaCode-Bold.ttf
+
+**Noto Color Emoji** — SIL Open Font License 1.1, in `OFL-NotoEmoji.txt`.
+From <https://github.com/googlefonts/noto-emoji> at commit
+`1ffdd21391dd1f25c081fa93a9dea0c7c029442b`, taken from `2D/fonts/`. The COLRv1 form: glyphs are
+vector paint graphs that Skia draws through FreeType at any size, a fraction of the size of the
+bitmap form. Its family is `Noto Color Emoji`. It covers Emoji 18, which is newer than the Unicode
+15.1 the C library's tables come from (library/text.md), so the newest emoji draw but `wcwidth`
+calls them unassigned.
+
+    b8e25ea68db82f9e4d0aee921f4420be2be39887bd5c893a2ad98710531f9d0c  Noto-COLRv1.ttf

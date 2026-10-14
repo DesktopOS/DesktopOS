@@ -286,7 +286,8 @@ lz4_source = files('common/lz4.cpp')
 # The fonts the system draws with, installed at /Desktop/Fonts and found there by drawing's font
 # manager (library/drawing/README.md#text):
 # Noto Sans for the UI and JetBrainsMono Nerd Font Mono for the terminal; Cascadia Code is also
-# available. Each has regular and bold faces. Committed under
+# available. Each has regular and bold faces. Noto Color Emoji, in its COLRv1 form, is what fallback
+# draws emoji with. Committed under
 # fonts/ rather than taken from a submodule; fonts/README.md explains why and records each font's
 # source.
 font_files = [
@@ -296,6 +297,7 @@ font_files = [
   'CascadiaCode-Bold.ttf',
   'JetBrainsMonoNerdFontMono-Regular.ttf',
   'JetBrainsMonoNerdFontMono-Bold.ttf',
+  'Noto-COLRv1.ttf',
 ]
 
 #############################################################
@@ -1712,7 +1714,7 @@ endforeach
 # than in the boot archive, like libskia.so and libwindow.so, since nothing that runs before
 # mounting draws.
 # fonts/README.md records each file's source and purpose.
-foreach name : font_files + ['OFL-JetBrainsMono.txt', 'README-JetBrainsMono-NerdFont.md']
+foreach name : font_files + ['OFL-JetBrainsMono.txt', 'OFL-NotoEmoji.txt', 'README-JetBrainsMono-NerdFont.md']
   desktop_command += ['--entry', '/Fonts/' + name, files('fonts' / name)[0]]
   desktop_inputs += files('fonts' / name)
 endforeach

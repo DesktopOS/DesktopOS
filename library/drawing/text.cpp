@@ -12,6 +12,7 @@
 #include "include/core/SkTypeface.h"
 #include "modules/skshaper/include/SkShaper.h"
 #include "modules/skshaper/include/SkShaper_harfbuzz.h"
+#include "modules/skshaper/include/SkShaper_skunicode.h"
 #include "modules/skunicode/include/SkUnicode_icu.h"
 #include <algorithm>
 #include <base/layers.h>
@@ -71,6 +72,39 @@ sk_sp<SkUnicode> unicodeSupport() {
   return made;
 }
 
+// Characters that select or join rather than draw: zero-width joiners and non-joiners and variation
+// selectors. A font need not have them for a cluster to be its.
+bool joining(char32_t character) {
+  return character == 0x200c || character == 0x200d ||
+         (character >= 0xfe00 && character <= 0xfe0f) ||
+         (character >= 0xe0100 && character <= 0xe01ef);
+}
+
+// The font for each grapheme cluster, so that a cluster is shaped whole in one font: an emoji
+// sequence joined by zero-width joiners reaches the emoji font's ligature for it, and a letter its
+// marks. Skia's own iterator ends a run at any character the requested font has, and every text
+// font has the joiner, which would split the sequence into its parts. A cluster asking for emoji
+// presentation (U+FE0F) asks the font manager for a color font even when the requested font has a
+// glyph for its character.
+class ClusterFonts : public SkShaper::FontRunIterator {
+public:
+  ClusterFonts(std::string_view text, const SkFont &font, SkFontMgr &fonts);
+
+  void consume() override { current_ = next_++; }
+  size_t endOfCurrentRun() const override { return runs_[current_].end; }
+  bool atEnd() const override { return next_ == runs_.size(); }
+  const SkFont &currentFont() const override { return runs_[current_].font; }
+
+private:
+  struct Run {
+    size_t end;
+    SkFont font;
+  };
+  std::vector<Run> runs_;
+  size_t current_ = 0;
+  size_t next_ = 0;
+};
+
 // Every character boundary, for when ICU cannot say more.
 std::vector<size_t> characters(std::string_view text) {
   std::vector<size_t> found = {0};
@@ -92,6 +126,51 @@ void close(std::vector<size_t> &list, size_t end) {
   }
 }
 } // namespace
+
+ClusterFonts::ClusterFonts(std::string_view text, const SkFont &font, SkFontMgr &fonts) {
+  auto style = font.getTypeface() ? font.getTypeface()->fontStyle() : SkFontStyle();
+  const auto graphemes = breaks(text).graphemes;
+  for (size_t index = 0; index + 1 < graphemes.size(); ++index) {
+    auto cluster = text.substr(graphemes[index], graphemes[index + 1] - graphemes[index]);
+    std::vector<char32_t> characters;
+    bool emoji = false;
+    for (size_t offset = 0; offset < cluster.size();) {
+      auto character = desktop::text::next(cluster, offset);
+      emoji = emoji || character == 0xfe0f;
+      if (!joining(character)) {
+        characters.push_back(character);
+      }
+    }
+    auto covers = [&](const SkFont &candidate) {
+      for (auto character : characters) {
+        if (!candidate.unicharToGlyph(static_cast<SkUnichar>(character))) {
+          return false;
+        }
+      }
+      return true;
+    };
+
+    SkFont chosen = font;
+    if (!characters.empty() && (emoji || !covers(font))) {
+      const char *presentation = "und-Zsye";
+      if (auto other = fonts.matchFamilyStyleCharacter(
+              nullptr, style, emoji ? &presentation : nullptr, emoji ? 1 : 0,
+              static_cast<SkUnichar>(characters[0]))) {
+        SkFont candidate = font;
+        candidate.setTypeface(std::move(other));
+        if (covers(candidate) || !covers(font)) {
+          chosen = candidate;
+        }
+      }
+    }
+
+    if (!runs_.empty() && runs_.back().font.getTypeface() == chosen.getTypeface()) {
+      runs_.back().end = graphemes[index + 1];
+    } else {
+      runs_.push_back({graphemes[index + 1], chosen});
+    }
+  }
+}
 
 Breaks breaks(std::string_view text) {
   Breaks found;
@@ -174,7 +253,16 @@ struct Text::State {
     }
     Builder builder;
     if (shaper && !text.empty()) {
-      shaper->shape(text.data(), text.size(), font, true, 1e9f, &builder);
+      // A left-to-right paragraph, which reorders right-to-left runs within it.
+      ClusterFonts fonts(text, font, *installedFonts());
+      auto bidi =
+          SkShapers::unicode::BidiRunIterator(unicodeSupport(), text.data(), text.size(), 0);
+      auto script = SkShapers::HB::ScriptRunIterator(text.data(), text.size());
+      auto language = SkShaper::MakeStdLanguageRunIterator(text.data(), text.size());
+      if (bidi && script && language) {
+        shaper->shape(text.data(), text.size(), fonts, *bidi, *script, *language, nullptr, 0, 1e9f,
+                      &builder);
+      }
     }
     Shaped made{builder.blob(), whole(builder.advance)};
     return shaped.emplace(std::string(text), std::move(made)).first->second;

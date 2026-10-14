@@ -1,7 +1,7 @@
 # Text and Unicode
 
 The system's one text encoding is UTF-8, and text is shaped and laid out by HarfBuzz and ICU through
-Skia's text modules. Agreed 2026-10-14 and implemented apart from what [Remaining](#remaining) lists.
+Skia's text modules. Agreed 2026-10-14 and implemented; [Remaining](#remaining) lists what was left out of scope.
 The decisions come first, then what each part of the system does.
 
 ## Decisions
@@ -26,7 +26,7 @@ The decisions come first, then what each part of the system does.
   testing. This brings color glyphs and lets Graphite draw text from its glyph atlas. Hinting is
   set to match today's whole-pixel FreeType output. Skia types stay inside clients; service
   protocols carry UTF-8 and nothing of Skia's.
-- **Color emoji** come from a COLRv1 font. CJK, Arabic and Hebrew fonts are not installed for now,
+- **Color emoji** come from a COLRv1 font, `Noto Color Emoji`. CJK, Arabic and Hebrew fonts are not installed for now,
   though nothing in the layout path assumes left-to-right Latin.
 - **File names** must be well-formed UTF-8: creating or renaming to anything else fails with
   `EILSEQ`. Names are stored as given, with no normalization. Comparison folds case by Unicode
@@ -107,9 +107,11 @@ a time. [`drawing::breaks`](../user-include/drawing/text.h) gives grapheme, word
 boundaries from ICU: text fields edit by grapheme cluster and Unicode word
 ([text editing](ui/README.md#text-editing)), `ui::wrapLines` wraps where Unicode's line breaking
 allows, and window captions are cut short between graphemes. `SkParagraph` is built but not yet used
-by the toolkit; multi-line editing and a right-to-left paragraph's line order would use it.
+by the toolkit.
 
 ## Remaining
 
-A color emoji font is not installed yet. Fallback already prefers color fonts for emoji
-presentation, so installing a COLRv1 emoji font in `/Desktop/Fonts` is what remains.
+`SkParagraph` is built but not used by the toolkit; multi-line editing and the line order of a
+right-to-left paragraph would use it. Other keyboard layouts, dead keys and input methods are not
+implemented, nor fonts for CJK, Arabic or Hebrew, which would be installed in `/Desktop/Fonts`
+and reached by fallback.

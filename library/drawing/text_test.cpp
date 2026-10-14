@@ -18,6 +18,25 @@ void check(const char *name, bool passed) {
   }
 }
 
+// Pixels `draw` makes neither white nor gray: color, which black text on white never has.
+template <typename Draw> int colored(Draw draw) {
+  auto surface = SkSurfaces::Raster(SkImageInfo::MakeN32Premul(200, 40));
+  surface->getCanvas()->clear(SK_ColorWHITE);
+  draw(*surface->getCanvas());
+  SkPixmap pixels;
+  int count = 0;
+  if (surface->peekPixels(&pixels)) {
+    for (int y = 0; y < 40; ++y) {
+      for (int x = 0; x < 200; ++x) {
+        auto color = pixels.getColor(x, y);
+        count +=
+            SkColorGetR(color) != SkColorGetG(color) || SkColorGetG(color) != SkColorGetB(color);
+      }
+    }
+  }
+  return count;
+}
+
 // Pixels `draw` changes on a white canvas.
 template <typename Draw> int inked(Draw draw) {
   auto surface = SkSurfaces::Raster(SkImageInfo::MakeN32Premul(200, 40));
@@ -67,6 +86,31 @@ int main() {
                                            sans->draw(canvas, char32_t{0xe0b0}, 0, 30,
                                                       SK_ColorBLACK);
                                          }) > 20);
+
+  // Emoji come from the color font, whichever font the text asked for: shaped in a string, and
+  // alone, as a terminal cell draws one.
+  check("the emoji font is installed under its family",
+        Text::open("Noto Color Emoji", false, 20) != nullptr);
+  check("an emoji in a string is drawn in color", colored([&](SkCanvas &canvas) {
+                                                    sans->draw(canvas,
+                                                               "a\xf0\x9f\x98\x80"
+                                                               "b",
+                                                               0, 30, SK_ColorBLACK);
+                                                  }) > 50);
+  check("and alone", colored([&](SkCanvas &canvas) {
+                       mono->draw(canvas, char32_t{0x1f600}, 0, 30, SK_ColorBLACK);
+                     }) > 50);
+
+  // A sequence joined by zero-width joiners is one cluster in one font, so the emoji font's
+  // ligature draws the family as one picture rather than its three members.
+  check("a joined emoji sequence is drawn as one",
+        sans->measure("\xf0\x9f\x91\xa8\xe2\x80\x8d\xf0\x9f\x91\xa9\xe2\x80\x8d\xf0\x9f\x91\xa7") <
+            2 * sans->measure("\xf0\x9f\x91\xa8"));
+  // An emoji presentation selector asks for color even for a character the text font has.
+  check("an emoji presentation selector draws in color",
+        colored([&](SkCanvas &canvas) {
+          sans->draw(canvas, "\xe2\x98\xba\xef\xb8\x8f", 0, 30, SK_ColorBLACK);
+        }) > 50);
 
   // Metrics: whole pixels, a line holds its ink, and a monospaced cell is every character's
   // advance.
