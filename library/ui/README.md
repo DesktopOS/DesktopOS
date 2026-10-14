@@ -12,7 +12,7 @@ menu, are built on these controls.
 
 ## State and identity
 
-Applications declare rows, columns, scroll regions, labels, text fields, buttons,
+Applications declare rows, columns, scroll regions, lists, tables, labels, text fields, buttons,
 checkboxes, radio buttons, combo boxes, color pickers, sliders and menus using typed
 C++ builders. An [`Element`](../../user-include/ui/controls.h) carries only what any element
 has: its key, text, tooltip, whether it is enabled, its lengths, its action, its children and its
@@ -119,6 +119,44 @@ first control in the row they reach, scrolling it into view, which makes it. Tab
 rows made. A list reports how many rows it has to an [accessibility provider](#accessibility),
 whose tree holds only the rows made.
 
+### Tables
+
+A table (`ui::table`) is a list view: rows in columns under a header, as in Windows' details view,
+drawn by one control rather than a node per row, so a folder of thousands of files costs only the
+rows in view. [`ui::Table`](../../user-include/ui/controls.h) declares its columns, how many rows
+there are and a function making the row at an index (a picture and one text per column), a binding
+to the selected row's index, a binding to the sort, and `contents` naming what the rows are of: a
+change to it, as showing another folder makes, scrolls back to the top. The element's action opens
+the selected row. `TableGeometry::of` gives its parts in the tree's coordinates.
+
+Inside a one-unit rule, the header is 20 units tall and the rows 18, with the first column's
+picture 16 units square, 4 in. A column is fixed or shares by weight what the fixed ones leave of
+the width, less the 15-unit scroll bar's room, which is always kept so columns do not move when the
+bar appears; a column whose cells line up at their end, as sizes do, has its title there too. The
+rows scroll beneath the header with a bar at the body's right edge that works as a scroll region's
+does, and the wheel scrolls them.
+
+A press on a row selects it, a press below the last row selects nothing, and a second press on the
+selected row within the double-click time opens it, as Enter does while the table has focus. Up,
+Down, Page Up, Page Down, Home and End move the selection, starting at the first row when nothing is
+selected, and scroll it into view; so does a selection the application makes. Typing selects the
+next row whose first cell begins with what was typed, ignoring case: letters typed within a second
+of each other add up to one name, the same letter again moves on to the next row beginning with it,
+and a navigation key starts again. A header raises under the pointer (through `Control::moved`,
+which hears the pointer move within a control) and sinks while a press holds it; the release sorts
+by its column if the pointer is still on it, and pressing the column the table is sorted by turns
+the order around. The sorted column's header shows an arrow pointing up for ascending and down for
+descending. The table only shows and changes the sort; the application sorts the rows and keeps
+the selection on the same item when their order changes. `selectionChanged` and `sorted` run after
+the bindings are written.
+
+The selected row is tinted `selectionRow` across its cells, with its name on `selection` and the
+focus dots around it while the table has focus in a focused window, and `inactiveSelectionRow` with
+its name on `face` otherwise. With nothing selected, a focused table draws the focus dots around
+its first row. To an accessibility provider a table's value is the selected row's name and its
+range the rows; `Increment` and `Decrement` move the selection and `Activate` opens it. Rows are not
+nodes of their own. Column resizing, multiple selection and drag and drop remain future work.
+
 ## Interaction
 
 Tab and Shift+Tab traverse enabled controls in declaration order and reveal the
@@ -127,11 +165,12 @@ described below. Space holds the focused button, checkbox, radio button or icon,
 drawn pressed, and activates it on the key's release, as Windows does; any
 other key, a pointer press, or the window losing focus drops the hold first.
 
-Enter, on the key press, activates `Tree::entered`: the focused push button or icon,
-or otherwise the window's default button, declared with `ui::defaultButton`. So Enter
-in a text field, checkbox or radio button presses the default rather than editing or
-toggling, and focusing another push button moves Enter, and the default's darker rule, to it.
-With no enabled default, Enter in a field is left to the caller. Repeats do nothing.
+Enter, on the key press, activates `Tree::entered`: the focused push button, icon or table, or a
+focused text field with an action, as an address bar has, or otherwise the window's default
+button, declared with `ui::defaultButton`. So Enter in any other text field, a checkbox or a radio
+button presses the default rather than editing or toggling, and focusing another push button
+moves Enter, and the default's darker rule, to it. With no enabled default, Enter in a field
+without an action is left to the caller. Repeats do nothing.
 
 ### Checkboxes and radio groups
 
@@ -325,11 +364,12 @@ over it, until it closes: Tab, a cancel, the window losing focus or the node goi
 
 Every element is a control: labels and separators, which only show;
 buttons, icons, check boxes, radio buttons and menu items, whose presses are holds; and the
-slider, text field, combo box and color picker. `ColorPicker` and `ComboBox` answer what their
+slider, text field, table, combo box and color picker. `ColorPicker` and `ComboBox` answer what their
 overlays show, and `TextField` a field's caret, selection and scroll. A slider's drag and a
 field's selection drag are pointer captures. A radio group's members share one Tab stop through
 `Control::tabStop`. `Tree::text`, `textTarget` and `replace` remain the way typed
-text and clipboard edits reach the focused field. Rows, columns, grids, scroll regions and menus
+text and clipboard edits reach the focused field; typing at a focused control that is not a field
+goes to its `Control::text`, as a table finds a row by it. Rows, columns, grids, scroll regions and menus
 are controls that place their children ([layout](#layout)). Scroll regions and menus scroll
 themselves: their bars, the wheel, Up, Down and the page keys, and revealing focus all go through
 the protocol, so an application's own container can scroll the same way. A menu, always a tree's
@@ -339,7 +379,9 @@ its padding.
 ## Icons and alignment
 
 `Icon` is a single role with a glyph, since every picture behaves the same way: a
-fixed cell that is hit-tested and behaves as a toolbar button. The cell is 22 units
+fixed cell that is hit-tested and behaves as a toolbar button. The folder and file pictures are
+for a [table](#tables)'s rows, and the back, forward and up arrows for a file browser's toolbar;
+`Pictures::of` finds the picture for a glyph. The cell is 22 units
 square, except the battery's, which is 30 wide because the battery lies on its side. Available
 glyphs are declared by [`ui::Icon`](../../user-include/ui/controls.h).
 The battery's middle shows what the icon's `Supply` names: the percentage `value` stands
@@ -640,7 +682,7 @@ checks for bindings, owner cancellation, identity, focus, hover, editing, scroll
 accessibility, damage and raster clipping at narrow widths and multiple scales. Recorded pictures are
 replayed after destroying the font face and glyph cache and compared with direct
 painting. The host executable also accepts a PPM output path for visual inspection,
-with a color panel preview at `<path>.color.ppm`.
+with a color panel preview at `<path>.color.ppm` and a table at `<path>.table.ppm`.
 
 The target window tests exercise Settings through the window RPC path: input
 queue recovery, bound editing, focus through resize, idle frame counts, normal

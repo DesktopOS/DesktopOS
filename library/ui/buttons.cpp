@@ -83,7 +83,7 @@ public:
   explicit ButtonControl(bool isDefault) : default_(isDefault) {}
   Role role() const override { return Role::Button; }
   // Enter presses it while it has focus, and the default button from elsewhere too.
-  bool enters(bool focused) const override { return focused || default_; }
+  bool enters(const Element &, bool focused) const override { return focused || default_; }
   Semantics semantics(const Tree &tree, const Node &node) const override {
     auto result = HeldControl::semantics(tree, node);
     result.isDefault = default_;
@@ -215,7 +215,7 @@ public:
       : glyph_(glyph), value_(value), supply_(supply) {}
   Role role() const override { return Role::Icon; }
   // A pressable icon is a toolbar button, so Enter presses it while it has focus.
-  bool enters(bool focused) const override { return focused; }
+  bool enters(const Element &, bool focused) const override { return focused; }
   // A battery's reading is its value: its percentage, when there is one, and whether it is
   // charging or on mains power.
   Semantics semantics(const Tree &tree, const Node &node) const override {
@@ -263,20 +263,12 @@ public:
       auto tint = (e.action.valid() && !e.enabled) ? colors.grayText : colors.text;
       if (glyph_ == Icon::Battery) {
         battery(p, b, value_, supply_, tint);
-      } else if (glyph_ == Icon::Power && pictures.power) {
-        p.picture(*pictures.power, b, tint);
-      } else if (glyph_ == Icon::Launcher && pictures.launcher) {
-        p.picture(*pictures.launcher, b, tint);
-      } else if (glyph_ == Icon::Volume && pictures.volume) {
-        p.picture(*pictures.volume, b, tint);
-      } else if (glyph_ == Icon::Brightness && pictures.brightness) {
-        p.picture(*pictures.brightness, b, tint);
-      } else if (glyph_ == Icon::Wireless && pictures.wireless) {
-        p.picture(*pictures.wireless, b, value_ > 0 ? tint : colors.grayText);
-      } else if (glyph_ == Icon::WirelessOff && pictures.wirelessOff) {
-        p.picture(*pictures.wirelessOff, b, tint);
-      } else if (glyph_ == Icon::WirelessJoining && pictures.wirelessJoining) {
-        p.picture(*pictures.wirelessJoining, b, tint);
+      } else if (glyph_ == Icon::Wireless && value_ <= 0) {
+        if (const auto *picture = pictures.of(glyph_)) {
+          p.picture(*picture, b, colors.grayText);
+        }
+      } else if (const auto *picture = pictures.of(glyph_)) {
+        p.picture(*picture, b, tint);
       }
     }
     if (shown.focused) {

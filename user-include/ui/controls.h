@@ -137,6 +137,7 @@ enum class Role {
   Grid,
   Scroll,
   List,
+  Table,
   Label,
   TextField,
   Button,
@@ -188,6 +189,15 @@ enum class Icon : uint8_t {
   Wireless,
   WirelessOff,
   WirelessJoining,
+
+  // A folder and a page, for the rows of a table of files.
+  Folder,
+  File,
+
+  // Block arrows for going back, forward and up a level, as a file browser's toolbar does.
+  Back,
+  Forward,
+  Up,
 };
 
 // What a battery icon shows in its middle: the percentage `value` stands for, a charging bolt,
@@ -235,7 +245,8 @@ struct Element {
   Length width, height;
 
   // What activating it does, or a check box's, radio button's, combo box's, color picker's or
-  // slider's change, or a menu's dismissal.
+  // slider's change, or a menu's dismissal. A text field with one runs it on Enter, rather than
+  // Enter pressing the default button; a table runs it to open the selected row.
   Action action;
   std::vector<Element> children;
 
@@ -334,6 +345,56 @@ Export Element scroll(std::string key, std::vector<Element> children, float heig
 Export Element list(std::string key, size_t count, float rowHeight,
                     std::function<Element(size_t)> row, float height = 0);
 
+// A table's column: the title its header shows, how wide it is, and whether its cells line up at
+// their end, as sizes do. `key` names it to the table's sort.
+struct TableColumn {
+  std::string key;
+  std::string title;
+  // Fixed, or a fill sharing by weight what the fixed columns leave.
+  Length width = fill();
+  bool alignEnd = false;
+};
+
+// A table's row: the picture drawn before its first cell, and its cells' text, one per column.
+struct TableRow {
+  Icon icon = Icon::None;
+  std::vector<std::string> cells;
+};
+
+// Which column a table is sorted by, and which way. The table only shows it and changes it; the
+// application sorts the rows.
+struct TableSort {
+  std::string column;
+  bool descending = false;
+  bool operator==(const TableSort &) const = default;
+};
+
+// What a table shows: its columns, its rows, made on demand by `row` as they come into view, and
+// the bindings it shares with the application. See library/ui/README.md#tables.
+struct Table {
+  std::vector<TableColumn> columns;
+  size_t count = 0;
+  std::function<TableRow(size_t)> row;
+
+  // The selected row, by index, or none.
+  Binding<std::optional<size_t>> selected;
+  Binding<TableSort> sort;
+
+  // What the rows are of, such as a folder's path. A change scrolls back to the top.
+  std::string contents;
+
+  // Runs after input changes the selection, and after a header press changes the sort.
+  Action selectionChanged;
+  Action sorted;
+};
+
+// A list view of rows in columns, under a header whose items sort by their column: rows 18 units
+// tall, each with a 16-unit picture before its first cell, scrolling beneath the header. Pressing
+// a row selects it, and pressing it twice in quick succession runs `opened`, as Enter does. Up,
+// Down, Page Up, Page Down, Home and End move the selection, and typing selects the next row whose
+// first cell begins with what was typed. 240 units tall unless declared otherwise.
+Export Element table(std::string key, Table table, Action opened = {});
+
 // One line of text: regular, a same-sized bold heading, or secondary. It clips what does not fit.
 Export Element label(std::string key, std::string text, LabelStyle style = LabelStyle::Normal);
 
@@ -342,7 +403,8 @@ Export Element paragraph(std::string key, std::string text, LabelStyle style = L
 
 // A single-line text field. A compact one uses its name as a hint instead of a caption above it. A
 // secret one draws asterisks and allows paste, but neither copy nor cut. It accepts at most
-// `maxLength` printable ASCII bytes per edited value.
+// `maxLength` printable ASCII bytes per edited value. Set Element::action for Enter in it to run
+// that rather than press the default button.
 struct FieldOptions {
   bool compact = false;
   bool secret = false;
@@ -902,6 +964,31 @@ struct Export TextField {
   static size_t caret(const Node &field);
   static size_t anchor(const Node &field);
   static float offset(const Node &field);
+};
+
+// A table's parts in its bounds' coordinates: inside a one-unit rule, its header 20 units tall, and
+// below it the body its rows scroll in, with a scroll bar at the body's right edge. `columns` gives
+// each column's span across the header and the rows; the bar's width is left out of them, so they
+// do not move when it appears. `first` is the first row in view, and `offset` how far the rows are
+// scrolled.
+struct Export TableGeometry {
+  static constexpr float kHeader = 20;
+  static constexpr float kRow = 18;
+
+  Rect header, body;
+  std::vector<Rect> columns;
+  ScrollBar bar;
+  float offset = 0;
+  size_t count = 0;
+
+  // Row `index`'s rectangle, which may lie outside the body.
+  Rect row(size_t index) const;
+  // The row a point in the body is on, or none.
+  std::optional<size_t> rowAt(float x, float y) const;
+  // The column whose header a point is on, or none.
+  std::optional<size_t> headerAt(float x, float y) const;
+
+  static TableGeometry of(const Node &table);
 };
 
 // An inline color panel, the tree's overlay while it is open. Space or a pointer press opens it;

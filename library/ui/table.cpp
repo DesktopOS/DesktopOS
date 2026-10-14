@@ -1,0 +1,605 @@
+#include <algorithm>
+#include <cctype>
+#include <chrono>
+#include <cmath>
+#include <set>
+#include <string>
+#include <ui/control.h>
+#include <ui/paint.h>
+#include <utility>
+
+// The table: a list view of rows in columns under a header that sorts them. See
+// library/ui/README.md#tables.
+namespace desktop::ui {
+namespace {
+// How far text and pictures sit from a cell's edges, and how big a row's picture is.
+constexpr float kInset = 4;
+constexpr float kPicture = 16;
+
+// Between a header's title and its sort arrow, which is 7 wide.
+constexpr float kArrowGap = 6;
+constexpr float kArrow = 7;
+
+// How long after a letter the next one adds to what typing looks for, rather than starting again.
+constexpr auto kTypeahead = std::chrono::milliseconds(1000);
+
+// What the pointer is over, for drawing what is under it: a header's index, or one of these.
+constexpr long kNothing = -1;
+constexpr long kBar = -2;
+
+Rect inset(Rect r, float by) {
+  return {r.x + by, r.y + by, std::max(0.0f, r.width - 2 * by), std::max(0.0f, r.height - 2 * by)};
+}
+
+std::string lowered(std::string_view text) {
+  std::string result(text);
+  for (auto &c : result) {
+    c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+  }
+  return result;
+}
+
+struct TableState : ControlState {
+  float offset = 0; // how far the rows are scrolled
+
+  // The contents and selection the declaration last gave, so a change can scroll to the top or
+  // reveal the new selection once the table is laid out.
+  std::string contents;
+  std::optional<size_t> selected;
+  bool reveal = true;
+
+  // What a press on the scroll bar holds, how far along the thumb it took hold, and whether a held
+  // arrow is under the pointer, as a scroll region's state has.
+  ScrollPart part = ScrollPart::None;
+  float grab = 0;
+  bool sunk = false;
+
+  // The header a press holds, and whether the pointer is still on it.
+  std::optional<size_t> header;
+  bool headerSunk = false;
+
+  // What the pointer was over when it last moved.
+  long pointed = kNothing;
+
+  // What typing has looked for, and when the last letter was typed.
+  std::string typed;
+  std::chrono::steady_clock::time_point typedAt;
+};
+
+class TableControl : public Control {
+public:
+  explicit TableControl(Table table) : table_(std::move(table)) {}
+
+  const Table &table() const { return table_; }
+
+  Role role() const override { return Role::Table; }
+  bool enabled(const Element &e) const override { return e.enabled && table_.selected.valid(); }
+
+  // At least one column, each with its own key, and a way to make rows when there are any.
+  bool valid(const Element &, std::span<const Element *const>) const override {
+    if (table_.columns.empty() || (table_.count && !table_.row)) {
+      return false;
+    }
+    std::set<std::string_view> keys;
+    for (const auto &column : table_.columns) {
+      if (!keys.insert(column.key).second) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  std::unique_ptr<ControlState> created(const Node &) const override {
+    auto state = std::make_unique<TableState>();
+    state->contents = table_.contents;
+    state->selected = table_.selected.get();
+    return state;
+  }
+  // New contents start at the top; a selection the application changed is shown once laid out.
+  void updated(Tree &, Node &node, const Element &) const override {
+    auto &state = *stateOf<TableState>(node);
+    if (state.contents != table_.contents) {
+      state.contents = table_.contents;
+      state.offset = 0;
+      state.typed.clear();
+    }
+    auto selected = table_.selected.get();
+    if (selected != state.selected) {
+      state.selected = selected;
+      state.reveal = true;
+    }
+    if (state.header && *state.header >= table_.columns.size()) {
+      state.header.reset();
+    }
+  }
+
+  Size measure(const Tree &, const Node &, Constraints) const override { return {0, 240}; }
+
+  void arranged(Tree &, Node &node) const override {
+    auto &state = *stateOf<TableState>(node);
+    auto geometry = geometryOf(node, state.offset);
+    state.offset = geometry.offset;
+    if (std::exchange(state.reveal, false)) {
+      if (auto selected = table_.selected.get(); selected && *selected < table_.count) {
+        show(state, geometry, *selected);
+      }
+    }
+  }
+
+  void paint(Painter &p, const Tree &tree, const Node &node, const Shown &shown) const override {
+    const auto &colors = p.colors;
+    const auto &state = *stateOf<TableState>(node);
+    auto geometry = geometryOf(node, state.offset);
+    p.box(node.bounds, colors.window);
+    p.ring(node.bounds, colors.shadow, colors.shadow);
+    auto pointed = shown.pointed ? at(geometry, tree.pointerX(), tree.pointerY()) : kNothing;
+    paintHeader(p, state, geometry, shown, pointed);
+    paintRows(p, geometry, shown);
+    p.scrollBar(geometry.bar, pointed == kBar, state.part, state.sunk);
+  }
+
+  // A press on a row selects it, and a second press on the selected row in quick succession opens
+  // it. A press on a header holds it until the release, which sorts by its column if the pointer is
+  // still on it. A press on the bar works as a scroll region's does.
+  Grip press(Tree &tree, Node &node, const PointerPress &press) const override {
+    auto &state = *stateOf<TableState>(node);
+    auto geometry = geometryOf(node, state.offset);
+    state.part = ScrollPart::None;
+    state.sunk = false;
+    state.header.reset();
+    if (geometry.bar.shown && geometry.bar.bar.contains(press.x, press.y)) {
+      state.part = geometry.bar.at(press.x, press.y);
+      if (state.part == ScrollPart::Thumb) {
+        state.grab = press.y - geometry.bar.thumb.y;
+      } else {
+        state.sunk = state.part == ScrollPart::Up || state.part == ScrollPart::Down;
+        step(tree, node);
+      }
+      return Grip::Capture;
+    }
+    if (auto column = geometry.headerAt(press.x, press.y)) {
+      state.header = column;
+      state.headerSunk = true;
+      return Grip::Capture;
+    }
+    if (!geometry.body.contains(press.x, press.y)) {
+      return Grip::Taken;
+    }
+    auto index = geometry.rowAt(press.x, press.y);
+    bool again = index && press.clicks == 2 && table_.selected.get() == index;
+    auto opened = again ? node.element.action : Action{};
+    select(tree, node, index);
+    opened.invoke();
+    return Grip::Taken;
+  }
+  bool drag(Tree &tree, Node &node, float x, float y) const override {
+    auto &state = *stateOf<TableState>(node);
+    auto geometry = geometryOf(node, state.offset);
+    if (state.header) {
+      bool sunk = geometry.headerAt(x, y) == state.header;
+      return std::exchange(state.headerSunk, sunk) != sunk;
+    }
+    if (state.part == ScrollPart::Thumb) {
+      float travel = geometry.bar.channel.height - geometry.bar.thumb.height;
+      if (travel > 0) {
+        float along = std::clamp(y - state.grab - geometry.bar.channel.y, 0.0f, travel);
+        state.offset = along / travel * (content() - geometry.body.height);
+        tree.relayout();
+      }
+      return true;
+    }
+    bool sunk = onArrow(tree, state, geometry);
+    return std::exchange(state.sunk, sunk) != sunk;
+  }
+  bool release(Tree &, Node &node, float x, float y) const override {
+    auto &state = *stateOf<TableState>(node);
+    state.part = ScrollPart::None;
+    state.sunk = false;
+    auto header = std::exchange(state.header, std::nullopt);
+    if (!header || geometryOf(node, state.offset).headerAt(x, y) != header) {
+      return true;
+    }
+    // Pressing the column it is sorted by turns the order around; another sorts by that column,
+    // starting from the top.
+    const auto &key = table_.columns[*header].key;
+    auto sort = table_.sort.get();
+    sort = sort.column == key ? TableSort{key, !sort.descending} : TableSort{key, false};
+    table_.sort.set(sort);
+    auto sorted = table_.sorted;
+    sorted.invoke();
+    return true;
+  }
+  bool moved(Tree &, Node &node, float x, float y) const override {
+    auto &state = *stateOf<TableState>(node);
+    auto pointed = at(geometryOf(node, state.offset), x, y);
+    return std::exchange(state.pointed, pointed) != pointed;
+  }
+  bool repeating(const Tree &, const Node &node) const override {
+    auto part = stateOf<TableState>(node)->part;
+    return part != ScrollPart::None && part != ScrollPart::Thumb;
+  }
+  bool repeat(Tree &tree, Node &node) const override {
+    auto &state = *stateOf<TableState>(node);
+    auto geometry = geometryOf(node, state.offset);
+    if (state.part == ScrollPart::Up || state.part == ScrollPart::Down) {
+      return onArrow(tree, state, geometry) && step(tree, node);
+    }
+    return geometry.bar.channel.contains(tree.pointerX(), tree.pointerY()) &&
+           geometry.bar.at(tree.pointerX(), tree.pointerY()) == state.part && step(tree, node);
+  }
+
+  // The arrows, the page keys, Home and End move the selection, starting from the first row when
+  // there is none, and end what typing was looking for.
+  bool key(Tree &tree, Node &node, const KeyPress &press) const override {
+    if (press.control || table_.count == 0) {
+      return false;
+    }
+    auto &state = *stateOf<TableState>(node);
+    state.typed.clear();
+    auto geometry = geometryOf(node, state.offset);
+    auto page =
+        std::max<size_t>(1, static_cast<size_t>(geometry.body.height / TableGeometry::kRow));
+    page = page > 1 ? page - 1 : 1;
+    auto current = table_.selected.get();
+    bool none = !current || *current >= table_.count;
+    size_t last = table_.count - 1;
+    size_t target = 0;
+    switch (press.key) {
+    case Key::Up:
+      target = none ? 0 : *current - std::min<size_t>(*current, 1);
+      break;
+    case Key::Down:
+      target = none ? 0 : std::min(last, *current + 1);
+      break;
+    case Key::PageUp:
+      target = none ? 0 : *current - std::min(*current, page);
+      break;
+    case Key::PageDown:
+      target = none ? 0 : std::min(last, *current + page);
+      break;
+    case Key::Home:
+      target = 0;
+      break;
+    case Key::End:
+      target = last;
+      break;
+    default:
+      return false;
+    }
+    select(tree, node, target);
+    return true;
+  }
+
+  // Typing selects the next row whose first cell begins with what was typed, ignoring case.
+  // Letters typed within a second of each other add up to one name; the same letter again moves to
+  // the next row beginning with it.
+  bool text(Tree &tree, Node &node, std::string_view value) const override {
+    auto &state = *stateOf<TableState>(node);
+    if (table_.count == 0) {
+      return false;
+    }
+    auto now = std::chrono::steady_clock::now();
+    if (now - state.typedAt > kTypeahead) {
+      state.typed.clear();
+    }
+    state.typedAt = now;
+    if (state.typed.empty() && value == " ") {
+      return false;
+    }
+    state.typed += lowered(value);
+    bool repeated = std::all_of(state.typed.begin(), state.typed.end(),
+                                [&](char c) { return c == state.typed.front(); });
+    auto sought = repeated ? state.typed.substr(0, 1) : state.typed;
+    auto current = table_.selected.get();
+    bool none = !current || *current >= table_.count;
+    // A new search may stay on the selected row; one letter, or the same one again, moves on.
+    size_t start = none ? 0 : (sought.size() == 1 ? *current + 1 : *current);
+    for (size_t k = 0; k < table_.count; ++k) {
+      auto index = (start + k) % table_.count;
+      auto row = table_.row(index);
+      if (!row.cells.empty() && lowered(row.cells.front()).starts_with(sought)) {
+        return select(tree, node, index);
+      }
+    }
+    return false;
+  }
+  void interrupted(Tree &, Node &node) const override { stateOf<TableState>(node)->typed.clear(); }
+
+  std::optional<bool> wheel(Tree &tree, Node &node, float distance) const override {
+    return by(tree, node, distance);
+  }
+
+  // Enter opens the selected row.
+  bool enters(const Element &e, bool focused) const override { return focused && e.action.valid(); }
+  void activate(Tree &, Node &node) const override {
+    if (auto selected = table_.selected.get(); selected && *selected < table_.count) {
+      auto opened = node.element.action;
+      opened.invoke();
+    }
+  }
+
+  // Its name is its label, its value the selected row's first cell, and its range the rows.
+  Semantics semantics(const Tree &tree, const Node &node) const override {
+    auto result = Control::semantics(tree, node);
+    auto selected = table_.selected.get();
+    if (selected && *selected < table_.count) {
+      auto row = table_.row(*selected);
+      result.value = row.cells.empty() ? std::string() : row.cells.front();
+      result.current = static_cast<float>(*selected);
+    }
+    result.maximum = static_cast<float>(table_.count);
+    if (result.focusable) {
+      result.actions = {Act::Focus, Act::Activate, Act::Increment, Act::Decrement};
+    }
+    return result;
+  }
+  bool act(Tree &tree, Node &node, Act act) const override {
+    if (!enabled(node.element)) {
+      return false;
+    }
+    switch (act) {
+    case Act::Activate:
+      activate(tree, node);
+      return true;
+    case Act::Increment:
+      return key(tree, node, {Key::Down});
+    case Act::Decrement:
+      return key(tree, node, {Key::Up});
+    default:
+      return false;
+    }
+  }
+
+  TableGeometry geometryOf(const Node &node, float offset) const {
+    TableGeometry result;
+    auto inner = inset(node.bounds, 1);
+    float header = std::min(TableGeometry::kHeader, inner.height);
+    result.header = {inner.x, inner.y, inner.width, header};
+    result.body = {inner.x, inner.y + header, inner.width, inner.height - header};
+    result.count = table_.count;
+    result.offset = std::clamp(offset, 0.0f, std::max(0.0f, content() - result.body.height));
+    result.bar = ScrollBar::in(result.body, content(), result.offset);
+
+    // The fixed columns first, then what is left shared among the fills by weight. Fixed columns
+    // that overflow are shrunk in proportion, and leave nothing to the fills.
+    float available = std::max(0.0f, inner.width - ScrollBar::kWidth);
+    float fixed = 0, weights = 0;
+    for (const auto &column : table_.columns) {
+      if (column.width.kind == Length::Kind::Fixed) {
+        fixed += column.width.clamp(column.width.value);
+      } else {
+        weights += column.width.kind == Length::Kind::Fill ? std::max(0.0f, column.width.value) : 1;
+      }
+    }
+    float squeeze = fixed > available && fixed > 0 ? available / fixed : 1;
+    float share = weights > 0 ? std::max(0.0f, available - fixed) / weights : 0;
+    float x = inner.x;
+    for (const auto &column : table_.columns) {
+      float width = 0;
+      if (column.width.kind == Length::Kind::Fixed) {
+        width = column.width.clamp(column.width.value) * squeeze;
+      } else {
+        float weight =
+            column.width.kind == Length::Kind::Fill ? std::max(0.0f, column.width.value) : 1;
+        width = column.width.clamp(share * weight);
+      }
+      result.columns.push_back({x, inner.y, width, inner.height});
+      x += width;
+    }
+    return result;
+  }
+
+private:
+  float content() const { return static_cast<float>(table_.count) * TableGeometry::kRow; }
+
+  static long at(const TableGeometry &geometry, float x, float y) {
+    if (geometry.bar.shown && geometry.bar.bar.contains(x, y)) {
+      return kBar;
+    }
+    auto header = geometry.headerAt(x, y);
+    return header ? static_cast<long>(*header) : kNothing;
+  }
+
+  // Scrolls the least that shows row `index` in the body.
+  static void show(TableState &state, const TableGeometry &geometry, size_t index) {
+    float top = static_cast<float>(index) * TableGeometry::kRow;
+    if (top < state.offset) {
+      state.offset = top;
+    } else if (top + TableGeometry::kRow > state.offset + geometry.body.height) {
+      state.offset = std::max(0.0f, top + TableGeometry::kRow - geometry.body.height);
+    }
+  }
+
+  // Selects a row, or none, shows it, and runs selectionChanged if that changed the selection.
+  // Whether it did.
+  bool select(Tree &tree, Node &node, std::optional<size_t> index) const {
+    auto &state = *stateOf<TableState>(node);
+    if (index) {
+      show(state, geometryOf(node, state.offset), *index);
+      tree.relayout();
+    }
+    if (table_.selected.get() == index) {
+      return false;
+    }
+    table_.selected.set(index);
+    state.selected = index;
+    auto changed = table_.selectionChanged;
+    changed.invoke();
+    return true;
+  }
+
+  bool by(Tree &tree, Node &node, float distance) const {
+    auto &state = *stateOf<TableState>(node);
+    float before = state.offset;
+    state.offset = geometryOf(node, state.offset + distance).offset;
+    tree.relayout();
+    return state.offset != before;
+  }
+  // Moves a row for a held arrow, or a page for the channel. False at either end.
+  bool step(Tree &tree, Node &node) const {
+    auto &state = *stateOf<TableState>(node);
+    bool up = state.part == ScrollPart::Up || state.part == ScrollPart::PageUp;
+    bool page = state.part == ScrollPart::PageUp || state.part == ScrollPart::PageDown;
+    float height = geometryOf(node, state.offset).body.height;
+    float distance =
+        page ? std::max(TableGeometry::kRow, height - TableGeometry::kRow) : TableGeometry::kRow;
+    return by(tree, node, up ? -distance : distance);
+  }
+  static bool onArrow(const Tree &tree, const TableState &state, const TableGeometry &geometry) {
+    if (state.part != ScrollPart::Up && state.part != ScrollPart::Down) {
+      return false;
+    }
+    return (state.part == ScrollPart::Up ? geometry.bar.up : geometry.bar.down)
+        .contains(tree.pointerX(), tree.pointerY());
+  }
+
+  // The header: its items flat on the face with a rule between them, raised under the pointer and
+  // sunk while a press holds them there, each with its title and the arrow of the sort.
+  void paintHeader(Painter &p, const TableState &state, const TableGeometry &geometry,
+                   const Shown &shown, long pointed) const {
+    const auto &colors = p.colors;
+    const auto &header = geometry.header;
+    p.box(header, colors.face);
+    p.box({header.x, header.y + header.height - 1, header.width, 1}, colors.shadow);
+    auto sort = table_.sort.get();
+    for (size_t i = 0; i < table_.columns.size(); ++i) {
+      const auto &column = table_.columns[i];
+      Rect item{geometry.columns[i].x, header.y, geometry.columns[i].width, header.height};
+      if (item.width <= 0) {
+        continue;
+      }
+      bool held = state.header == i && state.headerSunk;
+      if (held) {
+        p.sink(item);
+      } else if (shown.available && !state.header && pointed == static_cast<long>(i)) {
+        p.raise(item);
+      } else {
+        p.box({item.x + item.width - 1, item.y + 3, 1, item.height - 6}, colors.shadow);
+      }
+      SkAutoCanvasRestore clipped(&p.canvas, true);
+      p.canvas.clipRect(SkRect::MakeXYWH(item.x, item.y, item.width, item.height));
+      float shift = held ? 1 : 0;
+      float title = p.width(column.title);
+      bool sorted = sort.column == column.key;
+      float arrow = sorted ? kArrowGap + kArrow : 0;
+      float x = column.alignEnd ? item.x + item.width - kInset - title : item.x + kInset;
+      if (column.alignEnd) {
+        x -= arrow;
+      }
+      p.label(column.title, x + shift, item.y + shift, item.height, shown.available);
+      if (sorted) {
+        float arrowX = x + title + kArrowGap + shift;
+        float arrowY = item.y + std::floor((item.height - 4) / 2) + shift;
+        auto ink = shown.available ? colors.text : colors.grayText;
+        sort.descending ? p.dropArrow(arrowX, arrowY, ink) : p.riseArrow(arrowX, arrowY, ink);
+      }
+    }
+  }
+
+  // The rows in view. The selected row is tinted, and its first cell's text is on the selection
+  // while the table has focus in a focused window, and on the face otherwise.
+  void paintRows(Painter &p, const TableGeometry &geometry, const Shown &shown) const {
+    const auto &colors = p.colors;
+    if (table_.count == 0 || geometry.body.height <= 0) {
+      return;
+    }
+    SkAutoCanvasRestore clipped(&p.canvas, true);
+    const auto &body = geometry.body;
+    p.canvas.clipRect(SkRect::MakeXYWH(body.x, body.y, body.width, body.height));
+    auto selected = table_.selected.get();
+    // With nothing selected, focus is shown around the rows, so the arrows have somewhere to start.
+    if (shown.focused && !(selected && *selected < table_.count)) {
+      p.dotted(inset(geometry.row(0), 1), colors.text);
+    }
+    auto first = static_cast<size_t>(geometry.offset / TableGeometry::kRow);
+    auto last = std::min(table_.count, static_cast<size_t>(std::ceil(
+                                           (geometry.offset + body.height) / TableGeometry::kRow)));
+    float right = geometry.columns.empty()
+                      ? body.x
+                      : geometry.columns.back().x + geometry.columns.back().width;
+    for (auto index = first; index < last; ++index) {
+      auto row = table_.row(index);
+      auto r = geometry.row(index);
+      bool chosen = selected == index;
+      if (chosen) {
+        p.box({r.x, r.y, right - r.x, r.height},
+              shown.focused ? colors.selectionRow : colors.inactiveSelectionRow);
+      }
+      for (size_t c = 0; c < table_.columns.size(); ++c) {
+        const auto &column = table_.columns[c];
+        Rect cell{geometry.columns[c].x, r.y, geometry.columns[c].width, r.height};
+        if (cell.width <= 0) {
+          continue;
+        }
+        SkAutoCanvasRestore cellClip(&p.canvas, true);
+        p.canvas.clipRect(SkRect::MakeXYWH(cell.x, cell.y, cell.width, cell.height));
+        float x = cell.x + kInset;
+        if (c == 0 && row.icon != Icon::None) {
+          if (const auto *picture = p.pictures.of(row.icon)) {
+            p.picture(*picture, {x, cell.y + 1, kPicture, kPicture},
+                      shown.available ? colors.text : colors.grayText);
+          }
+          x += kPicture + kInset;
+        }
+        const auto text = c < row.cells.size() ? std::string_view(row.cells[c]) : "";
+        float width = p.width(text);
+        if (column.alignEnd) {
+          x = cell.x + cell.width - kInset - width;
+        }
+        if (c == 0 && chosen) {
+          Rect label{x - 2, cell.y + 1, width + 4, cell.height - 2};
+          p.box(label, shown.focused ? colors.selection : colors.face);
+          p.text(text, x, cell.y, cell.height, shown.focused ? colors.selectionText : colors.text);
+          if (shown.focused) {
+            p.dotted(label, colors.selectionText);
+          }
+        } else {
+          p.label(text, x, cell.y, cell.height, shown.available);
+        }
+      }
+    }
+  }
+
+  Table table_;
+};
+} // namespace
+
+Rect TableGeometry::row(size_t index) const {
+  float right = columns.empty() ? body.x : columns.back().x + columns.back().width;
+  return {body.x, body.y - offset + static_cast<float>(index) * kRow, right - body.x, kRow};
+}
+std::optional<size_t> TableGeometry::rowAt(float x, float y) const {
+  if (!body.contains(x, y) || (bar.shown && bar.bar.contains(x, y))) {
+    return {};
+  }
+  auto index = static_cast<size_t>((y - body.y + offset) / kRow);
+  return index < count ? std::optional(index) : std::nullopt;
+}
+std::optional<size_t> TableGeometry::headerAt(float x, float y) const {
+  if (!header.contains(x, y)) {
+    return {};
+  }
+  for (size_t i = 0; i < columns.size(); ++i) {
+    if (x >= columns[i].x && x < columns[i].x + columns[i].width) {
+      return i;
+    }
+  }
+  return {};
+}
+TableGeometry TableGeometry::of(const Node &table) {
+  const auto *control = dynamic_cast<const TableControl *>(table.element.control.get());
+  const auto *state = stateOf<TableState>(table);
+  if (!control) {
+    return {};
+  }
+  return control->geometryOf(table, state ? state->offset : 0);
+}
+
+Element table(std::string key, Table table, Action opened) {
+  Element result;
+  result.key = std::move(key);
+  result.control = std::make_shared<const TableControl>(std::move(table));
+  result.action = std::move(opened);
+  return result;
+}
+} // namespace desktop::ui

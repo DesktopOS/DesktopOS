@@ -33,6 +33,12 @@ struct Export Pictures {
   std::optional<drawing::Icon> power;
   std::optional<drawing::Icon> volume;
   std::optional<drawing::Icon> wireless, wirelessOff, wirelessJoining;
+  std::optional<drawing::Icon> folder, file;
+  std::optional<drawing::Icon> back, forward, up;
+
+  // The picture a glyph draws, or null for one drawn by code, as the battery is, or missing from
+  // the set.
+  const drawing::Icon *of(Icon glyph) const;
 };
 
 // Draws at the scale `faces` were sized for. Canvas, faces and picture resources remain

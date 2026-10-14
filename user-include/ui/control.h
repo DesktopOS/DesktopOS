@@ -55,8 +55,9 @@ public:
   drawing::Palette palette(uint32_t ink) const;
   void picture(const drawing::Icon &icon, Rect r, uint32_t ink);
 
-  // A triangle 7 wide and 4 tall pointing down, with its top-left corner at `x`, `y`.
+  // A triangle 7 wide and 4 tall pointing down, or up, with its top-left corner at `x`, `y`.
   void dropArrow(float x, float y, uint32_t color);
+  void riseArrow(float x, float y, uint32_t color);
 
   // A scroll bar in logical coordinates; see paintScrollBar.
   void scrollBar(const ScrollBar &bar, bool pointed, ScrollPart part, bool arrowSunk);
@@ -184,14 +185,23 @@ public:
   virtual bool drag(Tree &tree, Node &node, float x, float y) const;
   virtual bool release(Tree &tree, Node &node, float x, float y) const;
 
+  // The pointer moved over it while nothing holds or captures it: whether that changed how it
+  // looks, as moving from one of a table's column headers to the next does. Asked whenever the
+  // pointer moves over it, including when it has just become hovered.
+  virtual bool moved(Tree &tree, Node &node, float x, float y) const;
+
+  // Typing while it has focus and is not a text field, as a table finds the row whose name begins
+  // with what was typed. Whether it changed anything.
+  virtual bool text(Tree &tree, Node &node, std::string_view value) const;
+
   // Space let go of, Enter on the default button, or a held press released over it. Invokes the
   // declaration's action unless overridden.
   virtual void activate(Tree &tree, Node &node) const;
 
-  // Whether Enter activates it while it has focus, as it does a push button or a pressable icon,
-  // or, with `focused` false, while focus is on nothing Enter activates, as it does the window's
-  // default button. Only an enabled control is asked. See Tree::entered.
-  virtual bool enters(bool focused) const;
+  // Whether Enter activates it while it has focus, as it does a push button, a pressable icon or a
+  // field with an action, or, with `focused` false, while focus is on nothing Enter activates, as
+  // it does the window's default button. Only an enabled control is asked. See Tree::entered.
+  virtual bool enters(const Element &element, bool focused) const;
 
   // The wheel over it, in logical units, down for positive: whether that changed anything, or empty
   // to leave it to the enabled control around it, as a slider takes the wheel and a label leaves it

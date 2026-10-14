@@ -142,6 +142,8 @@ std::string_view roleKey(Role role) {
     return "scroll";
   case Role::List:
     return "list";
+  case Role::Table:
+    return "table";
   case Role::Label:
     return "label";
   case Role::TextField:
@@ -670,7 +672,8 @@ long Tree::wheelSteps(const Id &target, float distance, float step) {
 
 Id Tree::entered() const {
   if (const auto *focused = find(focus_);
-      focused && enabled(focused->element) && focused->element.control->enters(true)) {
+      focused && enabled(focused->element) &&
+      focused->element.control->enters(focused->element, true)) {
     return focus_;
   }
   const Node *found = nullptr;
@@ -678,7 +681,7 @@ Id Tree::entered() const {
     if (found) {
       return;
     }
-    if (node.element.control && node.element.control->enters(false)) {
+    if (node.element.control && node.element.control->enters(node.element, false)) {
       found = &node;
       return;
     }
@@ -867,7 +870,13 @@ bool Tree::hover(float x, float y) {
   if (!pressed_.empty() && !pressedByKey_ && id != pressed_) {
     id.clear();
   }
-  return exchangeHover(std::move(id));
+  bool changed = exchangeHover(std::move(id));
+  // A control whose parts look different under the pointer, as a table's headers do, hears the
+  // pointer move over it.
+  if (node && pressed_.empty() && hovered_ == node->id) {
+    changed = node->element.control->moved(*this, *node, x, y) || changed;
+  }
+  return changed;
 }
 bool Tree::unhover() {
   auto *open = findMutable(overlay_);

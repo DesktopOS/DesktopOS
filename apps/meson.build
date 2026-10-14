@@ -831,6 +831,7 @@ ui_test = executable(
     '../library/ui/layout.cpp',
     '../library/ui/paint.cpp',
     '../library/ui/slider.cpp',
+    '../library/ui/table.cpp',
     '../library/ui/text.cpp',
     '../library/settings/value.cpp',
     '../library/settings/path.cpp',

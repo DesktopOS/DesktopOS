@@ -117,7 +117,9 @@ space for a tick or radio mark. Labels start at its right edge; shortcut text is
 rows use `selection` and `selectionText`, including the mark. Separators use a one-unit `shadow`
 rule in an 8-unit row. Menu icons and submenu arrows remain proposals.
 
-**List view.** Header 20 tall, its items raising when pointed at. Rows 18 tall with a 16-unit icon
+**List view.** Header 20 tall, its items raising when pointed at and sinking while pressed, with a
+one-unit rule between them at rest; the sorted column's title is followed by a 7 × 4 arrow, up for
+ascending and down for descending. Rows 18 tall with a 16-unit icon
 4 in; the Name header's text also starts 4 in. A selected row is `selectionRow` with its label on
 `selection`; in an unfocused window, `inactiveSelectionRow` with its label on `face`.
 
@@ -190,7 +192,9 @@ describes the pipeline.
 - **Splitter.** Tiles each draw a full border, so neighbours have 6 units of border between them
   rather than sharing one 3-unit splitter.
 - **Missing controls.** See the [implemented controls](README.md). Spin boxes, group boxes,
-  menu bars, submenus, toolbars, list views and status bars remain future work.
+  menu bars, submenus, toolbar strips and status bars remain future work. The list view
+  ([`ui::table`](README.md#tables)) has its details view only, and its header items have no
+  grip for resizing them.
 - **Trackbar ticks.** Horizontal and vertical trackbars have no ticks, so their thumbs are
   square-ended rather than pointed, as Windows draws a trackbar with ticks on neither side.
   The thumb raises while the pointer is
@@ -204,4 +208,5 @@ describes the pipeline.
 - **Fonts by family.** `fonts.*.family` names files by convention rather than reading families from
   the fonts, and the Settings window offers a text field rather than a list of installed families
   (see [library/font/README.md](../font/README.md#where-fonts-are-found)).
-- **Icons.** There is no 32-unit set, and no icons yet for the toolbar, menu and list controls.
+- **Icons.** There is no 32-unit set, and no icons yet for menus. Lists have a folder and a page,
+  and toolbars back, forward and up arrows.

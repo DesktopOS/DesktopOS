@@ -16,6 +16,11 @@
     "power": { "source": "controls/power.svg" },
     "wireless": { "source": "controls/wireless.svg" },
     "wireless-off": { "source": "controls/wireless-off.svg" },
-    "wireless-joining": { "source": "controls/wireless-joining.svg" }
+    "wireless-joining": { "source": "controls/wireless-joining.svg" },
+    "folder": { "source": "controls/folder.svg" },
+    "file": { "source": "controls/file.svg" },
+    "back": { "source": "controls/back.svg" },
+    "forward": { "source": "controls/forward.svg" },
+    "up": { "source": "controls/up.svg" }
   }
 }

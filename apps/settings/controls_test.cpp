@@ -1843,7 +1843,224 @@ void cursors() {
   check(tree.cursor() == icons::cursors::kArrow, "and leaving is the arrow again");
 }
 
+// A table: selecting and opening rows, moving the selection, finding a row by typing, sorting by
+// its header, and starting again at the top for new contents.
+void tables() {
+  std::vector<std::string> names;
+  for (const char *name : {"Apple", "banana", "Cherry", "chives", "Date"}) {
+    names.push_back(name);
+  }
+  while (names.size() < 30) {
+    names.push_back("z" + std::to_string(names.size()));
+  }
+  ui::State<std::optional<size_t>> selected(std::nullopt);
+  ui::State<ui::TableSort> sort(ui::TableSort{"name", false});
+  ui::State<std::string> address("/one");
+  ui::Lifetime lifetime;
+  int opened = 0, changes = 0, sorts = 0, went = 0, defaults = 0;
+  std::string contents = "/one";
+  auto view = [&] {
+    ui::Table table;
+    table.columns = {{"name", "Name"}, {"size", "Size", ui::fixed(80), true}};
+    table.count = names.size();
+    table.row = [&](size_t index) { return ui::TableRow{ui::Icon::File, {names[index], "1 KB"}}; };
+    table.selected = selected.bind();
+    table.sort = sort.bind();
+    table.contents = contents;
+    table.selectionChanged = {lifetime.token(), [&] { ++changes; }};
+    table.sorted = {lifetime.token(), [&] { ++sorts; }};
+    auto files = ui::table("files", std::move(table), {lifetime.token(), [&] { ++opened; }});
+    files.height = ui::fill();
+    auto field = ui::field("address", "Address", address.bind(), {.compact = true});
+    field.action = {lifetime.token(), [&] { ++went; }};
+    return ui::column("window",
+                      {std::move(field), std::move(files),
+                       ui::defaultButton("ok", "OK", {lifetime.token(), [&] { ++defaults; }})});
+  };
+  ui::Tree tree;
+  check(tree.update(view()), "a table declares");
+  tree.layout(300, 252, 0);
+  const auto &node = *tree.find("files");
+  auto geometry = ui::TableGeometry::of(node);
+  check(node.bounds.height == 200 && geometry.header.height == ui::TableGeometry::kHeader &&
+            geometry.columns.size() == 2 && geometry.columns[1].width == 80 &&
+            geometry.columns[0].width == 300 - 2 - ui::ScrollBar::kWidth - 80,
+        "fixed columns keep their width and fills share what is left, beside the scroll bar");
+  check(geometry.bar.shown, "rows that do not fit scroll");
+  auto rowY = [&](size_t index) {
+    auto g = ui::TableGeometry::of(*tree.find("files"));
+    return g.row(index).y + 9;
+  };
+
+  click(tree, 40, rowY(2));
+  check(selected.get() == 2 && changes == 1 && opened == 0, "a press on a row selects it");
+  check(tree.press(40, rowY(2), false, 2) && opened == 1 && changes == 1,
+        "a second press on the selected row opens it");
+  tree.release(40, rowY(2));
+  tree.key(ui::Key::Down);
+  check(selected.get() == 3 && changes == 2, "Down moves the selection");
+  tree.key(ui::Key::End);
+  geometry = ui::TableGeometry::of(*tree.find("files"));
+  check(selected.get() == 29 && geometry.offset == 30 * 18 - geometry.body.height,
+        "End selects the last row and scrolls it into view");
+  tree.key(ui::Key::Home);
+  check(selected.get() == 0 && ui::TableGeometry::of(*tree.find("files")).offset == 0,
+        "Home selects the first row and scrolls back");
+  check(tree.key(ui::Key::Enter) && opened == 2 && defaults == 0,
+        "Enter opens the selected row rather than pressing the default button");
+  check(tree.semantics("files")->value == "Apple" &&
+            tree.semantics("files")->role == ui::Role::Table,
+        "a table reports its selected row");
+
+  check(tree.text("c") && selected.get() == 2, "typing a letter selects the next row it begins");
+  check(!tree.text("h") && tree.text("i") && selected.get() == 3,
+        "letters typed together find a longer name");
+  tree.key(ui::Key::Home);
+  tree.text("b");
+  check(selected.get() == 1, "typing ignores case");
+
+  // The header: a press and release on a column sorts by it, again turns it around, and a press
+  // dragged off its header does nothing.
+  auto header = [&](size_t column) {
+    auto g = ui::TableGeometry::of(*tree.find("files"));
+    return std::pair{g.columns[column].x + 10, g.header.y + 10};
+  };
+  auto [sizeX, headerY] = header(1);
+  check(click(tree, sizeX, headerY) && sort.get() == ui::TableSort{"size", false} && sorts == 1,
+        "pressing a header sorts by its column");
+  click(tree, sizeX, headerY);
+  check(sort.get() == ui::TableSort{"size", true} && sorts == 2,
+        "pressing the sorted column's header turns the order around");
+  auto [nameX, nameY] = header(0);
+  tree.press(nameX, nameY);
+  tree.hover(sizeX, headerY);
+  tree.release(sizeX, headerY);
+  check(sort.get() == ui::TableSort{"size", true} && sorts == 2,
+        "a header press released over another header does nothing");
+  tree.unhover();
+  check(tree.hover(nameX, nameY) && tree.hover(sizeX, headerY) && !tree.hover(sizeX + 2, headerY),
+        "moving between headers redraws, and within one does not");
+
+  tree.key(ui::Key::End);
+  contents = "/two";
+  tree.update(view());
+  tree.layout(300, 252, 0);
+  check(ui::TableGeometry::of(*tree.find("files")).offset == 0, "new contents start at the top");
+  selected.set(25);
+  tree.update(view());
+  tree.layout(300, 252, 0);
+  geometry = ui::TableGeometry::of(*tree.find("files"));
+  check(geometry.row(25).y >= geometry.body.y &&
+            geometry.row(25).y + 18 <= geometry.body.y + geometry.body.height,
+        "a selection the application makes is scrolled into view");
+  check(tree.wheel(40, rowY(25), -ui::kWheelDetent) &&
+            ui::TableGeometry::of(*tree.find("files")).offset < geometry.offset,
+        "the wheel scrolls the rows");
+  click(tree, 40, geometry.body.y + geometry.body.height - 1);
+  check(tree.find("files"), "a press below the rows keeps the table");
+
+  click(tree, 20, 11);
+  check(tree.key(ui::Key::Enter) && went == 1 && defaults == 0,
+        "a field with an action takes Enter rather than the default button");
+}
+
+// A table drawn whole matches one drawn only where Damage says it changed, through hovering a
+// header, selecting a row and scrolling; and its pictures, header and selection draw.
+void tablePainting(const std::vector<unsigned char> &regular,
+                   const std::vector<unsigned char> &bold, const char *output) {
+  constexpr uint32_t scale = 150, width = 320, height = 200;
+  auto pw = static_cast<int>(window::pixelsFor(width, scale));
+  auto ph = static_cast<int>(window::pixelsFor(height, scale));
+  auto faces =
+      ui::Faces::open({regular.data(), regular.size()}, {bold.data(), bold.size()}, 12, scale);
+  check(bool(faces), "table test font loaded");
+  if (!faces) {
+    return;
+  }
+  ui::State<std::optional<size_t>> selected(std::nullopt);
+  ui::State<ui::TableSort> sort(ui::TableSort{"name", false});
+  auto view = [&] {
+    ui::Table table;
+    table.columns = {{"name", "Name"},
+                     {"size", "Size", ui::fixed(70), true},
+                     {"modified", "Modified", ui::fixed(110)}};
+    table.count = 40;
+    table.row = [](size_t index) {
+      return ui::TableRow{
+          index < 3 ? ui::Icon::Folder : ui::Icon::File,
+          {"Item " + std::to_string(index), index < 3 ? "" : "12 KB", "2026-10-14 09:30"}};
+    };
+    table.selected = selected.bind();
+    table.sort = sort.bind();
+    return ui::table("files", std::move(table));
+  };
+  ui::Tree tree;
+  tree.update(view());
+  tree.measure([&](std::string_view value) { return faces->measure(value); });
+  tree.layout(width, height, 0);
+
+  std::vector<uint32_t> pixels(size_t(pw) * ph, 0), expected(size_t(pw) * ph);
+  ui::Damage damage;
+  bool same = true;
+  auto present = [&] {
+    auto changed = damage.changed(tree, *faces, controlPictures(), ui::Colors{}, pw, ph);
+    {
+      auto target =
+          drawing::wrapRaster({pixels.data(), uint32_t(pw), uint32_t(ph), uint32_t(pw) * 4});
+      target->getCanvas()->clipRegion(damage.stale(changed, 1));
+      ui::paint(*target->getCanvas(), tree, *faces, controlPictures(), ui::Colors{});
+    }
+    {
+      auto target =
+          drawing::wrapRaster({expected.data(), uint32_t(pw), uint32_t(ph), uint32_t(pw) * 4});
+      ui::paint(*target->getCanvas(), tree, *faces, controlPictures(), ui::Colors{});
+    }
+    same = same && pixels == expected;
+    damage.presented(changed);
+  };
+  present();
+  auto geometry = ui::TableGeometry::of(*tree.find("files"));
+  tree.hover(geometry.columns[1].x + 10, geometry.header.y + 10);
+  present();
+  tree.press(40, geometry.row(1).y + 9);
+  tree.release(40, geometry.row(1).y + 9);
+  present();
+  tree.wheel(40, 100, ui::kWheelDetent);
+  present();
+  tree.key(ui::Key::Up);
+  present();
+  check(same, "drawing only a table's damage matches drawing it whole");
+
+  // The selected row is tinted across its cells, and its name sits on the selection color.
+  geometry = ui::TableGeometry::of(*tree.find("files"));
+  auto pixel = [&](float x, float y) {
+    return expected[size_t(window::pixelsFor(uint32_t(y), scale)) * pw +
+                    window::pixelsFor(uint32_t(x), scale)] &
+           0xffffff;
+  };
+  auto row = geometry.row(*selected.get());
+  check(pixel(geometry.columns[1].x + 4, row.y + 2) == ui::Colors{}.selectionRow &&
+            pixel(geometry.columns[0].x + 25, row.y + 2) == ui::Colors{}.selection,
+        "a focused table draws its selected row on the selection colors");
+  check(pixel(geometry.header.x + 2, geometry.header.y + 2) == ui::Colors{}.face,
+        "the header is drawn on the face");
+  if (output) {
+    auto path = std::string(output) + ".table.ppm";
+    if (auto *file = std::fopen(path.c_str(), "wb")) {
+      std::fprintf(file, "P6\n%d %d\n255\n", pw, ph);
+      for (auto value : expected) {
+        unsigned char rgb[] = {static_cast<unsigned char>(value >> 16),
+                               static_cast<unsigned char>(value >> 8),
+                               static_cast<unsigned char>(value)};
+        std::fwrite(rgb, 1, 3, file);
+      }
+      std::fclose(file);
+    }
+  }
+}
+
 int tests(const char *output) {
+  tables();
   {
     ui::State<std::string> value("WWWW");
     ui::Tree tree;
@@ -2765,6 +2982,7 @@ int tests(const char *output) {
     popupPainting(regular, bold);
     colorPainting(regular, bold, output);
     damage(regular, bold);
+    tablePainting(regular, bold, output);
     raster(regular, bold, output);
   }
   std::printf("Declarative controls: %d failures\n", failures);

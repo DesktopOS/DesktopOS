@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16">
+  <!-- A page with its top right corner folded over and lines of writing, in the window color with
+       a grey outline. -->
+  <path d="M2.5 0.5 H9.5 L13.5 4.5 V15.5 H2.5 Z" fill="#ffffff" stroke="#808080"
+        stroke-linejoin="round"/>
+  <path d="M9.5 0.5 V4.5 H13.5" fill="#e4e2dd" stroke="#808080" stroke-linejoin="round"/>
+  <path d="M4.5 7.5 H11.5 M4.5 9.5 H11.5 M4.5 11.5 H11.5 M4.5 13.5 H8.5" fill="none"
+        stroke="#a0a0a0"/>
+</svg>

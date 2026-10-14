@@ -169,6 +169,10 @@ void Painter::picture(const drawing::Icon &icon, Rect r, uint32_t ink) {
   ui::picture(canvas, icon, r, ui::palette(ink, colors));
 }
 void Painter::dropArrow(float x, float y, uint32_t color) { ui::dropArrow(canvas, x, y, color); }
+void Painter::riseArrow(float x, float y, uint32_t color) {
+  const SkPoint outline[] = {{0, 0}, {7, 0}, {3.5f, 4}};
+  polygon(canvas, x, y, outline, true, 4, color);
+}
 void Painter::scrollBar(const ScrollBar &bar, bool pointed, ScrollPart part, bool arrowSunk) {
   paintScrollBar(canvas, bar, colors, pointed, part, arrowSunk);
 }
@@ -222,7 +226,56 @@ Pictures::Pictures(const drawing::Icons &set)
       power(set.find(icons::controls::kPower)), volume(set.find(icons::controls::kVolume)),
       wireless(set.find(icons::controls::kWireless)),
       wirelessOff(set.find(icons::controls::kWirelessOff)),
-      wirelessJoining(set.find(icons::controls::kWirelessJoining)) {}
+      wirelessJoining(set.find(icons::controls::kWirelessJoining)),
+      folder(set.find(icons::controls::kFolder)), file(set.find(icons::controls::kFile)),
+      back(set.find(icons::controls::kBack)), forward(set.find(icons::controls::kForward)),
+      up(set.find(icons::controls::kUp)) {}
+
+const drawing::Icon *Pictures::of(Icon glyph) const {
+  const std::optional<drawing::Icon> *found = nullptr;
+  switch (glyph) {
+  case Icon::None:
+  case Icon::Battery:
+    break;
+  case Icon::Power:
+    found = &power;
+    break;
+  case Icon::Launcher:
+    found = &launcher;
+    break;
+  case Icon::Brightness:
+    found = &brightness;
+    break;
+  case Icon::Volume:
+    found = &volume;
+    break;
+  case Icon::Wireless:
+    found = &wireless;
+    break;
+  case Icon::WirelessOff:
+    found = &wirelessOff;
+    break;
+  case Icon::WirelessJoining:
+    found = &wirelessJoining;
+    break;
+  case Icon::Folder:
+    found = &folder;
+    break;
+  case Icon::File:
+    found = &file;
+    break;
+  case Icon::Back:
+    found = &back;
+    break;
+  case Icon::Forward:
+    found = &forward;
+    break;
+  case Icon::Up:
+    found = &up;
+    break;
+  }
+  return found && *found ? &**found : nullptr;
+}
 
 bool paint(SkCanvas &canvas, const Tree &tree, Faces &faces, const Pictures &pictures,
            const Colors &colors) {

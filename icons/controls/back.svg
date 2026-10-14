@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16">
+  <!-- A block arrow pointing left: a head 11 tall over a stem 4 thick, in the text color so it greys
+       with the button. -->
+  <path d="M1.5 8 L7 2.5 V6 H14.5 V10 H7 V13.5 Z" fill="#000000"/>
+</svg>

@@ -27,11 +27,13 @@ void Control::interrupted(Tree &, Node &) const {}
 Grip Control::press(Tree &, Node &, const PointerPress &) const { return Grip::Hold; }
 bool Control::drag(Tree &, Node &, float, float) const { return false; }
 bool Control::release(Tree &, Node &, float, float) const { return false; }
+bool Control::moved(Tree &, Node &, float, float) const { return false; }
+bool Control::text(Tree &, Node &, std::string_view) const { return false; }
 void Control::activate(Tree &, Node &node) const {
   auto action = node.element.action;
   action.invoke();
 }
-bool Control::enters(bool) const { return false; }
+bool Control::enters(const Element &, bool) const { return false; }
 std::optional<bool> Control::wheel(Tree &, Node &, float) const { return {}; }
 bool Control::repeating(const Tree &, const Node &) const { return false; }
 bool Control::repeat(Tree &, Node &) const { return false; }

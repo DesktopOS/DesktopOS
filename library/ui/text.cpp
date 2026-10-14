@@ -99,6 +99,9 @@ public:
       : value_(std::move(value)), options_(options) {}
   Role role() const override { return Role::TextField; }
   bool enabled(const Element &e) const override { return e.enabled && value_.valid(); }
+  // A field with an action takes Enter for it, as an address bar goes where it was told, rather
+  // than leaving it to the default button.
+  bool enters(const Element &e, bool focused) const override { return focused && e.action.valid(); }
 
   // A new field puts its caret at the end of its value.
   std::unique_ptr<ControlState> created(const Node &) const override {
@@ -646,9 +649,15 @@ bool Tree::replace(const TextTarget &target, std::string value) {
 }
 bool Tree::text(std::string value) {
   // An open overlay takes the keys, typing included.
-  auto target = overlay_.empty() ? textTarget() : std::nullopt;
-  if (!target || value.empty()) {
+  if (!overlay_.empty() || value.empty()) {
     return false;
+  }
+  auto target = textTarget();
+  if (!target) {
+    // Typing at a control that is not a field, as a table finds a row by its name.
+    auto *focused = active_ ? findMutable(focus_) : nullptr;
+    return focused && enabled(focused->element) &&
+           focused->element.control->text(*this, *focused, value);
   }
   auto node = findMutable(target->id);
   const auto &state = *stateOf<TextState>(*node);

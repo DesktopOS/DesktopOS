@@ -23,6 +23,7 @@ ui_library = static_library(
     'pictures.cpp',
     'popup.cpp',
     'slider.cpp',
+    'table.cpp',
     'text.cpp',
   ),
   sources: icon_headers + system_call_generated_headers + [
