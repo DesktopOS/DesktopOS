@@ -57,6 +57,51 @@ skia_codec_flags = [
   '-DSK_CODEC_DECODES_PNG',
   '-DSK_CODEC_DECODES_PNG_WITH_LIBPNG',
 ]
+# The text stack: FreeType typefaces, a font manager over the installed fonts (fonts.cpp), SkShaper
+# over HarfBuzz, SkUnicode over ICU and SkParagraph. See library/text.md. The public defines are what
+# a client of the modules needs; SKSHAPER_DLL and SKUNICODE_DLL make their APIs visible.
+skia_text_public_flags = [
+  '-DSK_TYPEFACE_FACTORY_FREETYPE',
+  '-DSK_SHAPER_PRIMITIVE_AVAILABLE',
+  '-DSK_SHAPER_HARFBUZZ_AVAILABLE',
+  '-DSK_SHAPER_UNICODE_AVAILABLE',
+  '-DSK_UNICODE_AVAILABLE',
+  '-DSK_UNICODE_ICU_IMPLEMENTATION',
+  '-DSK_ENABLE_PARAGRAPH',
+  '-DSKSHAPER_DLL',
+  '-DSKUNICODE_DLL',
+]
+skia_public_flags += skia_text_public_flags
+
+# SkParagraph's classes carry no export annotation, so its sources are built apart and with default
+# visibility, which exports them; the rest of the stack is hidden apart from its APIs.
+skia_text_sources = []
+skia_paragraph_sources = []
+foreach source : run_command(
+  find_program('python3'),
+  files('../../tools/skia-sources.py'),
+  skia_root,
+  '--text',
+  check: true,
+).stdout().strip().split('\n')
+  if source.contains('/modules/skparagraph/')
+    skia_paragraph_sources += files(source)
+  else
+    skia_text_sources += files(source)
+  endif
+endforeach
+skia_text_sources += files('fonts.cpp')
+
+# FreeType's headers without FT2_BUILD_LIBRARY, which only its own sources take. ICU's renaming stays
+# on, unlike Skia's bundled build, since this ICU is built with it.
+skia_text_flags = harfbuzz_include + icu_public_flags + freetype_include + [
+  '-DFT_CONFIG_OPTIONS_H=<ftoption.h>',
+  '-DFT_CONFIG_MODULES_H=<ftmodule.h>',
+  '-DSKSHAPER_IMPLEMENTATION=1',
+  '-DSKUNICODE_IMPLEMENTATION=1',
+  '-I' + src_root / 'user-include',
+]
+
 # Skia's Vulkan memory allocator is AMD's VMA, at the revision Skia's DEPS pins. Its headers are
 # private to the Skia build; clients reach it through ports/skia/vulkan.cpp.
 skia_flags = ['-std=c++20', '-O3'] + skia_public_flags + [
@@ -86,10 +131,30 @@ if build_machine.cpu_family() == 'x86_64'
     native: true,
   )
 endif
+skia_native_parts += static_library(
+  'skia-native-text',
+  skia_text_sources + skia_paragraph_sources,
+  sources: [freetype_ftmodule_h],
+  cpp_args: skia_flags + skia_text_flags,
+  native: true,
+)
 skia_native_library = static_library(
   'skia-native',
   skia_native_sources,
   cpp_args: skia_flags,
   link_whole: skia_native_parts,
+  link_with: [freetype_native_library, harfbuzz_native_library, icu_common_native_library],
   native: true,
 )
+
+skia_text_test = executable(
+  'skia-text-test',
+  files('text_test.cpp'),
+  link_with: skia_native_library,
+  cpp_args: skia_flags + [
+    '-I' + src_root / 'user-include',
+    '-DFONT_DIRECTORY="' + src_root / 'fonts' + '"',
+  ] + first_party_warning_flags,
+  native: true,
+)
+test('skia text', skia_text_test, env: {'ICU_DATA': icu_data_directory})

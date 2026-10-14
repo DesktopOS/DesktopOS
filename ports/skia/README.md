@@ -13,8 +13,8 @@ submodule. SkSL's checked-in generated module data is used without regeneration.
 
 The build includes CPU raster surfaces, Graphite's Vulkan backend, SPIR-V generation,
 paths, image filters, gradients, SkSL runtime effects, path operations, BMP/WBMP
-decoding and the bundled skcms color management implementation. Ganesh, native font discovery, Skia's
-FreeType adapter, shaping, PDF/SVG, encoders, other codecs and Perfetto are not enabled.
+decoding, the bundled skcms color management implementation and the text stack described below.
+Ganesh, PDF/SVG, encoders, other codecs and Perfetto are not enabled.
 
 `libskia.so` also decodes PNG and ICO through [libpng](../libpng/README.md) and JPEG through
 [libjpeg-turbo](../libjpeg-turbo/README.md), without JPEG gain maps: upstream's
@@ -53,6 +53,27 @@ Skia is the selected general drawing dependency for the DesktopOS-owned native
 UI framework. The demo, Terminal and compositor use it. Applications built in this tree
 use the pinned headers and library together; the exported C++ API is not a stable
 system graphics ABI or a requirement for a later Chromium port.
+
+## Text
+
+`libskia.so` holds Skia's text stack: its FreeType typeface over the
+[FreeType port](../../library/font/README.md), `SkShaper` over [HarfBuzz](../harfbuzz/README.md),
+`SkUnicode` over [ICU](../icu/README.md) and `SkParagraph`. `skia-sources.py --text` reads their
+source lists from `gn/ports.gni` and the modules' `.gni` files. `SKSHAPER_DLL` and `SKUNICODE_DLL`
+export those modules' APIs; SkParagraph's classes have no export annotation, so its sources are
+compiled with default visibility. ICU's symbol renaming stays on, unlike Skia's bundled build.
+
+[fonts.cpp](fonts.cpp) exports `desktop::skia::makeFontManager`
+([skia/fonts.h](../../user-include/skia/fonts.h)), a font manager over directories of font files
+on Skia's custom font manager. Families and styles are read from the fonts, and a family can be
+asked for by any family name its fonts carry (name IDs 1, 16 and 21). An earlier directory's family
+and style hide a later one's. A character the requested font lacks comes from the first family, in
+directory order, with a glyph for it, and from a color font first when emoji presentation is asked
+for. Skia's own custom manager offers no such fallback.
+
+[text_test.cpp](text_test.cpp) checks the stack on the build machine with the installed fonts and
+ICU's data: family lookup, kerning through HarfBuzz, paragraph wrapping, hit testing, fallback and
+painting.
 
 See the [drawing demo](../../apps/ui-demo/README.md) for tests, measurements,
 and limits. The [native UI document](../../library/ui.md#rendering-and-text)

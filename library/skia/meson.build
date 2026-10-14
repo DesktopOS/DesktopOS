@@ -8,7 +8,24 @@ skia_library = static_library(
   ],
   pic: true,
 )
-skia_link_inputs = [skia_library]
+skia_text_library = static_library(
+  'skia-text',
+  skia_text_sources,
+  sources: [freetype_ftmodule_h],
+  cpp_args: user_flags + user_include + user_cxx_flags + skia_flags + skia_text_flags + [
+    '-fvisibility=hidden',
+    '-DSKIA_DLL',
+    '-DSKIA_IMPLEMENTATION=1',
+  ],
+  pic: true,
+)
+skia_paragraph_library = static_library(
+  'skia-paragraph',
+  skia_paragraph_sources,
+  cpp_args: user_flags + user_include + user_cxx_flags + skia_flags + skia_text_flags + ['-DSKIA_DLL'],
+  pic: true,
+)
+skia_link_inputs = [skia_library, skia_text_library, skia_paragraph_library]
 if arch == 'x86_64'
   skia_ml3 = static_library(
     'skia-ml3',
@@ -20,13 +37,19 @@ if arch == 'x86_64'
 endif
 # The PNG and JPEG decoders call into libpng and libjpeg.
 skia_link_libraries = [
+  freetype_library,
+  harfbuzz_shared_library[0],
+  icuuc_shared_library[0],
   libpng_shared_library[0],
   libjpeg_shared_library[0],
   cxx_shared_library[0],
   base_shared_library[0],
 ]
+# The core, text and paragraph archives go in whole, since much of what they export nothing in the
+# library calls; the rest are searched.
+skia_link_whole = ['@INPUT0@', '@INPUT1@', '@INPUT2@']
 skia_link_rest = []
-foreach index : range(1, skia_link_inputs.length() + skia_link_libraries.length())
+foreach index : range(3, skia_link_inputs.length() + skia_link_libraries.length())
   skia_link_rest += '@INPUT' + index.to_string() + '@'
 endforeach
 skia_shared_library = custom_target(
@@ -52,10 +75,8 @@ skia_shared_library = custom_target(
     'libskia.so',
     '--no-undefined',
     '--whole-archive',
-    '@INPUT0@',
-    '--no-whole-archive',
-  ] + skia_link_rest + ['-z', 'max-page-size=0x1000', '--eh-frame-hdr'],
+  ] + skia_link_whole + ['--no-whole-archive'] + skia_link_rest + ['-z', 'max-page-size=0x1000', '--eh-frame-hdr'],
 )
 user_libraries += {'skia': skia_shared_library[0]}
 user_library_schemas += {'skia': []}
-user_library_requires += {'skia': ['libpng', 'libjpeg']}
+user_library_requires += {'skia': ['libpng', 'libjpeg', 'harfbuzz', 'icuuc']}
