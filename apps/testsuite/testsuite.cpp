@@ -17031,17 +17031,88 @@ static desktop::base::Task followCaller(desktop::base::Executor &executor, int &
   executor.stop();
 }
 
+// Follows a directory's contents, as a file browser does: every name in it, but not the names in
+// the directories inside it.
+static desktop::base::Task followContentsCaller(desktop::base::Executor &executor, int &failures) {
+  const std::string folder = "/Home/follow-contents";
+  for (const auto &stale : {folder + "/inner/deep.txt", folder + "/inner", folder + "/one.txt",
+                            folder + "/two.txt", folder}) {
+    (void)std::remove(stale.c_str());
+  }
+
+  unsigned calls = 0;
+  auto timer = desktop::base::Timer::create();
+  auto sleep = [&](uint64_t microseconds) -> desktop::base::Async<bool> {
+    timer.setAfter(std::chrono::microseconds(microseconds));
+    (void)co_await desktop::base::Awaitable(executor, timer.handle());
+    co_return true;
+  };
+  auto expect = [&](unsigned wanted, const char *after) -> desktop::base::Async<bool> {
+    for (unsigned waited = 0; (calls < wanted) && (waited < 200); ++waited) {
+      (void)co_await sleep(10000);
+    }
+    (void)co_await sleep(300000);
+    if (calls != wanted) {
+      debugf("  after %s, the contents watch was called %u time(s), not %u.\n", after, calls,
+             wanted);
+      ++failures;
+      calls = wanted;
+    }
+    co_return true;
+  };
+  auto write = [](const std::string &path, const char *text) {
+    std::ofstream file(path, std::ios::trunc);
+    file << text;
+  };
+
+  auto watch = std::make_unique<desktop::vfs::PathWatch>(
+      executor, folder, [&calls] { ++calls; }, 100000, desktop::vfs::PathWatch::Scope::kContents);
+  (void)co_await expect(0, "starting with no directory");
+
+  ::mkdir(folder.c_str(), 0700);
+  (void)co_await expect(1, "making the directory");
+
+  write(folder + "/one.txt", "one");
+  (void)co_await expect(2, "writing a file in it");
+
+  if (::rename((folder + "/one.txt").c_str(), (folder + "/two.txt").c_str())) {
+    ++failures;
+  }
+  (void)co_await expect(3, "renaming that file");
+
+  ::mkdir((folder + "/inner").c_str(), 0700);
+  (void)co_await expect(4, "making a directory in it");
+
+  write(folder + "/inner/deep.txt", "deep");
+  (void)co_await expect(4, "writing a file a level down");
+
+  (void)std::remove((folder + "/inner/deep.txt").c_str());
+  (void)std::remove((folder + "/inner").c_str());
+  (void)std::remove((folder + "/two.txt").c_str());
+  (void)co_await expect(5, "emptying it");
+
+  (void)std::remove(folder.c_str());
+  (void)co_await expect(6, "removing it");
+
+  watch.reset();
+  ::mkdir(folder.c_str(), 0700);
+  (void)co_await expect(6, "destroying the watch");
+  (void)std::remove(folder.c_str());
+  executor.stop();
+}
+
 static int followsPaths() {
   debugf("Following a path:\n");
 
-  desktop::base::Executor executor;
-  if (!executor.valid()) {
-    return 1;
-  }
-
   int failures = 0;
-  executor.spawn(followCaller(executor, failures));
-  executor.run();
+  for (auto caller : {followCaller, followContentsCaller}) {
+    desktop::base::Executor executor;
+    if (!executor.valid()) {
+      return 1;
+    }
+    executor.spawn(caller(executor, failures));
+    executor.run();
+  }
   return failures;
 }
 

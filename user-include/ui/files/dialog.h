@@ -78,6 +78,13 @@ public:
   // Sees the dialog's input before its host does, as Popup::intercept does.
   std::function<bool(const window::Event &)> intercept;
 
+  // Hears the dialog close, whether a path was chosen or not, before `chosen` or `canceled` does.
+  std::function<void()> closed;
+
+  // Hears the folder its browser shows, when the dialog is shown and whenever another is listed,
+  // as Browser::Options::shown does.
+  std::function<void(const std::string &folder)> folderShown;
+
 private:
   Element content();
   void finish(std::string path);

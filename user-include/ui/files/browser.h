@@ -108,6 +108,9 @@ public:
 
     // The selection changed, by input or by a listing arriving.
     std::function<void()> selected;
+
+    // Another folder is shown, as an owner following the folder's contents needs to know.
+    std::function<void(const std::string &folder)> shown;
   };
 
   explicit Browser(Options options);
@@ -123,7 +126,8 @@ public:
   void forward();
   // Shows the folder holding this one, with this one selected.
   void up();
-  // Lists the folder shown again, keeping the selection.
+  // Lists the folder shown again, keeping the selection and the scroll, unless another folder is
+  // being listed. The folder shown having been removed shows the nearest folder above it instead.
   void refresh();
 
   // A listing load() was asked for. One for a request since superseded is ignored.
@@ -189,5 +193,7 @@ private:
   uint64_t requests_ = 0, pending_ = 0;
   std::string pendingPath_, pendingSelect_, pendingFallback_;
   bool pendingVisit_ = false;
+  // The request is for a folder above one found removed, which goes on up if it is gone too.
+  bool pendingGone_ = false;
 };
 } // namespace desktop::ui::files

@@ -28,6 +28,10 @@ class Export PathWatch {
 public:
   using Changed = std::function<void()>;
 
+  // What a change has to concern to be reported: the name the path ends in, or any name in the
+  // directory the path names, as a file browser showing that directory needs.
+  enum class Scope : uint8_t { kName, kContents };
+
   // Follows `path`, which is absolute, from this process's root (see openRoot).
   //
   // `changed` runs on `executor`. It runs once whenever following the path's own directory begins,
@@ -39,7 +43,12 @@ public:
   // `settle` delays each call after a change by that many microseconds, so that a file changed in
   // several steps -- truncated, then written -- produces one call after the last step instead of
   // one that reads the file between them.
-  PathWatch(base::Executor &executor, std::string path, Changed changed, uint64_t settle = 0);
+  //
+  // With Scope::kContents the path names a directory, and following it watches that directory
+  // itself: `changed` runs when following it begins, after any change to a name in it, and when it
+  // is removed.
+  PathWatch(base::Executor &executor, std::string path, Changed changed, uint64_t settle = 0,
+            Scope scope = Scope::kName);
 
   // Stops following. `changed` is not called again, even from inside a call to it. A walk that is
   // in progress finishes on the executor before its resources are released.

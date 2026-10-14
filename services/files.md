@@ -150,6 +150,11 @@ the path in the callback cannot miss an earlier change. A removed directory send
 back up the path to wait. It gets its own root channel from `vfs::openRoot` and runs
 on the caller's executor.
 
+`PathWatch::Scope::kContents` follows the directory a path names rather than one name: it watches
+that directory itself and calls back for a change to any name in it, when it starts watching it,
+and when it is removed, after which it waits for the path to come back as above. The file browser
+uses it to follow the folder it shows; see [library/ui/files.md](../library/ui/files.md#following-the-folder).
+
 A `settle` delay makes one callback out of a change made in several steps, such as
 a truncation followed by a write. After the delay it reads the directory's count
 again, so changes during the delay produce no second callback. Symlinks along the

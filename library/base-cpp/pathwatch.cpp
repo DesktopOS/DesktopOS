@@ -48,14 +48,16 @@ std::string prefixOf(const std::vector<std::string> &components, size_t count) {
 } // namespace
 
 struct PathWatch::State {
-  State(base::Executor &running, std::string following, Changed calling, uint64_t settling)
+  State(base::Executor &running, std::string following, Changed calling, uint64_t settling,
+        Scope reporting)
       : executor(running), path(std::move(following)), changed(std::move(calling)),
-        settle(settling), timer(base::TimerRef::create()) {}
+        settle(settling), scope(reporting), timer(base::TimerRef::create()) {}
 
   base::Executor &executor;
   std::string path;
   Changed changed;
   uint64_t settle;
+  Scope scope;
 
   // Set by the destructor. Checked after each wait, since the watch can be destroyed during a wait
   // or from inside `changed`.
@@ -105,6 +107,13 @@ base::Task run(std::shared_ptr<PathWatch::State> state) {
       components.push_back(following.path.substr(start, end - start));
     }
     start = end + 1;
+  }
+
+  // Following a directory's contents is following an unnamed last component inside it, which any
+  // change matches. No component of a path is empty, so it cannot be mistaken for a name.
+  if (following.scope == PathWatch::Scope::kContents && !following.path.empty() &&
+      following.path.front() == '/') {
+    components.emplace_back();
   }
 
   if (components.empty() || (following.path.front() != '/')) {
@@ -241,7 +250,7 @@ base::Async<Outcome> follow(PathWatch::State &state, rpc::Directory::Client &dir
 
     auto relevant = !results.getComplete();
     for (auto change : results.getChanges()) {
-      relevant = relevant || filesystem::sameName(change.getName().cStr(), next);
+      relevant = relevant || next.empty() || filesystem::sameName(change.getName().cStr(), next);
     }
 
     if (!relevant) {
@@ -276,8 +285,10 @@ base::Async<Outcome> follow(PathWatch::State &state, rpc::Directory::Client &dir
 
 } // namespace
 
-PathWatch::PathWatch(base::Executor &executor, std::string path, Changed changed, uint64_t settle)
-    : state_(std::make_shared<State>(executor, std::move(path), std::move(changed), settle)) {
+PathWatch::PathWatch(base::Executor &executor, std::string path, Changed changed, uint64_t settle,
+                     Scope scope)
+    : state_(
+          std::make_shared<State>(executor, std::move(path), std::move(changed), settle, scope)) {
   executor.spawn(run(state_));
 }
 

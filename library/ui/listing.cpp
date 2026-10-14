@@ -179,12 +179,24 @@ bool Shortcuts::accept(Browser &browser, Tree &tree, const window::Event &event)
   return true;
 }
 
+void FolderWatch::follow(Browser &browser, const std::string &folder) {
+  // The watch calls back once as it starts, which lists the folder a second time: harmless, and
+  // what keeps a change made between the listing and the start of the watch from being missed.
+  watch_.reset();
+  watch_ = std::make_unique<vfs::PathWatch>(
+      executor_, folder, [&browser] { browser.refresh(); }, kSettle,
+      vfs::PathWatch::Scope::kContents);
+}
+
 SystemFileDialog::SystemFileDialog(base::Executor &executor, WindowHost &host, std::string home)
     : FileDialog(
           [this, &executor, &host](std::string path, uint64_t request) {
             files::load(executor, host, browser(), lifetime_, std::move(path), request);
           },
-          std::move(home)) {
+          std::move(home)),
+      folders_(executor) {
+  folderShown = [this](const std::string &folder) { folders_.follow(browser(), folder); };
+  closed = [this] { folders_.stop(); };
   showHidden(settings_.showHidden());
   settings_.follow(executor, [this, &host] {
     showHidden(settings_.showHidden());

@@ -102,6 +102,7 @@ public:
     watchers_.clear();
     ownAppearance_.reset();
     form.lifetime.cancel();
+    dialog_.cancel();
     host.stop();
     timer_.close();
     stopIfIdle();

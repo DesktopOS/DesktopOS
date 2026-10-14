@@ -1,6 +1,7 @@
 #pragma once
 #include <base/async.h>
 #include <base/executor.h>
+#include <base/pathwatch.h>
 #include <functional>
 #include <memory>
 #include <string>
@@ -72,9 +73,29 @@ private:
   bool leftAlt_ = false, rightAlt_ = false;
 };
 
+// Lists a browser's folder again whenever a name in it changes, through Directory.watch, so the
+// browser follows what other programs do there. Its owner calls follow() with each folder the
+// browser shows (Browser::Options::shown). Changes close together are listed once, kSettle
+// microseconds after the last. Owned by the executor's thread; stop or destroy it before the
+// executor drains.
+class Export FolderWatch {
+public:
+  static constexpr uint64_t kSettle = 200000;
+
+  explicit FolderWatch(base::Executor &executor) : executor_(executor) {}
+  void follow(Browser &browser, const std::string &folder);
+  void stop() { watch_.reset(); }
+
+private:
+  base::Executor &executor_;
+  std::unique_ptr<vfs::PathWatch> watch_;
+};
+
 // A file dialog shown by a window host (see FileDialog): it lists folders as the host's work,
-// shows hidden files as system.files says and follows changes to it, and answers a browser's keys.
-// The owner declares popup() on an element while shown(), and destroys this after the host drains.
+// shows hidden files as system.files says and follows changes to it, follows the folder shown
+// while it is open, and answers a browser's keys. The owner declares popup() on an element while
+// shown(), cancels it when stopping, so it stops following before the executor drains, and
+// destroys it after the host drains.
 class Export SystemFileDialog : public FileDialog {
 public:
   SystemFileDialog(base::Executor &executor, WindowHost &host, std::string home = "/Home");
@@ -83,5 +104,6 @@ private:
   Lifetime lifetime_;
   FileSettings settings_;
   Shortcuts shortcuts_;
+  FolderWatch folders_;
 };
 } // namespace desktop::ui::files

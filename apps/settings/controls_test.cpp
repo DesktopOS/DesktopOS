@@ -2224,6 +2224,42 @@ void browsing() {
   check(browser.loading(), "a listing for a superseded request is ignored");
   answer(files::Listing::Status::Listed, entries);
 
+  // Following the folder shown: a refresh keeps the selection and waits for a navigation under
+  // way, and a folder found removed gives way to the nearest one above it.
+  std::vector<std::string> shownFolders;
+  files::Browser followed(
+      {.load = [&](std::string path, uint64_t request) { asked.emplace_back(path, request); },
+       .opened = {},
+       .selected = {},
+       .shown = [&](const std::string &folder) { shownFolders.push_back(folder); }});
+  followed.go("/a/b/c");
+  auto respond = [&](files::Listing::Status status, std::vector<files::Entry> listed = {}) {
+    auto [path, request] = asked.back();
+    followed.listed(request, {status, std::move(listed)});
+    return path;
+  };
+  respond(files::Listing::Status::Listed, {{"one", false, 1, 1}, {"two", false, 1, 1}});
+  followed.select("two");
+  followed.refresh();
+  respond(files::Listing::Status::Listed,
+          {{"new", false, 1, 1}, {"one", false, 1, 1}, {"two", false, 1, 1}});
+  check(followed.shown().size() == 3 && followed.selection()->name == "two" &&
+            shownFolders == std::vector<std::string>{"/a/b/c"},
+        "a refresh shows new entries, keeps the selection, and is not another folder shown");
+  followed.go("/elsewhere");
+  auto requests = asked.size();
+  followed.refresh();
+  check(asked.size() == requests, "a refresh waits for a navigation under way");
+  respond(files::Listing::Status::Listed, {});
+  followed.go("/a/b/c");
+  respond(files::Listing::Status::Listed, {});
+  followed.refresh();
+  check(respond(files::Listing::Status::NotFound) == "/a/b/c" &&
+            respond(files::Listing::Status::NotFound) == "/a/b" &&
+            respond(files::Listing::Status::Listed) == "/a" && followed.folder() == "/a" &&
+            followed.status() == "0 items" && shownFolders.back() == "/a",
+        "a removed folder gives way to the nearest folder above it");
+
   // The dialogs.
   std::vector<std::string> chosen;
   int canceled = 0;

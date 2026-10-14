@@ -7,7 +7,7 @@ implementation in `libui.so`, under `desktop::ui::files`:
 |---|---|---|
 | Browser | [browser.h](../../user-include/ui/files/browser.h) | Holds a folder's listing, its sort, filter, selection and history, and declares the toolbar, address bar, [table](README.md#tables) and status line that show them. |
 | FileDialog | [dialog.h](../../user-include/ui/files/dialog.h) | A Browser with a file name, a choice of file types, and Open or Save and Cancel, declared as a [dialog](README.md#declared-popups) of the owner's window. |
-| Listing, settings, keys | [listing.h](../../user-include/ui/files/listing.h) | Lists folders through the filesystem services, follows `system.files`, answers a browser's keyboard shortcuts, and wires all three into a `SystemFileDialog`. |
+| Listing, following, settings, keys | [listing.h](../../user-include/ui/files/listing.h) | Lists folders through the filesystem services, lists the folder shown again when it changes, follows `system.files`, answers a browser's keyboard shortcuts, and wires them all into a `SystemFileDialog`. |
 
 The Browser and FileDialog read nothing themselves: navigation asks the owner to list a folder
 (`Browser::Options::load`) and the owner hands the listing back (`Browser::listed`). That keeps them
@@ -37,8 +37,25 @@ A listing comes from `Directory.list` in batches, so a folder costs one walk and
 rather than a call per name. A symbolic link is shown as a folder when what it names is one, which
 takes a walk per link. Listings arrive as the window host's
 [asynchronous work](README.md#window-host): the host draws the folder when it arrives, and a listing
-for a request a later navigation replaced is dropped. The folder shown is not watched; F5 lists it
-again.
+for a request a later navigation replaced is dropped.
+
+### Following the folder
+
+The folder shown is listed again whenever a name in it changes, so a file another program makes,
+renames, writes or removes there appears as it would after F5. A `FolderWatch` follows it through a
+[`vfs::PathWatch`](../../services/files.md#following-a-path) over the folder's contents, which the
+owner points at each folder the Browser reports through `Options::shown`; the Files window and a
+`SystemFileDialog` while it is open do this. Changes within 200 ms of each other are listed once,
+200 ms after the last. Writes are reported when their pages are collected, which can be seconds
+after the write; see [directory watching](../../services/files.md). Only the folder's own names
+count: a change inside a folder within it does not list it again, though a folder's modified time
+can change with it.
+
+Listing again keeps the selection, by name, and the scroll, and waits for a navigation under way
+rather than replacing it. When the folder shown has been removed, the Browser shows the nearest
+folder above it that is still there. Each new watch also calls back as it starts, which lists the
+folder a second time just after it arrived; that keeps a change made between the listing and the
+start of the watch from being missed.
 
 ### Hidden files
 
@@ -91,6 +108,5 @@ reaches the whole namespace today.
 - Only the details view exists, with one selection; there is no icon view, multiple selection,
   renaming, copying, moving, deleting or drag and drop.
 - Columns cannot be resized.
-- The folder shown does not update when its contents change until it is listed again.
 - Files cannot open anything yet: there are no file associations, so the Files application says so
   in its status line.

@@ -28,16 +28,17 @@ class Files {
 public:
   Files(base::Executor &executor, std::string start, bool smoke)
       : executor_(executor), start_(std::move(start)), smoke_(smoke),
-        browser_({.load =
-                      [this](std::string path, uint64_t request) {
-                        ui::files::load(executor_, host, browser_, lifetime_, std::move(path),
-                                        request);
-                      },
-                  .opened =
-                      [this](const ui::files::Entry &entry) {
-                        browser_.report("No application opens " + entry.name + " yet.");
-                      },
-                  .selected = [this] { titled(); }}),
+        browser_(
+            {.load =
+                 [this](std::string path, uint64_t request) {
+                   ui::files::load(executor_, host, browser_, lifetime_, std::move(path), request);
+                 },
+             .opened =
+                 [this](const ui::files::Entry &entry) {
+                   browser_.report("No application opens " + entry.name + " yet.");
+                 },
+             .selected = [this] { titled(); },
+             .shown = [this](const std::string &folder) { folders_.follow(browser_, folder); }}),
         host(
             executor, [this] { return browser_.view("browser", lifetime_); }, fonts_, pictures_,
             appearance_.current().colors, hostOptions()),
@@ -88,6 +89,7 @@ public:
   void stop() {
     running_ = false;
     lifetime_.cancel();
+    folders_.stop();
     menu_.stop();
     host.stop();
     stopIfIdle();
@@ -192,6 +194,7 @@ private:
   ui::Pictures pictures_ = ui::Pictures::installed();
   ui::files::FileSettings settings_;
   ui::files::Shortcuts shortcuts_;
+  ui::files::FolderWatch folders_{executor_};
   ui::files::Browser browser_;
 
 public:

@@ -211,7 +211,8 @@ void Browser::up() {
   }
 }
 void Browser::refresh() {
-  if (!folder_.empty()) {
+  // A navigation under way is newer than the folder shown, so it is left to finish.
+  if (!folder_.empty() && !pending_) {
     const auto *selected = selection();
     request(folder_, selected ? selected->name : std::string(), false);
   }
@@ -222,6 +223,7 @@ void Browser::request(std::string path, std::string select, bool visit) {
   pendingPath_ = std::move(path);
   pendingSelect_ = std::move(select);
   pendingFallback_.clear();
+  pendingGone_ = false;
   pendingVisit_ = visit;
   if (options_.load) {
     options_.load(pendingPath_, pending_);
@@ -246,6 +248,13 @@ void Browser::listed(uint64_t request, Listing listing) {
       this->request(std::exchange(pendingFallback_, {}), {}, pendingVisit_);
       return;
     }
+    // The folder shown was removed: show the nearest folder above it that is still there.
+    if (listing.status == Listing::Status::NotFound && pendingPath_ != "/" &&
+        (pendingPath_ == folder_ || pendingGone_)) {
+      this->request(parent(pendingPath_), {}, true);
+      pendingGone_ = true;
+      return;
+    }
     message_ = pendingPath_ + (listing.status == Listing::Status::NotFound ? " does not exist."
                                                                            : " could not be read.");
     return;
@@ -255,6 +264,9 @@ void Browser::listed(uint64_t request, Listing listing) {
   folder_ = pendingPath_;
   if (pendingVisit_) {
     history_.visit(folder_);
+  }
+  if (!same && options_.shown) {
+    options_.shown(folder_);
   }
   address_.set(folder_);
   entries_ = std::move(listing.entries);
@@ -420,6 +432,12 @@ FileDialog::FileDialog(std::function<void(std::string path, uint64_t request)> l
                           selected && !selected->folder) {
                         name_.set(selected->name);
                       }
+                    },
+                .shown =
+                    [this](const std::string &folder) {
+                      if (folderShown) {
+                        folderShown(folder);
+                      }
                     }}),
       home_(std::move(home)) {}
 
@@ -433,6 +451,11 @@ void FileDialog::show(Request request) {
   type_.set(filters_.front().label());
   browser_.filter(filters_.front());
   name_.set(request_.mode == Mode::Save ? request_.name : std::string());
+  // The folder it showed last time is listed again only if the request names it, so it is heard
+  // now; another folder is heard when its listing arrives.
+  if (folderShown && !browser_.folder().empty()) {
+    folderShown(browser_.folder());
+  }
   browser_.go(request_.path.empty() ? home_ : request_.path, home_);
 }
 
@@ -441,6 +464,9 @@ void FileDialog::cancel() {
     return;
   }
   confirming_.clear();
+  if (closed) {
+    closed();
+  }
   auto canceled = request_.canceled;
   if (canceled) {
     canceled();
@@ -450,6 +476,9 @@ void FileDialog::cancel() {
 void FileDialog::finish(std::string path) {
   shown_ = false;
   confirming_.clear();
+  if (closed) {
+    closed();
+  }
   auto chosen = request_.chosen;
   if (chosen) {
     chosen(std::move(path));
