@@ -55,7 +55,7 @@ life:
 | Any other path | Only the baseline |
 
 So a program copied to `/tmp/curl` does not borrow the installed `curl`'s grants.
-Program, bundle and directory names here match ignoring ASCII case, as the file
+Program, bundle and directory names here match ignoring case, as the file
 system's do ([name.h](../user-include/filesystem/name.h)), so `settings` and
 `Settings` start the same program under the same declaration, and an installed
 program's session takes the declared spelling.

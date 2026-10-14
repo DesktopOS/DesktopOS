@@ -6574,6 +6574,9 @@ static desktop::base::Task zshLauncher(desktop::base::Executor &executor,
       // launched for such a pipeline.
       "/Desktop/Apps/cat > $dir/session | /Desktop/Apps/wc -l; "
       "print -- stage-rejected:$?; "
+      // Characters rather than bytes: the C library is UTF-8, so the length counts e acute once
+      // and the case conversion reaches it. See library/text.md.
+      "word=$'\\u00e9t\\u00e9'; print -- multibyte:${#word}:${(U)word}; "
       "print -- redir-last");
 
   auto environment = request.initEnvironment(6);
@@ -6721,6 +6724,7 @@ static int useZsh() {
       "stage-error:seen",
       "stage-merged-file:seen",
       "stage-rejected:1",
+      "multibyte:3:\xc3\x89T\xc3\x89",
       "redir-last",
   };
   for (auto fragment : expected) {
@@ -7661,15 +7665,17 @@ static int usePython() {
           "t.start()\n"
           "t.join()\n"
           "print(r)\n"
-          // Text, which here means the compiled-in codecs rather than a locale: the image has no
-          // locale archive, so LC_CTYPE is C regardless of the environment. Written without
-          // escapes on either side, since an escape would be interpreted once by the C compiler
-          // and once by Python, differently.
+          // Text: the compiled-in codecs, and UTF-8 for file names and the default text
+          // encoding, since the C locale is UTF-8 (library/text.md). Written without escapes on
+          // either side, since an escape would be interpreted once by the C compiler and once by
+          // Python, differently.
           "print(chr(233).encode('utf-8') == bytes([195, 169]))\n"
+          "import sys, locale\n"
+          "print(sys.getfilesystemencoding(), locale.getpreferredencoding())\n"
           // Reading a file, through the descriptor table in library/base-cpp/files.cpp via _io
           // rather than the C library's stdio.
           "print(open('/Desktop/Settings/System/Log.schema.json').read().find('level') >= 0)\n"},
-         0, "a/b\nTrue\nTrue\n[7]\nTrue\nTrue\n");
+         0, "a/b\nTrue\nTrue\n[7]\nTrue\nutf-8 utf-8\nTrue\n");
 
   // Time zones: zoneinfo reading the installed database through the TZPATH sysconfig reports,
   // and time.localtime the C library's zone from TZ. See services/time.md.
@@ -23471,6 +23477,8 @@ int useDeclaredUse(const std::string &root);
 int useDevices();
 int useClock();
 int useTimeZones();
+int useUnicodeLocale();
+int useUnicodeNames(const std::vector<std::string> &roots);
 int useExecutorQueue();
 int useExecutorThreads();
 int useOpenSsl();
@@ -24047,6 +24055,10 @@ int main(int argc, char *argv[], char *[]) {
     return result;
   }
 
+  if (auto result = runTest("useUnicodeLocale", useUnicodeLocale)) {
+    return result;
+  }
+
   if (auto result = runTest("useOpenSsl", useOpenSsl)) {
     return result;
   }
@@ -24125,6 +24137,18 @@ int main(int argc, char *argv[], char *[]) {
   }
 
   if (auto result = runTest("keepsRemovedFiles", keepsRemovedFiles)) {
+    return result;
+  }
+
+  // File names in UTF-8 on each kind of volume: tmpfs, the data volume (desktopfs) and the boot
+  // disk's FAT volume when there is one.
+  if (auto result = runTest("useUnicodeNames", [] {
+        std::vector<std::string> roots = {"/tmp", testDataRoot};
+        if (auto boot = bootVolumeMount(); !boot.empty()) {
+          roots.push_back(boot);
+        }
+        return useUnicodeNames(roots);
+      })) {
     return result;
   }
 

@@ -1048,6 +1048,8 @@ int changeName(rpc::Directory::Client &root, uint64_t rootDevice, const std::str
     return ENOTEMPTY;
   case SystemCallError::kInvalid:
     return EXDEV;
+  case SystemCallError::kIllegalSequence:
+    return EILSEQ;
   case SystemCallError::kNoCall:
     return ENOSYS;
   default:

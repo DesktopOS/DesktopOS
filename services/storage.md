@@ -51,7 +51,9 @@ Mutations rewrite packed directory contents, one at a time, since each reads the
 records and writes them back. Lookup is a scan of a cached listing,
 without an on-disk name index.
 
-Names are matched with ASCII case folded, so a directory may not hold two that
+Names are UTF-8: `Directory.create` and `Directory.rename` refuse any other name with
+`kIllegalSequence` (`EILSEQ`), on every format. They are matched by Unicode simple case
+folding ([name.h](../user-include/filesystem/name.h)), so a directory may not hold two that
 differ only in case; listings report the spelling that was stored. `Directory.create`
 refuses such a name, and the host writer enforces the same rule when it places an
 entry and when `--check` reads an image back, since nothing on a sealed volume takes
@@ -304,6 +306,11 @@ cluster. Operations that change the volume run one at a time behind a lock in th
 format, since each reads the allocation table or a directory, decides, and writes,
 and two interleaved would take the same free cluster or the same free records.
 Reads, including locating a file's bytes for writeback, do not take it.
+
+Short (8.3) names are the one legacy code page on a volume. Read, their bytes above 0x7f are
+decoded from code page 437, so every name reaches callers as UTF-8. Written, a short name is
+ASCII only: a name with any other character goes in long-name records, with an ASCII short name
+generated beside it.
 
 Growing a file, whether by `setSize` or by `File.allocate`, takes every cluster it
 needs in one pass:

@@ -21,15 +21,13 @@
 
 namespace desktop::compositor {
 
-// Application names and paths follow the filesystem's ASCII case-insensitive matching, while
-// keeping the spelling of the first name remembered.
+// Application names and paths follow the filesystem's case-insensitive matching, while keeping the
+// spelling of the first name remembered.
 struct ApplicationLess {
   using is_transparent = void;
 
   bool operator()(std::string_view left, std::string_view right) const {
-    return std::lexicographical_compare(
-        left.begin(), left.end(), right.begin(), right.end(),
-        [](char a, char b) { return filesystem::foldName(a) < filesystem::foldName(b); });
+    return filesystem::compareNames(left, right) < 0;
   }
 };
 

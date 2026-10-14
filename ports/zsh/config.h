@@ -3,6 +3,9 @@
 // A deliberately conservative zsh configuration. mlibc exposes more POSIX symbols than the
 // DesktopOS sysdep implements, so link tests would overstate what the shell can actually use.
 #define CACHE_USERNAMES 0
+// The line editor works on characters rather than bytes: the C library is UTF-8, and zsh takes
+// widths from its wcwidth(), which the Terminal also lays out by. See library/text.md.
+#define CONFIG_LOCALE 1
 #define DEFAULT_HISTSIZE 30
 #define DEFAULT_FCEDIT "vi"
 #define DEFAULT_PATH "/Desktop/Apps"
@@ -30,6 +33,8 @@
 #define HAVE_ISBLANK 1
 #define HAVE_ISINF 1
 #define HAVE_ISNAN 1
+#define HAVE_ISWBLANK 1
+#define HAVE_LANGINFO_H 1
 #define HAVE_LIMITS_H 1
 #define HAVE_LOCALE_H 1
 #define HAVE_LSTAT 1
@@ -38,11 +43,13 @@
 #define HAVE_MKTIME 1
 #define HAVE_MMAP 1
 #define HAVE_MUNMAP 1
+#define HAVE_NL_LANGINFO 1
 #define HAVE_PUTENV 1
 #define HAVE_SETENV 1
 #define HAVE_SETPGID 1
 #define HAVE_SETEGID 1
 #define HAVE_SETEUID 1
+#define HAVE_SETLOCALE 1
 #define HAVE_SETGID 1
 #define HAVE_SETUID 1
 #define HAVE_STDARG_H 1
@@ -76,10 +83,13 @@
 #define HAVE_UNSETENV 1
 #define HAVE_UNION_INIT 1
 #define HAVE_VARIABLE_LENGTH_ARRAYS 1
+#define HAVE_WCHAR_H 1
+#define HAVE_WCTOMB 1
 #define IOCTL_IN_SYS_IOCTL 1
 #define LONG_IS_64_BIT 1
 #define MACHTYPE "desktop"
 #define MAX_FUNCTION_DEPTH 500
+#define MULTIBYTE_SUPPORT 1
 #define OSTYPE "desktopos"
 #define POSIX_SIGNALS 1
 #define PROTOTYPES 1

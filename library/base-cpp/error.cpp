@@ -66,6 +66,11 @@ void raise(SystemCallError error) {
   case SystemCallError::kOutOfBounds:
     throw OutOfBoundsException();
 
+  case SystemCallError::kIllegalSequence:
+    // Ill-formed text is an invalid argument; the exception does not carry which kind, so it comes
+    // back from errorOf() as kInvalid.
+    throw InvalidParameterException();
+
   case SystemCallError::kDeadlock:
     throw ReentrancyException();
 

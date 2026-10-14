@@ -38,21 +38,52 @@ phases; each phase replaces its section with the resulting contract as it lands.
   input methods are out of scope for now.
 - **Terminal ligatures** are off by default, with a setting to turn them on.
 
+## UTF-8 in the C library
+
+The C locale is UTF-8 ([mlibc-overlay.py](../tools/mlibc-overlay.py)): `nl_langinfo(CODESET)` is
+`UTF-8`, `MB_CUR_MAX` is 4, and `mbrtowc` refuses overlong encodings, surrogates and stray bytes
+with `EILSEQ`. `setlocale` accepts `C`, `POSIX` and any name whose codeset is UTF-8 however it is
+spelled (`C.UTF-8`, `en_US.utf8@euro`), reports the name it was given, and selects the C locale's
+conventions for each. A name with another codeset, or none, fails. The session environment sets
+`LANG=C.UTF-8`.
+
+The wide classes, `towupper`/`towlower` and `wcwidth` come from the pinned ICU's character database
+through [unicode-tables.py](../tools/unicode-tables.py), at build time. The classes follow glibc's
+choices where POSIX leaves room: only 0 to 9 are digits, other scripts' digits are letters, the
+no-break spaces are not white space, and private use characters print. `wcwidth` is -1 exactly
+where `iswprint` is false, 0 for combining marks, most format characters and Hangul medial vowels
+and finals, and 2 for East Asian wide and full-width characters, including emoji presented as
+emoji. The byte classes behind `isalpha` stay ASCII. `wcwidth` is an X/Open function, declared only
+under `_XOPEN_SOURCE` (or `_GNU_SOURCE`), as in glibc.
+
+zsh is built with multibyte support, so its line editor and parameter expansion work on
+characters.
+
+## File names
+
+File names are UTF-8. `Directory.create` and `Directory.rename` refuse any other name with
+`kIllegalSequence` (`EILSEQ`) on every format; a name a volume written elsewhere already holds can
+still be opened, removed and renamed from. Names are stored as given, without normalization, and
+compared by Unicode simple case folding ([name.h](../user-include/filesystem/name.h)), whose table
+[casefold.h](../user-include/text/casefold.h) is generated from the same database and checked in,
+since the Loader and other header-only users cannot reach a generated include directory. Folding is
+one character to one, so `Straße` and `STRASSE` stay distinct, and ASCII takes a direct path. The
+image writer for sealed volumes folds with the same table. FAT short names, the one legacy encoding
+on disk, are decoded from code page 437 and written as ASCII only; see
+[storage](../services/storage.md#fat).
+
+[utf8.h](../user-include/text/utf8.h) decodes, validates and encodes UTF-8 for the rest of the tree.
+
 ## Phases
 
-1. **The C library speaks UTF-8.** `nl_langinfo(CODESET)` is `UTF-8`, `setlocale` accepts the UTF-8
-   names, the wide classification and case functions cover Unicode, `wcwidth` comes from the same
-   data, and the default environment sets `LANG=C.UTF-8`. zsh's line editor works on characters.
-2. **File names.** FAT short names decode as code page 437 and are written as ASCII only, with any
-   other name stored in long records. File systems reject ill-formed names, and
-   [name comparison](../user-include/filesystem/name.h) folds Unicode case. The compositor rejects
-   ill-formed titles and clipboard text.
-3. **HarfBuzz and ICU ports**, as shared libraries with host builds for tests.
-4. **Skia's text stack.** Skia's FreeType adapter, a font manager over the catalog, `SkShaper`,
+The remaining phases:
+
+1. **HarfBuzz and ICU ports**, as shared libraries with host builds for tests.
+2. **Skia's text stack.** Skia's FreeType adapter, a font manager over the catalog, `SkShaper`,
    `SkUnicode` and `SkParagraph` are enabled; `drawing::Text` draws through them and the font
    library is reduced to finding and mapping fonts. A color emoji font is installed.
-5. **Toolkit text.** Labels and captions lay out as paragraphs. Text fields accept any UTF-8, and
+3. **Toolkit text.** Labels and captions lay out as paragraphs. Text fields accept any UTF-8, and
    move, select and delete by grapheme cluster with Unicode word boundaries.
-6. **Terminal.** Cells follow `wcwidth`: wide characters take two cells and combining marks join
+4. **Terminal.** Cells follow `wcwidth`: wide characters take two cells and combining marks join
    the cell before them. Missing glyphs fall back to other fonts, emoji included.
-7. **Keyboard text from the compositor.** Key events carry the text they produce.
+5. **Keyboard text from the compositor.** Key events carry the text they produce.

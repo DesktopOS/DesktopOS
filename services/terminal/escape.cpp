@@ -6,7 +6,7 @@
  *   Desktop Core Program
  **********************************************************/
 #include "escape.h"
-#include <font/utf8.h>
+#include <text/utf8.h>
 
 namespace desktop::terminal {
 namespace {
@@ -170,7 +170,7 @@ void Escape::flushText() {
   // buffer is flushed only when another byte interrupts it, never at a write boundary.
   auto text = std::string_view(utf8_, utf8Count_);
   for (size_t offset = 0; offset < text.size();) {
-    surface_.put(font::next(text, offset));
+    surface_.put(desktop::text::next(text, offset));
   }
   utf8Count_ = 0;
 }
@@ -195,7 +195,7 @@ void Escape::text(char byte) {
     utf8Count_ = 1;
     utf8Length_ = value < 0xe0 ? 2 : value < 0xf0 ? 3 : 4;
   } else {
-    surface_.put(font::kReplacement);
+    surface_.put(desktop::text::kReplacement);
   }
 }
 

@@ -147,9 +147,10 @@ mkdesktopfs_tool = find_program(meson.project_source_root() / 'tools' / 'mkdeskt
 mkdisk_source = files('tools/mkdisk.py')
 mkdiskimage_tool = find_program(meson.project_source_root() / 'tools' / 'mkdiskimage.py')
 mkfatimage_tool = find_program(meson.project_source_root() / 'tools' / 'mkfatimage.py')
-# The partition tables both image writers use, and the volume layout mkdiskimage reads superblocks
-# with. Imported rather than run, so targets depend on them as files.
-mkimage_sources = files('tools/gpt.py', 'tools/desktopfs.py')
+# The partition tables both image writers use, the volume layout mkdiskimage reads superblocks
+# with, and the case folding mkdesktopfs matches names by. Read rather than run, so targets depend
+# on them as files.
+mkimage_sources = files('tools/gpt.py', 'tools/desktopfs.py', 'user-include/text/casefold.h')
 syscalls_tool = find_program(meson.project_source_root() / 'tools' / 'syscalls.py')
 write_qemu_command_tool = find_program(
   meson.project_source_root() / 'tools' / 'write-qemu-command.py',
@@ -196,6 +197,9 @@ initial_environment = testing ? [] : [
   # services/terminal.md describes and ports/zsh/termcap.c implements.
   'TERM=xterm-256color',
   'COLORTERM=truecolor',
+  # The C locale is already UTF-8 (library/text.md). Naming it tells programs that check the name
+  # rather than the codeset, and is what ssh forwards to a remote shell.
+  'LANG=C.UTF-8',
   'PWD=/Home',
 ]
 
@@ -446,6 +450,13 @@ test(
   'desktopfs image writer',
   libc_python,
   args: files('tools/mkdesktopfs_test.py'),
+)
+
+test(
+  'unicode tables',
+  libc_python,
+  args: files('tools/unicode_tables_test.py'),
+  timeout: 120,
 )
 
 test(

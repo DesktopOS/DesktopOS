@@ -74,3 +74,15 @@ filesystem_shared_library = custom_target(
 
 user_libraries += {'filesystem': filesystem_shared_library[0]}
 user_library_schemas += {'filesystem': ['volume', 'block']}
+
+# UTF-8, case folding and name matching are header-only, so they are tested on the build machine.
+name_test = executable(
+  'name-test',
+  files('name_test.cpp'),
+  native: true,
+  cpp_args: [
+    '-std=gnu++23',
+    '-I' + meson.project_source_root() / 'user-include',
+  ] + first_party_warning_flags,
+)
+test('file names', name_test)

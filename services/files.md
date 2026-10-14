@@ -204,8 +204,8 @@ with `pagesetDiscard`. A mapping made while the file was longer can still store 
 the new end afterwards, since nothing revokes it, and those bytes reappear if the file
 grows over them again.
 
-Names are matched with ASCII case folded, as on the volumes, and are at most 255
-bytes. There are no links and no executable attribute. A mount asking for read-only
+Names are UTF-8 and matched ignoring case, as on the volumes (see
+[storage](storage.md)), and are at most 255 bytes. There are no links and no executable attribute. A mount asking for read-only
 access makes the whole file system read-only, as for a volume.
 
 ## Devices
@@ -230,7 +230,7 @@ seeking is `ESPIPE`, `mmap` is `ENODEV` and `ftruncate` is `EINVAL`; `O_TRUNC` a
 `poll` finds it always ready. A child given one through `posix_spawn` or a shell
 redirection is served it from the parent's descriptor, as for a file. The directory
 takes no new names; `Directory.setModified` is accepted and kept until DevFs exits.
-Names are matched with ASCII case folded, as on the volumes.
+Names are matched ignoring case, as on the volumes.
 
 As with `/tmp`, VFS publishes `/dev` at assembly and opens `filesystem.devfs` from the
 system volume the first time something reaches `/dev`, so DevFs is not in the boot

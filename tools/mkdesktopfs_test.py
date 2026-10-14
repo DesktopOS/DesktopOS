@@ -162,7 +162,7 @@ class ImageTest(unittest.TestCase):
         self.assertIsNotNone(writer.place(root, "/a", self.file(b"2")))
 
     def test_names_that_differ_only_in_case_are_refused(self) -> None:
-        # The runtime folds ASCII case when it matches a name, so a directory holding both would
+        # The runtime folds case when it matches a name, so a directory holding both would
         # leave the second unreachable. Nothing on a sealed volume reaches the create path that
         # refuses this at run time, which is why the tool has to.
         root = writer.Entry(desktopfs.TYPE_DIRECTORY)
@@ -191,10 +191,13 @@ class ImageTest(unittest.TestCase):
         complaints = writer.Volume(bytes(image)).check()
         self.assertTrue(any("differ only in case" in complaint for complaint in complaints), complaints)
 
-    def test_folding_leaves_everything_but_ascii_letters_alone(self) -> None:
+    def test_folding_matches_the_runtime(self) -> None:
+        # Simple case folding, as user-include/filesystem/name.h compares: one character to one.
         self.assertEqual(writer.fold("Echo"), writer.fold("echo"))
-        self.assertEqual(writer.fold("a-z_0.9"), "A-Z_0.9")
-        self.assertEqual(writer.fold("\u00e9"), "\u00e9")
+        self.assertEqual(writer.fold("A-Z_0.9"), "a-z_0.9")
+        self.assertEqual(writer.fold("\u00c9t\u00c9"), "\u00e9t\u00e9")
+        self.assertEqual(writer.fold("\u212a"), "k")
+        self.assertEqual(writer.fold("\u00df"), "\u00df")
 
     def test_a_file_cannot_also_be_a_directory(self) -> None:
         root = writer.Entry(desktopfs.TYPE_DIRECTORY)

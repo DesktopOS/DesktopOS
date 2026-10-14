@@ -28,6 +28,7 @@
 #include <service_registry.rpc.h>
 #include <string.h>
 #include <string>
+#include <text/utf8.h>
 #include <utility>
 #include <vector>
 
@@ -71,8 +72,9 @@ uint64_t now() {
   return nanoseconds / 1000000000;
 }
 
-// Whether a name can be stored. Any byte but the separator and the terminator, as POSIX allows,
-// except the two names every directory already means.
+// Whether a name can be stored. Any character but the separator and the terminator, except the two
+// names every directory already means. Names that are not UTF-8 are refused before this, with their
+// own error.
 bool storable(const std::string &name) {
   return !name.empty() && (name.size() <= kLongestName) && (name != ".") && (name != "..") &&
          (name.find('/') == std::string::npos) && (name.find('\0') == std::string::npos);
@@ -114,7 +116,7 @@ struct Node {
   Changes changes;
   bool removed = false;
 
-  // The entry holding `wanted`, matched as every format here matches names, with ASCII case folded.
+  // The entry holding `wanted`, matched as every format here matches names, ignoring case.
   std::vector<std::shared_ptr<Node>>::iterator find(const char *wanted) {
     return std::find_if(entries.begin(), entries.end(),
                         [wanted](const auto &entry) { return sameName(entry->name, wanted); });
@@ -372,6 +374,11 @@ public:
       co_return;
     }
 
+    if (!text::valid(name)) {
+      context.fail(SystemCallError::kIllegalSequence);
+      co_return;
+    }
+
     if (!storable(name)) {
       context.fail(SystemCallError::kBadFormat);
       co_return;
@@ -443,6 +450,11 @@ public:
     auto source = directory_->find(name.c_str());
     if (source == directory_->entries.end()) {
       context.fail(SystemCallError::kNotFound);
+      co_return;
+    }
+
+    if (!text::valid(to)) {
+      context.fail(SystemCallError::kIllegalSequence);
       co_return;
     }
 

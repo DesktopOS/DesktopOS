@@ -6,7 +6,7 @@
  *   Desktop Font Library
  **********************************************************/
 #include <font/font.h>
-#include <font/utf8.h>
+#include <text/utf8.h>
 
 #include <ft2build.h>
 // clang-format off
@@ -198,7 +198,7 @@ uint32_t measure(Face &face, char32_t codepoint) { return face.advance(codepoint
 uint32_t measure(Face &face, std::string_view text) {
   uint32_t width = 0;
   for (size_t offset = 0; offset < text.size();) {
-    width += face.advance(next(text, offset));
+    width += face.advance(desktop::text::next(text, offset));
   }
   return width;
 }

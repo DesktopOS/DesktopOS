@@ -144,7 +144,8 @@ interface Directory {
 
   # Creates a file or directory. Returns a File channel only for a file; use
   # openDirectory after directory creation. kExists means a duplicate name,
-  # kAccessDenied read-only access, and kBadFormat a name the format cannot store.
+  # kAccessDenied read-only access, kIllegalSequence a name that is not UTF-8 (library/text.md), and
+  # kBadFormat a name the format cannot store.
   create @4 (name :Text, directory :Bool) -> (file :UInt32 $Rpc.handle(channel));
 
   # Removes a name. Returns kNotFound if absent or kNotReady for a nonempty directory.
@@ -153,7 +154,8 @@ interface Directory {
   # unlink requires. See services/files.md.
   remove @5 (name :Text) -> ();
 
-  # Without `replace`, kExists if the destination exists. With it, an existing destination of the
+  # kIllegalSequence if `to` is not UTF-8, as for create. Without `replace`, kExists if the
+  # destination exists. With it, an existing destination of the
   # same kind is removed first, as POSIX rename() does: kInvalid if the kinds differ, and kNotReady
   # for a non-empty destination directory. The removal and rename are one request, so no other
   # request to this service and no watcher sees the destination missing. They are not one

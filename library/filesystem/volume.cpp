@@ -22,6 +22,7 @@
 #include <filesystem/volume.h>
 #include <optional>
 #include <string.h>
+#include <text/utf8.h>
 #include <utility>
 
 namespace desktop::filesystem {
@@ -354,6 +355,13 @@ public:
       co_return;
     }
 
+    // Names are UTF-8 (library/text.md). One a volume written elsewhere already holds can still be
+    // opened, removed and renamed from; none is made.
+    if (!text::valid(name)) {
+      context.fail(SystemCallError::kIllegalSequence);
+      co_return;
+    }
+
     if (findEntry(directory_.entries, name.c_str(), false) ||
         findEntry(directory_.entries, name.c_str(), true)) {
       context.fail(SystemCallError::kExists);
@@ -394,6 +402,11 @@ public:
 
     if (volume_.readOnly || directory_.readOnly) {
       context.fail(SystemCallError::kAccessDenied);
+      co_return;
+    }
+
+    if (!text::valid(to)) {
+      context.fail(SystemCallError::kIllegalSequence);
       co_return;
     }
 

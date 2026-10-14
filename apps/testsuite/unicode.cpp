@@ -1,0 +1,229 @@
+/**********************************************************
+ *   Desktop Operating System
+ *   Copyright (C) Andrew Harper
+ **********************************************************/
+// wcwidth() and wcswidth() are X/Open extensions, which the C library declares only when asked, as
+// glibc does.
+#define _XOPEN_SOURCE 700
+
+#include <base/log.h>
+#include <cerrno>
+#include <climits>
+#include <clocale>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <cwchar>
+#include <cwctype>
+#include <dirent.h>
+#include <fcntl.h>
+#include <langinfo.h>
+#include <string>
+#include <sys/stat.h>
+#include <unistd.h>
+#include <vector>
+
+// The C library in UTF-8: the C locale's codeset, decoding and encoding, wide classes and case
+// mappings over Unicode, wcwidth(), and which locale names setlocale() accepts. The tables come
+// from tools/unicode-tables.py, whose own tests check them character by character on the build
+// machine; this checks they reached the library. And file names in UTF-8 on each kind of volume:
+// ill-formed names refused with EILSEQ, and others matched ignoring case beyond ASCII. See
+// library/text.md.
+namespace desktop::unicode_test {
+namespace {
+struct Checks {
+  int failures = 0;
+
+  bool check(bool okay, const char *message) {
+    if (!okay) {
+      base::logError("Unicode check failed: %s.", message);
+      ++failures;
+    }
+    return okay;
+  }
+};
+
+// What mbrtowc() makes of `bytes`: the character, and the count or error it returned.
+struct Decoded {
+  wchar_t character = 0;
+  size_t result = 0;
+};
+Decoded decode(const char *bytes, size_t length) {
+  mbstate_t state{};
+  Decoded decoded;
+  decoded.result = mbrtowc(&decoded.character, bytes, length, &state);
+  return decoded;
+}
+
+void codeset(Checks &checks) {
+  // Before any setlocale(), in the C locale every program starts in.
+  checks.check(!strcmp(nl_langinfo(CODESET), "UTF-8"), "the C locale's codeset is not UTF-8");
+  checks.check(MB_CUR_MAX == 4, "MB_CUR_MAX is not 4");
+
+  auto e = decode("\xc3\xa9", 2);
+  checks.check(e.result == 2 && e.character == 0xe9, "mbrtowc() did not decode e acute");
+  auto smile = decode("\xf0\x9f\x98\x80", 4);
+  checks.check(smile.result == 4 && smile.character == 0x1f600, "mbrtowc() did not decode U+1F600");
+  checks.check(decode("\xc3", 1).result == static_cast<size_t>(-2),
+               "a truncated sequence was not reported as incomplete");
+
+  errno = 0;
+  checks.check(decode("\xff", 1).result == static_cast<size_t>(-1) && errno == EILSEQ,
+               "an invalid byte was not EILSEQ");
+  checks.check(decode("\xc0\xaf", 2).result == static_cast<size_t>(-1),
+               "an overlong encoding was accepted");
+  checks.check(decode("\xed\xa0\x80", 3).result == static_cast<size_t>(-1),
+               "an encoded surrogate was accepted");
+
+  char bytes[MB_LEN_MAX] = {};
+  mbstate_t state{};
+  checks.check(wcrtomb(bytes, 0x1f600, &state) == 4 && !memcmp(bytes, "\xf0\x9f\x98\x80", 4),
+               "wcrtomb() did not encode U+1F600");
+
+  char printed[16] = {};
+  snprintf(printed, sizeof(printed), "%ls", L"été");
+  checks.check(!strcmp(printed, "\xc3\xa9t\xc3\xa9"), "printf %ls did not write UTF-8");
+}
+
+void classes(Checks &checks) {
+  checks.check(iswalpha(0xe9) && iswlower(0xe9) && iswupper(0xc9), "e acute is not a letter");
+  checks.check(towupper(0xe9) == 0xc9 && towlower(0xc9) == 0xe9, "e acute does not change case");
+  checks.check(towlower(0x130) == 'i' && towlower(0x212a) == 'k', "simple lowercase mappings");
+  checks.check(iswalpha(0x4e00) && !iswpunct(0x4e00), "an ideograph is not a letter");
+  checks.check(!iswdigit(0x660) && iswalnum(0x660), "only 0 to 9 may be digits");
+  checks.check(iswspace(0x3000) && !iswspace(0xa0), "spaces");
+  checks.check(iswprint(0xe0b0) && iswprint(0x1f600), "private use and emoji print");
+  checks.check(!iswprint(0x378) && !iswprint(0x85), "unassigned and control characters print");
+
+  // A byte above 0x7f is part of a character, not one.
+  checks.check(!isalpha(0xe9) && toupper(0xe9) == 0xe9, "a byte above 0x7f has a class");
+}
+
+void widths(Checks &checks) {
+  checks.check(wcwidth('A') == 1 && wcwidth(0) == 0 && wcwidth(7) == -1, "ASCII widths");
+  checks.check(wcwidth(0x301) == 0 && wcwidth(0x200d) == 0, "combining marks take a column");
+  checks.check(wcwidth(0x4e00) == 2 && wcwidth(0x1f600) == 2 && wcwidth(0xff21) == 2,
+               "wide characters do not take two columns");
+  checks.check(wcwidth(0xe0b0) == 1, "a private use symbol does not take one column");
+  checks.check(wcwidth(0x378) == -1, "an unassigned code point has a width");
+  checks.check(wcswidth(L"日本", 2) == 4, "wcswidth() did not add two wide characters");
+}
+
+void names(Checks &checks) {
+  auto selects = [&](const char *name, const char *reported) {
+    auto *result = setlocale(LC_ALL, name);
+    bool okay = result && !strcmp(result, reported) && !strcmp(nl_langinfo(CODESET), "UTF-8");
+    if (!okay) {
+      base::logError("setlocale(LC_ALL, \"%s\") gave %s.", name, result ? result : "null");
+    }
+    checks.check(okay, "a UTF-8 locale name was refused");
+  };
+  selects("C.UTF-8", "C.UTF-8");
+  selects("C.utf8", "C.utf8");
+  selects("en_US.UTF-8", "en_US.UTF-8");
+  selects("en_US.utf8@euro", "en_US.utf8@euro");
+  checks.check(!strcmp(setlocale(LC_CTYPE, nullptr), "en_US.utf8@euro"),
+               "a category did not keep its name");
+
+  checks.check(!setlocale(LC_ALL, "en_US.ISO-8859-1"), "a legacy codeset was selected");
+  checks.check(!setlocale(LC_ALL, "fr_FR"), "a name without a codeset was selected");
+  checks.check(!strcmp(nl_langinfo(CODESET), "UTF-8"), "a refused name changed the codeset");
+
+  // The environment, as setlocale(LC_ALL, "") reads it at a program's start.
+  setenv("LANG", "C.UTF-8", 1);
+  auto *chosen = setlocale(LC_ALL, "");
+  checks.check(chosen && !strcmp(chosen, "C.UTF-8"), "LANG=C.UTF-8 was not selected");
+  setenv("LANG", "de_DE.ISO-8859-15", 1);
+  checks.check(!setlocale(LC_ALL, ""), "LANG naming a legacy codeset was selected");
+  unsetenv("LANG");
+
+  selects("C", "C");
+}
+
+// Whether `directory` lists exactly `name`.
+bool lists(const std::string &directory, const char *name) {
+  auto *listing = opendir(directory.c_str());
+  if (!listing) {
+    return false;
+  }
+  bool found = false;
+  while (auto *entry = readdir(listing)) {
+    found = found || !strcmp(entry->d_name, name);
+  }
+  closedir(listing);
+  return found;
+}
+
+void namesOn(Checks &checks, const std::string &root) {
+  const auto directory = root + "/unicode-names";
+  const auto made = directory + "/\xc3\x89t\xc3\xa9.txt";      // Été.txt
+  const auto otherCase = directory + "/\xc3\xa9T\xc3\x89.TXT"; // éTÉ.TXT
+  const auto renamed = directory + "/\xe2\x84\xaa.txt";        // the Kelvin sign
+  const auto legacy = directory + "/caf\xe9";                  // café in Latin-1
+
+  // Left over from an interrupted run, on a volume that keeps its files.
+  unlink(made.c_str());
+  unlink(renamed.c_str());
+  rmdir(directory.c_str());
+
+  if (!checks.check(!mkdir(directory.c_str(), 0755), "making a directory for names failed")) {
+    base::logError("Unicode names: mkdir %s said errno %d.", directory.c_str(), errno);
+    return;
+  }
+
+  auto file = open(made.c_str(), O_CREAT | O_EXCL | O_WRONLY, 0644);
+  checks.check(file >= 0, "a UTF-8 name was not created");
+  if (file >= 0) {
+    close(file);
+  }
+  checks.check(lists(directory, "\xc3\x89t\xc3\xa9.txt"), "a UTF-8 name was not listed as made");
+
+  struct stat found{};
+  checks.check(!stat(otherCase.c_str(), &found), "a name in another case beyond ASCII missed");
+  errno = 0;
+  checks.check(open(otherCase.c_str(), O_CREAT | O_EXCL | O_WRONLY, 0644) < 0 && errno == EEXIST,
+               "a name differing only in case beyond ASCII was made beside it");
+
+  errno = 0;
+  checks.check(open(legacy.c_str(), O_CREAT | O_WRONLY, 0644) < 0 && errno == EILSEQ,
+               "a Latin-1 name was not refused with EILSEQ");
+  errno = 0;
+  checks.check(mkdir(legacy.c_str(), 0755) && errno == EILSEQ,
+               "a Latin-1 directory name was not refused with EILSEQ");
+  errno = 0;
+  checks.check(rename(made.c_str(), legacy.c_str()) && errno == EILSEQ,
+               "renaming to a Latin-1 name was not refused with EILSEQ");
+
+  // Folding changes the Kelvin sign's length in bytes; the name still matches k.
+  checks.check(!rename(made.c_str(), renamed.c_str()), "renaming to a UTF-8 name failed");
+  checks.check(!stat((directory + "/k.TXT").c_str(), &found), "the Kelvin sign did not match k");
+
+  checks.check(!unlink(renamed.c_str()) && !rmdir(directory.c_str()),
+               "the names could not be cleaned up");
+}
+} // namespace
+} // namespace desktop::unicode_test
+
+// File names on the volume at each root. See namesOn.
+int useUnicodeNames(const std::vector<std::string> &roots) {
+  using namespace desktop::unicode_test;
+  Checks checks;
+  for (const auto &root : roots) {
+    auto before = checks.failures;
+    namesOn(checks, root);
+    if (checks.failures != before) {
+      desktop::base::logError("Unicode names failed on %s.", root.c_str());
+    }
+  }
+  return checks.failures;
+}
+
+int useUnicodeLocale() {
+  using namespace desktop::unicode_test;
+  Checks checks;
+  codeset(checks);
+  classes(checks);
+  widths(checks);
+  names(checks);
+  return checks.failures;
+}

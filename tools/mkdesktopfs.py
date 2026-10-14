@@ -11,10 +11,11 @@ from __future__ import annotations
 
 import argparse
 import os
+import re
 import stat
-import string
 import sys
 import uuid as uuidlib
+from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
@@ -106,15 +107,25 @@ def path_error(path: str) -> str | None:
     return None
 
 
-_FOLD = str.maketrans(string.ascii_lowercase, string.ascii_uppercase)
+def _read_folding() -> dict[int, int]:
+    """Unicode simple case folding, from the runs the runtime folds with, so this tool and
+    desktop::filesystem::sameName in user-include/filesystem/name.h agree on which names match."""
+    header = Path(__file__).resolve().parent.parent / "user-include" / "text" / "casefold.h"
+    folding = {point: point + 32 for point in range(ord("A"), ord("Z") + 1)}
+    for first, delta, count, stride in re.findall(
+        r"\{0x([0-9a-f]+), (-?[0-9]+), ([0-9]+), ([0-9]+)\}", header.read_text(encoding="utf-8")
+    ):
+        for step in range(int(count)):
+            point = int(first, 16) + step * int(stride)
+            folding[point] = point + int(delta)
+    return folding
+
+
+_FOLD = _read_folding()
 
 
 def fold(name: str) -> str:
-    """A name as the runtime compares it: ASCII letters uppercased, other bytes unchanged.
-
-    The same rule as desktop::filesystem::foldName in user-include/filesystem/name.h, which is deliberately not Unicode
-    case folding.
-    """
+    """A name as the runtime compares it: each character case folded, one to one."""
     return name.translate(_FOLD)
 
 

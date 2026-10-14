@@ -85,3 +85,6 @@
 [submodule "external/tz"]
 	path = external/tz
 	url = https://github.com/eggert/tz.git
+[submodule "external/icu"]
+	path = external/icu
+	url = https://chromium.googlesource.com/chromium/deps/icu.git

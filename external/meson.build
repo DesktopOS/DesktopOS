@@ -1082,6 +1082,48 @@ mlibc_spawn_overlay = custom_target(
   command: [mlibc_overlay_tool, 'spawn', '@INPUT@', '@OUTPUT@'],
 )
 
+# The C locale is UTF-8, with wide classes, case mappings and widths over all of Unicode from the
+# pinned ICU's character database (library/text.md). The tables are generated rather than checked in,
+# so an ICU update moves every table to its Unicode version at once.
+icu = meson.current_source_dir() / 'icu'
+
+if not fs.exists(icu / 'source' / 'data' / 'unidata' / 'ppucd.txt')
+  error(
+    'The icu submodule is empty.\n' + 'Populate it with:  git submodule update --init external/icu',
+  )
+endif
+
+unicode_tables_tool = find_program(src_root / 'tools' / 'unicode-tables.py')
+icu_ppucd = files(icu / 'source' / 'data' / 'unidata' / 'ppucd.txt')
+
+mlibc_unicode_h = custom_target(
+  'mlibc-unicode-h',
+  input: icu_ppucd,
+  output: 'mlibc-unicode.h',
+  command: [unicode_tables_tool, 'mlibc', '@INPUT@', '@OUTPUT@'],
+)
+
+mlibc_locale_defaults_overlay = custom_target(
+  'mlibc-locale-defaults-overlay',
+  input: mlibc / 'options' / 'internal' / 'generic' / 'locale-defaults.cpp',
+  output: 'mlibc-locale-defaults.cpp',
+  command: [mlibc_overlay_tool, 'locale-defaults', '@INPUT@', '@OUTPUT@'],
+)
+
+mlibc_locale_overlay = custom_target(
+  'mlibc-locale-overlay',
+  input: mlibc / 'options' / 'internal' / 'generic' / 'locale.cpp',
+  output: 'mlibc-locale.cpp',
+  command: [mlibc_overlay_tool, 'locale', '@INPUT@', '@OUTPUT@'],
+)
+
+mlibc_wchar_overlay = custom_target(
+  'mlibc-wchar-overlay',
+  input: mlibc / 'options' / 'posix' / 'generic' / 'wchar.cpp',
+  output: 'mlibc-wchar.cpp',
+  command: [mlibc_overlay_tool, 'wchar', '@INPUT@', '@OUTPUT@'],
+)
+
 # libc++'s time zone database, which upstream builds into its experimental library, so a program
 # sees it only with -fexperimental-library. Built into libc++.so here, from the installed zones and
 # with the system's zone as the Time service publishes it; see services/time.md.
@@ -1170,6 +1212,12 @@ foreach group : ['libc', 'rtld', 'math', 'regex']
       sources += mlibc_spawn_overlay
     elif path == 'options/rtld/generic/main.cpp'
       sources += mlibc_rtld_main_overlay
+    elif path == 'options/internal/generic/locale-defaults.cpp'
+      sources += [mlibc_locale_defaults_overlay, mlibc_unicode_h]
+    elif path == 'options/internal/generic/locale.cpp'
+      sources += mlibc_locale_overlay
+    elif path == 'options/posix/generic/wchar.cpp'
+      sources += mlibc_wchar_overlay
     elif path not in [
       'options/internal/gcc-extra/cxxabi.cpp',
       'options/internal/gcc/guard-abi.cpp',

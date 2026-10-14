@@ -13,10 +13,10 @@
 #include <cmath>
 #include <drawing/pixels.h>
 #include <font/font.h>
-#include <font/utf8.h>
 #include <icons/window.h>
 #include <iterator>
 #include <string_view>
+#include <text/utf8.h>
 
 namespace desktop::compositor {
 namespace {
@@ -301,7 +301,7 @@ std::string_view fitted(desktop::font::Face &face, std::string_view title, uint3
 
   for (size_t offset = 0; offset < title.size();) {
     auto start = offset;
-    auto advance = face.advance(desktop::font::next(title, offset));
+    auto advance = face.advance(desktop::text::next(title, offset));
     if (width + advance > allowed) {
       kept = start;
       break;

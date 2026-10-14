@@ -211,6 +211,7 @@ program_sources += {
     'testsuite/declared.cpp',
     'testsuite/devices.cpp',
     'testsuite/clock.cpp',
+    'testsuite/unicode.cpp',
     'testsuite/zones.cpp',
     'testsuite/executor.cpp',
     'testsuite/suspend.cpp',

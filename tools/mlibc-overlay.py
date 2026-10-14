@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 
 import argparse
+import re
 from pathlib import Path
 
 
@@ -196,6 +197,132 @@ Tcb *const earlyTcb = reinterpret_cast<Tcb *>(earlyTcbStorage + 4096);"""
     return source
 
 
+def replace_counted(source: str, old: str, new: str, count: int) -> str:
+    found = source.count(old)
+    if found != count:
+        raise RuntimeError(f"mlibc overlay expected {count} of {old!r} and found {found}")
+    return source.replace(old, new)
+
+
+# The C locale's wide classes, in the order of its _NL_CTYPE_EXTRA_MAP entries.
+UNICODE_CLASSES = [
+    "Upper",
+    "Lower",
+    "Alpha",
+    "Digit",
+    "Xdigit",
+    "Space",
+    "Print",
+    "Graph",
+    "Blank",
+    "Cntrl",
+    "Punct",
+    "Alnum",
+]
+
+
+def overlay_locale_defaults(source: str) -> str:
+    """Make the C locale UTF-8: its codeset, its longest character, and wide classes and case
+    mappings over all of Unicode from the tables tools/unicode-tables.py generates.
+
+    The byte tables behind isalpha() and toupper() stay ASCII, since a byte above 0x7f is part of
+    a character rather than one. See library/text.md.
+    """
+    source = replace_counted(
+        source, "#include <mlibc/locale.hpp>", '#include <mlibc/locale.hpp>\n#include "mlibc-unicode.h"', 1
+    )
+
+    # frg::span converts from frg::array only, so the generated arrays go by pointer and length.
+    def table(name: str) -> str:
+        return f"{{unicode::{name}, sizeof(unicode::{name}) / sizeof(uint32_t)}}"
+
+    for name in UNICODE_CLASSES:
+        source = replace_counted(source, f"{{cLocaleClass{name}}}", table(f"class_{name.lower()}"), 1)
+    source = replace_counted(source, "{cLocaleMapToUpper}", table("map_toupper"), 1)
+    source = replace_counted(source, "{cLocaleMapToLower}", table("map_tolower"), 1)
+    source = replace_counted(
+        source, "set(_NL_CTYPE_MB_CUR_MAX, uint32_t{1});", "set(_NL_CTYPE_MB_CUR_MAX, uint32_t{4});", 1
+    )
+    return replace_counted(source, '{"ANSI_X3.4-1968"}', '{"UTF-8"}', 12)
+
+
+def overlay_locale(source: str) -> str:
+    """Accept any locale name whose codeset is UTF-8 as the C locale under that name.
+
+    Every locale here is the C locale's conventions in UTF-8 (library/text.md), so `C.UTF-8`, and
+    `en_US.UTF-8` as ssh forwards it, select the same data, and setlocale() reports the name it was
+    given. A name with another codeset, or none, still goes to the locale archive, which does not
+    exist, so it fails and a legacy code page can never be selected.
+
+    Upstream's C branch also names each category before copying the C locale's over it, which
+    loses the name; the copy comes first here.
+    """
+    helper = """
+// Whether `name` selects the C locale: C or POSIX, or language[_territory].codeset[@modifier]
+// with the UTF-8 codeset, however it is spelled.
+bool utf8LocaleName(frg::string_view name) {
+	if (name == "C" || name == "POSIX")
+		return true;
+	auto codeset = std::get<2>(parseLocaleName(name));
+	return codeset && normalizeCodeset(*codeset) == "utf8";
+}
+"""
+    source = replace_counted(
+        source, "\n} // namespace\n\nnamespace mlibc {", helper + "\n} // namespace\n\nnamespace mlibc {", 1
+    )
+    signature = "bool applyCategory(int category, frg::string_view name, localeinfo *info) {"
+    source = replace_counted(
+        source,
+        signature + '\n\tif (name == "C" || name == "POSIX") {',
+        signature + "\n\tif (utf8LocaleName(name)) {",
+        1,
+    )
+    pattern = re.compile(
+        r"(\t+)info->(\w+)\.localeName = frg::string\{name, getAllocator\(\)\};\n\t+info->\2 = cLocale\.\2;"
+    )
+    source, replaced = pattern.subn(
+        lambda m: (
+            f"{m[1]}info->{m[2]} = cLocale.{m[2]};\n"
+            f"{m[1]}info->{m[2]}.localeName = frg::string{{name, getAllocator()}};"
+        ),
+        source,
+    )
+    if replaced != 12:
+        raise RuntimeError(f"mlibc overlay expected 12 C categories and found {replaced}")
+    return replace_counted(
+        source,
+        'if (cat_name == "POSIX" || cat_name == "C") {\n\t\t\tinfo->resetCategory(mlibc_cat);',
+        "if (utf8LocaleName(cat_name)) {\n\t\t\tapplyCategory(mlibc_cat, cat_name, info);",
+        1,
+    )
+
+
+def overlay_wchar(source: str) -> str:
+    """wcwidth() from the generated tables, so the C library, the Terminal and every program
+    count columns from one Unicode version. -1 exactly where iswprint() is false."""
+    source = replace_counted(source, "#include <wchar.h>", '#include <wchar.h>\n#include "mlibc-unicode.h"', 1)
+    return replace_function(
+        source,
+        "int wcwidth(wchar_t ucs)",
+        """int wcwidth(wchar_t ucs) {
+\tauto point = static_cast<uint32_t>(ucs);
+\tsize_t low = 0;
+\tsize_t high = sizeof(mlibc::unicode::widths) / sizeof(mlibc::unicode::widths[0]);
+\twhile (low < high) {
+\t\tauto middle = low + (high - low) / 2;
+\t\tconst auto &range = mlibc::unicode::widths[middle];
+\t\tif (point < range.first)
+\t\t\thigh = middle;
+\t\telse if (point > range.last)
+\t\t\tlow = middle + 1;
+\t\telse
+\t\t\treturn range.columns;
+\t}
+\treturn point < 0x110000 ? 1 : -1;
+}""",
+    )
+
+
 def overlay_mimalloc_prim(source: str) -> str:
     declaration = """static inline mi_threadid_t _mi_prim_thread_id(void) mi_attr_noexcept {
   const mi_threadid_t tid = __mi_prim_thread_id();
@@ -294,6 +421,9 @@ def main() -> None:
             "mimalloc-alloc",
             "mimalloc-alloc-aligned",
             "libcxx-tzdb",
+            "locale-defaults",
+            "locale",
+            "wchar",
         ],
     )
     parser.add_argument("input", type=Path)
@@ -323,6 +453,12 @@ def main() -> None:
         source = overlay_mimalloc_alloc_aligned(source)
     elif args.kind == "libcxx-tzdb":
         source = overlay_libcxx_tzdb(source)
+    elif args.kind == "locale-defaults":
+        source = overlay_locale_defaults(source)
+    elif args.kind == "locale":
+        source = overlay_locale(source)
+    elif args.kind == "wchar":
+        source = overlay_wchar(source)
     args.output.write_text(source)
 
 

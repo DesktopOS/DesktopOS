@@ -107,6 +107,10 @@ enum class SystemCallError : long {
   // ELOOP: symlink traversal limit reached.
   kTooManyLinks = 40,
 
+  // EILSEQ: text that is not well-formed UTF-8, the system's one encoding, where it must be: a name
+  // being created or renamed to. See library/text.md.
+  kIllegalSequence = 84,
+
   // EOVERFLOW: the result does not fit the buffer the caller gave, and nothing was taken. The
   // count the caller passed now holds the size needed.
   kBufferTooSmall = 75,

@@ -10,6 +10,7 @@
 #include <ctype.h>
 #include <string.h>
 #include <string_view>
+#include <text/utf8.h>
 
 namespace desktop::filesystem::fat {
 namespace {
@@ -202,21 +203,29 @@ uint8_t shortNameChecksum(const uint8_t *name) {
   return sum;
 }
 
-void appendUtf8(std::string &into, uint32_t point) {
-  if (point < 0x80) {
-    into.push_back(static_cast<char>(point));
-  } else if (point < 0x800) {
-    into.push_back(static_cast<char>(0xc0 | (point >> 6)));
-    into.push_back(static_cast<char>(0x80 | (point & 0x3f)));
-  } else if (point < 0x10000) {
-    into.push_back(static_cast<char>(0xe0 | (point >> 12)));
-    into.push_back(static_cast<char>(0x80 | ((point >> 6) & 0x3f)));
-    into.push_back(static_cast<char>(0x80 | (point & 0x3f)));
+// The upper half of code page 437, the OEM code page short names are written in: what Python's
+// cp437 codec decodes each byte from 0x80 to 0xff to. Short names are the one legacy encoding on
+// the volume; this turns them into UTF-8 like every other name. See library/text.md.
+constexpr char16_t kCodePage437[128] = {
+    0x00c7, 0x00fc, 0x00e9, 0x00e2, 0x00e4, 0x00e0, 0x00e5, 0x00e7, 0x00ea, 0x00eb, 0x00e8, 0x00ef,
+    0x00ee, 0x00ec, 0x00c4, 0x00c5, 0x00c9, 0x00e6, 0x00c6, 0x00f4, 0x00f6, 0x00f2, 0x00fb, 0x00f9,
+    0x00ff, 0x00d6, 0x00dc, 0x00a2, 0x00a3, 0x00a5, 0x20a7, 0x0192, 0x00e1, 0x00ed, 0x00f3, 0x00fa,
+    0x00f1, 0x00d1, 0x00aa, 0x00ba, 0x00bf, 0x2310, 0x00ac, 0x00bd, 0x00bc, 0x00a1, 0x00ab, 0x00bb,
+    0x2591, 0x2592, 0x2593, 0x2502, 0x2524, 0x2561, 0x2562, 0x2556, 0x2555, 0x2563, 0x2551, 0x2557,
+    0x255d, 0x255c, 0x255b, 0x2510, 0x2514, 0x2534, 0x252c, 0x251c, 0x2500, 0x253c, 0x255e, 0x255f,
+    0x255a, 0x2554, 0x2569, 0x2566, 0x2560, 0x2550, 0x256c, 0x2567, 0x2568, 0x2564, 0x2565, 0x2559,
+    0x2558, 0x2552, 0x2553, 0x256b, 0x256a, 0x2518, 0x250c, 0x2588, 0x2584, 0x258c, 0x2590, 0x2580,
+    0x03b1, 0x00df, 0x0393, 0x03c0, 0x03a3, 0x03c3, 0x00b5, 0x03c4, 0x03a6, 0x0398, 0x03a9, 0x03b4,
+    0x221e, 0x03c6, 0x03b5, 0x2229, 0x2261, 0x00b1, 0x2265, 0x2264, 0x2320, 0x2321, 0x00f7, 0x2248,
+    0x00b0, 0x2219, 0x00b7, 0x221a, 0x207f, 0x00b2, 0x25a0, 0x00a0,
+};
+
+// Appends one byte of a short name or label, decoded from code page 437.
+void appendOem(std::string &into, uint8_t byte) {
+  if (byte < 0x80) {
+    into.push_back(static_cast<char>(byte));
   } else {
-    into.push_back(static_cast<char>(0xf0 | (point >> 18)));
-    into.push_back(static_cast<char>(0x80 | ((point >> 12) & 0x3f)));
-    into.push_back(static_cast<char>(0x80 | ((point >> 6) & 0x3f)));
-    into.push_back(static_cast<char>(0x80 | (point & 0x3f)));
+    text::append(into, kCodePage437[byte - 0x80]);
   }
 }
 
@@ -228,11 +237,11 @@ std::string toUtf8(const std::u16string &from) {
     uint32_t unit = from[index];
     if ((unit >= 0xd800) && (unit < 0xdc00) && (index + 1 < from.size()) &&
         (from[index + 1] >= 0xdc00) && (from[index + 1] < 0xe000)) {
-      appendUtf8(name, 0x10000 + ((unit - 0xd800) << 10) + (from[++index] - 0xdc00));
+      text::append(name, 0x10000 + ((unit - 0xd800) << 10) + (from[++index] - 0xdc00));
     } else if ((unit >= 0xd800) && (unit < 0xe000)) {
       name.push_back('?');
     } else {
-      appendUtf8(name, unit);
+      text::append(name, unit);
     }
   }
 
@@ -248,12 +257,17 @@ std::string volumeLabel(const uint8_t *from) {
     --length;
   }
 
-  std::string text(reinterpret_cast<const char *>(from), length);
-  return (text == kNoLabel) ? std::string() : text;
+  std::string label;
+  for (size_t index = 0; index < length; ++index) {
+    appendOem(label, from[index]);
+  }
+  return (label == kNoLabel) ? std::string() : label;
 }
 
-// Whether a byte may appear in a short name. The format excludes characters DOS command lines treat
-// specially and those records use structurally.
+// Whether a byte may appear in a short name this writes. The format excludes characters DOS command
+// lines treat specially and those records use structurally. It allows bytes above 0x7f, which are
+// characters of the volume's OEM code page; nothing here writes them, so a name with any character
+// beyond ASCII goes in long records with an ASCII short name beside it.
 bool shortNameCharacter(uint8_t character) {
   if ((character >= 'A') && (character <= 'Z')) {
     return true;
@@ -261,10 +275,6 @@ bool shortNameCharacter(uint8_t character) {
   if ((character >= '0') && (character <= '9')) {
     return true;
   }
-  if (character >= 0x80) {
-    return true;
-  }
-
   constexpr std::string_view kAllowed = "$%'-_@~`!(){}^#&";
   return kAllowed.find(static_cast<char>(character)) != std::string_view::npos;
 }
@@ -437,7 +447,7 @@ std::string shortName(const uint8_t *record) {
         character = static_cast<uint8_t>(character - 'A' + 'a');
       }
 
-      text.push_back(static_cast<char>(character));
+      appendOem(text, character);
     }
 
     return text;

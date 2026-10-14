@@ -214,7 +214,7 @@ private:
   std::vector<Served<DeviceStream, rpc::Stream::Server>> deviceChannels_;
 };
 
-// The one directory. Names are matched with ASCII case folded, as on every other mount.
+// The one directory. Names are matched ignoring case, as on every other mount.
 class DirectoryService : public rpc::Directory::Service {
 public:
   explicit DirectoryService(Volume &volume) : volume_(volume) {}

@@ -1,7 +1,7 @@
 #include "include/core/SkImage.h"
 #include "include/core/SkPixmap.h"
 #include <drawing/skia.h>
-#include <font/utf8.h>
+#include <text/utf8.h>
 #include <unordered_map>
 
 namespace desktop::drawing {
@@ -21,7 +21,7 @@ Text::~Text() = default;
 int32_t Text::measure(std::string_view text) const {
   int32_t width = 0;
   for (size_t offset = 0; offset < text.size();) {
-    if (auto glyph = state_->face.glyph(font::next(text, offset))) {
+    if (auto glyph = state_->face.glyph(desktop::text::next(text, offset))) {
       width += glyph->advance;
     }
   }
@@ -61,7 +61,7 @@ int32_t Text::draw(SkCanvas &canvas, char32_t codepoint, int32_t pen, int32_t ba
 int32_t Text::draw(SkCanvas &canvas, std::string_view text, int32_t pen, int32_t baseline,
                    SkColor color) {
   for (size_t offset = 0; offset < text.size();) {
-    pen = draw(canvas, font::next(text, offset), pen, baseline, color);
+    pen = draw(canvas, desktop::text::next(text, offset), pen, baseline, color);
   }
   return pen;
 }

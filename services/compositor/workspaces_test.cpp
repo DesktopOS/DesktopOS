@@ -418,14 +418,17 @@ int main() {
               again.shown().layout.stack(4) == right);
   }
 
-  // Non-ASCII bytes stay distinct, following the filesystem's matching rather than Unicode folding.
+  // Case beyond ASCII is ignored too, following the filesystem's matching, while a character that
+  // is not a case variant stays distinct.
   {
     Workspaces workspaces;
     workspaces.open(1, "Äpp", 0, {});
     workspaces.open(2, "äpp", 1, {});
+    workspaces.open(3, "Āpp", 2, {});
     workspaces.forget(1);
     workspaces.forget(2);
-    check("non-ASCII case variants remain distinct", workspaces.shown().remembered.size() == 2);
+    workspaces.forget(3);
+    check("non-ASCII case variants share one entry", workspaces.shown().remembered.size() == 2);
   }
 
   // What is remembered is bounded, the stalest going first along with the stack it kept.

@@ -6,7 +6,6 @@
  *   Desktop Font Library
  **********************************************************/
 #include <font/font.h>
-#include <font/utf8.h>
 
 #include <stdio.h>
 #include <string>
@@ -49,40 +48,6 @@ std::vector<uint8_t> read(const char *name) {
 
   fclose(file);
   return bytes;
-}
-
-/// UTF-8 decoding.
-void reading() {
-  using desktop::font::count;
-  using desktop::font::kReplacement;
-  using desktop::font::next;
-
-  size_t offset = 0;
-  std::string_view text = "A\xc3\xa9\xe2\x80\xa6\xf0\x9f\x99\x82";
-  check("ASCII is one byte", next(text, offset) == U'A' && offset == 1);
-  check("two bytes are a Latin-1 letter", next(text, offset) == 0xe9 && offset == 3);
-  check("three bytes are an ellipsis", next(text, offset) == 0x2026 && offset == 6);
-  check("four bytes reach past the basic plane", next(text, offset) == 0x1f642 && offset == 10);
-
-  check("four codepoints were counted", count(text) == 4);
-
-  // A malformed sequence consumes exactly one byte, so what follows it is still read.
-  offset = 0;
-  std::string_view broken = "\xc3Z";
-  check("a truncated sequence is replaced", next(broken, offset) == kReplacement && offset == 1);
-  check("and does not swallow what follows", next(broken, offset) == U'Z');
-
-  offset = 0;
-  std::string_view overlong = "\xc0\xaf";
-  check("an overlong sequence is replaced", next(overlong, offset) == kReplacement);
-
-  offset = 0;
-  std::string_view surrogate = "\xed\xa0\x80";
-  check("a surrogate is replaced", next(surrogate, offset) == kReplacement);
-
-  offset = 0;
-  std::string_view stray = "\x80";
-  check("a stray continuation is replaced", next(stray, offset) == kReplacement && offset == 1);
 }
 
 /// Opening a face and its metrics.
@@ -212,7 +177,6 @@ void measuring(const std::vector<uint8_t> &sans) {
 } // namespace
 
 int main() {
-  reading();
 
   auto sans = read("NotoSans-Regular.ttf");
   auto mono = read("JetBrainsMonoNerdFontMono-Regular.ttf");

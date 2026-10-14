@@ -712,7 +712,7 @@ name or a name of its own choosing. Dialogs float over their parents and are not
 nor are windows that asked to float (see [Floating windows](#floating-windows)), and the
 panel and overlays are placed as before.
 
-Application names and paths use the filesystem's [ASCII case-insensitive matching](../user-include/filesystem/name.h)
+Application names and paths use the filesystem's [case-insensitive matching](../user-include/filesystem/name.h)
 for placement memory, float choices and other windows already open. Non-ASCII bytes compare
 unchanged. Spelling is preserved in the saved file; case variants share one entry. When loading
 a file with case variants, the last entry supplies the placement or float choice, and the next
