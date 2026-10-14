@@ -1,0 +1,406 @@
+/**********************************************************
+ *   Desktop Operating System
+ *   Copyright (C) Andrew Harper
+ *
+ *   Clocks, calendars and time zones
+ *   Desktop Base Library
+ **********************************************************/
+#include "zone.h"
+
+#include <errno.h>
+#include <fcntl.h>
+#include <limits.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+#include <unistd.h>
+#include <wchar.h>
+
+#include <frg/mutex.hpp>
+#include <mlibc/all-sysdeps.hpp>
+#include <mlibc/locale.hpp>
+#include <mlibc/lock.hpp>
+#include <mlibc/time.hpp>
+
+// mlibc's time functions, in place of its options/ansi/generic/time.cpp: the clocks and the
+// calendar as mlibc has them, and local time from zone.h's rules, chosen as services/time.md
+// describes. A TZ that is set wins; otherwise local time is UTC.
+
+// What tzset() reports. Before it runs, UTC.
+int daylight;
+long timezone;
+char *tzname[2] = {const_cast<char *>("UTC"), const_cast<char *>("UTC")};
+
+namespace zone = desktop::base::zone;
+
+namespace {
+
+// The installed zones, as the build puts them: ports/tz.
+constexpr char kZoneDirectory[] = "/Desktop/Data/Zoneinfo";
+
+// No zone's file is near this; anything larger is not one.
+constexpr size_t kFileLimit = 256 * 1024;
+
+// Guards everything below, and the variables above.
+FutexLock zoneLock;
+zone::Rules zoneRules;
+
+// The TZ the rules were chosen for, so they are chosen again only when it changes. A value too long
+// to keep is chosen again every time.
+constexpr size_t kChosenLimit = 256;
+char chosenFor[kChosenLimit];
+bool chosen = false;
+bool chosenUnset = false;
+
+bool loadFile(const char *path) {
+  int descriptor = open(path, O_RDONLY | O_CLOEXEC);
+  if (descriptor < 0) {
+    return false;
+  }
+
+  auto *buffer = static_cast<uint8_t *>(malloc(kFileLimit));
+  size_t size = 0;
+  bool complete = false;
+  while (buffer && size < kFileLimit) {
+    auto count = read(descriptor, buffer + size, kFileLimit - size);
+    if (count < 0 && errno == EINTR) {
+      continue;
+    }
+    if (count <= 0) {
+      complete = count == 0;
+      break;
+    }
+    size += static_cast<size_t>(count);
+  }
+  close(descriptor);
+
+  bool loaded = complete && zoneRules.loadTzif(buffer, size);
+  free(buffer);
+  return loaded;
+}
+
+// A zone's file: an absolute path, or a name such as America/New_York under TZDIR or the system's
+// directory. A name reaching out of the directory with .. is refused.
+bool loadNamed(const char *name) {
+  if (*name == '/') {
+    return loadFile(name);
+  }
+  if (strstr(name, "..")) {
+    return false;
+  }
+
+  const char *directory = getenv("TZDIR");
+  if (!directory || *directory != '/') {
+    directory = kZoneDirectory;
+  }
+  char path[PATH_MAX];
+  auto length = snprintf(path, sizeof(path), "%s/%s", directory, name);
+  return length > 0 && static_cast<size_t>(length) < sizeof(path) && loadFile(path);
+}
+
+// TZ as tzcode reads it: a zone's file if there is one by that name, and otherwise a POSIX TZ
+// string. A leading colon is dropped, and empty or unusable means UTC.
+void choose(const char *tz) {
+  if (tz && *tz == ':') {
+    ++tz;
+  }
+  if (!tz || !*tz || (!loadNamed(tz) && !zoneRules.loadPosix(tz))) {
+    zoneRules.reset();
+  }
+
+  auto standard = zoneRules.standard();
+  auto summer = zoneRules.daylight();
+  tzname[0] = const_cast<char *>(standard.abbreviation);
+  tzname[1] = const_cast<char *>(summer.abbreviation);
+  timezone = -standard.offset;
+  daylight = zoneRules.hasDaylight();
+}
+
+// Chooses the rules again if TZ has changed. Called with the lock held, before every conversion,
+// so a program that changes TZ need not call tzset() itself.
+void refresh() {
+  const char *tz = getenv("TZ");
+  if (chosen && (tz ? (!chosenUnset && !strcmp(tz, chosenFor)) : chosenUnset)) {
+    return;
+  }
+
+  // Loading may fail along the way without the conversion failing.
+  int saved = errno;
+  choose(tz);
+  errno = saved;
+
+  chosenUnset = !tz;
+  chosen = !tz || strlen(tz) < kChosenLimit;
+  if (tz && chosen) {
+    strcpy(chosenFor, tz);
+  }
+}
+
+// Seconds since the epoch of a struct tm's fields as if they were UTC, with any out of their
+// ranges carried into the next, as mktime() and timegm() take them. Every int field fits.
+int64_t secondsOf(const struct tm &fields) {
+  int64_t year = int64_t{fields.tm_year} + 1900 + zone::floorDivide(fields.tm_mon, 12);
+  auto month = static_cast<unsigned>(zone::floorModulo(fields.tm_mon, 12)) + 1;
+  int64_t days = zone::daysFromCivil(year, month, 1) + fields.tm_mday - 1;
+  return days * 86400 + int64_t{fields.tm_hour} * 3600 + int64_t{fields.tm_min} * 60 +
+         fields.tm_sec;
+}
+
+// Fills in a struct tm for `seconds` past the epoch in local time `type`. False if the year does
+// not fit.
+bool breakDown(time_t instant, const zone::Type &type, struct tm &into) {
+  int64_t seconds = 0;
+  if (__builtin_add_overflow(int64_t{instant}, int64_t{type.offset}, &seconds)) {
+    return false;
+  }
+
+  int64_t days = zone::floorDivide(seconds, 86400);
+  int64_t within = seconds - days * 86400;
+  int64_t year = 0;
+  unsigned month = 0;
+  unsigned day = 0;
+  zone::civilFromDays(days, year, month, day);
+  if (year - 1900 > INT_MAX || year - 1900 < INT_MIN) {
+    return false;
+  }
+
+  into.tm_sec = static_cast<int>(within % 60);
+  into.tm_min = static_cast<int>(within / 60 % 60);
+  into.tm_hour = static_cast<int>(within / 3600);
+  into.tm_mday = static_cast<int>(day);
+  into.tm_mon = static_cast<int>(month) - 1;
+  into.tm_year = static_cast<int>(year - 1900);
+  into.tm_wday = static_cast<int>(zone::floorModulo(days + 4, 7));
+  into.tm_yday = static_cast<int>(days - zone::daysFromCivil(year, 1, 1));
+  into.tm_isdst = type.daylight;
+  into.tm_gmtoff = type.offset;
+  into.tm_zone = type.abbreviation;
+  return true;
+}
+} // namespace
+
+// Function taken from musl
+clock_t clock(void) {
+  struct timespec ts;
+
+  if (clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &ts))
+    return -1;
+
+  if (ts.tv_sec > LONG_MAX / 1000000 || ts.tv_nsec / 1000 > LONG_MAX - 1000000 * ts.tv_sec)
+    return -1;
+
+  return ts.tv_sec * 1000000 + ts.tv_nsec / 1000;
+}
+
+double difftime(time_t a, time_t b) { return static_cast<double>(a - b); }
+
+/* There is no other implemented value than TIME_UTC; all other values
+ * are considered erroneous. */
+// Function taken from musl
+int timespec_get(struct timespec *ts, int base) {
+  if (base != TIME_UTC)
+    return 0;
+  int ret = clock_gettime(CLOCK_REALTIME, ts);
+  return ret < 0 ? 0 : base;
+}
+
+char *asctime(const struct tm *ptr) {
+  static char buf[26];
+  return asctime_r(ptr, buf);
+}
+
+char *ctime(const time_t *timer) {
+  struct tm *tm = localtime(timer);
+  if (!tm) {
+    return nullptr;
+  }
+  return asctime(tm);
+}
+
+struct tm *gmtime(const time_t *unix_gmt) {
+  static thread_local struct tm per_thread_tm;
+  return gmtime_r(unix_gmt, &per_thread_tm);
+}
+
+struct tm *localtime(const time_t *unix_gmt) {
+  static thread_local struct tm per_thread_tm;
+  return localtime_r(unix_gmt, &per_thread_tm);
+}
+
+size_t strftime(char *__restrict dest, size_t max_size, const char *__restrict format,
+                const struct tm *__restrict tm) {
+  return mlibc::strftime(dest, max_size, format, tm, mlibc::getActiveLocale());
+}
+
+size_t wcsftime(wchar_t *__restrict dest, size_t max_size, const wchar_t *__restrict format,
+                const struct tm *__restrict tm) {
+  return mlibc::strftime(dest, max_size, format, tm, mlibc::getActiveLocale());
+}
+
+void tzset(void) {
+  frg::unique_lock<FutexLock> guard(zoneLock);
+  refresh();
+}
+
+int nanosleep(const struct timespec *req, struct timespec *rem) {
+  if (req->tv_sec < 0 || req->tv_nsec > 999999999 || req->tv_nsec < 0) {
+    errno = EINVAL;
+    return -1;
+  }
+
+  struct timespec tmp = *req;
+
+  int e = mlibc::sysdep_or_panic<Sleep>(&tmp.tv_sec, &tmp.tv_nsec);
+  if (!e)
+    return 0;
+  else if (e == EINTR && rem)
+    *rem = tmp;
+
+  errno = e;
+  return -1;
+}
+
+int clock_getres(clockid_t clockid, struct timespec *res) {
+  if (int e = mlibc::sysdep_or_enosys<ClockGetres>(clockid, &res->tv_sec, &res->tv_nsec); e) {
+    errno = e;
+    return -1;
+  }
+  return 0;
+}
+
+int clock_gettime(clockid_t clock, struct timespec *time) {
+  if (int e = mlibc::sysdep<ClockGet>(clock, &time->tv_sec, &time->tv_nsec); e) {
+    errno = e;
+    return -1;
+  }
+  return 0;
+}
+
+// Returns an error number rather than setting errno, as POSIX has it.
+int clock_nanosleep(clockid_t clockid, int flags, const struct timespec *req,
+                    struct timespec *rem) {
+  if (clockid != CLOCK_REALTIME && clockid != CLOCK_MONOTONIC) {
+    return EINVAL;
+  }
+
+  struct timespec relative = *req;
+  if (flags & TIMER_ABSTIME) {
+    time_t secs = 0;
+    long nanos = 0;
+    if (int e = mlibc::sysdep<ClockGet>(clockid, &secs, &nanos); e) {
+      return e;
+    }
+    if (secs > req->tv_sec || (secs == req->tv_sec && nanos >= req->tv_nsec)) {
+      return 0;
+    }
+    relative.tv_sec = req->tv_sec - secs;
+    relative.tv_nsec = req->tv_nsec - nanos;
+    if (relative.tv_nsec < 0) {
+      relative.tv_sec -= 1;
+      relative.tv_nsec += 1000000000;
+    }
+    // An absolute sleep reports nothing remaining.
+    rem = nullptr;
+  }
+
+  int saved = errno;
+  int result = nanosleep(&relative, rem) ? errno : 0;
+  errno = saved;
+  return result;
+}
+
+int clock_settime(clockid_t clock, const struct timespec *time) {
+  if (int e = mlibc::sysdep_or_enosys<ClockSet>(clock, time->tv_sec, time->tv_nsec); e) {
+    errno = e;
+    return -1;
+  }
+  return 0;
+}
+
+time_t time(time_t *out) {
+  time_t secs;
+  long nanos;
+  if (int e = mlibc::sysdep<ClockGet>(CLOCK_REALTIME, &secs, &nanos); e) {
+    errno = e;
+    return (time_t)-1;
+  }
+  if (out)
+    *out = secs;
+  return secs;
+}
+
+struct tm *gmtime_r(const time_t *unix_gmt, struct tm *res) {
+  if (!breakDown(*unix_gmt, zone::Type(), *res)) {
+    errno = EOVERFLOW;
+    return nullptr;
+  }
+  return res;
+}
+
+struct tm *localtime_r(const time_t *unix_gmt, struct tm *res) {
+  zone::Type type;
+  {
+    frg::unique_lock<FutexLock> guard(zoneLock);
+    refresh();
+    type = zoneRules.at(*unix_gmt);
+  }
+
+  if (!breakDown(*unix_gmt, type, *res)) {
+    errno = EOVERFLOW;
+    return nullptr;
+  }
+  return res;
+}
+
+time_t mktime(struct tm *tm) {
+  auto local = secondsOf(*tm);
+  int64_t instant = 0;
+  zone::Type type;
+  {
+    frg::unique_lock<FutexLock> guard(zoneLock);
+    refresh();
+    instant = zoneRules.fromLocal(local, tm->tm_isdst);
+    type = zoneRules.at(instant);
+  }
+
+  struct tm normalized;
+  if (!breakDown(instant, type, normalized)) {
+    errno = EOVERFLOW;
+    return (time_t)-1;
+  }
+  *tm = normalized;
+  return instant;
+}
+
+time_t timelocal(struct tm *tm) { return mktime(tm); }
+
+time_t timegm(struct tm *tm) {
+  auto instant = secondsOf(*tm);
+  struct tm normalized;
+  if (!breakDown(instant, zone::Type(), normalized)) {
+    errno = EOVERFLOW;
+    return (time_t)-1;
+  }
+  *tm = normalized;
+  return instant;
+}
+
+// This implementation of asctime_r is taken from sortix
+char *asctime_r(const struct tm *tm, char *buf) {
+  static char weekday_names[7][4] = {"Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"};
+  static char month_names[12][4] = {"Jan", "Feb", "Mar", "Apr", "May", "Jun",
+                                    "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"};
+  sprintf(buf, "%.3s %.3s%3d %.2d:%.2d:%.2d %d\n", weekday_names[tm->tm_wday],
+          month_names[tm->tm_mon], tm->tm_mday, tm->tm_hour, tm->tm_min, tm->tm_sec,
+          tm->tm_year + 1900);
+  return buf;
+}
+
+char *ctime_r(const time_t *clock, char *buf) {
+  struct tm local;
+  if (!localtime_r(clock, &local)) {
+    return nullptr;
+  }
+  return asctime_r(&local, buf);
+}

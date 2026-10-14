@@ -114,8 +114,10 @@ base_port_library = static_library(
     'mlibc/spawn.cpp',
     'mlibc/sysdeps.cpp',
     'mlibc/thread.cpp',
+    'mlibc/time.cpp',
     'mlibc/tls.cpp',
     'mlibc/users.cpp',
+    'mlibc/zone.cpp',
   ) + [base_arch_dir / 'thread_entry.S', base_arch_dir / 'tlsdesc.S'],
   # These use the system call interface, so its generated headers must exist first.
   sources: system_call_generated_headers,
@@ -229,3 +231,14 @@ base_shared_library = custom_target(
     '--eh-frame-hdr',
   ],
 )
+
+# The time zone rules local time is computed from, on the build machine against tzcode reading the
+# same compiled zones; see services/time.md.
+zone_test = executable(
+  'zone-test',
+  files('mlibc/zone.cpp', 'mlibc/zone_test.cpp'),
+  native: true,
+  link_with: tz_reference,
+  cpp_args: ['-std=gnu++23'] + first_party_warning_flags,
+)
+test('time zones', zone_test, args: [tz_zoneinfo_directory], depends: tz_zoneinfo, timeout: 120)

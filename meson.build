@@ -649,6 +649,7 @@ subdir('ports/libjpeg-turbo')
 subdir('ports/openssl')
 subdir('ports/curl')
 subdir('ports/openssh')
+subdir('ports/tz')
 drawing_host_library = static_library(
   'drawing-host',
   files('library/drawing/text.cpp', 'library/drawing/icons.cpp'),
@@ -1748,6 +1749,10 @@ desktop_command += [
   files('external/openssl/apps/openssl.cnf')[0],
 ]
 desktop_inputs += [openssl_trust_store, files('external/openssl/apps/openssl.cnf')[0]]
+
+# The time zone database, a TZif file per zone; see ports/tz/README.md.
+desktop_command += ['--tree', '/Data/Zoneinfo', tz_zoneinfo_directory]
+desktop_inputs += tz_zoneinfo
 
 # Preserve the copyright notices for jq and its bundled libraries, OpenSSL, curl and OpenSSH in the image.
 foreach entry : [

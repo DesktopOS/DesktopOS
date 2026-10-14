@@ -1082,13 +1082,6 @@ mlibc_spawn_overlay = custom_target(
   command: [mlibc_overlay_tool, 'spawn', '@INPUT@', '@OUTPUT@'],
 )
 
-mlibc_time_overlay = custom_target(
-  'mlibc-time-overlay',
-  input: mlibc / 'options' / 'ansi' / 'generic' / 'time.cpp',
-  output: 'mlibc-time.cpp',
-  command: [mlibc_overlay_tool, 'time', '@INPUT@', '@OUTPUT@'],
-)
-
 mlibc_rtld_main_overlay = custom_target(
   'mlibc-rtld-main-overlay',
   input: mlibc / 'options' / 'rtld' / 'generic' / 'main.cpp',
@@ -1144,7 +1137,8 @@ foreach group : ['libc', 'rtld', 'math', 'regex']
     # the file is named for come from libc++abi's cxa_guard.cpp.
     #
     # lookup.cpp is replaced by library/base/mlibc/lookup.cpp, which libbase_port builds: host name
-    # lookups go to the network service's resolver.
+    # lookups go to the network service's resolver. time.cpp is replaced by
+    # library/base/mlibc/time.cpp, for local time from services/time.md's zones.
     if path == 'options/internal/generic/allocator.cpp'
       sources += files(src_root / 'library' / 'base' / 'mlibc' / 'allocator.cpp')
     elif path == 'options/posix/generic/netdb.cpp'
@@ -1159,14 +1153,13 @@ foreach group : ['libc', 'rtld', 'math', 'regex']
       sources += mlibc_grp_overlay
     elif path == 'options/posix/generic/spawn.cpp'
       sources += mlibc_spawn_overlay
-    elif path == 'options/ansi/generic/time.cpp'
-      sources += mlibc_time_overlay
     elif path == 'options/rtld/generic/main.cpp'
       sources += mlibc_rtld_main_overlay
     elif path not in [
       'options/internal/gcc-extra/cxxabi.cpp',
       'options/internal/gcc/guard-abi.cpp',
       'options/posix/generic/lookup.cpp',
+      'options/ansi/generic/time.cpp',
     ]
       sources += files(mlibc / path)
     endif

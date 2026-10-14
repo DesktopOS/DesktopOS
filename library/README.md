@@ -51,6 +51,9 @@ rewritten where this system has no POSIX equivalent underneath
   does nothing, since no other descriptor reaches a child; `open` and `chdir`
   actions, process groups and scheduling attributes fail with `ENOTSUP`. Both
   functions resolve a name as the Loader does, without searching `PATH`.
+- **Time.** The clocks, the calendar and local time are
+  [time.cpp](base/mlibc/time.cpp), with time zones read from the installed
+  database by [zone.cpp](base/mlibc/zone.cpp) (see [time zones](../services/time.md)).
 - **Users and groups.** There is no `/etc`. `getpwuid`, `getpwnam`, `getgrgid` and
   the rest read a database built into the library ([users.cpp](base/mlibc/users.cpp))
   that holds one user, `user`, with user and group ID zero (every process's), home

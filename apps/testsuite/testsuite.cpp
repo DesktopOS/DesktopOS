@@ -23389,6 +23389,7 @@ int usePositionedTransfers();
 int useDeclaredUse(const std::string &root);
 int useDevices();
 int useClock();
+int useTimeZones();
 int useExecutorQueue();
 int useExecutorThreads();
 int useOpenSsl();
@@ -23958,6 +23959,10 @@ int main(int argc, char *argv[], char *[]) {
   }
 
   if (auto result = runTest("useClock", useClock)) {
+    return result;
+  }
+
+  if (auto result = runTest("useTimeZones", useTimeZones)) {
     return result;
   }
 
