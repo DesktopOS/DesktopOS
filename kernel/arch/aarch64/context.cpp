@@ -9,6 +9,7 @@
 #include <arch/exception.h>
 #include <arch/gic.h>
 #include <cstring>
+#include <kernel/exception.h>
 #include <kernel/kernel.h>
 #include <kernel/process.h>
 #include <kernel/processor.h>
@@ -64,6 +65,9 @@ void Thread::prepareKernelStack() {
     frame->spsr = kSpsrUserMode;
     frame->sp = reinterpret_cast<uintptr_t>(userStackTop_);
     frame->x[0] = reinterpret_cast<uintptr_t>(context_);
+
+    // Its state until it first runs; see Thread::userFrame.
+    userFrame_ = frame;
   }
 
   auto resume = reinterpret_cast<uintptr_t *>(frame) - 2;
@@ -71,4 +75,55 @@ void Thread::prepareKernelStack() {
   resume[1] = reinterpret_cast<uintptr_t>(exceptionReturn);
   kernelStackPointer_ = resume;
 }
+
+namespace {
+// The condition flags, the only part of PSTATE a thread may set. The rest of SPSR_EL1 keeps what
+// the thread entered with, which keeps it in EL0t with interrupts unmasked.
+constexpr uint64_t kConditionFlags = 0xf0000000;
+} // namespace
+
+void readGeneralState(const TrapFrame &frame, uintptr_t threadPointer, ThreadGeneralState &state) {
+  state = {};
+  memcpy(state.x, frame.x, sizeof(state.x));
+  state.sp = frame.sp;
+  state.pc = frame.elr;
+  state.pstate = frame.spsr & kConditionFlags;
+  state.threadPointer = threadPointer;
+}
+
+bool writeGeneralState(TrapFrame &frame, const ThreadGeneralState &state) {
+  if (!isUserRange(reinterpret_cast<void *>(state.pc), 1) ||
+      (state.threadPointer && !isUserRange(reinterpret_cast<void *>(state.threadPointer), 1))) {
+    return false;
+  }
+
+  memcpy(frame.x, state.x, sizeof(frame.x));
+  frame.sp = state.sp;
+  frame.elr = state.pc;
+  frame.spsr = (frame.spsr & ~kConditionFlags) | (state.pstate & kConditionFlags);
+  return true;
+}
+
+uintptr_t threadPointerOf(const ThreadGeneralState &state) { return state.threadPointer; }
+
+void readVectorState(const TrapFrame &frame, ThreadVectorState &state) {
+  state = {};
+  static_assert(sizeof(state.q) == sizeof(frame.fpu.q));
+  memcpy(state.q, frame.fpu.q, sizeof(state.q));
+  state.fpsr = frame.fpu.fpsr;
+  state.fpcr = frame.fpu.fpcr;
+}
+
+bool writeVectorState(TrapFrame &frame, const ThreadVectorState &state) {
+  memcpy(frame.fpu.q, state.q, sizeof(frame.fpu.q));
+  frame.fpu.fpsr = state.fpsr;
+  frame.fpu.fpcr = state.fpcr;
+  return true;
+}
+
+// Software step is armed on the way back to EL0 for a thread with the flag set; see
+// exceptionReturn in vectors.S.
+bool readSingleStep(const TrapFrame &, const Thread &thread) { return thread.singleStep(); }
+
+void writeSingleStep(TrapFrame &, Thread &thread, bool step) { thread.setSingleStep(step); }
 } // namespace desktop::kernel

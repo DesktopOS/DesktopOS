@@ -123,7 +123,7 @@ public:
   constexpr explicit HandleRights(uint64_t value) : value_(value) {}
 
   // Explicit in both directions. An implicit conversion would let hasRights(pagesetRights,
-  // ProcessRights::kCreateThread) compile through two conversions, which the typed enumerations
+  // ProcessRights::kControl) compile through two conversions, which the typed enumerations
   // exist to prevent.
   template <RightsSet T>
   constexpr explicit HandleRights(T value) : value_(static_cast<uint64_t>(value)) {}
@@ -197,7 +197,9 @@ enum class ObjectType : uint32_t {
   kInterrupt,
   kPager,
   kPressure,
-  kEvent
+  kEvent,
+  kException,
+  kSuspend
 };
 
 // The object type for a handle kind, so a receiver can check what it was told against what it
@@ -462,12 +464,19 @@ template <> struct ObjectTypeOf<InterruptTag> {
 struct ProcessTag;
 using ProcessHandle = TypedHandle<ProcessTag>;
 
-// Without kCreateThread, a process handle only names the process. It is the strongest process
-// right: a thread in a process can reach everything the process has, so creating one is equivalent
-// to acting as the process.
+// Without kControl, a process handle only names the process. It is the strongest process right:
+// creating a thread in the process, writing its memory or its threads' registers, receiving its
+// exceptions in-process or as a debugger, and resuming them. Each lets the holder run code as the
+// process, so one right covers them all.
+//
+// kInspect is reading without changing: another process's memory, its threads and their registers,
+// and suspending them, which is what a crash reporter or a profiler needs. Memory holds everything
+// the process knows, so this is nearly as much to trust a holder with, but it cannot make the
+// process do anything. It also creates a supervisor exception channel. See
+// kernel/exceptions.md.
 //
 // kTerminate is separate because it is the opposite power: stopping code rather than adding it.
-// Waiting for a process to exit needs neither.
+// Waiting for a process to exit needs none of these.
 //
 // kCharge lets pagesetCharge make the process pay for a pageset: a service passes the memory it
 // holds for a client to that client this way. It reads nothing and runs nothing, but a process that
@@ -478,11 +487,12 @@ enum class ProcessRights : uint64_t {
   kDuplicate = static_cast<uint64_t>(CommonRights::kDuplicate),
   kTransfer = static_cast<uint64_t>(CommonRights::kTransfer),
   kObserve = static_cast<uint64_t>(CommonRights::kObserve),
-  kCreateThread = 1ull << 3,
+  kControl = 1ull << 3,
   kTerminate = 1ull << 4,
   kCharge = 1ull << 5,
+  kInspect = 1ull << 6,
 
-  kAll = kDuplicate | kTransfer | kObserve | kCreateThread | kTerminate | kCharge
+  kAll = kDuplicate | kTransfer | kObserve | kControl | kTerminate | kCharge | kInspect
 };
 
 template <> inline constexpr bool kIsRights<ProcessRights> = true;
@@ -502,6 +512,11 @@ using ThreadHandle = TypedHandle<ThreadTag>;
 // Naming a thread and starting it are separate, so a caller can prepare a thread and hand out a
 // handle that cannot start it. kSetPriority moves the thread within its process's level and below,
 // never above it; see threadSetPriority.
+//
+// kSuspend stops the thread (threadSuspend), kReadState reads a stopped thread's registers and
+// kWriteState replaces them. A handle from processThread or exceptionThread carries the write right
+// only for a holder with ProcessRights::kControl, since changing registers is running code as the
+// process. See kernel/exceptions.md.
 enum class ThreadRights : uint64_t {
   kNone = 0,
   kDuplicate = static_cast<uint64_t>(CommonRights::kDuplicate),
@@ -509,8 +524,12 @@ enum class ThreadRights : uint64_t {
   kObserve = static_cast<uint64_t>(CommonRights::kObserve),
   kStart = 1ull << 3,
   kSetPriority = 1ull << 4,
+  kSuspend = 1ull << 5,
+  kReadState = 1ull << 6,
+  kWriteState = 1ull << 7,
 
-  kAll = kDuplicate | kTransfer | kObserve | kStart | kSetPriority
+  kAll = kDuplicate | kTransfer | kObserve | kStart | kSetPriority | kSuspend | kReadState |
+      kWriteState
 };
 
 template <> inline constexpr bool kIsRights<ThreadRights> = true;
@@ -597,6 +616,52 @@ template <> struct RightsOf<EventTag> {
 };
 template <> struct ObjectTypeOf<EventTag> {
   static constexpr ObjectType kValue = ObjectType::kEvent;
+};
+
+struct ExceptionTag;
+using ExceptionHandle = TypedHandle<ExceptionTag>;
+
+// An exception a handler holds; see exception.h. There is no kDuplicate, so one handle decides each
+// exception, and closing it passes the exception on. kResume lets exceptionResolve resume the
+// thread; it comes only from a channel made through a handle with ProcessRights::kControl, and a
+// holder forwarding an exception for inspection drops it with handleReplace.
+enum class ExceptionRights : uint64_t {
+  kNone = 0,
+  kTransfer = static_cast<uint64_t>(CommonRights::kTransfer),
+  kObserve = static_cast<uint64_t>(CommonRights::kObserve),
+  kResume = 1ull << 3,
+
+  kAll = kTransfer | kObserve | kResume
+};
+
+template <> inline constexpr bool kIsRights<ExceptionRights> = true;
+template <> struct RightsOf<ExceptionTag> {
+  using Type = ExceptionRights;
+};
+template <> struct ObjectTypeOf<ExceptionTag> {
+  static constexpr ObjectType kValue = ObjectType::kException;
+};
+
+struct SuspendTag;
+using SuspendHandle = TypedHandle<SuspendTag>;
+
+// A suspension: its thread or process stays stopped while any handle to it is open, and closing
+// the last is the only operation. See threadSuspend.
+enum class SuspendRights : uint64_t {
+  kNone = 0,
+  kDuplicate = static_cast<uint64_t>(CommonRights::kDuplicate),
+  kTransfer = static_cast<uint64_t>(CommonRights::kTransfer),
+  kObserve = static_cast<uint64_t>(CommonRights::kObserve),
+
+  kAll = kDuplicate | kTransfer | kObserve
+};
+
+template <> inline constexpr bool kIsRights<SuspendRights> = true;
+template <> struct RightsOf<SuspendTag> {
+  using Type = SuspendRights;
+};
+template <> struct ObjectTypeOf<SuspendTag> {
+  static constexpr ObjectType kValue = ObjectType::kSuspend;
 };
 
 struct VmarTag;

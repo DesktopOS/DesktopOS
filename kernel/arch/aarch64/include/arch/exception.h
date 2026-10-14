@@ -61,6 +61,8 @@ constexpr uint64_t kEsrStackPointerAlignment = 0b100110;
 constexpr uint64_t kEsrFloatingPoint = 0b101100;
 constexpr uint64_t kEsrBreakpointLower = 0b110000;
 constexpr uint64_t kEsrBreakpointCurrent = 0b110001;
+constexpr uint64_t kEsrSoftwareStepLower = 0b110010;
+constexpr uint64_t kEsrWatchpointLower = 0b110100;
 constexpr uint64_t kEsrBrk = 0b111100;
 
 // The write-not-read bit of a data abort's syndrome: whether the faulting access was a store.

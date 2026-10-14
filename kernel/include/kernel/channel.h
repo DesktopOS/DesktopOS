@@ -191,6 +191,15 @@ public:
   ReceiveResult receive(ChannelMessage &message, size_t maxSize, size_t maxHandles, size_t &size,
                         size_t &handles);
 
+  // Queues a message the kernel wrote, with handles it built, for the far end. Exception channels
+  // are written this way (see kernel/exceptions.md). Not bound by the queue's limits: each thread
+  // has at most one exception outstanding, so the threads of the faulting process bound the queue.
+  // False if the far end is gone, in which case the message is dropped with its handles.
+  bool post(ChannelMessage &&message);
+
+  // Whether the far end still exists.
+  bool peerOpen();
+
   // Puts a message back at the head for the next reader, when the caller could not deliver it.
   // Unlike a port, the queue is not a ring, so this cannot fail and needs nothing reserved: the
   // message counted against the limit a moment ago, and the limit may be exceeded by messages in

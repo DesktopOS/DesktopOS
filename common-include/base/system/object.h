@@ -53,7 +53,12 @@ inline constexpr uint32_t kSignalPressure =
 // A pager uses it to learn that nothing can reach a file's pages any more. See pager.h.
 inline constexpr uint32_t kSignalUnused = 1u << 6;
 
-// Bits 7 to 15 are reserved for the kernel.
+// A thread runs no ring-three instructions until something lets it: it is suspended (see
+// threadSuspend) or held in an exception. Set once it has stopped, which may be after the call
+// suspending it returns, and cleared when it may run again.
+inline constexpr uint32_t kSignalSuspended = 1u << 7;
+
+// Bits 8 to 15 are reserved for the kernel.
 
 // The bits programs set and clear on an event pair's ends (see event.h). What each means is agreed
 // between the two holders; userSignal names them.

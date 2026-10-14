@@ -112,6 +112,11 @@
     test byte ptr [rsp+TrCs], 3
     jz 1f
     swapgs
+
+    # Record where the thread's ring-three state is while it is in the kernel, for the thread state
+    # calls. There is a thread whenever ring three was running.
+    mov rax, qword ptr gs:PcbCurrentThread
+    mov qword ptr [rax+ThUserFrame], rsp
 1:
     mov rdi, rsp
     cld
@@ -131,15 +136,27 @@
     # reaching this, and the exceptions arrive through interrupt gates. terminateCurrentThread ends
     # in a halt waiting for the scheduler, so it has to be entered with interrupts on. It does not
     # return, so nothing below it runs.
+    #
+    # A thread suspended or held stops here too, for the same reason, and checks both again once it
+    # may go on: it may have been asked to terminate while it waited. See kernel/exceptions.md.
     test byte ptr [rsp+TrCs], 3
     jz 2f
+3:
     mov rax, qword ptr gs:PcbCurrentThread
     test rax, rax
     jz 2f
     cmp byte ptr [rax+ThTerminate], 0
-    je 2f
+    je 4f
     sti
     call _ZN7desktop6kernel22terminateCurrentThreadEv
+4:
+    cmp byte ptr [rax+ThStop], 0
+    je 2f
+    sti
+    mov rdi, rsp
+    call _ZN7desktop6kernel6Thread12stopAtReturnEPNS0_9TrapFrameE
+    cli
+    jmp 3b
 2:
     restore_registers
 
@@ -293,6 +310,10 @@ start_function _ZN7desktop6kernel15systemCallEntryEv
     # to address the frame.
     save_registers
 
+    # Where the thread's ring-three state is while it is in the kernel, as start_exception records.
+    mov rax, qword ptr gs:PcbCurrentThread
+    mov qword ptr [rax+ThUserFrame], rsp
+
     # The five words a gate would have pushed. The selectors are constants because there is no other
     # ring three a syscall can arrive from, and they are the two the processor will put back.
     mov rax, qword ptr gs:PcbUserStack
@@ -309,14 +330,29 @@ start_function _ZN7desktop6kernel15systemCallEntryEv
     cli
 
     # A thread that has been asked to terminate dies here, as it does on every other way out of the
-    # kernel. There is no ring or null thread to test for: this path is only ever reached from ring
-    # three by a thread that is running.
+    # kernel, and a suspended one stops, as in end_exception. There is no ring or null thread to
+    # test for: this path is only ever reached from ring three by a thread that is running.
+3:
     mov rax, qword ptr gs:PcbCurrentThread
     cmp byte ptr [rax+ThTerminate], 0
-    je 1f
+    je 4f
     sti
     call _ZN7desktop6kernel22terminateCurrentThreadEv
+4:
+    cmp byte ptr [rax+ThStop], 0
+    je 1f
+    sti
+    mov rdi, rsp
+    call _ZN7desktop6kernel6Thread12stopAtReturnEPNS0_9TrapFrameE
+    cli
+    jmp 3b
 1:
+    # A frame replaced while the thread was in the kernel (threadContinue, or a debugger writing
+    # its registers) leaves through iretq, which restores every register: sysretq would replace rcx
+    # and r11, and load rflags from r11.
+    cmp byte ptr [rax+ThFullReturn], 0
+    jne 5f
+
     # sysretq faults in ring zero, with the user stack already loaded, if the address it is given is
     # not canonical. A frame that fails the test leaves through iretq instead, which reports the
     # fault to the thread that caused it. The test comes before the registers are reloaded so that
@@ -338,6 +374,8 @@ start_function _ZN7desktop6kernel15systemCallEntryEv
     swapgs
     sysretq
 
+5:
+    mov byte ptr [rax+ThFullReturn], 0
 2:
     restore_registers
     swapgs

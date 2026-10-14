@@ -187,6 +187,21 @@ struct ProcessListEntry {
   uint8_t nameLength;
   char name[kMaxProcessNameLength];
 };
+
+// A labelled reservation, as processRegions lists them: what the kernel's fault reports name an
+// address by. The Loader labels each loaded object with its name and load bias, and the base
+// library its stacks and heap; see library/loader.md.
+struct RegionEntry {
+  uint64_t start;
+  uint64_t size;
+  // The address the label's own offsets are relative to: an object's load bias.
+  uint64_t base;
+  char label[64];
+};
+
+// Most entries per processRegions call. Staged on the kernel stack under the address space's lock,
+// as processList is.
+inline constexpr size_t kMaxRegionBatch = 16;
 } // namespace desktop
 
 namespace desktop::base {
@@ -283,6 +298,36 @@ SystemCall SystemCallError processList(uint64_t after, desktop::ProcessListEntry
 // Unprivileged, like processList: thread IDs cannot be turned into handles either.
 SystemCall SystemCallError threadList(uint64_t process, uint64_t after,
                                       desktop::ThreadListEntry *entries, size_t *count);
+
+// Suspends every thread of a process, including threads it creates while the suspension is open;
+// see threadSuspend. Needs kInspect.
+SystemCall SystemCallError processSuspend(ProcessHandle process, SuspendHandle *suspension);
+
+// A handle to the process's thread with ID `threadId` (from threadList), with `rights`. Needs
+// kInspect; rights beyond kObserve, kSuspend and kReadState need kControl as well, and kDuplicate
+// and kTransfer are given as asked. kNotFound for an ID that is no live thread of the process.
+SystemCall SystemCallError processThread(ProcessHandle process, uint64_t threadId,
+                                         ThreadRights rights, ThreadHandle *thread);
+
+// Copies up to `size` bytes from `address` in another process (or this one) and sets `size` to how
+// many were copied, stopping at the first page that cannot be read: one no mapping allows to be
+// read, or one its pager has not supplied, which is not asked for, so a crash reporter cannot wait
+// on a pager that is stopped or gone. kFault if nothing could be read. Needs kInspect.
+SystemCall SystemCallError processReadMemory(ProcessHandle process, uintptr_t address, void *buffer,
+                                             size_t *size);
+
+// Writes into another process's memory, as processReadMemory reads, for a debugger's breakpoints:
+// pages the process may write, and pages of copy-on-write mappings it may not, which it is given a
+// private copy of, as its own first write would. A shared pageset mapping it may not write is
+// refused. Code written this way is made visible to instruction fetch. Needs kControl.
+SystemCall SystemCallError processWriteMemory(ProcessHandle process, uintptr_t address,
+                                              const void *buffer, size_t *size);
+
+// Lists a process's labelled reservations in address order, starting with the first that ends
+// above `after`: a crash reporter's module list. `count` is in and out, at most kMaxRegionBatch;
+// fewer entries than the capacity marks the end. Needs kInspect.
+SystemCall SystemCallError processRegions(ProcessHandle process, uintptr_t after,
+                                          desktop::RegionEntry *entries, size_t *count);
 } // namespace desktop::base
 
 // Generated wrappers require the types declared above.

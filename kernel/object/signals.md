@@ -17,13 +17,15 @@ agreement. The implementation is [object.h](../include/kernel/object.h),
 | Channel end | `kSignalReady` while messages are queued at it; `kSignalWritable` while the far queue has room; `kSignalPeerClosed` once the far end is destroyed | messages queued | none; see [calls](#calls) |
 | Port | `kSignalReady` while packets are unclaimed | unclaimed packets | counting |
 | Interrupt | `kSignalReady` while arrivals are unacknowledged | arrivals | counting |
-| Process, thread | `kSignalReady` once ended | 0 | signalled |
+| Process | `kSignalReady` once ended | 0 | signalled |
+| Thread | `kSignalReady` once ended; `kSignalSuspended` while it is stopped for a suspension or an exception (see [exceptions](../exceptions.md)) | 0 | signalled |
+| Exception | `kSignalReady` once decided | 0 | signalled; the faulting thread waits on it |
 | Timer | `kSignalReady` once its deadline passes, until `timerSet` arms it again | 0 | signalled |
 | Event end | the user bits (`kSignalUser`); `kSignalPeerClosed` | 0 | none |
 | Pressure | one of `kSignalPressureNormal`, `Warning`, `Critical`: the current level | 0 | none |
 | Pager-backed pageset | `kSignalUnused` while nothing but its pager holds it; see [holds](#pageset-holds) | 0 | none |
 | Semaphore, pager request, seeded event | `kSignalReady` | — | counting or signalled; no handle names them |
-| Address space, VMAR, other pagesets, pager, system | none, so `objectWaitAsync` refuses them | — | none |
+| Address space, VMAR, other pagesets, pager, system, suspension | none, so `objectWaitAsync` refuses them | — | none |
 
 The set an object can raise is fixed at construction (`Object::supportedSignals`).
 `objectWaitAsync` refuses a mask with none of them, and ignores other bits, so one

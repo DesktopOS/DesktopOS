@@ -3752,7 +3752,7 @@ static int useHandleRights() {
   //
   // The rights are PagesetRights because the handle is a PagesetHandle, and the typed
   // handleDuplicate rejects other kinds' rights at compile time:
-  // desktop::ProcessRights::kCreateThread here would not compile, which is why each kind has its
+  // desktop::ProcessRights::kControl here would not compile, which is why each kind has its
   // own enumeration.
   desktop::PagesetHandle weak;
   constexpr auto kReadOnlyRights = desktop::PagesetRights::kDuplicate |
@@ -21002,7 +21002,7 @@ static int createChildProcess() {
                                       reinterpret_cast<void *>(0x20000), nullptr, &rejected);
   debugf("Creating a thread outside user space: %ld.\n", static_cast<long>(error));
 
-  // A process handle without kCreateThread names the process but gives no way into it, and a thread
+  // A process handle without kControl names the process but gives no way into it, and a thread
   // handle without kStart names a thread its holder cannot run. The second lets a program prepare a
   // thread and hand out a handle that cannot start it.
   //
@@ -21173,7 +21173,7 @@ static int terminateChildProcess() {
   // A handle that names the process but cannot stop it. Ending a process and adding a thread to it
   // are separate rights. kAccessDenied is 13.
   desktop::ProcessHandle inert;
-  if (desktop::base::handleDuplicate(process, desktop::ProcessRights::kCreateThread, &inert) ==
+  if (desktop::base::handleDuplicate(process, desktop::ProcessRights::kControl, &inert) ==
       desktop::SystemCallError::kSuccess) {
     debugf("Terminating through a handle that may not: %ld.\n",
            static_cast<long>(desktop::base::processTerminate(inert, 1)));

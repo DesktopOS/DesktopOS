@@ -119,6 +119,15 @@ exceptionEntry:
     ldr x1, [x1, #PcbCurrentThread]
     msr sp_el0, x1
 
+    // Record where a thread entering from EL0 left its state, for the thread state calls. There is
+    // a thread whenever EL0 was running.
+    ldr x2, [sp, #TrSpsr]
+    tst x2, #0xf
+    b.ne 1f
+    mov x2, sp
+    str x2, [x1, #ThUserFrame]
+1:
+
     // The interrupt protection level travels with the frame, since a context switch happens inside
     // an interrupt and returns on a different thread's stack.
     mrs x1, s3_0_c4_c6_0
@@ -161,15 +170,41 @@ exceptionReturn:
     // reloaded from the frame below, so nothing needs preserving across the call.
     // terminateCurrentThread does not return and ends waiting for the scheduler, which is why
     // interrupts are unmasked first.
+    //
+    // A thread suspended or held stops here too, for the same reason, and then starts this path
+    // again: it may have been asked to terminate while it waited. See kernel/exceptions.md.
     ldr x1, [sp, #TrSpsr]
     tst x1, #0xf
     b.ne 1f
     mrs x0, sp_el0
     cbz x0, 1f
     ldrb w1, [x0, #ThTerminate]
-    cbz w1, 1f
+    cbz w1, 3f
     msr daifclr, #2
     bl _ZN7desktop6kernel22terminateCurrentThreadEv
+3:
+    ldrb w1, [x0, #ThStop]
+    cbz w1, 4f
+    msr daifclr, #2
+    mov x0, sp
+    bl _ZN7desktop6kernel6Thread12stopAtReturnEPNS0_9TrapFrameE
+    b exceptionReturn
+4:
+    // Software step. MDSCR_EL1.SS arms it for whatever EL0 runs next, so it follows the thread
+    // being returned to, and SPSR_EL1.SS lets that thread run one instruction before the step
+    // exception. MDSCR_EL1 is written only when it changes.
+    ldrb w1, [x0, #ThSingleStep]
+    mrs x2, mdscr_el1
+    and x3, x2, #1
+    cmp x3, x1
+    b.eq 5f
+    bfi x2, x1, #0, #1
+    msr mdscr_el1, x2
+5:
+    cbz w1, 1f
+    ldr x2, [sp, #TrSpsr]
+    orr x2, x2, #(1 << 21)
+    str x2, [sp, #TrSpsr]
 1:
 
     ldr x1, [sp, #TrElr]

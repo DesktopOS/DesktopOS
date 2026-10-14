@@ -44,6 +44,9 @@ void desktop::kernel::asmoffsets() {
   OFFSET(ThKernelStackPointer, desktop::kernel::Thread, kernelStackPointer_);
   OFFSET(ThReturnCode, desktop::kernel::Thread, returnCode_);
   OFFSET(ThTerminate, desktop::kernel::Thread, terminate_);
+  OFFSET(ThStop, desktop::kernel::Thread, stop_);
+  OFFSET(ThUserFrame, desktop::kernel::Thread, userFrame_);
+  OFFSET(ThSingleStep, desktop::kernel::Thread, singleStep_);
 
   // TrapFrame
   SIZE(SizeofTr, desktop::kernel::TrapFrame);

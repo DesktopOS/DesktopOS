@@ -378,12 +378,12 @@ size_t queuedThreadCount() {
 
 Thread::Thread(uint64_t id, Process *process, ThreadFunction address, void *context,
                void *entryPoint, void *stackTop)
-    : Object(Wait::kSignalled, kSignalReady, 0, 0, id), context_(context), entryPoint_(entryPoint),
-      function_(address), parking_(Semaphore::create(0, INT_MAX)), kernelStackBase_(nullptr),
-      kernelStackPointer_(nullptr), priority_(Priority::kNormal), process_(process),
-      threadPointer_(nullptr), timer_(Timer::create()), userStackTop_(stackTop),
-      state_(State::kCreating), terminate_(false), slice_(kNormalSlice),
-      latency_(Latency::kNormal) {
+    : Object(Wait::kSignalled, kSignalReady | kSignalSuspended, 0, 0, id), context_(context),
+      entryPoint_(entryPoint), function_(address), parking_(Semaphore::create(0, INT_MAX)),
+      kernelStackBase_(nullptr), kernelStackPointer_(nullptr), priority_(Priority::kNormal),
+      process_(process), threadPointer_(nullptr), timer_(Timer::create()), userStackTop_(stackTop),
+      state_(State::kCreating), terminate_(false), resume_(Semaphore::create(0, INT_MAX)),
+      slice_(kNormalSlice), latency_(Latency::kNormal) {
   kernelStackBase_ =
       reinterpret_cast<uintptr_t *>(reserveMapping(size_t{kMKernelStackPages + 1} * kPageSize));
 
@@ -950,6 +950,15 @@ void Thread::start() {
   if (!state_.compare_exchange_strong(expected, State::kReady)) {
     throw InvalidOperationException();
   }
+
+  // From here its state is what it reaches ring three with, not prepareKernelStack's frame. A
+  // suspension of it or its process, including one made before this, stops it at its first return
+  // to ring three; see kernel/exceptions.md.
+  {
+    Spinlock::Region lock(lock_);
+    started_ = true;
+  }
+  updateStop();
 
   reference();
   addToRunQueue();

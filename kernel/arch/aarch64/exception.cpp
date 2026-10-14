@@ -51,6 +51,10 @@ const char *describeExceptionClass(uint64_t esr) {
     return "Breakpoint";
   case kEsrBrk:
     return "Debug breakpoint instruction";
+  case kEsrSoftwareStepLower:
+    return "Software step";
+  case kEsrWatchpointLower:
+    return "Watchpoint";
   default:
     return "Unrecognised exception class";
   }
@@ -86,6 +90,9 @@ constexpr uint64_t kFaultAccessFlag = 0b0010;
 constexpr uint64_t kFaultPermission = 0b0011;
 
 constexpr uint64_t faultType(uint64_t esr) { return (esr & 0x3f) >> 2; }
+
+// The whole six-bit status of an alignment fault, which is not one of the table fault types.
+constexpr uint64_t kFaultAlignment = 0b100001;
 
 const char *describeFaultStatus(uint64_t esr, unsigned &level) {
   auto status = esr & 0x3f;
@@ -140,13 +147,51 @@ void reportException(uint64_t vector, const TrapFrame *frame) {
   }
 }
 
-// A fault in user mode is the process's problem: report it and end the process rather than the
-// system. In the kernel the same fault is a kernel bug, so it panics.
+// What an exception class other than an abort or a system call is to the thread's handlers. The
+// classes EL0 can raise that are not named are instructions it may not run, such as a trapped
+// system register access.
+ExceptionType exceptionTypeOf(uint64_t esr) {
+  switch (exceptionClass(esr)) {
+  case kEsrBrk:
+  case kEsrBreakpointLower:
+  case kEsrWatchpointLower:
+    return ExceptionType::kBreakpoint;
+  case kEsrSoftwareStepLower:
+    return ExceptionType::kSingleStep;
+  case kEsrFloatingPoint:
+    return ExceptionType::kArithmetic;
+  case kEsrProgramCounterAlignment:
+  case kEsrStackPointerAlignment:
+    return ExceptionType::kAlignment;
+  default:
+    return ExceptionType::kUndefinedInstruction;
+  }
+}
+
+// A fault in user mode is the process's problem: it is offered to the process's exception handlers
+// (see kernel/exceptions.md), and if none resumes the thread, reported and the process ended rather
+// than the system. In the kernel the same fault is a kernel bug, so it panics.
 //
 // The whole process ends, not just the faulting thread, for the reason given in
 // kernel/arch/x86_64/exception.cpp: what the fault leaves inconsistent is shared.
-void terminateOrPanic(const char *what, TrapFrame *frame) {
+void terminateOrPanic(const char *what, uint64_t vector, TrapFrame *frame) {
   if (fromUserMode(frame)) {
+    ExceptionReport report{};
+    report.type = exceptionTypeOf(frame->errorCode);
+    report.pc = frame->elr;
+    report.syndrome = frame->errorCode;
+
+    // FAR_EL1 holds the misaligned program counter for that fault, and is unknown for the others.
+    if (exceptionClass(frame->errorCode) == kEsrProgramCounterAlignment) {
+      report.address = frame->faultAddress;
+    }
+
+    if (currentThread()->raiseException(report)) {
+      return;
+    }
+
+    reportException(vector, frame);
+
     // Named like a page fault's pc, for the same reason; see pageFaultHandler.
     char where[kVmarLabelLength + 32];
     currentProcess()->addressSpace().describe(frame->elr, where, sizeof(where));
@@ -160,6 +205,7 @@ void terminateOrPanic(const char *what, TrapFrame *frame) {
     terminateCurrentThread();
   }
 
+  reportException(vector, frame);
   panic(what, frame);
 }
 
@@ -198,6 +244,9 @@ void pageFaultHandler(TrapFrame *frame) {
   auto fetch = instructionAbort(esr);
   auto write = !fetch && (esr & kAbortWriteNotRead);
 
+  // Why the address space refused, when a pager's failure is the reason.
+  auto refusal = SystemCallError::kFault;
+
   if (fromUserMode(frame) && resolvable(esr) && (address < kUserAddressLimit)) {
     // Exceptions must not leave the fault handler: nothing catches them on the way out, and
     // unwinding into an EL0 program counter with no unwind information would reach std::terminate
@@ -207,6 +256,7 @@ void pageFaultHandler(TrapFrame *frame) {
       if (result.resolved) {
         return;
       }
+      refusal = result.error;
     } catch (const std::exception &e) {
       reportPrintf("Page fault in process %llu at %p could not be resolved: %s",
                    static_cast<unsigned long long>(currentProcess()->getId()), pointer, e.what());
@@ -216,10 +266,35 @@ void pageFaultHandler(TrapFrame *frame) {
   unsigned level;
   auto status = describeFaultStatus(esr, level);
 
+  // Offered to the process's exception handlers first; see terminateOrPanic.
+  //
   // The report names what the address and the faulting instruction belong to, since a bare pc in a
   // library, or an address in a stack, says nothing without the process's layout.
   // tools/faults.py reads it; see library/loader.md.
   if (fromUserMode(frame)) {
+    ExceptionReport exception{};
+    exception.type =
+        ((esr & 0x3f) == kFaultAlignment) ? ExceptionType::kAlignment : ExceptionType::kPageFault;
+    exception.access = fetch   ? ExceptionAccess::kFetch
+                       : write ? ExceptionAccess::kWrite
+                               : ExceptionAccess::kRead;
+    exception.pc = frame->elr;
+    exception.address = address;
+    exception.syndrome = esr;
+
+    // A permission fault, or a mapping refusing the access, is a mapped address. Any other
+    // refusal than a plain bad address is a pager's answer for the page.
+    if ((faultType(esr) == kFaultPermission) || (refusal == SystemCallError::kAccessDenied)) {
+      exception.flags = kExceptionMapped;
+    } else if ((refusal != SystemCallError::kFault) && (refusal != SystemCallError::kSuccess)) {
+      exception.flags = kExceptionMapped;
+      exception.pagerError = static_cast<int32_t>(refusal);
+    }
+
+    if (currentThread()->raiseException(exception)) {
+      return;
+    }
+
     char touched[kVmarLabelLength + 32];
     char where[kVmarLabelLength + 32];
     currentProcess()->addressSpace().describe(address, touched, sizeof(touched));
@@ -282,8 +357,8 @@ uint64_t exceptionDispatch(uint64_t vector, TrapFrame *frame) {
       break;
     }
 
-    reportException(vector, frame);
-    terminateOrPanic(describeExceptionClass(frame->errorCode), frame);
+    terminateOrPanic(describeExceptionClass(frame->errorCode), vector, frame);
+    return 0;
 
   case ExceptionVector::kCurrentIrq:
   case ExceptionVector::kLowerIrq:
@@ -328,6 +403,14 @@ void initializeExceptionHandling() {
   // The interrupt protection level lives in a GIC system register, and no lock may be taken until
   // it holds a valid value.
   initializeInterruptProtection();
+
+  // Debug exceptions other than brk stay disabled while the OS lock is set, which it is out of
+  // reset, so single-stepping a thread would do nothing. MDSCR_EL1 starts clear, so nothing steps
+  // until the trap return arms it for a thread; see exceptionReturn in vectors.S.
+  asm volatile("msr mdscr_el1, xzr\n"
+               "msr oslar_el1, xzr\n"
+               "isb" ::
+                   : "memory");
 
   // Unmask SError. IRQs stay masked until there is an interrupt controller to raise them; an SError
   // reports memory that has already gone wrong, and masking it gains nothing.

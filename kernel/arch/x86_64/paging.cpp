@@ -14,6 +14,7 @@
 #include <kernel/debug.h>
 #include <kernel/kernel.h>
 #include <kernel/memory.h>
+#include <kernel/process.h>
 #include <kernel/runtime.h>
 
 #include <kernel/address_space.h>
@@ -22,6 +23,9 @@
 namespace desktop::kernel {
 
 void writebackDataCache(const void *, size_t) {}
+
+// x86-64 keeps instruction fetch coherent with stores, through any alias.
+void synchronizeInstructions(const void *, size_t) {}
 void invalidateDataCache(void *, size_t) {}
 
 // constinit for the same reason as the boot tables in memory/init.cpp: boot.asm uses them before
@@ -750,6 +754,9 @@ extern "C" void pageFaultHandler(TrapFrame *frame) {
 
   auto *pointer = reinterpret_cast<void *>(address);
 
+  // Why the address space refused, when a pager's failure is the reason.
+  auto refusal = SystemCallError::kFault;
+
   if ((frame->cs & 3) && resolvable(frame->errorCode) && (address < kUserAddressLimit)) {
     // Exceptions must not leave the fault handler: nothing catches them on the way out, and
     // unwinding into a ring three rip with no unwind information would reach std::terminate and
@@ -760,19 +767,43 @@ extern "C" void pageFaultHandler(TrapFrame *frame) {
       if (result.resolved) {
         return;
       }
+      refusal = result.error;
     } catch (const std::exception &e) {
       reportPrintf("Page fault in process %llu at %p could not be resolved: %s",
                    static_cast<unsigned long long>(currentProcess()->getId()), pointer, e.what());
     }
   }
 
-  // A ring three fault is the process's problem: report it and end the whole process (see
-  // terminateOrPanic for why not just the thread) rather than the system.
+  // A ring three fault is the process's problem: offer it to the process's exception handlers, and
+  // if none resumes the thread, report it and end the whole process (see terminateOrPanic for why
+  // not just the thread) rather than the system.
   //
   // The report names what the address and the faulting instruction belong to, since a bare rip in
   // a library, or an address in a stack, says nothing without the process's layout.
   // tools/faults.py reads it; see library/loader.md.
   if (frame->cs & 3) {
+    ExceptionReport exception{};
+    exception.type = ExceptionType::kPageFault;
+    exception.access = (frame->errorCode & kFaultFetch)   ? ExceptionAccess::kFetch
+                       : (frame->errorCode & kFaultWrite) ? ExceptionAccess::kWrite
+                                                          : ExceptionAccess::kRead;
+    exception.pc = frame->rip;
+    exception.address = address;
+    exception.syndrome = (uint64_t{0x0e} << 32) | static_cast<uint32_t>(frame->errorCode);
+
+    // A present page, or a mapping refusing the access, is a mapped address. Any other refusal
+    // than a plain bad address is a pager's answer for the page.
+    if ((frame->errorCode & kFaultPresent) || (refusal == SystemCallError::kAccessDenied)) {
+      exception.flags = kExceptionMapped;
+    } else if ((refusal != SystemCallError::kFault) && (refusal != SystemCallError::kSuccess)) {
+      exception.flags = kExceptionMapped;
+      exception.pagerError = static_cast<int32_t>(refusal);
+    }
+
+    if (currentThread()->raiseException(exception)) {
+      return;
+    }
+
     char touched[kVmarLabelLength + 32];
     char where[kVmarLabelLength + 32];
     currentProcess()->addressSpace().describe(address, touched, sizeof(touched));

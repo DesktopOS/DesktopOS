@@ -8,6 +8,7 @@
 #pragma once
 #include <arch/context.h>
 #include <atomic>
+#include <base/system/exception.h>
 #include <base/system/handle.h>
 #include <base/system/process.h>
 #include <boost/intrusive/list.hpp>
@@ -203,6 +204,35 @@ public:
     return processorMicroseconds_.load(std::memory_order_relaxed);
   }
 
+  // The thread with this ID, if it is one of this process's and has not yet been reaped.
+  ThreadRef findThread(uint64_t id);
+
+  // The address space, or null once teardown has released it. Unlike addressSpace(), safe on a
+  // process ending concurrently, and the reference keeps it from being freed while it is used.
+  AddressSpaceRef addressSpaceRef();
+
+  // Stops every thread of the process, including threads created while it lasts, until a matching
+  // resume. Counted, so suspensions from several holders nest. See kernel/exceptions.md.
+  void suspend();
+  void resume();
+  bool suspended() const { return suspensions_.load() != 0; }
+
+  // One exception stage's channel: the end the kernel writes to, whether its exceptions may be
+  // resumed, and for kProcess the thread that serves it. See kernel/exceptions.md.
+  struct ExceptionStageRecord {
+    // A Channel, the end the kernel writes to.
+    ObjectRef channel;
+    bool resumable = false;
+    bool secondChance = false;
+    uint64_t servingThread = 0;
+  };
+
+  // Installs a stage's channel. False if the stage already has one whose reader is still open.
+  bool setExceptionStage(desktop::ExceptionStage stage, ExceptionStageRecord record);
+
+  // The stage's channel, or one with no channel if there is none or its reader has closed it.
+  ExceptionStageRecord exceptionStage(desktop::ExceptionStage stage);
+
 private:
   friend class Thread;
 
@@ -262,6 +292,16 @@ private:
 
   IoPortRange ioPortRanges_[kMaxIoPortRanges] = {};
   std::atomic<unsigned> ioPortRangeCount_ = 0;
+
+  // Open process suspensions; see suspend(). Changed under lock_, read by Thread::stopWanted
+  // without it.
+  std::atomic<uint32_t> suspensions_ = 0;
+
+  // One per ExceptionStage, under lock_. Released by teardown: a queued exception holds its thread,
+  // which holds this process, so the kernel's end of each channel must not outlive the process's
+  // threads.
+  static constexpr size_t kExceptionStages = 3;
+  ExceptionStageRecord exceptionStages_[kExceptionStages];
 };
 
 // A thread's links on a run queue and on the reaper's list (the process thread list hook is
@@ -401,8 +441,69 @@ public:
   Semaphore &parking();
   void start();
 
+  // The frame the thread last entered the kernel from ring three with, recorded by the entry
+  // stubs: where its ring-three state is while it is in the kernel. Null before it first runs, when
+  // prepareKernelStack's frame is the state it will start with.
+  TrapFrame *userFrame() const { return userFrame_; }
+
+  // Suspension, counted. The thread stops at its next return to ring three (or at once, if it is
+  // blocked in the kernel or not yet started) and stays stopped until every suspension is resumed.
+  // See kernel/exceptions.md.
+  void suspend();
+  void resume();
+
+  // Recomputes whether the thread should stop, after its own or its process's suspensions changed.
+  void updateStop();
+
+  // The thread state calls (see common-include/base/system/thread.h). A thread's state is read
+  // while it is stopped: suspended, held in an exception, or not yet started, and also while it is
+  // suspended and blocked in a call, when its frame holds the call's arguments until it returns.
+  // Writing needs it stopped where it next returns to ring three, or the calling thread itself.
+  // `buffer` holds the kind's structure; the caller has checked its size.
+  enum class StateResult { kDone, kNotStopped, kRefused };
+  StateResult readState(desktop::ThreadStateKind kind, void *buffer);
+  StateResult writeState(desktop::ThreadStateKind kind, const void *buffer);
+
+  // threadContinue: replaces the calling thread's general state and, if given, its vector state,
+  // both or neither, and keeps the system call returning from storing its result over them.
+  StateResult continueWith(const desktop::ThreadGeneralState &general,
+                           const desktop::ThreadVectorState *vector);
+
+  // Counts writes to the thread's frame, so a caller can tell whether one happened while it waited.
+  uint32_t frameWrites() const { return frameWrites_; }
+
+  // Marks the thread's frame as replaced by the system call it is in, which then returns no result
+  // over it; and on x86_64 makes it leave through iretq, which restores every register.
+  void keepReplacedFrame() {
+    fullReturn_ = true;
+    keepFrame_ = true;
+  }
+
+  // Whether a single-step exception follows the thread's next instruction.
+  bool singleStep() const { return singleStep_; }
+  void setSingleStep(bool step) { singleStep_ = step; }
+
+  // Called from the trap return, on the way back to ring three, when stop_ is set: waits until the
+  // thread may run again or is asked to terminate, and returns either way. The caller then checks
+  // for termination again.
+  static void stopAtReturn(TrapFrame *frame);
+
+  // Raises an exception on the calling thread and offers it to each stage of its process in turn.
+  // Returns true if the thread should continue (a handler resumed it, or it is being terminated and
+  // must reach its trap return), false if the process should end. Defined in process/exception.cpp.
+  bool raiseException(desktop::ExceptionReport &report);
+
+  // Consumed by the system call return: true if the frame was replaced by the call that is
+  // returning (threadContinue, or a handler during exceptionRaise), so the result is not stored.
+  bool takeKeepFrame() {
+    auto keep = keepFrame_;
+    keepFrame_ = false;
+    return keep;
+  }
+
   friend void asmoffsets();
   friend class Process;
+  friend class Exception;
   friend void sleep(uint64_t minTime, uint64_t maxTime);
   friend void terminateCurrentThread();
   friend class Object;
@@ -504,6 +605,56 @@ private:
   // way back to ring three, and by Object::waitMultiple, which refuses to block a thread that has
   // it. Separate from state_ so the trap return can check it without a lock.
   std::atomic<bool> terminate_;
+
+  // Exception and suspension state; see kernel/exceptions.md.
+  //
+  // userFrame_ is written by the entry stubs on each entry from ring three. stop_ is read by the
+  // trap return without a lock, like terminate_; the rest is under lock_ (the thread object's own
+  // lock), which also orders kSignalSuspended with them.
+  TrapFrame *userFrame_ = nullptr;
+  std::atomic<bool> stop_ = false;
+  uint32_t suspensions_ = 0;
+
+  // Waiting in stopAtReturn.
+  bool parked_ = false;
+
+  // Seen in the kernel, blocked in a call or not yet started, while a stop was wanted. It cannot
+  // reach ring three without stopping, so it counts as stopped for kSignalSuspended and reads.
+  bool stoppedInKernel_ = false;
+
+  // In raiseException, waiting for a handler.
+  bool inException_ = false;
+
+  // Never started: its state is the frame prepareKernelStack built.
+  bool started_ = false;
+
+  // On x86_64, leave through iretq on the way back to ring three; the system call return clears it.
+  bool fullReturn_ = false;
+
+  // The system call returning must not store its result; see takeKeepFrame.
+  bool keepFrame_ = false;
+
+  // Writes to the frame, so raiseException can tell whether a handler changed the state.
+  uint32_t frameWrites_ = 0;
+
+  bool singleStep_ = false;
+
+  // Released to wake a thread waiting in stopAtReturn.
+  SemaphoreRef resume_;
+
+  // Under lock_: sets kSignalSuspended to match the state above.
+  void syncSuspendedLocked(Object::Notifications &pending);
+  bool stopWanted() const;
+
+  // Called from Object::waitMultiple when a thread with stop_ set blocks, so it counts as stopped.
+  void noteStoppedInKernel();
+
+  // Under lock_: whether readState and writeState may proceed.
+  bool stateReadableLocked() const;
+  bool stateWritableLocked() const;
+
+  // Interrupts the thread if it is running on another processor, so it reaches a trap return.
+  void interrupt();
 
   // Fair scheduler state, protected by the scheduler lock.
   //

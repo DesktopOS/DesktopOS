@@ -181,6 +181,112 @@ bool AddressSpace::copyOut(void *destination, const void *address, size_t size) 
   return false;
 }
 
+size_t AddressSpace::readMemory(uintptr_t address, void *buffer, size_t size) {
+  size_t done = 0;
+
+  while (done < size) {
+    auto at = address + done;
+    auto chunk = std::min(size - done, kPageSize - (at & (kPageSize - 1)));
+    if (!isUserRange(reinterpret_cast<void *>(at), chunk)) {
+      break;
+    }
+
+    auto copied = false;
+    {
+      Spinlock::Region lock(regionLock_);
+      copied = copyFromUserAddressSpace(root_, addPtr(buffer, done), reinterpret_cast<void *>(at),
+                                        chunk);
+    }
+
+    // Produced as the process's own read would produce it, unless only a pager could.
+    if (!copied && fault(reinterpret_cast<void *>(at), false, false, false).resolved) {
+      Spinlock::Region lock(regionLock_);
+      copied = copyFromUserAddressSpace(root_, addPtr(buffer, done), reinterpret_cast<void *>(at),
+                                        chunk);
+    }
+
+    if (!copied) {
+      break;
+    }
+
+    done += chunk;
+  }
+
+  return done;
+}
+
+size_t AddressSpace::writeMemory(uintptr_t address, const void *buffer, size_t size) {
+  size_t done = 0;
+
+  while (done < size) {
+    auto at = address + done;
+    auto chunk = std::min(size - done, kPageSize - (at & (kPageSize - 1)));
+    auto *page = pageAlign(reinterpret_cast<void *>(at));
+    if (!isUserRange(reinterpret_cast<void *>(at), chunk)) {
+      break;
+    }
+
+    // Brought in for reading first: a page the process may not write is still one it may read,
+    // and the copy below needs it present.
+    auto written = false;
+    for (unsigned attempt = 0; (attempt < 2) && !written; ++attempt) {
+      {
+        Spinlock::Region lock(regionLock_);
+        auto region = regions_.find(reinterpret_cast<uintptr_t>(page));
+        if (region && region->payload->makePrivate(reinterpret_cast<uintptr_t>(page))) {
+          written = copyToUserAddressSpace(root_, reinterpret_cast<void *>(at),
+                                           addPtr(buffer, done), chunk);
+        }
+
+        // Through the alias just written, while the lock keeps the page in place.
+        if (written) {
+          auto pte = findUserPte(root_, page);
+          synchronizeInstructions(
+              addPtr(physicalAddressToVirtual(pte->physicalAddress()), at & (kPageSize - 1)),
+              chunk);
+        }
+      }
+
+      if (!written && !fault(page, false, false, false).resolved) {
+        break;
+      }
+    }
+
+    if (!written) {
+      break;
+    }
+
+    done += chunk;
+  }
+
+  return done;
+}
+
+size_t AddressSpace::regions(uintptr_t after, desktop::RegionEntry *entries, size_t count) {
+  size_t found = 0;
+
+  Spinlock::Region lock(regionLock_);
+  for (const auto &span : regions_) {
+    if (found == count) {
+      break;
+    }
+
+    if ((span.limit <= after) || !span.payload->label_[0]) {
+      continue;
+    }
+
+    auto &entry = entries[found++];
+    entry = {};
+    entry.start = span.start;
+    entry.size = span.limit - span.start;
+    entry.base = span.payload->labelBase_;
+    static_assert(sizeof(entry.label) == sizeof(span.payload->label_));
+    memcpy(entry.label, span.payload->label_, sizeof(entry.label));
+  }
+
+  return found;
+}
+
 AddressSpaceRef AddressSpace::create() {
   // Created first, so a failure leaves nothing to undo.
   auto account = MemoryAccount::create();

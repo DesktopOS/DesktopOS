@@ -9,6 +9,7 @@
 #include <arch/exception.h>
 #include <base/system/kernel.h>
 #include <kernel/kernel.h>
+#include <kernel/process.h>
 #include <kernel/syscall.h>
 
 // The architecture-specific part of system calls: reading the number and arguments from the trap
@@ -26,6 +27,11 @@ void systemCallHandler(TrapFrame *frame) {
   const uint64_t arguments[] = {frame->rdi, frame->rsi, frame->rdx,
                                 frame->r10, frame->r8,  frame->r9};
 
-  frame->rax = static_cast<uint64_t>(syscall::dispatch(frame->rax, arguments));
+  auto result = static_cast<uint64_t>(syscall::dispatch(frame->rax, arguments));
+
+  // A call that replaced the thread's state, as threadContinue does, returns nothing over it.
+  if (!currentThread()->takeKeepFrame()) {
+    frame->rax = result;
+  }
 }
 } // namespace desktop::kernel

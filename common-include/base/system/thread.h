@@ -8,6 +8,7 @@
 #pragma once
 #include <base/system/handle.h>
 #include <base/system/systemcall.h>
+#include <stddef.h>
 #include <stdint.h>
 
 // In desktop rather than desktop::base, as the handle types are: the generated kernel handlers in
@@ -47,6 +48,76 @@ enum class ThreadPriority : uint32_t {
   // Eight levels below the process, which is level zero from any process priority.
   kIdle = 2,
 };
+
+// What threadReadState and threadWriteState transfer.
+enum class ThreadStateKind : uint32_t {
+  // ThreadGeneralState.
+  kGeneral = 0,
+  // ThreadVectorState.
+  kVector = 1,
+  // A uint32_t: nonzero to raise kSingleStep after the thread's next instruction.
+  kSingleStep = 2,
+};
+
+#if defined(__x86_64__)
+// The general registers, as a stopped thread will resume with them. Writes take only the arithmetic
+// flags, DF, TF, AC and ID from rflags, and need rip in user space.
+struct ThreadGeneralState {
+  uint64_t rax;
+  uint64_t rbx;
+  uint64_t rcx;
+  uint64_t rdx;
+  uint64_t rsi;
+  uint64_t rdi;
+  uint64_t rbp;
+  uint64_t rsp;
+  uint64_t r8;
+  uint64_t r9;
+  uint64_t r10;
+  uint64_t r11;
+  uint64_t r12;
+  uint64_t r13;
+  uint64_t r14;
+  uint64_t r15;
+  uint64_t rip;
+  uint64_t rflags;
+  // The fs base, which threadSetPointer sets.
+  uint64_t threadPointer;
+};
+
+// The x87, SSE and AVX state, in the layout of FXSAVE followed by the upper halves of ymm0-15.
+// Writes refuse an mxcsr with bits mxcsrMask does not allow.
+struct ThreadVectorState {
+  uint16_t controlWord;
+  uint16_t statusWord;
+  uint8_t tagWord;
+  uint8_t reserved0;
+  uint16_t opcode;
+  uint64_t instructionPointer;
+  uint64_t dataPointer;
+  uint32_t mxcsr;
+  uint32_t mxcsrMask;
+  uint64_t st[8][2];
+  uint64_t xmm[16][2];
+  uint64_t ymmHigh[16][2];
+};
+#elif defined(__aarch64__)
+// The general registers. Writes take only the NZCV bits of pstate, and need pc in user space.
+struct ThreadGeneralState {
+  uint64_t x[31];
+  uint64_t sp;
+  uint64_t pc;
+  uint64_t pstate;
+  // TPIDR_EL0, which threadSetPointer sets.
+  uint64_t threadPointer;
+};
+
+struct ThreadVectorState {
+  uint64_t q[32][2];
+  uint32_t fpsr;
+  uint32_t fpcr;
+};
+#endif
 } // namespace desktop
 
 namespace desktop::base {
@@ -91,6 +162,32 @@ SystemCall SystemCallError threadSetPriority(ThreadHandle thread, ThreadPriority
 // Sets the calling thread's thread pointer (the fs base on x86_64) to the address of its thread
 // control block, which the C library's thread-local accesses read through.
 SystemCall SystemCallError threadSetPointer(void *address);
+
+// Stops a thread: it runs no more ring-three instructions until every suspension of it is closed.
+// Returns at once with the suspension; the thread's kSignalSuspended (object.h) says when it has
+// stopped. A thread running elsewhere is interrupted, and one blocked in a call is stopped at once,
+// its call continuing to wait. Needs kSuspend. See kernel/exceptions.md.
+SystemCall SystemCallError threadSuspend(ThreadHandle thread, SuspendHandle *suspension);
+
+// Copies a stopped thread's state: suspended, held in an exception, or not yet started. kNotReady
+// if it is still running; wait for kSignalSuspended. kBufferTooSmall if `size` is not the size of
+// the kind's structure. A thread stopped while blocked in a call reads as it entered the call, with
+// the call's result once it returns. Needs kReadState.
+SystemCall SystemCallError threadReadState(ThreadHandle thread, ThreadStateKind kind, void *buffer,
+                                           size_t size);
+
+// Replaces a stopped thread's state, which it resumes with. Unlike reading, needs the thread
+// stopped where it will next return to ring three, so a thread stopped while blocked in a call is
+// kNotReady until the call returns. kInvalid for a state the thread could not resume with (see each
+// structure). Needs kWriteState.
+SystemCall SystemCallError threadWriteState(ThreadHandle thread, ThreadStateKind kind,
+                                            const void *buffer, size_t size);
+
+// Loads the calling thread's general state and, unless `vector` is null, its vector state, and
+// returns to ring three with them: what a C library signal handler's return does. Returns only
+// with an error, kInvalid for state threadWriteState would refuse.
+SystemCall SystemCallError threadContinue(const ThreadGeneralState *general,
+                                          const ThreadVectorState *vector);
 } // namespace desktop::base
 
 // Generated wrappers require the types declared above.

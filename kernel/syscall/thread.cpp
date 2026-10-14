@@ -112,7 +112,7 @@ SystemCallError threadCreate(ProcessHandle process, void *entryPoint, void *stac
   // Without this right, a process handle only names the process. It is the handle's strongest
   // right: a thread in a process can reach everything the process has, so creating one is
   // equivalent to acting as the process.
-  if (!hasRights(rights, ProcessRights::kCreateThread)) {
+  if (!hasRights(rights, ProcessRights::kControl)) {
     return SystemCallError::kAccessDenied;
   }
 

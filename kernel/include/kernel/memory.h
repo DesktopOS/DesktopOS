@@ -374,6 +374,12 @@ void invalidateUserTlbRange(physaddr_t root, void *address, size_t pages);
 void writebackDataCache(const void *address, size_t size);
 void invalidateDataCache(void *address, size_t size);
 
+// Makes instructions the kernel wrote through `address` (an alias of the memory, such as the direct
+// map) visible to instruction fetch through every other alias, on every processor. For
+// processWriteMemory, which writes another process's code; a process writing its own code does its
+// own maintenance.
+void synchronizeInstructions(const void *address, size_t size);
+
 // Moves every processor off `root` and onto `replacement` before the tables behind `root` are
 // freed. A processor still using freed tables would fault on its next instruction, and again while
 // pushing the fault frame.

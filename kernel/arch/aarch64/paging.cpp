@@ -67,6 +67,21 @@ void invalidateDataCache(void *address, size_t size) {
   asm volatile("dsb sy" ::: "memory");
 }
 
+// Cleaned to the point of unification by the alias written, then the whole instruction cache
+// invalidated rather than by address: an instruction cache may be indexed by virtual address, and
+// the program fetches through its own mapping, not this one. Rare enough (a debugger setting a
+// breakpoint) that the broad invalidation costs nothing that matters.
+void synchronizeInstructions(const void *address, size_t size) {
+  forEachDataCacheLine(address, size, [](uintptr_t line) {
+    asm volatile("dc cvau, %0" : : "r"(line) : "memory");
+  });
+  asm volatile("dsb ish\n"
+               "ic ialluis\n"
+               "dsb ish\n"
+               "isb" ::
+                   : "memory");
+}
+
 // Above this many pages, invalidateTlbRange flushes everything instead of invalidating each
 // address. Same value as the x86-64 port.
 static constexpr size_t kTlbFlushThreshold = 33;

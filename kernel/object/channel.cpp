@@ -288,6 +288,41 @@ Channel::SendResult Channel::deliver(ChannelMessage &&message, HandleTable &tabl
   return SendResult::kWritten;
 }
 
+bool Channel::post(ChannelMessage &&message) {
+  Object::Notifications pending;
+
+  // Outlives the lock, as in deliver: a message that cannot be delivered is dropped with its
+  // handles, whose destructors are arbitrary kernel code.
+  ChannelMessage dropped;
+
+  {
+    Spinlock::Region lock(core_->lock);
+    auto &side = core_->sides[index_ ^ 1];
+    if (!side.endpoint) {
+      dropped = std::move(message);
+      return false;
+    }
+
+    auto hadRoom = hasRoom(side);
+    side.queuedBytes += message.size;
+    side.messages.push_back(std::move(message));
+
+    if (hadRoom && !hasRoom(side)) {
+      changeSignals(kSignalWritable, 0, pending);
+    }
+
+    side.endpoint->changeSignals(0, kSignalReady, side.messages.size(), pending);
+  }
+
+  pending.flush();
+  return true;
+}
+
+bool Channel::peerOpen() {
+  Spinlock::Region lock(core_->lock);
+  return core_->sides[index_ ^ 1].endpoint != nullptr;
+}
+
 ChannelCaller::State Channel::callState(const ChannelCaller &caller) {
   Spinlock::Region lock(core_->lock);
   return caller.state;

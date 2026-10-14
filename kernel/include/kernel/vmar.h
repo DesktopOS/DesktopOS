@@ -202,6 +202,13 @@ private:
   // Backs the page, unless no span covers it or the span forbids the access.
   FaultAnswer fault(uintptr_t page, bool write, bool fetch, bool allowPager);
 
+  // Whether the kernel may write the present page at `page` through the direct map on a debugger's
+  // behalf, giving the reservation its own copy first if it shows a copy-on-write span's shared
+  // page, as a write fault would but keeping the span's permissions. Anonymous pages are already
+  // the reservation's own; a pageset span's page is only written if the span allows writing, since
+  // it is the pageset's. Called with the address space's region lock held.
+  bool makePrivate(uintptr_t page);
+
   RangeAllocator<Mapping> mappings_;
 
   // What fault reports call this reservation, and the address offsets in it are measured from. See

@@ -125,16 +125,18 @@ Vmar::FaultAnswer Vmar::fault(uintptr_t page, bool write, bool fetch, bool allow
   }
 
   const auto &record = mapping->payload;
+  // Refused by the mapping rather than for want of one, which an exception handler is told: it is
+  // the difference between SEGV_ACCERR and SEGV_MAPERR.
   if (record.permissions == MemoryPermissions::kNoAccess) {
-    return {FaultAnswer::Kind::kRejected};
+    return {FaultAnswer::Kind::kRejected, nullptr, SystemCallError::kAccessDenied};
   }
 
   if (write && !writable(record.permissions)) {
-    return {FaultAnswer::Kind::kRejected};
+    return {FaultAnswer::Kind::kRejected, nullptr, SystemCallError::kAccessDenied};
   }
 
   if (fetch && !executable(record.permissions)) {
-    return {FaultAnswer::Kind::kRejected};
+    return {FaultAnswer::Kind::kRejected, nullptr, SystemCallError::kAccessDenied};
   }
 
   auto address = reinterpret_cast<void *>(page);
@@ -281,6 +283,57 @@ Vmar::FaultAnswer Vmar::fault(uintptr_t page, bool write, bool fetch, bool allow
   }
 
   return {FaultAnswer::Kind::kResolved};
+}
+
+bool Vmar::makePrivate(uintptr_t page) {
+  auto mapping = mappings_.find(page);
+  if (!mapping) {
+    return false;
+  }
+
+  const auto &record = mapping->payload;
+  if (record.permissions == MemoryPermissions::kNoAccess) {
+    return false;
+  }
+
+  auto address = reinterpret_cast<void *>(page);
+  auto pte = findUserPte(space_->root(), address);
+  if (!pte || !pte->present()) {
+    return false;
+  }
+
+  switch (record.kind) {
+  case Kind::kAnonymous:
+    return true;
+
+  case Kind::kPageset:
+    // The page belongs to the pageset and every mapping of it sees a write.
+    return writable(record.permissions) && pte->writable();
+
+  case Kind::kCopyOnWrite:
+    break;
+  }
+
+  // Already this reservation's: a copy a write made, or one an earlier call made.
+  if (pte->copied() || pte->writable()) {
+    return true;
+  }
+
+  // As a write fault copies, but mapped with the span's own permissions, so code stays executable
+  // and read-only.
+  auto shared = pte->physicalAddress();
+  auto physical = allocatePage(false);
+  memcpy(physicalAddressToVirtual(physical), physicalAddressToVirtual(shared), kPageSize);
+
+  try {
+    remapCopiedUserPage(space_->root(), address, physical, record.permissions, record.cache);
+  } catch (...) {
+    freePage(physical);
+    throw;
+  }
+
+  space_->adoptPage();
+  return true;
 }
 
 size_t Vmar::compressSome(size_t wanted, uintptr_t &cursor, size_t &looked) {

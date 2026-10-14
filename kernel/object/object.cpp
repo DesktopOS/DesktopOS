@@ -332,6 +332,13 @@ int Object::waitMultiple(int number, ObjectRef objects[], int64_t timeout) {
     thread->state_ = Thread::State::kWaitAborted;
   }
 
+  // A thread suspended while it runs in the kernel counts as stopped once it blocks, since it
+  // cannot reach ring three without stopping. Ordered against Thread::updateStop as the
+  // termination check above is against requestTerminate. See kernel/exceptions.md.
+  if (thread->stop_.load()) {
+    thread->noteStoppedInKernel();
+  }
+
   int earlyAbort = -1;
   for (int i = 0; i < number; ++i) {
     // If the wait has been aborted (due to an object that the thread is attempting to wait on

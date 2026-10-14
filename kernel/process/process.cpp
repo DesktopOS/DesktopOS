@@ -325,6 +325,11 @@ AddressSpace &Process::addressSpace() const {
   return *addressSpace_;
 }
 
+AddressSpaceRef Process::addressSpaceRef() {
+  Spinlock::Region lock(lock_);
+  return addressSpace_;
+}
+
 MemoryAccountRef Process::account() {
   Spinlock::Region lock(lock_);
   return addressSpace_ ? MemoryAccountRef(addressSpace_->account()) : nullptr;
@@ -409,6 +414,7 @@ void Process::teardown() {
   MemoryReserve::Region reserve;
 
   AddressSpaceRef released;
+  ExceptionStageRecord stages[kExceptionStages];
 
   {
     Spinlock::Region lock(lock_);
@@ -422,6 +428,13 @@ void Process::teardown() {
 
     state_ = State::kExited;
     released.swap(addressSpace_);
+
+    // Exception channels too, released with the handles below: nothing can raise an exception any
+    // more, and the kernel's end of a channel whose reader is this process would otherwise keep
+    // the queued exceptions, their threads and so this process alive.
+    for (size_t i = 0; i < kExceptionStages; ++i) {
+      stages[i] = std::move(exceptionStages_[i]);
+    }
   }
 
   // Leave the live list before releasing anything, so nothing picks a process whose memory is
@@ -435,6 +448,9 @@ void Process::teardown() {
   // This also breaks handles the process held to itself or its own threads, which are reference
   // cycles that reference counting alone would never free.
   handles_->clear();
+  for (auto &stage : stages) {
+    stage.channel = nullptr;
+  }
 
   // Kept past the address space, which may be destroyed below, to close it afterwards.
   MemoryAccountRef account(released ? released->account() : nullptr);
