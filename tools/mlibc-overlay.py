@@ -126,6 +126,69 @@ def overlay_unistd(source: str) -> str:
     return source
 
 
+def overlay_posix_stdlib(source: str) -> str:
+    """Resolve the links an absolute link target passes through in realpath().
+
+    mlibc's realpath() replaced the path so far with an absolute link's target and went on from
+    there, so /Home, a link to /User/Home where /User is itself a link, resolved to /User/Home. A
+    relative target was resolved, but joined to the components still to come without a slash when
+    it was found inside another link's target. Both now go back on the queue of components to
+    resolve: an absolute target from the root, a relative one from the link's directory, with the
+    rest of the queue after it. More than 40 links in one path is ELOOP, where a loop of links
+    used to queue forever. Worth sending upstream.
+    """
+    start = source.find("\t\t\tif (path[0] == '/') {")
+    end = source.find("\t\treturn 0;\n\t};", start)
+    if (start < 0) or (end < 0):
+        raise RuntimeError("mlibc overlay could not find realpath()'s link handling")
+    replacement = """\t\t\tif (++followed > kMostLinks)
+\t\t\t\treturn ELOOP;
+
+\t\t\t// Undo the link's own component, or start again from the root for an absolute target.
+\t\t\tsize_t skip = 0;
+\t\t\tif (path[0] == '/') {
+\t\t\t\twhile (skip < static_cast<size_t>(sz) && path[skip] == '/')
+\t\t\t\t\tskip++;
+\t\t\t\tresolv.resize(1);
+\t\t\t\tresolv[0] = 0;
+\t\t\t} else {
+\t\t\t\tresolv.resize(rsz);
+\t\t\t\tresolv[rsz - 1] = 0;
+\t\t\t}
+
+\t\t\t// The target's components come next, then what was still queued.
+\t\t\tfrg::small_vector<char, PATH_MAX, MemoryAllocator> queued{getAllocator()};
+\t\t\tfor (size_t i = skip; i < static_cast<size_t>(sz); i++)
+\t\t\t\tqueued.push_back(path[i]);
+\t\t\tif (ls < lnk.size() && lnk[ls]) {
+\t\t\t\tqueued.push_back('/');
+\t\t\t\tfor (size_t i = ls; i < lnk.size() && lnk[i]; i++)
+\t\t\t\t\tqueued.push_back(lnk[i]);
+\t\t\t}
+\t\t\tqueued.push_back(0);
+\t\t\tlnk.resize(queued.size());
+\t\t\tmemcpy(lnk.data(), queued.data(), queued.size());
+\t\t\tls = 0;
+
+\t\t\tif(mlibc::globalConfig().debugPathResolution) {
+\t\t\t\tmlibc::infoLogger() << "mlibc realpath(): Symlink queued, resolv: '"
+\t\t\t\t\t<< resolv.data() << "' lnk: '" << lnk.data() << "'" << frg::endlog;
+\t\t\t}
+\t\t}
+
+"""
+    source = source[:start] + replacement + source[end:]
+
+    # A loop of links would otherwise queue its targets forever.
+    return replace_counted(
+        source,
+        "\tauto process_segment = [&] (frg::string_view s_view) -> int {",
+        "\tconstexpr int kMostLinks = 40;\n\tint followed = 0;\n"
+        "\tauto process_segment = [&] (frg::string_view s_view) -> int {",
+        1,
+    )
+
+
 def overlay_netdb(source: str) -> str:
     """Ask only for IPv4 addresses in gethostbyname().
 
@@ -412,6 +475,7 @@ def main() -> None:
         choices=[
             "stdlib",
             "unistd",
+            "posix-stdlib",
             "netdb",
             "pwd",
             "grp",
@@ -435,6 +499,8 @@ def main() -> None:
         source = overlay_stdlib(source)
     elif args.kind == "unistd":
         source = overlay_unistd(source)
+    elif args.kind == "posix-stdlib":
+        source = overlay_posix_stdlib(source)
     elif args.kind == "netdb":
         source = overlay_netdb(source)
     elif args.kind == "pwd":

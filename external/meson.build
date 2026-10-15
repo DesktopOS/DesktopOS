@@ -1058,6 +1058,13 @@ mlibc_unistd_overlay = custom_target(
   command: [mlibc_overlay_tool, 'unistd', '@INPUT@', '@OUTPUT@'],
 )
 
+mlibc_posix_stdlib_overlay = custom_target(
+  'mlibc-posix-stdlib-overlay',
+  input: mlibc / 'options' / 'posix' / 'generic' / 'posix_stdlib.cpp',
+  output: 'mlibc-posix_stdlib.cpp',
+  command: [mlibc_overlay_tool, 'posix-stdlib', '@INPUT@', '@OUTPUT@'],
+)
+
 mlibc_netdb_overlay = custom_target(
   'mlibc-netdb-overlay',
   input: mlibc / 'options' / 'posix' / 'generic' / 'netdb.cpp',
@@ -1208,6 +1215,8 @@ foreach group : ['libc', 'rtld', 'math', 'regex']
       sources += mlibc_stdlib_overlay
     elif path == 'options/posix/generic/unistd.cpp'
       sources += mlibc_unistd_overlay
+    elif path == 'options/posix/generic/posix_stdlib.cpp'
+      sources += mlibc_posix_stdlib_overlay
     elif path == 'options/posix/generic/pwd.cpp'
       sources += mlibc_pwd_overlay
     elif path == 'options/posix/generic/grp.cpp'

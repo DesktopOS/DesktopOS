@@ -2452,13 +2452,25 @@ int Files::rename(int fromDirectory, const char *from, int toDirectory, const ch
   }
 
   // Within one directory only. Moves across directories return EXDEV, which callers already handle
-  // (it is what moves between file systems return) by copying and removing.
+  // (it is what moves between file systems return) by copying and removing. The two names may reach
+  // the directory by different paths, as /Home/x and the volume's own path to it do, so parents
+  // named differently are compared with their links resolved.
   auto sourceSlash = source.rfind('/');
   auto destinationSlash = destination.rfind('/');
-  if ((sourceSlash == std::string::npos) || (destinationSlash == std::string::npos) ||
-      (source.compare(0, sourceSlash, destination, 0, destinationSlash) != 0) ||
-      (sourceSlash != destinationSlash)) {
+  if ((sourceSlash == std::string::npos) || (destinationSlash == std::string::npos)) {
     return EXDEV;
+  }
+  auto sourceParent = sourceSlash ? source.substr(0, sourceSlash) : std::string("/");
+  auto destinationParent =
+      destinationSlash ? destination.substr(0, destinationSlash) : std::string("/");
+  if (sourceParent != destinationParent) {
+    char sourceResolved[PATH_MAX];
+    char destinationResolved[PATH_MAX];
+    if (!::realpath(sourceParent.c_str(), sourceResolved) ||
+        !::realpath(destinationParent.c_str(), destinationResolved) ||
+        strcmp(sourceResolved, destinationResolved)) {
+      return EXDEV;
+    }
   }
 
   if (source == destination) {

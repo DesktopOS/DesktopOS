@@ -18867,11 +18867,12 @@ static int usePosixFiles() {
       ++failures;
     }
 
-    // getcwd() names the directory itself, through both links, as realpath() does.
+    // getcwd() names the directory itself, through both links (/Home, then /User in its target),
+    // as realpath() does.
     char inside[256] = {};
     char resolved[PATH_MAX] = {};
     if (!getcwd(inside, sizeof(inside)) || !realpath("/Home", resolved) ||
-        strcmp(inside, resolved) || !strncmp(inside, "/Home", 5)) {
+        strcmp(inside, resolved) || !strncmp(inside, "/Home", 5) || !strncmp(inside, "/User", 5)) {
       debugf("  getcwd() in /Home said %s, realpath() %s.\n", inside, resolved);
       ++failures;
     }
@@ -18879,6 +18880,20 @@ static int usePosixFiles() {
       debugf("  returning to %s said errno %d.\n", here, errno);
       ++failures;
     }
+  }
+
+  // A rename within one directory named two ways stays a rename, not a move across directories.
+  if (!homeOnVolume.empty()) {
+    const std::string before = "/Home/Renamed.tmp";
+    const std::string after = homeOnVolume + "/Renamed.txt";
+    int made = open(before.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if ((made < 0) || close(made) || ::rename(before.c_str(), after.c_str()) ||
+        access("/Home/Renamed.txt", F_OK)) {
+      debugf("  renaming %s to %s said errno %d.\n", before.c_str(), after.c_str(), errno);
+      ++failures;
+    }
+    (void)unlink(before.c_str());
+    (void)unlink(after.c_str());
   }
 
   // Writing through one path is readable through the other, which the shell depends on.
