@@ -175,8 +175,10 @@ def prepare_source() -> None:
     # Set every time, since the patterns are part of what the stamp compares. Setting them also updates the checkout.
     run(["git", "sparse-checkout", "set", "--no-cone", *SPARSE_PATTERNS], cwd=SOURCE)
 
-    # Forced, so files an earlier set of patches changed go back to the revision's.
+    # Forced, so files an earlier set of patches changed go back to the revision's, and cleaned, so files they added
+    # are gone and the patches can add them again.
     run(["git", "checkout", "--force", "--detach", wanted["llvm-project"]], cwd=SOURCE)
+    run(["git", "clean", "--force", "-d", "--quiet"], cwd=SOURCE)
     for patch in patch_files():
         print("Applying " + os.path.relpath(patch, ROOT), flush=True)
         run(["git", "apply", "--whitespace=nowarn", patch], cwd=SOURCE)
