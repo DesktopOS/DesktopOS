@@ -6,7 +6,9 @@ libpng_config = configure_file(
   output: 'pnglibconf.h',
   copy: true,
 )
-libpng_include = ['-I' + meson.current_build_dir(), '-I' + libpng_root]
+# The configured headers relative to the build directory, as toybox_include_flags in
+# apps/meson.build explains.
+libpng_include = ['-I' + fs.relative_to(meson.current_build_dir(), meson.global_build_root()), '-I' + libpng_root]
 libpng_sources = files(
   '../../external/libpng/png.c',
   '../../external/libpng/pngerror.c',

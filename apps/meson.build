@@ -292,8 +292,9 @@ program_schemas += {
   'zsh': ['loader', 'service_registry', 'vfs', 'filesystem', 'terminal', 'logger'],
 }
 
+# The generated headers relative to the build directory, as toybox_include_flags below explains.
 zsh_include_flags = [
-  '-I' + meson.current_build_dir(),
+  '-I' + fs.relative_to(meson.current_build_dir(), meson.global_build_root()),
   '-I' + zsh_port_root,
   '-I' + zsh_source_root / 'Src',
   '-I' + zsh_source_root / 'Src' / 'Zle',
@@ -680,7 +681,9 @@ program_schemas += {
 }
 
 python_include_flags = [
-  '-I' + meson.current_build_dir(),
+  # The generated headers and forwarders relative to the build directory, as toybox_include_flags
+  # above explains.
+  '-I' + fs.relative_to(meson.current_build_dir(), meson.global_build_root()),
   '-I' + python_port_root,
   '-I' + python_source_root / 'Include',
   '-I' + python_source_root / 'Include' / 'internal',

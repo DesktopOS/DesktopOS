@@ -981,8 +981,9 @@ mlibc_c_include = [
   '-I' + mlibc / 'options' / 'rtld' / 'generic',
   '-I' + mlibc / 'sysdeps' / 'generic-helpers' / 'include',
   '-I' + mimalloc / 'include',
-  # mlibc-config.h and internal-config.h, generated above.
-  '-I' + meson.current_build_dir(),
+  # mlibc-config.h and internal-config.h, generated above. Relative to the build directory, as
+  # toybox_include_flags in apps/meson.build explains.
+  '-I' + fs.relative_to(meson.current_build_dir(), meson.global_build_root()),
 ]
 
 # frigg is mlibc's utility library: containers, allocators and the logging sink behind
@@ -1569,7 +1570,8 @@ freetype_ftmodule_h = custom_target(
 # under freetype/config/ and included by full path, so they do not collide.
 freetype_include = [
   '-I' + freetype_port,
-  '-I' + meson.current_build_dir(),
+  # ftmodule.h, relative to the build directory, as toybox_include_flags in apps/meson.build explains.
+  '-I' + fs.relative_to(meson.current_build_dir(), meson.global_build_root()),
   '-I' + freetype / 'include',
 ]
 

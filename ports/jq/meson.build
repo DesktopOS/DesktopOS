@@ -26,7 +26,9 @@ jq_generated = custom_target(
   command: [libc_python, jq_port_tool, jq_root, '@OUTPUT@'],
 )
 jq_flags = [
-  '-I' + meson.current_build_dir(),
+  # The generated headers, relative to the build directory, as toybox_include_flags in
+  # apps/meson.build explains.
+  '-I' + fs.relative_to(meson.current_build_dir(), meson.global_build_root()),
   '-I' + meson.current_source_dir(),
   '-I' + jq_root / 'src',
   '-I' + jq_root / 'vendor',

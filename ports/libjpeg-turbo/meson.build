@@ -35,7 +35,13 @@ configure_file(
   output: 'jversion.h',
   configuration: libjpeg_configuration,
 )
-libjpeg_include = ['-I' + meson.current_build_dir(), '-I' + libjpeg_root / 'src', '-I' + libjpeg_root / 'simd']
+# The configured headers relative to the build directory, as toybox_include_flags in
+# apps/meson.build explains.
+libjpeg_include = [
+  '-I' + fs.relative_to(meson.current_build_dir(), meson.global_build_root()),
+  '-I' + libjpeg_root / 'src',
+  '-I' + libjpeg_root / 'simd',
+]
 libjpeg_sources = files(
   '../../external/libjpeg-turbo/src/jcapimin.c',
   '../../external/libjpeg-turbo/src/wrapper/jcapistd-8.c',

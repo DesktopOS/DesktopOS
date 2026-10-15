@@ -14,7 +14,9 @@ zlib_zconf = configure_file(
     '@OUTPUT@',
   ],
 )
-zlib_include = ['-I' + meson.current_build_dir(), '-I' + zlib_root]
+# The configured headers relative to the build directory, as toybox_include_flags in
+# apps/meson.build explains.
+zlib_include = ['-I' + fs.relative_to(meson.current_build_dir(), meson.global_build_root()), '-I' + zlib_root]
 zlib_library = static_library(
   'zlib',
   files(
