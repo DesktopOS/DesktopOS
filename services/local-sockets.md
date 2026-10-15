@@ -1,0 +1,192 @@
+# Local sockets
+
+`AF_UNIX` sockets are channels between programs. A connected socket holds one end of a
+channel and its peer the other; nothing runs between them, so a byte sent is a message
+the peer's process reads straight from the kernel. Descriptors passed with
+`SCM_RIGHTS` travel as handles in the same messages. A named socket meets its peers
+through the file system holding its name, which hands each connection's channel to the
+listening socket and then has no further part in it.
+
+The C library implements them in
+[localsockets.cpp](../library/base-cpp/localsockets.cpp), beside the network service's
+sockets in the same descriptor table ([files.md](files.md#libc-descriptors-and-concurrency)).
+
+## Connections
+
+`socketpair(AF_UNIX, type, 0, fds)` makes a channel and gives each socket an end.
+`SOCK_STREAM`, `SOCK_SEQPACKET` and `SOCK_DGRAM` are accepted, with `SOCK_NONBLOCK`;
+`SOCK_CLOEXEC` changes nothing, since no program image replaces another. Another family
+fails with `EOPNOTSUPP`.
+
+**Streams.** A write is sent as messages of up to the kernel's 64 KiB limit, taken
+directly from the caller's buffer where one iovec holds a whole message. A read takes
+bytes with `channelReceive`'s partial mode (see
+[channel.h](../common-include/base/system/channel.h)), which takes as many bytes as
+fit from the head message and leaves the rest queued. The C library therefore holds
+no bytes back for a socket: the channel end's `kSignalReady` is the truth about whether
+there is more to read, a socket passed to another process takes everything unread with
+it, and two readers each take separate runs of bytes. A read continues into later
+messages while they are already queued and stops at the first wait, except under
+`MSG_WAITALL`.
+
+**Records.** `SOCK_SEQPACKET` and `SOCK_DGRAM` send one message per record and read one
+whole, truncating it to the buffer and setting `MSG_TRUNC` as Linux does. A record can
+hold up to 64 KiB less what descriptors sent with it take; a larger one fails with
+`EMSGSIZE`. An empty record is a message like any other.
+
+**Waiting.** A blocked send waits for the channel end's `kSignalWritable`, which the
+kernel sets while a message of the largest size fits in the peer's queue of up to 1 MiB
+or 256 messages. A blocked receive waits for `kSignalReady`. Either waits on a port of
+its own and holds no lock while it does, and `kSignalPeerClosed` ends both.
+`SO_RCVTIMEO` and `SO_SNDTIMEO` bound the waits and then fail with `EAGAIN`.
+`O_NONBLOCK` comes from `SOCK_NONBLOCK` or `fcntl`, and `MSG_DONTWAIT` makes one call
+nonblocking. A nonblocking send of a stream refused for room it does not have sends
+nothing, even when a smaller part would fit.
+
+**The end.** Closing the last descriptor closes the channel end. The peer reads what is
+left and then the end of the stream (zero), and its sends fail with `EPIPE`; there is
+no `SIGPIPE`. `shutdown(SHUT_WR)` on a stream sends a *mark*, a message with neither
+bytes nor handles, which a partial read never takes: every read reaching it returns
+zero, and it keeps the peer readable, so the end stays reported as Linux reports it.
+Records have no way to tell a mark from an empty record, so shutting one down for
+writing only refuses this socket's later sends. `SHUT_RD` makes reads with nothing
+queued return zero rather than wait; the peer is not told.
+
+**Readiness.** `poll()` and epoll watch the channel end itself: its
+`FileOperations.readinessSource` is a duplicate with only the observe right, and
+[readiness.h](../user-include/base/readiness.h) reads `kSignalReady` as readable,
+`kSignalWritable` as writable and `kSignalPeerClosed` as all three bits. A socket with
+no channel yet (unconnected) has no source and is always ready.
+
+**What a socket reports.** `fstat` reports `S_IFSOCK`; seeking is `ESPIPE`.
+`getsockopt` answers `SO_TYPE`, `SO_DOMAIN`, `SO_PROTOCOL`, `SO_ERROR` (always zero),
+`SO_ACCEPTCONN`, `SO_RCVBUF` and `SO_SNDBUF` (the 1 MiB queue), the two timeouts and
+`SO_PEERCRED`. There is one user, so a peer's credentials are this process's user and
+group; the process is this one for a `socketpair()` and zero, unknown, otherwise.
+Setting `SO_RCVBUF`, `SO_SNDBUF`, `SO_PASSCRED` or `SO_REUSEADDR` is accepted and
+changes nothing. `FIONREAD` reports the bytes queued for a stream, from `objectInfo`,
+and the next record's size for the others.
+
+## Passing descriptors
+
+`sendmsg` with an `SCM_RIGHTS` control message passes up to 64 descriptors in one call,
+the kernel's limit on handles in a message. Each travels as a new handle of its own, so
+the sender keeps its descriptor and the two then share what it refers to.
+
+### Messages
+
+A message carrying descriptors begins with a header giving their count and one record
+per descriptor (its kind, its socket type and how many handles it took), followed by
+the bytes. Every other message is bytes only. The kernel tells a reader which is which:
+only a message carrying descriptors has handles, and a read offering no room for
+handles is refused one with `kBufferTooSmall`, so the reader takes it whole into a
+buffer of its own and copies its bytes on. See `PassedHeader` in
+[localsockets.cpp](../library/base-cpp/localsockets.cpp).
+
+On a stream, the descriptors go in a message with the first byte of the write, which
+they arrive with, and the rest of the write follows as ordinary messages. A read that
+already holds bytes stops before a message carrying descriptors, so descriptors are
+delivered with the first byte after them, as Linux attaches them to the first byte of
+the write that sent them. Sent with no bytes, they are dropped, as on Linux. On a
+record socket they share the record's one message.
+
+All the descriptors one read takes are reported in one `SCM_RIGHTS` control message.
+Those the control buffer has no room for are closed and `MSG_CTRUNC` is set.
+`MSG_PEEK` copies the bytes of a message carrying descriptors without the descriptors.
+
+### What can be passed
+
+| Descriptor | Travels as |
+|---|---|
+| A connected local socket | A duplicate of its channel end |
+| A listening local socket | A duplicate of the channel its connections arrive on |
+| An unconnected local socket | Nothing: the receiver gets a new unconnected socket of the same type |
+| A handle descriptor ([`wrapHandle`](files.md#libc-descriptors-and-concurrency)) | A duplicate of its handle, with its rights |
+
+Anything else fails with `EOPNOTSUPP` and sends nothing: files, directories, pipes,
+network sockets, devices, standard streams and watch sets. A pipe is process-local and
+a file description's position cannot be shared between processes; each would need a
+service of its own to pass. A socket bound but not yet listening is refused too.
+
+A passed socket shares the channel end with the sender's, but what the C library keeps
+beside it is per process: `O_NONBLOCK`, the timeouts, shutdown and the names.
+
+The kernel refuses to send either end of a channel through that channel, so a socket
+cannot be passed over itself or its peer (`EINVAL`). Nothing detects longer cycles,
+such as each of two sockets sent through the other: their channels then hold each
+other and are never freed, where Linux's garbage collector would find them.
+
+## Names
+
+A named socket's name is a directory entry of kind `socket`
+([filesystem.capnp](filesystem.capnp)), and the file system serving that directory is
+where its peers meet. Three `Directory` calls carry the meeting, each made on the
+directory holding the name, which the C library walks to as it does to create a file:
+
+- `bind()` asks `Directory.bind` to make the name, which nothing listens on yet. A name
+  that exists fails with `EADDRINUSE`, as on Linux, including one a socket that has
+  since closed left behind; programs remove it first.
+- `listen()` makes a channel, keeps one end and gives the other to `Directory.listen`.
+  From then on the file system sends each connection down it. The C library walks to
+  the name again for this, by the absolute path `bind()` resolved, so a working directory
+  changed between the two does not matter.
+- `connect()` makes a channel, keeps one end and gives the other to
+  `Directory.connect`, which sends it down the listener's channel as a message with no
+  bytes and one handle. The connection is complete when `connect()` returns; `accept()`
+  takes the message and makes a connected socket of the handle. The file system has no
+  further part in it.
+
+So a listening socket's queue of connections not yet accepted is its end of that
+channel: it is readable while connections wait, and `listen()`'s backlog is the
+channel's limit of 256 messages rather than the number given. `connect()` to a full
+queue fails with `EAGAIN` rather than waiting.
+
+`connect()` fails with `ENOENT` for a missing name, `ECONNREFUSED` for a name that is
+not a socket or that nothing listens on, and `EPROTOTYPE` when the listener's type
+differs. A listener lasts until its socket closes its end of the channel, whatever
+becomes of the name: removing the name stops new connections and leaves the listener
+and its connections as they were, as on Linux. `stat()` reports a socket's name as
+`S_IFSOCK`, `readdir()` as `DT_SOCK`, and `open()` fails with `ENXIO`. If the file
+system holding the name exits, its listeners' channels close, and `accept()` fails with
+`ECONNABORTED` once the connections already sent are taken.
+
+`getsockname()` reports the path as `bind()` was given it, and a socket that connected
+reports the path it connected to as its peer. An accepted socket's peer is unnamed: the
+connecting socket's own name is not sent.
+
+### Where names can be made
+
+Only [tmpfs](tmpfs/tmpfs.cpp) holds sockets' names, so they can be made under `/tmp`.
+The volumes' formats (desktopfs and FAT) have no kind of entry for them, so `bind()`
+there fails with `EOPNOTSUPP`, and `/dev`, the boot archive and the namespace's own
+directories are read-only (`EROFS`). A program that puts its socket beside its other
+files, as `gpg-agent` does under `~/.gnupg`, fails there and needs pointing at `/tmp`.
+Supporting a volume needs a `socket` object in its format; the listeners would still
+live in the memory of the file system service, so a name kept across a boot would refuse
+connections until something listened on it again, as a stale name does on Linux.
+
+## Limitations
+
+- Datagram sockets come only in pairs. A named one would receive from every sender
+  that names it, which needs a channel from each and a receive waiting on all of them,
+  so `bind()` and `connect()` on a `SOCK_DGRAM` socket fail with `EOPNOTSUPP`, and so
+  does `sendto()` naming an address from an unconnected socket. A connected socket given
+  an address fails with `EISCONN`.
+- Linux's abstract names, which begin with a zero byte, are refused with `EOPNOTSUPP`.
+  So is autobinding: `listen()` without `bind()` fails with `EINVAL`.
+- No `SCM_CREDENTIALS`, and `SO_PEERCRED` reports this process's user and group (see
+  [Connections](#connections)).
+- Anything that can reach a directory can listen on a name bound there that is not yet
+  listened on, or connect to one that is; there are no permission bits to stop it.
+
+## Tests
+
+The suite's `localSockets` ([localsockets.cpp](../apps/testsuite/localsockets.cpp))
+checks each type of `socketpair()`, a megabyte through a stream read in odd-sized
+pieces, nonblocking calls, readiness through `poll()` and an edge-triggered epoll set,
+shutting down and closing, truncated records, passing sockets and handle descriptors
+with their bytes, a control buffer too small for them, refusing a pipe, and a named
+socket in `/tmp`: its errors, `stat()`, connecting, accepting, and removing its name.
+A child TestSuite connects to a name the suite listens on and writes through a socket
+passed to it. `useChannelReceive` in [testsuite.cpp](../apps/testsuite/testsuite.cpp)
+covers the kernel's partial reads underneath.

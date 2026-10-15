@@ -32,8 +32,9 @@ account (`user@host` or `-l`).
 
 ## What does not
 
-The system has no `fork`, Unix-domain sockets, `socketpair`, file locks, asynchronous signals or
-pseudo-terminals, so everything built on them is missing or fails when used:
+The system has no `fork`, file locks, asynchronous signals or pseudo-terminals, so everything
+built on them is missing or fails when used, and the port does not yet use the system's
+[local sockets](../../services/local-sockets.md):
 
 - **No server.** `sshd`, `sftp-server` and `ssh-keysign` are not built; they need
   pseudo-terminals and privilege separation.
@@ -41,7 +42,8 @@ pseudo-terminals, so everything built on them is missing or fails when used:
   forward, so a key's passphrase is asked for at each connection.
 - **Anything that forks**: `ProxyCommand` and `ProxyJump`, `LocalCommand`, `ssh -f`, and the
   askpass helper.
-- **No connection sharing** (`ControlMaster`), which needs Unix-domain sockets.
+- **No connection sharing** (`ControlMaster`): it needs local sockets, which exist, but has not
+  been tried with them.
 - **No security keys or PKCS#11** (`-sk` key types, smart cards): both load providers with
   `dlopen` and reach devices through middleware the system lacks.
 - **No SSHFP records** (`VerifyHostKeyDNS`): the network service's

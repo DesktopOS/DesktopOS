@@ -100,7 +100,7 @@ process, collecting each once; group and any-child waits are unsupported.
 | `fork`, `exec`, `system`, `popen` | No corresponding process model/sysdeps; use supported `subprocess` operations |
 | `multiprocessing`, `concurrent` | Excluded from the archive; the latter includes `ThreadPoolExecutor` |
 | `preexec_fn`, sessions, process groups, user/group changes and child umask | Rejected by the subprocess adapter |
-| Sockets | TCP and UDP over IPv4 and IPv6 only, as [the C library](../../services/network.md#sockets) provides; no Unix-domain sockets (`socket.socketpair` uses its loopback fallback), `getservbyname`, `getprotobyname` or `gethostbyaddr` |
+| Sockets | TCP and UDP over IPv4 and IPv6 only, as [the C library](../../services/network.md#sockets) provides; no Unix-domain sockets, which [the C library has](../../services/local-sockets.md) but `pyconfig.h` does not enable (`socket.socketpair` uses its loopback fallback), `getservbyname`, `getprotobyname` or `gethostbyaddr` |
 | `ctypes` | libffi is not built; the loading it would sit on works -- see Extension modules above |
 | Signals and alarms | No asynchronous delivery; timer/signal compatibility calls do not provide it |
 | Hard-link and FIFO creation | No creation API; `os.symlink` works where [the file system has links](../../services/files.md#symbolic-links) |

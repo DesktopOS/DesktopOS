@@ -244,15 +244,17 @@ struct FileOperations {
   // descriptor holds no handle.
   int (*readHandle)(int descriptor, Handle *duplicate, HandleRights *rights);
 
-  // BSD sockets over the network service, one entry per C library call: socket(), bind(),
-  // connect(), listen(), accept4(), sendmsg(), recvmsg(), shutdown(), getsockname() or
-  // getpeername()
-  // (`peer` says which), getsockopt() and setsockopt(). Results are errno values; ENOTSOCK for a
+  // BSD sockets, one entry per C library call: socket(), socketpair(), bind(), connect(),
+  // listen(), accept4(), sendmsg(), recvmsg(), shutdown(), getsockname() or getpeername() (`peer`
+  // says which), getsockopt() and setsockopt(). Results are errno values; ENOTSOCK for a
   // descriptor that is not a socket. read() and write() on a socket are recv() and send() with no
-  // flags. See services/network.md#sockets.
+  // flags. Network sockets go to the network service (see services/network.md#sockets); AF_UNIX
+  // ones are channels between programs (see services/local-sockets.md), and only they come in
+  // pairs.
   //
   // Blocking calls wait without the table lock, so other threads' descriptors stay usable.
   int (*socket)(int family, int type, int protocol, int *descriptor);
+  int (*socketPair)(int family, int type, int protocol, int descriptors[2]);
   int (*bind)(int descriptor, const struct sockaddr *address, socklen_t length);
   int (*connect)(int descriptor, const struct sockaddr *address, socklen_t length);
   int (*listen)(int descriptor, int backlog);

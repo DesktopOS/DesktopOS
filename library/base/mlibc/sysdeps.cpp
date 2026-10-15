@@ -1854,7 +1854,8 @@ int Sysdeps<Ioctl>::operator()(int fd, unsigned long request, void *argument, in
 }
 
 // Sockets: each goes to the descriptor table's socket entry of the same name, which speaks to the
-// network service. See services/network.md#sockets.
+// network service for a network socket (see services/network.md#sockets) and to the peer's channel
+// for a local one (see services/local-sockets.md).
 namespace {
 const desktop::base::FileOperations *socketOperations() {
   const auto *files = desktop::base::fileOperations();
@@ -1865,6 +1866,11 @@ const desktop::base::FileOperations *socketOperations() {
 int Sysdeps<Socket>::operator()(int family, int type, int protocol, int *fd) {
   const auto *files = socketOperations();
   return files ? files->socket(family, type, protocol, fd) : EAFNOSUPPORT;
+}
+
+int Sysdeps<Socketpair>::operator()(int domain, int type, int protocol, int *fds) {
+  const auto *files = socketOperations();
+  return files ? files->socketPair(domain, type, protocol, fds) : EAFNOSUPPORT;
 }
 
 int Sysdeps<Bind>::operator()(int fd, const struct sockaddr *address, socklen_t length) {

@@ -19,9 +19,10 @@
 // the shell's line editor arms and disarms an alarm around every line it reads.
 //
 // The five from PrepareStack implement thread creation, which is also optional. The socket tags at
-// the end go to the descriptor table's socket entries; mlibc builds send(), sendto(), recv() and
-// recvfrom() on MsgSend and MsgRecv. InetConfigured answers getaddrinfo()'s AI_ADDRCONFIG from the
-// network service. The three Epoll tags go to the descriptor table's watch sets.
+// the end go to the descriptor table's socket entries, which serve network sockets and local
+// (AF_UNIX) ones; mlibc builds send(), sendto(), recv() and recvfrom() on MsgSend and MsgRecv.
+// InetConfigured answers getaddrinfo()'s AI_ADDRCONFIG from the network service. The three Epoll
+// tags go to the descriptor table's watch sets.
 namespace mlibc {
 
 struct DesktopSysdepTags : LibcPanic,
@@ -121,6 +122,7 @@ struct DesktopSysdepTags : LibcPanic,
                            Sysconf,
                            Uname,
                            Socket,
+                           Socketpair,
                            Bind,
                            Connect,
                            Listen,

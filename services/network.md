@@ -209,8 +209,8 @@ restores connections.
 - A UDP send that lwIP refuses, for want of a route or memory, fails after `sendto`
   has returned; the error is recorded for `SO_ERROR` only.
 - No `SIGPIPE`: a send on a closed stream fails with `EPIPE`, as with `MSG_NOSIGNAL`.
-- No raw sockets, ICMP sockets, Unix-domain sockets, `socketpair`, multicast options or
-  ancillary data.
+- No raw sockets, ICMP sockets, multicast options or ancillary data. `AF_UNIX` sockets
+  and `socketpair` are not the network service's; see [local sockets](local-sockets.md).
 - epoll reports `EPOLLRDHUP` only with `EPOLLHUP`, when the socket can neither
   receive nor send; see [watch sets](files.md#watch-sets).
 
@@ -461,8 +461,9 @@ phases build on:
   splits larger writes. The traffic class is a socket option like the others.
 - The suite's SSH fixture is the host's own `sshd`, started per connection in inetd mode with
   keys made for the run, so no credential for the developer's account is kept in the tree.
-- `sshd` needs pseudo-terminals and `ssh-agent` needs Unix-domain sockets; neither exists
-  yet, and nor does `fork` for `ProxyCommand`.
+- `sshd` needs pseudo-terminals, which do not exist yet, and nor does `fork` for
+  `ProxyCommand`. `ssh-agent` needs [local sockets](local-sockets.md), which do, but is not
+  built.
 
 ## Keeping Wi-Fi open
 
@@ -503,8 +504,6 @@ redesign:
 
 - Offloads: checksum first (virtio-net and the Realtek both offer it; lwIP can
   disable software checksums per interface), then segmentation.
-- Unix-domain sockets and `socketpair`, for `ssh-agent`, D-Bus-style services and
-  ports that expect them. These belong in libc and a local broker, not in lwIP.
 - Per-process network policy: today any process that can open a service can open
   `network`. Restricting service discovery restricts networking, which the
   [Electron proposal](../ports/electron/README.md)'s renderer confinement needs.

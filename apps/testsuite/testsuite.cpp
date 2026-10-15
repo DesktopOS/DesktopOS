@@ -166,6 +166,8 @@ int testExceptions();
 int testRpcHandleCleanup();
 int testPoll();
 int testEpoll();
+int testLocalSockets();
+int localSocketChild();
 int testGraphite(bool accelerated);
 int testSharedImage();
 int testGpuDevices(bool accelerated);
@@ -23744,6 +23746,9 @@ int main(int argc, char *argv[], char *[]) {
   if ((argc == 2) && !strcmp(argv[1], "--held-stream-read")) {
     return heldStreamReadChild();
   }
+  if ((argc == 2) && !strcmp(argv[1], "--local-socket-child")) {
+    return desktop::localSocketChild();
+  }
   if ((argc == 2) && !strcmp(argv[1], "--nonblocking-stream")) {
     return nonblockingStreamChild();
   }
@@ -23972,6 +23977,10 @@ int main(int argc, char *argv[], char *[]) {
   }
 
   if (auto result = runTest("epoll", desktop::testEpoll)) {
+    return result;
+  }
+
+  if (auto result = runTest("localSockets", desktop::testLocalSockets)) {
     return result;
   }
 

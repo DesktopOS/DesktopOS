@@ -16,9 +16,11 @@
 // them, except for a socket, whose rings are shared with the network service and whose bits either
 // side sets (see <network/socket.h>).
 //
-// The one other source is an epoll descriptor's port, which raises kSignalReady while packets are
-// queued on it and so reads as readable. readinessOf and readinessSignals cover both, since an
-// event end never raises kSignalReady and a port never raises the user bits.
+// The two other sources are an epoll descriptor's port, which raises kSignalReady while packets
+// are queued on it and so reads as readable, and a local socket's channel, whose kSignalReady and
+// kSignalWritable say a read or a write would not wait. readinessOf and readinessSignals cover all
+// three, since an event end never raises kSignalReady or kSignalWritable and the others never raise
+// the user bits.
 //
 // The owner changes the bits before it answers a request that changed the state, so a caller that
 // polls after a read returns never sees the state from before that read. A service with several
@@ -52,6 +54,9 @@ constexpr uint32_t readinessOf(uint32_t signals) {
   if (signals & kSignalReady) {
     bits |= kReadinessReadable;
   }
+  if (signals & kSignalWritable) {
+    bits |= kReadinessWritable;
+  }
   return bits;
 }
 
@@ -61,6 +66,9 @@ constexpr uint32_t readinessSignals(uint32_t wanted) {
   auto signals = (wanted & kReadinessBits) | kReadinessHangup | kSignalPeerClosed;
   if (wanted & kReadinessReadable) {
     signals |= kSignalReady;
+  }
+  if (wanted & kReadinessWritable) {
+    signals |= kSignalWritable;
   }
   return signals;
 }

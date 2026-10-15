@@ -32,6 +32,7 @@ base_cpp_library = static_library(
     'stats.cpp',
     'power.cpp',
     'registry.cpp',
+    'localsockets.cpp',
     'sockets.cpp',
     'vfs.cpp',
     'watchset.cpp',

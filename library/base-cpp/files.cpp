@@ -5,6 +5,7 @@
  *   The descriptor table
  *   Desktop C++ Base Library
  **********************************************************/
+#include "localsockets.h"
 #include "sockets.h"
 #include "watchset.h"
 
@@ -41,10 +42,12 @@
 #include <mutex>
 #include <service_registry.capnp.h>
 #include <service_registry.rpc.h>
+#include <stddef.h>
 #include <stdlib.h>
 #include <string.h>
 #include <string>
 #include <string_view>
+#include <sys/un.h>
 #include <unistd.h>
 #include <utility>
 #include <vector>
@@ -119,6 +122,10 @@ struct FileDescription {
   // Only for a name that opens as a Stream, such as /dev/null: the channel, in place of pages.
   // open() keeps it for a DeviceDescription; stat() closes it with this.
   base::Channel stream;
+
+  // Only for a local socket's name, which has nothing to open: stat() reports it, open() refuses
+  // it.
+  bool socket = false;
 };
 
 // A descriptor over a fixed run of caller-supplied bytes, read once.
@@ -376,8 +383,8 @@ struct HandleDescription {
 // Its own fields are set before it is placed and never change, except `slots` and `watchers`, which
 // the table lock guards, so a thread holding one needs no lock to read the rest. What it points at
 // synchronizes itself: a file, directory or memory description has a lock of its own, a pipe has
-// its lock, devices and sockets are blocking clients any thread may call through, and a watch set
-// has its lock.
+// its lock, devices and sockets are blocking clients any thread may call through, a local socket
+// makes only system calls, and a watch set has its lock.
 struct OpenFile {
   int stream = -1;
 
@@ -397,6 +404,9 @@ struct OpenFile {
 
   // A socket: a control side making calls and a data side sending and receiving. See sockets.h.
   std::shared_ptr<SocketControl> socket;
+
+  // An AF_UNIX socket. See localsockets.h.
+  std::shared_ptr<LocalSocket> local;
 
   // An epoll descriptor. See watchset.h.
   std::shared_ptr<WatchSet> watchSet;
@@ -494,6 +504,26 @@ public:
 
   // The socket behind a descriptor: EBADF if closed, ENOTSOCK if not a socket.
   int socketFor(int descriptor, std::shared_ptr<SocketControl> &socket);
+
+  // socketpair(): two local sockets connected to each other.
+  int makeSocketPair(int family, int type, int protocol, int descriptors[2]);
+
+  // The local socket behind a descriptor: EBADF if closed, ENOTSOCK if not one.
+  int localFor(int descriptor, std::shared_ptr<LocalSocket> &socket);
+
+  // Places a local socket, nonblocking if `flags` has SOCK_NONBLOCK.
+  int placeLocal(std::shared_ptr<LocalSocket> socket, int flags, int *descriptor);
+
+  // bind(), connect() and listen() on a local socket, which name a path. See
+  // services/local-sockets.md#names.
+  int bindLocal(LocalSocket &socket, const sockaddr *address, socklen_t length);
+  int connectLocal(LocalSocket &socket, const sockaddr *address, socklen_t length);
+  int listenLocal(LocalSocket &socket, int backlog);
+
+  // A descriptor as it travels over a local socket, and one that arrived placed. See
+  // localsockets.h.
+  int passDescriptor(int descriptor, PassedDescriptor &into);
+  int placePassed(PassedDescriptor &&passed, int *descriptor);
   int setStatusFlags(int descriptor, int flags);
 
   int makeWatchSet(int *descriptor);
@@ -922,6 +952,13 @@ int walk(rpc::Directory::Client &root, const std::string &path, uint64_t device,
 
   if (opened.stream.valid()) {
     into.stream = std::move(opened.stream);
+    into.modified = opened.modified;
+    into.inode = opened.inode;
+    return 0;
+  }
+
+  if (opened.socket) {
+    into.socket = true;
     into.modified = opened.modified;
     into.inode = opened.inode;
     return 0;
@@ -1480,6 +1517,11 @@ int Files::openAt(int directory, const char *path, int flags, int *descriptor) {
     return ENOTDIR;
   }
 
+  // A socket's name is reached with connect(), as POSIX has open() refuse it.
+  if (file->socket) {
+    return ENXIO;
+  }
+
   auto opened = std::make_shared<OpenFile>();
   opened->flags = flags;
   opened->path = std::move(resolved);
@@ -1649,13 +1691,14 @@ int Files::read(int descriptor, void *buffer, size_t count, long *transferred, i
     return EINVAL;
   }
 
-  if (entry->socket) {
+  if (entry->socket || entry->local) {
     iovec vector{buffer, count};
     msghdr message{};
     message.msg_iov = &vector;
     message.msg_iovlen = 1;
     ssize_t received = 0;
-    auto error = entry->socket->data()->receive(message, 0, &received);
+    auto error = entry->local ? entry->local->receive(message, 0, &received)
+                              : entry->socket->data()->receive(message, 0, &received);
     *transferred = received;
     return error;
   }
@@ -1763,13 +1806,14 @@ int Files::write(int descriptor, const void *buffer, size_t count, long *transfe
     return EINVAL;
   }
 
-  if (entry->socket) {
+  if (entry->socket || entry->local) {
     iovec vector{const_cast<void *>(buffer), count};
     msghdr message{};
     message.msg_iov = &vector;
     message.msg_iovlen = 1;
     ssize_t sent = 0;
-    auto error = entry->socket->data()->send(message, 0, &sent);
+    auto error = entry->local ? entry->local->send(message, 0, &sent)
+                              : entry->socket->data()->send(message, 0, &sent);
     *transferred = sent;
     return error;
   }
@@ -2022,7 +2066,7 @@ int Files::seek(int descriptor, int64_t offset, int whence, int64_t *position) {
   }
 
   auto entry = find(descriptor);
-  if (entry && (entry->pipe || entry->handle || entry->device || entry->socket)) {
+  if (entry && (entry->pipe || entry->handle || entry->device || entry->socket || entry->local)) {
     return ESPIPE;
   }
   if (!entry) {
@@ -2164,7 +2208,7 @@ int Files::measure(int descriptor, const char *path, bool follow, base::FileInfo
       return 0;
     }
 
-    if (entry->socket) {
+    if (entry->socket || entry->local) {
       into->kind = base::FileKind::kSocket;
       return 0;
     }
@@ -2228,6 +2272,7 @@ int Files::measure(int descriptor, const char *path, bool follow, base::FileInfo
   into->kind = measured.symbolic         ? base::FileKind::kSymbolic
                : directory               ? base::FileKind::kDirectory
                : measured.stream.valid() ? base::FileKind::kDevice
+               : measured.socket         ? base::FileKind::kSocket
                                          : base::FileKind::kRegular;
   into->size = directory ? 0 : measured.size;
   into->device = measured.device;
@@ -2689,6 +2734,7 @@ int Files::readEntries(int descriptor, void *buffer, size_t capacity, size_t *us
     record->d_type = (source.kind == ::Kind::DIRECTORY) ? DT_DIR
                      : (source.kind == ::Kind::SYMLINK) ? DT_LNK
                      : (source.kind == ::Kind::STREAM)  ? DT_CHR
+                     : (source.kind == ::Kind::SOCKET)  ? DT_SOCK
                                                         : DT_REG;
     memcpy(record->d_name, source.name.c_str(), source.name.size() + 1);
 
@@ -2848,7 +2894,8 @@ int Files::statusFlags(int descriptor, int *flags) {
   // The open flags, plus O_DIRECTORY for a directory and O_NONBLOCK for a nonblocking socket or
   // pipe end, which its duplicates share.
   *flags = entry->flags | (entry->directory ? O_DIRECTORY : 0);
-  if (entry->socket && entry->socket->data()->nonblocking) {
+  if ((entry->socket && entry->socket->data()->nonblocking) ||
+      (entry->local && entry->local->nonblocking)) {
     *flags |= O_NONBLOCK;
   }
   if (entry->pipe) {
@@ -2872,6 +2919,9 @@ int Files::setStatusFlags(int descriptor, int flags) {
   if (entry->socket) {
     entry->socket->data()->nonblocking = (flags & O_NONBLOCK) != 0;
   }
+  if (entry->local) {
+    entry->local->nonblocking = (flags & O_NONBLOCK) != 0;
+  }
   if (entry->pipe) {
     std::lock_guard held(entry->pipe->lock);
     entry->pipe->nonblocking[entry->writer ? 1 : 0] = (flags & O_NONBLOCK) != 0;
@@ -2879,7 +2929,33 @@ int Files::setStatusFlags(int descriptor, int flags) {
   return 0;
 }
 
+namespace {
+// The SOCK_ type of a local socket's socket() or socketpair() arguments, and whether it starts
+// nonblocking. SOCK_CLOEXEC means nothing here, since no program image replaces another.
+int localType(int type, int protocol, int &kind, bool &nonblocking) {
+  nonblocking = (type & SOCK_NONBLOCK) != 0;
+  kind = type & ~(SOCK_NONBLOCK | SOCK_CLOEXEC);
+  if ((kind != SOCK_STREAM) && (kind != SOCK_DGRAM) && (kind != SOCK_SEQPACKET)) {
+    return ESOCKTNOSUPPORT;
+  }
+  if (protocol && (protocol != PF_UNIX)) {
+    return EPROTONOSUPPORT;
+  }
+  return 0;
+}
+} // namespace
+
 int Files::makeSocket(int family, int type, int protocol, int *descriptor) {
+  if (family == AF_UNIX) {
+    int kind = 0;
+    bool nonblocking = false;
+    if (auto error = localType(type, protocol, kind, nonblocking)) {
+      return error;
+    }
+    return placeLocal(std::make_shared<LocalSocket>(kind), nonblocking ? SOCK_NONBLOCK : 0,
+                      descriptor);
+  }
+
   if (!base::bootstrapChannel().isValid()) {
     return ENETDOWN;
   }
@@ -2915,6 +2991,312 @@ int Files::socketFor(int descriptor, std::shared_ptr<SocketControl> &socket) {
   }
   socket = entry->socket;
   return 0;
+}
+
+int Files::makeSocketPair(int family, int type, int protocol, int descriptors[2]) {
+  if (family != AF_UNIX) {
+    return EOPNOTSUPP;
+  }
+
+  int kind = 0;
+  bool nonblocking = false;
+  if (auto error = localType(type, protocol, kind, nonblocking)) {
+    return error;
+  }
+
+  std::shared_ptr<LocalSocket> first;
+  std::shared_ptr<LocalSocket> second;
+  if (auto error = LocalSocket::pair(kind, first, second)) {
+    return error;
+  }
+
+  auto flags = nonblocking ? SOCK_NONBLOCK : 0;
+  if (auto error = placeLocal(std::move(first), flags, &descriptors[0])) {
+    return error;
+  }
+  if (auto error = placeLocal(std::move(second), flags, &descriptors[1])) {
+    (void)close(descriptors[0]);
+    return error;
+  }
+  return 0;
+}
+
+int Files::localFor(int descriptor, std::shared_ptr<LocalSocket> &socket) {
+  socket.reset();
+  auto entry = find(descriptor);
+  if (!entry) {
+    return EBADF;
+  }
+  if (!entry->local) {
+    return ENOTSOCK;
+  }
+  socket = entry->local;
+  return 0;
+}
+
+int Files::placeLocal(std::shared_ptr<LocalSocket> socket, int flags, int *descriptor) {
+  socket->nonblocking = (flags & SOCK_NONBLOCK) != 0;
+
+  auto entry = std::make_shared<OpenFile>();
+  entry->flags = O_RDWR;
+  entry->local = std::move(socket);
+  return place(std::move(entry), 0, descriptor);
+}
+
+namespace {
+// The path an AF_UNIX address names, as given. Linux's abstract names, which begin with a zero
+// byte, name nothing in the file system and are refused.
+int localPath(const sockaddr *address, socklen_t length, std::string &path) {
+  if (!address) {
+    return EFAULT;
+  }
+  constexpr auto kPathAt = offsetof(sockaddr_un, sun_path);
+  if ((length <= static_cast<socklen_t>(kPathAt)) ||
+      (length > static_cast<socklen_t>(sizeof(sockaddr_un)))) {
+    return EINVAL;
+  }
+  if (address->sa_family != AF_UNIX) {
+    return EAFNOSUPPORT;
+  }
+
+  const auto *bytes = reinterpret_cast<const char *>(address) + kPathAt;
+  auto most = static_cast<size_t>(length) - kPathAt;
+  if (!bytes[0]) {
+    return EOPNOTSUPP;
+  }
+  path.assign(bytes, strnlen(bytes, most));
+  return 0;
+}
+
+::SocketType schemaType(int type) {
+  return (type == SOCK_DGRAM)       ? ::SocketType::DATAGRAM
+         : (type == SOCK_SEQPACKET) ? ::SocketType::SEQUENCED
+                                    : ::SocketType::STREAM;
+}
+
+int parentError(SystemCallError status) {
+  return (status == SystemCallError::kInvalid)        ? EINVAL
+         : (status == SystemCallError::kTooManyLinks) ? ELOOP
+                                                      : ENOENT;
+}
+} // namespace
+
+// Makes the name. The socket listens on it only once listen() asks, so a connection before then is
+// refused, as on Linux.
+int Files::bindLocal(LocalSocket &socket, const sockaddr *address, socklen_t length) {
+  // A datagram socket would receive from every sender that named it, which needs a channel from
+  // each; only connections are supported. See services/local-sockets.md#names.
+  if (socket.type() == SOCK_DGRAM) {
+    return EOPNOTSUPP;
+  }
+  if (!socket.fresh()) {
+    return EINVAL;
+  }
+
+  std::string given;
+  std::string resolved;
+  if (auto error = localPath(address, length, given)) {
+    return error;
+  }
+  if (auto error = normalize(given.c_str(), resolved)) {
+    return error;
+  }
+  if (!reach()) {
+    return ENOSYS;
+  }
+
+  auto parent = vfs::openParent(*root_, resolved, rootDevice_);
+  if (!parent.ok()) {
+    return parentError(parent.status);
+  }
+
+  ParentClient in(*root_, std::move(parent.directory));
+  auto request = in.held->bindRequest();
+  request.setName(parent.name.c_str());
+
+  switch (request.send().wait().status()) {
+  case SystemCallError::kSuccess:
+    return socket.bindTo(std::move(given), std::move(resolved));
+  case SystemCallError::kExists:
+    return EADDRINUSE;
+  case SystemCallError::kAccessDenied:
+    return EROFS;
+  case SystemCallError::kNotFound:
+    return ENOENT;
+  case SystemCallError::kIllegalSequence:
+    return EILSEQ;
+  case SystemCallError::kBadFormat:
+    return EINVAL;
+
+  // A file system that cannot hold a socket's name.
+  case SystemCallError::kNoCall:
+    return EOPNOTSUPP;
+  default:
+    return EIO;
+  }
+}
+
+// Gives the file system holding the name one end of a new channel, which connections come down.
+int Files::listenLocal(LocalSocket &socket, int backlog) {
+  (void)backlog;
+  if (socket.listening()) {
+    return 0;
+  }
+  if (socket.type() == SOCK_DGRAM) {
+    return EOPNOTSUPP;
+  }
+
+  auto path = socket.boundPath();
+  if (path.empty() || socket.connected()) {
+    return EINVAL;
+  }
+  if (!reach()) {
+    return ENOSYS;
+  }
+
+  auto parent = vfs::openParent(*root_, path, rootDevice_);
+  if (!parent.ok()) {
+    return parentError(parent.status);
+  }
+
+  auto pair = base::Channel::create();
+  ParentClient in(*root_, std::move(parent.directory));
+  auto request = in.held->listenRequest();
+  request.setName(parent.name.c_str());
+  request.setType(schemaType(socket.type()));
+  request.handles.listener = std::move(pair.second);
+
+  switch (request.send().wait().status()) {
+  case SystemCallError::kSuccess:
+    return socket.listenOn(std::move(pair.first), ChannelRights::kAll);
+  case SystemCallError::kExists:
+    return EADDRINUSE;
+
+  // The name was removed or replaced since bind() made it.
+  case SystemCallError::kNotFound:
+  case SystemCallError::kInvalid:
+    return EINVAL;
+  default:
+    return EIO;
+  }
+}
+
+// Makes a channel, keeps one end and has the file system holding the name send the other to the
+// socket listening there. The connection is complete when this returns; the listener accepts it
+// later.
+int Files::connectLocal(LocalSocket &socket, const sockaddr *address, socklen_t length) {
+  if (socket.connected()) {
+    return EISCONN;
+  }
+  if (socket.listening()) {
+    return EINVAL;
+  }
+  if (socket.type() == SOCK_DGRAM) {
+    return EOPNOTSUPP;
+  }
+
+  std::string given;
+  std::string resolved;
+  if (auto error = localPath(address, length, given)) {
+    return error;
+  }
+  if (auto error = normalize(given.c_str(), resolved)) {
+    return error;
+  }
+  if (!reach()) {
+    return ENOSYS;
+  }
+
+  auto parent = vfs::openParent(*root_, resolved, rootDevice_);
+  if (!parent.ok()) {
+    return parentError(parent.status);
+  }
+
+  auto pair = base::Channel::create();
+  ParentClient in(*root_, std::move(parent.directory));
+  auto request = in.held->connectRequest();
+  request.setName(parent.name.c_str());
+  request.setType(schemaType(socket.type()));
+  request.handles.connection = std::move(pair.second);
+
+  switch (request.send().wait().status()) {
+  case SystemCallError::kSuccess:
+    return socket.attach(std::move(pair.first), ChannelRights::kAll, std::move(given));
+  case SystemCallError::kNotFound:
+    return ENOENT;
+
+  // Not a socket, nothing listening on it, or a file system that holds no sockets.
+  case SystemCallError::kInvalid:
+  case SystemCallError::kPeerClosed:
+  case SystemCallError::kNoCall:
+    return ECONNREFUSED;
+  case SystemCallError::kBadFormat:
+    return EPROTOTYPE;
+
+  // The listener has as many connections waiting as its channel holds.
+  case SystemCallError::kNotReady:
+    return EAGAIN;
+  case SystemCallError::kAccessDenied:
+    return EACCES;
+  default:
+    return EIO;
+  }
+}
+
+// Local sockets and handle descriptors can be passed; each travels as one handle at most. Anything
+// else is refused rather than sent as something it is not. See services/local-sockets.md#passing.
+int Files::passDescriptor(int descriptor, PassedDescriptor &into) {
+  auto entry = find(descriptor);
+  if (!entry) {
+    return EBADF;
+  }
+  if (entry->local) {
+    return entry->local->pass(into);
+  }
+  if (entry->handle) {
+    Handle duplicate;
+    if (auto error = base::handleDuplicate(entry->handle->held, entry->handle->rights, &duplicate);
+        error != SystemCallError::kSuccess) {
+      return (error == SystemCallError::kNoMemory) ? ENOMEM : EMFILE;
+    }
+    into.kind = PassedDescriptor::Kind::kHandle;
+    into.handle = duplicate;
+    into.rights = entry->handle->rights;
+    return 0;
+  }
+  return EOPNOTSUPP;
+}
+
+int Files::placePassed(PassedDescriptor &&passed, int *descriptor) {
+  if (passed.kind == PassedDescriptor::Kind::kHandle) {
+    if (!passed.handle.isValid()) {
+      return EINVAL;
+    }
+    auto rights = passed.rights;
+    return wrapHandle(passed.release(), rights, descriptor);
+  }
+
+  int kind = 0;
+  bool nonblocking = false;
+  if (((passed.kind != PassedDescriptor::Kind::kSocket) &&
+       (passed.kind != PassedDescriptor::Kind::kListener)) ||
+      localType(passed.type, 0, kind, nonblocking) ||
+      (passed.handle.isValid() && (passed.object != ObjectType::kChannel))) {
+    return EINVAL;
+  }
+
+  auto socket = std::make_shared<LocalSocket>(kind);
+  if (passed.handle.isValid()) {
+    auto rights = ChannelRights(static_cast<uint64_t>(passed.rights));
+    base::Channel channel(ChannelHandle(static_cast<uint64_t>(passed.release())));
+    auto error = (passed.kind == PassedDescriptor::Kind::kListener)
+                     ? socket->listenOn(std::move(channel), rights)
+                     : socket->attach(std::move(channel), rights, {});
+    if (error) {
+      return error;
+    }
+  }
+  return placeLocal(std::move(socket), 0, descriptor);
 }
 
 bool Files::isTerminal(int stream) {
@@ -3073,8 +3455,8 @@ int Files::readinessEvent(int descriptor, EventHandle *event) {
   return 0;
 }
 
-// The readiness event, or a watch set's port, which has no event end: nothing could set one's bits
-// as packets arrive without a thread watching the port.
+// The readiness event, or a watch set's port or local socket's channel, which have no event end:
+// nothing could set one's bits as packets and messages arrive without a thread watching them.
 int Files::readinessSource(int descriptor, Handle *source) {
   *source = Handle();
 
@@ -3084,6 +3466,9 @@ int Files::readinessSource(int descriptor, Handle *source) {
   }
   if (entry->watchSet) {
     return entry->watchSet->source(source);
+  }
+  if (entry->local) {
+    return entry->local->readinessSource(source);
   }
 
   EventHandle event;
@@ -3414,7 +3799,14 @@ int openSocket(int family, int type, int protocol, int *descriptor) {
   return files().makeSocket(family, type, protocol, descriptor);
 }
 
+int makeSocketPair(int family, int type, int protocol, int descriptors[2]) {
+  return files().makeSocketPair(family, type, protocol, descriptors);
+}
+
 int bindSocket(int descriptor, const sockaddr *address, socklen_t length) {
+  if (std::shared_ptr<LocalSocket> local; !files().localFor(descriptor, local)) {
+    return files().bindLocal(*local, address, length);
+  }
   std::shared_ptr<SocketControl> socket;
   if (auto error = files().socketFor(descriptor, socket)) {
     return error;
@@ -3424,6 +3816,9 @@ int bindSocket(int descriptor, const sockaddr *address, socklen_t length) {
 
 // The call, then the wait for the connection on the data side.
 int connectSocket(int descriptor, const sockaddr *address, socklen_t length) {
+  if (std::shared_ptr<LocalSocket> local; !files().localFor(descriptor, local)) {
+    return files().connectLocal(*local, address, length);
+  }
   std::shared_ptr<SocketData> data;
   {
     std::shared_ptr<SocketControl> socket;
@@ -3439,6 +3834,9 @@ int connectSocket(int descriptor, const sockaddr *address, socklen_t length) {
 }
 
 int listenSocket(int descriptor, int backlog) {
+  if (std::shared_ptr<LocalSocket> local; !files().localFor(descriptor, local)) {
+    return files().listenLocal(*local, backlog);
+  }
   std::shared_ptr<SocketControl> socket;
   if (auto error = files().socketFor(descriptor, socket)) {
     return error;
@@ -3452,6 +3850,23 @@ int listenSocket(int descriptor, int backlog) {
 int acceptSocket(int descriptor, int flags, sockaddr *address, socklen_t *length, int *accepted) {
   if (flags & ~(SOCK_NONBLOCK | SOCK_CLOEXEC)) {
     return EINVAL;
+  }
+
+  // A local socket's connections arrive as channels; the one taken is connected to the program
+  // that asked for it. Its peer is unnamed, since the connecting socket was never bound.
+  if (std::shared_ptr<LocalSocket> local; !files().localFor(descriptor, local)) {
+    base::Channel connection;
+    ChannelRights rights;
+    if (auto error = local->accept(connection, rights)) {
+      return error;
+    }
+
+    auto connected = std::make_shared<LocalSocket>(local->type());
+    (void)connected->attach(std::move(connection), rights, {});
+    if (address && length) {
+      (void)connected->name(true, address, *length, length);
+    }
+    return files().placeLocal(std::move(connected), flags, accepted);
   }
 
   bool armed = false;
@@ -3492,6 +3907,9 @@ int acceptSocket(int descriptor, int flags, sockaddr *address, socklen_t *length
 }
 
 int sendSocketMessage(int descriptor, const msghdr *message, int flags, ssize_t *sent) {
+  if (std::shared_ptr<LocalSocket> local; !files().localFor(descriptor, local)) {
+    return local->send(*message, flags, sent);
+  }
   std::shared_ptr<SocketData> data;
   {
     std::shared_ptr<SocketControl> socket;
@@ -3504,6 +3922,9 @@ int sendSocketMessage(int descriptor, const msghdr *message, int flags, ssize_t 
 }
 
 int receiveSocketMessage(int descriptor, msghdr *message, int flags, ssize_t *received) {
+  if (std::shared_ptr<LocalSocket> local; !files().localFor(descriptor, local)) {
+    return local->receive(*message, flags, received);
+  }
   std::shared_ptr<SocketData> data;
   {
     std::shared_ptr<SocketControl> socket;
@@ -3516,6 +3937,9 @@ int receiveSocketMessage(int descriptor, msghdr *message, int flags, ssize_t *re
 }
 
 int shutdownSocket(int descriptor, int how) {
+  if (std::shared_ptr<LocalSocket> local; !files().localFor(descriptor, local)) {
+    return local->shutdown(how);
+  }
   std::shared_ptr<SocketControl> socket;
   if (auto error = files().socketFor(descriptor, socket)) {
     return error;
@@ -3525,6 +3949,9 @@ int shutdownSocket(int descriptor, int how) {
 
 int socketName(int descriptor, bool peer, sockaddr *address, socklen_t capacity,
                socklen_t *length) {
+  if (std::shared_ptr<LocalSocket> local; !files().localFor(descriptor, local)) {
+    return local->name(peer, address, capacity, length);
+  }
   std::shared_ptr<SocketControl> socket;
   if (auto error = files().socketFor(descriptor, socket)) {
     return error;
@@ -3533,6 +3960,9 @@ int socketName(int descriptor, bool peer, sockaddr *address, socklen_t capacity,
 }
 
 int getSocketOption(int descriptor, int level, int name, void *value, socklen_t *length) {
+  if (std::shared_ptr<LocalSocket> local; !files().localFor(descriptor, local)) {
+    return local->getOption(level, name, value, length);
+  }
   std::shared_ptr<SocketControl> socket;
   if (auto error = files().socketFor(descriptor, socket)) {
     return error;
@@ -3541,6 +3971,9 @@ int getSocketOption(int descriptor, int level, int name, void *value, socklen_t 
 }
 
 int setSocketOption(int descriptor, int level, int name, const void *value, socklen_t length) {
+  if (std::shared_ptr<LocalSocket> local; !files().localFor(descriptor, local)) {
+    return local->setOption(level, name, value, length);
+  }
   std::shared_ptr<SocketControl> socket;
   if (auto error = files().socketFor(descriptor, socket)) {
     return error;
@@ -3553,6 +3986,9 @@ int setFileStatusFlags(int descriptor, int flags) {
 }
 
 int readableBytes(int descriptor, int *bytes) {
+  if (std::shared_ptr<LocalSocket> local; !files().localFor(descriptor, local)) {
+    return local->pending(bytes);
+  }
   std::shared_ptr<SocketData> data;
   {
     std::shared_ptr<SocketControl> socket;
@@ -3564,6 +4000,17 @@ int readableBytes(int descriptor, int *bytes) {
   return data->pending(bytes);
 }
 
+} // namespace
+
+int passDescriptor(int descriptor, PassedDescriptor &into) {
+  return files().passDescriptor(descriptor, into);
+}
+
+int placePassed(PassedDescriptor &&passed, int *descriptor) {
+  return files().placePassed(std::move(passed), descriptor);
+}
+
+namespace {
 // Designated initializers, since the table is function pointers of similar types: inserting a
 // member into a positional initializer would shift every later entry, and several would still
 // compile.
@@ -3608,6 +4055,7 @@ constexpr base::FileOperations kOperations = {.open = openFile,
                                               .wrapHandle = wrapHandle,
                                               .readHandle = readHandle,
                                               .socket = openSocket,
+                                              .socketPair = makeSocketPair,
                                               .bind = bindSocket,
                                               .connect = connectSocket,
                                               .listen = listenSocket,

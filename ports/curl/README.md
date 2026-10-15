@@ -25,8 +25,9 @@ missing sysdep that aborts:
 - **Name resolution** is the threaded resolver: `getaddrinfo` on a thread per lookup, which asks
   the network service's [resolver](../../services/network.md#name-resolution), so a lookup can
   time out.
-- **Wakeups** use a nonblocking pipe ([files](../../services/files.md)); there is no
-  `socketpair` or `eventfd`.
+- **Wakeups** use a nonblocking pipe ([files](../../services/files.md)); the port is not
+  built with `socketpair` ([local sockets](../../services/local-sockets.md)), and there is no
+  `eventfd`.
 - **Protocols** are HTTP and HTTPS (HTTP/1.1, with WebSockets), FILE, FTP and FTPS, and the other
   plain-socket ones (DICT, GOPHER, IMAP, POP3, SMTP, TELNET, TFTP). LDAP, RTSP, MQTT, SMB and
   IPFS are configured out, as are Kerberos and SPNEGO, which need libraries the system lacks.

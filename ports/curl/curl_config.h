@@ -42,7 +42,8 @@
 #define HAVE_STRUCT_SOCKADDR_STORAGE 1
 #define HAVE_SA_FAMILY_T 1
 
-// Sockets. Unix-domain sockets and socketpair do not exist; curl's wakeups use a pipe.
+// Sockets. Unix-domain sockets and socketpair are not enabled for this port (see
+// services/local-sockets.md); curl's wakeups use a pipe.
 #define HAVE_SOCKET 1
 #define HAVE_RECV 1
 #define HAVE_SEND 1

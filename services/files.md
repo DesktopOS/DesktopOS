@@ -87,7 +87,8 @@ The Loader uses archive images for bootstrap and namespace files after the syste
 volume is available. Both feed the same image-placement machinery.
 
 `/tmp` and `/dev` are the mounts with no volume behind them; see
-[Temporary files](#temporary-files) and [Devices](#devices).
+[Temporary files](#temporary-files) and [Devices](#devices). `/tmp` is also the one place
+`AF_UNIX` sockets can be named; see [local sockets](local-sockets.md#names).
 
 ## Symbolic links
 
@@ -432,7 +433,8 @@ thread's descriptors. Four kinds of lock divide the state; see `Files` in
   length, mapping and dirty state, and is held for the copy through the mapping
   and for the call that allocates or sets the length, so duplicates sharing a
   position see whole reads and writes; directory and memory descriptors have
-  one too. A pipe has its own lock, and devices and sockets are blocking clients.
+  one too. A pipe has its own lock, devices and network sockets are blocking
+  clients, and a local socket makes only system calls on its channel.
 - The connection lock covers reaching the namespace, the terminal and each
   standard stream the first time, and what is asked of a stream once (whether
   it is a terminal, its readiness event). The connections are never destroyed,
@@ -443,13 +445,14 @@ None is taken while another is held, except a pipe's lock inside the table lock
 when a descriptor on it is placed or closed.
 
 Every connection the table holds, to the namespace, the terminal, the standard
-streams, devices, files open for writing and sockets, is a [blocking RPC
+streams, devices, files open for writing and network sockets, is a [blocking RPC
 client](../library/executor.md#blocking-calls), so a message is a `channelCall`
 on whichever thread needs it and the table has no executor. A stream read is a
 call the service holds until input arrives; writes and mode queries on the same
 stream from other threads proceed meanwhile. In-process pipe reads and writes
-wait on the pipe's own condition, and sockets' sends, receives and waits for a
-connection use shared memory and an event (see [Sockets](network.md#sockets)).
+wait on the pipe's own condition, network sockets' sends, receives and waits for a
+connection use shared memory and an event (see [Sockets](network.md#sockets)), and a
+local socket's wait on its channel (see [local sockets](local-sockets.md#connections)).
 A pipe end set `O_NONBLOCK` (through `pipe2` or `fcntl`) never waits: a read
 with nothing buffered and a writer left fails with `EAGAIN`, and a write takes
 what fits in the 64 KiB buffer, failing with `EAGAIN` when that is nothing or
@@ -508,10 +511,11 @@ A descriptor that can be not ready reports its readiness on one end of an
 Whatever owns the state sets the bits, and the watched end's holder never changes
 them, except a socket's, whose state both sides own. `FileOperations.readinessSource`
 returns a new handle to a descriptor's watched end, or no handle for a descriptor that
-is always ready (regular files, memory descriptors and devices). The one source that is
-not an event end is an epoll descriptor's port; see [watch sets](#watch-sets).
-`readinessOf` and `readinessSignals` in readiness.h translate either's signals, so
-`poll` and epoll treat them alike.
+is always ready (regular files, memory descriptors and devices). The two sources that
+are not event ends are an epoll descriptor's port (see [watch sets](#watch-sets)) and a
+local socket's channel, whose own signals say whether a read or a write would wait (see
+[local sockets](local-sockets.md#connections)). `readinessOf` and `readinessSignals` in
+readiness.h translate the signals of all three, so `poll` and epoll treat them alike.
 
 - A pipe has a pair per end. Its reads, writes and the opening and closing of
   descriptors on it set the bits under the pipe's lock, with the state they describe.
