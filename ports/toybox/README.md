@@ -48,7 +48,8 @@ suite runs both.
 - A name without a slash that is a toybox command starts the toybox binary with that name as
   `argv[0]`, as upstream runs a builtin in its forked child. Any other name is resolved by the
   Loader: a bare name within `/Desktop/Apps`, or a path. `PATH` is not searched.
-- The child is given this process's working directory in `PWD`, which is how a child learns it.
+- The child starts in this process's working directory, which `posix_spawn` passes on, so
+  `find -execdir` runs its command where it changed to.
 - A child that cannot be started reports `exec NAME` on standard error and counts as one that
   exited with 127.
 - `xargs` and `find -exec +` size command lines from `sysconf(_SC_ARG_MAX)`, which is 32 KiB

@@ -8333,6 +8333,56 @@ static int usePosixAdditions() {
     ++failures;
   }
 
+  // The child starts where this process is, or where chdir actions take it, each relative one from
+  // the one before; a relative program path is found from there.
+  auto where = [&](std::vector<const char *> arguments, std::vector<const char *> directories) {
+    return run(
+        std::move(arguments),
+        [&](posix_spawn_file_actions_t &actions, int into) {
+          for (const auto *directory : directories) {
+            posix_spawn_file_actions_addchdir(&actions, directory);
+          }
+          posix_spawn_file_actions_adddup2(&actions, into, 1);
+        },
+        code);
+  };
+  char current[PATH_MAX];
+  if (getcwd(current, sizeof(current))) {
+    output = where({"toybox", "pwd"}, {});
+    if (code != 0 || output != std::string(current) + "\n") {
+      desktop::base::logError("posix_spawn pwd in %s exited %d with \"%s\".", current, code,
+                              output.c_str());
+      ++failures;
+    }
+  }
+  output = where({"toybox", "pwd"}, {"/Desktop", "Apps"});
+  if (code != 0 || output != "/Desktop/Apps\n") {
+    desktop::base::logError("posix_spawn pwd after chdir exited %d with \"%s\".", code,
+                            output.c_str());
+    ++failures;
+  }
+  output = where({"Apps/toybox", "pwd"}, {"/Desktop"});
+  if (code != 0 || output != "/Desktop\n") {
+    desktop::base::logError("posix_spawn Apps/toybox from /Desktop exited %d with \"%s\".", code,
+                            output.c_str());
+    ++failures;
+  }
+  {
+    posix_spawn_file_actions_t actions;
+    posix_spawn_file_actions_init(&actions);
+    posix_spawn_file_actions_addchdir(&actions, "/Desktop/Nowhere");
+    const char *arguments[] = {"toybox", "true", nullptr};
+    pid_t child = -1;
+    int error = posix_spawnp(&child, "toybox", &actions, nullptr,
+                             const_cast<char *const *>(arguments), nullptr);
+    posix_spawn_file_actions_destroy(&actions);
+    if (error != ENOENT) {
+      desktop::base::logError("posix_spawn into a missing directory returned %d, not ENOENT.",
+                              error);
+      ++failures;
+    }
+  }
+
   // An action a child's three streams cannot express is refused rather than ignored.
   {
     posix_spawn_file_actions_t actions;

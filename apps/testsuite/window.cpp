@@ -1706,15 +1706,15 @@ int testWindowPresentation() {
         "[[ $HOME == /Home && $PWD == /Home && $PATH == /Desktop/Apps && "
         "$TERM == xterm-256color && $COLORTERM == truecolor && $DESKTOP_LAUNCH_TEST == inherited "
         "&& -t 0 && -t 1 && -t 2 ]] || exit 17"};
-    const char *environment[] = {"HOME=/Home",          "PWD=/Home",
-                                 "PATH=/Desktop/Apps",  "TERM=xterm-256color",
+    const char *environment[] = {"HOME=/Home", "PATH=/Desktop/Apps", "TERM=xterm-256color",
                                  "COLORTERM=truecolor", "DESKTOP_LAUNCH_TEST=inherited"};
     base::SpawnRequest request;
     request.name = "Terminal";
     request.arguments = arguments;
     request.argumentCount = 5;
     request.environment = environment;
-    request.environmentCount = 6;
+    request.environmentCount = 5;
+    request.directory = "/Home";
     uint64_t id = 0, ended = 0;
     int status = -1;
     if (base::spawn(request, &id) || base::waitFor(id, true, &ended, &status) || ended != id ||

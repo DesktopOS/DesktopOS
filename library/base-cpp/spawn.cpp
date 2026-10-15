@@ -17,6 +17,7 @@
 #include <base/rpc/server.h>
 #include <base/spawn.h>
 #include <errno.h>
+#include <limits.h>
 #include <loader.capnp.h>
 #include <loader.rpc.h>
 #include <map>
@@ -24,7 +25,9 @@
 #include <mutex>
 #include <service_registry.capnp.h>
 #include <service_registry.rpc.h>
+#include <string.h>
 #include <string>
+#include <sys/stat.h>
 #include <terminal.capnp.h>
 #include <terminal.rpc.h>
 #include <thread>
@@ -227,6 +230,52 @@ base::Task waitForEnd(base::Executor &executor, ProcessHandle process, int &erro
   executor.stop();
 }
 
+// The directory a child starts in: `requested` resolved against this process's working directory,
+// or that directory itself. `.` and `..` are taken by name, as chdir() takes them here, so a
+// directory reached through a link such as /Home keeps that name. Checked here, as chdir() between
+// fork and exec would be, so a missing one fails the spawn rather than leaving the child where no
+// relative path resolves.
+int childDirectory(const char *requested, std::string &directory) {
+  char current[PATH_MAX];
+  if (!::getcwd(current, sizeof(current))) {
+    return errno;
+  }
+  if (!requested) {
+    directory = current;
+    return 0;
+  }
+
+  auto joined =
+      (requested[0] == '/') ? std::string(requested) : std::string(current) + "/" + requested;
+  std::vector<std::string> parts;
+  for (size_t start = 0; start <= joined.size();) {
+    auto end = std::min(joined.find('/', start), joined.size());
+    auto part = joined.substr(start, end - start);
+    if (part == "..") {
+      if (!parts.empty()) {
+        parts.pop_back();
+      }
+    } else if (!part.empty() && (part != ".")) {
+      parts.push_back(std::move(part));
+    }
+    start = end + 1;
+  }
+
+  directory.clear();
+  for (const auto &part : parts) {
+    directory += "/" + part;
+  }
+  if (directory.empty()) {
+    directory = "/";
+  }
+
+  struct stat status{};
+  if (::stat(directory.c_str(), &status)) {
+    return errno;
+  }
+  return S_ISDIR(status.st_mode) ? 0 : ENOTDIR;
+}
+
 int wait(uint64_t id, bool block, uint64_t *ended, int *status) {
   return waitFor(id, block, ended, status);
 }
@@ -252,6 +301,36 @@ int spawn(const SpawnRequest &request, uint64_t *id) {
   const auto *files = fileOperations();
   if (!files || !files->duplicate) {
     return ENOSYS;
+  }
+
+  // The working directory reaches the child as its PWD, every other entry as the caller gave it.
+  // Without a directory of its own to give, the caller's environment goes as it is.
+  std::string directory;
+  if (int error = childDirectory(request.directory, directory); error && request.directory) {
+    return error;
+  }
+
+  std::vector<std::string> entries;
+  std::vector<const char *> environment;
+  SpawnRequest launched = request;
+  if (!directory.empty()) {
+    for (size_t index = 0; index < request.environmentCount; ++index) {
+      if (strncmp(request.environment[index], "PWD=", 4)) {
+        environment.push_back(request.environment[index]);
+      }
+    }
+    entries.push_back("PWD=" + directory);
+    environment.push_back(entries.back().c_str());
+    launched.environment = environment.data();
+    launched.environmentCount = environment.size();
+  }
+
+  // The Loader takes bare names and absolute paths, so a relative path is made absolute from where
+  // the child starts.
+  std::string name;
+  if ((request.name[0] != '/') && strchr(request.name, '/') && !directory.empty()) {
+    name = directory + "/" + request.name;
+    launched.name = name.c_str();
   }
 
   // -1 passes on what this process's descriptor of the same number is now. Still the stream this
@@ -304,7 +383,7 @@ int spawn(const SpawnRequest &request, uint64_t *id) {
 
   ProcessHandle process;
   int error = EIO;
-  executor.spawn(launch(executor, request, handouts, process, error));
+  executor.spawn(launch(executor, launched, handouts, process, error));
   executor.run();
   if (error) {
     return error;

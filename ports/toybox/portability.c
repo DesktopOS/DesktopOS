@@ -35,7 +35,7 @@ pid_t xpopen_setup(char **argv, int *pipes, void (*callback)(char **argv)) {
   posix_spawn_file_actions_t actions;
   struct toy_list *which;
   int made[4] = {-1, -1, -1, -1}, error;
-  char directory[PATH_MAX], *name;
+  char *name;
   pid_t pid = 0;
 
   if (!argv || callback)
@@ -66,11 +66,6 @@ pid_t xpopen_setup(char **argv, int *pipes, void (*callback)(char **argv)) {
   // to resolve.
   which = (CFG_TOYBOX && !CFG_TOYBOX_NORECURSE && !strchr(*argv, '/')) ? toy_find(*argv) : 0;
   name = (which && !(which->flags & TOYFLAG_NOFORK)) ? "toybox" : *argv;
-
-  // A child starts in the directory its PWD names (see ports/toybox/README.md), and find -execdir
-  // changes directory before running its command.
-  if (getcwd(directory, sizeof(directory)))
-    setenv("PWD", directory, 1);
 
   error = posix_spawnp(&pid, name, &actions, 0, argv, environ);
   posix_spawn_file_actions_destroy(&actions);

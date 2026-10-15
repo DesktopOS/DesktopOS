@@ -76,11 +76,9 @@ static int strings_of(PyObject *sequence, PyObject *keep, const char ***into, si
   return 0;
 }
 
-// A process cannot be given a working directory here: the kernel records none; the file library
-// tracks it, and a child reads its own from PWD in the environment (see ports/zsh/launcher.cpp). So
-// cwd is honored by rewriting that entry, and a child that ignores PWD ignores cwd.
-static int environment_with_directory(PyObject *env_list, const char *directory, PyObject *keep,
-                                      const char ***into, size_t *count) {
+// The child's environment: env, or this process's own. Its working directory is not set here but
+// given to spawn, which passes it on as PWD (see user-include/base/spawn.h).
+static int environment_of(PyObject *env_list, PyObject *keep, const char ***into, size_t *count) {
   PyObject *values = PyList_New(0);
   if (!values) {
     return -1;
@@ -110,41 +108,6 @@ static int environment_with_directory(PyObject *env_list, const char *directory,
       }
       Py_DECREF(text);
     }
-  }
-
-  if (directory) {
-    // Replaced rather than appended, since getenv returns the first match.
-    Py_ssize_t size = PyList_GET_SIZE(values);
-    PyObject *replacement = PyBytes_FromFormat("PWD=%s", directory);
-    if (!replacement) {
-      Py_DECREF(values);
-      return -1;
-    }
-
-    int done = 0;
-    for (Py_ssize_t index = 0; index < size; ++index) {
-      PyObject *bytes = NULL;
-      if (!PyUnicode_FSConverter(PyList_GET_ITEM(values, index), &bytes)) {
-        Py_DECREF(replacement);
-        Py_DECREF(values);
-        return -1;
-      }
-      int matches = !strncmp(PyBytes_AS_STRING(bytes), "PWD=", 4);
-      Py_DECREF(bytes);
-      if (matches) {
-        Py_INCREF(replacement);
-        PyList_SetItem(values, index, replacement);
-        done = 1;
-        break;
-      }
-    }
-
-    if (!done && (PyList_Append(values, replacement) < 0)) {
-      Py_DECREF(replacement);
-      Py_DECREF(values);
-      return -1;
-    }
-    Py_DECREF(replacement);
   }
 
   int result = strings_of(values, keep, into, count);
@@ -221,7 +184,7 @@ static PyObject *fork_exec(PyObject *module, PyObject *args) {
 
   const char **envp = NULL;
   size_t envc = 0;
-  if (environment_with_directory(env_list, directory, keep, &envp, &envc) < 0) {
+  if (environment_of(env_list, keep, &envp, &envc) < 0) {
     Py_XDECREF(directory_bytes);
     PyMem_Free(argv);
     Py_DECREF(keep);
@@ -245,6 +208,7 @@ static PyObject *fork_exec(PyObject *module, PyObject *args) {
   request.argumentCount = argc;
   request.environment = envp;
   request.environmentCount = envc;
+  request.directory = directory;
   request.input = stream_of(p2cread);
   request.output = stream_of(c2pwrite);
   request.error = stream_of(errwrite);

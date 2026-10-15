@@ -48,9 +48,13 @@ rewritten where this system has no POSIX equivalent underneath
   [base/spawn.h](../user-include/base/spawn.h)), and `waitpid` collects it, by its ID
   or with -1 whichever ends first; there are no process groups. A
   `dup2` action onto descriptor 0, 1 or 2 chooses that stream and a `close` action
-  does nothing, since no other descriptor reaches a child; `open` and `chdir`
-  actions, process groups and scheduling attributes fail with `ENOTSUP`. Both
-  functions resolve a name as the Loader does, without searching `PATH`.
+  does nothing, since no other descriptor reaches a child; `open` and `fchdir`
+  actions, process groups and scheduling attributes fail with `ENOTSUP`. The child
+  starts in the caller's working directory, or the one `chdir` actions name, passed
+  as its `PWD`, which replaces any `PWD` the environment holds; a directory that does
+  not resolve fails the spawn. Both functions resolve a name as the Loader does,
+  without searching `PATH`, and a relative path with a slash from the child's
+  working directory.
   `sysconf(_SC_ARG_MAX)` is 32 KiB, since a child's arguments and environment
   travel to the Loader in one message, which the kernel caps at 64 KiB.
 - **Time.** The clocks, the calendar and local time are

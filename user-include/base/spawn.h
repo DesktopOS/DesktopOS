@@ -25,13 +25,21 @@ namespace desktop::base {
 // are built, not divided.
 struct SpawnRequest {
   // Resolved by the Loader: a bare name within /Desktop/Apps, or an absolute path through the
-  // namespace. argv[0] is arguments[0], chosen by the caller, which makes multicall binaries work.
+  // namespace. A relative path with a slash is taken from the child's working directory below, as
+  // exec would take it after a chdir. argv[0] is arguments[0], chosen by the caller, which makes
+  // multicall binaries work.
   const char *name = nullptr;
 
   const char *const *arguments = nullptr;
   size_t argumentCount = 0;
   const char *const *environment = nullptr;
   size_t environmentCount = 0;
+
+  // The child's working directory, absolute or relative to this process's, or null for this
+  // process's own. A child learns its working directory from PWD (library/base-cpp/files.cpp), so
+  // spawn replaces whatever PWD `environment` holds with this one, resolved and checked to be a
+  // directory.
+  const char *directory = nullptr;
 
   // Descriptors in this process, or -1 to pass on this process's descriptor of the same number. One
   // that is still the stream this process was given is passed as that stream, so a terminal stays
@@ -49,7 +57,8 @@ struct SpawnRequest {
 // had written to, a shared thread blocked reading it would leave standard output unserviced, a
 // deadlock.
 //
-// Returns zero or an errno; ENOENT if the Loader cannot resolve the name.
+// Returns zero or an errno; ENOENT if the Loader cannot resolve the name, and what resolving the
+// directory failed with (ENOENT, ENOTDIR) if it cannot.
 Export int spawn(const SpawnRequest &request, uint64_t *id);
 
 // waitpid(). `block` false is WNOHANG.
