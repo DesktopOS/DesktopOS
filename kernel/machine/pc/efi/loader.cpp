@@ -7,6 +7,7 @@
  **********************************************************/
 #include "efi.h"
 #include "random.h"
+#include "splash.h"
 #include "tftp.h"
 #include <machine/boot_info.h>
 #include <stddef.h>
@@ -1100,6 +1101,11 @@ extern "C" desktop::efi::Status efi_main(desktop::efi::Handle image,
   info->reserved[info->reservedCount++] =
       BootRange{infoAddress, pagesFor(sizeof(BootInfo)) * kPageSize};
 
+  // Before reading anything, since a network boot can spend seconds fetching files. Selecting the
+  // mode clears the screen, so the splash follows it.
+  readFramebuffer(info);
+  drawSplash(*Boot, info->framebufferBase, info->framebuffer);
+
   auto medium = openBootMedium(image);
 
   uint64_t kernelSize = 0;
@@ -1163,8 +1169,6 @@ extern "C" desktop::efi::Status efi_main(desktop::efi::Handle image,
   if (!info->acpiRsdp) {
     fail(u"this machine's firmware publishes no ACPI tables", "boot: no ACPI table in EFI config");
   }
-
-  readFramebuffer(info);
 
   info->randomSeedStatus = readRandomSeed(*Boot, info->randomSeed, sizeof(info->randomSeed));
   if (info->randomSeedStatus == kSuccess) {

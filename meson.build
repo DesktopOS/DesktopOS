@@ -1893,9 +1893,12 @@ if machine == 'pc'
   efi_loader = custom_target(
     'BOOTX64.EFI',
     output: 'BOOTX64.EFI',
-    input: files('kernel/machine/pc/efi/loader.cpp'),
+    input: files('kernel/machine/pc/efi/loader.cpp', 'kernel/machine/pc/efi/splash.cpp'),
     depend_files: files(
+      'artwork/boot/background.qoi',
+      'artwork/boot/logo.qoi',
       'kernel/machine/pc/efi/efi.h',
+      'kernel/machine/pc/efi/splash.h',
       'common-include/desktop/framebuffer.h',
       'kernel/machine/pc/include/machine/boot_info.h',
     ),
@@ -1909,6 +1912,8 @@ if machine == 'pc'
       src_root / 'kernel' / 'machine' / 'pc' / 'include',
       '--include',
       src_root / 'common-include',
+      '--embed',
+      src_root / 'artwork',
       '--output',
       '@OUTPUT@',
       '@INPUT@',

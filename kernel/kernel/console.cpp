@@ -24,12 +24,13 @@ struct {
   unsigned scale;
   uint32_t foreground;
   uint32_t background;
-  bool released;
 
-  // Whether a display driver asked for the screen, which differs from whether it got it when
-  // keepconsole is set. A boot that never reaches a display driver never sets this, which
-  // distinguishes it from one that reached the driver and stopped later.
-  bool releaseRequested;
+  // Whether ordinary output is drawn: only with the keepconsole boot option. Otherwise the screen
+  // keeps the loader's splash, and only a panic draws.
+  bool drawing;
+
+  // Whether a display driver has taken the screen. Ordinary output stops even with keepconsole.
+  bool released;
 } Console;
 
 // A channel value shifted into its mask's position. The mask is contiguous and its lowest set bit
@@ -222,17 +223,24 @@ void consoleInitialize(void *scanout, const FramebufferLayout &layout) {
     return;
   }
 
-  // The desktop's default background color, so the screen does not change color between the
-  // console and the compositor. White rather than grey text keeps enough contrast against it.
+  // The default desktop color (colors.desktop in library/ui/appearance.json), so the screen does
+  // not change color between the console and the compositor. White rather than grey text keeps
+  // enough contrast against it.
   Console.foreground = pack(layout, 0xff, 0xff, 0xff);
-  Console.background = pack(layout, 0x3a, 0x6e, 0xa5);
+  Console.background = pack(layout, 0x27, 0x31, 0x3b);
+  Console.drawing = commandLineNumber("keepconsole", 0) != 0;
 
   // Remapping the same display keeps the cursor and contents; a new mapping starts clean. The
   // first clear covers the whole screen, not just the cell grid, so the margins the grid leaves
-  // are not whatever the firmware left there.
-  if (!moved) {
-    Console.column = 0;
-    Console.row = 0;
+  // are not whatever the firmware left there. Without keepconsole the screen is the loader's
+  // splash, which stays until the compositor's first frame.
+  if (moved) {
+    return;
+  }
+
+  Console.column = 0;
+  Console.row = 0;
+  if (Console.drawing) {
     for (unsigned y = 0; y < layout.height; ++y) {
       fillSpan(0, y, layout.width, Console.background);
     }
@@ -242,7 +250,7 @@ void consoleInitialize(void *scanout, const FramebufferLayout &layout) {
 }
 
 void consolePut(char c) {
-  if (!Console.scanout || Console.released) {
+  if (!Console.scanout || !Console.drawing || Console.released) {
     return;
   }
 
@@ -258,7 +266,8 @@ void consolePanicBegin() {
     return;
   }
 
-  // Whatever took the display no longer matters.
+  // Whatever took the display no longer matters, and neither does the splash.
+  Console.drawing = true;
   Console.released = false;
   Console.foreground = pack(Console.layout, 0xff, 0xff, 0xff);
   Console.background = pack(Console.layout, 0x00, 0x00, 0x80);
@@ -267,22 +276,14 @@ void consolePanicBegin() {
 }
 
 void consoleRelease() {
-  // On a machine without a serial port, this screen is the only way to see kernel output, and it
-  // stops when the display driver takes over, so a boot that stalls afterwards looks dead. The
-  // keepconsole boot option keeps it: the driver and kernel then draw over each other, which is the
-  // price of seeing anything, and why it is off by default.
-  Console.releaseRequested = true;
-
+  // On a machine without a serial port, this screen is the only way to see kernel output, so a
+  // boot that stalls after the display driver takes over would look dead. The keepconsole boot
+  // option keeps drawing: the driver and kernel then draw over each other, which is the price of
+  // seeing anything, and why it is off by default.
   if (commandLineNumber("keepconsole", 0)) {
     return;
   }
 
   Console.released = true;
 }
-
-bool consoleActive() { return Console.scanout && !Console.released; }
-
-bool consoleHasScanout() { return Console.scanout != nullptr; }
-
-bool consoleHandoverRequested() { return Console.releaseRequested; }
 } // namespace desktop::kernel

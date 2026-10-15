@@ -37,9 +37,9 @@ public:
     pixels_ = reinterpret_cast<uint32_t *>(
         frameMapping_.map(frame_, frameSize_, MemoryPermissions::kReadWrite,
                           MemoryCache::kWriteBack, 0, frameMapping_.start()));
+    // Only the copy starts black. The scanout keeps the boot splash until the first flush replaces
+    // it, rather than going black while the compositor starts.
     memset(pixels_, 0, frameSize_);
-    copy(layout_, scanout_, pixels_, 0, 0, layout_.width, layout_.height);
-    completeWrites();
   }
 
   base::rpc::Handled connect(ConnectContext context) override {

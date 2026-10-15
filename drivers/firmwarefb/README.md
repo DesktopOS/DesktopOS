@@ -49,7 +49,9 @@ The driver privately maps scanout memory with write combining. It copies only th
 clipped damage rectangles on `flush`, respecting firmware row padding and converting
 RGBX, BGRX and supported contiguous bitmask formats of one to four bytes per pixel.
 Reserved channel bits are written as zero. Padding and pixels outside the rectangles
-are untouched.
+are untouched. Until the first flush the scanout keeps what boot left on it, the
+[boot splash](../../artwork/README.md), so the screen goes from the splash to the
+compositor's first frame with nothing between.
 
 One store-completion barrier runs after every rectangle of a flush is copied, before
 the reply. Completion means the CPU copy is complete and the caller may reuse the source. It does not promise vblank,

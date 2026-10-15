@@ -208,10 +208,12 @@ windows. The `terminal` service supplies the shared fallback; there is no pty se
 
 ## The kernel console
 
-Kernel diagnostics also go to a framebuffer console when the machine has a
-framebuffer that no driver has claimed. The PC's debug port is a QEMU device;
-physical machines decode nothing at `0xe9`, so without this console a fault
-between kernel entry and a display driver would show only a blank screen.
+With the `keepconsole=1` boot option, kernel diagnostics also go to a
+framebuffer console when the machine has a framebuffer. The PC's debug port is a
+QEMU device; physical machines decode nothing at `0xe9`, so without this console a
+fault between kernel entry and a display driver would show nothing. Without the
+option the console draws only panics, and the screen keeps the
+[boot splash](../artwork/README.md) until the compositor's first frame.
 
 See [console.h](../kernel/include/kernel/console.h). It draws 8x16 glyphs, scaled
 for legibility on high-density panels, at the top left of the firmware's scanout.
@@ -219,9 +221,6 @@ It allocates nothing and takes no lock of its own, since `panicWrite` calls it.
 Reaching the last row wraps to the first rather than scrolling, which would
 require reading back write-combining memory or repainting every cell.
 
-The EFI loader fills the same scanout with a solid color before handing over, so
-a screen that stays that color means the kernel stopped before drawing, as
-distinct from firmware that never ran the loader.
-
 Device Manager calls `debugConsoleRelease` before binding a display driver, since
-two writers to one scanout would corrupt both. A panic draws anyway.
+two writers to one scanout would corrupt both. With `keepconsole=1` the kernel
+keeps drawing anyway. A panic always draws, over whatever is on screen.

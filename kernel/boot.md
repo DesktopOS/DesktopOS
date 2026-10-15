@@ -94,11 +94,14 @@ The optional random-seed tail is covered by `BootInfo::size`; older loaders need
 not supply it. Seed acquisition, validation, and erasure are described in
 [random.md](random.md).
 
-The loader then fills that scanout, and the kernel draws its own diagnostics into it
-from `startup()` onwards through a boot page table, until `machineMapEarlyDevices`
-maps it properly. This is the only thing a physical PC can say about itself before a
-display driver runs: nothing decodes the debug port. See
-[logging and program output](../services/output.md).
+The loader draws the [boot splash](../artwork/README.md) into that scanout as soon
+as it has chosen the mode, before it reads any files, since a network boot can spend
+seconds fetching them. The splash stays until the compositor's first frame. With
+`keepconsole=1` the kernel instead clears the scanout and draws its own diagnostics
+into it from `startup()` onwards through a boot page table, until
+`machineMapEarlyDevices` maps it properly. This is the only thing a physical PC can
+say about itself before a display driver runs: nothing decodes the debug port. See
+[the kernel console](../services/output.md#the-kernel-console).
 
 The ACPI root pointer comes from the EFI configuration table rather than from a
 scan of the BIOS data area and the read-only region below a megabyte: UEFI

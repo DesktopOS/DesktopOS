@@ -48,11 +48,13 @@ def main() -> int:
     parser.add_argument("--clang", required=True, help="the C++ compiler to build with")
     parser.add_argument("--link", required=True, help="the lld-link beside it")
     parser.add_argument("--include", action="append", default=[], help="an include directory")
+    parser.add_argument("--embed", action="append", default=[], help="a directory #embed searches")
     parser.add_argument("--output", required=True, help="the PE image to produce")
     parser.add_argument("sources", nargs="+", help="the loader's translation units")
     arguments = parser.parse_args()
 
     includes = [f"-I{path}" for path in arguments.include]
+    includes += [f"--embed-dir={path}" for path in arguments.embed]
     with tempfile.TemporaryDirectory(prefix="desktop-efi-") as work:
         objects = []
         for source in arguments.sources:

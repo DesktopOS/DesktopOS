@@ -11,7 +11,7 @@ the log and trace settings to child environments.
 | `smp=1` | none | How many processors to start. Absent starts every one the firmware describes |
 | `idledepth=0` | none | The deepest idle state a processor may use, counting from 0; see [kernel/idle.md](../kernel/idle.md#choosing-a-state) |
 | `pstates=0` | none | Processors keep the frequency firmware left them at, with no performance states given to the kernel; see [kernel/performance.md](../kernel/performance.md#who-decides-what) |
-| `keepconsole=1` | none | Keep drawing kernel output after a display driver takes the screen |
+| `keepconsole=1` | none | Draw kernel output on screen, and keep drawing after a display driver takes it |
 | `user=desktopfs:<uuid>` | none | The volume `/User` links to, in place of the build's `userVolume`; `user=none` means no `/User` or `/Home`. See [storage.md](../services/storage.md#the-system-and-user-volumes) |
 | `keeplog=/Volumes/USB/log.txt` | none | Keep the log at this absolute path; see [kept logs](../services/output.md#kept-logs) |
 | `audiotest=required` | none | Set by `tools/run.py test --audio`; the audio suite fails if no playback driver bound |
@@ -30,9 +30,12 @@ the log and trace settings to child environments.
 | `amdgpufault=1` | none | The AMD GPU driver ends its checks with a fault that stops the first MEC, and serves no clients; see [its README](../drivers/amdgpu/README.md#current-behavior) |
 | `amdgpucycle=1` | none | The AMD GPU driver suspends and resumes itself once bring-up settles, with the power on, so the panel goes dark and comes back; see [its README](../drivers/amdgpu/README.md#checking-without-sleeping) |
 
-`keepconsole=`: Setting this keeps the kernel drawing. The driver then draws
-over the kernel and the kernel over the driver, which is why it is off unless
-asked for, and why it is a bring-up tool rather than something to leave on.
+`keepconsole=`: Without it, the kernel draws nothing but a panic, and the screen
+shows the boot splash until the compositor's first frame. Setting it draws the
+kernel's output from entry onwards and keeps drawing after a display driver takes
+the screen. The driver then draws over the kernel and the kernel over the driver,
+which is why it is a bring-up tool rather than something to leave on. See
+[the kernel console](../services/output.md#the-kernel-console).
 
 Command-line values override the `system.boot` and `system.log` settings. `loglevel`
 changes log levels after boot; see
