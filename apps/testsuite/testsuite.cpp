@@ -8361,9 +8361,9 @@ static int usePosixAdditions() {
                             output.c_str());
     ++failures;
   }
-  output = where({"Apps/toybox", "pwd"}, {"/Desktop"});
+  output = where({"./Apps/toybox", "pwd"}, {"/Desktop"});
   if (code != 0 || output != "/Desktop\n") {
-    desktop::base::logError("posix_spawn Apps/toybox from /Desktop exited %d with \"%s\".", code,
+    desktop::base::logError("posix_spawn ./Apps/toybox from /Desktop exited %d with \"%s\".", code,
                             output.c_str());
     ++failures;
   }
@@ -18864,6 +18864,15 @@ static int usePosixFiles() {
     }
     if ((readlink("/Home/.", notALink, sizeof(notALink)) >= 0) || (errno != EINVAL)) {
       debugf("  readlink of /Home/. did not refuse a name that is not a link.\n");
+      ++failures;
+    }
+
+    // getcwd() names the directory itself, through both links, as realpath() does.
+    char inside[256] = {};
+    char resolved[PATH_MAX] = {};
+    if (!getcwd(inside, sizeof(inside)) || !realpath("/Home", resolved) ||
+        strcmp(inside, resolved) || !strncmp(inside, "/Home", 5)) {
+      debugf("  getcwd() in /Home said %s, realpath() %s.\n", inside, resolved);
       ++failures;
     }
     if (chdir(here)) {

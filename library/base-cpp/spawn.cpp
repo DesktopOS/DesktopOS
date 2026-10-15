@@ -230,27 +230,14 @@ base::Task waitForEnd(base::Executor &executor, ProcessHandle process, int &erro
   executor.stop();
 }
 
-// The directory a child starts in: `requested` resolved against this process's working directory,
-// or that directory itself. `.` and `..` are taken by name, as chdir() takes them here, so a
-// directory reached through a link such as /Home keeps that name. Checked here, as chdir() between
-// fork and exec would be, so a missing one fails the spawn rather than leaving the child where no
-// relative path resolves.
-int childDirectory(const char *requested, std::string &directory) {
-  char current[PATH_MAX];
-  if (!::getcwd(current, sizeof(current))) {
-    return errno;
-  }
-  if (!requested) {
-    directory = current;
-    return 0;
-  }
-
-  auto joined =
-      (requested[0] == '/') ? std::string(requested) : std::string(current) + "/" + requested;
+// `path` with `.` and `..` taken by name, as chdir() takes them here, so a directory reached
+// through a link such as /Home keeps that name, and the Loader, which walks no dot components, can
+// follow it.
+std::string normalized(const std::string &path) {
   std::vector<std::string> parts;
-  for (size_t start = 0; start <= joined.size();) {
-    auto end = std::min(joined.find('/', start), joined.size());
-    auto part = joined.substr(start, end - start);
+  for (size_t start = 0; start <= path.size();) {
+    auto end = std::min(path.find('/', start), path.size());
+    auto part = path.substr(start, end - start);
     if (part == "..") {
       if (!parts.empty()) {
         parts.pop_back();
@@ -261,14 +248,28 @@ int childDirectory(const char *requested, std::string &directory) {
     start = end + 1;
   }
 
-  directory.clear();
+  std::string result;
   for (const auto &part : parts) {
-    directory += "/" + part;
+    result += "/" + part;
   }
-  if (directory.empty()) {
-    directory = "/";
+  return result.empty() ? "/" : result;
+}
+
+// The directory a child starts in: `requested` resolved against this process's working directory,
+// or that directory itself. Checked here, as chdir() between fork and exec would be, so a missing
+// one fails the spawn rather than leaving the child where no relative path resolves.
+int childDirectory(const char *requested, std::string &directory) {
+  char current[PATH_MAX];
+  if (!::getcwd(current, sizeof(current))) {
+    return errno;
+  }
+  if (!requested) {
+    directory = current;
+    return 0;
   }
 
+  directory = normalized((requested[0] == '/') ? std::string(requested)
+                                               : std::string(current) + "/" + requested);
   struct stat status{};
   if (::stat(directory.c_str(), &status)) {
     return errno;
@@ -329,7 +330,7 @@ int spawn(const SpawnRequest &request, uint64_t *id) {
   // the child starts.
   std::string name;
   if ((request.name[0] != '/') && strchr(request.name, '/') && !directory.empty()) {
-    name = directory + "/" + request.name;
+    name = normalized(directory + "/" + request.name);
     launched.name = name.c_str();
   }
 

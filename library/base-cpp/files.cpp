@@ -667,7 +667,7 @@ private:
   // streams_. Recursive, since isTerminal() resolves a standard stream while holding it.
   std::recursive_mutex connectLock_;
 
-  // Guards cwd_.
+  // Guards cwd_ and resolvedCwd_.
   mutable std::mutex cwdLock_;
 
   // Guards lockOwners_. Held across File.openLocks, so two threads cannot open two owners for one
@@ -687,7 +687,11 @@ private:
 
   // Null for a closed number.
   std::vector<std::shared_ptr<OpenFile>> descriptors_;
+
+  // The working directory by the name it was changed to, which relative paths are walked from, and
+  // that name with its links resolved, as getcwd() reports it, or empty until it is asked for.
   std::string cwd_ = "/";
+  std::string resolvedCwd_;
 
   // The standard descriptors, resolved on first use.
   //
@@ -3058,12 +3062,34 @@ int Files::access(const char *path, int mode) {
   return ((mode & W_OK) && found.readOnly) ? EROFS : 0;
 }
 
+// The working directory with its symbolic links resolved, as POSIX's getcwd() reports the
+// directory itself rather than a name for it: /Home/repo is /Volumes/Data/Home/repo. Programs such
+// as Git take what getcwd() returns as already resolved and compare it with other resolved paths.
+// Resolved on first use after a change, so constructing the table from PWD needs no storage, and
+// kept as named if resolving fails.
 int Files::getCwd(char *buffer, size_t size) {
-  std::lock_guard held(cwdLock_);
-  if (!buffer || (size <= cwd_.size())) {
+  std::string named;
+  std::string current;
+  {
+    std::lock_guard held(cwdLock_);
+    named = cwd_;
+    current = resolvedCwd_;
+  }
+
+  // Resolved without the lock, since realpath() comes back here for each link it reads.
+  if (current.empty()) {
+    char resolved[PATH_MAX];
+    current = ::realpath(named.c_str(), resolved) ? resolved : named;
+    std::lock_guard held(cwdLock_);
+    if (cwd_ == named) {
+      resolvedCwd_ = current;
+    }
+  }
+
+  if (!buffer || (size <= current.size())) {
     return ERANGE;
   }
-  memcpy(buffer, cwd_.c_str(), cwd_.size() + 1);
+  memcpy(buffer, current.c_str(), current.size() + 1);
   return 0;
 }
 
@@ -3084,6 +3110,7 @@ int Files::chdir(const char *path) {
 
   std::lock_guard held(cwdLock_);
   cwd_ = std::move(normalized);
+  resolvedCwd_.clear();
   return 0;
 }
 
@@ -3100,6 +3127,7 @@ int Files::fchdir(int descriptor) {
 
   std::lock_guard held(cwdLock_);
   cwd_ = entry->path;
+  resolvedCwd_.clear();
   return 0;
 }
 

@@ -81,7 +81,8 @@ is not stored. FAT timestamps are interpreted as UTC because the volume has no z
 `umask` is remembered as process state but is not an enforced filesystem policy.
 
 The working directory is file-library state initialized from `PWD`; launchers pass
-`getcwd()` to children in that variable. `/dev/null` and `/dev/urandom` are names in
+`getcwd()` to children in that variable. `getcwd()` reports it with symbolic links
+resolved, so in `/Home` it is the home directory's path on its volume. `/dev/null` and `/dev/urandom` are names in
 the [device file system](../../services/files.md#devices). `/dev/tty` and `/dev/console`
 are local aliases for an inherited terminal stream, not entries there.
 They let a pager read keys even when stdin is a pipe. Without a terminal, opening
