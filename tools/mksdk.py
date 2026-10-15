@@ -327,6 +327,14 @@ def toolchain_stamp(compiler: str) -> dict:
         return {}
 
 
+def depfile_path(path: str) -> str:
+    """Names a file under the build directory, where ninja runs this, relative to it, as ninja
+    names the outputs that generate it: an absolute name would be a second node, and ninja would
+    not see the file change until the build after the one that regenerated it."""
+    relative = os.path.relpath(path)
+    return path if relative.startswith("..") else relative
+
+
 def depfile_escape(path: str) -> str:
     return path.replace("\\", "\\\\").replace(" ", "\\ ").replace("#", "\\#").replace("$", "$$")
 
@@ -450,7 +458,7 @@ def main() -> int:
     with open(options.depfile, "w", encoding="utf-8") as handle:
         handle.write(depfile_escape(options.stamp) + ":")
         for source in sorted(set(export.sources)):
-            handle.write(" \\\n  " + depfile_escape(source))
+            handle.write(" \\\n  " + depfile_escape(depfile_path(source)))
         handle.write("\n")
     with open(options.stamp, "w", encoding="utf-8") as handle:
         handle.write(description["commit"] + "\n")

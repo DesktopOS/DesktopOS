@@ -35,7 +35,8 @@ foreach name : libc_headers
   )
 endforeach
 
-libc_headers_include = meson.current_build_dir()
+# Relative to the build directory, as toybox_include_flags in apps/meson.build explains.
+libc_headers_include = fs.relative_to(meson.current_build_dir(), meson.global_build_root())
 
 # <sys/...> headers need their own directory for the same custom_target reason
 # this directory exists at all.

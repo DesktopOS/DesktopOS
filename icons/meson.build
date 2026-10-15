@@ -38,7 +38,9 @@ foreach name, stem : icon_sets
   icon_headers += compiled[1]
 endforeach
 
-icon_include_flags = ['-I' + meson.project_build_root()]
+# The build root, where the compilers run: <icons/...> and the interface headers are generated
+# there, and found relatively, as toybox_include_flags in apps/meson.build explains.
+icon_include_flags = ['-I.']
 
 # Where the compiled sets are on the build machine, for tests that draw the real artwork.
 icon_native_flags = icon_include_flags + ['-DICON_DIRECTORY="' + meson.current_build_dir() + '/"']

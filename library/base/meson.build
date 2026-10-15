@@ -74,7 +74,9 @@ mimalloc_flags = [
   '-include',
   meson.current_source_dir() / 'mlibc' / 'mimalloc_config.h',
   '-include',
-  meson.project_build_root() / 'external' / 'mimalloc-prim.h',
+  # Generated, so relative to the build directory, as toybox_include_flags in apps/meson.build
+  # explains.
+  'external' / 'mimalloc-prim.h',
 ]
 
 # mimalloc's OS primitives, which are ours. Separate from the archive below, as library/cxxabi

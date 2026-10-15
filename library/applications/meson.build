@@ -77,7 +77,7 @@ applications_test = executable(
   cpp_args: [
     '-std=gnu++23',
     '-I' + meson.project_source_root() / 'common-include',
-    '-I' + meson.project_build_root() / 'common-include',
+    '-I' + generated_include,
     '-I' + meson.project_source_root() / 'user-include',
     '-I' + meson.project_source_root() / 'services' / 'loader',
   ] + boost_include + first_party_warning_flags,

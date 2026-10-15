@@ -328,7 +328,7 @@ manifest_test = executable(
   cpp_args: [
     '-std=gnu++23',
     '-I' + meson.project_source_root() / 'common-include',
-    '-I' + meson.project_build_root() / 'common-include',
+    '-I' + generated_include,
     '-I' + meson.project_source_root() / 'user-include',
   ] + boost_include + first_party_warning_flags,
 )
@@ -344,7 +344,7 @@ manifest_check = executable(
   cpp_args: [
     '-std=gnu++23',
     '-I' + meson.project_source_root() / 'common-include',
-    '-I' + meson.project_build_root() / 'common-include',
+    '-I' + generated_include,
     '-I' + meson.project_source_root() / 'user-include',
   ] + boost_include + first_party_warning_flags,
 )
@@ -358,7 +358,7 @@ log_filter_test = executable(
   cpp_args: [
     '-std=gnu++23',
     '-I' + meson.project_source_root() / 'common-include',
-    '-I' + meson.project_build_root() / 'common-include',
+    '-I' + generated_include,
     '-I' + meson.project_source_root() / 'user-include',
     '-I' + meson.current_source_dir() / 'logger',
   ] + boost_include + first_party_warning_flags,
