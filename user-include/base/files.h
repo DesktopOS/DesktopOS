@@ -11,6 +11,7 @@
 #include <base/zone.h>
 #include <desktop/export.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <string.h>
@@ -272,6 +273,12 @@ struct FileOperations {
   // fcntl(F_SETFL). Only O_NONBLOCK on a socket or a pipe end changes anything; other descriptors
   // and flags are accepted and ignored.
   int (*setStatusFlags)(int descriptor, int flags);
+
+  // fcntl's record locks: F_SETLK, or F_SETLKW with `wait`, and F_GETLK, which fills `request` in.
+  // A lock belongs to the process, and closing its last descriptor on a file releases what it held
+  // there. Only regular files are locked. See services/files.md#byte-range-locks.
+  int (*lock)(int descriptor, struct flock *request, bool wait);
+  int (*testLock)(int descriptor, struct flock *request);
 
   // FIONREAD: the bytes a read would return without waiting. ENOTTY for a descriptor that cannot
   // say.

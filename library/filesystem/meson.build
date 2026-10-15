@@ -86,3 +86,16 @@ name_test = executable(
   ] + first_party_warning_flags,
 )
 test('file names', name_test)
+
+# The byte-range lock table every file system's FileLocks channels share, which is header-only for
+# the same reason.
+locks_test = executable(
+  'locks-test',
+  files('locks_test.cpp'),
+  native: true,
+  cpp_args: [
+    '-std=gnu++23',
+    '-I' + meson.project_source_root() / 'user-include',
+  ] + first_party_warning_flags,
+)
+test('byte-range locks', locks_test)

@@ -18,6 +18,7 @@
 #include <filesystem.rpc.h>
 #include <filesystem/changes.h>
 #include <filesystem/entry.h>
+#include <filesystem/lockservice.h>
 #include <filesystem/name.h>
 #include <filesystem/volume.h>
 #include <optional>
@@ -145,6 +146,10 @@ struct Volume::State {
     bool watching = false;
     bool releasing = false;
     bool released = false;
+
+    // Its byte-range locks, made by the first File.openLocks. Each FileLocks channel keeps a
+    // reference, so the locks are not tied to the cached copy's lifetime.
+    std::shared_ptr<LockState> locks;
   };
 
   std::vector<std::unique_ptr<File>> files;
@@ -187,6 +192,7 @@ struct Volume::State {
   // finished server can still have calls in flight, and nothing is told when the last ends.
   std::vector<Served<DirectoryService, rpc::Directory::Server>> directoryChannels;
   std::vector<Served<FileService, rpc::File::Server>> fileChannels;
+  LockChannels lockChannels;
 
   // Both defined at the end of this file, where the services are complete types; the constructor
   // must be able to unwind, which destroys those vectors.
@@ -951,6 +957,20 @@ public:
     }
 
     context.results().setSize(file.size);
+    context.reply();
+    co_return;
+  }
+
+  // Locks are only the service's record, so a read-only file can be locked too, and an orphan or a
+  // withdrawn volume's file keeps its locks for whoever still holds them.
+  base::rpc::Handled openLocks(OpenLocksContext context) override {
+    auto &file = *volume_.files[index_];
+    if (!file.locks) {
+      file.locks = std::make_shared<LockState>();
+    }
+
+    context.handles.locks = base::Channel(
+        volume_.lockChannels.serve(volume_.executor, file.locks, context.params().getProcess()));
     context.reply();
     co_return;
   }

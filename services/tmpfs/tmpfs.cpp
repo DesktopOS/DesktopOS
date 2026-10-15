@@ -22,6 +22,7 @@
 #include <filesystem.rpc.h>
 #include <filesystem/changes.h>
 #include <filesystem/entry.h>
+#include <filesystem/lockservice.h>
 #include <filesystem/name.h>
 #include <memory>
 #include <service_registry.capnp.h>
@@ -128,6 +129,10 @@ struct Node {
   base::Pageset pages;
   uint64_t claimed = 0;
 
+  // A file's byte-range locks, made by the first File.openLocks. Each FileLocks channel keeps a
+  // reference, so they last as long as one holds them.
+  std::shared_ptr<LockState> locks;
+
   // A directory's names, in the order they were made, and what a watcher is told about them.
   std::vector<std::shared_ptr<Node>> entries;
   Changes changes;
@@ -161,6 +166,14 @@ public:
 
   base::Executor &executor() { return executor_; }
   const std::shared_ptr<Node> &root() const { return root_; }
+
+  // A new FileLocks channel on a file's locks, made the first time one is asked for.
+  ChannelHandle serveLocks(Node &file, uint64_t process) {
+    if (!file.locks) {
+      file.locks = std::make_shared<LockState>();
+    }
+    return lockChannels_.serve(executor_, file.locks, process);
+  }
 
   // Whether nothing may be changed. Set by the first mount asking for it and never cleared, as for
   // a volume on a device: a later mount cannot widen what an earlier one narrowed.
@@ -263,6 +276,7 @@ private:
 
   std::vector<Served<DirectoryService, rpc::Directory::Server>> directoryChannels_;
   std::vector<Served<FileService, rpc::File::Server>> fileChannels_;
+  LockChannels lockChannels_;
   std::vector<std::shared_ptr<Listener>> listeners_;
 };
 
@@ -857,6 +871,13 @@ public:
     }
 
     context.results().setSize(file_->size);
+    context.reply();
+    co_return;
+  }
+
+  base::rpc::Handled openLocks(OpenLocksContext context) override {
+    context.handles.locks =
+        base::Channel(volume_.serveLocks(*file_, context.params().getProcess()));
     context.reply();
     co_return;
   }

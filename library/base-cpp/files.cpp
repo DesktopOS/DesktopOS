@@ -526,6 +526,8 @@ public:
   int passDescriptor(int descriptor, PassedDescriptor &into);
   int placePassed(PassedDescriptor &&passed, int *descriptor);
   int setStatusFlags(int descriptor, int flags);
+  int lock(int descriptor, struct flock *request, bool wait);
+  int testLock(int descriptor, struct flock *request);
 
   int makeWatchSet(int *descriptor);
   int watchSetControl(int set, int operation, int descriptor, const epoll_event *event);
@@ -608,6 +610,27 @@ private:
   // held.
   int remap(FileDescription &file, uint64_t size);
 
+  // The FileLocks channel this process holds on one file. There is one per file, shared by every
+  // description on it, so the process owns its locks, as POSIX has it.
+  struct LockOwner {
+    uint64_t device = 0;
+    uint64_t inode = 0;
+    std::unique_ptr<base::rpc::Client> transport;
+  };
+
+  // The range a struct flock names, as FileLocks.set takes it: a start and a length, zero for
+  // everything from the start on. Takes the file's lock for SEEK_CUR and SEEK_END. An errno value.
+  int lockRange(FileDescription &file, const struct flock &request, uint64_t &start,
+                uint64_t &length);
+
+  // The process's FileLocks channel on a file, opened with File.openLocks the first time one is
+  // needed if `open`. Leaves `owner` empty when there is none and `open` is false. An errno value.
+  int lockOwner(FileDescription &file, bool open, std::shared_ptr<LockOwner> &owner);
+
+  // Called when a description on a file closes: if no other descriptor in the table is on the
+  // same file, closes the process's FileLocks channel there, which releases its locks.
+  void forgetLocks(const FileDescription &closed);
+
   // Takes up the length and modification time the file system has for a file now, which another
   // description, in this process or another, may have changed. The file's lock must be held. Asks
   // nothing for a read-only file, whose length cannot change, and keeps what it had if the file
@@ -646,6 +669,11 @@ private:
 
   // Guards cwd_.
   mutable std::mutex cwdLock_;
+
+  // Guards lockOwners_. Held across File.openLocks, so two threads cannot open two owners for one
+  // file, and never with another of these locks.
+  std::mutex lockOwnersLock_;
+  std::vector<std::shared_ptr<LockOwner>> lockOwners_;
 
   bool reached_ = false;
 
@@ -1406,7 +1434,13 @@ int Files::place(std::shared_ptr<OpenFile> opened, int minimum, int *descriptor)
 }
 
 int Files::release(const std::shared_ptr<OpenFile> &closed) {
-  return closed->file ? flush(*closed->file) : 0;
+  if (!closed->file) {
+    return 0;
+  }
+
+  auto error = flush(*closed->file);
+  forgetLocks(*closed->file);
+  return error;
 }
 
 void Files::forgetWatched(OpenFile &closed) {
@@ -2562,6 +2596,230 @@ void Files::refresh(FileDescription &file) {
   if (!remap(file, described.results().getSize())) {
     file.modified = described.results().getModified();
   }
+}
+
+int Files::lockRange(FileDescription &file, const struct flock &request, uint64_t &start,
+                     uint64_t &length) {
+  int64_t from = 0;
+  if ((request.l_whence == SEEK_CUR) || (request.l_whence == SEEK_END)) {
+    std::lock_guard held(file.lock);
+    if (request.l_whence == SEEK_END) {
+      refresh(file);
+    }
+    from = static_cast<int64_t>((request.l_whence == SEEK_END) ? file.size : file.position);
+  } else if (request.l_whence != SEEK_SET) {
+    return EINVAL;
+  }
+
+  int64_t first = 0;
+  if (__builtin_add_overflow(from, static_cast<int64_t>(request.l_start), &first)) {
+    return EOVERFLOW;
+  }
+
+  // A negative length is the bytes before the start, as POSIX has it.
+  int64_t span = request.l_len;
+  if (span < 0) {
+    if (__builtin_add_overflow(first, span, &first) || (first < 0)) {
+      return EINVAL;
+    }
+    span = -span;
+  }
+  if (first < 0) {
+    return EINVAL;
+  }
+
+  int64_t last = 0;
+  if (span && __builtin_add_overflow(first, span, &last)) {
+    return EOVERFLOW;
+  }
+
+  start = static_cast<uint64_t>(first);
+  length = static_cast<uint64_t>(span);
+  return 0;
+}
+
+int Files::lockOwner(FileDescription &file, bool open, std::shared_ptr<LockOwner> &owner) {
+  std::lock_guard held(lockOwnersLock_);
+  for (const auto &known : lockOwners_) {
+    if ((known->device == file.device) && (known->inode == file.inode)) {
+      owner = known;
+      return 0;
+    }
+  }
+
+  if (!open) {
+    return 0;
+  }
+
+  rpc::File::Client client(*file.transport);
+  auto request = client.openLocksRequest();
+  request.setProcess(static_cast<uint64_t>(getpid()));
+  auto opened = request.send().wait();
+  if (!opened.ok()) {
+    return ENOLCK;
+  }
+
+  auto made = std::make_shared<LockOwner>();
+  made->device = file.device;
+  made->inode = file.inode;
+  made->transport = std::make_unique<base::rpc::Client>(opened.handles.locks.take(),
+                                                        rpc::FileLocks::kInterfaceId);
+  lockOwners_.push_back(made);
+  owner = std::move(made);
+  return 0;
+}
+
+void Files::forgetLocks(const FileDescription &closed) {
+  auto same = [&closed](const auto &other) {
+    return (other.device == closed.device) && (other.inode == closed.inode);
+  };
+
+  {
+    std::lock_guard held(lockOwnersLock_);
+    if (std::none_of(lockOwners_.begin(), lockOwners_.end(),
+                     [&same](const auto &owner) { return same(*owner); })) {
+      return;
+    }
+  }
+
+  {
+    std::lock_guard held(tableLock_);
+    for (const auto &entry : descriptors_) {
+      if (entry && entry->file && same(*entry->file)) {
+        return;
+      }
+    }
+  }
+
+  // Closed once the lock is released: a thread still using the channel holds its own reference,
+  // and the channel closes when that goes.
+  std::shared_ptr<LockOwner> dropped;
+  std::lock_guard held(lockOwnersLock_);
+  for (auto owner = lockOwners_.begin(); owner != lockOwners_.end(); ++owner) {
+    if (same(**owner)) {
+      dropped = std::move(*owner);
+      lockOwners_.erase(owner);
+      break;
+    }
+  }
+}
+
+int Files::lock(int descriptor, struct flock *request, bool wait) {
+  auto entry = find(descriptor);
+  if (!entry) {
+    return EBADF;
+  }
+  if (!entry->file || !entry->file->transport) {
+    return EINVAL;
+  }
+  auto &file = *entry->file;
+
+  // A lock needs the access it guards: reading for a shared one and writing for an exclusive one.
+  auto kind = ::LockKind::NONE;
+  switch (request->l_type) {
+  case F_RDLCK:
+    if ((entry->flags & O_ACCMODE) == O_WRONLY) {
+      return EBADF;
+    }
+    kind = ::LockKind::SHARED;
+    break;
+  case F_WRLCK:
+    if (!file.writable) {
+      return EBADF;
+    }
+    kind = ::LockKind::EXCLUSIVE;
+    break;
+  case F_UNLCK:
+    break;
+  default:
+    return EINVAL;
+  }
+
+  uint64_t start = 0;
+  uint64_t length = 0;
+  if (auto error = lockRange(file, *request, start, length)) {
+    return error;
+  }
+
+  // Nothing to unlock on a file this process has never locked.
+  std::shared_ptr<LockOwner> owner;
+  if (auto error = lockOwner(file, kind != ::LockKind::NONE, owner)) {
+    return error;
+  }
+  if (!owner) {
+    return 0;
+  }
+
+  // With `wait`, the reply comes once nothing is in the way, which holds up only this thread.
+  rpc::FileLocks::Client client(*owner->transport);
+  auto asked = client.setRequest();
+  asked.setStart(start);
+  asked.setLength(length);
+  asked.setKind(kind);
+  asked.setWait(wait);
+  auto answered = asked.send().wait();
+  if (!answered.ok()) {
+    return (answered.status() == SystemCallError::kNoMemory) ? ENOLCK : EIO;
+  }
+  return answered.results().getGranted() ? 0 : EAGAIN;
+}
+
+int Files::testLock(int descriptor, struct flock *request) {
+  auto entry = find(descriptor);
+  if (!entry) {
+    return EBADF;
+  }
+  if (!entry->file || !entry->file->transport) {
+    return EINVAL;
+  }
+  auto &file = *entry->file;
+
+  auto kind = ::LockKind::NONE;
+  switch (request->l_type) {
+  case F_RDLCK:
+    kind = ::LockKind::SHARED;
+    break;
+  case F_WRLCK:
+    kind = ::LockKind::EXCLUSIVE;
+    break;
+  default:
+    return EINVAL;
+  }
+
+  uint64_t start = 0;
+  uint64_t length = 0;
+  if (auto error = lockRange(file, *request, start, length)) {
+    return error;
+  }
+
+  // Asked through the process's own channel, since its own locks are never in its way.
+  std::shared_ptr<LockOwner> owner;
+  if (auto error = lockOwner(file, true, owner)) {
+    return error;
+  }
+
+  rpc::FileLocks::Client client(*owner->transport);
+  auto asked = client.testRequest();
+  asked.setStart(start);
+  asked.setLength(length);
+  asked.setKind(kind);
+  auto answered = asked.send().wait();
+  if (!answered.ok()) {
+    return EIO;
+  }
+
+  auto results = answered.results();
+  if (!results.getConflict()) {
+    request->l_type = F_UNLCK;
+    return 0;
+  }
+
+  request->l_type = (results.getKind() == ::LockKind::EXCLUSIVE) ? F_WRLCK : F_RDLCK;
+  request->l_whence = SEEK_SET;
+  request->l_start = static_cast<off_t>(results.getStart());
+  request->l_len = static_cast<off_t>(results.getLength());
+  request->l_pid = static_cast<pid_t>(results.getProcess());
+  return 0;
 }
 
 int Files::flush(FileDescription &file) {
@@ -4031,6 +4289,14 @@ int setFileStatusFlags(int descriptor, int flags) {
   return files().setStatusFlags(descriptor, flags);
 }
 
+int lockFile(int descriptor, struct flock *request, bool wait) {
+  return files().lock(descriptor, request, wait);
+}
+
+int testFileLock(int descriptor, struct flock *request) {
+  return files().testLock(descriptor, request);
+}
+
 int readableBytes(int descriptor, int *bytes) {
   if (std::shared_ptr<LocalSocket> local; !files().localFor(descriptor, local)) {
     return local->pending(bytes);
@@ -4114,6 +4380,8 @@ constexpr base::FileOperations kOperations = {.open = openFile,
                                               .getSocketOption = getSocketOption,
                                               .setSocketOption = setSocketOption,
                                               .setStatusFlags = setFileStatusFlags,
+                                              .lock = lockFile,
+                                              .testLock = testFileLock,
                                               .readableBytes = readableBytes,
                                               .resolveName = resolveName,
                                               .resolveAddress = resolveAddress,

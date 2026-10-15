@@ -515,6 +515,55 @@ the process's own, shared by the descriptor's duplicates: the stream's other
 holders, such as the shell that started the program, never see it, unlike POSIX's
 flag on a terminal's open file description. Writes to a standard stream still wait.
 
+## Byte-range locks
+
+`fcntl` record locks (`F_SETLK`, `F_SETLKW`, `F_GETLK`, and `lockf` over them) are
+advisory locks the file systems keep: reading and writing ignore them. Each file
+system that serves regular files (the volumes [library/filesystem](../library/filesystem/volume.cpp)
+serves, TmpFs and ArchiveFs) keeps one file's locks in a `LockState` and serves
+[FileLocks](filesystem.capnp) channels on it, so all three lock alike; see
+[lockservice.h](../user-include/filesystem/lockservice.h) and the table in
+[locks.h](../user-include/filesystem/locks.h), which a host test checks
+(`library/filesystem/locks_test.cpp`).
+
+A lock belongs to the `FileLocks` channel it was set through, and `File.openLocks`
+makes a new one. The C library keeps one per file in each process, found by the
+file's device and inode, so every descriptor a process has on a file shares its
+locks, and the owner is the process, as POSIX has it:
+
+- A process's own locks are never in its way. Setting a range replaces what it held
+  there, so a shared lock becomes exclusive in place, and unlocking part of a lock
+  splits it.
+- A shared lock waits for, or is refused by, another process's exclusive lock on an
+  overlapping range; an exclusive one by any other process's lock. `F_SETLK` fails
+  with `EAGAIN`, and `F_SETLKW` waits for the service's reply, holding up only the
+  calling thread.
+- `F_GETLK` reports the first conflicting lock, with the process ID its holder gave
+  `File.openLocks`. The file system takes that number as given.
+- Locks are released when the process exits, since its channels close, and when it
+  closes its last descriptor on the file, which closes the channel. POSIX releases
+  them at the first close of any descriptor on the file; here another descriptor
+  still open keeps them.
+- A shared lock needs a descriptor open for reading and an exclusive one a
+  descriptor open for writing (`EBADF` otherwise). Ranges may reach past the end of
+  the file, and a length of zero means to the end however far the file grows.
+
+Limitations:
+
+- No deadlock is detected: two processes each waiting with `F_SETLKW` for the
+  other's lock wait until one of them is ended.
+- A waiting `F_SETLKW` never fails with `EINTR`: it returns only once the lock is
+  granted or the file system has gone.
+- `flock` and the open-file-description locks (`F_OFD_SETLK`) are not provided:
+  `flock` fails with `ENOSYS` and the `F_OFD_` commands with `EINVAL`.
+- One owner may hold at most `RangeLocks::kOwnerLimit` ranges on one file; past
+  that, `F_SETLK` fails with `ENOLCK`.
+
+The suite's `sharesFiles` ([sharedfiles.cpp](../apps/testsuite/sharedfiles.cpp)) checks
+these on the data volume, in `/tmp` and on the boot disk's FAT volume, with a child
+process holding the other side, and SQLite's [port](../ports/sqlite/README.md)
+depends on them.
+
 ## Readiness and poll
 
 A descriptor that can be not ready reports its readiness on one end of an
@@ -638,7 +687,7 @@ USB removal withdraws mounts, cancels I/O and detaches their pager-backed mappin
 Existing operations fail with `kCanceled`; dirty state is discarded because the
 medium is gone. See [storage.md](storage.md) for essential-volume behavior.
 
-Cross-directory rename, hard links, atime and file locking remain unsupported. Removing a directory something has open is not deferred as a
+Cross-directory rename, hard links and atime remain unsupported. Removing a directory something has open is not deferred as a
 file's removal is: its cached copy goes stale, and a watch on it fails with
 `kNotFound`. Sparse holes are supported by desktopfs.
 

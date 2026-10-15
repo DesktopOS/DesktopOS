@@ -2,24 +2,33 @@
  *   Desktop Operating System
  *   Copyright (C) Andrew Harper
  **********************************************************/
+#include <atomic>
 #include <base/log.h>
+#include <base/system/object.h>
 #include <cerrno>
 #include <cstdio>
 #include <cstring>
 #include <fcntl.h>
 #include <string>
 #include <sys/stat.h>
+#include <thread>
+#include <time.h>
 #include <unistd.h>
 
 #include "children.h"
 
 // One file open several times, by this process and a child: what one description writes, the others
-// read, and the length they report follows it. See
-// services/files.md#libc-descriptors-and-concurrency.
+// read, and the length they report follows it; and the byte-range locks each process takes, which
+// the other runs into. See services/files.md#libc-descriptors-and-concurrency and
+// services/files.md#byte-range-locks.
 namespace desktop::shared_files_test {
 namespace {
 
 constexpr const char *kAppended = "appended by the child\n";
+
+// How long either side waits for the other before giving up, so a lost wake fails the check rather
+// than hanging the suite.
+constexpr int kPatienceMilliseconds = 30000;
 
 struct Checks {
   const std::string &root;
@@ -80,6 +89,157 @@ void sharesLength(Checks &checks, const std::string &path) {
   close(writer);
 }
 
+uint64_t milliseconds() {
+  timespec time = {};
+  clock_gettime(CLOCK_MONOTONIC, &time);
+  return static_cast<uint64_t>(time.tv_sec) * 1000 + static_cast<uint64_t>(time.tv_nsec) / 1000000;
+}
+
+// Waits for a name to exist, which is how the two processes tell each other where they are.
+bool appears(const std::string &path) {
+  auto until = milliseconds() + kPatienceMilliseconds;
+  while (access(path.c_str(), F_OK)) {
+    if (milliseconds() > until) {
+      return false;
+    }
+    usleep(5000);
+  }
+  return true;
+}
+
+void touch(const std::string &path) { close(open(path.c_str(), O_CREAT | O_WRONLY, 0644)); }
+
+int setLock(int descriptor, int command, short type, off_t start, off_t length) {
+  struct flock request = {};
+  request.l_type = type;
+  request.l_whence = SEEK_SET;
+  request.l_start = start;
+  request.l_len = length;
+  return fcntl(descriptor, command, &request);
+}
+
+// What F_GETLK says is in the way of `type` over a range: the request as it came back.
+struct flock testLock(int descriptor, short type, off_t start, off_t length) {
+  struct flock request = {};
+  request.l_type = type;
+  request.l_whence = SEEK_SET;
+  request.l_start = start;
+  request.l_len = length;
+  if (fcntl(descriptor, F_GETLK, &request)) {
+    request.l_type = -1;
+  }
+  return request;
+}
+
+// What one process's own locks do: they never get in its own way, and setting a range replaces what
+// it held there.
+void locksAlone(Checks &checks, const std::string &path) {
+  auto descriptor = open(path.c_str(), O_CREAT | O_TRUNC | O_RDWR, 0644);
+  checks.check(descriptor >= 0, "creating the file to lock failed");
+
+  checks.check(!setLock(descriptor, F_SETLK, F_RDLCK, 0, 100), "a shared lock was refused");
+  checks.check(!setLock(descriptor, F_SETLK, F_WRLCK, 50, 0), "upgrading part of it was refused");
+  checks.check(testLock(descriptor, F_WRLCK, 0, 0).l_type == F_UNLCK,
+               "the process's own locks were reported in its way");
+  checks.check(!setLock(descriptor, F_SETLKW, F_UNLCK, 0, 0), "unlocking everything failed");
+  checks.check(!lockf(descriptor, F_TLOCK, 10) && !lockf(descriptor, F_ULOCK, 10), "lockf failed");
+
+  // The access a lock guards.
+  auto reader = open(path.c_str(), O_RDONLY);
+  errno = 0;
+  checks.check((setLock(reader, F_SETLK, F_WRLCK, 0, 1) == -1) && (errno == EBADF),
+               "an exclusive lock through a read-only descriptor was not EBADF");
+  checks.check(!setLock(reader, F_SETLK, F_RDLCK, 0, 1), "a shared one through it was refused");
+  close(reader);
+
+  errno = 0;
+  checks.check((setLock(descriptor, F_SETLK, F_WRLCK, -1, 1) == -1) && (errno == EINVAL),
+               "a lock before the start of the file was not EINVAL");
+
+  // A negative length is the bytes before the start.
+  checks.check(!setLock(descriptor, F_SETLK, F_WRLCK, 10, -5), "a negative length was refused");
+  close(descriptor);
+}
+
+// The child holds an exclusive lock on [0, 10) and a shared one on [20, 30) until told to go, and
+// then exits holding them.
+void locksBetweenProcesses(Checks &checks, const std::string &path) {
+  auto ready = path + ".ready";
+  auto release = path + ".release";
+  unlink(ready.c_str());
+  unlink(release.c_str());
+
+  auto descriptor = open(path.c_str(), O_CREAT | O_TRUNC | O_RDWR, 0644);
+  checks.check(descriptor >= 0, "creating the file to share locks failed");
+
+  auto argument = std::string("--shared-files=hold:") + path;
+  checks.failures += runTestSuiteChild(argument.c_str(), 0, {}, [&](LaunchedChild &child) {
+    desktop::ObjectInfo info = {};
+    desktop::base::objectInfo(child.process, &info);
+    auto process = static_cast<pid_t>(info.id);
+
+    if (!checks.check(appears(ready), "the child never took its locks")) {
+      touch(release);
+      return 0;
+    }
+
+    auto found = testLock(descriptor, F_WRLCK, 5, 1);
+    checks.check((found.l_type == F_WRLCK) && (found.l_start == 0) && (found.l_len == 10) &&
+                     (found.l_pid == process),
+                 "F_GETLK did not report the child's exclusive lock");
+    checks.check(testLock(descriptor, F_RDLCK, 25, 1).l_type == F_UNLCK,
+                 "the child's shared lock was reported in the way of a shared one");
+    found = testLock(descriptor, F_WRLCK, 0, 0);
+    checks.check((found.l_type == F_WRLCK) && (found.l_start == 0),
+                 "F_GETLK did not report the first lock in the way");
+    found = testLock(descriptor, F_WRLCK, 15, 0);
+    checks.check((found.l_type == F_RDLCK) && (found.l_start == 20) && (found.l_len == 10),
+                 "F_GETLK did not report the child's shared lock");
+
+    errno = 0;
+    checks.check((setLock(descriptor, F_SETLK, F_RDLCK, 5, 1) == -1) && (errno == EAGAIN),
+                 "a shared lock over the child's exclusive one was not EAGAIN");
+    checks.check(!setLock(descriptor, F_SETLK, F_RDLCK, 25, 1),
+                 "a shared lock beside the child's was refused");
+    errno = 0;
+    checks.check((setLock(descriptor, F_SETLK, F_WRLCK, 25, 1) == -1) && (errno == EAGAIN),
+                 "an upgrade past the child's shared lock was not EAGAIN");
+    checks.check(!setLock(descriptor, F_SETLK, F_WRLCK, 40, 0),
+                 "an exclusive lock past the child's was refused");
+
+    // Waits for the child's exclusive lock, which goes when it exits.
+    std::atomic<bool> granted = false;
+    auto waited = 0;
+    std::thread waiter([&] {
+      waited = setLock(descriptor, F_SETLKW, F_WRLCK, 0, 10);
+      granted = true;
+    });
+    usleep(100000);
+    checks.check(!granted, "F_SETLKW did not wait for the child's lock");
+
+    touch(release);
+    waiter.join();
+    checks.check(!waited, "F_SETLKW failed once the child had gone");
+    return 0;
+  });
+
+  // Gone with the child, which never unlocked.
+  checks.check(testLock(descriptor, F_WRLCK, 0, 0).l_type == F_UNLCK,
+               "the child's locks outlived it, or this process's were reported");
+
+  // Closing another descriptor on the file leaves this process's locks, and closing the last one
+  // releases them. A second child tries to take the whole file each time.
+  auto take = std::string("--shared-files=take:") + path;
+  auto other = open(path.c_str(), O_RDONLY);
+  close(other);
+  checks.failures += runTestSuiteChild(take.c_str(), EAGAIN, {}, {});
+  close(descriptor);
+  checks.failures += runTestSuiteChild(take.c_str(), 0, {}, {});
+
+  unlink(ready.c_str());
+  unlink(release.c_str());
+}
+
 // A child appends to a file this process already has open, through O_APPEND, so the child's
 // write lands at the end this process made too.
 void sharesWithChild(Checks &checks, const std::string &path) {
@@ -117,6 +277,8 @@ int sharesFiles(const std::string &root) {
 
   sharesLength(checks, path);
   sharesWithChild(checks, path);
+  locksAlone(checks, path);
+  locksBetweenProcesses(checks, path);
 
   checks.check(unlink(path.c_str()) == 0, "removing the file failed");
   return checks.failures;
@@ -133,6 +295,29 @@ int sharedFilesChild(const char *request) {
     auto length = static_cast<ssize_t>(strlen(kAppended));
     auto wrote = write(descriptor, kAppended, static_cast<size_t>(length));
     return ((wrote == length) && !close(descriptor)) ? 0 : 1;
+  }
+
+  // Takes the parent's locks' counterparts, says so, and waits to be let go.
+  constexpr const char kHold[] = "hold:";
+  if (!strncmp(request, kHold, sizeof(kHold) - 1)) {
+    std::string path = request + sizeof(kHold) - 1;
+    auto descriptor = open(path.c_str(), O_RDWR);
+    if ((descriptor < 0) || setLock(descriptor, F_SETLK, F_WRLCK, 0, 10) ||
+        setLock(descriptor, F_SETLK, F_RDLCK, 20, 10)) {
+      return 1;
+    }
+    touch(path + ".ready");
+    return appears(path + ".release") ? 0 : 1;
+  }
+
+  // Exits with the errno of taking the whole file, or zero.
+  constexpr const char kTake[] = "take:";
+  if (!strncmp(request, kTake, sizeof(kTake) - 1)) {
+    auto descriptor = open(request + sizeof(kTake) - 1, O_RDWR);
+    if (descriptor < 0) {
+      return 1;
+    }
+    return setLock(descriptor, F_SETLK, F_WRLCK, 0, 0) ? errno : 0;
   }
   return 2;
 }

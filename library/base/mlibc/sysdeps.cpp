@@ -1735,6 +1735,14 @@ int Sysdeps<Fcntl>::operator()(int fd, int request, va_list args, int *result) {
     *result = 0;
     return files->setStatusFlags ? files->setStatusFlags(fd, flags) : 0;
   }
+  case F_GETLK:
+    *result = 0;
+    return files->testLock ? files->testLock(fd, va_arg(args, struct flock *)) : ENOSYS;
+  case F_SETLK:
+  case F_SETLKW:
+    *result = 0;
+    return files->lock ? files->lock(fd, va_arg(args, struct flock *), request == F_SETLKW)
+                       : ENOSYS;
   default:
     return EINVAL;
   }

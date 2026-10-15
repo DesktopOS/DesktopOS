@@ -272,4 +272,37 @@ interface File {
   # kNoMemory means no space, and leaves the length as it was. This is how write() reports a full
   # volume before storing; a store the pager refuses faults instead.
   allocate @4 (offset :UInt64, length :UInt64) -> (size :UInt64);
+
+  # Returns a new FileLocks channel on this file. The locks set through it are its own, and closing
+  # it releases them, so whoever holds it owns them: the C library keeps one per file in each
+  # process. `process` is reported with them to whoever finds one in the way (F_GETLK's l_pid); the
+  # file system takes it as given. See services/files.md#byte-range-locks.
+  openLocks @5 (process :UInt64) -> (locks :UInt32 $Rpc.handle(channel));
+}
+
+enum LockKind {
+  none @0;
+  shared @1;
+  exclusive @2;
+}
+
+# Byte-range locks on one file, as POSIX record locks have them, held by the channel they were set
+# through. A range is [start, start + length), and a length of zero reaches past every offset, so
+# it need not be inside the file. A shared lock conflicts with another channel's exclusive lock on
+# an overlapping range, and an exclusive one with any other channel's; a channel never conflicts
+# with itself. Locks are advisory: reading and writing the file ignore them.
+interface FileLocks {
+  # Makes this channel hold the range as `kind`, or nothing there for `none`, whatever it held there
+  # before, splitting and joining its locks as needed. `granted` is false, and nothing changed, when
+  # another channel's lock is in the way and `wait` is false; with `wait`, the reply waits until
+  # none is, however long that takes, since no deadlock is detected. kOutOfBounds if the range's end
+  # does not fit in 64 bits; kNoMemory if this channel would hold more than
+  # RangeLocks::kOwnerLimit ranges (user-include/filesystem/locks.h).
+  set @0 (start :UInt64, length :UInt64, kind :LockKind, wait :Bool) -> (granted :Bool);
+
+  # Whether setting the range as `kind` would find another channel's lock in the way, and if so the
+  # first such lock: its range, kind and the process its holder gave openLocks.
+  test @1 (start :UInt64, length :UInt64, kind :LockKind) -> (conflict :Bool, start :UInt64,
+                                                              length :UInt64, kind :LockKind,
+                                                              process :UInt64);
 }

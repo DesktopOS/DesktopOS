@@ -20,11 +20,13 @@
 #include <filesystem.capnp.h>
 #include <filesystem.rpc.h>
 #include <filesystem/entry.h>
+#include <filesystem/lockservice.h>
 #include <memory>
 #include <service_registry.capnp.h>
 #include <service_registry.rpc.h>
 #include <string>
 #include <string_view>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -139,6 +141,10 @@ public:
 
   base::rpc::Handled map(MapContext context) override;
 
+  // Every descriptor on the archive is read-only, so only shared locks are taken, but a test for an
+  // exclusive one still finds them.
+  base::rpc::Handled openLocks(OpenLocksContext context) override;
+
 private:
   ArchiveVolume &volume_;
   archive::File file_;
@@ -187,6 +193,16 @@ public:
     return pair.first.release();
   }
 
+  // A new FileLocks channel on the locks of the file at `inode`, made the first time one is asked
+  // for.
+  ChannelHandle serveLocks(uint64_t inode, uint64_t process) {
+    auto &state = locks_[inode];
+    if (!state) {
+      state = std::make_shared<LockState>();
+    }
+    return lockChannels_.serve(executor_, state, process);
+  }
+
 private:
   base::Executor &executor_;
   Mapping mapping_;
@@ -197,6 +213,8 @@ private:
   std::vector<std::unique_ptr<ArchiveFile>> files_;
   std::vector<std::unique_ptr<rpc::Directory::Server>> directoryServers_;
   std::vector<std::unique_ptr<rpc::File::Server>> fileServers_;
+  std::unordered_map<uint64_t, std::shared_ptr<LockState>> locks_;
+  LockChannels lockChannels_;
 };
 
 base::rpc::Handled ArchiveFile::map(MapContext context) {
@@ -222,6 +240,13 @@ base::rpc::Handled ArchiveFile::map(MapContext context) {
   context.results().setSize(file_.size);
   context.results().setReadOnly(true);
   context.results().setInode(file_.inode);
+  context.reply();
+  co_return;
+}
+
+base::rpc::Handled ArchiveFile::openLocks(OpenLocksContext context) {
+  context.handles.locks =
+      base::Channel(volume_.serveLocks(file_.inode, context.params().getProcess()));
   context.reply();
   co_return;
 }
