@@ -1065,6 +1065,18 @@ int Sysdeps<ClockGet>::operator()(int clock, time_t *secs, long *nanos) {
   return 0;
 }
 
+// Both clocks advance a microsecond at a time (<base/system/time.h>), which asyncio and Python's
+// time.get_clock_info ask about.
+int Sysdeps<ClockGetres>::operator()(int clock, time_t *secs, long *nanos) {
+  if (clock != CLOCK_REALTIME && clock != CLOCK_MONOTONIC) {
+    return EINVAL;
+  }
+
+  *secs = 0;
+  *nanos = 1000;
+  return 0;
+}
+
 // Only the real-time clock can be set, and only by a program whose manifest grants "clock".
 int Sysdeps<ClockSet>::operator()(int clock, time_t secs, long nanos) {
   if (clock != CLOCK_REALTIME) {
