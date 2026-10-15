@@ -25,7 +25,7 @@ bool openRegistry(Registry &registry) {
 }
 
 void usage() {
-  std::fprintf(stderr, "Usage: Settings [--smoke]\n"
+  std::fprintf(stderr, "Usage: Settings [--smoke] [--domain <domain>]\n"
                        "       Settings get <key>\n"
                        "       Settings set <key> <value>\n"
                        "       Settings reset <key>\n"
@@ -33,7 +33,8 @@ void usage() {
                        "       Settings describe <key>\n"
                        "       Settings list\n"
                        "\n"
-                       "A key is a domain and a path within it, such as system.display.scale.\n");
+                       "A key is a domain and a path within it, such as system.display.scale.\n"
+                       "--domain opens the window on a domain, such as system.display.\n");
 }
 
 void printValue(const Value &value) { std::printf("%s\n", text::format(value).c_str()); }
@@ -146,8 +147,21 @@ int runCommand(int argc, char **argv) {
 } // namespace
 
 int run(int argc, char **argv) {
-  const bool smoke = argc == 2 && std::strcmp(argv[1], "--smoke") == 0;
-  if (argc > 1 && !smoke) {
+  // Without a command, the window, with any of its options; the launcher's Settings menu opens it
+  // on a domain (apps/shell/launcher.md).
+  bool smoke = false;
+  std::string domain;
+  bool window = true;
+  for (int index = 1; index < argc && window; ++index) {
+    if (std::strcmp(argv[index], "--smoke") == 0) {
+      smoke = true;
+    } else if (std::strcmp(argv[index], "--domain") == 0 && index + 1 < argc) {
+      domain = argv[++index];
+    } else {
+      window = false;
+    }
+  }
+  if (!window) {
     return runCommand(argc, argv);
   }
 
@@ -160,7 +174,8 @@ int run(int argc, char **argv) {
   if (!executor.valid()) {
     return 1;
   }
-  FormWindow application(executor, std::move(registry), {.name = "Settings", .smoke = smoke});
+  FormWindow application(executor, std::move(registry),
+                         {.name = "Settings", .smoke = smoke, .domain = std::move(domain)});
   executor.spawn(application.start());
   executor.run();
   application.stop();

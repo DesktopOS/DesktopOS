@@ -36,6 +36,9 @@ public:
     std::string name = "Settings";
     // Presents one frame, applies the form and stops, for a test that the window works at all.
     bool smoke = false;
+    // The domain shown first, such as "system.display"; empty, or a name with no schema, shows the
+    // first.
+    std::string domain;
   };
 
   FormWindow(base::Executor &executor, Registry registry, Options options)
@@ -181,6 +184,7 @@ private:
   }
   void loadModel() {
     form.build(registry_);
+    form.select(options_.domain);
     form.status = form.empty() ? "No settings schemas are installed."
                                : "Loaded settings; changes are saved under /User/Settings.";
   }

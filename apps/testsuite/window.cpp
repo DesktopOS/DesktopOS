@@ -1685,6 +1685,21 @@ int testWindowPresentation() {
       ++failures;
     }
   }
+  // The Settings window opened on one domain, as the launcher's Settings menu opens it.
+  {
+    const char *arguments[] = {"Settings", "--domain", "system.display", "--smoke"};
+    base::SpawnRequest request;
+    request.name = "Settings";
+    request.arguments = arguments;
+    request.argumentCount = 4;
+    uint64_t id = 0, ended = 0;
+    int status = -1;
+    if (base::spawn(request, &id) || base::waitFor(id, true, &ended, &status) || ended != id ||
+        status != 0) {
+      base::logError("Settings failed its smoke test on one domain.");
+      ++failures;
+    }
+  }
   // An application's settings window: the same form, over the Terminal's own domain.
   {
     const char *arguments[] = {"Terminal", "--settings", "--smoke"};
