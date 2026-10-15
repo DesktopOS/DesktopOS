@@ -1,17 +1,20 @@
 #!/usr/bin/env python3
-"""Render the boot splash artwork into the QOI images the EFI loader embeds.
+"""Render the boot splash artwork into the QOI images the EFI loader embeds, and the scene into the
+default desktop wallpaper.
 
 Run by hand after editing artwork/scene.svg or artwork/logo.svg; the build uses the committed
 results and needs no SVG renderer. Rendering uses headless Chrome, which draws the gradients, blur
-and text the artwork uses. See artwork/README.md.
+and text the artwork uses, and encodes the wallpaper's JPEG. See artwork/README.md.
 """
 
 from __future__ import annotations
 
 import argparse
 import base64
+import html
 import os
 import pathlib
+import re
 import shutil
 import struct
 import subprocess
@@ -25,11 +28,17 @@ FONTS = ROOT / "fonts"
 
 # Pixels per scene unit for each picture. The logo is rendered for a 2160-line screen, so the loader
 # only ever shrinks it and its edges stay sharp. The background is all soft gradients, so it is
-# rendered small and enlarged, which keeps the loader under a megabyte.
+# rendered small and enlarged, which keeps the loader under a megabyte. The wallpaper is the same
+# scene rendered for a 2160-line screen, since it costs little as a JPEG and the compositor decodes
+# it reduced for a smaller one.
 RENDERS = [
     ("scene.svg", "boot/background.qoi", 0.6),
     ("logo.svg", "boot/logo.qoi", 2.4),
+    ("scene.svg", "wallpapers/Hills.jpg", 2.4),
 ]
+
+# The wallpaper's JPEG quality, for Chrome's encoder. 0.92 is about 220 KB for the scene.
+JPEG_QUALITY = 0.92
 
 CHROME_CANDIDATES = [
     "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
@@ -88,6 +97,37 @@ def render(chrome: str, svg: pathlib.Path, scale: float, work: pathlib.Path) -> 
     if (found_wide, found_high) != (pixels_wide, pixels_high):
         sys.exit(f"render-artwork: {svg.name} rendered {found_wide}x{found_high}, not {pixels_wide}x{pixels_high}")
     return pixels_wide, pixels_high, rgba
+
+
+def encode_jpeg(chrome: str, png: pathlib.Path, work: pathlib.Path) -> bytes:
+    """Chrome's own JPEG encoder, reached through a canvas, so the tool needs no image library."""
+    page = work / "encode.html"
+    source = "data:image/png;base64," + base64.b64encode(png.read_bytes()).decode()
+    page.write_text(
+        "<!doctype html><body><script>"
+        "const image = new Image();"
+        "image.onload = () => {"
+        "  const canvas = document.createElement('canvas');"
+        "  canvas.width = image.width;"
+        "  canvas.height = image.height;"
+        "  canvas.getContext('2d').drawImage(image, 0, 0);"
+        "  const out = document.createElement('pre');"
+        f"  out.textContent = canvas.toDataURL('image/jpeg', {JPEG_QUALITY});"
+        "  document.body.appendChild(out);"
+        "};"
+        f"image.src = '{source}';"
+        "</script>"
+    )
+    dom = subprocess.run(
+        [chrome, "--headless", "--disable-gpu", "--virtual-time-budget=10000", "--dump-dom", page.as_uri()],
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout
+    found = re.search(r"data:image/jpeg;base64,([A-Za-z0-9+/=]+)", html.unescape(dom))
+    if not found:
+        sys.exit(f"render-artwork: Chrome did not encode {png.name} as a JPEG")
+    return base64.b64decode(found.group(1))
 
 
 def decode_png(data: bytes) -> tuple[int, int, bytes]:
@@ -185,13 +225,18 @@ def main() -> int:
     with tempfile.TemporaryDirectory(prefix="render-artwork-") as work:
         for source, output, scale in RENDERS:
             width, height, rgba = render(chrome, ARTWORK / source, scale, pathlib.Path(work))
-            opaque = all(rgba[i] == 255 for i in range(3, len(rgba), 4))
-            qoi = encode_qoi(width, height, rgba, 3 if opaque else 4)
-            (ARTWORK / output).write_bytes(qoi)
+            png = pathlib.Path(work) / "page.png"
+            if output.endswith(".jpg"):
+                encoded = encode_jpeg(chrome, png, pathlib.Path(work))
+            else:
+                opaque = all(rgba[i] == 255 for i in range(3, len(rgba), 4))
+                encoded = encode_qoi(width, height, rgba, 3 if opaque else 4)
+            (ARTWORK / output).parent.mkdir(exist_ok=True)
+            (ARTWORK / output).write_bytes(encoded)
             if arguments.png:
                 arguments.png.mkdir(parents=True, exist_ok=True)
-                shutil.copy(pathlib.Path(work) / "page.png", arguments.png / (pathlib.Path(output).stem + ".png"))
-            print(f"{output}: {width}x{height}, {len(qoi)} bytes")
+                shutil.copy(png, arguments.png / (pathlib.Path(output).stem + ".png"))
+            print(f"{output}: {width}x{height}, {len(encoded)} bytes")
     return 0
 
 

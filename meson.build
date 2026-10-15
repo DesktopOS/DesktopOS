@@ -1693,6 +1693,11 @@ foreach name : font_files + ['OFL-JetBrainsMono.txt', 'OFL-NotoEmoji.txt', 'READ
   desktop_inputs += files('fonts' / name)
 endforeach
 
+# The default wallpaper, the boot splash's scene rendered for a 2160-line screen, which
+# system.appearance names. artwork/README.md describes how it is made.
+desktop_command += ['--entry', '/Wallpapers/Hills.jpg', files('artwork/wallpapers/Hills.jpg')[0]]
+desktop_inputs += files('artwork/wallpapers/Hills.jpg')
+
 # The GPU firmware drivers hand to their devices, which drivers/amdgpu reads at
 # /Desktop/Firmware/amdgpu, with the license its redistribution requires beside it. x86-64 only,
 # since the only chips it serves are integrated in x86 processors. firmware/README.md records each

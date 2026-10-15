@@ -100,8 +100,9 @@ struct Wallpaper {
   // How the picture covers the screen, as the schema's `placement` describes.
   enum class Placement { kFill, kFit, kStretch, kCenter, kTile };
 
-  // A path to an image file, or empty for none.
-  std::string image;
+  // A path to an image file, or empty for none. The default is the boot splash's scene, so the
+  // desktop continues it.
+  std::string image = "/Desktop/Wallpapers/Hills.jpg";
   Placement placement = Placement::kFill;
 
   bool operator==(const Wallpaper &) const = default;

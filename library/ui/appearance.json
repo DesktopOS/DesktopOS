@@ -139,8 +139,8 @@
       "additionalProperties": false,
       "properties": {
         "image": {
-          "type": "string", "default": "", "title": "Image",
-          "description": "The path of a PNG, JPEG or BMP file, such as /User/Home/Pictures/Beach.jpg. Empty shows the desktop color alone, as does a file that cannot be read.",
+          "type": "string", "default": "/Desktop/Wallpapers/Hills.jpg", "title": "Image",
+          "description": "The path of a PNG, JPEG or BMP file, such as /User/Home/Pictures/Beach.jpg. The default is the boot splash's scene. Empty shows the desktop color alone, as does a file that cannot be read.",
           "x-ui-control": "file",
           "x-ui-file-types": [{"name": "Pictures", "extensions": ["png", "jpg", "jpeg", "bmp"]}]
         },

@@ -1,14 +1,16 @@
 # Artwork
 
-The system's mark and the boot splash, authored as SVG. Icons the running system draws live in
-[icons/](../icons/README.md) instead; nothing here is read at run time.
+The system's mark, the boot splash and the default wallpaper, authored as SVG. Icons the running
+system draws live in [icons/](../icons/README.md) instead. Only the renders are installed; nothing
+reads the SVGs at run time.
 
 | File | What it is |
 |---|---|
 | [mark.svg](mark.svg) | The mark alone: two slanted panes, blue in front of green, with a gap cut out of the green one so it works on any background |
 | [logo.svg](logo.svg) | The mark beside the "Desktop / Operating System" wordmark in Noto Sans Bold and Regular, on a transparent background |
-| [scene.svg](scene.svg) | The splash background: a sky with a sunrise over layered hills, 1600 × 900 units |
+| [scene.svg](scene.svg) | The splash background and default wallpaper: a sky with a sunrise over layered hills, 1600 × 900 units |
 | [boot/](boot) | The QOI images the EFI loader embeds, rendered from `scene.svg` and `logo.svg` |
+| [wallpapers/](wallpapers) | `Hills.jpg`, the default wallpaper, rendered from `scene.svg` |
 
 `mark.svg` and `logo.svg` share one definition of the mark; edit both together.
 
@@ -37,10 +39,31 @@ Decoding and scaling take about 10 MB of boot services memory on a 1080-line scr
 a 2160-line one, all freed before the loader reads the kernel. If the loader cannot allocate it,
 it fills the screen with the default desktop color instead.
 
+## The default wallpaper
+
+The desktop shows the same scene, so the compositor's first frame takes over from the splash
+without the hills moving: the logo goes and the windows and desktop bar arrive.
+`wallpapers/Hills.jpg` is installed on the system volume at `/Desktop/Wallpapers/Hills.jpg`, which
+`wallpaper.image` in [system.appearance](../library/ui/appearance.json) names by default with the
+`fill` placement.
+
+Fill scales a picture to cover the screen and crops the excess equally from both sides, as the
+loader does ([wallpaper.cpp](../services/compositor/wallpaper.cpp)). The two round the offset
+differently, the compositor to the nearest pixel and the loader toward zero, so on a screen that
+is not 16:9 the scenes can sit up to a pixel apart. On a 16:9 screen neither crops. Compared at
+3840 × 2160 under `tools/run.py production x86_64 --hardware --headless --screenshot` on
+2026-10-15, with a QMP screendump of the splash, the two differ by about one level per channel
+away from the logo and the bar, and match best unshifted.
+
+It is rendered at 3840 × 2160, for a 2160-line screen, as a JPEG at quality 0.92, about 220 KB.
+The compositor decodes a JPEG reduced to the screen it fills, so a smaller screen decodes fewer
+pixels.
+
 ## Rendering
 
 [tools/render-artwork.py](../tools/render-artwork.py) renders `scene.svg` and `logo.svg` with
-headless Chrome, which draws the gradients, blur and text they use, and writes `boot/*.qoi`. The
+headless Chrome, which draws the gradients, blur and text they use, and writes `boot/*.qoi` and
+`wallpapers/Hills.jpg`. Chrome's canvas encodes the JPEG, so the tool needs no image library. The
 build uses the committed images and needs no SVG renderer, so run it by hand after changing either
 SVG, and commit the results:
 
