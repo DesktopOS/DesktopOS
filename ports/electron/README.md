@@ -95,7 +95,9 @@ Several details deserve early design work:
   is not randomized. Audit it alongside the runtime crypto interface.
 - **Database correctness comes before profiles:** filesystem checkpointing is
   useful, but does not supply all application-level locking and lifetime rules.
-  SQLite provides a concrete consumer for these contracts; see its
+  The system's [SQLite](../sqlite/README.md) runs over
+  [byte-range locks](../../services/files.md#byte-range-locks) and a length every
+  descriptor shares; Chromium's storage needs those and SQLite's
   [locking and recovery requirements](https://sqlite.org/lockingv3.html).
 
 ## Third-party port inventory

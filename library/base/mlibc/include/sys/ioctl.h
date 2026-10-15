@@ -9,6 +9,10 @@
 
 // A C library header that mlibc does not ship, so the port supplies it beside its abi-bits.
 
+// struct winsize, which TIOCGWINSZ fills in. Linux's header declares it too, and programs asking
+// for the window size include only this one.
+#include <bits/winsize.h>
+
 #ifdef __cplusplus
 extern "C" {
 #endif

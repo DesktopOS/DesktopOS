@@ -47,7 +47,10 @@ initialisation imports it before there is an import system to open anything with
 hashlib fallbacks are built in as well: their HACL support objects overlap, and six
 separate objects would carry six copies. Everything else in `modules.list` is a shared
 object in `/Desktop/Apps/python314-modules`, named `<module>.<SOABI>.so` and opened by
-`Python/dynload_shlib.c` the first time something imports it.
+`Python/dynload_shlib.c` the first time something imports it. The modules wrapping a
+system library link its shared object: `zlib` links `libz.so`, `_ssl` and `_hashlib`
+[OpenSSL](../openssl/README.md)'s, and `_sqlite3`, under the `sqlite3` package,
+[SQLite](../sqlite/README.md)'s `libsqlite3.so`.
 
 The interpreter is one image and exports the API those modules call: it is linked with
 `--export-dynamic`, and `PyAPI_FUNC`/`PyAPI_DATA` are what carry default visibility past
@@ -124,5 +127,6 @@ tools/run.py test aarch64 --headless
 imports of all three kinds -- frozen, built in and opened off the volume -- exceptions,
 threads, file I/O, subprocess behavior, local sockets, epoll and `asyncio`, `zlib`, OpenSSL's `hashlib` and `ssl`, and, with a
 network attached, a socket to the host's echo server and `urllib` fetches over HTTP and HTTPS
-from the fixtures `tools/run.py` serves, verified against the system trust store. Report failures with `logError` so they are
+from the fixtures `tools/run.py` serves, verified against the system trust store. `useSqlite`
+checks the `sqlite3` module. Report failures with `logError` so they are
 visible at the default logging threshold.

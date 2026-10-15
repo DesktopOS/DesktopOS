@@ -25,8 +25,8 @@ exclude pwd
 # --- Added on top of it -----------------------------------------------------------------------
 #
 # The standard library's own C modules: the accelerators several of its pure-Python modules import
-# on the way up, and the ones that are only C. Nothing needing curses or sqlite3 -- see
-# ports/python/README.md for which absence each waits on.
+# on the way up, and the ones that are only C. Nothing needing curses, since the system has no
+# curses library.
 #
 # Each is an object on the volume beside the interpreter, opened the first time something imports
 # it. Nothing here is reached during initialisation.
@@ -57,12 +57,13 @@ shared fcntl
 shared termios
 
 # Sockets over the network service, and the modules linking a system library: zlib links libz.so,
-# _ssl libssl.so and libcrypto.so, and _hashlib libcrypto.so. apps/meson.build names each one's
-# libraries.
+# _ssl libssl.so and libcrypto.so, _hashlib libcrypto.so, and _sqlite3 libsqlite3.so.
+# apps/meson.build names each one's libraries.
 shared _socket
 shared zlib
 shared _ssl
 shared _hashlib
+shared _sqlite3
 
 # hashlib's fallbacks, which are upstream's bundled HACL* code and so need no library at all.
 # hashlib prefers _hashlib, OpenSSL's, and uses these for what it lacks. Each module names the objects behind it; they

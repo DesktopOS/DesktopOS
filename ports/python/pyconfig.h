@@ -230,10 +230,13 @@
 #define HAVE_INET_PTON 1
 
 /* ---- Libraries --------------------------------------------------------------------------- */
-// The system's zlib and OpenSSL, which the zlib, _ssl and _hashlib modules link; see
-// ports/zlib/README.md and ports/openssl/README.md.
+// The system's zlib, OpenSSL and SQLite, which the zlib, _ssl, _hashlib and _sqlite3 modules link;
+// see ports/zlib/README.md, ports/openssl/README.md and ports/sqlite/README.md. SQLite is built
+// with sqlite3_serialize, as it is by default; loading SQLite extensions from Python is left off,
+// as upstream's configure leaves it.
 
 #define HAVE_ZLIB_COPY 1
+#define PY_SQLITE_HAVE_SERIALIZE 1
 
 /* ---- Time -------------------------------------------------------------------------------- */
 //

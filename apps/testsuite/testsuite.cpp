@@ -117,6 +117,7 @@
 #include <signal.h>
 #include <skia/fonts.h>
 #include <spawn.h>
+#include <sqlite3.h>
 #include <stats.capnp.h>
 #include <stats.rpc.h>
 #include <stdexcept>
@@ -7664,6 +7665,61 @@ static int useSsh() {
 // The system jq executable, including upstream's evaluator and regex suites.
 // CLI checks use exact output so formatting, EOF handling and exit statuses are
 // part of the contract; the upstream suites report their own failed assertions.
+namespace desktop::sqlite_test {
+int usesSqlite(const std::string &root);
+int sqliteChild(const char *request);
+} // namespace desktop::sqlite_test
+
+// SQLite: the shell, Python's module, and the C API from two connections and a child process on
+// the data volume and in /tmp. See ports/sqlite/README.md.
+static int useSqlite() {
+  int failures = 0;
+  auto expect = [&](const std::vector<std::string> &command, long wanted,
+                    const char *wantedOutput) {
+    long code = -1;
+    auto output = runToybox(command, code, failures);
+    if (code != wanted || (wantedOutput && output != wantedOutput)) {
+      desktop::base::logError("sqlite3 command %s exited %ld, wanted %ld; output: %s",
+                              command.back().c_str(), code, wanted, output.c_str());
+      ++failures;
+    }
+  };
+
+  const auto database = onTestData("/sqlite-shell.db");
+  unlink(database.c_str());
+  expect({"sqlite3", database,
+          "CREATE TABLE notes(id INTEGER PRIMARY KEY, body TEXT);"
+          "INSERT INTO notes(body) VALUES ('first'), ('second');"
+          "SELECT id || ':' || body FROM notes ORDER BY id;"},
+         0, "1:first\n2:second\n");
+  expect({"sqlite3", database, "SELECT count(*) FROM notes;"}, 0, "2\n");
+
+  // What the library was built with: JSON, FTS5, R*Tree and the math functions.
+  expect({"sqlite3", ":memory:",
+          "SELECT json_extract('{\"a\":[1,2,3]}', '$.a[2]'), round(sqrt(16));"
+          "CREATE VIRTUAL TABLE words USING fts5(body);"
+          "INSERT INTO words VALUES ('the quick brown fox'), ('lazy dogs');"
+          "SELECT body FROM words WHERE words MATCH 'quick';"
+          "CREATE VIRTUAL TABLE boxes USING rtree(id, x0, x1);"
+          "INSERT INTO boxes VALUES (1, 0, 10);"
+          "SELECT id FROM boxes WHERE x0 <= 5 AND x1 >= 5;"},
+         0, "3|4.0\nthe quick brown fox\n1\n");
+  expect({"sqlite3", database, "SELECT * FROM missing;"}, 1, nullptr);
+  unlink(database.c_str());
+
+  expect({"python", "-c",
+          "import sqlite3\n"
+          "c = sqlite3.connect(':memory:')\n"
+          "c.execute('CREATE TABLE t(x)')\n"
+          "c.executemany('INSERT INTO t VALUES (?)', [(1,), (2,), (3,)])\n"
+          "print(sqlite3.sqlite_version, c.execute('SELECT sum(x) FROM t').fetchone()[0])\n"},
+         0, (std::string(SQLITE_VERSION) + " 6\n").c_str());
+
+  failures += desktop::sqlite_test::usesSqlite(testDataRoot);
+  failures += desktop::sqlite_test::usesSqlite("/tmp");
+  return failures;
+}
+
 static int useJq() {
   int failures = 0;
   auto expect = [&](const std::vector<std::string> &command, long wanted,
@@ -23883,6 +23939,9 @@ int main(int argc, char *argv[], char *[]) {
   if ((argc == 2) && !strncmp(argv[1], "--execute=", 10)) {
     return executeMemoryChild(argv[1] + 10);
   }
+  if ((argc == 2) && !strncmp(argv[1], "--sqlite=", 9)) {
+    return desktop::sqlite_test::sqliteChild(argv[1] + 9);
+  }
   if ((argc == 2) && !strncmp(argv[1], "--shared-files=", 15)) {
     return desktop::shared_files_test::sharedFilesChild(argv[1] + 15);
   }
@@ -24306,6 +24365,10 @@ int main(int argc, char *argv[], char *[]) {
   }
 
   if (auto result = runTest("useJq", useJq)) {
+    return result;
+  }
+
+  if (auto result = runTest("useSqlite", useSqlite)) {
     return result;
   }
 

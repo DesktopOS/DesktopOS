@@ -645,6 +645,7 @@ subdir('ports/libpng')
 subdir('ports/libjpeg-turbo')
 subdir('ports/openssl')
 subdir('ports/curl')
+subdir('ports/sqlite')
 subdir('ports/openssh')
 subdir('ports/tz')
 drawing_host_library = static_library(
@@ -1039,7 +1040,7 @@ endforeach
 
 # Generated headers outside the include roots: every interface's, and the icon names. Exported into
 # one directory, since in-tree code finds both through the build root.
-sdk_inputs = [zlib_zconf, libpng_config, libjpeg_config]
+sdk_inputs = [zlib_zconf, libpng_config, libjpeg_config, sqlite_generated[1], sqlite_generated[2]]
 sdk_depends = system_call_generated_headers + icon_headers
 foreach name, schema : capnp_schemas
   sdk_depends += [capnp_generated[name], capnp_rpc_generated[name]]
@@ -1064,7 +1065,7 @@ sdk_command += '--header=jconfig.h=' + libjpeg_config.full_path()
 foreach header : ['jpeglib.h', 'jmorecfg.h', 'jerror.h', 'turbojpeg.h']
   sdk_command += '--header=' + header + '=' + libjpeg_root / 'src' / header
 endforeach
-foreach header : openssl_sdk_headers + curl_sdk_headers
+foreach header : openssl_sdk_headers + curl_sdk_headers + sqlite_sdk_headers
   sdk_command += '--header=' + header
 endforeach
 
@@ -1138,6 +1139,7 @@ sdk_command += [
   '--package-requires=openssl=libcrypto',
   '--package-version=openssl=' + openssl_version,
   '--package-version=libcurl=' + curl_version,
+  '--package-version=sqlite3=' + sqlite_version,
 ]
 foreach name, library : user_libraries
   sdk_command += '--package=' + name + '=' + fs.name(library.full_path())
@@ -1389,7 +1391,7 @@ foreach name, sources : python_shared_modules
   module = static_library(
     'python_module_' + name,
     sources,
-    sources: system_call_generated_headers + [python_generated[1]],
+    sources: system_call_generated_headers + [python_generated[1]] + python_module_headers.get(name, []),
     c_args: user_flags + user_visibility_flags + user_include + python_module_flags + python_module_includes.get(
       name,
       [],
@@ -1510,6 +1512,7 @@ system_libraries = {
   'libcrypto.so': openssl_crypto_library[0],
   'libssl.so': openssl_ssl_library[0],
   'libcurl.so': curl_shared_library[0],
+  'libsqlite3.so': sqlite_shared_library[0],
   'libc++.so': cxx_shared_library[0],
   'libbase-cpp.so': base_cpp_shared_library[0],
   'libfilesystem.so': filesystem_shared_library[0],
@@ -1775,7 +1778,7 @@ desktop_command += ['--tree', '/Data/Zoneinfo', tz_zoneinfo_directory]
 desktop_inputs += tz_zoneinfo
 
 # Preserve the copyright notices for jq and its bundled libraries, OpenSSL, curl, OpenSSH, HarfBuzz and
-# ICU in the image.
+# ICU in the image, and SQLite's dedication to the public domain.
 foreach entry : [
   ['jq/COPYING', 'external/jq/COPYING'],
   ['jq/decNumber.html', 'external/jq/vendor/decNumber/ICU-license.html'],
@@ -1785,6 +1788,7 @@ foreach entry : [
   ['openssh', 'external/openssh/LICENCE'],
   ['harfbuzz', 'external/harfbuzz/COPYING'],
   ['icu', 'external/icu/LICENSE'],
+  ['sqlite', 'external/sqlite/LICENSE.md'],
 ]
   license_file = files(entry[1])[0]
   desktop_command += ['--entry', '/Licenses/' + entry[0], license_file]

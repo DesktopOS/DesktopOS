@@ -107,7 +107,8 @@ Each `.pc` file locates the SDK through `${pcfiledir}`.
   its public headers use, which each library declares beside its link in
   `user_library_requires`. [libpng](../ports/libpng/README.md),
   [zlib](../ports/zlib/README.md), [libjpeg-turbo](../ports/libjpeg-turbo/README.md)'s
-  `libjpeg` and `libturbojpeg`, [curl](../ports/curl/README.md)'s `libcurl` and
+  `libjpeg` and `libturbojpeg`, [curl](../ports/curl/README.md)'s `libcurl`,
+  [SQLite](../ports/sqlite/README.md)'s `sqlite3` and
   [OpenSSL](../ports/openssl/README.md)'s `libcrypto` and `libssl` carry their upstream
   versions, and an `openssl` package requires both, as upstream installs it. `skia` carries Skia's public defines and include
   directories.

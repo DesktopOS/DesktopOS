@@ -209,6 +209,7 @@ program_sources += {
     'testsuite/links.cpp',
     'testsuite/removed.cpp',
     'testsuite/sharedfiles.cpp',
+    'testsuite/sqlite.cpp',
     'testsuite/descriptors.cpp',
     'testsuite/declared.cpp',
     'testsuite/devices.cpp',
@@ -259,6 +260,7 @@ program_libraries += {
     'libcrypto',
     'harfbuzz',
     'icuuc',
+    'sqlite3',
   ],
 }
 
@@ -774,12 +776,17 @@ python_module_libraries = {
   'zlib': ['zlib'],
   '_ssl': ['libssl', 'libcrypto'],
   '_hashlib': ['libcrypto'],
+  '_sqlite3': ['sqlite3'],
 }
 python_module_includes = {
   'zlib': zlib_include,
   '_ssl': openssl_include,
   '_hashlib': openssl_include,
+  '_sqlite3': sqlite_include,
 }
+
+# Headers a module compiles against that a target generates, so they exist before it compiles.
+python_module_headers = {'_sqlite3': [sqlite_generated[1]]}
 
 # The standard library, as one file. CPython cannot start without it: Python/frozen.c contains the
 # import system and a few modules but not the encodings package, so an interpreter without it fails
@@ -834,10 +841,10 @@ test('Skia drawing', drawing_test)
 
 program_extra_flags += {
   'ui-demo': skia_public_flags,
-  'TestSuite': program_extra_flags.get('TestSuite', []) + skia_public_flags + icon_include_flags + openssl_include + harfbuzz_include + icu_public_flags,
+  'TestSuite': program_extra_flags.get('TestSuite', []) + skia_public_flags + icon_include_flags + openssl_include + harfbuzz_include + icu_public_flags + sqlite_include,
 }
 program_generated_headers += {
-  'TestSuite': program_generated_headers.get('TestSuite', []) + icon_headers,
+  'TestSuite': program_generated_headers.get('TestSuite', []) + icon_headers + [sqlite_generated[1]],
 }
 
 program_sources += {'Settings': files('settings/main.cpp')}
