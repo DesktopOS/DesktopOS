@@ -106,6 +106,9 @@ constexpr std::string_view kLibrariesName = "Libraries";
 // library/loader.md#bundles.
 constexpr std::string_view kBundleManifestName = "Manifest.json";
 
+// How far above a program bundleContaining looks for the bundle it is in.
+constexpr int kBundleDepth = 4;
+
 constexpr size_t kPageSize = 0x1000;
 
 // How long endPrograms waits after terminating a program for its reaper to free the memory.
@@ -1424,14 +1427,25 @@ public:
     }
 
     // A system program uses the system's libraries and nothing else. Any other program is in a
-    // bundle, with its private libraries in a Libraries directory beside it, ahead of the system's.
+    // bundle, with its private libraries in a Libraries directory beside the bundle's program,
+    // ahead of the system's. A program further inside a bundle, such as a helper in a
+    // subdirectory, is the bundle's too; one in no bundle has its own directory as one.
     auto libraries = co_await librariesAt(root, std::string(kLibrariesDirectory));
     if (!libraries) {
       co_return nullptr;
     }
 
+    auto bundle = directory;
+    auto installed = desktop::filesystem::sameName(directory, kAppsDirectory) ||
+                     desktop::filesystem::sameName(directory, kServicesDirectory);
+    auto bundled = !installed &&
+                   desktop::filesystem::sameName(directory.substr(directory.rfind('/') + 1), name);
+    if (!installed && !bundled && !path.starts_with(kSystemRoot)) {
+      bundled = co_await bundleContaining(root, directory, bundle);
+    }
+
     if (!path.starts_with(kSystemRoot)) {
-      auto where = directory + '/' + std::string(kLibrariesName);
+      auto where = bundle + '/' + std::string(kLibrariesName);
       std::shared_ptr<const loader::Source> bundle;
       if (!co_await bundleLibrariesAt(root, where, bundle)) {
         co_return nullptr;
@@ -1443,20 +1457,18 @@ public:
 
     // What it may open. A program installed in the system's Apps or Services directory has its
     // catalog declaration. A bundle, a directory named after its program, may carry its own
-    // manifest. Anything else has the baseline, so a program elsewhere cannot borrow an installed
-    // one's declaration by taking its name.
+    // manifest, which every program in the bundle uses. Anything else has the baseline, so a
+    // program elsewhere cannot borrow an installed one's declaration by taking its name.
     // Names are matched ignoring case, as the file system matched them to reach the program, and an
     // installed program takes its declared spelling.
-    auto installed = desktop::filesystem::sameName(directory, kAppsDirectory) ||
-                     desktop::filesystem::sameName(directory, kServicesDirectory);
     std::vector<std::string> uses;
     if (installed) {
       if (const auto *declaration = catalogDeclaration(name)) {
         name = declaration->program;
         uses = declaration->uses;
       }
-    } else if (desktop::filesystem::sameName(directory.substr(directory.rfind('/') + 1), name)) {
-      if (!co_await bundleUsesAt(root, directory, name, uses)) {
+    } else if (bundled) {
+      if (!co_await bundleUsesAt(root, bundle, bundle.substr(bundle.rfind('/') + 1), uses)) {
         co_return nullptr;
       }
     }
@@ -1971,6 +1983,30 @@ private:
       }
     }
     return nullptr;
+  }
+
+  // The bundle a program in `directory` is inside without being its program: the nearest directory
+  // above it that holds a file named after itself, such as /User/Apps/git for
+  // /User/Apps/git/libexec/git-core/git-remote-https. False, leaving `bundle` alone, if no
+  // directory within kBundleDepth levels does.
+  desktop::base::Async<bool> bundleContaining(desktop::rpc::Directory::Client &root,
+                                              const std::string &directory, std::string &bundle) {
+    auto above = directory;
+    for (int level = 0; level < kBundleDepth; ++level) {
+      auto slash = above.rfind('/');
+      if (!slash || (slash == std::string::npos)) {
+        co_return false;
+      }
+      above.resize(slash);
+
+      auto program = above + above.substr(above.rfind('/'));
+      auto opened = co_await desktop::vfs::openPath(executor_, root, program);
+      if (opened.ok() && opened.file.valid()) {
+        bundle = above;
+        co_return true;
+      }
+    }
+    co_return false;
   }
 
   // Reads the Manifest.json of the bundle at `directory`, whose program is `name`, into `uses`. A

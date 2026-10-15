@@ -107,7 +107,11 @@ void elsewhere(Checks &checks, const std::string &root, const std::string &image
   const auto bundle = root + "/AccessBundle";
   const auto program = bundle + "/AccessBundle";
   const auto manifest = bundle + "/Manifest.json";
+  const auto helpers = bundle + "/libexec";
+  const auto helper = helpers + "/AccessProbe";
   auto remove = [&] {
+    (void)unlink(helper.c_str());
+    (void)rmdir(helpers.c_str());
     (void)unlink(manifest.c_str());
     (void)unlink(program.c_str());
     (void)rmdir(bundle.c_str());
@@ -130,6 +134,17 @@ void elsewhere(Checks &checks, const std::string &root, const std::string &image
                   "a service a bundle did not declare");
     checks.expect(run(root + "/accessbundle/ACCESSBUNDLE", {"service", "stats"}), kAllowed,
                   "a service a bundle declared, with the bundle named in another case");
+
+    // Another program inside the bundle, as a helper in a subdirectory, is the bundle's too.
+    if (!mkdir(helpers.c_str(), 0755) && write(helper, image)) {
+      checks.expect(run(helper, {"service", "stats"}), kAllowed,
+                    "a service a bundle declared, from a helper inside it");
+      checks.expect(run(helper, {"service", "windows"}), kRefused,
+                    "a service a bundle did not declare, from a helper inside it");
+    } else {
+      desktop::base::logError("Declared use: the helper could not be written (errno %d).", errno);
+      ++checks.failures;
+    }
   }
 
   // What only the system grants, a manifest naming another program, and one that does not parse

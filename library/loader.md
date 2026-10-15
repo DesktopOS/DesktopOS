@@ -52,6 +52,7 @@ life:
 |---|---|
 | The boot archive, `/Desktop/Apps/<name>` or `/Desktop/Services/<name>` | The catalog declaration whose `program` is `<name>`, or only the baseline if there is none |
 | A bundle, `<dir>/<name>/<name>` anywhere else | Its `Manifest.json`, or only the baseline if it has none; see [Application bundles](#application-bundles) |
+| Further inside a bundle, such as `<dir>/<name>/libexec/<helper>` | The same bundle's `Manifest.json` |
 | Any other path | Only the baseline |
 
 So a program copied to `/tmp/curl` does not borrow the installed `curl`'s grants.
@@ -139,6 +140,11 @@ relocatable, so the same directory runs as `/User/Apps/Doom/Doom` or
   application of the same name. A candidate that is missing moves on to the next; one
   that is there but cannot start fails the launch. `/Desktop/Apps/<name>` always
   reaches the system's. Services resolve only from `/Desktop/Services`.
+- **Other programs.** A program further inside a bundle, such as a helper in a
+  subdirectory, belongs to the nearest directory at most four levels above it that
+  holds a program named after itself, and has that bundle's manifest and
+  `Libraries`, as Git's helpers in `libexec/git-core` do. A program in no bundle uses
+  a `Libraries` directory beside itself and only the baseline.
 - **Library scope.** A bundle's program resolves each `DT_NEEDED`, and each later
   `dlopen` by soname, in the bundle's `Libraries` first and then `/Desktop/Libraries`.
   A soname in both binds to the bundle's copy for every object in the process,
