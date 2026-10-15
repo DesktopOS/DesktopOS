@@ -4,7 +4,7 @@ Use upstream kconfig.c and mkflags.c for configuration and flag assignments;
 implement the remaining source transformations in Python. Read upstream sources
 as Latin-1 to preserve their bytes.
 --sources prints compile inputs; --commands prints applet names; the default
-mode writes generated headers."""
+mode writes generated headers and the rewritten upstream sources."""
 
 from __future__ import annotations
 
@@ -19,6 +19,9 @@ import tempfile
 # sources include these as "generated/<name>.h", so the real files are flat and a generated/ directory of one-line
 # forwarders sits beside them. See write_outputs().
 HEADERS = ("config", "newtoys", "flags", "globals", "tags", "help")
+
+# Upstream sources compiled from a rewritten copy, written as toybox-<stem>.c, in place of the original.
+REWRITTEN = ("lib/xwrap.c", "toys/posix/xargs.c")
 
 
 def read(path: pathlib.Path) -> str:
@@ -254,6 +257,75 @@ def tags_header(source_root: pathlib.Path) -> str:
     return "\n".join(out) + "\n"
 
 
+def replace_once(source: str, old: str, new: str) -> str:
+    """Fails the build, rather than quietly dropping the change, if upstream no longer has the text."""
+    if source.count(old) != 1:
+        raise SystemExit(f"toybox-port: could not find {old!r} exactly once")
+    return source.replace(old, new)
+
+
+def replace_function(source: str, signature: str, replacement: str) -> str:
+    """Replaces a function definition, from its signature to its closing brace."""
+    start = source.find(signature)
+    if start < 0 or source.count(signature) != 1:
+        raise SystemExit(f"toybox-port: could not find {signature!r} exactly once")
+    depth = 0
+    for index in range(source.index("{", start), len(source)):
+        if source[index] == "{":
+            depth += 1
+        elif source[index] == "}":
+            depth -= 1
+            if depth == 0:
+                return source[:start] + replacement + source[index + 1 :]
+    raise SystemExit(f"toybox-port: unterminated body for {signature!r}")
+
+
+# xargs vforks and sets up the child before xexec(). The same setup becomes arguments to
+# xpopen_both(), which ports/toybox/portability.c implements with posix_spawn: the slot variable goes
+# into this process's environment, which the child is given, and standard input is the descriptor
+# the child would have opened, unless -a leaves it inherited. A child that cannot be started counts
+# as one that exited with 127, which waitchild() would have reported.
+XARGS_CHILD = (
+    """    if (!(pid = XVFORK())) {
+      if (!TT.a) close(0);
+      if (TT.process_slot_var)
+        xsetenv(xmprintf("%s=%d", TT.process_slot_var, slot), 0);
+      xopen_stdio(FLAG(o) ? "/dev/tty" : "/dev/null", O_RDONLY|O_CLOEXEC);
+      xexec(out);
+    }
+""",
+    """    if (TT.process_slot_var)
+      xsetenv(xmprintf("%s=%d", TT.process_slot_var, slot), 0);
+    {
+      int fds[2] = {TT.a ? 0 : xopen(FLAG(o) ? "/dev/tty" : "/dev/null", O_RDONLY), 1};
+
+      pid = xpopen_both(out, fds);
+      if (fds[0]) close(fds[0]);
+      if (!pid) TT.np--, toys.exitval = 127;
+    }
+""",
+)
+
+
+def rewritten_sources(source_root: pathlib.Path, resolved: str) -> dict[str, str]:
+    """The REWRITTEN files' replacements, by stem.
+
+    A command that is not built gets an empty file, since its GLOBALS() block is then absent from
+    globals.h and the command would not compile.
+    """
+    xwrap = replace_function(
+        read(source_root / "lib" / "xwrap.c"),
+        "pid_t xpopen_setup(char **argv, int *pipes, void (*callback)(char **argv))",
+        "// xpopen_setup() is ports/toybox/portability.c's, which starts the child with posix_spawn.",
+    )
+
+    xargs = ""
+    if re.search(r"^CONFIG_XARGS=y", resolved, re.MULTILINE):
+        xargs = replace_once(read(source_root / "toys" / "posix" / "xargs.c"), *XARGS_CHILD)
+
+    return {"xwrap": xwrap, "xargs": xargs}
+
+
 def selected_sources(source_root: pathlib.Path, resolved: str) -> list[pathlib.Path]:
     """main.c, lib/, and the command files the configuration enables.
 
@@ -328,7 +400,9 @@ def main() -> None:
         resolved = resolve_config(source_root, port_root, work, arguments.host_cc)
 
         if arguments.sources:
-            print("\n".join(str(path) for path in selected_sources(source_root, resolved)))
+            rewritten = {source_root / name for name in REWRITTEN}
+            sources = [path for path in selected_sources(source_root, resolved) if path not in rewritten]
+            print("\n".join(str(path) for path in sources))
             return
 
         if arguments.commands:
@@ -347,8 +421,12 @@ def main() -> None:
             "tags": tags_header(source_root),
             "help": run([str(work / "kconfig"), "-h"], cwd=work),
         }
+        rewritten = rewritten_sources(source_root, resolved)
 
-    write_outputs({path.name: path for path in arguments.outputs}, generated)
+    outputs = {path.name: path for path in arguments.outputs}
+    write_outputs(outputs, generated)
+    for stem, contents in rewritten.items():
+        write(outputs[f"toybox-{stem}.c"], contents)
 
 
 if __name__ == "__main__":

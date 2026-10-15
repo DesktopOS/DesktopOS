@@ -7,7 +7,8 @@
 #
 # The set is what the system underneath can carry. Volumes under /Volumes can be written to now, so
 # the commands that change what is there are in -- and refuse on /Desktop, which is mounted
-# read-only. There are still no general process primitives or signals. The port reports an empty
+# read-only. Children start with posix_spawn, so the commands that run one and wait for it are in
+# (xargs, find -exec); those that signal or time a child are not. The port reports an empty
 # extended-attribute set so ordinary copies work without pretending attributes are stored.
 # ports/toybox/README.md describes the supported subset and what remains deferred.
 
@@ -96,5 +97,6 @@ CONFIG_VI=y
 CONFIG_WC=y
 CONFIG_WHICH=y
 CONFIG_WHOAMI=y
+CONFIG_XARGS=y
 CONFIG_XXD=y
 CONFIG_YES=y

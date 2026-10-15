@@ -9058,6 +9058,15 @@ static int useToybox() {
        "/Desktop/Settings/System/Log.schema.json",
        0},
 
+      // Tests starting a child: find's -exec goes through the port's xpopen_setup, which asks
+      // posix_spawn for a toybox builtin by its name, and the child prints to the stream find was
+      // given.
+      {"find -exec",
+       {"toybox", "find", "/Desktop/Settings", "-name", "Log.schema.json", "-exec", "echo", "found",
+        "{}", ";"},
+       "found /Desktop/Settings/System/Log.schema.json",
+       0},
+
       // Tests the Sleep sysdep. mlibc has no ENOSYS fallback for it: without the sysdep,
       // nanosleep() reaches __ensure() and kills the process.
       {"sleep", {"toybox", "sleep", "0.05"}, "", 0},
@@ -9304,6 +9313,18 @@ static int useToybox() {
     desktop::base::logError("toybox more did not reach /dev/tty with a pipe on its input: %.*s",
                             static_cast<int>(piped.size()), piped.data());
     ++failures;
+  }
+
+  // One child per argument, each collected by waitpid(-1) before the next starts.
+  auto argumentsPath = dynamicRoot + "/arguments.txt";
+  if (writeFixture(argumentsPath, "alpha\nbeta\n")) {
+    auto shown = runToybox({"toybox", "xargs", "-n", "1", "-a", argumentsPath, "echo", "got"},
+                           dynamicCode, failures);
+    if (dynamicCode || (shown.find("got alpha\ngot beta\n") == std::string::npos)) {
+      desktop::base::logError("toybox xargs did not run echo once per argument (exit %ld): %.*s",
+                              dynamicCode, static_cast<int>(shown.size()), shown.data());
+      ++failures;
+    }
   }
 
   auto viPath = dynamicRoot + "/vi.txt";

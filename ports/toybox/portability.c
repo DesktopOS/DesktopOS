@@ -6,6 +6,7 @@
  *   toybox port
  **********************************************************/
 #include "toys.h"
+#include <spawn.h>
 
 // Replaces lib/portability.c, which each system needs its own version of. Upstream's is a series of
 // #if branches for Linux, macOS, FreeBSD and Android, and DesktopOS is none of them: its #else
@@ -17,10 +18,77 @@
 // surfaces immediately.
 
 // There is no fork. Creating a process means asking the Loader to load an image
-// (services/loader/loader.capnp), which cannot copy a running one; see ports/zsh/launcher.cpp for
-// the approach that works. toybox calls this only from xpopen_setup(), so a command that needs a
-// child gets a diagnostic instead.
+// (services/loader/loader.capnp), which cannot copy a running one. Upstream calls this only from
+// xpopen_setup(), which the port replaces below, so nothing built reaches it.
 pid_t xfork(void) { error_exit("no fork"); }
+
+// Upstream's lib/xwrap.c forks or vforks, rearranges descriptors in the child and execs. This
+// starts the child with posix_spawn instead, describing the same descriptors as file actions;
+// tools/toybox-port.py removes upstream's definition. It returns 0, with a message, when the child
+// cannot be started, which waits as a child that exited with 127: waitpid(0) is ECHILD here, and
+// xwaitpid() starts from 127.
+//
+// Two of upstream's uses run code in the child before it execs, which needs a copy of this process:
+// no argv, which restarts the current command (cpio, tar's compressors, sh), and a callback (sh,
+// timeout). None of those commands are built, so both are refused rather than emulated.
+pid_t xpopen_setup(char **argv, int *pipes, void (*callback)(char **argv)) {
+  posix_spawn_file_actions_t actions;
+  struct toy_list *which;
+  int made[4] = {-1, -1, -1, -1}, error;
+  char directory[PATH_MAX], *name;
+  pid_t pid = 0;
+
+  if (!argv || callback)
+    error_exit("%s needs a forked child", toys.which->name);
+
+  posix_spawn_file_actions_init(&actions);
+  if (pipes) {
+    int in = pipes[0], out = pipes[1];
+
+    // -1 asks for a pipe: its read end becomes the child's input, or its write end the output.
+    if (in == -1)
+      xpipe(made), in = made[0];
+    if (out == -1)
+      xpipe(made + 2), out = made[3];
+
+    // Upstream redirects input first, after copying descriptor zero for an output that names it.
+    // Actions apply in order, so here that output's action goes first instead.
+    if (!out)
+      posix_spawn_file_actions_adddup2(&actions, 0, 1);
+    if (in)
+      posix_spawn_file_actions_adddup2(&actions, in, 0);
+    if (out && (out != 1))
+      posix_spawn_file_actions_adddup2(&actions, out, 1);
+  }
+
+  // A toybox command runs in a new toybox, as upstream's xexec() would run it in the forked child:
+  // the multicall binary dispatches on argv[0]. Any other name, or one with a path, is the Loader's
+  // to resolve.
+  which = (CFG_TOYBOX && !CFG_TOYBOX_NORECURSE && !strchr(*argv, '/')) ? toy_find(*argv) : 0;
+  name = (which && !(which->flags & TOYFLAG_NOFORK)) ? "toybox" : *argv;
+
+  // A child starts in the directory its PWD names (see ports/toybox/README.md), and find -execdir
+  // changes directory before running its command.
+  if (getcwd(directory, sizeof(directory)))
+    setenv("PWD", directory, 1);
+
+  error = posix_spawnp(&pid, name, &actions, 0, argv, environ);
+  posix_spawn_file_actions_destroy(&actions);
+  if (error) {
+    errno = error;
+    perror_msg("exec %s", *argv);
+    pid = 0;
+  }
+
+  // The child's ends are its own now, or nobody's if it did not start, which the other ends then
+  // read as end of file.
+  if (made[0] != -1)
+    close(made[0]), pipes[0] = made[1];
+  if (made[2] != -1)
+    close(made[3]), pipes[1] = made[2];
+
+  return pid;
+}
 
 // getentropy() is limited to 256 bytes per call. Each chunk comes from the kernel's generator; see
 // kernel/random.md.

@@ -14,8 +14,8 @@ selects the installed command.
 
 The port includes text processing, checksums, file inspection and mutation, simple
 editors and pagers. Consult the miniconfig for the complete list rather than maintaining
-a second list here. Notable restrictions include no `sed -i`, `find -exec`,
-`find -delete` or `tail -f`.
+a second list here. Notable restrictions include no `sed -i`, `find -delete` or
+`tail -f`.
 
 Writable volumes support file and directory creation, recursive copying,
 same-directory renaming, copy/remove moves and modification-time preservation.
@@ -27,21 +27,47 @@ with `EPERM` on FAT ([files.md](../../services/files.md#symbolic-links)). Hard l
 
 | Excluded commands | Reason |
 |---|---|
-| `xargs`, `timeout`, `nohup`, `time`, `watch`, `find -exec` | Upstream process paths require unsupported fork/exec or signal behavior |
+| `timeout`, `watch` | End a running child with a signal, and nothing delivers one to another process |
 | `kill`, `killall` | No general POSIX signal delivery |
+| `nohup` | Replaces itself with the command, and there is no `exec` |
+| `time` | Reads user and system time from the child's `rusage`, which `wait4` leaves zero |
 | `ps`, `free`, `uptime`, `top`, `mount`, `df` | First-party implementations in `apps/stats` |
 | `w` | No login-session model |
 | `less` | Absent from the pinned Toybox source |
 
-Local pipes, stream readiness and Loader-based child launch exist in DesktopOS;
-they do not make Toybox's unadapted Unix process paths usable.
+## Starting children
+
+There is no `fork`, so the port starts children with `posix_spawn`
+([the C library](../../library/README.md#the-c-library)). Upstream creates nearly every child in
+`xpopen_setup()` in `lib/xwrap.c`, which forks, rearranges standard input and output, and execs.
+[portability.c](portability.c) replaces it with the same descriptor changes as spawn file
+actions. `xargs` vforks itself, so its child setup is rewritten into a call to the same function.
+`find -exec` (through `xrun()`) and `xargs` are the built commands that start children; the test
+suite runs both.
+
+- A name without a slash that is a toybox command starts the toybox binary with that name as
+  `argv[0]`, as upstream runs a builtin in its forked child. Any other name is resolved by the
+  Loader: a bare name within `/Desktop/Apps`, or a path. `PATH` is not searched.
+- The child is given this process's working directory in `PWD`, which is how a child learns it.
+- A child that cannot be started reports `exec NAME` on standard error and counts as one that
+  exited with 127.
+- `xargs` and `find -exec +` size command lines from `sysconf(_SC_ARG_MAX)`, which is 32 KiB
+  because the arguments and environment travel to the Loader in one message.
+- Upstream's two in-child hooks, an `xpopen_setup()` callback and restarting the current command
+  when `argv` is null, need a copy of the running process. They are refused with an error; no
+  built command uses them.
+- Commands that replace themselves with another program (`env` with a command) fail, since there
+  is no `exec`.
 
 ## Compatibility code
 
 - `include/` supplies headers unavailable in the POSIX-only mlibc configuration.
 - `desktop.h` is force-included before upstream portability checks and defines the
   local `statfs` compatibility structure.
-- `portability.c` replaces upstream platform-specific portability code.
+- `portability.c` replaces upstream platform-specific portability code, and `xpopen_setup()`.
+- [toybox-port.py](../../tools/toybox-port.py) compiles `lib/xwrap.c` without its
+  `xpopen_setup()` and `xargs.c` with its child setup replaced, from rewritten copies. Each
+  replacement must find its text exactly once, so an upstream change fails the build.
 - `compat.c` implements the required `statfs`, `fstatfs` and terminal-speed wrappers.
 
 Keep upstream's `-funsigned-char` and `-fno-strict-aliasing` flags. Byte comparisons
