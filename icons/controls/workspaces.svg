@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16">
+  <!-- A screen divided into a tall pane on the left and two stacked on the right, for workspaces:
+       an arrangement of windows. Drawn like the application picture, a 1.2-unit outline. -->
+  <rect x="1.5" y="2.5" width="13" height="11" fill="none" stroke="#000000" stroke-width="1.2"/>
+  <path d="M7.5 2.5 V13.5 M7.5 8 H14.5" fill="none" stroke="#000000" stroke-width="1.2"/>
+</svg>

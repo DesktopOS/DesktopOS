@@ -21,6 +21,7 @@
 #include <power.capnp.h>
 #include <power.rpc.h>
 #include <service_registry.rpc.h>
+#include <settings/registry.h>
 #include <settings/state.h>
 #include <string>
 #include <sys/stat.h>
@@ -191,9 +192,10 @@ public:
     }
     // The catalog is read now and followed from here on, so the launcher opens at once.
     catalogWatcher_ =
-        std::make_unique<applications::Watcher>(executor_, catalog_, [this] { rebuildLauncher(); });
+        std::make_unique<applications::Watcher>(executor_, catalog_, [this] { rebuildApps(); });
     findInstalled();
-    rebuildLauncher();
+    findSettings();
+    rebuildApps();
     noticeTimer_ = base::Timer::create();
     executor_.spawn(clock());
     executor_.spawn(power());
@@ -920,6 +922,7 @@ private:
         model_.workspaces.push_back({workspace.getIdentifier(), workspace.getName().cStr()});
       }
       model_.shownWorkspace = answered.results().getShown();
+      rebuildLauncher();
       invalidate();
     }
   }
@@ -1175,16 +1178,37 @@ private:
     return name;
   }
 
-  // The tree the launcher shows: Apps, from the catalog, and Power.
-  void rebuildLauncher() {
-    launcher::Item root;
-    root.kind = launcher::Item::Kind::kMenu;
+  // The system's settings domains, by title, which the Settings menu lists. Their schemas are on
+  // the sealed system volume, so they are read once; the values the registry loads with them are
+  // not kept.
+  void findSettings() {
+    settings::Registry registry({}, settings::Registry::Scope::kSystem);
+    std::vector<settings::Diagnostic> diagnostics;
+    registry.load(diagnostics);
+    for (const auto &name : registry.domains()) {
+      const auto *store = registry.domain(name);
+      if (!store) {
+        continue;
+      }
+      const auto *title = store->schema().document().find("title");
+      settingsDomains_.push_back({name, title && title->isString()
+                                            ? title->asString()
+                                            : name.substr(name.rfind('.') + 1)});
+    }
+    std::ranges::sort(settingsDomains_,
+                      [](const SettingsDomain &left, const SettingsDomain &right) {
+                        return folded(left.title) < folded(right.title);
+                      });
+  }
 
-    launcher::Item apps;
-    apps.kind = launcher::Item::Kind::kMenu;
-    apps.name = "Apps";
-    apps.identity = "apps";
-    apps.keywords = {"applications", "programs"};
+  // The Apps menu, from the catalog, and the Settings application's icon, which the Settings menu
+  // shows too. Rebuilt when the catalog changes.
+  void rebuildApps() {
+    apps_ = {};
+    apps_.kind = launcher::Item::Kind::kMenu;
+    apps_.name = "Apps";
+    apps_.identity = "apps";
+    apps_.keywords = {"applications", "programs"};
     // A bundle's icons may have changed with it, so every set is opened again.
     iconSets_.clear();
     appIcons_.clear();
@@ -1207,24 +1231,95 @@ private:
         status_.clear();
         executor_.spawn(launch(entry.path, std::move(arguments)));
       };
-      apps.children.push_back(std::move(app));
+      apps_.children.push_back(std::move(app));
     }
-    root.children.push_back(std::move(apps));
+    const auto *settings = catalog_.forProgram("Settings");
+    settingsIcon_ = settings ? iconOf(*settings) : nullptr;
+    rebuildLauncher();
+  }
+
+  static launcher::Item action(std::string name, std::string identity,
+                               std::vector<std::string> keywords, bool destructive,
+                               std::function<void()> run) {
+    launcher::Item item;
+    item.name = std::move(name);
+    item.identity = std::move(identity);
+    item.keywords = std::move(keywords);
+    item.destructive = destructive;
+    item.run = std::move(run);
+    return item;
+  }
+
+  // The workspaces, to show one, and what the bar's workspace menu does to the one shown. Absent
+  // until the compositor answers, as the bar's button is.
+  std::optional<launcher::Item> workspacesMenu() {
+    if (model_.workspaces.empty()) {
+      return std::nullopt;
+    }
+    launcher::Item menu;
+    menu.kind = launcher::Item::Kind::kMenu;
+    menu.name = "Workspaces";
+    menu.identity = "workspaces";
+    menu.keywords = {"desktops", "spaces"};
+    for (size_t index = 0; index < model_.workspaces.size(); ++index) {
+      const auto &workspace = model_.workspaces[index];
+      auto item =
+          action(workspace.name, "workspaces/" + std::to_string(workspace.identifier), {}, false,
+                 [this, identifier = workspace.identifier] { model_.showWorkspace(identifier); });
+      if (index < 9) {
+        item.shortcut = "Super+" + std::to_string(index + 1);
+      }
+      menu.children.push_back(std::move(item));
+    }
+    auto made = action("New Workspace", "workspaces/new", {"add", "create"}, false,
+                       [this] { model_.newWorkspace(); });
+    made.shortcut = "Super+Ctrl+D";
+    menu.children.push_back(std::move(made));
+    menu.children.push_back(action("Rename Workspace…", "workspaces/rename", {}, false,
+                                   [this] { model_.renameWorkspace(); }));
+    // The last workspace cannot be deleted, since every window must be in one.
+    if (model_.workspaces.size() > 1) {
+      auto deleted = action("Delete Workspace", "workspaces/delete", {"remove"}, true,
+                            [this] { model_.deleteWorkspace(); });
+      deleted.shortcut = "Super+Ctrl+Delete";
+      menu.children.push_back(std::move(deleted));
+    }
+    menu.children.push_back(action("Reset Arrangement", "workspaces/reset", {"layout"}, true,
+                                   [this] { model_.resetWorkspace(); }));
+    return menu;
+  }
+
+  // The system's settings domains, each opening the Settings window on itself.
+  launcher::Item settingsMenu() {
+    launcher::Item menu;
+    menu.kind = launcher::Item::Kind::kMenu;
+    menu.name = "Settings";
+    menu.identity = "settings";
+    menu.keywords = {"preferences", "control panel"};
+    for (const auto &domain : settingsDomains_) {
+      menu.children.push_back(
+          action(domain.title, "settings/" + domain.name, {}, false, [this, name = domain.name] {
+            status_.clear();
+            executor_.spawn(launch("Settings", {"Settings", "--domain", name}));
+          }));
+    }
+    return menu;
+  }
+
+  // The tree the launcher shows: Apps, Workspaces, Settings and Power.
+  void rebuildLauncher() {
+    launcher::Item root;
+    root.kind = launcher::Item::Kind::kMenu;
+    root.children.push_back(apps_);
+    if (auto workspaces = workspacesMenu()) {
+      root.children.push_back(std::move(*workspaces));
+    }
+    root.children.push_back(settingsMenu());
 
     launcher::Item power;
     power.kind = launcher::Item::Kind::kMenu;
     power.name = "Power";
     power.identity = "power";
-    auto action = [](std::string name, std::string identity, std::vector<std::string> keywords,
-                     bool destructive, std::function<void()> run) {
-      launcher::Item item;
-      item.name = std::move(name);
-      item.identity = std::move(identity);
-      item.keywords = std::move(keywords);
-      item.destructive = destructive;
-      item.run = std::move(run);
-      return item;
-    };
     power.children.push_back(action("Sleep", "power/sleep", {"suspend"}, false,
                                     [this] { executor_.spawn(suspendMachine()); }));
     power.children.push_back(action("Shut Down", "power/shutdown",
@@ -1245,7 +1340,9 @@ private:
   }
 
   // Closing it, and the commands and pictures it shows. Applications get their own icons, the Apps
-  // menu the launcher's, and Power's rows the power picture.
+  // menu the launcher's, the Workspaces menu the workspaces picture and the shown workspace a
+  // check, the Settings menu and its rows the Settings application's icon, and Power's rows the
+  // power picture.
   launcher::Panel::Hooks launcherHooks() {
     return {.invalidate = [this] { invalidate(); },
             .close = [this] { closeLauncher(); },
@@ -1264,6 +1361,13 @@ private:
                     }
                   } else if (row.identity == "apps") {
                     look.picture = launcher::Picture::kLauncher;
+                  } else if (row.identity == "workspaces") {
+                    look.picture = launcher::Picture::kWorkspaces;
+                  } else if (row.identity ==
+                             "workspaces/" + std::to_string(model_.shownWorkspace)) {
+                    look.picture = launcher::Picture::kCheck;
+                  } else if (row.identity == "settings" || row.identity.starts_with("settings/")) {
+                    look.icon = settingsIcon_;
                   } else if (row.identity.starts_with("power")) {
                     look.picture = launcher::Picture::kPower;
                   }
@@ -1558,14 +1662,22 @@ private:
   bool noticing_ = false;
   base::Timer noticeTimer_;
 
-  // The launcher: whether it is open, what it shows, and the installed programs it lists.
+  // The launcher: whether it is open, what it shows, the installed programs and settings domains it
+  // lists, and their icons.
   bool launcherOpen_ = false;
   launcher::Panel launcher_{launcherOptions(), launcherHooks()};
   std::vector<std::string> installed_;
   applications::Catalog catalog_;
   std::unique_ptr<applications::Watcher> catalogWatcher_;
+  launcher::Item apps_;
+  struct SettingsDomain {
+    std::string name;
+    std::string title;
+  };
+  std::vector<SettingsDomain> settingsDomains_;
   std::map<std::string, std::unique_ptr<drawing::Icons>> iconSets_;
   std::map<std::string, std::shared_ptr<const drawing::Icon>> appIcons_;
+  std::shared_ptr<const drawing::Icon> settingsIcon_;
 };
 } // namespace desktop::shell
 int main(int argc, char **argv, char **envp) {

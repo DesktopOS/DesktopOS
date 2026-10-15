@@ -35,6 +35,7 @@ struct Export Pictures {
   std::optional<drawing::Icon> wireless, wirelessOff, wirelessJoining;
   std::optional<drawing::Icon> folder, file;
   std::optional<drawing::Icon> back, forward, up;
+  std::optional<drawing::Icon> workspaces;
 
   // The picture a glyph draws, or null for one drawn by code, as the battery is, or missing from
   // the set.

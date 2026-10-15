@@ -19,7 +19,8 @@ popup button switches to that popup. This uses the shared
 ## Launcher
 
 The launcher's icon, or Super+Space, opens the [launcher](launcher.md): the installed
-applications, the power actions and a Run row for any other program, searched as they are typed.
+applications, the workspaces, the settings domains, the power actions and a Run row for any other
+program, searched as they are typed.
 It is a [launcher](../../library/ui/launcher.md) of the UI library's, as each application's menu is.
 
 The shell launches through the Loader with `terminal` set: a program that

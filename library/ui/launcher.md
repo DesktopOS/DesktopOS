@@ -112,5 +112,6 @@ The suite's `useApplicationMenu` opens, closes and chooses from one over a real 
 - A row's shortcut is text the owner writes; nothing checks it against the keys that answer it.
 - The suite cannot press the caption icon or the keys that ask for an application menu; those are
   tested on the build machine, in the compositor's frame, seat and shortcuts tests.
-- An item has no picture of its own, only what the owner's `look` hook gives its row, and nothing
-  marks one as checked or disabled.
+- An item has no picture of its own, only what the owner's `look` hook gives its row, which may be
+  a check mark, as the Shell's shown workspace has. The model has no checked or disabled state, so
+  neither is reported to accessibility, and an owner leaves out an action that cannot run.

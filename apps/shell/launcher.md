@@ -7,11 +7,26 @@ The same surface and colors show the [volume and brightness notifications](READM
 
 ## Behavior
 
-The launcher shows a list of menus, **Apps** and **Power**. **Apps** lists the applications
-installed on the system volume and the user volume, in alphabetical order. **Power** lists Sleep,
-Shut Down and Restart, which call the [Power service](../../services/power.md); Shut Down and
-Restart are [destructive](../../library/ui/launcher.md#destructive-actions), so reached through a
-search they ask for a second Enter. Browsing, searching, the keys and the order of matches are
+The launcher shows a list of menus, **Apps**, **Workspaces**, **Settings** and **Power**:
+
+- **Apps** lists the applications installed on the system volume and the user volume, in
+  alphabetical order.
+- **Workspaces** lists the compositor's workspaces in order, the shown one checked and the first
+  nine with their Super+number keys, and choosing one shows it. After them are what the bar's
+  [workspace menu](README.md#workspaces) does to the shown workspace: New Workspace, Rename Workspace…, which
+  opens the bar's rename dialog, Delete Workspace, offered only while there is another, and Reset
+  Arrangement. The menu is absent until the compositor answers.
+- **Settings** lists the system's [settings domains](../settings/README.md) by their schemas'
+  titles, in alphabetical order, and choosing one starts a Settings window showing it
+  (`Settings --domain system.display`). The domains are read once, when the Shell starts, since
+  their schemas are on the sealed system volume. The Settings application stays in **Apps** as
+  well, opening on the first domain.
+- **Power** lists Sleep, Shut Down and Restart, which call the
+  [Power service](../../services/power.md).
+
+Delete Workspace, Reset Arrangement, Shut Down and Restart are
+[destructive](../../library/ui/launcher.md#destructive-actions), so reached through a search they
+ask for a second Enter. Browsing, searching, the keys and the order of matches are
 every launcher's, described in [library/ui/launcher.md](../../library/ui/launcher.md); Super+Space
 also closes this one.
 
@@ -36,10 +51,13 @@ offered as a row of its own when later text matches it.
 ## Menu model
 
 The Shell builds the launcher's tree of menus and actions in C++: **Apps** from the
-[application catalog](#application-catalog), rebuilt when the catalog changes with the menus open
-kept open, and **Power**. A row's identity, which history uses, is its menu and a key within it: for
-an application, the program's identity as [workspaces.md](../../services/workspaces.md) defines it
-(its name under `/Desktop`, its path in a bundle) plus the entry's arguments.
+[application catalog](#application-catalog), **Workspaces** from the compositor's list, which the
+Shell follows for the bar, **Settings** from the system's domains, and **Power**. The tree is
+rebuilt when the catalog or the workspaces change, with the menus open kept open. A row's identity,
+which history uses, is its menu and a key within it: for an application, the program's identity as
+[workspaces.md](../../services/workspaces.md) defines it (its name under `/Desktop`, its path in a
+bundle) plus the entry's arguments; for a workspace, its stable identifier; for a settings domain,
+its name.
 
 A menu can keep its children out of search from other levels (`Item::searched`), so a later menu
 whose contents are expensive to find, such as Wi-Fi networks, is found by its own name without
@@ -48,7 +66,8 @@ being searched into. Every menu so far is searched.
 The Shell shows the tree in a [launcher panel](../../library/ui/launcher.md#code), which it
 declares with `ui::hud` ([declared popups](../../library/ui/README.md#declared-popups)) and grows
 and shrinks with the list, and gives application rows their icons, the Apps menu the launcher's
-picture and Power's rows the power picture.
+picture, the Workspaces menu the workspaces picture and the shown workspace a check, the Settings
+menu and its rows the Settings application's icon, and Power's rows the power picture.
 
 ## Application entries
 
@@ -178,3 +197,5 @@ Super+Space and the brightness and volume keys reach the Shell as
 - Super+Space reaching the panel is tested only as far as the compositor's binding; the suite cannot
   press keys.
 - Entries a person defines, menus from services, and bundles on removable volumes are not listed.
+- A Settings row starts another Settings window even when one is open, since nothing finds a
+  running program's window to show it there.

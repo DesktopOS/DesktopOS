@@ -230,7 +230,7 @@ Pictures::Pictures(const drawing::Icons &set)
       wirelessJoining(set.find(icons::controls::kWirelessJoining)),
       folder(set.find(icons::controls::kFolder)), file(set.find(icons::controls::kFile)),
       back(set.find(icons::controls::kBack)), forward(set.find(icons::controls::kForward)),
-      up(set.find(icons::controls::kUp)) {}
+      up(set.find(icons::controls::kUp)), workspaces(set.find(icons::controls::kWorkspaces)) {}
 
 const drawing::Icon *Pictures::of(Icon glyph) const {
   const std::optional<drawing::Icon> *found = nullptr;
