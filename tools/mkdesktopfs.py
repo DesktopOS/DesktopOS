@@ -4,7 +4,8 @@ Write a directory tree with sequential allocation and an initial checkpoint.
 --update writes an existing image's live tree again with entries added, which is how files reach a
 user volume from the host.
 --check validates checksums, records, object headers, reachability and allocation.
-Allocation follows input order; timestamps use SOURCE_DATE_EPOCH.
+Allocation follows input order; timestamps use SOURCE_DATE_EPOCH. A sealed volume is as large as what it holds unless
+--size says otherwise, since nothing will ever use its free space.
 See services/storage.md and tools/desktopfs.py for the format."""
 
 from __future__ import annotations
@@ -67,7 +68,11 @@ from desktopfs import (
 from gpt import PARTITION_TYPE_DESKTOPFS, master_boot_record
 from mkdisk import SECTOR, sector
 
+# The size of a volume that is neither sealed nor a device, unless --size gives one.
 DEFAULT_SIZE = 64 * 1024 * 1024
+
+# The smallest volume: the superblock, the checkpoint slots, and room for the root directory, free map and object table.
+MINIMUM_BLOCKS = FIRST_FREE_BLOCK + 4
 
 # The volume's starting offset when writing a whole disk, where partitioning tools have placed the first partition since
 # about 2009: aligned to any likely erase block, with room before it for a boot loader. tools/mkfatimage.py explains
@@ -88,6 +93,9 @@ class Entry:
         self.data = b""
         self.children: dict[str, Entry] = {}
         self.object = 0
+        # The bytes compressed_stream made of `data`, once asked for: every layout pass stores the same stream.
+        self.stream: bytes | None = None
+        self.compressed = False
 
 
 def path_error(path: str) -> str | None:
@@ -242,10 +250,14 @@ class Builder:
     the map itself. No sizes depend on the map's contents, so a second pass over the same tree with the first pass's map
     allocates every block at the same number and writes the correct bytes. The fixed point is reached in one step, which
     the second pass asserts.
+
+    An unbounded builder allocates past `blocks` rather than refusing, so fitted_blocks can learn what a layout uses.
+    It writes no blocks, so what it returns is not a volume.
     """
 
-    def __init__(self, blocks: int, occupancy: bytearray | None) -> None:
+    def __init__(self, blocks: int, occupancy: bytearray | None, bounded: bool = True) -> None:
         self.blocks = blocks
+        self.bounded = bounded
         self.image = SparseImage(blocks)
         self.used = bytearray(blocks)
         self.cursor = FIRST_FREE_BLOCK
@@ -258,11 +270,13 @@ class Builder:
 
     def allocate(self, count: int) -> int:
         first = self.cursor
-        if first + count > self.blocks:
+        if first + count > self.blocks and self.bounded:
             raise SystemExit(
                 f"mkdesktopfs: the image is too small: {self.blocks} blocks of {BLOCK_SIZE} "
                 f"cannot hold what was asked for"
             )
+        if first + count > len(self.used):
+            self.used.extend(bytes(first + count - len(self.used)))
         for block in range(first, first + count):
             self.used[block] = 1
         self.cursor += count
@@ -270,6 +284,9 @@ class Builder:
 
     def write(self, block: int, data: bytes) -> tuple[int, int]:
         assert len(data) <= BLOCK_SIZE
+        if not self.bounded:
+            # Counting blocks, which no block's contents change.
+            return block, 0
         padded = data + bytes(BLOCK_SIZE - len(data))
         self.image.put(block, padded)
         return block, checksum(padded)
@@ -313,7 +330,7 @@ class Builder:
     def occupancy_now(self) -> bytearray:
         # Allocation is sequential from the cursor, so nothing past it is used. A volume the size of a disk partition
         # has millions of blocks past it.
-        data = bytearray((self.blocks + 7) // 8)
+        data = bytearray((max(self.blocks, self.cursor) + 7) // 8)
         for block in range(max(self.cursor, FIRST_FREE_BLOCK)):
             if self.used[block]:
                 data[block // 8] |= 1 << (block % 8)
@@ -403,8 +420,9 @@ def build(
     occupancy: bytearray | None,
     sealed: bool = False,
     compress: bool = False,
+    bounded: bool = True,
 ) -> tuple[SparseImage, bytearray]:
-    builder = Builder(blocks, occupancy)
+    builder = Builder(blocks, occupancy, bounded)
     objects = number_objects(root)
 
     headers: dict[int, bytes] = {}
@@ -432,7 +450,10 @@ def build(
         if entry.kind != TYPE_DIRECTORY:
             stream = None
             if compress and (entry.kind == TYPE_FILE) and entry.data:
-                stream = compressed_stream(entry.data)
+                if not entry.compressed:
+                    entry.stream = compressed_stream(entry.data)
+                    entry.compressed = True
+                stream = entry.stream
 
             if stream is None:
                 levels, pointer = builder.store(entry.data)
@@ -516,6 +537,22 @@ def build(
         builder.image.put(0, superblock)
 
     return builder.image, builder.occupancy_now()
+
+
+def fitted_blocks(root: Entry, compress: bool) -> int:
+    """The fewest blocks a volume holding the tree can have.
+
+    The free map lies inside the volume and is sized by it, so the answer is the least `blocks` that a layout for that
+    many blocks fits in. What a layout uses only grows with `blocks`, so climbing from the smallest volume, each step
+    to what the last layout used, stops at that least count.
+    """
+    blocks = MINIMUM_BLOCKS
+    while True:
+        _, occupancy = build(blocks, root, "", uuidlib.UUID(int=0), 0, None, compress=compress, bounded=False)
+        used = sum(bin(byte).count("1") for byte in occupancy)
+        if used <= blocks:
+            return blocks
+        blocks = used
 
 
 class Volume:
@@ -924,7 +961,8 @@ def main() -> int:
         "--size",
         type=int,
         default=None,
-        help=f"volume size in bytes (default: the whole device when --output is one, else {DEFAULT_SIZE})",
+        help="volume size in bytes (default: what the volume holds with --seal, the whole device when --output is"
+        f" one, else {DEFAULT_SIZE})",
     )
     parser.add_argument(
         "--seal",
@@ -1101,12 +1139,13 @@ def main() -> int:
         sys.stderr.write("mkdesktopfs: --partition-offset writes a disk image, not a device\n")
         return 1
 
-    if options.size is None:
+    # A sealed volume is sized once its tree is known.
+    if options.size is None and not options.seal:
         options.size = DEFAULT_SIZE
         if device:
             options.size = device_size(options.output) // BLOCK_SIZE * BLOCK_SIZE
 
-    if options.size % BLOCK_SIZE or options.size < BLOCK_SIZE * (FIRST_FREE_BLOCK + 4):
+    if options.size is not None and (options.size % BLOCK_SIZE or options.size < BLOCK_SIZE * MINIMUM_BLOCKS):
         sys.stderr.write(
             f"mkdesktopfs: the image must be a whole number of {BLOCK_SIZE}-byte blocks, and hold a volume\n"
         )
@@ -1171,6 +1210,8 @@ def main() -> int:
             sys.stderr.write(f"mkdesktopfs: {error}\n")
             return 1
 
+    if options.size is None:
+        options.size = fitted_blocks(root, options.compress) * BLOCK_SIZE
     blocks = options.size // BLOCK_SIZE
 
     # Twice, for the reason Builder gives: the free map describes the volume containing it.

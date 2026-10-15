@@ -279,6 +279,10 @@ produces the intended file. Integration tests therefore read compressed content
 through the running filesystem.
 
 A sealed volume includes a SHA-256 digest and is read-only at the format level.
+Since nothing will ever use its free space, the writer sizes it to the blocks it
+uses unless `--size` says otherwise. A partition holding one may be larger: the
+volume's extent is the block count in its superblock, which a mount requires the
+partition to hold.
 Digest calculation treats the superblock checksum and seal fields as zero. See the
 writer and reader for the exact covered block range. Probing a sealed volume reads
 the digest it claims without checking it; the first mount reads and hashes that
@@ -384,8 +388,11 @@ The PC's `Boot.disk` carries a GUID partition table with one EFI system partitio
 which is what its firmware boots; every other image has a master boot record, which
 is all the Raspberry Pi's firmware reads. `services/volumes` reads both. QEMU virt
 receives its kernel and archive directly rather than off a disk. Raspberry Pi boot
-support is incomplete, and there is no combined installation image builder. See
-[kernel/boot.md](../kernel/boot.md).
+support is incomplete. [tools/mkdiskimage.py](../tools/mkdiskimage.py) puts the EFI
+system partition and both volumes on one GPT disk, `Desktop.usb`, for a PC booting
+from a single stick; it gives the sealed system volume a partition larger than
+itself, so [tools/deploy.py](../tools/deploy.py) can write a later build's into it.
+See [kernel/boot.md](../kernel/boot.md).
 
 ## The system and user volumes
 

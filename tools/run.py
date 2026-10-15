@@ -816,10 +816,10 @@ def qemu_command(directory: str, hardware: bool, medium: str = "Boot.disk") -> l
 
 
 # The disk tools/run.py --install installs onto, shaped as the laptop's SSD is for an install: an EFI system partition
-# holding a file of another system's, which the install must keep, and two empty system slots larger than the system
-# volume. See kernel/disk-boot-proposal.md.
+# holding a file of another system's, which the install must keep, and two empty system slots with room for the system
+# volume to grow into. See kernel/disk-boot-proposal.md.
 INSTALL_DISK = "Install.disk"
-INSTALL_SLOT_SIZE = 80 * 1024 * 1024
+INSTALL_SLOT_SIZE = 256 * 1024 * 1024
 
 
 def make_install_disk(directory: str) -> str:

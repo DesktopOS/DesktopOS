@@ -11,8 +11,11 @@ is a disk with one partition at an offset, so the volume inside it is copied.
         --entry /EFI/BOOT/Kernel kernel/Kernel \\
         --volume Desktop.img --volume Data.img
 
-Writes a JSON description of the layout beside the image, which tools/deploy.py
-uses to rewrite a single partition without recomputing its location."""
+A sealed volume, which is only as large as what it holds, is given a partition of
+--slot-size so that a later build's fits in the same place. Writes a JSON
+description of the layout beside the image, which tools/deploy.py uses to rewrite a
+single partition without recomputing its location: each partition's offset and size,
+and for a volume, how much of the partition it fills."""
 
 from __future__ import annotations
 
@@ -45,6 +48,10 @@ DEFAULT_ESP_SIZE = 48 * 1024 * 1024
 # Where a volume starts inside the image mkdesktopfs wrote: its --partition-offset.
 DEFAULT_VOLUME_OFFSET = 1024 * 1024
 
+# The partition a sealed volume is given. A sealed volume is only as large as what it holds, so its partition is larger,
+# leaving room for later builds: tools/deploy.py writes a new system volume into the partition a disk already has.
+DEFAULT_SLOT_SIZE = 256 * 1024 * 1024
+
 
 def align(value: int) -> int:
     return (value + ALIGNMENT - 1) & ~(ALIGNMENT - 1)
@@ -68,7 +75,7 @@ class Volume_:
         if len(superblock) < SUPERBLOCK.size or superblock[:8] != MAGIC:
             raise SystemExit(f"mkdiskimage: {path} holds no desktopfs volume at {offset}, so --volume-offset is wrong")
 
-        _, _, block_size, blocks, identity, label = SUPERBLOCK.unpack(superblock)[:6]
+        _, _, block_size, blocks, identity, label, _, _, _, sealed = SUPERBLOCK.unpack(superblock)
         if block_size != BLOCK_SIZE:
             raise SystemExit(f"mkdiskimage: {path} uses {block_size}-byte blocks, not {BLOCK_SIZE}")
 
@@ -76,6 +83,7 @@ class Volume_:
         self.size = blocks * block_size
         self.label = label.rstrip(b"\0").decode("ascii", "replace")
         self.serial = identity.hex()
+        self.sealed = any(sealed)
 
         if os.path.getsize(path) < offset + self.size:
             raise SystemExit(f"mkdiskimage: {path} is shorter than the {self.size}-byte volume it describes")
@@ -109,17 +117,29 @@ def main() -> int:
         " before anything is installed in it",
     )
     parser.add_argument("--volume-offset", type=int, default=DEFAULT_VOLUME_OFFSET, help="(default: %(default)d)")
+    parser.add_argument(
+        "--slot-size",
+        type=int,
+        default=DEFAULT_SLOT_SIZE,
+        help="the partition each sealed volume is given, which has to hold it (default: %(default)d)",
+    )
     parser.add_argument("--esp-size", type=int, default=DEFAULT_ESP_SIZE, help="(default: %(default)d)")
     parser.add_argument("--esp-label", default="BOOT")
     parser.add_argument("--esp-serial", default="424f4f54", help="(default: %(default)s, which is BOOT)")
     parser.add_argument("--map", help="where to write the layout as JSON (default: the output plus .map.json)")
     options = parser.parse_args()
 
-    if options.esp_size % ALIGNMENT:
-        sys.stderr.write(f"mkdiskimage: the EFI system partition must be a multiple of {ALIGNMENT} bytes\n")
+    if options.esp_size % ALIGNMENT or options.slot_size % ALIGNMENT:
+        sys.stderr.write(f"mkdiskimage: the EFI system partition and slots must be multiples of {ALIGNMENT} bytes\n")
         return 1
 
     volumes = [Volume_(path, options.volume_offset) for path in options.volume]
+    for volume in volumes:
+        if volume.sealed and volume.size > options.slot_size:
+            sys.stderr.write(
+                f"mkdiskimage: {volume.path} is {volume.size} bytes, more than the {options.slot_size}-byte slot\n"
+            )
+            return 1
 
     # The EFI system partition first: firmware boots the disk, and tools expect the boot partition first.
     layout = []
@@ -149,19 +169,21 @@ def main() -> int:
 
     for volume in volumes:
         at = align(at)
-        sectors = (volume.size + SECTOR_SIZE - 1) // SECTOR_SIZE
+        size = options.slot_size if volume.sealed else volume.size
+        sectors = (size + SECTOR_SIZE - 1) // SECTOR_SIZE
         partitions.append(Partition(at // SECTOR_SIZE, sectors, GPT_TYPE_DATA, volume.label, volume.serial))
         layout.append(
             {
                 "label": volume.label,
                 "kind": "desktopfs",
                 "offset": at,
-                "size": volume.size,
+                "size": size,
+                "volumeSize": volume.size,
                 "source": os.path.basename(volume.path),
                 "sourceOffset": volume.offset,
             }
         )
-        at += volume.size
+        at += size
 
     for index, (name, size_text) in enumerate(options.empty):
         at = align(at)

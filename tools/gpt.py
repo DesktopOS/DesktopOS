@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Partition tables: the master boot record, and the GUID partition table over it.
 
-Shared by tools/mkfatimage.py, which writes a disk holding one FAT volume, and
-tools/mkdiskimage.py, which composes several already-built volumes onto one disk.
+Shared by tools/mkfatimage.py, which writes a disk holding one FAT volume,
+tools/mkdiskimage.py, which composes several already-built volumes onto one disk, and
+tools/deploy.py, which reads a stick's table back before writing into it.
 Identifiers are derived rather than random, so that rebuilding an image produces the
 same disk -- firmware that recorded a boot entry for one would not recognise another."""
 
@@ -231,3 +232,31 @@ def guid_partition_table(disk_sectors: int, entries: list[Partition], serial: st
             gpt_header(disk_sectors - 1, 1, backup_entry_lba, first_usable, last_usable, disk_guid, array),
         ),
     ]
+
+
+def read_partitions(table: bytes) -> list[tuple[str, int, int]] | None:
+    """The partitions a GPT lists, as (name, first byte, length in bytes), from a disk with 512-byte sectors.
+
+    `table` is the protective MBR, the primary header and its array: GPT_RESERVED_SECTORS + 1 sectors. None when they
+    are not a valid GPT, so a disk partitioned by something else is never mistaken for one of ours.
+    """
+    header = table[SECTOR_SIZE : SECTOR_SIZE + GPT_HEADER_SIZE]
+    if len(header) < GPT_HEADER_SIZE or header[:8] != GPT_SIGNATURE:
+        return None
+    if binascii.crc32(header[:16] + bytes(4) + header[20:]) != int.from_bytes(header[16:20], "little"):
+        return None
+
+    entry_lba, count, size, crc = struct.unpack_from("<QIII", header, 72)
+    array = table[entry_lba * SECTOR_SIZE : entry_lba * SECTOR_SIZE + count * size]
+    if size < GPT_ENTRY_SIZE or len(array) < count * size or binascii.crc32(array) != crc:
+        return None
+
+    found = []
+    for at in range(0, count * size, size):
+        kind = array[at : at + 16]
+        if not any(kind):
+            continue
+        first, last = struct.unpack_from("<QQ", array, at + 32)
+        name = array[at + 56 : at + 128].decode("utf-16-le").split("\0")[0]
+        found.append((name, first * SECTOR_SIZE, (last - first + 1) * SECTOR_SIZE))
+    return found

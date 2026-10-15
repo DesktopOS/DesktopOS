@@ -20,11 +20,13 @@ The build is named as tools/run.py names it, and is required: the test and produ
 differ in what the machine reports while booting, and a silent default risks writing the wrong
 one.
 
-`write` is for a stick that does not hold this system yet. The other actions avoid rewriting
-180 MB to try a new kernel: `update` copies the loader, kernel and boot archive onto the EFI
+`write` is for a stick that does not hold this system yet. The other actions avoid rewriting the
+whole stick to try a new kernel: `update` copies the loader, kernel and boot archive onto the EFI
 system partition, and with `--image` also that image's kernel command line. `system` rewrites
 the system volume and copies the same boot files, since the boot archive names the system volume
-it was built with by its seal.
+it was built with by its seal. It writes into the stick's own system partition, so it refuses a
+stick whose partition table does not have that partition where this build's layout does, large
+enough for the new volume; `write` lays the stick out again.
 
 `write`, `update`, and `system` also accept `--command-line` to set boot arguments before
 ejecting. See library/commandline.md for command-line defaults and overrides.
@@ -54,6 +56,7 @@ from contextlib import contextmanager
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from desktopfs import BLOCK_SIZE, with_identity
+from gpt import GPT_RESERVED_SECTORS, SECTOR_SIZE, read_partitions
 from mkdesktopfs import Volume
 from run import ARCHITECTURES, BOOT_PARTITION_OFFSET, MODES, build_directory, prepare
 
@@ -424,6 +427,49 @@ def copy_region(source: str, source_offset: int, target: str, target_offset: int
     )
 
 
+def partition_table(identifier: str) -> list[tuple[str, int, int]] | None:
+    """The partitions the stick's own GPT lists, as gpt.read_partitions gives them."""
+    result = subprocess.run(
+        ["sudo", "dd", f"if={raw(identifier)}", f"bs={SECTOR_SIZE}", f"count={GPT_RESERVED_SECTORS + 1}"],
+        capture_output=True,
+        check=False,
+    )
+    if result.returncode != 0:
+        raise SystemExit("deploy: reading the partition table failed:\n" + result.stderr.decode(errors="replace"))
+
+    return read_partitions(result.stdout)
+
+
+def system_extent(table: list[tuple[str, int, int]] | None, entry: dict) -> int:
+    """How much of the system partition `system` writes: the new volume, in whole megabytes.
+
+    The build's layout says where the partition is, which is only where the stick has it if the stick was written with
+    the same layout. A partition elsewhere, or one too small for this build's volume, would have the copy run over
+    whatever follows it, which is the stick's /User.
+    """
+    block = 1024 * 1024
+    size = (entry["volumeSize"] + block - 1) // block * block
+    if table is None:
+        raise SystemExit("deploy: the stick has no partition table this can read; `write` lays it out.")
+
+    for name, offset, length in table:
+        if name != entry["label"]:
+            continue
+        if offset != entry["offset"]:
+            raise SystemExit(
+                f"deploy: the stick's {name} partition is at {offset}, not {entry['offset']};"
+                " `write` lays it out again."
+            )
+        if length < size:
+            raise SystemExit(
+                f"deploy: the stick's {name} partition is {length} bytes, and this build's system volume needs {size};"
+                " `write` lays it out again."
+            )
+        return size
+
+    raise SystemExit(f"deploy: the stick has no {entry['label']} partition; `write` lays it out.")
+
+
 def system_log(identifier: str, entry: dict, path: str) -> bytes | None:
     """A kept log at a path in the stick's data partition, or None if it has none.
 
@@ -566,9 +612,10 @@ def main() -> int:
         # so a new volume beside an old archive is a stick that finds no system. Read them before writing anything.
         boot_files = [(esp_path, image_esp_file(image, esp_path)) for esp_path, _source in ESP_FILES]
         entry = partition(directory, "desktopfs", "DESKTOPOS")
+        size = system_extent(partition_table(identifier), entry)
         confirm(info, f"rewrite the {entry['label']} partition and the boot files", options.yes)
         quiesce(identifier)
-        copy_region(image, entry["offset"], raw(identifier), entry["offset"], entry["size"])
+        copy_region(image, entry["offset"], raw(identifier), entry["offset"], size)
         subprocess.run(["sync"], check=False)
         with esp(identifier) as point:
             for esp_path, content in boot_files:

@@ -811,8 +811,8 @@ bool choose(Plan &plan, const Options &options) {
   if (slots.empty()) {
     if (options.slot.empty()) {
       fprintf(stderr,
-              "sysinstall: no GPT partition is named \"%s\". Create one or two of at "
-              "least %s from Linux, for example:\n"
+              "sysinstall: no GPT partition is named \"%s\". Create one or two from "
+              "Linux, larger than this build's %s to leave room for later ones, for example:\n"
               "  sudo sgdisk -n 0:0:+256M -c 0:\"%s\" /dev/nvme0n1\n"
               "or name a partition with --slot PARTUUID.\n",
               kSlotName, sizeText(plan.systemBytes).c_str(), kSlotName);

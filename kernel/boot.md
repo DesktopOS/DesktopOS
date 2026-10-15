@@ -131,8 +131,9 @@ A file is a disk image, optionally with its trailing zeros removed and a 16-byte
 trailer naming the full size, the `RamDiskTrailer` in
 [`machine/boot_info.h`](machine/pc/include/machine/boot_info.h), which
 [`tools/mkramdisk.py`](../tools/mkramdisk.py) writes. The loader restores the
-zeros. The system volume is about 40 MB of a 68 MB image and the data volume under
-6 MB, so this is most of what a network boot would otherwise transfer.
+zeros. The system volume is only as large as what it holds, so it has few to
+remove, but the data volume holds under 6 MB of its 64 MB, so for it this is most
+of what a network boot would otherwise transfer.
 
 Each disk is page aligned and a whole number of 512-byte blocks, and its pages are
 loader data, so they are in the page database; the kernel reserves them from
@@ -236,8 +237,10 @@ and `sysinstall --help` lists its options.
 
 The disk is prepared once, from Linux when it is shared with Linux as the
 laptop's SSD is. A system slot is a GPT partition named `Desktop System`, at
-least as large as the system volume (64 MB today), with anything or nothing in
-it; make two:
+least as large as the system volume, with anything or nothing in it. The system
+volume is only as large as what it holds (see
+[Compression and sealing](../services/storage.md#compression-and-sealing)), so it
+grows from build to build, and a slot needs room for later ones; make two:
 
 ```sh
 sudo sgdisk -n 0:0:+256M -c 0:"Desktop System" /dev/nvme0n1

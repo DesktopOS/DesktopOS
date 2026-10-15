@@ -36,9 +36,12 @@ desktopfs = sys.modules["desktopfs"]
 
 PARTITIONS = [
     {"label": "BOOT", "kind": "esp", "offset": 1048576, "size": 50331648},
-    {"label": "DESKTOPOS", "kind": "desktopfs", "offset": 51380224, "size": 67108864},
-    {"label": "Data", "kind": "desktopfs", "offset": 118489088, "size": 67108864},
+    {"label": "DESKTOPOS", "kind": "desktopfs", "offset": 51380224, "size": 268435456, "volumeSize": 70004736},
+    {"label": "Data", "kind": "desktopfs", "offset": 319815680, "size": 67108864, "volumeSize": 67108864},
 ]
+
+# A stick written with that layout, as its partition table reads.
+STICK_TABLE = [(entry["label"], entry["offset"], entry["size"]) for entry in PARTITIONS]
 
 # What renew_user returns in tests that do not read a disk.
 USER_IDENTITY = "desktopfs:00000000-0000-4000-8000-000000000000"
@@ -104,7 +107,7 @@ class LayoutTest(unittest.TestCase):
             self.assertEqual(entry["offset"], 51380224)
 
             # And not the other desktopfs volume, which a refresh must leave alone.
-            self.assertNotEqual(entry["offset"], 118489088)
+            self.assertNotEqual(entry["offset"], 319815680)
 
     def test_a_missing_layout_is_an_error_rather_than_a_guess(self) -> None:
         with tempfile.TemporaryDirectory() as directory, self.assertRaises(SystemExit):
@@ -117,6 +120,60 @@ class LayoutTest(unittest.TestCase):
 
             with self.assertRaises(SystemExit):
                 deploy.partition(directory, "desktopfs", "Nothing")
+
+
+class SystemExtentTest(unittest.TestCase):
+    """How much `system` writes, and the sticks it must not write to at all."""
+
+    ENTRY = PARTITIONS[1]
+
+    def test_the_volume_is_written_in_whole_megabytes(self) -> None:
+        self.assertEqual(deploy.system_extent(STICK_TABLE, self.ENTRY), 67 * 1024 * 1024)
+
+    def test_a_partition_elsewhere_is_refused(self) -> None:
+        moved = [(name, offset + 1024 * 1024, size) for name, offset, size in STICK_TABLE]
+        with self.assertRaises(SystemExit):
+            deploy.system_extent(moved, self.ENTRY)
+
+    def test_a_partition_smaller_than_the_volume_is_refused(self) -> None:
+        # A stick laid out when the system volume was a fixed 64 MB, so its data volume follows at once.
+        old = [("BOOT", 1048576, 50331648), ("DESKTOPOS", 51380224, 67108864), ("Data", 118489088, 67108864)]
+        with self.assertRaises(SystemExit):
+            deploy.system_extent(old, self.ENTRY)
+
+    def test_a_stick_without_the_partition_or_a_table_is_refused(self) -> None:
+        for table in (None, [entry for entry in STICK_TABLE if entry[0] != "DESKTOPOS"]):
+            with self.assertRaises(SystemExit):
+                deploy.system_extent(table, self.ENTRY)
+
+    def test_an_image_mkdiskimage_wrote_takes_its_own_system_volume(self) -> None:
+        tools = Path(__file__).parent
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "file").write_bytes(b"contents")
+            for name, extra in (("Desktop.img", ["--seal"]), ("Data.img", ["--size", str(4 * 1024 * 1024)])):
+                subprocess.run(
+                    [sys.executable, str(tools / "mkdesktopfs.py"), "--output", str(root / name),
+                     "--label", name.removesuffix(".img"), "--partition-offset", "1048576",
+                     "--entry", "/file", str(root / "file"), *extra],
+                    check=True,
+                )  # fmt: skip
+            subprocess.run(
+                [sys.executable, str(tools / "mkdiskimage.py"), "--output", str(root / deploy.IMAGE),
+                 "--map", str(root / deploy.LAYOUT),
+                 "--volume", str(root / "Desktop.img"), "--volume", str(root / "Data.img")],
+                check=True,
+            )  # fmt: skip
+
+            entry = deploy.partition(directory, "desktopfs", "Desktop")
+            with open(root / deploy.IMAGE, "rb") as handle:
+                table = deploy.read_partitions(handle.read((deploy.GPT_RESERVED_SECTORS + 1) * deploy.SECTOR_SIZE))
+
+        self.assertEqual(entry["size"], 256 * 1024 * 1024, "the system volume has a slot larger than itself")
+        self.assertLess(entry["volumeSize"], 1024 * 1024)
+        self.assertEqual(deploy.system_extent(table, entry), 1024 * 1024)
+        data = [length for name, _, length in table if name == "Data"]
+        self.assertEqual(data, [4 * 1024 * 1024], "a volume that is not sealed fills its partition")
 
 
 class ArgumentTest(unittest.TestCase):
@@ -280,6 +337,7 @@ class CommandLineTest(unittest.TestCase):
                 mock.patch.object(deploy, "build_directory", return_value=directory),
                 mock.patch.object(deploy, "chosen", return_value=stick()),
                 mock.patch.object(deploy, "quiesce"),
+                mock.patch.object(deploy, "partition_table", return_value=STICK_TABLE),
                 mock.patch.object(deploy, "copy_region", side_effect=copy_region),
                 mock.patch.object(deploy, "image_esp_file", side_effect=image_file),
                 mock.patch.object(deploy, "esp", side_effect=esp),

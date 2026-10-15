@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import functools
 import importlib.util
 import os
 import subprocess
@@ -10,6 +11,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 
 def load(name: str):
@@ -254,6 +256,53 @@ class SealTest(ImageTest):
         self.assertEqual(computed, volume.sealed)
 
 
+class FitTest(ImageTest):
+    """A sealed volume sized to what it holds, which is the least volume its own free map allows."""
+
+    def tree(self, data: bytes) -> writer.Entry:
+        root = writer.Entry(desktopfs.TYPE_DIRECTORY)
+        writer.place(root, "/Apps/one", self.file(b"first"))
+        writer.place(root, "/big", self.file(data))
+        return root
+
+    def fitted(self, root: writer.Entry, compress: bool = False) -> writer.Volume:
+        blocks = writer.fitted_blocks(root, compress)
+        image, occupancy = writer.build(blocks, root, "T", writer.uuidlib.UUID(int=1), 0, None, True, compress)
+        image, settled = writer.build(blocks, root, "T", writer.uuidlib.UUID(int=1), 0, occupancy, True, compress)
+        self.assertEqual(settled, occupancy)
+        return writer.Volume(bytes(image))
+
+    def test_a_fitted_volume_has_no_free_blocks(self) -> None:
+        for count in (0, 1, desktopfs.FANOUT + 3):
+            volume = self.fitted(self.tree(b"z" * (desktopfs.BLOCK_SIZE * count)))
+            self.assertEqual(volume.check(), [])
+            self.assertTrue(volume.sealed)
+            self.assertEqual(volume.blocks_used, volume.blocks, count)
+
+    def test_one_block_fewer_does_not_hold_it(self) -> None:
+        root = self.tree(b"z" * (desktopfs.BLOCK_SIZE * 5))
+        blocks = writer.fitted_blocks(root, False)
+        with self.assertRaises(SystemExit):
+            writer.build(blocks - 1, root, "T", writer.uuidlib.UUID(int=1), 0, None, True)
+
+    def test_a_free_map_longer_than_a_block_is_counted(self) -> None:
+        # Past this many blocks the map takes a second block, which the volume has to hold too. The
+        # file is zeros, so remembering the checksum of a block keeps this quick.
+        root = self.tree(bytes(desktopfs.BLOCK_SIZE * desktopfs.BLOCK_SIZE * 8))
+        with mock.patch.object(writer, "checksum", functools.lru_cache(maxsize=None)(writer.checksum)):
+            volume = self.fitted(root)
+            self.assertEqual(volume.check(), [])
+        self.assertEqual(volume.blocks_used, volume.blocks)
+        self.assertGreater(volume.blocks, desktopfs.BLOCK_SIZE * 8)
+
+    def test_compression_is_what_is_fitted(self) -> None:
+        root = self.tree(b"z" * (desktopfs.BLOCK_SIZE * 64))
+        volume = self.fitted(root, compress=True)
+        self.assertEqual(volume.check(), [])
+        self.assertEqual(volume.blocks_used, volume.blocks)
+        self.assertLess(volume.blocks, 64)
+
+
 class CheckerTest(ImageTest):
     """The checker refusing what it should refuse. Without these, "sound" says nothing."""
 
@@ -419,6 +468,20 @@ class UpdateTest(unittest.TestCase):
 
         self.assertTrue(self.flags(volume, "/Apps/Doom")["Doom"] & desktopfs.FLAG_EXECUTABLE)
         self.assertFalse(self.flags(volume, "/Apps/Doom")["Libraries"] & desktopfs.FLAG_EXECUTABLE)
+
+    def test_a_sealed_disk_is_as_large_as_its_volume(self) -> None:
+        sealed = self.root / "Desktop.img"
+        self.run_tool(
+            "--output", str(sealed), "--seal", "--partition-offset", str(self.OFFSET),
+            "--entry", "/Apps/Old/Old", str(self.root / "zshrc"),
+        )  # fmt: skip
+
+        volume = writer.Volume(sealed.read_bytes()[self.OFFSET :])
+        self.assertEqual(volume.check(), [])
+        self.assertEqual(volume.blocks_used, volume.blocks)
+        self.assertEqual(sealed.stat().st_size, self.OFFSET + volume.blocks * desktopfs.BLOCK_SIZE)
+        sectors = int.from_bytes(sealed.read_bytes()[446 + 12 : 446 + 16], "little")
+        self.assertEqual(sectors * 512, volume.blocks * desktopfs.BLOCK_SIZE)
 
     def test_removal_leaves_nothing_of_the_old_copy(self) -> None:
         self.source("bundle/Doom", b"new")

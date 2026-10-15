@@ -201,6 +201,30 @@ class SeveralPartitionsTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             gpt.guid_partition_table(self.SECTORS, beyond, "44544f50")
 
+    def start(self) -> bytearray:
+        """The first sectors of the disk, which is all read_partitions is given."""
+        table = dict(gpt.guid_partition_table(self.SECTORS, self.entries(), "44544f50"))
+        start = bytearray((gpt.GPT_RESERVED_SECTORS + 1) * gpt.SECTOR_SIZE)
+        for lba in (0, 1, 2):
+            start[lba * gpt.SECTOR_SIZE : lba * gpt.SECTOR_SIZE + len(table[lba])] = table[lba]
+        return start
+
+    def test_the_table_reads_back(self) -> None:
+        wanted = [
+            (entry.label, entry.first_lba * gpt.SECTOR_SIZE, entry.sectors * gpt.SECTOR_SIZE)
+            for entry in self.entries()
+        ]
+        self.assertEqual(gpt.read_partitions(bytes(self.start())), wanted)
+
+    def test_a_damaged_table_is_not_read(self) -> None:
+        for at in (gpt.SECTOR_SIZE, gpt.SECTOR_SIZE + 40, 2 * gpt.SECTOR_SIZE + 33):
+            start = self.start()
+            start[at] ^= 0xFF
+            self.assertIsNone(gpt.read_partitions(bytes(start)), at)
+
+    def test_a_disk_without_one_is_not_read(self) -> None:
+        self.assertIsNone(gpt.read_partitions(bytes(len(self.start()))))
+
 
 if __name__ == "__main__":
     unittest.main()
