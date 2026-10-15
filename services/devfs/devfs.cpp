@@ -293,6 +293,11 @@ public:
     co_return;
   }
 
+  base::rpc::Handled bind(BindContext context) override {
+    context.fail(SystemCallError::kAccessDenied);
+    co_return;
+  }
+
   base::rpc::Handled remove(RemoveContext context) override {
     context.fail(SystemCallError::kAccessDenied);
     co_return;

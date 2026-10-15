@@ -82,9 +82,17 @@ bool storable(const std::string &name) {
 
 class Volume;
 
-// A file, a directory or a symbolic link. Shared, since a removed file lives on for as long as
-// something holds it open, which is what lets a program create a temporary file, remove its name
-// and keep using it.
+// A local socket listening on a name: the channel its connections are sent down, and its type. Held
+// by the volume until the socket closes its end, so removing the name does not stop it accepting
+// what was already sent. See services/local-sockets.md#names.
+struct Listener {
+  base::Channel channel;
+  ::SocketType type = ::SocketType::STREAM;
+};
+
+// A file, a directory, a symbolic link or a socket's name. Shared, since a removed file lives on
+// for as long as something holds it open, which is what lets a program create a temporary file,
+// remove its name and keep using it.
 struct Node {
   Node(Volume &owner, ::Kind what, uint64_t number) : volume(owner), kind(what), inode(number) {}
   ~Node();
@@ -94,6 +102,7 @@ struct Node {
 
   bool directory() const { return kind == ::Kind::DIRECTORY; }
   bool link() const { return kind == ::Kind::SYMLINK; }
+  bool socket() const { return kind == ::Kind::SOCKET; }
 
   Volume &volume;
   const ::Kind kind;
@@ -108,6 +117,9 @@ struct Node {
 
   // A link's target, which its size is the length of.
   std::string target;
+
+  // A socket's listener, once listen() has given one; expired once that socket has gone.
+  std::weak_ptr<Listener> listener;
 
   // A file's length, and its pages. The pageset is at least a page, so an empty file can be mapped,
   // and usually larger than the file, since it grows by doubling; `claimed` is how much of it is
@@ -194,6 +206,19 @@ public:
     return node;
   }
 
+  // A socket's name, which holds nothing until something listens on it.
+  std::shared_ptr<Node> makeSocket() {
+    auto node = std::make_shared<Node>(*this, ::Kind::SOCKET, nextInode_++);
+    ++count_;
+    return node;
+  }
+
+  // Keeps a listener until the socket holding its other end closes it.
+  void listen(std::shared_ptr<Listener> listener) {
+    listeners_.push_back(listener);
+    executor_.spawn(endListening(std::move(listener)));
+  }
+
   // A node is gone: neither named nor open.
   void forget(const Node &node) {
     used_ -= roundUp(node.size, kPageSize);
@@ -223,6 +248,7 @@ private:
   };
 
   base::Task reap();
+  base::Task endListening(std::shared_ptr<Listener> listener);
 
   base::Executor &executor_;
   uint64_t limit_;
@@ -237,6 +263,7 @@ private:
 
   std::vector<Served<DirectoryService, rpc::Directory::Server>> directoryChannels_;
   std::vector<Served<FileService, rpc::File::Server>> fileChannels_;
+  std::vector<std::shared_ptr<Listener>> listeners_;
 };
 
 Node::~Node() { volume.forget(*this); }
@@ -311,6 +338,15 @@ public:
     auto found = directory_->find(context.params().getName().cStr());
     if (found == directory_->entries.end()) {
       context.fail(SystemCallError::kNotFound);
+      co_return;
+    }
+
+    // Described rather than opened, so a walk can report it.
+    if ((*found)->socket()) {
+      context.results().setSocket(true);
+      context.results().setModified((*found)->modified);
+      context.results().setInode((*found)->inode);
+      context.reply();
       co_return;
     }
 
@@ -396,30 +432,8 @@ public:
   base::rpc::Handled create(CreateContext context) override {
     std::string name = context.params().getName().cStr();
     auto isDirectory = context.params().getDirectory();
-
-    if (volume_.readOnly()) {
-      context.fail(SystemCallError::kAccessDenied);
-      co_return;
-    }
-
-    // A removed directory takes no names, since nothing could reach them.
-    if (directory_->removed) {
-      context.fail(SystemCallError::kNotFound);
-      co_return;
-    }
-
-    if (!text::valid(name)) {
-      context.fail(SystemCallError::kIllegalSequence);
-      co_return;
-    }
-
-    if (!storable(name)) {
-      context.fail(SystemCallError::kBadFormat);
-      co_return;
-    }
-
-    if (directory_->find(name.c_str()) != directory_->entries.end()) {
-      context.fail(SystemCallError::kExists);
+    if (auto refused = refuseName(name); refused != SystemCallError::kSuccess) {
+      context.fail(refused);
       co_return;
     }
 
@@ -492,6 +506,83 @@ public:
     directory_->entries.push_back(made);
     directory_->modified = made->modified;
     directory_->changes.record(name, ::ChangeKind::ADDED);
+    context.reply();
+    co_return;
+  }
+
+  base::rpc::Handled bind(BindContext context) override {
+    std::string name = context.params().getName().cStr();
+    if (auto refused = refuseName(name); refused != SystemCallError::kSuccess) {
+      context.fail(refused);
+      co_return;
+    }
+
+    auto made = volume_.makeSocket();
+    made->parent = directory_.get();
+    made->name = name;
+    directory_->entries.push_back(made);
+    directory_->modified = made->modified;
+    directory_->changes.record(name, ::ChangeKind::ADDED);
+    context.reply();
+    co_return;
+  }
+
+  base::rpc::Handled listen(ListenContext context) override {
+    auto found = directory_->find(context.params().getName().cStr());
+    if (found == directory_->entries.end()) {
+      context.fail(SystemCallError::kNotFound);
+      co_return;
+    }
+    if (!(*found)->socket()) {
+      context.fail(SystemCallError::kInvalid);
+      co_return;
+    }
+    if (!(*found)->listener.expired()) {
+      context.fail(SystemCallError::kExists);
+      co_return;
+    }
+
+    auto listener = std::make_shared<Listener>();
+    listener->channel = context.paramHandles.listener.take();
+    listener->type = context.params().getType();
+    (*found)->listener = listener;
+    volume_.listen(std::move(listener));
+    context.reply();
+    co_return;
+  }
+
+  // Hands the connection to the listener. The queue of connections it has not yet accepted is its
+  // end of the listener channel, so a full one refuses this as the channel refuses a write.
+  base::rpc::Handled connect(ConnectContext context) override {
+    auto found = directory_->find(context.params().getName().cStr());
+    if (found == directory_->entries.end()) {
+      context.fail(SystemCallError::kNotFound);
+      co_return;
+    }
+    if (!(*found)->socket()) {
+      context.fail(SystemCallError::kInvalid);
+      co_return;
+    }
+
+    auto listener = (*found)->listener.lock();
+    if (!listener) {
+      context.fail(SystemCallError::kPeerClosed);
+      co_return;
+    }
+    if (listener->type != context.params().getType()) {
+      context.fail(SystemCallError::kBadFormat);
+      co_return;
+    }
+
+    Handle connection = context.paramHandles.connection.handle();
+    auto sent = base::channelWrite(listener->channel.handle(), nullptr, 0, &connection, 1);
+    if (sent != SystemCallError::kSuccess) {
+      context.fail((sent == SystemCallError::kNotReady) ? SystemCallError::kNotReady
+                                                        : SystemCallError::kPeerClosed);
+      co_return;
+    }
+
+    (void)context.paramHandles.connection.release();
     context.reply();
     co_return;
   }
@@ -635,6 +726,28 @@ public:
 
 private:
   // Takes a name out of this directory. What it named lives on while anything holds it.
+  // Why `name` cannot be made here, or kSuccess.
+  SystemCallError refuseName(const std::string &name) {
+    if (volume_.readOnly()) {
+      return SystemCallError::kAccessDenied;
+    }
+
+    // A removed directory takes no names, since nothing could reach them.
+    if (directory_->removed) {
+      return SystemCallError::kNotFound;
+    }
+    if (!text::valid(name)) {
+      return SystemCallError::kIllegalSequence;
+    }
+    if (!storable(name)) {
+      return SystemCallError::kBadFormat;
+    }
+    if (directory_->find(name.c_str()) != directory_->entries.end()) {
+      return SystemCallError::kExists;
+    }
+    return SystemCallError::kSuccess;
+  }
+
   void unlink(std::vector<std::shared_ptr<Node>>::iterator found) {
     auto node = *found;
     directory_->entries.erase(found);
@@ -790,6 +903,11 @@ void Volume::reapSoon() {
     reaping_ = true;
     executor_.spawn(reap());
   }
+}
+
+base::Task Volume::endListening(std::shared_ptr<Listener> listener) {
+  co_await base::Awaitable(executor_, listener->channel.handle(), kSignalPeerClosed);
+  std::erase(listeners_, listener);
 }
 
 base::Task Volume::reap() {

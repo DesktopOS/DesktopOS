@@ -106,6 +106,11 @@ public:
     co_return;
   }
 
+  base::rpc::Handled bind(BindContext context) override {
+    context.fail(SystemCallError::kAccessDenied);
+    co_return;
+  }
+
   // The archive is fixed at boot, so there is never a change to wait for.
   base::rpc::Handled watch(WatchContext context) override {
     context.fail(SystemCallError::kNoCall);

@@ -198,6 +198,11 @@ public:
     co_return;
   }
 
+  base::rpc::Handled bind(BindContext context) override {
+    context.fail(SystemCallError::kAccessDenied);
+    co_return;
+  }
+
   // The namespace's own directories are synthetic, so nothing records when "/Volumes" was last
   // written. Zero is the true answer, and returning it keeps callers from reading a failure as a
   // missing directory. The inode is nonzero, as kNamespaceInode explains.

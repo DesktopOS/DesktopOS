@@ -14,6 +14,17 @@ enum Kind {
   # A name that opens as a Stream (services/terminal/terminal.capnp) rather than a File: what POSIX
   # calls a character device, such as /dev/null. See services/files.md#devices.
   stream @3;
+
+  # Where an AF_UNIX socket listens: a name made by Directory.bind, which Directory.connect reaches
+  # and nothing opens. See services/local-sockets.md#names.
+  socket @4;
+}
+
+# The SOCK_ type of a local socket, which a connection must share with its listener.
+enum SocketType {
+  stream @0;
+  datagram @1;
+  sequenced @2;
 }
 
 # One directory entry. Not a handle: listing and opening are separate so listing a thousand files
@@ -115,8 +126,11 @@ interface Directory {
   # A name of kind `stream` opens as a Stream rather than a File, and `stream` says which the
   # channel speaks. A Stream cannot describe itself, so its entry's `modified` and `inode` come with
   # it; for a file they are zero, and File.map reports them.
+  #
+  # A name of kind `socket` succeeds with no channel and `socket` set, with its `modified` and
+  # `inode`, so a walk can describe it. Nothing opens one; Directory.connect reaches it.
   open @0 (name :Text) -> (file :UInt32 $Rpc.handle(channel), device :UInt64, stream :Bool,
-                           modified :UInt64, inode :UInt64);
+                           modified :UInt64, inode :UInt64, socket :Bool);
 
   # The same for directories, which need a separate call since they are served by a different
   # interface and each channel speaks one. `device` has the same meaning as for open().
@@ -190,6 +204,25 @@ interface Directory {
   # kNotFound if the directory itself was removed, kCanceled if its volume went away, and kNoCall
   # for a directory that cannot change, such as one in the boot archive.
   watch @9 (seen :UInt64) -> (count :UInt64, changes :List(Change), complete :Bool);
+
+  # Local sockets meet here: a listening socket's name is a `socket` entry, and the file system
+  # holding it hands each connection to the listener. See services/local-sockets.md#names.
+  #
+  # bind makes the name, which nothing listens on yet. Errors as for create, and kNoCall for a file
+  # system that cannot hold sockets.
+  bind @11 (name :Text) -> ();
+
+  # Starts listening on a name bind made: each connection is sent down `listener` as a message with
+  # no bytes and one handle, the connection's channel. Listening lasts until the far end of
+  # `listener` closes, whatever becomes of the name. kNotFound if the name is absent, kInvalid if it
+  # is not a socket, and kExists if something already listens on it.
+  listen @12 (name :Text, listener :UInt32 $Rpc.handle(channel), type :SocketType) -> ();
+
+  # Connects to the socket listening on a name by sending it `connection`, one end of a channel the
+  # caller keeps the other end of. kNotFound if the name is absent, kInvalid if it is not a socket,
+  # kPeerClosed if nothing listens on it, kBadFormat if what listens is of another type, and
+  # kNotReady if its queue of connections not yet accepted is full.
+  connect @13 (name :Text, connection :UInt32 $Rpc.handle(channel), type :SocketType) -> ();
 }
 
 # One change to one name in a directory, as Directory.watch reports it.

@@ -38,12 +38,17 @@ struct Opened {
   // See services/files.md#devices.
   base::Channel stream;
 
+  // Set, with `modified` and `inode`, for a name of kind `socket`, which has nothing to open. See
+  // services/local-sockets.md#names.
+  bool socket = false;
+
   // The device the opened object belongs to. Directory operations return zero while a walk stays on
   // its mount and a nonzero replacement when it crosses into another.
   uint64_t device = 0;
 
   // Set when the walk was told not to follow its last component and that component was a symbolic
-  // link; the text and attributes are then the link's own. A stream's attributes are also set.
+  // link; the text and attributes are then the link's own. A stream's and a socket's attributes are
+  // also set.
   bool symbolic = false;
   std::string target;
   uint64_t modified = 0;

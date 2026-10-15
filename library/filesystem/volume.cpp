@@ -395,6 +395,30 @@ public:
     co_return;
   }
 
+  // No format holds sockets yet (see services/local-sockets.md#names), so no name here is one.
+  base::rpc::Handled bind(BindContext context) override {
+    if (!available(context)) {
+      co_return;
+    }
+    context.fail((volume_.readOnly || directory_.readOnly) ? SystemCallError::kAccessDenied
+                                                           : SystemCallError::kNoCall);
+    co_return;
+  }
+
+  base::rpc::Handled listen(ListenContext context) override {
+    if (available(context)) {
+      context.fail(notSocket(context.params().getName().cStr()));
+    }
+    co_return;
+  }
+
+  base::rpc::Handled connect(ConnectContext context) override {
+    if (available(context)) {
+      context.fail(notSocket(context.params().getName().cStr()));
+    }
+    co_return;
+  }
+
   base::rpc::Handled createLink(CreateLinkContext context) override {
     if (!available(context)) {
       co_return;
@@ -775,6 +799,14 @@ private:
 
     context.fail(SystemCallError::kCanceled);
     return false;
+  }
+
+  // What listening on or connecting to `name` meets, since nothing here is a socket: a name that is
+  // something else, or none.
+  SystemCallError notSocket(const char *name) const {
+    auto exists =
+        findEntry(directory_.entries, name, false) || findEntry(directory_.entries, name, true);
+    return exists ? SystemCallError::kInvalid : SystemCallError::kNotFound;
   }
 
   Volume::State &volume_;

@@ -187,6 +187,10 @@ static base::Async<Opened> walkPath(base::Executor *executor, rpc::Directory::Cl
           opened.stream = file.handles.file.take();
           opened.modified = file.results().getModified();
           opened.inode = file.results().getInode();
+        } else if (file.results().getSocket()) {
+          opened.socket = true;
+          opened.modified = file.results().getModified();
+          opened.inode = file.results().getInode();
         } else {
           opened.file = file.handles.file.take();
         }
