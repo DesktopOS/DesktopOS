@@ -45,11 +45,14 @@ rewritten where this system has no POSIX equivalent underneath
 - **Starting programs.** There is no `fork` or `exec`. `posix_spawn` and
   `posix_spawnp` start a child through the Loader with three streams
   ([spawn.cpp](base/mlibc/spawn.cpp), over `desktop::base::spawn` in
-  [base/spawn.h](../user-include/base/spawn.h)), and `waitpid` collects it. A
+  [base/spawn.h](../user-include/base/spawn.h)), and `waitpid` collects it, by its ID
+  or with -1 whichever ends first; there are no process groups. A
   `dup2` action onto descriptor 0, 1 or 2 chooses that stream and a `close` action
   does nothing, since no other descriptor reaches a child; `open` and `chdir`
   actions, process groups and scheduling attributes fail with `ENOTSUP`. Both
   functions resolve a name as the Loader does, without searching `PATH`.
+  `sysconf(_SC_ARG_MAX)` is 32 KiB, since a child's arguments and environment
+  travel to the Loader in one message, which the kernel caps at 64 KiB.
 - **Time.** The clocks, the calendar and local time are
   [time.cpp](base/mlibc/time.cpp), with time zones read from the installed
   database by [zone.cpp](base/mlibc/zone.cpp) (see [time zones](../services/time.md)).

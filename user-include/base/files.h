@@ -134,6 +134,7 @@ struct FileOperations {
   int (*access)(const char *path, int mode);
   int (*getCwd)(char *buffer, size_t size);
   int (*chdir)(const char *path);
+  int (*fchdir)(int descriptor);
 
   // Descriptor operations used by stdio and by zsh's movefd(). A duplicate shares the underlying
   // open-file position, as POSIX descriptors do.

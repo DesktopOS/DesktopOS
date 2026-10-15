@@ -476,6 +476,7 @@ public:
   int access(const char *path, int mode);
   int getCwd(char *buffer, size_t size);
   int chdir(const char *path);
+  int fchdir(int descriptor);
   int duplicate(int descriptor, int minimum, int *copy);
   int duplicateTo(int descriptor, int copy);
   int statusFlags(int descriptor, int *flags);
@@ -2800,6 +2801,22 @@ int Files::chdir(const char *path) {
   return 0;
 }
 
+// The directory a descriptor was opened as, by the path it was opened under: the working directory
+// is a path here, not an open directory, so one renamed since is not followed.
+int Files::fchdir(int descriptor) {
+  auto entry = find(descriptor);
+  if (!entry) {
+    return EBADF;
+  }
+  if (!entry->directory) {
+    return ENOTDIR;
+  }
+
+  std::lock_guard held(cwdLock_);
+  cwd_ = entry->path;
+  return 0;
+}
+
 // Another number for the same description, so a duplicate shares the position and flags as well as
 // the file, as in POSIX.
 int Files::duplicate(int descriptor, int minimum, int *copy) {
@@ -3680,6 +3697,7 @@ int readEntries(int descriptor, void *buffer, size_t capacity, size_t *used) {
 int accessPath(const char *path, int mode) { return files().access(path, mode); }
 int getCwd(char *buffer, size_t size) { return files().getCwd(buffer, size); }
 int changeDirectory(const char *path) { return files().chdir(path); }
+int changeDirectoryTo(int descriptor) { return files().fchdir(descriptor); }
 int duplicateFile(int descriptor, int minimum, int *copy) {
   return files().duplicate(descriptor, minimum, copy);
 }
@@ -4031,6 +4049,7 @@ constexpr base::FileOperations kOperations = {.open = openFile,
                                               .access = accessPath,
                                               .getCwd = getCwd,
                                               .chdir = changeDirectory,
+                                              .fchdir = changeDirectoryTo,
                                               .duplicate = duplicateFile,
                                               .duplicateTo = duplicateFileTo,
                                               .statusFlags = fileStatusFlags,

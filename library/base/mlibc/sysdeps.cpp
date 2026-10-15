@@ -199,15 +199,14 @@ int Sysdeps<GetRusage>::operator()(int, struct rusage *usage) {
 
 // waitpid() for children started by library/base-cpp/spawn.cpp.
 //
-// Only by the child's own ID: there is no process tree or process group, so -1 ("any child") and
-// negative group IDs cannot be answered. That suffices for subprocess waiting on the pid fork_exec
-// returned.
+// By the child's own ID, or -1 for whichever child of this process ends first (xargs waits that
+// way). There are no process groups, so zero and negative group IDs cannot be answered.
 //
 // Each child is collected once; waiting again returns ECHILD rather than waiting forever for an
 // exit that already happened.
 int Sysdeps<Waitpid>::operator()(pid_t pid, int *status, int flags, struct rusage *usage,
                                  pid_t *ended) {
-  if (pid <= 0) {
+  if ((pid <= 0) && (pid != -1)) {
     return ECHILD;
   }
 
@@ -224,7 +223,9 @@ int Sysdeps<Waitpid>::operator()(pid_t pid, int *status, int flags, struct rusag
 
   uint64_t endedId = 0;
   int code = 0;
-  if (auto error = spawn->wait(static_cast<uint64_t>(pid), !(flags & WNOHANG), &endedId, &code)) {
+  // Zero is waitFor's "any child".
+  const uint64_t id = (pid == -1) ? 0 : static_cast<uint64_t>(pid);
+  if (auto error = spawn->wait(id, !(flags & WNOHANG), &endedId, &code)) {
     return error;
   }
 
@@ -716,6 +717,15 @@ int Sysdeps<Sysconf>::operator()(int number, long *result) {
     *result = static_cast<long>(reported);
     return 0;
   }
+
+  case _SC_ARG_MAX:
+    // A child's arguments and environment travel to the Loader in one launch message, which the
+    // kernel caps at 65536 bytes. Cap'n Proto spends a pointer and up to seven bytes of padding on
+    // each string beyond what POSIX counts, so half the cap leaves room for that and the rest of
+    // the request. mlibc's table says 2 MiB, which xargs and find -exec + would fill into launches
+    // that fail.
+    *result = 32768;
+    return 0;
 
   case _SC_CLK_TCK:
     // The unit of times(). The kernel counts in microseconds (getMonotonicTicks and the uptimes),
@@ -1677,6 +1687,11 @@ int Sysdeps<GetCwd>::operator()(char *buffer, size_t size) {
 int Sysdeps<Chdir>::operator()(const char *path) {
   const auto *files = desktop::base::fileOperations();
   return files ? files->chdir(path) : ENOSYS;
+}
+
+int Sysdeps<Fchdir>::operator()(int fd) {
+  const auto *files = desktop::base::fileOperations();
+  return (files && files->fchdir) ? files->fchdir(fd) : ENOSYS;
 }
 
 int Sysdeps<Dup>::operator()(int fd, int flags, int *newFd) {

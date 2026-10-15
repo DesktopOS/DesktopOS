@@ -60,6 +60,9 @@ Export int spawn(const SpawnRequest &request, uint64_t *id);
 // `ended` receives the ID that ended, or zero if `block` was false and the child is still running
 // (WNOHANG's "no child has changed state").
 //
+// `id` zero waits for whichever child ends first, as waitpid(-1) does; ECHILD if no child is left
+// to collect. Process ID zero is the kernel, never a child.
+//
 // ECHILD for an ID this process did not start or has already collected, so waiting twice fails
 // rather than hangs.
 Export int waitFor(uint64_t id, bool block, uint64_t *ended, int *status);

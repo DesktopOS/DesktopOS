@@ -356,7 +356,87 @@ int spawn(const SpawnRequest &request, uint64_t *id) {
   return 0;
 }
 
+namespace {
+
+// Forgets a child that has ended and reports it as waitpid() does: the exit code in the second
+// byte, which WIFEXITED reads as a normal exit and WEXITSTATUS as the code. Processes here are
+// never stopped or signalled. Called with the registry lock held.
+//
+// Collected once, so a second wait returns ECHILD, telling subprocess the child was already
+// reaped.
+void collect(uint64_t id, long code, uint64_t *ended, int *status) {
+  children().erase(id);
+  *ended = id;
+  *status = static_cast<int>((code & 0xff) << 8);
+}
+
+// waitFor(0): whichever child ends first.
+//
+// Each pass collects a child that has already ended, or binds every running child to a port of its
+// own and waits for the first to report. Closing the port cancels the other bindings. The registry
+// is checked again after waking rather than trusting the packet's key, since a thread waiting for
+// one child by its ID may have collected it meanwhile.
+int waitAny(bool block, uint64_t *ended, int *status) {
+  for (;;) {
+    std::vector<std::pair<uint64_t, ProcessHandle>> running;
+    {
+      std::lock_guard held(registryLock());
+      if (children().empty()) {
+        return ECHILD;
+      }
+
+      for (const auto &[id, child] : children()) {
+        long code = 0;
+        if (base::processGetExitCode(child.process.handle(), &code) == SystemCallError::kSuccess) {
+          collect(id, code, ended, status);
+          return 0;
+        }
+        running.emplace_back(id, child.process.handle());
+      }
+    }
+
+    if (!block) {
+      *ended = 0;
+      *status = 0;
+      return 0;
+    }
+
+    PortHandle port;
+    if (base::portCreate(&port) != SystemCallError::kSuccess) {
+      return ENOMEM;
+    }
+
+    // kBadFile is a handle closed by a waiter that collected its child after the copy above, so
+    // the next pass no longer sees it. Any other failure would recur on every pass.
+    bool bound = false;
+    auto waited = SystemCallError::kSuccess;
+    for (const auto &[id, handle] : running) {
+      auto binding = base::objectWaitAsync(handle, port, id, kSignalReady, kWaitOnce);
+      if (binding == SystemCallError::kSuccess) {
+        bound = true;
+      } else if (binding != SystemCallError::kBadFile) {
+        waited = binding;
+      }
+    }
+
+    if (bound && (waited == SystemCallError::kSuccess)) {
+      PortPacket packet{};
+      size_t count = 1;
+      waited = base::portWait(port, &packet, &count, kDeadlineNever);
+    }
+    base::handleClose(port);
+    if (waited != SystemCallError::kSuccess) {
+      return EIO;
+    }
+  }
+}
+} // namespace
+
 int waitFor(uint64_t id, bool block, uint64_t *ended, int *status) {
+  if (!id) {
+    return waitAny(block, ended, status);
+  }
+
   ProcessHandle handle;
   {
     std::lock_guard held(registryLock());
@@ -394,17 +474,8 @@ int waitFor(uint64_t id, bool block, uint64_t *ended, int *status) {
     }
   }
 
-  // Collected once, so a second wait returns ECHILD, telling subprocess the child was already
-  // reaped.
-  {
-    std::lock_guard held(registryLock());
-    children().erase(id);
-  }
-
-  // POSIX encoding: the exit code in the second byte, which WIFEXITED reads as a normal exit and
-  // WEXITSTATUS as the code. Processes here are never stopped or signalled.
-  *ended = id;
-  *status = static_cast<int>((code & 0xff) << 8);
+  std::lock_guard held(registryLock());
+  collect(id, code, ended, status);
   return 0;
 }
 } // namespace desktop::base
