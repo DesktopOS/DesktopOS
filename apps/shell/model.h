@@ -1,5 +1,6 @@
 #pragma once
 #include "wireless.h"
+#include <algorithm>
 #include <base/power.h>
 #include <cmath>
 #include <cstdio>
@@ -26,6 +27,7 @@ public:
   std::function<void()> brightened;
   std::function<void()> volumeMenu;
   std::function<void()> volumeChanged;
+  std::function<void()> mutedChanged;
   std::function<void()> workspaceMenu;
   std::function<void(uint32_t)> showWorkspace;
   std::function<void()> newWorkspace;
@@ -51,9 +53,11 @@ public:
   bool backlight = false;
   ui::State<float> brightness{100};
 
-  // Available once the audio service answers, even without a connected output device.
+  // Available once the audio service answers, even without a connected output device. Muting
+  // keeps the volume, which the slider goes on showing.
   bool audio = false;
   ui::State<float> volume{100};
+  ui::State<bool> muted{false};
 
   // How wide text is, once the bar has been drawn with a font, which centres the percentage over
   // the slider. Zero before then.
@@ -236,12 +240,14 @@ public:
     }
 
     if (audio) {
-      auto icon = ui::icon("volume", ui::Icon::Volume, "Volume", {lifetime.token(), [this] {
-                                                                    if (volumeMenu) {
-                                                                      volumeMenu();
-                                                                    }
-                                                                  }});
-      icon.tooltip = "Volume: " + std::to_string(std::lround(volume.get())) + "%";
+      auto icon = ui::icon("volume", muted.get() ? ui::Icon::VolumeMuted : ui::Icon::Volume,
+                           "Volume", {lifetime.token(), [this] {
+                                        if (volumeMenu) {
+                                          volumeMenu();
+                                        }
+                                      }});
+      icon.tooltip = "Volume: " + std::to_string(std::lround(volume.get())) + "%" +
+                     (muted.get() ? " (muted)" : "");
       children.push_back(std::move(icon));
     }
 
@@ -260,8 +266,16 @@ public:
     return levelView("brightness", "Brightness", brightness, brightened);
   }
 
-  // Master volume uses the same percentage and keyboard steps as brightness.
-  ui::Element volumeView() { return levelView("volume", "Volume", volume, volumeChanged); }
+  // Master volume uses the same percentage and keyboard steps as brightness, with a Mute check box
+  // centred below the slider.
+  ui::Element volumeView() {
+    auto view = levelView("volume", "Volume", volume, volumeChanged);
+    auto mute = ui::checkbox("mute", "Mute", muted.bind(), {lifetime.token(), mutedChanged});
+    // No gaps beside the spacers, so the check box needs no more width than volumeWidth gives it.
+    view.children.push_back(ui::row(
+        "muting", {ui::spacer("before"), std::move(mute), ui::spacer("after")}, {.gap = 0}));
+    return view;
+  }
 
   ui::Element levelView(const char *id, const char *name, ui::State<float> &value,
                         const std::function<void()> &changed) {
@@ -356,6 +370,13 @@ public:
   static constexpr float kSliderHeight = 131;
   static constexpr float kLevelWidth = 60;
   static constexpr float kLevelHeight = 2 * kPadding + 18 + 4 + kSliderHeight;
+
+  // The volume surface adds the 18-unit Mute check box below the slider, which can be wider than
+  // the percentage: its 22 units of box and gap before the label.
+  static constexpr float kVolumeHeight = kLevelHeight + 4 + 18;
+  float volumeWidth() const {
+    return std::max(kLevelWidth, (measure ? std::ceil(measure("Mute")) : 0.0f) + 22 + 2 * kPadding);
+  }
 
   // Menu rows share a selection gutter; two separators group workspace and arrangement actions.
   static constexpr float kWorkspacesWidth = 180;

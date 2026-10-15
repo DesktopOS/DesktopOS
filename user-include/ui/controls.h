@@ -181,8 +181,9 @@ enum class Icon : uint8_t {
   // A sun: a disc with rays, for the screen's brightness.
   Brightness,
 
-  // A speaker with sound waves, for master output volume.
+  // A speaker with sound waves, for master output volume, and crossed out for muted output.
   Volume,
+  VolumeMuted,
 
   // Wi-Fi connection, hardware/software off, and connection in progress. Wireless uses a
   // nonpositive value for a grey disconnected indicator.

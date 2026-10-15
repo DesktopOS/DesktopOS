@@ -526,7 +526,7 @@ The keyboard reports the keys [keyboard.capnp](keyboard.capnp) names: editing ke
 modifiers including Windows/Super and Menu, F1 to F12, the keypad, Print Screen (and
 SysRq), Scroll Lock, Pause (and Break), laptop
 [brightness keys](../services/windows.md#brightness), and standard
-[volume keys](../services/windows.md#volume-keys). Pause sends no break code, so its
+[volume and mute keys](../services/windows.md#volume-keys). Pause sends no break code, so its
 press is reported with a release at once. Keyboard LEDs are unsupported, so Num Lock
 and Caps Lock are only keys. The first press of each code with no key is logged
 at info, so a laptop's own keys can be identified from a log. Hot plug, `Resend`,

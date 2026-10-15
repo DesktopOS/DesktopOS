@@ -112,9 +112,10 @@ reaches the slider.
 
 ## Notifications
 
-A brightness or volume key shows the level it left in a passive
+A brightness, volume or mute key shows the level it left in a passive
 [HUD surface](../../services/windows.md#hud-surfaces) at the right under the bar: the key's
-picture, a meter and the percentage, in the HUD's colors ([notice.h](notice.h)). It stays for
+picture, a meter and the percentage, in the HUD's colors ([notice.h](notice.h)). Muted output
+shows a crossed-out speaker, an empty meter and "Muted". It stays for
 1.5 seconds after the last such key, and a key held down keeps it up, following the level as the
 service reports it. The compositor sends the keys to the panel as
 [panel events](../../services/windows.md#panel-events) once it has applied them, so a slider or
@@ -125,14 +126,19 @@ automatically; it was checked on the screen under QEMU with the volume keys.
 ## Volume
 
 The speaker icon opens a volume overlay with the same percentage, slider, focus,
-and input behavior as brightness. It appears once the audio service answers,
-including on machines without an output device. The shell sends each move through
-`Audio.setMasterVolume` and follows `Audio.masterVolume` so changes through Settings
-reach the slider. Pointer moves are coalesced while a request is in flight; an
-immediate read after sending reconciles the slider with the service.
+and input behavior as brightness, and a Mute check box below the slider. It
+appears once the audio service answers, including on machines without an output
+device. While output is muted the icon is a crossed-out speaker and the slider
+keeps the level unmuting restores. The shell sends each move through
+`Audio.setMasterVolume`, which unmutes, and each click of Mute through
+`Audio.setMasterMuted`, and follows `Audio.masterVolume` so changes through
+Settings and the keys reach the overlay. Pointer moves and clicks are coalesced
+while a request is in flight; an immediate read after sending reconciles the
+overlay with the service.
 
-The [audio service](../../services/audio.md#master-volume) owns master volume,
-applies it to all streams, and saves `system.audio.volume` after the changes settle.
+The [audio service](../../services/audio.md#master-volume) owns master volume and
+mute, applies them to all streams, and saves `system.audio.volume` and
+`system.audio.muted` after the changes settle.
 
 `Shell --smoke` opens the panel, paints the bar, opens the launcher with "s" typed in it,
 paints it, and exits. The test suite runs it: the bar's layout and the icon's hit testing are

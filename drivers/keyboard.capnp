@@ -87,9 +87,11 @@ enum Key {
   leftSuper      @72;
   rightSuper     @73;
 
-  # Master audio controls. The compositor acts on presses and repeats and keeps them from windows.
+  # Master audio controls. The compositor keeps them from windows, and acts on the volume keys'
+  # presses and repeats and the mute key's presses.
   volumeDown     @74;
   volumeUp       @75;
+  volumeMute     @122;
 
   # Function keys. F13 to F24 come from the USB and virtio keyboards that have them; PS/2 reports
   # F1 to F12.

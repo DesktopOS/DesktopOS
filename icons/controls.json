@@ -13,6 +13,7 @@
     "plug": { "source": "controls/plug.svg" },
     "launcher": { "source": "controls/launcher.svg" },
     "volume": { "source": "controls/volume.svg" },
+    "volume-muted": { "source": "controls/volume-muted.svg" },
     "power": { "source": "controls/power.svg" },
     "wireless": { "source": "controls/wireless.svg" },
     "wireless-off": { "source": "controls/wireless-off.svg" },

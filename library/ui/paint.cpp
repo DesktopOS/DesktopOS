@@ -225,6 +225,7 @@ Pictures::Pictures(const drawing::Icons &set)
       charging(set.find(icons::controls::kCharging)), check(set.find(icons::controls::kCheck)),
       launcher(set.find(icons::controls::kLauncher)), plug(set.find(icons::controls::kPlug)),
       power(set.find(icons::controls::kPower)), volume(set.find(icons::controls::kVolume)),
+      volumeMuted(set.find(icons::controls::kVolumeMuted)),
       wireless(set.find(icons::controls::kWireless)),
       wirelessOff(set.find(icons::controls::kWirelessOff)),
       wirelessJoining(set.find(icons::controls::kWirelessJoining)),
@@ -249,6 +250,9 @@ const drawing::Icon *Pictures::of(Icon glyph) const {
     break;
   case Icon::Volume:
     found = &volume;
+    break;
+  case Icon::VolumeMuted:
+    found = &volumeMuted;
     break;
   case Icon::Wireless:
     found = &wireless;

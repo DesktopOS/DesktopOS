@@ -86,8 +86,8 @@ enum class Input {
   // Sent to the panel only. Super+Space was pressed: open or close the launcher.
   kLauncher,
 
-  // Sent to the panel only. A brightness or volume key was pressed and applied; the level arrives
-  // through Compositor.brightness or Audio.masterVolume.
+  // Sent to the panel only. A brightness, volume or mute key was pressed and applied; the level or
+  // mute arrives through Compositor.brightness or Audio.masterVolume.
   kBrightnessKey,
   kVolumeKey,
 

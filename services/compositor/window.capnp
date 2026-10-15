@@ -87,9 +87,9 @@ enum InputKind {
   # See apps/shell/launcher.md.
   launcher @16;
 
-  # Sent to the panel only. A brightness or volume key was pressed, and the compositor has applied
-  # it; the new level arrives through Compositor.brightness or Audio.masterVolume, which the panel
-  # follows. For showing a notification that only the keys cause.
+  # Sent to the panel only. A brightness, volume or mute key was pressed, and the compositor has
+  # applied it; the new level or mute arrives through Compositor.brightness or Audio.masterVolume,
+  # which the panel follows. For showing a notification that only the keys cause.
   brightnessKey @17;
   volumeKey @18;
 

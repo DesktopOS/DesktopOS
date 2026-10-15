@@ -211,6 +211,8 @@ constexpr uint32_t kUsageCount = 256;
     return ::Key::MENU;
   case 0x67:
     return ::Key::KP_EQUAL;
+  case 0x7f:
+    return ::Key::VOLUME_MUTE;
   case 0x80:
     return ::Key::VOLUME_UP;
   case 0x81:

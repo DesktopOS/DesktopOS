@@ -1294,6 +1294,9 @@ void icons() {
   check(painted(ui::icon("volume", ui::Icon::Volume, "Volume", {owner.token(), [] {}}),
                 ui::Colors{}.text) > 0,
         "volume glyph uses the control tint");
+  check(painted(ui::icon("muted", ui::Icon::VolumeMuted, "Muted", {owner.token(), [] {}}),
+                ui::Colors{}.text) > 0,
+        "so does the muted volume glyph");
   check(painted(ui::icon("brightness", ui::Icon::Brightness, "Brightness", {owner.token(), [] {}}),
                 ui::Colors{}.text) > 0,
         "so does the brightness glyph");

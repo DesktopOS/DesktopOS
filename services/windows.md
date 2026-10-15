@@ -929,8 +929,8 @@ idempotent.
 While the focused window holds it, a Super key's press reaches the window, as do keys
 pressed while that Super is held, except **Super+Escape** (with or without Shift),
 which ends both captures inside the compositor. The window then cannot capture the
-keyboard again until a fresh left press in its content or a focus change. Brightness
-and volume keys stay with the compositor. Super+C/X/V arrive as keys, not as `copy`,
+keyboard again until a fresh left press in its content or a focus change. Brightness,
+volume and mute keys stay with the compositor. Super+C/X/V arrive as keys, not as `copy`,
 `cut` and `paste` requests. A key's repeats and release go where its press went, so a
 Super key pressed during capture is released to the window even after capture ends,
 and one pressed before capture began stays with the compositor.
@@ -1088,31 +1088,33 @@ the Compositor takes both:
 
 ### Volume keys
 
-The Compositor keeps `volumeUp` and `volumeDown` from windows and sends each press
-or repeat to `Audio.stepMasterVolume`. Releases do nothing. Like brightness keys,
-the press that lights an idle-blanked screen only wakes it. Volume and its saved
-setting belong to the [audio service](audio.md#master-volume); the shell slider
-follows the same service value. Volume keys work without a configured stream or
-an output device.
+The Compositor keeps `volumeUp`, `volumeDown` and `volumeMute` from windows. It
+sends each press or repeat of the volume keys to `Audio.stepMasterVolume`, which
+also unmutes, and each press of the mute key to `Audio.toggleMasterMuted`; the
+mute key's repeats and every release do nothing. Like brightness keys, the press
+that lights an idle-blanked screen only wakes it. Volume, mute and their saved
+settings belong to the [audio service](audio.md#master-volume); the shell slider
+and Mute check box follow the same service values. The keys work without a
+configured stream or an output device.
 
-The Compositor opens audio on the first volume key and sends steps one at a time
-in keyboard order, buffering up to 64 pending steps. Further input is dropped
-while that queue is full. A failed open or step is logged and discards pending
-steps; a later key tries opening audio again.
+The Compositor opens audio on the first of these keys and sends steps and toggles
+one at a time in keyboard order, buffering up to 64 pending. Further input is
+dropped while that queue is full. A failed open or call is logged and discards
+pending ones; a later key tries opening audio again.
 
-The PS/2 driver maps the standard extended codes `e0 2e` (down) and `e0 30` (up).
-The virtio driver maps evdev codes 114 and 115. USB keyboards can report keyboard
-page usages `0x81` and `0x80`; separate HID Consumer Control reports are not
-supported.
+The PS/2 driver maps the standard extended codes `e0 20` (mute), `e0 2e` (down)
+and `e0 30` (up). The virtio driver maps evdev codes 113, 114 and 115. USB
+keyboards can report keyboard page usages `0x7f`, `0x81` and `0x80`; separate HID
+Consumer Control reports are not supported.
 
 ### Panel events
 
 Three of the compositor's keys are the panel's to answer, so they reach the panel's input queue
 as events of their own rather than as keys: `launcher` for Super+Space, which opens or closes the
 [launcher](../apps/shell/launcher.md), and `brightnessKey` and `volumeKey` for each press or
-repeat of a brightness or volume key, after the compositor has applied it, so the panel can show a
-notification that only the keys cause. The level itself arrives through `Compositor.brightness` or
-`Audio.masterVolume`, which the panel already follows. Super+Space answers only its press, as
+repeat of a brightness or volume key and each press of the mute key, after the compositor has
+applied it, so the panel can show a notification that only the keys cause. The level and mute
+arrive through `Compositor.brightness` or `Audio.masterVolume`, which the panel already follows. Super+Space answers only its press, as
 Super+Enter does ([shortcuts.h](compositor/shortcuts.h), tested on the build machine). Without a
 panel they go nowhere; during [keyboard capture](#keyboard-capture) Super+Space reaches the
 captured window, as other shortcuts do.

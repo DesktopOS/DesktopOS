@@ -176,7 +176,7 @@ the CPU too. What is behind is not blurred; that would be a GPU-only effect, and
 unmeasured. Their colors are `colors.hud` in `system.appearance`
 ([style.md](../../library/ui/style.md#hud-surfaces)), which `ui::hudColors` turns into a palette.
 
-Super+Space and the brightness and volume keys reach the Shell as
+Super+Space and the brightness, volume and mute keys reach the Shell as
 [panel events](../../services/windows.md#panel-events), and floating a window is Super+F.
 
 ## Testing

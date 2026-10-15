@@ -67,6 +67,7 @@ public:
     model_.brightened = [this] { brightened(); };
     model_.volumeMenu = [this] { openSurface(Surface::Volume); };
     model_.volumeChanged = [this] { volumeChanged(); };
+    model_.mutedChanged = [this] { mutedChanged(); };
     model_.dismiss = [this] { closeSurface(); };
     model_.workspaceMenu = [this] { openSurface(Surface::Workspaces); };
     model_.showWorkspace = [this](uint32_t identifier) {
@@ -574,39 +575,67 @@ private:
       }
       generation = answered.results().getGeneration();
       if (!sendingVolume_) {
-        showVolume(answered.results().getPercent());
+        showVolume(answered.results().getPercent(), answered.results().getMuted());
       }
     }
   }
 
-  void showVolume(double percent) {
+  void showVolume(double percent, bool muted) {
     model_.volume.set(static_cast<float>(percent));
+    model_.muted.set(muted);
     model_.audio = true;
     invalidate();
   }
 
+  // Moving the slider unmutes, as the service does, so the check box clears at once and a mute
+  // still waiting to be sent is superseded.
   void volumeChanged() {
     if (!audioClient_) {
       return;
     }
     unsentVolume_ = model_.volume.get();
+    unsentMuted_.reset();
+    model_.muted.set(false);
+    sendVolume();
+  }
+
+  void mutedChanged() {
+    if (!audioClient_) {
+      return;
+    }
+    unsentMuted_ = model_.muted.get();
+    sendVolume();
+  }
+
+  void sendVolume() {
+    invalidate();
     if (!sendingVolume_) {
       sendingVolume_ = true;
-      executor_.spawn(sendVolume());
+      executor_.spawn(sendVolumeChanges());
     }
   }
 
-  // Coalesce pointer moves while a call is in flight, then reconcile with the service's value.
-  base::Task sendVolume() {
+  // Coalesce pointer moves and mute clicks while a call is in flight, then reconcile with the
+  // service's values. A pending volume goes first: a mute still pending was chosen after it.
+  base::Task sendVolumeChanges() {
     Work held(*this);
-    while (running_ && unsentVolume_) {
-      auto request = audioClient_->setMasterVolumeRequest();
-      request.setPercent(*unsentVolume_);
-      unsentVolume_.reset();
-      auto answered = co_await request.send();
-      if (!answered.ok()) {
-        base::logError("Setting the volume failed with %ld.", static_cast<long>(answered.status()));
+    while (running_ && (unsentVolume_ || unsentMuted_)) {
+      SystemCallError status;
+      if (unsentVolume_) {
+        auto request = audioClient_->setMasterVolumeRequest();
+        request.setPercent(*unsentVolume_);
         unsentVolume_.reset();
+        status = (co_await request.send()).status();
+      } else {
+        auto request = audioClient_->setMasterMutedRequest();
+        request.setMuted(*unsentMuted_);
+        unsentMuted_.reset();
+        status = (co_await request.send()).status();
+      }
+      if (status != SystemCallError::kSuccess) {
+        base::logError("Setting the volume failed with %ld.", static_cast<long>(status));
+        unsentVolume_.reset();
+        unsentMuted_.reset();
         break;
       }
     }
@@ -615,7 +644,7 @@ private:
       // since=0 reads immediately even when the long-poll watch is parked on this connection.
       auto answered = co_await audioClient_->masterVolumeRequest().send();
       if (running_ && !sendingVolume_ && answered.ok()) {
-        showVolume(answered.results().getPercent());
+        showVolume(answered.results().getPercent(), answered.results().getMuted());
       }
     }
   }
@@ -1079,15 +1108,21 @@ private:
     noticing_ = false;
   }
 
+  // Muted output shows an empty meter and says so in place of the percentage.
   ui::Popup noticePopup(Notice kind) {
     auto brightness = kind == Notice::kBrightness;
-    auto percent = brightness ? model_.brightness.get() : model_.volume.get();
-    auto text = std::to_string(std::lround(percent)) + "%";
+    auto muted = !brightness && model_.muted.get();
+    auto percent = brightness ? model_.brightness.get() : muted ? 0.0f : model_.volume.get();
+    auto text = muted ? std::string("Muted") : std::to_string(std::lround(percent)) + "%";
     auto shown = ui::label("percent", text);
-    shown.width = model_.measure ? std::ceil(model_.measure("100%")) : 32.0f;
+    shown.width = model_.measure
+                      ? std::ceil(std::max(model_.measure("100%"), model_.measure("Muted")))
+                      : 40.0f;
+    auto glyph = brightness ? ui::Icon::Brightness
+                 : muted    ? ui::Icon::VolumeMuted
+                            : ui::Icon::Volume;
     auto content = ui::row("notice",
-                           {ui::icon("glyph", brightness ? ui::Icon::Brightness : ui::Icon::Volume,
-                                     brightness ? "Brightness" : "Volume"),
+                           {ui::icon("glyph", glyph, brightness ? "Brightness" : "Volume"),
                             notice::meter("meter", percent), std::move(shown)},
                            {.gap = 10});
     auto popup = ui::hud("notice", std::move(content), kNoticeWidth, 22 + 2 * Model::kPadding,
@@ -1462,11 +1497,16 @@ private:
     ui::Element content;
     switch (kind) {
     case Surface::Brightness:
-    case Surface::Volume:
       width = Model::kLevelWidth;
       height = Model::kLevelHeight;
-      title = kind == Surface::Volume ? "Volume" : "Brightness";
-      content = kind == Surface::Volume ? model_.volumeView() : model_.brightnessView();
+      title = "Brightness";
+      content = model_.brightnessView();
+      break;
+    case Surface::Volume:
+      width = model_.volumeWidth();
+      height = Model::kVolumeHeight;
+      title = "Volume";
+      content = model_.volumeView();
       break;
     case Surface::Workspaces:
       width = Model::kWorkspacesWidth;
@@ -1634,6 +1674,7 @@ private:
   std::unique_ptr<base::rpc::Client> audioTransport_;
   std::unique_ptr<rpc::Audio::Client> audioClient_;
   std::optional<double> unsentVolume_;
+  std::optional<bool> unsentMuted_;
   bool sendingVolume_ = false;
 
   std::unique_ptr<base::rpc::Client> wirelessTransport_;

@@ -205,6 +205,8 @@ struct BufferedEvent {
     return ::Key::INSERT;
   case 111:
     return ::Key::DELETE;
+  case 113:
+    return ::Key::VOLUME_MUTE;
   case 114:
     return ::Key::VOLUME_DOWN;
   case 115:
