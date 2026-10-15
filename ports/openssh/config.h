@@ -16,14 +16,15 @@
 #define _PATH_PRIVSEP_CHROOT_DIR "/Desktop/Data/ssh/empty"
 #define SSH_PRIVSEP_USER "user"
 
-// ssh is started on pipes, by posix_spawn in scp and sftp (tools/openssh-port.py), since there is
-// no socketpair.
+// ssh is started on pipes, by posix_spawn in scp and sftp (tools/openssh-port.py). A socketpair
+// would gain nothing: a spawned child's standard streams are relayed by a thread in this process
+// whatever descriptor they come from (library/base-cpp/spawn.cpp).
 #define USE_PIPES 1
 
 // Left out: login records (utmp, wtmp, lastlog and btmp), PKCS#11 and FIDO security keys (which
-// load providers with dlopen and reach USB devices through middleware the system lacks), and the
-// facilities descriptor passing, Unix-domain sockets, socketpair, fork and file locks would back:
-// the agent, connection multiplexing and ssh -f. Their callers report the failure at run time.
+// load providers with dlopen and reach USB devices through middleware the system lacks), and what
+// fork, file locks and passing standard streams would back: ssh-agent's start in the background,
+// connection multiplexing and ssh -f. Their callers report the failure at run time.
 
 // Platform behavior configure detected.
 #define BROKEN_CLOSEFROM 1

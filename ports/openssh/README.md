@@ -33,17 +33,20 @@ account (`user@host` or `-l`).
 ## What does not
 
 The system has no `fork`, file locks, asynchronous signals or pseudo-terminals, so everything
-built on them is missing or fails when used, and the port does not yet use the system's
-[local sockets](../../services/local-sockets.md):
+built on them is missing or fails when used. It has [local sockets](../../services/local-sockets.md),
+so `ssh` can reach an agent named by `SSH_AUTH_SOCK` and forward Unix-domain sockets named
+under `/tmp`; neither has been tried.
 
 - **No server.** `sshd`, `sftp-server` and `ssh-keysign` are not built; they need
   pseudo-terminals and privilege separation.
 - **No agent.** `ssh-agent` and `ssh-add` are not built, and agent forwarding has nothing to
-  forward, so a key's passphrase is asked for at each connection.
+  forward, so a key's passphrase is asked for at each connection. The agent would need its
+  start in the background, which forks, replaced.
 - **Anything that forks**: `ProxyCommand` and `ProxyJump`, `LocalCommand`, `ssh -f`, and the
   askpass helper.
-- **No connection sharing** (`ControlMaster`): it needs local sockets, which exist, but has not
-  been tried with them.
+- **No connection sharing** (`ControlMaster`): a client sharing a connection passes its
+  standard input, output and error to the master with `SCM_RIGHTS`, and the C library passes
+  only local sockets and handle descriptors. `ControlPersist` forks as well.
 - **No security keys or PKCS#11** (`-sk` key types, smart cards): both load providers with
   `dlopen` and reach devices through middleware the system lacks.
 - **No SSHFP records** (`VerifyHostKeyDNS`): the network service's
