@@ -100,6 +100,7 @@
 #define HAVE_STDINT_H 1
 #define HAVE_STDIO_H 1
 #define HAVE_STRINGS_H 1
+#define HAVE_SYS_EPOLL_H 1
 #define HAVE_SYS_FILE_H 1
 #define HAVE_SYS_IOCTL_H 1
 #define HAVE_SYS_MMAN_H 1
@@ -113,6 +114,7 @@
 #define HAVE_SYS_TIME_H 1
 #define HAVE_SYS_TYPES_H 1
 #define HAVE_SYS_UIO_H 1
+#define HAVE_SYS_UN_H 1
 #define HAVE_SYS_UTSNAME_H 1
 #define HAVE_SYS_WAIT_H 1
 #define HAVE_TERMIOS_H 1
@@ -171,11 +173,15 @@
 // is vmarMap of the file's pageset. See the VmMap sysdep.
 #define HAVE_MMAP 1
 
-// Readiness, both forms. poll() asks each file in the descriptor table whether it is ready;
+// Readiness, all three forms. poll() asks each file in the descriptor table whether it is ready;
 // select() is the Pselect sysdep, which converts the bitmaps and calls the same loop. These differ
-// from the header macros above: without HAVE_POLL, selectmodule.c omits select.poll.
+// from the header macros above: without HAVE_POLL, selectmodule.c omits select.poll. select.epoll
+// is a watch set (services/files.md#watch-sets), and selectors.DefaultSelector picks it, as on
+// Linux.
 #define HAVE_POLL 1
 #define HAVE_SELECT 1
+#define HAVE_EPOLL 1
+#define HAVE_EPOLL_CREATE1 1
 
 // Two descriptors over a buffer in this process, waited on with the descriptor table's lock
 // released; see services/files.md. pipe2() accepts and ignores O_CLOEXEC, since nothing execs, and
@@ -190,8 +196,9 @@
 /* ---- Sockets ----------------------------------------------------------------------------- */
 // TCP and UDP over IPv4 and IPv6 through the network service; see services/network.md#sockets.
 // Names resolve through the service's resolver with getaddrinfo and getnameinfo, and gethostbyname
-// is built on the same lookup. There are no Unix-domain sockets or socketpair (socket.py supplies
-// its loopback fallback), no /etc/protocols or /etc/services, and gethostbyaddr is mlibc's stub.
+// is built on the same lookup. AF_UNIX sockets and socketpair are channels the C library makes
+// (services/local-sockets.md), so socket.socketpair, which asyncio wakes its loop with, needs no
+// network service. There is no /etc/protocols or /etc/services, and gethostbyaddr is mlibc's stub.
 
 #define HAVE_SYS_SOCKET_H 1
 #define HAVE_NETDB_H 1
@@ -202,6 +209,7 @@
 #define HAVE_ADDRINFO 1
 #define HAVE_SOCKADDR_STORAGE 1
 #define HAVE_SOCKET 1
+#define HAVE_SOCKETPAIR 1
 #define HAVE_ACCEPT 1
 #define HAVE_ACCEPT4 1
 #define HAVE_BIND 1

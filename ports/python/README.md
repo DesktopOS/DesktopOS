@@ -89,8 +89,10 @@ the child exits; cancellation of those waits is a remaining lifetime limitation.
 
 `threading` uses native threads and futexes. File operations serialize access to the
 shared descriptor table/executor; local pipe waits release that lock. `select` and `poll`
-wait on descriptor readiness events; see
-[readiness](../../services/files.md#readiness-and-poll). `waitpid` supports specific children launched by this
+wait on descriptor readiness events, and `select.epoll` is a
+[watch set](../../services/files.md#watch-sets), which `selectors.DefaultSelector`
+chooses; see [readiness](../../services/files.md#readiness-and-poll). `asyncio` runs on
+that selector and wakes its loop through `socket.socketpair`. `waitpid` supports specific children launched by this
 process, collecting each once; group and any-child waits are unsupported.
 
 ## Limits
@@ -98,9 +100,9 @@ process, collecting each once; group and any-child waits are unsupported.
 | Facility | Limitation |
 |---|---|
 | `fork`, `exec`, `system`, `popen` | No corresponding process model/sysdeps; use supported `subprocess` operations |
-| `multiprocessing`, `concurrent` | Excluded from the archive; the latter includes `ThreadPoolExecutor` |
+| `multiprocessing`, `ProcessPoolExecutor` | Excluded from the archive; `concurrent.futures` keeps `ThreadPoolExecutor` |
 | `preexec_fn`, sessions, process groups, user/group changes and child umask | Rejected by the subprocess adapter |
-| Sockets | TCP and UDP over IPv4 and IPv6 only, as [the C library](../../services/network.md#sockets) provides; no Unix-domain sockets, which [the C library has](../../services/local-sockets.md) but `pyconfig.h` does not enable (`socket.socketpair` uses its loopback fallback), `getservbyname`, `getprotobyname` or `gethostbyaddr` |
+| Sockets | TCP and UDP over IPv4 and IPv6, as [the C library](../../services/network.md#sockets) provides, and `AF_UNIX` with [its limits](../../services/local-sockets.md#limitations): names only under `/tmp`, no named datagram sockets or abstract names, and `send_fds` passing only local sockets. No `getservbyname`, `getprotobyname` or `gethostbyaddr` |
 | `ctypes` | libffi is not built; the loading it would sit on works -- see Extension modules above |
 | Signals and alarms | No asynchronous delivery; timer/signal compatibility calls do not provide it |
 | Hard-link and FIFO creation | No creation API; `os.symlink` works where [the file system has links](../../services/files.md#symbolic-links) |
@@ -109,8 +111,8 @@ process, collecting each once; group and any-child waits are unsupported.
 | Interrupting `time.sleep` | The futex-based sleep does not return `EINTR` |
 | `os.times`, `time.process_time` | libc usage sysdeps return zeroed usage despite kernel CPU accounting |
 
-`HOME` and `TMPDIR` default to `/Home`. File creation works there; POSIX ownership,
-permissions and open-file deletion semantics remain incomplete.
+Production sets `HOME` to `/Home` and `TMPDIR` to `/tmp`. Files carry no owner or
+permissions.
 
 ## Validation
 
@@ -120,7 +122,7 @@ tools/run.py test aarch64 --headless
 
 `usePython` in `apps/testsuite/testsuite.cpp` launches Python and checks execution,
 imports of all three kinds -- frozen, built in and opened off the volume -- exceptions,
-threads, file I/O, subprocess behavior, `zlib`, OpenSSL's `hashlib` and `ssl`, and, with a
+threads, file I/O, subprocess behavior, local sockets, epoll and `asyncio`, `zlib`, OpenSSL's `hashlib` and `ssl`, and, with a
 network attached, a socket to the host's echo server and `urllib` fetches over HTTP and HTTPS
 from the fixtures `tools/run.py` serves, verified against the system trust store. Report failures with `logError` so they are
 visible at the default logging threshold.

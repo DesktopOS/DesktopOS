@@ -11,12 +11,12 @@ webbrowser
 
 # Process creation is the Loader's, and nothing here forks -- services/loader/loader.capnp.
 # subprocess is in, because ports/python/_posixsubprocess.cpp supplies the one function it starts
-# a child with. The other two are not: multiprocessing needs a child that is a copy of its parent,
-# which is the thing that cannot happen here, and concurrent.futures.ProcessPoolExecutor is built
-# on it.
+# a child with. multiprocessing is not: it needs a child that is a copy of its parent, which is the
+# thing that cannot happen here. concurrent.futures stays for ThreadPoolExecutor and asyncio, less
+# ProcessPoolExecutor, which is built on multiprocessing.
 
 multiprocessing
-concurrent
+concurrent/futures/process.py
 
 # _ctypes needs libffi, which is not built. Loading shared objects at run time works; see
 # library/loader.md.

@@ -8066,6 +8066,55 @@ static int usePython() {
          "0 from-a-child\n1\nTrue True\nthrough-a-pipe\nTrue 300000\nchecked\nOSError\n"
          "refused\n");
 
+  // Local sockets and epoll, which ports/python/pyconfig.h enables: socketpair is the C library's
+  // rather than socket.py's loopback fallback, a named socket meets its peer in /tmp, a socket
+  // passes through another, and select.epoll is what selectors picks. asyncio runs on both, and
+  // ThreadPoolExecutor is its default executor. See services/local-sockets.md.
+  expect({"python", "-c",
+          "import asyncio, os, select, selectors, socket\n"
+          "a, b = socket.socketpair()\n"
+          "print(a.family == socket.AF_UNIX)\n"
+          "a.sendall(b'paired')\n"
+          "print(b.recv(16).decode())\n"
+          "path = '/tmp/python-socket'\n"
+          "server = socket.socket(socket.AF_UNIX)\n"
+          "server.bind(path)\n"
+          "server.listen()\n"
+          "c = socket.socket(socket.AF_UNIX)\n"
+          "c.connect(path)\n"
+          "s, _ = server.accept()\n"
+          "c.sendall(b'named')\n"
+          "print(s.recv(16).decode())\n"
+          "os.unlink(path)\n"
+          "x, y = socket.socketpair()\n"
+          "socket.send_fds(a, [b'f'], [x.fileno()])\n"
+          "message, fds, _, _ = socket.recv_fds(b, 1, 1)\n"
+          "socket.socket(fileno=fds[0]).sendall(b'passed')\n"
+          "print(message.decode(), y.recv(16).decode())\n"
+          "print(type(selectors.DefaultSelector()).__name__)\n"
+          "e = select.epoll()\n"
+          "e.register(y.fileno(), select.EPOLLIN)\n"
+          "print(e.poll(0))\n"
+          "x.sendall(b'z')\n"
+          "print(e.poll(1) == [(y.fileno(), select.EPOLLIN)])\n"
+          "async def echo(reader, writer):\n"
+          "    writer.write(await reader.read(16))\n"
+          "    await writer.drain()\n"
+          "    writer.close()\n"
+          "async def main():\n"
+          "    server = await asyncio.start_unix_server(echo, '/tmp/python-asyncio')\n"
+          "    reader, writer = await asyncio.open_unix_connection('/tmp/python-asyncio')\n"
+          "    writer.write(b'async')\n"
+          "    await writer.drain()\n"
+          "    got = await reader.read(16)\n"
+          "    writer.close()\n"
+          "    server.close()\n"
+          "    await server.wait_closed()\n"
+          "    n = await asyncio.get_running_loop().run_in_executor(None, lambda: 6 * 7)\n"
+          "    return got.decode(), n\n"
+          "print(*asyncio.run(asyncio.wait_for(main(), 30)))\n"},
+         0, "True\npaired\nnamed\nf passed\nEpollSelector\n[]\nTrue\nasync 42\n");
+
   // The modules over system libraries: zlib and gzip, hashlib's OpenSSL constructors (whose type is
   // _hashlib's HASH rather than a HACL* fallback's), and ssl's library.
   expect({"python", "-c",
