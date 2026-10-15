@@ -8,11 +8,17 @@
     "volume": {
       "type": "number",
       "title": "Volume",
-      "description": "Master output volume, from 0 (mute) to 100 (full volume). Applies to all application streams.",
+      "description": "Master output volume, from 0 (silent) to 100 (full volume). Applies to all application streams.",
       "minimum": 0,
       "maximum": 100,
       "default": 25,
       "x-ui-unit": "%"
+    },
+    "muted": {
+      "type": "boolean",
+      "title": "Mute",
+      "description": "Silences all application streams and keeps the volume for when sound is turned back on.",
+      "default": false
     }
   }
 }

@@ -228,7 +228,19 @@ base::Task exercise(base::Executor &executor, int &failures) {
   auto tests = [&]() -> base::Async<bool> {
     if (!co_await exerciseOutput(executor, failures))
       co_return false;
-    // Master controls are independent of stream configuration and device availability.
+    // Master controls are independent of stream configuration and device availability. The
+    // volume image keeps the mute from earlier runs, so start unmuted and restore it at the end.
+    auto setMuted = [&](bool muted) {
+      auto request = audio.setMasterMutedRequest();
+      request.setMuted(muted);
+      return request.send();
+    };
+    auto previous = co_await audio.masterVolumeRequest().send();
+    if (!previous.ok() || !(co_await setMuted(false)).ok()) {
+      check(false, "master volume did not read");
+      co_return false;
+    }
+    auto originalMuted = previous.results().getMuted();
     auto initial = co_await audio.masterVolumeRequest().send();
     if (!initial.ok()) {
       check(false, "master volume did not read");
@@ -315,8 +327,9 @@ base::Task exercise(base::Executor &executor, int &failures) {
       check(false, "audio setting did not open");
     }
     check((co_await setMaster(-1)).ok(), "negative master volume did not clamp");
-    auto muted = co_await audio.masterVolumeRequest().send();
-    check(muted.ok() && muted.results().getPercent() == 0, "master mute did not clamp to zero");
+    auto lowest = co_await audio.masterVolumeRequest().send();
+    check(lowest.ok() && lowest.results().getPercent() == 0,
+          "negative master volume did not clamp to zero");
     check((co_await setMaster(101)).ok(), "high master volume did not clamp");
     auto full = co_await audio.masterVolumeRequest().send();
     check(full.ok() && full.results().getPercent() == 100, "master volume did not clamp to unity");
@@ -362,7 +375,64 @@ base::Task exercise(base::Executor &executor, int &failures) {
     check(stepped.ok() && stepped.results().getPercent() == 40,
           "rapid master steps lost changes or changed order");
     check((co_await stepWatch).ok(), "master step did not wake a volume follower");
-    check((co_await setMaster(original)).ok(), "original master volume did not restore");
+
+    // Muting keeps the level, and changing the level unmutes.
+    auto read = [&]() { return audio.masterVolumeRequest().send(); };
+    auto toggle = [&]() { return audio.toggleMasterMutedRequest().send(); };
+    auto audible = co_await read();
+    auto muteWatchRequest = audio.masterVolumeRequest();
+    muteWatchRequest.setSince(audible.results().getGeneration());
+    auto muteWatch = muteWatchRequest.send();
+    check((co_await setMuted(true)).ok(), "master mute failed");
+    auto muted = co_await muteWatch;
+    check(muted.ok() && muted.results().getMuted() && muted.results().getPercent() == 40 &&
+              muted.results().getGeneration() != audible.results().getGeneration(),
+          "master mute did not keep the level, advance the generation, and wake a follower");
+    check((co_await setMuted(true)).ok(), "repeated master mute failed");
+    auto again = co_await read();
+    check(again.ok() && again.results().getGeneration() == muted.results().getGeneration(),
+          "repeated master mute advanced its generation");
+    check((co_await toggle()).ok(), "master mute toggle failed");
+    auto toggled = co_await read();
+    check(toggled.ok() && !toggled.results().getMuted() && toggled.results().getPercent() == 40,
+          "master mute toggle did not unmute at the kept level");
+    auto firstToggle = toggle();
+    auto secondToggle = toggle();
+    auto thirdToggle = toggle();
+    check((co_await firstToggle).ok() && (co_await secondToggle).ok() &&
+              (co_await thirdToggle).ok(),
+          "rapid master mute toggles failed");
+    auto rapid = co_await read();
+    check(rapid.ok() && rapid.results().getMuted(), "rapid master mute toggles were lost");
+    check((co_await stepMaster(true)).ok(), "muted master step failed");
+    auto unmuted = co_await read();
+    check(unmuted.ok() && !unmuted.results().getMuted() && unmuted.results().getPercent() == 50,
+          "a master step did not unmute and step from the kept level");
+    check((co_await setMaster(100)).ok() && (co_await setMuted(true)).ok(),
+          "master limit mute setup failed");
+    check((co_await stepMaster(true)).ok(), "muted master step at the limit failed");
+    auto limit = co_await read();
+    check(limit.ok() && !limit.results().getMuted() && limit.results().getPercent() == 100,
+          "a master step at the limit did not unmute");
+    check((co_await setMuted(true)).ok() && (co_await setMaster(100)).ok(),
+          "muted master set failed");
+    auto set = co_await read();
+    check(set.ok() && !set.results().getMuted(), "setting the master volume did not unmute");
+    if (store) {
+      check((co_await setMuted(true)).ok(), "master mute before saving failed");
+      (void)co_await pause(1200000);
+      check(store->reload(error) && store->get("muted")->asBoolean(),
+            "master mute did not persist after the delay");
+      check(store->set("muted", settings::Value(false), error) && store->save(error),
+            "external mute setting failed");
+      (void)co_await pause(400000);
+      auto external = co_await read();
+      check(external.ok() && !external.results().getMuted(),
+            "audio did not follow the mute setting");
+    }
+
+    check((co_await setMaster(original)).ok() && (co_await setMuted(originalMuted)).ok(),
+          "original master volume did not restore");
     (void)co_await pause(1200000);
 
     auto configure = [&](uint32_t rate, uint32_t channels) {

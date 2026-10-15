@@ -33,7 +33,7 @@ a 100 ms timer. A detected headphone mutes the speaker and enables the headphone
 pin; unplugging reverses that routing. ALC215 headphone activation includes the
 amplifier's low-power transition and settling waits, so switching can take longer
 than the polling interval. The hardware route remains independent of the master
-volume setting. Microphone recording, headset buttons, mute LEDs, HDMI audio,
+volume and mute settings. Microphone recording, headset buttons, mute LEDs, HDMI audio,
 and in-place recovery after failure are not implemented. Suspend and resume are in
 [the drivers' table](README.md#suspend-and-resume).
 

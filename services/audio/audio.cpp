@@ -72,9 +72,13 @@ public:
   base::Task pump();
   size_t streamCount() const;
   void setVolume(double percent);
-  void keepVolume(double percent);
+  void setMuted(bool muted);
+  // Sets and unmutes, saving what changed, as the RPC controls do.
+  void adjustVolume(double percent);
+  void keep(const char *key, settings::Value value);
   base::Task saveVolume();
   double volume = 100;
+  bool muted = false;
   uint32_t volumeGeneration = 1;
 
   base::Executor &executor;
@@ -85,6 +89,7 @@ public:
   bool pumping = false;
 
 private:
+  void advance();
   struct Caller {
     std::unique_ptr<Stream> stream;
     std::unique_ptr<rpc::Audio::Server> server;
@@ -309,6 +314,7 @@ public:
       context.fail(SystemCallError::kCanceled);
     } else {
       context.results().setPercent(audio.volume);
+      context.results().setMuted(audio.muted);
       context.results().setGeneration(audio.volumeGeneration);
       context.reply();
     }
@@ -318,11 +324,7 @@ public:
     if (!std::isfinite(percent)) {
       context.fail(SystemCallError::kInvalid);
     } else {
-      percent = std::clamp(percent, 0.0, 100.0);
-      if (percent != audio.volume) {
-        audio.setVolume(percent);
-        audio.keepVolume(percent);
-      }
+      audio.adjustVolume(std::clamp(percent, 0.0, 100.0));
       context.reply();
     }
     co_return;
@@ -333,11 +335,22 @@ public:
     auto steps = audio.volume / kStep;
     auto next =
         context.params().getUp() ? std::floor(steps + kSlack) + 1 : std::ceil(steps - kSlack) - 1;
-    auto percent = std::clamp(next * kStep, 0.0, 100.0);
-    if (percent != audio.volume) {
-      audio.setVolume(percent);
-      audio.keepVolume(percent);
+    audio.adjustVolume(std::clamp(next * kStep, 0.0, 100.0));
+    context.reply();
+    co_return;
+  }
+  base::rpc::Handled setMasterMuted(SetMasterMutedContext context) override {
+    auto muted = context.params().getMuted();
+    if (muted != audio.muted) {
+      audio.setMuted(muted);
+      audio.keep("muted", settings::Value(muted));
     }
+    context.reply();
+    co_return;
+  }
+  base::rpc::Handled toggleMasterMuted(ToggleMasterMutedContext context) override {
+    audio.setMuted(!audio.muted);
+    audio.keep("muted", settings::Value(audio.muted));
     context.reply();
     co_return;
   }
@@ -398,9 +411,16 @@ Audio::Audio(base::Executor &executor, base::Channel registry)
     auto apply = [this](const settings::Value *value) {
       setVolume(value && value->isNumber() ? value->asNumber() : 100.0);
     };
+    auto applyMuted = [this](const settings::Value *value) {
+      setMuted(value && value->isBoolean() && value->asBoolean());
+    };
     apply(settings_->get("volume"));
+    applyMuted(settings_->get("muted"));
     settings_->subscribe("volume", [apply](std::string_view, const settings::Value *,
                                            const settings::Value *after) { apply(after); });
+    settings_->subscribe("muted",
+                         [applyMuted](std::string_view, const settings::Value *,
+                                      const settings::Value *after) { applyMuted(after); });
     settingsWatcher_ = std::make_unique<settings::Watcher>(
         executor, *settings_, settings::Roots{}, "system.audio",
         [](const settings::Diagnostic &error) {
@@ -413,6 +433,26 @@ void Audio::setVolume(double percent) {
     return;
   }
   volume = percent;
+  advance();
+}
+void Audio::setMuted(bool now) {
+  if (muted == now) {
+    return;
+  }
+  muted = now;
+  advance();
+}
+void Audio::adjustVolume(double percent) {
+  if (percent != volume) {
+    setVolume(percent);
+    keep("volume", settings::Value(percent));
+  }
+  if (muted) {
+    setMuted(false);
+    keep("muted", settings::Value(false));
+  }
+}
+void Audio::advance() {
   // Keep zero reserved for an immediate read, including after generation wraparound.
   if (!++volumeGeneration) {
     ++volumeGeneration;
@@ -421,12 +461,12 @@ void Audio::setVolume(double percent) {
     caller->stream->volumeChanged.notify();
   }
 }
-void Audio::keepVolume(double percent) {
+void Audio::keep(const char *key, settings::Value value) {
   if (!settings_) {
     return;
   }
   settings::Diagnostic error;
-  if (!settings_->set("volume", settings::Value(percent), error)) {
+  if (!settings_->set(key, std::move(value), error)) {
     base::logWarning("The volume could not be changed in settings: %s.", error.format().c_str());
     return;
   }
@@ -612,7 +652,7 @@ base::Task Audio::pump() {
       sources[count++] = stream.source.get();
     }
     render(std::span(sources).first(count), {pcm_ + offset, size_t{frames} * 4},
-           static_cast<uint32_t>(std::lround(volume * 65536.0 / 100.0)));
+           muted ? 0 : static_cast<uint32_t>(std::lround(volume * 65536.0 / 100.0)));
     std::atomic_thread_fence(std::memory_order_release);
     auto submit = output_->submitRequest();
     submit.setBuffer(lease.getBuffer());

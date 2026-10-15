@@ -21,17 +21,23 @@ interface Audio {
   drain @5 () -> ();
   # Cancels unread input and drains, revokes the input pool. Already mixed output may still play.
   stop @6 () -> ();
-  # Master output volume, a linear percentage from 0 (mute) to 100 (unity), independent of streams
-  # and available without a device or configured stream. Generations start at 1; 0 reads now.
-  # A matching generation waits for a change. One outstanding wait per connection; a second
+  # Master output volume, a linear percentage from 0 to 100 (unity), and whether output is muted,
+  # independent of streams and available without a device or configured stream. Muting silences
+  # output and keeps the percentage. Generations start at 1, count changes to either, and 0 reads
+  # now. A matching generation waits for a change. One outstanding wait per connection; a second
   # returns kNotReady. Disconnection cancels the wait.
-  masterVolume @7 (since :UInt32) -> (percent :Float64, generation :UInt32);
-  # Applies before final S16 saturation to samples mixed after this call. Already submitted output
-  # is unchanged. Saves system.audio.volume one second after the last change. Finite values are
-  # clamped to 0..100; NaN and infinity return kInvalid.
+  masterVolume @7 (since :UInt32) -> (percent :Float64, muted :Bool, generation :UInt32);
+  # Applies before final S16 saturation to samples mixed after this call, and unmutes. Already
+  # submitted output is unchanged. Saves system.audio one second after the last change. Finite
+  # values are clamped to 0..100; NaN and infinity return kInvalid.
   setMasterVolume @8 (percent :Float64) -> ();
   # Moves the current master percentage to the next multiple of 10 above or below it, within
-  # 0..100. Applied atomically in service request order, with the same persistence and playback
-  # semantics as setMasterVolume. Requires neither a configured stream nor an output device.
+  # 0..100, and unmutes. Applied atomically in service request order, with the same persistence and
+  # playback semantics as setMasterVolume. Requires neither a configured stream nor an output device.
   stepMasterVolume @9 (up :Bool) -> ();
+  # Mutes or unmutes master output, with the same persistence and playback semantics as
+  # setMasterVolume.
+  setMasterMuted @10 (muted :Bool) -> ();
+  # Inverts the master mute atomically in service request order, as stepMasterVolume steps.
+  toggleMasterMuted @11 () -> ();
 }

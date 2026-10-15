@@ -101,32 +101,43 @@ is no limiter, channel routing, recording, or output selection API.
 ## Master volume
 
 `masterVolume(since)` reports the service-owned linear percentage, from zero
-(mute) through 100 (unity), and its generation. Generations start at one; zero
-reads immediately. A matching generation waits for a change, with one outstanding
+(silent) through 100 (unity), whether output is muted, and their generation.
+Generations start at one and advance when either value changes; zero reads
+immediately. A matching generation waits for a change, with one outstanding
 wait per connection; a second wait returns `kNotReady`. Immediate reads can run
 alongside a wait. Disconnecting cancels the wait. These controls need neither a
 configured stream nor an output device and are shared by all connections.
 
 `setMasterVolume(percent)` applies to samples mixed after the call, including
 queued input, and leaves already submitted device output unchanged. Finite values
-are clamped to 0–100; NaN and infinity return `kInvalid`. Muting still consumes
-input. Per-stream `volume(gain)` remains independent of master volume.
+are clamped to 0–100; NaN and infinity return `kInvalid`. Per-stream
+`volume(gain)` remains independent of master volume.
 
-The service reads and follows `system.audio.volume`, declared by its
-[settings schema](audio/volume.json), with a default of 25. A changed RPC value
-updates the setting in memory and rearms a one-second timer; the service writes
-the user file after that delay without another change. Settings load and save
-failures are logged; playback and RPC controls remain available with the current
-volume (100 when settings cannot be opened). Changes written through Settings
-also update the service and its waiting clients.
+Mute is separate from the percentage: muted output mixes at zero gain and keeps
+the percentage, so unmuting restores the level that was playing. Muted and
+silent output still consume input. `setMasterMuted(muted)` mutes or unmutes;
+`toggleMasterMuted()` inverts the current state. Setting or stepping the volume
+through RPC unmutes, even when the percentage does not change. Mute changes have
+the same playback, generation, and persistence behavior as volume changes.
+
+The service reads and follows `system.audio.volume` and `system.audio.muted`,
+declared by its [settings schema](audio/volume.json), with defaults of 25 and
+unmuted. A changed RPC value updates the setting in memory and rearms a
+one-second timer; the service writes the user file after that delay without
+another change. Settings load and save failures are logged; playback and RPC
+controls remain available with the current values (100 and unmuted when settings
+cannot be opened). Changes written through Settings also update the service and
+its waiting clients; there the two settings are independent, so writing the
+volume leaves the mute alone.
 
 `stepMasterVolume(up)` moves the current percentage to the next multiple of 10
 above or below it, bounded to 0–100. Values within rounding slack of a multiple
-count as on it. The service applies each step without yielding, in request order,
-so callers need no read before stepping and concurrent controls use the current
-value. A step has the same playback, generation, and persistence behavior as
-`setMasterVolume`; a step at the limit leaves the generation and save timer alone.
-The Compositor uses this call for [keyboard volume controls](windows.md#volume-keys).
+count as on it. The service applies each step and toggle without yielding, in
+request order, so callers need no read before stepping and concurrent controls use
+the current value. A step has the same playback, generation, and persistence
+behavior as `setMasterVolume`; an unmuted step at the limit leaves the generation
+and save timer alone. The Compositor uses these calls for
+[keyboard volume controls](windows.md#volume-keys).
 
 ## Drain, cancellation, and errors
 
@@ -182,7 +193,7 @@ design and allocation are excluded. Build with optimization when measuring, and
 do not infer device or target-architecture timing from this host check.
 `tools/run.py test aarch64 --headless --audio none` exercises the service with a
 silent device: shared pools, concurrent formats, backpressure, lease rejection,
-stream and master volume, delayed persistence, settings updates, drain,
+stream and master volume, mute, delayed persistence, settings updates, drain,
 cancellation, and reconfiguration. The same command with `x86_64` exercises the
 PCI transport; adding `--audio-device hda` exercises the HDA driver. An explicit
 `--audio` run requires an output device to bind successfully. The same suite
