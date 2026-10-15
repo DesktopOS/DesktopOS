@@ -174,8 +174,10 @@ void draw(const desktop::stats::Snapshot &now, const Sample &before, uint64_t el
                          : (left->processorMicroseconds > right->processorMicroseconds);
             });
 
-  printf("%6s %6s %4s %7s %10s %10s  %s\n", "PID", "PPID", "THR", "CPU", "RESIDENT", "TIME",
-         "NAME");
+  printf("%6s %4s %7s %10s %10s %10s %10s  %s\n", "PID", "THR", "CPU", "RESIDENT", "PRIVATE",
+         "OWNED", "TIME", "NAME");
+
+  auto page = now.memory.pageSize;
 
   // One row per available line. Zero rows means the screen height is unknown, as for a pipe, and
   // then everything is printed.
@@ -191,10 +193,11 @@ void draw(const desktop::stats::Snapshot &now, const Sample &before, uint64_t el
     auto was = (found == before.processorMicroseconds.end()) ? process->processorMicroseconds
                                                              : found->second;
 
-    printf("%6llu %6llu %4u %7s %10s %10s  %s\n", static_cast<unsigned long long>(process->id),
-           static_cast<unsigned long long>(process->parentId), process->threads,
-           formatShare(was, process->processorMicroseconds, elapsed).c_str(),
-           formatBytes(process->residentPages * now.memory.pageSize).c_str(),
+    printf("%6llu %4u %7s %10s %10s %10s %10s  %s\n", static_cast<unsigned long long>(process->id),
+           process->threads, formatShare(was, process->processorMicroseconds, elapsed).c_str(),
+           formatBytes(process->residentPages * page).c_str(),
+           formatBytes(process->privatePages * page).c_str(),
+           formatBytes(process->ownedPages * page).c_str(),
            formatDuration(process->processorMicroseconds).c_str(), process->name.c_str());
   }
 }

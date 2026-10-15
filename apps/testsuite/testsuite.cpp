@@ -8532,7 +8532,7 @@ static int useStatsUtilities() {
 
   // TestSuite is running this, so ps must see it, and Vfs is running since the program was loaded
   // from a volume.
-  expect({"ps"}, 0, {"PID", "PPID", "STATE", "NAME", "TestSuite", "Vfs"});
+  expect({"ps"}, 0, {"PID", "STATE", "OWNED", "NAME", "TestSuite", "Vfs"});
 
   // The kernel is hidden by default; -a shows it.
   auto plain = expect({"ps"}, 0, {});
@@ -8595,7 +8595,7 @@ static int useStatsUtilities() {
 
   // top into a pipe prints one plain screen, since a redraw loop into a non-terminal would produce
   // a file full of escapes. The check is that no escape appears.
-  auto screen = expect({"top"}, 0, {"up ", "cpu ", "memory ", "PID", "CPU", "NAME"});
+  auto screen = expect({"top"}, 0, {"up ", "cpu ", "memory ", "PID", "CPU", "OWNED", "NAME"});
   failures += contains(screen, "\033[");
 
   expect({"top", "-n", "1"}, 0, {"PID"});

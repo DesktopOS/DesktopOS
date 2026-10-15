@@ -108,8 +108,8 @@ int main(int argc, char *argv[], char *[]) {
   using namespace desktop::stats::text;
   auto page = snapshot.memory.pageSize;
 
-  printf("%6s %6s %4s %-9s %10s %10s %10s %10s  %s\n", "PID", "PPID", "THR", "STATE", "RESIDENT",
-         "PRIVATE", "OWNED", "TIME", "NAME");
+  printf("%6s %4s %-9s %10s %10s %10s %10s  %s\n", "PID", "THR", "STATE", "RESIDENT", "PRIVATE",
+         "OWNED", "TIME", "NAME");
 
   for (const auto &process : snapshot.processes) {
     // The kernel and exiting processes are hidden by default. Both are real, but neither is what
@@ -118,10 +118,9 @@ int main(int argc, char *argv[], char *[]) {
       continue;
     }
 
-    printf("%6llu %6llu %4u %-9s %10s %10s %10s %10s  %s\n",
-           static_cast<unsigned long long>(process.id),
-           static_cast<unsigned long long>(process.parentId), process.threads,
-           lifecycleName(process.state), formatBytes(process.residentPages * page).c_str(),
+    printf("%6llu %4u %-9s %10s %10s %10s %10s  %s\n", static_cast<unsigned long long>(process.id),
+           process.threads, lifecycleName(process.state),
+           formatBytes(process.residentPages * page).c_str(),
            formatBytes(process.privatePages * page).c_str(),
            formatBytes(process.ownedPages * page).c_str(),
            formatDuration(process.processorMicroseconds).c_str(), process.name.c_str());
