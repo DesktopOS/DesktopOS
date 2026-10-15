@@ -1,0 +1,50 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="900" viewBox="0 0 1600 900">
+<!-- The boot splash background; artwork/README.md. The logo is drawn over it separately. -->
+<defs>
+<linearGradient id="sky" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#2F67B8"/><stop offset=".22" stop-color="#5A8DD0"/><stop offset=".45" stop-color="#A9C7E8"/><stop offset=".62" stop-color="#F3EEDD"/><stop offset="1" stop-color="#F3EEDD"/></linearGradient>
+<radialGradient id="sun" cx="820" cy="585" r="780" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#FFF8E2"/><stop offset=".16" stop-color="#FBF3DF" stop-opacity=".85"/><stop offset=".42" stop-color="#E7EEF3" stop-opacity=".35"/><stop offset=".75" stop-color="#C6D9EE" stop-opacity=".08"/><stop offset="1" stop-color="#C6D9EE" stop-opacity="0"/></radialGradient>
+<radialGradient id="vignette" cx="800" cy="520" r="1000" gradientUnits="userSpaceOnUse"><stop offset=".6" stop-color="#0A1E44" stop-opacity="0"/><stop offset="1" stop-color="#0A1E44" stop-opacity=".35"/></radialGradient>
+<linearGradient id="far1" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#D3E0EF"/><stop offset=".25" stop-color="#BCD0E8"/></linearGradient>
+<linearGradient id="far2" x1="0" y1="0" x2="0" y2=".5"><stop offset="0" stop-color="#A9C2E4"/><stop offset="1" stop-color="#7C9ECF"/></linearGradient>
+<linearGradient id="greenFar" x1="1" y1="0" x2="0" y2=".6"><stop offset="0" stop-color="#C2E6A6"/><stop offset=".5" stop-color="#90CBAA"/><stop offset="1" stop-color="#6F9FCB"/></linearGradient>
+<linearGradient id="greenNear" x1="1" y1="0" x2="0" y2=".7"><stop offset="0" stop-color="#93D27F"/><stop offset=".55" stop-color="#4E9F86"/><stop offset="1" stop-color="#2D649C"/></linearGradient>
+<linearGradient id="swoop" x1="0" y1="0" x2=".5" y2="1"><stop offset="0" stop-color="#6893D0"/><stop offset=".5" stop-color="#3E6DB0"/><stop offset="1" stop-color="#244F92"/></linearGradient>
+<linearGradient id="band" x1="0" y1="0" x2="0" y2=".6"><stop offset="0" stop-color="#346BAF"/><stop offset="1" stop-color="#1D4584"/></linearGradient>
+<linearGradient id="lower" x1="0" y1="0" x2="1" y2=".4"><stop offset="0" stop-color="#22508F"/><stop offset=".7" stop-color="#1A3F78"/><stop offset="1" stop-color="#1F5A80"/></linearGradient>
+<linearGradient id="front" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#12306A"/><stop offset="1" stop-color="#0A1F4A"/></linearGradient>
+<linearGradient id="sheen" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#9ED8BC" stop-opacity="0"/><stop offset=".35" stop-color="#9ED8BC" stop-opacity=".55"/><stop offset="1" stop-color="#C4ECA8" stop-opacity=".25"/></linearGradient>
+<linearGradient id="rim" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#E6F0FB" stop-opacity=".15"/><stop offset=".5" stop-color="#FFF8E6" stop-opacity=".9"/><stop offset="1" stop-color="#E6F0FB" stop-opacity=".15"/></linearGradient>
+<filter id="soft" x="-20%" y="-200%" width="140%" height="500%"><feGaussianBlur stdDeviation="18"/></filter>
+<filter id="haze" x="-5%" y="-20%" width="110%" height="140%"><feGaussianBlur stdDeviation="2.5"/></filter>
+
+</defs>
+
+<rect width="1600" height="900" fill="url(#sky)"/>
+<rect width="1600" height="900" fill="url(#sun)"/>
+
+<g filter="url(#haze)">
+<path d="M0 525C200 505 420 508 640 530C820 549 980 560 1160 549C1330 538 1470 522 1600 516V900H0Z" fill="url(#far1)"/>
+<path d="M0 486C180 482 380 500 560 538C700 568 830 590 990 602V900H0Z" fill="url(#far2)"/>
+<path d="M760 604C960 584 1180 524 1400 474C1480 456 1550 444 1600 439V900H760Z" fill="url(#greenFar)"/>
+</g>
+<ellipse cx="830" cy="596" rx="300" ry="26" fill="#FFF7DC" opacity=".8" filter="url(#soft)"/>
+
+<path d="M1010 646C1210 604 1420 562 1600 543V900H1010Z" fill="url(#greenNear)"/>
+<path d="M1010 646C1210 604 1420 562 1600 543" fill="none" stroke="#E4F6D4" stroke-opacity=".55" stroke-width="1.5"/>
+
+<path d="M0 456C260 466 520 551 760 616C1020 686 1320 746 1600 791V900H0Z" fill="url(#swoop)"/>
+<path d="M0 456C260 466 520 551 760 616C1020 686 1320 746 1600 791" fill="none" stroke="url(#rim)" stroke-width="2.2"/>
+
+<path d="M0 604C320 576 700 590 1020 642C1260 680 1460 702 1600 696V900H0Z" fill="url(#band)"/>
+<path d="M0 604C320 576 700 590 1020 642C1260 680 1460 702 1600 696" fill="none" stroke="url(#rim)" stroke-width="1.6" stroke-opacity=".7"/>
+
+<path d="M860 652C1120 612 1390 590 1600 606V636C1400 626 1150 640 880 668Z" fill="url(#sheen)"/>
+
+<path d="M0 706C380 674 820 694 1240 762C1400 790 1520 808 1600 820V900H0Z" fill="url(#lower)"/>
+<path d="M0 706C380 674 820 694 1240 762C1400 790 1520 808 1600 820" fill="none" stroke="#9CC0EA" stroke-opacity=".35" stroke-width="1.2"/>
+
+<path d="M0 806C420 764 960 794 1600 892V900H0Z" fill="url(#front)"/>
+
+<rect width="1600" height="900" fill="url(#vignette)"/>
+
+</svg>
