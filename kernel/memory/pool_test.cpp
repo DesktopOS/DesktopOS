@@ -21,6 +21,7 @@ constexpr unsigned kHighestTestOrder = 7;
 
 struct Snapshot {
   size_t pages;
+  uint64_t committed;
   uint32_t blocks[kPoolOrderCount];
 };
 
@@ -56,6 +57,7 @@ void poolSelfTest() {
 
   auto takeSnapshot = [](Snapshot &snapshot) {
     snapshot.pages = poolFreePages();
+    snapshot.committed = kernelPageCount(KernelUse::kHeap);
     for (unsigned order = 0; order < kPoolOrderCount; ++order) {
       snapshot.blocks[order] = poolFreeBlocks(order);
     }
@@ -71,35 +73,46 @@ void poolSelfTest() {
     // request.
     auto pages = (order < 2) ? (size_t{1} << order) : ((size_t{1} << order) - 1);
 
+    auto committed = kernelPageCount(KernelUse::kHeap);
     for (size_t i = 0; i < countof(blocks); ++i) {
-      blocks[i] = allocatePool(pages * kPageSize, MemoryPermissions::kReadWrite);
+      blocks[i] = allocatePool(pages * kPageSize, MemoryPermissions::kReadWrite, KernelUse::kHeap);
 
       if (reinterpret_cast<uintptr_t>(blocks[i]) % (uint64_t{kPageSize} << order)) {
         panic("The pool allocator returned a misaligned reservation");
       }
     }
 
+    if (kernelPageCount(KernelUse::kHeap) != committed + countof(blocks) * pages) {
+      panic("The pool allocator miscounted the pages it committed");
+    }
+
     fillAndCheck(blocks, pages);
 
     // Out of order, so blocks merge with their buddies from both directions.
-    freePool(blocks[2]);
-    freePool(blocks[0]);
-    freePool(blocks[3]);
-    freePool(blocks[1]);
+    freePool(blocks[2], KernelUse::kHeap);
+    freePool(blocks[0], KernelUse::kHeap);
+    freePool(blocks[3], KernelUse::kHeap);
+    freePool(blocks[1], KernelUse::kHeap);
   }
 
   // A reservation with nothing behind it, as for a kernel stack's guard page: the first page stays
   // unmapped and the rest is committed and released separately.
   auto guarded = reserveMapping(size_t{5} * kPageSize);
-  commitPages(addPtr(guarded, kPageSize), size_t{4} * kPageSize, MemoryPermissions::kReadWrite);
+  commitPages(addPtr(guarded, kPageSize), size_t{4} * kPageSize, MemoryPermissions::kReadWrite,
+              KernelUse::kHeap);
   memset(addPtr(guarded, kPageSize), 0, size_t{4} * kPageSize);
-  decommitPages(addPtr(guarded, kPageSize), size_t{4} * kPageSize);
+  decommitPages(addPtr(guarded, kPageSize), size_t{4} * kPageSize, KernelUse::kHeap);
   freeReservation(guarded);
 
   takeSnapshot(after);
 
   if (after.pages != before.pages) {
     panic("The pool allocator lost address space");
+  }
+
+  // Nothing else runs yet, so everything committed above has been released and counted as such.
+  if (after.committed != before.committed) {
+    panic("The pool allocator miscounted the pages it committed");
   }
 
   for (unsigned order = 0; order < kPoolOrderCount; ++order) {

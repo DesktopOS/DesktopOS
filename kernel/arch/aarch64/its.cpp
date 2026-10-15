@@ -116,7 +116,13 @@ unsigned orderFor(size_t bytes) {
   return order;
 }
 
-physaddr_t allocateAligned(size_t bytes) { return allocatePages(orderFor(bytes), true); }
+// Never freed: the ITS reads these for the life of the machine.
+physaddr_t allocateAligned(size_t bytes) {
+  auto order = orderFor(bytes);
+  auto physical = allocatePages(order, true);
+  countKernelPages(KernelUse::kDevices, int64_t{1} << order);
+  return physical;
+}
 
 bool waitFor32(const volatile uint8_t *base, size_t offset, uint32_t mask, uint32_t wanted) {
   for (unsigned attempt = 0; attempt < 10000000; ++attempt) {

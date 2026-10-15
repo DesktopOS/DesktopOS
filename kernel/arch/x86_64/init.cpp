@@ -313,7 +313,9 @@ static void startProcessor(uint8_t apicId) {
 
   // Allocate the TSS and panic stack.
   auto tss = new Tss();
-  tss->ist1 = addPtr(allocatePool(size_t{3} * kPageSize, MemoryPermissions::kReadWrite), 0x2ff0);
+  tss->ist1 =
+      addPtr(allocatePool(size_t{3} * kPageSize, MemoryPermissions::kReadWrite, KernelUse::kStacks),
+             0x2ff0);
   StartApData->pcb->tss = tss;
 
   // Create a GDT based on the BSP GDT, and set up the TSS descriptor.

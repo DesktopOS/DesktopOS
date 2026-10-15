@@ -63,7 +63,8 @@ struct MemoryInfo {
   # The file cache's size, which the machine can reclaim without asking anyone.
   cachedPages @2 :UInt64;
 
-  # Memory the kernel holds for its own address space, which memory pressure cannot recover.
+  # Memory the kernel holds for itself, which memory pressure cannot recover: the sum of the heap,
+  # stack, table and device pages below. See SystemMemoryInfo.
   kernelPages @3 :UInt64;
   pageSize @4 :UInt64;
   pressure @5 :PressureLevel;
@@ -83,6 +84,19 @@ struct MemoryInfo {
 
   # Pageset pages no process is charged for; see SystemMemoryInfo.unattributedPages.
   unattributedPages @10 :UInt64;
+
+  # What kernelPages is made of: the heap, and the bytes allocated from it; kernel stacks; page tables
+  # for the kernel's half of the address space; and tables given to hardware or user space, such as
+  # the device table.
+  kernelHeapPages @11 :UInt64;
+  kernelHeapBytesInUse @12 :UInt64;
+  kernelStackPages @13 :UInt64;
+  kernelTablePages @14 :UInt64;
+  kernelDevicePages @15 :UInt64;
+
+  # Pages reserved at boot and never returned: the kernel image, the page database and the boot
+  # archive. Part of totalPages, and not of kernelPages.
+  reservedPages @16 :UInt64;
 }
 
 enum PressureLevel {

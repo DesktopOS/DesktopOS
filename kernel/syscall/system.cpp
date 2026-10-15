@@ -13,6 +13,7 @@
 
 #include <kernel/commandline.h>
 #include <kernel/compress.h>
+#include <kernel/heap.h>
 #include <kernel/idle.h>
 #include <kernel/power.h>
 #include <kernel/pressure.h>
@@ -28,12 +29,18 @@ SystemCallError systemMemoryInfo(desktop::SystemMemoryInfo *info) {
     return SystemCallError::kFault;
   }
 
-  // Built here and copied out in one piece, so every number describes the same instant.
+  // Built here and copied out in one piece. Each counter is read separately without a lock, so they
+  // describe moments a few instructions apart rather than one instant.
   desktop::SystemMemoryInfo answer = {
       .totalPages = totalPageCount(),
       .freePages = freePageCount(),
       .pageSize = kPageSize,
-      .kernelPages = kernelPageCount(),
+      .kernelHeapPages = kernelPageCount(KernelUse::kHeap),
+      .kernelHeapBytesInUse = heapBytesInUse(),
+      .kernelStackPages = kernelPageCount(KernelUse::kStacks),
+      .kernelTablePages = kernelPageCount(KernelUse::kTables),
+      .kernelDevicePages = kernelPageCount(KernelUse::kDevices),
+      .reservedPages = reservedPageCount(),
       .cachedPages = cachedPageCount(),
       .compressedPages = compressedPageCount(),
       .storePages = compressedStorePages(),
@@ -42,6 +49,10 @@ SystemCallError systemMemoryInfo(desktop::SystemMemoryInfo *info) {
       .faultReclaims = faultReclaimCount(),
       .unattributedPages = unattributedPagesetPages(),
   };
+
+  // The sum of the parts as read, rather than a fifth read, so the parts always add up to it.
+  answer.kernelPages = answer.kernelHeapPages + answer.kernelStackPages + answer.kernelTablePages +
+                       answer.kernelDevicePages;
 
   space.copyIn(info, &answer, sizeof(answer));
   return SystemCallError::kSuccess;

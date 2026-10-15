@@ -172,7 +172,8 @@ void startProcessors(const uint64_t *affinities, size_t count, bool hypervisorCa
     block->currentProcess = currentPcb()->currentProcess;
     block->pageDirectory = currentPcb()->pageDirectory;
 
-    auto stack = allocatePool(kBootStackPages * kPageSize, MemoryPermissions::kReadWrite);
+    auto stack = allocatePool(kBootStackPages * kPageSize, MemoryPermissions::kReadWrite,
+                              KernelUse::kStacks);
 
     StartApData->pcb = block;
     StartApData->stack = reinterpret_cast<uintptr_t>(stack) + kBootStackPages * kPageSize;

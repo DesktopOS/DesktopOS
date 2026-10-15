@@ -859,6 +859,7 @@ void reservePte(void *address) {
 
     pte->update(
         Pte(Pte::Type::kPhysical, allocatePage(true), MemoryPermissions::kReadWriteExecute));
+    countKernelPages(KernelUse::kTables, 1);
   }
 
   auto pte = getPte(address, 1);

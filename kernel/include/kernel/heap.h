@@ -8,6 +8,7 @@
 #pragma once
 
 #include <cstddef>
+#include <cstdint>
 
 namespace desktop::kernel {
 
@@ -19,6 +20,11 @@ struct HeapMagazine {
   void *entries[kHeapMagazineCapacity];
   unsigned count;
 };
+
+// Bytes of live heap allocations, as their size class rounds them; an allocation too large for a
+// class counts as the size requested. The difference from the heap's committed pages is slab slack,
+// allocation headers, and objects cached in processor magazines.
+uint64_t heapBytesInUse();
 
 #ifdef DBG
 void heapSelfTest();

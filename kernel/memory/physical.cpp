@@ -443,6 +443,15 @@ uint64_t totalPageCount() {
   return total;
 }
 
+uint64_t reservedPageCount() {
+  uint64_t reserved = 0;
+  for (size_t i = 0; i < RegionCount; ++i) {
+    reserved += Regions[i].reservedPages;
+  }
+
+  return reserved;
+}
+
 static_assert(kOrderCount == desktop::kAllocatorOrderCount);
 
 size_t regionInfo(desktop::SystemRegionInfo *into, size_t count) {
@@ -479,11 +488,7 @@ uint64_t magazinePageCount() {
 }
 
 void dumpPhysicalMemory() {
-  uint64_t reserved = 0;
-  for (size_t i = 0; i < RegionCount; ++i) {
-    reserved += Regions[i].reservedPages;
-  }
-
+  auto reserved = reservedPageCount();
   auto free = freePageCount();
   auto total = totalPageCount();
 

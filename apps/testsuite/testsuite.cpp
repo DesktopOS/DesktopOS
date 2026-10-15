@@ -443,6 +443,18 @@ static int useMemoryInfo() {
   failures += !info.kernelPages;
   failures += info.kernelPages > info.totalPages;
 
+  // The parts add up to the kernel's total. Every part but the device tables is in use by the time
+  // anything runs: the heap and stacks by every thread, and page tables by the pool they map. The
+  // boot reservation holds at least the kernel image.
+  failures += info.kernelPages != (info.kernelHeapPages + info.kernelStackPages +
+                                   info.kernelTablePages + info.kernelDevicePages);
+  failures += !info.kernelHeapPages;
+  failures += !info.kernelHeapBytesInUse;
+  failures += !info.kernelStackPages;
+  failures += !info.kernelTablePages;
+  failures += !info.reservedPages;
+  failures += info.reservedPages > info.totalPages;
+
   // Compressed memory and its storage. Neither can exceed the machine's memory, and storage never
   // exceeds the compressed amount: a store page holds at least two pages' worth by construction,
   // since the largest size class is the largest that fits twice.
@@ -8527,7 +8539,9 @@ static int useStatsUtilities() {
   // and parses its arguments, which the real shutdown cannot report.
   expect({"shutdown", "--help"}, 0, {"usage: shutdown", "--reboot", "--halt"});
 
-  expect({"free"}, 0, {"total", "used", "free", "cached", "memory:", "pressure:"});
+  expect(
+      {"free"}, 0,
+      {"total", "used", "free", "cached", "memory:", "kernel:", "heap:", "reserved:", "pressure:"});
   expect({"uptime"}, 0, {"up ", "processor", "cpu "});
 
   // TestSuite is running this, so ps must see it, and Vfs is running since the program was loaded
@@ -8539,6 +8553,11 @@ static int useStatsUtilities() {
   auto all = expect({"ps", "-a"}, 0, {"Kernel"});
   failures += contains(plain, "Kernel");
   failures += all.size() <= plain.size();
+
+  // The kernel, identity zero and so listed first, reports the memory it holds rather than none.
+  expect({"sysctl", "process.0.name"}, 0, {"process.0.name = Kernel"});
+  auto kernelOwned = expect({"sysctl", "-n", "process.0.owned"}, 0, {});
+  failures += kernelOwned.empty() || (kernelOwned == "0\n");
 
   // One named value, and the same value bare. The bare form is what scripts read, so it must be
   // only the number.
@@ -8595,7 +8614,8 @@ static int useStatsUtilities() {
 
   // top into a pipe prints one plain screen, since a redraw loop into a non-terminal would produce
   // a file full of escapes. The check is that no escape appears.
-  auto screen = expect({"top"}, 0, {"up ", "cpu ", "memory ", "PID", "CPU", "OWNED", "NAME"});
+  auto screen =
+      expect({"top"}, 0, {"up ", "cpu ", "memory ", "kernel ", "PID", "CPU", "OWNED", "NAME"});
   failures += contains(screen, "\033[");
 
   expect({"top", "-n", "1"}, 0, {"PID"});

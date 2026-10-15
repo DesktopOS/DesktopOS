@@ -159,6 +159,16 @@ void Process::describe(Process &process, desktop::ProcessListEntry &into) {
     }
   }
 
+  // The kernel's mappings are not counted in an address space; it holds memory through the direct
+  // map and the pool. What it holds is what it took for itself, which a process listing would
+  // otherwise show as nothing.
+  if (!process.getId()) {
+    into.residentPages = kernelPageCount();
+    into.privatePages = into.residentPages;
+    into.ownedPages = into.residentPages;
+    into.tablePages = kernelPageCount(KernelUse::kTables);
+  }
+
   into.threadCount = process.getThreadCount();
   into.processorMicroseconds = process.getProcessorMicroseconds();
   into.state = static_cast<desktop::ProcessListState>(process.state_);

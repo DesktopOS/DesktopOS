@@ -66,12 +66,33 @@ Free memory is the allocator's current count, not a guarantee for future allocat
 The system overcommits. Cache pages are reported separately, but dirty cache is not
 immediately reclaimable. See [memory.md](../kernel/memory/memory.md).
 
+Used memory is what is neither free nor cache. Besides what processes are charged
+for, it holds the kernel's own memory and the boot reservation, which `free` lists
+and `sysctl` names:
+
+| Figure | `sysctl` name | What it is |
+|---|---|---|
+| Kernel | `memory.kernel` | The sum of the four below |
+| Heap | `memory.kernel.heap` | Slab allocator pages; `memory.kernel.heap.used` is the bytes allocated from them |
+| Stacks | `memory.kernel.stacks` | Thread kernel stacks, and each processor's boot and fault stacks |
+| Tables | `memory.kernel.tables` | Page tables for the kernel's half of the address space |
+| Devices | `memory.kernel.devices` | The device table and the interrupt translation tables |
+| Reserved | `memory.reserved` | The kernel image, the page database and the boot archive, taken at boot |
+
+The kernel's process row (identity zero, shown by `top` and `ps -a`) reports the
+kernel figure as its resident, private and owned memory, and `top` breaks it down
+on the line below its memory summary. The reservation is constant, so `top` leaves
+it to `free`. The kernel's figures are read separately without a lock, but the
+total is computed from the parts as read, so they always add up.
+
 Each process reports its pageset pages and owned pages alongside its resident and
 private pages. Pageset pages are those of the pagesets charged to it, whoever maps
 them, so they are not a subset of its resident pages; owned pages are what its page
-limit counts. Kernel bytes estimate the kernel memory held on its behalf. `ps` and
-`top` show resident, private and owned pages as RESIDENT, PRIVATE and OWNED, and `sysctl` names each figure, along with
-`memory.unattributed` for pageset pages no process pays for. The rules are in
+limit counts. Kernel bytes estimate the kernel memory held on its behalf, and are
+part of the kernel figure above rather than the process's owned pages. `ps` and
+`top` show resident, private and owned pages as RESIDENT, PRIVATE and OWNED, and
+`sysctl` names each figure, along with `memory.unattributed` for pageset pages no
+process pays for. The rules are in
 [memory.md](../kernel/memory/memory.md#pageset-charges).
 
 `regionInfo` and `poolInfo` supply both user-space statistics and kernel allocator

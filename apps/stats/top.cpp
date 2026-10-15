@@ -34,7 +34,7 @@
 namespace {
 
 constexpr unsigned kDefaultDelayMilliseconds = 1500;
-constexpr int kHeaderLines = 6;
+constexpr int kHeaderLines = 7;
 
 void usage() {
   printf("usage: top [-n count] [-d seconds] [-b]\n");
@@ -123,9 +123,15 @@ void draw(const desktop::stats::Snapshot &now, const Sample &before, uint64_t el
   auto processors = now.processors.size();
   auto summary = summarise(now.memory);
 
-  printf("up %s, %zu processor%s, %zu process%s\n", formatDuration(now.upMicroseconds).c_str(),
-         processors, (processors == 1) ? "" : "s", now.processes.size(),
-         (now.processes.size() == 1) ? "" : "es");
+  size_t threads = 0;
+  for (const auto &process : now.processes) {
+    threads += process.threads;
+  }
+
+  printf("up %s, %zu processor%s, %zu process%s, %zu thread%s\n",
+         formatDuration(now.upMicroseconds).c_str(), processors, (processors == 1) ? "" : "s",
+         now.processes.size(), (now.processes.size() == 1) ? "" : "es", threads,
+         (threads == 1) ? "" : "s");
 
   // Per processor, over the interval rather than since boot, so the figure responds when something
   // starts running.
@@ -146,6 +152,13 @@ void draw(const desktop::stats::Snapshot &now, const Sample &before, uint64_t el
          formatBytes(summary.totalBytes).c_str(), formatBytes(summary.usedBytes).c_str(),
          formatBytes(summary.freeBytes).c_str(), formatBytes(summary.cachedBytes).c_str(),
          pressureName(now.memory.pressure));
+
+  // What the kernel's row holds, broken down. The boot reservation, the rest of used that no row
+  // accounts for, is left to free: it never changes, and adding it would wrap an 80-column line.
+  printf("kernel %s: %s heap, %s stacks, %s tables, %s devices\n",
+         formatBytes(summary.kernelBytes).c_str(), formatBytes(summary.heapBytes).c_str(),
+         formatBytes(summary.stackBytes).c_str(), formatBytes(summary.tableBytes).c_str(),
+         formatBytes(summary.deviceBytes).c_str());
   printf("\n");
 
   // Busiest first.

@@ -68,6 +68,10 @@ struct HeapClass {
 
 HeapClass Classes[kHeapClassCount];
 
+// Bytes requested of allocations too large for a class, which each have a pool reservation of
+// their own. Relaxed, like the class counters.
+uint64_t DirectBytes;
+
 constexpr size_t alignUp(size_t value, size_t alignment) {
   return (value + alignment - 1) & ~(alignment - 1);
 }
@@ -139,7 +143,7 @@ bool acquireSlabAllocation(Slab *slab) {
 Slab *createSlab(size_t classIndex) {
   void *mapping;
   try {
-    mapping = allocatePool(kSlabSize, MemoryPermissions::kReadWrite);
+    mapping = allocatePool(kSlabSize, MemoryPermissions::kReadWrite, KernelUse::kHeap);
   } catch (OutOfMemoryException &) {
     return nullptr;
   }
@@ -312,7 +316,7 @@ bool retireSlab(Slab *slab) {
 
   removeMagazineEntries(slab);
   slab->magic = kFreeMagic;
-  freePool(slab);
+  freePool(slab, KernelUse::kHeap);
   return true;
 }
 
@@ -368,11 +372,11 @@ void *allocateDirect(size_t size, size_t alignment) {
   auto total = size + sizeof(AllocationHeader) + kRedzoneSize + alignment - 1;
   void *mapping;
   try {
-    mapping = allocatePool(total, MemoryPermissions::kReadWrite);
+    mapping = allocatePool(total, MemoryPermissions::kReadWrite, KernelUse::kHeap);
   } catch (OutOfMemoryException &) {
     drainHeapMagazines();
     try {
-      mapping = allocatePool(total, MemoryPermissions::kReadWrite);
+      mapping = allocatePool(total, MemoryPermissions::kReadWrite, KernelUse::kHeap);
     } catch (OutOfMemoryException &) {
       errno = ENOMEM;
       return nullptr;
@@ -387,6 +391,7 @@ void *allocateDirect(size_t size, size_t alignment) {
   header->mapping = mapping;
   header->usable = size;
   poisonAllocation(pointer, size);
+  __atomic_add_fetch(&DirectBytes, size, __ATOMIC_RELAXED);
   return pointer;
 }
 
@@ -430,6 +435,21 @@ void freeSmall(void *pointer, AllocationHeader *header) {
 }
 
 } // namespace
+
+uint64_t heapBytesInUse() {
+  uint64_t bytes = __atomic_load_n(&DirectBytes, __ATOMIC_RELAXED);
+  for (size_t index = 0; index < kHeapClassCount; ++index) {
+    // Frees first, so a free racing this cannot be counted without its allocation. An allocation
+    // racing it is missed, which is the figure a moment earlier.
+    auto frees = __atomic_load_n(&Classes[index].frees, __ATOMIC_RELAXED);
+    auto allocations = __atomic_load_n(&Classes[index].allocations, __ATOMIC_RELAXED);
+    if (allocations > frees) {
+      bytes += (allocations - frees) * kClassSizes[index];
+    }
+  }
+
+  return bytes;
+}
 } // namespace desktop::kernel
 
 extern "C" {
@@ -457,7 +477,8 @@ void free(void *pointer) noexcept {
 
   desktop::kernel::validateRedzone(pointer, header->usable);
   header->magic = desktop::kernel::kFreeMagic;
-  desktop::kernel::freePool(header->mapping);
+  __atomic_sub_fetch(&desktop::kernel::DirectBytes, header->usable, __ATOMIC_RELAXED);
+  desktop::kernel::freePool(header->mapping, desktop::kernel::KernelUse::kHeap);
 }
 
 void *calloc(size_t count, size_t size) noexcept {

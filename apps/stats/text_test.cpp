@@ -43,6 +43,12 @@ Snapshot sample() {
       .freePages = 400,
       .cachedPages = 100,
       .kernelPages = 50,
+      .kernelHeapPages = 30,
+      .kernelHeapBytesInUse = 100000,
+      .kernelStackPages = 12,
+      .kernelTablePages = 6,
+      .kernelDevicePages = 2,
+      .reservedPages = 40,
       .pageSize = 4096,
       .faultReclaims = 7,
       .compressedPages = 60,
@@ -225,6 +231,14 @@ void checkSummary() {
   check("store", std::to_string(summary.storeBytes), std::to_string(8ull * 4096));
   check("naming the store moved nothing", std::to_string(summary.usedBytes),
         std::to_string(500ull * 4096));
+
+  // The kernel's parts add up to its total, and the heap's allocated bytes are not counted again.
+  check("kernel parts add up",
+        std::to_string(summary.heapBytes + summary.stackBytes + summary.tableBytes +
+                       summary.deviceBytes),
+        std::to_string(summary.kernelBytes));
+  check("heap in use", std::to_string(summary.heapInUseBytes), "100000");
+  check("reserved", std::to_string(summary.reservedBytes), std::to_string(40ull * 4096));
 }
 
 void checkNames() {
@@ -246,6 +260,14 @@ void checkNames() {
   check("store value", value, std::to_string(8ull * 4096));
   check("expansions since boot", text::namedValue(from, "memory.decompressions", value), true);
   check("decompressions value", value, "21");
+
+  // A name that is both a value and the start of others reads as the value.
+  check("the kernel", text::namedValue(from, "memory.kernel", value), true);
+  check("kernel value", value, std::to_string(50ull * 4096));
+  check("its heap", text::namedValue(from, "memory.kernel.heap", value), true);
+  check("heap value", value, std::to_string(30ull * 4096));
+  check("allocated from it", text::namedValue(from, "memory.kernel.heap.used", value), true);
+  check("allocated value", value, "100000");
 
   check("an indexed name", text::namedValue(from, "cpu.1.idle", value), true);
   check("indexed value", value, "10000000");

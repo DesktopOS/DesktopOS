@@ -17,8 +17,8 @@ namespace desktop {
 //
 // A struct rather than out parameters, so fields can be added without changing the call.
 struct SystemMemoryInfo {
-  // Pages the page database describes: what the firmware reported as available, minus what the
-  // kernel reserved at boot.
+  // Pages the page database describes: what the firmware reported as available. Includes
+  // reservedPages.
   uint64_t totalPages;
 
   // Pages currently free in the page allocator.
@@ -31,9 +31,28 @@ struct SystemMemoryInfo {
   // The page size, so programs need not know it separately.
   uint64_t pageSize;
 
-  // Pages committed to the kernel's own address space: slab growth, kernel stacks, pageset slot
-  // tables. In use and not reclaimable under pressure.
+  // Pages the kernel holds for its own use, which memory pressure cannot recover: the sum of the
+  // four below. Excludes reservedPages, and the user page tables, pagesets and compressed store
+  // that processes are charged for.
   uint64_t kernelPages;
+
+  // The kernel heap's pages, and the bytes of live allocations in them. The difference is space in
+  // slabs not currently allocated, and allocation headers.
+  uint64_t kernelHeapPages;
+  uint64_t kernelHeapBytesInUse;
+
+  // Thread kernel stacks, including each processor's boot and fault stacks.
+  uint64_t kernelStackPages;
+
+  // Page tables for the kernel's half of the address space, which are never freed.
+  uint64_t kernelTablePages;
+
+  // Tables the kernel gives to hardware or user space: the device table, interrupt translation.
+  uint64_t kernelDevicePages;
+
+  // Pages taken out of the allocator at boot and never returned: the kernel image, the page
+  // database describing memory, and the boot archive. Constant once the kernel has started.
+  uint64_t reservedPages;
 
   // Pages held by the file cache, which the system can reclaim. An upper bound: dirty pages stay
   // until the pager collects them and are not counted separately.

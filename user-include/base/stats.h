@@ -39,7 +39,17 @@ struct Memory {
   uint64_t totalPages = 0;
   uint64_t freePages = 0;
   uint64_t cachedPages = 0;
+
+  // What the kernel holds for itself, and its parts; see services/stats/stats.capnp.
   uint64_t kernelPages = 0;
+  uint64_t kernelHeapPages = 0;
+  uint64_t kernelHeapBytesInUse = 0;
+  uint64_t kernelStackPages = 0;
+  uint64_t kernelTablePages = 0;
+  uint64_t kernelDevicePages = 0;
+
+  // Taken at boot and never returned. Part of totalPages, not kernelPages.
+  uint64_t reservedPages = 0;
   uint64_t pageSize = 0;
   uint64_t faultReclaims = 0;
   uint64_t compressedPages = 0;

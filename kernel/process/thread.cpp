@@ -388,7 +388,7 @@ Thread::Thread(uint64_t id, Process *process, ThreadFunction address, void *cont
       reinterpret_cast<uintptr_t *>(reserveMapping(size_t{kMKernelStackPages + 1} * kPageSize));
 
   commitPages(addPtr(kernelStackBase_, kPageSize), size_t{kMKernelStackPages} * kPageSize,
-              MemoryPermissions::kReadWrite);
+              MemoryPermissions::kReadWrite, KernelUse::kStacks);
 
   kernelStackPointer_ = addPtr(kernelStackBase_, size_t{kMKernelStackPages + 1} * kPageSize - 8);
   prepareKernelStack();
@@ -415,7 +415,8 @@ Thread::~Thread() {
   }
 
   if (kernelStackPointer_) {
-    decommitPages(addPtr(kernelStackBase_, kPageSize), size_t{kMKernelStackPages} * kPageSize);
+    decommitPages(addPtr(kernelStackBase_, kPageSize), size_t{kMKernelStackPages} * kPageSize,
+                  KernelUse::kStacks);
   }
 
   if (kernelStackBase_) {

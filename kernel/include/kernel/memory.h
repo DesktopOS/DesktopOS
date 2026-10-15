@@ -123,14 +123,36 @@ inline bool isUserRange(const void *address, size_t length) {
   return (length <= kUserAddressLimit) && (start <= kUserAddressLimit - length);
 }
 
+// What the kernel holds physical pages for, as systemMemoryInfo reports them.
+enum class KernelUse : uint8_t {
+  // The slab allocator: every kernel object, and every buffer allocated with new or malloc.
+  kHeap,
+
+  // Thread kernel stacks, and the stacks each processor starts and handles faults on.
+  kStacks,
+
+  // Page tables mapping the kernel's half of the address space. Never freed. Tables for user
+  // addresses are counted per address space instead.
+  kTables,
+
+  // Tables read by hardware or user space rather than the kernel's own code: the device table and
+  // the interrupt translation tables. Taken from the page allocator directly, not the pool.
+  kDevices,
+
+  kCount,
+};
+
 // Kernel virtual pool: reservations round up to a power of two within a 1 GB arena.
 // reserveMapping reserves addresses; commitPages backs a portion with physical memory.
 // allocatePool does both. Free by the reservation's starting address; its size is
 // recorded by the allocator. Freeing an interior or invalid address panics.
-void *allocatePool(size_t size, MemoryPermissions permissions);
-void commitPages(void *start, size_t size, MemoryPermissions permissions);
-void decommitPages(void *address, size_t size);
-void freePool(void *address);
+//
+// The pages committed are counted against `use`, which the matching decommitPages or freePool must
+// name too.
+void *allocatePool(size_t size, MemoryPermissions permissions, KernelUse use);
+void commitPages(void *start, size_t size, MemoryPermissions permissions, KernelUse use);
+void decommitPages(void *address, size_t size, KernelUse use);
+void freePool(void *address, KernelUse use);
 void freeReservation(void *address);
 void protectPages(void *start, size_t size, MemoryPermissions permissions);
 void *reserveMapping(size_t size);
@@ -306,14 +328,20 @@ public:
 uint64_t freePageCount();
 uint64_t totalPageCount();
 
+// Pages reserved at boot, which never return to the allocator. Part of totalPageCount.
+uint64_t reservedPageCount();
+
 // Pages held by the file cache, which is what a sweep can reclaim from.
 //
 // An upper bound: dirty pages stay until the pager collects them and are not counted separately.
 uint64_t cachedPageCount();
 
-// Pages committed into the kernel's address space by commitPages: slab growth, kernel stacks,
-// pageset slot tables, and range allocator storage.
+// Pages the kernel holds for one use, or for all of them. Pool commits are counted by commitPages;
+// pages taken from the allocator directly are counted by whoever takes them, with countKernelPages.
+// Pages reserved at boot (the kernel image, the page database) are not included.
+uint64_t kernelPageCount(KernelUse use);
 uint64_t kernelPageCount();
+void countKernelPages(KernelUse use, int64_t pages);
 
 // Whether the page database knows about an address, and therefore whether the direct map reaches
 // it. The direct map does not distinguish RAM from holes, so check this before converting a

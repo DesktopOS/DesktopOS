@@ -130,6 +130,18 @@ constexpr Named kNames[] = {
      [](const Snapshot &from) { return decimal(summarise(from.memory).cachedBytes); }},
     {"memory.kernel",
      [](const Snapshot &from) { return decimal(summarise(from.memory).kernelBytes); }},
+    {"memory.kernel.heap",
+     [](const Snapshot &from) { return decimal(summarise(from.memory).heapBytes); }},
+    {"memory.kernel.heap.used",
+     [](const Snapshot &from) { return decimal(summarise(from.memory).heapInUseBytes); }},
+    {"memory.kernel.stacks",
+     [](const Snapshot &from) { return decimal(summarise(from.memory).stackBytes); }},
+    {"memory.kernel.tables",
+     [](const Snapshot &from) { return decimal(summarise(from.memory).tableBytes); }},
+    {"memory.kernel.devices",
+     [](const Snapshot &from) { return decimal(summarise(from.memory).deviceBytes); }},
+    {"memory.reserved",
+     [](const Snapshot &from) { return decimal(summarise(from.memory).reservedBytes); }},
     {"memory.pagesize", [](const Snapshot &from) { return decimal(from.memory.pageSize); }},
     {"memory.pressure",
      [](const Snapshot &from) { return std::string(pressureName(from.memory.pressure)); }},
@@ -428,6 +440,12 @@ MemorySummary summarise(const Memory &memory) {
   summary.freeBytes = memory.freePages * memory.pageSize;
   summary.cachedBytes = memory.cachedPages * memory.pageSize;
   summary.kernelBytes = memory.kernelPages * memory.pageSize;
+  summary.heapBytes = memory.kernelHeapPages * memory.pageSize;
+  summary.heapInUseBytes = memory.kernelHeapBytesInUse;
+  summary.stackBytes = memory.kernelStackPages * memory.pageSize;
+  summary.tableBytes = memory.kernelTablePages * memory.pageSize;
+  summary.deviceBytes = memory.kernelDevicePages * memory.pageSize;
+  summary.reservedBytes = memory.reservedPages * memory.pageSize;
   summary.compressedBytes = memory.compressedPages * memory.pageSize;
   summary.storeBytes = memory.storePages * memory.pageSize;
 

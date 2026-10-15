@@ -157,6 +157,9 @@ struct ProcessListEntry {
   // What processMemoryInfo reports for this process, or zero once it has released its address
   // space. Included here because the walk already has the address space, and asking per process
   // would need a handle for each, which a listing cannot provide.
+  //
+  // For the kernel, resident, private and owned pages are SystemMemoryInfo.kernelPages, and table
+  // pages its kernelTablePages.
   uint64_t residentPages;
   uint64_t privatePages;
   uint64_t tablePages;

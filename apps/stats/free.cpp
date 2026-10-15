@@ -31,7 +31,15 @@ int main(int, char *[], char *[]) {
          formatBytes(summary.usedBytes).c_str(), formatBytes(summary.freeBytes).c_str(),
          formatBytes(summary.cachedBytes).c_str());
 
+  // What the kernel holds, and what for. Both it and the boot reservation are part of used; they
+  // are what used contains besides what processes are charged for.
   printf("\n%-10s %10s\n", "kernel:", formatBytes(summary.kernelBytes).c_str());
+  printf("%-10s %10s  %s allocated\n", "  heap:", formatBytes(summary.heapBytes).c_str(),
+         formatBytes(summary.heapInUseBytes).c_str());
+  printf("%-10s %10s\n", "  stacks:", formatBytes(summary.stackBytes).c_str());
+  printf("%-10s %10s\n", "  tables:", formatBytes(summary.tableBytes).c_str());
+  printf("%-10s %10s\n", "  devices:", formatBytes(summary.deviceBytes).c_str());
+  printf("%-10s %10s\n", "reserved:", formatBytes(summary.reservedBytes).c_str());
 
   // Compressed memory and its cost, meaningful only together. Printed only when nonzero, so a
   // machine that has never been short shows nothing about compression.

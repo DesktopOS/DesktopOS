@@ -227,7 +227,8 @@ crossed.
 | Pageset pages | Resident and compressed pages of the pagesets charged to a process's account |
 | Owned pages | Private, compressed, table and pageset pages: what a page limit counts |
 | Kernel bytes | An estimate of the kernel memory held on a process's behalf; see above |
-| Kernel pages | Pages committed for kernel allocations |
+| Kernel pages | Pages the kernel holds for itself, per `KernelUse`: heap, stacks, kernel page tables, device tables |
+| Reserved pages | Pages taken at boot and never freed: the kernel image, page database and boot archive |
 | Cached pages | Resident pager-backed pages, including dirty pages |
 | Store pages | Physical pages allocated to compressed storage |
 
@@ -238,9 +239,14 @@ resident usage. Releasing a compressed entry frees its store block without
 subtracting a resident page again.
 
 Kernel commits, cache slots and compression-store allocations are counted at their
-respective mutation points. Cache size is an upper bound on reclaimable cache:
-dirty pages cannot yet be dropped. Physical allocator magazines are reported
-separately by the allocator statistics interface.
+respective mutation points. Pool commits name their `KernelUse`
+([memory.h](../include/kernel/memory.h)), which the matching release names again;
+pages the kernel takes from the allocator directly, for its page tables and device
+tables, are counted with `countKernelPages` where they are taken. The kernel heap
+also reports the bytes allocated from it (`heapBytesInUse`, from its per-class
+allocation and free counts), so its slack shows. Cache size is an upper bound on
+reclaimable cache: dirty pages cannot yet be dropped. Physical allocator magazines
+are reported separately by the allocator statistics interface.
 
 ## Volatile memory and pressure
 

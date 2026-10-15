@@ -268,6 +268,9 @@ void reservePte(void *address) {
       auto next =
           Pte(Pte::Type::kPhysical, allocatePage(true), MemoryPermissions::kReadWriteExecute);
       entry->update(kernel ? next.global(true) : next.user(true));
+      if (kernel) {
+        countKernelPages(KernelUse::kTables, 1);
+      }
     } else if (!entry->table()) {
       // A block descriptor where a table was expected. Splitting it while running from it would
       // violate break-before-make, so boot builds the final tables separately (see
@@ -925,6 +928,8 @@ void archPrepareKernelAddressSpace() {
       Pte(Pte::Type::kPhysical, levelOnePhysical, MemoryPermissions::kReadWriteExecute)
           .global(true);
 
+  // The root and the level one table. The tables start.S came up on are part of the image.
+  countKernelPages(KernelUse::kTables, 2);
   KernelRoot = root;
 }
 

@@ -18,9 +18,14 @@ namespace desktop::kernel {
 // Free blocks use bitmaps because unmapped addresses cannot store free-list links.
 // Requests round up to a power of two; physical pages are committed separately.
 
-// Pages committed into the kernel's address space, maintained by the two functions at the end of
-// this file. Relaxed, since nothing is ordered against a total.
-static std::atomic<uint64_t> KernelPages;
+// Pages the kernel holds, per KernelUse. Pool commits are counted by commitPages and released by
+// decommitPages and freePool; other uses call countKernelPages. Relaxed, since nothing is ordered
+// against a total.
+static std::atomic<uint64_t> KernelPages[static_cast<size_t>(KernelUse::kCount)];
+
+static std::atomic<uint64_t> &kernelPagesFor(KernelUse use) {
+  return KernelPages[static_cast<size_t>(use)];
+}
 
 static constexpr size_t kNumPages = 0x40000;
 static void *const kPoolBase = reinterpret_cast<void *>(0xfffffe8000000000);
@@ -336,19 +341,16 @@ enum class Decommit {
   kUnmap,
 };
 
-static void releaseReservation(void *address, Decommit decommit) {
+// Returns the pages unmapped, which for kFree are pages commitPages counted and the caller must
+// subtract. Unmapped I/O space is device registers the kernel never owned, and was never counted.
+static size_t releaseReservation(void *address, Decommit decommit) {
   auto index = pageIndex(address);
   auto order = claimBlock(index);
   auto pages = size_t{1} << order;
 
+  size_t taken = 0;
   if (decommit != Decommit::kNone) {
-    auto taken = unmapPageRange(address, pages, decommit == Decommit::kFree);
-
-    // Only pages commitPages counted. Unmapped reservations are I/O space, whose pages are device
-    // registers the kernel never owned.
-    if (decommit == Decommit::kFree) {
-      KernelPages.fetch_sub(taken, std::memory_order_relaxed);
-    }
+    taken = unmapPageRange(address, pages, decommit == Decommit::kFree);
   }
 
   // Every page of the block, including those past the request that were never committed. Those are
@@ -358,6 +360,7 @@ static void releaseReservation(void *address, Decommit decommit) {
   }
 
   releaseBlock(index, order);
+  return taken;
 }
 
 size_t poolFreePages() { return FreePages; }
@@ -409,14 +412,14 @@ void *reserveMapping(size_t size) {
   return address;
 }
 
-void *allocatePool(size_t size, MemoryPermissions permissions) {
+void *allocatePool(size_t size, MemoryPermissions permissions, KernelUse use) {
   assert((permissions == MemoryPermissions::kRead) ||
          (permissions == MemoryPermissions::kReadWrite));
 
   void *start = reserveMapping(size);
 
   try {
-    commitPages(start, size, permissions);
+    commitPages(start, size, permissions, use);
   } catch (OutOfMemoryException &e) {
     freeReservation(start);
     throw;
@@ -425,7 +428,7 @@ void *allocatePool(size_t size, MemoryPermissions permissions) {
   return start;
 }
 
-void commitPages(void *start, size_t size, MemoryPermissions permissions) {
+void commitPages(void *start, size_t size, MemoryPermissions permissions, KernelUse use) {
   auto pages = pagesInSpan(start, size);
   checkCommittable(pageIndex(start), pages);
   start = pageAlign(start);
@@ -441,27 +444,46 @@ void commitPages(void *start, size_t size, MemoryPermissions permissions) {
     throw;
   }
 
-  // Counted here because this is the only place the kernel takes pages for itself: slab growth,
-  // kernel stacks, pageset slot tables and range allocator storage all come through here.
+  // Counted here because this is how the kernel's own address space gets memory: the heap and
+  // kernel stacks both come through here.
   //
   // The matching subtractions are wherever those pages are released, which includes freePool's path
   // through releaseReservation as well as decommitPages.
-  KernelPages.fetch_add(pages, std::memory_order_relaxed);
+  kernelPagesFor(use).fetch_add(pages, std::memory_order_relaxed);
 }
 
 // Rounds the same way commitPages does, so an unaligned start does not leave a committed page
 // behind.
-void decommitPages(void *address, size_t size) {
+void decommitPages(void *address, size_t size, KernelUse use) {
   auto pages = pagesInSpan(address, size);
   checkCommittable(pageIndex(address), pages);
-  KernelPages.fetch_sub(unmapPageRange(pageAlign(address), pages, true), std::memory_order_relaxed);
+  kernelPagesFor(use).fetch_sub(unmapPageRange(pageAlign(address), pages, true),
+                                std::memory_order_relaxed);
 }
 
-uint64_t kernelPageCount() { return KernelPages.load(std::memory_order_relaxed); }
+uint64_t kernelPageCount(KernelUse use) {
+  return kernelPagesFor(use).load(std::memory_order_relaxed);
+}
+
+uint64_t kernelPageCount() {
+  uint64_t total = 0;
+  for (const auto &pages : KernelPages) {
+    total += pages.load(std::memory_order_relaxed);
+  }
+
+  return total;
+}
+
+void countKernelPages(KernelUse use, int64_t pages) {
+  kernelPagesFor(use).fetch_add(static_cast<uint64_t>(pages), std::memory_order_relaxed);
+}
 
 void freeReservation(void *address) { releaseReservation(address, Decommit::kNone); }
 
-void freePool(void *address) { releaseReservation(address, Decommit::kFree); }
+void freePool(void *address, KernelUse use) {
+  kernelPagesFor(use).fetch_sub(releaseReservation(address, Decommit::kFree),
+                                std::memory_order_relaxed);
+}
 
 void *mapIoSpace(physaddr_t physical, size_t size, MemoryPermissions permissions,
                  MemoryCache cache) {

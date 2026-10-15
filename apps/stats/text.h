@@ -51,7 +51,19 @@ struct MemorySummary {
   uint64_t usedBytes = 0;
   uint64_t freeBytes = 0;
   uint64_t cachedBytes = 0;
+
+  // What the kernel holds for itself, part of usedBytes, and what that is made of; the parts sum to
+  // kernelBytes. heapInUseBytes is the part of the heap allocated, not a further part.
   uint64_t kernelBytes = 0;
+  uint64_t heapBytes = 0;
+  uint64_t heapInUseBytes = 0;
+  uint64_t stackBytes = 0;
+  uint64_t tableBytes = 0;
+  uint64_t deviceBytes = 0;
+
+  // Taken at boot for the kernel image, the page database and the boot archive. Also part of
+  // usedBytes, and not of kernelBytes.
+  uint64_t reservedBytes = 0;
 
   // Memory held compressed, as its uncompressed size and as what it actually occupies. Both are
   // shown, since each alone misleads: the first is what programs think they have, the second what

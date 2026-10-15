@@ -87,6 +87,12 @@ base::Task readMemoryFrom(base::Executor &executor, rpc::Stats::Client &stats, M
   into.storePages = memory.getStorePages();
   into.decompressions = memory.getDecompressions();
   into.unattributedPages = memory.getUnattributedPages();
+  into.kernelHeapPages = memory.getKernelHeapPages();
+  into.kernelHeapBytesInUse = memory.getKernelHeapBytesInUse();
+  into.kernelStackPages = memory.getKernelStackPages();
+  into.kernelTablePages = memory.getKernelTablePages();
+  into.kernelDevicePages = memory.getKernelDevicePages();
+  into.reservedPages = memory.getReservedPages();
   into.pressure = pressureOf(memory.getPressure());
 
   ok = true;

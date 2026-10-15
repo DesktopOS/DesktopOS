@@ -148,6 +148,12 @@ public:
     answer.setStorePages(info.storePages);
     answer.setDecompressions(info.decompressions);
     answer.setUnattributedPages(info.unattributedPages);
+    answer.setKernelHeapPages(info.kernelHeapPages);
+    answer.setKernelHeapBytesInUse(info.kernelHeapBytesInUse);
+    answer.setKernelStackPages(info.kernelStackPages);
+    answer.setKernelTablePages(info.kernelTablePages);
+    answer.setKernelDevicePages(info.kernelDevicePages);
+    answer.setReservedPages(info.reservedPages);
 
     context.reply();
     co_return;

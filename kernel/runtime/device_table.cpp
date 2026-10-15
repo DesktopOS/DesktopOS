@@ -192,6 +192,7 @@ bool DeviceTableBuilder::build() {
   physaddr_t physical = 0;
   try {
     physical = allocatePages(order, true, kNoAddressLimit);
+    countKernelPages(KernelUse::kDevices, int64_t{1} << order);
   } catch (const std::exception &) {
     DbgPrintf("No memory for the device table");
     return false;
