@@ -506,9 +506,12 @@ A descriptor that can be not ready reports its readiness on one end of an
 [event pair](../common-include/base/system/event.h), with the bits in
 [readiness.h](../user-include/base/readiness.h): readable, writable and hang-up.
 Whatever owns the state sets the bits, and the watched end's holder never changes
-them, except a socket's, whose state both sides own. `FileOperations.readinessEvent` returns a new handle to a descriptor's watched
-end, or no handle for a descriptor that is always ready (regular files and memory
-descriptors).
+them, except a socket's, whose state both sides own. `FileOperations.readinessSource`
+returns a new handle to a descriptor's watched end, or no handle for a descriptor that
+is always ready (regular files, memory descriptors and devices). The one source that is
+not an event end is an epoll descriptor's port; see [watch sets](#watch-sets).
+`readinessOf` and `readinessSignals` in readiness.h translate either's signals, so
+`poll` and epoll treat them alike.
 
 - A pipe has a pair per end. Its reads, writes and the opening and closing of
   descriptors on it set the bits under the pipe's lock, with the state they describe.
@@ -521,24 +524,97 @@ descriptors).
 - A socket's end is shared with the network service, and either side sets the bits
   from the state in the socket's pages, the client after clearing one it found stale;
   see [Sockets](network.md#sockets).
-- `kEventPeerClosed` on a watched end means its owner is gone, which `poll` reports
+- `kSignalPeerClosed` on a watched end means its owner is gone, which `poll` reports
   as readable, writable and `POLLHUP`, since the read and the write both complete
   at once.
 
-`poll` (and `select`, which converts to it) takes the events with the table lock
-held, then waits without it. It reads each end's bits and answers at once if any
-entry is ready or the timeout is zero. Otherwise it creates a port, binds each end
-with the bits its entry asked for plus the two hang-up bits, and waits once on the
-port. A packet means an end changed, so the bits are read again and the wait resumes
-with what remains of the timeout if nothing is ready. Closing the ends cancels their
+`poll` (and `select`, which converts to it) takes the sources with the table lock
+held, then waits without it. It reads each source's signals and answers at once if
+any entry is ready or the timeout is zero. Otherwise it creates a port, binds each
+source with the bits its entry asked for plus the two hang-up bits, and waits once on
+the port. A packet means a source changed, so the signals are read again and the wait
+resumes until the same deadline if nothing is ready. Closing the sources cancels their
 bindings; their last packets are taken before the port is closed, since a port
 closed with packets queued is never freed. Nothing checks readiness on a timer, and
 the only blocking call is `portWait`. See `Sysdeps<Poll>` in
 [sysdeps.cpp](../library/base/mlibc/sysdeps.cpp).
 
 Each call costs a handle duplicate and close per descriptor, and a port, its
-bindings and a drain when it has to wait. A persistent watch set like `epoll`
-would keep the bindings between calls; nothing provides one yet.
+bindings and a drain when it has to wait. A watch set keeps them between waits.
+
+## Watch sets
+
+`epoll_create1` makes a watch set: a descriptor holding a port and, for each
+registered descriptor, its own handle to that descriptor's readiness source, bound to
+the port from registration until removal. Registering costs a handle duplicate and a
+binding once. `epoll_wait` is one `portWait` however many descriptors are registered,
+and it looks only at the registrations whose packets it took. See
+[watchset.cpp](../library/base-cpp/watchset.cpp), and
+[bindings](../kernel/object/signals.md#bindings) for what the options below do.
+
+A registration's flags choose its binding:
+
+- **Level-triggered** (the default): a level binding. The kernel queues it again as
+  its packet is taken while the source stays ready, so a descriptor not drained is
+  reported by every wait, and when more are ready than a wait has room for, the ones
+  it reported go behind the rest.
+- **`EPOLLET`**: a one-shot level binding first, so a descriptor already ready when
+  registered is reported; its packet replaces it with an edge binding, which reports
+  when a watched bit rises. The bits are levels, so readable stays set while more data
+  arrives: a reader has to read until `EAGAIN` before the next report, as epoll(7)
+  tells edge-triggered readers to. Linux also reports more data arriving at a
+  descriptor not yet drained; this does not.
+- **`EPOLLONESHOT`**: a one-shot level binding, gone once it reports, until
+  `EPOLL_CTL_MOD` binds the registration again.
+
+A packet says the source was ready when it was queued, which may no longer be true:
+the program may have read since. A wait reads the source's signals again before
+reporting it, as Linux checks readiness when it reports, and a packet that turns out
+stale reports nothing and the wait goes on to the same deadline. Once it has found an
+event, a wait takes what else is queued without blocking, and stops when it is full
+or comes back to a registration it already reported.
+
+Every binding gets a key of its own. Modifying or removing a registration cancels its
+binding, and a packet that was already queued (`kAlready` from `objectWaitCancel`)
+then finds no registration under its key and is dropped. The set's lock is never held
+while waiting, so other threads can add, modify and remove registrations during a
+wait, and one added while ready wakes it.
+
+Registrations are keyed by the descriptor number and the open file description
+together, as Linux keys them, and last until the description's last descriptor
+closes, not the registered number: a duplicate keeps a registration alive. Each
+description records the sets it was registered with and tells them on that last close,
+under the table lock that `EPOLL_CTL_ADD` also registers under, so a registration
+racing the close is either seen by it or refused with `EBADF`.
+
+An epoll descriptor's readiness source is its port, handed out observe-only, and
+`kSignalReady` (packets queued) reads as readable, so `poll()` and other sets can
+watch a set. The packets may be stale, so a set can read as readable until a wait on
+it finds nothing. It is never writable.
+
+Refusals follow Linux: `EPERM` for a descriptor that is always ready or has no
+readiness, such as a regular file or a directory; `EINVAL` for a set watching itself,
+a set operation on a descriptor that is not one, and a wait with no room; `EEXIST`
+and `ENOENT` for adding a registration twice and changing one that is not there.
+Reading or writing a set fails with `EINVAL`.
+
+Limitations:
+
+- No `EPOLLERR`, since no source has an error bit: a failed socket is readable,
+  writable and hung up, as `poll` reports it.
+- `EPOLLRDHUP` is reported only with `EPOLLHUP`. A socket whose peer shut down
+  writing is readable, the read finding the end of the stream, but is not hung up
+  until it can no longer send either.
+- Nothing detects a cycle of sets watching each other, which Linux refuses with
+  `ELOOP`; each set in one stays readable.
+- `EPOLLEXCLUSIVE` and `EPOLLWAKEUP` are accepted and ignored, and so is
+  `epoll_pwait`'s signal mask, as `pselect`'s is.
+
+The suite's `epoll` ([apps/testsuite/epoll.cpp](../apps/testsuite/epoll.cpp)) checks
+the three kinds of registration over pipes, waits woken from other threads, a wait
+with less room than there are ready registrations, registrations ending with their
+description, sets inside sets and `poll()`, and the refusals; `useSockets` serves a
+connection the way an edge-triggered event loop does.
 
 ## Removal and limitations
 

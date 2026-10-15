@@ -220,6 +220,7 @@ program_sources += {
     'testsuite/sockets.cpp',
     'testsuite/objects.cpp',
     'testsuite/events.cpp',
+    'testsuite/epoll.cpp',
     'testsuite/calls.cpp',
     'testsuite/handles.cpp',
     'testsuite/signals.cpp',

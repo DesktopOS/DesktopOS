@@ -38,6 +38,7 @@
 #include <stdarg.h>
 #include <stdio.h>
 #include <string.h>
+#include <sys/epoll.h>
 #include <sys/ioctl.h>
 #include <sys/resource.h>
 #include <sys/select.h>
@@ -260,39 +261,38 @@ int Sysdeps<Pipe>::operator()(int *descriptors, int flags) {
 
 namespace {
 
-// What one poll() entry asked for, as event bits: the readiness bits its events name, plus the two
-// that end every wait because the other side has gone.
+// The signals to bind for one poll() entry: the readiness bits its events name, plus those that end
+// every wait because the other side has gone.
 uint32_t pollMask(short events) {
-  uint32_t mask = desktop::base::kReadinessHangup | desktop::kSignalPeerClosed;
+  uint32_t wanted = 0;
   if (events & POLLIN) {
-    mask |= desktop::base::kReadinessReadable;
+    wanted |= desktop::base::kReadinessReadable;
   }
   if (events & POLLOUT) {
-    mask |= desktop::base::kReadinessWritable;
+    wanted |= desktop::base::kReadinessWritable;
   }
-  return mask;
+  return desktop::base::readinessSignals(wanted);
 }
 
-// revents from an end's bits. An owner that has gone (kSignalPeerClosed) is ready both ways, since
-// the read reporting the end and the failing write both complete at once. POLLHUP is reported
-// whether or not it was asked for, as POSIX requires.
-short pollEvents(short events, uint32_t bits) {
-  bool gone = bits & desktop::kSignalPeerClosed;
+// revents from a source's signals (see readinessOf). POLLHUP is reported whether or not it was
+// asked for, as POSIX requires.
+short pollEvents(short events, uint32_t signals) {
+  auto bits = desktop::base::readinessOf(signals);
   short revents = 0;
-  if ((events & POLLIN) && (gone || (bits & desktop::base::kReadinessReadable))) {
+  if ((events & POLLIN) && (bits & desktop::base::kReadinessReadable)) {
     revents |= POLLIN;
   }
-  if ((events & POLLOUT) && (gone || (bits & desktop::base::kReadinessWritable))) {
+  if ((events & POLLOUT) && (bits & desktop::base::kReadinessWritable)) {
     revents |= POLLOUT;
   }
-  if (gone || (bits & desktop::base::kReadinessHangup)) {
+  if (bits & desktop::base::kReadinessHangup) {
     revents |= POLLHUP;
   }
   return revents;
 }
 
 // The entries of one poll() call that have events to wait on. The handles are the call's own (see
-// FileOperations::readinessEvent), so another thread closing a descriptor cannot change what this
+// FileOperations::readinessSource), so another thread closing a descriptor cannot change what this
 // waits on. Closing them is also what ends their bindings.
 class PollWatch {
 public:
@@ -308,8 +308,8 @@ public:
       }
     }
 
-    // Closing an end with a binding queues one last packet for it. A port closed with packets still
-    // queued keeps itself and their bindings alive, so take them all first.
+    // Closing a source with a binding queues one last packet for it. A port closed with packets
+    // still queued keeps itself and their bindings alive, so take them all first.
     if (port_.isValid()) {
       desktop::PortPacket packets[16];
       size_t taken = 16;
@@ -325,11 +325,11 @@ public:
     }
   }
 
-  // Gets each descriptor's event and fills revents for those ready now. Returns an errno.
+  // Gets each descriptor's source and fills revents for those ready now. Returns an errno.
   int start(const desktop::base::FileOperations &files, int *readyCount) {
     if (count_ > kInline) {
-      events_ = static_cast<desktop::EventHandle *>(
-          getAllocator().allocate(sizeof(desktop::EventHandle) * count_));
+      events_ =
+          static_cast<desktop::Handle *>(getAllocator().allocate(sizeof(desktop::Handle) * count_));
       if (!events_) {
         return ENOMEM;
       }
@@ -337,7 +337,7 @@ public:
       events_ = inline_;
     }
     for (nfds_t index = 0; index < count_; ++index) {
-      new (&events_[index]) desktop::EventHandle();
+      new (&events_[index]) desktop::Handle();
     }
 
     *readyCount = 0;
@@ -348,7 +348,7 @@ public:
         continue;
       }
 
-      auto error = files.readinessEvent(entry.fd, &events_[index]);
+      auto error = files.readinessSource(entry.fd, &events_[index]);
       if (error == EBADF) {
         entry.revents = POLLNVAL;
       } else if (error) {
@@ -371,8 +371,8 @@ public:
   // Whether any entry has an event to wait on.
   bool watching() const { return watching_; }
 
-  // Reads every watched end's bits and fills revents. Returns the number of ready entries, counting
-  // those already ready without an event, or a negative errno.
+  // Reads every watched source's signals and fills revents. Returns the number of ready entries,
+  // counting those already ready without an event, or a negative errno.
   int check() {
     int readyCount = 0;
     for (nfds_t index = 0; index < count_; ++index) {
@@ -393,7 +393,7 @@ public:
     return readyCount;
   }
 
-  // Binds every watched end to a port of this call's own. An end already ready reports at once, so
+  // Binds every watched source to a port of this call's own. One already ready reports at once, so
   // a change between check() and this is not lost.
   int bind() {
     if (auto error = desktop::base::portCreate(&port_); error != SystemCallError::kSuccess) {
@@ -404,16 +404,19 @@ public:
       if (!events_[index].isValid()) {
         continue;
       }
-      if (auto error = desktop::base::objectWaitAsync(events_[index], port_, index,
-                                                      pollMask(fds_[index].events), 0);
-          error != SystemCallError::kSuccess) {
+      auto error = desktop::base::objectWaitAsync(events_[index], port_, index,
+                                                  pollMask(fds_[index].events), 0);
+
+      // Nothing asked for that the source can raise, such as POLLOUT on an epoll descriptor, which
+      // is only ever readable: that entry never becomes ready.
+      if ((error != SystemCallError::kSuccess) && (error != SystemCallError::kInvalid)) {
         return static_cast<int>(error);
       }
     }
     return 0;
   }
 
-  // Waits for any bound end to report, or until the deadline passes. Returns false when it has.
+  // Waits for any bound source to report, or until the deadline passes. Returns false when it has.
   bool wait(uint64_t deadline, int *error) {
     desktop::PortPacket packets[16];
     size_t taken = 16;
@@ -433,8 +436,8 @@ private:
 
   struct pollfd *fds_;
   nfds_t count_;
-  desktop::EventHandle inline_[kInline];
-  desktop::EventHandle *events_ = nullptr;
+  desktop::Handle inline_[kInline];
+  desktop::Handle *events_ = nullptr;
   desktop::PortHandle port_;
   bool watching_ = false;
 };
@@ -462,19 +465,19 @@ int deadlineAfter(uint64_t nanoseconds, uint64_t *deadline) {
 }
 } // namespace
 
-// poll(): every descriptor that can be not ready reports through an event end, so waiting is one
-// portWait on a port of this call's own with each end bound to it. Nothing here sleeps and checks
-// again: the thread blocks until an end changes or the timeout passes. See services/files.md and
-// <base/readiness.h>.
+// poll(): every descriptor that can be not ready reports through an event end or, for an epoll
+// descriptor, a port, so waiting is one portWait on a port of this call's own with each source
+// bound to it. Nothing here sleeps and checks again: the thread blocks until a source changes or
+// the timeout passes. See services/files.md and <base/readiness.h>.
 //
-// The descriptor table lock is not held while waiting: the ends are this call's own handles.
+// The descriptor table lock is not held while waiting: the sources are this call's own handles.
 int Sysdeps<Poll>::operator()(struct pollfd *fds, nfds_t count, int timeout, int *numEvents) {
   if (timeout < -1) {
     return EINVAL;
   }
 
   const auto *files = desktop::base::fileOperations();
-  if (!files || !files->readinessEvent) {
+  if (!files || !files->readinessSource) {
     return ENOSYS;
   }
 
@@ -508,7 +511,7 @@ int Sysdeps<Poll>::operator()(struct pollfd *fds, nfds_t count, int timeout, int
     return error;
   }
 
-  // A packet says an end changed, which may be back by the time it is read, so readiness is read
+  // A packet says a source changed, which may be back by the time it is read, so readiness is read
   // again after each and the wait resumes until the same deadline.
   while (true) {
     int error = 0;
@@ -639,6 +642,55 @@ int Sysdeps<Pselect>::operator()(int count, fd_set *readSet, fd_set *writeSet, f
 
   *numEvents = ready;
   return 0;
+}
+
+// epoll: a watch set in the descriptor table, whose registrations stay bound to its port between
+// waits, where poll() binds every descriptor on each call. See services/files.md#watch-sets.
+//
+// EPOLL_CLOEXEC is accepted and ignored: nothing execs.
+int Sysdeps<EpollCreate>::operator()(int flags, int *fd) {
+  if (flags & ~EPOLL_CLOEXEC) {
+    return EINVAL;
+  }
+
+  const auto *files = desktop::base::fileOperations();
+  if (!files || !files->watchSetCreate) {
+    return ENOSYS;
+  }
+  return files->watchSetCreate(fd);
+}
+
+int Sysdeps<EpollCtl>::operator()(int epfd, int mode, int fd, struct epoll_event *ev) {
+  const auto *files = desktop::base::fileOperations();
+  if (!files || !files->watchSetControl) {
+    return ENOSYS;
+  }
+  return files->watchSetControl(epfd, mode, fd, ev);
+}
+
+// The signal mask is ignored, as pselect's is.
+int Sysdeps<EpollPwait>::operator()(int epfd, struct epoll_event *ev, int n, int timeout,
+                                    const sigset_t *, int *raised) {
+  if (n <= 0) {
+    return EINVAL;
+  }
+
+  const auto *files = desktop::base::fileOperations();
+  if (!files || !files->watchSetWait) {
+    return ENOSYS;
+  }
+
+  // Any negative timeout waits without limit, as on Linux, and zero only looks.
+  uint64_t deadline = desktop::kDeadlineNever;
+  if (!timeout) {
+    deadline = 0;
+  } else if (timeout > 0) {
+    if (auto error = deadlineAfter(static_cast<uint64_t>(timeout) * 1000000, &deadline)) {
+      return error;
+    }
+  }
+
+  return files->watchSetWait(epfd, ev, n, deadline, raised);
 }
 
 // sysconf() values the system knows better than mlibc's table.

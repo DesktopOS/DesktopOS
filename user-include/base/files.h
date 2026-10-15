@@ -17,6 +17,9 @@
 #include <sys/socket.h>
 #include <unistd.h>
 
+// From <sys/epoll.h>, which only the C library's epoll calls and the watch set need.
+struct epoll_event;
+
 namespace desktop::base {
 
 // Descriptor kinds reported to libc. kCharacter denotes a terminal; kDevice a device in /dev,
@@ -184,11 +187,11 @@ struct FileOperations {
   // as readlink() requires.
   int (*readLink)(int directory, const char *path, void *buffer, size_t capacity, size_t *used);
 
-  // The event end a descriptor's readiness is reported on, with the bits in <base/readiness.h>:
-  // what poll() binds to a port. `event` receives a new handle the caller owns, with
-  // kReadinessWatchRights, or an invalid handle for a descriptor that is always ready, such as a
-  // regular file. EBADF identifies a closed descriptor, and ENOSYS a descriptor kind for which
-  // readiness has no useful meaning yet.
+  // The event end a descriptor's readiness is reported on, with the bits in <base/readiness.h>, for
+  // serving the descriptor to a child as a Stream. `event` receives a new handle the caller owns,
+  // with kReadinessWatchRights, or an invalid handle for a descriptor that is always ready, such as
+  // a regular file. EBADF identifies a closed descriptor, and ENOSYS a descriptor kind with no
+  // event end, such as an epoll descriptor.
   //
   // A handle of its own, so the caller can wait on it after releasing the descriptor table lock
   // without another thread's close() reusing what it waits on.
@@ -215,8 +218,6 @@ struct FileOperations {
   //
   // The volume is determined from the mount table: the longest mount point covering the path wins,
   // so /Volumes/Data/x reports the Data volume rather than the system volume.
-  //
-  // New entries are appended at the end of this table.
   int (*space)(int descriptor, const char *path, FileSpace *into);
 
   // Two descriptors over one buffer: `descriptors[0]` reads and `descriptors[1]` writes.
@@ -306,6 +307,21 @@ struct FileOperations {
   // back the same page after that. An errno value: EAGAIN when the service could not be reached.
   // See services/time.md.
   int (*systemZone)(const PublishedZone **page);
+
+  // What poll() and epoll bind to a port for a descriptor: its readiness event, or an epoll
+  // descriptor's port, observe-only, which is readable while it has packets queued. readinessOf in
+  // <base/readiness.h> reads either's signals. Otherwise as readinessEvent: a new handle the caller
+  // owns, invalid for a descriptor that is always ready.
+  int (*readinessSource)(int descriptor, Handle *source);
+
+  // epoll_create1(), epoll_ctl() and epoll_wait(): a watch set, a descriptor whose registrations
+  // stay bound between waits. Results are errno values. `deadline` is as for portWait (see
+  // <base/system/port.h>), and `count` receives the number of events written. See
+  // services/files.md#watch-sets.
+  int (*watchSetCreate)(int *descriptor);
+  int (*watchSetControl)(int set, int operation, int descriptor, const struct epoll_event *event);
+  int (*watchSetWait)(int set, struct epoll_event *events, int capacity, uint64_t deadline,
+                      int *count);
 };
 
 // Installs the operations; whatever provides files does this once before use. Null uninstalls.

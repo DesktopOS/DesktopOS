@@ -120,6 +120,11 @@ def collect(root, group, cpu):
     lsb, lsb_path = read(root, "options/lsb/meson.build")
     result += sources_in(block_after(lsb, "lsb_sources = files(", lsb_path), cpu, prefix="options/lsb/")
 
+    # The option groups enabled beyond POSIX, which external/meson.build's mlibc_conf turns on.
+    for option in ("linux-epoll",):
+        text, path = read(root, f"options/{option}/meson.build")
+        result += sources_in(block_after(text, "libc_sources += files(", path), cpu, prefix=f"options/{option}/")
+
     return result
 
 

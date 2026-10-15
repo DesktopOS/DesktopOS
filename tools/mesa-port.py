@@ -585,6 +585,7 @@ def cross_flags(root: pathlib.Path, root_build: pathlib.Path, arch: str) -> list
         root / "external/mlibc/options/posix/include",
         root / "external/mlibc/options/elf/include",
         root / "external/mlibc/options/lsb/include",
+        root / "external/mlibc/options/linux-epoll/include",
         root / "external/mlibc/options/rtld/include",
         root / f"external/mlibc/options/rtld/{arch}",
         root / "external/mlibc/options/rtld/generic",

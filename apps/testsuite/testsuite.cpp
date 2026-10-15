@@ -165,6 +165,7 @@ int exceptionChild(const char *mode);
 int testExceptions();
 int testRpcHandleCleanup();
 int testPoll();
+int testEpoll();
 int testGraphite(bool accelerated);
 int testSharedImage();
 int testGpuDevices(bool accelerated);
@@ -23817,6 +23818,10 @@ int main(int argc, char *argv[], char *[]) {
   }
 
   if (auto result = runTest("poll", desktop::testPoll)) {
+    return result;
+  }
+
+  if (auto result = runTest("epoll", desktop::testEpoll)) {
     return result;
   }
 

@@ -896,15 +896,17 @@ mlibc_cpu = host_machine.cpu_family()
 
 mlibc_conf = configuration_data()
 
-# POSIX is the only option group this port supports, matching what its sysdep_supported_options
-# would say. The others are source compatibility layers for other systems; the Linux one also
-# requires Linux kernel headers, which are absent.
+# POSIX is the option group this port supports, matching what its sysdep_supported_options would
+# say, plus epoll, which the port implements on watch sets (see services/files.md#watch-sets). The
+# others are source compatibility layers for other systems; the Linux one also requires Linux kernel
+# headers, which are absent. tools/mlibc-sources.py and the include roots below must agree with
+# these.
 mlibc_conf.set10('__MLIBC_POSIX_OPTION', true)
 mlibc_conf.set10('__MLIBC_LINUX_OPTION', false)
 mlibc_conf.set10('__MLIBC_GLIBC_OPTION', false)
 mlibc_conf.set10('__MLIBC_BSD_OPTION', false)
 mlibc_conf.set10('__MLIBC_BSD_PROCDESC_OPTION', false)
-mlibc_conf.set10('__MLIBC_LINUX_EPOLL_OPTION', false)
+mlibc_conf.set10('__MLIBC_LINUX_EPOLL_OPTION', true)
 mlibc_conf.set10('__MLIBC_LINUX_TIMERFD_OPTION', false)
 mlibc_conf.set10('__MLIBC_LINUX_SIGNALFD_OPTION', false)
 mlibc_conf.set10('__MLIBC_LINUX_EVENTFD_OPTION', false)
@@ -976,6 +978,7 @@ mlibc_c_include = [
   '-I' + mlibc / 'options' / 'posix' / 'include',
   '-I' + mlibc / 'options' / 'elf' / 'include',
   '-I' + mlibc / 'options' / 'lsb' / 'include',
+  '-I' + mlibc / 'options' / 'linux-epoll' / 'include',
   '-I' + mlibc / 'options' / 'rtld' / 'include',
   '-I' + mlibc / 'options' / 'rtld' / mlibc_cpu,
   '-I' + mlibc / 'options' / 'rtld' / 'generic',

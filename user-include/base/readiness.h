@@ -10,11 +10,15 @@
 #include <base/system/handle.h>
 #include <stdint.h>
 
-// What poll() waits on. Every descriptor that can be not ready reports through an event end (see
-// <base/system/event.h>) carrying these user signals, set by whatever owns the state: the pipe in
-// this process, or the service behind a stream. The holder of the watched end never changes them,
-// except for a socket, whose rings are shared with the network service and whose bits either side
-// sets (see <network/socket.h>).
+// What poll() and epoll wait on. Every descriptor that can be not ready reports through an event
+// end (see <base/system/event.h>) carrying these user signals, set by whatever owns the state: the
+// pipe in this process, or the service behind a stream. The holder of the watched end never changes
+// them, except for a socket, whose rings are shared with the network service and whose bits either
+// side sets (see <network/socket.h>).
+//
+// The one other source is an epoll descriptor's port, which raises kSignalReady while packets are
+// queued on it and so reads as readable. readinessOf and readinessSignals cover both, since an
+// event end never raises kSignalReady and a port never raises the user bits.
 //
 // The owner changes the bits before it answers a request that changed the state, so a caller that
 // polls after a read returns never sees the state from before that read. A service with several
@@ -35,6 +39,31 @@ inline constexpr uint32_t kReadinessHangup = userSignal(2);
 
 inline constexpr uint32_t kReadinessBits =
     kReadinessReadable | kReadinessWritable | kReadinessHangup;
+
+// The readiness bits a source's signals amount to. An owner that has gone (kSignalPeerClosed) is
+// readable, writable and hung up at once, since the read reporting it and the failing write both
+// complete without waiting.
+constexpr uint32_t readinessOf(uint32_t signals) {
+  if (signals & kSignalPeerClosed) {
+    return kReadinessBits;
+  }
+
+  auto bits = signals & kReadinessBits;
+  if (signals & kSignalReady) {
+    bits |= kReadinessReadable;
+  }
+  return bits;
+}
+
+// The signals to bind on a source to hear of the readiness bits in `wanted`: those bits, and the
+// two that say the other side has gone, which end every wait.
+constexpr uint32_t readinessSignals(uint32_t wanted) {
+  auto signals = (wanted & kReadinessBits) | kReadinessHangup | kSignalPeerClosed;
+  if (wanted & kReadinessReadable) {
+    signals |= kSignalReady;
+  }
+  return signals;
+}
 
 // The rights a watched end is handed out with: enough to watch, read and pass on, not to change the
 // bits the owner sets.

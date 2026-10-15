@@ -13,6 +13,7 @@
 #include <netinet/tcp.h>
 #include <poll.h>
 #include <string>
+#include <sys/epoll.h>
 #include <sys/ioctl.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
@@ -300,6 +301,55 @@ void nonblocking(Checks &checks) {
   ::close(listener);
 }
 
+// The way an event loop serves connections with epoll: a level-triggered listener, and an accepted
+// socket watched edge-triggered and read until EAGAIN after each report.
+void watched(Checks &checks) {
+  uint16_t port = 0;
+  auto listener = listenOn(checks, AF_INET, SOCK_STREAM | SOCK_NONBLOCK, port);
+  auto set = epoll_create1(EPOLL_CLOEXEC);
+  epoll_event interest{};
+  interest.events = EPOLLIN;
+  interest.data.fd = listener;
+  checks.check(set >= 0 && !epoll_ctl(set, EPOLL_CTL_ADD, listener, &interest),
+               "an epoll set watches a listener");
+
+  auto client = connectTo(AF_INET, SOCK_STREAM, port);
+  epoll_event ready[4];
+  checks.check(epoll_wait(set, ready, 4, kTimeoutSeconds * 1000) == 1 &&
+                   ready[0].data.fd == listener && (ready[0].events & EPOLLIN),
+               "epoll says a listener has a connection");
+  auto server = accept4(listener, nullptr, nullptr, SOCK_NONBLOCK);
+  checks.check(server >= 0, "accept after epoll");
+
+  interest.events = EPOLLIN | EPOLLET | EPOLLRDHUP;
+  interest.data.fd = server;
+  checks.check(!epoll_ctl(set, EPOLL_CTL_ADD, server, &interest),
+               "an epoll set watches a connection edge-triggered");
+  checks.check(epoll_wait(set, ready, 4, 0) == 0, "epoll says nothing is waiting");
+
+  checks.check(send(client, "abc", 3, 0) == 3, "a send to an epoll-watched socket");
+  checks.check(epoll_wait(set, ready, 4, kTimeoutSeconds * 1000) == 1 &&
+                   ready[0].data.fd == server && ready[0].events == EPOLLIN,
+               "epoll says data arrived");
+  char buffer[8];
+  ssize_t total = 0;
+  ssize_t got = 0;
+  while ((got = recv(server, buffer, sizeof(buffer), 0)) > 0) {
+    total += got;
+  }
+  checks.check(total == 3 && got < 0 && errno == EAGAIN, "reading what epoll announced");
+  checks.check(epoll_wait(set, ready, 4, 0) == 0, "a drained edge-triggered socket is quiet");
+
+  ::close(client);
+  checks.check(epoll_wait(set, ready, 4, kTimeoutSeconds * 1000) == 1 &&
+                   (ready[0].events & EPOLLIN) && recv(server, buffer, 1, 0) == 0,
+               "epoll reports the peer closing as the end of the stream");
+
+  ::close(server);
+  ::close(listener);
+  ::close(set);
+}
+
 void datagrams(Checks &checks) {
   sockaddr_storage address;
   auto length = loopback(AF_INET, 0, address);
@@ -420,6 +470,7 @@ int useSockets() {
   exchange(checks, AF_INET);
   refused(checks);
   nonblocking(checks);
+  watched(checks);
   datagrams(checks);
   version6(checks);
 

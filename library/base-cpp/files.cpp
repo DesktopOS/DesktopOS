@@ -6,6 +6,7 @@
  *   Desktop C++ Base Library
  **********************************************************/
 #include "sockets.h"
+#include "watchset.h"
 
 #include <terminal.capnp.h>
 #include <terminal.rpc.h>
@@ -372,10 +373,11 @@ struct HandleDescription {
 // An open file description: what open() made, which every duplicate of it shares, as POSIX has
 // it. The table maps descriptor numbers to these.
 //
-// Its own fields are set before it is placed and never change, so a thread holding one needs no
-// lock to read them. What it points at synchronizes itself: a file, directory or memory description
-// has a lock of its own, a pipe has its lock, and devices and sockets are blocking clients any
-// thread may call through.
+// Its own fields are set before it is placed and never change, except `slots` and `watchers`, which
+// the table lock guards, so a thread holding one needs no lock to read the rest. What it points at
+// synchronizes itself: a file, directory or memory description has a lock of its own, a pipe has
+// its lock, devices and sockets are blocking clients any thread may call through, and a watch set
+// has its lock.
 struct OpenFile {
   int stream = -1;
 
@@ -395,6 +397,14 @@ struct OpenFile {
 
   // A socket: a control side making calls and a data side sending and receiving. See sockets.h.
   std::shared_ptr<SocketControl> socket;
+
+  // An epoll descriptor. See watchset.h.
+  std::shared_ptr<WatchSet> watchSet;
+
+  // The watch sets this has been registered with, told when its last descriptor closes so they
+  // drop it, as Linux drops a registration once its file is closed. A set it was removed from finds
+  // nothing to drop; one already destroyed has expired. Guarded by the table lock.
+  std::vector<std::weak_ptr<WatchSet>> watchers;
 
   // The canonical path this was opened as, which enables openat() and fstatat().
   //
@@ -472,6 +482,7 @@ public:
                uint64_t modified);
   int readLink(int directory, const char *path, void *buffer, size_t capacity, size_t *used);
   int readinessEvent(int descriptor, EventHandle *event);
+  int readinessSource(int descriptor, Handle *source);
   int streamIndex(int descriptor, int *stream);
   int claimTerminalForeground(int descriptor, ChannelHandle controller);
   int releaseTerminalForeground(int descriptor);
@@ -484,6 +495,10 @@ public:
   // The socket behind a descriptor: EBADF if closed, ENOTSOCK if not a socket.
   int socketFor(int descriptor, std::shared_ptr<SocketControl> &socket);
   int setStatusFlags(int descriptor, int flags);
+
+  int makeWatchSet(int *descriptor);
+  int watchSetControl(int set, int operation, int descriptor, const epoll_event *event);
+  int watchSetWait(int set, epoll_event *events, int capacity, uint64_t deadline, int *count);
 
   // A second channel to the root open() walks from. See desktop::vfs::openRoot.
   SystemCallError openRoot(base::Channel &root, uint64_t &device);
@@ -539,6 +554,10 @@ private:
 
   // A description whose last descriptor was closed: writes a file back. Returns an errno.
   int release(const std::shared_ptr<OpenFile> &closed);
+
+  // Tells the watch sets `closed` was registered with that its last descriptor has closed. The
+  // table lock must be held, which orders this against watchSetControl adding it to another.
+  static void forgetWatched(OpenFile &closed);
 
   // Walks to a path and maps what it names. Returns an errno.
   int locate(const char *path, FileDescription &into, bool &directory, bool followLast = true);
@@ -1352,6 +1371,15 @@ int Files::release(const std::shared_ptr<OpenFile> &closed) {
   return closed->file ? flush(*closed->file) : 0;
 }
 
+void Files::forgetWatched(OpenFile &closed) {
+  for (auto &watcher : closed.watchers) {
+    if (auto set = watcher.lock()) {
+      set->forget(&closed);
+    }
+  }
+  closed.watchers.clear();
+}
+
 // open() is openat() relative to the working directory.
 //
 // Directories may be opened, as POSIX allows: toybox's ls opens a directory named on its command
@@ -1617,6 +1645,9 @@ int Files::read(int descriptor, void *buffer, size_t count, long *transferred, i
   if (!entry) {
     return EBADF;
   }
+  if (entry->watchSet) {
+    return EINVAL;
+  }
 
   if (entry->socket) {
     iovec vector{buffer, count};
@@ -1727,6 +1758,9 @@ int Files::write(int descriptor, const void *buffer, size_t count, long *transfe
   auto entry = find(descriptor);
   if (!entry) {
     return EBADF;
+  }
+  if (entry->watchSet) {
+    return EINVAL;
   }
 
   if (entry->socket) {
@@ -2081,6 +2115,7 @@ int Files::close(int descriptor) {
     if (--closed->slots) {
       return 0;
     }
+    forgetWatched(*closed);
   }
 
   // The last descriptor on the description, so a written file is written back. Duplicates share it,
@@ -2131,6 +2166,12 @@ int Files::measure(int descriptor, const char *path, bool follow, base::FileInfo
 
     if (entry->socket) {
       into->kind = base::FileKind::kSocket;
+      return 0;
+    }
+
+    // Nor does a watch set, as Linux's anonymous inode reports none.
+    if (entry->watchSet) {
+      into->kind = base::FileKind::kRegular;
       return 0;
     }
 
@@ -2762,6 +2803,8 @@ int Files::duplicateTo(int descriptor, int copy) {
       detachPipe(replaced->pipe, replaced->writer);
       if (--replaced->slots) {
         replaced.reset();
+      } else {
+        forgetWatched(*replaced);
       }
     }
 
@@ -3030,6 +3073,123 @@ int Files::readinessEvent(int descriptor, EventHandle *event) {
   return 0;
 }
 
+// The readiness event, or a watch set's port, which has no event end: nothing could set one's bits
+// as packets arrive without a thread watching the port.
+int Files::readinessSource(int descriptor, Handle *source) {
+  *source = Handle();
+
+  auto entry = find(descriptor);
+  if (!entry) {
+    return EBADF;
+  }
+  if (entry->watchSet) {
+    return entry->watchSet->source(source);
+  }
+
+  EventHandle event;
+  auto error = readinessEvent(descriptor, &event);
+  *source = event;
+  return error;
+}
+
+int Files::makeWatchSet(int *descriptor) {
+  auto set = std::make_shared<WatchSet>();
+  if (auto error = set->start()) {
+    return error;
+  }
+
+  auto opened = std::make_shared<OpenFile>();
+  opened->flags = O_RDWR;
+  opened->watchSet = std::move(set);
+  return place(std::move(opened), 0, descriptor);
+}
+
+int Files::watchSetControl(int set, int operation, int descriptor, const epoll_event *event) {
+  auto holder = find(set);
+  if (!holder) {
+    return EBADF;
+  }
+  if (!holder->watchSet) {
+    return EINVAL;
+  }
+
+  auto target = find(descriptor);
+  if (!target) {
+    return EBADF;
+  }
+
+  // A set cannot watch itself, through any of its descriptors.
+  if (target == holder) {
+    return EINVAL;
+  }
+  if ((operation != EPOLL_CTL_DEL) && !event) {
+    return EFAULT;
+  }
+
+  auto &watchSet = *holder->watchSet;
+  switch (operation) {
+  case EPOLL_CTL_ADD: {
+    // Asked for before the table lock is taken, since a stream's first answer is a message.
+    Handle source;
+    auto error = readinessSource(descriptor, &source);
+
+    // A descriptor that is always ready, or has no readiness, is refused as Linux refuses regular
+    // files: there would never be anything to wait for.
+    if ((error == ENOSYS) || (!error && !source.isValid())) {
+      return EPERM;
+    }
+    if (error) {
+      return error;
+    }
+
+    // Registered under the table lock, after checking the number still names what was asked about,
+    // so the description's last close either comes before this and is seen here, or comes after
+    // and finds this set among its watchers.
+    std::lock_guard held(tableLock_);
+    auto index = static_cast<size_t>(descriptor);
+    if ((index >= descriptors_.size()) || (descriptors_[index] != target)) {
+      (void)base::handleClose(source);
+      return EBADF;
+    }
+    if (auto added = watchSet.add(descriptor, target.get(), source, *event)) {
+      return added;
+    }
+
+    auto &watchers = target->watchers;
+    std::erase_if(watchers,
+                  [](const std::weak_ptr<WatchSet> &watcher) { return watcher.expired(); });
+    if (std::none_of(watchers.begin(), watchers.end(), [&](const std::weak_ptr<WatchSet> &watcher) {
+          return watcher.lock() == holder->watchSet;
+        })) {
+      watchers.push_back(holder->watchSet);
+    }
+    return 0;
+  }
+
+  case EPOLL_CTL_MOD:
+    return watchSet.modify(descriptor, target.get(), *event);
+
+  case EPOLL_CTL_DEL:
+    return watchSet.remove(descriptor, target.get());
+
+  default:
+    return EINVAL;
+  }
+}
+
+int Files::watchSetWait(int set, epoll_event *events, int capacity, uint64_t deadline, int *count) {
+  // Held for the wait, so a close of the set's last descriptor meanwhile leaves it waiting on a
+  // set that still exists, as Linux does.
+  auto holder = find(set);
+  if (!holder) {
+    return EBADF;
+  }
+  if (!holder->watchSet) {
+    return EINVAL;
+  }
+  return holder->watchSet->wait(events, capacity, deadline, count);
+}
+
 int resizeFile(int descriptor, const char *path, uint64_t length) {
   return files().resize(descriptor, path, length);
 }
@@ -3232,6 +3392,16 @@ int terminalWindowSize(int descriptor, uint16_t *columns, uint16_t *rows) {
 }
 int fileReadinessEvent(int descriptor, EventHandle *event) {
   return files().readinessEvent(descriptor, event);
+}
+int fileReadinessSource(int descriptor, Handle *source) {
+  return files().readinessSource(descriptor, source);
+}
+int makeWatchSet(int *descriptor) { return files().makeWatchSet(descriptor); }
+int watchSetControl(int set, int operation, int descriptor, const epoll_event *event) {
+  return files().watchSetControl(set, operation, descriptor, event);
+}
+int watchSetWait(int set, epoll_event *events, int capacity, uint64_t deadline, int *count) {
+  return files().watchSetWait(set, events, capacity, deadline, count);
 }
 int claimTerminalForeground(int descriptor, ChannelHandle controller) {
   return files().claimTerminalForeground(descriptor, controller);
@@ -3454,7 +3624,11 @@ constexpr base::FileOperations kOperations = {.open = openFile,
                                               .resolveAddress = resolveAddress,
                                               .addressesConfigured = addressesConfigured,
                                               .interfaceAddresses = interfaceAddresses,
-                                              .systemZone = systemZone};
+                                              .systemZone = systemZone,
+                                              .readinessSource = fileReadinessSource,
+                                              .watchSetCreate = makeWatchSet,
+                                              .watchSetControl = watchSetControl,
+                                              .watchSetWait = watchSetWait};
 
 // Installed before the program's code runs, which is the point of linking this library. A static
 // constructor gives that timing, and it only stores one pointer, so it can be noexcept.

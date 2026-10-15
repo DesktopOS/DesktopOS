@@ -211,13 +211,14 @@ restores connections.
 - No `SIGPIPE`: a send on a closed stream fails with `EPIPE`, as with `MSG_NOSIGNAL`.
 - No raw sockets, ICMP sockets, Unix-domain sockets, `socketpair`, multicast options or
   ancillary data.
-- `poll()` binds every descriptor per call; there is no persistent watch set like
-  `epoll`.
+- epoll reports `EPOLLRDHUP` only with `EPOLLHUP`, when the socket can neither
+  receive nor send; see [watch sets](files.md#watch-sets).
 
 The suite's `useSockets` ([apps/testsuite/sockets.cpp](../apps/testsuite/sockets.cpp))
 moves a megabyte each way over IPv4 loopback, checks a refused connection, a
-nonblocking connect and accept with `poll()`, `FIONREAD`, `MSG_PEEK`, receive
-timeouts and the end of a stream, UDP with and without `connect` including a truncated
+nonblocking connect and accept with `poll()`, a connection served through an
+edge-triggered epoll set, `FIONREAD`, `MSG_PEEK`, receive timeouts and the end of a
+stream, UDP with and without `connect` including a truncated
 60000-byte datagram, and an exchange over `::1`. With a network attached,
 `tools/run.py` starts a TCP echo server on the host's loopback and passes its port as
 `netecho=`; the suite sends it 256 KiB through `10.0.2.2` and checks what comes back.
@@ -402,8 +403,8 @@ The decisions later phases build on:
   message, so a port's throughput depends on lwIP and the copies, not on RPC.
 - Every `Socket` call answers at once and the C library does the waiting, on the
   event, without the descriptor table's lock.
-- Sockets are descriptors like any other, so `poll()`, `select()`, `dup()` and
-  `read`/`write` need nothing of their own.
+- Sockets are descriptors like any other, so `poll()`, `select()`, epoll, `dup()`
+  and `read`/`write` need nothing of their own.
 
 ### 4. Name resolution (implemented)
 
