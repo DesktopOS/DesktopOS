@@ -319,7 +319,8 @@ def main() -> None:
     port_root = arguments.port_root.resolve()
     if not (source_root / "toys.h").exists():
         raise SystemExit(
-            "The toybox submodule is empty. Populate it with:\n    git submodule update --init external/toybox"
+            "The toybox submodule is empty. Populate it with:\n"
+            "    git submodule update --init --depth 1 external/toybox"
         )
 
     with tempfile.TemporaryDirectory() as name:

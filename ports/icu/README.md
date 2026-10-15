@@ -8,7 +8,7 @@ Skia against current ICU, and the Unicode version here sets the tree's grapheme,
 and every generated table. Update it with Skia, to what Chromium's `DEPS` names for the new
 milestone. Its license is in [external/icu/LICENSE](../../external/icu/LICENSE) and installed
 as `/Desktop/Licenses/icu`. No upstream files are patched. Initialize it with
-`git submodule update --init external/icu`.
+`git submodule update --init --depth 1 external/icu`.
 
 Its character database (`source/data/unidata/ppucd.txt`) is also where every Unicode table the tree
 generates comes from; see [text](../../library/text.md) and

@@ -3,7 +3,7 @@
 The source submodule is pinned to `9bb16a741cdbcbde46a0d4caf8ac73f4d07a89e2`
 (upstream `chrome/m149`). Its BSD license is in
 [external/skia/LICENSE](../../external/skia/LICENSE). No upstream files are patched.
-Initialize it with `git submodule update --init external/skia`.
+Initialize it with `git submodule update --init --depth 1 external/skia`.
 
 [meson.build](meson.build) reads the pinned checkout's exported GN source lists
 through [skia-sources.py](../../tools/skia-sources.py). The parser accepts literal

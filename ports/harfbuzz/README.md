@@ -4,7 +4,7 @@ The source submodule is HarfBuzz 13.1.0, pinned to `9cb1fee51069b206effb4736e443
 the revision the pinned [Skia](../skia/README.md)'s `DEPS` names. Its license is in
 [external/harfbuzz/COPYING](../../external/harfbuzz/COPYING) and installed as
 `/Desktop/Licenses/harfbuzz`. No upstream files are patched. Initialize it with
-`git submodule update --init external/harfbuzz`.
+`git submodule update --init --depth 1 external/harfbuzz`.
 
 [meson.build](meson.build) compiles upstream's single-file amalgamation, `src/harfbuzz.cc`, into
 `/Desktop/Libraries/libharfbuzz.so`, which exports the `hb_*` API and hides everything else. It

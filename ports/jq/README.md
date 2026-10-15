@@ -6,7 +6,7 @@ with its bundled Oniguruma regex engine and decNumber decimal representation.
 Initialize both repositories with:
 
 ```sh
-git submodule update --init --recursive external/jq
+git submodule update --init --recursive --depth 1 external/jq
 ```
 
 The executable uses the system's shared C library and normal inherited standard

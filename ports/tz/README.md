@@ -4,7 +4,7 @@ The [IANA time zone database](https://www.iana.org/time-zones) is the `external/
 pinned to a release tag (2026e). Initialize it with:
 
 ```sh
-git submodule update --init external/tz
+git submodule update --init --depth 1 external/tz
 ```
 
 The build compiles `external/tz/zic.c` for the build machine and runs it over the main data form,

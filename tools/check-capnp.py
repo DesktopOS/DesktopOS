@@ -56,7 +56,7 @@ def main() -> int:
     if vendored is None:
         sys.stderr.write(
             f"check-capnp: could not read a version from {options.root}\n"
-            f"  Populate the submodule with:  git submodule update --init external/capnproto\n"
+            f"  Populate the submodule with:  git submodule update --init --depth 1 external/capnproto\n"
         )
         return 1
 
@@ -79,6 +79,7 @@ def main() -> int:
             f"  Generated code includes the vendored headers and calls into them, so the two\n"
             f"  are one library. Move whichever is wrong:\n"
             f"      brew upgrade capnp\n"
+            f"      git -C external/capnproto fetch --depth 1 origin tag v{host}\n"
             f"      git -C external/capnproto checkout v{host}\n"
         )
         return 1

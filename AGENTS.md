@@ -12,6 +12,10 @@
 - Write a description to accompany the commit.
 - Prefer splitting larger work into phases that can be tested and committed separately.
 
+## Submodules
+- The submodules under `external` are kept at depth one, without their history. Populate them with `git submodule update --init --recursive --depth 1`; without `--depth 1`, git fetches the whole history of any submodule whose pinned commit is not its default branch's tip.
+- To move one, fetch the new commit or tag at depth one before checking it out: `git -C external/<name> fetch --depth 1 origin <commit>`, or `origin tag <tag>`. `git fetch --unshallow` brings back the history when it is needed.
+
 ## C++ Coding
 - Except for anonymous namespaces, do not define new top level namespaces -- everything should be directly within the desktop namespace or a namespace under it.
 
