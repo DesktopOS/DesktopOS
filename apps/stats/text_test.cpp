@@ -344,7 +344,8 @@ void checkEnumeration() {
       ++failures;
     }
   });
-  check("both processes are enumerated", underProcess == (2 * 10) + 1, true);
+  // Fifteen names each, and process.count.
+  check("both processes are enumerated", underProcess == (2 * 15) + 1, true);
 
   size_t underMount = 0;
   text::eachNamedValue(from, "mount", [&](const std::string &name, const std::string &) {
