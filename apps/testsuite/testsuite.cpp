@@ -7429,11 +7429,43 @@ static int useCurl() {
   };
 
   auto version = expect({"curl", "--version"}, 0, nullptr);
-  for (const auto *part : {"OpenSSL/3.5.9", "zlib/", "https", "IPv6", "threadsafe"}) {
+  for (const auto *part :
+       {"OpenSSL/3.5.9", "zlib/", "https", "IPv6", "threadsafe", "UnixSockets"}) {
     if (version.find(part) == std::string::npos) {
       desktop::base::logError("curl --version does not mention %s: %s", part, version.c_str());
       ++failures;
     }
+  }
+
+  // --unix-socket, which needs no network: Python answers one request on a name in /tmp, and runs
+  // curl against it. The line ends are built from bytes, since an escape would be interpreted
+  // once by the C compiler and once by Python.
+  long code = -1;
+  auto local =
+      runToybox({"python", "-c",
+                 "import os, socket, subprocess, threading\n"
+                 "path = '/tmp/curl-socket'\n"
+                 "s = socket.socket(socket.AF_UNIX)\n"
+                 "s.bind(path)\n"
+                 "s.listen()\n"
+                 "end = bytes([13, 10])\n"
+                 "def serve():\n"
+                 "    c, _ = s.accept()\n"
+                 "    c.recv(4096)\n"
+                 "    c.sendall(end.join([b'HTTP/1.1 200 OK', b'Content-Length: 6',\n"
+                 "                        b'Connection: close', b'', b'local' + end[1:]]))\n"
+                 "    c.close()\n"
+                 "t = threading.Thread(target=serve)\n"
+                 "t.start()\n"
+                 "r = subprocess.run(['curl', '-sS', '--unix-socket', path,\n"
+                 "                    'http://localhost/'], capture_output=True)\n"
+                 "t.join()\n"
+                 "os.unlink(path)\n"
+                 "print(r.returncode, r.stdout.decode().strip(), r.stderr.decode())\n"},
+                code, failures);
+  if (code != 0 || local.find("0 local") == std::string::npos) {
+    desktop::base::logError("curl --unix-socket exited %ld: %s", code, local.c_str());
+    ++failures;
   }
 
   auto http = desktop::base::commandLineOption("nethttp");

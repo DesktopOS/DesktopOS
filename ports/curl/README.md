@@ -25,9 +25,11 @@ missing sysdep that aborts:
 - **Name resolution** is the threaded resolver: `getaddrinfo` on a thread per lookup, which asks
   the network service's [resolver](../../services/network.md#name-resolution), so a lookup can
   time out.
-- **Wakeups** use a nonblocking pipe ([files](../../services/files.md)); the port is not
-  built with `socketpair` ([local sockets](../../services/local-sockets.md)), and there is no
-  `eventfd`.
+- **Wakeups** use a nonblocking pipe ([files](../../services/files.md)), which curl prefers
+  to `socketpair`; there is no `eventfd`.
+- **Unix-domain sockets** are the system's [local sockets](../../services/local-sockets.md), so
+  `--unix-socket` reaches a server listening on a name under `/tmp`. `--abstract-unix-socket`
+  fails, since abstract names are refused.
 - **Protocols** are HTTP and HTTPS (HTTP/1.1, with WebSockets), FILE, FTP and FTPS, and the other
   plain-socket ones (DICT, GOPHER, IMAP, POP3, SMTP, TELNET, TFTP). LDAP, RTSP, MQTT, SMB and
   IPFS are configured out, as are Kerberos and SPNEGO, which need libraries the system lacks.
@@ -53,7 +55,8 @@ as a program, and [library/curl](../../library/curl/meson.build) links `libcurl.
 tools/run.py test aarch64 --headless
 ```
 
-`useCurl` in [testsuite.cpp](../../apps/testsuite/testsuite.cpp) checks `curl --version`, then,
+`useCurl` in [testsuite.cpp](../../apps/testsuite/testsuite.cpp) checks `curl --version` and a
+fetch with `--unix-socket` from a server Python runs in `/tmp`, then,
 with a network attached, fetches from the HTTP and HTTPS fixtures `tools/run.py` serves on the
 host (`FixtureHandler`): a page over both, a redirect, a compressed body, a POST, a 404, four
 megabytes to a file, and a certificate for another name refused with exit status 60. The HTTPS
