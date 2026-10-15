@@ -8383,6 +8383,15 @@ static int usePosixAdditions() {
     }
   }
 
+  // A program's mode says it can be run, as access(X_OK) does, so a PATH search by mode finds it.
+  struct stat program{};
+  if (stat("/Desktop/Apps/toybox", &program) || !S_ISREG(program.st_mode) ||
+      !(program.st_mode & S_IXUSR) || access("/Desktop/Apps/toybox", X_OK)) {
+    desktop::base::logError("toybox's mode is %o, not executable.",
+                            static_cast<unsigned>(program.st_mode));
+    ++failures;
+  }
+
   // An action a child's three streams cannot express is refused rather than ignored.
   {
     posix_spawn_file_actions_t actions;

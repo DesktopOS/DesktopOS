@@ -1332,7 +1332,9 @@ int Sysdeps<Stat>::operator()(mlibc::fsfd_target fsfdt, int fd, const char *path
   statbuf->st_dev = static_cast<dev_t>(information.device);
 
   // Write bits follow the format's read-only flag. With no ownership, the mode describes what
-  // anyone may do.
+  // anyone may do. There are no file permissions, so every file may be read and run, as access()
+  // answers for X_OK, and a program that searches PATH by mode (Git, which) finds what it would
+  // run.
   auto writable = information.readOnly ? 0u : 0222u;
 
   switch (information.kind) {
@@ -1346,7 +1348,7 @@ int Sysdeps<Stat>::operator()(mlibc::fsfd_target fsfdt, int fd, const char *path
     break;
 
   case desktop::base::FileKind::kRegular:
-    statbuf->st_mode = static_cast<mode_t>(S_IFREG | 0444 | writable);
+    statbuf->st_mode = static_cast<mode_t>(S_IFREG | 0555 | writable);
     break;
 
   case desktop::base::FileKind::kSymbolic:
