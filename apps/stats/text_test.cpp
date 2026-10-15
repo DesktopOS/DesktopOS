@@ -458,7 +458,8 @@ void checkWanted() {
   check("memory needs memory", text::wantedFor("memory.free").memory, true);
   check("memory needs no processes", text::wantedFor("memory.free").processes, false);
   check("a process needs the list", text::wantedFor("process.0.name").processes, true);
-  check("a process needs no memory", text::wantedFor("process.0.name").memory, false);
+  // Its memory figures are in pages, and the page size comes with the memory statistics.
+  check("a process needs the page size", text::wantedFor("process.0.owned").memory, true);
   check("a processor needs processors", text::wantedFor("cpu.0.idle").processors, true);
 
   // The uptime comes back with the processors, so asking about the machine is asking about them.

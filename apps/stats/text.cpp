@@ -489,7 +489,10 @@ Wanted wantedFor(const char *name) {
   if (group == "memory") {
     wanted.memory = true;
   } else if (group == "process") {
+    // Memory as well, for its page size: a process's figures are in pages, and without it every one
+    // would print as zero bytes.
     wanted.processes = true;
+    wanted.memory = true;
   } else if (group == "mount") {
     wanted.mounts = true;
   } else if (group == "device") {
