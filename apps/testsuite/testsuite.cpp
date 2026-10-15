@@ -10743,6 +10743,23 @@ static int keepsRemovedFiles() {
   return failures;
 }
 
+namespace desktop::shared_files_test {
+int sharesFiles(const std::string &root);
+int sharedFilesChild(const char *request);
+} // namespace desktop::shared_files_test
+
+// One file open in several descriptors and in a child process, on the build's data volume, in /tmp
+// and on the boot disk's FAT volume when there is one. See sharedfiles.cpp.
+static int sharesFiles() {
+  debugf("Sharing files between descriptors and processes:\n");
+  auto failures = desktop::shared_files_test::sharesFiles(testDataRoot);
+  failures += desktop::shared_files_test::sharesFiles("/tmp");
+  if (auto boot = bootVolumeMount(); !boot.empty()) {
+    failures += desktop::shared_files_test::sharesFiles(boot);
+  }
+  return failures;
+}
+
 // Writing, shrinking and growing a file on the boot disk's FAT volume, the space each takes and
 // gives back, and a growth the volume cannot hold, which must change nothing. The writes are of
 // 40,000 bytes, a whole number of neither clusters nor pages, so each ends partway through both.
@@ -23866,6 +23883,9 @@ int main(int argc, char *argv[], char *[]) {
   if ((argc == 2) && !strncmp(argv[1], "--execute=", 10)) {
     return executeMemoryChild(argv[1] + 10);
   }
+  if ((argc == 2) && !strncmp(argv[1], "--shared-files=", 15)) {
+    return desktop::shared_files_test::sharedFilesChild(argv[1] + 15);
+  }
   if ((argc == 2) && !strncmp(argv[1], "--exception=", 12)) {
     return desktop::exceptionChild(argv[1] + 12);
   }
@@ -24504,6 +24524,10 @@ int main(int argc, char *argv[], char *[]) {
   }
 
   if (auto result = runTest("keepsRemovedFiles", keepsRemovedFiles)) {
+    return result;
+  }
+
+  if (auto result = runTest("sharesFiles", sharesFiles)) {
     return result;
   }
 

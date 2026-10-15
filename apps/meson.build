@@ -208,6 +208,7 @@ program_sources += {
     'testsuite/temporary.cpp',
     'testsuite/links.cpp',
     'testsuite/removed.cpp',
+    'testsuite/sharedfiles.cpp',
     'testsuite/descriptors.cpp',
     'testsuite/declared.cpp',
     'testsuite/devices.cpp',

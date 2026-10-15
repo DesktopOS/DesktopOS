@@ -234,9 +234,9 @@ Removing a name does not free the file while anything holds it open, as
 [on a volume](#removing-open-files) and as `tmpfile` relies on, but TmpFs needs no
 orphans or signals for it: a node is shared between the directory and each `File`
 channel, and the anonymous pageset lives as long as any handle or mapping does. A
-writer's `File` channel keeps the file, and the limit counts it, until the descriptor
-closes. A reader closes its channel once it has mapped the file, so its mapping
-alone keeps the pages, which the limit no longer counts.
+descriptor's `File` channel keeps the file, and the limit counts it, until the
+descriptor closes. A mapping made with `mmap` outlives its descriptor and keeps the
+pages alone, which the limit no longer counts.
 
 Shrinking a file zeroes the rest of its new last page and frees every page past it
 with `pagesetDiscard`. A mapping made while the file was longer can still store past
@@ -411,6 +411,18 @@ most 32 KiB, under the kernel's 64 KiB channel message limit: a larger blocking 
 is sent as several messages, ending early only if the stream takes less than it was
 given, and a read asks for at most that much.
 
+Every descriptor on a regular file keeps its `File` channel. The pages are shared, so
+what one description writes another reads at once, but the length is the file
+system's, and a description learns of another's change to it only by asking with
+`File.info`. It asks where a stale length would give a wrong answer: `fstat`,
+`lseek` with `SEEK_END`, a write with `O_APPEND`, and a read or `pread` reaching past
+the length it knew, so a reader sees a file grow. A read within that length does not
+ask, so after another description shrinks a file, reading the bytes past its new end
+finds zeroes rather than the end of the file until one of those asks. A read-only
+file's length cannot change, so nothing on one asks. An `O_APPEND` write asks and
+then writes, which is not one step: appends from two descriptions at once can land at
+the same offset. See `Files::refresh` in [files.cpp](../library/base-cpp/files.cpp).
+
 A descriptor can also hold a kernel handle (`FileOperations.wrapHandle`), the
 DesktopOS form of an object descriptor such as Linux's dma-buf. It cannot be read,
 written or seeked; `fstat` reports an empty regular file whose inode it shares only
@@ -445,7 +457,7 @@ None is taken while another is held, except a pipe's lock inside the table lock
 when a descriptor on it is placed or closed.
 
 Every connection the table holds, to the namespace, the terminal, the standard
-streams, devices, files open for writing and network sockets, is a [blocking RPC
+streams, devices, files and network sockets, is a [blocking RPC
 client](../library/executor.md#blocking-calls), so a message is a `channelCall`
 on whichever thread needs it and the table has no executor. A stream read is a
 call the service holds until input arrives; writes and mode queries on the same

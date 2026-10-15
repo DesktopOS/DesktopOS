@@ -84,10 +84,10 @@ struct FileDescription {
   base::Vmar reservation;
   const uint8_t *at = nullptr;
 
-  // The file, kept only for writable descriptors, as a blocking client any thread may call through.
-  //
-  // Readers only need the pageset. Writers also need the file: setting the length and writing back
-  // are requests to the file system, not operations on pages.
+  // The file, as a blocking client any thread may call through. Reading needs only the pageset, but
+  // the length is the file system's: setting it and writing back are requests to it, and another
+  // description can change it, which only asking finds out (see refresh). Byte-range locks are
+  // asked for through it too.
   std::unique_ptr<base::rpc::Client> transport;
   bool writable = false;
 
@@ -608,6 +608,12 @@ private:
   // held.
   int remap(FileDescription &file, uint64_t size);
 
+  // Takes up the length and modification time the file system has for a file now, which another
+  // description, in this process or another, may have changed. The file's lock must be held. Asks
+  // nothing for a read-only file, whose length cannot change, and keeps what it had if the file
+  // system does not answer.
+  void refresh(FileDescription &file);
+
   // Copies `count` bytes into a file at `offset`, through its mapping once the volume has allocated
   // them. The file's lock must be held. Returns an errno.
   int store(FileDescription &file, const void *buffer, size_t count, uint64_t offset);
@@ -999,13 +1005,7 @@ int walk(rpc::Directory::Client &root, const std::string &path, uint64_t device,
   rpc::File::Client file(*transport);
   auto placed = file.mapRequest().send().wait();
 
-  // Kept for writers, closed for readers: setting the length and writing back are requests to the
-  // file, so a descriptor that can do either keeps its channel.
-  if (into.writable) {
-    into.transport = std::move(transport);
-  } else {
-    transport.reset();
-  }
+  into.transport = std::move(transport);
 
   if (!placed.ok()) {
     return EIO;
@@ -1792,6 +1792,9 @@ int Files::read(int descriptor, void *buffer, size_t count, long *transferred, i
   auto &file = *entry->file;
 
   std::lock_guard held(file.lock);
+  if (file.position + count > file.size) {
+    refresh(file);
+  }
   auto moved = load(file, buffer, count, file.position);
   file.position += moved;
   *transferred = static_cast<long>(moved);
@@ -1854,8 +1857,10 @@ int Files::write(int descriptor, const void *buffer, size_t count, long *transfe
 
     std::lock_guard held(file.lock);
 
-    // O_APPEND writes at the current end of the file rather than at this descriptor's position.
+    // O_APPEND writes at the current end of the file rather than at this descriptor's position,
+    // which another description may have moved.
     if (entry->flags & O_APPEND) {
+      refresh(file);
       file.position = file.size;
     }
 
@@ -1945,6 +1950,9 @@ int Files::readAt(int descriptor, void *buffer, size_t count, int64_t offset, lo
 
   auto &file = *entry->file;
   std::lock_guard held(file.lock);
+  if (from + count > file.size) {
+    refresh(file);
+  }
   *transferred = static_cast<long>(load(file, buffer, count, from));
   return 0;
 }
@@ -2128,6 +2136,7 @@ int Files::seek(int descriptor, int64_t offset, int whence, int64_t *position) {
     from = static_cast<int64_t>(file.position);
     break;
   case SEEK_END:
+    refresh(file);
     from = static_cast<int64_t>(file.size);
     break;
   default:
@@ -2238,6 +2247,7 @@ int Files::measure(int descriptor, const char *path, bool follow, base::FileInfo
     } else if (entry->file) {
       auto &file = *entry->file;
       std::lock_guard held(file.lock);
+      refresh(file);
       into->size = file.size;
       into->kind = base::FileKind::kRegular;
       into->device = file.device;
@@ -2507,24 +2517,25 @@ int Files::setLength(FileDescription &file, uint64_t length) {
 }
 
 int Files::remap(FileDescription &file, uint64_t size) {
-  file.size = size;
-
   // A mapping keeps its window, so a file that grew past it must be remapped. The old mapping goes
-  // with its reservation.
-  auto extent = (file.window + file.size + kPageSize - 1) & ~uint64_t{kPageSize - 1};
+  // with its reservation. The length is recorded only once the mapping reaches it, since reads
+  // copy up to it.
+  auto extent = (file.window + size + kPageSize - 1) & ~uint64_t{kPageSize - 1};
   if (!extent) {
     extent = kPageSize;
   }
 
   if (extent <= file.reservation.size()) {
+    file.size = size;
     return 0;
   }
 
   try {
+    auto protection = file.writable ? MemoryPermissions::kReadWrite : MemoryPermissions::kRead;
     auto reservation = base::Vmar::reserve(kCurrentAddressSpace, static_cast<size_t>(extent));
-    auto at = reinterpret_cast<const uint8_t *>(reservation.map(
-                  file.pages, static_cast<size_t>(extent), MemoryPermissions::kReadWrite,
-                  MemoryCache::kWriteBack, 0, reservation.start())) +
+    auto at = reinterpret_cast<const uint8_t *>(
+                  reservation.map(file.pages, static_cast<size_t>(extent), protection,
+                                  MemoryCache::kWriteBack, 0, reservation.start())) +
               file.window;
 
     file.reservation = std::move(reservation);
@@ -2533,7 +2544,24 @@ int Files::remap(FileDescription &file, uint64_t size) {
     return ENOMEM;
   }
 
+  file.size = size;
   return 0;
+}
+
+void Files::refresh(FileDescription &file) {
+  if (file.readOnly || !file.transport) {
+    return;
+  }
+
+  rpc::File::Client client(*file.transport);
+  auto described = client.infoRequest().send().wait();
+  if (!described.ok()) {
+    return;
+  }
+
+  if (!remap(file, described.results().getSize())) {
+    file.modified = described.results().getModified();
+  }
 }
 
 int Files::flush(FileDescription &file) {
