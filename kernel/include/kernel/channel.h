@@ -31,14 +31,25 @@ typedef boost::intrusive_ptr<Channel> ChannelRef;
 // resize would zero up to 64 KB just before the copy from user space overwrites it. Messages are
 // moved onto and off the queue, never copied, so the bytes cross the user/kernel boundary once in
 // each direction.
+//
+// The payload is shared rather than owned so a partial read or a peek can copy out of a message
+// that stays queued: the copy runs after the core lock is released, and meanwhile another reader
+// may take the rest of the message and drop it.
 struct ChannelMessage {
-  std::unique_ptr<uint8_t[]> data;
+  std::shared_ptr<uint8_t[]> data;
   size_t size = 0;
+
+  // How many bytes from the front partial reads have taken. Only nonzero for a message still queued
+  // or taken whole after them.
+  size_t offset = 0;
+
   std::vector<TransferredHandle> handles;
 
   // The kernel memory the message holds, charged to the process that wrote it until it is read or
   // destroyed: a reader that never reads is the writer's cost, bounded by the writer's limit.
   KernelCharge charge;
+
+  size_t remaining() const { return size - offset; }
 };
 
 // A thread in channelCall waiting for its reply: the first message the peer writes to this end that
@@ -184,12 +195,18 @@ public:
     kTooLarge
   };
 
-  // Takes the head message if it fits in `maxSize` bytes and `maxHandles` handles. `size` and
-  // `handles` receive the message's actual size and handle count either way.
+  // Takes or copies from the head message as `mode` says (see ChannelReadMode), given room for
+  // `maxSize` bytes and `maxHandles` handles. `size` and `handles` receive what the message held
+  // before the call either way: the bytes not yet taken and the handles it carries.
+  //
+  // On kRead, `message` holds what the caller is to copy: `copied` bytes of its payload, from its
+  // offset, and the handles that left the queue with it. That is the message itself when it was
+  // taken whole, and otherwise a reference to its payload with no handles, the queued message
+  // keeping them.
   //
   // Does not wait; callers either have been notified or will retry, as the interface describes.
-  ReceiveResult receive(ChannelMessage &message, size_t maxSize, size_t maxHandles, size_t &size,
-                        size_t &handles);
+  ReceiveResult receive(ChannelMessage &message, size_t maxSize, size_t maxHandles,
+                        ChannelReadMode mode, size_t &copied, size_t &size, size_t &handles);
 
   // Queues a message the kernel wrote, with handles it built, for the far end. Exception channels
   // are written this way (see kernel/exceptions.md). Not bound by the queue's limits: each thread
@@ -200,10 +217,10 @@ public:
   // Whether the far end still exists.
   bool peerOpen();
 
-  // Puts a message back at the head for the next reader, when the caller could not deliver it.
-  // Unlike a port, the queue is not a ring, so this cannot fail and needs nothing reserved: the
-  // message counted against the limit a moment ago, and the limit may be exceeded by messages in
-  // flight.
+  // Puts a message taken whole back at the head for the next reader, when the caller could not
+  // deliver it. Unlike a port, the queue is not a ring, so this cannot fail and needs nothing
+  // reserved: the message counted against the limit a moment ago, and the limit may be exceeded by
+  // messages in flight.
   void returnMessage(ChannelMessage &&message);
 
 private:

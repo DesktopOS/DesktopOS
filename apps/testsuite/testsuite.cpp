@@ -4710,6 +4710,153 @@ static int useChannel() {
   return 0;
 }
 
+// channelReceive's modes: a peek leaves the message, a partial read takes the front of it and
+// leaves the rest at the head, a mark stops partial reads, a message with handles is never split,
+// and a truncated read drops what did not fit. objectInfo counts what is queued.
+static int useChannelReceive() {
+  desktop::ChannelHandle writer;
+  desktop::ChannelHandle reader;
+  if (desktop::base::channelCreate(&writer, &reader) != desktop::SystemCallError::kSuccess) {
+    return 1;
+  }
+
+  int failures = 0;
+  auto check = [&](bool passed, const char *what) {
+    if (!passed) {
+      desktop::base::logError("channelReceive: %s.", what);
+      ++failures;
+    }
+  };
+
+  char buffer[64] = {};
+  desktop::HandleInfo received[2] = {};
+  auto receive = [&](desktop::ChannelReadMode mode, size_t size,
+                     desktop::ChannelReceiveArguments &arguments) {
+    arguments = {};
+    arguments.bytes = buffer;
+    arguments.size = size;
+    arguments.handles = received;
+    arguments.handleCount = 2;
+    arguments.mode = mode;
+    return desktop::base::channelReceive(reader, &arguments);
+  };
+
+  auto queued = [&]() {
+    desktop::ObjectInfo info{};
+    (void)desktop::base::objectInfo(reader, &info);
+    return info.channel;
+  };
+
+  desktop::ChannelReceiveArguments arguments{};
+  check(receive(desktop::ChannelReadMode::kPartial, 4, arguments) ==
+            desktop::SystemCallError::kNotReady,
+        "an empty channel did not read as not ready");
+
+  const char first[] = "abcdefgh";
+  const char second[] = "ij";
+  (void)desktop::base::channelWrite(writer, first, 8, nullptr, 0);
+  (void)desktop::base::channelWrite(writer, second, 2, nullptr, 0);
+  check((queued().queuedMessages == 2) && (queued().queuedBytes == 10),
+        "objectInfo did not count two messages of ten bytes");
+
+  check((receive(desktop::ChannelReadMode::kPeek, 3, arguments) ==
+         desktop::SystemCallError::kSuccess) &&
+            (arguments.size == 3) && (arguments.messageSize == 8) && !memcmp(buffer, "abc", 3),
+        "a peek did not copy the front of the head message");
+
+  check((receive(desktop::ChannelReadMode::kPartial, 3, arguments) ==
+         desktop::SystemCallError::kSuccess) &&
+            (arguments.size == 3) && !memcmp(buffer, "abc", 3) && (queued().queuedBytes == 7) &&
+            (queued().queuedMessages == 2),
+        "a partial read did not take three bytes and leave the message");
+
+  check((receive(desktop::ChannelReadMode::kPartial, 64, arguments) ==
+         desktop::SystemCallError::kSuccess) &&
+            (arguments.size == 5) && (arguments.messageSize == 5) && !memcmp(buffer, "defgh", 5),
+        "a partial read did not finish the message without running into the next");
+
+  // A whole read after a partial one takes what is left, and a too-small whole read still refuses.
+  check((receive(desktop::ChannelReadMode::kPartial, 1, arguments) ==
+         desktop::SystemCallError::kSuccess) &&
+            (arguments.size == 1) && (buffer[0] == 'i'),
+        "a one-byte partial read failed");
+  check((receive(desktop::ChannelReadMode::kWhole, 64, arguments) ==
+         desktop::SystemCallError::kSuccess) &&
+            (arguments.size == 1) && (buffer[0] == 'j') && (queued().queuedMessages == 0),
+        "a whole read did not take the rest of a partly read message");
+
+  // A truncated read takes the message and drops the rest; the size says how much there was.
+  (void)desktop::base::channelWrite(writer, first, 8, nullptr, 0);
+  check((receive(desktop::ChannelReadMode::kTruncate, 2, arguments) ==
+         desktop::SystemCallError::kSuccess) &&
+            (arguments.size == 2) && (arguments.messageSize == 8) &&
+            (queued().queuedMessages == 0) && (queued().queuedBytes == 0),
+        "a truncated read did not take the message");
+
+  // A message with a handle is taken whole or not at all.
+  desktop::EventHandle mine;
+  desktop::EventHandle theirs;
+  if (desktop::base::eventCreate(&mine, &theirs) == desktop::SystemCallError::kSuccess) {
+    desktop::Handle carried[] = {theirs};
+    (void)desktop::base::channelWrite(writer, first, 8, carried, 1);
+    check((receive(desktop::ChannelReadMode::kPartial, 4, arguments) ==
+           desktop::SystemCallError::kBufferTooSmall) &&
+              (arguments.messageSize == 8) && (arguments.messageHandles == 1) &&
+              (queued().queuedMessages == 1),
+          "a message with a handle was split");
+    check((receive(desktop::ChannelReadMode::kPeek, 4, arguments) ==
+           desktop::SystemCallError::kSuccess) &&
+              (arguments.size == 4) && (arguments.handleCount == 0) &&
+              (arguments.messageHandles == 1),
+          "a peek at a message with a handle took it");
+    check((receive(desktop::ChannelReadMode::kPartial, 8, arguments) ==
+           desktop::SystemCallError::kSuccess) &&
+              (arguments.size == 8) && (arguments.handleCount == 1) &&
+              (received[0].type == desktop::ObjectType::kEvent),
+          "a message with a handle that fit was not taken whole");
+    if (arguments.handleCount) {
+      desktop::base::handleClose(received[0].handle);
+    }
+    desktop::base::handleClose(mine);
+  }
+
+  // A mark stops partial reads and stays; a whole read takes it.
+  (void)desktop::base::channelWrite(writer, nullptr, 0, nullptr, 0);
+  (void)desktop::base::channelWrite(writer, second, 2, nullptr, 0);
+  for (int pass = 0; pass < 2; ++pass) {
+    check((receive(desktop::ChannelReadMode::kPartial, 4, arguments) ==
+           desktop::SystemCallError::kSuccess) &&
+              (arguments.size == 0) && (queued().queuedMessages == 2),
+          "a partial read took a mark");
+  }
+  check((receive(desktop::ChannelReadMode::kWhole, 4, arguments) ==
+         desktop::SystemCallError::kSuccess) &&
+            (arguments.size == 0) && (queued().queuedMessages == 1),
+        "a whole read did not take a mark");
+
+  check(receive(static_cast<desktop::ChannelReadMode>(9), 4, arguments) ==
+            desktop::SystemCallError::kInvalid,
+        "an unknown mode was accepted");
+
+  // Once the writer has gone, what it wrote can still be read in pieces, and then the end reports
+  // it gone.
+  desktop::base::handleClose(writer);
+  check((receive(desktop::ChannelReadMode::kPartial, 1, arguments) ==
+         desktop::SystemCallError::kSuccess) &&
+            (buffer[0] == 'i'),
+        "a partial read after the writer closed failed");
+  check((receive(desktop::ChannelReadMode::kPartial, 4, arguments) ==
+         desktop::SystemCallError::kSuccess) &&
+            (buffer[0] == 'j'),
+        "the rest after the writer closed was not read");
+  check(receive(desktop::ChannelReadMode::kPartial, 4, arguments) ==
+            desktop::SystemCallError::kPeerClosed,
+        "a drained channel whose writer closed did not report it");
+
+  desktop::base::handleClose(reader);
+  return failures;
+}
+
 // Waits for a timer without blocking the executor's other coroutines.
 static desktop::base::Task awaitTimer(desktop::base::Executor &executor, desktop::TimerHandle timer,
                                       int *finished) {
@@ -23786,6 +23933,9 @@ int main(int argc, char *argv[], char *[]) {
     return result;
   }
   if (auto result = runTest("useChannel", useChannel)) {
+    return result;
+  }
+  if (auto result = runTest("useChannelReceive", useChannelReceive)) {
     return result;
   }
 

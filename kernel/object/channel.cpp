@@ -7,6 +7,7 @@
  **********************************************************/
 #include "object_int.h"
 
+#include <algorithm>
 #include <kernel/channel.h>
 #include <string.h>
 #include <utility>
@@ -95,6 +96,10 @@ void Channel::fillInfo(ObjectInfo &info) {
   Spinlock::Region lock(core_->lock);
   auto *peer = core_->sides[index_ ^ 1].endpoint;
   info.channel.peerId = peer ? peer->id() : 0;
+
+  const auto &side = core_->sides[index_];
+  info.channel.queuedMessages = side.messages.size();
+  info.channel.queuedBytes = side.queuedBytes;
 }
 
 void Channel::create(ChannelRef &end0, ChannelRef &end1) {
@@ -110,7 +115,8 @@ void Channel::create(ChannelRef &end0, ChannelRef &end1) {
 }
 
 Channel::ReceiveResult Channel::receive(ChannelMessage &message, size_t maxSize, size_t maxHandles,
-                                        size_t &size, size_t &handles) {
+                                        ChannelReadMode mode, size_t &copied, size_t &size,
+                                        size_t &handles) {
   // Declared before the lock so it outlives it and can be delivered afterwards.
   Object::Notifications pending;
 
@@ -124,11 +130,43 @@ Channel::ReceiveResult Channel::receive(ChannelMessage &message, size_t maxSize,
   }
 
   auto &head = side.messages.front();
-  size = head.size;
+  size = head.remaining();
   handles = head.handles.size();
 
-  // Partial reads are not allowed, so a message that does not fit stays queued.
-  if ((size > maxSize) || (handles > maxHandles)) {
+  // A copy that leaves the message queued shares its payload; the reader copies from it after the
+  // lock is released.
+  if (mode == ChannelReadMode::kPeek) {
+    message.data = head.data;
+    message.offset = head.offset;
+    copied = std::min(size, maxSize);
+    return ReceiveResult::kRead;
+  }
+
+  // A message with handles is never split, since the handles cannot go with only part of it. A
+  // mark, a message with neither bytes nor handles, has nothing a partial read could take.
+  if ((mode == ChannelReadMode::kPartial) && !handles && (size > maxSize || !size)) {
+    message.data = head.data;
+    message.offset = head.offset;
+    copied = maxSize;
+    if (!size) {
+      copied = 0;
+      return ReceiveResult::kRead;
+    }
+
+    auto hadRoom = hasRoom(side);
+    head.offset += maxSize;
+    side.queuedBytes -= maxSize;
+    if (auto *peer = core_->sides[index_ ^ 1].endpoint; peer && !hadRoom && hasRoom(side)) {
+      peer->changeSignals(0, kSignalWritable, pending);
+    }
+
+    lock.release();
+    pending.flush();
+    return ReceiveResult::kRead;
+  }
+
+  // A message that must be taken whole and does not fit stays queued.
+  if ((handles > maxHandles) || ((mode != ChannelReadMode::kTruncate) && (size > maxSize))) {
     return ReceiveResult::kTooLarge;
   }
 
@@ -136,6 +174,7 @@ Channel::ReceiveResult Channel::receive(ChannelMessage &message, size_t maxSize,
   message = std::move(head);
   side.messages.pop_front();
   side.queuedBytes -= size;
+  copied = std::min(size, maxSize);
 
   // The queue is this end's, and its signals follow it under the same lock.
   changeSignals(side.messages.empty() ? kSignalReady : 0, 0, side.messages.size(), pending);
@@ -159,7 +198,7 @@ void Channel::returnMessage(ChannelMessage &&message) {
     auto &side = core_->sides[index_];
 
     auto hadRoom = hasRoom(side);
-    side.queuedBytes += message.size;
+    side.queuedBytes += message.remaining();
     side.messages.push_front(std::move(message));
 
     // On this end rather than the far one. This end cannot be destroyed while its own reader is

@@ -34,11 +34,53 @@ struct ChannelCallArguments {
   uint32_t reserved;
 };
 
+// How channelReceive treats the message at the head of the queue.
+enum class ChannelReadMode : uint32_t {
+  // Takes it whole, as channelRead does: one that does not fit stays queued.
+  kWhole = 0,
+
+  // Copies as much of it as fits and leaves it queued, handles and all.
+  kPeek = 1,
+
+  // Takes as many of its bytes as fit and leaves the rest queued at the head, so the queue reads as
+  // one stream of bytes. A message carrying handles is still taken whole or not at all. A message
+  // with no bytes and no handles is a mark that a partial read does not take: it reads as zero
+  // bytes, and stays at the head for every partial read after it.
+  kPartial = 2,
+
+  // Takes it whole and copies as many of its bytes as fit, discarding the rest, as a datagram
+  // socket truncates. Its handles must still fit.
+  kTruncate = 3,
+};
+
+// One channelReceive: the room offered, the mode, and what the head message held.
+struct ChannelReceiveArguments {
+  // Capacities in, as channelRead takes them; what was copied and delivered out.
+  void *bytes;
+  size_t size;
+  HandleInfo *handles;
+  size_t handleCount;
+
+  ChannelReadMode mode;
+  uint32_t reserved;
+
+  // Out: the bytes the head message held before this call, not counting any earlier partial reads
+  // took, and the handles it carried. Set whether or not anything was copied, unless the queue was
+  // empty.
+  size_t messageSize;
+  size_t messageHandles;
+};
+
 // What objectInfo reports about a channel end beyond what every object has.
 struct ChannelInfo {
   // The ID of the far end, or zero once that end is gone. This is how a service recognizes a
   // channel given back to it as one whose far end it serves: the GPU drivers' Gpu.import, for one.
   uint64_t peerId;
+
+  // What is queued at this end to be read: the messages, and the bytes they hold that partial
+  // reads have not taken.
+  uint64_t queuedMessages;
+  uint64_t queuedBytes;
 };
 } // namespace desktop
 
@@ -58,6 +100,18 @@ SystemCall SystemCallError channelCreate(ChannelHandle *channel0, ChannelHandle 
 // far end is gone, even while messages remain.
 SystemCall SystemCallError channelRead(ChannelHandle channel, void *buffer, size_t *bufferSize,
                                        HandleInfo *handles, size_t *numHandles);
+
+// channelRead with a choice of what to do with the head message (see ChannelReadMode): copy it
+// without taking it, take part of it, or take it and drop what does not fit. Fails as channelRead
+// does, with kBufferTooSmall only where a message must be taken whole; kInvalid for an unknown
+// mode. Reading needs the read right, peeking included.
+//
+// Partial reads let a channel carry a byte stream that readers take in pieces of their own size,
+// with nothing held back in the reader's memory, so the end's kSignalReady stays the truth about
+// whether there is more to read. Several threads or processes reading one end each take a separate
+// run of bytes, and no run is taken twice or skipped.
+SystemCall SystemCallError channelReceive(ChannelHandle channel,
+                                          ChannelReceiveArguments *arguments);
 
 // Writes one message: at most 65536 bytes and 64 handles. Zero-length arrays may be null.
 // Handles require transfer rights and move only if the complete write succeeds; duplicate

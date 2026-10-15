@@ -122,7 +122,7 @@ SystemCallError prepare(Process &caller, ChannelHandle channel, ChannelRights ne
 
   if (bufferSize) {
     // Not zeroed: the copy below overwrites every byte, and a message can be 64 KB.
-    message.data = std::make_unique_for_overwrite<uint8_t[]>(bufferSize);
+    message.data = std::make_shared_for_overwrite<uint8_t[]>(bufferSize);
     message.size = bufferSize;
 
     // The payload's only copy. It lands in the storage it waits in, so it is not copied again
@@ -135,10 +135,10 @@ SystemCallError prepare(Process &caller, ChannelHandle channel, ChannelRights ne
   return SystemCallError::kSuccess;
 }
 
-// Installs a received message's handles in the caller's table and copies it out, as channelRead
-// delivers it. The caller has checked that it fits.
-void deliver(Process &caller, ChannelMessage &message, void *buffer, HandleInfo *handles,
-             const ChannelRef &target) {
+// Installs a received message's handles in the caller's table and copies `copied` bytes of its
+// payload out from its offset, as channelRead delivers it. The caller has checked that it fits.
+void deliver(Process &caller, ChannelMessage &message, size_t copied, void *buffer,
+             HandleInfo *handles, const ChannelRef &target) {
   auto &space = caller.addressSpace();
   auto count = message.handles.size();
 
@@ -175,8 +175,8 @@ void deliver(Process &caller, ChannelMessage &message, void *buffer, HandleInfo 
   }
 
   // The payload's only copy, straight from the queue into the caller's buffer.
-  if (message.size) {
-    space.copyIn(buffer, message.data.get(), message.size);
+  if (copied) {
+    space.copyIn(buffer, message.data.get() + message.offset, copied);
   }
 
   if (count) {
@@ -267,10 +267,12 @@ SystemCallError channelRead(ChannelHandle channel, void *buffer, size_t *bufferS
   }
 
   ChannelMessage message;
+  size_t copied;
   size_t size;
   size_t count;
 
-  switch (target->receive(message, maxSize, maxHandles, size, count)) {
+  switch (
+      target->receive(message, maxSize, maxHandles, ChannelReadMode::kWhole, copied, size, count)) {
   case Channel::ReceiveResult::kRead:
     break;
 
@@ -288,12 +290,95 @@ SystemCallError channelRead(ChannelHandle channel, void *buffer, size_t *bufferS
     return SystemCallError::kBufferTooSmall;
   }
 
-  deliver(caller, message, buffer, handles, target);
+  deliver(caller, message, copied, buffer, handles, target);
 
   space.copyIn(bufferSize, &size, sizeof(size));
   space.copyIn(numHandles, &count, sizeof(count));
 
   return SystemCallError::kSuccess;
+}
+
+SystemCallError channelReceive(ChannelHandle channel, ChannelReceiveArguments *arguments) {
+  auto slot = slotOf(channel);
+  if (!slot) {
+    return SystemCallError::kBadFile;
+  }
+
+  auto &caller = *currentProcess();
+  auto &space = caller.addressSpace();
+
+  if (!isWritable(space, arguments)) {
+    return SystemCallError::kFault;
+  }
+
+  ChannelReceiveArguments taken;
+  if (!space.copyOut(&taken, arguments, sizeof(taken))) {
+    return SystemCallError::kFault;
+  }
+
+  switch (taken.mode) {
+  case ChannelReadMode::kWhole:
+  case ChannelReadMode::kPeek:
+  case ChannelReadMode::kPartial:
+  case ChannelReadMode::kTruncate:
+    break;
+
+  default:
+    return SystemCallError::kInvalid;
+  }
+
+  // Only validate as much as a message could fill, as channelRead does.
+  auto provedSize = std::min(taken.size, Channel::kMaxMessageSize);
+  auto provedHandles = std::min(taken.handleCount, Channel::kMaxMessageHandles);
+  if ((provedSize && !isWritable(space, taken.bytes, provedSize)) ||
+      (provedHandles && !isWritable(space, taken.handles, provedHandles * sizeof(HandleInfo)))) {
+    return SystemCallError::kFault;
+  }
+
+  ChannelRights rights;
+  auto target = caller.handles().lookup<Channel>(slot, rights);
+  if (!target) {
+    return SystemCallError::kBadFile;
+  }
+
+  if (!hasRights(rights, ChannelRights::kRead)) {
+    return SystemCallError::kAccessDenied;
+  }
+
+  ChannelMessage message;
+  size_t copied = 0;
+  size_t size = 0;
+  size_t count = 0;
+  auto result =
+      target->receive(message, provedSize, provedHandles, taken.mode, copied, size, count);
+
+  switch (result) {
+  case Channel::ReceiveResult::kEmpty:
+    return SystemCallError::kNotReady;
+
+  case Channel::ReceiveResult::kPeerClosed:
+    return SystemCallError::kPeerClosed;
+
+  case Channel::ReceiveResult::kTooLarge:
+  case Channel::ReceiveResult::kRead:
+    break;
+  }
+
+  taken.messageSize = size;
+  taken.messageHandles = count;
+  taken.size = 0;
+  taken.handleCount = 0;
+
+  if (result == Channel::ReceiveResult::kRead) {
+    // Counted first, since delivering moves the handles out. A peek or partial read took none.
+    taken.handleCount = message.handles.size();
+    deliver(caller, message, copied, taken.bytes, taken.handles, target);
+    taken.size = copied;
+  }
+
+  space.copyIn(arguments, &taken, sizeof(taken));
+  return (result == Channel::ReceiveResult::kRead) ? SystemCallError::kSuccess
+                                                   : SystemCallError::kBufferTooSmall;
 }
 
 SystemCallError channelWrite(ChannelHandle channel, const void *buffer, size_t bufferSize,
@@ -402,7 +487,7 @@ SystemCallError channelCall(ChannelHandle channel, ChannelCallArguments *call, u
     return SystemCallError::kBufferTooSmall;
   }
 
-  deliver(caller, reply, arguments.replyBytes, arguments.replyHandles, nullptr);
+  deliver(caller, reply, size, arguments.replyBytes, arguments.replyHandles, nullptr);
   return SystemCallError::kSuccess;
 }
 } // namespace desktop::kernel::syscall
