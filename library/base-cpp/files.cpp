@@ -6,6 +6,7 @@
  *   Desktop C++ Base Library
  **********************************************************/
 #include "localsockets.h"
+#include "pipes.h"
 #include "sockets.h"
 #include "watchset.h"
 
@@ -155,187 +156,6 @@ struct DeviceDescription {
   uint64_t inode = 0;
 };
 
-// Process-local pipe buffer with its own lock and wait state, so a blocked pipe leaves other
-// descriptors usable. Stream servers expose pipe ends to child processes.
-//
-// Each end reports its readiness on an event pair (see <base/readiness.h>): `watched` is what
-// poll() waits on, and `owned` sets it. The bits change under `lock` with the state they describe,
-// so they are never behind it.
-struct PipeDescription {
-  // The same size ports/zsh/launcher.cpp gives pipeline stages, so pipes from either source buffer
-  // the same amount before a writer waits.
-  static constexpr size_t kCapacity = 64 * 1024;
-
-  std::mutex lock;
-  std::condition_variable changed;
-  std::deque<uint8_t> bytes;
-
-  // Open descriptors on each end. A read sees end of file when the buffer is empty and no writer
-  // remains; a write fails when no reader remains.
-  size_t readers = 0;
-  size_t writers = 0;
-
-  // O_NONBLOCK, by end. Each end is one open file description, which its duplicates share, so the
-  // flag lives here rather than in a descriptor. Changed under `lock`.
-  bool nonblocking[2] = {false, false};
-
-  // POSIX's PIPE_BUF: a nonblocking write no larger than this goes in whole or not at all.
-  static constexpr size_t kAtomicWrite = 4096;
-
-  // Indexed by end: zero for the read end and one for the write end, as a descriptor's `writer`.
-  base::Event watched[2];
-  base::Event owned[2];
-  uint32_t published[2] = {0, 0};
-
-  // Creates both ends' events and counts one descriptor on each. Returns an errno.
-  int start() {
-    for (int end = 0; end < 2; ++end) {
-      EventHandle mine;
-      EventHandle theirs;
-      if (auto error = base::eventCreate(&mine, &theirs); error != SystemCallError::kSuccess) {
-        return (error == SystemCallError::kNoMemory) ? ENOMEM : EMFILE;
-      }
-      owned[end] = base::Event(mine);
-      watched[end] = base::Event(theirs);
-    }
-
-    std::lock_guard held(lock);
-    readers = 1;
-    writers = 1;
-    publish();
-    return 0;
-  }
-
-  // Sets each end's bits from the state. The lock must be held.
-  void publish() {
-    bool readable = false;
-    bool writable = false;
-
-    uint32_t bits[2] = {0, 0};
-    readiness(false, &readable, &writable);
-    bits[0] = (readable ? base::kReadinessReadable : 0) | (writers ? 0 : base::kReadinessHangup);
-    readiness(true, &readable, &writable);
-    bits[1] = (writable ? base::kReadinessWritable : 0) | (readers ? 0 : base::kReadinessHangup);
-
-    for (int end = 0; end < 2; ++end) {
-      if ((bits[end] != published[end]) && owned[end].valid()) {
-        (void)owned[end].signalPeer(base::kReadinessBits, bits[end]);
-        published[end] = bits[end];
-      }
-    }
-  }
-
-  int read(void *into, size_t count, long *transferred) {
-    std::unique_lock held(lock);
-    if (nonblocking[0] && bytes.empty() && writers) {
-      return EAGAIN;
-    }
-    changed.wait(held, [this] { return !bytes.empty() || !writers; });
-
-    auto moved = (count < bytes.size()) ? count : bytes.size();
-    auto *out = static_cast<uint8_t *>(into);
-    for (size_t index = 0; index < moved; ++index) {
-      out[index] = bytes.front();
-      bytes.pop_front();
-    }
-
-    if (moved) {
-      // Room is available, so a blocked writer can continue.
-      publish();
-      changed.notify_all();
-    }
-
-    // Zero bytes with no writer left is end of file, not an error.
-    *transferred = static_cast<long>(moved);
-    return 0;
-  }
-
-  // Writes everything, or as much as a reader remains for.
-  //
-  // Not just what fits: POSIX requires a blocking write to return once it has written everything,
-  // and writing more than the buffer holds is normal (512 KB through a 64 KB pipe waits for the
-  // reader many times). A short return would look to callers like silent truncation.
-  //
-  // A nonblocking write takes what fits now, and fails with EAGAIN if that is nothing, or if it is
-  // less than a write of up to kAtomicWrite bytes, which must not be split.
-  int write(const void *from, size_t count, long *transferred) {
-    const auto *in = static_cast<const uint8_t *>(from);
-    size_t done = 0;
-
-    std::unique_lock held(lock);
-    if (nonblocking[1] && readers) {
-      auto room = kCapacity - bytes.size();
-      if (!room || ((count <= kAtomicWrite) && (room < count))) {
-        return EAGAIN;
-      }
-      count = (count < room) ? count : room;
-    }
-    while (done < count) {
-      changed.wait(held, [this] { return (bytes.size() < kCapacity) || !readers; });
-
-      // No reader left. POSIX also raises SIGPIPE, but nothing here delivers unrequested signals,
-      // so the error is all (as for a caller ignoring SIGPIPE anywhere). Bytes already written are
-      // reported instead if there were any.
-      if (!readers) {
-        if (!done) {
-          return EPIPE;
-        }
-        break;
-      }
-
-      auto room = kCapacity - bytes.size();
-      auto moved = ((count - done) < room) ? (count - done) : room;
-      bytes.insert(bytes.end(), in + done, in + done + moved);
-      done += moved;
-
-      publish();
-      changed.notify_all();
-    }
-
-    *transferred = static_cast<long>(done);
-    return 0;
-  }
-
-  // Readiness in both directions, without waiting. A pipe with no writers is readable (the read
-  // returns end of file immediately), and one with no readers is writable (the write returns EPIPE
-  // immediately).
-  void readiness(bool writer, bool *readable, bool *writable) const {
-    *readable = !writer && (!bytes.empty() || !writers);
-    *writable = writer && ((bytes.size() < kCapacity) || !readers);
-  }
-};
-
-// Add and remove a descriptor on one end, taking the pipe lock. Closing and dup2() call these with
-// the table lock held, the only order the two are ever taken in; reads and writes take only the
-// pipe lock.
-inline void attachPipe(const std::shared_ptr<PipeDescription> &pipe, bool writer) {
-  if (!pipe) {
-    return;
-  }
-  std::lock_guard held(pipe->lock);
-  ++(writer ? pipe->writers : pipe->readers);
-  pipe->publish();
-}
-
-inline void detachPipe(const std::shared_ptr<PipeDescription> &pipe, bool writer) {
-  if (!pipe) {
-    return;
-  }
-
-  {
-    std::lock_guard held(pipe->lock);
-    auto &count = writer ? pipe->writers : pipe->readers;
-    if (count) {
-      --count;
-    }
-    pipe->publish();
-  }
-
-  // The last writer closing turns a waiting read into end of file, and the last reader closing
-  // turns a waiting write into EPIPE. Both affect other threads' waits, so wake them now.
-  pipe->changed.notify_all();
-}
-
 struct DirectoryEntry {
   std::string name;
 
@@ -362,8 +182,7 @@ struct DirectoryDescription {
 
 // A kernel handle behind a descriptor: the DesktopOS form of what Linux gives as a dma-buf or other
 // object descriptor. Duplicates share it, and the last to close releases the handle. The rights
-// are recorded because nothing can ask the kernel for a handle's rights, and duplicating it needs
-// them.
+// are recorded as wrapHandle was given them, which readHandle duplicates with and reports.
 struct HandleDescription {
   HandleDescription(Handle held, HandleRights rights, uint64_t inode)
       : held(held), rights(rights), inode(inode) {}
@@ -382,9 +201,9 @@ struct HandleDescription {
 //
 // Its own fields are set before it is placed and never change, except `slots` and `watchers`, which
 // the table lock guards, so a thread holding one needs no lock to read the rest. What it points at
-// synchronizes itself: a file, directory or memory description has a lock of its own, a pipe has
-// its lock, devices and sockets are blocking clients any thread may call through, a local socket
-// makes only system calls, and a watch set has its lock.
+// synchronizes itself: a file, directory or memory description has a lock of its own, a pipe end
+// has the locks in its shared pages, devices and sockets are blocking clients any thread may call
+// through, a local socket makes only system calls, and a watch set has its lock.
 struct OpenFile {
   int stream = -1;
 
@@ -396,9 +215,8 @@ struct OpenFile {
   std::shared_ptr<MemoryDescription> memory;
   std::shared_ptr<DeviceDescription> device;
 
-  // One end of a pipe. Both ends share the object, so which end this is is recorded here.
-  std::shared_ptr<PipeDescription> pipe;
-  bool writer = false;
+  // One end of a pipe, shared with other processes holding it. See pipes.h.
+  std::shared_ptr<PipeEnd> pipe;
 
   std::shared_ptr<HandleDescription> handle;
 
@@ -447,8 +265,7 @@ struct OpenFile {
 //   is needed, and what is asked about each once. Those connections are never
 //   destroyed, so once reached a client is used without it.
 // - The working directory has a lock of its own.
-// None of them is taken while holding another, except a pipe's lock inside the table lock, when a
-// descriptor on it is placed or closed.
+// None of them is taken while holding another.
 class Files {
 public:
   Files();
@@ -456,6 +273,7 @@ public:
   int open(const char *path, int flags, int *descriptor);
   int openMemory(const void *bytes, size_t length, int *descriptor);
   int makePipe(int descriptors[2]);
+  int pipeEnd(int descriptor, PagesetHandle *pages, EventHandle *event);
   int wrapHandle(Handle handle, HandleRights rights, int *descriptor);
   int readHandle(int descriptor, Handle *duplicate, HandleRights *rights);
 
@@ -511,6 +329,8 @@ public:
 
   // The local socket behind a descriptor: EBADF if closed, ENOTSOCK if not one.
   int localFor(int descriptor, std::shared_ptr<LocalSocket> &socket);
+  // The pipe end behind a descriptor; EINVAL for any other kind.
+  int pipeFor(int descriptor, std::shared_ptr<PipeEnd> &pipe);
 
   // Places a local socket, nonblocking if `flags` has SOCK_NONBLOCK.
   int placeLocal(std::shared_ptr<LocalSocket> socket, int flags, int *descriptor);
@@ -740,12 +560,22 @@ Files::Files() {
   descriptors_.resize(kStandardStreams);
   for (int stream = 0; stream < kStandardStreams; ++stream) {
     auto entry = std::make_shared<OpenFile>();
-    entry->stream = stream;
     entry->slots = 1;
 
-    // Read and write for all three: a terminal is one object read and written through the same
-    // channel, and duplicates must agree. See services/terminal.md for how zsh uses this.
-    entry->flags = O_RDWR;
+    // A pipe end given in place of a channel is a pipe descriptor like one pipe() made: the bytes
+    // go through the ring, and the stream index says it is not one of the given streams. Pages
+    // that do not hold a pipe are closed, and the descriptor is then a stream given no channel.
+    if (auto given = base::standardPipe(stream); given.pages.isValid() && given.event.isValid()) {
+      entry->pipe = PipeEnd::adopt(base::Pageset(given.pages), base::Event(given.event));
+    }
+    if (entry->pipe) {
+      entry->flags = entry->pipe->writer() ? O_WRONLY : O_RDONLY;
+    } else {
+      // Read and write for all three: a terminal is one object read and written through the same
+      // channel, and duplicates must agree. See services/terminal.md for how zsh uses this.
+      entry->stream = stream;
+      entry->flags = O_RDWR;
+    }
     descriptors_[static_cast<size_t>(stream)] = std::move(entry);
   }
 
@@ -1609,16 +1439,20 @@ int Files::openMemory(const void *bytes, size_t length, int *descriptor) {
   return place(std::move(opened), 0, descriptor);
 }
 
-// pipe(): two descriptors over one buffer.
+// pipe(): two descriptors over one ring. Each end is placed as its own description, holding its
+// own end of the pipe's event pair, so closing the last descriptor on one end closes that end.
 //
 // Read end first, as pipe() reports them: descriptors[0] reads and descriptors[1] writes.
 int Files::makePipe(int descriptors[2]) {
-  auto shared = std::make_shared<PipeDescription>();
+  std::shared_ptr<PipeEnd> readEnd;
+  std::shared_ptr<PipeEnd> writeEnd;
+  if (auto error = PipeEnd::create(readEnd, writeEnd)) {
+    return error;
+  }
 
   auto reader = std::make_shared<OpenFile>();
   reader->flags = O_RDONLY;
-  reader->pipe = shared;
-  reader->writer = false;
+  reader->pipe = std::move(readEnd);
 
   int read = -1;
   if (auto error = place(std::move(reader), 0, &read)) {
@@ -1627,8 +1461,7 @@ int Files::makePipe(int descriptors[2]) {
 
   auto writer = std::make_shared<OpenFile>();
   writer->flags = O_WRONLY;
-  writer->pipe = shared;
-  writer->writer = true;
+  writer->pipe = std::move(writeEnd);
 
   int written = -1;
   if (auto error = place(std::move(writer), 0, &written)) {
@@ -1637,17 +1470,20 @@ int Files::makePipe(int descriptors[2]) {
     return error;
   }
 
-  // Counted only once both ends are placed, so the failure above leaves nothing thinking there is a
-  // reader.
-  if (auto error = shared->start()) {
-    close(written);
-    close(read);
-    return error;
-  }
-
   descriptors[0] = read;
   descriptors[1] = written;
   return 0;
+}
+
+int Files::pipeEnd(int descriptor, PagesetHandle *pages, EventHandle *event) {
+  *pages = PagesetHandle();
+  *event = EventHandle();
+
+  std::shared_ptr<PipeEnd> pipe;
+  if (auto error = pipeFor(descriptor, pipe)) {
+    return error;
+  }
+  return pipe->duplicate(pages, event);
 }
 
 // A descriptor holding a kernel handle, which it now owns. Neither readable nor writable: what the
@@ -1742,15 +1578,8 @@ int Files::read(int descriptor, void *buffer, size_t count, long *transferred, i
     return error;
   }
 
+  // Reading the write end, as happens when the wrong descriptor is passed, is EBADF.
   if (entry->pipe) {
-    // Reading the write end, as happens when the wrong descriptor is passed.
-    if (entry->writer) {
-      return EBADF;
-    }
-    if (!count) {
-      *transferred = 0;
-      return 0;
-    }
     return entry->pipe->read(buffer, count, transferred);
   }
 
@@ -1861,9 +1690,6 @@ int Files::write(int descriptor, const void *buffer, size_t count, long *transfe
   }
 
   if (entry->pipe) {
-    if (!entry->writer) {
-      return EBADF;
-    }
     return entry->pipe->write(buffer, count, transferred);
   }
 
@@ -2203,7 +2029,6 @@ int Files::close(int descriptor) {
     }
 
     closed = std::move(descriptors_[index]);
-    detachPipe(closed->pipe, closed->writer);
     if (--closed->slots) {
       return 0;
     }
@@ -3151,15 +2976,7 @@ int Files::duplicate(int descriptor, int minimum, int *copy) {
     return EBADF;
   }
 
-  // Counted before the number exists, so a close of it racing this detaches only what was attached.
-  auto pipe = source->pipe;
-  auto writer = source->writer;
-  attachPipe(pipe, writer);
-  if (auto error = place(std::move(source), minimum, copy)) {
-    detachPipe(pipe, writer);
-    return error;
-  }
-  return 0;
+  return place(std::move(source), minimum, copy);
 }
 
 // Like duplicate, onto a chosen number rather than the lowest free one: dup2(). This is how shells
@@ -3189,7 +3006,6 @@ int Files::duplicateTo(int descriptor, int copy) {
     // fills the number, so no thread sees it closed between.
     replaced = std::move(descriptors_[index]);
     if (replaced) {
-      detachPipe(replaced->pipe, replaced->writer);
       if (--replaced->slots) {
         replaced.reset();
       } else {
@@ -3198,7 +3014,6 @@ int Files::duplicateTo(int descriptor, int copy) {
     }
 
     auto &source = descriptors_[from];
-    attachPipe(source->pipe, source->writer);
     ++source->slots;
     descriptors_[index] = source;
   }
@@ -3238,14 +3053,8 @@ int Files::statusFlags(int descriptor, int *flags) {
   // pipe end, which its duplicates share.
   *flags = entry->flags | (entry->directory ? O_DIRECTORY : 0);
   if ((entry->socket && entry->socket->data()->nonblocking) ||
-      (entry->local && entry->local->nonblocking)) {
+      (entry->local && entry->local->nonblocking) || (entry->pipe && entry->pipe->nonblocking)) {
     *flags |= O_NONBLOCK;
-  }
-  if (entry->pipe) {
-    std::lock_guard held(entry->pipe->lock);
-    if (entry->pipe->nonblocking[entry->writer ? 1 : 0]) {
-      *flags |= O_NONBLOCK;
-    }
   }
   return 0;
 }
@@ -3266,8 +3075,7 @@ int Files::setStatusFlags(int descriptor, int flags) {
     entry->local->nonblocking = (flags & O_NONBLOCK) != 0;
   }
   if (entry->pipe) {
-    std::lock_guard held(entry->pipe->lock);
-    entry->pipe->nonblocking[entry->writer ? 1 : 0] = (flags & O_NONBLOCK) != 0;
+    entry->pipe->nonblocking = (flags & O_NONBLOCK) != 0;
   }
   return 0;
 }
@@ -3361,6 +3169,19 @@ int Files::makeSocketPair(int family, int type, int protocol, int descriptors[2]
     (void)close(descriptors[0]);
     return error;
   }
+  return 0;
+}
+
+int Files::pipeFor(int descriptor, std::shared_ptr<PipeEnd> &pipe) {
+  pipe.reset();
+  auto entry = find(descriptor);
+  if (!entry) {
+    return EBADF;
+  }
+  if (!entry->pipe) {
+    return EINVAL;
+  }
+  pipe = entry->pipe;
   return 0;
 }
 
@@ -3777,7 +3598,7 @@ int Files::readinessEvent(int descriptor, EventHandle *event) {
     }
 
     if (entry->pipe) {
-      source = entry->pipe->watched[entry->writer ? 1 : 0];
+      source = entry->pipe->event();
     } else if (entry->socket) {
       source = entry->socket->data()->event();
     } else if (!entry->file && !entry->memory && !entry->device) {
@@ -3989,6 +3810,10 @@ int readHandle(int descriptor, Handle *duplicate, HandleRights *rights) {
 }
 
 int makePipe(int descriptors[2]) { return files().makePipe(descriptors); }
+
+int pipeEndOf(int descriptor, PagesetHandle *pages, EventHandle *event) {
+  return files().pipeEnd(descriptor, pages, event);
+}
 
 int seekFile(int descriptor, int64_t offset, int whence, int64_t *position) {
   return files().seek(descriptor, offset, whence, position);
@@ -4338,6 +4163,9 @@ int testFileLock(int descriptor, struct flock *request) {
 }
 
 int readableBytes(int descriptor, int *bytes) {
+  if (std::shared_ptr<PipeEnd> pipe; !files().pipeFor(descriptor, pipe)) {
+    return pipe->pending(bytes);
+  }
   if (std::shared_ptr<LocalSocket> local; !files().localFor(descriptor, local)) {
     return local->pending(bytes);
   }
@@ -4405,6 +4233,7 @@ constexpr base::FileOperations kOperations = {.open = openFile,
                                                   releaseTerminalForeground,
                                               .space = fileSpace,
                                               .pipe = makePipe,
+                                              .pipeEnd = pipeEndOf,
                                               .wrapHandle = wrapHandle,
                                               .readHandle = readHandle,
                                               .socket = openSocket,

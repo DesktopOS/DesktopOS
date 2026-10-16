@@ -14,6 +14,7 @@
 #include <base/channel.h>
 #include <base/commandline.h>
 #include <base/error.h>
+#include <base/event.h>
 #include <base/executor.h>
 #include <base/handle.h>
 #include <base/log.h>
@@ -592,13 +593,25 @@ struct Session {
   bool supervising = false;
 };
 
-// How a launch asks for a program to start, beyond its name and arguments: its initial stream
-// channels (a process given none has no terminal; see services/output.md), whether it runs in a
-// Terminal of its own, and whether it starts suspended for a debugger.
+// One end of a pipe given as a standard stream: the pipe's pages and the end's event. See
+// user-include/base/pipe.h.
+struct PipeEnd {
+  desktop::base::Pageset pages;
+  desktop::base::Event event;
+
+  bool valid() const { return pages.valid() && event.valid(); }
+};
+
+// How a launch asks for a program to start, beyond its name and arguments: its initial streams,
+// each a channel or a pipe end (a process given none has no terminal; see services/output.md),
+// whether it runs in a Terminal of its own, and whether it starts suspended for a debugger.
 struct StartOptions {
   desktop::base::Channel standardIn;
   desktop::base::Channel standardOut;
   desktop::base::Channel standardError;
+
+  // In stream order: standard input, output and error. Used only for a stream given no channel.
+  PipeEnd pipes[3];
 
   // Whether a program given no streams that opens no windows runs in a new Terminal instead, as
   // Loader.launch's `terminal` asks.
@@ -608,7 +621,10 @@ struct StartOptions {
   // launch returns, so a debugger can attach before its first instruction. See Loader.launch.
   bool suspended = false;
 
-  bool any() const { return standardIn.valid() || standardOut.valid() || standardError.valid(); }
+  bool any() const {
+    return standardIn.valid() || standardOut.valid() || standardError.valid() || pipes[0].valid() ||
+           pipes[1].valid() || pipes[2].valid();
+  }
 
   // Whether a program declaring `uses` starts in a Terminal of its own rather than by itself.
   bool needTerminal(const std::vector<std::string> &uses) const {
@@ -649,7 +665,7 @@ void buildProcess(const loader::Located &image, const loader::Source &libraries,
   // The far ends are placed in the new process's table at creation; this is the only time a handle
   // can be put into another process's table, and everything the program receives later arrives over
   // these.
-  desktop::Handle handles[6] = {serviceRegistry.handle()};
+  desktop::Handle handles[12] = {serviceRegistry.handle()};
   size_t count = 1;
 
   size_t providerIndex = 0;
@@ -682,15 +698,37 @@ void buildProcess(const loader::Located &image, const loader::Source &libraries,
     handles[count++] = options.standardError.handle();
   }
 
+  // A pipe end for each stream given no channel, its pages and then its event.
+  const bool channels[3] = {options.standardIn.valid(), options.standardOut.valid(),
+                            options.standardError.valid()};
+  size_t pipeIndex[3] = {};
+  for (size_t stream = 0; stream < 3; ++stream) {
+    auto &pipe = options.pipes[stream];
+    if (!channels[stream] && pipe.valid()) {
+      pipeIndex[stream] = count;
+      handles[count++] = pipe.pages.handle();
+      handles[count++] = pipe.event.handle();
+    }
+  }
+
   auto created = phase("Creating the process", [&] {
     return desktop::base::Process::create(name, strlen(name), handles, count);
   });
 
   // Moved into the new process's table, so this process no longer holds them. The move is atomic,
-  // so if the call throws, the caller still holds both.
+  // so if the call throws, the caller still holds all of them.
   serviceRegistry.release();
   provider.release();
   system.release();
+  options.standardIn.release();
+  options.standardOut.release();
+  options.standardError.release();
+  for (size_t stream = 0; stream < 3; ++stream) {
+    if (pipeIndex[stream]) {
+      options.pipes[stream].pages.release();
+      options.pipes[stream].event.release();
+    }
+  }
 
   launched.process = std::move(created.process);
   launched.space = std::move(created.space);
@@ -736,6 +774,12 @@ void buildProcess(const loader::Located &image, const loader::Source &libraries,
   }
   if (standardErrorIndex) {
     bootstrap.standardError = static_cast<uint64_t>(handles[standardErrorIndex]);
+  }
+  for (size_t stream = 0; stream < 3; ++stream) {
+    if (pipeIndex[stream]) {
+      bootstrap.pipes[stream] = static_cast<uint64_t>(handles[pipeIndex[stream]]);
+      bootstrap.pipeEvents[stream] = static_cast<uint64_t>(handles[pipeIndex[stream] + 1]);
+    }
   }
 
   loader::Layout layout{};
@@ -1514,6 +1558,12 @@ public:
     options.standardIn = context.paramHandles.standardIn.take();
     options.standardOut = context.paramHandles.standardOut.take();
     options.standardError = context.paramHandles.standardError.take();
+    options.pipes[0] = {context.paramHandles.standardInPipe.take(),
+                        context.paramHandles.standardInPipeEvent.take()};
+    options.pipes[1] = {context.paramHandles.standardOutPipe.take(),
+                        context.paramHandles.standardOutPipeEvent.take()};
+    options.pipes[2] = {context.paramHandles.standardErrorPipe.take(),
+                        context.paramHandles.standardErrorPipeEvent.take()};
     options.terminal = context.params().getTerminal();
 
     // Once the installed catalog is active, bare names resolve through it as well. An absolute path

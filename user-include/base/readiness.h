@@ -12,9 +12,10 @@
 
 // What poll() and epoll wait on. Every descriptor that can be not ready reports through an event
 // end (see <base/system/event.h>) carrying these user signals, set by whatever owns the state: the
-// pipe in this process, or the service behind a stream. The holder of the watched end never changes
-// them, except for a socket, whose rings are shared with the network service and whose bits either
-// side sets (see <network/socket.h>).
+// service behind a stream, or the holders of a ring in shared pages. The holder of the watched end
+// of a stream never changes them. A socket's rings are shared with the network service and a pipe's
+// with whoever holds its other end, so either side sets their bits (see <network/socket.h> and
+// <base/pipe.h>).
 //
 // The two other sources are an epoll descriptor's port, which raises kSignalReady while packets
 // are queued on it and so reads as readable, and a local socket's channel, whose kSignalReady and
@@ -34,9 +35,9 @@ inline constexpr uint32_t kReadinessReadable = userSignal(0);
 // reads the other end.
 inline constexpr uint32_t kReadinessWritable = userSignal(1);
 
-// The other end is gone: a pipe's last writer closed (for its read end) or last reader closed (for
-// its write end). kSignalPeerClosed on the watched end, set when the owner itself is gone, means
-// the same.
+// The other end is gone, as a stream's service reports it. kSignalPeerClosed on the watched end,
+// set when the owner itself is gone, means the same, and is how a pipe end learns that every holder
+// of the other end has closed it.
 inline constexpr uint32_t kReadinessHangup = userSignal(2);
 
 inline constexpr uint32_t kReadinessBits =

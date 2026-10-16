@@ -16,9 +16,9 @@ namespace desktop::base {
 // Arguments for starting a program, and the result.
 //
 // This is the Loader's launch (services/loader/loader.capnp) with one translation for POSIX
-// callers: the Loader gives a child channels, while a caller here has descriptors. Each stream
-// below is either one of this process's descriptors, served to the child, or -1 to pass on this
-// process's own stream.
+// callers: the Loader gives a child channels and pipe ends, while a caller here has descriptors.
+// Each stream below is either one of this process's descriptors, given to the child as a pipe end
+// if it is one and served to it otherwise, or -1 to pass on this process's own stream.
 //
 // It is not fork() and cannot become one: the child is never a copy of the caller, so there is no
 // pre-exec hook, no inherited descriptors beyond these three, and no shared memory. Processes here
@@ -52,10 +52,11 @@ struct SpawnRequest {
 // Starts the program. `id` receives the child's process ID, which waitFor takes and POSIX calls a
 // pid.
 //
-// Each served descriptor is relayed by a thread in this process, one per stream, for as long as the
-// child holds it. One each rather than one shared: if the child's standard input were a pipe nobody
-// had written to, a shared thread blocked reading it would leave standard output unserviced, a
-// deadlock.
+// A pipe end is the child's to read or write directly, and this process is not involved once the
+// child has it. Each other descriptor is relayed by a thread in this process, one per stream, for
+// as long as the child holds it. One each rather than one shared: if the child's standard input
+// were a stream nobody had written to, a shared thread blocked reading it would leave standard
+// output unserviced, a deadlock.
 //
 // Returns zero or an errno; ENOENT if the Loader cannot resolve the name, and what resolving the
 // directory failed with (ENOENT, ENOTDIR) if it cannot.

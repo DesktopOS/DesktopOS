@@ -1,0 +1,341 @@
+/**********************************************************
+ *   Desktop Operating System
+ *   Copyright (C) Andrew Harper
+ **********************************************************/
+#include <base/log.h>
+#include <base/process.h>
+#include <cerrno>
+#include <cstring>
+#include <fcntl.h>
+#include <poll.h>
+#include <spawn.h>
+#include <string>
+#include <sys/ioctl.h>
+#include <sys/wait.h>
+#include <thread>
+#include <time.h>
+#include <unistd.h>
+#include <vector>
+
+// Pipes between processes, which share one ring with no service between them, and how fast bytes
+// move through them: between two threads of this process, through a child that copies its standard
+// input to its standard output, and through a shell pipeline of two such children. See
+// services/files.md#pipes.
+namespace desktop::pipes_test {
+namespace {
+
+struct Checks {
+  int failures = 0;
+
+  // Logged rather than printed, so a headless run's console says which check failed.
+  bool check(bool okay, const char *message) {
+    if (!okay) {
+      desktop::base::logError("Pipes: %s (errno %d).", message, errno);
+      ++failures;
+    }
+    return okay;
+  }
+};
+
+// How many records each writer child writes, each kRecord bytes of its own letter.
+constexpr int kRecords = 64;
+constexpr size_t kRecord = 4096;
+
+char *const kEnvironment[] = {const_cast<char *>("PATH=/Desktop/Apps"), nullptr};
+
+// Starts `arguments` with `input` and `output` as its standard input and output, or this process's
+// own where -1. Returns the child's process ID, or -1.
+pid_t start(const char *const arguments[], int input, int output) {
+  posix_spawn_file_actions_t actions;
+  posix_spawn_file_actions_init(&actions);
+  if (input >= 0) {
+    posix_spawn_file_actions_adddup2(&actions, input, 0);
+  }
+  if (output >= 0) {
+    posix_spawn_file_actions_adddup2(&actions, output, 1);
+  }
+  pid_t child = -1;
+  auto error = posix_spawnp(&child, arguments[0], &actions, nullptr,
+                            const_cast<char *const *>(arguments), kEnvironment);
+  posix_spawn_file_actions_destroy(&actions);
+  return error ? -1 : child;
+}
+
+bool exitedCleanly(pid_t child) {
+  int status = 0;
+  return (child > 0) && (waitpid(child, &status, 0) == child) && WIFEXITED(status) &&
+         !WEXITSTATUS(status);
+}
+
+// Two children write records to one pipe at once. Each record is no larger than PIPE_BUF, so it
+// arrives whole, never split around the other child's, and the read end sees its end only once
+// both have exited.
+void interleaves(Checks &checks) {
+  int ends[2];
+  if (!checks.check(pipe(ends) == 0, "no pipe")) {
+    return;
+  }
+
+  const char *first[] = {desktop::base::programPath(), "--pipe-writer=a", nullptr};
+  const char *second[] = {desktop::base::programPath(), "--pipe-writer=b", nullptr};
+  auto one = start(first, -1, ends[1]);
+  auto two = start(second, -1, ends[1]);
+  close(ends[1]);
+  checks.check((one > 0) && (two > 0), "starting the writers failed");
+
+  std::string bytes;
+  char buffer[3000];
+  ssize_t got;
+  while ((got = read(ends[0], buffer, sizeof(buffer))) > 0) {
+    bytes.append(buffer, static_cast<size_t>(got));
+  }
+  checks.check(!got, "reading what the writers wrote failed");
+  close(ends[0]);
+  checks.check(exitedCleanly(one) && exitedCleanly(two), "a writer failed");
+
+  int counts[2] = {0, 0};
+  bool whole = (bytes.size() == 2 * kRecords * kRecord);
+  for (size_t at = 0; whole && (at < bytes.size()); at += kRecord) {
+    auto letter = bytes[at];
+    whole = ((letter == 'a') || (letter == 'b')) &&
+            (bytes.find_first_not_of(letter, at) >= at + kRecord);
+    if (whole) {
+      ++counts[letter - 'a'];
+    }
+  }
+  checks.check(whole && (counts[0] == kRecords) && (counts[1] == kRecords),
+               "the writers' records were split or lost");
+}
+
+// A child's end closing is seen here: the read end hangs up once the writer has exited, and a write
+// fails with EPIPE once the only reader has.
+void endsWithChild(Checks &checks) {
+  int ends[2];
+  if (!checks.check(pipe(ends) == 0, "no pipe")) {
+    return;
+  }
+
+  const char *echo[] = {"toybox", "echo", "from-a-child", nullptr};
+  auto child = start(echo, -1, ends[1]);
+  close(ends[1]);
+  checks.check(exitedCleanly(child), "the writing child failed");
+
+  int bytes = 0;
+  checks.check((ioctl(ends[0], FIONREAD, &bytes) == 0) && (bytes == 13),
+               "FIONREAD did not count what the child wrote");
+  pollfd watched{ends[0], POLLIN, 0};
+  checks.check((poll(&watched, 1, 1000) == 1) && (watched.revents & POLLIN) &&
+                   (watched.revents & POLLHUP),
+               "the read end was not readable and hung up after its writer exited");
+  char buffer[64] = {};
+  checks.check((read(ends[0], buffer, sizeof(buffer)) == 13) && !strcmp(buffer, "from-a-child\n"),
+               "the child's line did not arrive");
+  checks.check(read(ends[0], buffer, sizeof(buffer)) == 0, "no end of file after the child exited");
+  close(ends[0]);
+
+  if (!checks.check(pipe(ends) == 0, "no second pipe")) {
+    return;
+  }
+  const char *done[] = {"toybox", "true", nullptr};
+  child = start(done, ends[0], -1);
+  close(ends[0]);
+  checks.check(exitedCleanly(child), "the reading child failed");
+  errno = 0;
+  checks.check((write(ends[1], "x", 1) == -1) && (errno == EPIPE),
+               "a write with no reader left did not fail with EPIPE");
+  watched = {ends[1], POLLOUT, 0};
+  checks.check((poll(&watched, 1, 1000) == 1) && (watched.revents & POLLHUP),
+               "the write end did not hang up after its reader exited");
+  close(ends[1]);
+}
+
+// A nonblocking read end waits for nothing, and reports EAGAIN until a child writes.
+void nonblocking(Checks &checks) {
+  int ends[2];
+  if (!checks.check(pipe2(ends, O_NONBLOCK) == 0, "no nonblocking pipe")) {
+    return;
+  }
+
+  char buffer[64];
+  errno = 0;
+  checks.check((read(ends[0], buffer, sizeof(buffer)) == -1) && (errno == EAGAIN),
+               "an empty nonblocking pipe did not say EAGAIN");
+
+  const char *echo[] = {"toybox", "echo", "later", nullptr};
+  auto child = start(echo, -1, ends[1]);
+  pollfd watched{ends[0], POLLIN, 0};
+  checks.check((poll(&watched, 1, 5000) == 1) && (watched.revents & POLLIN),
+               "the read end did not become readable when the child wrote");
+  checks.check(read(ends[0], buffer, sizeof(buffer)) == 6, "the child's line did not arrive");
+  checks.check(exitedCleanly(child), "the writing child failed");
+  close(ends[0]);
+  close(ends[1]);
+}
+
+constexpr size_t kBytes = 4 * 1024 * 1024;
+constexpr size_t kChunk = 64 * 1024;
+
+uint64_t now() {
+  timespec time = {};
+  clock_gettime(CLOCK_MONOTONIC, &time);
+  return static_cast<uint64_t>(time.tv_sec) * 1000000 + static_cast<uint64_t>(time.tv_nsec) / 1000;
+}
+
+// Writes kBytes into `descriptor` from another thread and closes it, while this thread reads
+// `from` to its end. Returns how many bytes arrived and whether every one was the byte expected.
+bool pump(int descriptor, int from, size_t &arrived) {
+  std::thread writer([descriptor] {
+    std::vector<unsigned char> chunk(kChunk);
+    size_t sent = 0;
+    while (sent < kBytes) {
+      for (size_t index = 0; index < chunk.size(); ++index) {
+        chunk[index] = static_cast<unsigned char>((sent + index) % 251);
+      }
+      auto wrote = write(descriptor, chunk.data(), chunk.size());
+      if (wrote <= 0) {
+        break;
+      }
+      sent += static_cast<size_t>(wrote);
+    }
+    close(descriptor);
+  });
+
+  bool right = true;
+  std::vector<unsigned char> buffer(kChunk);
+  arrived = 0;
+  for (;;) {
+    auto got = read(from, buffer.data(), buffer.size());
+    if (got <= 0) {
+      right = right && !got;
+      break;
+    }
+    for (ssize_t index = 0; index < got; ++index) {
+      right = right && (buffer[static_cast<size_t>(index)] ==
+                        static_cast<unsigned char>((arrived + static_cast<size_t>(index)) % 251));
+    }
+    arrived += static_cast<size_t>(got);
+  }
+
+  writer.join();
+  return right && (arrived == kBytes);
+}
+
+// Through one pipe, both ends in this process.
+bool inProcess(uint64_t &microseconds) {
+  int ends[2];
+  if (pipe(ends)) {
+    return false;
+  }
+
+  auto started = now();
+  size_t arrived = 0;
+  auto right = pump(ends[1], ends[0], arrived);
+  microseconds = now() - started;
+  close(ends[0]);
+  return right;
+}
+
+// Through `arguments`, started with one pipe as its standard input and another as its standard
+// output.
+bool throughChild(const char *const arguments[], uint64_t &microseconds) {
+  int input[2];
+  int output[2];
+  if (pipe(input)) {
+    return false;
+  }
+  if (pipe(output)) {
+    close(input[0]);
+    close(input[1]);
+    return false;
+  }
+
+  posix_spawn_file_actions_t actions;
+  posix_spawn_file_actions_init(&actions);
+  posix_spawn_file_actions_adddup2(&actions, input[0], 0);
+  posix_spawn_file_actions_adddup2(&actions, output[1], 1);
+  pid_t child = -1;
+  auto error = posix_spawnp(&child, arguments[0], &actions, nullptr,
+                            const_cast<char *const *>(arguments), kEnvironment);
+  posix_spawn_file_actions_destroy(&actions);
+  close(input[0]);
+  close(output[1]);
+  if (error) {
+    close(input[1]);
+    close(output[0]);
+    return false;
+  }
+
+  auto started = now();
+  size_t arrived = 0;
+  auto right = pump(input[1], output[0], arrived);
+  microseconds = now() - started;
+  close(output[0]);
+
+  int status = 0;
+  right =
+      (waitpid(child, &status, 0) == child) && WIFEXITED(status) && !WEXITSTATUS(status) && right;
+  if (!right) {
+    desktop::base::logError("Pipe benchmark: %s passed on %zu of %zu bytes.", arguments[0], arrived,
+                            kBytes);
+  }
+  return right;
+}
+} // namespace
+} // namespace desktop::pipes_test
+
+// The child half of interleaves(): writes kRecords records of `letter` to standard output.
+int pipeWriterChild(const char *letter) {
+  using namespace desktop::pipes_test;
+  std::string record(kRecord, letter[0]);
+  for (int index = 0; index < kRecords; ++index) {
+    if (write(1, record.data(), record.size()) != static_cast<ssize_t>(record.size())) {
+      return 1;
+    }
+  }
+  return 0;
+}
+
+int usePipesAcrossProcesses() {
+  using namespace desktop::pipes_test;
+  Checks checks;
+  interleaves(checks);
+  endsWithChild(checks);
+  nonblocking(checks);
+  return checks.failures;
+}
+
+int benchmarkPipes() {
+  using namespace desktop::pipes_test;
+
+  const char *const cat[] = {"toybox", "cat", nullptr};
+  const char *const pipeline[] = {"zsh", "-fc", "toybox cat | toybox cat", nullptr};
+
+  struct Measured {
+    const char *name;
+    bool ok;
+    uint64_t microseconds;
+  };
+  Measured measured[3] = {{"within this process", false, 0},
+                          {"through a child", false, 0},
+                          {"through a two-stage shell pipeline", false, 0}};
+  measured[0].ok = inProcess(measured[0].microseconds);
+  measured[1].ok = throughChild(cat, measured[1].microseconds);
+  measured[2].ok = throughChild(pipeline, measured[2].microseconds);
+
+  int failures = 0;
+  for (const auto &each : measured) {
+    if (!each.ok) {
+      desktop::base::logError("Pipe benchmark: %s, the bytes did not all arrive intact.",
+                              each.name);
+      ++failures;
+      continue;
+    }
+
+    // logInfo, as for the RPC benchmark, so this reaches the captured console at any level.
+    auto rate = kBytes * 1000000ull / (each.microseconds ? each.microseconds : 1) / 1024;
+    desktop::base::logInfo("Pipe benchmark: %s, %zu KiB in %llu us (%llu KiB/s).", each.name,
+                           kBytes / 1024, static_cast<unsigned long long>(each.microseconds),
+                           static_cast<unsigned long long>(rate));
+  }
+  return failures;
+}

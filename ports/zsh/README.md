@@ -27,15 +27,18 @@ Differences from upstream behavior:
 
 ## Pipelines
 
-Pipelines support simple external commands, connected by Stream services with
-64 KB buffers. Full writes and empty reads remain pending. Stderr is inherited
-unless redirected or connected with `|&`. Parameter and pathname expansion happen
-before launch; `pipestatus`, `PIPEFAIL` and `!` reflect child results. An upstream
-producer whose consumer exits early is terminated with status 141.
+Pipelines support simple external commands, connected by
+[pipes](../../services/files.md#pipes) the shell creates and hands to the stages, so
+the bytes go from one stage to the next without passing through the shell. Stderr is
+inherited unless redirected or connected with `|&`. Parameter and pathname expansion
+happen before launch; `pipestatus`, `PIPEFAIL` and `!` reflect child results. An
+upstream producer whose consumer exits early is terminated with status 141.
 
 The first stage can redirect input and the last output; any stage can redirect
 stderr or use `2>&1`. Conflicting pipe-end redirections are rejected. Files are
-opened before launch and served until the children finish.
+opened before launch and served until the children finish; a redirection to a pipe
+end, and a pipe the shell itself was started with, are given to the stage as they
+are.
 
 Assignments, builtins, functions, compound commands, substitutions, background jobs,
 coprocesses and timed pipelines are rejected before any stage starts. Use an absolute

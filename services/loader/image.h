@@ -86,6 +86,10 @@ struct Bootstrap {
   uint64_t standardOut = 0;
   uint64_t standardError = 0;
 
+  // A stream given as a pipe end instead, in stream order: the pipe's pages and the end's event.
+  uint64_t pipes[3] = {};
+  uint64_t pipeEvents[3] = {};
+
   // The address of the module table describing a dynamically linked program's objects. Zero for a
   // statically linked program.
   uint64_t modules = 0;

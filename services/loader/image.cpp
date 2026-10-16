@@ -406,6 +406,12 @@ desktop::base::Vmar buildStack(desktop::base::AddressSpaceRef space, desktop::Pr
       {desktop::base::kAuxStandardIn, static_cast<uintptr_t>(handles.standardIn)},
       {desktop::base::kAuxStandardOut, static_cast<uintptr_t>(handles.standardOut)},
       {desktop::base::kAuxStandardError, static_cast<uintptr_t>(handles.standardError)},
+      {desktop::base::kAuxStandardInPipe, static_cast<uintptr_t>(handles.pipes[0])},
+      {desktop::base::kAuxStandardOutPipe, static_cast<uintptr_t>(handles.pipes[1])},
+      {desktop::base::kAuxStandardErrorPipe, static_cast<uintptr_t>(handles.pipes[2])},
+      {desktop::base::kAuxStandardInPipeEvent, static_cast<uintptr_t>(handles.pipeEvents[0])},
+      {desktop::base::kAuxStandardOutPipeEvent, static_cast<uintptr_t>(handles.pipeEvents[1])},
+      {desktop::base::kAuxStandardErrorPipeEvent, static_cast<uintptr_t>(handles.pipeEvents[2])},
       {kAuxNull, 0},
   };
 

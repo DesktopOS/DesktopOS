@@ -3,16 +3,16 @@
 #include <algorithm>
 #include <base/async.h>
 #include <base/channel.h>
+#include <base/event.h>
 #include <base/executor.h>
 #include <base/files.h>
 #include <base/handle.h>
+#include <base/pageset.h>
 #include <base/process.h>
-#include <base/publisher.h>
 #include <base/registry.h>
 #include <base/rpc/client.h>
 #include <base/rpc/server.h>
 #include <base/timer.h>
-#include <deque>
 #include <desktop/types.h>
 #include <loader.capnp.h>
 #include <loader.rpc.h>
@@ -89,8 +89,7 @@ public:
   }
 
   // Whether every endpoint's loop has ended. Their servers need not be idle as well: no handler
-  // here suspends, and the calls a pipe keeps waiting are its own members, destroyed with it
-  // before its servers.
+  // here suspends.
   bool finished() const {
     return std::all_of(endpoints_.begin(), endpoints_.end(),
                        [](const auto &endpoint) { return endpoint->server->finished(); });
@@ -117,162 +116,31 @@ private:
   std::vector<std::unique_ptr<Endpoint>> endpoints_;
 };
 
-// The middle of a pipeline is a Stream service, not a kernel object. A write stays pending while
-// the 64 KB buffer is full, and a read while it is empty. Those pending calls provide
-// backpressure, so neither child outruns the other and the shell never needs to clone itself to
-// wait on both sides.
-class PipeStream : public ServedStream {
-public:
-  using ServedStream::ServedStream;
-
-  base::rpc::Handled write(WriteContext context) override {
-    auto data = context.params().getData();
-    if (!data.size() || !readerOpen_) {
-      context.results().setWritten(0);
-      context.reply();
-      co_return;
-    }
-
-    if (buffer_.size() == kCapacity) {
-      writers_.push_back(std::move(context));
-      co_return;
-    }
-
-    accept(context);
-    answerReaders();
-    co_return;
-  }
-
-  base::rpc::Handled read(ReadContext context) override {
-    if (!context.params().getCount() || !buffer_.empty() || !writerOpen_) {
-      answer(context);
-      acceptWriters();
-      co_return;
-    }
-
-    readers_.push_back(std::move(context));
-    co_return;
-  }
-
-  base::rpc::Handled mode(ModeContext context) override {
-    context.results().setTerminal(false);
-    context.reply();
-    co_return;
-  }
-
-  base::rpc::Handled setMode(SetModeContext context) override {
-    context.results().setAccepted(false);
-    context.reply();
-    co_return;
-  }
-
-  base::rpc::Handled windowSize(WindowSizeContext context) override {
-    context.results().setColumns(0);
-    context.results().setRows(0);
-    context.reply();
-    co_return;
-  }
-
-  // Both endpoints watch one state: the reader asks about readable and the writer about writable.
-  base::rpc::Handled readinessEvent(ReadinessEventContext context) override {
-    context.handles.event = base::Event(readiness_.subscribe());
-    context.reply();
-    co_return;
-  }
-
-  base::Channel writer() { return endpoint(); }
-  base::Channel reader() { return endpoint(); }
-
-  void closeWriter() {
-    writerOpen_ = false;
-    publish();
-    while (!writers_.empty()) {
-      auto context = std::move(writers_.front());
-      writers_.pop_front();
-      context.results().setWritten(0);
-      context.reply();
-    }
-    answerReaders();
-  }
-
-  void closeReader() {
-    readerOpen_ = false;
-    buffer_.clear();
-    publish();
-    while (!writers_.empty()) {
-      auto context = std::move(writers_.front());
-      writers_.pop_front();
-      context.results().setWritten(0);
-      context.reply();
-    }
-    while (!readers_.empty()) {
-      auto context = std::move(readers_.front());
-      readers_.pop_front();
-      answer(context);
-    }
-  }
-
-private:
-  static constexpr size_t kCapacity = 64 * 1024;
-
-  void accept(WriteContext &context) {
-    auto data = context.params().getData();
-    auto moved = std::min(static_cast<size_t>(data.size()), kCapacity - buffer_.size());
-    buffer_.insert(buffer_.end(), data.begin(), data.begin() + moved);
-    context.results().setWritten(static_cast<uint32_t>(moved));
-    publish();
-    context.reply();
-  }
-
-  void answer(ReadContext &context) {
-    auto moved = std::min(static_cast<size_t>(context.params().getCount()), buffer_.size());
-    auto data = context.results().initData(static_cast<unsigned>(moved));
-    for (size_t index = 0; index < moved; ++index) {
-      data[index] = buffer_.front();
-      buffer_.pop_front();
-    }
-    publish();
-    context.reply();
-  }
-
-  // Sets the bits before the reply that changed them is sent; see <base/readiness.h>. A closed
-  // reader makes a write return at once, so it counts as writable.
-  void publish() {
-    bool readable = !buffer_.empty() || !writerOpen_;
-    bool writable = (buffer_.size() < kCapacity) || !readerOpen_;
-    readiness_.publish((readable ? base::kReadinessReadable : 0) |
-                       (writable ? base::kReadinessWritable : 0));
-  }
-
-  void answerReaders() {
-    while (!readers_.empty() && (!buffer_.empty() || !writerOpen_)) {
-      auto context = std::move(readers_.front());
-      readers_.pop_front();
-      answer(context);
-      acceptWriters();
-    }
-  }
-
-  void acceptWriters() {
-    while (readerOpen_ && !writers_.empty() && buffer_.size() < kCapacity) {
-      auto context = std::move(writers_.front());
-      writers_.pop_front();
-      accept(context);
-    }
-  }
-
-private:
-  std::deque<kj::byte> buffer_;
-  std::deque<WriteContext> writers_;
-  std::deque<ReadContext> readers_;
-  bool writerOpen_ = true;
-  bool readerOpen_ = true;
-  base::ReadinessPublisher readiness_{base::kReadinessWritable};
+// One of a child's three streams: a channel, or a pipe end's pages and event (see
+// services/loader/loader.capnp).
+struct Handout {
+  base::Channel channel;
+  base::Pageset pages;
+  base::Event event;
 };
 
+// A pipe end this shell holds as `descriptor`, given to a child as it is, so the child reads or
+// writes the pipe itself. False for a descriptor that is not a pipe end.
+bool pipeHandout(int descriptor, Handout &into) {
+  const auto *files = base::fileOperations();
+  PagesetHandle pages;
+  EventHandle event;
+  if ((descriptor < 0) || !files || !files->pipeEnd || files->pipeEnd(descriptor, &pages, &event)) {
+    return false;
+  }
+  into.pages = base::Pageset(pages);
+  into.event = base::Event(event);
+  return true;
+}
+
 // Serves a shell descriptor to a child as a Stream. Existing inherited streams pass their channels
-// directly to avoid executor reentrancy. A descriptor of -1 discards writes for >&-; unlike POSIX
-// close redirection, those writes do not fail.
+// directly to avoid executor reentrancy, and pipe ends are given as they are. A descriptor of -1
+// discards writes for >&-; unlike POSIX close redirection, those writes do not fail.
 class FileStream : public ServedStream {
 public:
   FileStream(base::Executor &executor, int descriptor)
@@ -329,7 +197,7 @@ public:
     co_return;
   }
 
-  // The descriptor's own event, which a pipe has. A file has none and is always ready: reading and
+  // The descriptor's own event, if it has one. A file has none and is always ready: reading and
   // writing are copies to and from its pages, so there is nothing for poll() to wait on.
   base::rpc::Handled readinessEvent(ReadinessEventContext context) override {
     EventHandle event;
@@ -352,9 +220,12 @@ public:
   Pipeline(base::Executor &executor, const desktop_zsh_pipeline_stage *stages, size_t count,
            const std::vector<std::string> &environment, int statuses[], int terminal)
       : executor_(executor), stages_(stages), count_(count), environment_(environment),
-        statuses_(statuses), terminal_(terminal), children_(count), ended_(count, false) {
-    for (size_t index = 1; index < count_; ++index) {
-      pipes_.push_back(std::make_unique<PipeStream>(executor_));
+        statuses_(statuses), terminal_(terminal), joints_(count ? count - 1 : 0), children_(count),
+        ended_(count, false) {}
+
+  ~Pipeline() {
+    for (size_t index = 0; index < joints_.size(); ++index) {
+      closeJoint(index);
     }
   }
 
@@ -372,7 +243,7 @@ public:
   base::Task run() {
     takeForeground();
 
-    if (!base::bootstrapChannel().isValid()) {
+    if (!base::bootstrapChannel().isValid() || !makeJoints()) {
       failAll(127);
       co_return;
     }
@@ -410,26 +281,25 @@ public:
 
       // Each of the three comes from the stage's redirection, else the pipe if the stage is
       // connected on that side, else the shell's own descriptor.
-      auto outputOf = [&](base::Channel &into) {
+      auto outputOf = [&](Handout &into) {
         if (stages_[index].output >= 0) {
           into = fileStream(stages_[index].output);
           return true;
         }
         if (index + 1 < count_) {
-          into = pipes_[index]->writer();
-          return true;
+          return pipeHandout(joints_[index].write, into);
         }
         return shellStream(1, into);
       };
 
-      base::Channel input;
-      base::Channel output;
-      base::Channel error;
+      Handout input;
+      Handout output;
+      Handout error;
       auto streamsReady = true;
       if (stages_[index].input >= 0) {
         input = fileStream(stages_[index].input);
       } else if (index) {
-        input = pipes_[index - 1]->reader();
+        streamsReady = pipeHandout(joints_[index - 1].read, input);
       } else {
         streamsReady = shellStream(0, input);
       }
@@ -439,17 +309,32 @@ public:
       if (stages_[index].error >= 0) {
         error = fileStream(stages_[index].error);
       } else if (stages_[index].pipe_error) {
-        // The output source is requested again rather than reused: each of the three sources hands
-        // out a channel per caller, so a second request gives a second reader or writer of the same
-        // stream.
+        // The output source is requested again rather than reused: each source hands out new
+        // handles per caller, so a second request gives a second writer of the same stream.
         streamsReady = streamsReady && outputOf(error);
       } else {
         streamsReady = streamsReady && shellStream(2, error);
       }
 
-      request.handles.standardIn = std::move(input);
-      request.handles.standardOut = std::move(output);
-      request.handles.standardError = std::move(error);
+      request.handles.standardIn = std::move(input.channel);
+      request.handles.standardOut = std::move(output.channel);
+      request.handles.standardError = std::move(error.channel);
+      request.handles.standardInPipe = std::move(input.pages);
+      request.handles.standardInPipeEvent = std::move(input.event);
+      request.handles.standardOutPipe = std::move(output.pages);
+      request.handles.standardOutPipeEvent = std::move(output.event);
+      request.handles.standardErrorPipe = std::move(error.pages);
+      request.handles.standardErrorPipeEvent = std::move(error.event);
+
+      // The stage now holds its ends of the pipes on either side, and the shell keeps none: a
+      // stage's reader sees the end of its input once the stage before it and any process it passed
+      // its output to are done, and a writer whose reader has gone fails with EPIPE.
+      if (index) {
+        closeDescriptor(joints_[index - 1].read);
+      }
+      if (index + 1 < count_) {
+        closeDescriptor(joints_[index].write);
+      }
 
       if (!streamsReady) {
         statuses_[index] = 127;
@@ -515,19 +400,53 @@ private:
     }
   }
 
-  // Serves a descriptor this shell holds on a stage's behalf to the child that requested it.
-  base::Channel fileStream(int descriptor) {
-    files_.push_back(std::make_unique<FileStream>(executor_, descriptor));
-    return files_.back()->handout();
+  // A descriptor this shell holds on a stage's behalf, for the child that requested it: the end
+  // itself if it is a pipe end, and otherwise served from here.
+  Handout fileStream(int descriptor) {
+    Handout into;
+    if (!pipeHandout(descriptor, into)) {
+      files_.push_back(std::make_unique<FileStream>(executor_, descriptor));
+      into.channel = files_.back()->handout();
+    }
+    return into;
+  }
+
+  // A pipe between each stage and the next, held in this shell's descriptor table until both its
+  // stages have their ends. Each launch closes what it was given, and an aborted pipeline closes
+  // the rest.
+  bool makeJoints() {
+    const auto *files = base::fileOperations();
+    for (auto &joint : joints_) {
+      int ends[2] = {-1, -1};
+      if (!files || !files->pipe || files->pipe(ends)) {
+        return false;
+      }
+      joint.read = ends[0];
+      joint.write = ends[1];
+    }
+    return true;
+  }
+
+  static void closeDescriptor(int &descriptor) {
+    if (descriptor >= 0) {
+      (void)::close(descriptor);
+      descriptor = -1;
+    }
+  }
+
+  void closeJoint(size_t index) {
+    closeDescriptor(joints_[index].read);
+    closeDescriptor(joints_[index].write);
   }
 
   // What a child's descriptor should be, given the shell's current descriptor.
   //
   // zsh has already applied any redirection to its own table, so the descriptor reflects it. A
   // descriptor that is still a stream this process was given is passed as a duplicate of that
-  // channel, the common case; given none, the child has none either. A file is served from here. A
-  // closed descriptor is served as a stream that discards writes.
-  bool shellStream(int descriptor, base::Channel &into) {
+  // channel, the common case; given none, the child has none either. A pipe end, including one
+  // this shell was started with, is given as it is. A file is served from here. A closed
+  // descriptor is served as a stream that discards writes.
+  bool shellStream(int descriptor, Handout &into) {
     int stream = -1;
     const auto *files = base::fileOperations();
     auto closed = !files || !files->streamIndex || files->streamIndex(descriptor, &stream);
@@ -545,7 +464,7 @@ private:
         given = base::standardErrorChannel();
         break;
       }
-      return passStream(given, into);
+      return passStream(given, into.channel);
     }
 
     into = fileStream(closed ? -1 : descriptor);
@@ -561,15 +480,12 @@ private:
       }
     }
 
+    // The stage before one that has ended is ended with 141, the status SIGPIPE gives, which
+    // elsewhere it would be sent on its next write. Nothing here delivers SIGPIPE, and a write
+    // failing with EPIPE does not stop every program.
     ended_[index] = true;
-    if (index) {
-      pipes_[index - 1]->closeReader();
-      if (!ended_[index - 1]) {
-        (void)base::processTerminate(children_[index - 1].handle(), 141);
-      }
-    }
-    if (index + 1 < count_) {
-      pipes_[index]->closeWriter();
+    if (index && !ended_[index - 1]) {
+      (void)base::processTerminate(children_[index - 1].handle(), 141);
     }
 
     --running_;
@@ -588,9 +504,8 @@ private:
       statuses_[index] = status;
     }
     for (size_t index = 0; index < count_; ++index) {
-      if (index < pipes_.size()) {
-        pipes_[index]->closeWriter();
-        pipes_[index]->closeReader();
+      if (index < joints_.size()) {
+        closeJoint(index);
       }
       if (children_[index].valid() && !ended_[index]) {
         (void)base::processTerminate(children_[index].handle(), status);
@@ -609,9 +524,6 @@ private:
     releaseForeground();
 
     std::vector<ServedStream *> served;
-    for (auto &pipe : pipes_) {
-      served.push_back(pipe.get());
-    }
     for (auto &file : files_) {
       served.push_back(file.get());
     }
@@ -638,7 +550,13 @@ private:
   const std::vector<std::string> &environment_;
   int *statuses_;
   int terminal_;
-  std::vector<std::unique_ptr<PipeStream>> pipes_;
+
+  // The pipe between stage i and i + 1, by descriptor in this shell's table, -1 once given away.
+  struct Joint {
+    int read = -1;
+    int write = -1;
+  };
+  std::vector<Joint> joints_;
   std::unique_ptr<rpc::TerminalForeground::Server> controllerServer_;
 
   // One per redirected descriptor given to a child, kept until every child has ended: the child

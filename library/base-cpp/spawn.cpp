@@ -8,9 +8,11 @@
 #include <algorithm>
 #include <base/async.h>
 #include <base/channel.h>
+#include <base/event.h>
 #include <base/executor.h>
 #include <base/files.h>
 #include <base/handle.h>
+#include <base/pageset.h>
 #include <base/process.h>
 #include <base/registry.h>
 #include <base/rpc/client.h>
@@ -41,17 +43,18 @@
 // from zsh's descriptor table. This is the part underneath that anything else needs: start one
 // program with three streams and report when it ends.
 //
-// It makes the same translation the shell does: children receive channels (see
-// services/loader/loader.capnp) while POSIX callers have descriptors, so a descriptor passed to a
-// child is served to it as a Stream from this side.
+// It makes the same translation the shell does: children receive channels and pipe ends (see
+// services/loader/loader.capnp) while POSIX callers have descriptors, so a pipe end passed to a
+// child is given to it as it is, and any other descriptor is served to it as a Stream from this
+// side.
 namespace desktop::base {
 namespace {
 
 // Serves one of this process's descriptors to a child as a Stream.
 //
 // Uses the C library's read and write rather than the file table directly, so whatever the
-// descriptor is (a pipe, a file, one of this process's streams) behaves as it would for this
-// process.
+// descriptor is (a file, a device, one of this process's streams) behaves as it would for this
+// process. A pipe end is never served: the child is given the end itself.
 class DescriptorStream : public ::desktop::rpc::Stream::Service {
 public:
   explicit DescriptorStream(int descriptor) : descriptor_(descriptor) {}
@@ -110,9 +113,8 @@ public:
     co_return;
   }
 
-  // The descriptor's own event, since it may be a pipe: a child polling its input must be told
-  // when nothing is there, or it spins. The pipe sets the bits as this server reads and writes it,
-  // so the child watches the same state this thread acts on. No event (a file) is always ready.
+  // The descriptor's own event, since it may be a stream with one: a child polling its input must
+  // be told when nothing is there, or it spins. No event (a file) is always ready.
   base::rpc::Handled readinessEvent(ReadinessEventContext context) override {
     EventHandle event;
     if (const auto *files = fileOperations(); files && files->readinessEvent) {
@@ -139,9 +141,9 @@ base::Task endWhenChildDoes(base::Executor &executor, ProcessHandle process) {
 
 // One thread per served descriptor, which is why this uses threads rather than one loop.
 //
-// A child whose standard input is an unwritten pipe leaves this blocked in ::read. If the same
-// thread served the child's standard output, that output would go unserviced meanwhile, and a child
-// that writes before reading would deadlock with it.
+// A child whose standard input is a stream nobody has written to leaves this blocked in ::read. If
+// the same thread served the child's standard output, that output would go unserviced meanwhile,
+// and a child that writes before reading would deadlock with it.
 void serve(base::Channel channel, int descriptor, ProcessHandle process) {
   base::Executor executor;
   if (!executor.valid()) {
@@ -159,8 +161,8 @@ void serve(base::Channel channel, int descriptor, ProcessHandle process) {
   server.stop();
   base::handleClose(process);
 
-  // This thread's duplicate is the last thing holding its end of a pipe open (the caller closed its
-  // own after handing it over), so closing it tells the other end the child is done with it.
+  // This thread's duplicate may be the last descriptor on what it served, such as a file the caller
+  // closed after handing it over, which closing writes back.
   (void)::close(descriptor);
 }
 
@@ -179,9 +181,15 @@ std::map<uint64_t, Child> &children() {
   return started;
 }
 
+// A pipe end given to a child as one of its streams.
+struct PipeHandout {
+  base::Pageset pages;
+  base::Event event;
+};
+
 // Sends the launch request, a single message once the streams are ready.
 base::Task launch(base::Executor &executor, const SpawnRequest &request, base::Channel streams[3],
-                  ProcessHandle &process, int &error) {
+                  PipeHandout pipes[3], ProcessHandle &process, int &error) {
   auto opened = co_await base::openService(executor, "loader");
   if (!opened.ok()) {
     error = ENOSYS;
@@ -211,6 +219,12 @@ base::Task launch(base::Executor &executor, const SpawnRequest &request, base::C
   message.handles.standardIn = std::move(streams[0]);
   message.handles.standardOut = std::move(streams[1]);
   message.handles.standardError = std::move(streams[2]);
+  message.handles.standardInPipe = std::move(pipes[0].pages);
+  message.handles.standardInPipeEvent = std::move(pipes[0].event);
+  message.handles.standardOutPipe = std::move(pipes[1].pages);
+  message.handles.standardOutPipeEvent = std::move(pipes[1].event);
+  message.handles.standardErrorPipe = std::move(pipes[2].pages);
+  message.handles.standardErrorPipeEvent = std::move(pipes[2].event);
 
   auto launched = co_await message.send();
   loaderTransport.stop();
@@ -364,11 +378,20 @@ int spawn(const SpawnRequest &request, uint64_t *id) {
     }
   }
 
-  // A channel pair for each stream that is one of our descriptors: the far end goes to the child in
-  // the launch, and this end is served once the child exists.
+  // For each stream that is one of our descriptors, the end itself if it is a pipe end, which the
+  // child then shares with whoever else holds the pipe. Otherwise a channel pair: the far end goes
+  // to the child in the launch, and this end is served once the child exists.
+  PipeHandout pipes[3];
   base::Channel served[3];
   for (int index = 0; index < 3; ++index) {
     if (descriptors[index] < 0) {
+      continue;
+    }
+
+    PagesetHandle pages;
+    EventHandle event;
+    if (files->pipeEnd && !files->pipeEnd(descriptors[index], &pages, &event)) {
+      pipes[index] = {base::Pageset(pages), base::Event(event)};
       continue;
     }
 
@@ -384,7 +407,7 @@ int spawn(const SpawnRequest &request, uint64_t *id) {
 
   ProcessHandle process;
   int error = EIO;
-  executor.spawn(launch(executor, launched, handouts, process, error));
+  executor.spawn(launch(executor, launched, handouts, pipes, process, error));
   executor.run();
   if (error) {
     return error;
@@ -402,7 +425,7 @@ int spawn(const SpawnRequest &request, uint64_t *id) {
   // handle only exists once the launch replies. Anything the child sends first waits in the
   // channel.
   for (int index = 0; index < 3; ++index) {
-    if (descriptors[index] < 0) {
+    if (!served[index].valid()) {
       continue;
     }
 

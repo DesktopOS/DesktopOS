@@ -59,6 +59,15 @@ inline constexpr uintptr_t kAuxStandardIn = 0x1004;
 inline constexpr uintptr_t kAuxStandardOut = 0x1005;
 inline constexpr uintptr_t kAuxStandardError = 0x1006;
 
+// A standard stream given as one end of a pipe instead of a channel: the pipe's pages, then the
+// end's event (see <base/pipe.h>). Both or neither.
+inline constexpr uintptr_t kAuxStandardInPipe = 0x1007;
+inline constexpr uintptr_t kAuxStandardOutPipe = 0x1008;
+inline constexpr uintptr_t kAuxStandardErrorPipe = 0x1009;
+inline constexpr uintptr_t kAuxStandardInPipeEvent = 0x100a;
+inline constexpr uintptr_t kAuxStandardOutPipeEvent = 0x100b;
+inline constexpr uintptr_t kAuxStandardErrorPipeEvent = 0x100c;
+
 // The channel the process was started with, or an invalid handle if none.
 //
 // This is everything a program starts with; everything else arrives over it, since only the process
@@ -90,9 +99,21 @@ Export ChannelHandle standardOutChannel();
 Export ChannelHandle standardErrorChannel();
 Export ChannelHandle standardInChannel();
 
+// A standard stream (0, 1 or 2) this process was given as a pipe end, or invalid handles if it was
+// given a channel or nothing.
+//
+// The C library's descriptor table takes both handles over when it starts, as descriptor 0, 1 or 2
+// on the pipe, and they are closed with that descriptor. Pass the end on with
+// FileOperations.pipeEnd on the descriptor, not with these.
+struct StandardPipe {
+  PagesetHandle pages;
+  EventHandle event;
+};
+Export StandardPipe standardPipe(int stream);
+
 // Called only by the startup code. A program is entered through library/base/mlibc/entry.cpp or
-// mlibc/dynamic.cpp, and each passes the initial stack here first; the six accessors read what this
-// records, and dynamic.cpp reads the loader's module table from the same stack by tag.
+// mlibc/dynamic.cpp, and each passes the initial stack here first; the accessors above read what
+// this records, and dynamic.cpp reads the loader's module table from the same stack by tag.
 //
 // The accessors are in libbase rather than the startup files because a definition inside the
 // program image cannot be resolved by libbase-cpp.so.

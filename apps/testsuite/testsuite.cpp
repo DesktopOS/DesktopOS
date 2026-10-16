@@ -24115,6 +24115,9 @@ int useNameResolution();
 int useTemporaryFiles();
 int useSymbolicLinks(const std::string &dataRoot);
 int benchmarkDescriptors();
+int benchmarkPipes();
+int usePipesAcrossProcesses();
+int pipeWriterChild(const char *letter);
 int useConcurrentDescriptors();
 int usePositionedTransfers();
 int useDeclaredUse(const std::string &root);
@@ -24172,6 +24175,9 @@ int main(int argc, char *argv[], char *[]) {
   }
   if ((argc == 2) && !strncmp(argv[1], "--execute=", 10)) {
     return executeMemoryChild(argv[1] + 10);
+  }
+  if ((argc == 2) && !strncmp(argv[1], "--pipe-writer=", 14)) {
+    return pipeWriterChild(argv[1] + 14);
   }
   if ((argc == 2) && !strncmp(argv[1], "--sqlite=", 9)) {
     return desktop::sqlite_test::sqliteChild(argv[1] + 9);
@@ -24663,6 +24669,14 @@ int main(int argc, char *argv[], char *[]) {
   }
 
   if (auto result = runTest("descriptor benchmark", benchmarkDescriptors)) {
+    return result;
+  }
+
+  if (auto result = runTest("pipes across processes", usePipesAcrossProcesses)) {
+    return result;
+  }
+
+  if (auto result = runTest("pipe benchmark", benchmarkPipes)) {
     return result;
   }
 

@@ -211,6 +211,7 @@ program_sources += {
     'testsuite/sharedfiles.cpp',
     'testsuite/sqlite.cpp',
     'testsuite/descriptors.cpp',
+    'testsuite/pipes.cpp',
     'testsuite/declared.cpp',
     'testsuite/devices.cpp',
     'testsuite/clock.cpp',

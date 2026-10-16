@@ -146,10 +146,12 @@ readiness and foreground control. Descriptors 0, 1 and 2 are ordinary entries in
 Streams reject seeking with `ESPIPE`, and a stream the process was given is asked
 whether it is a terminal with `Stream.mode`.
 
-The Loader passes initial stream channels through the auxiliary vector. Launchers
-forward the channels they were given or serve redirected descriptors as streams to
-their children; `spawn` and `posix_spawn` pass a descriptor that is still the stream
-the caller was given as a duplicate of that channel. See the
+The Loader passes initial stream channels through the auxiliary vector, or, for a
+stream that is one end of a [pipe](files.md#pipes), the pipe's pages and the end's
+event, which the C library makes that descriptor. Launchers forward the channels they
+were given, give pipe ends as they are, and serve other redirected descriptors as
+streams to their children; `spawn` and `posix_spawn` pass a descriptor that is still
+the stream the caller was given as a duplicate of that channel. See the
 [zsh port](../ports/zsh/README.md) for redirection and pipeline behavior.
 
 A terminal belongs to the program a Terminal started and to whatever that program

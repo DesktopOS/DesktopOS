@@ -67,8 +67,8 @@ and [temporary files](#temporary-files) anonymous ones. Every form returns an of
 and byte size, so clients need no format-specific path.
 
 There is no `File.read` RPC. libc reads regular files by copying from their mappings.
-Terminals, pipes and [devices](#devices) instead expose [Stream](terminal/terminal.capnp),
-which is not mappable.
+Terminals and [devices](#devices) instead expose [Stream](terminal/terminal.capnp),
+which is not mappable, and [pipes](#pipes) are rings in pages their holders share.
 
 ## Namespace and mounting
 
@@ -445,7 +445,7 @@ thread's descriptors. Four kinds of lock divide the state; see `Files` in
   length, mapping and dirty state, and is held for the copy through the mapping
   and for the call that allocates or sets the length, so duplicates sharing a
   position see whole reads and writes; directory and memory descriptors have
-  one too. A pipe has its own lock, devices and network sockets are blocking
+  one too. A pipe end has the locks in its shared pages, devices and network sockets are blocking
   clients, and a local socket makes only system calls on its channel.
 - The connection lock covers reaching the namespace, the terminal and each
   standard stream the first time, and what is asked of a stream once (whether
@@ -453,22 +453,17 @@ thread's descriptors. Four kinds of lock divide the state; see `Files` in
   so a reached client is used without it.
 - The working directory has its own lock.
 
-None is taken while another is held, except a pipe's lock inside the table lock
-when a descriptor on it is placed or closed.
+None is taken while another is held.
 
 Every connection the table holds, to the namespace, the terminal, the standard
 streams, devices, files and network sockets, is a [blocking RPC
 client](../library/executor.md#blocking-calls), so a message is a `channelCall`
 on whichever thread needs it and the table has no executor. A stream read is a
 call the service holds until input arrives; writes and mode queries on the same
-stream from other threads proceed meanwhile. In-process pipe reads and writes
-wait on the pipe's own condition, network sockets' sends, receives and waits for a
-connection use shared memory and an event (see [Sockets](network.md#sockets)), and a
-local socket's wait on its channel (see [local sockets](local-sockets.md#connections)).
-A pipe end set `O_NONBLOCK` (through `pipe2` or `fcntl`) never waits: a read
-with nothing buffered and a writer left fails with `EAGAIN`, and a write takes
-what fits in the 64 KiB buffer, failing with `EAGAIN` when that is nothing or
-when a write of up to 4096 bytes (`PIPE_BUF`) would be split.
+stream from other threads proceed meanwhile. Pipes, and network sockets' sends,
+receives and waits for a connection, use shared memory and an event (see
+[Pipes](#pipes) and [Sockets](network.md#sockets)), and a local socket waits on its
+channel (see [local sockets](local-sockets.md#connections)).
 
 The suite's descriptor benchmark (`benchmarkDescriptors` in
 [descriptors.cpp](../apps/testsuite/descriptors.cpp)) logs how three workloads
@@ -514,6 +509,82 @@ says nothing is buffered, and otherwise reads as a blocking one does. The flag i
 the process's own, shared by the descriptor's duplicates: the stream's other
 holders, such as the shell that started the program, never see it, unlike POSIX's
 flag on a terminal's open file description. Writes to a standard stream still wait.
+
+## Pipes
+
+A pipe is not a service's. `pipe()` creates a pageset holding a header and a 64 KiB
+ring, and an event pair whose two ends stand for the read and write sides; see
+[pipe.h](../user-include/base/pipe.h) for the layout and
+[pipes.cpp](../library/base-cpp/pipes.cpp) for the C library's side. A descriptor on
+an end maps the pages and holds that end's event. A child is given an end as a handle
+to the pages and one to the event, through `Loader.launch`'s `standardInPipe` and
+`standardInPipeEvent` and their siblings for output and error, and its C library makes
+that descriptor 0, 1 or 2 on the pipe. Every holder copies into or out of the same
+ring, so bytes pass from a program to its child, or from one pipeline stage to the
+next, with one copy on each side and no message. `spawn`, `posix_spawn` and the
+[zsh port](../ports/zsh/README.md#pipelines)'s pipelines give pipe ends this way, and
+nothing relays them; other descriptors are still served to children as Streams.
+
+- Writers take a futex lock in the header to add bytes, and readers another to take
+  them, so a reader and a writer never wait for each other. Only the copy is done
+  holding one. A writer then signals the read end, and a reader the write end; a
+  blocked read or write waits on its own end's event for that signal, having cleared
+  it and looked at the ring once more, as sockets do.
+- The kernel reports the other side going: an end raises `kSignalPeerClosed` once
+  every handle to the other end is closed, by whichever processes held them, however
+  they ended. A read with nothing buffered and no writer left returns 0, and a write
+  with no reader left fails with `EPIPE`. Nothing delivers `SIGPIPE`.
+- A blocking write returns once all of it is in the ring, waiting for room as often
+  as it needs. A write of up to 4096 bytes (`PIPE_BUF`) goes in whole, never split
+  around another writer's bytes, including another process's; a larger one may be.
+- `O_NONBLOCK` (through `pipe2` or `fcntl`) belongs to the process's description of
+  the end, so a child given the end starts out blocking. A nonblocking read with
+  nothing buffered and a writer left fails with `EAGAIN`; a nonblocking write takes
+  what fits, failing with `EAGAIN` when that is nothing or when a write of up to
+  `PIPE_BUF` would be split.
+- Each end's readiness is on its own event (see [Readiness and poll](#readiness-and-poll)):
+  the read end is readable while bytes are buffered, and the write end writable
+  while `PIPE_BUF` bytes fit. `FIONREAD` counts the bytes buffered.
+- `fstat` reports a FIFO, `isatty` says no, and seeking, `pread` and `pwrite` are
+  `ESPIPE`.
+
+Limitations:
+
+- A process ended while it holds one of the header's locks, in the middle of a copy,
+  leaves it held, and every other holder of that end then waits for it forever.
+- The last `close` of a descriptor on an end closes that end only once no read or
+  write is still in progress on it: a thread blocked reading keeps the read end open,
+  so a writer fails with `EPIPE` only after that read returns, as on Linux. A
+  `poll()` on a write end likewise keeps it open, and so its reader from seeing end
+  of file, until the `poll()` returns.
+- A pipe end cannot be passed over a local socket (see
+  [local sockets](local-sockets.md#what-can-be-passed)), which carries one handle per descriptor.
+- Each pipe is 68 KiB of pages, made as they are first touched and charged to the
+  process that created it, which goes on paying after it exits while others hold the
+  pipe (see [memory.md](../kernel/memory/memory.md)).
+
+The suite's `usePipesAcrossProcesses` ([pipes.cpp](../apps/testsuite/pipes.cpp)) checks
+records from two child processes arriving whole, end of file and `EPIPE` once a child
+has exited, `poll` and `FIONREAD` on what a child wrote, and nonblocking reads.
+
+Its pipe benchmark (`benchmarkPipes`, same file) pushes 4 MiB through a pipe between
+two threads, through `toybox cat` with a pipe on each side, and through
+`zsh -fc "toybox cat | toybox cat"`:
+
+```sh
+tools/run.py test aarch64 --headless
+grep "Pipe benchmark" build-aarch64/run.log
+```
+
+Measured 2026-10-15 on an aarch64 test build under QEMU TCG with 4 processors on an
+Apple M1 Pro, one run per row, in KiB/s. The first row is the build before pipes
+shared a ring, when a child's pipe was served to it as a Stream, 32 KiB per round
+trip, and a pipeline's bytes went through the shell:
+
+| Build | Within a process | Through a child | Through a two-stage pipeline |
+|---|---|---|---|
+| Served as Streams | 32,152 | 4,908 | 3,657 |
+| Shared ring | 149,238 | 108,345 | 36,935 |
 
 ## Byte-range locks
 
@@ -578,8 +649,9 @@ local socket's channel, whose own signals say whether a read or a write would wa
 [local sockets](local-sockets.md#connections)). `readinessOf` and `readinessSignals` in
 readiness.h translate the signals of all three, so `poll` and epoll treat them alike.
 
-- A pipe has a pair per end. Its reads, writes and the opening and closing of
-  descriptors on it set the bits under the pipe's lock, with the state they describe.
+- A pipe end is watched on its own end of the pipe's event pair. Readers and writers
+  in every process holding the pipe set the bits from the ring after changing it, and
+  clear one they find stale; see [Pipes](#pipes).
 - A stream asks its service once with `Stream.readinessEvent` and keeps the end.
   The service sets the bits before it answers a call that changed them, so a caller
   polling after a read returns sees the state after that read. A service with

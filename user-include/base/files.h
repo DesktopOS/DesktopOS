@@ -190,10 +190,10 @@ struct FileOperations {
   int (*readLink)(int directory, const char *path, void *buffer, size_t capacity, size_t *used);
 
   // The event end a descriptor's readiness is reported on, with the bits in <base/readiness.h>, for
-  // serving the descriptor to a child as a Stream. `event` receives a new handle the caller owns,
-  // with kReadinessWatchRights, or an invalid handle for a descriptor that is always ready, such as
-  // a regular file. EBADF identifies a closed descriptor, and ENOSYS a descriptor kind with no
-  // event end, such as an epoll descriptor.
+  // serving the descriptor to a child as a Stream (Stream.readinessEvent). `event` receives a new
+  // handle the caller owns, with kReadinessWatchRights, or an invalid handle for a descriptor that
+  // is always ready, such as a regular file. EBADF identifies a closed descriptor, and ENOSYS a
+  // descriptor kind with no event end, such as an epoll descriptor.
   //
   // A handle of its own, so the caller can wait on it after releasing the descriptor table lock
   // without another thread's close() reusing what it waits on.
@@ -203,10 +203,11 @@ struct FileOperations {
   // closed.
   //
   // This lets a shell pass a child a redirection it applied to itself. Children receive channels
-  // rather than descriptors (see services/loader/loader.capnp), so the shell must know for each of
-  // its three streams whether there is a channel to pass or bytes to serve, which only the file
-  // table knows. fstat cannot tell: two descriptors can both be character devices and still be
-  // different streams.
+  // and pipe ends rather than descriptors (see services/loader/loader.capnp), so the shell must
+  // know for each of its three streams whether there is a channel to pass, a pipe end (pipeEnd), or
+  // bytes to serve, which only the file table knows. fstat cannot tell: two descriptors can both be
+  // character devices and still be different streams. A standard stream this process was given as
+  // a pipe end is -1 here, since it is a pipe end like any other.
   int (*streamIndex)(int descriptor, int *stream);
 
   // Gives the terminal an event channel for the external command or pipeline currently in front
@@ -222,24 +223,25 @@ struct FileOperations {
   // so /Volumes/Data/x reports the Data volume rather than the system volume.
   int (*space)(int descriptor, const char *path, FileSpace *into);
 
-  // Two descriptors over one buffer: `descriptors[0]` reads and `descriptors[1]` writes.
+  // Two descriptors over one ring: `descriptors[0]` reads and `descriptors[1]` writes.
   //
-  // The buffer is in this process rather than a service: both ends start here, so going through a
-  // service would be the process talking to itself. Passing an end to a child works as for a
-  // redirected file (see ports/zsh/launcher.cpp): serve a Stream over the descriptor.
-  //
-  // Reading waits for data and writing to a full pipe waits for room; this waits on another thread
-  // rather than a service. See services/files.md for why the descriptor table lock is released
-  // while waiting.
+  // The ring is in pages this process creates and the ends are an event pair (see
+  // <base/pipe.h>), so no service is involved, and an end given to a child (pipeEnd below) is the
+  // same pipe in both processes. Reading waits for data and writing to a full pipe waits for room,
+  // on the event, without the descriptor table lock. See services/files.md#pipes.
   int (*pipe)(int descriptors[2]);
+
+  // New handles to a pipe end's pages and event, owned by the caller, for giving the end to a child
+  // through Loader.launch's pipe fields. EBADF for a closed descriptor and EINVAL for one that is
+  // not a pipe end.
+  int (*pipeEnd)(int descriptor, PagesetHandle *pages, EventHandle *event);
 
   // A descriptor holding a kernel handle, which it takes whether or not this succeeds: the
   // DesktopOS form of an object descriptor such as Linux's dma-buf. It cannot be read, written or
   // seeked; fstat reports an empty regular file whose inode identifies the handle, shared by its
   // duplicates. Closing the last one closes the handle.
   //
-  // `rights` must be those the handle has, since nothing can ask the kernel for them and
-  // readHandle duplicates with them.
+  // `rights` must be those the handle has: readHandle duplicates with them and reports them.
   int (*wrapHandle)(Handle handle, HandleRights rights, int *descriptor);
 
   // A new handle to what a descriptor holds, with its rights, owned by the caller. EBADF if the

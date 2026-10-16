@@ -16,6 +16,11 @@ interface Loader {
   # output goes to the log and its input is unavailable. See services/output.md.
   # Channels are transferred, so duplicate first if the caller needs to retain a handle.
   #
+  # A stream may instead be one end of a pipe: its `...Pipe` pages and `...PipeEvent` end (see
+  # user-include/base/pipe.h), both or neither, in place of the channel. The program then reads or
+  # writes the pipe itself, and nothing serves it. A pipe end given with a channel for the same
+  # stream is closed unused. See services/files.md#pipes.
+  #
   # `terminal` asks for a program that is given no streams and declares no use of `windows` to run
   # in a new Terminal window, as a person launching a command-line program expects. The process is
   # then that Terminal's, which ends with the program's status once its window is closed.
@@ -35,7 +40,13 @@ interface Loader {
              environment   :List(Text),
              terminal      :Bool,
              crashHandler  :UInt32 $Rpc.handle(channel),
-             debug         :Bool)
+             debug         :Bool,
+             standardInPipe         :UInt32 $Rpc.handle(pageset),
+             standardInPipeEvent    :UInt32 $Rpc.handle(event),
+             standardOutPipe        :UInt32 $Rpc.handle(pageset),
+             standardOutPipeEvent   :UInt32 $Rpc.handle(event),
+             standardErrorPipe      :UInt32 $Rpc.handle(pageset),
+             standardErrorPipeEvent :UInt32 $Rpc.handle(event))
          -> (process    :UInt32 $Rpc.handle(process),
              suspension :UInt32 $Rpc.handle(suspend));
 

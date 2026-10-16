@@ -104,9 +104,10 @@ Those the control buffer has no room for are closed and `MSG_CTRUNC` is set.
 | A handle descriptor ([`wrapHandle`](files.md#libc-descriptors-and-concurrency)) | A duplicate of its handle, with its rights |
 
 Anything else fails with `EOPNOTSUPP` and sends nothing: files, directories, pipes,
-network sockets, devices, standard streams and watch sets. A pipe is process-local and
-a file description's position cannot be shared between processes; each would need a
-service of its own to pass. A socket bound but not yet listening is refused too.
+network sockets, devices, standard streams and watch sets. A pipe end is two handles,
+its pages and its event (see [pipes](files.md#pipes)), where a passed descriptor
+carries at most one, and a file description's position cannot be shared between
+processes without a service of its own. A socket bound but not yet listening is refused too.
 
 A passed socket shares the channel end with the sender's, but what the C library keeps
 beside it is per process: `O_NONBLOCK`, the timeouts, shutdown and the names.
