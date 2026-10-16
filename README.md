@@ -1,0 +1,206 @@
+# DesktopOS
+
+DesktopOS is a desktop operating system written from the ground up: its own kernel, drivers,
+file system, window system and UI framework, with a POSIX-flavored user space on top so that
+programs like zsh, Python, OpenSSH and curl run on it. It boots on 64-bit PCs and ARM machines,
+in QEMU and on real hardware.
+
+It is a personal project and a working system, not a product. Nothing about it is stable: the
+whole system is built from this repository, so any interface can change in a single commit.
+
+<!-- A screenshot of the desktop belongs here. -->
+
+## Background
+
+Operating systems have been a lifelong interest and passion of mine, and DesktopOS has been my
+outlet for playing with ideas and concepts in them over the years. It began in 2003 as a boot
+sector and a floppy disk image. The history goes back that far: the oldest commits are imported
+from backups made before the project used version control, and git takes over in 2008.
+
+There have been long stretches when nothing happened at all, as other hobbies, work and family
+came first. AI-assisted development has brought my interest back, and with it I have taken the
+system far beyond anything I ever imagined having the time to build. Most of the system as it
+stands was written in 2026.
+
+## Philosophy
+
+- **One system, one repository.** The kernel, drivers, services, libraries, applications, ports
+  of outside software and the compiler that builds them all live here and move together. There are
+  no external users to stay compatible with, so the best design wins over the existing one, even
+  when it breaks everything that uses it.
+- **Small kernel, everything else a program.** The kernel provides threads, address spaces,
+  memory, interrupts and a handful of kernel objects reached through handles with rights.
+  Drivers, file systems, networking, the compositor and the rest run as user-space services that
+  talk over Cap'n Proto RPC on kernel channels. A program can reach only the services its
+  manifest declares that it uses.
+- **Familiar from above, its own design underneath.** Programs get a C library (mlibc), libc++
+  and enough POSIX to port real software, but the system underneath is not Unix: there is no
+  `fork` or `exec`, programs start through the Loader with `posix_spawn`, and paths, devices and
+  settings are organized the system's own way.
+- **One person's computer, for a power user.** DesktopOS is designed for a single user at a
+  keyboard and mouse, not for several people sharing a machine or for touch. That keeps the
+  system simpler, and frees it to favor speed and control over hand-holding: the window manager
+  arranges windows in workspaces and stacks, and a launcher is a keystroke away.
+- **Consistent and polished.** Power-user does not mean rough. The applications the system
+  ships are built from one UI framework and one visual style, so controls look and behave the
+  same everywhere, down to their margins. The look borrows from late-1990s and early-2000s
+  desktops, redrawn as vectors so it scales to any display density.
+- **A sealed system, a separate user.** The system is one read-only image, identified by a digest
+  of its contents (its seal), so the system that boots is exactly the one that was built.
+  Everything that belongs to the person lives apart from it on a user volume: home directory,
+  settings, fonts and installed applications. Replacing the system never touches the user volume,
+  and an installed PC pulls a newer image from a web server in seconds. The same image runs from a
+  USB stick, an internal SSD or a network boot, and the user volume can be on a USB stick or an
+  SSD partition whichever way the system arrived.
+- **Measured, tested and documented.** A test suite runs inside the OS, on both architectures,
+  with virtual and emulated real devices. Tracing shows where time goes. Design decisions and how
+  each part works are written down in Markdown beside the code they describe.
+
+## What is here
+
+| Area | Highlights | Read more |
+|---|---|---|
+| Kernel | x86-64 and AArch64, SMP, a fair scheduler with priority levels, compressed memory, suspend to RAM | [kernel/](kernel) |
+| Boot | Its own UEFI loader on the PC, booting from disk, USB or the network; an installer with A/B system slots | [kernel/boot.md](kernel/boot.md) |
+| Drivers | NVMe, AHCI, xHCI and USB input, virtio, HD audio, Realtek Ethernet, Intel Wi-Fi (OpenBSD's 802.11 stack and `iwm`), I2C touchpads, an AMD GPU driver with display and Vulkan through Mesa's RADV | [drivers/](drivers/README.md) |
+| Storage | desktopfs, a copy-on-write file system with snapshots and a sealed, read-only system volume; FAT; tmpfs | [services/storage.md](services/storage.md) |
+| Networking | TCP/IP on lwIP, DHCP, DNS, TLS through OpenSSL | [services/network.md](services/network.md) |
+| Graphics and UI | A compositor that can draw on the GPU, a native UI framework drawing with Skia, HarfBuzz and ICU for text | [library/ui.md](library/ui.md) |
+| User space | mlibc, libc++, dynamic linking, a settings system, an SDK for building programs outside the tree | [library/](library/README.md) |
+| Ports | zsh, toybox, Python, OpenSSH, curl, jq, SQLite | [ports/](ports) |
+
+### More software
+
+The ports above are part of the system image. Software that is not lives in the separate
+[DesktopOS-Ports](https://github.com/<owner>/DesktopOS-Ports) repository, which builds with the
+[SDK](library/sdk.md) and installs each port as an application bundle on the user volume. It
+holds a VNC client, git, the Quake3e engine for Quake III Arena, and Doom, and grows as more
+software is brought over.
+
+### Where it runs
+
+- **QEMU**, on both architectures: the `q35` PC and the AArch64 `virt` board, with virtio
+  devices or, with `--hardware`, emulated SATA, PS/2 and USB devices instead.
+- **An HP EliteBook 745 G6** (AMD Ryzen 5 PRO 3500U), which is what the hardware drivers were
+  written for: display, backlight, battery, Wi-Fi, Ethernet, audio, touchpad and suspend all work
+  on it. Other PCs are untested; the system needs drivers for their disk and input devices, and
+  without a GPU driver it draws on the UEFI framebuffer.
+- **Raspberry Pi** bring-up is under way but incomplete.
+
+## Building
+
+### Requirements
+
+The build has been developed and tested only on **macOS on Apple silicon**. The build compiles
+its own LLVM, so the host compiler matters only for that step, but the tooling assumes Homebrew
+and has not been tried on Linux.
+
+- Xcode or its command-line tools
+- [Homebrew](https://brew.sh) packages:
+
+  ```bash
+  brew install cmake ninja meson qemu mtools capnp glslang
+  ```
+
+  `brew install llvm ruff` adds the formatters the commit hook runs, and `dnsmasq` is needed only
+  to boot a physical PC over the network.
+- Python 3.14, the version of the CPython submodule, in a virtual environment at `.venv` with the
+  build's Python packages:
+
+  ```bash
+  python3.14 -m venv .venv
+  ```
+
+  ```bash
+  .venv/bin/pip install pycapnp PyYAML Mako packaging
+  ```
+
+- About 20 GB of disk for the submodules, the toolchain and one build directory per architecture
+  and mode.
+
+### Getting the source
+
+The submodules under `external/` are fetched at depth one, without their history. LLVM alone
+would otherwise be several gigabytes.
+
+```bash
+git clone https://github.com/<owner>/DesktopOS.git
+```
+
+```bash
+git -C DesktopOS submodule update --init --recursive --depth 1
+```
+
+Run `tools/setup-hooks.sh` once to format staged files on every commit.
+
+### The toolchain
+
+DesktopOS is compiled by a clang and lld built from `external/llvm-project` with a patch adding
+the `desktopos` target. Build it once, and again whenever the submodule or the patch moves. The
+first build takes a while.
+
+```bash
+tools/toolchain.py build
+```
+
+See [toolchain/README.md](toolchain/README.md).
+
+### Running
+
+[tools/run.py](tools/run.py) configures a build directory, builds it and boots it in QEMU. Put the
+virtual environment first on `PATH` so that build steps running Python find the right one:
+
+```bash
+export PATH=$PWD/.venv/bin:$PATH
+```
+
+Boot the desktop in a window:
+
+```bash
+tools/run.py production x86_64
+```
+
+Run the test suite with no window; this prints the debug console and exits non-zero if a test
+fails or the kernel panics:
+
+```bash
+tools/run.py test x86_64 --headless
+```
+
+Use `aarch64` in place of `x86_64` for the ARM build. Test builds live in `build-<arch>`,
+production builds in `build-<arch>-production`, and inside either a plain `ninja` rebuilds the
+images and `ninja run` boots them. `tools/run.py --help` lists the other options, such as
+`--hardware`, `--audio` and `--usb-image`.
+
+### Real hardware
+
+[kernel/boot.md](kernel/boot.md) covers writing a USB stick, booting a PC over the network, and
+installing to an internal disk with `sysinstall`.
+
+## Documentation
+
+Documentation lives beside the code it describes rather than in a separate tree. Good places to
+start:
+
+- [kernel/boot.md](kernel/boot.md): how each machine boots, and the volumes it mounts
+- [drivers/README.md](drivers/README.md): how drivers are found, started and given access
+- [library/loader.md](library/loader.md): starting programs, dynamic linking and declared use
+- [services/storage.md](services/storage.md): desktopfs and the system and user volumes
+- [library/ui.md](library/ui.md): the UI framework, and [library/ui/style.md](library/ui/style.md)
+  for the visual style
+- [library/sdk.md](library/sdk.md): building programs outside the tree
+- [apps/testsuite/README.md](apps/testsuite/README.md): the system tests
+- [library/trace.md](library/trace.md): measuring where time goes
+
+[AGENTS.md](AGENTS.md) holds the conventions for working in the tree, for people and coding
+agents alike.
+
+## License
+
+DesktopOS is released under the [MIT License](LICENSE).
+
+The software in `external/` is under its own licenses; the files in `ports/` that build it into
+the system are DesktopOS's own. Files elsewhere that carry another copyright notice, such as
+Linux's amdgpu clear-state table, keep their own license. The fonts in
+[fonts/](fonts/README.md) are under the SIL Open Font License, and the device firmware in
+[firmware/](firmware/README.md) may be redistributed only unmodified, under the license beside it.
