@@ -5,8 +5,11 @@
  *   AMD GPIO controller driver
  *   Desktop Drivers
  **********************************************************/
+#include "../gpio.h"
+
 #include <array>
 #include <base/channel.h>
+#include <base/event.h>
 #include <base/executor.h>
 #include <base/handle.h>
 #include <base/interrupt.h>
@@ -120,7 +123,7 @@ public:
 
   // Configures a pin as an interrupt and enables it. False for a pin the controller does not have
   // or one that does not settle.
-  bool claim(uint16_t pin, bool level, bool activeLow, base::Channel events) {
+  bool claim(uint16_t pin, bool level, bool activeLow, base::Event event) {
     if ((pin >= kPins) || (pin == kMasterPin) || claimed_.contains(pin)) {
       return false;
     }
@@ -147,7 +150,7 @@ public:
     }
     write(pin, value | kInterruptStatus);
 
-    claimed_.emplace(pin, std::move(events));
+    claimed_.emplace(pin, std::move(event));
     write(pin, value | kInterruptEnable | kInterruptUnmasked);
     return true;
   }
@@ -229,8 +232,7 @@ private:
         write(pin, value);
 
         if (claimed != claimed_.end()) {
-          auto sent = base::channelWrite(claimed->second.handle(), nullptr, 0, nullptr, 0);
-          if ((sent != SystemCallError::kSuccess) && (sent != SystemCallError::kNotReady)) {
+          if (!claimed->second.signalPeer(0, drivers::kGpioFired)) {
             // The consumer is gone. Its pin stays held, which keeps a still-asserted device from
             // interrupting with nobody to service it.
             base::logInfo("GPIO pin %u's consumer is gone; leaving it off.", pin);
@@ -269,7 +271,7 @@ private:
   base::Vmar mapping_;
   volatile uint8_t *registers_ = nullptr;
   base::Interrupt interrupt_;
-  std::map<uint16_t, base::Channel> claimed_;
+  std::map<uint16_t, base::Event> claimed_;
   std::array<uint32_t, kPins> saved_ = {};
 };
 
@@ -284,7 +286,7 @@ public:
       co_return;
     }
 
-    auto pair = base::Channel::create();
+    auto pair = base::EventRef::create();
     if (!controller_.claim(pin, context.params().getLevel(), context.params().getActiveLow(),
                            std::move(pair.first))) {
       context.fail(SystemCallError::kExists);
@@ -294,7 +296,7 @@ public:
     base::logInfo("GPIO pin %u is an interrupt, %s, active %s.", pin,
                   context.params().getLevel() ? "level-triggered" : "edge-triggered",
                   context.params().getActiveLow() ? "low" : "high");
-    context.handles.events = std::move(pair.second);
+    context.handles.event = std::move(pair.second);
     context.reply();
     co_return;
   }

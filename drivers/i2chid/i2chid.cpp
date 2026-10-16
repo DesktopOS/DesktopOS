@@ -6,12 +6,14 @@
  *   Desktop Drivers
  **********************************************************/
 #include "../firmware/firmware.h"
+#include "../gpio.h"
 #include "../hid/report.h"
 
 #include <acpi.capnp.h>
 #include <acpi.rpc.h>
 #include <base/async.h>
 #include <base/channel.h>
+#include <base/event.h>
 #include <base/executor.h>
 #include <base/log.h>
 #include <base/process.h>
@@ -376,7 +378,7 @@ private:
       co_return false;
     }
 
-    events_ = claimed.handles.events.take();
+    event_ = claimed.handles.event.take();
     co_return true;
   }
 
@@ -385,19 +387,19 @@ private:
   // again (7.4).
   base::Async<bool> listen() {
     while (online_) {
-      auto status = co_await base::Awaitable(executor_, events_.handle());
+      base::Awaitable fired(executor_, event_.handle(), drivers::kGpioFired | kSignalPeerClosed);
+      auto status = co_await fired;
       if (status != SystemCallError::kSuccess) {
         base::logError("%s's interrupt failed with %ld.", name_.c_str(), static_cast<long>(status));
         co_return false;
       }
-      for (;;) {
-        size_t bytes = 0;
-        size_t handles = 0;
-        if (base::channelRead(events_.handle(), nullptr, &bytes, nullptr, &handles) !=
-            SystemCallError::kSuccess) {
-          break;
-        }
+      if (fired.observed() & kSignalPeerClosed) {
+        base::logError("%s's GPIO controller has gone.", name_.c_str());
+        co_return false;
       }
+
+      // Cleared before the pin is acknowledged, the only thing that lets it fire again.
+      event_.signal(drivers::kGpioFired, 0);
 
       (void)co_await readInput();
 
@@ -626,7 +628,7 @@ private:
   Interrupt interrupt_;
   std::unique_ptr<base::rpc::Client> gpioTransport_;
   std::unique_ptr<rpc::Gpio::Client> gpio_;
-  base::Channel events_;
+  base::Event event_;
 
   std::deque<std::vector<uint8_t>> queued_;
 

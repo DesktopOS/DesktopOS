@@ -22,7 +22,9 @@ struct GpioInterrupt {
 # this gives each pin's consumer a notice of its own.
 interface Gpio {
   # Configures `pin` as an interrupt, level-triggered or on an edge, active low or high, and enables
-  # it. Each time it fires, one empty message is written to `events`.
+  # it. `event` is the consumer's end of an event pair: each time the pin fires, the controller sets
+  # kGpioFired (drivers/gpio.h) on it, and the consumer clears it before servicing its device. The
+  # end raises kSignalPeerClosed if the controller's driver goes.
   #
   # A pin that fires is masked until `acknowledge`, as a level-triggered line is in the kernel: the
   # consumer services its device, which stops asserting the pin, and then acknowledges. A pin still
@@ -30,7 +32,7 @@ interface Gpio {
   #
   # kExists for a pin already claimed, kOutOfBounds for one the controller does not have.
   claim @0 (pin :UInt16, level :Bool, activeLow :Bool)
-        -> (events :UInt32 $Rpc.handle(channel));
+        -> (event :UInt32 $Rpc.handle(event));
 
   # Unmasks a claimed pin after its device has been serviced.
   acknowledge @1 (pin :UInt16) -> ();

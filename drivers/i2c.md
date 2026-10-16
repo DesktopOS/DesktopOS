@@ -118,9 +118,11 @@ them.
 A GPIO controller's pins carry the interrupts of devices on buses that have none, as I2C
 devices' are. Its driver publishes the class `gpio` ([gpio.capnp](gpio.capnp)): a consumer
 claims a pin as an interrupt, level-triggered or on an edge and active high or low, and is
-given a channel that receives one message each time the pin fires. A pin that fires is held
-until the consumer acknowledges it, after servicing its device, as the kernel holds a
-level-triggered line until its driver acknowledges.
+given one end of an [event pair](../common-include/base/system/event.h), on which the driver
+sets `kGpioFired` ([gpio.h](gpio.h)) each time the pin fires. A pin that fires is held until the
+consumer acknowledges it, after servicing its device, as the kernel holds a level-triggered line
+until its driver acknowledges. The consumer clears the bit before acknowledging, so a firing
+cannot be lost between the two.
 
 [AmdGpio](amdgpio/amdgpio.cpp) drives the controller in AMD's processors (`acpi:AMDI0030`):
 one 32-bit register per pin, and one interrupt line for all of them. AMD has published no
