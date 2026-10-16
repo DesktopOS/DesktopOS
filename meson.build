@@ -1871,16 +1871,25 @@ license_notices = {
   ),
 }
 if arch == 'x86_64'
-  # The GFX9 clear state drivers/amdgpu takes from Linux's amdgpu.
+  # What drivers/amdgpu takes from Linux's amdgpu: the GFX9 clear state, register offsets and
+  # masks, the AtomBIOS interpreter and the golden settings. Each file carries AMD's notice.
   license_notices += {
     'amdgpu': custom_target(
       'amdgpu-notices',
       output: 'amdgpu-notices.txt',
-      input: files('drivers/amdgpu/clearstate_gfx9.h'),
+      input: files(
+        'drivers/amdgpu/atom.cpp',
+        'drivers/amdgpu/atom.h',
+        'drivers/amdgpu/clearstate_gfx9.h',
+        'drivers/amdgpu/dcn.h',
+        'drivers/amdgpu/gfx.cpp',
+        'drivers/amdgpu/registers.h',
+        'drivers/amdgpu/sdma.cpp',
+      ),
       command: [
         license_notices_tool,
         '--title',
-        'AMD GPU clear state',
+        'AMD GPU',
         '--root',
         src_root / 'drivers/amdgpu',
         '--output',

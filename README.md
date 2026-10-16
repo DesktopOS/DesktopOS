@@ -201,8 +201,8 @@ DesktopOS is released under the [MIT License](LICENSE).
 
 The software in `external/` is under its own licenses; the files in `ports/` that build it into
 the system are DesktopOS's own. Files elsewhere that carry another copyright notice, such as
-Linux's amdgpu clear-state table, keep their own license. The fonts in
-[fonts/](fonts/README.md) are under the SIL Open Font License, and the device firmware in
+the parts of the AMD GPU driver taken from Linux's amdgpu, keep their own license too. The fonts
+in [fonts/](fonts/README.md) are under the SIL Open Font License, and the device firmware in
 [firmware/](firmware/README.md) may be redistributed only unmodified, under the license beside it.
 
 ### Licenses
@@ -211,9 +211,10 @@ A system image carries what the licenses of the code built into it require of a 
 `/Desktop/Licenses`: DesktopOS's own license as `DesktopOS`, and an entry named after each
 third-party component. [meson.build](meson.build) lists them, at `license_files`. An entry is the
 upstream project's license file where it has one naming its copyright holders. The OpenBSD
-sources, Mesa, libdrm, Python's HACL\* hashes and the amdgpu clear-state table instead carry a
-notice in each file, which [tools/license_notices.py](tools/license_notices.py) collects; for Mesa
-and libdrm, from just the sources the Vulkan drivers are linked from. Each font's license is
+sources, Mesa, libdrm, Python's HACL\* hashes and the files of the AMD GPU driver that take from
+Linux's amdgpu instead carry a notice in each file, which
+[tools/license_notices.py](tools/license_notices.py) collects; for Mesa and libdrm, from just the
+sources the Vulkan drivers are linked from. Each font's license is
 installed beside it in `/Desktop/Fonts`, and covers the kernel console's bitmap font, which is
 derived from Cascadia Code; each firmware file's is beside it in `/Desktop/Firmware`.
 

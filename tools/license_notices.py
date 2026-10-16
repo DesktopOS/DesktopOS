@@ -8,9 +8,10 @@ A SOURCE that is a directory stands for every file beneath it.
 For components that keep each file's copyright and license in the file rather than in one license file naming every
 holder, such as the OpenBSD sources, Mesa and libdrm. The result holds each distinct notice once, with the files that
 carry it, then every LICENSE, LICENCE or COPYING file in a directory between a listed file and the root, since a header
-may defer to one. A file's notice is its first comment, before any code, that mentions a copyright or a license;
-revision tags such as $OpenBSD$ are dropped so that files differing only in them share one entry. A file with no such
-comment contributes nothing. See README.md#licenses.
+may defer to one. A file's notice is its first comment, before any code, that mentions a copyright or a license and is
+not DesktopOS's own header, so a DesktopOS file holding another project's work names that project's notice after its
+own header. Revision tags such as $OpenBSD$ are dropped so that files differing only in them share one entry. A file
+with no such comment contributes nothing. See README.md#licenses.
 """
 
 from __future__ import annotations
@@ -25,6 +26,9 @@ LICENSE_NAMES = ("LICENSE", "LICENSE.txt", "LICENSE.md", "LICENCE", "COPYING")
 
 # The words that make a comment a notice rather than a description of the file.
 NOTICE = re.compile(r"copyright|license|licence|permission is hereby granted|public domain", re.I)
+
+# DesktopOS's own header, which LICENSE covers.
+OWN_HEADER = re.compile(r"Desktop Operating System\s*\n\s*Copyright \(C\) Andrew Harper")
 
 # CVS and RCS revision tags, which differ in every file.
 REVISION = re.compile(r"^\s*\$(OpenBSD|NetBSD|FreeBSD|Id|From|Header)\b.*\$\s*$")
@@ -68,7 +72,7 @@ def notice(path: str) -> str | None:
     with open(path, encoding="utf-8", errors="replace") as file:
         text = file.read(64 * 1024)
     for comment in leading_comments(text):
-        if NOTICE.search(comment):
+        if NOTICE.search(comment) and not OWN_HEADER.search(comment):
             lines = [line.rstrip() for line in comment.splitlines() if not REVISION.match(line)]
             cleaned = re.sub(r"\n{3,}", "\n\n", "\n".join(lines)).strip("\n")
             return textwrap.dedent(cleaned)
