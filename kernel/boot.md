@@ -90,8 +90,8 @@ carries its aperture and pixel layout in `BootInfo`. Scanout pages are excluded 
 usable RAM. The kernel publishes this as a firmware display device; see the
 [firmware framebuffer contract](../drivers/firmwarefb/README.md).
 
-The optional random-seed tail is covered by `BootInfo::size`; older loaders need
-not supply it. Seed acquisition, validation, and erasure are described in
+The optional random-seed tail is present only when `BootInfo::size` covers it.
+Seed acquisition, validation, and erasure are described in
 [random.md](random.md).
 
 The loader draws the [boot splash](../artwork/README.md) into that scanout as soon
@@ -135,8 +135,8 @@ trailer naming the full size, the `RamDiskTrailer` in
 [`machine/boot_info.h`](machine/pc/include/machine/boot_info.h), which
 [`tools/mkramdisk.py`](../tools/mkramdisk.py) writes. The loader restores the
 zeros. The system volume is only as large as what it holds, so it has few to
-remove, but the data volume holds under 6 MB of its 64 MB, so for it this is most
-of what a network boot would otherwise transfer.
+remove, but for a mostly empty data volume this is most of what a network boot
+would otherwise transfer.
 
 Each disk is page aligned and a whole number of 512-byte blocks, and its pages are
 loader data, so they are in the page database; the kernel reserves them from
@@ -186,12 +186,12 @@ restarts. Both tools
 below print it.
 
 `ninja netboot` fills `Netboot/` in a build directory with the loader, kernel,
-archive, and three RAM disks, about 66 MB in all: the system and data volumes,
-and the boot partition. The boot partition is a FAT volume labeled `BOOT` holding
+archive, and three RAM disks: the system and data volumes, and the boot
+partition. The boot partition is a FAT volume labeled `BOOT` holding
 the loader, kernel and archive in `\EFI\BOOT\`, on a master boot record so that
 nothing follows the files and the trailing zeros can be trimmed. It is how the
 running system sees the files it booted from, which the loader fetched but kept
-none of as files; it adds about 11 MB to the transfer.
+none of as files; it adds a second copy of those three files to the transfer.
 
 - `tools/run.py --network` boots it under QEMU with no drive attached: QEMU's own
   DHCP and TFTP server serves the directory to edk2's PXE client on a virtio-net
@@ -344,7 +344,7 @@ trailing zeros removed (see [RAM disks](#ram-disks)). Lines starting with
 EFI system partition already holds those three files and a slot holds that seal,
 unless `--reinstall` is given. A build that changes only the kernel keeps its
 seal, which is why the files are compared too. Otherwise it fetches everything
-into memory, about 65 MB, and before writing anything checks each file's size and
+into memory and, before writing anything, checks each file's size and
 digest, that the boot archive names the manifest's seal, and that the volume's
 superblock claims it. The install then proceeds from step 3, and step 5 checks the
 claim against the volume's contents. A rebuild while a source is being served

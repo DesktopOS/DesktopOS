@@ -14,9 +14,9 @@
 
 namespace desktop::kernel {
 
-// Time slice for each latency class, in microseconds. These are the starting values from
-// kernel/scheduling-design.md. The measured wake path is about 8 us, so even the shortest slice is
-// two orders of magnitude above the cost of a switch.
+// Time slice for each latency class, in microseconds. The measured wake path is about 8 us (see
+// kernel/scheduling.md), so even the shortest slice is two orders of magnitude above the cost of a
+// switch.
 constexpr uint_fast64_t kInteractiveSlice = 1000;
 constexpr uint_fast64_t kNormalSlice = 3000;
 constexpr uint_fast64_t kBackgroundSlice = 9000;
@@ -30,7 +30,7 @@ static Spinlock SchedulerLock;
 // it, and the kernel's own threads rely on that. The reaper runs above anything that can create
 // work for it, so memory is returned before the freeing thread runs again, and the reclaim sweep
 // runs below all request-driven work so it cannot slow the faults it is trying to help. Within a
-// level, threads share the processor fairly (EEVDF); see kernel/scheduling-design.md.
+// level, threads share the processor fairly (EEVDF); see kernel/scheduling.md.
 struct FairLevel {
   // The level's virtual clock. It advances by the service delivered divided by the number of
   // competing threads, so a thread that has had exactly its fair share has a virtual runtime equal

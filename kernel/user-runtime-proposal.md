@@ -202,8 +202,7 @@ than clocks and self-identity.
 
 ## Implementation sequence and validation
 
-Each stage should be separately tested and committed. Replace completed proposal
-sections with current contracts as implementation lands.
+Each stage should be separately tested and committed.
 
 1. **Runtime mapping.** Add layout, resident backing, kernel-held reservations,
    creation result and discovery in both loaders. Check static/dynamic startup,
@@ -223,11 +222,8 @@ sections with current contracts as implementation lands.
 5. **Optional extensions.** Correct fractional conversion and consider command-line
    syscall removal independently. Add RX helpers only for a concrete requirement.
 
-For implementation stages, run `tools/run.py test aarch64 --headless` and
-`tools/run.py test x86_64 --headless`; exercise hardware device profiles where
-counter setup differs. On real hardware, batch useful diagnostics into each build
-and remove temporary instrumentation before committing. A docs-only proposal
-does not require booting a test build.
+Exercise both architectures and the `--hardware` device profiles, since counter
+setup differs between them.
 
 Benchmark batched public reads against the explicit slow syscall with tracing
 disabled in the timed loop. Report batch time, operations, per-read time and

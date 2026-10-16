@@ -21,15 +21,11 @@ settings. Hardware execution is useful for detecting ordering issues hidden by T
 
 ## Boot and address spaces
 
-QEMU boots a flat image produced by `tools/mkarm64image.py`. The ARM64 boot header
-selects QEMU's Linux boot-protocol path, which supplies the devicetree in `x0` and
-initrd properties under `/chosen`. The wrapper preserves the kernel ELF headers
-used for segment mappings and unwinding. The boot header is placed at `0x40100000`
-and kernel bytes at `0x40200000`.
-
-This is the protocol a Raspberry Pi's firmware also produces, which is why the
-architecture stays on it rather than moving to UEFI as the PC has. See
-[boot.md](../../boot.md).
+QEMU boots the flat image `tools/mkarm64image.py` produces, through the arm64 Linux
+boot protocol described in [boot.md](../../boot.md#the-arm-boards). This is the
+protocol a Raspberry Pi's firmware also produces, which is why the architecture
+stays on it rather than moving to UEFI as the PC has. The boot header is placed at
+`0x40100000` and kernel bytes at `0x40200000`.
 
 The virtual layout uses `kernel_mapping_addr = 0xffffffff80000000` and
 `kDirectMapBase = 0xffffff0000000000`, with 48-bit virtual addresses and 4 KB pages.
@@ -110,6 +106,4 @@ Do not reuse its linker script unchanged: it discards `.eh_frame`, which this ke
 needs for unwinding. Its PL011 source also contains runtime hooks that would collide
 with `kernel/runtime/interop.cpp`.
 
-The imported source came from DesktopRPI at `50c7f77` (2025-07-27), in commit
-`2f696c35`. The shared `kernel/memory` implementation replaces the imported memory
-manager.
+The source was imported from DesktopRPI at `50c7f77` (2025-07-27).

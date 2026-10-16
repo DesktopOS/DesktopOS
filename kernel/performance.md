@@ -64,7 +64,7 @@ and any extra load dropped it to every other refresh.
 
 So a thread can say its work has a deadline: `threadSetLatency` with
 `ThreadLatency::kInteractive` ([thread.h](../common-include/base/system/thread.h)), the
-class that also gives it [short slices](scheduling-design.md#separate-concepts).
+class that also gives it [short slices](scheduling.md#fair-scheduling).
 While an interactive thread runs, its processor is at the fastest allowed state;
 when it blocks or another thread takes over, the governor's choice applies again. The
 scheduler checks at every switch, and the call applies the class at once to the
@@ -75,7 +75,7 @@ states for other threads.
 
 On the laptop (x86_64 test build, kept logs of 2026-10-01), `ui-demo`'s paint took
 5.6-5.9 ms with interactive threads, as it did with `pstates=0`, and it drew every
-refresh while the pointer moved. Before, it took 9.5 ms, and 11 ms while the pointer
+refresh while the pointer moved. Without them it took 9.5 ms, and 11 ms while the pointer
 moved, which halved its frame rate.
 
 ## Platform limits
@@ -103,5 +103,5 @@ microseconds it was busy there since boot. Through Stats these are
   hardware (`HW_ALL`), which runs the core at the faster of the pair's two
   requests. So nothing is lost by each asking for its own.
 - QEMU has no `_PSS`, so the suite only checks that the kernel refuses a table
-  it would not write. On the HP laptop, `sysctl cpu.0.pstate` read the slowest state
-at idle and the fastest under load (2026-10-01).
+  it would not write. On the HP laptop, `sysctl cpu.0.pstate` read the slowest
+  state at idle and the fastest under load (2026-10-01).

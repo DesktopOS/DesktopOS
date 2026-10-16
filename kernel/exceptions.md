@@ -80,7 +80,7 @@ ends, which is how a reader learns the process has gone (`kSignalPeerClosed`).
 | Right | Grants |
 |---|---|
 | `ProcessRights::kControl` | Creating threads, writing memory (`processWriteMemory`), thread handles that can write registers, the process and debugger stages, and resuming. Each lets the holder run code as the process. |
-| `ProcessRights::kInspect` | Reading memory (`processReadMemory`), the labelled regions (`processRegions`), thread handles that can suspend and read (`processThread`), suspending the process (`processSuspend`), and the supervisor stage, whose exceptions can be resumed only with `kControl` as well. |
+| `ProcessRights::kInspect` | Reading memory (`processReadMemory`), the labeled regions (`processRegions`), thread handles that can suspend and read (`processThread`), suspending the process (`processSuspend`), and the supervisor stage, whose exceptions can be resumed only with `kControl` as well. |
 | `ThreadRights::kSuspend`, `kReadState`, `kWriteState` | `threadSuspend`, `threadReadState`, `threadWriteState`. |
 | `ExceptionRights::kResume` | Resuming the exception. Given only for a channel made through a handle with `kControl`; a holder forwarding an exception for inspection drops it with `handleReplace`. An exception handle has no `kDuplicate`, so one holder decides it. |
 
@@ -136,7 +136,7 @@ the step exception.
 `int3` reports the program counter after itself; `brk` reports the `brk`, so a
 handler resuming past one adds four. On x86_64 the `int3` gate has privilege
 level three, so ring three's `int3` is a breakpoint rather than a general
-protection fault. Hardware breakpoints and watchpoints are not supported.
+protection fault.
 
 ## Memory and regions
 
@@ -153,7 +153,7 @@ a page mapped executable unless the writer may make executable memory itself
 a program granted `jit`. On aarch64 written code is cleaned from the data cache
 and the instruction caches are invalidated.
 
-`processRegions` lists the labelled reservations, the names and load biases the
+`processRegions` lists the labeled reservations, the names and load biases the
 kernel's fault reports use, which is a crash reporter's module list.
 
 ## The C library
@@ -185,7 +185,7 @@ thread-local block is at the same offset from every thread's pointer.
 A signal with no handler whose default ends the program, raised by `raise()`,
 `kill()` of itself or `abort()`, is raised as a software exception with the
 signal as its code first, so a crash handler sees where it happened; unhandled,
-the process ends with 128 plus the signal, as before.
+the process then ends with 128 plus the signal.
 
 A handled fault costs the exception, a switch to the dispatcher, its state calls
 and a switch back, then `threadContinue`. That suits a WebAssembly trap or an
@@ -211,8 +211,8 @@ read its exit code and end it. With `debug`, the handle has every right and the
 reply carries a suspension the Loader took before the first thread started, so
 a debugger can create its channel before the program's first instruction.
 
-The kernel's first process, the Loader, has no supervisor: its own exceptions
-end it as before.
+The kernel's first process, the Loader, has no supervisor: an exception no
+earlier stage resumes ends it.
 
 ## Testing
 

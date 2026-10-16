@@ -58,7 +58,7 @@ against writes on a channel with one binding kept throughout.
 There are nine levels, 0 to 8, strict between one another: a ready thread at a
 higher level always runs before any at a lower one, however long that starves the
 lower one. Threads at one level share it by [fair
-scheduling](scheduling-design.md#fair-scheduling). A thread's level is its process's
+scheduling](#fair-scheduling). A thread's level is its process's
 priority plus its own offset, clamped to 0-8
 ([`Thread::getAbsolutePriority`](process/thread.cpp)).
 
@@ -157,7 +157,7 @@ transfers as well as input's, so those are handled at high in xHCI while UsbStor
 itself runs at normal.
 
 A busy raised level starves every level below it, as strict priority always does
-([fair scheduling](scheduling-design.md#fair-scheduling) applies only within a
+([fair scheduling](#fair-scheduling) applies only within a
 level). That is why only trusted programs whose work comes in short bursts are
 raised, and why the levels are set by manifest rather than requested by programs.
 
@@ -175,3 +175,119 @@ inversions left are bounded:
 - A thread lowered within its own process can hold a lock its process's other threads
   need, and be starved by work between the two levels. A futex owner boost would fix
   that; there is none.
+
+# Fair scheduling
+
+Within a level, threads share the processor by EEVDF. Each thread tracks a virtual
+runtime, a virtual deadline and a slice set by its latency class
+([`Thread::Latency`](include/kernel/process.h), set from user space by
+`threadSetLatency`): 1 ms interactive, 3 ms normal, 9 ms background. A thread that has
+had no more than its share of its level is eligible; among eligible threads the level
+runs the one whose slice ends soonest. A shorter slice puts the deadline nearer, so the
+thread is chosen sooner and more often without receiving more time overall.
+`threadYield` moves the caller's deadline a slice later and reschedules if a thread at
+its level or above is queued.
+
+Fairness is per level, not across the machine, because the reaper and the reclaim
+sweep need strict priority (see [Priority](#priority)). Nearly every thread runs at
+normal, so the common case is entirely within one level.
+
+Each level keeps its own virtual clock, advanced by the service delivered divided by
+the threads competing for it. Virtual runtime means nothing across levels: a thread
+arriving from a busier level would bring a number measured on a faster clock and sit
+ineligible, starved, until this level caught up. So a thread joining a level it has no
+history at is placed at that level's clock.
+
+A waking thread is placed at most one slice behind its level's clock. Some lag is what
+makes a wakeup preempt: a running thread was eligible when chosen, so its deadline is
+at most a slice past the clock, and a waker placed exactly at the clock could never be
+preferred to it; every reply would wait for its sender's slice. More than one slice
+would let sleeping build an arbitrarily large claim. Debt is kept either way.
+
+Every thread on a level divides it equally: there are no weights, because nothing yet
+expresses a different entitlement ([groups](scheduling-design.md#groups) would).
+Selection walks the level's list rather than a tree, which is faster at the single
+digits of runnable threads this system has.
+
+Implementation points in [thread.cpp](process/thread.cpp) that are easy to get wrong:
+
+- A running thread's virtual runtime is only brought up to date when it is switched
+  off, so whether it has spent its slice must add the time since it was switched in.
+  Without that nothing is ever preempted.
+- A victim that has spent its slice is preempted whatever the deadlines say;
+  preempting only for a nearer deadline starves long slices.
+- Victims are ranked by service taken, not by latest deadline: a thread that has
+  overrun still carries the early deadline its slice began with.
+- `reschedule()` queues a deferred call per processor. A deferred call can be queued
+  to one processor at a time, so a single shared one drops most slice expiries.
+- The fair state sits at the end of `Thread`: fields added earlier move
+  `returnCode_` past the ±255 byte reach of an aarch64 load the assembly offsets use.
+
+The debug boot self-test [fair_test.cpp](process/fair_test.cpp) runs at boot, so the
+level holds only its own threads. It shares one level among eight threads for 200 ms,
+and wakes a thread with a 1 ms slice behind threads holding 9 ms ones. It measures
+per-thread service across a window rather than totals, since threads start staggered;
+equal spinners on every processor would pass whether or not slices were enforced.
+
+# Timers and preemption
+
+Both architectures arm their timers in microseconds:
+[`setApicTimer`](arch/x86_64/apic.cpp) scales by the calibrated APIC cycles per
+millisecond, and aarch64 [scales to counter ticks](arch/aarch64/time.cpp). The
+scheduler has no periodic tick; each timer is one-shot.
+
+Two deadlines are kept apart:
+
+| | Owner | Armed by |
+|---|---|---|
+| `requestTimer` | the machine's timer queue (`NextDueTime`) | processor 0, through a DPC |
+| `requestPreemption` | this processor's next scheduling decision (`ProcessorControlBlock::schedulerDeadline`) | the calling processor, directly |
+
+A processor's comparator is armed for the earlier of its own scheduler deadline and,
+on processor 0 alone, the queue's. Nothing reaches another processor's timer
+registers, which is why `schedule()` asks for its own re-examination on the processor
+it is running on rather than on the one it intends to preempt. Arming runs at timer
+level so the handler cannot land between lowering a deadline and arming for it, and
+`requestPreemption` only moves a deadline sooner: a later one is already covered.
+
+A thread that outranks everything running takes a processor at once, with no minimum
+quantum for the preempted thread. The debug boot self-test
+[wakeup_test.cpp](process/wakeup_test.cpp) checks this at the critical level, which
+user space cannot reach: one spinner below everything, one fewer than the processor
+count above it, and the sleeping thread at the top. The arrangement matters, because
+the delay it guards against needs the lowest-priority running thread to be one that
+has only just been given its processor.
+
+## Wakeup latency
+
+Measured 2026-09-20 on a ten-core Apple silicon host: four guest processors, 1 GB, a
+2 ms timer deadline taken sixteen times with the best round reported, three runs of
+each configuration. Under HVF the guest's instructions and generic timer run on the
+hardware, so it measures this code; under TCG it mostly measures QEMU.
+
+    tools/run.py test aarch64 --headless
+    # and that build's QEMU line with -M virt,gic-version=3,msi=gicv2m,accel=hvf and
+    # -cpu host, which the qemu_hardware_acceleration option sets. The option changes
+    # only the QEMU command, so the same build serves both.
+
+Microseconds past the deadline, cumulative, as a temporary probe latched them at the
+timer interrupt, when the timer is signalled, when the thread is selected, and on its
+return:
+
+| | interrupt | signal | selected | running |
+|---|---:|---:|---:|---:|
+| HVF, a thread on every processor | 0 | 4-5 | 7-8 | **7-8** |
+| HVF, machine idle | 878-1004 | 884-1009 | 888-1013 | **890-1014** |
+| TCG, both architectures, every processor busy | 65-541 | 115-554 | 130-572 | **197-594** |
+
+So the scheduler's share of a wakeup is about 8 µs: 4 µs to leave the timer interrupt
+and reach the deferred call that signals the timer, 3 µs through the wake, run queue
+and inter-processor interrupt, and under 1 µs for the switch. The TCG spread varies
+eightfold between runs of the same build, all of it in the interrupt term, so TCG
+latency figures say little about this code.
+
+Idle exit, not scheduling, dominates: a halted processor took about a millisecond to
+come back. That is mostly QEMU's own wake path and does not predict real hardware,
+where a C-state exit is tens to hundreds of microseconds, but it is why
+[placement](scheduling-design.md#placement-and-power) weighs waking a sleeping
+processor.

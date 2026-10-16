@@ -17,14 +17,14 @@ agreement. The implementation is [object.h](../include/kernel/object.h),
 | Channel end | `kSignalReady` while messages are queued at it; `kSignalWritable` while the far queue has room; `kSignalPeerClosed` once the far end is destroyed | messages queued | none; see [calls](#calls) |
 | Port | `kSignalReady` while packets are unclaimed | unclaimed packets | counting |
 | Interrupt | `kSignalReady` while arrivals are unacknowledged | arrivals | counting |
-| Process | `kSignalReady` once ended | 0 | signalled |
-| Thread | `kSignalReady` once ended; `kSignalSuspended` while it is stopped for a suspension or an exception (see [exceptions](../exceptions.md)) | 0 | signalled |
-| Exception | `kSignalReady` once decided | 0 | signalled; the faulting thread waits on it |
-| Timer | `kSignalReady` once its deadline passes, until `timerSet` arms it again | 0 | signalled |
+| Process | `kSignalReady` once ended | 0 | signaled |
+| Thread | `kSignalReady` once ended; `kSignalSuspended` while it is stopped for a suspension or an exception (see [exceptions](../exceptions.md)) | 0 | signaled |
+| Exception | `kSignalReady` once decided | 0 | signaled; the faulting thread waits on it |
+| Timer | `kSignalReady` once its deadline passes, until `timerSet` arms it again | 0 | signaled |
 | Event end | the user bits (`kSignalUser`); `kSignalPeerClosed` | 0 | none |
 | Pressure | one of `kSignalPressureNormal`, `Warning`, `Critical`: the current level | 0 | none |
 | Pager-backed pageset | `kSignalUnused` while nothing but its pager holds it; see [holds](#pageset-holds) | 0 | none |
-| Semaphore, pager request, seeded event | `kSignalReady` | — | counting or signalled; no handle names them |
+| Semaphore, pager request, seeded event | `kSignalReady` | — | counting or signaled; no handle names them |
 | Address space, VMAR, other pagesets, pager, system, suspension | none, so `objectWaitAsync` refuses them | — | none |
 
 The set an object can raise is fixed at construction (`Object::supportedSignals`).
@@ -43,7 +43,7 @@ through ports. Each object has a fixed `Wait` discipline:
   (`syncReadyLocked`). A watcher therefore never hears of an arrival a blocked
   thread already took, which is what lets `Port::claimPackets` and port bindings
   share a port.
-- **Signalled** (processes, threads, timers): `kSignalReady` is the flag. Every
+- **Signaled** (processes, threads, timers): `kSignalReady` is the flag. Every
   waiter wakes and later waits do not block, until `unsignal` clears it.
 - **None** (channels, events, pressure): no thread waits. Their signals change
   only through `changeSignals`, which refuses the `kSignalReady` of the other two
@@ -64,7 +64,7 @@ object's lock, which offers each binding what it is owed:
 - **Level** (no options): the binding's bits that are set. When its packet is
   delivered, `Observer::rearm` offers it again if any still is. This is what
   makes a reader that drains only part of a queue hear about the rest, and why a
-  level binding on a bit nothing clears repeats until cancelled.
+  level binding on a bit nothing clears repeats until canceled.
 - **Edge** (`kWaitEdge`): the binding's bits that rose, `signals & ~before`.
   Nothing at binding time and nothing on rearm. A rise while the packet is still
   queued adds nothing, since the reader has not looked yet; a rise after it is
@@ -72,7 +72,7 @@ object's lock, which offers each binding what it is owed:
   reading cannot hide a change from another.
 - **One-shot** (`kWaitOnce`, with either): the binding leaves the object's list
   with its first packet and is never offered again. It stays on its handle until
-  cancelled or the handle closes, which then sends the usual `kCanceled` packet
+  canceled or the handle closes, which then sends the usual `kCanceled` packet
   unless `objectWaitCancel` removed it.
 
 A packet records the bits that fired it, every bit the object had, and the count

@@ -177,11 +177,12 @@ and that the child cannot raise the limit again.
 
 At the end of an aarch64 test suite run (`tools/run.py test aarch64 --headless`, 1 GB
 guest, so a 64 MB default limit; 2026-10-09) the largest charges were the TestSuite
-itself at 2.9 MB and DesktopFs at 0.5 MB, with every other process under 0.25 MB. The
-RPC benchmark's 64-byte round trip went from a median of 210 to 214 us, within the
-spread of one run's batches (200-227 and 201-216 us). Its 16 KB round trip went from
-299 to 309 us, and those batches did not overlap (297-304 and 304-314 us), so a cost
-of about 3% is possible there. One run of each, in the same configuration.
+itself at 2.9 MB and DesktopFs at 0.5 MB, with every other process under 0.25 MB.
+Against a kernel without these charges, in the same configuration, the RPC
+benchmark's 64-byte round trip had a median of 214 us against 210 us, within the
+spread of one run's batches (201-216 and 200-227 us). Its 16 KB round trip took 309
+us against 299 us, and those batches did not overlap (304-314 and 297-304 us), so a
+cost of about 3% is possible there. One run of each.
 
 ## Simulating a shortage
 
@@ -313,7 +314,7 @@ Both mean the program is tearing down memory it is using as a lock.
 moves them into the cache, and withdrawing the offer returns them unchanged.
 `purgesVolatileUnderPressure` covers the case where something does: under a simulated
 shortage it checks that the pressure level rose, that a watcher of the pressure object
-was notified, that the level settled afterwards, that the offered pageset was purged
+was notified, that the level settled afterward, that the offered pageset was purged
 (each of its pages reading as it was or as zeroes, since a purge can stop partway), and
 that ordinary memory kept its contents. `reportsEachPressureChangeOnce` checks that a
 persistent binding to the pressure object gets one packet per change and none while

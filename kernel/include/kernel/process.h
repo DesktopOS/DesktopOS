@@ -347,8 +347,7 @@ public:
 
   // How soon a thread wants the processor back, independent of how much processor time it gets. It
   // sets the slice length: a shorter slice puts the virtual deadline nearer, so the thread is
-  // chosen sooner and more often without receiving more time overall. See
-  // kernel/scheduling-design.md.
+  // chosen sooner and more often without receiving more time overall. See kernel/scheduling.md.
   enum class Latency { kInteractive, kNormal, kBackground };
 
   enum State {

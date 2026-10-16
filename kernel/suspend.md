@@ -110,7 +110,8 @@ OVMF restores the boot processor's memory types differently from what the kernel
 recorded, so every processor has them rewritten; whether real firmware restores
 them is not known.
 
-Not exercised: a processor that does not stop (the two-second timeout), a write
-to the PM1 registers that does not take, and any physical machine. The AMD laptop's
-firmware supports S3 (its DSDT has `\_S3_` and Linux reports S3 on it), but no
-suspend has run there.
+On the HP EliteBook 745 G6, the machine suspends and wakes with the desktop
+shown and responsive (2026-10-08). No other physical machine has been tried.
+
+Not exercised: a processor that does not stop (the two-second timeout) and a
+write to the PM1 registers that does not take.
