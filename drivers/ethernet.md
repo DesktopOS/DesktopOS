@@ -128,12 +128,17 @@ and PHY tables. The laptop's function is one of five: two UARTs, an IPMI
 interface and an EHCI controller are DASH management companions, which stay
 unbound. This chip loads no firmware.
 
-The chip's start sequence and PHY parameters are not publicly documented by
-Realtek. Register offsets and bits, the start sequence, its PCIe PHY and PHY parameter tables and the management
-controller handshake follow Linux's `r8169` (`r8169_main.c`, `r8169_phy_config.c`),
-whose function names the source cites. Linux takes the MAC away from the DASH
-management controller and tells it when the driver starts and stops, even with
-DASH disabled, so Rtl8168 does too.
+Realtek does not document the chip publicly. The values the driver programs are
+Realtek's own, and two drivers carry them. Realtek's BSD-licensed driver for FreeBSD
+(`if_re.c` 1.102.01, packaged as FreeBSD's `net/realtek-re-kmod`) holds the register
+offsets and bits, the PHY parameter tables (`re_hw_phy_config_8168ep_2` for this
+revision, its `MACFG_67`) and the start sequence (`re_hw_common`). Linux's `r8169`
+(`r8169_main.c`, `r8169_phy_config.c`, GPL-2.0) holds the same values more compactly,
+and the source cites its function names as the easier reference; neither driver's code
+is taken. The exceptions are the four PCIe PHY changes, which are Linux's
+`rtl_hw_start_8168ep_3`: Realtek's driver writes a longer list for this revision. Both
+take the MAC away from the DASH management controller and tell it when the driver
+starts and stops, even with DASH disabled, so Rtl8168 does too.
 
 At bind the driver resets the MAC, which also discards whatever state the
 firmware's PXE driver left after a network boot, programs the address firmware

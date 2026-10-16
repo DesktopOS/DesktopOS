@@ -51,8 +51,9 @@
 // which, or pointing at which, the namespace puts the devices on that bus. Both arrive here, in
 // either order, and a bus starts once both its own device and the mailbox have.
 //
-// The mailbox protocol follows Linux's i2c-amd-mp2-pci.c and i2c-amd-mp2-plat.c; AMD has published
-// no specification. See drivers/i2c.md.
+// The mailbox protocol follows Linux's i2c-amd-mp2-pci.c and i2c-amd-mp2-plat.c, which AMD wrote
+// and released under GPL-2.0 or BSD-3-Clause; AMD has published no specification. No code is taken
+// from them. See drivers/i2c.md.
 namespace desktop::amd_mp2 {
 namespace {
 

@@ -32,9 +32,13 @@
 #include <unistd.h>
 #include <vector>
 
-// Register offsets, bits and the chip-specific sequences below follow Linux's r8169 driver
-// (drivers/net/ethernet/realtek/r8169_main.c and r8169_phy_config.c); Realtek does not document
-// them publicly. Function names in comments are Linux's. See drivers/ethernet.md#rtl8168.
+// Realtek does not document this chip publicly. Its register offsets and bits, PHY parameters and
+// start sequence are Realtek's own, from its BSD-licensed driver for FreeBSD (if_re.c 1.102.01,
+// FreeBSD's net/realtek-re-kmod), where XID 0x502 is MACFG_67: re_hw_phy_config_8168ep_2 and the
+// PWM-mode writes after it in re_hw_phy_config, and re_hw_common. Linux's r8169 driver
+// (r8169_main.c, r8169_phy_config.c) carries the same values in a more compact form, and the
+// function names in comments are Linux's, as the easier reference to follow; no code is taken from
+// either. See drivers/ethernet.md#rtl8168.
 namespace desktop::rtl8168 {
 namespace {
 constexpr size_t kPageSize = 0x1000;
@@ -629,6 +633,8 @@ void Controller::start() {
   write<uint16_t>(kCPlusCommand, cPlus);
   write<uint8_t>(kMaximumTransmit, 0x27);
 
+  // The PCIe PHY changes are Linux's for this revision. Realtek's driver writes a longer list
+  // (its MACFG_67 case in re_hw_ephy_config); these were what the laptop was brought up with.
   struct EphyChange {
     unsigned reg;
     uint16_t clear;

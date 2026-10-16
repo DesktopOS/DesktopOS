@@ -48,7 +48,8 @@ On Raven, Renoir and Cezanne processors the I2C buses that firmware gives to tou
 behind the Sensor Fusion Hub's MP2, a microcontroller. The host asks it for each transfer
 through a mailbox in BAR 2 of PCI function `1022:15e6`. [AmdMp2](amdmp2/amdmp2.cpp) follows
 Linux's `i2c-amd-mp2-pci.c` and `i2c-amd-mp2-plat.c`, since AMD has published no
-specification.
+specification. AMD wrote those files and licensed them GPL-2.0 or BSD-3-Clause; the
+driver takes the protocol from them, not their code.
 
 Firmware describes the two halves separately, and the one program binds both:
 
@@ -125,8 +126,9 @@ until its driver acknowledges. The consumer clears the bit before acknowledging,
 cannot be lost between the two.
 
 [AmdGpio](amdgpio/amdgpio.cpp) drives the controller in AMD's processors (`acpi:AMDI0030`):
-one 32-bit register per pin, and one interrupt line for all of them. AMD has published no
-specification, so the layout and order of operations follow Linux's `pinctrl-amd.c`. When the
+one 32-bit register per pin, and one interrupt line for all of them. The layout and order of
+operations follow Linux's `pinctrl-amd.c` (GPL-2.0), the description the driver was written
+from; it takes register offsets, bit positions and sequence, not that file's code. When the
 line fires, the driver reads the status registers, each bit of which covers four pins. For
 each pin pending and delivering, it holds the pin, clears its status by writing it back, and
 tells the pin's consumer. It turns off a pin that fires with no consumer, as Linux does, since

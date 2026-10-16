@@ -38,8 +38,10 @@
 // 18. This serves pins as interrupts to the drivers of the devices wired to them; it does not drive
 // pins as outputs or change their functions, which firmware has set.
 //
-// AMD has published no specification of these registers. The layout and the order of operations
-// follow Linux's pinctrl-amd.c. See drivers/i2c.md.
+// The register layout and the order of operations follow Linux's pinctrl-amd.c (GPL-2.0), the
+// description of these registers this driver was written from. It takes only what the hardware
+// dictates, offsets, bit positions and sequence, and none of that file's code. See
+// drivers/i2c.md.
 namespace desktop::amd_gpio {
 namespace {
 constexpr size_t kPageSize = 0x1000;
