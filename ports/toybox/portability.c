@@ -22,6 +22,18 @@
 // xpopen_setup(), which the port replaces below, so nothing built reaches it.
 pid_t xfork(void) { error_exit("no fork"); }
 
+// Starts FILE with ARGV and ENVP, returning posix_spawnp()'s error. A toybox command runs in a new
+// toybox, as upstream's xexec() would run it in the forked child: the multicall binary dispatches
+// on argv[0]. Any other name, or one with a path, is the Loader's to resolve.
+int spawn_command(pid_t *pid, const posix_spawn_file_actions_t *actions, char *file, char **argv,
+                  char **envp) {
+  struct toy_list *which =
+      (CFG_TOYBOX && !CFG_TOYBOX_NORECURSE && !strchr(file, '/')) ? toy_find(file) : 0;
+
+  return posix_spawnp(pid, (which && !(which->flags & TOYFLAG_NOFORK)) ? "toybox" : file, actions,
+                      0, argv, envp);
+}
+
 // Upstream's lib/xwrap.c forks or vforks, rearranges descriptors in the child and execs. This
 // starts the child with posix_spawn instead, describing the same descriptors as file actions;
 // tools/toybox-port.py removes upstream's definition. It returns 0, with a message, when the child
@@ -33,9 +45,7 @@ pid_t xfork(void) { error_exit("no fork"); }
 // timeout). None of those commands are built, so both are refused rather than emulated.
 pid_t xpopen_setup(char **argv, int *pipes, void (*callback)(char **argv)) {
   posix_spawn_file_actions_t actions;
-  struct toy_list *which;
   int made[4] = {-1, -1, -1, -1}, error;
-  char *name;
   pid_t pid = 0;
 
   if (!argv || callback)
@@ -61,13 +71,7 @@ pid_t xpopen_setup(char **argv, int *pipes, void (*callback)(char **argv)) {
       posix_spawn_file_actions_adddup2(&actions, out, 1);
   }
 
-  // A toybox command runs in a new toybox, as upstream's xexec() would run it in the forked child:
-  // the multicall binary dispatches on argv[0]. Any other name, or one with a path, is the Loader's
-  // to resolve.
-  which = (CFG_TOYBOX && !CFG_TOYBOX_NORECURSE && !strchr(*argv, '/')) ? toy_find(*argv) : 0;
-  name = (which && !(which->flags & TOYFLAG_NOFORK)) ? "toybox" : *argv;
-
-  error = posix_spawnp(&pid, name, &actions, 0, argv, environ);
+  error = spawn_command(&pid, &actions, *argv, argv, environ);
   posix_spawn_file_actions_destroy(&actions);
   if (error) {
     errno = error;

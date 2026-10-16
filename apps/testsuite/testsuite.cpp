@@ -9203,6 +9203,10 @@ static int useToybox() {
        "found /Desktop/Settings/System/Log.schema.json",
        0},
 
+      // env starts its command as a child, given the environment env built, and exits with the
+      // child's status.
+      {"env with a command", {"toybox", "env", "FOO=bar", "printenv", "FOO"}, "bar", 0},
+
       // Tests the Sleep sysdep. mlibc has no ENOSYS fallback for it: without the sysdep,
       // nanosleep() reaches __ensure() and kills the process.
       {"sleep", {"toybox", "sleep", "0.05"}, "", 0},

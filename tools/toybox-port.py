@@ -21,7 +21,7 @@ import tempfile
 HEADERS = ("config", "newtoys", "flags", "globals", "tags", "help")
 
 # Upstream sources compiled from a rewritten copy, written as toybox-<stem>.c, in place of the original.
-REWRITTEN = ("lib/xwrap.c", "toys/posix/xargs.c")
+REWRITTEN = ("lib/xwrap.c", "toys/posix/env.c", "toys/posix/xargs.c")
 
 
 def read(path: pathlib.Path) -> str:
@@ -307,6 +307,49 @@ XARGS_CHILD = (
 )
 
 
+# env replaces itself with the command, and there is no exec. It starts the command as a child with
+# the environment it built, waits, and exits with the child's status, or with upstream's 126 or 127
+# when the command cannot be started. The name is resolved as every other child's is (see
+# spawn_command() in ports/toybox/portability.c), so upstream's PATH search goes too.
+ENV_CHILD = (
+    (
+        """  char **ev = toys.optargs, **ee = 0, **set QUIET, *path = getenv("PATH");
+  struct string_list *sl = 0;
+""",
+        """  char **ev = toys.optargs, **ee = 0, **set QUIET;
+""",
+    ),
+    (
+        """      if (!strncmp(*ev, "PATH=", 5)) path=(*ev)+5;
+""",
+        "",
+    ),
+    (
+        """
+      // unfortunately, posix has no exec combining p and e, so do p ourselves
+      if (!strchr(ex, '/') && path) {
+         errno = ENOENT;
+         for (sl = find_in_path(path, ex); sl; sl = sl->next)
+           execve(sl->str, ev, ee ? : environ);
+      } else execve(ex, ev, ee ? : environ);
+      perror_msg("exec %s", ex);
+      _exit(126+(errno == ENOENT));
+""",
+        """      pid_t pid;
+      int error = spawn_command(&pid, 0, ex, ev, ee ? : environ);
+
+      if (error) {
+        errno = error;
+        perror_msg("exec %s", ex);
+        _exit(126+(error == ENOENT));
+      }
+      toys.exitval = xwaitpid(pid);
+      return;
+""",
+    ),
+)
+
+
 def rewritten_sources(source_root: pathlib.Path, resolved: str) -> dict[str, str]:
     """The REWRITTEN files' replacements, by stem.
 
@@ -323,7 +366,13 @@ def rewritten_sources(source_root: pathlib.Path, resolved: str) -> dict[str, str
     if re.search(r"^CONFIG_XARGS=y", resolved, re.MULTILINE):
         xargs = replace_once(read(source_root / "toys" / "posix" / "xargs.c"), *XARGS_CHILD)
 
-    return {"xwrap": xwrap, "xargs": xargs}
+    env = ""
+    if re.search(r"^CONFIG_ENV=y", resolved, re.MULTILINE):
+        env = read(source_root / "toys" / "posix" / "env.c")
+        for old, new in ENV_CHILD:
+            env = replace_once(env, old, new)
+
+    return {"xwrap": xwrap, "env": env, "xargs": xargs}
 
 
 def selected_sources(source_root: pathlib.Path, resolved: str) -> list[pathlib.Path]:

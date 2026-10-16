@@ -42,12 +42,15 @@ There is no `fork`, so the port starts children with `posix_spawn`
 `xpopen_setup()` in `lib/xwrap.c`, which forks, rearranges standard input and output, and execs.
 [portability.c](portability.c) replaces it with the same descriptor changes as spawn file
 actions. `xargs` vforks itself, so its child setup is rewritten into a call to the same function.
-`find -exec` (through `xrun()`) and `xargs` are the built commands that start children; the test
-suite runs both.
+`env` with a command would replace itself with it, so it is rewritten to start the command as a
+child with the environment it built, wait for it and exit with its status. As upstream's does, it
+exits with 127 when the command is not found and 126 when it cannot be started for another reason. `find -exec` (through `xrun()`),
+`xargs` and `env` are the built commands that start children; the test suite runs all three.
 
 - A name without a slash that is a toybox command starts the toybox binary with that name as
   `argv[0]`, as upstream runs a builtin in its forked child. Any other name is resolved by the
-  Loader: a bare name within `/Desktop/Apps`, or a path. `PATH` is not searched.
+  Loader: a bare name within `/Desktop/Apps`, or a path. `PATH` is not searched, including by
+  `env`, whose upstream searches it itself.
 - The child starts in this process's working directory, which `posix_spawn` passes on, so
   `find -execdir` runs its command where it changed to.
 - A child that cannot be started reports `exec NAME` on standard error and counts as one that
@@ -57,17 +60,17 @@ suite runs both.
 - Upstream's two in-child hooks, an `xpopen_setup()` callback and restarting the current command
   when `argv` is null, need a copy of the running process. They are refused with an error; no
   built command uses them.
-- Commands that replace themselves with another program (`env` with a command) fail, since there
-  is no `exec`.
 
 ## Compatibility code
 
 - `include/` supplies headers unavailable in the POSIX-only mlibc configuration.
 - `desktop.h` is force-included before upstream portability checks and defines the
   local `statfs` compatibility structure.
-- `portability.c` replaces upstream platform-specific portability code, and `xpopen_setup()`.
+- `portability.c` replaces upstream platform-specific portability code, and `xpopen_setup()`;
+  its `spawn_command()` resolves and starts every child.
 - [toybox-port.py](../../tools/toybox-port.py) compiles `lib/xwrap.c` without its
-  `xpopen_setup()` and `xargs.c` with its child setup replaced, from rewritten copies. Each
+  `xpopen_setup()`, and `env.c` and `xargs.c` with their child setup replaced, from rewritten
+  copies. Each
   replacement must find its text exactly once, so an upstream change fails the build.
 - `compat.c` implements the required `statfs`, `fstatfs` and terminal-speed wrappers.
 

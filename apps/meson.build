@@ -507,8 +507,8 @@ toybox_upstream_sources = files(toybox_sources_result.stdout().strip().split('\n
 
 # Flat, since meson forbids path separators in output names while toys.h includes these as
 # "generated/<name>.h". The script writes a generated/ directory of one-line forwarders beside them,
-# which the include path below finds. The two sources are upstream's lib/xwrap.c and xargs.c,
-# rewritten to start children with posix_spawn; --sources leaves out the originals.
+# which the include path below finds. The three sources are upstream's lib/xwrap.c, env.c and
+# xargs.c, rewritten to start children with posix_spawn; --sources leaves out the originals.
 toybox_generated_outputs = [
   'toybox-config.h',
   'toybox-newtoys.h',
@@ -517,6 +517,7 @@ toybox_generated_outputs = [
   'toybox-tags.h',
   'toybox-help.h',
   'toybox-xwrap.c',
+  'toybox-env.c',
   'toybox-xargs.c',
 ]
 
@@ -529,6 +530,7 @@ toybox_generated = custom_target(
     toybox_source_root / 'scripts' / 'kconfig.c',
     toybox_source_root / 'scripts' / 'mkflags.c',
     toybox_source_root / 'lib' / 'xwrap.c',
+    toybox_source_root / 'toys' / 'posix' / 'env.c',
     toybox_source_root / 'toys' / 'posix' / 'xargs.c',
   ) + toybox_upstream_sources,
   output: toybox_generated_outputs,
@@ -563,7 +565,9 @@ toybox_sources = [
 ]
 
 program_sources += {'toybox': toybox_sources}
-program_upstream_sources += {'toybox': toybox_upstream_sources + [toybox_generated[6], toybox_generated[7]]}
+program_upstream_sources += {
+  'toybox': toybox_upstream_sources + [toybox_generated[6], toybox_generated[7], toybox_generated[8]],
+}
 program_schemas += {
   'toybox': ['service_registry', 'vfs', 'filesystem', 'terminal', 'logger'],
 }

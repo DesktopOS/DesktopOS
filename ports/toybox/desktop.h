@@ -65,3 +65,9 @@ void *memmem(const void *haystack, size_t haystackLength, const void *needle, si
 #ifndef TIOCNOTTY
 #define TIOCNOTTY 0x5422
 #endif
+
+// Starts a command with posix_spawn, since there is no fork or exec. xpopen_setup() and env use it;
+// ports/toybox/portability.c describes how the name is resolved.
+#include <spawn.h>
+int spawn_command(pid_t *__pid, const posix_spawn_file_actions_t *__actions, char *__file,
+                  char **__argv, char **__envp);
