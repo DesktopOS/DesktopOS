@@ -52,9 +52,10 @@ SystemCall SystemCallError vmarReserve(AddressSpaceHandle addressSpace, size_t s
 // local page is copied on first write. Unallocated source pages produce zeroes. The source
 // pageset retains its pages and other mappings are unaffected by local writes.
 //
-// kNoAccess claims addresses with a permanent kNoAccess protection ceiling; vmarProtect
-// cannot make them accessible. On success, start receives the selected address. Failure
-// leaves the memory region unchanged.
+// The protection is the allocation's permanent ceiling for reading and writing. It may become
+// executable later, within the rights of the handle vmarProtect is called through. kNoAccess
+// claims addresses with a permanent kNoAccess ceiling, which vmarProtect cannot make accessible. On
+// success, start receives the selected address. Failure leaves the memory region unchanged.
 SystemCall SystemCallError vmarAlloc(VmarHandle vmar, uintptr_t requestedStart, size_t size,
                                      MemoryPermissions protection, uintptr_t *start);
 
@@ -78,9 +79,11 @@ SystemCall SystemCallError vmarMap(const VmarMapRequest *request, uintptr_t *sta
 
 // Changes protection on a fully mapped range within a VMAR. Start must be page-aligned;
 // size may be rounded up. Holes return kNotFound and out-of-VMAR ranges kOutOfBounds.
-// kNoAccess preserves contents and can later be restored within the mapping's original
-// protection ceiling. Corresponding read/write/execute handle rights are required, not
-// kAlloc. Adjacent mappings may be covered; any validation failure leaves all unchanged.
+// kNoAccess preserves contents and can later be restored within the mapping's ceiling: a
+// pageset mapping's original protection, and vmarAlloc's original protection with execute
+// added, unless it was allocated kNoAccess. Corresponding read/write/execute handle rights are
+// required, not kAlloc, so making memory executable needs kExecute (see AddressSpaceRights).
+// Adjacent mappings may be covered; any validation failure leaves all unchanged.
 SystemCall SystemCallError vmarProtect(VmarHandle vmar, uintptr_t start, size_t size,
                                        MemoryPermissions protection);
 

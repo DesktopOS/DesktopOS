@@ -188,6 +188,10 @@ ThreadRef loadInitialProcess(const std::string &name, const void *image,
   // processCreate.
   auto system = SystemHandle(process->handles().add(System::create(), SystemRights::kAll));
 
+  // Likewise the authority to make executable memory, which it needs to place every other
+  // program's code and passes on only to programs whose manifests ask for it.
+  process->setAddressSpaceRights(AddressSpaceRights::kAll);
+
   auto &space = process->addressSpace();
   auto layout = loadImage(space, name, image);
 

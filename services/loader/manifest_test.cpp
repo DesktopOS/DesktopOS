@@ -314,6 +314,25 @@ int run() {
   failures += expectRefused(R"({"program":"Program","filesystems":["fat"]})", "services");
   failures += expectRefused(R"({"program":"Program","priority":"high"})", "services");
 
+  // Whether a program compiles code, for an application as for a service.
+  failures += expectRefused(R"({"program":"Program","jit":1})", "true or false");
+  {
+    loader::Declaration compiler;
+    std::string compilerError;
+    if (!loader::parseManifest(R"({"program":"Program","jit":true})", compiler, compilerError) ||
+        !compiler.jit) {
+      std::fprintf(stderr, "A program asking for jit was not granted it: %s.\n",
+                   compilerError.c_str());
+      ++failures;
+    }
+
+    loader::Declaration plain;
+    if (!loader::parseManifest(R"({"program":"Program"})", plain, compilerError) || plain.jit) {
+      std::fprintf(stderr, "A program that did not ask for jit was granted it.\n");
+      ++failures;
+    }
+  }
+
   failures += expectRefused(R"({"program":"Program","uses":"windows"})", "array");
   failures += expectRefused(R"({"program":"Program","uses":[1]})", "strings");
   failures += expectRefused(R"({"program":"Program","uses":["windows","windows"]})", "repeated");
@@ -392,6 +411,7 @@ int run() {
     expectBundle(R"({"program":"Doom","uses":["devices"]})", false, "system");
     expectBundle(R"({"program":"Doom","uses":["devices:keyboard"]})", false, "system");
     expectBundle(R"({"program":"Doom","uses":["windows","devices:gpu"]})", true, "");
+    expectBundle(R"({"program":"Doom","jit":true})", true, "");
     expectBundle(R"({"program":"Doom","uses":["devices:display"]})", false, "system");
     expectBundle(R"({"program":"Doom","uses":["volumes"]})", false, "system");
     expectBundle(R"({"program":"Doom","uses":["network.*"]})", false, "system");

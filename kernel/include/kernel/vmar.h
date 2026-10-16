@@ -48,7 +48,9 @@ public:
     Kind kind;
 
     // Current permissions, and the ceiling fixed when the mapping was created. vmarProtect changes
-    // the first but can never exceed the second.
+    // the first but can never exceed the second. A pageset mapping's ceiling is the protection it
+    // was mapped with; anonymous memory's adds execute to that, unless it was allocated
+    // inaccessible.
     MemoryPermissions permissions;
     MemoryPermissions maximumPermissions;
     MemoryCache cache;
@@ -208,6 +210,10 @@ private:
   // the reservation's own; a pageset span's page is only written if the span allows writing, since
   // it is the pageset's. Called with the address space's region lock held.
   bool makePrivate(uintptr_t page);
+
+  // Whether a span covering `page` may currently be executed. Called with the address space's
+  // region lock held.
+  bool isExecutable(uintptr_t page);
 
   RangeAllocator<Mapping> mappings_;
 

@@ -324,9 +324,10 @@ static int useMemory() {
          static_cast<long>(desktop::base::vmarAlloc(
              vmar, start + 1, kPageSize, desktop::MemoryPermissions::kReadWrite, &rejected)));
 
-  // Protection belongs to the allocation from the start and is its permanent ceiling. A kernel
-  // write through a read-only address is refused, and neither it nor an inaccessible allocation can
-  // later be raised above its initial protection.
+  // Protection belongs to the allocation from the start and is its permanent ceiling for reading
+  // and writing; only execute can be added later, with the right
+  // (library/loader.md#executable-memory). A kernel write through a read-only address is refused,
+  // and neither it nor an inaccessible allocation can later be raised above its initial protection.
   uintptr_t readOnly = 0;
   error = desktop::base::vmarAlloc(vmar, reserved + 32 * kPageSize, kPageSize,
                                    desktop::MemoryPermissions::kRead, &readOnly);

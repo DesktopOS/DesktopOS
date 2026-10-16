@@ -57,7 +57,7 @@ ThreadRef resolve(Process &caller, ThreadHandle value, ThreadRights &rights) {
 
 AddressSpaceRef resolve(Process &caller, AddressSpaceHandle value, AddressSpaceRights &rights) {
   if (value == kCurrentAddressSpace) {
-    rights = AddressSpaceRights::kAll;
+    rights = caller.addressSpaceRights();
 
     // Taking the pointer builds the reference; address spaces are reference counted like every
     // other handle target.
@@ -85,7 +85,7 @@ ObjectRef resolveAny(Process &caller, Handle value, HandleRights &rights) {
   }
 
   if (is(value, kCurrentAddressSpace)) {
-    rights = HandleRights(AddressSpaceRights::kAll);
+    rights = HandleRights(caller.addressSpaceRights());
     return ObjectRef(&caller.addressSpace());
   }
 

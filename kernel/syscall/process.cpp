@@ -110,12 +110,19 @@ SystemCallError processCreate(const char *name, size_t nameLength, Handle *handl
 
   auto processValue = creator.handles().add(created, ProcessRights::kAll);
 
+  // Executable only if the creator could make executable memory in its own: otherwise any program
+  // could write code into a child and run it there.
+  auto spaceRights = AddressSpaceRights::kAll;
+  if (!hasRights(creator.addressSpaceRights(), AddressSpaceRights::kExecute)) {
+    spaceRights = spaceRights & ~AddressSpaceRights::kExecute;
+  }
+
   // Both handles or neither: a caller given one handle and an error could not release the other.
   handle spaceValue;
   try {
     // Taking the pointer builds the table's reference; address spaces are reference counted like
     // every other handle target.
-    spaceValue = creator.handles().add(&created->addressSpace(), AddressSpaceRights::kAll);
+    spaceValue = creator.handles().add(&created->addressSpace(), spaceRights);
   } catch (...) {
     creator.handles().remove(processValue);
     throw;
@@ -367,6 +374,33 @@ SystemCallError processSetPriority(ProcessHandle process, ProcessPriority priori
   }
 
   target->setPriority(level);
+  return SystemCallError::kSuccess;
+}
+
+SystemCallError processSetAddressSpaceRights(ProcessHandle process, AddressSpaceRights rights) {
+  if ((rights & ~AddressSpaceRights::kAll) != AddressSpaceRights::kNone) {
+    return SystemCallError::kInvalid;
+  }
+
+  auto &caller = *currentProcess();
+
+  ProcessRights processRights;
+  auto target = resolve(caller, process, processRights);
+  if (!target) {
+    return SystemCallError::kBadFile;
+  }
+
+  if (!hasRights(processRights, ProcessRights::kControl)) {
+    return SystemCallError::kAccessDenied;
+  }
+
+  // Nothing beyond what the caller holds over its own memory, so a process cannot raise itself, and
+  // one that may not make executable memory cannot get a child to make it.
+  if (!hasRights(caller.addressSpaceRights(), rights)) {
+    return SystemCallError::kAccessDenied;
+  }
+
+  target->setAddressSpaceRights(rights);
   return SystemCallError::kSuccess;
 }
 

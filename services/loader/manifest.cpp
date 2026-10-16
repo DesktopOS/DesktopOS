@@ -25,7 +25,7 @@ bool isKnownKey(std::string_view key) {
   return (key == "program") || (key == "services") || (key == "system") || (key == "devices") ||
          (key == "class") || (key == "bus") || (key == "filesystems") || (key == "dma") ||
          (key == "start") || (key == "uses") || (key == "priority") || (key == "presents") ||
-         (key == "application");
+         (key == "jit") || (key == "application");
 }
 
 // The manifest's names for the priorities a service may be given.
@@ -472,6 +472,16 @@ bool parseManifest(std::string_view text, Declaration &declaration, std::string 
       error = "\"priority\" is \"idle\", \"low\", \"normal\", \"above-normal\" or \"high\"";
       return false;
     }
+  }
+
+  auto jit = object->if_contains("jit");
+  if (jit) {
+    if (!jit->is_bool()) {
+      error = "\"jit\" says whether this makes executable memory, which is true or false";
+      return false;
+    }
+
+    declaration.jit = jit->get_bool();
   }
 
   // What a program may be given or started for belongs to a program the Loader starts as a service.

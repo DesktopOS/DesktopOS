@@ -223,9 +223,10 @@ struct HandleInfo {
 // Each handle kind is a distinct type, so passing the wrong kind does not compile. Each kind's
 // handle, rights and default set are declared together below.
 
-// Reserved handles name the current process, thread and address space with all rights.
-// Their zero generation cannot occur in an installed handle. They are not table
-// entries: duplicate one before closing, waiting on, or transferring it.
+// Reserved handles name the current process and thread with all rights, and the current address
+// space with the rights the process was given (see AddressSpaceRights). Their zero generation
+// cannot occur in an installed handle. They are not table entries: duplicate one before closing,
+// waiting on, or transferring it.
 
 struct AddressSpaceTag;
 using AddressSpaceHandle = TypedHandle<AddressSpaceTag>;
@@ -233,6 +234,12 @@ using AddressSpaceHandle = TypedHandle<AddressSpaceTag>;
 // Read, write and execute limit every mapping placed anywhere in the address space: a reservation
 // takes them from the address space handle it was made through, so a handle lacking one can never
 // produce memory with it.
+//
+// kExecute is how executable memory is controlled. A process's kCurrentAddressSpace lacks it unless
+// it was granted with processSetAddressSpaceRights, so an ordinary program can neither map nor
+// protect memory executable, and processWriteMemory will not write its code. The Loader holds it to
+// place programs' code, and grants it to a program whose manifest asks for `jit`; see
+// library/loader.md#executable-memory.
 enum class AddressSpaceRights : uint64_t {
   kNone = 0,
   kDuplicate = static_cast<uint64_t>(CommonRights::kDuplicate),

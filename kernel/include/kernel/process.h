@@ -211,6 +211,17 @@ public:
   // process ending concurrently, and the reference keeps it from being freed while it is used.
   AddressSpaceRef addressSpaceRef();
 
+  // The rights kCurrentAddressSpace resolves with in this process: every right but kExecute unless
+  // something that holds kExecute itself granted it with processSetAddressSpaceRights. The kernel
+  // grants it to the one process it starts, the Loader. Changing this changes only the reserved
+  // handle; handles and reservations already made through it keep the rights they were made with.
+  AddressSpaceRights addressSpaceRights() const {
+    return addressSpaceRights_.load(std::memory_order_relaxed);
+  }
+  void setAddressSpaceRights(AddressSpaceRights rights) {
+    addressSpaceRights_.store(rights, std::memory_order_relaxed);
+  }
+
   // Stops every thread of the process, including threads created while it lasts, until a matching
   // resume. Counted, so suspensions from several holders nest. See kernel/exceptions.md.
   void suspend();
@@ -292,6 +303,9 @@ private:
 
   IoPortRange ioPortRanges_[kMaxIoPortRanges] = {};
   std::atomic<unsigned> ioPortRangeCount_ = 0;
+
+  std::atomic<AddressSpaceRights> addressSpaceRights_ =
+      AddressSpaceRights::kAll & ~AddressSpaceRights::kExecute;
 
   // Open process suspensions; see suspend(). Changed under lock_, read by Thread::stopWanted
   // without it.

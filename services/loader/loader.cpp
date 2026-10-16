@@ -644,17 +644,19 @@ std::vector<std::string> terminalArguments(std::string program,
   return wrapped;
 }
 
-// What a service's manifest grants it at launch: System rights, and a priority the Loader sets with
-// its own System handle. A program started by name gets neither.
+// What a manifest grants at launch: for a service, System rights and a priority the Loader sets
+// with its own System handle, which a program started by name never gets; and for any program,
+// whether it may make executable memory (`jit`).
 struct Grants {
   desktop::SystemRights system = desktop::SystemRights::kNone;
   desktop::ProcessPriority priority = desktop::ProcessPriority::kNormal;
+  bool jit = false;
 };
 
 void buildProcess(const loader::Located &image, const loader::Source &libraries, const char *name,
                   desktop::base::Channel &serviceRegistry, desktop::base::Channel &provider,
-                  desktop::base::System &system, desktop::ProcessPriority priority,
-                  StartOptions &options, const std::vector<std::string> &arguments,
+                  desktop::base::System &system, const Grants &grants, StartOptions &options,
+                  const std::vector<std::string> &arguments,
                   const std::vector<std::string> &environment, Launched &launched) {
   const auto &payload = image.payload;
 
@@ -749,10 +751,20 @@ void buildProcess(const loader::Located &image, const loader::Source &libraries,
 
   // Before any thread exists, so the program never runs at another level. Raising a process takes a
   // System right no program is given, so the Loader uses its own.
-  if (priority != desktop::ProcessPriority::kNormal) {
+  if (grants.priority != desktop::ProcessPriority::kNormal) {
     phase("Setting the priority", [&] {
-      desktop::base::check(desktop::base::processSetPriority(launched.process.handle(), priority,
-                                                             desktop::base::systemHandle()));
+      desktop::base::check(desktop::base::processSetPriority(
+          launched.process.handle(), grants.priority, desktop::base::systemHandle()));
+    });
+  }
+
+  // Before any thread exists too. A process starts unable to make executable memory, and this
+  // Loader, which can, passes that on only to a program that declared it compiles code. See
+  // library/loader.md#executable-memory.
+  if (grants.jit) {
+    phase("Allowing executable memory", [&] {
+      desktop::base::check(desktop::base::processSetAddressSpaceRights(
+          launched.process.handle(), desktop::AddressSpaceRights::kAll));
     });
   }
 
@@ -1110,6 +1122,7 @@ public:
     if (declaration) {
       name = declaration->program.c_str();
       uses = declaration->uses;
+      grants.jit = declaration->jit;
     }
 
     if (!service && options.needTerminal(uses)) {
@@ -1178,8 +1191,8 @@ public:
       session->launched.path = std::move(path);
 
       desktop::base::traceBegin(kTrace, "buildProcess");
-      buildProcess(image, *libraries, name, registry.second, provided.second, system,
-                   grants.priority, options, arguments, environment, session->launched);
+      buildProcess(image, *libraries, name, registry.second, provided.second, system, grants,
+                   options, arguments, environment, session->launched);
       desktop::base::traceEnd(kTrace, "buildProcess");
 
       // The program can now make registry requests. Starting the server after the process is fine,
@@ -1510,11 +1523,16 @@ public:
       if (const auto *declaration = catalogDeclaration(name)) {
         name = declaration->program;
         uses = declaration->uses;
+        grants.jit = declaration->jit;
       }
     } else if (bundled) {
-      if (!co_await bundleUsesAt(root, bundle, bundle.substr(bundle.rfind('/') + 1), uses)) {
+      loader::Declaration declaration;
+      if (!co_await bundleDeclarationAt(root, bundle, bundle.substr(bundle.rfind('/') + 1),
+                                        declaration)) {
         co_return nullptr;
       }
+      uses = std::move(declaration.uses);
+      grants.jit = declaration.jit;
     }
 
     // Started again inside a Terminal, which launches it by the path just found.
@@ -2059,13 +2077,15 @@ private:
     co_return false;
   }
 
-  // Reads the Manifest.json of the bundle at `directory`, whose program is `name`, into `uses`. A
-  // bundle without one uses only the baseline. False if the manifest is there but cannot be read,
-  // does not parse or asks for more than a bundle may, which fails the launch: running with
-  // silently dropped grants would fail later, further from the cause.
-  desktop::base::Async<bool> bundleUsesAt(desktop::rpc::Directory::Client &root,
-                                          const std::string &directory, const std::string &name,
-                                          std::vector<std::string> &uses) {
+  // Reads the Manifest.json of the bundle at `directory`, whose program is `name`, into
+  // `declaration`. A bundle without one leaves it empty, so it uses only the baseline and makes no
+  // executable memory. False if the manifest is there but cannot be read, does not parse or asks
+  // for more than a bundle may, which fails the launch: running with silently dropped grants would
+  // fail later, further from the cause.
+  desktop::base::Async<bool> bundleDeclarationAt(desktop::rpc::Directory::Client &root,
+                                                 const std::string &directory,
+                                                 const std::string &name,
+                                                 loader::Declaration &declaration) {
     auto path = directory + '/' + std::string(kBundleManifestName);
     auto opened = co_await desktop::vfs::openPath(executor_, root, path);
     if (opened.status == SystemCallError::kNotFound) {
@@ -2083,7 +2103,6 @@ private:
       co_return false;
     }
 
-    loader::Declaration declaration;
     std::string error;
     auto text =
         std::string_view(static_cast<const char *>(manifest.payload.data), manifest.payload.size);
@@ -2093,7 +2112,6 @@ private:
       co_return false;
     }
 
-    uses = std::move(declaration.uses);
     co_return true;
   }
 

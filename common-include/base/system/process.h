@@ -223,6 +223,10 @@ inline constexpr uintptr_t kAuxSystem = 0x1003;
 // loader normally passes in the auxiliary vector. With count zero, handles may be null.
 // Failure creates nothing and transfers no handles. The address-space arena covers the
 // lower half and is ready for reservations.
+//
+// The address-space handle has every right, except kExecute when the caller's own address space
+// lacks it. The new process holds its own address space without kExecute until
+// processSetAddressSpaceRights grants it.
 SystemCall SystemCallError processCreate(const char *name, size_t nameLength, Handle *handles,
                                          size_t count, ProcessHandle *process,
                                          AddressSpaceHandle *addressSpace);
@@ -281,6 +285,21 @@ SystemCall SystemCallError processSetLimit(ProcessHandle process, ProcessLimit l
 SystemCall SystemCallError processSetPriority(ProcessHandle process, ProcessPriority priority,
                                               SystemHandle system);
 
+// Sets the rights a process's kCurrentAddressSpace resolves with, which are every right but
+// kExecute when it is created. Granting kExecute is what lets a program make memory executable,
+// through mmap or mprotect, or write to memory that already is (processWriteMemory); see
+// AddressSpaceRights. Only what the caller holds over its own address space can be given, so a
+// process cannot raise its own rights, and only a process that may make executable memory itself
+// can let another. The Loader grants it to a program whose manifest asks for `jit`.
+//
+// Only the reserved handle changes: an address space handle, reservation or mapping already made
+// through it keeps the rights it was made with.
+//
+// Requires kControl, since a holder can already run code as the process. kAccessDenied if `rights`
+// has one the caller's own address space lacks, and kInvalid for a bit that is no right.
+SystemCall SystemCallError processSetAddressSpaceRights(ProcessHandle process,
+                                                        AddressSpaceRights rights);
+
 // Lists processes in ascending identity order, including kernel identity zero. Unprivileged;
 // returned identities do not grant handles or control over processes.
 //
@@ -322,7 +341,10 @@ SystemCall SystemCallError processReadMemory(ProcessHandle process, uintptr_t ad
 // Writes into another process's memory, as processReadMemory reads, for a debugger's breakpoints:
 // pages the process may write, and pages of copy-on-write mappings it may not, which it is given a
 // private copy of, as its own first write would. A shared pageset mapping it may not write is
-// refused. Code written this way is made visible to instruction fetch. Needs kControl.
+// refused. A page mapped executable is written only if the caller may make executable memory itself
+// (kExecute on its own kCurrentAddressSpace; see processSetAddressSpaceRights), and is
+// kAccessDenied if it is the first. Code written this way is made visible to instruction fetch.
+// Needs kControl.
 SystemCall SystemCallError processWriteMemory(ProcessHandle process, uintptr_t address,
                                               const void *buffer, size_t *size);
 

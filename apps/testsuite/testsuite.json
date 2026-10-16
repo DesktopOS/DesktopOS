@@ -1,5 +1,6 @@
 {
   "program": "TestSuite",
+  "jit": true,
   "uses": [
     "testservice",
     "windows",

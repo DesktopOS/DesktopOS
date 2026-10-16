@@ -215,8 +215,10 @@ size_t AddressSpace::readMemory(uintptr_t address, void *buffer, size_t size) {
   return done;
 }
 
-size_t AddressSpace::writeMemory(uintptr_t address, const void *buffer, size_t size) {
+size_t AddressSpace::writeMemory(uintptr_t address, const void *buffer, size_t size,
+                                 bool executableAllowed, bool &refused) {
   size_t done = 0;
+  refused = false;
 
   while (done < size) {
     auto at = address + done;
@@ -233,6 +235,12 @@ size_t AddressSpace::writeMemory(uintptr_t address, const void *buffer, size_t s
       {
         Spinlock::Region lock(regionLock_);
         auto region = regions_.find(reinterpret_cast<uintptr_t>(page));
+        if (region && !executableAllowed &&
+            region->payload->isExecutable(reinterpret_cast<uintptr_t>(page))) {
+          refused = true;
+          break;
+        }
+
         if (region && region->payload->makePrivate(reinterpret_cast<uintptr_t>(page))) {
           written = copyToUserAddressSpace(root_, reinterpret_cast<void *>(at),
                                            addPtr(buffer, done), chunk);

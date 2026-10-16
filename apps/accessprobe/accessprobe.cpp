@@ -10,6 +10,9 @@
 #include <base/process.h>
 #include <base/registry.h>
 #include <base/rpc/client.h>
+#include <base/system/process.h>
+#include <base/system/vmar.h>
+#include <cerrno>
 #include <cstdio>
 #include <cstring>
 #include <desktop/types.h>
@@ -17,6 +20,8 @@
 #include <device.rpc.h>
 #include <service_registry.capnp.h>
 #include <string>
+#include <sys/mman.h>
+#include <vector>
 
 // A program for the suite to start under a known manifest, which reports whether it was let open
 // what it asked for. The suite's own manifest grants it nearly everything, so refusals have to be
@@ -26,9 +31,11 @@
 //   AccessProbe device <name>    opens `devices`, then the device <name>
 //   AccessProbe list             opens `devices` and lists every device
 //   AccessProbe rescan           opens `devices` and asks it to rescan
+//   AccessProbe execute          tries every way a program could make or change code
 //
 // The exit code is kAllowed, kRefused for kAccessDenied, or kFailed for anything else, so the suite
-// can tell a refusal from a failure.
+// can tell a refusal from a failure. `execute` is kAllowed only if every way worked and kRefused
+// only if every one was refused, so a route left open or closed by mistake shows as kFailed.
 namespace {
 
 using desktop::SystemCallError;
@@ -42,6 +49,112 @@ int exitFor(SystemCallError status) {
     return kAllowed;
   }
   return status == SystemCallError::kAccessDenied ? kRefused : kFailed;
+}
+
+// What the execute probe writes over its own code: the same bytes it reads there, so the program
+// runs on unchanged whether the write is allowed or not.
+[[gnu::noinline]] int rewritten() { return kAllowed; }
+
+// Each way to make executable memory or write to it, in order: mapping it, protecting memory to it,
+// writing over executable memory with processWriteMemory, reaching it through a handle to its own
+// address space, granting it to itself, and making it in a child through processCreate's
+// address-space handle and by granting it to the child. kSuccess or kAccessDenied each, unless
+// something else went wrong.
+std::vector<SystemCallError> tryExecute() {
+  constexpr size_t kPageSize = 0x1000;
+  std::vector<SystemCallError> results;
+  auto fromErrno = [](int error) {
+    return error ? static_cast<SystemCallError>(error) : SystemCallError::kSuccess;
+  };
+
+  errno = 0;
+  auto *mapped =
+      mmap(nullptr, kPageSize, PROT_READ | PROT_EXEC, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+  results.push_back(fromErrno(mapped == MAP_FAILED ? errno : 0));
+
+  auto *data = mmap(nullptr, kPageSize, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+  if (data == MAP_FAILED) {
+    results.push_back(SystemCallError::kNoMemory);
+  } else {
+    results.push_back(fromErrno(mprotect(data, kPageSize, PROT_READ | PROT_EXEC) ? errno : 0));
+    munmap(data, kPageSize);
+  }
+
+  // The memory just mapped executable if there is any, and otherwise this program's own code. Its
+  // code is a mapping of the file's pages, which processWriteMemory never writes, so only a refusal
+  // can be seen there.
+  auto code = reinterpret_cast<uintptr_t>(
+      (mapped == MAP_FAILED) ? reinterpret_cast<void *>(&rewritten) : mapped);
+  unsigned char bytes[16];
+  memcpy(bytes, reinterpret_cast<const void *>(code), sizeof(bytes));
+  size_t size = sizeof(bytes);
+  results.push_back(
+      desktop::base::processWriteMemory(desktop::kCurrentProcess, code, bytes, &size));
+  if (mapped != MAP_FAILED) {
+    munmap(mapped, kPageSize);
+  }
+
+  desktop::AddressSpaceHandle own;
+  auto duplicated = desktop::base::handleDuplicate(desktop::kCurrentAddressSpace,
+                                                   desktop::AddressSpaceRights::kAll, &own);
+  results.push_back(duplicated);
+  if (duplicated == SystemCallError::kSuccess) {
+    desktop::base::handleClose(own);
+  }
+
+  results.push_back(desktop::base::processSetAddressSpaceRights(desktop::kCurrentProcess,
+                                                                desktop::AddressSpaceRights::kAll));
+
+  constexpr char kName[] = "execute-probe-child";
+  desktop::ProcessHandle child;
+  desktop::AddressSpaceHandle space;
+  if (desktop::base::processCreate(kName, sizeof(kName) - 1, nullptr, 0, &child, &space) !=
+      SystemCallError::kSuccess) {
+    results.push_back(SystemCallError::kNoMemory);
+    return results;
+  }
+
+  uintptr_t start = 0;
+  desktop::VmarHandle reservation;
+  if (desktop::base::vmarReserve(space, kPageSize, &start, &reservation) !=
+      SystemCallError::kSuccess) {
+    results.push_back(SystemCallError::kNoMemory);
+  } else {
+    uintptr_t placed = 0;
+    results.push_back(desktop::base::vmarAlloc(reservation, 0, kPageSize,
+                                               desktop::MemoryPermissions::kReadExecute, &placed));
+    desktop::base::handleClose(reservation);
+  }
+
+  results.push_back(
+      desktop::base::processSetAddressSpaceRights(child, desktop::AddressSpaceRights::kAll));
+
+  // Never started, so closing both handles ends it.
+  desktop::base::handleClose(space);
+  desktop::base::handleClose(child);
+  return results;
+}
+
+int probeExecute() {
+  auto results = tryExecute();
+  size_t allowed = 0;
+  size_t refused = 0;
+  for (auto result : results) {
+    allowed += result == SystemCallError::kSuccess;
+    refused += result == SystemCallError::kAccessDenied;
+  }
+
+  if (allowed == results.size()) {
+    return rewritten();
+  }
+  if (refused == results.size()) {
+    return kRefused;
+  }
+
+  for (size_t i = 0; i < results.size(); ++i) {
+    fprintf(stderr, "AccessProbe execute: way %zu gave %d.\n", i, static_cast<int>(results[i]));
+  }
+  return kFailed;
 }
 
 desktop::base::Task probe(desktop::base::Executor &executor, std::string action, std::string name,
@@ -81,9 +194,13 @@ desktop::base::Task probe(desktop::base::Executor &executor, std::string action,
 
 int main(int argc, char *argv[], char *[]) {
   const bool named = (argc == 3) && (!strcmp(argv[1], "service") || !strcmp(argv[1], "device"));
+  if ((argc == 2) && !strcmp(argv[1], "execute")) {
+    return probeExecute();
+  }
+
   const bool bare = (argc == 2) && (!strcmp(argv[1], "list") || !strcmp(argv[1], "rescan"));
   if (!named && !bare) {
-    fprintf(stderr, "usage: AccessProbe service|device <name> | list | rescan\n");
+    fprintf(stderr, "usage: AccessProbe service|device <name> | list | rescan | execute\n");
     return kFailed;
   }
 

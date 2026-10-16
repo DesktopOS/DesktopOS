@@ -60,7 +60,8 @@ Program, bundle and directory names here match ignoring case, as the file
 system's do ([name.h](../user-include/filesystem/name.h)), so `settings` and
 `Settings` start the same program under the same declaration, and an installed
 program's session takes the declared spelling.
-An application's manifest declares `program`, `uses` and, to be listed in the
+An application's manifest declares `program`, `uses`, `jit` if it compiles code (see
+[Executable memory](#executable-memory)) and, to be listed in the
 launcher, `application`, and is
 installed in `/Desktop/Manifests/Packages` beside the services'; `services` is what
 makes a manifest a service's, and the keys only a service can use (`system`,
@@ -116,6 +117,46 @@ the driver's. A driver may not declare or present a class named `rescan` or
 - **Services are trusted with what they open.** A service can pass on a channel it
   opened, so its declaration bounds what its callers can reach through it too.
 
+## Executable memory
+
+Only the Loader places code. A process holds its own address space,
+`kCurrentAddressSpace`, without `AddressSpaceRights::kExecute`, so no reservation it
+makes, the C library's heap included, can hold executable memory: `mmap` and `mprotect`
+asking for `PROT_EXEC` fail with `EACCES`. `processWriteMemory` will not write a page
+mapped executable, the process's own or another's, and a process it creates with
+`processCreate` is no more able to execute what it is given. The Loader, which the
+kernel starts with the right, places programs' code and `dlopen`'s objects through its
+own handles to their address spaces. The rules are with `AddressSpaceRights` in
+[handle.h](../common-include/base/system/handle.h) and `processSetAddressSpaceRights` in
+[process.h](../common-include/base/system/process.h).
+
+A program that compiles code, such as the Quake 3 port's bytecode compiler, declares
+`"jit": true` in its manifest, the system's or a bundle's. The Loader grants its process
+every address-space right with `processSetAddressSpaceRights` before its first thread
+starts, and from then on it makes executable memory as it would on Linux, writable and
+executable at once or written and then protected. TestSuite declares it as well, since
+some of its tests run code they wrote. A right is only ever passed on by a process that
+holds it, so a program with `jit` can give it to processes it builds itself; a program it
+starts through the Loader runs under its own declaration.
+
+The declared-use test checks every route from AccessProbe, which has no `jit`, and from a
+bundle copy of it that declares it: `AccessProbe execute` in
+[accessprobe.cpp](../apps/accessprobe/accessprobe.cpp) lists them.
+
+### Limitations
+
+- **Code from files.** The right governs memory, not files. A program can write an ELF
+  file and start it, or `dlopen` it by path, and the Loader maps its code. And since a
+  mapped file's pages are its cache, writing a program or library on a writable volume
+  changes the code of every process running it (see
+  [Application bundles](#application-bundles)). Closing this means executing only from the sealed system
+  volume, or from files that cannot be written while they are mapped executable.
+- **Bundles are not authenticated.** As with `uses`, any program that can write a bundle
+  can start a program with `jit`.
+- **Reservations keep their rights.** Taking `kExecute` away with
+  `processSetAddressSpaceRights` does not take it from reservations already made, the
+  heap's among them.
+
 ## Application bundles
 
 A program outside `/Desktop` is in a **bundle**: a directory holding the program and,
@@ -156,7 +197,7 @@ relocatable, so the same directory runs as `/User/Apps/Doom/Doom` or
   so a replaced library is used by the next launch.
 - **Manifest.** `Manifest.json` declares what the bundle's program uses (see
   [Declared use](#declared-use)): `{"program": "Doom", "uses": ["windows", "audio"]}`.
-  `program` must be the bundle's name, and nothing but `program`, `uses` and
+  `program` must be the bundle's name, and nothing but `program`, `uses`, `jit` and
   `application` may appear. A bundle may not use what only the system's manifests grant: `devices` with
   any scope but `gpu`, `volumes`, a wildcard, a `driver.` or `filesystem.` service, or a scope of
   `loader`. The manifest is not authenticated, so it limits honest programs rather

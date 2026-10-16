@@ -83,7 +83,18 @@ uintptr_t Vmar::allocate(uintptr_t requestedStart, size_t size, MemoryPermission
 
   // Anonymous memory records its permissions in the mapping record, since no entry exists until a
   // page is touched.
-  Mapping mapping{Kind::kAnonymous, permissions, permissions, MemoryCache::kWriteBack, nullptr, 0};
+  //
+  // The protection it is allocated with is its ceiling for reading and writing, but not for
+  // execution: whether it may become executable is decided by the kExecute of the handle
+  // vmarProtect is called through, which is how a JIT writes code and then runs it. Memory claimed
+  // inaccessible stays so, which guard pages rely on.
+  auto ceiling = permissions;
+  if (permissions == MemoryPermissions::kRead) {
+    ceiling = MemoryPermissions::kReadExecute;
+  } else if (permissions == MemoryPermissions::kReadWrite) {
+    ceiling = MemoryPermissions::kReadWriteExecute;
+  }
+  Mapping mapping{Kind::kAnonymous, permissions, ceiling, MemoryCache::kWriteBack, nullptr, 0};
 
   if (!requestedStart) {
     return mappings_.allocate(rounded, kPageSize, mapping);
@@ -283,6 +294,11 @@ Vmar::FaultAnswer Vmar::fault(uintptr_t page, bool write, bool fetch, bool allow
   }
 
   return {FaultAnswer::Kind::kResolved};
+}
+
+bool Vmar::isExecutable(uintptr_t page) {
+  auto mapping = mappings_.find(page);
+  return mapping && executable(mapping->payload.permissions);
 }
 
 bool Vmar::makePrivate(uintptr_t page) {

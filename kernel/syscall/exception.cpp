@@ -463,6 +463,10 @@ SystemCallError transferMemory(ProcessHandle value, uintptr_t address, void *buf
     return SystemCallError::kNotFound;
   }
 
+  // Code is written only by a caller that could have made it: see processSetAddressSpaceRights.
+  auto executableAllowed = hasRights(caller.addressSpaceRights(), AddressSpaceRights::kExecute);
+  auto refused = false;
+
   std::unique_ptr<uint8_t[]> staging(new uint8_t[kPageSize]);
   size_t done = 0;
   while (done < wanted) {
@@ -474,7 +478,7 @@ SystemCallError transferMemory(ProcessHandle value, uintptr_t address, void *buf
       if (!space.copyOut(staging.get(), mine, chunk)) {
         return SystemCallError::kFault;
       }
-      moved = target->writeMemory(address + done, staging.get(), chunk);
+      moved = target->writeMemory(address + done, staging.get(), chunk, executableAllowed, refused);
     } else {
       if (!isWritable(space, mine, chunk)) {
         return SystemCallError::kFault;
@@ -490,7 +494,10 @@ SystemCallError transferMemory(ProcessHandle value, uintptr_t address, void *buf
   }
 
   space.copyIn(size, &done, sizeof(done));
-  return (done || !wanted) ? SystemCallError::kSuccess : SystemCallError::kFault;
+  if (done || !wanted) {
+    return SystemCallError::kSuccess;
+  }
+  return refused ? SystemCallError::kAccessDenied : SystemCallError::kFault;
 }
 } // namespace
 

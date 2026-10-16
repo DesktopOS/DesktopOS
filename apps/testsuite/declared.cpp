@@ -15,9 +15,10 @@
 #include <vector>
 
 // Declared use: a program opens only the baseline and what its manifest declares, and a device only
-// if it declared the device's class. Checked through AccessProbe, whose system manifest declares
-// `stats` and `devices` with no scope, and copies of it as a bundle and at a plain path. See
-// library/loader.md#declared-use.
+// if it declared the device's class, and makes executable memory only if it declared `jit`. Checked
+// through AccessProbe, whose system manifest declares `stats` and `devices` with no scope and no
+// `jit`, and copies of it as a bundle and at a plain path. See library/loader.md#declared-use and
+// #executable-memory.
 namespace desktop::declared_test {
 namespace {
 
@@ -81,6 +82,7 @@ void installed(Checks &checks) {
   checks.expect(run(kProbe, {"list"}), kAllowed, "listing devices with no scope");
   checks.expect(run(kProbe, {"device", "block/0"}), kRefused, "a device of an undeclared class");
   checks.expect(run(kProbe, {"rescan"}), kRefused, "rescanning without the scope");
+  checks.expect(run(kProbe, {"execute"}), kRefused, "making executable memory without jit");
 
   // Names match ignoring case, as the file system matches them, so any spelling that starts the
   // program finds its declaration.
@@ -132,6 +134,8 @@ void elsewhere(Checks &checks, const std::string &root, const std::string &image
     checks.expect(run(program, {"service", "stats"}), kAllowed, "a service a bundle declared");
     checks.expect(run(program, {"service", "windows"}), kRefused,
                   "a service a bundle did not declare");
+    checks.expect(run(program, {"execute"}), kRefused,
+                  "making executable memory in a bundle without jit");
     checks.expect(run(root + "/accessbundle/ACCESSBUNDLE", {"service", "stats"}), kAllowed,
                   "a service a bundle declared, with the bundle named in another case");
 
@@ -145,6 +149,11 @@ void elsewhere(Checks &checks, const std::string &root, const std::string &image
       desktop::base::logError("Declared use: the helper could not be written (errno %d).", errno);
       ++checks.failures;
     }
+  }
+
+  if (write(manifest, R"({"program": "AccessBundle", "jit": true})")) {
+    checks.expect(run(program, {"execute"}), kAllowed,
+                  "making executable memory in a bundle that declared jit");
   }
 
   // What only the system grants, a manifest naming another program, and one that does not parse

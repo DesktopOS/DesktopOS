@@ -147,9 +147,11 @@ no pager is asked for one, so a crash reporter cannot wait on a pager that is
 itself stopped. Writing reaches pages the process may write and, for a debugger
 setting breakpoints, pages of copy-on-write spans it may not: the reservation
 gets a private copy with the span's own permissions, as a write fault would
-make. A shared pageset mapping the process may not write is refused. On aarch64
-written code is cleaned from the data cache and the instruction caches are
-invalidated.
+make. A shared pageset mapping the process may not write is refused, and so is
+a page mapped executable unless the writer may make executable memory itself
+(see [executable memory](../library/loader.md#executable-memory)), so a debugger is
+a program granted `jit`. On aarch64 written code is cleaned from the data cache
+and the instruction caches are invalidated.
 
 `processRegions` lists the labelled reservations, the names and load biases the
 kernel's fault reports use, which is a crash reporter's module list.
@@ -229,7 +231,9 @@ a breakpoint and an x86_64 single step end the process. `tools/faults.py`
 recognizes the deliberate reports these leave.
 
 Not covered: a pager's failed page reaching a handler as `SIGBUS`,
-`processWriteMemory` into code (the debugger test writes data), the crash
+`processWriteMemory` into another process's code (the debugger test writes data,
+and AccessProbe only its own code; see
+[executable memory](../library/loader.md#executable-memory)), the crash
 handler deadline, and `Loader.setCrashHandler`.
 
 ## Limitations

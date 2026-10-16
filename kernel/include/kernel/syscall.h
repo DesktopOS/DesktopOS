@@ -33,8 +33,9 @@ bool isReserved(Handle value);
 // The object a handle refers to, with `rights` receiving the handle's rights.
 //
 // A reserved value resolves to what the caller is running in, with every right: the caller can
-// already do everything a handle to it would allow. Anything else is looked up in the caller's
-// table.
+// already do everything a handle to it would allow. The exception is kCurrentAddressSpace, which
+// has the rights the process was given (Process::addressSpaceRights), so a process makes executable
+// memory only if it was granted kExecute. Anything else is looked up in the caller's table.
 //
 // Null if the handle refers to nothing or to an object of another type, with `rights` left as
 // kNone; callers report kBadFile.

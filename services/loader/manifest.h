@@ -88,6 +88,11 @@ struct Declaration {
   // kernel/scheduling.md.
   desktop::ProcessPriority priority = desktop::ProcessPriority::kNormal;
 
+  // Whether the program may make memory executable and write to memory that is, as a JIT compiler
+  // does. The Loader grants its process kExecute over its own address space before its first
+  // thread runs; without it only the Loader places code. See library/loader.md#executable-memory.
+  bool jit = false;
+
   bool operator==(const Declaration &) const = default;
 };
 
@@ -158,7 +163,8 @@ bool grants(const std::vector<std::string> &uses, std::string_view service,
             std::vector<std::string> &scopes);
 
 // Checks a declaration read from a bundle's Manifest.json rather than the system's catalog, for the
-// bundle directory named `bundle`. A bundle declares what it uses and nothing else, names itself,
+// bundle directory named `bundle`. A bundle declares what it uses and whether it compiles code
+// (`jit`) and nothing else, names itself,
 // and may not use what only a system manifest can grant: device access other than `devices:gpu`,
 // the partition layer, a wildcard, a driver or file system's service, or a scope of the Loader.
 // False, with `error` set, if it breaks any of those rules. See library/loader.md#bundles.
