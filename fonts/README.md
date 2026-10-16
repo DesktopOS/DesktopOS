@@ -26,8 +26,10 @@ opened during Terminal attachment.
 The kernel console carries its own copy of one of them: `kernel/kernel/console_font.cpp`
 is Cascadia Code Regular rasterised to 8x16 one-bit cells by
 [tools/mkconsolefont.py](../tools/mkconsolefont.py), and committed because the kernel
-should not need a font engine to build. The OFL permits the derived bitmaps. Regenerate
-it by running that tool; `--preview` draws every glyph as text first.
+should not need a font engine to build. The bitmaps are a modified version of the font, so
+they are under the OFL as it is, and the image's copy of `OFL-CascadiaCode.txt` covers the
+kernel's copy too. Regenerate it by running that tool; `--preview` draws every glyph as text
+first.
 
 ## Provenance
 

@@ -11,6 +11,7 @@ mesa_ports = files(
 # script's own build does not track.
 mesa_port_depends = files(
   '../../tools/mesa-port.py',
+  '../../tools/license_notices.py',
   '../../user-include/gpu/native.h',
   '../../user-include/vulkan/vk_icd_desktop.h',
   '../../user-include/vulkan/vulkan_desktop.h',
@@ -31,6 +32,17 @@ if mesa_radv
   mesa_outputs += ['libvulkan_radeon.so', 'radeon_icd.json', 'libvulkan_radeon.so.dbg']
   mesa_radv_arguments = ['--radv-output', '@OUTPUT3@', '--radv-manifest', '@OUTPUT4@']
 endif
+
+# The license notices of the sources the ICDs are linked from, which the system volume carries
+# under /Desktop/Licenses; see README.md#licenses.
+mesa_notices_index = mesa_outputs.length()
+mesa_outputs += ['mesa-notices.txt', 'libdrm-notices.txt']
+mesa_notices_arguments = [
+  '--notices',
+  '@OUTPUT@0@@'.format(mesa_notices_index),
+  '--libdrm-notices',
+  '@OUTPUT@0@@'.format(mesa_notices_index + 1),
+]
 
 mesa_icds = custom_target(
   'mesa-icds',
@@ -64,5 +76,5 @@ mesa_icds = custom_target(
     '@OUTPUT0@',
     '--manifest',
     '@OUTPUT1@',
-  ] + mesa_radv_arguments,
+  ] + mesa_radv_arguments + mesa_notices_arguments,
 )

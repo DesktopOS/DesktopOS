@@ -20,7 +20,8 @@ openssl s_client -connect example.com:443 -brief </dev/null
   gives the date of Mozilla's data). Test images append the suite's
   [test CA](../../apps/testsuite/tls/ca.pem), which signs the certificate of the HTTPS fixture
   `tools/run.py` serves; production images do not trust it. There is no `certs/` directory of
-  hashed links, and nothing adds a root at run time.
+  hashed links, and nothing adds a root at run time. Mozilla's data is under the MPL 2.0, which
+  [cacert.pem.license](cacert.pem.license) says, installed as `/Desktop/Licenses/ca-certificates`.
 - `openssl.cnf`, upstream's [apps/openssl.cnf](../../external/openssl/apps/openssl.cnf).
 
 To update the trust store, replace `cacert.pem` with the current file from curl and check it

@@ -146,8 +146,9 @@ def emit(glyphs: dict[int, list[int]], font: str) -> str:
     lines = [
         "/**********************************************************",
         " *   Desktop Operating System",
-        " *   Copyright (C) Andrew Harper",
-        " *   SPDX-License-Identifier: MIT",
+        " *   Copyright (c) 2019 - Present, Microsoft Corporation,",
+        " *   with Reserved Font Name Cascadia Code.",
+        " *   SPDX-License-Identifier: OFL-1.1",
         " *",
         " *   Kernel console font",
         " *   Desktop Kernel Core Component",

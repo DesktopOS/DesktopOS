@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Build the pinned Mesa Vulkan ICDs against the DesktopOS user runtime: Venus on every
-architecture, and RADV on x86-64."""
+architecture, and RADV on x86-64. Also collect the license notices of the Mesa and libdrm
+sources they are linked from."""
 
 from __future__ import annotations
 
@@ -10,6 +11,8 @@ import os
 import pathlib
 import shutil
 import subprocess
+
+import license_notices
 
 
 def replace_once(path: pathlib.Path, before: str, after: str) -> None:
@@ -668,6 +671,24 @@ def write_manifest(path: pathlib.Path, library: str) -> None:
     )
 
 
+def write_notices(
+    build: pathlib.Path, source: pathlib.Path, targets: list[str], mesa: pathlib.Path, libdrm: pathlib.Path
+) -> None:
+    """The license notices of the sources the ICDs are linked from, Mesa's and libdrm's apart.
+    Neither project has a license file naming its copyright holders: each file carries its own."""
+    listed = subprocess.run(
+        ["ninja", "-C", str(build), "-t", "inputs", *targets], check=True, capture_output=True, text=True
+    ).stdout.split()
+    sources = [os.path.normpath(build / path) for path in listed if path.endswith((".c", ".cc", ".cpp", ".h", ".hpp"))]
+    # Generated sources are in the build directory, beside the tree.
+    sources = [path for path in sources if path.startswith((str(source) + os.sep, str(build) + os.sep))]
+    drm = source / "subprojects/libdrm"
+    ours = [path for path in sources if not path.startswith(str(drm) + os.sep)]
+    theirs = [path for path in sources if path.startswith(str(drm) + os.sep)]
+    mesa.write_text(license_notices.collect("Mesa", str(source), ours))
+    libdrm.write_text(license_notices.collect("libdrm", str(drm), theirs))
+
+
 def install(built: pathlib.Path, output: pathlib.Path, objcopy: str) -> None:
     """Copies a built library out, its debug data split into a companion .dbg as
     link-and-split.py does for the rest of the system."""
@@ -688,6 +709,8 @@ def main() -> int:
     parser.add_argument("--objcopy", required=True)
     parser.add_argument("--output", type=pathlib.Path, required=True)
     parser.add_argument("--manifest", type=pathlib.Path, required=True)
+    parser.add_argument("--notices", type=pathlib.Path, required=True, help="Mesa's license notices.")
+    parser.add_argument("--libdrm-notices", type=pathlib.Path, required=True)
     # RADV, built when these are given.
     parser.add_argument("--radv-output", type=pathlib.Path)
     parser.add_argument("--radv-manifest", type=pathlib.Path)
@@ -757,6 +780,7 @@ def main() -> int:
     if radv:
         install(build / "src/amd/vulkan/libvulkan_radeon.so", args.radv_output, args.objcopy)
         write_manifest(args.radv_manifest, "libvulkan_radeon.so")
+    write_notices(build, source, targets, args.notices, args.libdrm_notices)
     return 0
 
 

@@ -1687,11 +1687,17 @@ foreach name, bundle : icon_bundles
   desktop_inputs += bundle
 endforeach
 
-# The installed fonts, which drawing's font manager reads at /Desktop/Fonts. On the volume rather
-# than in the boot archive, like libskia.so and libwindow.so, since nothing that runs before
-# mounting draws.
-# fonts/README.md records each file's source and purpose.
-foreach name : font_files + ['OFL-JetBrainsMono.txt', 'OFL-NotoEmoji.txt', 'README-JetBrainsMono-NerdFont.md']
+# The installed fonts, which drawing's font manager reads at /Desktop/Fonts, with the license each
+# requires to travel with it and the Nerd Font README that records its icons' attribution. On the
+# volume rather than in the boot archive, like libskia.so and libwindow.so, since nothing that runs
+# before mounting draws. fonts/README.md records each file's source and purpose.
+foreach name : font_files + [
+  'OFL-CascadiaCode.txt',
+  'OFL-JetBrainsMono.txt',
+  'OFL-NotoEmoji.txt',
+  'OFL-NotoSans.txt',
+  'README-JetBrainsMono-NerdFont.md',
+]
   desktop_command += ['--entry', '/Fonts/' + name, files('fonts' / name)[0]]
   desktop_inputs += files('fonts' / name)
 endforeach
@@ -1777,22 +1783,116 @@ desktop_inputs += icu_data
 desktop_command += ['--tree', '/Data/Zoneinfo', tz_zoneinfo_directory]
 desktop_inputs += tz_zoneinfo
 
-# Preserve the copyright notices for jq and its bundled libraries, OpenSSL, curl, OpenSSH, HarfBuzz and
-# ICU in the image, and SQLite's dedication to the public domain.
-foreach entry : [
-  ['jq/COPYING', 'external/jq/COPYING'],
-  ['jq/decNumber.html', 'external/jq/vendor/decNumber/ICU-license.html'],
-  ['jq/Oniguruma', 'external/jq/vendor/oniguruma/COPYING'],
-  ['openssl', 'external/openssl/LICENSE.txt'],
-  ['curl', 'external/curl/COPYING'],
-  ['openssh', 'external/openssh/LICENCE'],
-  ['harfbuzz', 'external/harfbuzz/COPYING'],
-  ['icu', 'external/icu/LICENSE'],
-  ['sqlite', 'external/sqlite/LICENSE.md'],
-]
-  license_file = files(entry[1])[0]
-  desktop_command += ['--entry', '/Licenses/' + entry[0], license_file]
-  desktop_inputs += license_file
+# The license notices that the system's own code and the third-party code built into the image
+# require in a binary copy, installed under /Desktop/Licenses. README.md#licenses gives the rule and
+# names the components that need none. The fonts' and the firmware's licenses are installed beside
+# them instead.
+#
+# First, each component's own license file, by the name it is installed under.
+license_files = {
+  'DesktopOS': 'LICENSE',
+  'capnproto': 'external/capnproto/LICENSE',
+  'curl': 'external/curl/COPYING',
+  'freetype/LICENSE.TXT': 'external/freetype/LICENSE.TXT',
+  'freetype/FTL.TXT': 'external/freetype/docs/FTL.TXT',
+  'frigg': 'external/frigg/LICENSE',
+  'harfbuzz': 'external/harfbuzz/COPYING',
+  'icu': 'external/icu/LICENSE',
+  'jq/COPYING': 'external/jq/COPYING',
+  'jq/decNumber.html': 'external/jq/vendor/decNumber/ICU-license.html',
+  'jq/Oniguruma': 'external/jq/vendor/oniguruma/COPYING',
+  'libjpeg-turbo/LICENSE.md': 'external/libjpeg-turbo/LICENSE.md',
+  'libjpeg-turbo/README.ijg': 'external/libjpeg-turbo/README.ijg',
+  'libsmarter': 'external/libsmarter/LICENSE',
+  'llvm/libc++': 'external/llvm-project/libcxx/LICENSE.TXT',
+  'llvm/libc++abi': 'external/llvm-project/libcxxabi/LICENSE.TXT',
+  'llvm/libunwind': 'external/llvm-project/libunwind/LICENSE.TXT',
+  'lwip': 'external/lwip/COPYING',
+  'mimalloc': 'external/mimalloc/LICENSE',
+  'mlibc': 'external/mlibc/LICENSE',
+  'openssh': 'external/openssh/LICENCE',
+  'openssl': 'external/openssl/LICENSE.txt',
+  'python/LICENSE': 'external/cpython/LICENSE',
+  'python/license.rst': 'external/cpython/Doc/license.rst',
+  'skia': 'external/skia/LICENSE',
+  'sqlite': 'external/sqlite/LICENSE.md',
+  'vulkan-loader': 'external/vulkan-loader/LICENSE.txt',
+  'vulkanmemoryallocator': 'external/vulkanmemoryallocator/LICENSE.txt',
+  'zsh': 'external/zsh/LICENCE',
+  'ca-certificates': 'ports/openssl/cacert.pem.license',
+}
+if arch == 'x86_64'
+  license_files += {'acpica': 'external/acpica/LICENSE.BSD-3-Clause'}
+endif
+foreach name, path : license_files
+  desktop_command += ['--entry', '/Licenses/' + name, files(path)[0]]
+  desktop_inputs += files(path)
+endforeach
+
+# Then the components with no license file naming their copyright holders, whose files each carry
+# their own notice, collected from those files by tools/license_notices.py. library/mesa collects
+# Mesa's and libdrm's, since it knows which sources the ICDs are linked from.
+license_notices_tool = find_program('tools/license_notices.py')
+license_notices = {
+  'mesa': mesa_icds[mesa_notices_index],
+  'libdrm': mesa_icds[mesa_notices_index + 1],
+  # Every file of the import, which tools/openbsd-import.py replaces as a whole and records the
+  # commit of.
+  'openbsd': custom_target(
+    'openbsd-notices',
+    output: 'openbsd-notices.txt',
+    input: files('external/openbsd/COMMIT'),
+    command: [
+      license_notices_tool,
+      '--title',
+      'OpenBSD',
+      '--root',
+      src_root / 'external/openbsd/sys',
+      '--output',
+      '@OUTPUT@',
+      src_root / 'external/openbsd/sys',
+    ],
+  ),
+  # HACL*, which the interpreter's hash modules are built from. refresh.sh records its revision.
+  'python/HACL': custom_target(
+    'hacl-notices',
+    output: 'hacl-notices.txt',
+    input: files('external/cpython/Modules/_hacl/refresh.sh'),
+    command: [
+      license_notices_tool,
+      '--title',
+      'HACL*',
+      '--root',
+      src_root / 'external/cpython/Modules/_hacl',
+      '--output',
+      '@OUTPUT@',
+      src_root / 'external/cpython/Modules/_hacl',
+    ],
+  ),
+}
+if arch == 'x86_64'
+  # The GFX9 clear state drivers/amdgpu takes from Linux's amdgpu.
+  license_notices += {
+    'amdgpu': custom_target(
+      'amdgpu-notices',
+      output: 'amdgpu-notices.txt',
+      input: files('drivers/amdgpu/clearstate_gfx9.h'),
+      command: [
+        license_notices_tool,
+        '--title',
+        'AMD GPU clear state',
+        '--root',
+        src_root / 'drivers/amdgpu',
+        '--output',
+        '@OUTPUT@',
+        '@INPUT@',
+      ],
+    ),
+  }
+endif
+foreach name, notices : license_notices
+  desktop_command += ['--entry', '/Licenses/' + name, notices]
+  desktop_inputs += notices
 endforeach
 
 foreach manifest : package_manifests
