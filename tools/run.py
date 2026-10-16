@@ -854,9 +854,10 @@ def make_install_disk(directory: str) -> str:
 
 
 def install_drive(disk: str, boot: bool) -> list[str]:
-    """Install.disk as an NVMe drive, as the laptop's SSD is, and the firmware's first choice on the second boot."""
+    """Install.disk as an NVMe drive, as the laptop's SSD is, and the firmware's first choice on the second boot. Its
+    discards reach the image, as they reach the SSD."""
     device = "nvme,drive=install0,serial=install0" + (",bootindex=0" if boot else "")
-    return ["-drive", f"if=none,format=raw,id=install0,file={disk}", "-device", device]
+    return ["-drive", f"if=none,format=raw,id=install0,discard=unmap,file={disk}", "-device", device]
 
 
 def installed_command(directory: str, disk: str) -> list[str]:

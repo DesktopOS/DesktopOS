@@ -1115,6 +1115,30 @@ desktop::base::Async<bool> writeSlot(desktop::base::Executor &executor, Services
   }
   printf("  read back and compared.\n");
 
+  // The rest of the slot holds what an earlier install left, which nothing reads, since the volume
+  // is fitted to its contents. A disk that discards is told so; one that cannot refuses, which is
+  // no reason to fail, and neither is a discard that fails.
+  auto end = plan.slot->blockCount;
+  auto first = (total + plan.slot->blockSize - 1) / plan.slot->blockSize;
+  auto at = first;
+  while (at < end) {
+    auto request = to.block->discardRequest();
+    request.setBlock(at);
+    request.setCount(end - at);
+    auto answer = co_await request.send();
+    if (!answer.ok() || !answer.results().getDiscarded()) {
+      if (answer.status() != desktop::SystemCallError::kNoCall) {
+        fprintf(stderr, "sysinstall: discarding the rest of %s failed (%ld).\n",
+                plan.slot->name.c_str(), static_cast<long>(answer.status()));
+      }
+      break;
+    }
+    at += answer.results().getDiscarded();
+  }
+  if ((first < end) && (at >= end)) {
+    printf("  discarded the rest of the slot.\n");
+  }
+
   // Closing the claim returns the partition, and the VFS mounts what was written.
   to.transport->stop();
   if (running) {

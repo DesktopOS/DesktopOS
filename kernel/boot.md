@@ -280,7 +280,8 @@ An install:
    not a sealed desktopfs volume unless `--force` is given.
 4. Claims the slot (see [VolumeRegistry.claim](../services/storage.md#block-cache-and-removable-media)),
    copies the system volume's own length into it, flushes, reads it back and
-   compares.
+   compares. On a disk that [discards](../drivers/README.md#discarding-blocks),
+   it then discards the rest of the slot, which holds what an earlier install left.
 5. Closes the claim, waits for the VFS to mount the slot under `/Volumes`, and
    opens it, which makes desktopfs verify the volume against its seal as the next
    boot would (see [sealing](../services/storage.md#compression-and-sealing)).

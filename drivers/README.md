@@ -364,7 +364,8 @@ controller copies.
 read, so a solid-state device can stop preserving it; `Block.info` reports whether a
 device accepts it. See [block.capnp](block.capnp) for the contract. desktopfs
 discards the blocks it frees (see
-[storage.md](../services/storage.md#discarding-free-blocks)).
+[storage.md](../services/storage.md#discarding-free-blocks)), and sysinstall the
+part of a system slot past the volume it writes.
 
 | Driver | Discards with | Most per call |
 |---|---|---|

@@ -23150,6 +23150,12 @@ static int installSystem() {
   auto installed = runToybox({kProgram, "--removable", "--command-line", line}, code, failures);
   logOutput("sysinstall", installed);
   failures += code != 0;
+
+  // QEMU's NVMe controller takes Dataset Management, so the slot past the volume is discarded.
+  if (installed.find("discarded the rest of the slot") == std::string::npos) {
+    desktop::base::logError("sysinstall did not discard the rest of the slot it wrote.");
+    ++failures;
+  }
   return failures;
 }
 
