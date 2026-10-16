@@ -1,6 +1,6 @@
 # Settings
 
-Run `Settings` from the DesktopOS shell. Its window opens
+Run `Settings` from the launcher or a shell. Its window opens
 [floating](../../services/windows.md#floating-windows) in the middle of the screen.
 
 The window is generated from the installed schemas. [The form](../../user-include/ui/settings/form.h) walks

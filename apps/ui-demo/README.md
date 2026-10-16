@@ -10,14 +10,14 @@ ui-demo --scene=paths
 Resize the window, press Space to pause/resume, and use the close button to exit.
 The scene contains opaque rectangles, clipped text and a moving object. The paths
 scene adds antialiased curves, a translucent gradient blended into the opaque
-window, a rounded outline and a transform. Drawing uses Skia in both scenes.
-There is no toolkit, retained control tree, shaping or text editor.
+window, a rounded outline and a transform. Both scenes paint with Skia directly,
+without the UI framework's controls.
 
 [application.h](application.h) owns the window and event loop.
 [drawing.cpp](drawing.cpp) paints into a caller-owned `SkCanvas`, independently of
 pixel mappings and window transport. The [CPU adapter](drawing_raster.cpp) wraps
-an acquired frame and completes drawing before commit. Text uses the shared
-[Skia/FreeType integration](../../library/drawing/README.md).
+an acquired frame and completes drawing before commit. Text uses `drawing::Text` from the
+[drawing library](../../library/drawing/README.md#text).
 
 Every acquired frame is completely initialized. Animation damage covers the
 previous and current clipped object bounds; configuration/playback changes use
@@ -82,7 +82,6 @@ for two presentation buffers. Completion includes compositor/display work and
 supplies no physical-vblank or input-latency guarantee.
 
 The [historical CPU comparison](measurements.md) records its source revision and
-configuration. Its renderer comparison code is available in that revision; the
-current demo has one rendering path. Those measurements do not describe the
-current Skia compositor or predict GPU performance. GPU ownership and accelerated
-presentation remain [platform work](../../library/ui.md#rendering-and-text).
+configuration; its renderer comparison code is in that revision. Those measurements
+do not describe the current Skia compositor or predict GPU performance. See
+[rendering and text](../../library/ui.md#rendering-and-text) for the GPU direction.

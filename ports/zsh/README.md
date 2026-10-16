@@ -15,8 +15,8 @@ keeps the redirection in the shell and affects later children.
 Inherited streams are duplicated; files and other descriptors are served through
 Stream connections. Children receive channels, not a cloned descriptor table.
 
-Here-documents and here-strings use `openMemory` descriptors. The upstream temporary
-file path relies on unlink-while-open semantics, which DesktopOS does not provide.
+Here-documents and here-strings use `openMemory` descriptors rather than upstream's
+unlinked temporary file, so they need no writable temporary directory.
 
 Differences from upstream behavior:
 

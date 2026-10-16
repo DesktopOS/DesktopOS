@@ -32,7 +32,7 @@ account (`user@host` or `-l`).
 
 ## What does not
 
-The system has no `fork`, file locks, asynchronous signals or pseudo-terminals, so everything
+The system has no `fork`, asynchronous signals or pseudo-terminals, so everything
 built on them is missing or fails when used. It has [local sockets](../../services/local-sockets.md),
 so `ssh` can reach an agent named by `SSH_AUTH_SOCK` and forward Unix-domain sockets named
 under `/tmp`; neither has been tried.
@@ -114,5 +114,5 @@ and size, and Ctrl-C. Upstream's regression suite is not run.
 
 ## License
 
-OpenSSH's licence, installed as `/Desktop/Licenses/openssh` from
+OpenSSH's license, installed as `/Desktop/Licenses/openssh` from
 [LICENCE](../../external/openssh/LICENCE).

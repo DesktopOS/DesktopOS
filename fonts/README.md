@@ -12,7 +12,7 @@
 
 The system image installs these files under `/Desktop/Fonts`, where drawing's font manager reads
 them; a font of the same family and style in `/User/Fonts` replaces one for every program started
-afterwards (see [library/drawing/README.md](../library/drawing/README.md#where-fonts-are-found)). Built font assets are committed directly;
+afterward (see [library/drawing/README.md](../library/drawing/README.md#where-fonts-are-found)). Built font assets are committed directly;
 licenses and source revisions are recorded below. Rendering is described in
 [library/drawing/README.md](../library/drawing/README.md#text).
 
@@ -24,7 +24,7 @@ the default applies when that setting is absent or the selected font cannot be
 opened during Terminal attachment.
 
 The kernel console carries its own copy of one of them: `kernel/kernel/console_font.cpp`
-is Cascadia Code Regular rasterised to 8x16 one-bit cells by
+is Cascadia Code Regular rasterized to 8x16 one-bit cells by
 [tools/mkconsolefont.py](../tools/mkconsolefont.py), and committed because the kernel
 should not need a font engine to build. The bitmaps are a modified version of the font, so
 they are under the OFL as it is, and the image's copy of `OFL-CascadiaCode.txt` covers the

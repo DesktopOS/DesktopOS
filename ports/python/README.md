@@ -43,7 +43,7 @@ time, so they follow `TZ` and the system's zone.
 ## Extension modules
 
 The bootstrap set from `Modules/Setup.bootstrap.in` is built in, because core
-initialisation imports it before there is an import system to open anything with. The
+initialization imports it before there is an import system to open anything with. The
 hashlib fallbacks are built in as well: their HACL support objects overlap, and six
 separate objects would carry six copies. Everything else in `modules.list` is a shared
 object in `/Desktop/Apps/python315-modules`, named `<module>.<SOABI>.so` and opened by
@@ -95,8 +95,8 @@ shared descriptor table/executor; local pipe waits release that lock. `select` a
 wait on descriptor readiness events, and `select.epoll` is a
 [watch set](../../services/files.md#watch-sets), which `selectors.DefaultSelector`
 chooses; see [readiness](../../services/files.md#readiness-and-poll). `asyncio` runs on
-that selector and wakes its loop through `socket.socketpair`. `waitpid` supports specific children launched by this
-process, collecting each once; group and any-child waits are unsupported.
+that selector and wakes its loop through `socket.socketpair`. `waitpid` waits for a specific child launched by this
+process or for any of them, collecting each once; group waits are unsupported.
 
 ## Limits
 

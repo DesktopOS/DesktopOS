@@ -17,8 +17,9 @@ editors and pagers. Consult the miniconfig for the complete list rather than mai
 a second list here. Notable restrictions include no `sed -i`, `find -delete` or
 `tail -f`.
 
-Writable volumes support file and directory creation, recursive copying,
-same-directory renaming, copy/remove moves and modification-time preservation.
+Writable volumes support file and directory creation, recursive copying, renaming
+and moving within a volume, copy/remove moves between volumes and modification-time
+preservation.
 `/Desktop` is sealed and mounted read-only. Ownership and permission changes are
 accepted but not stored. Attribute lists are empty; attribute get/set returns
 `ENOTSUP`. `ln -s` makes symbolic links on desktopfs volumes and `/tmp`, and fails

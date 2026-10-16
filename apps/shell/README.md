@@ -95,7 +95,7 @@ was, with a message beside the field.
 
 The brightness icon, a sun, is on the bar only when the compositor answers
 `Compositor.brightness`, which it does for a display with a backlight; only the AMD
-driver's panel has one. Pressing it opens an anchored popup centred below it: the brightness
+driver's panel has one. Pressing it opens an anchored popup centered below it: the brightness
 as a percentage over a vertical slider from 0 to 100. The slider has focus as it opens,
 so the arrow keys move it a step and Page Up and Down move it ten, the step the
 brightness keys take; the pointer drags it or moves it to a press beside the thumb, and
@@ -149,7 +149,7 @@ protocol by the suite's `useHud`, and this covers them together.
 
 The shell uses [WirelessNetworks](../../services/wireless/wirelessnetworks.capnp)
 from the [wireless service](../../drivers/wireless.md#the-wireless-service). The service
-owns radio policy and saved credentials. The icon is grey while disconnected, has
+owns radio policy and saved credentials. The icon is gray while disconnected, has
 dots while connecting, and a slash while Wi-Fi or the hardware kill switch is off.
 Its tooltip names the connection or failure and, while connected, the signal in
 dBm, channel and link rate. Signal and rate are snapshots: status changes refresh

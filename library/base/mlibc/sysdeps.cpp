@@ -1733,7 +1733,7 @@ int Sysdeps<Fcntl>::operator()(int fd, int request, va_list args, int *result) {
   case F_GETFL:
     return files->statusFlags(fd, result);
   case F_SETFL: {
-    // Only a socket's O_NONBLOCK changes anything; see FileOperations::setStatusFlags.
+    // Only O_NONBLOCK changes anything; see FileOperations::setStatusFlags.
     auto flags = va_arg(args, int);
     *result = 0;
     return files->setStatusFlags ? files->setStatusFlags(fd, flags) : 0;

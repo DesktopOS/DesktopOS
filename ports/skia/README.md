@@ -25,8 +25,8 @@ decodes BMP alone. The [wallpaper](../../services/windows.md#the-desktop) is the
 and the suite's `useWallpaper` checks them. The one
 GPU dependency is AMD's Vulkan Memory Allocator (VMA), the allocator behind Skia's own
 `VulkanMemoryAllocator`, pinned in `external/vulkanmemoryallocator` at the revision
-Skia's `DEPS` names; its license is in that directory. Effect deserialization is disabled. The [drawing library](../../library/drawing/README.md) integrates existing
-DesktopOS FreeType glyph coverage with Skia.
+Skia's `DEPS` names; its license is in that directory. Effect deserialization is disabled. The [drawing library](../../library/drawing/README.md) builds
+the system's text and CPU surfaces on it.
 
 Skia is compiled with Clang at `-O3`, `SK_RELEASE`, little-endian BGRA channel
 order and baseline SIMD. The x86 target also builds Skia's AVX2 dispatch object;
@@ -50,8 +50,8 @@ On macOS only the allocator source uses the upstream macOS capacity query.
 libbase. It is installed on the system volume and is not needed in the boot
 archive. It exports Skia's annotated API; service protocols carry no Skia types.
 Skia is the selected general drawing dependency for the DesktopOS-owned native
-UI framework. The demo, Terminal and compositor use it. Applications built in this tree
-use the pinned headers and library together; the exported C++ API is not a stable
+UI framework; the framework's applications, the Terminal and the compositor draw with
+it. Applications built in this tree use the pinned headers and library together; the exported C++ API is not a stable
 system graphics ABI or a requirement for a later Chromium port.
 
 ## Text

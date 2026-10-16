@@ -8,7 +8,7 @@
 #   shared <name> [VAR...]  build as an object the import system opens when it is asked for
 #   <name> [VAR...]      add a Setup.stdlib.in module and Makefile.pre.in support objects
 #
-# The bootstrap set is built in because core initialisation imports it before there is an import
+# The bootstrap set is built in because core initialization imports it before there is an import
 # system to open anything with. What is left is shared unless building it in earns something: see
 # the hashes below, which share support code that each object would otherwise carry a copy of.
 
@@ -29,7 +29,7 @@ exclude pwd
 # curses library.
 #
 # Each is an object on the volume beside the interpreter, opened the first time something imports
-# it. Nothing here is reached during initialisation.
+# it. Nothing here is reached during initialization.
 
 shared array
 shared _bisect

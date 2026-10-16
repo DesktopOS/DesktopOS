@@ -1,10 +1,9 @@
 # Historical CPU renderer measurements — 2026-09-09
 
-These measurements describe the comparison delivered in commit `72c7f5a0`.
-Reproduce them from that revision using its `apps/ui-demo/README.md` commands.
-The current tree uses Skia throughout the desktop and has no renderer switch or
-paired comparison executable. The measurements below predate that migration.
-The specialized native renderer takes less CPU time on this opaque-rectangle and
+These measurements describe the comparison delivered in commit `0093285d`.
+Reproduce them from that revision using its `apps/ui-demo/README.md` commands;
+the current tree has no renderer switch or paired comparison executable. The
+specialized native renderer took less CPU time on this opaque-rectangle and
 FreeType workload. Skia is the selected general drawing engine because the native
 UI needs broader drawing capabilities; see the
 [architecture decision](../../library/ui.md#rendering-and-text).
@@ -35,8 +34,7 @@ matrix configurations and the larger-window validation repeat), and one HVF run.
 Each median comes from sixty paired samples. The [recorded data](measurements-2026-09-09.json)
 contains every size/scale, means, medians, p95 values, checksums and exact commands.
 The broad TCG ranges are a reason to avoid treating these as precise hardware ratios.
-Scale is in 120ths, and these runs predate it becoming a setting; select one now with
-`Settings set system.display.scale 1.5`.
+Scale is in 120ths.
 
 | Environment | Scale | Native median (µs) | Skia median (µs) |
 |---|---:|---:|---:|
@@ -60,8 +58,8 @@ meson configure build-aarch64 -Dqemu_hardware_acceleration=false
 
 The host/guest and TCG/HVF gaps are observations, not an attribution to a particular
 instruction, allocator or cache. Profiling is needed to separate those costs.
-The current adapter issues an image draw per cached glyph. Evaluate Skia's own
-cached text path before generalizing these results to its text performance.
+The measured adapter issued an image draw per cached glyph, not Skia's own cached
+text path, so these results say nothing about Skia's text performance.
 
 ## Window presentation and memory
 
@@ -92,7 +90,7 @@ allocates a second full-size scratch image in the adapter.
 
 Stripped ELF file sizes from the test builds, measured with `stat` on 2026-09-09:
 
-| Architecture | libskia.so | Existing libfont.so | ui-demo (both adapters) |
+| Architecture | libskia.so | libfont.so | ui-demo (both adapters) |
 |---|---:|---:|---:|
 | aarch64 | 3,624,856 B | 536,680 B | 38,432 B |
 | x86_64 | 4,437,152 B | 582,224 B | 42,576 B |
@@ -100,7 +98,7 @@ Stripped ELF file sizes from the test builds, measured with `stat` on 2026-09-09
 These sizes exclude separate debug files and compressed system-volume packaging.
 They are file sizes, not resident memory.
 
-## Validation and follow-up
+## Validation
 
 All nineteen host suites passed with
 `meson test -C build-aarch64 --no-rebuild --print-errorlogs` after rebuilding.
@@ -108,16 +106,8 @@ All eight headless TCG combinations passed: aarch64/x86_64, default/`--hardware`
 input devices, and display scales 240/180. The larger synthetic window, which
 exposes the capability scene's curves, additionally passed on both architectures
 at scale 240. The aarch64 HVF run passed the full suite as well. The recorded data
-retains each run's exit status. Both test configurations are restored to scale 240
-with CPU virtualization disabled.
+retains each run's exit status.
 
 Host raster previews were inspected, and host tests verify clipping, padding,
-partial damage and RGB tolerance. Interactive QEMU resizing, pause/resume, close
-and Terminal feel remain manual checks.
-
-Skia performance work should
-profile the image-mask adapter and compare Skia's own text caching with the
-required shaping and font policy. Keep the
-[GPU resource and synchronization direction](../../library/ui.md#rendering-and-text)
-independent of this CPU result. No GPU, input-latency or physical-vblank guarantee
+partial damage and RGB tolerance. No GPU, input-latency or physical-vblank guarantee
 follows from these measurements.

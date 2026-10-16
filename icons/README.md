@@ -11,6 +11,9 @@ system reads the bundles, not the SVGs, so nothing that draws parses XML or load
 | Cursors | [cursors.json](cursors.json) | `/Desktop/Icons/Cursors.icons` | the Compositor's pointer; the names are what `Window.setCursor` accepts ([cursors](../services/windows.md#cursors)) |
 | Window | [window.json](window.json) | `/Desktop/Icons/Window.icons` | the Compositor's window frames |
 
+A bundle can carry a set of its own, `Icons.icons`, which the SDK compiles with the same tool; see
+[bundle icons](../library/sdk.md#bundle-icons).
+
 ## Pipeline
 
 ```mermaid
@@ -42,7 +45,7 @@ keeps the icons it needs and can close the set. The bundle and its protocol carr
 2. Add it to its set's manifest. A new set is a new manifest here and an entry in `icon_sets` in
    [meson.build](meson.build).
 3. Refer to it by the generated constant: `#include <icons/window.h>` declares
-   `desktop::icons::window::kClose`, so a misspelt name does not compile. The build root must be on
+   `desktop::icons::window::kClose`, so a misspelled name does not compile. The build root must be on
    the include path, which `icon_include_flags` supplies.
 
 `tools/mkicons_test.py` compiles every manifest here, and the `icon sets` host test
@@ -108,7 +111,7 @@ icon needs one.
 
 SVG has no stroke that stays on one side of a shape. For an outline outside it, as the cursors'
 white outlines are, stroke the shape at twice the width, then fill it again over the stroke; see
-[arrow.svg](cursors/arrow.svg). Round joins keep the outline's corners from mitring into spikes.
+[arrow.svg](cursors/arrow.svg). Round joins keep the outline's corners from mitering into spikes.
 For an outline inside it, clip the stroke to the same shape.
 
 ## Bundle layout
@@ -127,17 +130,15 @@ Little-endian, every table four-byte aligned. Offsets are from the start of the 
 
 Nothing outside this tree reads the format, so it changes with the compiler and reader together.
 
-## Planned work
+## Proposed work
 
-This is a proposal, in order:
+These are proposals, in order:
 
 1. **Animated cursors.** Frames and an interval in the manifest, and a Compositor timer that advances
-   them, so that `busy` turns. Pictures supplied by clients as pixels, through a shared buffer.
+   them, so that `busy` turns.
 2. **Sizes and themes.** Optional hand-tuned variants for small pixel sizes, selected by the size
-   drawn. A theme could supply a set of the same name that replaces the system's. Applications could
-   ship their own sets.
+   drawn. A theme could supply a set of the same name that replaces the system's.
 
-The Compositor draws the pointer's paths, and its shadow as a blurred silhouette
-(`Icon::silhouette`), on every composite that includes it and keeps no raster of it; nothing yet
-shows that one is needed. Every cursor and its silhouette are built once at startup, so changing
-the cursor builds no paths.
+The Compositor draws the pointer's paths and its shadow on every composite that includes it and
+keeps no raster of it; nothing yet shows that one is needed
+([cursors](../services/windows.md#cursors)).

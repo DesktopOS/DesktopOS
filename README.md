@@ -174,8 +174,15 @@ images and `ninja run` boots them. `tools/run.py --help` lists the other options
 
 ### Real hardware
 
-[kernel/boot.md](kernel/boot.md) covers writing a USB stick, booting a PC over the network, and
-installing to an internal disk with `sysinstall`.
+[tools/deploy.py](tools/deploy.py) writes a build to a USB stick on macOS and refreshes one
+without rewriting it; `tools/deploy.py --help` lists its actions:
+
+```bash
+tools/deploy.py write production --disk /dev/disk4
+```
+
+[kernel/boot.md](kernel/boot.md) covers booting a PC over the network and installing to an
+internal disk with `sysinstall`.
 
 ## Documentation
 
