@@ -50,6 +50,16 @@ constexpr uint8_t kCommandFlushCache = 0xe7;
 constexpr uint8_t kCommandFlushCacheExtended = 0xea;
 constexpr uint8_t kCommandIdentify = 0xec;
 constexpr uint8_t kCommandStandbyImmediate = 0xe0;
+constexpr uint8_t kCommandDataSetManagement = 0x06;
+
+// DATA SET MANAGEMENT's TRIM function, in the features register. The command reads a list of
+// ranges, each eight bytes: a 48-bit first sector and a 16-bit sector count, and a range of no
+// sectors is ignored. One 512-byte block of them is sent, which every device that supports TRIM
+// accepts; IDENTIFY word 105 can allow more, which is not read.
+constexpr uint16_t kDataSetTrim = 1;
+constexpr size_t kTrimListLength = 512;
+constexpr size_t kTrimRanges = kTrimListLength / sizeof(uint64_t);
+constexpr uint64_t kTrimRangeSectors = 0xffff;
 
 // What the machine stopping asks of a disk: its cache flushed, then STANDBY IMMEDIATE, which parks
 // a hard disk's heads so it does not count the power going as an emergency retract. A disk in
@@ -85,6 +95,7 @@ constexpr size_t kIdentifySectorSize = 106;
 constexpr size_t kIdentifySectorWords = 117;
 constexpr size_t kIdentifyModel = 27;
 constexpr size_t kIdentifyModelWords = 20;
+constexpr size_t kIdentifyDataSetManagement = 169;
 
 constexpr uint16_t kConfigurationNotAta = 1 << 15;
 constexpr uint16_t kCapabilityLinear = 1 << 9;
@@ -93,6 +104,7 @@ constexpr uint16_t kSupportsWriteCache = 1 << 5;
 constexpr uint16_t kSupportsLargeAddress = 1 << 10;
 constexpr uint16_t kSupportsFlush = 1 << 12;
 constexpr uint16_t kSupportsFlushExtended = 1 << 13;
+constexpr uint16_t kSupportsTrim = 1 << 0;
 
 // Word 106 is only valid when its top two bits read as one and zero.
 constexpr uint16_t kSectorSizeValidMask = 0xc000;
@@ -154,6 +166,16 @@ struct BoundDevice {
 
   // Whether STANDBY IMMEDIATE is available: every device with the power management feature set.
   bool standbySupported = false;
+
+  // Whether discard sends TRIM, which takes a 48-bit device. The list of ranges goes through a
+  // buffer the controller lent at bind, mapped here, which `trimLock` keeps to one command at a
+  // time: the controller copies it only once the command reaches the port.
+  bool trims = false;
+  uint32_t trimBuffer = 0;
+  base::Pageset trimPages;
+  base::Vmar trimMapping;
+  uint64_t *trimList = nullptr;
+  std::unique_ptr<base::AsyncMutex> trimLock;
 
   // Set once the disk has been prepared for the machine stopping, and cleared by the next command,
   // which wakes it. `stoppingUntil` ends the window in which it is prepared again once idle; zero
@@ -387,6 +409,7 @@ public:
     context.results().setBlockCount(device_.blockCount);
     context.results().setReadOnly(false);
     context.results().setMedium(::Medium::ATA);
+    context.results().setDiscards(device_.trims);
     context.reply();
     co_return;
   }
@@ -439,6 +462,66 @@ public:
       co_return;
     }
 
+    context.reply();
+    co_return;
+  }
+
+  // One TRIM of up to a list's worth of ranges, each as long as a range can be.
+  base::rpc::Handled discard(DiscardContext context) override {
+    auto block = context.params().getBlock();
+    auto count = context.params().getCount();
+
+    if (!device_.trims) {
+      context.fail(SystemCallError::kNoCall);
+      co_return;
+    }
+
+    if (!count) {
+      context.fail(SystemCallError::kInvalid);
+      co_return;
+    }
+
+    while (device_.suspended) {
+      co_await *device_.resumed;
+    }
+
+    if (!device_.online) {
+      context.fail(SystemCallError::kCanceled);
+      co_return;
+    }
+
+    if ((block >= device_.blockCount) || (count > device_.blockCount - block)) {
+      context.fail(SystemCallError::kOutOfBounds);
+      co_return;
+    }
+
+    count = std::min(count, kTrimRanges * kTrimRangeSectors);
+
+    auto held = co_await device_.trimLock->lock();
+    for (size_t range = 0; range < kTrimRanges; ++range) {
+      auto at = range * kTrimRangeSectors;
+      auto length = (at < count) ? std::min(count - at, kTrimRangeSectors) : 0;
+      device_.trimList[range] = length ? ((block + at) | (length << 48)) : 0;
+    }
+
+    auto request = device_.port->commandRequest();
+    request.setCommand(kCommandDataSetManagement);
+    request.setFeatures(kDataSetTrim);
+    request.setCount(kTrimListLength / 512);
+    request.setDevice(kDeviceLinear);
+    request.setBuffer(device_.trimBuffer);
+    request.setLength(kTrimListLength);
+    request.setWriting(true);
+    request.setTimeoutMilliseconds(beginCommand(device_));
+
+    auto response = co_await request.send();
+    endCommand(device_);
+    if (!response.ok()) {
+      context.fail(device_.online ? response.status() : SystemCallError::kCanceled);
+      co_return;
+    }
+
+    context.results().setDiscarded(count);
     context.reply();
     co_return;
   }
@@ -675,19 +758,24 @@ public:
       co_return;
     }
 
+    if (device->trims && !co_await lendTrimList(*device)) {
+      device->trims = false;
+    }
+
     auto pair = base::Channel::create();
     servers_.push_back(std::make_unique<DeviceServer>(executor_, *device));
     device->providerServer = std::make_unique<rpc::DeviceProvider::Server>(
         executor_, std::move(pair.first), *servers_.back());
     device->providerServer->start();
 
-    base::logInfo("Took %s: \"%s\", %llu blocks of %u bytes, %s addressing%s.",
+    base::logInfo("Took %s: \"%s\", %llu blocks of %u bytes, %s addressing%s%s.",
                   device->name.c_str(), device->model.c_str(),
                   static_cast<unsigned long long>(device->blockCount), device->blockSize,
                   device->largeAddress ? "48-bit" : "28-bit",
                   device->flushCommand    ? ""
                   : device->volatileCache ? ", no cache flush"
-                                          : ", nothing to flush");
+                                          : ", nothing to flush",
+                  device->trims ? ", trims" : "");
 
     context.handles.provider = std::move(pair.second);
     devices_.push_back(std::move(device));
@@ -696,6 +784,34 @@ public:
   }
 
 private:
+  // The buffer TRIM's list of ranges goes through, kept for as long as the device is. False if the
+  // controller would not lend one, which leaves the device without discard rather than unbound.
+  base::Async<bool> lendTrimList(BoundDevice &device) {
+    auto allocation = device.port->allocateRequest();
+    allocation.setSize(kTrimListLength);
+    auto allocated = co_await allocation.send();
+    if (!allocated.ok()) {
+      base::logWarning("Could not allocate a TRIM buffer for %s: %ld.", device.name.c_str(),
+                       static_cast<long>(allocated.status()));
+      co_return false;
+    }
+
+    device.trimBuffer = allocated.results().getBuffer();
+    device.trimPages = allocated.handles.pages.take();
+    try {
+      device.trimMapping = base::Vmar::reserve(kCurrentAddressSpace, kPageSize);
+      device.trimList = reinterpret_cast<uint64_t *>(
+          device.trimMapping.map(device.trimPages, kPageSize, MemoryPermissions::kReadWrite,
+                                 MemoryCache::kWriteBack, 0, device.trimMapping.start()));
+    } catch (const std::exception &thrown) {
+      base::logWarning("Could not map %s's TRIM buffer: %s.", device.name.c_str(), thrown.what());
+      co_return false;
+    }
+
+    device.trimLock = std::make_unique<base::AsyncMutex>(executor_);
+    co_return true;
+  }
+
   // Identifies the device and reads everything this driver needs from the response.
   base::Async<bool> identify(BoundDevice &device) {
     // Read through a buffer the controller lends, as a caller's transfers are, and copied out so it
@@ -810,6 +926,8 @@ private:
       co_return false;
     }
 
+    device.trims =
+        device.largeAddress && (word(identify, kIdentifyDataSetManagement) & kSupportsTrim);
     device.volatileCache = (word(identify, kIdentifyCommandsEnabled1) & kSupportsWriteCache) != 0;
     device.standbySupported =
         (word(identify, kIdentifyCommandsSupported1) & kSupportsPowerManagement) != 0;

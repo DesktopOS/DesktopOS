@@ -133,12 +133,32 @@ constexpr uint8_t kGetFeatures = 0x0a;
 constexpr uint8_t kFlush = 0x00;
 constexpr uint8_t kWrite = 0x01;
 constexpr uint8_t kRead = 0x02;
+constexpr uint8_t kDatasetManagement = 0x09;
 
 constexpr uint32_t kIdentifyNamespace = 0x00;
 constexpr uint32_t kIdentifyController = 0x01;
 constexpr uint32_t kIdentifyActiveNamespaces = 0x02;
 constexpr uint32_t kFeatureQueueCount = 0x07;
 constexpr uint32_t kFeatureAutonomousPowerStates = 0x0c;
+
+// The Identify Controller field listing the optional NVM commands (ONCS), and its bit for Dataset
+// Management, which is how a controller is told blocks are no longer in use.
+constexpr size_t kIdentifyOptionalCommands = 520;
+constexpr uint16_t kOptionalDatasetManagement = 1u << 2;
+
+// Dataset Management's Deallocate attribute (dword 11), and one range of the list it reads (figure
+// 375): context attributes, a length in blocks and the first block.
+constexpr uint32_t kDatasetDeallocate = 1u << 2;
+struct DatasetRange {
+  uint32_t attributes;
+  uint32_t blocks;
+  uint64_t first;
+};
+static_assert(sizeof(DatasetRange) == 16);
+
+// The most one discard deallocates, in bytes. A range could name four billion blocks, but a
+// controller may take time in proportion, and the watchdog allows each command five seconds.
+constexpr uint64_t kDiscardMost = uint64_t{1} << 30;
 
 // Identify Controller fields for power states: the number of states less one, whether autonomous
 // transitions are supported, and the first of 32 descriptors (5.17.2.1, figure 276).
@@ -370,6 +390,7 @@ public:
   base::rpc::Handled read(ReadContext context) override;
   base::rpc::Handled write(WriteContext context) override;
   base::rpc::Handled flush(FlushContext context) override;
+  base::rpc::Handled discard(DiscardContext context) override;
 
   base::rpc::Handled allocate(AllocateContext context) override {
     block::answerAllocate(buffers_, context);
@@ -483,10 +504,11 @@ public:
         std::make_unique<rpc::DeviceProvider::Server>(executor_, std::move(pair.first), devices_);
     providerServer_->start();
 
-    base::logInfo("Took %s: NVMe %u.%u %s, namespace %u of %llu blocks of %u bytes%s%s%s.",
+    base::logInfo("Took %s: NVMe %u.%u %s, namespace %u of %llu blocks of %u bytes%s%s%s%s.",
                   name_.c_str(), version_ >> 16, (version_ >> 8) & 0xff, model_.c_str(),
                   namespaceId_, static_cast<unsigned long long>(capacity_), blockSize_,
-                  volatileCache_ ? ", write cache" : "", autonomousPowerStates_ ? ", idle to " : "",
+                  volatileCache_ ? ", write cache" : "", deallocates_ ? ", deallocates" : "",
+                  autonomousPowerStates_ ? ", idle to " : "",
                   autonomousPowerStates_ ? powerStates_.summary.c_str() : "");
 
     context.handles.provider = std::move(pair.second);
@@ -499,6 +521,7 @@ public:
     context.results().setBlockCount(capacity_);
     context.results().setReadOnly(false);
     context.results().setMedium(::Medium::NVME);
+    context.results().setDiscards(deallocates_);
     context.reply();
     co_return;
   }
@@ -538,6 +561,61 @@ public:
     }
 
     releaseSlot(index);
+    context.reply();
+    co_return;
+  }
+
+  // Dataset Management with Deallocate, naming one range in the slot's payload.
+  base::rpc::Handled discard(rpc::Block::Service::DiscardContext context) {
+    auto block = context.params().getBlock();
+    auto count = context.params().getCount();
+
+    if (!deallocates_) {
+      context.fail(SystemCallError::kNoCall);
+      co_return;
+    }
+
+    if (!count) {
+      context.fail(SystemCallError::kInvalid);
+      co_return;
+    }
+
+    if ((block >= capacity_) || (count > capacity_ - block)) {
+      context.fail(SystemCallError::kOutOfBounds);
+      co_return;
+    }
+
+    count = std::min<uint64_t>(count, kDiscardMost / blockSize_);
+
+    auto index = co_await SlotAwaiter(*this);
+    if (index == kNoSlot) {
+      context.fail(SystemCallError::kCanceled);
+      co_return;
+    }
+
+    auto &slot = slots_[index];
+    DatasetRange range{0, static_cast<uint32_t>(count), block};
+    memcpy(slot.payload, &range, sizeof(range));
+
+    // Dword 10 is the number of ranges less one.
+    Command command{};
+    command.dword0 = kDatasetManagement;
+    command.namespaceId = namespaceId_;
+    command.prp1 = slot.payloadAddress;
+    command.dword10 = 0;
+    command.dword11 = kDatasetDeallocate;
+
+    auto status = co_await issueTransfer(index, command);
+    if (status != SystemCallError::kSuccess) {
+      base::logError("%s failed to deallocate %llu blocks at %llu.", name_.c_str(),
+                     static_cast<unsigned long long>(count),
+                     static_cast<unsigned long long>(block));
+      context.fail(status);
+      co_return;
+    }
+
+    releaseSlot(index);
+    context.results().setDiscarded(count);
     context.reply();
     co_return;
   }
@@ -683,6 +761,10 @@ private:
     autonomousPowerStates_ = planPowerStates(identify, powerStates_);
     maximumTransfer_ = identify[77] ? (kPageSize << identify[77]) : 0;
     volatileCache_ = identify[525] & 1;
+
+    uint16_t optional = 0;
+    memcpy(&optional, identify + kIdentifyOptionalCommands, sizeof(optional));
+    deallocates_ = (optional & kOptionalDatasetManagement) != 0;
 
     uint32_t entryLatency = 0;
     memcpy(&entryLatency, identify + 88, sizeof(entryLatency));
@@ -1444,6 +1526,9 @@ private:
   size_t maximumTransfer_ = 0;
   bool volatileCache_ = false;
 
+  // Whether the controller takes Dataset Management, through which discard deallocates blocks.
+  bool deallocates_ = false;
+
   SubmissionQueue adminSubmission_;
   CompletionQueue adminCompletion_;
   Pending adminPending_;
@@ -1494,6 +1579,10 @@ base::rpc::Handled BlockService::write(WriteContext context) {
 
 base::rpc::Handled BlockService::flush(FlushContext context) {
   return controller_.flush(std::move(context));
+}
+
+base::rpc::Handled BlockService::discard(DiscardContext context) {
+  return controller_.discard(std::move(context));
 }
 
 bool SlotAwaiter::await_ready() {

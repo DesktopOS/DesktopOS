@@ -362,10 +362,18 @@ controller copies.
 
 `Block.discard` tells a device that a range of blocks holds nothing the caller will
 read, so a solid-state device can stop preserving it; `Block.info` reports whether a
-device accepts it. See [block.capnp](block.capnp) for the contract. VirtioBlock
-sends one range per request when the device offers `VIRTIO_BLK_F_DISCARD`, up to its
-`max_discard_sectors`. UsbStorage and RamDisk refuse with `kNoCall`. The Volumes
-service checks the range against the partition and forwards it.
+device accepts it. See [block.capnp](block.capnp) for the contract.
+
+| Driver | Discards with | Most per call |
+|---|---|---|
+| VirtioBlock | A discard request with one range, when the device offers `VIRTIO_BLK_F_DISCARD` | The device's `max_discard_sectors` |
+| Nvme | Dataset Management with Deallocate and one range, when Identify Controller's ONCS reports it | 1 GB, so a command finishes well within the watchdog's five seconds |
+| AtaDisk | DATA SET MANAGEMENT's TRIM function with one 512-byte list of 64 ranges, on a 48-bit device whose IDENTIFY word 169 reports it | 64 × 65535 sectors |
+| UsbStorage, RamDisk | Nothing: `kNoCall` | |
+
+AtaDisk sends the non-queued command, as it does everything; the queued form is
+unreliable on many drives. The Volumes service checks the range against the
+partition and forwards it.
 
 QEMU's writable volume drive is given `discard=unmap`, so a discard punches a hole
 in `Data.img` and the range reads back as zeroes. Whether a discard reaches the host
