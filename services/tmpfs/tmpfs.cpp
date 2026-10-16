@@ -243,6 +243,10 @@ public:
   bool resize(Node &file, uint64_t size);
 
   ChannelHandle serveDirectory(std::shared_ptr<Node> directory);
+
+  // The directory a channel leads to, if its far end is one served here: `peer` is the channel's
+  // ChannelInfo.peerId. Null for anything else.
+  std::shared_ptr<Node> servedDirectory(uint64_t peer) const;
   ChannelHandle serveFile(std::shared_ptr<Node> file);
 
   // Destroys the channels whose callers have gone, which is what lets go of a removed file's pages.
@@ -255,6 +259,9 @@ private:
   template <typename Service, typename Server> struct Served {
     std::unique_ptr<Service> service;
     std::unique_ptr<Server> server;
+
+    // The object ID of the end served here, which is what the caller's end reports as its peer.
+    uint64_t channel = 0;
 
     // The caller has gone and no call is still being answered, so destroying this is safe.
     bool over() const { return server->finished() && server->idle(); }
@@ -630,6 +637,26 @@ public:
     std::string name = context.params().getName().cStr();
     std::string to = context.params().getTo().cStr();
 
+    // Where the name goes: this directory, or the one `into` leads to, which must be served here.
+    auto into = directory_;
+    if (context.paramHandles.into.valid()) {
+      uint64_t peer = 0;
+      try {
+        peer = context.paramHandles.into.take().peerId();
+      } catch (const std::exception &) {
+      }
+
+      into = volume_.servedDirectory(peer);
+      if (!into) {
+        context.fail(SystemCallError::kBadFile);
+        co_return;
+      }
+      if (into->removed) {
+        context.fail(SystemCallError::kNotFound);
+        co_return;
+      }
+    }
+
     if (volume_.readOnly()) {
       context.fail(SystemCallError::kAccessDenied);
       co_return;
@@ -656,13 +683,13 @@ public:
     // has it.
     auto moving = *source;
     auto from = moving->name;
-    if (from == to) {
+    if ((into == directory_) && (from == to)) {
       context.reply();
       co_return;
     }
 
-    auto existing = directory_->find(to.c_str());
-    auto replaced = (existing != directory_->entries.end()) && (*existing != moving);
+    auto existing = into->find(to.c_str());
+    auto replaced = (existing != into->entries.end()) && (*existing != moving);
     if (replaced) {
       if (!context.params().getReplace()) {
         context.fail(SystemCallError::kExists);
@@ -678,14 +705,34 @@ public:
         context.fail(SystemCallError::kNotReady);
         co_return;
       }
+    }
 
-      unlink(existing);
+    // A directory cannot go inside itself, which would leave it and everything in it reachable
+    // from nothing.
+    if (moving->directory()) {
+      for (const auto *at = into.get(); at; at = at->parent) {
+        if (at == moving.get()) {
+          context.fail(SystemCallError::kInvalid);
+          co_return;
+        }
+      }
+    }
+
+    if (replaced) {
+      unlink(*into, existing);
+    }
+
+    if (into != directory_) {
+      directory_->entries.erase(source);
+      into->entries.push_back(moving);
+      moving->parent = into.get();
+      into->modified = now();
     }
 
     moving->name = to;
     directory_->modified = now();
     directory_->changes.record(from, ::ChangeKind::REMOVED);
-    directory_->changes.record(to, replaced ? ::ChangeKind::CHANGED : ::ChangeKind::ADDED);
+    into->changes.record(to, replaced ? ::ChangeKind::CHANGED : ::ChangeKind::ADDED);
     context.reply();
     co_return;
   }
@@ -762,10 +809,12 @@ private:
     return SystemCallError::kSuccess;
   }
 
-  void unlink(std::vector<std::shared_ptr<Node>>::iterator found) {
+  void unlink(std::vector<std::shared_ptr<Node>>::iterator found) { unlink(*directory_, found); }
+
+  static void unlink(Node &directory, std::vector<std::shared_ptr<Node>>::iterator found) {
     auto node = *found;
-    directory_->entries.erase(found);
-    directory_->modified = now();
+    directory.entries.erase(found);
+    directory.modified = now();
     node->parent = nullptr;
 
     // A removed directory's watchers are told it is gone.
@@ -778,6 +827,9 @@ private:
   Volume &volume_;
   std::shared_ptr<Node> directory_;
   bool ended_ = false;
+
+public:
+  const std::shared_ptr<Node> &directory() const { return directory_; }
 };
 
 // A file: its pages and length.
@@ -896,6 +948,7 @@ Volume::~Volume() = default;
 ChannelHandle Volume::serveDirectory(std::shared_ptr<Node> directory) {
   auto service = std::make_unique<DirectoryService>(*this, std::move(directory));
   auto pair = base::Channel::create();
+  auto channel = pair.second.id();
 
   auto server =
       std::make_unique<rpc::Directory::Server>(executor_, std::move(pair.second), *service);
@@ -903,8 +956,18 @@ ChannelHandle Volume::serveDirectory(std::shared_ptr<Node> directory) {
                   service.get());
   server->start();
 
-  directoryChannels_.push_back({std::move(service), std::move(server)});
+  directoryChannels_.push_back({std::move(service), std::move(server), channel});
   return pair.first.release();
+}
+
+std::shared_ptr<Node> Volume::servedDirectory(uint64_t peer) const {
+  for (const auto &served : directoryChannels_) {
+    if (peer && (served.channel == peer) && !served.server->finished()) {
+      return served.service->directory();
+    }
+  }
+
+  return nullptr;
 }
 
 ChannelHandle Volume::serveFile(std::shared_ptr<Node> file) {

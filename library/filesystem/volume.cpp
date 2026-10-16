@@ -14,6 +14,7 @@
 #include <base/system/time.h>
 #include <base/timer.h>
 #include <base/trace.h>
+#include <exception>
 #include <filesystem.capnp.h>
 #include <filesystem.rpc.h>
 #include <filesystem/changes.h>
@@ -168,6 +169,12 @@ struct Volume::State {
     uint64_t modified = 0;
     bool readOnly = false;
 
+    // The directory holding this one, zero for the root. Every directory is opened from its parent,
+    // and held ones are never dropped, so the chain of these reaches the root through held
+    // directories. A move keeps it current; it is how a move is kept from putting a directory
+    // inside itself.
+    Inode parent = 0;
+
     // As for File: a removed directory's blocks can be reused by a new directory, and this would
     // then show the wrong contents.
     bool stale = false;
@@ -183,6 +190,9 @@ struct Volume::State {
   template <typename Service, typename Server> struct Served {
     std::unique_ptr<Service> service;
     std::unique_ptr<Server> server;
+
+    // The object ID of the end served here, which is what the caller's end reports as its peer.
+    uint64_t channel = 0;
 
     // The caller has gone and no call is still being answered, so destroying this is safe.
     bool over() const { return server->finished() && server->idle(); }
@@ -207,10 +217,23 @@ struct Volume::State {
   // otherwise be the same one.
   size_t openFile(Inode parent, const Entry &entry);
 
-  // A directory's entries, read on first request.
-  base::Async<Directory *> openDirectory(Inode inode, uint64_t modified = 0, bool readOnly = false);
+  // A directory's entries, read on first request. `parent` is the directory it was opened from.
+  base::Async<Directory *> openDirectory(Inode inode, uint64_t modified = 0, bool readOnly = false,
+                                         Inode parent = 0);
 
   ChannelHandle serveDirectory(Directory &directory);
+
+  // The directory a channel leads to, if its far end is one this volume serves: `peer` is the
+  // channel's ChannelInfo.peerId. Null for anything else, a channel to another volume included.
+  Directory *servedDirectory(uint64_t peer);
+
+  // The held directory with an inode, if any.
+  Directory *heldDirectory(Inode inode);
+
+  // Whether `directory` is `ancestor` or below it, following parents through held directories.
+  // True too if the chain is broken, which would make the answer unknown.
+  bool within(const Directory &directory, Inode ancestor);
+
   ChannelHandle serveFile(size_t index);
 
   // Where the format finds a file: its directory and name, or its inode alone once it is an orphan.
@@ -224,6 +247,15 @@ struct Volume::State {
   // nothing uses it, which for a file nothing has open is at once; anything else is removed
   // outright. False if the format refused.
   base::Async<bool> unlink(Directory &directory, const Entry &entry);
+
+  // What follows a regular file's name being removed with its storage kept (Format::orphan, or a
+  // rename that replaced it): the cached copy, if one is open, goes on as an orphan, and otherwise
+  // the storage is freed at once. `cached` is findFile's answer for the name once the format has
+  // removed it, and `held` the cached copy's write lock, if the caller took it. Everything up to
+  // freeing the storage is done before this first suspends. Always true; a failure to free the
+  // storage is logged, since the name is gone either way.
+  base::Async<bool> orphaned(std::optional<size_t> cached, const std::string &name, Inode orphan,
+                             std::optional<base::AsyncMutex::Guard> held);
 
   // Whether nothing can reach a file's pages any more: no File channel to it has a caller, since
   // one could map them, and the kernel reports no handle or mapping holds them (kSignalUnused). A
@@ -318,6 +350,11 @@ struct Volume::State {
 
   // Set once the flush timer is running, so mounting twice does not start two.
   bool flushing = false;
+
+  // Held by a rename that moves a name into another directory, from checking that a directory is
+  // not being moved inside itself until the move is made, so two moves cannot together make a
+  // loop.
+  base::AsyncMutex moving{executor};
 };
 
 // A directory, and everything a caller holding it can reach.
@@ -485,14 +522,49 @@ public:
     std::string name = context.params().getName().cStr();
     std::string to = context.params().getTo().cStr();
 
-    if (volume_.readOnly || directory_.readOnly) {
+    // Where the name goes: this directory, or the one `into` leads to, which must be one this
+    // volume serves. Directories are never dropped, so the pointer outlives any suspension.
+    auto *into = &directory_;
+    if (context.paramHandles.into.valid()) {
+      uint64_t peer = 0;
+      try {
+        peer = context.paramHandles.into.take().peerId();
+      } catch (const std::exception &) {
+      }
+
+      into = volume_.servedDirectory(peer);
+      if (!into) {
+        context.fail(SystemCallError::kBadFile);
+        co_return;
+      }
+      if (into->stale) {
+        context.fail(SystemCallError::kNotFound);
+        co_return;
+      }
+    }
+    auto moving = into != &directory_;
+
+    if (volume_.readOnly || directory_.readOnly || into->readOnly) {
       context.fail(SystemCallError::kAccessDenied);
+      co_return;
+    }
+
+    if (moving && !volume_.format->moves()) {
+      context.fail(SystemCallError::kNoCall);
       co_return;
     }
 
     if (!text::valid(to)) {
       context.fail(SystemCallError::kIllegalSequence);
       co_return;
+    }
+
+    // Taken before anything is looked up, so what is checked below still holds when the format
+    // moves the name. Only a move changes which directory holds which, so a rename within one
+    // directory need not wait.
+    std::optional<base::AsyncMutex::Guard> movingGuard;
+    if (moving) {
+      movingGuard.emplace(co_await volume_.moving.lock());
     }
 
     const auto *source = findEntry(directory_.entries, name.c_str(), false);
@@ -504,60 +576,105 @@ public:
       co_return;
     }
 
-    const auto *existing = findEntry(directory_.entries, to.c_str(), false);
+    const auto *existing = findEntry(into->entries, to.c_str(), false);
     if (!existing) {
-      existing = findEntry(directory_.entries, to.c_str(), true);
+      existing = findEntry(into->entries, to.c_str(), true);
     }
 
     // A destination differing from the source only in case is the source itself, and replacing it
     // would remove it.
-    if (existing && (!context.params().getReplace() || filesystem::sameName(name, to))) {
+    if (existing &&
+        (!context.params().getReplace() || (!moving && filesystem::sameName(name, to)))) {
       context.fail(SystemCallError::kExists);
+      co_return;
+    }
+
+    if (existing && (existing->directory() != source->directory())) {
+      context.fail(SystemCallError::kInvalid);
+      co_return;
+    }
+
+    // A directory cannot go inside itself, which would leave it and everything in it reachable
+    // from nothing.
+    if (moving && source->directory() && volume_.within(*into, source->inode)) {
+      context.fail(SystemCallError::kInvalid);
       co_return;
     }
 
     // Copied before anything suspends, since a refresh can replace the entries these point into.
     auto from = source->name;
+    auto isDirectory = source->directory();
     auto replaced = existing != nullptr;
-    auto displaced = replaced ? existing->name : std::string();
-    if (replaced) {
-      if (existing->directory() != source->directory()) {
-        context.fail(SystemCallError::kInvalid);
-        co_return;
-      }
+    auto displaced = replaced ? *existing : Entry();
 
-      // Copied, since unlink suspends and a refresh can replace what this points into.
-      auto entry = *existing;
-      if (!co_await volume_.unlink(directory_, entry)) {
+    // A format that cannot replace in the same step has the destination removed first.
+    auto replacing = replaced && volume_.format->replaces();
+    if (replaced && !replacing) {
+      if (!co_await volume_.unlink(*into, displaced)) {
         context.fail(SystemCallError::kNotReady);
         co_return;
       }
     }
 
+    // As unlink() does for a file it orphans, a cached copy's grants and length changes wait while
+    // its name goes.
+    std::optional<base::AsyncMutex::Guard> displacedGuard;
+    if (replacing && (displaced.kind == Kind::kFile)) {
+      if (auto cached = volume_.findFile(into->inode, displaced.name)) {
+        displacedGuard.emplace(co_await volume_.files[*cached]->writeLock.lock());
+      }
+    }
+
     Entry renamed;
-    if (!co_await volume_.format->rename(*volume_.reader, directory_.inode, name, to, renamed)) {
-      if (replaced) {
-        (void)co_await volume_.refresh(directory_);
-        directory_.changes.record(displaced, ::ChangeKind::REMOVED);
+    Inode orphan = 0;
+    if (!co_await volume_.format->rename(*volume_.reader, directory_.inode, name, into->inode, to,
+                                         replacing, renamed, orphan)) {
+      if (replaced && !replacing) {
+        (void)co_await volume_.refresh(*into);
+        into->changes.record(displaced.name, ::ChangeKind::REMOVED);
       }
 
-      context.fail(SystemCallError::kBadFormat);
+      context.fail((replacing && displaced.directory()) ? SystemCallError::kNotReady
+                                                        : SystemCallError::kBadFormat);
       co_return;
     }
 
     volume_.startFlushing();
 
-    // A file's own state includes its name, since that is how its record is found. A file open
-    // across a rename keeps its pages and follows the new name.
+    // Found before the renamed file takes the destination's place, which may be spelled the same.
+    std::optional<size_t> displacedCached;
+    if (replacing && (displaced.kind == Kind::kFile)) {
+      displacedCached = volume_.findFile(into->inode, displaced.name);
+    }
+
+    // A file's own state includes its directory and name, since that is how its record is found. A
+    // file open across a rename keeps its pages and follows the new name.
     for (auto &file : volume_.files) {
       if (!file->stale && (file->parent == directory_.inode) && (file->name == from)) {
+        file->parent = into->inode;
         file->name = to;
       }
     }
 
+    if (moving && isDirectory) {
+      if (auto *held = volume_.heldDirectory(renamed.inode)) {
+        held->parent = into->inode;
+      }
+    }
+
+    if (replacing && (displaced.kind == Kind::kFile)) {
+      (void)co_await volume_.orphaned(displacedCached, displaced.name, orphan,
+                                      std::move(displacedGuard));
+    } else if (replacing && displaced.directory()) {
+      volume_.forget(displaced.inode);
+    }
+
     auto refreshed = co_await volume_.refresh(directory_);
+    if (moving) {
+      refreshed = co_await volume_.refresh(*into) && refreshed;
+    }
     directory_.changes.record(from, ::ChangeKind::REMOVED);
-    directory_.changes.record(to, replaced ? ::ChangeKind::CHANGED : ::ChangeKind::ADDED);
+    into->changes.record(to, replaced ? ::ChangeKind::CHANGED : ::ChangeKind::ADDED);
     if (!refreshed) {
       context.fail(SystemCallError::kUnexpected);
       co_return;
@@ -736,7 +853,8 @@ public:
       co_return;
     }
 
-    auto *opened = co_await volume_.openDirectory(entry->inode, entry->modified, entry->readOnly);
+    auto *opened = co_await volume_.openDirectory(entry->inode, entry->modified, entry->readOnly,
+                                                  directory_.inode);
     if (!opened) {
       context.fail(SystemCallError::kBadFormat);
       co_return;
@@ -818,6 +936,9 @@ private:
   Volume::State &volume_;
   Volume::State::Directory &directory_;
   bool ended_ = false;
+
+public:
+  Volume::State::Directory &directory() { return directory_; }
 };
 
 // A file: its pages and length.
@@ -1120,10 +1241,16 @@ base::Async<bool> Volume::State::unlink(Directory &directory, const Entry &entry
 
   // Looked for again: a caller may have opened the name while the format worked, and then has the
   // file as surely as one that opened it before.
-  auto cached = findFile(directory.inode, entry.name);
+  co_return co_await orphaned(findFile(directory.inode, entry.name), entry.name, orphan,
+                              std::move(held));
+}
+
+base::Async<bool> Volume::State::orphaned(std::optional<size_t> cached, const std::string &name,
+                                          Inode orphan,
+                                          std::optional<base::AsyncMutex::Guard> held) {
   if (!cached) {
     if (!co_await format->release(*reader, orphan)) {
-      desktop::base::logError("Freeing the removed file %s failed.", entry.name.c_str());
+      desktop::base::logError("Freeing the removed file %s failed.", name.c_str());
     }
     co_return true;
   }
@@ -1266,7 +1393,7 @@ base::Async<bool> Volume::State::refresh(Directory &directory) {
 // Metadata defaults because the root is opened without an entry to take it from; see Directory.info
 // in services/filesystem.capnp.
 base::Async<Volume::State::Directory *> Volume::State::openDirectory(Inode inode, uint64_t modified,
-                                                                     bool readOnly) {
+                                                                     bool readOnly, Inode parent) {
   for (auto &directory : directories) {
     if (!directory->stale && (directory->inode == inode)) {
       co_return directory.get();
@@ -1277,6 +1404,7 @@ base::Async<Volume::State::Directory *> Volume::State::openDirectory(Inode inode
   directory->inode = inode;
   directory->modified = modified;
   directory->readOnly = readOnly;
+  directory->parent = parent;
   if (!co_await format->list(*reader, inode, directory->entries)) {
     co_return nullptr;
   }
@@ -1299,6 +1427,7 @@ ChannelHandle Volume::State::serveDirectory(Directory &directory) {
 
   auto service = std::make_unique<DirectoryService>(*this, directory);
   auto pair = base::Channel::create();
+  auto channel = pair.second.id();
 
   auto server =
       std::make_unique<rpc::Directory::Server>(executor, std::move(pair.second), *service);
@@ -1306,8 +1435,49 @@ ChannelHandle Volume::State::serveDirectory(Directory &directory) {
                   service.get());
   server->start();
 
-  directoryChannels.push_back({std::move(service), std::move(server)});
+  directoryChannels.push_back({std::move(service), std::move(server), channel});
   return pair.first.release();
+}
+
+Volume::State::Directory *Volume::State::servedDirectory(uint64_t peer) {
+  for (auto &served : directoryChannels) {
+    if (peer && (served.channel == peer) && !served.server->finished()) {
+      return &served.service->directory();
+    }
+  }
+
+  return nullptr;
+}
+
+Volume::State::Directory *Volume::State::heldDirectory(Inode inode) {
+  for (auto &held : directories) {
+    if (!held->stale && (held->inode == inode)) {
+      return held.get();
+    }
+  }
+
+  return nullptr;
+}
+
+bool Volume::State::within(const Directory &directory, Inode ancestor) {
+  // Bounded by the number held, so a loop in the parents, which should not exist, ends the walk.
+  const auto *at = &directory;
+  for (size_t steps = 0; steps <= directories.size(); ++steps) {
+    if (at->inode == ancestor) {
+      return true;
+    }
+    if (at->inode == format->root()) {
+      return false;
+    }
+
+    at = heldDirectory(at->parent);
+    if (!at) {
+      break;
+    }
+  }
+
+  desktop::base::logError("A held directory's parents do not lead to the root.");
+  return true;
 }
 
 ChannelHandle Volume::State::serveFile(size_t index) {
@@ -1320,7 +1490,7 @@ ChannelHandle Volume::State::serveFile(size_t index) {
   server->onEnded([](void *state) { static_cast<FileService *>(state)->end(); }, service.get());
   server->start();
 
-  fileChannels.push_back({std::move(service), std::move(server)});
+  fileChannels.push_back({std::move(service), std::move(server), 0});
   return pair.first.release();
 }
 

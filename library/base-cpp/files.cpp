@@ -923,13 +923,13 @@ struct ParentClient {
   rpc::Directory::Client *held;
 };
 
-// Creating, removing and renaming a name, which are calls on the containing directory rather than
-// on a path. openParent finds that directory. Returns an errno.
-enum class NameChange { kCreate, kRemove, kRename };
+// Creating and removing a name, which are calls on the containing directory rather than on a path.
+// openParent finds that directory. Returns an errno. Files::rename makes its own call, since it
+// involves two directories.
+enum class NameChange { kCreate, kRemove };
 
 int changeName(rpc::Directory::Client &root, uint64_t rootDevice, const std::string &path,
-               NameChange operation, bool directory, const std::string &second,
-               bool followLast = false) {
+               NameChange operation, bool directory, bool followLast = false) {
   auto parent = vfs::openParent(root, path, rootDevice, followLast);
   if (!parent.ok()) {
     return (parent.status == SystemCallError::kInvalid)        ? EINVAL
@@ -948,15 +948,9 @@ int changeName(rpc::Directory::Client &root, uint64_t rootDevice, const std::str
     // A file created this way is reopened later, so the handle returned here closes with the
     // response.
     answer = request.send().wait().status();
-  } else if (operation == NameChange::kRemove) {
+  } else {
     auto request = in.held->removeRequest();
     request.setName(parent.name.c_str());
-    answer = request.send().wait().status();
-  } else {
-    auto request = in.held->renameRequest();
-    request.setName(parent.name.c_str());
-    request.setTo(second.c_str());
-    request.setReplace(true);
     answer = request.send().wait().status();
   }
 
@@ -972,7 +966,7 @@ int changeName(rpc::Directory::Client &root, uint64_t rootDevice, const std::str
   case SystemCallError::kNotReady:
     return ENOTEMPTY;
   case SystemCallError::kInvalid:
-    return EXDEV;
+    return EINVAL;
   case SystemCallError::kIllegalSequence:
     return EILSEQ;
   case SystemCallError::kNoCall:
@@ -2199,7 +2193,7 @@ int Files::create(const std::string &resolved, bool directory, bool followLast) 
     return ENOSYS;
   }
 
-  return changeName(*root_, rootDevice_, resolved, NameChange::kCreate, directory, "", followLast);
+  return changeName(*root_, rootDevice_, resolved, NameChange::kCreate, directory, followLast);
 }
 
 int Files::remove(int directory, const char *path, bool isDirectory) {
@@ -2237,7 +2231,7 @@ int Files::remove(int directory, const char *path, bool isDirectory) {
     return ENOTDIR;
   }
 
-  return changeName(*root_, rootDevice_, resolved, NameChange::kRemove, isDirectory, "");
+  return changeName(*root_, rootDevice_, resolved, NameChange::kRemove, isDirectory);
 }
 
 int Files::makeDirectory(int directory, const char *path) {
@@ -2276,52 +2270,94 @@ int Files::rename(int fromDirectory, const char *from, int toDirectory, const ch
     return ENOSYS;
   }
 
-  // Within one directory only. Moves across directories return EXDEV, which callers already handle
-  // (it is what moves between file systems return) by copying and removing. The two names may reach
-  // the directory by different paths, as /Home/x and the volume's own path to it do, so parents
-  // named differently are compared with their links resolved.
-  auto sourceSlash = source.rfind('/');
-  auto destinationSlash = destination.rfind('/');
-  if ((sourceSlash == std::string::npos) || (destinationSlash == std::string::npos)) {
-    return EXDEV;
-  }
-  auto sourceParent = sourceSlash ? source.substr(0, sourceSlash) : std::string("/");
-  auto destinationParent =
-      destinationSlash ? destination.substr(0, destinationSlash) : std::string("/");
-  if (sourceParent != destinationParent) {
-    char sourceResolved[PATH_MAX];
-    char destinationResolved[PATH_MAX];
-    if (!::realpath(sourceParent.c_str(), sourceResolved) ||
-        !::realpath(destinationParent.c_str(), destinationResolved) ||
-        strcmp(sourceResolved, destinationResolved)) {
-      return EXDEV;
-    }
-  }
-
   if (source == destination) {
     return 0;
   }
 
-  auto name = destination.substr(destinationSlash + 1);
+  auto slash = destination.rfind('/');
+  auto name = (slash == std::string::npos) ? destination : destination.substr(slash + 1);
   if (name.empty()) {
     return EINVAL;
   }
 
-  auto error = changeName(*root_, rootDevice_, source, NameChange::kRename, false, name);
+  auto parentError = [](SystemCallError status) {
+    return (status == SystemCallError::kInvalid)        ? EINVAL
+           : (status == SystemCallError::kTooManyLinks) ? ELOOP
+                                                        : ENOENT;
+  };
 
-  // The directory service replaces a destination of the same kind atomically, as POSIX rename()
-  // does, so nothing sees it missing in between. Editors and the settings library rely on this:
-  // write FILE.tmp completely, then rename it over FILE. kInvalid (reported by changeName as EXDEV)
-  // means the destination is the other kind.
-  if (error == EXDEV) {
-    FileDescription sourceDescription;
+  auto sourceParent = vfs::openParent(*root_, source, rootDevice_);
+  if (!sourceParent.ok()) {
+    return parentError(sourceParent.status);
+  }
+  auto destinationParent = vfs::openParent(*root_, destination, rootDevice_);
+  if (!destinationParent.ok()) {
+    return parentError(destinationParent.status);
+  }
+
+  // Names on different mounts cannot be moved between. Callers handle EXDEV by copying and
+  // removing, as mv does.
+  if (sourceParent.device != destinationParent.device) {
+    return EXDEV;
+  }
+
+  // The destination's directory goes with the request, whether or not it is the source's: two
+  // paths can reach one directory, as /Home/x and the volume's own path to it do, and the service
+  // is what knows. A one-component path's directory is the root, which openParent leaves to us.
+  ParentClient in(*root_, std::move(sourceParent.directory));
+  auto request = in.held->renameRequest();
+  request.setName(sourceParent.name.c_str());
+  request.setTo(name.c_str());
+  request.setReplace(true);
+  try {
+    request.handles.into = destinationParent.directory.valid()
+                               ? std::move(destinationParent.directory)
+                               : base::ChannelRef(rootTransport_->channel()).duplicate();
+  } catch (const std::exception &) {
+    return ENOMEM;
+  }
+
+  // The service replaces a destination of the same kind atomically, as POSIX rename() does, so
+  // nothing sees it missing in between. Editors and the settings library rely on this: write
+  // FILE.tmp completely, then rename it over FILE.
+  switch (request.send().wait().status()) {
+  case SystemCallError::kSuccess:
+    return 0;
+  case SystemCallError::kExists:
+    return EEXIST;
+  case SystemCallError::kAccessDenied:
+    return EROFS;
+  case SystemCallError::kNotFound:
+    return ENOENT;
+  case SystemCallError::kNotReady:
+    return ENOTEMPTY;
+  case SystemCallError::kIllegalSequence:
+    return EILSEQ;
+
+  // The destination's directory is not one the source's service can move into, or that service
+  // cannot move between directories at all.
+  case SystemCallError::kBadFile:
+  case SystemCallError::kNoCall:
+    return EXDEV;
+
+  // The destination is of the other kind, or a directory is being moved into itself.
+  case SystemCallError::kInvalid: {
+    FileDescription described;
     auto sourceDirectory = false;
-    if (auto found = locate(source.c_str(), sourceDescription, sourceDirectory, false)) {
+    if (auto found = locate(source.c_str(), described, sourceDirectory, false)) {
       return found;
     }
-    return sourceDirectory ? ENOTDIR : EISDIR;
+    if (!sourceDirectory) {
+      return EISDIR;
+    }
+
+    auto destinationDirectory = false;
+    auto missing = locate(destination.c_str(), described, destinationDirectory, false);
+    return (!missing && !destinationDirectory) ? ENOTDIR : EINVAL;
   }
-  return error;
+  default:
+    return EIO;
+  }
 }
 
 int Files::makeLink(const char *target, int directory, const char *path) {

@@ -185,6 +185,11 @@ bool writeRecords(uint8_t *into, size_t size, const Name &name, uint32_t cluster
 // Updates an existing record's file information, leaving the name unchanged.
 void updateRecord(uint8_t *record, uint32_t cluster, uint64_t length, uint64_t modified);
 
+// Points a record at another first cluster, changing nothing else, as moving a directory does to
+// its
+// ".." record.
+void setRecordCluster(uint8_t *record, uint32_t cluster);
+
 // Marks a run of records as deleted. The bytes stay; a deleted record is marked by its first byte,
 // which leaves the slots for reuse.
 void deleteRecords(uint8_t *records, size_t size, unsigned count);

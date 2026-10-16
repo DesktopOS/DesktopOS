@@ -496,11 +496,30 @@ public:
     co_return true;
   }
 
-  // Renames an entry within a directory. The target is unchanged (same blocks, length and time);
-  // only the entry is rewritten.
+  // Whether rename() can move a name into another directory. A format that cannot is asked only to
+  // rename within one, and the library answers a move with kNoCall.
+  virtual bool moves() const { return false; }
+
+  // Whether rename() can replace an existing destination itself, in the same step as the rename. A
+  // format that cannot is asked to rename only after the library has removed the destination,
+  // which leaves a moment at which the volume has neither.
+  virtual bool replaces() const { return false; }
+
+  // Gives the entry `name` in `directory` the name `to` in `into`, which is `directory` for a
+  // rename within one. The target is unchanged (same blocks, length and time); only the records
+  // naming it are rewritten. A moved directory is the library's to check: it never asks for one to
+  // be moved into itself or below.
+  //
+  // Without `replace`, false if `to` exists. `replace` is passed only to a format whose replaces()
+  // is true, which then replaces an existing `to` in the same step: a regular file is orphaned, as
+  // orphan() leaves one, and `displaced` receives its inode from then on; an empty directory or a
+  // link is removed. The library has checked that the two are of one kind; a non-empty directory
+  // is refused.
   virtual base::Async<bool> rename(Reader &reader, Inode directory, const std::string &name,
-                                   const std::string &to, Entry &into) {
-    (void)reader, (void)directory, (void)name, (void)to, (void)into;
+                                   Inode into, const std::string &to, bool replace, Entry &renamed,
+                                   Inode &displaced) {
+    (void)reader, (void)directory, (void)name, (void)into, (void)to, (void)replace, (void)renamed,
+        (void)displaced;
     co_return false;
   }
 };

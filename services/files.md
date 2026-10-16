@@ -128,6 +128,46 @@ counts a link as an existing name, and `O_CREAT` alone through a link to a missi
 file creates that file. `rmdir` of a link fails with `ENOTDIR` whatever it leads to.
 Hard links are not supported: `link()` returns `ENOSYS`.
 
+## Renaming and moving
+
+`Directory.rename` gives a name in the directory it is sent to another name, in that
+directory or in the one its `into` channel leads to. The caller holds both
+directories, so a move stays capability-relative: nothing names a path, and the
+service recognizes `into` as a channel it serves by its peer's object ID
+(`ChannelInfo.peerId`). A channel it does not serve, including one to another mount,
+is `kBadFile`. libc's `rename()` walks to both parents, answers `EXDEV` itself when
+the walks ended on different mounts, and otherwise sends the destination's parent
+along whether or not it is the source's, since two paths can reach one directory.
+
+With `replace`, which `rename()` always sets, an existing destination of the same
+kind is replaced in the same request, so no other request and no watcher sees it
+missing; a non-empty directory is refused. A directory is never moved into itself
+or below: [library/filesystem](../library/filesystem/volume.cpp) records the
+directory each held directory was opened from, and every directory is opened from
+its parent, so it follows those up from the destination. Moves of names into
+another directory take a per-volume lock from that check until the format has moved
+the name, so two moves cannot together make a loop. A file open across a rename
+keeps its pages and follows its new name.
+
+What a volume stopped part way through holds depends on the format:
+
+| File system | Between directories | Replacing an existing name |
+|---|---|---|
+| desktopfs | One step: a checkpoint has the name in one directory or the other; see [storage](storage.md#transactions-and-free-space) | The same step |
+| FAT | The new records are written before the old are deleted, and a moved directory's `..` record last; see [FAT](storage.md#fat) | The destination is removed first, so a crash before the new records are written loses it |
+| TmpFs | In memory | In memory |
+| DevFs | Refused with `kAccessDenied` (`EROFS`) | Refused |
+| Namespace, boot archive | No `rename`: `kNoCall`, which `rename()` reports as `EXDEV` | None |
+
+`rename()` reports `kBadFile` and `kNoCall` (a file system that cannot move between
+directories) as `EXDEV`, which `mv` answers by copying and removing. `kInvalid` is
+either the destination being of the other kind, `EISDIR` or `ENOTDIR`, or a
+directory moved into itself, `EINVAL`; the C library looks at both names to tell
+which. `kNotReady` is `ENOTEMPTY`. The suite's `movesBetweenDirectories`
+([moves.cpp](../apps/testsuite/moves.cpp)) checks these on the data volume, in
+`/tmp` and on the boot disk's FAT volume, and `watchesDirectories` checks what each
+directory's watchers are told.
+
 ## Watching directories
 
 `Directory.watch(seen)` answers with the changes to one directory's names after the
@@ -145,7 +185,7 @@ looks at the name again to learn what it holds now. In
 |---|---|
 | `Directory.create` | `added` |
 | `Directory.remove` | `removed` |
-| `Directory.rename` | `removed` for the old name, then `added` for the new one, or `changed` when it replaced an existing name |
+| `Directory.rename` | `removed` for the old name, then `added` for the new one, or `changed` when it replaced an existing name; a [move](#renaming-and-moving) reports the first to the directory it left and the second to the one it entered |
 | `Directory.setModified`, `File.setSize` | `changed` |
 | Writeback that collected dirty pages | `changed` |
 
@@ -170,12 +210,6 @@ parked watch is resumed without an answer when its caller's channel closes, so a
 exited watcher leaves nothing waiting. The namespace's own directories report mount
 points and the `/Home` link appearing and going. ArchiveFs answers `kNoCall`,
 because the boot archive never changes.
-
-`Directory.rename` with `replace` removes an existing destination of the same kind
-and renames onto it in one request, which is what libc's `rename()` sends. No other
-request to the service and no watcher sees the destination missing. It is two
-format operations, though: the writeback timer can commit between them, so after a
-crash at that point the destination can be missing on disk.
 
 ### Following a path
 
@@ -759,7 +793,7 @@ USB removal withdraws mounts, cancels I/O and detaches their pager-backed mappin
 Existing operations fail with `kCanceled`; dirty state is discarded because the
 medium is gone. See [storage.md](storage.md) for essential-volume behavior.
 
-Cross-directory rename, hard links and atime remain unsupported. Removing a directory something has open is not deferred as a
+Hard links and atime remain unsupported. Removing a directory something has open is not deferred as a
 file's removal is: its cached copy goes stale, and a watch on it fails with
 `kNotFound`. Sparse holes are supported by desktopfs.
 

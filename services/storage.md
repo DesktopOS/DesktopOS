@@ -100,6 +100,17 @@ publishes its slot cleared and its blocks free, and leaves it for the commit tha
 publishes the name. Removal clears the object in the same step that follows the
 directory's change, with nothing awaited between them.
 
+**A rename moves a name in one step.** `rename` reads the records of the directory
+it takes the name from and, for a move, of the one it gives it to, and writes each
+one's new packing into new blocks before installing either. It then installs both,
+and orphans or frees whatever a replaced name held, with nothing awaited between
+them, so a checkpoint has the name in exactly one directory, and has either the
+replaced object under that name or the renamed one. Each directory is still
+rewritten whole, as for any other change. See `DesktopFormat::rename` in
+[desktopformat.cpp](desktopfs/desktopformat.cpp), and
+[Renaming and moving](files.md#renaming-and-moving) for what the library checks
+first.
+
 First-write handling takes a replacement block for each page and leaves it
 *unwritten*: nothing is stored in it until writeback writes the page. An allocation
 grant does not guarantee that a page will later be collected dirty, so until then
@@ -382,6 +393,9 @@ order. In the order they are sent, a crash leaves:
 | Shrinking, while freeing what is past the new end | Clusters marked used that no file reaches |
 | Before the hints are written | A stale free count and search start, which are advisory; this service counts from the table |
 | While a removed file is still open (an orphan) | Its clusters marked used that no file reaches |
+| Renaming or moving, after the new records and before the old are deleted | Two names for one file or directory, which a checker reports as cross-linked |
+| Moving a directory, before its `..` record names its new parent | A directory whose `..` leads to the one it left; a checker repairs it |
+| Renaming over an existing name, after the library removed it and before the new records | The replaced name gone and the renamed file still under its old name: FAT cannot replace in one step, so the library removes the destination first |
 
 Removing a file, and truncating one to nothing, rewrites its record before freeing
 its chain, so in the order sent no record names free clusters.
@@ -409,8 +423,8 @@ Writes of 4 KB, which toybox's `cp` makes, are bound by each write's
 Desktopfs stores file type, executable/read-only flags and timestamps, but no Unix
 ownership or permission bits. Symlink targets are object contents, one block, made
 by `Directory.createLink` or by the host writer, which creates the links used for
-Toybox command names; see [files.md](files.md#symbolic-links). Cross-directory
-rename, hard links, quotas, extended attributes and atime are unsupported.
+Toybox command names; see [files.md](files.md#symbolic-links). Hard links, quotas,
+extended attributes and atime are unsupported.
 
 | Image | Partition | Use |
 |---|---|---|

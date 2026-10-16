@@ -853,16 +853,27 @@ base::Async<bool> DesktopFormat::setRecords(Reader &reader, Inode directory,
     co_return false;
   }
 
+  std::vector<std::vector<uint8_t>> blocks;
+  if (!packRecords(from, blocks)) {
+    co_return false;
+  }
+
+  co_return co_await setContents(reader, *object, blocks, blocks.size() * desktopfs::kBlockSize,
+                                 freeing);
+}
+
+bool DesktopFormat::packRecords(const std::vector<desktopfs::Record> &from,
+                                std::vector<std::vector<uint8_t>> &blocks) {
   // Packed afresh rather than edited in place. A directory is a few blocks and copy-on-write would
   // rewrite it anyway, so a free-record list would add bookkeeping for no benefit.
-  std::vector<std::vector<uint8_t>> blocks;
+  blocks.clear();
   blocks.emplace_back(desktopfs::kBlockSize, 0);
   size_t at = 0;
 
   for (const auto &record : from) {
     auto length = (desktopfs::kDirectoryRecordSize + record.name.size() + 7) & ~size_t{7};
     if (length > desktopfs::kBlockSize) {
-      co_return false;
+      return false;
     }
 
     if (at + length > desktopfs::kBlockSize) {
@@ -885,21 +896,36 @@ base::Async<bool> DesktopFormat::setRecords(Reader &reader, Inode directory,
     at += length;
   }
 
-  co_return co_await setContents(reader, *object, blocks, blocks.size() * desktopfs::kBlockSize,
-                                 freeing);
+  return true;
 }
 
 base::Async<bool> DesktopFormat::setContents(Reader &reader, Object &object,
                                              const std::vector<std::vector<uint8_t>> &blocks,
                                              uint64_t size, bool freeing) {
-  // New blocks for all of it, and the old ones freed: nothing is written twice.
+  // Installed only once the whole packing is written, so a failure leaves the object describing its
+  // existing blocks rather than part of a new set.
   std::vector<desktopfs::Pointer> written;
+  if (!co_await writeContents(reader, object, blocks, freeing, written)) {
+    co_return false;
+  }
+
+  installContents(object, std::move(written), size);
+  co_return true;
+}
+
+base::Async<bool> DesktopFormat::writeContents(Reader &reader, const Object &object,
+                                               const std::vector<std::vector<uint8_t>> &blocks,
+                                               bool freeing,
+                                               std::vector<desktopfs::Pointer> &written) {
+  // New blocks for all of it, and the old ones freed when installed: nothing is written twice.
+  written.clear();
   written.reserve(blocks.size());
 
   auto abandon = [&]() {
     for (const auto &pointer : written) {
       untake(pointer.block);
     }
+    written.clear();
   };
 
   for (const auto &block : blocks) {
@@ -919,8 +945,11 @@ base::Async<bool> DesktopFormat::setContents(Reader &reader, Object &object,
     written.push_back(pointer);
   }
 
-  // Installed only once the whole packing is written, so a failure above leaves the object
-  // describing its existing blocks rather than part of a new set.
+  co_return true;
+}
+
+void DesktopFormat::installContents(Object &object, std::vector<desktopfs::Pointer> written,
+                                    uint64_t size) {
   release(object.blocks);
   object.blocks = std::move(written);
 
@@ -928,7 +957,6 @@ base::Async<bool> DesktopFormat::setContents(Reader &reader, Object &object,
   object.loaded = true;
   object.dirty = true;
   dirty_ = true;
-  co_return true;
 }
 
 base::Async<bool> DesktopFormat::describe(Reader &reader, Inode object, const std::string &name,
@@ -1707,30 +1735,138 @@ base::Async<bool> DesktopFormat::forgetObject(Reader &reader, Inode number, Obje
 }
 
 base::Async<bool> DesktopFormat::rename(Reader &reader, Inode directory, const std::string &name,
-                                        const std::string &to, Entry &into) {
+                                        Inode into, const std::string &to, bool replace,
+                                        Entry &renamed, Inode &displaced) {
   if (to.empty() || (to.size() > desktopfs::kMaximumNameLength)) {
     co_return false;
   }
 
-  // A directory's records are read, changed and written back with awaits between; see naming_.
+  // Directory records are read, changed and written back with awaits between; see naming_.
   auto naming = co_await naming_->lock();
 
-  std::vector<desktopfs::Record> held;
-  if (!co_await records(reader, directory, held)) {
+  auto moving = into != directory;
+  std::vector<desktopfs::Record> source;
+  std::vector<desktopfs::Record> destination;
+  if (!co_await records(reader, directory, source) ||
+      (moving && !co_await records(reader, into, destination))) {
     co_return false;
   }
 
-  auto at = indexOf(held, name);
-  if ((at == held.size()) || (indexOf(held, to) != held.size())) {
+  auto &target = moving ? destination : source;
+  auto at = indexOf(source, name);
+  auto existing = indexOf(target, to);
+  if ((at == source.size()) || (!moving && (existing == at))) {
     co_return false;
   }
 
-  held[at].name = to;
-  if (!co_await setRecords(reader, directory, held)) {
+  auto number = source[at].object;
+
+  // What the destination held, which goes in the same step as the rename. Prepared first, since
+  // everything that can fail must fail before either directory changes.
+  Object *replaced = nullptr;
+  Inode replacedNumber = 0;
+  uint64_t collected = 0;
+  std::vector<uint64_t> nodes;
+  if (existing != target.size()) {
+    if (!replace) {
+      co_return false;
+    }
+
+    replacedNumber = target[existing].object;
+    replaced = co_await objectAt(reader, replacedNumber);
+    auto *renaming = co_await objectAt(reader, number);
+    // A file may replace a link and a link a file, but a directory only a directory.
+    auto directories = [](const Object &object) {
+      return object.header.type == desktopfs::kTypeDirectory;
+    };
+    if (!replaced || !renaming || (directories(*replaced) != directories(*renaming))) {
+      co_return false;
+    }
+
+    if (replaced->header.type == desktopfs::kTypeDirectory) {
+      std::vector<desktopfs::Record> inside;
+      if (!co_await records(reader, replacedNumber, inside) || !inside.empty()) {
+        co_return false;
+      }
+    }
+
+    // A file is orphaned, as orphan() leaves one, and anything else freed with its tree, as
+    // remove() frees it. Both need the block list; the tree is collected while the header still
+    // locates it.
+    if (!co_await load(reader, replacedNumber, *replaced)) {
+      co_return false;
+    }
+    if (replaced->header.type != desktopfs::kTypeFile) {
+      collected = replaced->header.root.block;
+      if (!co_await collectNodes(reader, replaced->header, nodes)) {
+        co_return false;
+      }
+    }
+  }
+
+  auto record = source[at];
+  record.name = to;
+  if (!moving) {
+    source[at] = record;
+    if (existing != source.size()) {
+      source.erase(source.begin() + static_cast<long>(existing));
+    }
+  } else {
+    source.erase(source.begin() + static_cast<long>(at));
+    if (existing != destination.size()) {
+      destination[existing] = record;
+    } else {
+      destination.push_back(record);
+    }
+  }
+
+  auto *from = co_await objectAt(reader, directory);
+  auto *receiving = moving ? co_await objectAt(reader, into) : from;
+  if (!from || !receiving || !co_await load(reader, directory, *from) ||
+      (moving && !co_await load(reader, into, *receiving))) {
     co_return false;
   }
 
-  co_return co_await describe(reader, held[at].object, to, into);
+  std::vector<std::vector<uint8_t>> fromBlocks;
+  std::vector<std::vector<uint8_t>> intoBlocks;
+  if (!packRecords(source, fromBlocks) || (moving && !packRecords(destination, intoBlocks))) {
+    co_return false;
+  }
+
+  // A directory losing a name may use the margin a removal does (see takeData), as may one whose
+  // new name replaces another, since what that frees is the point.
+  std::vector<desktopfs::Pointer> fromWritten;
+  std::vector<desktopfs::Pointer> intoWritten;
+  if (!co_await writeContents(reader, *from, fromBlocks, moving || replaced, fromWritten)) {
+    co_return false;
+  }
+  if (moving &&
+      !co_await writeContents(reader, *receiving, intoBlocks, replaced != nullptr, intoWritten)) {
+    for (const auto &pointer : fromWritten) {
+      untake(pointer.block);
+    }
+    co_return false;
+  }
+
+  // From here to the end of the replaced object's change nothing awaits, so a commit takes either
+  // the volume before the rename or after it: never the name in both directories or neither, and
+  // never the replaced object without its name. See services/storage.md.
+  installContents(*from, std::move(fromWritten), fromBlocks.size() * desktopfs::kBlockSize);
+  if (moving) {
+    installContents(*receiving, std::move(intoWritten), intoBlocks.size() * desktopfs::kBlockSize);
+  }
+
+  if (replaced && (replaced->header.type == desktopfs::kTypeFile)) {
+    replaced->orphaned = true;
+    replaced->dirty = true;
+    dirty_ = true;
+    displaced = replacedNumber;
+  } else if (replaced && !co_await forgetObject(reader, replacedNumber, *replaced, collected,
+                                                std::move(nodes))) {
+    co_return false;
+  }
+
+  co_return co_await describe(reader, number, to, renamed);
 }
 
 // The seal, the last check before a mount serves anything: a volume that does not match what it

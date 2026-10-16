@@ -691,6 +691,11 @@ void updateRecord(uint8_t *record, uint32_t cluster, uint64_t length, uint64_t m
   write16(record + kWriteDateOffset, date);
 }
 
+void setRecordCluster(uint8_t *record, uint32_t cluster) {
+  write16(record + kClusterHighOffset, static_cast<uint16_t>(cluster >> 16));
+  write16(record + kClusterLowOffset, static_cast<uint16_t>(cluster));
+}
+
 bool writeRecords(uint8_t *into, size_t size, const Name &name, uint32_t cluster, uint64_t length,
                   bool directory, uint64_t modified) {
   if (!name.records || (size < name.records * kRecordSize)) {

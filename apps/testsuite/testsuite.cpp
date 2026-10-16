@@ -10883,6 +10883,21 @@ static int keepsRemovedFiles() {
   return failures;
 }
 
+namespace desktop::moves_test {
+int movesBetweenDirectories(const std::string &root);
+}
+
+// rename() between directories, on the build's data volume, in /tmp and on the boot disk's FAT
+// volume when there is one. See moves.cpp.
+static int movesBetweenDirectories() {
+  auto failures = desktop::moves_test::movesBetweenDirectories(testDataRoot);
+  failures += desktop::moves_test::movesBetweenDirectories("/tmp");
+  if (auto boot = bootVolumeMount(); !boot.empty()) {
+    failures += desktop::moves_test::movesBetweenDirectories(boot);
+  }
+  return failures;
+}
+
 namespace desktop::shared_files_test {
 int sharesFiles(const std::string &root);
 int sharedFilesChild(const char *request);
@@ -17083,7 +17098,8 @@ static desktop::base::Task watchCaller(desktop::base::Executor &executor,
   // Made once and kept: the user volume keeps writes across boots, so a previous run's files are
   // removed rather than the directory being recreated.
   (void)::mkdir(kPath, 0700);
-  for (const char *leftover : {"a", "a.new", "b", "gone", "twice/inside", "twice"}) {
+  for (const char *leftover :
+       {"a", "a.new", "b", "c", "moves/c", "moves", "gone", "twice/inside", "twice"}) {
     (void)std::remove((std::string(kPath) + "/" + leftover).c_str());
   }
   for (unsigned index = 0; index < 20; ++index) {
@@ -17254,6 +17270,74 @@ static desktop::base::Task watchCaller(desktop::base::Executor &executor,
   if (co_await remove("a")) {
     seen = co_await expectChanges(executor, directory, seen, {{"a", Kind::REMOVED}}, "removing",
                                   failures);
+  }
+
+  // A move into another directory is reported by both: removed from one, added to the other. The
+  // destination goes as a channel to it, which the service recognizes as one of its own; a channel
+  // it does not serve is refused, and so is a directory moved into itself.
+  if (co_await create("c", false) && co_await create("moves", true)) {
+    seen =
+        co_await expectChanges(executor, directory, seen,
+                               {{"c", Kind::ADDED}, {"moves", Kind::ADDED}}, "creating", failures);
+
+    auto request = directory.openDirectoryRequest();
+    request.setName("moves");
+    auto reached = co_await request.send();
+    if (!reached.ok()) {
+      ++failures;
+    } else {
+      desktop::base::rpc::Client movesTransport(executor, reached.handles.directory.take(),
+                                                desktop::rpc::Directory::kInterfaceId);
+      desktop::rpc::Directory::Client moves(movesTransport);
+      movesTransport.start();
+      auto counted = co_await moves.infoRequest().send();
+      auto movesSeen = counted.ok() ? counted.results().getChanges() : 0;
+
+      auto rename =
+          [&](const char *name, const char *to,
+              desktop::ChannelHandle into) -> desktop::base::Async<desktop::SystemCallError> {
+        auto renaming = directory.renameRequest();
+        renaming.setName(name);
+        renaming.setTo(to);
+        renaming.setReplace(true);
+        renaming.handles.into = desktop::base::ChannelRef(into).duplicate();
+        co_return (co_await renaming.send()).status();
+      };
+
+      auto answer = co_await rename("c", "c", rootTransport.channel());
+      if (answer != desktop::SystemCallError::kBadFile) {
+        debugf("  moving into a directory the volume does not serve answered %ld.\n",
+               static_cast<long>(answer));
+        ++failures;
+      }
+
+      answer = co_await rename("moves", "inside", movesTransport.channel());
+      if (answer != desktop::SystemCallError::kInvalid) {
+        debugf("  moving a directory into itself answered %ld.\n", static_cast<long>(answer));
+        ++failures;
+      }
+
+      answer = co_await rename("c", "c", movesTransport.channel());
+      if (answer != desktop::SystemCallError::kSuccess) {
+        debugf("  moving into another directory answered %ld.\n", static_cast<long>(answer));
+        ++failures;
+      }
+
+      seen = co_await expectChanges(executor, directory, seen, {{"c", Kind::REMOVED}},
+                                    "moving a name out", failures);
+      movesSeen = co_await expectChanges(executor, moves, movesSeen, {{"c", Kind::ADDED}},
+                                         "moving a name in", failures);
+
+      auto removing = moves.removeRequest();
+      removing.setName("c");
+      failures += !(co_await removing.send()).ok();
+      movesTransport.stop();
+    }
+
+    if (co_await remove("moves")) {
+      seen = co_await expectChanges(executor, directory, seen, {{"moves", Kind::REMOVED}},
+                                    "removing", failures);
+    }
   }
 
   // A watcher more changes behind than a directory remembers is told it missed some.
@@ -19533,9 +19617,13 @@ static int usePosixWrites() {
   failures += !stat(path.c_str(), &gone);
   failures += stat(renamed.c_str(), &gone) != 0;
 
+  // Out of the directory and back on the same volume, and onto another mount, which a rename
+  // cannot reach.
   auto across = onTestData("/elsewhere");
+  failures += rename(renamed.c_str(), across.c_str()) != 0;
+  failures += rename(across.c_str(), renamed.c_str()) != 0;
   errno = 0;
-  failures += !rename(renamed.c_str(), across.c_str()) || (errno != EXDEV);
+  failures += !rename(renamed.c_str(), "/tmp/elsewhere") || (errno != EXDEV);
 
   // A non-empty directory is refused, and the same call succeeds once it is empty.
   errno = 0;
@@ -24839,6 +24927,10 @@ int main(int argc, char *argv[], char *[]) {
   }
 
   if (auto result = runTest("keepsRemovedFiles", keepsRemovedFiles)) {
+    return result;
+  }
+
+  if (auto result = runTest("movesBetweenDirectories", movesBetweenDirectories)) {
     return result;
   }
 

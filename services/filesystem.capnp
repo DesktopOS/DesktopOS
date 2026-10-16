@@ -178,13 +178,19 @@ interface Directory {
   # unlink requires. See services/files.md.
   remove @5 (name :Text) -> ();
 
+  # Gives `name` in this directory the name `to` in `into`, or in this directory when `into` is
+  # absent. `into` is a Directory channel the caller holds on the same mount, sent so that a move
+  # stays capability-relative: the service recognizes it as one it serves (ChannelInfo.peerId) and
+  # answers kBadFile for any other channel, including one to another mount, which the C library
+  # reports as EXDEV. kNoCall if this file system cannot move a name between directories.
+  #
   # kIllegalSequence if `to` is not UTF-8, as for create. Without `replace`, kExists if the
-  # destination exists. With it, an existing destination of the
-  # same kind is removed first, as POSIX rename() does: kInvalid if the kinds differ, and kNotReady
-  # for a non-empty destination directory. The removal and rename are one request, so no other
-  # request to this service and no watcher sees the destination missing. They are not one
-  # transaction on disk; see services/files.md.
-  rename @6 (name :Text, to :Text, replace :Bool) -> ();
+  # destination exists. With it, an existing destination of the same kind is replaced, as POSIX
+  # rename() does: kInvalid if the kinds differ, and kNotReady for a non-empty destination
+  # directory. kInvalid too for moving a directory into itself or one below it. The replacement is
+  # one request, so no other request to this service and no watcher sees the destination missing.
+  # Whether it is also one step on disk depends on the format; see services/files.md.
+  rename @6 (name :Text, to :Text, replace :Bool, into :UInt32 $Rpc.handle(channel)) -> ();
 
   # Sets a name's modification time. Like setting a file's length, this is a parent operation, since
   # formats such as FAT store the timestamp in the parent. The value is whole seconds since the

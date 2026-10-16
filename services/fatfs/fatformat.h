@@ -57,8 +57,10 @@ public:
   base::Async<bool> orphan(Reader &reader, Inode directory, const std::string &name,
                            Inode &into) override;
   base::Async<bool> release(Reader &reader, Inode orphan) override;
-  base::Async<bool> rename(Reader &reader, Inode directory, const std::string &name,
-                           const std::string &to, Entry &into) override;
+  bool moves() const override { return true; }
+  base::Async<bool> rename(Reader &reader, Inode directory, const std::string &name, Inode into,
+                           const std::string &to, bool replace, Entry &renamed,
+                           Inode &displaced) override;
 
   // Writes the free-cluster hints, which modifications only change in memory.
   base::Async<bool> commit(Reader &reader) override;

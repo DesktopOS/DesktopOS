@@ -69,8 +69,11 @@ public:
   base::Async<bool> orphan(Reader &reader, Inode directory, const std::string &name,
                            Inode &into) override;
   base::Async<bool> release(Reader &reader, Inode orphan) override;
-  base::Async<bool> rename(Reader &reader, Inode directory, const std::string &name,
-                           const std::string &to, Entry &into) override;
+  bool moves() const override { return true; }
+  bool replaces() const override { return true; }
+  base::Async<bool> rename(Reader &reader, Inode directory, const std::string &name, Inode into,
+                           const std::string &to, bool replace, Entry &renamed,
+                           Inode &displaced) override;
   base::Async<bool> wrote(Reader &reader, Inode file, uint64_t offset, const uint8_t *bytes,
                           uint64_t length, bool settled) override;
   base::Async<bool> commit(Reader &reader) override;
@@ -170,12 +173,26 @@ private:
   base::Async<bool> setRecords(Reader &reader, Inode directory,
                                const std::vector<desktopfs::Record> &from, bool freeing = false);
 
+  // A directory's records packed into blocks, as setRecords writes them. False if a name cannot fit
+  // in a block.
+  static bool packRecords(const std::vector<desktopfs::Record> &from,
+                          std::vector<std::vector<uint8_t>> &into);
+
   // Replaces all of a small object's contents with new blocks and frees the ones it had: a
   // directory's packed records, or a link's target. `size` is the byte length recorded, which the
   // blocks cover. `freeing` is takeData's.
   base::Async<bool> setContents(Reader &reader, Object &object,
                                 const std::vector<std::vector<uint8_t>> &blocks, uint64_t size,
                                 bool freeing);
+
+  // The two halves of setContents, for a change to two objects that a commit must take together,
+  // as a move between directories is: the first writes new blocks and returns them, changing
+  // nothing, and the second installs them without awaiting. Blocks written and then not installed
+  // go back with untake().
+  base::Async<bool> writeContents(Reader &reader, const Object &object,
+                                  const std::vector<std::vector<uint8_t>> &blocks, bool freeing,
+                                  std::vector<desktopfs::Pointer> &written);
+  void installContents(Object &object, std::vector<desktopfs::Pointer> written, uint64_t size);
 
   // Names a new object in a directory: create() and createLink(). A link's target is its contents.
   base::Async<bool> make(Reader &reader, Inode directory, const std::string &name, uint16_t type,
@@ -426,7 +443,7 @@ private:
   // the executor comes with the reader.
   std::optional<base::AsyncMutex> committing_;
 
-  // Held by create, remove, orphan and rename, each of which reads a directory's records and writes
+  // Held by create, remove, orphan and rename, each of which reads directory records and writes
   // them back changed, with awaits between. Two at once in one directory would each write back
   // what it read, and the first one's change would be lost: a created file's name, leaving its
   // object reachable from nothing, or a removal undone with the object already freed. Also by

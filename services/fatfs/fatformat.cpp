@@ -1186,8 +1186,10 @@ base::Async<bool> FatFormat::nameFor(Reader &reader, Inode directory, const std:
 }
 
 base::Async<bool> FatFormat::rename(Reader &reader, Inode directory, const std::string &name,
-                                    const std::string &to, Entry &into) {
-  if (reader.readOnly()) {
+                                    Inode into, const std::string &to, bool replace, Entry &renamed,
+                                    Inode &displaced) {
+  (void)displaced;
+  if (reader.readOnly() || replace) {
     co_return false;
   }
 
@@ -1197,20 +1199,20 @@ base::Async<bool> FatFormat::rename(Reader &reader, Inode directory, const std::
     co_return false;
   }
 
-  auto existing = co_await locate(reader, directory, to);
+  auto existing = co_await locate(reader, into, to);
   if (existing.found) {
     co_return false;
   }
 
   fat::Name encoded;
-  if (!co_await nameFor(reader, directory, to, encoded)) {
+  if (!co_await nameFor(reader, into, to, encoded)) {
     co_return false;
   }
 
   // New records are written before old ones are deleted, so a crash between them leaves two names
   // for one file, which is still readable, rather than none, which would orphan the file.
   uint32_t first = 0;
-  if (!co_await makeRoom(reader, directory, encoded.records, first)) {
+  if (!co_await makeRoom(reader, into, encoded.records, first)) {
     co_return false;
   }
 
@@ -1224,22 +1226,38 @@ base::Async<bool> FatFormat::rename(Reader &reader, Inode directory, const std::
     memcpy(record, run.data() + index * fat::kRecordSize, fat::kRecordSize);
   };
 
-  auto records = co_await chainOf(reader, directory);
+  auto records = co_await chainOf(reader, into);
   if (!records || !co_await editRecords(reader, records, first, encoded.records, place)) {
     co_return false;
   }
 
+  // The source's chain is read after the destination's change, which for a rename within one
+  // directory may have grown it.
   auto erase = [](uint8_t *record, uint32_t) { fat::deleteRecords(record, fat::kRecordSize, 1); };
-  if (!co_await editRecords(reader, records, found.entry.first, found.entry.records, erase)) {
+  records = co_await chainOf(reader, directory);
+  if (!records ||
+      !co_await editRecords(reader, records, found.entry.first, found.entry.records, erase)) {
     co_return false;
   }
 
-  into = Entry{.name = to,
-               .inode = found.entry.cluster,
-               .size = found.entry.size,
-               .kind = found.entry.directory ? Kind::kDirectory : Kind::kFile,
-               .modified = found.entry.modified,
-               .readOnly = found.entry.readOnly};
+  // A directory's ".." record, its second, names its parent: zero for the root, as makeDotRecords
+  // writes it. Last, so a crash before it leaves a directory listed in its new parent that still
+  // leads up to its old one, which a checker such as fsck.fat repairs.
+  if (found.entry.directory && (into != directory)) {
+    auto above = (into == root()) ? fat::kFreeCluster : static_cast<uint32_t>(into);
+    auto point = [above](uint8_t *record, uint32_t) { fat::setRecordCluster(record, above); };
+    auto inside = co_await chainOf(reader, found.entry.cluster);
+    if (!inside || !co_await editRecords(reader, inside, 1, 1, point)) {
+      co_return false;
+    }
+  }
+
+  renamed = Entry{.name = to,
+                  .inode = found.entry.cluster,
+                  .size = found.entry.size,
+                  .kind = found.entry.directory ? Kind::kDirectory : Kind::kFile,
+                  .modified = found.entry.modified,
+                  .readOnly = found.entry.readOnly};
   co_return true;
 }
 
