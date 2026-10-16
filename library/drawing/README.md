@@ -1,6 +1,7 @@
 # Skia drawing support
 
-The demo, Terminal and compositor draw with the pinned [Skia port](../../ports/skia/README.md).
+The demo, Terminal, [UI toolkit](../ui/README.md) and compositor draw with the pinned
+[Skia port](../../ports/skia/README.md).
 Scene and chrome painting use `SkCanvas` directly. The support library supplies
 text over Skia's text stack and an explicit CPU surface adapter, not another canvas API.
 
@@ -48,8 +49,8 @@ one with an emoji presentation selector (U+FE0F) even when the requested font ha
 character. Emoji are drawn in color from `Noto Color Emoji`, a COLRv1 font that Skia renders through
 FreeType at any size ([fonts](../../fonts/README.md)).
 
-Glyphs are rendered as before Skia: FreeType's normal hinting, whole-pixel glyph positions, hinted
-advances and grayscale antialiasing. Skia keeps rasterized glyphs in its own cache, so recorded
+Glyphs are rendered with FreeType's normal hinting, whole-pixel glyph positions, hinted advances
+and grayscale antialiasing. Skia keeps rasterized glyphs in its own cache, so recorded
 pictures and blobs keep what they draw with after the `Text` is gone.
 
 ### Where fonts are found
@@ -200,44 +201,26 @@ contents each over a cleared screen, then the whole frame again, to show whether
 speed changed over the run. On the AMD GPU it samples the graphics and data fabric clocks
 every 2 ms during each, through a native context of its own. Last, it times a clear and
 the whole frame drawn into a surface Graphite allocates, tiled as the driver chooses,
-rather than the swapchain's linear image.
+rather than the swapchain's image.
 
-On the laptop (AMD Radeon Vega 8 through RADV, 1920x1080) on 2026-09-29, in one suite
-run with commit 26183ef5, opening the display took 73 ms and the first frame, which
-compiles each pipeline, 116 ms. After it, 239 frames were presented 16.57 to 16.69 ms apart
-(median 16.64 ms), one a frame at 60 Hz. Per frame, acquiring took a median of 3 us,
-recording the drawing 84 us (at most 190 us), and presenting 16.55 ms. Presenting includes
-waiting for the GPU to finish the frame and for the flip. In a later run of the same
-program with the GPU timing of commit 84907d9b, which gave the same intervals and host
-times, all 239 frames after the first were timed: the GPU drew each in 4.79 to 5.22 ms
-(median 4.96 ms), about 30% of a frame at 60 Hz, and the first in 5.68 ms. With commit
-20aea8a7, the parts alone took medians of 2.67 ms to clear the screen, 2.73 ms for the
-gradient, and, each over a clear, 5.66 ms for the shadows, 4.65 ms for the borders, 2.80
-ms for the title bars and 4.68 ms for the window contents; the whole frame again took
-5.05 ms. Clearing alone is a fixed 2.67 ms, and the parts that read what they draw over or
-sample an image (translucent shadows, anti-aliased borders, the contents) add 2 to 3 ms
-each, where opaque ones add almost nothing. The shadows alone cost more than the whole
-frame, in which the windows cover most of them.
+On the laptop (AMD Radeon Vega 8 through RADV, 1920x1080), in a suite run on 2026-09-29 with
+commit 26183ef5, opening the display took 73 ms and the first frame, which compiles each pipeline,
+116 ms. After it, 239 frames were presented 16.57 to 16.69 ms apart (median 16.64 ms), one a frame
+at 60 Hz. Per frame, acquiring took a median of 3 us, recording the drawing 84 us (at most 190 us),
+and presenting 16.55 ms, which includes waiting for the GPU to finish the frame and for the flip.
 
-A run with commit 1166448d, which gave the same GPU times, explains them. The SMU held the
-graphics clock at its 200 MHz minimum through every presented part, with the data fabric
-at 933 MHz. Drawing into a surface Graphite allocates in the GPU's own tiled layout, the
-clear took 0.83 ms rather than 2.67 ms, still at 200 MHz, so the linear swapchain image
-costs about three times over for filling the screen. The whole frame there took 2.64 ms,
-but that run submitted frames back to back, and the SMU raised the graphics clock under
-the sustained load, to a median of 476 MHz and at most 914 MHz, so that time is not at a
-single clock. Presented at 60 Hz, the GPU is busy about 30% of each frame, which the SMU's
-own policy treats as too little to raise the clock for; Linux's automatic level leaves it
-the same choice.
+With commit 2100e11c, whose swapchain images are in the GPU's tiled layout (see the AMD driver's
+[display engine notes](../../drivers/amdgpu/README.md#the-display-engine)), a run on 2026-09-30
+gave the GPU a median of 3.23 ms a frame (3.05 to 3.54 ms). Alone, clearing the screen took
+0.91 ms, the gradient 1.39 ms, and over a clear the shadows 2.10 ms, the borders 1.96 ms, the
+title bars 0.99 ms and the window contents 2.24 ms. Clearing costs about what it does in a surface
+Graphite allocates (0.83 ms).
 
-With commit 2100e11c, swapchain images are in the GPU's tiled layout (see the
-AMD driver's [display engine notes](../../drivers/amdgpu/README.md#the-display-engine)),
-and on 2026-09-30 the same program's frame took the GPU a median of 3.23 ms (3.05 to
-3.54 ms), still at 200 MHz. Alone, clearing the screen took 0.91 ms, the gradient 1.39
-ms, and over a clear the shadows 2.10 ms, the borders 1.96 ms, the title bars 0.99 ms
-and the window contents 2.24 ms. Clearing now costs about what it does in a surface
-Graphite allocates (0.83 ms), so the linear layout's cost is gone; what remains is the
-200 MHz clock.
+Those times are at the graphics clock's 200 MHz minimum, with the data fabric at 933 MHz, as the
+clock samples showed. Presented at 60 Hz the GPU is busy a fraction of each frame, which the SMU's
+own policy treats as too little to raise the clock for; Linux's automatic level leaves it the same
+choice. Frames submitted back to back, a sustained load, did raise it, to a median of 476 MHz and
+at most 914 MHz.
 
 The suite's [Graphite test](../../apps/testsuite/graphite.cpp) draws fills, an
 anti-aliased circle and stroke, a gradient and a translucent rotated rectangle with the
@@ -250,9 +233,8 @@ Apple M1 Pro host, TCG guest) created the context in about 400 ms. The first 256
 frame, which compiles each pipeline, took 390 ms to draw and read back, the second 4.6
 ms, and the 20 queued frames 37 ms in all. 435 of 65,536 pixels differed from the CPU
 drawing by more than 16 in some channel, all at anti-aliased edges, with a mean
-difference of 0.2 per channel. With the driver, `libgpu` and Mesa backend of commit
-b3c043be, where each submission waits for the GPU, the same test took 5.4 ms and 66 ms. x86_64 gave the same pixel differences, and 13 ms and 86 ms. Each
-figure is one run, and the timings include synchronous readbacks.
+difference of 0.2 per channel, and x86_64 gave the same differences. Each figure is one
+run, and the timings include synchronous readbacks.
 
 `libdrawing.so` links `libskia.so` and is installed on the system volume. Neither is needed by the
 boot archive.

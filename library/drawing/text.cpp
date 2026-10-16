@@ -304,8 +304,8 @@ std::unique_ptr<Text> Text::open(sk_sp<SkTypeface> typeface, uint32_t pixels) {
   }
   auto state = std::make_unique<State>();
 
-  // Skia's defaults are the rendering this replaces: FreeType's normal hinting, whole-pixel glyph
-  // positions and hinted advances, grayscale antialiasing.
+  // Skia's defaults: FreeType's normal hinting, whole-pixel glyph positions and hinted advances,
+  // grayscale antialiasing.
   state->font = SkFont(std::move(typeface), static_cast<SkScalar>(pixels));
   state->font.setEdging(SkFont::Edging::kAntiAlias);
   state->font.setHinting(SkFontHinting::kNormal);

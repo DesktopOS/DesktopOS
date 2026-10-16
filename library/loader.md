@@ -207,7 +207,7 @@ relocatable, so the same directory runs as `/User/Apps/Doom/Doom` or
   grants it did not expect. Without a manifest the program has only the baseline.
 - **Identity.** A program launched from outside `/Desktop/Apps` and
   `/Desktop/Services` is identified by its full path (see
-  [workspaces.md](../services/workspaces.md)). `/User/Apps/Doom/Doom` is stable, but a
+  [where windows go back to](../services/windows.md#where-windows-go-back-to)). `/User/Apps/Doom/Doom` is stable, but a
   mount point name under `/Volumes` depends on discovery order, so the same bundle on
   a stick can arrive with a different identity, and workspace placement memory with
   it.
@@ -223,10 +223,11 @@ A bundle's program and libraries are mapped, not copied, so they share the limit
 any mapped file on a writable volume (see
 [files.md](../services/files.md#removal-and-limitations)):
 
-- **Replacing files under a running program.** Overwriting or deleting a bundle's
-  program or library while a process maps it changes or removes that process's pages.
-  desktopfs has no open-file lifetime, so updating a bundle means quitting what runs
-  from it first. This is the gap to close before any installer or updater exists.
+- **Writing files under a running program.** Writing into a bundle's program or
+  library while a process maps it changes that process's code. Removing the file, or
+  renaming a new copy over it, does not: the process keeps the old file (see
+  [removing open files](../services/files.md#removing-open-files)), so an update that
+  writes new files and renames them into place is safe for what is running.
 - **Removing the medium.** Removing a volume discards its cached pages and detaches
   its files' pagesets, so a program running from it faults the next time it needs a
   page it does not hold: at once if it is running, or when it next wakes if it is
@@ -387,7 +388,7 @@ most likely in a running process. None has been observed under QEMU or HVF.
 The Loader labels each object's reservation, at start-up and on `dlopen` alike, with
 the object's name (its soname, or the name it was requested by) and its load bias, through
 `vmarLabel` in [vmar.h](../common-include/base/system/vmar.h). Memory that holds data is
-labelled too, with its own start as the base:
+labeled too, with its own start as the base:
 
 - `stack`: the first thread's stack, which the Loader builds.
 - `thread-stacks`: every later thread's stack, including its guard pages, allocated from a
@@ -410,7 +411,7 @@ For an object, the offset is the program counter minus the load bias, so it is t
 address to read the object's debug file at, for an executable at its link address as much
 as for a library. A fault address in `stack` or `thread-stacks` that is a protection fault
 is usually a stack overflow into a guard page; a program counter in any of the three is
-executing data. A reservation nothing labelled is given as its range
+executing data. A reservation nothing labeled is given as its range
 (`in reservation <start>-<limit>`), and an address in no reservation as
 `outside any reservation`: a null or wild pointer, or for a program counter, a jump to a
 bad address. The Loader itself is placed by the kernel rather than into a reservation,
@@ -429,10 +430,10 @@ The suite's `faults in labelled memory` test starts two children that fault: one
 function in the [test plugin](../apps/testsuite/plugin.cpp) that faults, and one overflows
 a thread's stack into its guard page. Every headless run therefore leaves a report in an
 opened object and one in `thread-stacks` for `faults.py --all` to show. The `no execution
-from read/write memory` test that follows leaves seven more, each a fetch from `heap`: its
+from read/write memory` test that follows leaves more, each a fetch from `heap`: its
 children write a return instruction into memory allocated read/write in different ways
 (`malloc` blocks large and small, from a second thread, `desktop::base::allocate` pages
-first touched by a write or a read, and one made read-only) and call it. Each logs the
+untouched, first touched by a write or a read, and made read-only) and call it. Each logs the
 address it is about to call, which is how `faults.py` knows those faults were meant.
 
 ## Thread-local storage

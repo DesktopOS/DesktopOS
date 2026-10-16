@@ -25,6 +25,9 @@ the log and trace settings to child environments.
 | `wirelesstest=52:54:00:12:34:57` | none | Set by `tools/run.py test` beside `software=wirelesssim`: the address of the second virtio network device the simulated access points bridge to; the wireless suite fails if no simulated radio bound. See [drivers/wireless.md](../drivers/wireless.md#testing-under-qemu) |
 | `measure=composition,writes` | none | Benchmarks the test suite runs besides its checks: `composition`, see [measuring composition](../services/windows.md#measuring-composition), and `writes`, see [write throughput](../services/storage.md#write-throughput) |
 | `graphics=vulkan` | none | Set by `tools/run.py --graphics`; the test suite expects a Vulkan device only when it is `vulkan` |
+| `composition=cpu` | none | The compositor composes on the CPU even where it could use the GPU; see [backends](../services/windows.md#backends) |
+| `power=off` | none | Set by `tools/run.py test`: how the suite ends, `off`, `restart` or `none` (it starts a shell); see [services/power.md](../services/power.md#testing) |
+| `installtest=write` | none | Set by `tools/run.py test --install`: `write` installs the system onto a disk with `boot` in its command line, and `boot` checks the installed system on the second boot; see [installing to a disk](../kernel/boot.md#installing-to-a-disk) |
 | `gfxoff=0` | none | The AMD GPU driver keeps the graphics engine powered while idle; see [its README](../drivers/amdgpu/README.md#current-behavior) |
 | `gfxcg=0` | none | The AMD GPU driver leaves graphics clock gating off; see [its README](../drivers/amdgpu/README.md#current-behavior) |
 | `amdgpufault=1` | none | The AMD GPU driver ends its checks with a fault that stops the first MEC, and serves no clients; see [its README](../drivers/amdgpu/README.md#current-behavior) |

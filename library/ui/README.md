@@ -12,9 +12,9 @@ menu, are built on these controls, as are the [file browser and dialogs](files.m
 
 ## State and identity
 
-Applications declare rows, columns, scroll regions, lists, tables, labels, text fields, buttons,
-checkboxes, radio buttons, combo boxes, color pickers, sliders and menus using typed
-C++ builders. An [`Element`](../../user-include/ui/controls.h) carries only what any element
+Applications declare rows, columns, grids, scroll regions, lists, tables, labels, text fields,
+buttons, icons, checkboxes, radio buttons, combo boxes, color pickers, sliders and menus using
+typed C++ builders. An [`Element`](../../user-include/ui/controls.h) carries only what any element
 has: its key, text, tooltip, whether it is enabled, its lengths, its action, its children and its
 popups. What only one kind uses, such as a field's binding and length limit, a slider's range
 or a row's spacing, goes to its builder, which keeps it in the element's [control](#controls).
@@ -172,6 +172,34 @@ button presses the default rather than editing or toggling, and focusing another
 moves Enter, and the default's darker rule, to it. With no enabled default, Enter in a field
 without an action is left to the caller. Repeats do nothing.
 
+A pointer press focuses the control under it. Text fields place the caret using their
+measured glyph advances and drag to select (see [text editing](#text-editing)). Any other
+control is held: `Tree::release` activates it only if the pointer is still over it, so a press dragged off a button and released elsewhere does nothing,
+and dragging back before releasing still counts. The compositor sends a window the
+motion and release that follow a press in it even outside its bounds (see
+[grabs](../../services/windows.md#layout-and-decorations)), so the release is not lost by leaving
+mid-press. Leaving cancels ordinary control presses; text-selection and slider drags
+continue through the compositor grab. Window focus loss, lost input and the held control being removed
+or disabled drop the press without activating it,
+so a press cannot stay stuck.
+
+`Tree::hover` records the enabled control under the pointer and answers whether that
+changed, so callers repaint on a crossing rather than on every motion report.
+`Tree::unhover` drops it when the pointer leaves the window or queued input was lost.
+Hover is independent of window focus and clears when its control is removed or
+disabled. While the pointer holds a press, only the held control can be hovered, so nothing else
+lights up under a pointer dragged off it. While a combo box's list is open, only that box can be
+hovered: the list covers what is below it and a press anywhere else only closes it, so nothing
+there lights up or sets the cursor until the pointer moves after the list closes. Hover and held
+presses are drawn as [the visual style](style.md#controls) describes.
+
+Up/Down and Page Up/Down that the focused control has no use for scroll the nearest enclosing
+region. Wheel input targets the innermost region under the pointer, which moves by the distance scrolled: `kWheelDetent`, 40 units, for a
+wheel's notch, and the fraction a touchpad's fingers moved for each of its frames.
+An open list moves a row for each row's height and a slider a step for each detent,
+adding up the fractions until they make one; what is left over carries to the next
+scroll over the same control.
+
 ### Checkboxes and radio groups
 
 `ui::checkbox` binds a boolean, or a `CheckState` value (`Off`, `On`, `Mixed`). A
@@ -195,15 +223,12 @@ first enabled member's position. Left/Up and Right/Down wrap backward and forwar
 through enabled members, selecting immediately and revealing the new focus. Pointer
 and Space select on release. Enter follows the normal default-button contract.
 
-Both controls use 14-unit indicators on 18-unit rows and six units before the label.
-The Controls icon set supplies the checkbox tick; Mixed uses a horizontal mark.
-Radio buttons use a six-unit dot. Hover changes the rule, a held press uses the face
-fill, disabled controls use face fill and gray marks/text, and keyboard focus draws
-around the label. Outlines use the drawing target's device-pixel grid, including
-radio diameters and ring thickness. Text measurement sizes check/radio labels and
-hit areas to their content. A row's `Arrangement::alignTop` keeps children at their preferred
-heights, aligned at the top; Settings uses it to align a radio group's caption with
-its first option.
+Both are drawn as [the visual style](style.md#controls) describes, with the tick from the
+Controls icon set. Outlines use the drawing target's device-pixel grid, including radio
+diameters and ring thickness. Text measurement sizes check/radio labels and hit areas to their
+content.
+
+### Menus
 
 A popup menu (`ui::menu`) accepts only `menuItem` and `separator` children. Its root uses
 `MenuMetrics::kInset` for outer padding, without gaps between its 22-unit rows and 8-unit
@@ -231,6 +256,8 @@ normally. A window host records the node of an overlay its control opens and clo
 combo box's, and each anchored [declared popup's](#declared-popups) element, as the trigger,
 which is how a combo box and the Shell's menu and slider buttons close their popups.
 
+### Combo boxes
+
 A combo box (`ui::comboBox`) binds a string to one of a list of choices, and runs an
 optional action when a choice changes it. A press on the box opens its list, and a press
 on the box again, or anywhere outside the list, closes it; a release on a row chooses
@@ -249,39 +276,7 @@ time, without moving the highlight or closing the list; the wheel scrolls it too
 focus or input closes a hosted list; the owner yielding focus to its popup keeps it open. Losing
 window focus or input closes an inline list. A box with no choices cannot be focused, and a button-sized natural
 width (its widest choice plus its inset, drop button and ring, at least 72) applies once
-the tree has a text measure. Up/Down and Page Up/Down scroll the
-nearest enclosing region. Wheel input targets the innermost region under the
-pointer, which moves by the distance scrolled: `kWheelDetent`, 40 units, for a
-wheel's notch, and the fraction a touchpad's fingers moved for each of its frames.
-An open list moves a row for each row's height and a slider a step for each detent,
-adding up the fractions until they make one; what is left over carries to the next
-scroll over the same control.
-
-A pointer press focuses the control under it. Text fields place the caret using their
-measured glyph advances and drag to select (see [text editing](#text-editing)). Any other control is held: `Tree::release` activates it only if the pointer
-is still over it, so a press dragged off a button and released elsewhere does nothing,
-and dragging back before releasing still counts. The compositor sends a window the
-motion and release that follow a press in it even outside its bounds (see
-[grabs](../../services/windows.md#layout-and-decorations)), so the release is not lost by leaving
-mid-press. Leaving cancels ordinary control presses; text-selection and slider drags
-continue through the compositor grab. Window focus loss, lost input and the held control being removed
-or disabled drop the press without activating it,
-so a press cannot stay stuck.
-
-`Tree::hover` records the enabled control under the pointer and answers whether that
-changed, so callers repaint on a crossing rather than on every motion report.
-`Tree::unhover` drops it when the pointer leaves the window or queued input was lost.
-Hover is independent of window focus and clears when its control is removed or
-disabled. While the pointer holds a press, only the held control can be hovered, so nothing else
-lights up under a pointer dragged off it. While a combo box's list is open, only that box can be
-hovered: the list covers what is below it and a press anywhere else only closes it, so nothing
-there lights up or sets the cursor until the pointer moves after the list closes. Buttons draw a flat outline at rest, a raised
-bevel while hovered and a sunken one while held by Space or by the pointer over them, all the
-same width, so a button does not move or change size; a held button's label moves one
-unit down and right. Checkboxes, radio buttons and text fields darken their outline instead of raising,
-since their fill is the highlight color and a bevel's light half would be invisible
-against it, and a held checkbox fills with the face color. [The visual style](style.md)
-describes the look these controls are moving to.
+the tree has a text measure.
 
 ### Sliders
 
@@ -293,7 +288,7 @@ tall by default. `Element::height` overrides either height. Its label is descrip
 and is not drawn; applications supply captions and value readouts separately.
 
 `Trackbar::of` gives a 4-unit channel down its middle and a thumb 11 units along its
-travel and 17 across, centred across the control. A press on the
+travel and 17 across, centered across the control. A press on the
 thumb takes hold of it, and a press beside it moves the thumb there and takes hold of
 its middle; either way the thumb follows the pointer until the release, wherever the
 pointer goes, which the compositor's grab keeps sending. Up and Right move a step,
@@ -392,12 +387,12 @@ of the filled part, so it reads across both. The pictures and the checkbox's tic
 [icon set](../../icons/README.md), which callers load once with
 `ui::Pictures::installed()` and pass to `ui::paint`. The battery's level is filled by
 code across the `level` anchor its picture declares, which reaches the outline, and the
-middle is centred on it. A picture missing from the set is not drawn, and without a
+middle is centered on it. A picture missing from the set is not drawn, and without a
 figures face the battery shows no percentage.
 
 An icon with an action is a control: nothing at rest, a raise under the pointer and a sink
 while held. One without is a status display: no edge, and the normal color rather than the
-greyed one. A
+grayed one. A
 negative `value` draws an empty battery body with no percentage, meaning the firmware did
 not report a level, which is distinct from a flat battery.
 
@@ -419,8 +414,8 @@ Single-line fields accept well-formed UTF-8 without control characters, replacin
 selection on insertion or Backspace/Delete; text that is not is refused whole.
 `FieldOptions::maxLength` limits the resulting edited value in bytes (4096 by default);
 deletion remains possible for an externally supplied longer value. Settings caps its
-fields to declared schema limits, and Shell explicitly limits launcher and workspace names
-to 64 bytes. Values are drawn shaped, with fallback, by [drawing::Text](../drawing/README.md#text).
+fields to declared schema limits; other callers choose their own, as the Shell's workspace
+name does at 64 bytes. Values are drawn shaped, with fallback, by [drawing::Text](../drawing/README.md#text).
 `FieldOptions::secret` masks each character with an asterisk; painting, caret hit testing,
 selection geometry and horizontal scrolling measure those mask glyphs. Secret
 fields retain ordinary editing and paste, but expose no selection for copy or cut,
@@ -486,7 +481,7 @@ There is no composition protocol or input method; key text comes from the compos
 [keymap](../../services/windows.md#keyboard-text).
 
 The adapter clears modifier state on focus transitions and on the window
-protocol's [input reset](../../services/windows.md#input-and-current-limits).
+protocol's [input reset](../../services/windows.md#input).
 Control focus survives window focus changes, while keyboard dispatch and its
 visual focus indicator are inactive while the window is unfocused.
 
@@ -585,7 +580,7 @@ pressed, or one whose window ends. The host then invokes its `dismissed` action 
 and it stays closed while declarations still include it, so a view that ignores the dismissal
 does not reopen it at once. The `failed` action, or `dismissed` without one, hears a popup that
 could not open, such as an anchored popup of an unfocused window. An anchored popup's or HUD
-surface's element is the [popup trigger](#checkboxes-and-radio-groups) for the press that dismisses
+surface's element is the [popup trigger](#menus) for the press that dismisses
 it, so that press does not reopen it. Tooltips stay hidden while the window shows a popup.
 
 ## Drawing and shutdown
@@ -613,6 +608,14 @@ list when nothing changed. Host tests check that drawing only the damage gives t
 as drawing everything, with one buffer and with two, through hover, presses, typing, toggling,
 scrolling and an overlay.
 
+Settings overlaps its window host's input, configuration and presentation with a timer-backed
+preview update on one executor. Closing first cancels the view token, stops the host and closes
+the timer. The executor continues until the host is idle and all application coroutines finish,
+including timer cancellation delivered through its port. The owner then drains ready continuations before closing and destroying
+resources. This exercises cancellation on the existing executor. Work on other threads reaches the
+UI thread through [`Executor::post` and `Delivery`](../executor.md#other-threads), and a window
+host draws its result when that work was handed to `perform`.
+
 ### Popups
 
 A window host shows everything a window opens above itself through one mechanism: an
@@ -632,10 +635,8 @@ first. The popup's closing, focus loss or lost input closes the overlay, and the
 closes the popup and gives the overlay back to the window. A popup that cannot open, as when the
 owner is not focused, closes its overlay. Owner placement changes dismiss popups.
 
-Tooltips keep a host of their own, `TooltipPopup`, since they are passive and timed: hosted
-alongside `Input`, the owner sends it parent events through `accept` and calls `refresh` after
-declaration and layout updates. It owns its window, coroutines and delay timer, counts scheduled
-work before spawning it, and retains resources until that work finishes.
+[Tooltips](#tooltips) keep a host of their own, `TooltipPopup`, since they are passive and
+timed.
 
 ## Tooltips
 
@@ -663,6 +664,8 @@ owner. Applications should include this work in their executor shutdown conditio
 and `quietTooltips` dismisses tooltips while the owner's other windows have the pointer's
 attention.
 
+## Appearance
+
 The colors and fonts come from the `system.appearance` settings; [the visual style](style.md)
 says where each is used. [`ui::Appearance`](../../user-include/ui/appearance.h) holds them, with the
 schema's defaults built in so a program that cannot read the settings draws the same. A program
@@ -674,14 +677,6 @@ for figures, the size the battery's picture is drawn to hold. The program gives 
 `Pictures` and colors to its window hosts, which size the faces for each frame and pass them to
 `paint`. The compositor, which does not draw with
 `paint`, opens and sizes its fonts itself for window frames, the desktop and the caption font.
-
-Settings overlaps its window host's input, configuration and presentation with a timer-backed
-preview update on one executor. Closing first cancels the view token, stops the host and closes
-the timer. The executor continues until the host is idle and all application coroutines finish,
-including timer cancellation delivered through its port. The owner then drains ready continuations before closing and destroying
-resources. This exercises cancellation on the existing executor. Work on other threads reaches the
-UI thread through [`Executor::post` and `Delivery`](../executor.md#other-threads), and a window
-host draws its result when that work was handed to `perform`.
 
 ## Validation
 

@@ -96,8 +96,8 @@ peer closed is reported by the reader finding the channel closed.
 
 Calls and replies are kept without limit, since each already has a caller waiting
 on it. A one-way message is kept only up to the channel's own limits (256 messages
-or 1 MiB), past which `notify` returns `kNotReady` as a full channel used to, so a
-sender that never waits cannot grow its memory without bound.
+or 1 MiB), past which `notify` returns `kNotReady`, so a sender that never waits
+cannot grow its memory without bound.
 
 A server reads no more calls while it has replies kept. A caller that does not
 read its replies therefore stops being served once its channel is full, and its
@@ -173,11 +173,13 @@ woken, `while (!condition) co_await waiters;`, and whatever makes the change
 calls `notify()`, which queues every coroutine waiting at that moment. A woken
 coroutine that waits again waits for the next `notify()`.
 
-## Waking an executor from another thread
+## Packets from elsewhere
 
-`portSend` in [port.h](../common-include/base/system/port.h) queues a `kUser`
-packet to any port from any thread or process, and `run` takes a `stray` handler
-for packets that do not belong to a binding. The port queue is bounded, so a full
+Work from another thread of the same process is best handed over with
+[`post` or a `Delivery`](#other-threads). Underneath, `portSend` in
+[port.h](../common-include/base/system/port.h) queues a `kUser` packet to any port
+from any thread or process, and `run` takes a `stray` handler for packets that do not
+belong to a binding. The port queue is bounded, so a full
 port returns `kNotReady`: send one idempotent "work pending" packet guarded by a
 flag rather than one packet per item, and have the handler drain all pending work.
 
@@ -208,42 +210,34 @@ The client's count is exact. The service's comes from a call made before and aft
 the run, so it includes about one extra round trip spread over 200. With `rpc`
 tracing on, each call's span adds two clock reads to the client's count.
 
-Measured 2026-10-08 with QEMU 11.1.1 (TCG, no hardware acceleration) on an Apple
-M1 Pro, 4 processors and 1 GiB, test builds. Times are medians in microseconds;
-calls are per round trip, client and service. Under TCG, three aarch64 boots of
-builds that differed only outside this path measured 546, 411 and 359 microseconds
-for the small echo, so compare the call counts, which repeat exactly, and treat
-times as rough. The edge-triggered rows were measured with the aarch64 and x86_64
-runs going at once, and with `--command-line "log=info,TestSuite=debug"`.
+Measured with QEMU 11.1.1 (TCG, no hardware acceleration) on an Apple M1 Pro, 4
+processors and 1 GiB, test builds: the edge-triggered rows on 2026-10-08 with the
+aarch64 and x86_64 runs going at once and with
+`--command-line "log=info,TestSuite=debug"`, the blocking rows on 2026-10-10 one
+architecture at a time. Times are medians in microseconds; calls are per round trip,
+client and service. Under TCG, three aarch64 boots of builds that differed only
+outside this path measured from 359 to 546 microseconds for the small echo, so
+compare the call counts, which repeat exactly, and treat times as rough.
 
-| Build | Architecture | 64-byte echo | 16 KiB echo | Calls, 64 bytes | Calls, 16 KiB |
+| Client | Architecture | 64-byte echo | 16 KiB echo | Calls, 64 bytes | Calls, 16 KiB |
 |---|---|---|---|---|---|
-| Per-wait binding, flat-array copy | aarch64 | 546 | 956 | 12.02, 7.00 | 13.00, 8.00 |
-| Per-wait binding, flat-array copy | x86_64 | 262 | 612 | 7.00, 7.00 | 8.00, 8.00 |
-| `Watch` per reader | aarch64 | 358 | 525 | 11.01, 6.00 | 12.00, 7.00 |
-| `Watch` per reader | x86_64 | 229 | 530 | 6.00, 5.98 | 7.00, 7.00 |
-| `rpc::Builder`, one copy, reused buffers | aarch64 | 332 | 502 | 6.00, 5.99 | 6.00, 6.00 |
-| `rpc::Builder`, one copy, reused buffers | x86_64 | 241 | 538 | 6.00, 6.00 | 6.00, 6.00 |
-| Edge-triggered readers, outbox | aarch64 | 256 | 505 | 4.00, 4.00 | 4.00, 4.00 |
-| Edge-triggered readers, outbox | x86_64 | 198 | 430 | 4.00, 4.00 | 4.00, 4.00 |
+| Edge-triggered reader, outbox | aarch64 | 256 | 505 | 4.00, 4.00 | 4.00, 4.00 |
+| Edge-triggered reader, outbox | x86_64 | 198 | 430 | 4.00, 4.00 | 4.00, 4.00 |
 | Blocking client (`channelCall`) | aarch64 | 189 | 330 | 0.99, 3.99 | 0.99, 3.99 |
 | Blocking client (`channelCall`) | x86_64 | 177 | 387 | 0.99, 3.99 | 0.99, 3.99 |
 
-Each side makes four calls per round trip: the wait that returns the message's
-packet; reading the message; writing the reply or the next call; and reading the
-empty channel. A [blocking client](#blocking-calls) makes one, `channelCall`, and
-the benchmark runs both kinds; its rows were measured 2026-10-10 on the same
-machine and configuration, one architecture at a time. Before the readers' bindings were edge-triggered, a level binding
-was offered again as its packet was delivered, which cost a second wait and a
-second empty read on each side; see [waiting on objects](#waiting-on-objects).
+Each side of an executor's round trip makes four calls: the wait that returns the
+message's packet; reading the message; writing the reply or the next call; and
+reading the empty channel. A [blocking client](#blocking-calls) makes one,
+`channelCall`. A level binding would cost a second wait and a second empty read on
+each side; see [waiting on objects](#waiting-on-objects).
 
-Allocation in this path is not free of system calls. On aarch64, the client's
-allocations of a call record, a flat copy of the message and a buffer to frame it
-in cost five more calls per round trip (the first aarch64 row); mimalloc's clock
-reads and page releases are the likely source. None of those remain. A call is
-built in an `rpc::Builder`, whose 1 KiB first segment is part of the object;
-`send()` copies the header, segment table and segments once into a buffer its
-thread reuses; and the client reuses its call records. A receive takes a buffer a
+Allocation in this path makes no system calls in steady state, as the counts show.
+On aarch64, allocating a call record, a flat copy of the message and a buffer to frame
+it in for each call cost five calls per round trip, likely mimalloc's clock reads and
+page releases, so the path avoids them. A call is built in an `rpc::Builder`, whose
+1 KiB first segment is part of the object; `send()` copies the header, segment table
+and segments once into a buffer its thread reuses; and the client reuses its call records. A receive takes a buffer a
 message destroyed earlier on the same thread left behind, so a message no larger
 than one read before, up to 32 KiB, is read in one call. What each call still
 allocates is the request's builder and the reply's reader, and on the service the
@@ -270,10 +264,10 @@ This is a proposal, not an implemented API. Preserve serial executors unless
 measurements show that a service needs parallel CPU work. The compositor's pixel
 composition is one candidate; [tracing](trace.md) can help identify others.
 
-A possible extension is an `Executor::post` wrapping the above, plus a bounded
-worker pool for isolated or immutable jobs. Completion would resume on the
-originating executor. Shared service state and RPC clients would remain on that
-executor.
+A possible extension is a bounded worker pool for isolated or immutable jobs,
+whose completion resumes the originating executor through
+[`post` and `Delivery`](#other-threads). Shared service state and RPC clients would
+remain on that executor.
 
 Before adding this, measure uninterrupted continuation time and request latency.
 Tests would need to cover concurrent posting, wakeups, queue saturation,

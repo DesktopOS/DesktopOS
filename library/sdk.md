@@ -137,6 +137,7 @@ test bundles the suite's `useBundles` runs:
   ([port contract](../ports/libjpeg-turbo/README.md)).
 - `UiFixture`, which finds `ui` and `skia` through pkg-config, lays out and paints a
   button into a raster surface, and exits 0 only if something was drawn.
+- `SettingsFixture`, a bundle with a [settings domain](#bundle-settings) of its own.
 
 `tools/sdk_test.py` checks the driver's reading of command lines and the export's
 rewriting of include flags without a toolchain.

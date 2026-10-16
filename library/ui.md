@@ -3,8 +3,9 @@
 DesktopOS owns its native UI framework and uses Skia for general drawing. The
 framework owns controls, layout, state, interaction, theme and accessibility;
 Skia supplies drawing. The compositor uses GPU rendering where supported, while clients
-draw on the CPU. The initial [declarative controls](ui/README.md) and
-[Settings app](../apps/settings/README.md) are implemented.
+draw on the CPU. The [declarative controls](ui/README.md) are implemented, and
+[Settings](../apps/settings/README.md), [Files](../apps/files/README.md) and the
+[Shell](../apps/shell/README.md) are built on them.
 
 The demo and Terminal use presentation leases and the pinned CPU Skia port; the
 compositor selects CPU or Vulkan Graphite through the same scene drawing boundary. See
@@ -61,22 +62,22 @@ contracts rather than adding a separate display path for each toolkit.
 |---|---|---|
 | Surfaces and presentation | Render a window and submit damaged regions; pace updates and retire buffers. | Ozone/Viz software output initially; GPU-backed presentation later. |
 | Window roles and state | Tiled stacks, floating windows, fullscreen, the desktop panel, client-placed overlays, owner-anchored popups, [passive tooltips](ui/README.md#tooltips), native menu controls, parent-modal dialogs, client-selected cursors and client cursor pictures exist; there are no minimize/maximize buttons. | BrowserWindow integration, submenus, tooltips and browser popups. |
-| Input and text composition | [Relative pointer capture](../services/windows.md#relative-pointer-capture) and [keyboard capture](../services/windows.md#keyboard-capture) exist. [Single-line ASCII editing](ui/README.md#text-editing) supports measured pointer placement, selection, word navigation and undo. Layout-aware text and IME composition remain framework work. | Chromium event and input-method adapters. |
-| Font resources | Family/style lookup, fallback, installed fonts and locale data. | Native font discovery and access for Chromium's own text stack. |
+| Input and text composition | [Relative pointer capture](../services/windows.md#relative-pointer-capture) and [keyboard capture](../services/windows.md#keyboard-capture) exist. [Single-line UTF-8 editing](ui/README.md#text-editing) moves by grapheme cluster and Unicode word, with measured pointer placement, selection and undo. Multi-line editing, other keyboard layouts and IME composition remain framework work. | Chromium event and input-method adapters. |
+| Font resources | [Installed fonts](drawing/README.md#where-fonts-are-found) with family/style lookup and fallback exist; locale data remains. | Native font discovery and access for Chromium's own text stack. |
 | Clipboard and drag-and-drop | [Session plain-text clipboard](../services/windows.md#clipboard) is shared through Window capabilities. Typed formats and drag-and-drop remain proposals. | Browser clipboard and drag adapters with permission policy. |
 | Accessibility | Controls report [roles, names, values, states and actions](ui/README.md#accessibility) in the process; an OS protocol for them and for focus changes remains. | Export Chromium's accessibility tree through the same OS protocol. |
 | Desktop services and preferences | [Open and save dialogs](ui/files.md#dialogs) run in the application's process and return a path. Notifications, URL launching, theme metrics, contrast, text scale and reduced motion remain. | Electron/Chromium platform integration with consistent OS behavior. |
 
 Some existing limits affect the first native framework:
 
-- [Window](../user-include/window/window.h) now provides acquired frame leases and
+- [Window](../user-include/window/window.h) provides acquired frame leases and
   paced multi-buffer commits, and reports each frame's buffer age. The Terminal copies
   only what a frame's buffer lacks from its private image. See the
   [presentation contract](../services/windows.md#client-frames). Device flush
   completion supplies no physical vblank guarantee. The
   [firmware framebuffer driver](../drivers/firmwarefb/README.md) supplies the same
   CPU presentation contract for UEFI PCs.
-- [Input queues](../services/windows.md#input-and-current-limits) report overflow
+- [Input queues](../services/windows.md#input) report overflow
   with a reset followed by current focus state. The native adapter clears held
   modifiers on reset and focus changes. Physical key events remain distinct from
   the future composed-text protocol.
@@ -84,9 +85,9 @@ Some existing limits affect the first native framework:
   wakes its wait, and hand results to its coroutines through a
   [`Delivery`](executor.md#other-threads), so trees and callbacks stay on the owning UI thread.
   There is no worker pool.
-- [Text](drawing/README.md#text) is shaped with fallback through Skia's text stack ([text](text.md)).
-  Text editing must account for grapheme boundaries, selection, caret placement and composition;
-  drawing codepoints is insufficient.
+- [Text](drawing/README.md#text) is shaped with fallback through Skia's text stack ([text](text.md)),
+  a line at a time. Fields edit by grapheme cluster; composed text and multi-line layout through
+  `SkParagraph` remain.
 
 Define input, clipboard and accessibility as capability-controlled protocols.
 Clients should receive only their own input and explicitly authorized data.
@@ -114,11 +115,11 @@ The [CPU comparison](../apps/ui-demo/measurements.md) favors the specialized nat
 renderer on its simple scene. The selection accepts Skia's dependency size and
 port maintenance in exchange for its broader capabilities and existing GPU
 backends. It is not a claim that Skia makes the current scene faster. The comparison
-is historical; profile Skia's text integration and realistic UI
+predates the move to Skia throughout; profile Skia's text integration and realistic UI
 scenes as they develop.
 
-Shaping, Unicode behavior, fallback and paragraph layout are to come from HarfBuzz and ICU
-through Skia's text modules; see the [text proposal](text.md).
+Shaping, Unicode behavior and fallback come from HarfBuzz and ICU through Skia's text modules;
+see [text](text.md).
 
 There is useful dependency-porting overlap with Chromium here, but do not require
 Chromium to link to the OS's exact Skia shared object. Its pinned version and
@@ -161,19 +162,17 @@ application model, native conventions and public UI API with the OS project.
 Layout, control state, accessibility and async work belong in the framework;
 painting belongs in Skia. A toolkit port is not a prerequisite for this path.
 
-The initial runtime uses typed C++ declarative builders and explicit state
-bindings over a control tree with retained interaction state. See its
-[implemented contracts and limits](ui/README.md). Applications can declare a column
-containing a bound text field and an enabled button. The runtime preserves focus
-and caret state for matching control IDs and recomputes layout on declaration
-updates. A [window host](ui/README.md#window-host) schedules painting. Actions are guarded by their owner's
-lifetime. A markup language or scripting frontend can be considered after these
-contracts are established; neither V8 nor a JavaScript runtime is required.
+The runtime uses typed C++ declarative builders and explicit state bindings over a control
+tree with retained interaction state; see its [contracts and limits](ui/README.md). The
+runtime preserves focus and caret state for matching control IDs and recomputes layout on
+declaration updates. A [window host](ui/README.md#window-host) schedules painting. Actions are
+guarded by their owner's lifetime. A markup language or scripting frontend can be considered
+later; neither V8 nor a JavaScript runtime is required.
 
 The remaining framework contracts are proposals:
 
-- The [framework structure](#proposed-framework-structure) below: knowing which nodes changed,
-  so fingerprinting and painting can skip the rest.
+- [Incremental updates](#incremental-updates-proposal): knowing which nodes changed, so
+  fingerprinting and painting can skip the rest.
 - Accessibility service integration for the [local semantics](ui/README.md#accessibility), and
   delivering their changes.
 
@@ -181,65 +180,42 @@ Avoid implementing CSS or a DOM just for potential Electron compatibility. Chrom
 would still use Blink. Building React-style syntax over native controls would also
 be a separate application framework, not support for existing Electron apps.
 
-## Proposed framework structure
+## Framework structure
 
-This section is a proposal. It compares the [declarative controls](ui/README.md) with Elm,
-iced, Flutter, Compose, SwiftUI, Dear ImGui, Ratatui and Bubble Tea, and describes changes
-drawn from them. The controls README remains the contract for current behavior until each
-change lands.
-
-The current model already belongs to that family. An application builds plain `Element`
+The [declarative controls](ui/README.md) belong to the family of Elm, iced, Flutter, Compose,
+SwiftUI, Dear ImGui, Ratatui and Bubble Tea. An application builds plain `Element`
 values, `Tree::update` matches them by ID against retained interaction state, application
 state lives outside the tree behind weak bindings, and painting needs only an `SkCanvas`.
 Every element, containers included, is a [control](ui/README.md#controls) that measures, paints
 and operates its kind, holds what only its kind declares, keeps typed state on its node and
 reports its accessibility semantics; Tree routes input but dispatches on no role. A node is
-named by the [path of keys](ui/README.md#state-and-identity) from the root. Keep that shape. Hooks, observable state and a style sheet language are not proposed;
-rebuilding the whole declaration after each event is enough until a measurement shows
-otherwise.
+named by the [path of keys](ui/README.md#state-and-identity) from the root. Keep that shape.
+Hooks, observable state and a style sheet language are not proposed; rebuilding the whole
+declaration after each event is enough until a measurement shows otherwise.
 
-Suggested order: tracking which nodes changed, once a measurement shows fingerprinting matters. [Layout](ui/README.md#layout) follows the constraint
-model described here: containers offer room, controls answer with content sizes that may depend
-on width, and lengths are content, fixed or weighted fills.
+The [window host](ui/README.md#window-host) is the runtime: it rebuilds the declaration after
+input that changed it and after asynchronous work an action hands it, as Elm's runtime and
+Bubble Tea's commands do. Its [`Damage`](ui/README.md#drawing-and-shutdown) paints and commits
+only what changed by fingerprinting each node's drawing, the window counterpart of Ratatui
+comparing each frame's cells with the last. [Layout](ui/README.md#layout) is a constraint model:
+containers offer room, controls answer with content sizes that may depend on width, and lengths
+are content, fixed or weighted fills.
 
-### Window host
+### Incremental updates (proposal)
 
-The [window host](ui/README.md#window-host) owns a window's tree, input routing, popups,
-scroll repeat, cursor and render loop, rebuilds the declaration after input that changed it and
-after asynchronous work an action hands it, as Elm's runtime and Bubble Tea's commands do, and
-shows [one kind of popup](ui/README.md#popups) for the popups a declaration attaches to its
-elements and for the overlays controls open, such as the color panel, which can leave its window.
+`tools/run.py test aarch64 --headless --trace=ui` on 2026-10-12, under QEMU's interpreter, over
+the test suite's window tests (Settings at 720 x 990 and then 576 x 756 pixels, the window host
+tests' small windows and their popups), gave per frame 3.2 ms to fingerprint, 9.5 ms to paint,
+0.8 ms to lay out and 0.4 ms to update the tree. Times are the guest's, weighted by emulated
+instructions.
 
-### Incremental updates
-
-A Settings frame was measured with `tools/run.py test aarch64 --headless --trace=ui` on
-2026-10-11, under QEMU's interpreter, over the test suite's window tests: about 40 frames, most of
-Settings at 720 x 990 and then 576 x 756 pixels, the rest of the window host tests' small windows.
-Times are the guest's, weighted by emulated instructions.
-Painting the whole window took 24.4 ms a frame and committing it 7.8 ms, against 1.0 ms to
-update the tree, 1.7 ms to lay it out and about 0.2 ms to build the declaration. The window host
-now paints and commits only the pixels that changed, which a [`Damage`](ui/README.md#drawing-and-shutdown)
-finds by fingerprinting each node's drawing: over the same tests, fingerprinting took 5.6 ms a
-frame, painting 10.8 ms and committing 2.8 ms, about 19 ms against 32. This is the window
-counterpart of Ratatui comparing each frame's cells with the last.
-
-Measuring the host's steps for a Settings frame on the build machine (the host tests' Settings
-form at 480 x 660 units and a scale of 1.5, 59 nodes) then showed layout costing more than
-fingerprinting: containers ask their children's sizes again at each level, which measured text
-1371 times a layout. The tree now keeps each width it measures until its measure is set again,
-which a window host does only when its faces are sized again, and a layout pass keeps each node's
-preferred size at each width it was asked for. A layout went from 99 to 12 microseconds there, and
-an update, which lays out too, from 131 to 47. Fingerprinting hashes the matrix and clip only when
-they change, rather than for every glyph: 58 to 43 microseconds. The same test-suite measurement
-on 2026-10-12, whose window tests now include a window host's popups, gave per frame 3.2 ms to
-fingerprint, 9.5 ms to paint, 0.8 ms to lay out and 0.4 ms to update the tree.
-
-Every change still rebuilds and reconciles the whole declaration and lays out the whole tree, and
-`Damage` draws every node to fingerprint it. Building the Settings declaration takes about 10
-microseconds on the build machine, so skipping views whose inputs compare equal, as Compose skips
-unchanged composables, would save little now. Knowing which nodes' declarations or interaction
-state changed would let fingerprinting skip the rest, and give separate layout, paint and semantic
-invalidation; fingerprinting is now the larger cost of the two.
+Every change rebuilds and reconciles the whole declaration and lays out the whole tree, and
+`Damage` draws every node to fingerprint it. Building the Settings declaration took about 10
+microseconds in an informal measurement on the build machine, so skipping views whose inputs
+compare equal, as Compose skips unchanged composables, would save little. Knowing which nodes'
+declarations or interaction state changed would let fingerprinting skip the rest, and give
+separate layout, paint and semantic invalidation. Build it once a measurement shows
+fingerprinting matters.
 
 ## Remaining work and evidence
 
@@ -247,22 +223,16 @@ The [drawing demo](../apps/ui-demo/README.md) exercises safe frame leases,
 resizing, clipping and paced updates through Skia. The Terminal and compositor
 use the same drawing engine. Settings exercises schema-generated declarative controls
 and persists edits through the settings registry.
-Text composition, richer layout, an accessibility service and GPU drawing inside clients
+Text composition, multi-line layout, an accessibility service and GPU drawing inside clients
 remain future work.
 
 The next increments are proposals:
 
-1. **Extend declarative controls:** [Settings](../apps/settings/README.md) uses the
-   schema-generated form and persistent preferences. Restructure the framework as
-   [proposed](#proposed-framework-structure).
-2. **Native integration:** [native menus](ui/README.md#interaction) use
-   shared controls in [owner-anchored popups](../services/windows.md#anchored-popups);
-   [text editing](ui/README.md#text-editing) uses the shared clipboard through keyboard requests
-   and right-click editing menus; [open and save dialogs](ui/files.md#dialogs) share the Files
-   application's browser. Add submenus,
-   Unicode text editing, typed clipboard formats, and an accessibility provider.
-   Implement services independently of the toolkit so other clients can consume
-   them.
+1. **Framework:** [incremental updates](#incremental-updates-proposal).
+2. **Native integration:** submenus (which need nested
+   [anchored popups](../services/windows.md#anchored-popups)), multi-line and composed text
+   editing, typed clipboard formats, drag and drop, and an accessibility provider. Implement
+   services independently of the toolkit so other clients can consume them.
 3. **Second client:** exercise those protocols from a small client without the
    toolkit, then implement an Ozone backend when Chromium's runtime foundations
    are ready. This tests whether the API boundary actually supports both stacks.

@@ -14,7 +14,7 @@ layer, so a reader never sees null: it appears only in a settings file, where it
 entry (see [Persistence and precedence](#persistence-and-precedence)), and `parseJson` refuses it.
 A schema can describe a date-time as a string with a JSON Schema `format` annotation.
 
-`Schema` accepts the JSON Schema shape used by settings files. The validator currently implements
+`Schema` accepts the JSON Schema shape used by settings files. The validator implements
 types, properties, required members, additional properties, array items, enum and const values,
 numeric and collection limits, defaults, `readOnly` (see
 [Read-only domains](#read-only-domains)), and one `format`: `"color"`, a string written `#RRGGBB`.
@@ -249,15 +249,11 @@ A key is fully qualified, so `Settings get system.display.scale` names its domai
 within it, and `Settings list` prints every key every installed schema declares. `set`, `reset`
 and `remove` write the owning domain's user file.
 
-The system declares `system.display`, the `system.appearance` colors and fonts
-([library/ui/style.md](ui/style.md)) and wallpaper
-([services/windows.md](../services/windows.md#the-desktop)), the `system.mouse` and `system.touchpad` input settings
-([services/windows.md](../services/windows.md#mouse-and-touchpad-settings)) and what closing the lid
-does, `system.power` ([services/power.md](../services/power.md#the-lid)), which can be changed, and
-the read-only `system.boot` and `system.log` domains. The layering, the CLI and the generated window are general; what is
-installed is only what the system actually has.
+The installed domains are the `settings_schemas` map in [meson.build](../meson.build), each
+schema beside what owns it; `Settings list` prints their keys. The layering, the CLI and the
+generated window are general; what is installed is only what the system actually has.
 
-The executable is installed as `/Apps/Settings`; it runs the GUI with no command and the CLI with a
+The executable is installed as `/Desktop/Apps/Settings`; it runs the GUI with no command and the CLI with a
 command. `apps/testsuite/testsuite.cpp` exercises the CLI against the installed tree.
 
 The GUI is generated from the schemas rather than written out: a schema property is all it takes to

@@ -101,8 +101,7 @@ history is kept in `/User/State/<program>/Menu.json`.
 
 The Super+, request for an application's settings, `settings`, is not the menu's: the program
 answers it, usually by running the same action as a **Settings** row in its menu, whose
-`shortcut` shows the keys. The Terminal's menu is the first; see
-[services/terminal.md](../../services/terminal.md#menu).
+`shortcut` shows the keys, as the [Terminal's menu](../../services/terminal.md#menu) does.
 
 The suite's `useApplicationMenu` opens, closes and chooses from one over a real window.
 

@@ -1,8 +1,8 @@
 # Text and Unicode
 
 The system's one text encoding is UTF-8, and text is shaped and laid out by HarfBuzz and ICU through
-Skia's text modules. Agreed 2026-10-14 and implemented; [Remaining](#remaining) lists what was left out of scope.
-The decisions come first, then what each part of the system does.
+Skia's text modules. The decisions come first, then what each part of the system does;
+[Remaining](#remaining) lists what is not implemented.
 
 ## Decisions
 
@@ -24,8 +24,8 @@ The decisions come first, then what each part of the system does.
 - **Skia's text modules** replace the font library's own rasterization: Skia's FreeType typeface,
   a font manager over the installed fonts, `SkShaper` over
   HarfBuzz, `SkUnicode` over ICU, and `SkParagraph` for layout, fallback, ellipsis and hit
-  testing. This brings color glyphs and lets Graphite draw text from its glyph atlas. Hinting is
-  set to match today's whole-pixel FreeType output. Skia types stay inside clients; service
+  testing. This brings color glyphs and lets Graphite draw text from its glyph atlas. Glyphs use
+  FreeType's normal hinting at whole-pixel positions. Skia types stay inside clients; service
   protocols carry UTF-8 and nothing of Skia's.
 - **Color emoji** come from a COLRv1 font, `Noto Color Emoji`. CJK, Arabic and Hebrew fonts are not installed for now,
   though nothing in the layout path assumes left-to-right Latin.
@@ -35,7 +35,7 @@ The decisions come first, then what each part of the system does.
   taking the existing byte path.
 - **The kernel console** stays ASCII. It is for boot debugging and draws `?` for any other byte.
 - **Keyboard text** comes from the compositor: it turns keys into UTF-8 under the US layout and
-  sends the text with the key event, so clients stop carrying their own key maps. Other layouts and
+  sends the text with the key event, so clients carry no key maps of their own. Other layouts and
   input methods are out of scope for now.
 - **Terminal ligatures** are off by default, with a setting to turn them on.
 
@@ -87,8 +87,7 @@ host builds, which their tests use with the installed fonts and data.
 ([Skia port](../ports/skia/README.md#text)), with a font manager over the installed fonts that
 reads families from the fonts and falls back by character. [`drawing::Text`](drawing/README.md#text)
 draws through them: every label, caption, Terminal cell and demo string is shaped by HarfBuzz with
-fallback to other installed fonts, rendered with the hinting the system used before. The former
-font library is gone; appearance settings name families as the fonts do.
+fallback to other installed fonts. Appearance settings name families as the fonts do.
 
 ## The Terminal
 
@@ -107,8 +106,7 @@ Labels, captions, menus and fields draw shaped text with fallback through `drawi
 a time. [`drawing::breaks`](../user-include/drawing/text.h) gives grapheme, word and line
 boundaries from ICU: text fields edit by grapheme cluster and Unicode word
 ([text editing](ui/README.md#text-editing)), `ui::wrapLines` wraps where Unicode's line breaking
-allows, and window captions are cut short between graphemes. `SkParagraph` is built but not yet used
-by the toolkit.
+allows, and window captions are cut short between graphemes.
 
 ## Remaining
 

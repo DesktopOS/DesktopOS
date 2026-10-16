@@ -4,7 +4,7 @@ This is the agreed look for DesktopOS controls and window frames. The toolkit
 ([paint.cpp](paint.cpp)) and the compositor's frames ([frame.cpp](../../services/compositor/frame.cpp))
 draw it; [Implementation gaps](#implementation-gaps) lists the remaining differences.
 
-The starting point is Windows 2000's scheme and metrics, with Office 2000's behaviour under the
+The starting point is Windows 2000's scheme and metrics, with Office 2000's behavior under the
 pointer and Encarta 96's scroll bar. Everything is drawn from lines, fills and vector paths, so it
 scales with the display.
 
@@ -19,7 +19,7 @@ and the schema holds their defaults. The domain also holds the desktop's
   the pointer it raises by one unit, and pressed it sinks by one. Nothing moves or changes size,
   except that a pressed control's contents shift one unit down and right.
 - **Fill says what a control is.** `colors.window` (white) takes typing or a choice;
-  `colors.face` (grey) is pressed.
+  `colors.face` (gray) is pressed.
 - **Flat color.** Gradients are used for title bars and the color picker's spectrum and hue strip.
 - **Crisp edges, smooth glyphs.** Axis-aligned fills and outlines snap to device pixels.
   One-unit rules use the nearest whole pixel width, at least one pixel, shared by controls and
@@ -29,7 +29,7 @@ and the schema holds their defaults. The domain also holds the desktop's
   are 18. Spacing is 4 between related controls
   and 8 for margins and between groups.
 - **State isn't color alone.** Focus is a dotted rectangle, a latched button is sunken, and a
-  selection turns grey when its window loses focus.
+  selection turns gray when its window loses focus.
 
 ## Edges
 
@@ -49,7 +49,7 @@ is not used.
 
 The defaults use Noto Sans at 12 units for window text (`fonts.ui`) and the same face and size in
 bold for title bars (`fonts.caption`). The two settings can be customized independently. Single-line text is
-centred in its row: 22 for controls, 18 for list and check rows. The Terminal draws its cells in
+centered in its row: 22 for controls, 18 for list and check rows. The Terminal draws its cells in
 JetBrainsMono Nerd Font Mono at 12 units (`fonts.monospace`).
 
 Section headings use the UI family and size in bold, with regular text as a fallback. Settings
@@ -61,7 +61,7 @@ centering round once at the UI's device scale.
 
 Sizes are logical units at 1×.
 
-**Push button.** 22 tall, at least 72 wide, label centred with 8 either side. At rest a rule;
+**Push button.** 22 tall, at least 72 wide, label centered with 8 either side. At rest a rule;
 pointed at, a raise; pressed, a sink. The default button's rule is `darkShadow`, with a raise inside
 it when pointed at. Disabled text is `grayText` over a one-unit `highlight` offset.
 
@@ -81,7 +81,7 @@ and 7 from top and bottom. The list opens below with a one-unit black rule and 1
 
 **Color picker.** A 22-unit swatch button beside a hex field. The button has a rule at rest,
 raises under the pointer and sinks while its panel is open. Keyboard focus is dotted inside
-its outline. The inline panel draws a saturation/brightness spectrum and a hue strip; fixed
+its outline. The panel draws a saturation/brightness spectrum and a hue strip; fixed
 black and white markers remain visible against the chosen colors. See
 [color picking](README.md#color-picking) for interaction and window constraints.
 
@@ -103,7 +103,7 @@ turns `scrollThumbPointed`. A pressed arrow sinks while the pointer is over it, 
 reaches the pointer.
 
 **Trackbar.** A four-unit sunken channel in `latched` and an 11 × 17 pointed thumb, with a rule at
-rest and a raise when pointed at. Ticks fall on the thumb's centre column.
+rest and a raise when pointed at. Ticks fall on the thumb's center column.
 
 **Group box.** A rule, with its legend on the top edge. Legend text and contents both start 8 in;
 contents start 4 below the legend's line.
@@ -144,7 +144,7 @@ Fullscreen. The bar is a
 gradient from `caption.activeStart` to `caption.activeEnd`, or the inactive pair when the window is
 unfocused.
 The default active gradient uses white text over dark blues; the inactive gradient uses dark
-text over light greys. User-selected colors are drawn as supplied.
+text over light grays. User-selected colors are drawn as supplied.
 Neighboring tiles share one 3-unit splitter with etched edges and a grip, rather than each drawing a
 full border.
 
@@ -189,7 +189,7 @@ describes the pipeline.
 
 ## Implementation gaps
 
-- **Splitter.** Tiles each draw a full border, so neighbours have 6 units of border between them
+- **Splitter.** Tiles each draw a full border, so neighbors have 6 units of border between them
   rather than sharing one 3-unit splitter.
 - **Missing controls.** See the [implemented controls](README.md). Spin boxes, group boxes,
   menu bars, submenus, toolbar strips and status bars remain future work. The list view
@@ -199,12 +199,10 @@ describes the pipeline.
   square-ended rather than pointed, as Windows draws a trackbar with ticks on neither side.
   The thumb raises while the pointer is
   anywhere on the trackbar, not only on the thumb.
-- **Popup interaction.** Settings combo lists extend beyond their owner through anchored popups.
-  Pressing the same trigger dismisses the popup through
-  [popup trigger input handling](README.md#interaction).
-  Tracking an owner that moves and nested popups remain future work.
+- **Popups.** A popup does not follow an owner that moves, and popups do not nest, so menus
+  have no submenus ([anchored popups](../../services/windows.md#anchored-popups)).
 - **Metrics are code.** Sizes stay constants in the toolkit and frame rather than settings, since
-  the centring rule above constrains them in pairs that a schema cannot express.
+  the centering rule above constrains them in pairs that a schema cannot express.
 - **Fonts by family.** The Settings window offers a text field rather than a list of installed
   families (see [drawing](../drawing/README.md#text)).
 - **Icons.** There is no 32-unit set, and no icons yet for menus. Lists have a folder and a page,
