@@ -15,18 +15,18 @@
 
 # Reformat the first-party tree to LLVM style
 # 157 C/C++ files + 5 meson files; clang-format and meson format output only.
-feaea1dc2068d630fc9ed5a586d0fc4e5a3a07e8
-c53c91cdefbadc7b54add4952e44576687fd8109
+392a8b4a912dbce6cf9cc0f422978ab5c400fb4f
+24494108fba92c7fb5aaf9e1fd2c4f50ab11b9a9
 
 # Adopt the DesktopRPI naming conventions across the first-party tree.
 # Four mechanical passes, each verified by a QEMU boot. The member pass
 # carries one real fix (PageDatabaseEntry's self-assigned constructor), so
 # blame on kernel/memory/page_database_entry.cc is still worth reading.
-c910b3d420ff39ea06d43db42aa28d01a12e37ee
-f4c84f95b5cc53691e6bd81ebf8d5a59eff92837
-a41e005afe00657a3ded5889368ac57848bd42ac
-e4d7d9464318a1c1b531978c741fcbd0a8c76167
+1693559ab665401a460c8ef32d07424c02e730de
+92ab1b7b74ad8c6dfbae42109af9c51b65a53bf6
+44537cbd9d98b792727fd314b31511ff8ce1947c
+9d8e53a09ddf0a62b3a93d230240526a8a544620
 
 # Move x86 code under kernel/arch/x86_64 and PC code under kernel/machine/pc,
 # and rename files to snake_case.cc. Pure git mv; no content changed.
-2105a2406235ec6504d001612adef5dcc2541a4c
+aa9ff24feb981f649bf63374fd105aa2f3900490
