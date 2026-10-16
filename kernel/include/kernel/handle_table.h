@@ -10,8 +10,10 @@
 #include <boost/core/noncopyable.hpp>
 #include <cstdint>
 #include <desktop/types.h>
+#include <kernel/account.h>
 #include <kernel/object.h>
 #include <kernel/spinlock.h>
+#include <memory>
 #include <vector>
 
 namespace desktop::kernel {
@@ -39,16 +41,22 @@ private:
   void close() noexcept;
 };
 
-// Process-local object references and immutable rights. Handles encode a 16-bit slot
-// and a nonzero 16-bit generation, advanced on reuse to reject stale handles until
-// that generation wraps.
+// Process-local object references and immutable rights. Handles encode a 32-bit slot and a nonzero
+// 32-bit generation, advanced on reuse to reject stale handles until that generation wraps.
+//
+// The table grows a chunk of slots at a time and never shrinks. Its chunks are charged to the
+// process's memory account, so the kernel memory limit (see "Kernel memory charges" in
+// kernel/memory/memory.md) is what bounds how many handles a process holds; the slot width is a
+// bound no process reaches first.
 class HandleTable : private boost::noncopyable {
 public:
-  HandleTable();
+  // `account` pays for the table's growth, or null for the kernel's own process.
+  explicit HandleTable(MemoryAccount *account);
   ~HandleTable();
 
-  // Installs an object reference with the supplied rights. Throws OutOfMemoryException
-  // if the table is full, or std::bad_alloc if growth fails.
+  // Installs an object reference with the supplied rights. Throws OutOfMemoryException if growing
+  // the table would pass the account's kernel limit or the slot width, or std::bad_alloc if the
+  // allocation fails.
   // Process::teardown clears handles to break process/thread reference cycles.
   // This kind-erased overload supports handleDuplicate; typed overloads check rights.
   handle add(ObjectRef object, HandleRights rights);
@@ -164,15 +172,20 @@ public:
 
 private:
   static constexpr uint32_t kEndOfFreeList = 0xffffffff;
-  static constexpr unsigned kGenerationShift = 16;
+  static constexpr unsigned kGenerationShift = 32;
+  static constexpr handle kSlotMask = 0xffffffff;
 
-  // The slot index is 16 bits, so this is the table's maximum size, not a policy.
-  static constexpr size_t kMaxEntries = 0x10000;
-  static constexpr handle kSlotMask = 0xffff;
+  // Slots per chunk. Small, since every process starts with one and most hold a few dozen handles.
+  static constexpr unsigned kChunkShift = 6;
+  static constexpr size_t kChunkEntries = size_t{1} << kChunkShift;
+
+  // The slot index is 32 bits and kEndOfFreeList must not be one, so the last chunk is never
+  // allocated. This is the encoding's limit, not a policy: the account's kernel limit stops a
+  // process long before it.
+  static constexpr size_t kMaxEntries = (size_t{1} << 32) - kChunkEntries;
 
   // A free entry has no object and holds the index of the next free entry, so releasing a handle
-  // never allocates and cannot fail. nextFree is 32 bits because 16 cannot hold kEndOfFreeList
-  // alongside every slot index.
+  // never allocates and cannot fail.
   struct Entry {
     ObjectRef object;
     HandleRights rights;
@@ -181,9 +194,22 @@ private:
     // something the process can no longer reach.
     Bindings bindings;
 
-    uint32_t nextFree;
-    uint16_t generation;
+    uint32_t nextFree = kEndOfFreeList;
+    uint32_t generation = 0;
   };
+
+  // Entries live in chunks that never move, so growth copies only the directory's pointers and
+  // never asks the heap for more than a chunk and the directory.
+  struct Chunk {
+    Entry entries[kChunkEntries];
+  };
+
+  // The entry for a slot below size(). The lock must be held.
+  Entry &at(uint32_t slot) {
+    return chunks_[slot >> kChunkShift]->entries[slot & (kChunkEntries - 1)];
+  }
+
+  size_t size() const { return chunks_.size() * kChunkEntries; }
 
   // Returns the entry the handle refers to, or null. The lock must be held.
   Entry *find(handle value);
@@ -192,12 +218,17 @@ private:
   // reserveLocked does everything that can, which makes multi-handle installs all or nothing.
   handle installLocked(ObjectRef object, HandleRights rights);
 
-  // Grows the table until `count` slots are free, throwing OutOfMemoryException when full and
-  // std::bad_alloc when growth fails. Installs nothing. The lock must be held.
+  // Grows the table by whole chunks until `count` slots are free, throwing OutOfMemoryException
+  // when the chunks would pass the account's kernel limit or the slot width, and std::bad_alloc
+  // when allocating them fails. Installs nothing. The lock must be held.
   void reserveLocked(size_t count);
 
-  std::vector<Entry> entries_;
+  std::vector<std::unique_ptr<Chunk>> chunks_;
   uint32_t firstFree_;
+
+  // What growth pays from, and what it has paid: every chunk, but not the directory.
+  MemoryAccountRef account_;
+  KernelCharge charge_;
 
   // The table's own lock rather than the process's. Object::lock_ is taken by Object::waitMultiple
   // on arbitrary objects, and taking a handle table lock in that set would order this against every

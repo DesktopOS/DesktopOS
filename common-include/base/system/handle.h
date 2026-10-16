@@ -32,9 +32,9 @@ public:
   constexpr explicit operator long() const { return static_cast<long>(value_); }
 
 private:
-  // Register width, although handles use 32 bits. Narrowing on the way in would discard the bits
-  // that make a wide value invalid and give the kernel a well-formed handle, so the handler
-  // truncates after rejecting values that do not fit.
+  // Every bit is the kernel's: a 32-bit generation above a 32-bit table slot. Anything storing a
+  // handle keeps all 64: a value narrowed to its slot has generation zero, which names nothing or,
+  // for the first few slots, one of the reserved handles below.
   uint64_t value_ = 0;
 };
 

@@ -18,19 +18,9 @@
 
 namespace desktop::kernel::syscall {
 
-// The table slot a handle refers to, or zero if the value is invalid.
-//
-// A handle occupies 32 bits of the register it arrives in, so the truncation happens here, after
-// rejecting (rather than discarding) the bits that make a wide value invalid. Zero is never a valid
-// slot, so one result can report both.
-inline handle slotOf(Handle value) {
-  auto raw = static_cast<uint64_t>(value);
-  if (!value.isValid() || (raw > UINT32_MAX)) {
-    return 0;
-  }
-
-  return static_cast<handle>(raw);
-}
+// The value a handle argument names in the caller's table, or zero for the null handle. Every bit
+// of the register is the handle's: a slot and its generation, which the table checks.
+inline handle slotOf(Handle value) { return static_cast<handle>(static_cast<uint64_t>(value)); }
 
 // Whether a value is a reserved handle: kCurrentProcess, kCurrentThread or kCurrentAddressSpace.
 // These refer to what the caller is running in and occupy no table slot, so there is nothing to

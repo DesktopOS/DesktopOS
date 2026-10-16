@@ -206,7 +206,7 @@ SystemCallError systemPressureObject(desktop::PressureHandle *pressure) {
     return SystemCallError::kFault;
   }
 
-  auto handle = caller.handles().add(Pressure::instance(), PressureRights::kAll);
+  PressureHandle handle(caller.handles().add(Pressure::instance(), PressureRights::kAll));
   space.copyIn(pressure, &handle, sizeof(handle));
   return SystemCallError::kSuccess;
 }

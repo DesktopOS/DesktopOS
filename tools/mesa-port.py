@@ -281,7 +281,7 @@ def patch_window_wsi(destination: pathlib.Path, ports: pathlib.Path) -> None:
         '            <member optional="true">const <type>void</type>* <name>pNext</name></member>\n'
         '            <member optional="true"><type>VkWindowSurfaceCreateFlagsDESKTOP</type> '
         "<name>flags</name></member>\n"
-        '            <member noautovalidity="true"><type>uint32_t</type> <name>window</name></member>\n'
+        '            <member noautovalidity="true"><type>uint64_t</type> <name>window</name></member>\n'
         "        </type>\n" + qnx_struct,
     )
     qnx_command = (

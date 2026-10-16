@@ -18,6 +18,7 @@
 #include <base/system/vmar.h>
 #include <stdint.h>
 #include <unistd.h>
+#include <vector>
 
 // What objectInfo reports about a handle and its object, and what handleReplace does to one. See
 // common-include/base/system/object.h and handle.h.
@@ -337,6 +338,66 @@ int checkReplace() {
 
   return failures;
 }
+// Values that name nothing are refused rather than acted on as whatever they index: zero, which a
+// caller that never initialized the value passes; generation one of the last slot the table can
+// have, which it would have to be full to reach; and generation zero of a slot past the reserved
+// handles, which no installed handle has. The last slot rather than the first, which the C
+// library's reservation occupies: the handle must be one nothing will fill.
+int checkNamedNothing() {
+  int failures = 0;
+  failures += expect(base::handleClose(Handle(0)), SystemCallError::kBadFile, "closing zero");
+  failures += expect(base::handleClose(Handle((uint64_t{1} << 32) | 0xffffffbf)),
+                     SystemCallError::kBadFile, "closing the last slot");
+  failures +=
+      expect(base::handleClose(Handle(4)), SystemCallError::kBadFile, "closing generation zero");
+  return failures;
+}
+
+// More handles than a 16-bit slot could number, every one usable, and each refused once closed.
+int checkManyHandles() {
+  constexpr size_t kCount = 0x10000 + 0x1000;
+
+  PortHandle port;
+  if (base::portCreate(&port) != SystemCallError::kSuccess) {
+    return report("a port could not be created");
+  }
+
+  int failures = 0;
+  std::vector<PortHandle> held;
+  held.reserve(kCount);
+  while (held.size() < kCount) {
+    PortHandle duplicate;
+    if (auto status = base::handleDuplicate(port, kSameRights, &duplicate);
+        status != SystemCallError::kSuccess) {
+      base::logError("Handle info: duplicate %zu of %zu returned %d.", held.size(), kCount,
+                     static_cast<int>(status));
+      ++failures;
+      break;
+    }
+
+    held.push_back(duplicate);
+  }
+
+  ObjectInfo first;
+  ObjectInfo last;
+  if (!held.empty() &&
+      (!describe(port, first) || !describe(held.back(), last) || (first.id != last.id))) {
+    failures += report("the last of many duplicates did not name the port");
+  }
+
+  for (auto handle : held) {
+    failures += expect(base::handleClose(handle), SystemCallError::kSuccess, "closing a duplicate");
+  }
+
+  if (!held.empty()) {
+    failures += expect(base::handleClose(held.back()), SystemCallError::kBadFile,
+                       "closing a closed duplicate");
+  }
+
+  base::handleClose(port);
+  return failures;
+}
+
 // Whether a pageset reads as unused, reporting a mismatch.
 int expectUnused(PagesetHandle pages, bool wanted, const char *when) {
   uint32_t signals = 0;
@@ -482,6 +543,8 @@ int testHandleInfo() {
   failures += checkIdentity();
   failures += checkReplace();
   failures += checkHolds();
+  failures += checkNamedNothing();
+  failures += checkManyHandles();
   return failures;
 }
 } // namespace desktop

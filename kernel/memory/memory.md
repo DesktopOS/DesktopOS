@@ -144,6 +144,7 @@ whatever it pays for and released with it:
 | A reservation | The address space reserved in | The `Vmar` |
 | A channel, event pair, timer or port | The creator | The objects, and a port's packet ring |
 | An empty process (`processCreate`) | The creator | The process, its address space and top-level table |
+| A handle table's growth | The process holding the handles | Each chunk of entries; the table never shrinks |
 
 The sizes are estimates: the object and what it allocates up front, not a count of
 heap bytes. Page tables are counted as table pages, not here. A pageset's growth
@@ -162,12 +163,17 @@ changes the limit under the same rules as the page limit. The limit holds exactl
 against concurrent charges (a compare-and-swap), except for growth and moves, which
 are not checked.
 
-This bounds what one process can make the kernel hold through the paths above. The
-handle table (at most 65,536 entries) is not charged, and neither are objects a
-process receives: their creators pay. `limitsKernelMemory` in the suite has a child
+This bounds what one process can make the kernel hold through the paths above, and
+with it how many handles a process can hold: a handle's slot is 32 bits wide, so
+the limit is reached long before the encoding's (see
+[handle_table.h](../include/kernel/handle_table.h)). Objects a process receives stay
+charged to their creators; only the table entries holding them are charged to the
+receiver. A call whose new handle would grow the table past the limit fails with
+`kNoMemory`. `limitsKernelMemory` in the suite has a child
 lower its limit and checks that unread messages are refused at it, that reading one
 lets the next write through, that a pageset whose table alone passes the limit is
-refused, and that the child cannot raise the limit again.
+refused, that duplicating a handle is refused once the table's growth reaches it,
+and that the child cannot raise the limit again.
 
 At the end of an aarch64 test suite run (`tools/run.py test aarch64 --headless`, 1 GB
 guest, so a 64 MB default limit; 2026-10-09) the largest charges were the TestSuite

@@ -407,7 +407,7 @@ int main(int, char *[], char *[]) {
   } else {
     VkWindowSurfaceCreateInfoDESKTOP surfaceInfo{
         .sType = VK_STRUCTURE_TYPE_WINDOW_SURFACE_CREATE_INFO_DESKTOP,
-        .window = static_cast<uint32_t>(static_cast<uint64_t>(channel.handle()))};
+        .window = static_cast<uint64_t>(channel.handle())};
     VkSurfaceKHR surface;
     if (auto result = VK_LOOKUP(instance, vkCreateWindowSurfaceDESKTOP)(instance, &surfaceInfo,
                                                                         nullptr, &surface);

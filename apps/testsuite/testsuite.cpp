@@ -22431,6 +22431,18 @@ static int kernelLimitChild() {
     return 9;
   }
 
+  // So is the handle table's growth. What the queue left room for runs out long before a million
+  // handles, which would take tens of megabytes of entries.
+  status = desktop::SystemCallError::kSuccess;
+  for (int i = 0; (i < (1 << 20)) && (status == desktop::SystemCallError::kSuccess); ++i) {
+    desktop::Handle duplicate;
+    status = desktop::base::handleDuplicate(writer, desktop::kSameRights, &duplicate);
+  }
+
+  if (status != desktop::SystemCallError::kNoMemory) {
+    return 10;
+  }
+
   return 0;
 }
 
@@ -24268,18 +24280,6 @@ int main(int argc, char *argv[], char *[]) {
   clock_gettime(CLOCK_MONOTONIC, &since);
   debugf("%lld seconds since the epoch, %lld since boot.\n", static_cast<long long>(now.tv_sec),
          static_cast<long long>(since.tv_sec));
-
-  // Three handles that name nothing, which the call must refuse rather than act on whatever the
-  // value indexes: zero, which a caller that never initialized the value passes; a well-formed
-  // handle for generation one of the last possible slot, which the table would have to be full to
-  // reach; and a value too wide to be a handle. All three are kBadFile, EBADF, 9.
-  //
-  // The last slot rather than the first, which the C library's reservation occupies: the handle
-  // must be one nothing will fill, and slot zero goes to whatever a process opens first.
-  debugf("Closing handles named nothing: %ld, %ld, %ld.\n",
-         static_cast<long>(desktop::base::handleClose(desktop::Handle(0))),
-         static_cast<long>(desktop::base::handleClose(desktop::Handle(0x1ffff))),
-         static_cast<long>(desktop::base::handleClose(desktop::Handle(0x100000000))));
 
   if (auto result = runTest("useMemory", useMemory)) {
     return result;

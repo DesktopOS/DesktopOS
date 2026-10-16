@@ -293,7 +293,7 @@ ProcessRef Process::create(const std::string &name, uint64_t parentId) {
 
   // Created before the object, because the constructor must not throw.
   auto space = AddressSpace::create();
-  auto handles = std::make_unique<HandleTable>();
+  auto handles = std::make_unique<HandleTable>(space->account());
 
   auto created = (new Process(allocateId(), parentId, name, std::move(space), std::move(handles)))
                      ->makeShared<Process>();
@@ -312,7 +312,7 @@ ProcessRef Process::createSystemProcess() {
   }
 
   auto space = AddressSpace::createSystem();
-  auto handles = std::make_unique<HandleTable>();
+  auto handles = std::make_unique<HandleTable>(space->account());
 
   // ID zero, which isSystem checks for. Taken from the shared counter rather than written as a
   // literal, since every object shares it and skipping it would give out zero twice.

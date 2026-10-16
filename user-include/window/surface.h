@@ -25,7 +25,7 @@ typedef struct desktop_window_configuration {
 
 // A connection to the window `channel` reaches, made with Window.connect on it. The channel stays
 // the caller's, and is used only for this call. Null if it reaches no window or the window refused.
-Export desktop_window_surface *desktop_window_surface_connect(uint32_t channel);
+Export desktop_window_surface *desktop_window_surface_connect(uint64_t channel);
 
 // Another connection to the same window, made through this one.
 Export desktop_window_surface *desktop_window_surface_duplicate(desktop_window_surface *surface);

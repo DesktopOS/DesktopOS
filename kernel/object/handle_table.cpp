@@ -7,6 +7,7 @@
  **********************************************************/
 #include "object_int.h"
 
+#include <algorithm>
 #include <iterator>
 #include <kernel/observer.h>
 #include <utility>
@@ -30,9 +31,9 @@ void TransferredHandle::close() noexcept {
   }
 }
 
-HandleTable::HandleTable() : firstFree_(kEndOfFreeList) {}
+HandleTable::HandleTable(MemoryAccount *account) : firstFree_(kEndOfFreeList), account_(account) {}
 
-// Releases through clear() rather than the vector's destructor, so a table is emptied the same way
+// Releases through clear() rather than the chunks' destructors, so a table is emptied the same way
 // whether its process was torn down or just stopped being referenced. Usually the table is already
 // empty: Process::teardown clears it when the last thread dies, which breaks handles a process
 // holds to itself.
@@ -50,11 +51,11 @@ void HandleTable::clear() {
 
     {
       Spinlock::Region lock(lock_);
-      if (slot == entries_.size()) {
+      if (slot == size()) {
         return;
       }
 
-      auto &entry = entries_[slot];
+      auto &entry = at(slot);
       if (!entry.object) {
         continue;
       }
@@ -120,19 +121,19 @@ handle HandleTable::installLocked(ObjectRef object, HandleRights rights) {
   assert(firstFree_ != kEndOfFreeList);
 
   auto slot = firstFree_;
-  firstFree_ = entries_[slot].nextFree;
+  auto &entry = at(slot);
+  firstFree_ = entry.nextFree;
 
   // Skipping zero on wrap keeps handle zero invalid. A never-used slot has generation zero, so this
   // also gives it its first generation.
-  if (!++entries_[slot].generation) {
-    entries_[slot].generation = 1;
+  if (!++entry.generation) {
+    entry.generation = 1;
   }
 
-  entries_[slot].object = std::move(object);
-  entries_[slot].rights = rights;
+  entry.object = std::move(object);
+  entry.rights = rights;
 
-  return (static_cast<handle>(entries_[slot].generation) << kGenerationShift) |
-         static_cast<handle>(slot);
+  return (static_cast<handle>(entry.generation) << kGenerationShift) | static_cast<handle>(slot);
 }
 
 void HandleTable::reserveLocked(size_t count) {
@@ -140,7 +141,7 @@ void HandleTable::reserveLocked(size_t count) {
   // so an ordinary add looks at one entry.
   size_t available = 0;
   for (auto slot = firstFree_; (slot != kEndOfFreeList) && (available < count);
-       slot = entries_[slot].nextFree) {
+       slot = at(slot).nextFree) {
     ++available;
   }
 
@@ -148,20 +149,33 @@ void HandleTable::reserveLocked(size_t count) {
     return;
   }
 
-  auto shortfall = count - available;
-  if ((entries_.size() + shortfall) > kMaxEntries) {
+  auto added = (count - available + kChunkEntries - 1) / kChunkEntries;
+  if ((size() + (added * kChunkEntries)) > kMaxEntries) {
     DbgPrintf("Handle table is full");
     throw OutOfMemoryException();
   }
 
-  // Reserve in one step so the only thing that can throw does so before the free list changes. The
-  // push_backs afterwards cannot throw: the capacity exists and boost::intrusive_ptr moves rather
-  // than copies.
-  entries_.reserve(entries_.size() + shortfall);
+  // The directory grows geometrically, since reserving exactly would copy it at every chunk. Room
+  // for every pointer comes first, so a push_back below cannot throw.
+  if (chunks_.capacity() < (chunks_.size() + added)) {
+    chunks_.reserve(std::max(chunks_.size() + added, chunks_.capacity() * 2));
+  }
 
-  while (shortfall--) {
-    entries_.push_back(Entry{nullptr, HandleRights(), Bindings(), firstFree_, 0});
-    firstFree_ = static_cast<uint32_t>(entries_.size() - 1);
+  // A chunk at a time, each allocated and paid for before it joins the table. A failure partway
+  // leaves the chunks already added as free slots, which is still a consistent table.
+  while (added--) {
+    auto chunk = std::make_unique<Chunk>();
+    if (!charge_.take(account_.get(), sizeof(Chunk))) {
+      throw OutOfMemoryException();
+    }
+
+    chunks_.push_back(std::move(chunk));
+
+    // Linked from the top down, so the chunk's slots are handed out lowest first.
+    for (auto slot = size(); slot-- > (size() - kChunkEntries);) {
+      at(static_cast<uint32_t>(slot)).nextFree = firstFree_;
+      firstFree_ = static_cast<uint32_t>(slot);
+    }
   }
 }
 
@@ -223,15 +237,15 @@ HandleTable::TakeResult HandleTable::take(const handle *values, size_t count,
 }
 
 HandleTable::Entry *HandleTable::find(handle value) {
-  auto generation = static_cast<uint16_t>(value >> kGenerationShift);
-  size_t slot = value & kSlotMask;
+  auto generation = static_cast<uint32_t>(value >> kGenerationShift);
+  auto slot = static_cast<uint32_t>(value & kSlotMask);
 
   // Checking the generation first rejects handle zero.
-  if (!generation || (slot >= entries_.size())) {
+  if (!generation || (slot >= size())) {
     return nullptr;
   }
 
-  auto &entry = entries_[slot];
+  auto &entry = at(slot);
 
   // The object check rejects a handle whose slot was freed but not yet reused, so the generation
   // only needs to advance when a slot is reused.

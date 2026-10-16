@@ -19,7 +19,7 @@
 /* The loader's surface, for a driver that leaves surface creation to it. */
 typedef struct {
   VkIcdSurfaceBase base;
-  uint32_t window;
+  uint64_t window;
 } VkIcdSurfaceWindowDESKTOP;
 
 #endif

@@ -34,7 +34,7 @@ typedef struct VkWindowSurfaceCreateInfoDESKTOP {
   VkStructureType sType;
   const void *pNext;
   VkWindowSurfaceCreateFlagsDESKTOP flags;
-  uint32_t window;
+  uint64_t window;
 } VkWindowSurfaceCreateInfoDESKTOP;
 
 typedef VkResult(VKAPI_PTR *PFN_vkCreateWindowSurfaceDESKTOP)(

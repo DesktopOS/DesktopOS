@@ -93,7 +93,7 @@ bool isSetAny(T lhs, T rhs) {
   return (static_cast<underlying>(lhs) & static_cast<underlying>(rhs)) != 0;
 }
 
-typedef unsigned handle;
+typedef uint64_t handle;
 
 enum class MemoryCache {
   kStrongUncacheable,

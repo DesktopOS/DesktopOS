@@ -42,7 +42,7 @@ desktop_window_surface *connectThrough(rpc::Window::Client &window) {
 }
 } // namespace
 
-desktop_window_surface *desktop_window_surface_connect(uint32_t channel) {
+desktop_window_surface *desktop_window_surface_connect(uint64_t channel) {
   if (!channel) {
     return nullptr;
   }
