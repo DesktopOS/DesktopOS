@@ -210,9 +210,9 @@ def self_test() -> int:
             ("Child", "0x10000", None, None, "not present read user fetch"),
         ),
         (
-            "Invalid opcode exception in process 9 (python) at rip 0x1000002a000 in array.cpython-314-x86_64-desktop.so"
+            "Invalid opcode exception in process 9 (python) at rip 0x1000002a000 in array.cpython-315-x86_64-desktop.so"
             "+0x2000 (error 0)",
-            ("python", None, "array.cpython-314-x86_64-desktop.so", "0x2000", "Invalid opcode exception"),
+            ("python", None, "array.cpython-315-x86_64-desktop.so", "0x2000", "Invalid opcode exception"),
         ),
         (
             "Undefined instruction in process 9 (zsh) at pc 0x401000 in reservation 0x400000-0x480000 "

@@ -43,7 +43,9 @@ shared _random
 shared _statistics
 shared _struct
 
+# math imports _math_integer while it loads, for the functions it shares with math.integer.
 shared math
+shared _math_integer
 shared cmath
 shared binascii
 shared unicodedata

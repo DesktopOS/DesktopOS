@@ -15,7 +15,7 @@ import sys
 
 # Object variables in Makefile.pre.in that refer to things this build lacks and expand to nothing. LIBOBJS is
 # configure's AC_REPLACE_FUNCS list of functions missing on the build host, which says nothing about the target. The
-# rest are platform additions, a tracing framework and the perf trampoline, none of which exist here.
+# rest are platform additions, a tracing framework, the perf trampoline and the JIT's shim, none of which exist here.
 EMPTY_VARIABLES = frozenset(
     {
         "LIBOBJS",
@@ -23,6 +23,7 @@ EMPTY_VARIABLES = frozenset(
         "DTRACE_OBJS",
         "PLATFORM_OBJS",
         "PERF_TRAMPOLINE_OBJ",
+        "JIT_OBJS",
     }
 )
 
@@ -296,9 +297,9 @@ def write_stdlib(source_root: pathlib.Path, port_root: pathlib.Path, output: pat
     that tool and thousands of records in the image, to hold something that is never edited. A zip
     is what CPython already knows how to import out of.
 
-    Stored, not deflated: the Python zlib extension is not built, so zipimport cannot inflate an entry.
-    That costs nothing, because the volume compresses what it holds anyway -- see the --compress in
-    meson.build's desktop_command.
+    Stored, not deflated: zlib is an extension module on the volume, so zipimport could not inflate
+    an entry before importing from here had already worked. That costs nothing, because the volume
+    compresses what it holds anyway -- see the --compress in meson.build's desktop_command.
 
     Bytecode goes in beside the source. The bytecode is what makes start-up not a compile of the
     whole import chain, and the source is what lets a traceback show the line it names. Compiling
@@ -315,8 +316,10 @@ def write_stdlib(source_root: pathlib.Path, port_root: pathlib.Path, output: pat
     for path in sorted(library.rglob("*.py")):
         relative = path.relative_to(library)
         parts = relative.parts
-        # A name matches the module it names and everything in a package of that name.
-        matched = {parts[0], parts[0].removesuffix(".py"), str(relative)} & excluded
+        # A name matches the module it names and everything in a package of that name, and a path
+        # the file or subpackage it leads to.
+        prefixes = {"/".join(parts[: count + 1]) for count in range(len(parts))}
+        matched = (prefixes | {parts[0].removesuffix(".py")}) & excluded
         if "__pycache__" in parts:
             continue
         if matched:
@@ -380,7 +383,7 @@ def write_stdlib(source_root: pathlib.Path, port_root: pathlib.Path, output: pat
 
 
 def version(source_root: pathlib.Path) -> str:
-    """`3.14`, from upstream's own header.
+    """`3.15`, from upstream's own header.
 
     The standard library is named after it, so reading it here is what keeps a submodule bump from
     leaving a zip called after the version before it.

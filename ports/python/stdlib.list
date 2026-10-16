@@ -1,6 +1,7 @@
 # Paths to exclude from upstream Lib/. A bare name excludes a top-level module
-# (e.g. socket.py) or an entire package. Everything else is included as source
-# and host-compiled bytecode; source supports traceback line display.
+# (e.g. socket.py) or an entire package, and a path the file or subpackage it
+# leads to. Everything else is included as source and host-compiled bytecode;
+# source supports traceback line display.
 # See tools/python-port.py.
 
 # --- Not this system ---------------------------------------------------------------------------
@@ -27,6 +28,11 @@ ctypes
 
 pty
 tty
+
+# The sampling profiler reads another process's memory through _remote_debugging, which is not
+# built and has no way here to do that. profiling.tracing, behind cProfile, stays.
+
+profiling/sampling
 
 # --- Not this port -----------------------------------------------------------------------------
 #

@@ -9,7 +9,7 @@
 #include <Python.h>
 
 // Upstream's Programs/python.c is one line, Py_BytesMain, which leaves the interpreter to locate
-// itself by walking up from the executable looking for landmarks: lib/python3.14/os.py, pyvenv.cfg,
+// itself by walking up from the executable looking for landmarks: lib/python3.15/os.py, pyvenv.cfg,
 // or a build directory's Modules/Setup. That search (Python/frozen_modules/getpath.h) stats paths
 // this system does not have, and would fail with a lengthy error.
 //

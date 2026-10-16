@@ -7949,7 +7949,7 @@ static int usePython() {
          0, "2026-07-02T09:46:40-04:00\n05:30 IST\n");
 
   // The standard library, from the zip beside the binary: zipimport reading
-  // /Desktop/Apps/python314.zip from a sealed volume.
+  // /Desktop/Apps/python315.zip from a sealed volume.
   expect({"python", "-c",
           "import json\n"
           "print(json.loads(json.dumps({'a': [1, 2]})))\n"
@@ -7983,6 +7983,10 @@ static int usePython() {
           // every image whether needed or not.
           "import unicodedata\n"
           "print(unicodedata.name('A'))\n"
+          // One of them opening another while it loads: math imports _math_integer for the
+          // functions it shares with math.integer.
+          "import math\n"
+          "print(math.gcd(12, 18), math.integer.isqrt(17))\n"
           // The library reading the file system rather than only itself: os.scandir over the
           // dirent d_type library/base-cpp/files.cpp fills in.
           "import os\n"
@@ -7995,7 +7999,7 @@ static int usePython() {
           "os.unlink(p)\n"},
          0,
          "{'a': [1, 2]}\n['12', '345']\n2026-09-08\nApps\n2\n[...]\nba7816bf\nTrue True\n"
-         "built-in\nTrue\nLATIN CAPITAL LETTER A\nTrue\nwritten\n");
+         "built-in\nTrue\nLATIN CAPITAL LETTER A\n6 4\nTrue\nwritten\n");
 
   // The sysdeps this port added, checked from the side that needs them.
   //

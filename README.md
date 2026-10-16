@@ -104,11 +104,11 @@ and has not been tried on Linux.
 
   `brew install llvm ruff` adds the formatters the commit hook runs, and `dnsmasq` is needed only
   to boot a physical PC over the network.
-- Python 3.14, the version of the CPython submodule, in a virtual environment at `.venv` with the
+- Python 3.15, the version of the CPython submodule, in a virtual environment at `.venv` with the
   build's Python packages:
 
   ```bash
-  python3.14 -m venv .venv
+  python3.15 -m venv .venv
   ```
 
   ```bash

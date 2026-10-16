@@ -1,7 +1,7 @@
 # CPython port
 
-DesktopOS builds CPython as `/Desktop/Apps/python`, with `/Desktop/Apps/python314.zip`
-and `/Desktop/Apps/python314-modules` beside it on the sealed system volume. The pinned
+DesktopOS builds CPython as `/Desktop/Apps/python`, with `/Desktop/Apps/python315.zip`
+and `/Desktop/Apps/python315-modules` beside it on the sealed system volume. The pinned
 upstream source is in `external/cpython`; configuration and build generation are local.
 
 ```sh
@@ -46,7 +46,7 @@ The bootstrap set from `Modules/Setup.bootstrap.in` is built in, because core
 initialisation imports it before there is an import system to open anything with. The
 hashlib fallbacks are built in as well: their HACL support objects overlap, and six
 separate objects would carry six copies. Everything else in `modules.list` is a shared
-object in `/Desktop/Apps/python314-modules`, named `<module>.<SOABI>.so` and opened by
+object in `/Desktop/Apps/python315-modules`, named `<module>.<SOABI>.so` and opened by
 `Python/dynload_shlib.c` the first time something imports it. The modules wrapping a
 system library link its shared object: `zlib` links `libz.so`, `_ssl` and `_hashlib`
 [OpenSSL](../openssl/README.md)'s, and `_sqlite3`, under the `sqlite3` package,
