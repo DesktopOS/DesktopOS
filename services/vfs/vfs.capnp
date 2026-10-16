@@ -4,7 +4,7 @@ using Rpc = import "/base/rpc/desktop.capnp";
 
 # Namespace root, including /Volumes, /Desktop, /tmp and /dev. Callers walk Directory channels
 # one component at a time through the VFS client library. Mounted filesystems serve
-# their subtrees directly. See services/files.md for authority limitations.
+# their subtrees directly. See services/files.md.
 interface Vfs {
   # The device is the identity of the namespace's own synthetic directories. A walk begins with it
   # and replaces it whenever Directory.openDirectory says it crossed a mount.

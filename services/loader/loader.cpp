@@ -73,7 +73,7 @@ constexpr std::string_view kServicesDirectory = "/Desktop/Services";
 constexpr std::string_view kSystemRoot = "/Desktop/";
 
 // Where application bundles on the user volume are, searched before kAppsDirectory for a bare name:
-// /User/Apps/<name>/<name>. See services/user-volume-proposal.md.
+// /User/Apps/<name>/<name>. See library/loader.md.
 constexpr std::string_view kUserAppsDirectory = "/User/Apps";
 constexpr std::string_view kPackageManifestDirectory = "/Desktop/Manifests/Packages";
 constexpr std::string_view kBootConfiguration = desktop::settings::archived::kBootDomain;

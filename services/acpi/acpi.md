@@ -110,6 +110,8 @@ other threads once the service is otherwise idle.
   twice while the handler runs and nothing raised meanwhile is lost. ACPICA's
   handler is the one a kernel would call in interrupt context; running it on a
   thread, as Linux does, is something ACPICA tolerates.
+- The **command thread** runs every RPC call against the interpreter, one at a
+  time in request order; see [The interface](#the-interface).
 - Two **worker threads** drain `AcpiOsExecute`'s queue.
   `AcpiOsWaitEventsComplete` waits until the queue is empty and nothing is in
   flight; before the workers exist it runs the queue inline, which covers

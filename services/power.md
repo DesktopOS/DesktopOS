@@ -83,9 +83,8 @@ The firmware path is tried first where it exists.
   a PC off.
 
 **The PC reset sequence is untested.** The `Acpi` service handles reset on every
-x86-64 machine we boot, so the kernel path is never reached. It was written from
-the register documentation, like the Embedded Controller support in
-[acpi/acpi.md](acpi/acpi.md). The aarch64 path runs on every headless test run.
+x86-64 machine we boot, so the kernel path is never reached; it was written from
+the register documentation. The aarch64 path runs on every headless test run.
 
 ## Suspending
 
@@ -226,16 +225,13 @@ idle check.
 
 Only input to the compositor counts. Typing over a network connection, a
 program running, or a closed lid (with `lidClose` set to `blank`) keeps nothing
-awake, and nothing can yet ask for the machine to stay up.
+awake, and nothing can ask for the machine to stay up.
 
 ### Requesting a suspend
 
 The shell's power menu offers Sleep
-([apps/shell/README.md](../apps/shell/README.md#power)). The command is
-`shutdown -s [-f|--force] [reason...]`, which returns once the machine is awake;
-see [Requesting a stop](#requesting-a-stop).
-`desktop::power::suspend` in [base/power.h](../user-include/base/power.h) is the
-synchronous client.
+([apps/shell/README.md](../apps/shell/README.md#power)), and `shutdown -s` suspends
+from the command line; see [Requesting a stop](#requesting-a-stop).
 
 ## Batteries and the AC adapter
 
@@ -249,6 +245,13 @@ Neither QEMU machine has a battery, so battery decoding is not exercised under
 QEMU (see [acpi/acpi.md](acpi/acpi.md) for how the suite checks it on hardware
 that has one). A percentage of 255 means the firmware did not report the last
 full charge, and **must be shown as no reading, not as empty**.
+
+The firmware's events are followed from the service's first connection, which is
+the Loader's at boot: the manifest's `"start": "boot"` starts the service then, so
+the lid is acted on whether or not anything has opened it. Not before that
+connection is accepted: contacting other services before then deadlocks with the
+Loader, which is waiting in `connect` for this service. The batteries are polled
+for watchers from the first `watch`.
 
 ### Measuring power draw
 
@@ -289,13 +292,6 @@ measure draw; the tool says so.
 The tool's own wakeups, one every `--every` seconds, are part of what it
 measures. For comparing idle draw, let the machine settle, keep the screen and
 brightness the same between runs, and sample for thirty minutes or more.
-
-The firmware's events are followed from the service's first connection, which is
-the Loader's at boot: the manifest's `"start": "boot"` starts the service then, so
-the lid is acted on whether or not anything has opened it. Not before that
-connection is accepted: contacting other services before then deadlocks with the
-Loader, which is waiting in `connect` for this service. The batteries are polled
-for watchers from the first `watch`.
 
 ## Authority
 

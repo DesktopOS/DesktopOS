@@ -249,8 +249,9 @@ timer starts with the first change. FAT discards nothing.
 ## Snapshots
 
 A snapshot retains an object-table header with a name, generation and timestamp.
-Taking, listing and forgetting snapshots are implemented. Mounting a retained root
-as a separate read-only filesystem and making a writable clone are not implemented.
+`FileSystem.snapshot`, `snapshots` and `forget` take, list and drop them
+([filesystem.capnp](filesystem.capnp)). A retained root cannot be mounted, read-only
+or as a writable clone.
 
 While snapshots exist, overwritten blocks may still belong to a retained root.
 The allocator conservatively retains them until a mark-and-sweep walk determines
@@ -466,15 +467,8 @@ Only the chosen copy is mounted at boot, so only its seal is verified then.
 
 The **user volume** holds everything that belongs to the person rather than the
 sealed system. `/User` links to its mount point under `/Volumes`, and `/Home`
-links to `/User/Home`, a directory the VFS creates if absent. User settings are
-under `/User/Settings` and what programs remember for themselves under `/User/State` (see
-[library/settings.md](../library/settings.md#program-state)), and
-fonts in `/User/Fonts` replace or add to the system's (see
-[library/drawing/README.md](../library/drawing/README.md#where-fonts-are-found)), as
-application bundles in `/User/Apps` do (see
-[library/loader.md](../library/loader.md#application-bundles)). How services and
-drivers on it are meant to combine with the system's is proposed in
-[user-volume-proposal.md](user-volume-proposal.md).
+links to `/User/Home`, a directory the VFS creates if absent; what else it holds is
+in [What the user volume adds](#what-the-user-volume-adds).
 
 The user volume is named by identity, a volume's format-qualified UUID or
 serial. The build names its own data volume as `userVolume` in the read-only
@@ -490,6 +484,49 @@ boot command line names another, or none (see
 - Removing the user volume withdraws both links and the system carries on. Files
   open on it fail with `kCanceled`, and a later volume with the user identity
   establishes them again.
+
+### What the user volume adds
+
+Beside `/User/Home`, which holds only what the person and their programs put there,
+the user volume mirrors the parts of `/Desktop` a person can add to or change, so
+tools that walk a home directory do not walk installed software:
+
+| Directory | Combined with the system's |
+|---|---|
+| `Settings/` | The user layer over `/Desktop/Settings`; see [library/settings.md](../library/settings.md#domains) |
+| `State/` | Not a layer: what programs remember for themselves; see [library/settings.md](../library/settings.md#program-state) |
+| `Apps/<Bundle>/` | A bare name resolves here before `/Desktop/Apps`, and a bundle's own `Libraries/` comes before `/Desktop/Libraries` for its process only; see [library/loader.md](../library/loader.md#application-bundles) |
+| `Fonts/` | A family and style here hides the system's; see [library/drawing/README.md](../library/drawing/README.md#where-fonts-are-found) |
+
+The VFS creates only `Home/`. A consumer treats a missing directory as empty, and
+whatever installs into one creates it. Each consumer searches `/User` and then
+`/Desktop` itself, in the order [layers.h](../user-include/base/layers.h) gives,
+and knows which root a file came from. The VFS does not union directories: a union
+would need rules for shadowing, deletion and watching, and would hide whether a file
+came from the sealed volume.
+
+**The user volume wins.** This is a system for a person who administers it, so what
+they add overrides what ships. The rules every category follows:
+
+- **Only the selected volume is a layer.** Bundles on any other volume, such as a
+  flash drive, run by absolute path, but that volume's fonts and settings are never
+  read. Plugging in a stick cannot change the system.
+- **Nothing needed to mount the user volume can come from it.** The boot archive's
+  services, the Loader, Volumes, the VFS, DesktopFs and the storage drivers start
+  before `/User` exists. Services resolve only from `/Desktop/Services`.
+- **Overrides apply to what starts or opens after the volume attaches.** A running
+  program is not replaced, and a process reads the font directories once, the first
+  time it asks for a font.
+- **`user=none` is the way back.** It boots with no user volume and so with no
+  overrides, which recovers from a broken override of `Shell` or a system font, and
+  must keep working.
+- **Overrides are trusted completely.** Anything that can write to the user volume
+  can change what system applications run and which fonts every process parses.
+  Sandboxing, application identity and signing should revisit these rules rather
+  than add exceptions to them.
+
+How services, drivers and firmware on the user volume would combine with the
+system's is proposed in [user-volume-proposal.md](user-volume-proposal.md).
 
 ### Adding files from the host
 

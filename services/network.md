@@ -1,15 +1,12 @@
 # Networking
 
-This is a proposal for the path from a virtio network device in QEMU to DNS,
-HTTP(S) and SSH on the laptop's wired Ethernet, and the decisions that keep Wi-Fi a
-later addition rather than a redesign. Phases 1 through 5 are implemented: the `ethernet`
-device class and its drivers, including the laptop's wired Ethernet, described in
-[Ethernet devices](../drivers/ethernet.md), the network service, described in [The network service](#the-network-service), BSD
-sockets over it, described in [Sockets](#sockets), and host name lookups, described in
-[Name resolution](#name-resolution). Phase 6 is too: setting the clock, described in
-[The clock](#the-clock), [OpenSSL](../ports/openssl/README.md) with its trust store,
-[curl](../ports/curl/README.md), and Python's network, TLS and compression modules,
-and phase 7, the [OpenSSH](../ports/openssh/README.md) client. Everything else here is
+Networking runs from the `ethernet` device class and its drivers, described in
+[Ethernet devices](../drivers/ethernet.md) and [Wi-Fi](../drivers/wireless.md),
+through the network service to BSD sockets, host name lookups and the clock. The
+ports that build on it are [OpenSSL](../ports/openssl/README.md) with its trust
+store, [curl](../ports/curl/README.md), Python's network, TLS and compression
+modules ([python](../ports/python/README.md)), and the
+[OpenSSH](../ports/openssh/README.md) client. [Later](#later) lists what is
 proposed.
 
 ## Shape
@@ -65,7 +62,8 @@ offered their devices, so interfaces get addresses without waiting for a caller.
   gateway, or name DNS servers in place of DHCP's, IPv4 or IPv6 and each with an
   optional port, such as `192.0.2.53:5353` or `[2001:db8::53]:5353`. Changes apply
   while the service runs. Address conflict detection is off, since it delays every lease
-  by seconds.
+  by seconds. The service asks DHCP for DNS servers explicitly; QEMU's server sends
+  them unasked, so only a real network shows a missing request.
 - **IPv6.** Each interface takes a link-local address from its hardware address
   and autoconfigures addresses in the prefixes routers advertise (SLAAC), after
   duplicate address detection. There is no DHCPv6. DNS servers that router
@@ -80,8 +78,8 @@ offered their devices, so interfaces get addresses without waiting for a caller.
   interfaces share the destination's subnet, as a laptop's cable and radio on one
   home network do, `LWIP_HOOK_IP4_ROUTE_SRC` picks the wired one for traffic from
   no particular address; traffic from an address leaves through that address's
-  interface. IPv6 goes to
-  addresses' and advertised on-link prefixes, then to a router advertised on the
+  interface. IPv6 goes to the interface whose addresses' or advertised on-link
+  prefixes hold the destination, then to a router advertised on the
   interface the same preference chooses among those with a router and an address
   beyond link-local, through lwIP's `LWIP_HOOK_IP6_ROUTE`; a packet whose source
   address is set leaves through that address's interface. So a laptop on a cable
@@ -123,8 +121,10 @@ and autoconfigured `fec0::/64` addresses, the DNS server `fec0::3` QEMU's router
 advertisements name, loopback, echoes over loopback and to
 10.0.2.2 and `fec0::2`, and a switch to static addressing with a DNS override and
 back. `useNetworkUtilities` runs `net`, `net ping`, `net lookup`, `net connect` (refused on
-loopback, and through the host echo server when a network is attached) and `sysctl net.*`. `useEthernet` disables its interface in these settings to
-test the driver directly; see [Ethernet devices](../drivers/ethernet.md#testing).
+loopback, and through the host echo server when a network is attached) and `sysctl net.*`;
+on real hardware, `net connect` is the hand check for TCP. `useEthernet` disables its
+interface in these settings to test the driver directly; see
+[Ethernet devices](../drivers/ethernet.md#testing).
 
 ## Sockets
 
@@ -350,15 +350,15 @@ forward by that day to within five seconds of the time measured on the monotonic
 
 ## Library choices
 
-| Need | Proposed | Why | Alternatives set aside |
+| Need | Chosen | Why | Alternatives set aside |
 |---|---|---|---|
-| TCP/IP | [lwIP](https://savannah.nongnu.org/projects/lwip/) 2.2, submodule in `external/lwip` (in use) | C, BSD licensed, IPv4 and IPv6, TCP, UDP, DHCP, SLAAC, ARP/ND and loopback. Its raw (callback) API runs on one thread with no OS layer (`NO_SYS=1`), which matches a service executor. | smoltcp and Fuchsia's Netstack3 need a Rust toolchain; gVisor netstack needs Go; LKL and rump kernels bring a foreign kernel's threading and memory model; picoTCP is GPL and unmaintained. |
-| TLS and crypto | OpenSSL 3.5, submodule in `external/openssl` (in use; [port](../ports/openssl/README.md)) | CPython's `ssl` and `hashlib` support only OpenSSL-compatible libraries, and OpenSSH and curl build against it. One library serves all three. | mbedTLS and wolfSSL do not serve Python's `ssl`. BoringSSL has no stable API and CPython does not support it; Chromium brings its own copy regardless (see [Electron](../ports/electron/README.md)). |
-| HTTP | libcurl and the `curl` tool (in use; [port](../ports/curl/README.md)) | The expected client, and a library other ports link. | |
-| SSH | OpenSSH portable, the client (in use; [port](../ports/openssh/README.md)) | `ssh`, `scp`, `sftp`, `ssh-keygen` behave as users expect, and `sshd` can follow. | Dropbear is smaller but its client differs from OpenSSH in configuration and agent behavior. |
-| Name resolution | The network service's own resolver (in use) | The service already knows the DNS servers as DHCP and the settings change them, one cache serves every program, and a lookup is one call rather than a socket's setup. | mlibc's resolver reads one IPv4 server from `/etc/resolv.conf`, asks only for A records when either family will do, uses a fixed query identifier and parses replies without bounds checks. lwIP's resolver returns one address per lookup from a single global server list. c-ares would still need the server list from the service, and a cache of its own in every program. |
-| Compression | zlib (in use; [port](../ports/zlib/README.md)) | curl, OpenSSH and Python's `zlib`. | |
-| Trust store | Mozilla's CA bundle as distributed by curl (in use) | One PEM file in the system volume that OpenSSL is configured to read, `/Desktop/Data/ssl/cert.pem`. | |
+| TCP/IP | [lwIP](https://savannah.nongnu.org/projects/lwip/) 2.2, submodule in `external/lwip` | C, BSD licensed, IPv4 and IPv6, TCP, UDP, DHCP, SLAAC, ARP/ND and loopback. Its raw (callback) API runs on one thread with no OS layer (`NO_SYS=1`), which matches a service executor. | smoltcp and Fuchsia's Netstack3 need a Rust toolchain; gVisor netstack needs Go; LKL and rump kernels bring a foreign kernel's threading and memory model; picoTCP is GPL and unmaintained. |
+| TLS and crypto | OpenSSL 3.5, submodule in `external/openssl` ([port](../ports/openssl/README.md)) | CPython's `ssl` and `hashlib` support only OpenSSL-compatible libraries, and OpenSSH and curl build against it. One library serves all three. | mbedTLS and wolfSSL do not serve Python's `ssl`. BoringSSL has no stable API and CPython does not support it; Chromium brings its own copy regardless (see [Electron](../ports/electron/README.md)). |
+| HTTP | libcurl and the `curl` tool ([port](../ports/curl/README.md)) | The expected client, and a library other ports link. | |
+| SSH | OpenSSH portable, the client ([port](../ports/openssh/README.md)) | `ssh`, `scp`, `sftp`, `ssh-keygen` behave as users expect, and `sshd` can follow. | Dropbear is smaller but its client differs from OpenSSH in configuration and agent behavior. |
+| Name resolution | The network service's own resolver | The service already knows the DNS servers as DHCP and the settings change them, one cache serves every program, and a lookup is one call rather than a socket's setup. | mlibc's resolver reads one IPv4 server from `/etc/resolv.conf`, asks only for A records when either family will do, uses a fixed query identifier and parses replies without bounds checks. lwIP's resolver returns one address per lookup from a single global server list. c-ares would still need the server list from the service, and a cache of its own in every program. |
+| Compression | zlib ([port](../ports/zlib/README.md)) | curl, OpenSSH and Python's `zlib`. | |
+| Trust store | Mozilla's CA bundle as distributed by curl | One PEM file in the system volume that OpenSSL is configured to read, `/Desktop/Data/ssl/cert.pem`. | |
 
 lwIP's known limits are throughput (it sends selective acknowledgements but
 retransmits without the peer's, and runs on one thread) and a simple routing
@@ -368,145 +368,38 @@ drivers or applications if measurements call for it. Its own sockets layer
 (`LWIP_SOCKET`) is not used: sockets are implemented in the client's libc over
 our protocol.
 
-## Phases
+## Wi-Fi
 
-Each phase ends with something `tools/run.py test <arch> --headless` exercises on
-both architectures, unless noted.
-
-### 1. The `ethernet` device class and VirtioNet (implemented)
-
-[Ethernet devices](../drivers/ethernet.md) describes the contract and VirtioNet.
-The decisions later phases build on:
-
-- One connection at a time owns the frame path, and the network service is that
-  connection for every enabled interface. Other connections can read the
-  description and follow the link.
-- Frames stay in a driver-owned pool shared with the client; RPC carries batches
-  of buffer numbers, offsets and lengths. Received buffers are the client's until
-  released, so the service can wrap them in pbufs and read them in place. If
-  measurement shows the batch RPC dominates, the same pool can move to shared
-  descriptor rings with Event doorbells without changing ownership.
-- `info` reports headroom, MTU and medium from the first driver, and `linkState`
-  reports an identity as well as up and down; see [Keeping Wi-Fi open](#keeping-wi-fi-open).
-- The QEMU virtio device sets attach a virtio network device on QEMU's user-mode
-  network, and the hardware sets an e1000e that no driver takes.
-
-### 2. The network service (implemented)
-
-[The network service](#the-network-service) describes the result.
-
-### 3. Sockets (implemented)
-
-[Sockets](#sockets) describes the result. The decisions later phases build on:
-
-- Data moves through rings in pages shared with the service and never through a
-  message, so a port's throughput depends on lwIP and the copies, not on RPC.
-- Every `Socket` call answers at once and the C library does the waiting, on the
-  event, without the descriptor table's lock.
-- Sockets are descriptors like any other, so `poll()`, `select()`, epoll, `dup()`
-  and `read`/`write` need nothing of their own.
-
-### 4. Name resolution (implemented)
-
-[Name resolution](#name-resolution) describes the result. The decisions later phases
-build on:
-
-- The resolver is the network service's, not each program's, so a lookup is one call,
-  the cache is shared, and the servers follow DHCP and the settings with no file to
-  rewrite.
-- A DNS server is an address and a port, which is how the suite points the interface at
-  its fixture with an ordinary setting.
-- DNS servers come from DHCP, router advertisements or the settings, per interface, so an
-  IPv6-only network has servers too.
-
-### 5. The laptop's Ethernet (implemented)
-
-[RTL8168](../drivers/ethernet.md#rtl8168) describes the driver. The decisions
-later phases build on:
-
-- Drivers share the `ethernet` class half (`ethernet::Device`), so the suite's
-  QEMU checks cover what a new driver does not reimplement, and a driver is only
-  its hardware.
-- The network service asks DHCP servers for DNS servers explicitly. QEMU's server
-  sends them unasked, so only a real network shows a missing request.
-- `net connect` is the hand check for TCP on real hardware.
-
-### 6. Time, TLS and HTTP (implemented)
-
-[The clock](#the-clock), [OpenSSL](../ports/openssl/README.md),
-[curl](../ports/curl/README.md) and the [Python modules](../ports/python/README.md)
-describe the results. The decisions later phases build on:
-
-- The network service sets the clock with its own SNTP client, through its own resolver,
-  and the `clock` right is what lets it; nothing else holds that right but the test service.
-- OpenSSL is configured on the build machine by its own `Configure` and compiled object by
-  object with the flags its Makefile names, so OpenSSH and other ports link the same
-  `libcrypto.so` and `libssl.so`, found through the SDK's `openssl` package.
-- One trust store, `/Desktop/Data/ssl/cert.pem`, serves OpenSSL, curl and Python; test images
-  add the suite's CA to it.
-- `AT_HWCAP` reaches every process, and pipe ends honor `O_NONBLOCK`; ports assume both.
-- The suite's HTTP and HTTPS fixtures in `tools/run.py` are what a later port's tests fetch
-  from.
-
-### 7. SSH (implemented)
-
-[The OpenSSH port](../ports/openssh/README.md) describes the result. The decisions later
-phases build on:
-
-- The C library supplies what POSIX ports expect where the system has nothing underneath:
-  `posix_spawn` over the Loader in place of `fork` and `exec`, a one-user database in place
-  of `/etc/passwd` (see [the C library](../library/README.md#the-c-library)).
-  A port rewrites its forks into `posix_spawn` rather than the system growing `fork`.
-- A stream message carries at most 32 KiB, under the kernel's channel limit; the C library
-  splits larger writes. The traffic class is a socket option like the others.
-- The suite's SSH fixture is the host's own `sshd`, started per connection in inetd mode with
-  keys made for the run, so no credential for the developer's account is kept in the tree.
-- `sshd` needs pseudo-terminals, which do not exist yet, and nor does `fork` for
-  `ProxyCommand`. `ssh-agent` needs [local sockets](local-sockets.md), which do, but is not
-  built.
-
-## Keeping Wi-Fi open
-
-Wi-Fi for the laptop's Intel card is described in
-[Wi-Fi](../drivers/wireless.md). The decisions above that keep it from being a
-redesign:
+[Wi-Fi](../drivers/wireless.md) reaches the network service as one more `ethernet`
+device. What lets it do so:
 
 - **Data and control are separate interfaces.** A Wi-Fi driver implements
   `ethernet` for data and hands out its `Wireless` control half, for scanning,
   joining and link status, from `Ethernet.wireless`. The network service never calls
-  it and never learns about 802.11.
-- **The handshake has a home either way.** With OpenBSD's `net80211`, WPA2's
-  four-way handshake runs inside the driver's 802.11 layer. With a separate
-  supplicant service (wpa_supplicant), EAPOL frames travel over the `wireless`
-  control interface, as Linux's nl80211 control port carries them, and never
-  through the IP stack. The `ethernet` class does not need to change for either.
+  it and never learns about 802.11; the WPA2 handshake runs in the driver's 802.11
+  layer.
 - **Link state is more than up and down.** `linkState` reports a medium-neutral
   state (down, connecting, up) and a link identity that changes on roaming, so the
   service restarts DHCP and router discovery when the network behind an interface
   may have changed, not only when the link drops.
 - **Several interfaces at once.** Interfaces are found dynamically and keyed by
-  MAC; configuration is per interface; nothing assumes `ethernet/0` is the only
-  one. Wired is preferred to wireless by choosing lwIP's default interface for
-  IPv4 and by route hooks for a shared IPv4 subnet and for IPv6 (see
-  [Routing](#the-network-service)); lwIP's
-  subnet-then-default model is enough for one preference, and a routing table of
-  the service's own waits for something that needs per-destination routes.
+  MAC, configuration is per interface, and wired is preferred to wireless (see
+  [Routing](#the-network-service)). lwIP's subnet-then-default model is enough for
+  that one preference; a routing table of the service's own waits for something
+  that needs per-destination routes.
 - **Addresses come and go.** Sockets bound to an address that disappears fail
   rather than hang, and DNS servers are queried per lookup rather than written
   into a file.
 - **Headroom and MTU are reported, not assumed.** Wi-Fi drivers often need
   headroom for their own headers; `info` carries it from the first driver.
-- **Firmware and secrets.** Intel's cards need firmware files, which
-  [firmware/](../firmware/README.md) already distributes for AmdGpu. Network passwords need a
-  secret store, which does not exist and is not needed before Wi-Fi.
 
 ## Later
 
 - Offloads: checksum first (virtio-net and the Realtek both offer it; lwIP can
   disable software checksums per interface), then segmentation.
-- Per-process network policy: today any process that can open a service can open
-  `network`. Restricting service discovery restricts networking, which the
-  [Electron proposal](../ports/electron/README.md)'s renderer confinement needs.
+- Per-process network policy finer than [declared use](../library/loader.md#declared-use):
+  a program whose manifest uses `network` can reach any address. The
+  [Electron proposal](../ports/electron/README.md)'s renderer confinement needs more.
 - ICMP sockets for `ping` without raw-socket authority, as Linux's ping sockets do.
 - Throughput measurement against a host fixture, with `--trace`, before
   committing to the ring transport for driver frames or replacing lwIP.

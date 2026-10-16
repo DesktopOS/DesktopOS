@@ -1,98 +1,46 @@
-# Proposal: what the user volume holds
+# Proposal: services, drivers and firmware on the user volume
 
-Status: partly implemented. The user volume itself, `/User` and `/Home`, `user=` and
-`/User/Settings` are described in [storage.md](storage.md#the-system-and-user-volumes),
-user fonts in [library/drawing/README.md](../library/drawing/README.md#where-fonts-are-found),
-and application bundles in [library/loader.md](../library/loader.md#application-bundles).
-Services, drivers and firmware are not implemented.
-
-DesktopOS has one user. Everything that belongs to that person, and not to the sealed
-system, lives on the user volume: their files, their settings, and software they add,
-such as applications, fonts and later services and drivers. This proposal settles how
-it is laid out and how what it holds combines with the system's.
-
-Today the VFS creates only `/User/Home`. Settings are read from `/User/Settings`,
-fonts from `/User/Fonts` before `/Desktop/Fonts`, and applications from `/User/Apps`
-before `/Desktop/Apps`; nothing else is read from the user volume.
+Status: proposal. Nothing reads `/User/Services` or `/User/Firmware`. The user
+volume's settings, applications and fonts, and the rules every category on it
+follows (the user volume wins, only the selected volume is a layer, `user=none`
+recovers, overrides are trusted), are in
+[storage.md](storage.md#what-the-user-volume-adds). This extends them to code that
+drives the machine.
 
 ## Layout
 
-The user volume mirrors the parts of `/Desktop` that a person can add to or change:
-
 ```
 /User
-  Home/                 the person's own files and Unix dotfiles; /Home links here
-  Settings/             the user settings layer
-  Apps/<Bundle>/        application bundles (see library/loader.md)
-  Fonts/                font files, usable by every process
-  Services/<Bundle>/    later: services and drivers, each carrying its package manifest
-  Firmware/             later: firmware for system or user drivers
+  Services/<Bundle>/    services and drivers, each carrying its package manifest
+  Firmware/             firmware for system or user drivers
 ```
 
-The VFS creates only `Home/`. Every consumer treats a missing directory as empty, and
-whatever installs into one creates it. Categories that can be added later need no VFS
-change.
+As for the other categories, the VFS does not create these, and a missing directory
+is empty.
 
-`/User/Home` holds only what the person or their programs put there. Settings and
-installed software sit beside it, not inside it, so tools that walk a home directory
-do not walk the software in it.
-
-## Combining with the system
-
-Each consumer searches the roots `/User` and `/Desktop` explicitly, in the order
-[layers.h](../user-include/base/layers.h) gives them, and knows which root a file came
-from. The
-VFS does not union directories: a union would need rules for shadowing, deletion and
-watching, and would hide whether a file came from the sealed volume.
-
-**The user volume wins.** This is a system for a person who administers it, so what
-they add overrides what ships:
+## Resolution
 
 | Category | Resolution |
 |---|---|
-| Settings values | `/User/Settings` overrides `/Desktop/Settings`, as it does today |
-| Settings schemas | A schema under `/User/Settings` declares a new domain. A system domain's schema cannot be replaced: the system's code is compiled against its keys and types |
-| Applications | A bare name resolves under `/User/Apps` first, then `/Desktop/Apps` (implemented) |
-| Libraries | No shared user libraries. A bundle's own `Libraries/` comes before `/Desktop/Libraries` for that bundle's process only (implemented) |
-| Fonts | A file name in `/User/Fonts` hides the same name in `/Desktop/Fonts` (implemented) |
-| Services and drivers | Later: a user service of a system service's name replaces it, and a user driver is offered a device before a system driver of equal specificity |
-| Firmware | Later: `/User/Firmware/<driver>` before `/Desktop/Firmware/<driver>` |
+| Services and drivers | A user service of a system service's name replaces it, and a user driver is offered a device before a system driver of equal specificity |
+| Firmware | `/User/Firmware/<driver>` before `/Desktop/Firmware/<driver>` |
 
-### Where an override cannot reach
+## Where an override cannot reach
 
-- **Anything needed to mount the user volume.** The boot archive and its services, the
-  Loader, Volumes, the VFS, DesktopFs and the storage drivers start before `/User`
-  exists, and cannot come from it.
-- **Anything already started or opened.** Overrides apply to what starts or opens after
-  the user volume attaches. A running service is not replaced. The Device Manager has
-  no unbind or rebind (see [drivers/README.md](../drivers/README.md)), so a user driver
-  can only take a device no system driver has bound; offering it devices first means
-  deferring binding of the devices it claims until the user volume has been read. A font
-  already open stays open until an appearance change reopens it.
-- **Removal.** Withdrawing the user volume ends what was started from it. Nothing starts
-  the system copy in its place.
+- **Anything needed to mount the user volume**, as for every category.
+- **Anything already started.** A running service is not replaced. The Device Manager
+  has no unbind or rebind (see [drivers/README.md](../drivers/README.md)), so a user
+  driver can only take a device no system driver has bound; offering it devices first
+  means deferring binding of the devices it claims until the user volume has been
+  read.
+- **Removal.** Withdrawing the user volume ends the services and drivers started from
+  it. Nothing starts the system copy in its place.
 
-### Only the selected volume
+`user=none` is the way back from a broken driver override as from any other.
+Anything that can write to the user volume would choose which code drives the
+hardware, which the trust rule in storage.md accepts for now.
 
-Only the user volume is a layer. Bundles on any other volume, such as a flash drive, run
-by absolute path, but the volume's fonts, settings and services are never read. Plugging
-in a stick cannot change the system.
+## Work
 
-### Recovery
-
-`user=none` boots the system with no user volume and so with no overrides. Because user
-overrides win, it is the way back from a broken override of `Shell`, a system font, or
-later a driver, and must keep working.
-
-## Security
-
-Overrides are trusted completely. Anything that can write to the user volume can change
-what system applications run, which fonts every process parses, and later which code
-drives the hardware. That is intended for now; sandboxing, application identity and
-signing are later work and should revisit this table rather than add exceptions to it.
-
-## Order of work
-
-1. **Services, drivers and firmware**, when a third-party driver needs them: user
-   package manifests in the Loader's catalog and the Device Manager, deferred binding,
-   and ending services on removal.
+When a third-party driver needs it: user package manifests in the Loader's catalog
+and the Device Manager, deferred binding, and ending services on removal.

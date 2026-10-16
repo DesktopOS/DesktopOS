@@ -12,7 +12,7 @@
 
 // The two trees that installed things are found in: the user volume at /User, and the sealed system
 // volume at /Desktop. A category present in both, such as Fonts, is searched in each, and what the
-// user volume holds wins. See services/storage.md and services/user-volume-proposal.md.
+// user volume holds wins. See services/storage.md.
 //
 // Header only and free of the executor, so libraries that use nothing above libc can follow it.
 namespace desktop::base {

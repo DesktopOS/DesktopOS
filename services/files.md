@@ -72,11 +72,10 @@ which is not mappable, and [pipes](#pipes) are rings in pages their holders shar
 
 ## Namespace and mounting
 
-`Vfs.root` returns a directory capability. The client walks paths one component at
-a time, including symlinks, in `library/base-cpp/vfs.cpp`. VFS also reports mounts;
-it is not limited to the root method. The default root is obtained by opening the
-`vfs` service. Per-process roots are a possible isolation extension, not an existing
-container implementation.
+`Vfs.root` returns a directory capability, and `Vfs.mounts` lists the mounts; see
+[vfs.capnp](vfs/vfs.capnp). The client walks paths one component at a time,
+including symlinks, in `library/base-cpp/vfs.cpp`. The root is obtained by opening
+the `vfs` service; every process gets the same one.
 
 Filesystem manifests declare a `filesystems` key. VFS asks candidate services to
 probe a source; the first successful probe supplies the mount. Names in the manifest
@@ -610,10 +609,10 @@ tools/run.py test aarch64 --headless
 grep "Pipe benchmark" build-aarch64/run.log
 ```
 
-Measured 2026-10-15 on an aarch64 test build under QEMU TCG with 4 processors on an
-Apple M1 Pro, one run per row, in KiB/s. The first row is the build before pipes
-shared a ring, when a child's pipe was served to it as a Stream, 32 KiB per round
-trip, and a pipeline's bytes went through the shell:
+Measured 2026-10-15 on aarch64 test builds under QEMU TCG with 4 processors on an
+Apple M1 Pro, one run per row, in KiB/s. The first row is a build that served a
+child's pipe to it as a Stream, as other descriptors still are, 32 KiB per round
+trip, with a pipeline's bytes going through the shell:
 
 | Build | Within a process | Through a child | Through a two-stage pipeline |
 |---|---|---|---|
@@ -789,13 +788,12 @@ connection the way an edge-triggered event loop does.
 
 ## Removal and limitations
 
-USB removal withdraws mounts, cancels I/O and detaches their pager-backed mappings.
-Existing operations fail with `kCanceled`; dirty state is discarded because the
-medium is gone. See [storage.md](storage.md) for essential-volume behavior.
+What removing a disk does to its mounts is in
+[storage.md](storage.md#block-cache-and-removable-media).
 
-Hard links and atime remain unsupported. Removing a directory something has open is not deferred as a
-file's removal is: its cached copy goes stale, and a watch on it fails with
-`kNotFound`. Sparse holes are supported by desktopfs.
+Hard links and atime are unsupported. Removing a directory something has open is not
+deferred as a file's removal is: its cached copy goes stale, and a watch on it fails
+with `kNotFound`.
 
 Block I/O copies through driver DMA memory: the driver copies between it and a
 buffer it lent the volume's reader, a fill then moves that buffer's pages into the
