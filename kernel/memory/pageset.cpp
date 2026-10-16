@@ -178,7 +178,8 @@ void Pageset::fillInfo(ObjectInfo &info) {
   auto &into = info.pageset;
   switch (source_) {
   case Source::kZero:
-    into.source = PagesetSource::kAnonymous;
+    // Pinned pages are present from creation and never move, which is what kPhysical promises.
+    into.source = pinned_ ? PagesetSource::kPhysical : PagesetSource::kAnonymous;
     break;
   case Source::kFixed:
     into.source = PagesetSource::kPhysical;
@@ -192,7 +193,7 @@ void Pageset::fillInfo(ObjectInfo &info) {
   if (revocable_) {
     flags |= kPagesetRevocable;
   }
-  if (source_ != Source::kFixed) {
+  if (!pinned()) {
     flags |= kPagesetResizable;
   }
   if (revoked()) {
@@ -411,6 +412,7 @@ PagesetRef Pageset::createScatter(size_t size, physaddr_t limit,
   auto created = (new Pageset(Source::kZero, Ownership::kPages, rounded, true, 0, std::move(slots),
                               nullptr, 0, nullptr))
                      ->makeShared<Pageset>();
+  created->pinned_ = true;
 
   for (auto &slot : created->slots_) {
     slot = allocatePages(0, true, limit);
@@ -470,8 +472,8 @@ std::pair<size_t, size_t> Pageset::pageRange(size_t offset, size_t size) const {
 void Pageset::allocate(size_t offset, size_t size) {
   auto [first, count] = pageRange(offset, roundSize(size));
 
-  // Every page of a fixed pageset is already present.
-  if (source_ == Source::kFixed) {
+  // Every page of a fixed or pinned pageset is already present.
+  if (pinned()) {
     return;
   }
 
@@ -1174,7 +1176,7 @@ MemoryAccount *Pageset::oldestMapperLocked() {
 }
 
 physaddr_t Pageset::takePage(size_t offset) {
-  if ((offset % kPageSize) || (offset >= size_) || (source_ == Source::kFixed)) {
+  if ((offset % kPageSize) || (offset >= size_) || pinned()) {
     return 0;
   }
 
@@ -1205,7 +1207,7 @@ void Pageset::supply(size_t offset, Pageset &from, size_t fromOffset, size_t siz
   }
 
   // Supplying from itself would take this lock twice.
-  if ((&from == this) || (from.source_ != Source::kZero)) {
+  if ((&from == this) || (from.source_ != Source::kZero) || from.pinned_) {
     throw InvalidParameterException();
   }
 
@@ -1458,7 +1460,7 @@ uint64_t Pageset::collect(size_t offset, Pageset &into, size_t intoOffset, size_
 }
 
 void Pageset::discard(size_t offset, size_t size) {
-  if (source_ == Source::kFixed) {
+  if (pinned()) {
     throw InvalidOperationException();
   }
 
@@ -1505,7 +1507,7 @@ void Pageset::discard(size_t offset, size_t size) {
 void Pageset::resize(size_t size) {
   auto rounded = roundSize(size);
 
-  if (source_ == Source::kFixed) {
+  if (pinned()) {
     throw InvalidOperationException();
   }
 
@@ -1588,7 +1590,7 @@ bool Pageset::stillPending(const PagerRequest &request) const {
 bool Pageset::setVolatile(bool wanted) {
   // Only zero-filled memory. Pager pages are already reclaimable, and fixed pages are not the
   // kernel's.
-  if (source_ != Source::kZero) {
+  if ((source_ != Source::kZero) || pinned_) {
     throw InvalidOperationException();
   }
 

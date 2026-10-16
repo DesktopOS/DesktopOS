@@ -14,6 +14,7 @@
 #include <base/async.h>
 #include <base/channel.h>
 #include <base/commandline.h>
+#include <base/device.h>
 #include <base/executor.h>
 #include <base/handle.h>
 #include <base/interrupt.h>
@@ -604,11 +605,12 @@ public:
             // the device rather than looking like a driver refusal.
             desktop::base::Pageset registers;
             desktop::base::Interrupt line;
+            desktop::base::Device kernelDevice;
             desktop::base::Pageset dma;
             desktop::base::Channel manager;
             desktop::base::Channel childTransport;
             uint64_t offset = 0;
-            uintptr_t dmaAddress = 0;
+            uint64_t dmaAddress = 0;
 
             try {
               // A pageset starts on a page boundary but a device need not. The virt board packs
@@ -635,6 +637,8 @@ public:
                 line = device.line->duplicate(desktop::InterruptRights::kAll);
               }
 
+              kernelDevice = createDevice(device);
+
               if (driver.dmaSize) {
                 // Below 4 GB, because a device limited to 32-bit addressing cannot use a pool
                 // above it, and nothing here knows which devices those are: a controller's
@@ -645,11 +649,10 @@ public:
                 // Falls back to unbounded if that fails, for a board with all its RAM above 4 GB.
                 // A driver that cannot address its pool then refuses to bind and reports why.
                 try {
-                  dma = desktop::base::PagesetRef::createContiguous(system_, driver.dmaSize,
-                                                                    kDmaAddressLimit, dmaAddress);
+                  dma =
+                      kernelDevice.allocateContiguous(driver.dmaSize, kDmaAddressLimit, dmaAddress);
                 } catch (const std::exception &) {
-                  dma = desktop::base::PagesetRef::createContiguous(system_, driver.dmaSize, 0,
-                                                                    dmaAddress);
+                  dma = kernelDevice.allocateContiguous(driver.dmaSize, 0, dmaAddress);
                 }
               }
 
@@ -720,6 +723,7 @@ public:
             request.handles.dma = std::move(dma);
             request.handles.manager = std::move(manager);
             request.handles.transport = std::move(childTransport);
+            request.handles.access = std::move(kernelDevice);
 
             // Count before the request: a driver may report enumeration complete before this
             // coroutine resumes from its successful bind response.
@@ -858,6 +862,31 @@ public:
     co_return;
   }
 
+  // The kernel's record of a device, which carries its PCI requester and I/O ports to the driver.
+  // One per offer, since a declining driver closes what it was sent.
+  desktop::base::Device createDevice(const Pending &device) {
+    desktop::DeviceDescription description{};
+    description.requester = device.messageRequester;
+
+    // The firmware describes few ports for any device, so a longer list is a mistake in the
+    // description rather than something to support. The driver gets the first runs and is refused
+    // the rest.
+    if (device.ports.size() > desktop::kMaxDevicePorts) {
+      desktop::base::logError("%s decodes %zu port ranges; only the first %u are granted.",
+                              device.name.c_str(), device.ports.size(), desktop::kMaxDevicePorts);
+    }
+
+    for (const auto &run : device.ports) {
+      if (description.portCount == desktop::kMaxDevicePorts) {
+        break;
+      }
+
+      description.ports[description.portCount++] = {run.base, run.count};
+    }
+
+    return desktop::base::DeviceRef::create(system_, description);
+  }
+
   // Creates a device's register window on demand. bind carries the first; this is how a driver
   // reaches the rest, which for a PCI function means every base address register.
   desktop::base::rpc::Handled regionOf(const Pending &device, uint32_t index,
@@ -901,8 +930,7 @@ public:
     uint32_t data = 0;
 
     try {
-      auto line = desktop::base::InterruptRef::createMessage(system_, device.messageRequester,
-                                                             address, data);
+      auto line = desktop::base::InterruptRef::createMessage(createDevice(device), address, data);
       context.results().setAddress(address);
       context.results().setData(data);
       context.handles.interrupt = std::move(line);

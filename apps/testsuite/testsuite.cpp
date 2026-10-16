@@ -25,6 +25,7 @@
 #include <base/pathwatch.h>
 #include <base/port.h>
 #include <base/publisher.h>
+#include <base/system/device.h>
 #include <base/system/futex.h>
 #include <base/system/object.h>
 #include <base/system/system.h>
@@ -2618,6 +2619,34 @@ static int mapPageset() {
       &scattered, scatteredAddresses);
   debugf("Asking for scattered device memory: %ld.\n", static_cast<long>(refusedScatter));
   if (refusedScatter != desktop::SystemCallError::kBadFile) {
+    return 1;
+  }
+
+  // Device memory, message interrupts and device ports all start from a device handle, which only
+  // the Device Manager can create and only drivers are given. A program without one cannot name a
+  // device, and a handle of another kind does not pass for one.
+  desktop::DeviceDescription description{};
+  description.requester = desktop::kNoRequester;
+  desktop::DeviceHandle device;
+  auto refusedDevice = desktop::base::deviceCreate(system, &description, &device);
+  auto impostor = desktop::DeviceHandle(static_cast<uint64_t>(vmar));
+  desktop::PagesetHandle deviceMemory;
+  uint64_t deviceAddress = 0;
+  auto refusedDeviceMemory =
+      desktop::base::deviceAllocate(impostor, kPageSize, 0, 0, &deviceMemory, &deviceAddress);
+  uint64_t messageAddress = 0;
+  uint32_t messageData = 0;
+  auto refusedMessage =
+      desktop::base::interruptCreateMessage(impostor, &line, &messageAddress, &messageData);
+  auto refusedDevicePorts = desktop::base::deviceGrantPorts(desktop::DeviceHandle(), 0x60, 1);
+  debugf("Describing a device: %ld; with another kind of handle, allocating for it: %ld, taking "
+         "its message interrupt: %ld; taking its ports with none: %ld.\n",
+         static_cast<long>(refusedDevice), static_cast<long>(refusedDeviceMemory),
+         static_cast<long>(refusedMessage), static_cast<long>(refusedDevicePorts));
+  if ((refusedDevice != desktop::SystemCallError::kBadFile) ||
+      (refusedDeviceMemory != desktop::SystemCallError::kBadFile) ||
+      (refusedMessage != desktop::SystemCallError::kBadFile) ||
+      (refusedDevicePorts != desktop::SystemCallError::kBadFile)) {
     return 1;
   }
 
@@ -10396,7 +10425,8 @@ static desktop::base::Task testServiceCaller(desktop::base::Executor &executor,
   constexpr auto kExpectedRights =
       desktop::SystemRights::kTransfer | desktop::SystemRights::kCreateContiguousPageset |
       desktop::SystemRights::kCreateInterrupt | desktop::SystemRights::kGrantIoPorts |
-      desktop::SystemRights::kProcessorPower | desktop::SystemRights::kSetClock;
+      desktop::SystemRights::kProcessorPower | desktop::SystemRights::kSetClock |
+      desktop::SystemRights::kCreateDevice;
   auto expect = [&](const char *check, int64_t actual, int64_t expected) {
     if (actual != expected) {
       desktop::base::logError("useServices turn %d: %s returned %lld, expected %lld.", turn, check,
@@ -10421,6 +10451,18 @@ static desktop::base::Task testServiceCaller(desktop::base::Executor &executor,
   expect("I/O port grant", authorityResults.getIoPorts(), static_cast<int64_t>(kExpectedIoPorts));
   expect("invalid I/O port range", authorityResults.getIoPortsInvalid(),
          static_cast<int64_t>(desktop::SystemCallError::kInvalid));
+  expect("describing a device", authorityResults.getDevice(),
+         static_cast<int64_t>(desktop::SystemCallError::kSuccess));
+  expect("device memory", authorityResults.getDeviceMemory(),
+         static_cast<int64_t>(desktop::SystemCallError::kSuccess));
+  expect("unmapping device memory", authorityResults.getDeviceUnmap(),
+         static_cast<int64_t>(desktop::SystemCallError::kSuccess));
+  expect("unmapping device memory again", authorityResults.getDeviceUnmapAgain(),
+         static_cast<int64_t>(desktop::SystemCallError::kNotFound));
+  expect("the device's ports", authorityResults.getDevicePorts(),
+         static_cast<int64_t>(kExpectedIoPorts));
+  expect("a port the device does not decode", authorityResults.getDevicePortsOutside(),
+         static_cast<int64_t>(desktop::SystemCallError::kAccessDenied));
 
   // Idle states, given to processor 0 and taken back. aarch64 has no firmware processor IDs.
   auto idle = co_await testService.idleStatesRequest().send();

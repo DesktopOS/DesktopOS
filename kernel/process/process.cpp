@@ -504,7 +504,16 @@ bool Process::grantIoPorts(uint32_t base, uint32_t count) {
   {
     Spinlock::Region lock(lock_);
 
+    // A range an earlier grant covers takes no entry, so a driver asking twice for the same ports
+    // does not use up its ranges.
     auto at = ioPortRangeCount_.load(std::memory_order_relaxed);
+    for (unsigned i = 0; i < at; ++i) {
+      const auto &held = ioPortRanges_[i];
+      if ((base >= held.base) && (uint64_t{base} + count <= uint64_t{held.base} + held.count)) {
+        return true;
+      }
+    }
+
     if (at == kMaxIoPortRanges) {
       return false;
     }

@@ -42,12 +42,12 @@ inline constexpr uint32_t kPagesetCacheFixed = 1u << 4;
 // Where a pageset's pages come from when one is first touched.
 enum class PagesetSource : uint32_t {
   // The kernel produces zeroed pages, as pagesetCreate's are, and may compress them under memory
-  // pressure. Pages of pagesetCreateScatter are produced at creation but are kept the same way.
+  // pressure.
   kAnonymous,
 
-  // A fixed physical range, every page present from creation and never moved or reclaimed:
-  // pagesetCreatePhysical, pagesetCreatePhysicalView, pagesetCreateContiguous, the boot archive
-  // and the device table.
+  // Every page present from creation and never moved or reclaimed: pagesetCreatePhysical,
+  // pagesetCreatePhysicalView, pagesetCreateContiguous, pagesetCreateScatter, deviceAllocate, the
+  // boot archive and the device table.
   kPhysical,
 
   // A user-mode pager (pagerCreatePageset), which may answer late or fail a page, so an access can

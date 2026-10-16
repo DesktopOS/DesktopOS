@@ -8,6 +8,7 @@
  **********************************************************/
 #include "syscall_int.h"
 #include <desktop/device_table.h>
+#include <kernel/device.h>
 #include <kernel/interrupt.h>
 #include <kernel/system.h>
 
@@ -48,18 +49,17 @@ SystemCallError interruptCreate(SystemHandle system, uint32_t number, uint32_t f
   return SystemCallError::kSuccess;
 }
 
-SystemCallError interruptCreateMessage(SystemHandle system, uint32_t requester,
-                                       InterruptHandle *interrupt, uint64_t *address,
-                                       uint32_t *data) {
+SystemCallError interruptCreateMessage(DeviceHandle device, InterruptHandle *interrupt,
+                                       uint64_t *address, uint32_t *data) {
   auto &caller = *currentProcess();
 
-  SystemRights rights;
-  auto authority = caller.handles().lookup<System>(slotOf(system), rights);
-  if (!authority) {
+  DeviceRights rights;
+  auto owner = caller.handles().lookup<Device>(slotOf(device), rights);
+  if (!owner) {
     return SystemCallError::kBadFile;
   }
 
-  if (!hasRights(rights, SystemRights::kCreateInterrupt)) {
+  if (!hasRights(rights, DeviceRights::kInterrupt)) {
     return SystemCallError::kAccessDenied;
   }
 
@@ -73,7 +73,7 @@ SystemCallError interruptCreateMessage(SystemHandle system, uint32_t requester,
 
   // A machine without message interrupts, or one that has run out, throws and reaches user mode as
   // an errno through the dispatcher.
-  auto created = Interrupt::createMessage(requester, target, message);
+  auto created = Interrupt::createMessage(owner->requester(), target, message);
   auto value = InterruptHandle(caller.handles().add(created, InterruptRights::kAll));
 
   space.copyIn(interrupt, &value, sizeof(value));

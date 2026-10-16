@@ -19,14 +19,9 @@ namespace {
 
 // The options every creating call takes. kPagesetRevocable is the only one.
 bool validOptions(uint32_t options) { return !(options & ~kPagesetRevocable); }
+} // namespace
 
-// Applies the options to a pageset no handle refers to yet, charges its memory to the creator, and
-// installs the creator's handle, whose rights follow from the options.
-//
-// Throws OutOfMemoryException, which the caller sees as kNoMemory, if the object and its page
-// table would pass the creator's kernel memory limit: a large pageset costs its table before any
-// page is touched.
-PagesetHandle install(Process &caller, const PagesetRef &created, uint32_t options) {
+PagesetHandle installPageset(Process &caller, const PagesetRef &created, uint32_t options) {
   if (!chargeCreated(caller, *created, sizeof(Pageset) + created->tableBytes())) {
     throw OutOfMemoryException();
   }
@@ -42,7 +37,6 @@ PagesetHandle install(Process &caller, const PagesetRef &created, uint32_t optio
 
   return PagesetHandle(caller.handles().add(created, created->creatorRights()));
 }
-} // namespace
 
 SystemCallError pagesetCreate(size_t size, uint32_t options, PagesetHandle *pageset) {
   if (!size || !validOptions(options)) {
@@ -64,7 +58,7 @@ SystemCallError pagesetCreate(size_t size, uint32_t options, PagesetHandle *page
 
   // No unwinding needed if this throws: the local reference is the only one, so dropping it
   // destroys the pageset.
-  auto value = install(caller, created, options);
+  auto value = installPageset(caller, created, options);
 
   space.copyIn(pageset, &value, sizeof(value));
   return SystemCallError::kSuccess;
@@ -141,7 +135,7 @@ SystemCallError pagesetCreatePhysical(SystemHandle system, uintptr_t address, si
   }
 
   auto created = Pageset::createPhysical(address, size);
-  auto value = install(caller, created, options);
+  auto value = installPageset(caller, created, options);
 
   space.copyIn(pageset, &value, sizeof(value));
   return SystemCallError::kSuccess;
@@ -173,7 +167,7 @@ SystemCallError pagesetCreatePhysicalView(SystemHandle system, uintptr_t address
   }
 
   auto created = Pageset::createPhysicalView(address, size, cache);
-  auto value = install(caller, created, options);
+  auto value = installPageset(caller, created, options);
   space.copyIn(pageset, &value, sizeof(value));
   return SystemCallError::kSuccess;
 }
@@ -226,7 +220,7 @@ SystemCallError pagesetCreateContiguous(SystemHandle system, size_t size, uintpt
   // reaches user mode as an errno through the dispatcher.
   auto created = Pageset::createContiguous(size, limit);
   auto base = created->address();
-  auto value = install(caller, created, options);
+  auto value = installPageset(caller, created, options);
 
   space.copyIn(pageset, &value, sizeof(value));
   space.copyIn(address, &base, sizeof(base));
@@ -267,7 +261,7 @@ SystemCallError pagesetCreateScatter(SystemHandle system, size_t size, uintptr_t
   auto limit = addressLimit ? static_cast<physaddr_t>(addressLimit) : kNoAddressLimit;
   std::vector<physaddr_t> frames;
   auto created = Pageset::createScatter(size, limit, frames);
-  auto value = install(caller, created, options);
+  auto value = installPageset(caller, created, options);
 
   static_assert(sizeof(uintptr_t) == sizeof(physaddr_t));
   space.copyIn(addresses, frames.data(), frames.size() * sizeof(frames.front()));

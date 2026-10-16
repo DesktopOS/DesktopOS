@@ -30,10 +30,10 @@ public:
   // AlreadyExistsException if the line is held.
   static Interrupt create(SystemHandle system, uint32_t number, uint32_t flags);
 
-  // Allocates a message-signalled line. `address` and `data` receive the values to program into the
-  // device, which only the driver can do since the registers are the device's.
-  static Interrupt createMessage(SystemHandle system, uint32_t requester, uint64_t &address,
-                                 uint32_t &data);
+  // Allocates a message-signalled line for a device. `address` and `data` receive the values to
+  // program into the device, which only the driver can do since the registers are the device's.
+  // `device` needs DeviceRights::kInterrupt.
+  static Interrupt createMessage(DeviceHandle device, uint64_t &address, uint32_t &data);
 
   // Reports the device serviced, so the line may be raised again.
   //
@@ -50,10 +50,10 @@ inline Interrupt InterruptRef::create(SystemHandle system, uint32_t number, uint
   return Interrupt(InterruptRef(interrupt));
 }
 
-inline Interrupt InterruptRef::createMessage(SystemHandle system, uint32_t requester,
-                                             uint64_t &address, uint32_t &data) {
+inline Interrupt InterruptRef::createMessage(DeviceHandle device, uint64_t &address,
+                                             uint32_t &data) {
   InterruptHandle interrupt;
-  check(interruptCreateMessage(system, requester, &interrupt, &address, &data));
+  check(interruptCreateMessage(device, &interrupt, &address, &data));
 
   return Interrupt(InterruptRef(interrupt));
 }

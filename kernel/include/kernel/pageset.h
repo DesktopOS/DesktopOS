@@ -55,6 +55,12 @@ using PagesetMappingHook =
 class Vmar;
 typedef boost::intrusive_ptr<Vmar> VmarRef;
 
+class Device;
+
+// Memory allocated for a device, on the list of the device that holds it.
+struct DeviceMemoryTag;
+using DeviceMemoryHook = boost::intrusive::list_base_hook<boost::intrusive::tag<DeviceMemoryTag>>;
+
 // Pagesets whose pages can be reclaimed: every pageset filled by a pager, plus offered volatile
 // ones.
 struct ReclaimTag;
@@ -176,6 +182,7 @@ class Pageset : public Object,
                 public PagerPagesetHook,
                 public ReclaimHook,
                 public CompressHook,
+                public DeviceMemoryHook,
                 public ChargedPageset {
 public:
   // Rights a handle to a pageset can carry. HandleTable::lookup reads the type from here.
@@ -228,16 +235,14 @@ public:
   // process cannot create architecturally conflicting aliases of a host mapping.
   static PagesetRef createPhysicalView(physaddr_t address, size_t size, MemoryCache cache);
 
-  // One physically contiguous allocator block. Created by pagesetCreateContiguous.
+  // One physically contiguous allocator block, for a device that needs one run of addresses. With
+  // no IOMMU on either architecture, that means one run of physical memory.
   //
-  // For device buffers: there is no IOMMU on either architecture, so a DMA buffer must be
-  // physically contiguous and its address given to the driver.
-  //
-  // `limit` is the highest physical address the pages may occupy, or kNoAddressLimit.
+  // `limit` is the end of the physical addresses the pages may occupy, or kNoAddressLimit.
   static PagesetRef createContiguous(size_t size, physaddr_t limit);
 
-  // Individually allocated, fully present pages, ordered by physical address so a device can
-  // combine neighbours into scatter/gather runs. `addresses` receives that same page order.
+  // Individually allocated, fully present and pinned pages, ordered by physical address so a device
+  // can combine neighbours into scatter/gather runs. `addresses` receives that same page order.
   static PagesetRef createScatter(size_t size, physaddr_t limit,
                                   std::vector<physaddr_t> &addresses);
 
@@ -343,7 +348,12 @@ public:
 
   // Whether a sweep may compress this pageset. Kept separate from reclaimable(), since the two
   // operations differ and happen at different steps of reclaim.
-  bool compressible() const { return source_ == Source::kZero; }
+  bool compressible() const { return (source_ == Source::kZero) && !pinned_; }
+
+  // Whether every page stays at its frame for the pageset's life, as a device reaching it by
+  // address needs: true for fixed memory and for a scatter pageset. Such a pageset's pages are
+  // never compressed, reclaimed, discarded or taken by supply, and it cannot be resized.
+  bool pinned() const { return pinned_ || (source_ == Source::kFixed); }
 
   // Copies one claimed page into kernel memory, producing a zero page if this is its first use.
   // Returns false for an unclaimed page or one the pager has not supplied.
@@ -606,6 +616,14 @@ private:
   const bool directMapped_;
   bool cacheFixed_ = false;
   bool revocable_ = false;
+
+  // Set at creation for kernel-filled pages that must stay where they are; see pinned(). Fixed
+  // pagesets are pinned by their source and do not set this.
+  bool pinned_ = false;
+
+  // The device holding this pageset's memory, if any. Written under that device's memoryLock_.
+  friend class Device;
+  Device *device_ = nullptr;
   MemoryCache requiredCache_ = MemoryCache::kWriteBack;
   std::atomic<bool> revoked_ = false;
 

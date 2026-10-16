@@ -31,8 +31,9 @@ struct Device {
   # an interrupt.
   interruptNumber @6 :UInt32;
 
-  # The physical address and size of the accompanying memory. Devices address memory physically and
-  # neither architecture has an IOMMU, so drivers write this address into descriptors.
+  # The device address and size of the accompanying memory, which bind's `device` allocated: what
+  # the driver writes into descriptors. It is one run of device addresses below 4 GB, unless the
+  # machine has no memory there.
   dmaAddress @7 :UInt64;
   dmaSize @8 :UInt64;
 
@@ -183,6 +184,11 @@ interface DriverProvider {
   # DeviceProvider and is retained by the manager. Bus drivers receive a `manager` channel granting
   # permission to publish devices.
   #
+  # `access` is the kernel's record of the device, through which the driver allocates memory the
+  # device reaches, message interrupts and the device's I/O ports (see
+  # common-include/base/system/device.h). The `dma` pool is one of its allocations, so closing it
+  # releases the pool too.
+  #
   # `presents` names the classes, beyond the manifest's `class`, that this device also has, each
   # one from the manifest's `presents`: a display with an accelerator presents `gpu`. The manager
   # gives each a name of its own ("display/0" and "gpu/0") and opens either through the one
@@ -198,7 +204,8 @@ interface DriverProvider {
            interrupt  :UInt32 $Rpc.handle(interrupt),
            dma        :UInt32 $Rpc.handle(pageset),
            manager    :UInt32 $Rpc.handle(channel),
-           transport  :UInt32 $Rpc.handle(channel))
+           transport  :UInt32 $Rpc.handle(channel),
+           access     :UInt32 $Rpc.handle(device))
        -> (provider :UInt32 $Rpc.handle(channel), presents :List(Text));
 }
 

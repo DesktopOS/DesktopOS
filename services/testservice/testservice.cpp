@@ -15,6 +15,7 @@
 #include <base/pageset.h>
 #include <base/process.h>
 #include <base/rpc/server.h>
+#include <base/system/device.h>
 #include <base/system/system.h>
 #include <base/system/time.h>
 #include <base/thread.h>
@@ -94,7 +95,8 @@ public:
     constexpr auto kGranted =
         desktop::SystemRights::kTransfer | desktop::SystemRights::kCreateContiguousPageset |
         desktop::SystemRights::kCreateInterrupt | desktop::SystemRights::kGrantIoPorts |
-        desktop::SystemRights::kProcessorPower | desktop::SystemRights::kSetClock;
+        desktop::SystemRights::kProcessorPower | desktop::SystemRights::kSetClock |
+        desktop::SystemRights::kCreateDevice;
     auto duplicate = desktop::base::handleDuplicate(system_, kGranted, &duplicateHandle);
     if (duplicate == desktop::SystemCallError::kSuccess) {
       desktop::base::handleClose(duplicateHandle);
@@ -110,6 +112,8 @@ public:
     // One past the last port, which fails the argument check rather than the rights check.
     auto ioPortsInvalid = desktop::base::ioPortsGrant(system_, 0xffff, 2);
 
+    exerciseDevice(context.results());
+
     context.results().setIoPorts(static_cast<int64_t>(ioPorts));
     context.results().setIoPortsInvalid(static_cast<int64_t>(ioPortsInvalid));
     context.results().setInterruptInvalid(static_cast<int64_t>(interruptInvalid));
@@ -119,6 +123,52 @@ public:
     context.results().setDuplicate(static_cast<int64_t>(duplicate));
     context.reply();
     co_return;
+  }
+
+  // A device decoding the test's ports, as the Device Manager would describe one. Nothing here
+  // reaches hardware: the memory is only allocated, and the ports only opened.
+  void exerciseDevice(::TestService::AuthorityResults::Builder results) {
+    auto unrun = static_cast<int64_t>(desktop::SystemCallError::kCanceled);
+    results.setDeviceMemory(unrun);
+    results.setDeviceUnmap(unrun);
+    results.setDeviceUnmapAgain(unrun);
+    results.setDevicePorts(unrun);
+    results.setDevicePortsOutside(unrun);
+
+    desktop::DeviceDescription description{};
+    description.requester = desktop::kNoRequester;
+    description.portCount = 1;
+    description.ports[0] = {kPortBase, kPortCount};
+
+    desktop::DeviceHandle device;
+    auto created = desktop::base::deviceCreate(system_, &description, &device);
+    results.setDevice(static_cast<int64_t>(created));
+    if (created != desktop::SystemCallError::kSuccess) {
+      return;
+    }
+
+    desktop::PagesetHandle pages;
+    uint64_t addresses[2] = {};
+    auto memory = desktop::base::deviceAllocate(
+        device, sizeof(addresses) / sizeof(addresses[0]) * 4096, 0, 0, &pages, addresses);
+    if (memory == desktop::SystemCallError::kSuccess) {
+      if (!addresses[0] || (addresses[0] % 4096) || (addresses[1] <= addresses[0]) ||
+          (addresses[1] % 4096)) {
+        memory = desktop::SystemCallError::kUnexpected;
+      }
+
+      results.setDeviceUnmap(static_cast<int64_t>(desktop::base::deviceUnmap(device, pages)));
+      results.setDeviceUnmapAgain(static_cast<int64_t>(desktop::base::deviceUnmap(device, pages)));
+      desktop::base::handleClose(pages);
+    }
+    results.setDeviceMemory(static_cast<int64_t>(memory));
+
+    results.setDevicePorts(
+        static_cast<int64_t>(desktop::base::deviceGrantPorts(device, kPortBase, kPortCount)));
+    results.setDevicePortsOutside(
+        static_cast<int64_t>(desktop::base::deviceGrantPorts(device, kPortBase + kPortCount, 1)));
+
+    desktop::base::handleClose(device);
   }
 
   desktop::base::rpc::Handled idleStates(IdleStatesContext context) override {
@@ -273,7 +323,8 @@ int main(int, char *argv[], char *[]) {
   constexpr auto kExpectedRights =
       desktop::SystemRights::kTransfer | desktop::SystemRights::kCreateContiguousPageset |
       desktop::SystemRights::kCreateInterrupt | desktop::SystemRights::kGrantIoPorts |
-      desktop::SystemRights::kProcessorPower | desktop::SystemRights::kSetClock;
+      desktop::SystemRights::kProcessorPower | desktop::SystemRights::kSetClock |
+      desktop::SystemRights::kCreateDevice;
   if (!authority.handle.isValid() || (authority.type != desktop::ObjectType::kSystem) ||
       (static_cast<uint64_t>(authority.rights) != static_cast<uint64_t>(kExpectedRights))) {
     desktop::base::logError("Received the wrong System authority.");

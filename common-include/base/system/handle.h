@@ -200,7 +200,8 @@ enum class ObjectType : uint32_t {
   kPressure,
   kEvent,
   kException,
-  kSuspend
+  kSuspend,
+  kDevice
 };
 
 // The object type for a handle kind, so a receiver can check what it was told against what it
@@ -433,9 +434,13 @@ enum class SystemRights : uint64_t {
   // processSetPriority.
   kRaisePriority = 1ull << 13,
 
+  // Creating a device object, which carries a device's identity and the ports it decodes. Only the
+  // Device Manager needs it: drivers are given their devices. See deviceCreate.
+  kCreateDevice = 1ull << 14,
+
   kAll = kDuplicate | kTransfer | kObserve | kCreatePhysicalPageset | kCreateContiguousPageset |
       kCreateInterrupt | kCreateScatterPageset | kGrantIoPorts | kSeedRandom | kPowerOff |
-      kReadLog | kProcessorPower | kSetClock | kRaisePriority
+      kReadLog | kProcessorPower | kSetClock | kRaisePriority | kCreateDevice
 };
 
 template <> inline constexpr bool kIsRights<SystemRights> = true;
@@ -467,6 +472,37 @@ template <> struct RightsOf<InterruptTag> {
 };
 template <> struct ObjectTypeOf<InterruptTag> {
   static constexpr ObjectType kValue = ObjectType::kInterrupt;
+};
+
+struct DeviceTag;
+using DeviceHandle = TypedHandle<DeviceTag>;
+
+// A device as one driver drives it; see deviceCreate. Each right is one kind of request to the
+// kernel on the device's behalf, so a driver could pass on part of its authority, though none does.
+enum class DeviceRights : uint64_t {
+  kNone = 0,
+  kDuplicate = static_cast<uint64_t>(CommonRights::kDuplicate),
+  kTransfer = static_cast<uint64_t>(CommonRights::kTransfer),
+  kObserve = static_cast<uint64_t>(CommonRights::kObserve),
+
+  // Allocating memory the device can reach, and ending its use (deviceAllocate, deviceUnmap).
+  kAllocate = 1ull << 3,
+
+  // Allocating message interrupts the device signals (interruptCreateMessage).
+  kInterrupt = 1ull << 4,
+
+  // Using the device's I/O ports (deviceGrantPorts).
+  kIoPorts = 1ull << 5,
+
+  kAll = kDuplicate | kTransfer | kObserve | kAllocate | kInterrupt | kIoPorts
+};
+
+template <> inline constexpr bool kIsRights<DeviceRights> = true;
+template <> struct RightsOf<DeviceTag> {
+  using Type = DeviceRights;
+};
+template <> struct ObjectTypeOf<DeviceTag> {
+  static constexpr ObjectType kValue = ObjectType::kDevice;
 };
 
 struct ProcessTag;

@@ -9,6 +9,7 @@
 system_call_names = [
   'channel',
   'debug',
+  'device',
   'event',
   'exception',
   'futex',

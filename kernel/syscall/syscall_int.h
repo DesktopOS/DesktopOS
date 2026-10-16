@@ -13,6 +13,7 @@
 #include <kernel/debug.h>
 #include <kernel/handle_table.h>
 #include <kernel/kernel.h>
+#include <kernel/pageset.h>
 #include <kernel/process.h>
 #include <kernel/runtime.h>
 #include <kernel/syscall.h>
@@ -26,4 +27,12 @@ namespace desktop::kernel::syscall {
 inline bool chargeCreated(Process &caller, Object &object, uint64_t bytes) {
   return object.kernelCharge().take(caller.addressSpace().account(), bytes);
 }
+
+// Applies pagesetCreate's options to a pageset no handle refers to yet, charges its memory to the
+// creator, and installs the creator's handle, whose rights follow from the options.
+//
+// Throws OutOfMemoryException, which the caller sees as kNoMemory, if the object and its page
+// table would pass the creator's kernel memory limit: a large pageset costs its table before any
+// page is touched.
+PagesetHandle installPageset(Process &caller, const PagesetRef &created, uint32_t options);
 } // namespace desktop::kernel::syscall

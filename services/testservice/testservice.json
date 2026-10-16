@@ -1,6 +1,6 @@
 {
   "program": "TestService",
   "services": ["testservice"],
-  "system": ["contiguous-memory", "interrupts", "io-ports", "processor-power", "clock"],
+  "system": ["contiguous-memory", "devices", "interrupts", "io-ports", "processor-power", "clock"],
   "priority": "above-normal"
 }

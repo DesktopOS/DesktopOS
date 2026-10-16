@@ -21,12 +21,13 @@ namespace desktop::base {
 SystemCall SystemCallError interruptCreate(SystemHandle system, uint32_t number, uint32_t flags,
                                            InterruptHandle *interrupt);
 
-// Allocates a message interrupt. Program the device with the returned address/data pair.
-// Requires kCreateInterrupt on system. requester identifies the PCI function for controllers
-// that translate by requester ID. Returns kNoCall when unsupported by the machine.
-SystemCall SystemCallError interruptCreateMessage(SystemHandle system, uint32_t requester,
-                                                  InterruptHandle *interrupt, uint64_t *address,
-                                                  uint32_t *data);
+// Allocates a message interrupt the device signals, and returns the address/data pair to program
+// into it. Requires DeviceRights::kInterrupt. The device's requester (see DeviceDescription) is the
+// one an interrupt controller that translates by requester expects, so a driver can only allocate
+// interrupts for its own device. Returns kNoCall when the machine has no message interrupts or has
+// run out.
+SystemCall SystemCallError interruptCreateMessage(DeviceHandle device, InterruptHandle *interrupt,
+                                                  uint64_t *address, uint32_t *data);
 
 // Discards the arrivals counted so far, clearing kSignalReady, and unmasks a wired line. Call
 // after clearing the device source and before reading the device's work: an arrival for work

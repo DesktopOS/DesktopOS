@@ -9,6 +9,7 @@
 #include "memory_int.h"
 
 #include <kernel/account.h>
+#include <kernel/device.h>
 #include <kernel/pageset.h>
 
 #ifdef DBG
@@ -99,6 +100,108 @@ void checkScatter(size_t size, physaddr_t limit) {
       panic("A scattered pageset handed out a page that was not cleared");
     }
     *memory = 0xd7;
+  }
+
+  // A device writes these pages by address, so nothing may take one from its frame.
+  if (!pageset->pinned() || pageset->compressible() || pageset->compressSome(addresses.size()) ||
+      pageset->takePage(0)) {
+    panic("A scattered pageset's pages can be moved");
+  }
+
+  auto refused = 0;
+  try {
+    pageset->discard(0, kPageSize);
+  } catch (const std::exception &) {
+    ++refused;
+  }
+  try {
+    pageset->setVolatile(true);
+  } catch (const std::exception &) {
+    ++refused;
+  }
+  try {
+    pageset->resize(extent + kPageSize);
+  } catch (const std::exception &) {
+    ++refused;
+  }
+
+  if (refused != 3) {
+    panic("A scattered pageset was discarded, offered or resized");
+  }
+
+  for (size_t i = 0; i < addresses.size(); ++i) {
+    auto fault = pageset->fault(i * kPageSize, false);
+    if ((fault.kind != PagesetFault::Kind::kReady) || (fault.physical != addresses[i])) {
+      panic("A scattered pageset's page moved");
+    }
+  }
+}
+
+// Checks that a device keeps the memory it was given until it lets go of it, whoever else drops
+// theirs, and that its ports are bounded by its description.
+void checkDevice() {
+  DeviceDescription description{};
+  description.requester = kNoRequester;
+  description.portCount = 2;
+  description.ports[0] = {0x60, 1};
+  description.ports[1] = {0x64, 1};
+
+  auto device = Device::create(description);
+  if (!device->decodes(0x60, 1) || !device->decodes(0x64, 1) || device->decodes(0x60, 5) ||
+      device->decodes(0x61, 1) || device->decodes(0x5f, 2)) {
+    panic("A device decodes ports it was not described with");
+  }
+
+  // Made before counting, so the kernel heap growing for them cannot look like a leak.
+  auto stranger = Pageset::createAnonymous(kPageSize);
+  std::vector<uint64_t> addresses;
+  addresses.reserve(4);
+
+  auto before = freePages();
+
+  auto contiguous = device->allocate(size_t{2} * kPageSize, kNoAddressLimit, true, addresses);
+  if ((addresses.size() != 1) || (addresses[0] != contiguous->address())) {
+    panic("A device's contiguous memory reported the wrong address");
+  }
+
+  auto scattered = device->allocate(size_t{3} * kPageSize, kNoAddressLimit, false, addresses);
+  if ((addresses.size() != 3) || !scattered->pinned()) {
+    panic("A device's scattered memory has the wrong shape");
+  }
+
+  // Dropping every other reference must not free what the device still holds.
+  Pageset *kept = scattered.get();
+  contiguous = nullptr;
+  scattered = nullptr;
+  if (freePages() + 5 > before) {
+    panic("A device's memory was freed while the device held it");
+  }
+
+  // Unmapping lets the scattered pages go, and unmapping again is refused.
+  if (!device->unmap(*kept)) {
+    panic("A device did not unmap memory it allocated");
+  }
+
+  if (device->unmap(*stranger)) {
+    panic("A device unmapped memory it did not allocate");
+  }
+
+  // Destroying the device releases the rest.
+  device = nullptr;
+  if (freePages() != before) {
+    panic("A device's memory was not freed with the device");
+  }
+
+  auto rejected = false;
+  description.ports[1] = {0xffff, 2};
+  try {
+    Device::create(description);
+  } catch (const std::exception &) {
+    rejected = true;
+  }
+
+  if (!rejected) {
+    panic("A device was described with ports past the I/O space");
   }
 }
 
@@ -213,6 +316,7 @@ void pagesetSelfTest() {
   }
 
   checkCharges();
+  checkDevice();
 
   // A request larger than the allocator's largest block must be refused, not panic inside the
   // allocator.

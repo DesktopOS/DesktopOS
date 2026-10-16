@@ -140,6 +140,11 @@ bool systemRight(std::string_view name, desktop::SystemRights &right) {
     return true;
   }
 
+  if (name == "devices") {
+    right = desktop::SystemRights::kCreateDevice;
+    return true;
+  }
+
   if (name == "io-ports") {
     right = desktop::SystemRights::kGrantIoPorts;
     return true;
