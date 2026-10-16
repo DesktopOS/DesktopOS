@@ -436,6 +436,9 @@ desktop_execpline(Estate state, wordcode code, int how, int slflags)
         "#endif\n"
         "                      ))) {",
     )
+    # The launch upstream makes from a forked child. A command that is not found is a warning rather than zerr(), which
+    # would set errflag and abandon the rest of the list; upstream reports it from the child, which exits 127, and the
+    # shell carries on with $? at 127.
     source = source.replace(
         "    if (flags & BINF_CLEARENV)\n\tnewenvp = blank_env;\n\n"
         "    /*\n     * Note that we don't close fd's attached to process substitution",
@@ -446,7 +449,7 @@ desktop_execpline(Estate state, wordcode code, int how, int slflags)
         "        fflush(stdout);\n"
         "        fflush(stderr);\n"
         "        if (!command) {\n"
-        '            zerr("command not found: %s", arg0);\n'
+        '            zwarn("command not found: %s", arg0);\n'
         "            lastval = 127;\n"
         "            return;\n"
         "        }\n"

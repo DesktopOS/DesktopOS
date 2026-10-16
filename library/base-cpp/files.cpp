@@ -1318,7 +1318,9 @@ int Files::openAt(int directory, const char *path, int flags, int *descriptor) {
     return place(std::move(opened), 0, descriptor);
   }
 
-  auto writable = (flags & O_ACCMODE) != O_RDONLY;
+  // O_PATH is one of O_ACCMODE's bits, and asks for neither reading nor writing: toybox's
+  // readlink -f opens "/" that way to walk from.
+  auto writable = !(flags & O_PATH) && ((flags & O_ACCMODE) != O_RDONLY);
 
   auto file = std::make_shared<FileDescription>();
   file->writable = writable;

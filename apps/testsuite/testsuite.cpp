@@ -6619,6 +6619,8 @@ static desktop::base::Task zshLauncher(desktop::base::Executor &executor,
       "cd /Desktop/Apps || exit 10; print -- cwd:$PWD; "
       "print -- /Desktop/Apps/H*; "
       "Hello; print -- external:$?; "
+      // A command that is not found fails with 127, and the rest of the list still runs.
+      "nothere; print -- not-found:$?; "
       // Checks path handling: relative paths use the inherited PWD, and PATH lookup finds the
       // installed toybox links.
       "cd /Desktop/Settings/System || exit 11; wc -c Log.schema.json; "
@@ -6844,6 +6846,7 @@ static int useZsh() {
       "/Desktop/Apps/Hello",
       "Hello from Hello",
       "external:7",
+      "not-found:127",
       // A relative name a child could only resolve from an inherited directory, printed by a
       // command the shell found on PATH under its own name.
       "Log.schema.json",
@@ -9171,6 +9174,12 @@ static int useToybox() {
     long code;
   };
 
+  // Where /Home leads with every link resolved (/Home, then /User in its target), as realpath()
+  // has it, for readlink -f to agree with.
+  char homeResolved[PATH_MAX] = {};
+  const std::string resolvedHome =
+      realpath("/Home", homeResolved) ? std::string(homeResolved) + "\n" : "realpath failed";
+
   const Expectation expectations[] = {
       // Dispatch on argv[1], and that arguments reach the command.
       {"echo", {"toybox", "echo", "toybox-is-running"}, "toybox-is-running", 0},
@@ -9262,6 +9271,14 @@ static int useToybox() {
        "946684802",
        0},
       {"readlink", {"toybox", "readlink", "/Desktop/Test/Relative.txt"}, "Sectors.txt", 0},
+
+      // -f walks the path itself from an O_PATH descriptor on "/", with readlinkat() and openat()
+      // relative to it, starting the walk over from "/" at an absolute target.
+      {"readlink -f",
+       {"toybox", "readlink", "-f", "/Desktop/Test/Relative.txt"},
+       "/Desktop/Test/Sectors.txt\n",
+       0},
+      {"readlink -f through /Home", {"toybox", "readlink", "-f", "/Home"}, resolvedHome.c_str(), 0},
       {"ln -s", {"toybox", "ln", "-s", "touched", onTestData("/toys/linked")}, "", 0},
 
       // -f makes the link under a temporary name and renames it over the old one.
