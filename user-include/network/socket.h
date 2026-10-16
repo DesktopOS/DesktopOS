@@ -8,19 +8,19 @@
 #pragma once
 #include <atomic>
 #include <base/readiness.h>
+#include <base/ring.h>
 #include <stddef.h>
 #include <stdint.h>
-#include <string.h>
 
 // What the network service and the C library share for one socket: a header and two rings in the
 // pages Network.socket returns, and the event pair both sides signal. Data moves through the rings
 // with one copy each way and no message; the Socket channel only carries control calls. See
 // services/network.md#sockets.
 //
-// Each ring has one producer and one consumer. Indices run freely and wrap at 2^32; a position in
-// the ring is the index modulo its size, which is a power of two. The producer writes the bytes,
-// then stores its index with release order; the consumer loads it with acquire order before reading
-// them, and stores its own index the same way once it has finished with them.
+// Each ring has one producer and one consumer, and is copied with <base/ring.h>, whose indices run
+// freely and wrap at 2^32. The producer writes the bytes, then stores its index with release order;
+// the consumer loads it with acquire order before reading them, and stores its own index the same
+// way once it has finished with them.
 namespace desktop::network {
 
 // What the client signals on the service's end: it put bytes in the transmit ring, or took bytes
@@ -113,22 +113,6 @@ inline uint32_t datagramNeed(uint32_t head, uint32_t size, uint32_t length) {
   auto offset = head & (size - 1);
   auto space = datagramSpace(length);
   return (size - offset < space) ? (size - offset) + space : space;
-}
-
-// Copies into and out of a ring at a free-running index, wrapping as needed.
-inline void ringWrite(uint8_t *ring, uint32_t size, uint32_t at, const void *from,
-                      uint32_t length) {
-  auto offset = at & (size - 1);
-  auto first = (length < size - offset) ? length : size - offset;
-  memcpy(ring + offset, from, first);
-  memcpy(ring, static_cast<const uint8_t *>(from) + first, length - first);
-}
-
-inline void ringRead(const uint8_t *ring, uint32_t size, uint32_t at, void *into, uint32_t length) {
-  auto offset = at & (size - 1);
-  auto first = (length < size - offset) ? length : size - offset;
-  memcpy(into, ring + offset, first);
-  memcpy(static_cast<uint8_t *>(into) + first, ring, length - first);
 }
 
 // The readiness bits the state and rings imply, as poll() reports them (<base/readiness.h>).

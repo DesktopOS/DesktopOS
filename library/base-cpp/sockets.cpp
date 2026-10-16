@@ -58,9 +58,9 @@ void copyVectors(const msghdr &message, size_t skip, uint8_t *ring, uint32_t siz
     auto *bytes = static_cast<uint8_t *>(vector.iov_base) + skip;
     auto step = static_cast<uint32_t>(std::min(count, vector.iov_len - skip));
     if constexpr (kIntoRing) {
-      network::ringWrite(ring, size, at, bytes, step);
+      base::ringWrite(ring, size, at, bytes, step);
     } else {
-      network::ringRead(ring, size, at, bytes, step);
+      base::ringRead(ring, size, at, bytes, step);
     }
     at += step;
     count -= step;
