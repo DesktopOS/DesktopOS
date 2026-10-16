@@ -13,6 +13,7 @@
 #include <base/log.h>
 #include <base/process.h>
 #include <base/rpc/server.h>
+#include <base/waiters.h>
 #include <cstdint>
 #include <deque>
 #include <device.capnp.h>
@@ -305,12 +306,13 @@ struct BufferedEvent {
 };
 
 struct BoundDevice {
-  explicit BoundDevice(base::Executor &executor) : port(executor) {}
+  explicit BoundDevice(base::Executor &executor) : port(executor), ready(executor) {}
 
   Port port;
   std::deque<BufferedEvent> events;
-  base::Channel readyRead;
-  base::Channel readyWrite;
+
+  // Reads waiting for an event, woken when one is queued and when the port is detached.
+  base::Waiters ready;
 
   // Which codes are held, so a make for a key already down is reported as a repeat. PS/2 keyboards
   // generate their own typematic repeat (unlike HID, where the driver must), distinguishable from a
@@ -332,11 +334,7 @@ struct BoundDevice {
   std::vector<std::unique_ptr<rpc::Keyboard::Server>> callers;
 };
 
-void signalEvents(BoundDevice &device) {
-  if (device.readyWrite.valid()) {
-    device.readyWrite.write(nullptr, 0, nullptr, 0);
-  }
-}
+void signalEvents(BoundDevice &device) { device.ready.notify(); }
 
 void queue(BoundDevice &device, ::Key key, ::KeyAction action) {
   if (device.events.size() == kBufferedEvents) {
@@ -467,8 +465,7 @@ base::Async<bool> start(BoundDevice &device) {
 
 class KeyboardService : public rpc::Keyboard::Service {
 public:
-  KeyboardService(base::Executor &executor, BoundDevice &device)
-      : executor_(executor), device_(device) {}
+  explicit KeyboardService(BoundDevice &device) : device_(device) {}
 
   base::rpc::Handled read(ReadContext context) override {
     auto wanted = context.params().getCount();
@@ -488,25 +485,8 @@ public:
         co_return;
       }
 
-      auto status = co_await base::Awaitable(executor_, device_.readyRead.handle());
-      if (status != SystemCallError::kSuccess) {
-        context.fail(status);
-        co_return;
-      }
-
-      size_t bytes = 0;
-      size_t handles = 0;
-      status = base::channelRead(device_.readyRead.handle(), nullptr, &bytes, nullptr, &handles);
-      if ((status != SystemCallError::kSuccess) && (status != SystemCallError::kNotReady)) {
-        context.fail(status);
-        co_return;
-      }
+      co_await device_.ready;
     }
-
-    // Consume the signal for events already present when this call began.
-    size_t bytes = 0;
-    size_t handles = 0;
-    (void)base::channelRead(device_.readyRead.handle(), nullptr, &bytes, nullptr, &handles);
 
     auto count = wanted < device_.events.size() ? wanted : device_.events.size();
     auto events = context.results().initEvents(static_cast<unsigned>(count));
@@ -521,14 +501,13 @@ public:
   }
 
 private:
-  base::Executor &executor_;
   BoundDevice &device_;
 };
 
 class KeyboardDeviceServer : public rpc::DeviceProvider::Service {
 public:
   KeyboardDeviceServer(base::Executor &executor, BoundDevice &device)
-      : executor_(executor), device_(device), service_(executor, device) {}
+      : executor_(executor), device_(device), service_(device) {}
 
   base::rpc::Handled connect(ConnectContext context) override {
     if (!device_.port.online()) {
@@ -604,10 +583,6 @@ public:
       context.fail(SystemCallError::kNotFound);
       co_return;
     }
-
-    auto signal = base::Channel::create();
-    device->readyRead = std::move(signal.first);
-    device->readyWrite = std::move(signal.second);
 
     executor_.spawn(pump(*device));
     auto pair = base::Channel::create();

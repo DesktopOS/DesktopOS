@@ -19,6 +19,7 @@
 #include <base/rpc/client.h>
 #include <base/rpc/server.h>
 #include <base/vmar.h>
+#include <base/waiters.h>
 #include <deque>
 #include <device.capnp.h>
 #include <device.rpc.h>
@@ -298,6 +299,8 @@ struct EventSlot {
 };
 
 struct BoundDevice {
+  explicit BoundDevice(base::Executor &executor) : ready(executor) {}
+
   std::string name;
   virtio::Transport *transport = nullptr;
   virtio::MmioTransport mmio;
@@ -327,8 +330,9 @@ struct BoundDevice {
   std::vector<EventSlot> slots;
   std::vector<size_t> descriptorSlots;
   std::deque<BufferedEvent> events;
-  base::Channel readyRead;
-  base::Channel readyWrite;
+
+  // Reads waiting for an event.
+  base::Waiters ready;
 
   std::unique_ptr<rpc::DeviceProvider::Server> providerServer;
   std::vector<std::unique_ptr<rpc::Keyboard::Server>> callers;
@@ -363,13 +367,7 @@ bool supportsKeyboard(virtio::Transport &transport) {
   return true;
 }
 
-void signalEvents(BoundDevice &device) {
-  auto status = base::channelWrite(device.readyWrite.handle(), nullptr, 0, nullptr, 0);
-  if ((status != SystemCallError::kSuccess) && (status != SystemCallError::kNotReady)) {
-    base::logWarning("%s failed to signal keyboard input: %ld.", device.name.c_str(),
-                     static_cast<long>(status));
-  }
-}
+void signalEvents(BoundDevice &device) { device.ready.notify(); }
 
 base::Task pump(base::Executor &executor, BoundDevice &device) {
   for (;;) {
@@ -489,8 +487,7 @@ bool configure(BoundDevice &device, size_t extent) {
 
 class KeyboardService : public rpc::Keyboard::Service {
 public:
-  KeyboardService(base::Executor &executor, BoundDevice &device)
-      : executor_(executor), device_(device) {}
+  explicit KeyboardService(BoundDevice &device) : device_(device) {}
 
   base::rpc::Handled read(ReadContext context) override {
     auto wanted = context.params().getCount();
@@ -504,25 +501,8 @@ public:
     }
 
     while (device_.events.empty()) {
-      auto status = co_await base::Awaitable(executor_, device_.readyRead.handle());
-      if (status != SystemCallError::kSuccess) {
-        context.fail(status);
-        co_return;
-      }
-
-      size_t bytes = 0;
-      size_t handles = 0;
-      status = base::channelRead(device_.readyRead.handle(), nullptr, &bytes, nullptr, &handles);
-      if ((status != SystemCallError::kSuccess) && (status != SystemCallError::kNotReady)) {
-        context.fail(status);
-        co_return;
-      }
+      co_await device_.ready;
     }
-
-    // Consume the transition signal when the data was already present before this call began.
-    size_t bytes = 0;
-    size_t handles = 0;
-    (void)base::channelRead(device_.readyRead.handle(), nullptr, &bytes, nullptr, &handles);
 
     auto count = wanted < device_.events.size() ? wanted : device_.events.size();
     auto events = context.results().initEvents(static_cast<unsigned>(count));
@@ -537,14 +517,13 @@ public:
   }
 
 private:
-  base::Executor &executor_;
   BoundDevice &device_;
 };
 
 class KeyboardDeviceServer : public rpc::DeviceProvider::Service {
 public:
   KeyboardDeviceServer(base::Executor &executor, BoundDevice &device)
-      : executor_(executor), device_(device), service_(executor, device) {}
+      : executor_(executor), device_(device), service_(device) {}
 
   base::rpc::Handled connect(ConnectContext context) override {
     auto server = std::make_unique<rpc::Keyboard::Server>(
@@ -590,7 +569,7 @@ public:
     auto description = context.params().getDevice();
     std::string name = description.getName().cStr();
     base::Channel transport = context.paramHandles.transport.take();
-    auto device = std::make_unique<BoundDevice>();
+    auto device = std::make_unique<BoundDevice>(executor_);
     device->name = name;
     device->registers = base::Pageset(context.paramHandles.registers.release());
     device->interrupt = context.paramHandles.interrupt.take();
@@ -726,10 +705,6 @@ private:
                               MemoryCache::kWriteBack, 0, device.dmaMapping.start()));
     device.poolAddress = description.getDmaAddress();
     device.poolExtent = extent;
-
-    auto signal = base::Channel::create();
-    device.readyRead = std::move(signal.first);
-    device.readyWrite = std::move(signal.second);
     return configure(device, extent);
   }
 

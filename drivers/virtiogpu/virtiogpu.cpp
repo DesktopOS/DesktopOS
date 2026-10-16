@@ -150,7 +150,8 @@ struct SlotWaiter {
 // One device this driver took.
 struct BoundDevice {
   explicit BoundDevice(desktop::base::Executor &executor)
-      : executor(executor), display(executor), resumed(executor), released(executor) {}
+      : executor(executor), display(executor), changes(executor), resumed(executor),
+        released(executor) {}
 
   std::string name;
   desktop::base::Executor &executor;
@@ -235,12 +236,9 @@ struct BoundDevice {
   // scanout. Commands otherwise run concurrently.
   desktop::base::AsyncMutex display;
 
-  // What the pump reports of a configuration change: a flag plus a channel to wake the waiter,
-  // which this tree uses instead of a condition variable. See
-  // drivers/virtiokeyboard/virtiokeyboard.cpp.
+  // What the pump reports of a configuration change: a flag, and the resizer waiting for it.
   bool changed = false;
-  desktop::base::Channel changeRead;
-  desktop::base::Channel changeWrite;
+  desktop::base::Waiters changes;
 
   // Set between suspend and resume. A command built meanwhile waits in `resumed` before taking a
   // slot, and suspend waits in `released` for the ones already holding one.
@@ -265,29 +263,6 @@ uint8_t *mapRegisters(BoundDevice &device, ::Device::Reader description) {
   return reinterpret_cast<uint8_t *>(base) + description.getRegisterOffset();
 }
 
-// Sends a zero-byte message to the waiter. A full channel is not a failure: the signal marks a
-// transition, and one already queued means the same.
-void signal(BoundDevice &device, desktop::base::Channel &end, const char *what) {
-  auto status = desktop::base::channelWrite(end.handle(), nullptr, 0, nullptr, 0);
-  if ((status != desktop::SystemCallError::kSuccess) &&
-      (status != desktop::SystemCallError::kNotReady)) {
-    desktop::base::logWarning("%s failed to signal %s: %ld.", device.name.c_str(), what,
-                              static_cast<long>(status));
-  }
-}
-
-// Drains every signal on a channel, since the waited-on state is a flag and these are only
-// wake-ups; a leftover signal would make the next wait return immediately.
-void drain(desktop::base::Channel &end) {
-  for (;;) {
-    size_t bytes = 0;
-    size_t handles = 0;
-    if (desktop::base::channelRead(end.handle(), nullptr, &bytes, nullptr, &handles) !=
-        desktop::SystemCallError::kSuccess) {
-      return;
-    }
-  }
-}
 } // namespace
 
 namespace {
@@ -595,7 +570,7 @@ desktop::base::Task pump(desktop::base::Executor &executor, BoundDevice &device)
 
     if (events & desktop::virtiogpu::kEventDisplay) {
       device.changed = true;
-      signal(device, device.changeWrite, "a display change");
+      device.changes.notify();
     }
   }
 }
@@ -1932,14 +1907,7 @@ desktop::base::Task resizer(desktop::base::Executor &executor, BoundDevice &devi
 
   for (;;) {
     while (!device.changed) {
-      auto status = co_await desktop::base::Awaitable(executor, device.changeRead.handle());
-      if (status != desktop::SystemCallError::kSuccess) {
-        desktop::base::logError("Waiting for %s to change size failed with %ld.",
-                                device.name.c_str(), static_cast<long>(status));
-        co_return;
-      }
-
-      drain(device.changeRead);
+      co_await device.changes;
     }
 
     device.changed = false;
@@ -2312,12 +2280,6 @@ private:
       desktop::base::logError("%s's queue is too short for command slots.", device.name.c_str());
       return false;
     }
-
-    // The pump's signal of a configuration change, a channel with both ends held by this process.
-    // See signal() and drain().
-    auto change = desktop::base::Channel::create();
-    device.changeRead = std::move(change.first);
-    device.changeWrite = std::move(change.second);
     return true;
   }
 

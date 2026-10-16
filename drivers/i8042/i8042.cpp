@@ -16,6 +16,7 @@
 #include <base/rpc/client.h>
 #include <base/rpc/server.h>
 #include <base/timer.h>
+#include <base/waiters.h>
 #include <cstdint>
 #include <deque>
 #include <device.capnp.h>
@@ -163,10 +164,9 @@ struct Port {
 
   std::deque<uint8_t> stream;
 
-  // Signaled when the stream becomes non-empty, which a pending read waits on. A channel, since
-  // that is what the executor can wait on.
-  base::Channel readyRead;
-  base::Channel readyWrite;
+  // Reads waiting for the stream to fill, woken when a byte arrives and when the controller stops.
+  // Made when the controller starts, for a present port; until then its bytes are dropped.
+  std::unique_ptr<base::Waiters> ready;
 
   // The server on the channel this port was published with, which its class driver uses. One per
   // port, kept for the driver's lifetime.
@@ -200,9 +200,7 @@ public:
         continue;
       }
 
-      auto signal = base::Channel::create();
-      port.readyRead = std::move(signal.first);
-      port.readyWrite = std::move(signal.second);
+      port.ready = std::make_unique<base::Waiters>(executor_);
     }
 
     running_ = true;
@@ -389,7 +387,14 @@ public:
     co_return answer.empty() ? SystemCallError::kTimedOut : SystemCallError::kSuccess;
   }
 
-  void stop() { running_ = false; }
+  void stop() {
+    running_ = false;
+    for (auto &port : ports_) {
+      if (port.ready) {
+        port.ready->notify();
+      }
+    }
+  }
 
 private:
   void deliver(unsigned index, uint8_t byte) {
@@ -403,22 +408,16 @@ private:
       return;
     }
 
-    if (!port.readyWrite.valid()) {
+    if (!port.ready) {
       return;
     }
 
-    auto wasEmpty = port.stream.empty();
     if (port.stream.size() == kStreamCapacity) {
       port.stream.pop_front();
     }
 
     port.stream.push_back(byte);
-
-    // One signal per empty-to-non-empty transition, which the reader consumes. A signal per byte
-    // would leave signals for bytes a reader already took in bulk.
-    if (wasEmpty) {
-      port.readyWrite.write(nullptr, 0, nullptr, 0);
-    }
+    port.ready->notify();
   }
 
   void flush() {
@@ -541,26 +540,8 @@ public:
         co_return;
       }
 
-      auto status = co_await base::Awaitable(controller_.executor(), port.readyRead.handle());
-      if (status != SystemCallError::kSuccess) {
-        context.fail(status);
-        co_return;
-      }
-
-      size_t bytes = 0;
-      size_t handles = 0;
-      status = base::channelRead(port.readyRead.handle(), nullptr, &bytes, nullptr, &handles);
-      if ((status != SystemCallError::kSuccess) && (status != SystemCallError::kNotReady)) {
-        context.fail(status);
-        co_return;
-      }
+      co_await *port.ready;
     }
-
-    // Drain the signal for data present before this call, which would otherwise make a later read
-    // return immediately with nothing.
-    size_t bytes = 0;
-    size_t handles = 0;
-    (void)base::channelRead(port.readyRead.handle(), nullptr, &bytes, nullptr, &handles);
 
     auto count = wanted < port.stream.size() ? wanted : port.stream.size();
     std::vector<uint8_t> taken;

@@ -14,6 +14,7 @@
 #include <base/log.h>
 #include <base/process.h>
 #include <base/rpc/server.h>
+#include <base/waiters.h>
 #include <cstdint>
 #include <deque>
 #include <device.capnp.h>
@@ -160,13 +161,14 @@ bool describe(const ReportMap &reports, Layout &layout) {
 }
 
 struct BoundDevice {
-  explicit BoundDevice(base::Executor &executor) : interface(executor) {}
+  explicit BoundDevice(base::Executor &executor) : interface(executor), ready(executor) {}
 
   Interface interface;
   Layout layout;
   std::deque<BufferedEvent> events;
-  base::Channel readyRead;
-  base::Channel readyWrite;
+
+  // Reads waiting for an event, woken when one is queued and when the device goes.
+  base::Waiters ready;
 
   // The device's coordinate range. An absolute device reports in its own units and the compositor
   // scales them to its screen, so the range is reported rather than a pixel size.
@@ -186,13 +188,7 @@ struct BoundDevice {
   std::vector<std::unique_ptr<rpc::Pointer::Server>> callers;
 };
 
-void signalEvents(BoundDevice &device) {
-  auto status = base::channelWrite(device.readyWrite.handle(), nullptr, 0, nullptr, 0);
-  if ((status != SystemCallError::kSuccess) && (status != SystemCallError::kNotReady)) {
-    base::logWarning("%s failed to signal pointer input: %ld.", device.interface.name().c_str(),
-                     static_cast<long>(status));
-  }
-}
+void signalEvents(BoundDevice &device) { device.ready.notify(); }
 
 void push(BoundDevice &device, const BufferedEvent &event) {
   // A reader only wants the current position, so an unread absolute position is replaced rather
@@ -328,13 +324,13 @@ base::Task pump(BoundDevice &device) {
   }
 
   releaseHeld(device);
+  signalEvents(device);
 }
 } // namespace
 
 class PointerService : public rpc::Pointer::Service {
 public:
-  PointerService(base::Executor &executor, BoundDevice &device)
-      : executor_(executor), device_(device) {}
+  explicit PointerService(BoundDevice &device) : device_(device) {}
 
   base::rpc::Handled axes(AxesContext context) override {
     context.results().setAbsolute(device_.absolute);
@@ -356,25 +352,12 @@ public:
     }
 
     while (device_.events.empty()) {
-      auto status = co_await base::Awaitable(executor_, device_.readyRead.handle());
-      if (status != SystemCallError::kSuccess) {
-        context.fail(status);
+      if (!device_.interface.online()) {
+        context.fail(SystemCallError::kCanceled);
         co_return;
       }
-
-      size_t bytes = 0;
-      size_t handles = 0;
-      status = base::channelRead(device_.readyRead.handle(), nullptr, &bytes, nullptr, &handles);
-      if ((status != SystemCallError::kSuccess) && (status != SystemCallError::kNotReady)) {
-        context.fail(status);
-        co_return;
-      }
+      co_await device_.ready;
     }
-
-    // Consume the transition signal when the data was already present before this call began.
-    size_t bytes = 0;
-    size_t handles = 0;
-    (void)base::channelRead(device_.readyRead.handle(), nullptr, &bytes, nullptr, &handles);
 
     auto count = wanted < device_.events.size() ? wanted : device_.events.size();
     auto events = context.results().initEvents(static_cast<unsigned>(count));
@@ -395,14 +378,13 @@ public:
   }
 
 private:
-  base::Executor &executor_;
   BoundDevice &device_;
 };
 
 class PointerDeviceServer : public rpc::DeviceProvider::Service {
 public:
   PointerDeviceServer(base::Executor &executor, BoundDevice &device)
-      : executor_(executor), device_(device), service_(executor, device) {}
+      : executor_(executor), device_(device), service_(device) {}
 
   base::rpc::Handled connect(ConnectContext context) override {
     if (!device_.interface.online()) {
@@ -481,10 +463,6 @@ public:
       device->axisWidth = static_cast<uint32_t>(width);
       device->axisHeight = static_cast<uint32_t>(height);
     }
-
-    auto signal = base::Channel::create();
-    device->readyRead = std::move(signal.first);
-    device->readyWrite = std::move(signal.second);
 
     executor_.spawn(pump(*device));
     auto pair = base::Channel::create();

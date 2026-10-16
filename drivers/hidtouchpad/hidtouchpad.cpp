@@ -16,6 +16,7 @@
 #include <base/rpc/client.h>
 #include <base/rpc/server.h>
 #include <base/system/time.h>
+#include <base/waiters.h>
 #include <cstdint>
 #include <deque>
 #include <device.capnp.h>
@@ -48,12 +49,9 @@ uint64_t now() {
 struct BoundDevice {
   BoundDevice(base::Executor &executor, std::string name, base::Channel channel)
       : name(std::move(name)),
-        transport(executor, std::move(channel), rpc::HidDevice::kInterfaceId),
-        hid(this->transport) {
+        transport(executor, std::move(channel), rpc::HidDevice::kInterfaceId), hid(this->transport),
+        ready(executor) {
     this->transport.start();
-    auto signal = base::Channel::create();
-    readyRead = std::move(signal.first);
-    readyWrite = std::move(signal.second);
   }
 
   std::string name;
@@ -65,13 +63,14 @@ struct BoundDevice {
   bool online = false;
 
   std::deque<hid::TouchpadFrame> frames;
-  base::Channel readyRead;
-  base::Channel readyWrite;
+
+  // Reads waiting for a frame, woken when one is queued and when the device goes.
+  base::Waiters ready;
 
   std::unique_ptr<rpc::DeviceProvider::Server> providerServer;
   std::vector<std::unique_ptr<rpc::Touchpad::Server>> callers;
 
-  void signal() { (void)base::channelWrite(readyWrite.handle(), nullptr, 0, nullptr, 0); }
+  void signal() { ready.notify(); }
 };
 
 namespace {
@@ -131,8 +130,7 @@ base::Task pump(BoundDevice &device) {
 
 class TouchpadService : public rpc::Touchpad::Service {
 public:
-  TouchpadService(base::Executor &executor, BoundDevice &device)
-      : executor_(executor), device_(device) {}
+  explicit TouchpadService(BoundDevice &device) : device_(device) {}
 
   base::rpc::Handled describe(DescribeContext context) override {
     const auto &surface = device_.layout.surface();
@@ -158,16 +156,8 @@ public:
         co_return;
       }
 
-      auto status = co_await base::Awaitable(executor_, device_.readyRead.handle());
-      if (status != SystemCallError::kSuccess) {
-        context.fail(status);
-        co_return;
-      }
-      drainSignal();
+      co_await device_.ready;
     }
-
-    // Consume the signal for frames already present when this call began.
-    drainSignal();
 
     auto count = wanted < device_.frames.size() ? wanted : device_.frames.size();
     auto frames = context.results().initFrames(static_cast<unsigned>(count));
@@ -192,18 +182,6 @@ public:
   }
 
 private:
-  void drainSignal() {
-    for (;;) {
-      size_t bytes = 0;
-      size_t handles = 0;
-      if (base::channelRead(device_.readyRead.handle(), nullptr, &bytes, nullptr, &handles) !=
-          SystemCallError::kSuccess) {
-        return;
-      }
-    }
-  }
-
-  base::Executor &executor_;
   BoundDevice &device_;
 };
 
@@ -229,7 +207,7 @@ base::Async<bool> selectInputMode(BoundDevice &device) {
 class TouchpadDeviceServer : public rpc::DeviceProvider::Service {
 public:
   TouchpadDeviceServer(base::Executor &executor, BoundDevice &device)
-      : executor_(executor), device_(device), service_(executor, device) {}
+      : executor_(executor), device_(device), service_(device) {}
 
   base::rpc::Handled connect(ConnectContext context) override {
     if (!device_.online) {

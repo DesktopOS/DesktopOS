@@ -22,6 +22,7 @@
 #include <base/system/time.h>
 #include <base/timer.h>
 #include <base/vmar.h>
+#include <base/waiters.h>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -164,7 +165,7 @@ const char *statusName(uint32_t status) {
 // The mailbox: the PCI function's registers, its interrupt, and the buffer for long transfers.
 class Mp2 {
 public:
-  explicit Mp2(base::Executor &executor) : executor_(executor), lock_(executor) {}
+  explicit Mp2(base::Executor &executor) : executor_(executor), lock_(executor), woken_(executor) {}
 
   bool ready() const { return ready_; }
 
@@ -260,10 +261,6 @@ public:
     auto timer = base::Timer::create();
     timer_ = std::move(timer);
     timer_.setAfter(std::chrono::microseconds(kParked));
-
-    auto signal = base::Channel::create();
-    wakeRead_ = std::move(signal.first);
-    wakeWrite_ = std::move(signal.second);
 
     executor_.spawn(pump());
     executor_.spawn(watch());
@@ -417,26 +414,13 @@ private:
     write(bus ? kCommandBus1 : kCommandBus0, command);
 
     while (pending_.active) {
-      auto status = co_await base::Awaitable(executor_, wakeRead_.handle());
-      if (status != SystemCallError::kSuccess) {
-        pending_.active = false;
-        break;
-      }
-
-      for (;;) {
-        size_t bytes = 0;
-        size_t handles = 0;
-        if (base::channelRead(wakeRead_.handle(), nullptr, &bytes, nullptr, &handles) !=
-            SystemCallError::kSuccess) {
-          break;
-        }
-      }
+      co_await woken_;
     }
 
     co_return pending_.event;
   }
 
-  void wake() { (void)base::channelWrite(wakeWrite_.handle(), nullptr, 0, nullptr, 0); }
+  void wake() { woken_.notify(); }
 
   // Takes whatever events the MP2 has posted, clearing each. True if there were any.
   bool collect() {
@@ -561,9 +545,10 @@ private:
 
   base::Interrupt interrupt_;
   base::Timer timer_;
-  base::Channel wakeRead_;
-  base::Channel wakeWrite_;
+
+  // The command under way, and the issuer waiting for the pump to answer it or time it out.
   Pending pending_;
+  base::Waiters woken_;
 };
 
 // A device's interrupt, as the namespace connects it to a GPIO controller's pin.

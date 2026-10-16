@@ -19,6 +19,7 @@
 #include <base/rpc/server.h>
 #include <base/system/time.h>
 #include <base/timer.h>
+#include <base/waiters.h>
 #include <cstdint>
 #include <cstdio>
 #include <deque>
@@ -159,11 +160,8 @@ public:
   HidDevice(base::Executor &executor, std::string name, base::Channel transport)
       : executor_(executor), name_(std::move(name)),
         transport_(executor, std::move(transport), rpc::I2cDevice::kInterfaceId), i2c_(transport_),
-        lock_(executor) {
+        lock_(executor), ready_(executor) {
     transport_.start();
-    auto signal = base::Channel::create();
-    readyRead_ = std::move(signal.first);
-    readyWrite_ = std::move(signal.second);
   }
 
   const std::string &name() const { return name_; }
@@ -171,7 +169,7 @@ public:
   const std::vector<uint8_t> &reportDescriptor() const { return reportDescriptor_; }
   const hid::ReportMap &reports() const { return reports_; }
 
-  base::Channel &readyRead() { return readyRead_; }
+  base::Waiters &ready() { return ready_; }
   std::deque<std::vector<uint8_t>> &queued() { return queued_; }
   bool online() const { return online_; }
 
@@ -442,7 +440,7 @@ private:
     co_return true;
   }
 
-  void signal() { (void)base::channelWrite(readyWrite_.handle(), nullptr, 0, nullptr, 0); }
+  void signal() { ready_.notify(); }
 
   struct Answer {
     SystemCallError status = SystemCallError::kSuccess;
@@ -631,14 +629,15 @@ private:
   base::Channel events_;
 
   std::deque<std::vector<uint8_t>> queued_;
-  base::Channel readyRead_;
-  base::Channel readyWrite_;
+
+  // Reads waiting for a report, woken when one is queued and when the device goes.
+  base::Waiters ready_;
 };
 
 // The published device, as its class driver reaches it.
 class HidService : public rpc::HidDevice::Service {
 public:
-  HidService(base::Executor &executor, HidDevice &device) : executor_(executor), device_(device) {}
+  explicit HidService(HidDevice &device) : device_(device) {}
 
   base::rpc::Handled describe(DescribeContext context) override {
     const auto &descriptor = device_.descriptor();
@@ -664,16 +663,8 @@ public:
         co_return;
       }
 
-      auto status = co_await base::Awaitable(executor_, device_.readyRead().handle());
-      if (status != SystemCallError::kSuccess) {
-        context.fail(status);
-        co_return;
-      }
-      drainSignal();
+      co_await device_.ready();
     }
-
-    // Consume the signal for reports already present when this call began.
-    drainSignal();
 
     auto count = wanted < queued.size() ? wanted : queued.size();
     auto reports = context.results().initReports(static_cast<unsigned>(count));
@@ -711,18 +702,6 @@ public:
   }
 
 private:
-  void drainSignal() {
-    for (;;) {
-      size_t bytes = 0;
-      size_t handles = 0;
-      if (base::channelRead(device_.readyRead().handle(), nullptr, &bytes, nullptr, &handles) !=
-          SystemCallError::kSuccess) {
-        return;
-      }
-    }
-  }
-
-  base::Executor &executor_;
   HidDevice &device_;
 };
 
@@ -842,7 +821,7 @@ private:
                   collections.c_str());
 
     auto pair = base::Channel::create();
-    services_.push_back(std::make_unique<HidService>(executor_, device));
+    services_.push_back(std::make_unique<HidService>(device));
     auto server = std::make_unique<rpc::HidDevice::Server>(executor_, std::move(pair.first),
                                                            *services_.back());
     server->start();

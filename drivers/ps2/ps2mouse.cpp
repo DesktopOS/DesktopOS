@@ -12,6 +12,7 @@
 #include <base/log.h>
 #include <base/process.h>
 #include <base/rpc/server.h>
+#include <base/waiters.h>
 #include <cstdint>
 #include <deque>
 #include <device.capnp.h>
@@ -82,14 +83,15 @@ struct BufferedEvent {
 };
 
 struct BoundDevice {
-  explicit BoundDevice(base::Executor &executor) : port(executor) {}
+  explicit BoundDevice(base::Executor &executor) : port(executor), ready(executor) {}
 
   Port port;
   bool wheel = false;
 
   std::deque<BufferedEvent> events;
-  base::Channel readyRead;
-  base::Channel readyWrite;
+
+  // Reads waiting for an event, woken when one is queued and when the port is detached.
+  base::Waiters ready;
 
   uint8_t packet[kWheelPacketBytes] = {};
   size_t filled = 0;
@@ -101,11 +103,7 @@ struct BoundDevice {
   size_t packetSize() const { return wheel ? kWheelPacketBytes : kPacketBytes; }
 };
 
-void signalEvents(BoundDevice &device) {
-  if (device.readyWrite.valid()) {
-    device.readyWrite.write(nullptr, 0, nullptr, 0);
-  }
-}
+void signalEvents(BoundDevice &device) { device.ready.notify(); }
 
 void push(BoundDevice &device, const BufferedEvent &event) {
   if (device.events.size() == kBufferedEvents) {
@@ -290,8 +288,7 @@ base::Async<bool> start(BoundDevice &device) {
 
 class PointerService : public rpc::Pointer::Service {
 public:
-  PointerService(base::Executor &executor, BoundDevice &device)
-      : executor_(executor), device_(device) {}
+  explicit PointerService(BoundDevice &device) : device_(device) {}
 
   base::rpc::Handled axes(AxesContext context) override {
     // A mouse reports distance moved, not position, so it has no range. The compositor decides what
@@ -321,25 +318,8 @@ public:
         co_return;
       }
 
-      auto status = co_await base::Awaitable(executor_, device_.readyRead.handle());
-      if (status != SystemCallError::kSuccess) {
-        context.fail(status);
-        co_return;
-      }
-
-      size_t bytes = 0;
-      size_t handles = 0;
-      status = base::channelRead(device_.readyRead.handle(), nullptr, &bytes, nullptr, &handles);
-      if ((status != SystemCallError::kSuccess) && (status != SystemCallError::kNotReady)) {
-        context.fail(status);
-        co_return;
-      }
+      co_await device_.ready;
     }
-
-    // Consume the signal for reports already present when this call began.
-    size_t bytes = 0;
-    size_t handles = 0;
-    (void)base::channelRead(device_.readyRead.handle(), nullptr, &bytes, nullptr, &handles);
 
     auto count = wanted < device_.events.size() ? wanted : device_.events.size();
     auto events = context.results().initEvents(static_cast<unsigned>(count));
@@ -360,14 +340,13 @@ public:
   }
 
 private:
-  base::Executor &executor_;
   BoundDevice &device_;
 };
 
 class PointerDeviceServer : public rpc::DeviceProvider::Service {
 public:
   PointerDeviceServer(base::Executor &executor, BoundDevice &device)
-      : executor_(executor), device_(device), service_(executor, device) {}
+      : executor_(executor), device_(device), service_(device) {}
 
   base::rpc::Handled connect(ConnectContext context) override {
     if (!device_.port.online()) {
@@ -442,10 +421,6 @@ public:
       context.fail(SystemCallError::kNotFound);
       co_return;
     }
-
-    auto signal = base::Channel::create();
-    device->readyRead = std::move(signal.first);
-    device->readyWrite = std::move(signal.second);
 
     executor_.spawn(pump(*device));
     auto pair = base::Channel::create();
