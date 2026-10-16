@@ -55,8 +55,8 @@ The Shell builds the launcher's tree of menus and actions in C++: **Apps** from 
 Shell follows for the bar, **Settings** from the system's domains, and **Power**. The tree is
 rebuilt when the catalog or the workspaces change, with the menus open kept open. A row's identity,
 which history uses, is its menu and a key within it: for an application, the program's identity as
-[workspaces.md](../../services/workspaces.md) defines it (its name under `/Desktop`, its path in a
-bundle) plus the entry's arguments; for a workspace, its stable identifier; for a settings domain,
+[windows.md](../../services/windows.md#where-windows-go-back-to) defines it (its name under
+`/Desktop`, its path in a bundle) plus the entry's arguments; for a workspace, its stable identifier; for a settings domain,
 its name.
 
 A menu can keep its children out of search from other levels (`Item::searched`), so a later menu
@@ -158,7 +158,7 @@ generic application picture when it names none, or its set does not open or does
 compositor draws the same icon in the caption of each of the program's windows and in its tab in a
 stack, finding the program's entries by the name the Loader gave the window
 (`Catalog::forProgram`), and the Window set's generic program icon otherwise
-([windows.md](../../services/windows.md#input-and-current-limits)). Both follow the catalog, so a
+([windows.md](../../services/windows.md#input)). Both follow the catalog, so a
 bundle's icons change with it. The system's own icons are drawn as authored, in the classic colors.
 
 ## The launcher's window

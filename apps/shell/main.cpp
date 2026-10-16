@@ -1250,7 +1250,7 @@ private:
     for (const auto &entry : catalog_.entries()) {
       launcher::Item app;
       app.name = entry.name;
-      // As workspaces.md identifies a program: its name under /Desktop, its path in a bundle.
+      // As services/windows.md identifies a program: its name under /Desktop, its path in a bundle.
       app.identity = "apps/" + (entry.bundle.empty() ? entry.program : entry.path);
       for (const auto &argument : entry.arguments) {
         app.identity += ' ' + argument;

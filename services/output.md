@@ -195,18 +195,16 @@ logging to itself for the same reason.
 ## Display path
 
 The Terminal renders text into a window. The Compositor owns the display framebuffer
-and combines window buffers, decorations and the cursor into it. The VirtioGpu
-driver exposes [Display](../drivers/display.capnp): mode information, a shared
-framebuffer pageset, damage flushes and a mode-generation watch.
+and combines window buffers, decorations and the cursor into it. Display drivers
+(VirtioGpu, FirmwareFb and the AMD driver) expose [Display](../drivers/display.capnp):
+mode information, a shared framebuffer pageset, damage flushes and a mode-generation
+watch. Pixel data stays in shared memory; `flush` sends the changed rectangles and is
+required to update scanout.
 
-Pixel data stays in shared memory. `flush` sends the changed rectangles and is
-required to update scanout. VirtioGpu supports modern MMIO and PCI transports and
-uses scatter-allocated backing for its framebuffer, separate from its command pool.
-
-See [terminal.md](terminal.md) for input and escape sequences, and
+See [terminal.md](terminal.md) for input and escape sequences,
 [windows.md](windows.md) for buffer ownership and presentation, and
 [Terminal launches](../apps/shell/README.md#terminal-launches) for independent
-windows. The `terminal` service supplies the shared fallback; there is no pty service.
+windows. There is no pty service.
 
 ## The kernel console
 

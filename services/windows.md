@@ -2,8 +2,9 @@
 
 The Compositor owns the display framebuffer. Clients render into shared pagesets
 and submit them through the [Window interface](compositor/window.capnp).
-The Terminal and [drawing demo](../apps/ui-demo/README.md) are clients; the test
-suite also creates windows.
+Every program with a window is a client, normally through the
+[window library](../user-include/window/window.h): the [shell](../apps/shell/README.md),
+Settings, Files, the Terminal and the [drawing demo](../apps/ui-demo/README.md) among them.
 
 | Component | Responsibility |
 |---|---|
@@ -11,14 +12,15 @@ suite also creates windows.
 | `Layout` | Tile the screen and move the dividers between windows |
 | `Floating` | Place the windows out of the tree, above it |
 | `Workspaces` | Hold a layout and floating layer per workspace, one shown, and where applications go back to |
-| `WorkspaceFile` | Keep the workspaces in a file under `/Home` |
+| `WorkspaceFile` | Keep the workspaces in a file under `/User/State` |
 | `Frame` | Draw borders, captions and buttons |
 | `Seat` | Track pointer state, grabs and input focus |
 | Compositor service | Serve clients and coordinate display flushes |
 
-Scene, layout, floating, workspace, frame and seat logic can be tested on the host without a display
-service. Pixel data remains in shared memory; RPC carries configuration, buffer
-identifiers, damage rectangles and ready fences.
+Scene, layout, floating, workspace, frame and seat logic is tested on the host without a display
+service; see [Validation](#validation). Pixel data remains in shared memory; RPC carries configuration, buffer
+identifiers, damage rectangles and ready fences, and no renderer-specific objects. Renderer
+commands and caches live in the client.
 
 The compositor composes on the GPU where the display's GPU allows it, and on the CPU
 everywhere else; see [Backends](#backends). Clients draw on the CPU either way, through the
@@ -123,7 +125,7 @@ image and backing resources until the fade completes, preserving its order relat
 surviving surfaces as arrangement raises them. Closing during an entrance samples its
 current opacity before fading out. A window without a visible buffer leaves immediately.
 The retained image is removed when the fade completes, effects are disabled, or Scene is
-reattached. Client buffer release rules while a window is live remain unchanged.
+reattached. A live window's buffers are released by the usual rules.
 
 #### Workspace transitions
 
@@ -149,8 +151,8 @@ Workspace selection, focus and keyboard routing change immediately. Pointer butt
 scroll activity settles the slide before input is routed against the destination's granted
 geometry; enabling relative pointer capture also settles it. Deleting or resetting a
 workspace, restoring workspace settings, reattaching Scene or disabling effects ends the
-slide. Drop hints and confirmations are removed when a slide starts. Slides use the existing
-GPU presentation pacing and damage the workspace while active, then stop scheduling frames.
+slide. Drop hints and confirmations are removed when a slide starts. Slides use the GPU
+presentation pacing and damage the workspace while active, then stop scheduling frames.
 
 CPU switching and switching while the GPU display is dark are immediate. Failure to allocate
 a snapshot also skips the optional slide; recording or submission failure invokes the normal
@@ -175,14 +177,14 @@ A parent with a visible dialog receives a faint black shade over its frame and c
 easing to or from alpha 24/255 over 160 ms. A dialog without its first buffer does not dim
 its parent. Each parent is shaded once, including in nested chains, and unrelated windows
 are unaffected. Scene tracks the direct parent separately from Seat's innermost modal input
-target, so a pending nested dialog does not interrupt an existing parent's shade. Pressing
+target, so a pending nested dialog does not interrupt a parent's shade. Pressing
 a blocked parent briefly highlights the innermost dialog's frame with a selection-colored
-outline that fades over 260 ms; repeated presses restart that pulse. The existing blocked
-press and release policy is unchanged.
+outline that fades over 260 ms; repeated presses restart that pulse. The press itself is
+handled as [Dialogs](#dialogs) describes.
 
 The Scene samples transitions from monotonic time before drawing each paced GPU pass, and
 samples hint motion when its target changes.
-Active transitions request subsequent passes through the existing presentation queue and
+Active transitions request subsequent passes through the presentation queue and
 pacing timer; there is no effects timer or continuous redraw after they settle. Drawing
 stops while the display is dark, and an elapsed transition finishes on the next lit pass.
 Reattaching the Scene for mode, scale or appearance changes finishes transitions at their
@@ -218,10 +220,6 @@ with the shared `display::Showing` ([showing.h](../user-include/display/showing.
 On the laptop on 2026-09-30, composing on the GPU, the desktop came back as soon as the
 suite's display test had flushed its test picture, and as soon as `vkpresent` and
 `graphitepresent` ended. That was seen on the screen; nothing logs it.
-
-On the GPU, the driver revokes a buffer's pages when the compositor frees it on `release`.
-The client library unmaps a buffer only after `release` is answered and does not touch
-it in between. A raw-protocol client that kept writing a released buffer would fault.
 
 ## Coordinates and scaling
 
@@ -265,10 +263,11 @@ scale, so only a client drawing through the raw protocol at another scale is res
 
 Composition is one uninterrupted call during which the compositor answers nothing
 else. Resampling a full-screen buffer through Skia's raster path is the expensive
-case: with every outdated buffer resampled, the first pass after a scale change
-took about 2.7 seconds for a 2560×1920 output. Drawn unscaled, it took 0.12–0.22
-seconds, against 0.12 seconds for the first frame at startup, and total composition
-time over the test suite fell from 48 to 5.3 seconds. Measured with
+case, which is why outdated buffers are drawn unscaled. Resampling every outdated
+buffer, the first pass after a scale change took about 2.7 seconds for a 2560×1920
+output, and composition over the whole test suite 48 seconds. Drawn unscaled, that
+pass took 0.12–0.22 seconds, against 0.12 seconds for the first frame at startup,
+and the suite's composition 5.3 seconds. Measured with
 `tools/run.py test aarch64 --headless --trace=app` (TCG, 2026-09-22) and temporary
 spans around `Scene::composite` and its drawing steps. Composition is not split
 across executor turns; at this cost a pass is no longer than a full redraw.
@@ -289,6 +288,19 @@ pageset and stride. `PixelFormat` is opaque `xrgb8888`, the default, or premulti
 a client maps; a GPU allocation may extend past that. Clients must use the returned
 stride rather than assume tightly packed rows.
 
+`commit` submits a buffer, render scale, configuration generation and damage list
+as one operation. A stale generation or zero scale returns `kInvalid` before
+changing the scene. One commit may be outstanding per window; another returns
+`kNotReady`. The reply identifies replaced buffers that are now safe to reuse.
+`release` disposes of an allocation, returning `kNotReady` while it is displayed
+or referenced by an outstanding commit, and `kNotFound` for an unknown ID.
+Recommitting the current buffer remains allowed by the raw protocol and releases
+nothing; the safe client API does not offer a writable lease on that buffer.
+
+On the GPU, the driver revokes a buffer's pages when the compositor frees it on `release`.
+The client library unmaps a buffer only after `release` is answered and does not touch
+it in between. A raw-protocol client that kept writing a released buffer would fault.
+
 ### Translucent windows
 
 A buffer acquired as `argb8888` holds premultiplied 0xAARRGGBB pixels, which the compositor blends
@@ -302,15 +314,6 @@ scene's host tests check the blend and a change showing through. `Window.attach`
 chooses the format for later acquisitions, and a [window host](../library/ui/README.md#window-host)
 whose palette has a translucent face (`Colors::faceOpacity`) sets it. The desktop panel and HUD
 surfaces use it for their dark, see-through look; blurring what is behind them is not done.
-
-`commit` submits a buffer, render scale, configuration generation and damage list
-as one operation. A stale generation or zero scale returns `kInvalid` before
-changing the scene. One commit may be outstanding per window; another returns
-`kNotReady`. The reply identifies replaced buffers that are now safe to reuse.
-`release` disposes of an allocation, returning `kNotReady` while it is displayed
-or referenced by an outstanding commit, and `kNotFound` for an unknown ID.
-Recommitting the current buffer remains allowed by the raw protocol and releases
-nothing; the safe client API does not offer a writable lease on that buffer.
 
 ### Ready fences
 
@@ -459,16 +462,14 @@ A client commits a GPU buffer as any other, once the GPU has finished drawing it
 frame's rendering on the CPU and then commits; a ready fence the GPU driver sets on completion
 would save the client that wakeup and is not implemented. The commit's answer is the frame
 callback, so a swapchain presents first in first out at the compositor's pace, with three or
-four images: one shown, one committed, one being drawn.
-
-Not yet done: present modes other than FIFO, which would need a commit to replace an
-outstanding one, and a ready fence set by GPU completion.
+four images: one shown, one committed, one being drawn. FIFO is the only present mode; others
+would need a commit to replace an outstanding one.
 
 The suite's window test checks `connect`, `attach`, commits through a second channel and
 release on close with a stand-in for the GPU's buffers, on every machine.
 [vkwindow](../apps/vulkan/vkwindow.cpp), which the suite also runs, presents 240 frames into a
 window through Vulkan where the AMD GPU drives the display, and says there is no window
-support anywhere else. It has not yet run on the laptop.
+support anywhere else. It has not been run on the laptop.
 
 ## Layout and decorations
 
@@ -477,7 +478,10 @@ placement, and windows are tiled: the screen is a binary tree of splits with a
 stack of windows at each leaf, so stacks cover the screen exactly and never overlap.
 A stack shows one of its windows; the others wait behind it as tabs in its caption.
 Every window in a stack is configured with the stack's size, so showing another tab
-is immediate.
+is immediate. Stacks are how a workspace holds many windows without dividing the screen
+into ever smaller tiles. Window management stays in the compositor process, since a
+separate window manager would add a round trip to every frame of a drag; its rules are in
+the host-tested classes in the table above rather than in `compositor.cpp`.
 
 A new window becomes the last tab of the focused window's stack and is shown, so
 opening a window moves nothing else, unless its application goes back somewhere (see
@@ -658,7 +662,7 @@ starts with one, named "Workspace 1", until it has read the ones it kept.
 
 Every window with a frame is in exactly one workspace. A new window opens in the one shown,
 and a dialog in its parent's, so a window in a hidden workspace can open one there without
-being seen. Workspaces are kept under `/Home` across restarts; see
+being seen. Workspaces are kept under `/User` across restarts; see
 [Keeping workspaces](#keeping-workspaces). The panel's dialogs, such as the power prompt, move to each workspace as it is
 shown, since they are modal to the panel. A window in a hidden workspace is treated like a tab
 waiting behind another: it is not drawn, the pointer cannot reach it, and its commits are
@@ -709,8 +713,8 @@ compositor connection the window was made on, which is its name in `/Desktop/App
 it with each connection (`Provider.connect` in
 [service_registry.capnp](loader/service_registry.capnp)), so a program cannot claim another's
 name or a name of its own choosing. Dialogs float over their parents and are not remembered,
-nor are windows that asked to float (see [Floating windows](#floating-windows)), and the
-panel and overlays are placed as before.
+nor are windows that asked to float (see [Floating windows](#floating-windows)), the panel or
+overlays.
 
 Application names and paths use the filesystem's [case-insensitive matching](../user-include/filesystem/name.h)
 for placement memory, float choices and other windows already open. Non-ASCII bytes compare
@@ -720,13 +724,13 @@ save writes a single entry for that application.
 
 When a window closes, its workspace remembers where it was for its application: the stack it
 was a tab of, which is kept and collapses if it is left empty, or the area it floated at, and
-whether it was fullscreen. Only
-the last window of an application to close counts, and a stack no application goes back to
-goes as before. When an application with no window open in the workspace shown opens one, it
+whether it was fullscreen. Only the last window of an application to close counts, and a
+stack no application goes back to is replaced by its sibling when it empties. When an
+application with no window open in the workspace shown opens one, it
 goes back there: into that stack, which takes back its space if it had collapsed, or floating
 at that area, where the first size its client asks for with `Window.setSize` is kept for later
 rather than applied. A window of an application with one already open there joins the focused
-stack as before, as does any window when nothing is remembered or the stack has gone. A
+stack, as does any window when nothing is remembered or the stack has gone. A
 person's choice to float or tile the application's windows (see
 [Floating windows](#floating-windows)) overrides both.
 
@@ -736,7 +740,8 @@ shown and something is remembered for it there, the window is fullscreen if the 
 was and not otherwise, even when its stack has gone or a float choice places it elsewhere.
 Otherwise it is fullscreen only if its client asked.
 
-A workspace remembers at most 64 applications, forgetting the one remembered longest ago and
+Nothing is learned and nothing prompts: a workspace is always its current arrangement. It
+remembers at most 64 applications, forgetting the one remembered longest ago and
 the stack only it kept. Reset Arrangement in the shell's workspace menu, which is
 `Compositor.resetWorkspace`, forgets them all and the collapsed stacks with them, leaving its
 windows where they are. Collapsed stacks are not shown, so a drag cannot target one, and are
@@ -752,7 +757,9 @@ is shown, and the float choices in `/User/State/Compositor/Workspaces.json`. It 
 under a temporary name and renamed over the old one, a second after the arrangement last
 changed, and only when it would differ. A window still open counts as closed where it is: of
 several of one application's, the one last focused in its workspace, or else the first in
-tree order, or else the floating one on top.
+tree order, or else the floating one on top. The file is state the compositor keeps rather
+than a preference a schema describes, so it is not in the settings store; one small document
+read once and rewritten whole needs nothing more than this.
 
 The compositor reads the file once `/User` appears, which can be after it starts, and writes
 nothing before then, so a saved arrangement is never replaced by the empty one it starts with.
@@ -806,7 +813,7 @@ Limitations:
   ([vulkan.cpp](../library/drawing/vulkan.cpp)), so a replaced wallpaper's texture stays in GPU
   memory until newer uploads push it out.
 
-## Input and current limits
+## Input
 
 Keyboard focus is click-to-focus: a press anywhere on a window, chrome included,
 makes it the window being typed at, and it keeps that until another window is pressed,
@@ -1015,7 +1022,7 @@ only when the firmware's AC adapter reports itself offline, so a machine with no
 the system can read, counts as plugged in. The adapter is read at startup and after the firmware
 reports a battery change or waking. The countdown starts when the Compositor starts, and a changed
 setting or power source applies at once, counted from the last input. Nothing else holds the screen
-on: a program playing video cannot yet ask for it to stay lit.
+on: a program playing video cannot ask for it to stay lit.
 
 The machine waking from a suspend counts as input, so the power button that woke it lights the
 screen and the countdown starts again. A brightness key the firmware reports counts too.
@@ -1081,7 +1088,7 @@ the Compositor takes both:
 - As `brightnessUp` and `brightnessDown` from a keyboard. These are kept from windows. Like any
   key, the press that lights a blank screen does nothing else. The virtio keyboard reports them for
   evdev's brightness codes. The PS/2 keyboard reports `e0 12` and `e0 17`, which the HP EliteBook
-  745 G6 sends for its brightness keys unless Fn is held; the USB keyboard reports none yet.
+  745 G6 sends for its brightness keys unless Fn is held; the USB keyboard reports none.
 - As the same events from the ACPI service's `watch` on `firmware/0`, where laptop firmware reports
   them as video notifications (see [acpi.md](acpi/acpi.md#brightness-keys)). These count as input
   and light a blank screen.
@@ -1157,134 +1164,13 @@ limited to 256 pixels a side and 48 KiB
 client with a larger cursor scales it down and raises the scale. The scene's host tests check
 where a picture is drawn and its transparency; the suite checks the refusals.
 
-Current limits include one output, opaque buffers drawn on the GPU, clients drawing on the CPU,
-no direct scanout, no hardware cursor and no subsurfaces. [workspaces.md](workspaces.md) proposes what comes next. Multiple terminal sessions also need a
-terminal/session API; creating another window alone does not create one.
-
-## Validation
-
-On 2026-09-10, the Skia compositor, presentation, Terminal and demo tests passed with
-`tools/run.py test aarch64 --headless` and the corresponding `x86_64` command,
-both with and without `--hardware`, at scales 240 and 180. Host buffer ownership,
-composition, frame, input-routing, font and drawing tests also passed. Target tests
-run the window service against controlled presentation completion to check pending
-commits, protected releases, repeated configuration changes and shutdown. The
-Terminal test compares edits made during presentation, scrolling and cursor
-restoration against a full redraw at scales 120, 150, 180 and 240. Host tests
-compare scaled partial composition against full redraws with padded strides.
-The host composition tests also compare incremental effect damage against full redraws
-at scales 120, 180 and 240, including screen-edge shadows, window fades, closure during
-an entrance, interrupted hint and focus motion, pending and visible nested dialogs,
-attention pulses, drop confirmations and CPU fallback. Workspace motion checks cover
-fixed global surfaces and cursor, live destination commits, independent outgoing images,
-retargeting in both directions and transition cleanup. Closing-fade tests also verify
-retained buffer lifetime, identifier reuse and order around surviving windows. These use
-raster canvases to check Scene behavior; the [Graphite test](../apps/testsuite/graphite.cpp)
-separately compares the shadow filters and blended caption backgrounds on Vulkan with CPU drawing wherever
-a Vulkan device is available, including image lifetime after the caption cache is destroyed.
-It also compares workspace snapshots and interrupted slides against CPU drawing after the
-Scene and capture surfaces have been destroyed, before submission.
-On 2026-10-03, the host effect, placement, workspace and input-routing checks passed with
-`meson test -C build-aarch64 compositing 'window placement' workspaces 'input routing' --print-errorlogs`.
-The headless suites passed with `tools/run.py test aarch64 --headless` and its `x86_64`
-counterpart. Vulkan offscreen drawing was checked on 2026-10-03 with
-`tools/run.py test aarch64 --headless --graphics vulkan` through UTM's Venus device.
-Desktop GPU presentation, visual timing and performance on the AMD laptop still require
-hardware validation.
-The demo checks pause, resize and close while presentation is pending in both
-Skia scenes. Renderer commands and caches live in the client;
-the presentation protocol carries no renderer-specific objects.
-See the [demo validation and measurements](../apps/ui-demo/README.md#tests).
-
-### Measuring composition
-
-The Compositor records its last 1024 composition passes that drew something: how long
-drawing the damage took (recording it, on the GPU), how long presenting it took (the
-pass's one `Display.flush` round trip on the CPU, and until the image was on the screen on
-the GPU), how many rectangles and pixels it covered, and on the GPU how long the GPU took
-to draw it. `Compositor.passes(since)`
-returns those after a sequence number. `Compositor.redraw` damages the whole screen and
-answers once the pass that drew it has presented it.
-
-The suite's `measureComposition`, which runs only when the boot command line has
-`measure=composition` (`tools/run.py test <arch> --command-line measure=composition`), opens a window and commits 60 frames each of three
-changes: its whole content, a band one line of text tall, and a 32-pixel square. It then
-redraws the whole screen 60 times and runs `ui-demo` for 120 frames in a tab in front
-of the window. Finally it draws an overlay once, lets its entrance settle, and moves
-its retained buffer 60 times, with a 16,667 us pause after each geometry reply. This
-exercises shadows and movement damage without repainting client content. The requested
-size is 400 by 300 logical units, clamped to the display; CPU composition runs the same
-workload with effects disabled. For each workload it logs pass recording, presentation, the
-rectangles and pixels presented, GPU drawing where available, and call response times. Geometry replies acknowledge
-placement rather than presentation, so their count need not equal the number of passes.
-The workload fails if moving the shown overlay produces no composition passes.
-While `ui-demo` animates, it also times `Compositor.passes` calls that ask for nothing,
-one after another. That is how late the compositor answers input or a commit while
-something animates.
-Anything else drawn meanwhile, such as the cursor, is counted with them.
-
-### Presentation under QEMU
-
-Presenting on the CPU path, from `tools/run.py test aarch64 --headless --command-line
-measure=composition` (virtio-gpu, 2560x1920, TCG on QEMU 11.1.1) and the same on x86_64
-with `--hardware` (the firmware framebuffer over QEMU's standard VGA, 3840x2160), on an
-M1 Pro MacBook Pro, 2026-10-09. Medians of `presentMicroseconds` from two runs on
-aarch64 and one on x86_64, before and after `Display.flush` took a list of rectangles.
-The moving overlay is the only workload whose passes present two rectangles; every
-other pass presents one.
-
-| Workload | aarch64 before | aarch64 after | x86_64 firmware before | x86_64 firmware after |
-| --- | ---: | ---: | ---: | ---: |
-| A line of text | 695, 1,008 us | 569, 551 us | 1,209 us | 1,195 us |
-| A 32-pixel square | 656, 862 us | 604, 519 us | 415 us | 385 us |
-| The whole screen | 1,366, 1,839 us | 1,279, 1,232 us | 47,233 us | 47,457 us |
-| A moving overlay, 2 rectangles | 1,971, 1,916 us | 1,309, 1,300 us | 6,772 us | 6,333 us |
-
-On virtio-gpu, a flush queues every rectangle's transfer and then its flush, three
-commands outstanding at once, so a one-rectangle pass waits for the device once rather
-than twice, and a two-rectangle pass saves a compositor round trip as well. On the
-firmware framebuffer, the copy into write-combining memory dominates, and the list
-saves only the second round trip. The host was busy during some runs, which is why
-before and after are both given twice on aarch64.
-
-### Composition on the laptop
-
-`measureComposition` in the x86_64 test build on the HP EliteBook 745 G6 (Ryzen with Vega 8,
-1920x1080 at a scale of 240/120, the suite's window and the Terminal each 948x1028 side by
-side, graphics clock at the 200 MHz the SMU keeps for this load), from kept logs of
-2026-09-30: the CPU columns from a run before the GPU backend existed, and the GPU columns
-from the last run of the day. Medians:
-
-| Workload | Pixels | CPU: drawing | CPU: answered | GPU: recording | GPU: on the GPU | GPU: answered |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| The whole window | 974,544 | 1,083 us | 2,242 us | 133 us | 1,247 us | 15,838 us |
-| A line of text | 37,920 (GPU: 75,840) | 71 us | 195 us | 177 us | 237 us | 15,841 us |
-| A 32-pixel square | 1,024 (GPU: 2,048) | 41 us | 144 us | 176 us | 155 us | 15,841 us |
-| The whole screen | 2,073,600 | 2,335 us | 3,814 us | 1,058 us | 2,227 us | 16,633 us |
-
-On the GPU a line or square draws twice its pixels, once where it changed and once as the
-other swapchain image's catch-up. A whole-screen redraw costs the compositor 1.1 ms of CPU
-time on the GPU path against 3.8 ms on the CPU path. Commits on the GPU are answered once
-their frame is on the screen, about a frame. While `ui-demo` animated, the compositor
-answered calls after a median of 32 us (at most 2.7 ms).
-
-The whole-screen CPU figure is after two fixes: filling the desktop only where no window
-is, and drawing each caption's gradient once and copying it; before them it was 6.3 ms.
-The whole-screen GPU figure is with paths drawn from an atlas
-(`VulkanContext::Paths::kAtlas`). With Graphite's default multisampling, a pass that drew
-the frames' icons and the cursor rendered the whole screen multisampled and took the GPU
-20.7 ms.
-
-The suite's shared image check drew a 1920x1080 shared image, linear in write-back system
-memory, over a full-screen surface in a median of 1,770 us on the GPU, against 1,549 us for
-the same pixels from a texture Graphite made. Sampling in place costs about 14% more and
-saves copying every commit, which is why window buffers are shared images.
-
 ## Window roles
 
 `createWindow` takes one of three roles, decided when the window is made and never
 afterwards: where a window is placed and whether it is in the tiled layout are not
-things a client changes under its own drawing.
+things a client changes under its own drawing. Floating is not a role: a person moves a
+tiled window between the tree and the [floating layer](#floating-windows), and its client
+sees only a new `configure`.
 
 **tiled** is an application window. The screen is a tree of splits with a stack of
 these at every leaf, and the compositor draws a frame around the one shown.
@@ -1320,8 +1206,8 @@ channel. The dismissing click also reaches whatever is under it; swallowing it
 would need a popup-specific pointer grab, which is not implemented.
 
 At most eight overlays exist at once, and a ninth is refused with `kNoMemory`. Any
-client may ask for one, which is the stance the panel already has -- restricting
-either to a desktop capability is the same future access-control work.
+client may ask for one, as any client may claim the panel first; neither is restricted
+to a desktop capability.
 
 ## Anchored popups
 
@@ -1363,8 +1249,8 @@ The RPC reports `kNoCall` for an overlay owner, `kNotReady` for a hidden owner o
 owner requesting an interactive popup,
 `kInvalid` for zero/oversized dimensions or an anchor not intersecting owner content, and
 `kNoMemory` when channel creation or the overlay limit refuses the request. Partially clipped
-anchors are accepted. The compositor's existing overlay limit includes owned popups. Nested
-popups/submenus and repositioning a live popup remain future work.
+anchors are accepted. The overlay limit includes owned popups. There are no nested popups or
+submenus, and a client cannot move a live popup.
 
 The shell's menus and level sliders use anchored popups, and a
 [window host](../library/ui/README.md#popups) shows combo lists, color panels and text-field
@@ -1428,3 +1314,129 @@ notifications. Only the panel may open one; any other window gets `kNoCall`.
 
 They count against the overlay limit. The suite's `useHud` checks who may open one, placement,
 resizing, focus taken and given back, passive focus and closing with the panel.
+
+## Limits
+
+The compositor drives one output and has no subsurfaces. On the GPU path, buffers a client
+drew on the GPU are opaque, and there is no direct scanout, hardware cursor or render thread;
+see [Backends](#backends). [window-management-proposal.md](window-management-proposal.md) proposes what window management
+does next.
+
+## Validation
+
+The compositor's rules have host tests: `compositing` (the Scene), `window
+placement`, `floating windows`, `workspaces`, `window frames`, `input routing` (the Seat),
+`idle blanking`, `touchpad gestures`, `GPU pass pacing`, `brightness` and `window shortcuts`,
+run with `meson test -C build-aarch64 <name> --print-errorlogs`. The Scene's tests compare
+scaled partial composition, with padded strides, against full redraws, and incremental effect
+damage against full redraws at scales 120, 180 and 240: screen-edge shadows, window fades,
+closure during an entrance, interrupted hint and focus motion, pending and visible nested
+dialogs, attention pulses, drop confirmations, CPU fallback, workspace slides (fixed global
+surfaces and cursor, live destination commits, independent outgoing images, retargeting both
+ways, cleanup) and closing fades (retained buffer lifetime, identifier reuse, order around
+surviving windows). These draw on raster canvases. The suite's
+[Graphite test](../apps/testsuite/graphite.cpp) compares the shadow filters, blended caption
+backgrounds, workspace snapshots and interrupted slides on Vulkan with CPU drawing wherever a
+Vulkan device is available, including image lifetime after the Scene, the caption cache and
+the capture surfaces are destroyed.
+
+On the target, the suite runs the window service against controlled presentation completion
+to check pending commits, protected releases, repeated configuration changes and shutdown,
+and compares the Terminal's edits during presentation, scrolling and cursor restoration
+against a full redraw at scales 120, 150, 180 and 240. The demo checks pause, resize and close
+while presentation is pending; see [its tests](../apps/ui-demo/README.md#tests). Tests named in
+the sections above cover the rest.
+
+Runs: on 2026-09-10 the suite passed with `tools/run.py test aarch64 --headless` and its
+`x86_64` counterpart, with and without `--hardware`, at scales 240 and 180; on 2026-10-03 the
+host tests named above and both headless suites passed, and Vulkan offscreen drawing was
+checked with `tools/run.py test aarch64 --headless --graphics vulkan` through UTM's Venus
+device. GPU composition on the AMD laptop was measured on 2026-09-30 (see
+[Composition on the laptop](#composition-on-the-laptop)), before the desktop effects; their
+visual timing and cost there have not been checked.
+
+### Measuring composition
+
+The Compositor records its last 1024 composition passes that drew something: how long
+drawing the damage took (recording it, on the GPU), how long presenting it took (the
+pass's one `Display.flush` round trip on the CPU, and until the image was on the screen on
+the GPU), how many rectangles and pixels it covered, and on the GPU how long the GPU took
+to draw it. `Compositor.passes(since)`
+returns those after a sequence number. `Compositor.redraw` damages the whole screen and
+answers once the pass that drew it has presented it.
+
+The suite's `measureComposition`, which runs only when the boot command line has
+`measure=composition` (`tools/run.py test <arch> --command-line measure=composition`), opens a window and commits 60 frames each of three
+changes: its whole content, a band one line of text tall, and a 32-pixel square. It then
+redraws the whole screen 60 times and runs `ui-demo` for 120 frames in a tab in front
+of the window. Finally it draws an overlay once, lets its entrance settle, and moves
+its retained buffer 60 times, with a 16,667 us pause after each geometry reply. This
+exercises shadows and movement damage without repainting client content. The requested
+size is 400 by 300 logical units, clamped to the display; CPU composition runs the same
+workload with effects disabled. For each workload it logs pass recording, presentation, the
+rectangles and pixels presented, GPU drawing where available, and call response times. Geometry replies acknowledge
+placement rather than presentation, so their count need not equal the number of passes.
+The workload fails if moving the shown overlay produces no composition passes.
+While `ui-demo` animates, it also times `Compositor.passes` calls that ask for nothing,
+one after another. That is how late the compositor answers input or a commit while
+something animates.
+Anything else drawn meanwhile, such as the cursor, is counted with them.
+
+### Presentation under QEMU
+
+Presenting on the CPU path, from `tools/run.py test aarch64 --headless --command-line
+measure=composition` (virtio-gpu, 2560x1920, TCG on QEMU 11.1.1) and the same on x86_64
+with `--hardware` (the firmware framebuffer over QEMU's standard VGA, 3840x2160), on an
+M1 Pro MacBook Pro, 2026-10-09. Medians of `presentMicroseconds` from two runs on
+aarch64 and one on x86_64, flushing each rectangle with a `Display.flush` of its own and
+flushing them all with one, as the compositor does.
+The moving overlay is the only workload whose passes present two rectangles; every
+other pass presents one.
+
+| Workload | aarch64, a flush each | aarch64, one flush | x86_64 firmware, a flush each | x86_64 firmware, one flush |
+| --- | ---: | ---: | ---: | ---: |
+| A line of text | 695, 1,008 us | 569, 551 us | 1,209 us | 1,195 us |
+| A 32-pixel square | 656, 862 us | 604, 519 us | 415 us | 385 us |
+| The whole screen | 1,366, 1,839 us | 1,279, 1,232 us | 47,233 us | 47,457 us |
+| A moving overlay, 2 rectangles | 1,971, 1,916 us | 1,309, 1,300 us | 6,772 us | 6,333 us |
+
+On virtio-gpu, a flush queues every rectangle's transfer and then its flush, three
+commands outstanding at once, so a one-rectangle pass waits for the device once rather
+than twice, and a two-rectangle pass saves a compositor round trip as well. On the
+firmware framebuffer, the copy into write-combining memory dominates, and the list
+saves only the second round trip. The host was busy during some runs, which is why
+both are given twice on aarch64.
+
+### Composition on the laptop
+
+`measureComposition` in the x86_64 test build on the HP EliteBook 745 G6 (Ryzen with Vega 8,
+1920x1080 at a scale of 240/120, the suite's window and the Terminal each 948x1028 side by
+side, graphics clock at the 200 MHz the SMU keeps for this load), from kept logs of
+2026-09-30: the CPU columns from a run before the GPU backend existed, and the GPU columns
+from the last run of the day. Medians:
+
+| Workload | Pixels | CPU: drawing | CPU: answered | GPU: recording | GPU: on the GPU | GPU: answered |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| The whole window | 974,544 | 1,083 us | 2,242 us | 133 us | 1,247 us | 15,838 us |
+| A line of text | 37,920 (GPU: 75,840) | 71 us | 195 us | 177 us | 237 us | 15,841 us |
+| A 32-pixel square | 1,024 (GPU: 2,048) | 41 us | 144 us | 176 us | 155 us | 15,841 us |
+| The whole screen | 2,073,600 | 2,335 us | 3,814 us | 1,058 us | 2,227 us | 16,633 us |
+
+On the GPU a line or square draws twice its pixels, once where it changed and once as the
+other swapchain image's catch-up. A whole-screen redraw costs the compositor 1.1 ms of CPU
+time on the GPU path against 3.8 ms on the CPU path. Commits on the GPU are answered once
+their frame is on the screen, about a frame. While `ui-demo` animated, the compositor
+answered calls after a median of 32 us (at most 2.7 ms).
+
+The whole-screen CPU figure fills the desktop only where no window is, and draws each
+caption's gradient once and copies it; filling the whole desktop and drawing every gradient
+took 6.3 ms.
+The whole-screen GPU figure is with paths drawn from an atlas
+(`VulkanContext::Paths::kAtlas`). With Graphite's default multisampling, a pass that drew
+the frames' icons and the cursor rendered the whole screen multisampled and took the GPU
+20.7 ms.
+
+The suite's shared image check drew a 1920x1080 shared image, linear in write-back system
+memory, over a full-screen surface in a median of 1,770 us on the GPU, against 1,549 us for
+the same pixels from a texture Graphite made. Sampling in place costs about 14% more and
+saves copying every commit, which is why window buffers are shared images.

@@ -57,8 +57,9 @@ Its first screen has no interval, reports zero usage and sorts by accumulated ti
 a newly observed process also reports zero usage until its next sample. When output
 is not a terminal, it prints one plain screen.
 
-Kernel CPU accounting does not imply complete POSIX timing support: the current
-libc `Times` and `GetRusage` sysdeps still return zeroed usage fields.
+Kernel CPU accounting does not reach POSIX timing: the C library's `times` and
+`getrusage` return zeroed usage fields
+([sysdeps.cpp](../library/base/mlibc/sysdeps.cpp)).
 
 ## Memory and allocators
 
@@ -103,12 +104,12 @@ already committed slabs and do not change page accounting when objects move.
 
 ## Mounts, devices and space
 
-`Vfs.mounts` owns the mount table; Stats relays it. `/Home` is a link to an existing
-volume, and `/Volumes` is served by VFS itself, so neither creates a separate mount
-entry. The `mount` command reports mounts; it does not accept mount requests.
+`Vfs.mounts` owns the mount table; Stats relays it. `/User` and `/Home` are links into
+a mounted volume, and `/Volumes` is served by VFS itself, so none creates a separate
+mount entry. The `mount` command reports mounts; it does not accept mount requests.
 
 `lsdev` reports devices claimed by drivers. Firmware devices with no bound driver
-are not currently exposed by this listing.
+are not listed.
 
 `df` and `statvfs` use the same volume-space information. Path-based queries select
 the longest containing mount path on whole components. Toybox's `statfs` compatibility

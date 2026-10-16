@@ -81,7 +81,7 @@ UTC, and the C library asks again at most once a minute. `time` is in the Loader
 
 Asking is a call that starts the service, so a program the Time service needs in order to start --
 the Loader, Vfs and the file systems serving `/Desktop` -- must not ask for local time with `TZ`
-unset: it would wait on a service waiting on it. None does today; `timegm` and `gmtime`, which
+unset: it would wait on a service waiting on it. None does; `timegm` and `gmtime`, which
 the file systems use for their timestamps, do not ask. Nor does the Time service itself.
 
 ## Python and C++

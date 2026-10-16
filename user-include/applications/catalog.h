@@ -102,7 +102,7 @@ public:
   IconSource iconOf(const Entry &entry) const;
 
   // The first entry naming an icon of the program a window belongs to, which the Loader names by
-  // its name for a program under /Desktop and by its path for a bundle (services/workspaces.md),
+  // its name for a program under /Desktop and by its path for a bundle (services/windows.md),
   // or the first entry of that program, or null.
   const Entry *forProgram(std::string_view application) const;
 
