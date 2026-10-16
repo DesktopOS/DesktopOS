@@ -81,6 +81,10 @@ struct Space {
 
   // Objects in use, or zero if the format does not count them.
   uint64_t files = 0;
+
+  // Free blocks the device has been told it need not keep since the volume was mounted, or zero for
+  // a format that tells it nothing. See Format::discardFree.
+  uint64_t discardedBlocks = 0;
 };
 
 struct Extent {
@@ -480,6 +484,14 @@ public:
   // Both flush points can call this at once, so a format whose commit awaits must keep two from
   // interleaving.
   virtual base::Async<bool> commit(Reader &reader) {
+    (void)reader;
+    co_return true;
+  }
+
+  // Tells the device which free blocks it need not keep, through Reader::discard, for a device that
+  // discards. Called by the library after the writeback timer's commit, so a format sends what
+  // accumulated in a pass rather than a command per freed block. False if a discard failed.
+  virtual base::Async<bool> discardFree(Reader &reader) {
     (void)reader;
     co_return true;
   }

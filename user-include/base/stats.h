@@ -138,6 +138,9 @@ struct Space {
 
   // Objects in use, or zero if the format does not count them.
   uint64_t files = 0;
+
+  // Free blocks the device has been told it need not keep since mount. See services/storage.md.
+  uint64_t discardedBlocks = 0;
 };
 
 // One device bound by the Device Manager.

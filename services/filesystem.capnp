@@ -93,9 +93,11 @@ interface FileSystem {
   # Reports capacity in format blocks. kNotFound means an unknown source; kNoCall
   # means the format cannot report capacity. freeBlocks includes neither COW metadata
   # costs nor blocks retained by snapshots, so it is not a writable-byte guarantee.
-  # Computed on request because some formats must scan allocation tables.
+  # Computed on request because some formats must scan allocation tables. discardedBlocks counts
+  # the free blocks the device has been told it need not keep since mount; see services/storage.md.
   space @6 (source :Text) ->
-      (blockSize :UInt64, totalBlocks :UInt64, freeBlocks :UInt64, files :UInt64);
+      (blockSize :UInt64, totalBlocks :UInt64, freeBlocks :UInt64, files :UInt64,
+       discardedBlocks :UInt64);
 
   # Surprise-removes a nonessential source. Cached pages are revoked rather than written back and
   # existing handles fail with kCanceled. kNotFound means this format never mounted the source.

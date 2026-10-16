@@ -362,7 +362,9 @@ controller copies.
 
 `Block.discard` tells a device that a range of blocks holds nothing the caller will
 read, so a solid-state device can stop preserving it; `Block.info` reports whether a
-device accepts it. See [block.capnp](block.capnp) for the contract.
+device accepts it. See [block.capnp](block.capnp) for the contract. desktopfs
+discards the blocks it frees (see
+[storage.md](../services/storage.md#discarding-free-blocks)).
 
 | Driver | Discards with | Most per call |
 |---|---|---|

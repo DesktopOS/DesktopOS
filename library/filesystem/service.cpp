@@ -220,6 +220,7 @@ public:
     context.results().setTotalBlocks(room.totalBlocks);
     context.results().setFreeBlocks(room.freeBlocks);
     context.results().setFiles(room.files);
+    context.results().setDiscardedBlocks(room.discardedBlocks);
     context.reply();
     co_return;
   }

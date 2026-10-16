@@ -201,6 +201,40 @@ makes, are bound by the `File.allocate` round trip. Closing is mostly the transf
 themselves, each a round trip through the partition layer and the driver, which
 copies through its DMA pool.
 
+## Discarding free blocks
+
+Every overwrite moves data to a new block, so without being told otherwise an SSD
+under desktopfs would come to treat its whole partition as live data and lose the
+spare space it relies on to write quickly. On a device that
+[discards](../drivers/README.md#discarding-blocks), desktopfs tells it which
+blocks are free. See `DesktopFormat::discardFree` in
+[desktopformat.cpp](desktopfs/desktopformat.cpp).
+
+A block is discarded only once allocation could hand it out: after the commit
+that stops the previous checkpoint from naming it, or after a sweep. That is the
+point at which the block could be overwritten anyway, so a discard loses nothing
+that a durable checkpoint or a snapshot reaches. A discarded block reads as
+unspecified contents, and desktopfs never reads a free one. If a bug made it read
+one, the pointer's checksum would catch it, but nothing would recover the data.
+
+The pass runs on the writeback timer after its commit (`flusher` in
+[volume.cpp](../library/filesystem/volume.cpp)). It sends nothing until a
+megabyte of blocks has been freed since the last pass, so a volume that changes a
+little at a time does not send a discard for every block a commit replaces. The
+first pass after mount covers every free block, since nothing records what earlier
+mounts discarded. So does the first pass after a sweep, and a pass after more than
+65536 blocks were freed, since past that the list of freed blocks gives way to the
+free map. Runs of free blocks go to the device in pieces of up to 64 MB. While the
+device works on a piece, its blocks are marked used so nothing allocates and writes
+them, and `committing_` is held so no commit writes the map with them marked.
+An allocation that finds the volume full waits for the piece rather than failing.
+A failed discard stops discards on that volume until it is mounted again.
+
+`Stats.space` reports `discardedBlocks`, the blocks the device has been told about
+since mount; the `discardsFreedBlocks` test watches it grow after a file is removed.
+A volume that nothing writes after it is mounted runs no pass, since the writeback
+timer starts with the first change. FAT discards nothing.
+
 ## Snapshots
 
 A snapshot retains an object-table header with a name, generation and timestamp.

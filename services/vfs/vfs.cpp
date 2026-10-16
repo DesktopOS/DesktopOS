@@ -684,6 +684,7 @@ public:
     context.results().setTotalBlocks(answer.results().getTotalBlocks());
     context.results().setFreeBlocks(answer.results().getFreeBlocks());
     context.results().setFiles(answer.results().getFiles());
+    context.results().setDiscardedBlocks(answer.results().getDiscardedBlocks());
     context.reply();
     co_return;
   }

@@ -406,6 +406,7 @@ base::Task readSpaceFrom(base::Executor &executor, rpc::Stats::Client &stats, st
   into.totalBlocks = space.getTotalBlocks();
   into.freeBlocks = space.getFreeBlocks();
   into.files = space.getFiles();
+  into.discardedBlocks = space.getDiscardedBlocks();
 
   ok = true;
   executor.stop();

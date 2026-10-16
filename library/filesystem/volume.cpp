@@ -1925,6 +1925,11 @@ base::Task Volume::State::flusher() {
     if (active) {
       (void)co_await flushEverything();
     }
+
+    // After the commit, which is what makes the blocks it replaced free.
+    if (active) {
+      (void)co_await format->discardFree(*reader);
+    }
   }
 }
 

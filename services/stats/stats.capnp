@@ -309,6 +309,10 @@ struct SpaceInfo {
   # Objects in use, or zero for formats that do not count them. FAT has no file table (a directory
   # is a chain of records like any file), so counting would mean walking the whole tree.
   files @3 :UInt64;
+
+  # Free blocks the device has been told it need not keep since the volume was mounted, which an
+  # SSD can then stop preserving. Zero for a device or format that does not discard.
+  discardedBlocks @4 :UInt64;
 }
 
 # One network interface's counters, as services/network/network.capnp reports them, redefined for

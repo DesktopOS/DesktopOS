@@ -40,6 +40,7 @@
 #include <base/rpc/envelope.h>
 #include <base/rpc/server.h>
 #include <base/spawn.h>
+#include <base/stats.h>
 #include <base/suspend.h>
 #include <base/system/debug.h>
 #include <base/system/process.h>
@@ -20265,6 +20266,104 @@ static int overwriteOnAFullVolume(const std::string &directory, const std::strin
   return failures;
 }
 
+// Whether the device under the build's data volume accepts discards, asked through the partition
+// the volume is mounted from: 1 or 0, or -1 if it could not be asked.
+static desktop::base::Task askDataDiscards(desktop::base::Executor &executor, int &answer) {
+  desktop::base::Channel volumes;
+  if (openService("volumes", volumes) != desktop::SystemCallError::kSuccess) {
+    executor.stop();
+    co_return;
+  }
+
+  desktop::base::rpc::Client volumesTransport(executor, std::move(volumes),
+                                              desktop::rpc::VolumeRegistry::kInterfaceId);
+  desktop::rpc::VolumeRegistry::Client registry(volumesTransport);
+  volumesTransport.start();
+
+  auto openRequest = registry.openRequest();
+  openRequest.setName(testDataSource.c_str());
+  auto opened = co_await openRequest.send();
+  if (opened.ok()) {
+    desktop::base::rpc::Client blockTransport(executor, opened.handles.volume.take(),
+                                              desktop::rpc::Block::kInterfaceId);
+    desktop::rpc::Block::Client block(blockTransport);
+    blockTransport.start();
+
+    auto described = co_await block.infoRequest().send();
+    if (described.ok()) {
+      answer = described.results().getDiscards() ? 1 : 0;
+    }
+    blockTransport.close();
+  }
+
+  volumesTransport.close();
+  executor.stop();
+}
+
+// A removed file's blocks reach the device as discards. The commit that frees them comes on the
+// writeback timer, and the discard pass after it, so the volume's count of discarded blocks grows
+// by at least the file within a few of its five-second intervals. Whether the device acts on them
+// is not visible here; under QEMU, Data.img gives the space back to the host.
+static int discardsFreedBlocks() {
+  debugf("Discarding a removed file's blocks:\n");
+
+  desktop::base::Executor executor;
+  if (!executor.valid()) {
+    return 1;
+  }
+
+  auto discards = -1;
+  executor.spawn(askDataDiscards(executor, discards));
+  executor.run();
+  if (discards < 0) {
+    debugf("  asking the data volume's device whether it discards failed.\n");
+    return 1;
+  }
+
+  if (!discards) {
+    printf("  The data volume's device does not discard.\n");
+    return 0;
+  }
+
+  const std::string path = onTestData("/discarded");
+  constexpr size_t kLength = 4 * 1024 * 1024;
+  unlink(path.c_str());
+  if (auto error = writeLikeCp(path, kLength, 5)) {
+    debugf("  writing the file said errno %d.\n", error);
+    unlink(path.c_str());
+    return 1;
+  }
+
+  desktop::stats::Space before;
+  if (!desktop::stats::readSpace(testDataRoot.c_str(), before) || !before.blockSize) {
+    debugf("  reading %s's space failed.\n", testDataRoot.c_str());
+    unlink(path.c_str());
+    return 1;
+  }
+
+  if (unlink(path.c_str())) {
+    debugf("  removing the file said errno %d.\n", errno);
+    return 1;
+  }
+
+  auto wanted = kLength / before.blockSize;
+  desktop::stats::Space after;
+  for (int tries = 0; tries < 120; ++tries) {
+    if (desktop::stats::readSpace(testDataRoot.c_str(), after) &&
+        (after.discardedBlocks - before.discardedBlocks >= wanted)) {
+      return 0;
+    }
+
+    timespec pause{0, 250 * 1000 * 1000};
+    nanosleep(&pause, nullptr);
+  }
+
+  debugf("  %llu blocks were discarded in 30 seconds after removing a file of %llu.\n",
+         static_cast<unsigned long long>(after.discardedBlocks - before.discardedBlocks),
+         static_cast<unsigned long long>(wanted));
+  return 1;
+}
+
 static int overwritesOnAFullVolume() {
   debugf("Overwriting a file on a nearly full volume, then filling it:\n");
 
@@ -24803,6 +24902,10 @@ int main(int argc, char *argv[], char *[]) {
   }
 
   if (auto result = runTest("overwritesOnAFullVolume", overwritesOnAFullVolume)) {
+    return result;
+  }
+
+  if (auto result = runTest("discardsFreedBlocks", discardsFreedBlocks)) {
     return result;
   }
 

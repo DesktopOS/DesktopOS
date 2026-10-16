@@ -360,6 +360,7 @@ public:
     into.setTotalBlocks(answer.results().getTotalBlocks());
     into.setFreeBlocks(answer.results().getFreeBlocks());
     into.setFiles(answer.results().getFiles());
+    into.setDiscardedBlocks(answer.results().getDiscardedBlocks());
     context.reply();
     co_return;
   }

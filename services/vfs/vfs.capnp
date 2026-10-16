@@ -31,7 +31,8 @@ interface Vfs {
   #
   # Free blocks are not writable bytes; see FileSystem.space and services/storage.md.
   space @2 (target :Text) ->
-      (blockSize :UInt64, totalBlocks :UInt64, freeBlocks :UInt64, files :UInt64);
+      (blockSize :UInt64, totalBlocks :UInt64, freeBlocks :UInt64, files :UInt64,
+       discardedBlocks :UInt64);
 
   # Writes every mounted volume to its device, and reports how many failed.
   #

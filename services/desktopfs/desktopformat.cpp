@@ -146,6 +146,11 @@ base::Async<bool> DesktopFormat::probe(Reader &reader) {
     free_ += !(freeMap_[block / 8] & (1u << (block % 8)));
   }
 
+  discards_ = reader.discards() && !superblock_.sealed();
+  undiscarded_.clear();
+  undiscardedAll_ = discards_;
+  discarded_ = 0;
+
   if (!committing_) {
     committing_.emplace(reader.executor());
   }
@@ -432,6 +437,17 @@ void DesktopFormat::untake(uint64_t block) {
 
   freeMap_[block / 8] &= static_cast<uint8_t>(~(1u << (block % 8)));
   ++free_;
+
+  // A list rather than a bit per block, since most passes find a few runs. Past this many, the
+  // next pass looks at the whole map instead.
+  constexpr size_t kMostUndiscarded = 65536;
+  if (discards_ && !undiscardedAll_) {
+    undiscarded_.push_back(block);
+    if (undiscarded_.size() > kMostUndiscarded) {
+      undiscarded_ = {};
+      undiscardedAll_ = true;
+    }
+  }
 }
 
 uint64_t DesktopFormat::commitBase(bool freeing) const {
@@ -493,8 +509,9 @@ base::Async<uint64_t> DesktopFormat::obtain(Reader &reader, const Object *changi
     co_return block;
   }
 
-  // With nothing pending and nothing kept, no commit or sweep would find more.
-  if (pendingFree_.empty() && !snapshots_) {
+  // With nothing pending and nothing kept, no commit or sweep would find more, unless a discard is
+  // holding free blocks, which it gives back before letting go of committing_.
+  if (pendingFree_.empty() && !snapshots_ && !discarding_) {
     co_return 0;
   }
 
@@ -2143,6 +2160,11 @@ base::Async<bool> DesktopFormat::sweep(Reader &reader) {
     free_ += !(freeMap_[block / 8] & (1u << (block % 8)));
   }
   dirty_ = true;
+
+  if (discards_) {
+    undiscarded_ = {};
+    undiscardedAll_ = true;
+  }
   co_return true;
 }
 
@@ -2193,6 +2215,107 @@ base::Async<bool> DesktopFormat::space(Reader &reader, Space &into) {
   // else can use.
   auto kept = commitNeeds(nullptr, false);
   into.freeBlocks = (free_ > kept) ? (free_ - kept) : 0;
+  into.discardedBlocks = discarded_;
+  co_return true;
+}
+
+base::Async<bool> DesktopFormat::discardFree(Reader &reader) {
+  // Freed blocks wait until there are a megabyte of them, so a volume changing a little at a time
+  // does not send a discard for each block a commit replaced.
+  constexpr size_t kDiscardAtLeast = 256;
+  if (!discards_ || (!undiscardedAll_ && (undiscarded_.size() < kDiscardAtLeast))) {
+    co_return true;
+  }
+
+  // Taken before the first await, so blocks freed meanwhile wait for the next pass.
+  std::vector<std::pair<uint64_t, uint64_t>> runs;
+  if (undiscardedAll_) {
+    runs.emplace_back(0, superblock_.blockCount);
+  } else {
+    auto blocks = std::move(undiscarded_);
+    std::sort(blocks.begin(), blocks.end());
+    blocks.erase(std::unique(blocks.begin(), blocks.end()), blocks.end());
+    for (auto block : blocks) {
+      if (!runs.empty() && (runs.back().second == block)) {
+        ++runs.back().second;
+      } else {
+        runs.emplace_back(block, block + 1);
+      }
+    }
+  }
+
+  undiscarded_ = {};
+  undiscardedAll_ = false;
+
+  for (const auto &[first, end] : runs) {
+    if (!co_await discardWithin(reader, first, end)) {
+      // Most likely the volume going away. A device that fails discards is not asked again, since
+      // nothing depends on them.
+      base::logWarning("Discarding free blocks failed; this volume sends no more discards.");
+      discards_ = false;
+      undiscarded_ = {};
+      co_return false;
+    }
+  }
+
+  co_return true;
+}
+
+base::Async<bool> DesktopFormat::discardWithin(Reader &reader, uint64_t first, uint64_t end) {
+  // The most blocks marked at once, which bounds how long a commit waits for a discard: 64 MB.
+  constexpr uint64_t kPiece = 16384;
+
+  auto used = [this](uint64_t block) { return (freeMap_[block / 8] & (1u << (block % 8))) != 0; };
+  auto mark = [this](uint64_t from, uint64_t to, bool taken) {
+    for (auto block = from; block < to; ++block) {
+      if (taken) {
+        freeMap_[block / 8] |= static_cast<uint8_t>(1u << (block % 8));
+      } else {
+        freeMap_[block / 8] &= static_cast<uint8_t>(~(1u << (block % 8)));
+      }
+    }
+  };
+
+  end = std::min(end, superblock_.blockCount);
+  for (auto at = first; at < end;) {
+    // A discarded block is marked used while the device works on it, so nothing allocates and
+    // writes it meanwhile, which the device would not order against the discard. committing_ is
+    // held for as long, so no commit writes the map with it marked: a volume stopped then would
+    // have lost the block for good.
+    auto held = co_await committing_->lock();
+
+    // Only what is free now, since blocks may have been taken while this waited.
+    while ((at < end) && used(at)) {
+      at = ((at % 8) || (freeMap_[at / 8] != 0xff)) ? (at + 1) : (at + 8);
+    }
+
+    auto stop = at;
+    while ((stop < end) && (stop - at < kPiece) && !used(stop)) {
+      ++stop;
+    }
+
+    if (at == stop) {
+      break;
+    }
+
+    auto count = stop - at;
+    mark(at, stop, true);
+    free_ -= count;
+    discarding_ += count;
+
+    auto ok = co_await reader.discard(deviceBlock(at), count * perBlock_);
+
+    mark(at, stop, false);
+    free_ += count;
+    discarding_ -= count;
+    if (!ok) {
+      co_return false;
+    }
+
+    discarded_ += count;
+    at = stop;
+  }
+
   co_return true;
 }
 
