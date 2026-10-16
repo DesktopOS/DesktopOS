@@ -129,8 +129,7 @@ Manager; the rest follow, so the screen does not wait for them. On binding it:
     - the CP halted, a 16 KB `CP_RB0` ring started without a doorbell, the CE, PFP
       and ME unhalted, the clear state submitted as `gfx_v9_0_cp_gfx_start` does, and
       the MECs unhalted, as `gfx_v9_0_kcq_resume` then does. No compute queue is set
-      up, so the MECs have nothing to do; amdgpu's kernel interface queue and compute
-      queues are step 5b.
+      up yet, so the MECs have nothing to do until step 14.
 
     It then runs amdgpu's ring test, a `SET_UCONFIG_REG` packet writing
     `SCRATCH_REG0`, enables the CP's end-of-pipe interrupt and its privileged-register,
@@ -338,7 +337,7 @@ client's buffers, the fence in memory and the VMID's invalidation request,
 acknowledge and page table base.
 
 SDMA's ring and writeback page, the page table and default page both hubs share, the
-fill buffer, the IH's ring and writeback, the RLC's and graphics ring's buffers, both
+fill buffer, the IH's ring and writeback, the RLC's and graphics ring's buffers, the
 first compute queue's ring, writeback page and end-of-pipe buffer, both compute queues'
 MQDs, and the kernel interface queue's ring, writeback page, MQD and end-of-pipe buffer
 share the 4 MB below the PSP's region with the PSP's structures. Contexts' page tables
@@ -407,8 +406,7 @@ again ([panel.cpp](panel.cpp)):
   enhanced framing, downspread and eDP configuration.
 
 If any of this is missing or unlike what the sequences below assume, the driver logs
-why and refuses `DeviceProvider.suspend`, as it did before, so the machine does not
-sleep.
+why and refuses `DeviceProvider.suspend`, so the machine does not sleep.
 
 ### Suspending
 
@@ -495,7 +493,7 @@ cannot show the gap; losing power does. After a suspend to RAM on the laptop, 42
 pipe's registers (the timing generator, output formatting, pixel pipeline, hub, fetch and
 encoder, less HDMI, audio and status) were compared with their values before it: the
 scaler's ratios, filter positions, 2-tap control and blank sizes had reset, which showed as
-a flat gray screen, and are now recorded after the line buffer's. Otherwise only status, the
+a flat gray screen, so they are recorded after the line buffer's. Otherwise only status, the
 watermark change request, clock gating overrides the sequence sets, the unused secondary
 surface's high address and the TMDS clock pattern differed.
 
@@ -551,8 +549,9 @@ registers with the same values in the same order as amdgpu's call at trace lines
 `SetPixelClock` on the DP DTO wrote the pixel clock to `DP_DTO0_PHASE` and enabled the
 DTO; `SetDCEClock` asks the SMU's second mailbox for the display clock, as amdgpu does;
 and the transmitter's `ENABLE`, `DISABLE`, `POWER_ON`, `POWER_OFF`, backlight and
-`SETUP_VSEMPH` actions ran without a fault, the PLL waits aside. None of this, the AUX
-channel, link training, or any suspend has yet run on the laptop.
+`SETUP_VSEMPH` actions ran without a fault, the PLL waits aside. On the laptop itself, a
+suspend to RAM exercises the interpreter, the AUX channel and link training together;
+see [Limitations](#limitations).
 
 ## Reference data
 
@@ -784,7 +783,7 @@ mapping was refused and counted as an asynchronous error.
 
 With `amdgpufault=1`, the same build's write to GPU `100100000` raised one no-retry fault
 from IH client `1b` in VMID 1. The GFXHUB's fault status read `00140b5c` and
-`CPC_UTCL1_STATUS` read `00000f01`, as in the step 6a runs. The driver served no clients,
+`CPC_UTCL1_STATUS` read `00000f01`, as in the runs above. The driver served no clients,
 and the rest of the system booted to the shell.
 
 Linux loads the graphics, compute and SDMA firmware through the PSP on this chip. One

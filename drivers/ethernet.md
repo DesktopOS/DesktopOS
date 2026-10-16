@@ -18,7 +18,7 @@ every buffer back from its hardware, and reports completions and link changes.
 `info` reports the six-byte MAC address, the MTU, the longest frame `transmit`
 accepts (`maxFrame`, the MTU plus the 14-byte Ethernet header, no check sequence),
 the `headroom` a transmitted frame must leave before it in its buffer, offload bits
-(always zero today) and the medium. A wireless driver implements this same
+(always zero) and the medium. A wireless driver implements this same
 interface for its data path and reports `wireless`.
 
 `linkState(since)` follows the generation pattern of the Audio service's

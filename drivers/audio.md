@@ -44,8 +44,8 @@ configurations. An old, duplicate, or discarded token cannot submit or discard a
 later lease on the same buffer ID. Clients must use the returned offset and capacity,
 not infer the layout from buffer IDs. Publish sample writes before submitting;
 the [Audio service](../services/audio/audio.cpp) uses a release fence. The virtqueue's
-publication fence precedes device access. This follows the existing coherent DMA
-model on the supported QEMU machines.
+publication fence precedes device access. This relies on DMA being coherent, as it
+is on the supported QEMU machines.
 
 Prebuffer several submissions before calling `start`, without awaiting their
 consumption replies. Calls on a connection are delivered in order; awaiting

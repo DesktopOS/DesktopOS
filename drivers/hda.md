@@ -20,7 +20,7 @@ The driver queries function groups, widget capabilities, pin defaults, and
 connection lists. It admits connected analog speaker, headphone, and line-output
 pins with direct connections to stereo PCM DACs supporting 48 kHz and S16.
 Mixer paths, selectors between pins and DACs, digital pins, and long-form or
-range-encoded connection lists are outside this initial implementation.
+range-encoded connection lists are unsupported.
 For the laptop it requires speaker pin `0x14` feeding DAC `0x02`, and headphone
 pin `0x21` feeding DAC `0x03`. Both converters receive stream tag 1 and the same
 stereo channels. DAC amplifiers are set to their reported zero-dB offset, bounded
@@ -116,7 +116,7 @@ meson test -C build-x86_64 'HDA playback ring' --print-errorlogs
 The native ring test and the full headless x86_64 HDA and aarch64 Virtio audio
 suites passed on 2026-10-02 with the commands in this section and
 [the Audio service tests](../services/audio.md#trying-and-testing-playback). Both guest suites
-finished by powering off. The x86_64 production and network boot images build.
+finished by powering off.
 
 The emulator exercises the controller, codec discovery, DMA, and the common audio
 contract; it does not emulate the ALC215's vendor coefficients or laptop amplifier.
@@ -128,5 +128,6 @@ tools/run.py test x86_64 --headless --audio none --audio-device hda
 On the laptop, boot the x86_64 production build, open Terminal, and run
 `sound-tone 5`. Check the speakers, then headphones, then unplug the headphones
 while a tone is playing. [PCM playback](audio.md#trying-playback) describes the
-same diagnostic and emulator backends. Audible laptop playback and jack switching
-require physical validation; emulator success alone does not establish them.
+same diagnostic and emulator backends. Emulator success alone does not establish
+audible laptop playback or jack switching. On the laptop, a suspend to RAM on
+2026-10-08 woke with HDA playing (see [Suspend and resume](README.md#suspend-and-resume)).

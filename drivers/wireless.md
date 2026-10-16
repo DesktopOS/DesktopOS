@@ -31,8 +31,8 @@ The home network is four access points (one SSID) offering WPA2-PSK only: no SAE
 protected management frames off. Linux joined one on channel 36 at 160 MHz, VHT
 MCS 9, two streams, 1733 Mb/s, signal -31 dBm.
 
-The card's Bluetooth half is a separate USB device and is not part of this plan,
-although the Wi-Fi firmware's coexistence settings have to leave it alone.
+The card's Bluetooth half is a separate USB device with no driver here, although the
+Wi-Fi firmware's coexistence settings have to leave it alone.
 
 ## Decisions
 
@@ -110,7 +110,6 @@ for the build machine.
 - **No authority checks.** `suser` always allows: the program decides who may
   configure the interface before it calls in. `copyin` and `copyout` copy within the
   program.
-
 - **Devices.** A driver of real hardware attaches to a PCI function the program has
   already claimed ([bsd/kern/pci.c](wireless/bsd/kern/pci.c)): `struct bsd_pci` in
   `bsd.h` carries the mapped configuration space, the mapped register windows by base
@@ -340,16 +339,16 @@ ethernet device's name, or an empty name for the first radio the service manages
 - **Settings.** `system.wireless` ([settings.json](../services/wireless/settings.json))
   holds `networks`, the known networks in order, each a name, `open` or
   `wpa2Personal` security, the PMK as 64 hexadecimal digits, whether it is
-  `hidden`, and whether to `autoJoin` it; and `radios`, keyed by hardware address,
+  `hidden`, and whether to `autoJoin` it; `radios`, keyed by hardware address,
   where `enabled = false` leaves a radio to other programs, as a disabled network
   interface is; and `off`, which turns Wi-Fi off (see
-  [Turning the radio off](#turning-the-radio-off)). The service writes the networks it joins and forgets to the user
-  file and follows the file for anyone else's changes. Names are UTF-8 text, so a
-  network whose name is not cannot be stored.
+  [Turning the radio off](#turning-the-radio-off)). The service writes the networks it
+  joins and forgets to the user file and follows the file for anyone else's changes.
+  Names are UTF-8 text, so a network whose name is not cannot be stored.
 - **Joining on its own.** Whenever the radio is not joined, and neither a caller, Wi-Fi
-  being off, nor the radio's kill switch has stopped it, the service scans, probes by name for the known hidden networks the scan did
-  not hear (only an idle radio can), and joins the known network heard strongest,
-  the earlier in the list on a tie, by [policy.cpp](../services/wireless/policy.cpp).
+  being off, nor the radio's kill switch has stopped it, the service scans, probes by
+  name for the known hidden networks the scan did not hear (only an idle radio can),
+  and joins the known network heard strongest, the earlier in the list on a tie, by [policy.cpp](../services/wireless/policy.cpp).
   A network heard with other security than it is known by is never chosen, so an
   open network cannot stand in for a protected one of the same name. Finding nothing,
   it scans again after 5 seconds, doubling to a minute; a change of settings, of the
@@ -393,8 +392,8 @@ band as the signals cross, with an echo after it; a rejoin to the first when the
 second goes; an open network and a hidden one joined by request and remembered as
 such; reconnecting the saved hidden network without its passphrase, and refusing
 a forgotten network or a saved-network join while Wi-Fi is off; a hidden network
-heard without its name and found by it; a wrong passphrase
-neither joined nor remembered; forgetting the network a radio is on; and leaving.
+heard without its name and found by it; a wrong passphrase neither joined nor
+remembered; forgetting the network a radio is on; and leaving.
 `useWireless` sets its radio's `enabled` to false for its own run, since it drives
 `Wireless` directly.
 
@@ -530,18 +529,18 @@ channel, signal and security, after which the radio is down again; a wrong key
 reported as one and given up; joining; frames both ways; a group rekey and broadcast
 after it; the kill switch turning the radio off without the network counting as lost,
 refusing a scan, and rejoining once released; the access point stopping, reported as
-`lost`; a hidden open network heard without its name, then
-with it once probed for, without being joined, and joined; and two access points
-of one network whose signals cross, the station moving to the second on its own and
-passing frames through it, and leaving it, which ends the access point's association. It
-takes about seventeen seconds on the development Mac
-(`build-aarch64/drivers/wireless/wireless-sim-test`, 2026-10-06), most of
-it waiting for the station to notice the access point has gone. The suite's `useWireless`
-([apps/testsuite/wireless.cpp](../apps/testsuite/wireless.cpp)) runs the same
-sequence in the system through WirelessSim, `Ethernet.wireless` and the network
-service, with DHCP over the air from the uplink's QEMU network and an echo to its
-gateway, 10.0.3.2, and the kill switch through `WirelessSim.setKillSwitch`. It checks the PMK derivation against IEEE 802.11's PBKDF2 vector
-first, since the PMK is what `join` takes.
+`lost`; a hidden open network heard without its name, then with it once probed for,
+without being joined, and joined; and two access points of one network whose signals
+cross, the station moving to the second on its own and passing frames through it, and
+leaving it, which ends the access point's association. It takes about seventeen
+seconds on the development Mac (`build-aarch64/drivers/wireless/wireless-sim-test`,
+2026-10-06), most of it waiting for the station to notice the access point has gone.
+The suite's `useWireless` ([apps/testsuite/wireless.cpp](../apps/testsuite/wireless.cpp))
+runs the same sequence in the system through WirelessSim, `Ethernet.wireless` and the
+network service, with DHCP over the air from the uplink's QEMU network and an echo to
+its gateway, 10.0.3.2, and the kill switch through `WirelessSim.setKillSwitch`. It
+checks the PMK derivation against IEEE 802.11's PBKDF2 vector first, since the PMK is
+what `join` takes.
 
 It then checks wired and wireless together: off-link traffic of both families stays
 on the wired interface while the radio is joined, moves to the radio when the wired
@@ -560,15 +559,15 @@ throughput. Those are the laptop's.
 
 ## On the laptop
 
-Each hardware step is a netboot over the wired Ethernet, which keeps working while
-Wi-Fi does not, with [kept logs](../services/output.md#kept-logs) for anything that hangs. Each
-step's result is compared against the Linux trace of the same step.
+The driver is tried on the laptop by network boot over the wired Ethernet, which keeps
+working while Wi-Fi does not, with [kept logs](../services/output.md#kept-logs) for
+anything that hangs, and its behavior is compared against the Linux trace of the same
+step.
 
-If bare-metal iteration becomes slow, the card can instead be passed through to QEMU
-on the laptop's Linux: it is alone in IOMMU group 9, which `vfio-pci` needs, so the
-x86_64 build would run under KVM with `-device vfio-pci,host=02:00.0`, and a crash
-would cost a QEMU restart rather than a reboot. It would not exercise our interrupt
-routing or PCI setup on bare metal. It is not set up.
+An alternative, not set up: the card is alone in IOMMU group 9, which `vfio-pci` needs,
+so it could be passed through to QEMU on the laptop's Linux, running the x86_64 build
+under KVM with `-device vfio-pci,host=02:00.0`, so a crash costs a QEMU restart rather
+than a reboot. It would not exercise our interrupt routing or PCI setup on bare metal.
 
 ## Data from Linux
 
@@ -595,18 +594,18 @@ passphrase.
 
 ## Laptop validation
 
-In laptop netboot runs on 2026-10-06, iwm reported hardware revision
-0x320, firmware 46.7e3e4b69.0 and the address Linux reads, once PciBus
-[assigned the card's register window](README.md) inside its bridge's window; `net wifi
-scan` heard the home network, and `net wifi join` joined it, taking a DHCP lease and an
-IPv6 address from the router's advertisements; with the cable unplugged, `net lookup`,
-`curl` and `ssh` worked over it.
+In laptop netboot runs on 2026-10-06, iwm reported hardware revision 0x320, firmware
+46.7e3e4b69.0 and the address Linux reads, with the card's register window
+[assigned by PciBus](README.md#enumeration-and-matching), since firmware leaves it
+unassigned; `net wifi scan` heard the home network, and `net wifi join` joined it,
+taking a DHCP lease and an IPv6 address from the router's advertisements; with the
+cable unplugged, `net lookup`, `curl` and `ssh` worked over it.
 
 Throughput measured 2026-10-06 from the laptop's usual spot against
 [tools/throughput.py](../tools/throughput.py) on a wired Mac, with the `curl` commands
-it documents (500 MB down, 200 MB up), at 30eb45a4. Our runs used the production netboot build,
-joined at 802.11ac MCS 6, two streams, 80 MHz, 585 Mb/s. Linux uses 160 MHz on this
-network, which iwm cannot.
+it documents (500 MB down, 200 MB up), at 30eb45a4. Our runs used the production
+netboot build, joined at 802.11ac MCS 6, two streams, 80 MHz, 585 Mb/s. Linux uses
+160 MHz on this network, which iwm cannot.
 
 | | Download | Upload |
 |---|---|---|
@@ -624,6 +623,8 @@ A shutdown's deauthentication is not checked. Shell controls are checked with th
 simulated radio; their laptop interaction remains a hardware check.
 
 ## Later
+
+Proposed, not implemented:
 
 - WPA3 (SAE) and 802.1X through wpa_supplicant in the wireless service, with EAPOL and
   SAE authentication frames over the `wireless` class; OpenSSL is already ported for

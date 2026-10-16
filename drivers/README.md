@@ -25,7 +25,7 @@ AMD controller and Realtek analog codec.
 
 [Ethernet devices](ethernet.md) describes the `ethernet` device class, the QEMU
 virtio network driver and the laptop's Realtek RTL8168ep driver.
-[Wi-Fi](wireless.md) proposes the `wireless` class, a simulated radio and a driver
+[Wi-Fi](wireless.md) describes the `wireless` class, the simulated radio and the driver
 for the laptop's Intel Wireless-AC 9260.
 
 ## Enumeration and matching
@@ -69,14 +69,14 @@ therefore keeps its state per bound device.
 
 Binding passes are serialized across boot discovery, explicit rescans, and bus
 publication. A device is offered to the next matching driver only after the
-previous driver declines. A declining driver replies before its handler returns
+previous driver declines, which also keeps two clients from consuming replies on
+the same child transport. A declining driver replies before its handler returns
 and closes the handles it was sent, so the manager claims a device's wired
 interrupt line once, on the first offer, and sends each driver a duplicate; it
 closes its own handle once a driver takes the device or its bus removes it. A
 driver may therefore find arrivals counted during an earlier driver's probe, which
-acknowledging before reading the device's work discards. This also keeps two clients from consuming replies on
-the same child transport. Bus publication and enumeration-complete handlers remain
-runnable while the active binding pass waits.
+acknowledging before reading the device's work discards. Bus publication and
+enumeration-complete handlers remain runnable while the active binding pass waits.
 
 A device no hardware describes is named on the boot command line:
 `software=wirelesssim` makes the manager offer `software:wirelesssim`, with no
@@ -117,10 +117,17 @@ zero once every function is sized, so it knows each range in use, largest first:
   the register, with a warning.
 
 The HP EliteBook 745 G6's firmware leaves the Wi-Fi card's BAR unassigned. When
-firmware numbers no bus, as QEMU's virt board's does not,
-PciBus numbers them itself, depth first so the buses behind each bridge are
-contiguous. Bridges firmware numbered are never renumbered. The aarch64 hardware set
-puts its NVMe system disk behind a PCIe root port to test numbering and opening.
+firmware numbers no bus, as QEMU's virt board's does not, PciBus numbers them itself,
+depth first so the buses behind each bridge are contiguous. Bridges firmware numbered
+are never renumbered. The aarch64 hardware set puts its NVMe system disk behind a
+PCIe root port to test numbering and opening.
+
+There is no PCI rescan, legacy USB- or IDE-controller support or automatic driver
+restart/rebind policy. Beyond [suspend and resume](#suspend-and-resume), power
+management is limited to powering down functions with no driver (see
+[Devices with no driver](#devices-with-no-driver)) and what individual drivers
+describe, such as NVMe's autonomous power states and the disks' standby when the
+machine stops.
 
 ### Devices with no driver
 
@@ -146,8 +153,8 @@ header, command register last, unless the function reports No_Soft_Reset.
 On the HP EliteBook 745 G6 these are the Realtek Ethernet's four companion
 functions, the Intel Wi-Fi card, unclaimed HDMI/DP and Audio Coprocessor
 functions, and the second USB controller. The Ryzen HDA function stays active
-when [Hda](hda.md) binds its analog codec. A link whose functions are all in D3hot can enter L1, which is where
-most of the saving is expected. That has not been measured.
+when [Hda](hda.md) binds its analog codec. A link whose functions are all in D3hot can
+enter L1, which is where most of the saving is expected. That has not been measured.
 
 Test runs in the hardware device sets on both architectures power down QEMU's
 e1000e network function, which is there because it has no driver; the virtio sets'
@@ -333,6 +340,10 @@ protocols that accept scattered backing, such as virtio-gpu. Ordinary caller
 pagesets are not pinned DMA buffers. Block transfers copy through driver-owned DMA
 memory and can return partial transfers according to buffer capacity.
 
+Physical addresses are bus addresses. Adding an IOMMU/SMMU requires a per-device
+mapping and lifetime API; the physical-address interface is not sufficient for
+isolation.
+
 ## Block buffers
 
 A Block transfer names a buffer the driver lent the caller, by an id that means
@@ -382,10 +393,6 @@ QEMU's writable volume drive is given `discard=unmap`, so a discard punches a ho
 in `Data.img` and the range reads back as zeroes. Whether a discard reaches the host
 file depends on the host file system; APFS does it.
 
-Physical addresses are currently bus addresses. Adding an IOMMU/SMMU requires a
-per-device mapping and lifetime API; the current physical-address interface is not
-sufficient for isolation.
-
 ## I/O ports
 
 x86-64 has a separate I/O port space that cannot be memory-mapped, where the legacy
@@ -422,15 +429,17 @@ is unsupported; QEMU runs with `virtio-mmio.force-legacy=false`. Device drivers
 select the transport at bind time and otherwise share device logic.
 
 Class schemas live beside this document: [Block](block.capnp), [Display](display.capnp),
-[GPU](gpu.md), [Entropy](entropy.capnp), [Ethernet](ethernet.capnp), [Keyboard](keyboard.capnp), [Pointer](pointer.capnp),
-[Touchpad](touchpad.capnp) and [GPIO](gpio.capnp). [USB](usb.capnp), [ATA](ata.capnp), [PS/2](ps2.capnp), [I2C](i2c.capnp)
-and [HID](hid.capnp) are transports rather than classes: each is what one driver gives the
+[GPU](gpu.md), [Entropy](entropy.capnp), [Ethernet](ethernet.capnp),
+[Wireless](wireless.capnp), [Audio output](audio.capnp), [Keyboard](keyboard.capnp),
+[Pointer](pointer.capnp), [Touchpad](touchpad.capnp) and [GPIO](gpio.capnp).
+[USB](usb.capnp), [ATA](ata.capnp), [PS/2](ps2.capnp), [I2C](i2c.capnp) and
+[HID](hid.capnp) are transports rather than classes: each is what one driver gives the
 driver of a device it found. Small data travels in messages; bulk transfers use pagesets.
 `Block.flush` supplies the durability barrier required by filesystem commits.
 
 On macOS, the optional [UTM graphics runtime](../tools/utm/README.md) presents a
-Venus-capable virtio-gpu PCI function on both guest architectures. The existing 2D
-display interface continues to work on that function. A negotiated function also presents
+Venus-capable virtio-gpu PCI function on both guest architectures. The 2D display
+interface works on that function too. A negotiated function also presents
 `gpu/0`, with native Venus contexts, blob resources and fenced submission, and the same
 through `Display.accelerator` with direct blob scanout besides; see [GPU devices](gpu.md#gpu-devices).
 
@@ -602,32 +611,29 @@ command, and the standby, are allowed thirty seconds for a hard disk to spin up.
 For 30 s after being prepared, a disk woken this way is put back in standby once
 idle for 50 ms, as the NVMe driver does.
 
-Port multipliers, enclosure services, hot plug, staggered spin-up beyond setting the bit, native
-command queuing, power management beyond that standby and the packet command set are
-unsupported.
+Port multipliers, enclosure services, hot plug, staggered spin-up beyond setting the
+bit, native command queuing, power management beyond that standby and the packet
+command set are unsupported.
+
+## The hardware device set
 
 Both QEMU machines have a second device set, which replaces virtio devices with
 emulations of real hardware so the drivers real machines need can be tested.
 `ninja run-hardware`, or `tools/run.py <mode> <arch> --hardware`, boots it from the
 same build. Storage uses real controllers instead of virtio-blk: the boot and data
 disks on SATA behind an ICH9 AHCI controller, and the system volume on an NVMe
-controller, where a laptop keeps it. On the PC, input uses the PS/2 keyboard and mouse on the
-machine's own 8042; the virtio set builds the machine with `i8042=off`, since the
+controller, where a laptop keeps it. On the PC, input uses the PS/2 keyboard and mouse
+on the machine's own 8042; the virtio set builds the machine with `i8042=off`, since the
 controller is built into a PC and disabling it is the only way to exclude it. This
 set also covers a relative pointer: the PS/2 mouse reports movement, while the
 tablets in the other sets report position. The virt board has no 8042 and uses a USB
 keyboard and USB tablet on xHCI instead, exercising `drivers/usbhid`. q35 includes an
 AHCI controller, so on the PC the drives attach to it and the firmware boots the
 first through its own AHCI driver; the virt board has no storage controller, so one
-is added. On x86, hardware mode also replaces virtio-gpu
-with an OVMF-initialized standard VGA adapter, driven through the
+is added. On x86, hardware mode also replaces virtio-gpu with an OVMF-initialized
+standard VGA adapter, driven through the
 [firmware framebuffer](firmwarefb/README.md). AArch64 retains virtio-gpu. This tests
 the UEFI display handoff without relying on a QEMU-specific display driver.
-
-There is no PCI rescan, legacy USB- or IDE-controller support or automatic driver
-restart/rebind policy. Power management is limited to powering down functions with no
-driver (see [Devices with no driver](#devices-with-no-driver)) and the per-driver
-work described below.
 
 ## NVMe
 
@@ -676,6 +682,6 @@ re-enables the controller. For 30 s after being prepared, a controller brought
 back this way is shut down again once idle for 50 ms, and at once if the Power
 service asks again, which it does before each power action.
 
-Further namespaces, more queues, interrupt coalescing and power states are
-unsupported.
+Further namespaces, more queues, interrupt coalescing and host-selected power states
+are unsupported.
 
