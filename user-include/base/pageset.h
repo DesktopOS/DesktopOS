@@ -65,6 +65,11 @@ public:
   static Pageset createPhysicalView(SystemHandle system, uintptr_t address, size_t size,
                                     MemoryCache cache, uint32_t options = 0);
 
+  // A view of part of this physical pageset restricted to one cache mode, with this handle's access
+  // rights; see pagesetCreateView. One lent to another process is usually created with
+  // kPagesetRevocable, so revoke() can end that process's access.
+  Pageset createView(size_t offset, size_t size, MemoryCache cache, uint32_t options = 0) const;
+
   // Permanently invalidates this pageset and every duplicate or mapping of it. Needs kRevoke, which
   // only a pageset created with kPagesetRevocable has.
   void revoke() const { check(pagesetRevoke(handle_)); }
@@ -108,6 +113,14 @@ inline Pageset PagesetRef::createPhysicalView(SystemHandle system, uintptr_t add
   check(pagesetCreatePhysicalView(system, address, size, cache, options, &pageset));
 
   return Pageset(pageset);
+}
+
+inline Pageset PagesetRef::createView(size_t offset, size_t size, MemoryCache cache,
+                                      uint32_t options) const {
+  PagesetHandle view;
+  check(pagesetCreateView(handle_, offset, size, cache, options, &view));
+
+  return Pageset(view);
 }
 
 inline Pageset PagesetRef::createContiguous(SystemHandle system, size_t size,

@@ -129,18 +129,6 @@ interface DeviceManager {
   # way to ask about another.
   region @1 (index :UInt32) -> (pages :UInt32 $Rpc.handle(pageset), offset :UInt64, size :UInt64);
 
-  # Allocates a message-signaled interrupt for this device and returns what the device must write.
-  #
-  # bind carries a wired interrupt when the device has one. PCI functions do not: routing their pins
-  # would need tables neither firmware description provides, so they signal with messages instead,
-  # and allocating a vector requires authority a driver lacks. The driver requests one and programs
-  # its own MSI-X capability with the result.
-  #
-  # kNoCall on machines without message-signaled interrupts.
-  messageInterrupt @2 () -> (interrupt :UInt32 $Rpc.handle(interrupt),
-                             address   :UInt64,
-                             data      :UInt32);
-
   publish @0 (parent          :UInt32,
               name            :Text,
               identifiers     :List(Text),
@@ -167,11 +155,11 @@ interface DeviceManager {
   # accept a publish until it returns. So a bus's children arrive after the manager has walked past
   # it, and a pass that stopped at the end of its initial list would never offer a disk on a PCI bus
   # to a driver. The pass waits for this instead.
-  enumerated @3 () -> ();
+  enumerated @2 () -> ();
 
   # Withdraws one child previously published through this bus channel. A device ID from another bus
   # is refused even if guessed.
-  remove @4 (deviceId :UInt64) -> ();
+  remove @3 (deviceId :UInt64) -> ();
 }
 
 # The interface drivers implement to receive devices.

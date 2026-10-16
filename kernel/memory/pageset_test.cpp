@@ -390,10 +390,53 @@ void pagesetSelfTest() {
       view->allowsCache(MemoryCache::kWriteBack)) {
     panic("A physical view did not retain its cache mode");
   }
+  // A view taken from a pageset rather than an address: bounded by it, and no wider in cache modes.
+  auto window = Pageset::createPhysical(kNotMemory, size_t{4} * kPageSize);
+  auto part =
+      Pageset::createView(*window, size_t{2} * kPageSize, kPageSize, MemoryCache::kWriteCombining);
+  auto partFault = part->fault(0, false);
+  if ((partFault.kind != PagesetFault::Kind::kReady) ||
+      (partFault.physical != kNotMemory + size_t{2} * kPageSize) ||
+      part->allowsCache(MemoryCache::kWriteBack)) {
+    panic("A view of a physical pageset shows the wrong memory");
+  }
+
+  auto refusals = 0;
+  auto refuse = [&](auto &&make) {
+    try {
+      make();
+    } catch (const std::exception &) {
+      ++refusals;
+    }
+  };
+  refuse([&] {
+    Pageset::createView(*window, size_t{3} * kPageSize, size_t{2} * kPageSize,
+                        MemoryCache::kWriteBack);
+  });
+  refuse([&] { Pageset::createView(*window, kPageSize / 2, kPageSize, MemoryCache::kWriteBack); });
+  refuse([&] { Pageset::createView(*part, 0, kPageSize, MemoryCache::kWriteBack); });
+  refuse([&] {
+    Pageset::createView(*Pageset::createAnonymous(kPageSize), 0, kPageSize,
+                        MemoryCache::kWriteBack);
+  });
+  refuse([&] {
+    Pageset::createView(*Pageset::createContiguous(kPageSize, kNoAddressLimit), 0, kPageSize,
+                        MemoryCache::kWriteBack);
+  });
+  if (refusals != 5) {
+    panic("A view was made past its source, at an unaligned offset, in a cache mode its source "
+          "refuses, or of memory the kernel allocated");
+  }
+
   view->revokeAll();
   auto fault = view->fault(0, false);
   if ((fault.kind != PagesetFault::Kind::kFailed) || (fault.error != SystemCallError::kCanceled)) {
     panic("A revoked physical view remained accessible");
+  }
+
+  refuse([&] { Pageset::createView(*view, 0, kPageSize, MemoryCache::kWriteCombining); });
+  if (refusals != 6) {
+    panic("A view was made of a revoked pageset");
   }
 }
 } // namespace desktop::kernel

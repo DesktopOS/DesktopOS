@@ -8,6 +8,7 @@
  **********************************************************/
 #include <base/async.h>
 #include <base/channel.h>
+#include <base/device.h>
 #include <base/executor.h>
 #include <base/handle.h>
 #include <base/interrupt.h>
@@ -619,6 +620,9 @@ public:
     base::Interrupt line = context.paramHandles.interrupt.take();
     auto told = std::make_unique<base::Channel>(context.paramHandles.manager.take());
 
+    // Only for the ports: a grant lasts as long as the process, so the handle is not kept.
+    base::Device access = context.paramHandles.access.take();
+
     auto controller = false;
     for (auto identifier : description.getIdentifiers()) {
       if (std::string_view(identifier.cStr()) == "acpi:PNP0303") {
@@ -627,7 +631,7 @@ public:
     }
 
     if (controller) {
-      if (started_ || !grant(description)) {
+      if (started_ || !grant(access, description)) {
         context.fail(SystemCallError::kNotFound);
         co_return;
       }
@@ -670,11 +674,11 @@ public:
   }
 
 private:
-  // The I/O ports the firmware says this device decodes. Every range is taken, and the controller
-  // is declined unless both 8042 registers are included: their addresses are architectural, so a
-  // description without them describes something else.
-  bool grant(::Device::Reader description) {
-    auto system = base::systemHandle();
+  // The I/O ports the firmware says this device decodes, which are the only ones its device handle
+  // opens. Every range is taken, and the controller is declined unless both 8042 registers are
+  // included: their addresses are architectural, so a description without them describes something
+  // else.
+  bool grant(const base::Device &access, ::Device::Reader description) {
     auto data = false;
     auto command = false;
 
@@ -684,7 +688,7 @@ private:
 
       base::logDebug("Requesting PS/2 I/O ports: base 0x%x, count %u.", first, count);
       try {
-        base::grantIoPorts(system, first, count);
+        access.grantPorts(first, count);
       } catch (const std::exception &thrown) {
         base::logError("Could not take I/O ports 0x%x through 0x%x: %s.", first, first + count - 1,
                        thrown.what());

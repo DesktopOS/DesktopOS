@@ -15,6 +15,7 @@
 #include <atomic>
 #include <base/async.h>
 #include <base/channel.h>
+#include <base/device.h>
 #include <base/executor.h>
 #include <base/handle.h>
 #include <base/interrupt.h>
@@ -465,6 +466,7 @@ public:
     name_ = description.getName().cStr();
     configurationPages_ = base::Pageset(context.paramHandles.registers.release());
     dma_ = base::Pageset(context.paramHandles.dma.release());
+    access_ = context.paramHandles.access.take();
     base::Channel told = context.paramHandles.manager.take();
 
     if (!configurationPages_.valid() || !dma_.valid() || !told.valid() ||
@@ -679,16 +681,12 @@ private:
       co_return false;
     }
 
-    auto request = manager.messageInterruptRequest();
-    auto response = co_await request.send();
-    if (!response.ok()) {
+    try {
+      interrupt_ = base::InterruptRef::createMessage(access_, messageAddress_, messageData_);
+    } catch (const std::exception &) {
       reason = "the function could not be given a message interrupt";
       co_return false;
     }
-
-    interrupt_ = response.handles.interrupt.take();
-    messageAddress_ = response.results().getAddress();
-    messageData_ = response.results().getData();
     if (!pci_.programOneVector(bars_, messageAddress_, messageData_, reason)) {
       co_return false;
     }
@@ -1478,6 +1476,9 @@ private:
   std::vector<base::Vmar> barMappings_;
   volatile uint8_t *bars_[6] = {};
   volatile uint8_t *registers_ = nullptr;
+  // The kernel's record of the device, through which its message interrupt is allocated and which
+  // holds its DMA pool.
+  base::Device access_;
   base::Interrupt interrupt_;
   base::Pageset dma_;
   base::Vmar dmaMapping_;

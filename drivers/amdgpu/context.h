@@ -13,6 +13,7 @@
 #include "vm.h"
 
 #include <array>
+#include <base/device.h>
 #include <base/pageset.h>
 #include <base/vmar.h>
 #include <cstddef>
@@ -37,9 +38,9 @@ private:
 };
 
 // Memory a context allocated, in one of amdgpu's two heaps: VRAM, from the carve-out, or GTT,
-// system memory the GPU reaches by physical address. Either arrives zeroed. The driver reaches it
-// through cpu(): the carve-out's write-combining mapping, or a write-back mapping of the GTT pages,
-// which the GPU snoops.
+// system memory allocated through the GPU's device handle, which the GPU reaches by device address.
+// Either arrives zeroed. The driver reaches it through cpu(): the carve-out's write-combining
+// mapping, or a write-back mapping of the GTT pages, which the GPU snoops.
 //
 // Other contexts may hold it too (Context::adopt), so it is freed when the last holder releases it:
 // VRAM goes back to the heap, and GTT pages are revoked, which ends every client's view of them.
@@ -63,7 +64,8 @@ public:
   // reads too.
   uint64_t gpu() const { return vram_.gpu; }
 
-  // The physical address of the page at `offset`.
+  // The address of the page at `offset` as the GPU's page tables give it: physical in the
+  // carve-out, which the GPU reaches directly, and the device address of a GTT page.
   uint64_t physical(uint64_t offset) const {
     return (heap_ == Heap::kVram) ? vram_.physical + offset
                                   : frames_[offset / 4096] + offset % 4096;
@@ -78,8 +80,10 @@ private:
   // kVram: the heap's range, which goes back to `heap_` when the buffer is freed.
   CarveOutHeap *vramHeap_ = nullptr;
   CarveOutRange vram_;
-  // kGtt: the pages, their physical addresses in order, and the driver's mapping of them.
+  // kGtt: the pages, their device addresses in order, the driver's mapping of them, and the device
+  // they were allocated through, which holds them until the buffer is freed.
   base::Pageset pages_;
+  base::DeviceRef device_;
   std::vector<uint64_t> frames_;
   base::Vmar mapping_;
 };
@@ -105,7 +109,8 @@ public:
   // enabled on `hub` over the whole 48-bit range. Null, with `reason` set, if any is exhausted or
   // the hub does not acknowledge its flush.
   static std::unique_ptr<Context> create(MemoryHub &hub, CarveOutHeap &heap, VmidPool &vmids,
-                                         const Limits &limits, const char *&reason);
+                                         const Limits &limits, base::DeviceRef device,
+                                         const char *&reason);
 
   // Unmaps and frees everything, disables the VMID on the hub and returns it to the pool.
   ~Context();
@@ -240,7 +245,8 @@ private:
   // Forgets unmapped ranges within `size` bytes from `address`, whose entries a mapping replaces.
   void reuse(uint64_t address, uint64_t size);
 
-  Context(MemoryHub &hub, CarveOutHeap &heap, VmidPool &vmids, const Limits &limits);
+  Context(MemoryHub &hub, CarveOutHeap &heap, VmidPool &vmids, const Limits &limits,
+          base::DeviceRef device);
 
   // A buffer this context holds, and whether it allocated it, so it counts against the quota.
   struct Held {
@@ -252,6 +258,8 @@ private:
   CarveOutHeap &heap_;
   VmidPool &vmids_;
   Limits limits_;
+  // What GTT buffers are allocated through.
+  base::DeviceRef device_;
   uint32_t vmid_ = 0;
   PageTables tables_;
   std::list<Held> buffers_;

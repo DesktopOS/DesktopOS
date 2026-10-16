@@ -14,6 +14,7 @@
 
 #include <base/async.h>
 #include <base/channel.h>
+#include <base/device.h>
 #include <base/executor.h>
 #include <base/handle.h>
 #include <base/interrupt.h>
@@ -170,6 +171,10 @@ struct BoundDevice {
   bool onPci = false;
   uint64_t messageAddress = 0;
   uint32_t messageData = 0;
+
+  // The kernel's record of the device, which the message interrupt is allocated through and which
+  // holds the pool.
+  desktop::base::Device access;
 
   desktop::base::Pageset registers;
   desktop::base::Vmar registerMapping;
@@ -839,6 +844,7 @@ public:
     device->registers = desktop::base::Pageset(context.paramHandles.registers.release());
     device->interrupt = context.paramHandles.interrupt.take();
     device->dma = desktop::base::Pageset(context.paramHandles.dma.release());
+    device->access = context.paramHandles.access.take();
 
     desktop::base::Channel told = context.paramHandles.manager.take();
 
@@ -948,21 +954,16 @@ public:
       device->transport = &device->pci;
       device->onPci = true;
 
-      // For a PCI function, the interrupt is a message it sends rather than a wire it asserts. The
-      // manager allocates the vector, since that requires authority; this programs the device with
-      // it, since those are the device's own registers.
-      auto request = manager.messageInterruptRequest();
-      auto response = co_await request.send();
-      if (!response.ok()) {
-        desktop::base::logDebug("Declining %s: it has no interrupt (%ld).", name.c_str(),
-                                static_cast<long>(response.status()));
+      // For a PCI function, the interrupt is a message it sends rather than a wire it asserts.
+      try {
+        device->interrupt = desktop::base::InterruptRef::createMessage(
+            device->access, device->messageAddress, device->messageData);
+      } catch (const std::exception &thrown) {
+        desktop::base::logDebug("Declining %s: it has no interrupt (%s).", name.c_str(),
+                                thrown.what());
         context.fail(desktop::SystemCallError::kNotFound);
         co_return;
       }
-
-      device->interrupt = response.handles.interrupt.take();
-      device->messageAddress = response.results().getAddress();
-      device->messageData = response.results().getData();
 
       transport.stop();
     }

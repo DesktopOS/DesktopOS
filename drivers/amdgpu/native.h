@@ -38,6 +38,12 @@ struct Device {
   CarveOutHeap &heap;
   VmidPool &vmids;
   Context::Limits limits;
+  // The device handle GTT buffers are allocated through.
+  base::DeviceRef access;
+  // The carve-out and where it starts in physical memory: a VRAM buffer lent to a client is a view
+  // of its part of this.
+  const base::Pageset &carveOut;
+  uint64_t carveOutBase;
   // By timeline: the graphics ring at kGraphicsTimeline and the compute queue at kComputeTimeline.
   std::array<Submitter *, kTimelines> rings{};
   // What the display shows. A buffer leaves the screen before its memory is freed.

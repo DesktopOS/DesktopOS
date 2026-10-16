@@ -152,7 +152,8 @@ uint32_t requestSize(uint32_t command) {
 
 std::unique_ptr<NativeContext> NativeContext::create(Device &device, const char *&reason) {
   std::unique_ptr<NativeContext> native(new NativeContext(device));
-  native->context_ = Context::create(device.hub, device.heap, device.vmids, device.limits, reason);
+  native->context_ =
+      Context::create(device.hub, device.heap, device.vmids, device.limits, device.access, reason);
   if (!native->context_) {
     return nullptr;
   }
@@ -444,9 +445,9 @@ const base::Pageset *NativeContext::view(Object &object, MemoryCache &cache) {
   }
   if (!object.view.valid()) {
     try {
-      object.view = base::PagesetRef::createPhysicalView(
-          base::systemHandle(), buffer.physical(0), buffer.size(), MemoryCache::kWriteCombining,
-          kPagesetRevocable);
+      object.view =
+          device_.carveOut.createView(buffer.physical(0) - device_.carveOutBase, buffer.size(),
+                                      MemoryCache::kWriteCombining, kPagesetRevocable);
     } catch (const std::exception &) {
       return nullptr;
     }

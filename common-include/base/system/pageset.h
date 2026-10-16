@@ -155,6 +155,23 @@ SystemCall SystemCallError pagesetCreatePhysicalView(SystemHandle system, uintpt
                                                      size_t size, MemoryCache cache,
                                                      uint32_t options, PagesetHandle *pageset);
 
+// Creates a pageset over part of `source`, whose mappings must use exactly `cache`: how a driver
+// lends part of a register window or aperture it holds, such as a GPU's host-visible memory,
+// without authority over physical memory. Like pagesetCreatePhysicalView, but bounded by a pageset
+// rather than an address.
+//
+// `source` must be a pageset over a physical range (pagesetCreatePhysical and its views, as the
+// Device Manager gives drivers their registers), and the range `offset` (page-aligned) and `size`
+// must lie within it: kInvalid for another kind of pageset, a revoked one or a misaligned offset,
+// and kOutOfBounds past its end. A source that is itself fixed to one cache mode only gives views
+// with that mode (kInvalid otherwise). The view carries the source handle's kRead, kWrite and
+// kExecute, which a view needs kRead of to be made at all (kAccessDenied), and every other right
+// as pagesetCreate's handle does. `options` is as for pagesetCreate; a view lent to another
+// process is usually revocable, so the range can be reassigned.
+SystemCall SystemCallError pagesetCreateView(PagesetHandle source, size_t offset, size_t size,
+                                             MemoryCache cache, uint32_t options,
+                                             PagesetHandle *view);
+
 // Permanently removes a pageset from every address space. Existing and future accesses fail, even
 // through duplicated handles. Requires kRevoke on the pageset, which only a pageset created with
 // kPagesetRevocable has.

@@ -364,6 +364,23 @@ PagesetRef Pageset::createPhysicalView(physaddr_t address, size_t size, MemoryCa
   return created;
 }
 
+PagesetRef Pageset::createView(const Pageset &source, size_t offset, size_t size,
+                               MemoryCache cache) {
+  // Only a range the pageset does not own: a view of a contiguous block would outlive the block's
+  // owner and keep its address after the allocator handed it to someone else.
+  if ((source.source_ != Source::kFixed) || (source.ownership_ != Ownership::kNothing) ||
+      source.revoked() || !source.allowsCache(cache) || (offset % kPageSize)) {
+    throw InvalidParameterException();
+  }
+
+  auto rounded = roundSize(size);
+  if ((offset >= source.size_) || (rounded > source.size_ - offset)) {
+    throw OutOfBoundsException();
+  }
+
+  return createPhysicalView(source.base_ + offset, rounded, cache);
+}
+
 PagesetRef Pageset::createContiguous(size_t size, physaddr_t limit) {
   auto rounded = roundSize(size);
   auto pages = rounded / kPageSize;

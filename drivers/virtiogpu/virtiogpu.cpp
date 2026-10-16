@@ -14,6 +14,7 @@
 #include <algorithm>
 #include <base/async.h>
 #include <base/channel.h>
+#include <base/device.h>
 #include <base/executor.h>
 #include <base/handle.h>
 #include <base/interrupt.h>
@@ -172,6 +173,9 @@ struct BoundDevice {
 
   desktop::base::Pageset registers;
   desktop::base::Vmar registerMapping;
+  // The kernel's record of the device, through which its message interrupt is allocated and
+  // which holds its DMA pool.
+  desktop::base::Device access;
   desktop::base::Interrupt interrupt;
   desktop::base::Pageset dma;
   desktop::base::Vmar dmaMapping;
@@ -219,7 +223,11 @@ struct BoundDevice {
   // never mapped whole; each blob gets a bounded pageset for its allocated subrange.
   bool accelerated = false;
   uint64_t negotiatedFeatures = 0;
-  uintptr_t apertureAddress = 0;
+  //
+  // `aperturePages` is the register window holding it, from the Device Manager, and the aperture
+  // starts `apertureOffset` into it; each blob's pageset is a view of that window.
+  desktop::base::Pageset aperturePages;
+  uint64_t apertureOffset = 0;
   uint64_t apertureSize = 0;
   uint32_t blobAlignment = kPageSize;
   uint32_t capsetVersion = 0;
@@ -1130,9 +1138,9 @@ public:
       mappedOffset_ = offset;
       cache_ = cache;
       try {
-        mappedView_ = desktop::base::PagesetRef::createPhysicalView(
-            desktop::base::systemHandle(), device_.apertureAddress + offset,
-            static_cast<size_t>(size_), cache_, desktop::kPagesetRevocable);
+        mappedView_ = device_.aperturePages.createView(
+            static_cast<size_t>(device_.apertureOffset + offset), static_cast<size_t>(size_),
+            cache_, desktop::kPagesetRevocable);
       } catch (const std::exception &thrown) {
         desktop::base::logError("Could not expose GPU resource %u: %s.", id_, thrown.what());
         scheduleClose();
@@ -2027,6 +2035,7 @@ public:
     device->registers = desktop::base::Pageset(context.paramHandles.registers.release());
     device->interrupt = context.paramHandles.interrupt.take();
     device->dma = desktop::base::Pageset(context.paramHandles.dma.release());
+    device->access = context.paramHandles.access.take();
     desktop::base::Channel told = context.paramHandles.manager.take();
 
     if (!device->registers.valid() || !device->dma.valid()) {
@@ -2076,6 +2085,9 @@ public:
     }
 
     if (onPci) {
+      // The register window holding the host-visible aperture, and where in it the aperture starts.
+      unsigned apertureIndex = 0;
+      uint64_t apertureStart = 0;
       if (auto shared = device->pci.sharedMemory(desktop::virtiogpu::kSharedMemoryHostVisible)) {
         auto regions = description.getRegisters();
         auto index = static_cast<unsigned>(1 + shared->bar);
@@ -2088,7 +2100,8 @@ public:
               !(regionAddress + shared->offset & (kPageSize - 1)) &&
               !(shared->length & (kPageSize - 1)) &&
               (regionAddress + shared->offset <= std::numeric_limits<uintptr_t>::max())) {
-            device->apertureAddress = static_cast<uintptr_t>(regionAddress + shared->offset);
+            apertureIndex = index;
+            apertureStart = shared->offset;
             device->apertureSize = shared->length;
           } else {
             desktop::base::logWarning("%s has an invalid host-visible shared-memory aperture.",
@@ -2140,6 +2153,21 @@ public:
         }
       }
 
+      // Kept rather than mapped: the aperture is only ever lent a blob at a time.
+      if (device->apertureSize) {
+        auto request = manager.regionRequest();
+        request.setIndex(apertureIndex);
+        auto response = co_await request.send();
+        if (response.ok()) {
+          device->aperturePages = desktop::base::Pageset(response.handles.pages.release());
+          device->apertureOffset = response.results().getOffset() + apertureStart;
+        } else {
+          desktop::base::logWarning("%s's host-visible aperture could not be reached.",
+                                    name.c_str());
+          device->apertureSize = 0;
+        }
+      }
+
       if (!device->pci.attach(device->bars, reason)) {
         desktop::base::logDebug("Declining %s: %s.", name.c_str(), reason);
         context.fail(desktop::SystemCallError::kNotFound);
@@ -2149,18 +2177,16 @@ public:
       device->transport = &device->pci;
       device->onPci = true;
 
-      auto request = manager.messageInterruptRequest();
-      auto response = co_await request.send();
-      if (!response.ok()) {
-        desktop::base::logDebug("Declining %s: it has no interrupt (%ld).", name.c_str(),
-                                static_cast<long>(response.status()));
+      // For a PCI function, the interrupt is a message it sends rather than a wire it asserts.
+      try {
+        device->interrupt = desktop::base::InterruptRef::createMessage(
+            device->access, device->messageAddress, device->messageData);
+      } catch (const std::exception &thrown) {
+        desktop::base::logDebug("Declining %s: it has no interrupt (%s).", name.c_str(),
+                                thrown.what());
         context.fail(desktop::SystemCallError::kNotFound);
         co_return;
       }
-
-      device->interrupt = response.handles.interrupt.take();
-      device->messageAddress = response.results().getAddress();
-      device->messageData = response.results().getData();
 
       transport.stop();
     }
@@ -2308,19 +2334,12 @@ private:
       height = kFallbackHeight;
     }
 
-    // A virtually contiguous framebuffer over individually allocated physical pages. The address
-    // array has one entry per page in logical order, the order attach-backing describes to the
+    // A virtually contiguous framebuffer over individually allocated pages. The address array has
+    // one device address per page in logical order, the order attach-backing describes to the
     // device.
-    auto system = desktop::base::systemHandle();
-    if (!system.isValid()) {
-      desktop::base::logError("No system authority handle; cannot allocate a framebuffer.");
-      co_return false;
-    }
-
-    std::vector<uintptr_t> addresses(kFramePages);
+    std::vector<uint64_t> addresses(kFramePages);
     try {
-      device.frame =
-          desktop::base::PagesetRef::createScatter(system, kFrameSize, 0, addresses.data());
+      device.frame = device.access.allocate(kFrameSize, 0, addresses.data());
       device.frameMapping = desktop::base::Vmar::reserve(desktop::kCurrentAddressSpace, kFrameSize);
       device.pixels = reinterpret_cast<uint8_t *>(device.frameMapping.map(
           device.frame, kFrameSize, desktop::MemoryPermissions::kReadWrite,
@@ -2336,7 +2355,7 @@ private:
     __builtin_memset(device.pixels, 0, kFrameSize);
 
     // The protocol's scatter list, built once and reused for every resource this memory backs. The
-    // kernel sorted the physical pages, so each contiguous run becomes one entry rather than one
+    // kernel sorted the pages by address, so each contiguous run becomes one entry rather than one
     // per page.
     device.runs.reserve(addresses.size());
     for (auto address : addresses) {

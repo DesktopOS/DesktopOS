@@ -11,6 +11,7 @@
 #include <virtio/transport.h>
 
 #include <base/channel.h>
+#include <base/device.h>
 #include <base/executor.h>
 #include <base/handle.h>
 #include <base/interrupt.h>
@@ -317,6 +318,9 @@ struct BoundDevice {
 
   base::Pageset registers;
   base::Vmar registerMapping;
+  // The kernel's record of the device, through which its message interrupt is allocated and
+  // which holds its DMA pool.
+  base::Device access;
   base::Interrupt interrupt;
   base::Pageset dma;
   base::Vmar dmaMapping;
@@ -575,6 +579,7 @@ public:
     device->registers = base::Pageset(context.paramHandles.registers.release());
     device->interrupt = context.paramHandles.interrupt.take();
     device->dma = base::Pageset(context.paramHandles.dma.release());
+    device->access = context.paramHandles.access.take();
     base::Channel told = context.paramHandles.manager.take();
 
     if (!device->registers.valid() || !device->dma.valid()) {
@@ -653,14 +658,14 @@ public:
       device->transport = &device->pci;
       device->onPci = true;
 
-      auto response = co_await manager.messageInterruptRequest().send();
-      if (!response.ok()) {
+      // For a PCI function, the interrupt is a message it sends rather than a wire it asserts.
+      try {
+        device->interrupt = base::InterruptRef::createMessage(
+            device->access, device->messageAddress, device->messageData);
+      } catch (const std::exception &) {
         context.fail(SystemCallError::kNotFound);
         co_return;
       }
-      device->interrupt = response.handles.interrupt.take();
-      device->messageAddress = response.results().getAddress();
-      device->messageData = response.results().getData();
       transport.stop();
     }
 

@@ -33,6 +33,7 @@
 #include <base/async.h>
 #include <base/channel.h>
 #include <base/commandline.h>
+#include <base/device.h>
 #include <base/executor.h>
 #include <base/handle.h>
 #include <base/interrupt.h>
@@ -545,6 +546,7 @@ public:
     auto description = context.params().getDevice();
     name_ = description.getName().cStr();
     configurationPages_ = base::Pageset(context.paramHandles.registers.release());
+    access_ = context.paramHandles.access.take();
     auto told = context.paramHandles.manager.take();
     if (!configurationPages_.valid() || !told.valid()) {
       context.fail(SystemCallError::kNotFound);
@@ -1391,14 +1393,13 @@ private:
   // IH's ring, then starts the pump and the check. The vector is in the register BAR, already
   // mapped. False, with `reason` set, if there is no interrupt to take.
   base::Async<bool> startInterrupts(uint64_t work, const char *&reason) {
-    auto request = manager_->messageInterruptRequest();
-    auto response = co_await request.send();
-    if (!response.ok()) {
+    try {
+      interrupt_ = base::InterruptRef::createMessage(access_, messageAddress_, messageData_);
+    } catch (const std::exception &) {
       reason = "the function could not be given a message interrupt";
       co_return false;
     }
 
-    interrupt_ = response.handles.interrupt.take();
     pci_.probe(configuration_);
     volatile uint8_t *bars[6] = {};
     bars[kRegisterBar] = registers_;
@@ -1406,8 +1407,6 @@ private:
       reason = "its MSI-X table is not in the register BAR";
       co_return false;
     }
-    messageAddress_ = response.results().getAddress();
-    messageData_ = response.results().getData();
     if (!pci_.programOneVector(bars, messageAddress_, messageData_, reason)) {
       co_return false;
     }
@@ -2001,7 +2000,7 @@ private:
       return false;
     }
     const char *reason = nullptr;
-    context_ = Context::create(*gfxHub_, *heap_, gfxVmids_, kContextLimits, reason);
+    context_ = Context::create(*gfxHub_, *heap_, gfxVmids_, kContextLimits, access_, reason);
     if (!context_) {
       base::logError("Not starting the VMID 1 queue: no context, since %s.", reason);
       return false;
@@ -2597,6 +2596,9 @@ private:
                           *heap_,
                           gfxVmids_,
                           kContextLimits,
+                          access_,
+                          carveOutPages_,
+                          frameBuffer().physical,
                           {nullptr, &*gfxSubmitter_, &*computeSubmitter_},
                           presenter_.get()});
     server_ = std::make_unique<NativeServer>(*gpu_, name_);
@@ -2739,6 +2741,9 @@ private:
   uint64_t work_ = 0;
   std::optional<Sdma> sdma_;
   std::optional<InterruptRing> ih_;
+  // The kernel's record of the function, through which its message interrupt and system memory are
+  // allocated.
+  base::Device access_;
   base::Interrupt interrupt_;
   // Counted by the pump for the check.
   uint64_t interrupts_ = 0;

@@ -13,6 +13,7 @@
 #include <atomic>
 #include <base/async.h>
 #include <base/channel.h>
+#include <base/device.h>
 #include <base/executor.h>
 #include <base/handle.h>
 #include <base/interrupt.h>
@@ -350,6 +351,7 @@ public:
     registers_ = base::Pageset(context.paramHandles.registers.release());
     interrupt_ = context.paramHandles.interrupt.take();
     dma_ = base::Pageset(context.paramHandles.dma.release());
+    access_ = context.paramHandles.access.take();
     auto told = context.paramHandles.manager.take();
 
     if (!registers_.valid() || !dma_.valid() || !told.valid() ||
@@ -625,16 +627,13 @@ private:
       co_return false;
     }
 
-    auto request = manager_->messageInterruptRequest();
-    auto response = co_await request.send();
-    if (!response.ok()) {
+    try {
+      interrupt_ = base::InterruptRef::createMessage(access_, messageAddress_, messageData_);
+    } catch (const std::exception &) {
       reason = "the PCI function could not allocate a message interrupt";
       co_return false;
     }
-    interrupt_ = response.handles.interrupt.take();
     onPci_ = true;
-    messageAddress_ = response.results().getAddress();
-    messageData_ = response.results().getData();
     if (!pci_.programOneVector(bars_, messageAddress_, messageData_, reason)) {
       co_return false;
     }
@@ -2046,6 +2045,9 @@ private:
 
   base::Pageset registers_;
   base::Vmar registerMapping_;
+  // The kernel's record of the device, through which its message interrupt is allocated and which
+  // holds its DMA pool.
+  base::Device access_;
   base::Pageset dma_;
   base::Vmar dmaMapping_;
   base::Interrupt interrupt_;

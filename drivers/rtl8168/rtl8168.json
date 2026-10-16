@@ -3,6 +3,5 @@
   "services": ["driver.rtl8168"],
   "devices": ["pci:10ec:8168"],
   "class": "ethernet",
-  "dma": 4096,
-  "system": ["scatter-memory"]
+  "dma": 4096
 }

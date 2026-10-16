@@ -87,11 +87,15 @@ public:
     auto size = device_.poolSize();
     base::Pageset pool, shared;
     base::Vmar mapping;
-    std::vector<uintptr_t> pages(size / kPageSize);
+    std::vector<uint64_t> pages(size / kPageSize);
     uint8_t *frames = nullptr;
     try {
-      pool = base::Pageset::createScatter(base::systemHandle(), size, 0, pages.data(),
-                                          kPagesetRevocable);
+      if (device_.access.valid()) {
+        pool = device_.access.allocate(size, 0, pages.data(), kPagesetRevocable);
+      } else {
+        pool = base::Pageset::create(size, kPagesetRevocable);
+        pool.alloc(0, size);
+      }
       shared =
           pool.duplicate(PagesetRights::kDuplicate | PagesetRights::kTransfer |
                          PagesetRights::kObserve | PagesetRights::kRead | PagesetRights::kWrite);
@@ -590,6 +594,15 @@ void Device::closeFramePath() {
   frames_ = nullptr;
   if (pool_.valid()) {
     pool_.revoke();
+
+    // The device is stopped, by reclaim or halt, so it no longer needs the memory.
+    if (access.valid()) {
+      try {
+        access.unmap(pool_);
+      } catch (const std::exception &thrown) {
+        base::logError("%s's frame pool could not be released: %s.", name_.c_str(), thrown.what());
+      }
+    }
     pool_ = {};
   }
 

@@ -11,6 +11,7 @@
 #include <array>
 #include <atomic>
 #include <base/channel.h>
+#include <base/device.h>
 #include <base/error.h>
 #include <base/executor.h>
 #include <base/handle.h>
@@ -923,6 +924,7 @@ public:
     device->configurationSize = static_cast<size_t>(description.getRegisterSize());
     device->configurationPages = base::Pageset(context.paramHandles.registers.release());
     device->dma = base::Pageset(context.paramHandles.dma.release());
+    device->access = context.paramHandles.access.take();
 
     if (!device->configurationPages.valid() || !device->dma.valid() ||
         description.getDmaSize() < kDmaSize) {
@@ -1000,19 +1002,15 @@ public:
       co_return;
     }
 
-    // The manager allocates the vector, since that requires authority; this programs the function
-    // with it.
-    auto response = co_await manager.messageInterruptRequest().send();
-    if (!response.ok()) {
-      base::logWarning("Declining %s: it has no message interrupt (%ld).", name.c_str(),
-                       static_cast<long>(response.status()));
+    try {
+      device->interrupt = base::InterruptRef::createMessage(device->access, device->messageAddress,
+                                                            device->messageData);
+    } catch (const std::exception &thrown) {
+      base::logWarning("Declining %s: it has no message interrupt (%s).", name.c_str(),
+                       thrown.what());
       context.fail(SystemCallError::kNotFound);
       co_return;
     }
-
-    device->interrupt = response.handles.interrupt.take();
-    device->messageAddress = response.results().getAddress();
-    device->messageData = response.results().getData();
     const char *reason = nullptr;
     if (!device->pci.programOneVector(device->bars, device->messageAddress, device->messageData,
                                       reason)) {

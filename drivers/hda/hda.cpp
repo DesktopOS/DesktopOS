@@ -13,6 +13,7 @@
 #include <audio.rpc.h>
 #include <base/async.h>
 #include <base/channel.h>
+#include <base/device.h>
 #include <base/executor.h>
 #include <base/handle.h>
 #include <base/interrupt.h>
@@ -86,6 +87,9 @@ struct BoundDevice {
   std::vector<base::Pageset> regions;
   std::vector<base::Vmar> regionMappings;
   volatile uint8_t *configuration = nullptr, *bars[6] = {}, *mmio = nullptr;
+  // The kernel's record of the device, through which its message interrupt is allocated and which
+  // holds its DMA pool.
+  base::Device access;
   base::Interrupt interrupt;
   base::Timer timer, jackTimer;
   uint8_t *pool = nullptr;
@@ -1006,6 +1010,7 @@ public:
     device->registers = context.paramHandles.registers.take();
     device->dma = context.paramHandles.dma.take();
     device->interrupt = context.paramHandles.interrupt.take();
+    device->access = context.paramHandles.access.take();
     base::Channel told = context.paramHandles.manager.take();
     base::Channel unused = context.paramHandles.transport.take();
     // Retain private memory even if initialization fails after enabling controller DMA.
@@ -1048,11 +1053,8 @@ public:
                            offset;
       }
       bound->mmio = bound->bars[0];
-      auto response = co_await manager.messageInterruptRequest().send();
-      require(response.ok(), "HDA MSI interrupt allocation failed");
-      bound->interrupt = response.handles.interrupt.take();
-      bound->messageAddress = response.results().getAddress();
-      bound->messageData = response.results().getData();
+      bound->interrupt = base::InterruptRef::createMessage(bound->access, bound->messageAddress,
+                                                           bound->messageData);
       const char *reason = nullptr;
       if (!bound->pci.programOneVector(bound->bars, bound->messageAddress, bound->messageData,
                                        reason))

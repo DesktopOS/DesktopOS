@@ -384,7 +384,6 @@ public:
     desktop::base::Channel transport = context.paramHandles.transport.take();
 
     registers_ = desktop::base::Pageset(context.paramHandles.registers.release());
-    dma_ = desktop::base::Pageset(context.paramHandles.dma.release());
     desktop::base::Interrupt line = context.paramHandles.interrupt.take();
     desktop::base::Channel told = context.paramHandles.manager.take();
 
@@ -1175,7 +1174,6 @@ private:
 
   desktop::base::Executor &executor_;
   desktop::base::Pageset registers_;
-  desktop::base::Pageset dma_;
   desktop::base::Vmar mapping_;
   std::unique_ptr<desktop::base::rpc::Client> transport_;
   std::unique_ptr<desktop::rpc::DeviceManager::Client> manager_;

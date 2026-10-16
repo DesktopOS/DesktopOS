@@ -10,6 +10,7 @@
 #include "bsd/host.h"
 
 #include <array>
+#include <base/device.h>
 #include <base/log.h>
 #include <base/pageset.h>
 #include <base/process.h>
@@ -34,7 +35,7 @@ constexpr size_t kChunkSize = 512 * 1024;
 
 struct Region {
   size_t size;
-  uint64_t physical;
+  uint64_t bus;
   bool dedicated; // one allocation's own block, rather than a chunk of small ones
   base::Pageset pages;
   base::Vmar mapping;
@@ -43,6 +44,13 @@ struct Region {
 class Arena {
 public:
   explicit Arena(uint64_t limit) : limit_(limit) {}
+
+  void use(base::DeviceRef device) {
+    std::lock_guard guard(lock_);
+    if (!device_.valid()) {
+      device_ = device;
+    }
+  }
 
   void *allocate(size_t size, size_t alignment, uint64_t *address) {
     std::lock_guard guard(lock_);
@@ -67,6 +75,12 @@ public:
       bsd_host_panic("freeing DMA memory the arena never allocated");
     }
     if (found->second.dedicated) {
+      // The layer frees memory only once the device is done with it.
+      try {
+        device_.unmap(found->second.pages);
+      } catch (const std::exception &thrown) {
+        base::logError("Could not release DMA memory: %s.", thrown.what());
+      }
       regions_.erase(found);
       return;
     }
@@ -99,8 +113,7 @@ private:
     auto bytes = classSize(size);
     if (chunk_ != regions_.end()) {
       auto &region = chunk_->second;
-      auto offset =
-          ((region.physical + used_ + bytes - 1) & ~(uint64_t{bytes} - 1)) - region.physical;
+      auto offset = ((region.bus + used_ + bytes - 1) & ~(uint64_t{bytes} - 1)) - region.bus;
       if (offset + bytes <= region.size) {
         used_ = offset + bytes;
         return reinterpret_cast<void *>(chunk_->first + offset);
@@ -113,7 +126,7 @@ private:
     }
     chunk_ = created;
     auto &region = chunk_->second;
-    auto offset = ((region.physical + bytes - 1) & ~(uint64_t{bytes} - 1)) - region.physical;
+    auto offset = ((region.bus + bytes - 1) & ~(uint64_t{bytes} - 1)) - region.bus;
     used_ = offset + bytes;
     return reinterpret_cast<void *>(chunk_->first + offset);
   }
@@ -124,14 +137,19 @@ private:
   }
 
   std::map<uintptr_t, Region>::iterator create(size_t size, bool dedicated) {
+    if (!device_.valid()) {
+      base::logError("DMA memory was asked for before the device was bound.");
+      return regions_.end();
+    }
+
     try {
-      uintptr_t physical = 0;
-      auto pages = base::Pageset::createContiguous(base::systemHandle(), size, limit_, physical);
+      uint64_t bus = 0;
+      auto pages = device_.allocateContiguous(size, limit_, bus);
       auto mapping = base::Vmar::reserve(kCurrentAddressSpace, size);
       auto start = reinterpret_cast<uintptr_t>(mapping.map(
           pages, size, MemoryPermissions::kReadWrite, MemoryCache::kWriteBack, 0, mapping.start()));
       return regions_
-          .emplace(start, Region{size, physical, dedicated, std::move(pages), std::move(mapping)})
+          .emplace(start, Region{size, bus, dedicated, std::move(pages), std::move(mapping)})
           .first;
     } catch (const std::exception &thrown) {
       base::logError("Could not allocate %zu bytes of DMA memory: %s.", size, thrown.what());
@@ -155,11 +173,12 @@ private:
       return 0;
     }
     auto offset = reinterpret_cast<uintptr_t>(memory) - found->first;
-    *address = found->second.physical + offset;
+    *address = found->second.bus + offset;
     return found->second.size - offset;
   }
 
   uint64_t limit_;
+  base::DeviceRef device_;
   std::mutex lock_;
   std::map<uintptr_t, Region> regions_;
   std::map<uintptr_t, Region>::iterator chunk_ = regions_.end();
@@ -185,5 +204,7 @@ void useDeviceMemory(uint64_t addressLimit) {
   }
   bsd_host_set_dma(&kDeviceMemory);
 }
+
+void useDevice(base::DeviceRef device) { arena->use(device); }
 
 } // namespace desktop::wireless

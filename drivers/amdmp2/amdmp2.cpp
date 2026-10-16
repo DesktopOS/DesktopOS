@@ -12,6 +12,7 @@
 #include <acpi.rpc.h>
 #include <base/async.h>
 #include <base/channel.h>
+#include <base/device.h>
 #include <base/executor.h>
 #include <base/handle.h>
 #include <base/interrupt.h>
@@ -177,6 +178,7 @@ public:
     auto description = context.params().getDevice();
     configurationPages_ = base::Pageset(context.paramHandles.registers.release());
     dma_ = base::Pageset(context.paramHandles.dma.release());
+    access_ = context.paramHandles.access.take();
 
     if (!configurationPages_.valid() || !told.channel().isValid() || !dma_.valid() ||
         (description.getDmaSize() < kMaximumLength + 1)) {
@@ -234,16 +236,12 @@ public:
     // register seems to be the firmware's own; it is written because the one working driver does.
     write(kInterruptEnable, 0);
 
-    auto request = manager.messageInterruptRequest();
-    auto response = co_await request.send();
-    if (!response.ok()) {
+    try {
+      interrupt_ = base::InterruptRef::createMessage(access_, messageAddress_, messageData_);
+    } catch (const std::exception &) {
       reason = "the function could not be given a message interrupt";
       co_return false;
     }
-
-    interrupt_ = response.handles.interrupt.take();
-    messageAddress_ = response.results().getAddress();
-    messageData_ = response.results().getData();
     if (!pci_.programOneVector(bars_, messageAddress_, messageData_, reason)) {
       co_return false;
     }
@@ -540,6 +538,9 @@ private:
   volatile uint8_t *mailbox_ = nullptr;
   size_t mailboxSize_ = 0;
 
+  // The kernel's record of the device, through which its message interrupt is allocated and which
+  // holds its DMA pool.
+  base::Device access_;
   base::Pageset dma_;
   base::Vmar bufferMapping_;
   uint8_t *buffer_ = nullptr;

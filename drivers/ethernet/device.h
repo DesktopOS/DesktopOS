@@ -9,6 +9,7 @@
 #pragma once
 #include <base/async.h>
 #include <base/channel.h>
+#include <base/device.h>
 #include <base/executor.h>
 #include <base/pageset.h>
 #include <base/vmar.h>
@@ -95,13 +96,19 @@ public:
   // The frame bytes of a buffer, while the frame path is open.
   uint8_t *buffer(uint32_t index) { return frames_ + size_t{index} * layout_.bufferSize; }
 
+  // The device handle bind brought, set by a driver whose device reads and writes the buffers
+  // itself: the pool is then allocated through it, and post and send are given device addresses. A
+  // driver that copies frames to and from its device leaves it unset, and the pool is then ordinary
+  // memory with no addresses.
+  base::Device access;
+
   uint8_t address[6] = {};
   uint32_t mtu = 1500;
   ::Ethernet::Medium medium = ::Ethernet::Medium::WIRED;
 
 protected:
-  // Offers receive buffer `index`, at physical address `physical`, to the device. Cannot fail:
-  // the device has room for every receive buffer at once.
+  // Offers receive buffer `index`, at device address `physical`, to the device. Cannot fail: the
+  // device has room for every receive buffer at once.
   virtual void post(uint32_t index, uint64_t physical) = 0;
 
   // Called after a batch of posts.

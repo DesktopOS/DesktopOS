@@ -4,6 +4,5 @@
   "devices": ["dt:virtio,mmio", "pci:1af4:1059"],
   "class": "audio-output",
   "dma": 32768,
-  "system": ["contiguous-memory"],
   "priority": "high"
 }

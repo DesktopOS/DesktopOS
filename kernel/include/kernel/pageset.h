@@ -235,6 +235,12 @@ public:
   // process cannot create architecturally conflicting aliases of a host mapping.
   static PagesetRef createPhysicalView(physaddr_t address, size_t size, MemoryCache cache);
 
+  // A view of part of a physical pageset with one permitted cache mode, for pagesetCreateView.
+  // Throws InvalidParameterException unless `source` is a physical range that is not revoked and
+  // allows `cache`, and OutOfBoundsException for a range past its end.
+  static PagesetRef createView(const Pageset &source, size_t offset, size_t size,
+                               MemoryCache cache);
+
   // One physically contiguous allocator block, for a device that needs one run of addresses. With
   // no IOMMU on either architecture, that means one run of physical memory.
   //

@@ -3,5 +3,6 @@
   "services": ["driver.pci-bus"],
   "devices": ["acpi:PNP0A08", "acpi:PNP0A03", "dt:pci-host-ecam-generic"],
   "class": "bus",
-  "bus": true
+  "bus": true,
+  "dma": 0
 }

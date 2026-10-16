@@ -21,7 +21,8 @@ namespace {
 bool validOptions(uint32_t options) { return !(options & ~kPagesetRevocable); }
 } // namespace
 
-PagesetHandle installPageset(Process &caller, const PagesetRef &created, uint32_t options) {
+PagesetHandle installPageset(Process &caller, const PagesetRef &created, uint32_t options,
+                             PagesetRights limit) {
   if (!chargeCreated(caller, *created, sizeof(Pageset) + created->tableBytes())) {
     throw OutOfMemoryException();
   }
@@ -35,7 +36,7 @@ PagesetHandle installPageset(Process &caller, const PagesetRef &created, uint32_
     created->charge(*account);
   }
 
-  return PagesetHandle(caller.handles().add(created, created->creatorRights()));
+  return PagesetHandle(caller.handles().add(created, created->creatorRights() & limit));
 }
 
 SystemCallError pagesetCreate(size_t size, uint32_t options, PagesetHandle *pageset) {
@@ -169,6 +170,43 @@ SystemCallError pagesetCreatePhysicalView(SystemHandle system, uintptr_t address
   auto created = Pageset::createPhysicalView(address, size, cache);
   auto value = installPageset(caller, created, options);
   space.copyIn(pageset, &value, sizeof(value));
+  return SystemCallError::kSuccess;
+}
+
+SystemCallError pagesetCreateView(PagesetHandle source, size_t offset, size_t size,
+                                  MemoryCache cache, uint32_t options, PagesetHandle *view) {
+  auto &caller = *currentProcess();
+
+  PagesetRights rights;
+  auto parent = caller.handles().lookup<Pageset>(slotOf(source), rights);
+  if (!parent) {
+    return SystemCallError::kBadFile;
+  }
+
+  // A view shows what the source does, so one that cannot be read gives nothing to show.
+  if (!hasRights(rights, PagesetRights::kRead)) {
+    return SystemCallError::kAccessDenied;
+  }
+
+  if (!size || !validOptions(options) || !isCache(cache)) {
+    return SystemCallError::kInvalid;
+  }
+
+  auto &space = caller.addressSpace();
+  if (!isWritable(space, view)) {
+    return SystemCallError::kFault;
+  }
+
+  // A source of the wrong kind, a cache mode it does not allow or a range outside it throws and
+  // reaches user mode as an errno through the dispatcher.
+  auto created = Pageset::createView(*parent, offset, size, cache);
+
+  // No access the source handle lacks: the view would otherwise write what its holder could only
+  // read.
+  constexpr auto kAccess = PagesetRights::kRead | PagesetRights::kWrite | PagesetRights::kExecute;
+  auto limit = (PagesetRights::kAll & ~kAccess) | (rights & kAccess);
+  auto value = installPageset(caller, created, options, limit);
+  space.copyIn(view, &value, sizeof(value));
   return SystemCallError::kSuccess;
 }
 

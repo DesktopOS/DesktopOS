@@ -6,6 +6,6 @@
   "class": "display",
   "presents": ["gpu"],
   "dma": 0,
-  "system": ["physical-memory", "scatter-memory"],
+  "system": ["physical-memory"],
   "priority": "above-normal"
 }

@@ -230,7 +230,6 @@ public:
   desktop::base::rpc::Handled publish(PublishContext context) override;
   desktop::base::rpc::Handled enumerated(EnumeratedContext context) override;
   desktop::base::rpc::Handled region(RegionContext context) override;
-  desktop::base::rpc::Handled messageInterrupt(MessageInterruptContext context) override;
   desktop::base::rpc::Handled remove(RemoveContext context) override;
 
 private:
@@ -920,30 +919,6 @@ public:
     co_return;
   }
 
-  // An interrupt for a device that signals by writing a message. The manager has the authority to
-  // allocate a vector and the driver has the registers to program with it; neither can do the
-  // other's part.
-  desktop::base::rpc::Handled
-  messageInterruptFor(const Pending &device,
-                      desktop::rpc::DeviceManager::MessageInterruptContext context) {
-    uint64_t address = 0;
-    uint32_t data = 0;
-
-    try {
-      auto line = desktop::base::InterruptRef::createMessage(createDevice(device), address, data);
-      context.results().setAddress(address);
-      context.results().setData(data);
-      context.handles.interrupt = std::move(line);
-    } catch (const std::exception &thrown) {
-      desktop::base::logError("A message interrupt could not be allocated: %s.", thrown.what());
-      context.fail(desktop::SystemCallError::kNoCall);
-      co_return;
-    }
-
-    context.reply();
-    co_return;
-  }
-
   // A bus driver reporting a device on its bus.
   //
   // It joins the same list as everything else and is matched against the same manifests by the same
@@ -1586,10 +1561,6 @@ desktop::base::rpc::Handled DeviceChannel::region(RegionContext context) {
   // Read before the context is passed on, since argument evaluation order is unspecified.
   auto index = context.params().getIndex();
   return manager_.regionOf(device_, index, std::move(context));
-}
-
-desktop::base::rpc::Handled DeviceChannel::messageInterrupt(MessageInterruptContext context) {
-  return manager_.messageInterruptFor(device_, std::move(context));
 }
 
 desktop::base::rpc::Handled DeviceChannel::remove(RemoveContext context) {

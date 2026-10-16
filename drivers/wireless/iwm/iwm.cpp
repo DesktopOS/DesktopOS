@@ -17,6 +17,7 @@
 #include <algorithm>
 #include <array>
 #include <base/channel.h>
+#include <base/device.h>
 #include <base/error.h>
 #include <base/executor.h>
 #include <base/interrupt.h>
@@ -156,6 +157,10 @@ private:
 // One function and what the layer and Radio hold of it. Never destroyed once its interrupt thread
 // starts, since that thread and the layer's keep reaching it.
 struct Function {
+  // The kernel's record of the function, through which its message interrupt and DMA memory are
+  // allocated.
+  base::Device access;
+
   base::Pageset configurationPages;
   base::Vmar configurationMapping;
   volatile uint8_t *configuration = nullptr;
@@ -187,7 +192,8 @@ public:
     auto extent =
         static_cast<size_t>(description.getRegisterOffset() + description.getRegisterSize());
     function->configurationPages = base::Pageset(context.paramHandles.registers.release());
-    if (!function->configurationPages.valid() || description.getRegisterSize() < 0x1000) {
+    function->access = context.paramHandles.access.take();
+    if (!function->access.valid() || description.getRegisterSize() < 0x1000) {
       context.fail(SystemCallError::kNotFound);
       co_return;
     }
@@ -247,18 +253,17 @@ public:
       }
     }
 
-    // The manager allocates the vector, since that requires authority; this programs the function
-    // with it.
-    auto response = co_await manager.messageInterruptRequest().send();
-    if (!response.ok()) {
-      base::logWarning("Declining %s: it has no message interrupt (%ld).", name.c_str(),
-                       static_cast<long>(response.status()));
+    base::Interrupt interrupt;
+    uint64_t messageAddress = 0;
+    uint32_t messageData = 0;
+    try {
+      interrupt = base::InterruptRef::createMessage(function->access, messageAddress, messageData);
+    } catch (const std::exception &thrown) {
+      base::logWarning("Declining %s: it has no message interrupt (%s).", name.c_str(),
+                       thrown.what());
       context.fail(SystemCallError::kNotFound);
       co_return;
     }
-    base::Interrupt interrupt = response.handles.interrupt.take();
-    auto messageAddress = response.results().getAddress();
-    auto messageData = response.results().getData();
     const char *reason = nullptr;
     if (!function->pci.programOneVector(function->bars, messageAddress, messageData, reason)) {
       base::logWarning("Declining %s: %s.", name.c_str(), reason ? reason : "no message interrupt");
@@ -271,6 +276,7 @@ public:
     // whatever happens.
     auto *kept = function.release();
     functions_.emplace_back(kept);
+    wireless::useDevice(kept->access);
     kept->layer.configuration = kept->configuration;
     kept->layer.interrupt = kept->pci.usesMsix() ? BSD_PCI_MSIX : BSD_PCI_MSI;
     kept->interrupts = std::make_unique<Interrupts>(std::move(interrupt), kept->layer);

@@ -34,5 +34,9 @@ inline bool chargeCreated(Process &caller, Object &object, uint64_t bytes) {
 // Throws OutOfMemoryException, which the caller sees as kNoMemory, if the object and its page
 // table would pass the creator's kernel memory limit: a large pageset costs its table before any
 // page is touched.
-PagesetHandle installPageset(Process &caller, const PagesetRef &created, uint32_t options);
+//
+// `limit` removes rights the creator's handle would otherwise carry, for a pageset made from
+// another the caller holds with fewer.
+PagesetHandle installPageset(Process &caller, const PagesetRef &created, uint32_t options,
+                             PagesetRights limit = PagesetRights::kAll | PagesetRights::kPager);
 } // namespace desktop::kernel::syscall

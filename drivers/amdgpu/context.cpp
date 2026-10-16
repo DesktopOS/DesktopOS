@@ -41,16 +41,18 @@ std::optional<uint32_t> VmidPool::take() {
 
 void VmidPool::give(uint32_t vmid) { used_ &= ~(1u << vmid); }
 
-Context::Context(MemoryHub &hub, CarveOutHeap &heap, VmidPool &vmids, const Limits &limits)
-    : hub_(hub), heap_(heap), vmids_(vmids), limits_(limits), tables_(heap) {
+Context::Context(MemoryHub &hub, CarveOutHeap &heap, VmidPool &vmids, const Limits &limits,
+                 base::DeviceRef device)
+    : hub_(hub), heap_(heap), vmids_(vmids), limits_(limits), device_(device), tables_(heap) {
   changed();
 }
 
 void Context::changed() { generation_ = ++lastGeneration; }
 
 std::unique_ptr<Context> Context::create(MemoryHub &hub, CarveOutHeap &heap, VmidPool &vmids,
-                                         const Limits &limits, const char *&reason) {
-  std::unique_ptr<Context> context(new Context(hub, heap, vmids, limits));
+                                         const Limits &limits, base::DeviceRef device,
+                                         const char *&reason) {
+  std::unique_ptr<Context> context(new Context(hub, heap, vmids, limits, device));
   if (!context->tables_.valid()) {
     reason = "the frame buffer heap has no page for its root table";
     return nullptr;
@@ -92,7 +94,8 @@ Buffer::~Buffer() {
     return;
   }
 
-  // The pages are every client's view too. They are revoked once the driver's own mapping has gone.
+  // The pages are every client's view too. They are revoked once the driver's own mapping has gone,
+  // and freed once the device lets them go too; the GPU is done with them by now.
   try {
     base::Pageset revoking;
     if (pages_.valid()) {
@@ -102,6 +105,7 @@ Buffer::~Buffer() {
     pages_ = {};
     if (revoking.valid()) {
       revoking.revoke();
+      device_.unmap(revoking);
     }
   } catch (const std::exception &) {
   }
@@ -140,12 +144,11 @@ Buffer *Context::allocate(Buffer::Heap heap, size_t size, size_t alignment) {
     buffer->vram_ = *range;
     buffer->cpu_ = range->cpu;
   } else {
-    // Scatter pages are resident at fixed addresses for their lifetime, and come zeroed.
+    // Device memory stays at the same addresses for its lifetime, and comes zeroed.
     try {
-      std::vector<uintptr_t> addresses(size / PageTables::kPageSize);
-      buffer->pages_ = base::PagesetRef::createScatter(base::systemHandle(), size, 0,
-                                                       addresses.data(), kPagesetRevocable);
-      buffer->frames_.assign(addresses.begin(), addresses.end());
+      buffer->frames_.resize(size / PageTables::kPageSize);
+      buffer->pages_ = device_.allocate(size, 0, buffer->frames_.data(), kPagesetRevocable);
+      buffer->device_ = device_;
       buffer->mapping_ = base::Vmar::reserve(kCurrentAddressSpace, size);
       buffer->cpu_ = reinterpret_cast<volatile uint8_t *>(
           buffer->mapping_.map(buffer->pages_, size, MemoryPermissions::kReadWrite,
