@@ -463,6 +463,13 @@ public:
   // done.
   static void ended(void *state) { static_cast<BlockService *>(state)->buffers_.clear(); }
 
+  // SCSI has UNMAP, which this driver does not send: few bridges between USB and a drive support
+  // it, and a stick that did would have to be asked which limits it has first.
+  base::rpc::Handled discard(DiscardContext context) override {
+    context.fail(SystemCallError::kNoCall);
+    co_return;
+  }
+
   base::rpc::Handled flush(FlushContext context) override {
     auto held = co_await device_.commandLock.lock();
     if (!device_.online) {

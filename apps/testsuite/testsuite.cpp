@@ -11853,10 +11853,36 @@ static desktop::base::Task deviceRegistryCaller(desktop::base::Executor &executo
         continue;
       }
 
-      printf("  %s: %llu blocks of %u bytes%s.\n", name.cStr(),
-             static_cast<unsigned long long>(described.results().getBlockCount()),
-             described.results().getBlockSize(),
-             described.results().getReadOnly() ? ", read only" : "");
+      auto blocks = described.results().getBlockCount();
+      auto discards = described.results().getDiscards();
+      printf("  %s: %llu blocks of %u bytes%s%s.\n", name.cStr(),
+             static_cast<unsigned long long>(blocks), described.results().getBlockSize(),
+             described.results().getReadOnly() ? ", read only" : "", discards ? ", discards" : "");
+
+      // Only requests the device must refuse, since these disks hold the volumes the system runs
+      // from. A device that discards checks the range first; one that does not refuses whatever is
+      // asked. The volume tests show discards reaching a disk.
+      auto discardOf = [&disk](uint64_t at, uint64_t count) {
+        auto request = disk.discardRequest();
+        request.setBlock(at);
+        request.setCount(count);
+        return request.send();
+      };
+      auto none = co_await discardOf(0, 0);
+      auto past = co_await discardOf(blocks, 1);
+      auto across = co_await discardOf(blocks - 1, 2);
+      auto expected = [discards](desktop::SystemCallError status, desktop::SystemCallError wanted) {
+        return status == (discards ? wanted : desktop::SystemCallError::kNoCall);
+      };
+      if (!expected(none.status(), desktop::SystemCallError::kInvalid) ||
+          !expected(past.status(), desktop::SystemCallError::kOutOfBounds) ||
+          !expected(across.status(), desktop::SystemCallError::kOutOfBounds)) {
+        debugf("  %s answered discards of nothing, past its end and across it with %ld, %ld and "
+               "%ld.\n",
+               name.cStr(), static_cast<long>(none.status()), static_cast<long>(past.status()),
+               static_cast<long>(across.status()));
+        ++failures;
+      }
 
       blockTransport.close();
     }

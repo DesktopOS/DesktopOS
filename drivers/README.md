@@ -358,6 +358,19 @@ channel returns them. AtaDisk lends what Ahci allocates through
 [AtaPort](ata.capnp), applying Block's limits per caller itself, since only the
 controller copies.
 
+## Discarding blocks
+
+`Block.discard` tells a device that a range of blocks holds nothing the caller will
+read, so a solid-state device can stop preserving it; `Block.info` reports whether a
+device accepts it. See [block.capnp](block.capnp) for the contract. VirtioBlock
+sends one range per request when the device offers `VIRTIO_BLK_F_DISCARD`, up to its
+`max_discard_sectors`. UsbStorage and RamDisk refuse with `kNoCall`. The Volumes
+service checks the range against the partition and forwards it.
+
+QEMU's writable volume drive is given `discard=unmap`, so a discard punches a hole
+in `Data.img` and the range reads back as zeroes. Whether a discard reaches the host
+file depends on the host file system; APFS does it.
+
 Physical addresses are currently bus addresses. Adding an IOMMU/SMMU requires a
 per-device mapping and lifetime API; the current physical-address interface is not
 sufficient for isolation.

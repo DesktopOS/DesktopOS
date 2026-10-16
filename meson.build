@@ -2390,6 +2390,9 @@ if machine == 'pc'
   # selects it over the other drives, none of which the firmware can start. The system install and
   # the writable volume are separate drives rather than partitions, so a build copies each only
   # once.
+  #
+  # The writable volume's drive passes the guest's discards on to the image (discard=unmap), so the
+  # blocks the guest discards stop taking space in the host's file system.
   qemu_virtio_storage_args = [
     '-drive',
     'if=none,format=raw,id=boot0,file=' + boot_disk.full_path(),
@@ -2400,7 +2403,7 @@ if machine == 'pc'
     '-device',
     'virtio-blk-pci,drive=desktop0',
     '-drive',
-    'if=none,format=raw,id=data0,file=' + data_image.full_path(),
+    'if=none,format=raw,id=data0,discard=unmap,file=' + data_image.full_path(),
     '-device',
     'virtio-blk-pci,drive=data0',
   ]
@@ -2420,7 +2423,7 @@ if machine == 'pc'
     '-device',
     'nvme,drive=desktop0,serial=desktop0',
     '-drive',
-    'if=none,format=raw,id=data0,file=' + data_image.full_path(),
+    'if=none,format=raw,id=data0,discard=unmap,file=' + data_image.full_path(),
     '-device',
     'ide-hd,drive=data0,bus=ide.2',
   ]
@@ -2567,7 +2570,7 @@ else
     '-device',
     'virtio-blk-device,drive=desktop0',
     '-drive',
-    'if=none,format=raw,id=data0,file=' + data_image.full_path(),
+    'if=none,format=raw,id=data0,discard=unmap,file=' + data_image.full_path(),
     '-device',
     'virtio-blk-device,drive=data0',
   ]
@@ -2594,7 +2597,7 @@ else
     '-device',
     'nvme,drive=desktop0,serial=desktop0,bus=port0',
     '-drive',
-    'if=none,format=raw,id=data0,file=' + data_image.full_path(),
+    'if=none,format=raw,id=data0,discard=unmap,file=' + data_image.full_path(),
     '-device',
     'ide-hd,drive=data0,bus=ahci.2',
   ]

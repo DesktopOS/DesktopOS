@@ -16,7 +16,9 @@ enum Medium {
 }
 
 interface Block {
-  info @0 () -> (blockSize :UInt32, blockCount :UInt64, readOnly :Bool, medium :Medium);
+  # `discards` says whether the device accepts `discard`.
+  info @0 () -> (blockSize :UInt32, blockCount :UInt64, readOnly :Bool, medium :Medium,
+                 discards :Bool);
 
   # Memory to transfer through, which the driver creates and maps once. `buffer` names it in read
   # and write on this connection only, until released or the connection ends; `pages` is the
@@ -50,4 +52,15 @@ interface Block {
   # The current Reader treats kNoCall as success; other failures prevent commit. Drivers must
   # not use kNoCall to conceal a failed flush on a device with pending volatile writes.
   flush @3 () -> ();
+
+  # Tells the device that `count` blocks at `block` hold nothing the caller will read, so a device
+  # that maps blocks to storage, as a solid-state drive does, can stop preserving them. It is
+  # advice: the device may keep them. Until written again, a discarded block reads as unspecified
+  # contents, which may be zeroes, what it held, or anything else.
+  #
+  # The returned count may be short; ask again for the rest. Nothing orders a discard against a
+  # transfer of the same blocks that is in flight at the same time, so a caller must not overlap
+  # the two. kNoCall from a device whose info reports `discards` false, which a read-only one
+  # does; otherwise kInvalid for zero blocks and kOutOfBounds for a range past the end.
+  discard @6 (block :UInt64, count :UInt64) -> (discarded :UInt64);
 }

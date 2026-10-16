@@ -184,6 +184,7 @@ struct Disk {
   uint64_t blockCount = 0;
   bool readOnly = false;
   ::Medium medium = ::Medium::UNKNOWN;
+  bool discards = false;
   bool active = true;
 };
 
@@ -224,6 +225,7 @@ public:
     context.results().setBlockCount(count_);
     context.results().setReadOnly(disk_.readOnly);
     context.results().setMedium(disk_.medium);
+    context.results().setDiscards(disk_.discards);
     context.reply();
     co_return;
   }
@@ -354,12 +356,55 @@ public:
     co_return;
   }
 
+  base::rpc::Handled discard(DiscardContext context) override {
+    auto block = context.params().getBlock();
+    auto count = context.params().getCount();
+
+    if (!usable()) {
+      context.fail(SystemCallError::kCanceled);
+      co_return;
+    }
+
+    // Refused here as the disk would, so the answer does not depend on the range.
+    if (!disk_.discards) {
+      context.fail(SystemCallError::kNoCall);
+      co_return;
+    }
+
+    if (!count) {
+      context.fail(SystemCallError::kInvalid);
+      co_return;
+    }
+
+    if (!within(block, count)) {
+      context.fail(SystemCallError::kOutOfBounds);
+      co_return;
+    }
+
+    auto request = block_.discardRequest();
+    request.setBlock(first_ + block);
+    request.setCount(count);
+    auto answer = co_await request.send();
+    if (!usable()) {
+      context.fail(SystemCallError::kCanceled);
+      co_return;
+    }
+    if (!answer.ok()) {
+      context.fail(answer.status());
+      co_return;
+    }
+
+    context.results().setDiscarded(answer.results().getDiscarded());
+    context.reply();
+    co_return;
+  }
+
 private:
   bool usable() const { return disk_.active && !access_->revoked; }
 
   // Subtraction rather than `block + count <= count_`, since that sum could overflow and make a
   // request past the end appear to fit.
-  bool within(uint64_t block, uint32_t count) const {
+  bool within(uint64_t block, uint64_t count) const {
     return (block <= count_) && (count <= count_ - block);
   }
 
@@ -709,6 +754,7 @@ private:
     disk->blockCount = described.results().getBlockCount();
     disk->readOnly = described.results().getReadOnly();
     disk->medium = described.results().getMedium();
+    disk->discards = described.results().getDiscards();
 
     auto blockSize = disk->blockSize;
     if ((blockSize >= kSmallestBlock) && (blockSize <= kLargestBlock) &&

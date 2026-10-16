@@ -136,7 +136,7 @@ struct Reader::State {
 
   CacheEntry *cached(uint64_t block, uint32_t count);
   void cacheStore(uint64_t block, uint32_t count, const uint8_t *from, size_t length);
-  void cacheDrop(uint64_t block, uint32_t count);
+  void cacheDrop(uint64_t block, uint64_t count);
 
   State(base::Executor &running, ChannelHandle volume)
       : executor(running), transport(running, base::Channel(volume), rpc::Block::kInterfaceId),
@@ -205,7 +205,7 @@ void Reader::State::cacheStore(uint64_t block, uint32_t count, const uint8_t *fr
 // otherwise serve the previous owner's data.
 //
 // The entry's capacity is kept, since an invalidated entry is likely to be reused soon.
-void Reader::State::cacheDrop(uint64_t block, uint32_t count) {
+void Reader::State::cacheDrop(uint64_t block, uint64_t count) {
   ++writes;
 
   for (auto &entry : cache) {
@@ -361,6 +361,7 @@ base::Async<bool> Reader::describe() {
   // The device's own read-only flag, the innermost reason a volume may be read-only. A mount can
   // refuse writes for its own reasons, but nothing can allow them against this.
   readOnly_ = described.results().getReadOnly();
+  discards_ = described.results().getDiscards() && !readOnly_;
   co_return blockSize_ != 0;
 }
 
@@ -553,6 +554,34 @@ base::Async<bool> Reader::flush() {
 
   auto answer = co_await state_->block.flushRequest().send();
   co_return answer.ok() || (answer.status() == SystemCallError::kNoCall);
+}
+
+base::Async<bool> Reader::discard(uint64_t block, uint64_t count) {
+  if (!state_->active || !discards_) {
+    co_return false;
+  }
+
+  // Whatever the cache holds for these blocks is no longer what the device would return.
+  state_->cacheDrop(block, count);
+
+  for (uint64_t done = 0; done < count;) {
+    auto request = state_->block.discardRequest();
+    request.setBlock(block + done);
+    request.setCount(count - done);
+    auto answer = co_await request.send();
+    if (!answer.ok() || !state_->active) {
+      co_return false;
+    }
+
+    auto discarded = answer.results().getDiscarded();
+    if (!discarded || (discarded > count - done)) {
+      co_return false;
+    }
+
+    done += discarded;
+  }
+
+  co_return true;
 }
 
 base::Async<bool> Reader::zero(uint64_t block, uint32_t count) {

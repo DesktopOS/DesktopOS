@@ -160,6 +160,9 @@ public:
   // (the system volume is), but nothing can be writable if the device is not.
   bool readOnly() const { return readOnly_; }
 
+  // Whether the device accepts discard(), which a read-only one never does.
+  bool discards() const { return discards_; }
+
   // The size of a buffer read() returns, which large reads are split around. Every buffer is at
   // least this large.
   size_t bufferSize() const;
@@ -211,6 +214,14 @@ public:
   // rather than commit.
   base::Async<bool> flush();
 
+  // Tells the device that a run of blocks holds nothing the format will read again, so a
+  // solid-state device can stop preserving it. Until written again, the blocks read as
+  // unspecified contents. See Block.discard in drivers/block.capnp.
+  //
+  // The caller must not be transferring any of these blocks at the same time. False if the device
+  // does not discard, refused or failed.
+  base::Async<bool> discard(uint64_t block, uint64_t count);
+
   // Fills a run of blocks with zeroes.
   //
   // A format must do this to space it has just allocated to a file: the blocks hold old data, and
@@ -242,6 +253,7 @@ private:
   uint32_t blockSize_ = 0;
   uint64_t blockCount_ = 0;
   bool readOnly_ = false;
+  bool discards_ = false;
 };
 
 // The operations a file system format implements.

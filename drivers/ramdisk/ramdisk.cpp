@@ -49,6 +49,12 @@ public:
     co_return;
   }
 
+  // The disk is memory the kernel reserved at boot rather than pages it can take back.
+  base::rpc::Handled discard(DiscardContext context) override {
+    context.fail(SystemCallError::kNoCall);
+    co_return;
+  }
+
   base::rpc::Handled allocate(AllocateContext context) override {
     block::answerAllocate(buffers_, context);
     co_return;

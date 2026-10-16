@@ -11,6 +11,7 @@
 #include <virtio/queue.h>
 #include <virtio/transport.h>
 
+#include <base/async.h>
 #include <base/channel.h>
 #include <base/executor.h>
 #include <base/handle.h>
@@ -56,6 +57,7 @@ static_assert(sizeof(Request) == 16);
 constexpr uint32_t kRequestRead = 0;
 constexpr uint32_t kRequestWrite = 1;
 constexpr uint32_t kRequestFlush = 4;
+constexpr uint32_t kRequestDiscard = 11;
 constexpr uint8_t kStatusOk = 0;
 
 // The read-only feature. A device offering it refuses writes, which a driver ignoring it would
@@ -67,8 +69,24 @@ constexpr uint64_t kFeatureReadOnly = uint64_t{1} << 5;
 // succeed.
 constexpr uint64_t kFeatureFlush = uint64_t{1} << 9;
 
+// The discard feature, which says the device takes discard requests and fills in the limits below.
+constexpr uint64_t kFeatureDiscard = uint64_t{1} << 13;
+
+// One range a discard request names, in its payload. The device takes several at once, up to
+// max_discard_seg, but a Block.discard names one.
+struct DiscardSegment {
+  uint64_t sector;
+  uint32_t sectors;
+  uint32_t flags;
+} __attribute__((packed));
+
+static_assert(sizeof(DiscardSegment) == 16);
+
 // The capacity's position in configuration space, in 512-byte sectors.
 constexpr size_t kConfigurationCapacity = 0;
+
+// The most sectors one discard request covers. Valid only with the discard feature.
+constexpr size_t kConfigurationMaxDiscardSectors = 36;
 
 // How many transfers may be outstanding at once, and how much each moves.
 //
@@ -188,6 +206,9 @@ struct BoundDevice {
   uint64_t capacity = 0;
   bool readOnly = false;
   bool flushes = false;
+
+  // How many sectors a discard request may cover, or zero for a device that takes none.
+  uint32_t discardMost = 0;
 
   std::unique_ptr<desktop::rpc::DeviceProvider::Server> providerServer;
 };
@@ -389,13 +410,16 @@ bool configure(BoundDevice &device) {
   }
 
   uint64_t settled = 0;
-  if (!device.transport->negotiate(kFeatureReadOnly | kFeatureFlush, settled)) {
+  if (!device.transport->negotiate(kFeatureReadOnly | kFeatureFlush | kFeatureDiscard, settled)) {
     desktop::base::logError("Feature negotiation with %s failed.", device.name.c_str());
     return false;
   }
 
   device.readOnly = (settled & kFeatureReadOnly) != 0;
   device.flushes = (settled & kFeatureFlush) != 0;
+  device.discardMost = (settled & kFeatureDiscard)
+                           ? device.transport->readConfiguration(kConfigurationMaxDiscardSectors)
+                           : 0;
 
   // The capacity is in the device's configuration space rather than a transport register, in
   // 512-byte sectors regardless of the device's block size.
@@ -441,6 +465,7 @@ public:
     context.results().setBlockCount(device_.capacity);
     context.results().setReadOnly(device_.readOnly);
     context.results().setMedium(::Medium::VIRTIO);
+    context.results().setDiscards(device_.discardMost && !device_.readOnly);
     context.reply();
     co_return;
   }
@@ -469,42 +494,121 @@ public:
 
   // Flushes the device's write-back cache, replying only once it is done.
   //
-  // Two descriptors rather than three, the only difference from a transfer: a flush carries no
-  // data, so the chain is the header the device reads and the status byte it writes. It still takes
-  // a slot, for the header and status byte's memory, and so the pump has a slot to deliver its
-  // completion to.
+  // Two descriptors rather than three, since a flush carries no data: the header the device reads
+  // and the status byte it writes. It still takes a slot, for the header and status byte's memory,
+  // and so the pump has a slot to deliver its completion to.
   desktop::base::rpc::Handled flush(FlushContext context) override {
     if (!device_.flushes) {
       context.fail(desktop::SystemCallError::kNoCall);
       co_return;
     }
 
-    while (device_.suspended) {
-      co_await *device_.resumed;
-    }
-
-    auto index = co_await SlotAwaiter(device_);
+    auto index = co_await claim();
     if (index == kNoSlot) {
       context.fail(desktop::SystemCallError::kNotReady);
       co_return;
     }
 
     auto &slot = device_.slots[index];
-
     slot.request->type = kRequestFlush;
     slot.request->reserved = 0;
     slot.request->sector = 0;
-    *slot.status = 0xff;
 
     desktop::virtio::Queue::Buffer buffers[] = {
         {slot.requestAddress, sizeof(Request), false},
         {slot.statusAddress, 1, true},
     };
 
-    if (!device_.queue.offer(buffers, 2, slot.head)) {
-      releaseSlot(device_, index);
+    auto status = co_await submit(index, buffers, 2, "a flush");
+    if (status != desktop::SystemCallError::kSuccess) {
+      context.fail(status);
+      co_return;
+    }
+
+    context.reply();
+    co_return;
+  }
+
+  // One request naming one range, in the slot's payload, at most discardMost sectors long.
+  desktop::base::rpc::Handled discard(DiscardContext context) override {
+    auto block = context.params().getBlock();
+    auto count = context.params().getCount();
+
+    if (!device_.discardMost || device_.readOnly) {
+      context.fail(desktop::SystemCallError::kNoCall);
+      co_return;
+    }
+
+    if (!count) {
+      context.fail(desktop::SystemCallError::kInvalid);
+      co_return;
+    }
+
+    if ((block >= device_.capacity) || (count > device_.capacity - block)) {
+      context.fail(desktop::SystemCallError::kOutOfBounds);
+      co_return;
+    }
+
+    if (count > device_.discardMost) {
+      count = device_.discardMost;
+    }
+
+    auto index = co_await claim();
+    if (index == kNoSlot) {
       context.fail(desktop::SystemCallError::kNotReady);
       co_return;
+    }
+
+    auto &slot = device_.slots[index];
+    slot.request->type = kRequestDiscard;
+    slot.request->reserved = 0;
+    slot.request->sector = 0;
+
+    auto *segment = reinterpret_cast<DiscardSegment *>(slot.payload);
+    segment->sector = block;
+    segment->sectors = static_cast<uint32_t>(count);
+    segment->flags = 0;
+
+    desktop::virtio::Queue::Buffer buffers[] = {
+        {slot.requestAddress, sizeof(Request), false},
+        {slot.payloadAddress, sizeof(DiscardSegment), false},
+        {slot.statusAddress, 1, true},
+    };
+
+    auto status = co_await submit(index, buffers, 3, "a discard");
+    if (status != desktop::SystemCallError::kSuccess) {
+      context.fail(status);
+      co_return;
+    }
+
+    context.results().setDiscarded(count);
+    context.reply();
+    co_return;
+  }
+
+private:
+  // Waits out a suspend and then for a slot, as a transfer does. kNoSlot once the device stopped.
+  desktop::base::Async<size_t> claim() {
+    while (device_.suspended) {
+      co_await *device_.resumed;
+    }
+
+    co_return co_await SlotAwaiter(device_);
+  }
+
+  // Gives the device a request with no data to copy back, waits for it, and releases its slot.
+  // `buffers` are the slot's, ending with its status byte.
+  desktop::base::Async<desktop::SystemCallError>
+  submit(size_t index, const desktop::virtio::Queue::Buffer *buffers, uint16_t count,
+         const char *what) {
+    auto &slot = device_.slots[index];
+
+    // As in transfer().
+    *slot.status = 0xff;
+
+    if (!device_.queue.offer(buffers, count, slot.head)) {
+      releaseSlot(device_, index);
+      co_return desktop::SystemCallError::kNotReady;
     }
 
     slot.offered = true;
@@ -514,24 +618,20 @@ public:
 
     if (device_.stopped) {
       releaseSlot(device_, index);
-      context.fail(desktop::SystemCallError::kCanceled);
-      co_return;
+      co_return desktop::SystemCallError::kCanceled;
     }
 
     auto status = *slot.status;
     releaseSlot(device_, index);
 
     if (status != kStatusOk) {
-      desktop::base::logError("%s failed a flush with status %u.", device_.name.c_str(), status);
-      context.fail(desktop::SystemCallError::kUnexpected);
-      co_return;
+      desktop::base::logError("%s failed %s with status %u.", device_.name.c_str(), what, status);
+      co_return desktop::SystemCallError::kUnexpected;
     }
 
-    context.reply();
-    co_return;
+    co_return desktop::SystemCallError::kSuccess;
   }
 
-private:
   // One transfer in either direction.
   //
   // Reads and writes differ in one request field and the copy direction, so they share one function
@@ -900,11 +1000,11 @@ public:
         executor_, std::move(pair.first), *servers_.back());
     device->providerServer->start();
 
-    desktop::base::logInfo("Took %s: %llu blocks of %u bytes%s%s, interrupt %u.", name.c_str(),
-                           static_cast<unsigned long long>(device->capacity), kBlockSize,
-                           device->readOnly ? ", read only" : "",
-                           device->flushes ? "" : ", no cache flush",
-                           description.getInterruptNumber());
+    desktop::base::logInfo(
+        "Took %s: %llu blocks of %u bytes%s%s%s, interrupt %u.", name.c_str(),
+        static_cast<unsigned long long>(device->capacity), kBlockSize,
+        device->readOnly ? ", read only" : "", device->flushes ? "" : ", no cache flush",
+        device->discardMost ? ", discards" : "", description.getInterruptNumber());
 
     context.handles.provider = std::move(pair.second);
     devices_.push_back(std::move(device));
