@@ -1,6 +1,7 @@
 /**********************************************************
  *   Desktop Operating System
  *   Copyright (C) Andrew Harper
+ *   SPDX-License-Identifier: MIT
  *
  *   <unistd.h> -- llvm-libc's, plus the _SC_ ids it only defines for Linux
  **********************************************************/

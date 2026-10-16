@@ -1,6 +1,7 @@
 /**********************************************************
  *   Desktop Operating System
  *   Copyright (C) Andrew Harper
+ *   SPDX-License-Identifier: MIT
  *
  *   Finding the framework's pictures
  *   Desktop UI Library

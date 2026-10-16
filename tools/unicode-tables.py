@@ -416,6 +416,7 @@ def fold_header(database: Database) -> str:
         "/**********************************************************",
         " *   Desktop Operating System",
         " *   Copyright (C) Andrew Harper",
+        " *   SPDX-License-Identifier: MIT",
         " *",
         " *   Case folding",
         " **********************************************************/",

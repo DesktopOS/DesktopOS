@@ -1,6 +1,7 @@
 /**********************************************************
  *   Desktop Operating System
  *   Copyright (C) Andrew Harper
+ *   SPDX-License-Identifier: MIT
  *
  *   Laptop lid
  *   Desktop ACPI Service

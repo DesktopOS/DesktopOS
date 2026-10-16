@@ -1,6 +1,7 @@
 /**********************************************************
  *   Desktop Operating System
  *   Copyright (C) Andrew Harper
+ *   SPDX-License-Identifier: MIT
  *
  *   AMD GPU frame buffer heap
  *   Desktop Drivers

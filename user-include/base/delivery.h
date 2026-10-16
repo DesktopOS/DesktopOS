@@ -1,6 +1,7 @@
 /**********************************************************
  *   Desktop Operating System
  *   Copyright (C) Andrew Harper
+ *   SPDX-License-Identifier: MIT
  *
  *   Cross-thread delivery
  *   Desktop Base Library

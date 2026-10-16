@@ -1,6 +1,7 @@
 /**********************************************************
  *   Desktop Operating System
  *   Copyright (C) Andrew Harper
+ *   SPDX-License-Identifier: MIT
  *
  *   <time.h> -- llvm-libc's, plus the clock ids it only defines for Linux
  **********************************************************/

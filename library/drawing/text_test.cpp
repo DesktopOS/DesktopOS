@@ -1,6 +1,7 @@
 /**********************************************************
  *   Desktop Operating System
  *   Copyright (C) Andrew Harper
+ *   SPDX-License-Identifier: MIT
  **********************************************************/
 // drawing::Text on the build machine, over the tree's fonts: lookup by family, shaping, the
 // unshaped single characters a terminal draws and their fallback, and metrics. See README.md#text.

@@ -1,6 +1,7 @@
 /**********************************************************
  *   Desktop Operating System
  *   Copyright (C) Andrew Harper
+ *   SPDX-License-Identifier: MIT
  **********************************************************/
 // Byte-range locks on the build machine: user-include/filesystem/locks.h, the table every file
 // system's FileLocks channels share. The waiting and the channels around it are checked by the

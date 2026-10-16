@@ -1,6 +1,7 @@
 /**********************************************************
  *   Desktop Operating System
  *   Copyright (C) Andrew Harper
+ *   SPDX-License-Identifier: MIT
  **********************************************************/
 // The US keymap on the build machine: letters under Shift and Caps Lock, punctuation, the keypad,
 // and the keys that type nothing. See keymap.cpp.

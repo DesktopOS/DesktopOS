@@ -1,6 +1,7 @@
 /**********************************************************
  *   Desktop Operating System
  *   Copyright (C) Andrew Harper
+ *   SPDX-License-Identifier: MIT
  *
  *   <elf.h> -- llvm-libc's, plus what its version does not cover yet
  **********************************************************/

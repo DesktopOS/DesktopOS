@@ -1,6 +1,7 @@
 /**********************************************************
  *   Desktop Operating System
  *   Copyright (C) Andrew Harper
+ *   SPDX-License-Identifier: MIT
  **********************************************************/
 // ICU's common library on the build machine, over the installed data: that the data opens, and the
 // grapheme, word and line boundaries, bidirectional levels and normalization that text layout and

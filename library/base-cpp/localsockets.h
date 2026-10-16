@@ -1,6 +1,7 @@
 /**********************************************************
  *   Desktop Operating System
  *   Copyright (C) Andrew Harper
+ *   SPDX-License-Identifier: MIT
  *
  *   Local (AF_UNIX) sockets in the descriptor table
  *   Desktop C++ Base Library

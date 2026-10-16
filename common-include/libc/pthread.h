@@ -1,6 +1,7 @@
 /**********************************************************
  *   Desktop Operating System
  *   Copyright (C) Andrew Harper
+ *   SPDX-License-Identifier: MIT
  *
  *   <pthread.h> -- kernel-owned, not generated from llvm-libc
  **********************************************************/

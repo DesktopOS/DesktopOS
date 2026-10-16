@@ -1,6 +1,7 @@
 /**********************************************************
  *   Desktop Operating System
  *   Copyright (C) Andrew Harper
+ *   SPDX-License-Identifier: MIT
  **********************************************************/
 // libc++'s time zones are, upstream, still an experimental interface, which a program declares
 // before including any of libc++; -fexperimental-library says the same for a whole program.

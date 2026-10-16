@@ -1,6 +1,7 @@
 /**********************************************************
  *   Desktop Operating System
  *   Copyright (C) Andrew Harper
+ *   SPDX-License-Identifier: MIT
  **********************************************************/
 // UTF-8 and file name matching on the build machine: user-include/text/utf8.h, the generated
 // user-include/text/casefold.h, and user-include/filesystem/name.h over them. Every folding is

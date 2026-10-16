@@ -1,6 +1,7 @@
 /**********************************************************
  *   Desktop Operating System
  *   Copyright (C) Andrew Harper
+ *   SPDX-License-Identifier: MIT
  **********************************************************/
 // Skia's text stack on the build machine, over the installed fonts and ICU's data: the font manager
 // in fonts.cpp, shaping through SkShaper and HarfBuzz, and SkParagraph's layout, fallback, hit

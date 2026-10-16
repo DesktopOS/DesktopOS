@@ -1,6 +1,7 @@
 /**********************************************************
  *   Desktop Operating System
  *   Copyright (C) Andrew Harper
+ *   SPDX-License-Identifier: MIT
  **********************************************************/
 // HarfBuzz on the build machine, over the installed fonts: that the port shapes, kerns and forms
 // ligatures, and that clusters map glyphs back to the bytes of UTF-8 text. See README.md.

@@ -1,6 +1,7 @@
 /**********************************************************
  *   Desktop Operating System
  *   Copyright (C) Andrew Harper
+ *   SPDX-License-Identifier: MIT
  **********************************************************/
 // wcwidth() and wcswidth() are X/Open extensions, which the C library declares only when asked, as
 // glibc does.
