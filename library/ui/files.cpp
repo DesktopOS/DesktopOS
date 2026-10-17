@@ -2,6 +2,7 @@
 #include <cctype>
 #include <cstdio>
 #include <ctime>
+#include <filesystem/name.h>
 #include <ui/files/browser.h>
 #include <ui/files/dialog.h>
 #include <utility>
@@ -34,11 +35,25 @@ std::string trimmed(std::string_view text) {
   return std::string(text.substr(first, text.find_last_not_of(' ') - first + 1));
 }
 
-// An entry as a table row: its picture, name, size and time.
-TableRow rowOf(const Entry &entry) {
-  return {entry.folder ? Icon::Folder : Icon::File,
-          {entry.name, entry.folder ? std::string() : formatSize(entry.size),
-           formatTime(entry.modified)}};
+// A path's components, without the slashes.
+std::vector<std::string_view> components(std::string_view path) {
+  std::vector<std::string_view> result;
+  for (size_t at = 0; at < path.size();) {
+    auto end = path.find('/', at);
+    end = end == std::string_view::npos ? path.size() : end;
+    if (end > at) {
+      result.push_back(path.substr(at, end - at));
+    }
+    at = end + 1;
+  }
+  return result;
+}
+
+// Whether a path is within a folder by the plain spelling of both, as the paths a browser keeps
+// for its outline are spelled the same way.
+bool beneath(std::string_view path, std::string_view folder) {
+  return path.size() > folder.size() && path.starts_with(folder) &&
+         (folder == "/" || path[folder.size()] == '/');
 }
 } // namespace
 
@@ -145,6 +160,68 @@ std::string formatTime(uint64_t seconds) {
   return text;
 }
 
+bool within(std::string_view path, std::string_view folder) {
+  auto inner = normalize(path), outer = normalize(folder);
+  auto parts = components(inner), leading = components(outer);
+  if (leading.size() > parts.size()) {
+    return false;
+  }
+  for (size_t i = 0; i < leading.size(); ++i) {
+    if (!filesystem::sameName(parts[i], leading[i])) {
+      return false;
+    }
+  }
+  return true;
+}
+
+std::string pasteName(std::string_view name, bool folder, unsigned attempt) {
+  if (attempt == 0) {
+    return std::string(name);
+  }
+  auto dot = folder ? std::string_view::npos : name.rfind('.');
+  if (dot == 0) {
+    dot = std::string_view::npos;
+  }
+  auto stem = name.substr(0, dot);
+  auto extension = dot == std::string_view::npos ? std::string_view() : name.substr(dot);
+  auto copy = attempt == 1 ? std::string(" copy") : " copy " + std::to_string(attempt);
+  return std::string(stem) + copy + std::string(extension);
+}
+
+std::vector<window::ClipboardItem> clipboardItems(const FileList &files) {
+  std::string data = files.cut ? "cut" : "copy";
+  std::string text;
+  for (const auto &path : files.paths) {
+    data += '\0';
+    data += path;
+    text += text.empty() ? path : "\n" + path;
+  }
+  return {{std::string(kClipboardFiles), std::move(data)},
+          {std::string(window::kClipboardText), std::move(text)}};
+}
+
+std::optional<FileList> parseClipboard(std::string_view data) {
+  FileList result;
+  auto end = data.find('\0');
+  auto kind = data.substr(0, end);
+  if (kind != "cut" && kind != "copy") {
+    return {};
+  }
+  result.cut = kind == "cut";
+  while (end != std::string_view::npos) {
+    auto at = end + 1;
+    end = data.find('\0', at);
+    auto path = data.substr(at, end == std::string_view::npos ? end : end - at);
+    if (path.starts_with('/')) {
+      result.paths.push_back(normalize(path));
+    }
+  }
+  if (result.paths.empty()) {
+    return {};
+  }
+  return result;
+}
+
 bool Filter::matches(std::string_view file) const {
   if (extensions.empty()) {
     return true;
@@ -211,10 +288,103 @@ void Browser::up() {
   }
 }
 void Browser::refresh() {
+  refresh(folder_);
+  for (const auto &[path, opened] : opened_) {
+    requestOpened(path);
+  }
+}
+void Browser::refresh(std::string_view folder) {
+  if (folder.empty()) {
+    return;
+  }
+  if (folder != folder_) {
+    if (opened_.contains(folder)) {
+      requestOpened(std::string(folder));
+    }
+    return;
+  }
   // A navigation under way is newer than the folder shown, so it is left to finish.
-  if (!folder_.empty() && !pending_) {
+  if (!pending_) {
     const auto *selected = selection();
-    request(folder_, selected ? selected->name : std::string(), false);
+    request(folder_, selected && selected->depth == 0 ? selected->name : std::string(), false);
+    pendingRefresh_ = true;
+  }
+}
+
+void Browser::disclose(std::string_view path, bool open) {
+  if (!open) {
+    close(path);
+    rebuild();
+    if (options_.outlined) {
+      options_.outlined();
+    }
+    return;
+  }
+  auto shown = std::find_if(shown_.begin(), shown_.end(),
+                            [&](const Item &item) { return item.path == path; });
+  if (!options_.outline || shown == shown_.end() || !shown->folder || shown->open) {
+    return;
+  }
+  auto key = std::string(path);
+  opened_[key];
+  requestOpened(key);
+  rebuild();
+  if (options_.outlined) {
+    options_.outlined();
+  }
+}
+
+std::vector<std::string> Browser::opened() const {
+  std::vector<std::string> result;
+  for (const auto &[path, opened] : opened_) {
+    result.push_back(path);
+  }
+  return result;
+}
+
+void Browser::requestOpened(const std::string &path) {
+  auto found = opened_.find(path);
+  if (found == opened_.end()) {
+    return;
+  }
+  found->second.request = ++requests_;
+  if (options_.load) {
+    options_.load(path, found->second.request);
+  }
+}
+
+// A listing for a folder opened in the outline: its contents, or, when it can no longer be
+// listed, closing it.
+void Browser::listedOpened(const std::string &path, Listing listing) {
+  auto keep = selection() ? selection()->path : std::string();
+  if (listing.status == Listing::Status::Listed) {
+    opened_[path].entries = std::move(listing.entries);
+  } else {
+    close(path);
+    if (options_.outlined) {
+      options_.outlined();
+    }
+  }
+  rebuild();
+  auto now = selection() ? selection()->path : std::string();
+  if (now != keep && options_.selected) {
+    options_.selected();
+  }
+}
+
+// Hides a folder's contents, and those of every folder within it. A selection among them moves to
+// the folder.
+void Browser::close(std::string_view path) {
+  if (const auto *selected = selection(); selected && beneath(selected->path, path)) {
+    auto folder = std::string(path);
+    selectPath(folder);
+    if (options_.selected) {
+      options_.selected();
+    }
+  }
+  for (auto next = opened_.begin(); next != opened_.end();) {
+    next =
+        next->first == path || beneath(next->first, path) ? opened_.erase(next) : std::next(next);
   }
 }
 
@@ -224,6 +394,7 @@ void Browser::request(std::string path, std::string select, bool visit) {
   pendingSelect_ = std::move(select);
   pendingFallback_.clear();
   pendingGone_ = false;
+  pendingRefresh_ = false;
   pendingVisit_ = visit;
   if (options_.load) {
     options_.load(pendingPath_, pending_);
@@ -231,6 +402,13 @@ void Browser::request(std::string path, std::string select, bool visit) {
 }
 
 void Browser::listed(uint64_t request, Listing listing) {
+  for (const auto &[path, opened] : opened_) {
+    if (opened.request == request && request != 0) {
+      auto folder = path;
+      listedOpened(folder, std::move(listing));
+      return;
+    }
+  }
   if (request != pending_ || pending_ == 0) {
     return;
   }
@@ -259,14 +437,23 @@ void Browser::listed(uint64_t request, Listing listing) {
                                                                            : " could not be read.");
     return;
   }
-  message_.clear();
   bool same = folder_ == pendingPath_;
+  if (!same || !pendingRefresh_) {
+    message_.clear();
+  }
   folder_ = pendingPath_;
   if (pendingVisit_) {
     history_.visit(folder_);
   }
   if (!same && options_.shown) {
     options_.shown(folder_);
+  }
+  // Another folder shows none of the last one's opened.
+  if (!same && !opened_.empty()) {
+    opened_.clear();
+    if (options_.outlined) {
+      options_.outlined();
+    }
   }
   address_.set(folder_);
   entries_ = std::move(listing.entries);
@@ -296,28 +483,52 @@ void Browser::sortBy(TableSort by) {
   rebuild();
 }
 
-// The entries to show, sorted, keeping the same entry selected.
+// The entries to show, sorted, with each opened folder's contents beneath it, keeping the same
+// entry selected.
 void Browser::rebuild() {
   const auto *selected = selection();
-  auto keep = selected ? selected->name : std::string();
+  auto keep = selected ? selected->path : std::string();
   shown_.clear();
-  for (const auto &entry : entries_) {
+  add(entries_, folder_, 0);
+  selectPath(keep);
+}
+void Browser::add(const std::vector<Entry> &entries, const std::string &folder, unsigned depth) {
+  std::vector<Entry> kept;
+  for (const auto &entry : entries) {
     if ((showHidden_ || !entry.hidden()) && (entry.folder || filter_.matches(entry.name))) {
-      shown_.push_back(entry);
+      kept.push_back(entry);
     }
   }
-  sort(shown_, sort_.get());
-  select(keep);
+  sort(kept, sort_.get());
+  for (auto &entry : kept) {
+    auto path = join(folder, entry.name);
+    auto opened = entry.folder ? opened_.find(path) : opened_.end();
+    bool open = opened != opened_.end();
+    shown_.push_back({std::move(entry), path, depth, open});
+    if (open && opened->second.entries) {
+      add(*opened->second.entries, path, depth + 1);
+    }
+  }
 }
 
-const Entry *Browser::selection() const {
+const Item *Browser::selection() const {
   auto index = selected_.get();
   return index && *index < shown_.size() ? &shown_[*index] : nullptr;
 }
 void Browser::select(std::string_view name) {
   std::optional<size_t> found;
   for (size_t i = 0; i < shown_.size() && !name.empty(); ++i) {
-    if (shown_[i].name == name) {
+    if (shown_[i].depth == 0 && shown_[i].name == name) {
+      found = i;
+      break;
+    }
+  }
+  selected_.set(found);
+}
+void Browser::selectPath(std::string_view path) {
+  std::optional<size_t> found;
+  for (size_t i = 0; i < shown_.size() && !path.empty(); ++i) {
+    if (shown_[i].path == path) {
       found = i;
       break;
     }
@@ -334,6 +545,9 @@ const Entry *Browser::find(std::string_view name) const {
 }
 
 std::string Browser::status() const {
+  if (!activity_.empty()) {
+    return activity_;
+  }
   if (!message_.empty()) {
     return message_;
   }
@@ -343,8 +557,13 @@ std::string Browser::status() const {
   auto count = shown_.size();
   auto result = std::to_string(count) + (count == 1 ? " item" : " items");
   if (!showHidden_) {
-    auto hidden = std::count_if(entries_.begin(), entries_.end(),
-                                [](const Entry &entry) { return entry.hidden(); });
+    auto isHidden = [](const Entry &entry) { return entry.hidden(); };
+    auto hidden = std::count_if(entries_.begin(), entries_.end(), isHidden);
+    for (const auto &[path, opened] : opened_) {
+      if (opened.entries) {
+        hidden += std::count_if(opened.entries->begin(), opened.entries->end(), isHidden);
+      }
+    }
     if (hidden) {
       result += ", " + std::to_string(hidden) + " hidden";
     }
@@ -357,13 +576,13 @@ void Browser::open() {
     openEntry(*selected);
   }
 }
-void Browser::openEntry(const Entry &entry) {
-  if (entry.folder) {
-    request(join(folder_, entry.name), {}, true);
+void Browser::openEntry(const Item &item) {
+  if (item.folder) {
+    request(item.path, {}, true);
     return;
   }
   auto opened = options_.opened;
-  auto copy = entry;
+  auto copy = item;
   if (opened) {
     opened(copy);
   }
@@ -394,11 +613,37 @@ Element Browser::table(std::string key, const Lifetime &owner) {
                    {std::string(kModified), "Modified", fixed(124)}};
   table.count = shown_.size();
   table.row = [this](size_t index) {
-    return index < shown_.size() ? rowOf(shown_[index]) : TableRow{};
+    if (index >= shown_.size()) {
+      return TableRow{};
+    }
+    const auto &item = shown_[index];
+    auto disclosure = !options_.outline || !item.folder ? Disclosure::None
+                      : item.open                       ? Disclosure::Open
+                                                        : Disclosure::Closed;
+    return TableRow{
+        item.folder ? Icon::Folder : Icon::File,
+        {item.name, item.folder ? std::string() : formatSize(item.size), formatTime(item.modified)},
+        item.depth,
+        disclosure,
+        dimmed_.contains(item.path)};
   };
   table.selected = selected_.bind();
   table.sort = sort_.bind();
+  table.widths = widths_.bind();
   table.contents = folder_;
+  table.outline = options_.outline;
+  table.disclose = [this](size_t index, bool open) {
+    if (index < shown_.size()) {
+      auto path = shown_[index].path;
+      disclose(path, open);
+    }
+  };
+  table.menu = options_.menu;
+  table.resized = {owner.token(), [this] {
+                     if (options_.resized) {
+                       options_.resized();
+                     }
+                   }};
   table.selectionChanged = {owner.token(), [this] {
                               if (options_.selected) {
                                 options_.selected();

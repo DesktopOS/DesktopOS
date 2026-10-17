@@ -2,11 +2,14 @@
 #include <cstdint>
 #include <desktop/export.h>
 #include <functional>
+#include <map>
 #include <optional>
+#include <set>
 #include <string>
 #include <string_view>
 #include <ui/controls.h>
 #include <vector>
+#include <window/clipboard.h>
 
 // Browsing folders: what the Files application and the open and save dialogs share. A Browser
 // holds a folder's listing, the way it is sorted and filtered, the selection and the history of
@@ -25,6 +28,14 @@ struct Entry {
   // Hidden by the Unix convention: its name begins with a dot. No volume here records a hidden
   // attribute.
   bool hidden() const { return name.starts_with('.'); }
+};
+
+// An entry as a browser's table shows it: its path, how many folders down from the folder shown it
+// is, and, for a folder, whether its contents are shown beneath it.
+struct Item : Entry {
+  std::string path;
+  unsigned depth = 0;
+  bool open = false;
 };
 
 // What listing a folder found: its entries, or why it could not be listed. `file` says the path
@@ -62,6 +73,29 @@ Export std::string formatSize(uint64_t bytes);
 // A time as local date and minute, "2026-10-14 09:30", or empty for zero.
 Export std::string formatTime(uint64_t seconds);
 
+// Whether `path` is `folder` or within it, comparing names as volumes do, ignoring case.
+Export bool within(std::string_view path, std::string_view folder);
+
+// The name a file pasted where `name` is taken tries on its `attempt`th try: the name itself, then
+// "report copy.txt", "report copy 2.txt" and so on, keeping a file's extension last. A folder's
+// name, and a name whose only dot begins it, has no extension.
+Export std::string pasteName(std::string_view name, bool folder, unsigned attempt);
+
+// Files cut or copied, by path, as the clipboard holds them for a paste.
+struct FileList {
+  bool cut = false;
+  std::vector<std::string> paths;
+};
+
+// The clipboard format of files cut or copied: "cut" or "copy", then each path, separated by NULs.
+inline constexpr std::string_view kClipboardFiles = "application/x-desktop-files";
+
+// What cutting or copying files puts on the clipboard: the files in kClipboardFiles, and their
+// paths as plain text, a line each, for pasting into text.
+Export std::vector<window::ClipboardItem> clipboardItems(const FileList &files);
+// The files kClipboardFiles data names, or nothing when it names none.
+Export std::optional<FileList> parseClipboard(std::string_view data);
+
 // A kind of file a dialog offers, by its name's extension: "Pictures" for png, jpg, jpeg and bmp.
 // No extensions means every file.
 struct Filter {
@@ -95,7 +129,8 @@ private:
 // A folder's contents shown in a table under a toolbar of Back, Forward and Up and an address bar.
 // Navigation asks the owner to list a folder through `load`, and the owner gives the listing back
 // to listed(); until then the browser shows the folder it had. Activating a folder opens it, and
-// activating a file goes to `opened`. Everything belongs to one UI thread.
+// activating a file goes to `opened`. As an outline, a folder's contents can be shown beneath it
+// in the table, listed the same way. Everything belongs to one UI thread.
 class Export Browser {
 public:
   struct Options {
@@ -104,13 +139,27 @@ public:
     std::function<void(std::string path, uint64_t request)> load;
 
     // A file was opened: double-clicked, or Enter pressed on it.
-    std::function<void(const Entry &)> opened;
+    std::function<void(const Item &)> opened;
 
     // The selection changed, by input or by a listing arriving.
     std::function<void()> selected;
 
     // Another folder is shown, as an owner following the folder's contents needs to know.
     std::function<void(const std::string &folder)> shown;
+
+    // Folders show a triangle that shows their contents beneath them, as an outline.
+    bool outline = false;
+
+    // The folders whose contents are shown beneath them changed (opened()), as an owner following
+    // their contents needs to know.
+    std::function<void()> outlined;
+
+    // The items of the table's context menu, which a secondary press opens after selecting the row
+    // under it, or none (Table::menu).
+    std::function<std::vector<Element>()> menu;
+
+    // Dragging a divider changed the columns' widths (columnWidths()).
+    std::function<void()> resized;
   };
 
   explicit Browser(Options options);
@@ -126,9 +175,19 @@ public:
   void forward();
   // Shows the folder holding this one, with this one selected.
   void up();
-  // Lists the folder shown again, keeping the selection and the scroll, unless another folder is
-  // being listed. The folder shown having been removed shows the nearest folder above it instead.
+  // Lists the folder shown again, and each folder whose contents are shown beneath it, keeping the
+  // selection and the scroll, unless another folder is being listed. The folder shown having been
+  // removed shows the nearest folder above it instead.
   void refresh();
+  // Lists one of those folders again: the folder shown, as refresh() does, or one opened beneath
+  // it, which closes if it can no longer be listed.
+  void refresh(std::string_view folder);
+
+  // Shows a folder's contents beneath it in the outline, listing it, or hides them along with
+  // those of every folder within it. `path` names a folder the table shows.
+  void disclose(std::string_view path, bool open);
+  // The folders whose contents are shown beneath them, by path.
+  std::vector<std::string> opened() const;
 
   // A listing load() was asked for. One for a request since superseded is ignored.
   void listed(uint64_t request, Listing listing);
@@ -138,12 +197,15 @@ public:
   bool showsHidden() const { return showHidden_; }
   void filter(Filter filter);
 
-  // The folder shown, and its entries as the table shows them: filtered and sorted.
+  // The folder shown, and its entries as the table shows them: filtered and sorted, with the
+  // contents of each folder opened in the outline beneath it.
   const std::string &folder() const { return folder_; }
-  const std::vector<Entry> &shown() const { return shown_; }
-  const Entry *selection() const;
-  // Selects the shown entry with this name, or nothing.
+  const std::vector<Item> &shown() const { return shown_; }
+  const Item *selection() const;
+  // Selects the shown entry in the folder with this name, or nothing.
   void select(std::string_view name);
+  // Selects the shown item with this path, or nothing.
+  void selectPath(std::string_view path);
   // The entry with this name in the folder, shown or not.
   const Entry *find(std::string_view name) const;
   bool loading() const { return pending_ != 0; }
@@ -154,9 +216,20 @@ public:
   // What the status line says: how many items there are, how many are hidden, or why a folder
   // could not be shown.
   std::string status() const;
-  // Says something in the status line until the next folder is listed, as an application does
-  // about a file it cannot open.
+  // Says something in the status line until another folder is shown, as an application does about
+  // a file it cannot open.
   void report(std::string message) { message_ = std::move(message); }
+  // Says what is under way in the status line, in place of anything else, until it is cleared
+  // with an empty message, as a paste does while it copies.
+  void busy(std::string activity) { activity_ = std::move(activity); }
+
+  // Paths whose rows are dimmed, as files cut and not yet pasted are.
+  void dim(std::set<std::string> paths) { dimmed_ = std::move(paths); }
+
+  // The widths the columns have been dragged to, by column key (kName, kSize, kModified), as an
+  // owner keeps them between runs and gives them back.
+  const TableWidths &columnWidths() const { return widths_.get(); }
+  void columnWidths(TableWidths widths) { widths_.set(std::move(widths)); }
 
   // The toolbar and address bar over the table, filling what it is given, as a column keyed `key`.
   // `owner` guards the actions it declares.
@@ -173,20 +246,34 @@ public:
 
 private:
   void request(std::string path, std::string select, bool visit);
+  void requestOpened(const std::string &path);
+  void listedOpened(const std::string &path, Listing listing);
+  void close(std::string_view path);
   void rebuild();
-  void openEntry(const Entry &entry);
+  void add(const std::vector<Entry> &entries, const std::string &folder, unsigned depth);
+  void openEntry(const Item &item);
 
   Options options_;
   History history_;
   std::string folder_;
   std::vector<Entry> entries_; // as listed
-  std::vector<Entry> shown_;   // filtered and sorted
+  std::vector<Item> shown_;    // filtered and sorted
   State<std::optional<size_t>> selected_{std::nullopt};
   State<TableSort> sort_{TableSort{std::string(kName), false}};
+  State<TableWidths> widths_{TableWidths{}};
   State<std::string> address_{std::string()};
   bool showHidden_ = true;
   Filter filter_;
-  std::string message_;
+  std::string message_, activity_;
+  std::set<std::string> dimmed_;
+
+  // The folders opened in the outline, by path: the listing each waits for, and its contents once
+  // listed.
+  struct Opened {
+    uint64_t request = 0;
+    std::optional<std::vector<Entry>> entries;
+  };
+  std::map<std::string, Opened, std::less<>> opened_;
 
   // The request a listing must answer to be shown, and what to do when it arrives: the folder it
   // is of, the name to select, and whether the folder joins the history.
@@ -195,5 +282,7 @@ private:
   bool pendingVisit_ = false;
   // The request is for a folder above one found removed, which goes on up if it is gone too.
   bool pendingGone_ = false;
+  // The request lists the folder shown again rather than going to one.
+  bool pendingRefresh_ = false;
 };
 } // namespace desktop::ui::files

@@ -169,8 +169,8 @@ picture. A press on a triangle asks `Table::disclose` to show or hide the rows b
 without changing the selection, and so does Right on a selected row whose triangle points right, or
 Left on one whose triangle points down. Right on a row whose rows are shown selects the first of
 them, and Left on a row beneath another selects that one. The table only asks; the application
-changes the rows it declares. A `dimmed` row has its picture drawn gray, as a file cut and not yet
-pasted has.
+changes the rows it declares. A `dimmed` row has its picture drawn half transparent, as a file cut
+and not yet pasted has.
 
 A secondary press on the rows selects the row under it, or nothing below the last row, and opens
 the [context menu](#context-menus) whose items `Table::menu` returns, so its items can act on the

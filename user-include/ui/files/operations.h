@@ -1,0 +1,72 @@
+#pragma once
+#include <atomic>
+#include <base/executor.h>
+#include <condition_variable>
+#include <deque>
+#include <functional>
+#include <memory>
+#include <mutex>
+#include <string>
+#include <thread>
+#include <ui/files/browser.h>
+#include <vector>
+
+// Copying, moving and deleting files for a file manager, on a thread of its own so a long copy
+// does not hold up the window. See library/ui/files.md, Cut, copy, paste and delete.
+namespace desktop::ui::files {
+
+// Copies, moves and deletes files one request after another on a thread it starts with the first,
+// and gives each request's result to its callback on the executor's thread. Owned by the
+// executor's thread; stop or destroy it before the executor drains.
+class Export Operations {
+public:
+  // What a request did: the paths it made, in the order of those it was given, and when it stopped
+  // short, why, as the status line says it.
+  struct Result {
+    std::vector<std::string> made;
+    std::string failure;
+    bool ok() const { return failure.empty(); }
+  };
+  using Done = std::function<void(Result)>;
+
+  explicit Operations(base::Executor &executor);
+  ~Operations();
+  Operations(const Operations &) = delete;
+  Operations &operator=(const Operations &) = delete;
+
+  // Pastes files into a folder: copies them, or moves them for a cut. A file that would take the
+  // name of one already there is given a name with "copy" in it (pasteName), so nothing is
+  // replaced. A file cut from the folder it is pasted into stays as it is, and a folder is not
+  // pasted into itself or a folder within it. A move between volumes copies and then deletes.
+  void paste(FileList files, std::string folder, Done done);
+
+  // Deletes files and folders, with everything in them.
+  void remove(std::vector<std::string> paths, Done done);
+
+  // Whether a request is under way or waiting.
+  bool busy() const { return pending_ != 0; }
+
+  // Ends the request under way between one file and the next, drops those waiting, and waits for
+  // the thread. No callback runs after it.
+  void stop();
+
+private:
+  struct Request {
+    std::function<Result(const std::atomic<bool> &stopping)> work;
+    Done done;
+  };
+  void queue(Request request);
+  void run();
+
+  base::Executor &executor_;
+  std::shared_ptr<bool> alive_ = std::make_shared<bool>(true);
+  unsigned pending_ = 0;
+
+  // Shared with the thread.
+  std::mutex lock_;
+  std::condition_variable waiting_;
+  std::deque<Request> requests_;
+  std::atomic<bool> stopping_{false};
+  std::thread thread_;
+};
+} // namespace desktop::ui::files

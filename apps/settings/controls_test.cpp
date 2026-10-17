@@ -2411,6 +2411,95 @@ void browsing() {
             followed.status() == "0 items" && shownFolders.back() == "/a",
         "a removed folder gives way to the nearest folder above it");
 
+  // An outline: a folder opened shows its contents beneath it, listed through the owner, and stays
+  // open through a refresh; closing it moves a selection within it to the folder.
+  std::vector<std::string> outlined;
+  files::Browser outline(
+      {.load = [&](std::string path, uint64_t request) { asked.emplace_back(path, request); },
+       .opened = {},
+       .selected = {},
+       .shown = {},
+       .outline = true,
+       .outlined = [&] { outlined = outline.opened(); }});
+  auto list = [&](files::Listing::Status status, std::vector<files::Entry> listed = {}) {
+    auto [path, request] = asked.back();
+    outline.listed(request, {status, std::move(listed)});
+    return path;
+  };
+  outline.go("/Home");
+  list(files::Listing::Status::Listed, entries);
+  outline.disclose("/Home/Alpha", true);
+  check(asked.back().first == "/Home/Alpha" && outline.shown()[0].open &&
+            outlined == std::vector<std::string>{"/Home/Alpha"},
+        "opening a folder in the outline lists it");
+  list(files::Listing::Status::Listed, {{"inner", true, 0, 1}, {"b.txt", false, 1, 1}});
+  check(outline.shown().size() == 8 && outline.shown()[1].name == "inner" &&
+            outline.shown()[1].depth == 1 && outline.shown()[1].path == "/Home/Alpha/inner" &&
+            outline.shown()[2].name == "b.txt" && outline.shown()[3].name == "zed",
+        "an opened folder's contents follow it, sorted, a level down");
+  ui::Tree outlineTree;
+  ui::Lifetime outlineOwner;
+  outlineTree.update(outline.view("browser", outlineOwner));
+  outlineTree.layout(400, 300, 0);
+  outlineTree.focusOn(outlineTree.find("files")->id);
+  outline.selectPath("/Home/Alpha/b.txt");
+  outlineTree.update(outline.view("browser", outlineOwner));
+  outlineTree.key(ui::Key::Left);
+  auto selectedPath = [&] { return outline.selection() ? outline.selection()->path : "none"; };
+  check(selectedPath() == "/Home/Alpha", "Left moves out to the folder");
+  outline.selectPath("/Home/Alpha/b.txt");
+  outline.refresh();
+  check(asked[asked.size() - 2].first == "/Home" && asked.back().first == "/Home/Alpha",
+        "a refresh lists the folder shown and each folder opened in it");
+  auto home = asked[asked.size() - 2], alpha = asked.back();
+  outline.listed(home.second, {files::Listing::Status::Listed, entries});
+  check(outline.shown().size() == 8 && selectedPath() == "/Home/Alpha/b.txt",
+        "a refresh keeps folders open and the selection within them");
+  outline.listed(alpha.second, {files::Listing::Status::Listed, {{"b.txt", false, 1, 1}}});
+  check(outline.shown().size() == 7 && selectedPath() == "/Home/Alpha/b.txt",
+        "a folder listed again shows its new contents");
+  outline.disclose("/Home/Alpha", false);
+  check(outline.shown().size() == 6 && selectedPath() == "/Home/Alpha" && outlined.empty(),
+        "closing a folder moves a selection within it to the folder");
+  outline.disclose("/Home/Alpha", true);
+  list(files::Listing::Status::Listed, {{"inner", true, 0, 1}});
+  outline.disclose("/Home/Alpha/inner", true);
+  check(outline.opened().size() == 2, "a folder within an opened one opens too");
+  outline.refresh("/Home/Alpha/inner");
+  list(files::Listing::Status::NotFound);
+  check(outline.opened() == std::vector<std::string>{"/Home/Alpha"} && outlined.size() == 1,
+        "an opened folder that cannot be listed again closes");
+  outline.select("zed");
+  outline.open();
+  list(files::Listing::Status::Listed, {});
+  check(outline.folder() == "/Home/zed" && outline.opened().empty() && outlined.empty(),
+        "showing another folder closes those opened in the last");
+  check(!browser.shown().empty() && browser.shown()[0].depth == 0,
+        "a browser that is not an outline has no depth");
+
+  // Pasting: names that are taken, paths within folders, and what the clipboard holds.
+  check(files::pasteName("a.txt", false, 0) == "a.txt" &&
+            files::pasteName("a.txt", false, 1) == "a copy.txt" &&
+            files::pasteName("a.tar.gz", false, 2) == "a.tar copy 2.gz" &&
+            files::pasteName(".profile", false, 1) == ".profile copy" &&
+            files::pasteName("v1.2", true, 1) == "v1.2 copy",
+        "a pasted name that is taken tries copy names, keeping the extension");
+  check(files::within("/Home/A/b", "/home/a") && files::within("/Home", "/Home") &&
+            files::within("/x", "/") && !files::within("/Home/Ab", "/Home/A") &&
+            !files::within("/Home", "/Home/A"),
+        "within compares components ignoring case");
+  auto items = files::clipboardItems({true, {"/Home/a b", "/Home/c"}});
+  check(items.size() == 2 && items[0].format == files::kClipboardFiles &&
+            items[0].data == std::string("cut\0/Home/a b\0/Home/c", 21) &&
+            items[1].format == "text/plain" && items[1].data == "/Home/a b\n/Home/c",
+        "cut files go on the clipboard as files and as their paths' text");
+  auto parsed = files::parseClipboard(items[0].data);
+  check(parsed && parsed->cut && parsed->paths == std::vector<std::string>{"/Home/a b", "/Home/c"},
+        "the clipboard's files read back");
+  check(!files::parseClipboard("") && !files::parseClipboard("copy") &&
+            !files::parseClipboard(std::string("move\0/a", 7)),
+        "clipboard data naming no files reads as none");
+
   // The dialogs.
   std::vector<std::string> chosen;
   int canceled = 0;

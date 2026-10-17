@@ -721,8 +721,14 @@ private:
         }
         if (c == 0 && row.icon != Icon::None) {
           if (const auto *picture = p.pictures.of(row.icon)) {
+            // A dimmed row's picture is drawn half transparent, a ghost of itself.
+            SkAutoCanvasRestore ghost(&p.canvas, true);
+            if (row.dimmed) {
+              auto area = SkRect::MakeXYWH(x, cell.y + 1, kPicture, kPicture);
+              p.canvas.saveLayerAlpha(&area, 0x60);
+            }
             p.picture(*picture, {x, cell.y + 1, kPicture, kPicture},
-                      shown.available && !row.dimmed ? colors.text : colors.grayText);
+                      shown.available ? colors.text : colors.grayText);
           }
           x += kPicture + kInset;
         }

@@ -364,8 +364,8 @@ enum class Disclosure : uint8_t { None, Closed, Open };
 
 // A table's row: the picture drawn before its first cell, and its cells' text, one per column. In
 // an outline (Table::outline), `depth` is how many rows it is beneath, which indents its first
-// cell, and `disclosure` its triangle. A dimmed row's picture is drawn gray, as a file cut and not
-// yet pasted is.
+// cell, and `disclosure` its triangle. A dimmed row's picture is drawn half transparent, as a file
+// cut and not yet pasted is.
 struct TableRow {
   Icon icon = Icon::None;
   std::vector<std::string> cells;

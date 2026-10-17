@@ -1,0 +1,205 @@
+#include <filesystem>
+#include <system_error>
+#include <ui/files/operations.h>
+#include <utility>
+
+// Copying, moving and deleting files on a thread of their own. See library/ui/files.md, Cut, copy,
+// paste and delete.
+namespace desktop::ui::files {
+namespace {
+namespace fs = std::filesystem;
+
+std::string failed(std::string_view doing, std::string_view path, const std::error_code &error) {
+  auto name = leaf(path);
+  return "Could not " + std::string(doing) + " " + (name.empty() ? std::string(path) : name) +
+         ": " + error.message() + ".";
+}
+
+// Copies a file, a link or a folder with everything in it, keeping modified times. Stops between
+// one file and the next once `stopping` is set, which counts as having failed.
+bool copyTree(const fs::path &from, const fs::path &to, const std::atomic<bool> &stopping,
+              std::error_code &error) {
+  if (stopping) {
+    error = std::make_error_code(std::errc::operation_canceled);
+    return false;
+  }
+  auto status = fs::symlink_status(from, error);
+  if (error) {
+    return false;
+  }
+  if (fs::is_symlink(status)) {
+    fs::copy_symlink(from, to, error);
+    return !error;
+  }
+  if (fs::is_directory(status)) {
+    if (!fs::create_directory(to, error) && !error) {
+      error = std::make_error_code(std::errc::file_exists);
+    }
+    if (error) {
+      return false;
+    }
+    for (fs::directory_iterator next(from, error), end; !error && next != end;
+         next.increment(error)) {
+      if (!copyTree(next->path(), to / next->path().filename(), stopping, error)) {
+        return false;
+      }
+    }
+    if (error) {
+      return false;
+    }
+  } else if (!fs::copy_file(from, to, fs::copy_options::none, error)) {
+    return false;
+  }
+  // The time is kept where the volume can keep it, and a volume that cannot is no failure.
+  std::error_code ignored;
+  if (auto time = fs::last_write_time(from, ignored); !ignored) {
+    fs::last_write_time(to, time, ignored);
+  }
+  return true;
+}
+
+// A name in `folder` nothing has: `name` itself, or the first of its copy names that is free.
+std::string freeName(const std::string &folder, const std::string &name, bool isFolder) {
+  for (unsigned attempt = 0;; ++attempt) {
+    auto path = join(folder, pasteName(name, isFolder, attempt));
+    std::error_code error;
+    if (!fs::exists(fs::symlink_status(path, error))) {
+      return path;
+    }
+  }
+}
+
+Operations::Result pasteFiles(const FileList &files, const std::string &folder,
+                              const std::atomic<bool> &stopping) {
+  Operations::Result result;
+  for (const auto &source : files.paths) {
+    if (stopping) {
+      break;
+    }
+    if (files.cut && within(parent(source), folder) && within(folder, parent(source))) {
+      continue;
+    }
+    if (within(folder, source)) {
+      result.failure = leaf(source) + " cannot be pasted into itself.";
+      break;
+    }
+    std::error_code error;
+    auto status = fs::symlink_status(source, error);
+    if (error) {
+      result.failure = failed(files.cut ? "move" : "copy", source, error);
+      break;
+    }
+    auto target = freeName(folder, leaf(source), fs::is_directory(status));
+    if (files.cut) {
+      fs::rename(source, target, error);
+      // Between volumes a move is a copy and a delete.
+      if (error == std::errc::cross_device_link) {
+        error.clear();
+        if (copyTree(source, target, stopping, error)) {
+          fs::remove_all(source, error);
+        }
+      }
+    } else {
+      copyTree(source, target, stopping, error);
+    }
+    if (error) {
+      result.failure = failed(files.cut ? "move" : "copy", source, error);
+      break;
+    }
+    result.made.push_back(std::move(target));
+  }
+  return result;
+}
+
+Operations::Result removeFiles(const std::vector<std::string> &paths,
+                               const std::atomic<bool> &stopping) {
+  Operations::Result result;
+  for (const auto &path : paths) {
+    if (stopping) {
+      break;
+    }
+    std::error_code error;
+    fs::remove_all(path, error);
+    if (error) {
+      result.failure = failed("delete", path, error);
+      break;
+    }
+  }
+  return result;
+}
+} // namespace
+
+Operations::Operations(base::Executor &executor) : executor_(executor) {}
+
+Operations::~Operations() { stop(); }
+
+void Operations::paste(FileList files, std::string folder, Done done) {
+  queue({[files = std::move(files), folder = std::move(folder)](const std::atomic<bool> &stopping) {
+           return pasteFiles(files, folder, stopping);
+         },
+         std::move(done)});
+}
+
+void Operations::remove(std::vector<std::string> paths, Done done) {
+  queue({[paths = std::move(paths)](const std::atomic<bool> &stopping) {
+           return removeFiles(paths, stopping);
+         },
+         std::move(done)});
+}
+
+void Operations::queue(Request request) {
+  if (stopping_) {
+    return;
+  }
+  ++pending_;
+  {
+    std::lock_guard held(lock_);
+    requests_.push_back(std::move(request));
+  }
+  waiting_.notify_one();
+  if (!thread_.joinable()) {
+    thread_ = std::thread([this] { run(); });
+  }
+}
+
+void Operations::run() {
+  for (;;) {
+    Request request;
+    {
+      std::unique_lock held(lock_);
+      waiting_.wait(held, [this] { return stopping_ || !requests_.empty(); });
+      if (stopping_) {
+        return;
+      }
+      request = std::move(requests_.front());
+      requests_.pop_front();
+    }
+    auto result = request.work(stopping_);
+    // The result goes back to the executor's thread, unless this has been stopped by then.
+    executor_.post([this, alive = std::weak_ptr<bool>(alive_), done = std::move(request.done),
+                    result = std::move(result)]() mutable {
+      if (auto living = alive.lock(); !living || !*living) {
+        return;
+      }
+      --pending_;
+      if (done) {
+        done(std::move(result));
+      }
+    });
+  }
+}
+
+void Operations::stop() {
+  *alive_ = false;
+  {
+    std::lock_guard held(lock_);
+    stopping_ = true;
+    requests_.clear();
+  }
+  waiting_.notify_all();
+  if (thread_.joinable()) {
+    thread_.join();
+  }
+  pending_ = 0;
+}
+} // namespace desktop::ui::files

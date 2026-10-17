@@ -879,7 +879,8 @@ as plain text of their paths, which a text field pastes. A write replaces every 
 none clears the clipboard. A read names one format and gets its bytes, or nothing when the
 clipboard does not hold it. `text/plain` (`window::kClipboardText`) is UTF-8 text, which is what
 text fields copy and paste; other formats hold any bytes. Bytes are preserved without line-ending
-normalization, including embedded NULs.
+normalization, including embedded NULs. The formats in use are `text/plain` and
+[a file manager's files](../library/ui/files.md#cut-copy-paste-and-delete).
 
 Writes whose data together exceed
 [`window::kMaximumClipboardBytes`](../user-include/window/clipboard.h) (32 KiB), with more than

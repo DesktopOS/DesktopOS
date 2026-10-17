@@ -7,7 +7,8 @@ implementation in `libui.so`, under `desktop::ui::files`:
 |---|---|---|
 | Browser | [browser.h](../../user-include/ui/files/browser.h) | Holds a folder's listing, its sort, filter, selection and history, and declares the toolbar, address bar, [table](README.md#tables) and status line that show them. |
 | FileDialog | [dialog.h](../../user-include/ui/files/dialog.h) | A Browser with a file name, a choice of file types, and Open or Save and Cancel, declared as a [dialog](README.md#declared-popups) of the owner's window. |
-| Listing, following, settings, keys | [listing.h](../../user-include/ui/files/listing.h) | Lists folders through the filesystem services, lists the folder shown again when it changes, follows `system.files`, answers a browser's keyboard shortcuts, and wires them all into a `SystemFileDialog`. |
+| Listing, following, settings, keys | [listing.h](../../user-include/ui/files/listing.h) | Lists folders through the filesystem services, lists the folders shown again when they change, follows `system.files`, answers a browser's keyboard shortcuts, and wires them all into a `SystemFileDialog`. |
+| Operations | [operations.h](../../user-include/ui/files/operations.h) | Copies, moves and deletes files on a thread of its own, for a paste or a delete. |
 
 The Browser and FileDialog read nothing themselves: navigation asks the owner to list a folder
 (`Browser::Options::load`) and the owner hands the listing back (`Browser::listed`). That keeps them
@@ -25,13 +26,30 @@ through the folders shown, and Up shows the folder holding this one with this on
 Alt+Right and Alt+Up do the same, as does Backspace when focus is not in a text field, and F5 lists
 the folder again; a window host's intercept passes events to `Shortcuts` for these.
 
-The table has Name, Size and Modified columns. Folders always come before files, whichever column
+The table has Name, Size and Modified columns, whose dividers can be dragged to resize them (see
+[tables](README.md#tables)); `columnWidths` gives the widths and takes them back, so an owner can
+keep them, and `Options::resized` says when dragging changed them. Folders always come before files, whichever column
 the table is sorted by and whichever way; within each, names compare ignoring case (then by case, so
 the order is the same every time), and ties in size or time go by name; descending turns all of that
 around. The table starts sorted by name, A to Z, and pressing a column's header sorts by it or turns
 the order around. Sorting keeps the selected entry selected. Sizes are in units of 1024 with one
 decimal below ten (`1.5 KB`, `12 KB`), and times are the local date and minute. Opening a folder, by
 double-clicking it or pressing Enter, shows it; opening a file goes to the owner's `opened`.
+
+### Folders within folders
+
+A browser made with `Options::outline` shows its table as an [outline](README.md#tables): each
+folder has a triangle that shows its contents beneath it, a level further in, and hides them again,
+as Right and Left do on a selected folder. Opening one asks the owner to list it through
+`Options::load`, as navigation does, and its contents appear when the listing comes back; they are
+sorted, filtered and hidden by the same rules as the folder shown, folders first within each
+folder. `disclose` opens and closes a folder by path, and `opened` lists those open, which
+`Options::outlined` hears change. Hiding a folder's contents hides those of every folder within
+it, and a selection among them moves to the folder. Opening a folder within one, by
+double-clicking it or pressing Enter, shows it as the folder; showing another folder closes every
+folder opened in the last. Each entry the table shows is an `Item`: the entry, its path, how deep
+it is and whether it is open. The status line counts every row shown. The Files application's
+browser is an outline; a file dialog's is not.
 
 A listing comes from `Directory.list` in batches, so a folder costs one walk and a call per batch
 rather than a call per name. A symbolic link is shown as a folder when what it names is one, which
@@ -42,18 +60,21 @@ for a request a later navigation replaced is dropped.
 ### Following the folder
 
 The folder shown is listed again whenever a name in it changes, so a file another program makes,
-renames, writes or removes there appears as it would after F5. A `FolderWatch` follows it through a
+renames, writes or removes there appears as it would after F5, and so is each folder opened beneath
+it in an outline. A `FolderWatch` follows each through a
 [`vfs::PathWatch`](../../services/files.md#following-a-path) over the folder's contents, which the
-owner points at each folder the Browser reports through `Options::shown`; the Files window and a
-`SystemFileDialog` while it is open do this. Changes within 200 ms of each other are listed once,
+owner points at each folder the Browser reports through `Options::shown`, and at those it reports
+opened through `Options::outlined`; the Files window and a `SystemFileDialog` while it is open do
+this. A change lists only the folder it was in; F5 lists them all. Changes within 200 ms of each other are listed once,
 200 ms after the last. Writes are reported when their pages are collected, which can be seconds
 after the write; see [directory watching](../../services/files.md). Only the folder's own names
 count: a change inside a folder within it does not list it again, though a folder's modified time
 can change with it.
 
-Listing again keeps the selection, by name, and the scroll, and waits for a navigation under way
-rather than replacing it. When the folder shown has been removed, the Browser shows the nearest
-folder above it that is still there. Each new watch also calls back as it starts, which lists the
+Listing again keeps the selection, by path, the folders opened and the scroll, and waits for a
+navigation under way rather than replacing it. When the folder shown has been removed, the Browser
+shows the nearest folder above it that is still there; a folder opened beneath it that can no
+longer be listed closes. Each new watch also calls back as it starts, which lists the
 folder a second time just after it arrived; that keeps a change made between the listing and the
 start of the watch from being missed.
 
@@ -64,6 +85,37 @@ attribute. They are shown unless `system.files.showHidden`, schema
 [files.json](files.json), says otherwise. The setting is shared by the Files application, whose
 window menu changes it, and every file dialog, and each follows changes to it as they are saved. The
 status line counts the hidden entries left out.
+
+## Cut, copy, paste and delete
+
+The Files application's table has a context menu: Cut, Copy and Paste, Paste Into Folder on a
+folder, and Delete. A secondary press selects the row under it first, or nothing below the rows,
+where only Paste is offered. Super+X, Super+C and Super+V do the same as the first three, and
+Delete asks to delete, while the table has focus; in the address bar they edit its text as usual.
+Paste goes into the folder holding the selection, which in an outline may be one opened beneath
+the folder shown, or into the folder shown when nothing is selected; Paste Into Folder goes into
+the selected folder. One entry is cut or copied at a time, since the table selects one.
+
+Cutting or copying writes the clipboard in [two formats](../../services/windows.md#clipboard):
+`application/x-desktop-files` (`kClipboardFiles`), holding `cut` or `copy` and then each path,
+separated by NULs (`clipboardItems`, `parseClipboard`), and plain text with a path on each line, so
+copied files paste into text as their paths. Every Files window reads the clipboard as it is
+focused, offering Paste only when it holds files and drawing the pictures of files cut half transparent until
+they are pasted. A paste reads it again. Pasting files cut moves them, and clears the clipboard if
+it still holds them; pasting files copied copies them and leaves them there to paste again.
+
+`Operations` does the work on a thread it starts with the first request, one request after
+another, and hands each result back on the executor's thread, while the status line says what it
+is doing and then why it stopped short, if it did. A copy copies a folder with everything in it,
+copies a link as a link, and keeps modified times where the volume keeps them. A paste never
+replaces anything: a name already in the folder is given a copy name instead (`pasteName`:
+`report copy.txt`, then `report copy 2.txt`), as a file copied into its own folder is. A file cut
+from the folder it is pasted into stays where it is, a folder is not pasted into itself or a folder
+within it (`within` compares names ignoring case, as volumes do), and a move between volumes copies
+and then deletes. Delete asks first, in a dialog of the window, and then deletes the entry and
+everything in it at once; nothing is kept to restore it from. Closing the window ends a paste
+between one file and the next, and a delete between one entry and the next, waiting for the one
+under way.
 
 ## Dialogs
 
@@ -106,7 +158,9 @@ reaches the whole namespace today.
 ## Limitations
 
 - Only the details view exists, with one selection; there is no icon view, multiple selection,
-  renaming, copying, moving, deleting or drag and drop.
-- Columns cannot be resized.
+  renaming, undo or drag and drop, and deleting keeps nothing to restore.
+- A paste or delete cannot be canceled from the window, and shows no progress within a request.
+- File dialogs do not show folders within folders, so a name chosen in one is always in the folder
+  shown.
 - Files cannot open anything yet: there are no file associations, so the Files application says so
   in its status line.

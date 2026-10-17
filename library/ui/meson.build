@@ -23,6 +23,7 @@ ui_library = static_library(
     'layout.cpp',
     'listing.cpp',
     'menu.cpp',
+    'operations.cpp',
     'paint.cpp',
     'pictures.cpp',
     'popup.cpp',

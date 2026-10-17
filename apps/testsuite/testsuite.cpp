@@ -141,6 +141,7 @@
 #include <thread>
 #include <time.h>
 #include <typeinfo>
+#include <ui/files/operations.h>
 #include <ui/fonts.h>
 #include <ui/host.h>
 #include <ui/launcher/menu.h>
@@ -16924,6 +16925,91 @@ static desktop::base::Task writableCaller(desktop::base::Executor &executor,
 //
 // The two missing operations are checked rather than skipped. Links are ENOSYS because Directory in
 // services/filesystem.capnp has no operation that makes one, so this test fails once one is added.
+// A file manager's copying, moving and deleting, on the thread ui::files::Operations keeps: copy
+// names for names taken, a cut into its own folder left alone, a folder refused within itself, and
+// results back on the executor's thread.
+static int useFileOperations() {
+  namespace fs = std::filesystem;
+  namespace files = desktop::ui::files;
+  debugf("Copying, moving and deleting files:\n");
+  int failures = 0;
+  auto check = [&](bool ok, const char *what) {
+    if (!ok) {
+      desktop::base::logError("File operations: %s", what);
+      ++failures;
+    }
+    return ok;
+  };
+  auto root = onTestData("/fileops");
+  std::error_code error;
+  fs::remove_all(root, error);
+  auto write = [](const std::string &path, const char *text) { std::ofstream(path) << text; };
+  auto read = [](const std::string &path) {
+    std::ifstream in(path);
+    return std::string(std::istreambuf_iterator<char>(in), {});
+  };
+  if (!check(fs::create_directories(root + "/folder/inner", error) &&
+                 fs::create_directory(root + "/destination", error),
+             "the test folders could not be made")) {
+    return failures;
+  }
+  write(root + "/folder/inner/deep.txt", "deep");
+  write(root + "/file.txt", "file");
+
+  desktop::base::Executor executor;
+  files::Operations operations(executor);
+  auto wait = [&](auto start) {
+    files::Operations::Result result;
+    bool heard = false;
+    start([&](files::Operations::Result done) {
+      result = std::move(done);
+      heard = true;
+      executor.stop();
+    });
+    executor.run();
+    check(heard && !operations.busy(), "a request's result did not come back");
+    return result;
+  };
+  auto paste = [&](bool cut, std::vector<std::string> paths, std::string folder) {
+    return wait([&](files::Operations::Done done) {
+      operations.paste({cut, std::move(paths)}, std::move(folder), std::move(done));
+    });
+  };
+
+  auto copied = paste(false, {root + "/folder", root + "/file.txt"}, root + "/destination");
+  check(copied.ok() && copied.made.size() == 2 &&
+            read(root + "/destination/folder/inner/deep.txt") == "deep" &&
+            read(root + "/destination/file.txt") == "file" && fs::exists(root + "/folder"),
+        "copying a folder and a file did not copy everything in them");
+  check(fs::last_write_time(root + "/destination/file.txt", error) ==
+            fs::last_write_time(root + "/file.txt", error),
+        "a copy did not keep the modified time");
+  auto again = paste(false, {root + "/file.txt"}, root);
+  auto third = paste(false, {root + "/file.txt"}, root);
+  check(again.made == std::vector<std::string>{root + "/file copy.txt"} &&
+            third.made == std::vector<std::string>{root + "/file copy 2.txt"} &&
+            read(root + "/file copy 2.txt") == "file",
+        "a copy into its own folder did not take copy names");
+  auto moved = paste(true, {root + "/file.txt"}, root + "/destination");
+  check(moved.made == std::vector<std::string>{root + "/destination/file copy.txt"} &&
+            !fs::exists(root + "/file.txt") && read(root + "/destination/file copy.txt") == "file",
+        "a move onto a name taken did not take a copy name");
+  auto stayed = paste(true, {root + "/destination/folder"}, root + "/DESTINATION");
+  check(stayed.ok() && stayed.made.empty() && fs::exists(root + "/destination/folder"),
+        "a cut pasted into its own folder was not left alone");
+  auto itself = paste(false, {root + "/destination"}, root + "/destination/folder/inner");
+  check(!itself.ok() && !fs::exists(root + "/destination/folder/inner/destination"),
+        "a folder was pasted into a folder within it");
+  auto removed = wait([&](files::Operations::Done done) {
+    operations.remove({root + "/destination", root + "/folder"}, std::move(done));
+  });
+  check(removed.ok() && !fs::exists(root + "/destination") && !fs::exists(root + "/folder"),
+        "deleting folders left them");
+  operations.stop();
+  fs::remove_all(root, error);
+  return failures;
+}
+
 static int useStandardFilesystem() {
   namespace fs = std::filesystem;
   debugf("Using the standard library's filesystem:\n");
@@ -24665,6 +24751,10 @@ int main(int argc, char *argv[], char *[]) {
   }
 
   if (auto result = runTest("useStandardFilesystem", useStandardFilesystem)) {
+    return result;
+  }
+
+  if (auto result = runTest("useFileOperations", useFileOperations)) {
     return result;
   }
 

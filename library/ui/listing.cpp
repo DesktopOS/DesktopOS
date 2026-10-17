@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <base/log.h>
 #include <base/rpc/client.h>
 #include <base/vfs.h>
@@ -184,8 +185,22 @@ void FolderWatch::follow(Browser &browser, const std::string &folder) {
   // what keeps a change made between the listing and the start of the watch from being missed.
   watch_.reset();
   watch_ = std::make_unique<vfs::PathWatch>(
-      executor_, folder, [&browser] { browser.refresh(); }, kSettle,
+      executor_, folder, [&browser, folder] { browser.refresh(folder); }, kSettle,
       vfs::PathWatch::Scope::kContents);
+}
+
+void FolderWatch::outline(Browser &browser) {
+  auto folders = browser.opened();
+  std::erase_if(opened_, [&](const auto &watched) {
+    return std::find(folders.begin(), folders.end(), watched.first) == folders.end();
+  });
+  for (auto &folder : folders) {
+    if (!opened_.contains(folder)) {
+      opened_[folder] = std::make_unique<vfs::PathWatch>(
+          executor_, folder, [&browser, folder] { browser.refresh(folder); }, kSettle,
+          vfs::PathWatch::Scope::kContents);
+    }
+  }
 }
 
 SystemFileDialog::SystemFileDialog(base::Executor &executor, WindowHost &host, std::string home)

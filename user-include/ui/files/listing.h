@@ -3,6 +3,7 @@
 #include <base/executor.h>
 #include <base/pathwatch.h>
 #include <functional>
+#include <map>
 #include <memory>
 #include <string>
 #include <ui/controls.h>
@@ -74,21 +75,27 @@ private:
 };
 
 // Lists a browser's folder again whenever a name in it changes, through Directory.watch, so the
-// browser follows what other programs do there. Its owner calls follow() with each folder the
-// browser shows (Browser::Options::shown). Changes close together are listed once, kSettle
-// microseconds after the last. Owned by the executor's thread; stop or destroy it before the
-// executor drains.
+// browser follows what other programs do there, and does the same for each folder opened beneath
+// it in an outline. Its owner calls follow() with each folder the browser shows
+// (Browser::Options::shown), and outline() each time the folders opened change
+// (Browser::Options::outlined). Changes close together are listed once, kSettle microseconds after
+// the last. Owned by the executor's thread; stop or destroy it before the executor drains.
 class Export FolderWatch {
 public:
   static constexpr uint64_t kSettle = 200000;
 
   explicit FolderWatch(base::Executor &executor) : executor_(executor) {}
   void follow(Browser &browser, const std::string &folder);
-  void stop() { watch_.reset(); }
+  void outline(Browser &browser);
+  void stop() {
+    watch_.reset();
+    opened_.clear();
+  }
 
 private:
   base::Executor &executor_;
   std::unique_ptr<vfs::PathWatch> watch_;
+  std::map<std::string, std::unique_ptr<vfs::PathWatch>> opened_;
 };
 
 // A file dialog shown by a window host (see FileDialog): it lists folders as the host's work,
