@@ -1,13 +1,15 @@
 #!/usr/bin/env python3
-"""Build the compiler, linker and binary tools the system is built with, from external/llvm-project.
+"""Build the compiler, linker and binary tools the system is built with, from external/llvm-project, and rustc and
+cargo against them.
 
     tools/toolchain.py build              configure and build what is out of date, then install it
     tools/toolchain.py build --jobs 6     the same with fewer compile jobs
     tools/toolchain.py check              exit non-zero, saying why, if the installed toolchain is stale
+    tools/toolchain.py check --rust       the same for rustc and cargo
     tools/toolchain.py bin                print the directory the tools are installed in
 
 The toolchain is clang, lld and the LLVM binary tools, built from the same llvm-project revision as the runtimes
-(libc++, libc++abi, libunwind, compiler-rt, llvm-libc) with the patches in toolchain/patches applied. Building from
+(libc++, libc++abi, libunwind, compiler-rt, llvm-libc) with the patches in toolchain/patches/llvm applied. Building from
 the submodule rather than taking an installed LLVM means the compiler and the runtimes are one revision, the version
 changes only when the submodule does, and the compiler can carry the DesktopOS target. See toolchain/README.md.
 
@@ -17,7 +19,12 @@ doing it on every build would touch the patched files and rebuild everything tha
 
 The installed toolchain records what it was built from in build-toolchain/install/toolchain.json. `check` compares
 that with the submodule, the patches and this script's configuration, which is how a Meson configure (through
-tools/check-toolchain.py) refuses a toolchain left behind by a submodule bump."""
+tools/check-toolchain.py) refuses a toolchain left behind by a submodule bump.
+
+Rust is built from a release's source archive, pinned by version and hash below, with toolchain/patches/rust applied,
+and linked against the LLVM libraries of the build above rather than Rust's own copy of LLVM. It is installed in the
+same directory and recorded in build-toolchain/install/rust.json, apart from toolchain.json, so building Rust or
+changing its patches leaves the C toolchain, and every build directory configured with it, current."""
 
 from __future__ import annotations
 
@@ -25,14 +32,17 @@ import argparse
 import hashlib
 import json
 import os
+import platform
 import re
 import shutil
 import subprocess
 import sys
+import tempfile
+import urllib.request
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 LLVM_PROJECT = os.path.join(ROOT, "external", "llvm-project")
-PATCHES = os.path.join(ROOT, "toolchain", "patches")
+PATCHES = os.path.join(ROOT, "toolchain", "patches", "llvm")
 WORK = os.path.join(ROOT, "build-toolchain")
 SOURCE = os.path.join(WORK, "src")
 BUILD = os.path.join(WORK, "llvm")
@@ -108,6 +118,61 @@ CMAKE_DEFINITIONS = {
     "LLVM_DISTRIBUTION_COMPONENTS": ";".join(COMPONENTS),
     # Linking clang takes several GiB; more than two at once exhausts a 16 GiB machine.
     "LLVM_PARALLEL_LINK_JOBS": "2",
+}
+
+
+# Rust. The source archive carries the crates the build needs (vendor/), so nothing is fetched while building but the
+# previous release's compiler that Rust's bootstrap builds with. See toolchain/README.md#rust.
+RUST_VERSION = "1.99.0"
+RUST_SOURCE_SHA256 = "cc41916a8c84f5d9ec4f55561b44e39f43b647b133f8a6f51be9ea13c83f7036"
+RUST_SOURCE_URL = f"https://static.rust-lang.org/dist/rustc-{RUST_VERSION}-src.tar.xz"
+RUST_PATCHES = os.path.join(ROOT, "toolchain", "patches", "rust")
+DOWNLOADS = os.path.join(WORK, "downloads")
+RUST_SOURCE = os.path.join(WORK, "rust-src")
+RUST_BUILD = os.path.join(WORK, "rust")
+RUST_CONFIG = os.path.join(RUST_BUILD, "bootstrap.toml")
+RUST_SOURCE_STAMP = os.path.join(WORK, "rust-source.json")
+RUST_INSTALL_STAMP = os.path.join(INSTALL, "rust.json")
+
+# The system's targets, which the patches add. The build machine's is built too, for build scripts and proc macros.
+RUST_TARGETS = ["x86_64-unknown-desktopos", "aarch64-unknown-desktopos"]
+
+# Left out of the extracted source: Rust's copy of LLVM, since rustc links the LLVM built above, and the test suite.
+RUST_SOURCE_EXCLUDES = ["src/llvm-project", "tests"]
+
+# Left out of the extracted source's git repository, which exists to apply and export the patches: the vendored crates
+# are most of its size, and a crate is changed by a [patch] in the workspace that uses it, not in place, since cargo
+# checks vendored crates against their recorded checksums.
+RUST_UNTRACKED = ["/vendor/"]
+
+# The bootstrap configuration, apart from the paths it names. One stage: the compiler the previous release builds is
+# the one installed, and it builds the standard libraries. Cargo is the one tool. The desktopos targets have no
+# standard library yet, only core and alloc.
+RUST_SETTINGS = {
+    "build": {
+        "description": "DesktopOS",
+        "submodules": False,
+        "locked-deps": True,
+        "vendor": True,
+        "extended": True,
+        "tools": ["cargo"],
+        "docs": False,
+        "build-stage": 1,
+        "install-stage": 1,
+        "optimized-compiler-builtins": False,
+        "profiler": False,
+        "sanitizers": False,
+    },
+    "llvm": {"download-ci-llvm": False},
+    "rust": {
+        "channel": "stable",
+        "codegen-backends": ["llvm"],
+        "llvm-tools": False,
+        "lld": False,
+        "jemalloc": False,
+        "deny-warnings": False,
+    },
+    "target": {"no-std": True, "llvm-libunwind": "no"},
 }
 
 
@@ -203,9 +268,182 @@ def build(jobs: int | None) -> None:
     if jobs:
         command += ["-j", str(jobs)]
     run([*command, "install-distribution"])
+    # Not installed: rustc links these from the build directory, through its llvm-config.
+    run([*command, "llvm-config", "llvm-libraries"])
 
     write_json(INSTALL_STAMP, built_from)
     print("Installed in " + os.path.relpath(bin_directory(), ROOT))
+
+
+def rust_patch_files() -> list[str]:
+    if not os.path.isdir(RUST_PATCHES):
+        return []
+    return sorted(os.path.join(RUST_PATCHES, name) for name in os.listdir(RUST_PATCHES) if name.endswith(".patch"))
+
+
+def digest_files(paths: list[str]) -> str:
+    digest = hashlib.sha256()
+    for path in paths:
+        digest.update(os.path.basename(path).encode() + b"\0")
+        with open(path, "rb") as source:
+            digest.update(source.read())
+        digest.update(b"\0")
+    return digest.hexdigest()
+
+
+def rust_source_identity() -> dict[str, str]:
+    """The release and the patches applied to it."""
+    excluded = json.dumps([RUST_SOURCE_EXCLUDES, RUST_UNTRACKED]).encode()
+    return {
+        "rust": RUST_VERSION,
+        "patches": digest_files(rust_patch_files()),
+        "excluded": hashlib.sha256(excluded).hexdigest(),
+    }
+
+
+def rust_identity() -> dict[str, str]:
+    """Everything installed Rust depends on: its source, its configuration, and the LLVM it links."""
+    configuration = json.dumps(RUST_SETTINGS, sort_keys=True).encode()
+    llvm = json.dumps(read_json(INSTALL_STAMP), sort_keys=True).encode()
+    return {
+        **rust_source_identity(),
+        "configuration": hashlib.sha256(configuration).hexdigest(),
+        "llvm": hashlib.sha256(llvm).hexdigest(),
+    }
+
+
+def rust_host() -> str:
+    """The build machine's Rust target."""
+    arch = {"arm64": "aarch64", "aarch64": "aarch64", "x86_64": "x86_64"}[platform.machine()]
+    return arch + ("-apple-darwin" if sys.platform == "darwin" else "-unknown-linux-gnu")
+
+
+def fetch_rust_source() -> str:
+    """The release's source archive, downloaded once and checked against its hash every time."""
+    path = os.path.join(DOWNLOADS, os.path.basename(RUST_SOURCE_URL))
+    if not os.path.exists(path):
+        os.makedirs(DOWNLOADS, exist_ok=True)
+        print("Downloading " + RUST_SOURCE_URL, flush=True)
+        partial = path + ".partial"
+        with urllib.request.urlopen(RUST_SOURCE_URL) as response, open(partial, "wb") as destination:
+            shutil.copyfileobj(response, destination)
+        os.replace(partial, path)
+
+    digest = hashlib.sha256()
+    with open(path, "rb") as source:
+        for block in iter(lambda: source.read(1 << 20), b""):
+            digest.update(block)
+    if digest.hexdigest() != RUST_SOURCE_SHA256:
+        raise SystemExit(
+            f"{path} does not have the expected SHA-256 {RUST_SOURCE_SHA256}; delete it to download again."
+        )
+    return path
+
+
+def prepare_rust_source() -> None:
+    """Make build-toolchain/rust-src the release's source with the patches applied, if it is not already.
+
+    The source is a git repository whose first commit is the release and whose later commits are the patches, applied
+    with git am, so that a patch is changed by committing there and exporting the commits again. Extracted afresh
+    whenever the release or a patch changes, which rebuilds the compiler, as a patch to it would anyway."""
+    wanted = rust_source_identity()
+    if read_json(RUST_SOURCE_STAMP) == wanted and os.path.isdir(RUST_SOURCE):
+        return
+
+    archive = fetch_rust_source()
+    if os.path.exists(RUST_SOURCE):
+        shutil.rmtree(RUST_SOURCE)
+    staging = tempfile.mkdtemp(prefix="rust-src.", dir=WORK)
+    print("Extracting " + os.path.basename(archive), flush=True)
+    top = f"rustc-{RUST_VERSION}-src"
+    excludes = ["--exclude=" + top + "/" + path for path in RUST_SOURCE_EXCLUDES]
+    run(["tar", "-xJf", archive, "-C", staging, *excludes])
+    os.replace(os.path.join(staging, top), RUST_SOURCE)
+    os.rmdir(staging)
+
+    # The repository is inside this one's build-toolchain; git must not look further up for it.
+    environment = {
+        **os.environ,
+        "GIT_CEILING_DIRECTORIES": WORK,
+        "GIT_AUTHOR_NAME": "toolchain.py",
+        "GIT_AUTHOR_EMAIL": "toolchain@desktopos",
+        "GIT_COMMITTER_NAME": "toolchain.py",
+        "GIT_COMMITTER_EMAIL": "toolchain@desktopos",
+    }
+    git = ["git", "-C", RUST_SOURCE]
+    run([*git, "init", "--quiet"], env=environment)
+    with open(os.path.join(RUST_SOURCE, ".git", "info", "exclude"), "a", encoding="utf-8") as exclude:
+        exclude.write("\n".join(RUST_UNTRACKED) + "\n")
+    run([*git, "add", "--all"], env=environment)
+    run([*git, "commit", "--quiet", "--no-verify", "-m", "Rust " + RUST_VERSION], env=environment)
+    run([*git, "tag", "upstream"], env=environment)
+    for patch in rust_patch_files():
+        print("Applying " + os.path.relpath(patch, ROOT), flush=True)
+        run([*git, "am", "--quiet", "--whitespace=nowarn", patch], env=environment)
+
+    write_json(RUST_SOURCE_STAMP, wanted)
+
+
+def toml_value(value) -> str:
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, int):
+        return str(value)
+    if isinstance(value, list):
+        return "[" + ", ".join(toml_value(item) for item in value) + "]"
+    return json.dumps(value)
+
+
+def toml_table(name: str, values: dict) -> str:
+    return "[" + name + "]\n" + "".join(key + " = " + toml_value(value) + "\n" for key, value in values.items())
+
+
+def write_rust_config() -> None:
+    """Rust's bootstrap.toml: RUST_SETTINGS with the paths of this checkout."""
+    host = rust_host()
+    tools = bin_directory()
+    build_settings = {
+        "build": host,
+        "host": [host],
+        "target": [host, *RUST_TARGETS],
+        "build-dir": RUST_BUILD,
+        "python": sys.executable,
+        **RUST_SETTINGS["build"],
+    }
+    target_tools = {
+        "cc": os.path.join(tools, "clang"),
+        "cxx": os.path.join(tools, "clang++"),
+        "ar": os.path.join(tools, "llvm-ar"),
+        "ranlib": os.path.join(tools, "llvm-ranlib"),
+    }
+    text = 'change-id = "ignore"\n\n'
+    text += toml_table("llvm", RUST_SETTINGS["llvm"]) + "\n"
+    text += toml_table("build", build_settings) + "\n"
+    text += toml_table("install", {"prefix": INSTALL, "sysconfdir": "etc"}) + "\n"
+    text += toml_table("rust", RUST_SETTINGS["rust"]) + "\n"
+    text += toml_table("target." + host, {"llvm-config": os.path.join(BUILD, "bin", "llvm-config")})
+    for target in RUST_TARGETS:
+        text += "\n" + toml_table("target." + target, {**target_tools, **RUST_SETTINGS["target"]})
+
+    os.makedirs(RUST_BUILD, exist_ok=True)
+    with open(RUST_CONFIG, "w", encoding="utf-8") as destination:
+        destination.write(text)
+
+
+def build_rust(jobs: int | None) -> None:
+    built_from = rust_identity()
+    if read_json(RUST_INSTALL_STAMP) == built_from:
+        return
+    prepare_rust_source()
+    write_rust_config()
+
+    command = [sys.executable, os.path.join(RUST_SOURCE, "x.py"), "install", "--config", RUST_CONFIG]
+    if jobs:
+        command += ["--jobs", str(jobs)]
+    run(command, cwd=RUST_SOURCE)
+
+    write_json(RUST_INSTALL_STAMP, built_from)
+    print("Installed rustc and cargo in " + os.path.relpath(bin_directory(), ROOT))
 
 
 def bin_directory() -> str:
@@ -234,6 +472,26 @@ def description() -> str:
     )
 
 
+def rust_stale_reason() -> str | None:
+    """Why installed Rust does not match what it would be built from now, or None if it does."""
+    installed = read_json(RUST_INSTALL_STAMP)
+    if installed is None:
+        return "Rust is not installed in " + os.path.relpath(INSTALL, ROOT) + "."
+
+    wanted = rust_identity()
+    if installed.get("rust") != wanted["rust"]:
+        return "Rust {} is installed, and tools/toolchain.py builds {}.".format(
+            installed.get("rust", "?"), RUST_VERSION
+        )
+    if installed.get("patches") != wanted["patches"]:
+        return "toolchain/patches/rust changed since Rust was built."
+    if installed.get("llvm") != wanted["llvm"]:
+        return "The LLVM toolchain was rebuilt since Rust was built against it."
+    if installed.get("configuration") != wanted["configuration"] or installed.get("excluded") != wanted["excluded"]:
+        return "tools/toolchain.py's Rust configuration changed since Rust was built."
+    return None
+
+
 def stale_reason() -> str | None:
     """Why the installed toolchain does not match what it would be built from now, or None if it does."""
     installed = read_json(INSTALL_STAMP)
@@ -246,7 +504,7 @@ def stale_reason() -> str | None:
             installed.get("llvm-project", "?")[:12], wanted["llvm-project"][:12]
         )
     if installed.get("patches") != wanted["patches"]:
-        return "toolchain/patches changed since the toolchain was built."
+        return "toolchain/patches/llvm changed since the toolchain was built."
     if installed.get("configuration") != wanted["configuration"]:
         return "tools/toolchain.py's configuration changed since the toolchain was built."
     return None
@@ -257,7 +515,8 @@ def main() -> int:
     commands = parser.add_subparsers(dest="command", required=True)
     build_command = commands.add_parser("build", help="build and install the toolchain")
     build_command.add_argument("--jobs", type=int, help="compile jobs (ninja's default otherwise)")
-    commands.add_parser("check", help="exit non-zero if the installed toolchain is stale")
+    check_command = commands.add_parser("check", help="exit non-zero if the installed toolchain is stale")
+    check_command.add_argument("--rust", action="store_true", help="check rustc and cargo instead")
     commands.add_parser("bin", help="print the directory the tools are installed in")
     options = parser.parse_args()
 
@@ -267,10 +526,11 @@ def main() -> int:
                 print(tool + " was not found. Install it with:  brew install " + tool, file=sys.stderr)
                 return 1
         build(options.jobs)
+        build_rust(options.jobs)
         return 0
 
     if options.command == "check":
-        reason = stale_reason()
+        reason = rust_stale_reason() if options.rust else stale_reason()
         if reason:
             print(reason + "\nBuild it with:  tools/toolchain.py build", file=sys.stderr)
             return 1

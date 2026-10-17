@@ -9012,6 +9012,18 @@ static int useBundles() {
   expect({"PngFixture"}, 0, "installed libpng and zlib through the SDK");
   expect({"JpegFixture"}, 0, "installed libjpeg and TurboJPEG through the SDK");
 
+  // Rust: cargo builds RustFixture for the same target and the SDK's driver links it. It checks
+  // its own line and exits 0 if it came out right; its argument shows argv reached it.
+  {
+    long code = -1;
+    const auto output = runToybox({"RustFixture", "given"}, code, failures);
+    if (code != 0 || output.find("argument given\n") == std::string::npos) {
+      desktop::base::logError("  a program built with cargo exited %ld and printed: %s", code,
+                              output.c_str());
+      ++failures;
+    }
+  }
+
   // A bundle's own settings domain, from the schema beside its program: its default, then what the
   // user file says, written through the Settings command. Reset first and last, since the volume
   // keeps writes.

@@ -1,0 +1,19 @@
+# The SDK's Rust fixture: a package cargo builds for the DesktopOS target, linked by the SDK's
+# desktop-cc. The top-level meson.build builds it through tools/build-with-cargo.py. See
+# library/sdk.md.
+[package]
+name = "rust-fixture"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[[bin]]
+name = "RustFixture"
+path = "src/main.rs"
+
+# Only core so far, which has no unwinder to call.
+[profile.dev]
+panic = "abort"
+
+[profile.release]
+panic = "abort"

@@ -1,0 +1,163 @@
+From 04f35103afebbc5b8c99df0a7a56409c4a8d8406 Mon Sep 17 00:00:00 2001
+From: Andrew Harper <andrew@harper.fm>
+Date: Sat, 17 Oct 2026 08:08:00 -0400
+Subject: [PATCH] Add the DesktopOS targets
+
+x86_64-unknown-desktopos and aarch64-unknown-desktopos: the unix family,
+linked by the SDK's desktop-cc without -nodefaultlibs, position-independent
+objects in programs placed at a fixed address, and the system's CPU
+baselines. Core and alloc only, until the standard library supports them.
+---
+ .../rustc_target/src/spec/base/desktopos.rs   | 24 ++++++++++++++++++
+ compiler/rustc_target/src/spec/base/mod.rs    |  1 +
+ compiler/rustc_target/src/spec/mod.rs         |  4 +++
+ .../spec/targets/aarch64_unknown_desktopos.rs | 25 +++++++++++++++++++
+ .../spec/targets/x86_64_unknown_desktopos.rs  | 25 +++++++++++++++++++
+ src/bootstrap/src/core/sanity.rs              |  2 ++
+ 6 files changed, 81 insertions(+)
+ create mode 100644 compiler/rustc_target/src/spec/base/desktopos.rs
+ create mode 100644 compiler/rustc_target/src/spec/targets/aarch64_unknown_desktopos.rs
+ create mode 100644 compiler/rustc_target/src/spec/targets/x86_64_unknown_desktopos.rs
+
+diff --git a/compiler/rustc_target/src/spec/base/desktopos.rs b/compiler/rustc_target/src/spec/base/desktopos.rs
+new file mode 100644
+index 00000000..109fd080
+--- /dev/null
++++ b/compiler/rustc_target/src/spec/base/desktopos.rs
+@@ -0,0 +1,24 @@
++use crate::spec::{Os, RelroLevel, TargetOptions, cvs};
++
++pub(crate) fn opts() -> TargetOptions {
++    TargetOptions {
++        os: Os::DesktopOs,
++        families: cvs!["unix"],
++        // The SDK's compiler driver: clang's DesktopOS target with the SDK as its sysroot, which
++        // adds the system's startup archive and base libraries to every link.
++        linker: Some("desktop-cc".into()),
++        // Every program links libbase-cpp, libc++ and libbase, which the driver names; the
++        // -nodefaultlibs rustc would otherwise pass leaves them out.
++        no_default_libraries: false,
++        dynamic_linking: true,
++        executables: true,
++        // Objects are position-independent, so they can go into shared libraries, but programs
++        // are linked at a fixed address, as the system's own are. The Loader reads no run path.
++        position_independent_executables: false,
++        has_rpath: false,
++        relro_level: RelroLevel::Full,
++        has_thread_local: true,
++        default_uwtable: true,
++        ..Default::default()
++    }
++}
+diff --git a/compiler/rustc_target/src/spec/base/mod.rs b/compiler/rustc_target/src/spec/base/mod.rs
+index 13f364f3..509fb2d4 100644
+--- a/compiler/rustc_target/src/spec/base/mod.rs
++++ b/compiler/rustc_target/src/spec/base/mod.rs
+@@ -5,6 +5,7 @@ pub(crate) mod arm_none;
+ pub(crate) mod avr;
+ pub(crate) mod bpf;
+ pub(crate) mod cygwin;
++pub(crate) mod desktopos;
+ pub(crate) mod dragonfly;
+ pub(crate) mod freebsd;
+ pub(crate) mod fuchsia;
+diff --git a/compiler/rustc_target/src/spec/mod.rs b/compiler/rustc_target/src/spec/mod.rs
+index 97c8db07..30194734 100644
+--- a/compiler/rustc_target/src/spec/mod.rs
++++ b/compiler/rustc_target/src/spec/mod.rs
+@@ -1581,6 +1581,9 @@ supported_targets! {
+     ("aarch64-unknown-managarm-mlibc", aarch64_unknown_managarm_mlibc),
+     ("riscv64gc-unknown-managarm-mlibc", riscv64gc_unknown_managarm_mlibc),
+ 
++    ("x86_64-unknown-desktopos", x86_64_unknown_desktopos),
++    ("aarch64-unknown-desktopos", aarch64_unknown_desktopos),
++
+     ("i386-apple-ios", i386_apple_ios),
+     ("x86_64-apple-ios", x86_64_apple_ios),
+     ("aarch64-apple-ios", aarch64_apple_ios),
+@@ -1979,6 +1982,7 @@ crate::target_spec_enum! {
+         Android = "android",
+         Cuda = "cuda",
+         Cygwin = "cygwin",
++        DesktopOs = "desktopos",
+         Dragonfly = "dragonfly",
+         Emscripten = "emscripten",
+         EspIdf = "espidf",
+diff --git a/compiler/rustc_target/src/spec/targets/aarch64_unknown_desktopos.rs b/compiler/rustc_target/src/spec/targets/aarch64_unknown_desktopos.rs
+new file mode 100644
+index 00000000..726fd01d
+--- /dev/null
++++ b/compiler/rustc_target/src/spec/targets/aarch64_unknown_desktopos.rs
+@@ -0,0 +1,25 @@
++use crate::spec::{Arch, FramePointer, StackProbeType, Target, TargetMetadata, TargetOptions, base};
++
++pub(crate) fn target() -> Target {
++    Target {
++        llvm_target: "aarch64-unknown-desktopos".into(),
++        metadata: TargetMetadata {
++            description: Some("ARM64 DesktopOS".into()),
++            tier: Some(3),
++            host_tools: Some(false),
++            std: Some(false),
++        },
++        pointer_width: 64,
++        data_layout: "e-m:e-p270:32:32-p271:32:32-p272:64:64-i8:8:32-i16:16:32-i64:64-i128:128-n32:64-S128-Fn32".into(),
++        arch: Arch::AArch64,
++        options: TargetOptions {
++            // The system's baseline, which the C and C++ code is compiled for too. No outline
++            // atomics: nothing here supplies the run-time check they make.
++            features: "+v8a".into(),
++            frame_pointer: FramePointer::NonLeaf,
++            max_atomic_width: Some(128),
++            stack_probes: StackProbeType::Inline,
++            ..base::desktopos::opts()
++        },
++    }
++}
+diff --git a/compiler/rustc_target/src/spec/targets/x86_64_unknown_desktopos.rs b/compiler/rustc_target/src/spec/targets/x86_64_unknown_desktopos.rs
+new file mode 100644
+index 00000000..0e3ef9d6
+--- /dev/null
++++ b/compiler/rustc_target/src/spec/targets/x86_64_unknown_desktopos.rs
+@@ -0,0 +1,25 @@
++use crate::spec::{Arch, StackProbeType, Target, TargetMetadata, base};
++
++pub(crate) fn target() -> Target {
++    let mut base = base::desktopos::opts();
++    // The system's baseline, which the C and C++ code is compiled for too.
++    base.cpu = "x86-64-v3".into();
++    base.plt_by_default = false;
++    base.max_atomic_width = Some(64);
++    base.stack_probes = StackProbeType::Inline;
++
++    Target {
++        llvm_target: "x86_64-unknown-desktopos".into(),
++        metadata: TargetMetadata {
++            description: Some("64-bit DesktopOS".into()),
++            tier: Some(3),
++            host_tools: Some(false),
++            std: Some(false),
++        },
++        pointer_width: 64,
++        data_layout:
++            "e-m:e-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128-n8:16:32:64-S128".into(),
++        arch: Arch::X86_64,
++        options: base,
++    }
++}
+diff --git a/src/bootstrap/src/core/sanity.rs b/src/bootstrap/src/core/sanity.rs
+index 0256aabe..f6b058ef 100644
+--- a/src/bootstrap/src/core/sanity.rs
++++ b/src/bootstrap/src/core/sanity.rs
+@@ -36,6 +36,8 @@ pub struct Finder {
+ const STAGE0_MISSING_TARGETS: &[&str] = &[
+     // just a dummy comment so the list doesn't get onelined
+     "aarch64-unknown-l4re-uclibc",
++    "x86_64-unknown-desktopos",
++    "aarch64-unknown-desktopos",
+ ];
+ 
+ /// Minimum version threshold for libstdc++ required when using prebuilt LLVM
+-- 
+2.56.0
+

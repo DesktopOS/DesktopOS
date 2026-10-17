@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
 """Check that a build directory uses the toolchain tools/toolchain.py built, and that it is current.
 
-    tools/check-toolchain.py --toolchain-bin <dir> <tool> [<tool> ...]
+    tools/check-toolchain.py --toolchain-bin <dir> [--rust] <tool> [<tool> ...]
 
 Every object the build produces is LLVM bitcode (-flto=thin), so the tools that compile, archive and link it have to
 be one code generator, and the runtimes compiled out of external/llvm-project have to be the same revision. Building
 the toolchain from that submodule makes them one by construction; this refuses the two ways that can still go wrong:
 a tool from somewhere else (a cross file edited to name an installed LLVM), and a toolchain built before the
-submodule or toolchain/patches last changed. Prints a summary on success."""
+submodule or toolchain/patches last changed. With --rust, it also refuses rustc and cargo when they are missing or
+stale. Prints a summary on success."""
 
 from __future__ import annotations
 
@@ -22,6 +23,7 @@ import toolchain
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--toolchain-bin", required=True, help="where the build expects the toolchain's tools")
+    parser.add_argument("--rust", action="store_true", help="also require current rustc and cargo")
     parser.add_argument("tools", nargs="+", help="the compiler, archiver and other tools the build directory uses")
     options = parser.parse_args()
 
@@ -33,7 +35,7 @@ def main() -> int:
         )
         return 1
 
-    reason = toolchain.stale_reason()
+    reason = toolchain.stale_reason() or (toolchain.rust_stale_reason() if options.rust else None)
     if reason:
         sys.stderr.write(
             f"check-toolchain: {reason}\n  Build it with:  tools/toolchain.py build\n  and then reconfigure.\n"

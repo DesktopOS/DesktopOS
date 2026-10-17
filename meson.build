@@ -79,10 +79,12 @@ toolchain_bin = meson.project_source_root() / 'build-toolchain' / 'install' / 'b
 
 # Checked before anything is looked up, so a missing or stale toolchain is one error naming the command that builds it.
 # find_program('ar') resolves to the cross file's entry, so what is checked is what writes the static libraries.
+# A test build also checks rustc and cargo, since it builds the SDK's Rust fixture.
 toolchain_check = run_command(
   find_program(meson.project_source_root() / 'tools' / 'check-toolchain.py'),
   '--toolchain-bin',
   toolchain_bin,
+  testing ? ['--rust'] : [],
   meson.get_compiler('c').cmd_array()[0],
   meson.get_compiler('cpp').cmd_array()[0],
   find_program('ar').full_path(),
@@ -1233,6 +1235,33 @@ if testing
     ],
     build_by_default: true,
   )
+
+  # The Rust fixture, a cargo package built for the same target and linked by the SDK's driver.
+  rust_fixtures = custom_target(
+    'rust-fixtures',
+    output: ['RustFixture'],
+    input: sdk_export,
+    depend_files: files(
+      'apps/testsuite/sdk/rust/Cargo.toml',
+      'apps/testsuite/sdk/rust/Cargo.lock',
+      'apps/testsuite/sdk/rust/src/main.rs',
+      'tools/build-with-cargo.py',
+      toolchain_bin / '..' / 'rust.json',
+    ),
+    command: [
+      find_program(src_root / 'tools' / 'build-with-cargo.py'),
+      '--sdk',
+      sdk_directory,
+      '--stamp',
+      '@INPUT@',
+      '--manifest',
+      src_root / 'apps' / 'testsuite' / 'sdk' / 'rust' / 'Cargo.toml',
+      '--build',
+      meson.current_build_dir() / 'rust-fixtures',
+      'RustFixture=@OUTPUT0@',
+    ],
+    build_by_default: true,
+  )
 endif
 
 program_bin_map = {}
@@ -2140,7 +2169,8 @@ boot_disk = custom_target(
 # Test builds place bundles built through the SDK: BundleFixture carrying its own
 # libbundlefixture.so, BundleBare with no Libraries directory, which binds against the system's, and
 # UiFixture, which links libui and Skia, PngFixture, which uses libpng and zlib,
-# JpegFixture, which uses libjpeg and TurboJPEG, and SettingsFixture, which carries a settings schema.
+# JpegFixture, which uses libjpeg and TurboJPEG, SettingsFixture, which carries a settings schema, and
+# RustFixture, which cargo builds.
 sdk_settings_schema = files('apps/testsuite/sdk/settings.schema.json')[0]
 data_bundle_entries = []
 data_bundle_inputs = []
@@ -2173,8 +2203,12 @@ if testing
     '--entry',
     '/Apps/SettingsFixture/Settings.schema.json',
     sdk_settings_schema,
+    '--entry',
+    '/Apps/RustFixture/RustFixture',
+    rust_fixtures[0],
   ]
   data_bundle_inputs = [
+    rust_fixtures[0],
     sdk_fixtures[0],
     sdk_fixtures[2],
     sdk_fixtures[3],

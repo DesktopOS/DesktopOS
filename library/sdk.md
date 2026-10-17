@@ -138,6 +138,11 @@ test bundles the suite's `useBundles` runs:
 - `UiFixture`, which finds `ui` and `skia` through pkg-config, lays out and paints a
   button into a raster surface, and exits 0 only if something was drawn.
 - `SettingsFixture`, a bundle with a [settings domain](#bundle-settings) of its own.
+- `RustFixture`, a cargo package, [apps/testsuite/sdk/rust](../apps/testsuite/sdk/rust),
+  built by [build-with-cargo.py](../tools/build-with-cargo.py) with the toolchain's cargo for
+  the [Rust target](../toolchain/README.md#the-rust-targets) of the SDK's triple, which has
+  the same name, and linked by `desktop-cc`. It uses only `core` and the C library, and
+  prints a line it checks.
 
 `tools/sdk_test.py` checks the driver's reading of command lines and the export's
 rewriting of include flags without a toolchain.
