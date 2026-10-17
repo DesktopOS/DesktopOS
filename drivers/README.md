@@ -2,8 +2,10 @@
 
 Drivers run as services. The Device Manager matches device identifiers against
 manifests and passes each driver handles for its register windows, interrupts,
-DMA pool and optional bus transport. Kernel object rights restrict those handles.
-There is no IOMMU, so these restrictions do not isolate device DMA from physical RAM.
+DMA pool, optional bus transport, and a [device handle](#devices) through which it
+asks the kernel for everything else its device needs. Kernel object rights restrict
+those handles. There is no IOMMU, so these restrictions do not isolate device DMA
+from physical RAM: a driver can still program its device to reach any address.
 
 ```text
 devicetree / firmware -> kernel device table -> Device Manager -> DriverProvider.bind
@@ -225,16 +227,19 @@ Wi-Fi back.
 
 The kernel gives the Loader a System handle with all rights. The Loader grants
 manifest-selected subsets to services through `kAuxSystem`, including transfer
-but excluding duplication. Physical, contiguous and scattered pageset creation,
-interrupt allocation and I/O port grants each require their corresponding System right.
-Even with its right, a physical pageset may not cover memory the kernel's allocator
-manages: `pagesetCreatePhysical` and `pagesetCreatePhysicalView` refuse such a range
-with `kAccessDenied`. They accept holes in the memory map, such as device registers and
-memory firmware keeps for itself, and pages the kernel reserved at boot, such as RAM
-disks.
+but excluding duplication. Physical pageset creation, wired interrupt claims, device
+creation and whole-space I/O port grants each require their corresponding System
+right; the Device Manager holds the first three. Even with its right, a physical
+pageset may not cover memory the kernel's allocator manages: `pagesetCreatePhysical`
+refuses such a range with `kAccessDenied`. It accepts holes in the memory map, such as
+device registers and memory firmware keeps for itself, and pages the kernel reserved
+at boot, such as RAM disks.
 
-A driver normally uses handles prepared by the Device Manager. Some drivers receive
-additional rights explicitly, such as VirtioGpu's scattered-memory allocation.
+A driver normally needs no System right: the handles bind brings, its device handle
+among them, cover what it does. Two declare one. amdgpu holds `physical-memory` for
+the frame buffer carve-out, whose address it reads from the GPU's own registers, so
+the Device Manager cannot describe it; the ACPI service holds `physical-memory` and
+`io-ports` for the reasons [below](#io-ports).
 The manifest records startup grants; subsequent handle transfer can delegate them.
 See [manifest.h](../services/loader/manifest.h) for accepted keys and validation.
 Input, audio and display drivers also declare a `priority`, which the Loader applies
@@ -312,14 +317,44 @@ acknowledging. [Ahci](ahci/ahci.cpp) loops until the controller's status reads c
 [VirtioGpu](virtiogpu/virtiogpu.cpp) reads its status again for a configuration change.
 [Xhci](xhci/xhci.cpp) keeps its own order around the event handler busy flag, below.
 
-`interruptCreateMessage` allocates a message interrupt and returns the address/data
-pair to program into the device. PCI helpers enable memory decoding and bus mastering
+`interruptCreateMessage` allocates a message interrupt through the driver's device
+handle and returns the address/data pair to program into the device. PCI helpers enable memory decoding and bus mastering
 and configure MSI-X with MSI fallback. Virtio drivers program message interrupts
 after transport reset. Drivers do not need architecture-specific MSI addresses.
 
 x86-64 provides wired lines and message vectors. AArch64 supports GICv3 ITS and
 GICv2m message delivery; the devicetree selects the controller. See the
 [aarch64 notes](../kernel/arch/aarch64/README.md) for their mapping.
+
+## Devices
+
+The device handle `DriverProvider.bind` passes as `access` is the kernel's record of
+one device, which the Device Manager creates with `deviceCreate` from what only it
+knows: the device's PCI requester, if it is a PCI function, and the I/O port runs
+firmware says it decodes. It is the authority for three requests, each limited to
+that device:
+
+| Request | Call | Limited to |
+|---|---|---|
+| Memory the device reads and writes | `deviceAllocate`, `deviceUnmap` | Memory allocated for this device, reported by device address |
+| Message interrupts | `interruptCreateMessage` | The device's own requester |
+| I/O ports | `deviceGrantPorts` | The device's port runs |
+
+See [device.h](../common-include/base/system/device.h) for the calls and
+[device.h](../user-include/base/device.h) for the wrapper drivers use.
+
+The handle is shaped for an IOMMU, though the kernel drives none on either
+architecture:
+drivers see only device addresses, and the requester the kernel holds is what would
+select the device's translation and interrupt-remapping entries. Without an IOMMU a
+device address is the physical address, so the handle bounds what a driver can ask
+the kernel for, not what the device can reach once programmed.
+
+A bus driver chooses its children's requesters when it publishes them, and the
+Device Manager accepts one only from a bus whose configuration window decodes it: on
+the bus's PCI segment, and on a bus number within its window at a megabyte per bus.
+In practice only PciBus publishes any. A bus is otherwise trusted for what it
+publishes, including its children's register windows and ports.
 
 ## Register mappings and DMA
 
@@ -329,20 +364,36 @@ kernel's write-back direct map cannot use conflicting cache types. The pageset's
 RAM, as the boot archive and device table do. Copy-on-write also requires direct-
 mapped memory because copying uses the direct map.
 
-The Device Manager allocates a contiguous DMA pool per device. The manifest `dma`
-field selects its size: absent means 256 KB, zero means no pool, and nonzero values
-must be page-sized powers of two up to 4 MB. Drivers suballocate the pool. Physical
-allocation supports a maximum-address limit, but not arbitrary alignment or boundary
-constraints; individual drivers must lay out suballocations appropriately.
+A driver lending part of a window to another process, such as VirtioGpu's host-
+visible aperture or amdgpu's VRAM, makes it with `pagesetCreateView`: a view of part
+of a physical pageset it already holds, fixed to one cache mode, which it can revoke
+before the range is reused. No System right is involved, since the view cannot reach
+past the pageset it was made from.
 
-`pagesetCreateScatter` returns resident pages and their physical addresses for
-protocols that accept scattered backing, such as virtio-gpu. Ordinary caller
-pagesets are not pinned DMA buffers. Block transfers copy through driver-owned DMA
-memory and can return partial transfers according to buffer capacity.
+The Device Manager allocates a contiguous DMA pool per device through the device
+handle, below 4 GB where the machine has memory there. The manifest `dma` field
+selects its size: absent means 256 KB, zero means no pool, and nonzero values must be
+page-sized powers of two up to 4 MB. Drivers suballocate the pool, adding offsets to
+`dmaAddress`. Allocation supports an address limit, but not arbitrary alignment or
+boundary constraints; individual drivers must lay out suballocations appropriately.
 
-Physical addresses are bus addresses. Adding an IOMMU/SMMU requires a per-device
-mapping and lifetime API; the physical-address interface is not sufficient for
-isolation.
+Memory a driver allocates for itself comes from `deviceAllocate`: one run of device
+addresses with `kDeviceContiguous`, or scattered pages with one address each, sorted
+so adjacent pages form runs. The Ethernet frame pool, VirtioGpu's framebuffer,
+VirtioSound's payload, amdgpu's GTT buffers and the wireless layer's DMA arena are
+allocated this way. The pages stay at their addresses until `deviceUnmap` or until the
+device handle's last holder closes it, even if every handle to and mapping of the
+pageset is gone, since the device may still be writing them; the kernel never
+compresses, moves, discards or reclaims them. A driver unmaps memory only once the
+device has stopped using it.
+
+That lifetime is the device handle's, not the device's: a driver that ends while its
+device is still mastering frees the memory the device may still write. Stopping a
+device's bus mastering when its driver ends is not implemented.
+
+Ordinary caller pagesets are never given to devices. Block transfers copy through
+driver-owned DMA memory and can return partial transfers according to buffer
+capacity.
 
 ## Block buffers
 
@@ -397,29 +448,28 @@ file depends on the host file system; APFS does it.
 
 x86-64 has a separate I/O port space that cannot be memory-mapped, where the legacy
 devices described in a PC's ACPI namespace live. `_CRS` I/O descriptors become the
-`ports` list the ACPI service publishes and the `Device` a driver is bound with, and
-`ioPortsGrant` opens a range for the calling process.
+`ports` list the ACPI service publishes, which the Device Manager records in the
+device handle and also describes in the `Device` a driver is bound with.
+`deviceGrantPorts` opens a range for the calling process if it lies within one of
+those runs, and refuses it with `kAccessDenied` otherwise; [i8042](i8042/i8042.cpp)
+is the driver that uses it.
 
-The ACPI service is granted the whole space in one call. AML reaches ports through
-OperationRegions not known until the containing method runs, and ACPICA has no
-callback announcing which ports a method will access, so there is no narrower set
-to request. That service also holds `physical-memory`, so the process running
-firmware-supplied bytecode has authority over all of RAM.
+The ACPI service instead holds the `io-ports` System right, and `ioPortsGrant` gives
+it the whole space in one call. AML reaches ports through OperationRegions not known
+until the containing method runs, and ACPICA has no callback announcing which ports a
+method will access, so there is no narrower set to request. That service also holds
+`physical-memory`, so the process running firmware-supplied bytecode has authority
+over every physical range the kernel does not allocate, including memory firmware
+keeps for itself.
 
 Enforcement is by the processor: each processor's task state segment carries an I/O
 permission bitmap, and a thread switch opens the incoming process's ports and closes
 the outgoing one's. A grant lasts for the life of the process and cannot be returned.
 Ranges are not exclusive, so two processes granted the same ports can both use them,
-as two pagesets over one physical page can.
+as two pagesets over one physical page can. Neither call refuses ports the kernel
+itself uses; a device's runs are bounded by what firmware describes for it.
 
-The authority is a manifest `system` right, `io-ports`, rather than something the
-Device Manager creates. A pageset names specific physical addresses, so the manager
-can create one covering exactly a device's registers; no object names a port, so the
-right covers the whole space, and a driver requests the ports its device description
-lists. A driver holding `io-ports` is trusted not to request others, the same trust
-`physical-memory` implies.
-
-aarch64 has no I/O space: no device node carries ports, and `ioPortsGrant` returns
+aarch64 has no I/O space: no device node carries ports, and both calls return
 `kNoCall` after checking the handle, right and range.
 
 ## Virtio and class protocols

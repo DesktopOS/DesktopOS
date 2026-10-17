@@ -108,8 +108,8 @@ MAC feature gets a random locally administered address, and one without the stat
 feature is always up.
 
 The pool is 64 receive and 64 transmit buffers of 2 KiB, two to a page, allocated as
-scattered pages with the `scatter-memory` right: a buffer never crosses a page, so
-each is physically contiguous. Buffers hold one frame each, so the MTU is limited to
+scattered pages through the device handle (see [Devices](README.md#devices)): a buffer
+never crosses a page, so each is one run of device addresses. Buffers hold one frame each, so the MTU is limited to
 what fits, 2016 bytes. The rings are in the Device Manager's DMA pool, a page per
 queue. Devices whose queues are smaller than 64 entries are declined.
 

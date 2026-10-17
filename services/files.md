@@ -23,12 +23,15 @@ API. Refer to these declarations for exact fields and methods.
 A `Pageset` has one of three sources:
 
 - Zero: anonymous pages created on demand, with optional volatile or compressed state.
-- Fixed: a physical range such as the boot archive, device registers or contiguous DMA.
+- Fixed: a physical range such as the boot archive, device registers or contiguous device
+  memory.
 - Pager: pages supplied by a service through a kernel pager object.
 
 The source controls how a missing page is produced. Shared slot and mapping machinery
 handles allocation, dirty state and reclamation. Fixed ranges compute addresses
-without a per-page slot table.
+without a per-page slot table. Scattered device memory has the zero source but is
+pinned: every page is produced at creation, and none is compressed, discarded, moved
+or reclaimed (see [Devices](../drivers/README.md#devices)).
 
 On a pager miss, the kernel groups a run of missing pages into a request and marks
 them pending. Other faults in that run share the request. The port packet uses

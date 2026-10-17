@@ -78,8 +78,9 @@ pageset charged to it count at its next fault, not at theirs.
 
 A pageset's memory is charged to one `MemoryAccount`
 ([account.h](../include/kernel/account.h)), which each user address space owns.
-Anonymous, contiguous and scatter pagesets are charged, since their pages come from
-the allocator and a program decides how many there are. Physical pagesets hold no
+Anonymous pagesets and device memory (`deviceAllocate`'s contiguous and scattered
+pagesets) are charged, since their pages come from the allocator and a program decides
+how many there are. Physical pagesets hold no
 allocated memory, and pager-backed pages are the file cache, which reclamation takes
 back on its own; neither is charged. A pager's anonymous staging pageset is charged,
 and a page it supplies leaves the charge as its frame moves to the file.
@@ -333,9 +334,8 @@ direct map can reach; `splitRanges` then splits them at `kRegionBoundaries`.
 
 There is one boundary, at 4 GB. Devices that address 32 bits need memory below it,
 and splitting there makes such a request a choice of region rather than a search
-inside one. `pagesetCreateContiguous` and `pagesetCreateScatter` both take an
-`addressLimit` served this way, and Device Manager limits every device DMA pool with
-it. Otherwise `takeBlock` allocates from the highest region first, keeping low memory
+inside one. `deviceAllocate` takes an `addressLimit` served this way, and the Device
+Manager limits every device DMA pool with it. Otherwise `takeBlock` allocates from the highest region first, keeping low memory
 for requests that need it.
 
 The direct map at `kDirectMapBase` occupies level-4 slot 510 and reaches 512 GB. A

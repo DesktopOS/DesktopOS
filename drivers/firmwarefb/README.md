@@ -33,8 +33,8 @@ The kernel publishes a `firmware:framebuffer` node with one aperture and a
 [framebuffer layout](../../common-include/desktop/framebuffer.h), which follows the
 node's common fields; readers return an absent layout for a table whose nodes are too
 short to hold one. Device Manager sends the layout alongside a handle covering
-the aperture, including its offset within the first page. No general physical-memory
-or DMA-allocation authority is granted to the driver.
+the aperture, including its offset within the first page. The driver holds no System
+right; like every driver it also receives its device handle, which it does not use.
 
 Device Manager delays this fallback until the full binding pass has processed
 native drivers and all enumerating buses have finished. It binds the firmware

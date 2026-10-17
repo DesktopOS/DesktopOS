@@ -233,6 +233,19 @@ public:
   desktop::base::rpc::Handled remove(RemoveContext context) override;
 
 private:
+  // Whether a PCI requester is on a bus this channel's device decodes the configuration space of.
+  bool namesOwnFunction(uint32_t requester) const {
+    constexpr unsigned kBusShift = 20;
+    auto segment = requester >> 16;
+    auto bus = (requester >> 8) & 0xff;
+    if (device_.registers.empty() || (segment != device_.pciSegment) ||
+        (bus < device_.pciStartBus)) {
+      return false;
+    }
+
+    return (uint64_t{bus - device_.pciStartBus + 1} << kBusShift) <= device_.registers[0].size;
+  }
+
   Manager &manager_;
   Pending device_;
   bool bus_;
@@ -1530,7 +1543,19 @@ desktop::base::rpc::Handled DeviceChannel::publish(PublishContext context) {
     published.ports.push_back({range.getBase(), range.getCount()});
   }
 
-  published.messageRequester = context.params().getMessageRequester();
+  // A requester names a function to the interrupt controller and, on a machine with an IOMMU,
+  // decides which memory it reaches, so a bus may name only the functions in its own configuration
+  // space: on its segment, and on a bus its window covers, at a megabyte per bus as PCI Express
+  // lays it out. Only a host bridge's window covers any.
+  auto requester = context.params().getMessageRequester();
+  if ((requester != desktop::kNoRequester) && !namesOwnFunction(requester)) {
+    desktop::base::logError("%s published %s as PCI requester %x, which it does not reach.",
+                            device_.name.c_str(), context.params().getName().cStr(), requester);
+    context.fail(desktop::SystemCallError::kAccessDenied);
+    co_return;
+  }
+
+  published.messageRequester = requester;
   published.pciSegment = context.params().getPciSegment();
   published.pciStartBus = context.params().getPciStartBus();
   if (context.paramHandles.transport.valid()) {

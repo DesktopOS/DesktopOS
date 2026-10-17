@@ -78,14 +78,6 @@ public:
   explicit TestServiceImplementation(desktop::SystemHandle system) : system_(system) {}
 
   desktop::base::rpc::Handled authority(AuthorityContext context) override {
-    desktop::PagesetHandle contiguousPages;
-    uintptr_t address = 0;
-    auto contiguous =
-        desktop::base::pagesetCreateContiguous(system_, 4096, 0, 0, &contiguousPages, &address);
-    if (contiguous == desktop::SystemCallError::kSuccess) {
-      desktop::base::handleClose(contiguousPages);
-    }
-
     // Zero size ensures an accidentally overpowered handle stops at ordinary argument validation
     // rather than naming physical memory. The intended weaker handle is refused before that check.
     desktop::PagesetHandle physicalPages;
@@ -93,10 +85,9 @@ public:
 
     desktop::SystemHandle duplicateHandle;
     constexpr auto kGranted =
-        desktop::SystemRights::kTransfer | desktop::SystemRights::kCreateContiguousPageset |
-        desktop::SystemRights::kCreateInterrupt | desktop::SystemRights::kGrantIoPorts |
-        desktop::SystemRights::kProcessorPower | desktop::SystemRights::kSetClock |
-        desktop::SystemRights::kCreateDevice;
+        desktop::SystemRights::kTransfer | desktop::SystemRights::kCreateInterrupt |
+        desktop::SystemRights::kGrantIoPorts | desktop::SystemRights::kProcessorPower |
+        desktop::SystemRights::kSetClock | desktop::SystemRights::kCreateDevice;
     auto duplicate = desktop::base::handleDuplicate(system_, kGranted, &duplicateHandle);
     if (duplicate == desktop::SystemCallError::kSuccess) {
       desktop::base::handleClose(duplicateHandle);
@@ -118,7 +109,6 @@ public:
     context.results().setIoPortsInvalid(static_cast<int64_t>(ioPortsInvalid));
     context.results().setInterruptInvalid(static_cast<int64_t>(interruptInvalid));
     context.results().setRights(static_cast<uint64_t>(kGranted));
-    context.results().setContiguous(static_cast<int64_t>(contiguous));
     context.results().setPhysical(static_cast<int64_t>(physical));
     context.results().setDuplicate(static_cast<int64_t>(duplicate));
     context.reply();
@@ -321,10 +311,9 @@ int main(int, char *argv[], char *[]) {
   }
 
   constexpr auto kExpectedRights =
-      desktop::SystemRights::kTransfer | desktop::SystemRights::kCreateContiguousPageset |
-      desktop::SystemRights::kCreateInterrupt | desktop::SystemRights::kGrantIoPorts |
-      desktop::SystemRights::kProcessorPower | desktop::SystemRights::kSetClock |
-      desktop::SystemRights::kCreateDevice;
+      desktop::SystemRights::kTransfer | desktop::SystemRights::kCreateInterrupt |
+      desktop::SystemRights::kGrantIoPorts | desktop::SystemRights::kProcessorPower |
+      desktop::SystemRights::kSetClock | desktop::SystemRights::kCreateDevice;
   if (!authority.handle.isValid() || (authority.type != desktop::ObjectType::kSystem) ||
       (static_cast<uint64_t>(authority.rights) != static_cast<uint64_t>(kExpectedRights))) {
     desktop::base::logError("Received the wrong System authority.");

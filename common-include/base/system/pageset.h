@@ -36,7 +36,7 @@ inline constexpr uint32_t kPagesetRevoked = 1u << 2;
 // Offered to the kernel with pagesetSetVolatile, so its pages may be dropped and read as zeroes.
 inline constexpr uint32_t kPagesetVolatile = 1u << 3;
 
-// Mappings must use the cache mode PagesetInfo::cache names (pagesetCreatePhysicalView).
+// Mappings must use the cache mode PagesetInfo::cache names (pagesetCreateView).
 inline constexpr uint32_t kPagesetCacheFixed = 1u << 4;
 
 // Where a pageset's pages come from when one is first touched.
@@ -46,8 +46,7 @@ enum class PagesetSource : uint32_t {
   kAnonymous,
 
   // Every page present from creation and never moved or reclaimed: pagesetCreatePhysical,
-  // pagesetCreatePhysicalView, pagesetCreateContiguous, pagesetCreateScatter, deviceAllocate, the
-  // boot archive and the device table.
+  // pagesetCreateView, deviceAllocate, the boot archive and the device table.
   kPhysical,
 
   // A user-mode pager (pagerCreatePageset), which may answer late or fail a page, so an access can
@@ -88,7 +87,7 @@ namespace desktop::base {
 // mapping, so an oversized pageset only costs its description.
 //
 // Its pages are charged to the calling process, whichever process maps or touches them, as are
-// those of contiguous and scatter pagesets: they count in its ProcessMemoryInfo::pagesetPages and
+// those deviceAllocate makes: they count in its ProcessMemoryInfo::pagesetPages and
 // against its page limit. See "Pageset charges" in kernel/memory/memory.md.
 SystemCall SystemCallError pagesetCreate(size_t size, uint32_t options, PagesetHandle *pageset);
 
@@ -146,19 +145,9 @@ SystemCall SystemCallError pagesetCreatePhysical(SystemHandle system, uintptr_t 
                                                  size_t size, uint32_t options,
                                                  PagesetHandle *pageset);
 
-// Wraps a physical range whose mappings must use exactly `cache`. This is the bounded
-// view a driver lends for a device aperture: callers cannot create an alias with another cache
-// mode. Requires kCreatePhysicalPageset, and refuses allocatable memory as pagesetCreatePhysical
-// does. `options` is as for pagesetCreate; a view lent to another process is usually revocable, so
-// the range can be reassigned.
-SystemCall SystemCallError pagesetCreatePhysicalView(SystemHandle system, uintptr_t address,
-                                                     size_t size, MemoryCache cache,
-                                                     uint32_t options, PagesetHandle *pageset);
-
 // Creates a pageset over part of `source`, whose mappings must use exactly `cache`: how a driver
 // lends part of a register window or aperture it holds, such as a GPU's host-visible memory,
-// without authority over physical memory. Like pagesetCreatePhysicalView, but bounded by a pageset
-// rather than an address.
+// without authority over physical memory.
 //
 // `source` must be a pageset over a physical range (pagesetCreatePhysical and its views, as the
 // Device Manager gives drivers their registers), and the range `offset` (page-aligned) and `size`
@@ -176,29 +165,6 @@ SystemCall SystemCallError pagesetCreateView(PagesetHandle source, size_t offset
 // through duplicated handles. Requires kRevoke on the pageset, which only a pageset created with
 // kPagesetRevocable has.
 SystemCall SystemCallError pagesetRevoke(PagesetHandle pageset);
-
-// Allocates a resident, physically contiguous pageset and returns its base address.
-// Size rounds to an allocator block aligned to its extent; oversized requests return
-// kOutOfBounds. addressLimit restricts physical addresses, with zero meaning unbounded.
-// Requires kCreateContiguousPageset on system. Invalid/wrong-kind handles return kBadFile;
-// missing rights return kAccessDenied. `options` is as for pagesetCreate.
-SystemCall SystemCallError pagesetCreateContiguous(SystemHandle system, size_t size,
-                                                   uintptr_t addressLimit, uint32_t options,
-                                                   PagesetHandle *pageset, uintptr_t *address);
-
-// Creates a pageset over individually allocated physical pages, and reports where each page is.
-//
-// The size is rounded up to whole pages. `addresses` must have room for one uintptr_t per rounded
-// page, in pageset-offset order. Every page exists and is zeroed before the call returns, and the
-// pageset owns them until its last reference goes away. The kernel orders the pages by physical
-// address, so adjacent frames can be combined into scatter/gather runs by a device driver.
-//
-// `addressLimit` has the same meaning it does for pagesetCreateContiguous. This call reveals the
-// physical location of memory and therefore requires kCreateScatterPageset on `system`. `options`
-// is as for pagesetCreate.
-SystemCall SystemCallError pagesetCreateScatter(SystemHandle system, size_t size,
-                                                uintptr_t addressLimit, uint32_t options,
-                                                PagesetHandle *pageset, uintptr_t *addresses);
 
 // Returns the archive the system booted from, which contains the first program's image.
 //

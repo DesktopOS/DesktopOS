@@ -45,7 +45,9 @@ Manager; the rest follow, so the screen does not wait for them. On binding it:
    that its files are missing.
 6. Maps the whole carve-out write-combining, as amdgpu maps the GPU's memory for the
    CPU, through a physical pageset at the location the memory controller reports; the
-   manifest grants `physical-memory` for it. The kernel refuses a physical pageset
+   manifest grants `physical-memory` for it, the only System right the driver holds,
+   since the Device Manager cannot know where the carve-out is. VRAM lent to a client
+   is a view of this pageset (`pagesetCreateView`). The kernel refuses a physical pageset
    over memory its allocator manages, so a machine whose firmware reported the
    carve-out as RAM would fail here rather than share it. The driver
    checks CPU access by writing 64 bytes 1 GB in, reading them back, and restoring
@@ -160,10 +162,12 @@ Manager; the rest follow, so the screen does not wait for them. On binding it:
     from the GFXHUB's fifteen, VMID 1 here, and page tables from the heap
     ([vm.cpp](vm.cpp)): GMC 9's four-level format as amdgpu uses it on Raven and Picasso
     (`amdgpu_vm_adjust_size(256 TB, 9, 3, 48)`, no "translate further"), each entry
-    holding a physical address. The context enables its VMID with a depth of 3 over the
+    holding a physical address for frame buffer memory and a device address for system
+    memory. The context enables its VMID with a depth of 3 over the
     whole 48-bit range. Its buffers are frame buffer memory from the heap, zeroed, or
-    system memory as a scatter pageset, which the kernel zeroes and keeps resident, each
-    within a fixed per-context quota. It maps a second compute queue's ring, writeback
+    system memory allocated through the device handle in scattered pages, which the
+    kernel zeroes and keeps at their addresses until the buffer is freed, each within a
+    fixed per-context quota. It maps a second compute queue's ring, writeback
     page and end-of-pipe buffer from the heap at GPU `100000000`, and two pages of system
     memory after them. Frame buffer pages are mapped uncached. System pages are mapped
     system and snooped, and the driver reads them through a write-back mapping. The
@@ -914,10 +918,10 @@ then asked for a 141 MHz display clock through the second mailbox (message 4).
   which a user command buffer can cause: it stops the MEC or ME until the GPU is reset.
   A mode2 reset through the SMU has to come before the GPU runs untrusted work.
 - **GPU memory is not charged to its client.** The driver enforces a fixed quota per
-  context (see `kContextLimits` in [amdgpu.cpp](amdgpu.cpp)). A scatter pageset's pages
-  are not an address space's private pages, so no process limit counts them and
-  out-of-memory victim selection never ranks by them. Charging a pageset to the process
-  it serves is general kernel work, which the compositor's window buffers need too.
+  context (see `kContextLimits` in [amdgpu.cpp](amdgpu.cpp)). GTT pages are charged to
+  the driver, which allocates them, so the client's page limit does not count them and
+  out-of-memory victim selection ranks the driver by them instead. `pagesetCharge` could
+  make the client pay; the driver does not call it.
 - **No modesetting.** The display keeps firmware's timing on one pipe (OTG 0 and HUBP 0),
   in firmware's mode, with firmware's delivery deadlines. Mode changes, EDID, hotplug,
   DCC, and splitting the screen across two pipes as amdgpu does all wait for a

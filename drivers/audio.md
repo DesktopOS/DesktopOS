@@ -25,7 +25,8 @@ copy PCM: virtio descriptors point directly at the producer's shared storage.
 sends SET_PARAMS followed by PREPARE, and returns `pages`, whose size the pageset
 reports. Choose a rate from `info` and 1–1024 frames per period. Map the returned
 pageset once with read/write permissions and write-back caching. Each configuration has a
-separate 32 KiB contiguous allocation containing eight page-aligned PCM ranges.
+separate 32 KiB allocation, one run of device addresses, containing eight page-aligned
+PCM ranges.
 Queue rings, transfer headers, and device-written completion status remain in the
 private DMA allocation and are never exposed to the producer.
 
@@ -95,11 +96,12 @@ shared PCM, and cancel outstanding calls. Private device mappings are retained f
 the driver's process lifetime. Reset uses the transport's synchronous wait for
 reset acknowledgement.
 
-Revocation removes client access, while retained client handles can keep the
-revoked allocation alive until those handles close. A later session receives a
-new allocation and cannot alias the old one. Close retired pageset handles promptly.
-The driver uses the existing `contiguous-memory` authority to allocate only its
-bounded PCM pool; producers do not receive physical memory authority or addresses.
+Revocation removes client access, and the driver then unmaps the allocation from
+the device, while retained client handles can keep the revoked allocation alive
+until those handles close. A later session receives a new allocation and cannot
+alias the old one. Close retired pageset handles promptly. The driver allocates the
+PCM pool through its device handle (see [Devices](README.md#devices)); producers
+receive neither the handle nor device addresses.
 
 The driver configures all four queues. It keeps event buffers posted but does not
 negotiate virtio's optional shared-memory transport features or stream events,

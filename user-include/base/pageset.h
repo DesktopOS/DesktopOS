@@ -59,12 +59,6 @@ public:
   static Pageset createPhysical(SystemHandle system, uintptr_t address, size_t size,
                                 uint32_t options = 0);
 
-  // A physical view restricted to one cache mode. One lent to another process is usually created
-  // with kPagesetRevocable, so revoke() can end that process's access before the underlying device
-  // range is reassigned.
-  static Pageset createPhysicalView(SystemHandle system, uintptr_t address, size_t size,
-                                    MemoryCache cache, uint32_t options = 0);
-
   // A view of part of this physical pageset restricted to one cache mode, with this handle's access
   // rights; see pagesetCreateView. One lent to another process is usually created with
   // kPagesetRevocable, so revoke() can end that process's access.
@@ -73,16 +67,6 @@ public:
   // Permanently invalidates this pageset and every duplicate or mapping of it. Needs kRevoke, which
   // only a pageset created with kPagesetRevocable has.
   void revoke() const { check(pagesetRevoke(handle_)); }
-
-  // A pageset over one contiguous block, with `address` receiving its location. `addressLimit`
-  // bounds the physical addresses used, or zero for none. `system` needs kCreateContiguousPageset.
-  static Pageset createContiguous(SystemHandle system, size_t size, uintptr_t addressLimit,
-                                  uintptr_t &address, uint32_t options = 0);
-
-  // A fully resident pageset of individually allocated pages. `addresses` has one entry for every
-  // rounded page, in pageset-offset order. `system` must carry kCreateScatterPageset.
-  static Pageset createScatter(SystemHandle system, size_t size, uintptr_t addressLimit,
-                               uintptr_t *addresses, uint32_t options = 0);
 
   // The boot archive. Every caller gets the same pageset, so the handle lacks kWrite and kAlloc.
   static Pageset bootArchive();
@@ -107,37 +91,12 @@ inline Pageset PagesetRef::createPhysical(SystemHandle system, uintptr_t address
   return Pageset(pageset);
 }
 
-inline Pageset PagesetRef::createPhysicalView(SystemHandle system, uintptr_t address, size_t size,
-                                              MemoryCache cache, uint32_t options) {
-  PagesetHandle pageset;
-  check(pagesetCreatePhysicalView(system, address, size, cache, options, &pageset));
-
-  return Pageset(pageset);
-}
-
 inline Pageset PagesetRef::createView(size_t offset, size_t size, MemoryCache cache,
                                       uint32_t options) const {
   PagesetHandle view;
   check(pagesetCreateView(handle_, offset, size, cache, options, &view));
 
   return Pageset(view);
-}
-
-inline Pageset PagesetRef::createContiguous(SystemHandle system, size_t size,
-                                            uintptr_t addressLimit, uintptr_t &address,
-                                            uint32_t options) {
-  PagesetHandle pageset;
-  check(pagesetCreateContiguous(system, size, addressLimit, options, &pageset, &address));
-
-  return Pageset(pageset);
-}
-
-inline Pageset PagesetRef::createScatter(SystemHandle system, size_t size, uintptr_t addressLimit,
-                                         uintptr_t *addresses, uint32_t options) {
-  PagesetHandle pageset;
-  check(pagesetCreateScatter(system, size, addressLimit, options, &pageset, addresses));
-
-  return Pageset(pageset);
 }
 
 inline Pageset PagesetRef::bootArchive() {

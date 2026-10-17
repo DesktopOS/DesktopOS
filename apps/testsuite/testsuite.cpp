@@ -2542,6 +2542,34 @@ static int mapPageset() {
     return 1;
   }
 
+  // Nor can a view with another cache type be made of it: views are of physical ranges a driver
+  // was given, never of RAM the kernel allocated. Another kind of handle names no pageset, and a
+  // handle that cannot read has nothing to show.
+  desktop::PagesetHandle view;
+  auto refusedView = desktop::base::pagesetCreateView(
+      pageset, 0, kPageSize, desktop::MemoryCache::kWriteCombining, 0, &view);
+  auto impostorView =
+      desktop::base::pagesetCreateView(desktop::PagesetHandle(static_cast<uint64_t>(vmar)), 0,
+                                       kPageSize, desktop::MemoryCache::kWriteCombining, 0, &view);
+  desktop::Handle unreadable;
+  auto unreadableView = desktop::SystemCallError::kUnexpected;
+  if (desktop::base::handleDuplicate(pageset, desktop::HandleRights(desktop::PagesetRights::kWrite),
+                                     &unreadable) == desktop::SystemCallError::kSuccess) {
+    unreadableView = desktop::base::pagesetCreateView(
+        desktop::PagesetHandle(static_cast<uint64_t>(unreadable)), 0, kPageSize,
+        desktop::MemoryCache::kWriteCombining, 0, &view);
+    desktop::base::handleClose(unreadable);
+  }
+  debugf("A view of ordinary memory: %ld; through another kind of handle: %ld; through one that "
+         "cannot read: %ld.\n",
+         static_cast<long>(refusedView), static_cast<long>(impostorView),
+         static_cast<long>(unreadableView));
+  if ((refusedView != desktop::SystemCallError::kInvalid) ||
+      (impostorView != desktop::SystemCallError::kBadFile) ||
+      (unreadableView != desktop::SystemCallError::kAccessDenied)) {
+    return 1;
+  }
+
   // Claiming a device's interrupt line requires authority a program must be granted. The test suite
   // has no System handle, so it has nothing to present.
   desktop::InterruptHandle line;
@@ -2600,31 +2628,16 @@ static int mapPageset() {
     return 1;
   }
 
-  // Contiguous allocation is the one call that reveals physical addresses, half of what directing a
-  // device at a buffer requires. An ordinary program has no System handle and cannot request it.
-  desktop::PagesetHandle contiguous;
-  uintptr_t physical = 0;
+  // Device memory is the one allocation that reveals where memory is, as a device address, which
+  // is half of what directing a device at a buffer requires. It, message interrupts and device
+  // ports all start from a device handle, which only the Device Manager can create, from a System
+  // handle with the right, and only drivers are given. An ordinary program has neither, and a
+  // handle of another kind does not pass for one.
   auto system = desktop::base::systemHandle();
-  auto refusedContiguous =
-      desktop::base::pagesetCreateContiguous(system, 4 * kPageSize, 0, 0, &contiguous, &physical);
-  debugf("Asking for contiguous memory: %ld.\n", static_cast<long>(refusedContiguous));
-  if (system.isValid() || (refusedContiguous != desktop::SystemCallError::kBadFile)) {
+  if (system.isValid()) {
     return 1;
   }
 
-  uintptr_t scatteredAddresses[4] = {};
-  desktop::PagesetHandle scattered;
-  auto refusedScatter = desktop::base::pagesetCreateScatter(
-      system, sizeof(scatteredAddresses) / sizeof(scatteredAddresses[0]) * kPageSize, 0, 0,
-      &scattered, scatteredAddresses);
-  debugf("Asking for scattered device memory: %ld.\n", static_cast<long>(refusedScatter));
-  if (refusedScatter != desktop::SystemCallError::kBadFile) {
-    return 1;
-  }
-
-  // Device memory, message interrupts and device ports all start from a device handle, which only
-  // the Device Manager can create and only drivers are given. A program without one cannot name a
-  // device, and a handle of another kind does not pass for one.
   desktop::DeviceDescription description{};
   description.requester = desktop::kNoRequester;
   desktop::DeviceHandle device;
@@ -10423,10 +10436,9 @@ static desktop::base::Task testServiceCaller(desktop::base::Executor &executor,
 
   auto authorityResults = authority.results();
   constexpr auto kExpectedRights =
-      desktop::SystemRights::kTransfer | desktop::SystemRights::kCreateContiguousPageset |
-      desktop::SystemRights::kCreateInterrupt | desktop::SystemRights::kGrantIoPorts |
-      desktop::SystemRights::kProcessorPower | desktop::SystemRights::kSetClock |
-      desktop::SystemRights::kCreateDevice;
+      desktop::SystemRights::kTransfer | desktop::SystemRights::kCreateInterrupt |
+      desktop::SystemRights::kGrantIoPorts | desktop::SystemRights::kProcessorPower |
+      desktop::SystemRights::kSetClock | desktop::SystemRights::kCreateDevice;
   auto expect = [&](const char *check, int64_t actual, int64_t expected) {
     if (actual != expected) {
       desktop::base::logError("useServices turn %d: %s returned %lld, expected %lld.", turn, check,
@@ -10440,8 +10452,6 @@ static desktop::base::Task testServiceCaller(desktop::base::Executor &executor,
   constexpr auto kExpectedIoPorts = desktop::SystemCallError::kNoCall;
 #endif
   expect("System rights", authorityResults.getRights(), static_cast<int64_t>(kExpectedRights));
-  expect("contiguous pages", authorityResults.getContiguous(),
-         static_cast<int64_t>(desktop::SystemCallError::kSuccess));
   expect("physical pages without permission", authorityResults.getPhysical(),
          static_cast<int64_t>(desktop::SystemCallError::kAccessDenied));
   expect("duplicate without permission", authorityResults.getDuplicate(),

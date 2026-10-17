@@ -11,7 +11,6 @@
 #include <kernel/device_table.h>
 #include <kernel/pageset.h>
 #include <kernel/system.h>
-#include <limits>
 
 // The kernel side of common-include/base/system/pageset.h.
 namespace desktop::kernel::syscall {
@@ -142,37 +141,6 @@ SystemCallError pagesetCreatePhysical(SystemHandle system, uintptr_t address, si
   return SystemCallError::kSuccess;
 }
 
-SystemCallError pagesetCreatePhysicalView(SystemHandle system, uintptr_t address, size_t size,
-                                          MemoryCache cache, uint32_t options,
-                                          PagesetHandle *pageset) {
-  auto &caller = *currentProcess();
-
-  SystemRights rights;
-  auto authority = caller.handles().lookup<System>(slotOf(system), rights);
-  if (!authority) {
-    return SystemCallError::kBadFile;
-  }
-  if (!hasRights(rights, SystemRights::kCreatePhysicalPageset)) {
-    return SystemCallError::kAccessDenied;
-  }
-  if (!size || !validOptions(options) || !isCache(cache)) {
-    return SystemCallError::kInvalid;
-  }
-  if (containsAllocatableMemory(address, size)) {
-    return SystemCallError::kAccessDenied;
-  }
-
-  auto &space = caller.addressSpace();
-  if (!isWritable(space, pageset)) {
-    return SystemCallError::kFault;
-  }
-
-  auto created = Pageset::createPhysicalView(address, size, cache);
-  auto value = installPageset(caller, created, options);
-  space.copyIn(pageset, &value, sizeof(value));
-  return SystemCallError::kSuccess;
-}
-
 SystemCallError pagesetCreateView(PagesetHandle source, size_t offset, size_t size,
                                   MemoryCache cache, uint32_t options, PagesetHandle *view) {
   auto &caller = *currentProcess();
@@ -222,88 +190,6 @@ SystemCallError pagesetRevoke(PagesetHandle pageset) {
   }
 
   target->revokeAll();
-  return SystemCallError::kSuccess;
-}
-
-SystemCallError pagesetCreateContiguous(SystemHandle system, size_t size, uintptr_t addressLimit,
-                                        uint32_t options, PagesetHandle *pageset,
-                                        uintptr_t *address) {
-  auto &caller = *currentProcess();
-
-  SystemRights rights;
-  auto authority = caller.handles().lookup<System>(slotOf(system), rights);
-  if (!authority) {
-    return SystemCallError::kBadFile;
-  }
-
-  // The same kind of authority as pagesetCreatePhysical: this call tells a program where memory is,
-  // which is the other half of pointing a device at a buffer.
-  if (!hasRights(rights, SystemRights::kCreateContiguousPageset)) {
-    return SystemCallError::kAccessDenied;
-  }
-
-  if (!size || !validOptions(options)) {
-    return SystemCallError::kInvalid;
-  }
-
-  auto &space = caller.addressSpace();
-  if (!isWritable(space, pageset) || !isWritable(space, address)) {
-    return SystemCallError::kFault;
-  }
-
-  // Zero means no limit, not a limit of zero.
-  auto limit = addressLimit ? static_cast<physaddr_t>(addressLimit) : kNoAddressLimit;
-
-  // A size larger than the allocator's largest block, or memory that cannot be found, throws and
-  // reaches user mode as an errno through the dispatcher.
-  auto created = Pageset::createContiguous(size, limit);
-  auto base = created->address();
-  auto value = installPageset(caller, created, options);
-
-  space.copyIn(pageset, &value, sizeof(value));
-  space.copyIn(address, &base, sizeof(base));
-  return SystemCallError::kSuccess;
-}
-
-SystemCallError pagesetCreateScatter(SystemHandle system, size_t size, uintptr_t addressLimit,
-                                     uint32_t options, PagesetHandle *pageset,
-                                     uintptr_t *addresses) {
-  auto &caller = *currentProcess();
-
-  SystemRights rights;
-  auto authority = caller.handles().lookup<System>(slotOf(system), rights);
-  if (!authority) {
-    return SystemCallError::kBadFile;
-  }
-
-  if (!hasRights(rights, SystemRights::kCreateScatterPageset)) {
-    return SystemCallError::kAccessDenied;
-  }
-
-  if (!size || !validOptions(options)) {
-    return SystemCallError::kInvalid;
-  }
-
-  // Computed without adding kPageSize - 1, so a size near SIZE_MAX cannot wrap while validating the
-  // output buffer. Pageset::roundSize validates the size itself.
-  auto pages = size / kPageSize + ((size % kPageSize) ? 1 : 0);
-  if (pages > std::numeric_limits<size_t>::max() / sizeof(*addresses)) {
-    return SystemCallError::kInvalid;
-  }
-
-  auto &space = caller.addressSpace();
-  if (!isWritable(space, pageset) || !isWritable(space, addresses, pages * sizeof(*addresses))) {
-    return SystemCallError::kFault;
-  }
-
-  auto limit = addressLimit ? static_cast<physaddr_t>(addressLimit) : kNoAddressLimit;
-  std::vector<physaddr_t> frames;
-  auto created = Pageset::createScatter(size, limit, frames);
-  auto value = installPageset(caller, created, options);
-
-  static_assert(sizeof(uintptr_t) == sizeof(physaddr_t));
-  space.copyIn(addresses, frames.data(), frames.size() * sizeof(frames.front()));
-  space.copyIn(pageset, &value, sizeof(value));
   return SystemCallError::kSuccess;
 }
 

@@ -400,47 +400,51 @@ enum class SystemRights : uint64_t {
   kDuplicate = static_cast<uint64_t>(CommonRights::kDuplicate),
   kTransfer = static_cast<uint64_t>(CommonRights::kTransfer),
   kObserve = static_cast<uint64_t>(CommonRights::kObserve),
+  // Creating pagesets over physical ranges that are not RAM the kernel hands out: device
+  // registers, apertures and memory firmware keeps. See pagesetCreatePhysical.
   kCreatePhysicalPageset = 1ull << 3,
-  kCreateContiguousPageset = 1ull << 4,
-  kCreateInterrupt = 1ull << 5,
-  kCreateScatterPageset = 1ull << 6,
 
-  // Accessing the machine's I/O ports from ring three, where the architecture has them. Separate
-  // from physical memory authority because ports are a different space: a pageset cannot refer to a
-  // port, and a port cannot be mapped.
-  kGrantIoPorts = 1ull << 7,
+  // Claiming wired interrupt lines by number. See interruptCreate; a message interrupt comes from a
+  // device instead.
+  kCreateInterrupt = 1ull << 4,
+
+  // Creating a device object, which carries a device's identity and the ports it decodes. Only the
+  // Device Manager needs it: drivers are given their devices. See deviceCreate.
+  kCreateDevice = 1ull << 5,
+
+  // Accessing any of the machine's I/O ports from ring three, where the architecture has them,
+  // which only firmware's interpreter needs: a driver is limited to its device's ports through the
+  // device. Separate from physical memory authority because ports are a different space: a pageset
+  // cannot refer to a port, and a port cannot be mapped. See ioPortsGrant.
+  kGrantIoPorts = 1ull << 6,
 
   // Adding entropy to the kernel's random number generator, as hardware source drivers do. See
   // randomAdd.
-  kSeedRandom = 1ull << 8,
+  kSeedRandom = 1ull << 7,
 
   // Shutting down or restarting the machine. Separate because it ends every other process's work,
   // and nothing that only drives hardware needs it. See systemPower.
-  kPowerOff = 1ull << 9,
+  kPowerOff = 1ull << 8,
 
   // Reading the kernel's copy of everything written to the debug port, which holds every program's
   // log lines. See debugLogRead.
-  kReadLog = 1ull << 10,
+  kReadLog = 1ull << 9,
 
   // Telling the kernel how processors may idle, from the firmware's description of them. See
   // systemIdleStates.
-  kProcessorPower = 1ull << 11,
+  kProcessorPower = 1ull << 10,
 
   // Setting the real-time clock, which every program's idea of the date follows. See clockSet.
-  kSetClock = 1ull << 12,
+  kSetClock = 1ull << 11,
 
   // Raising a process above normal priority, where it outranks every program at normal. No
   // manifest `system` name grants it: the Loader uses its own for a service's `priority` key. See
   // processSetPriority.
-  kRaisePriority = 1ull << 13,
+  kRaisePriority = 1ull << 12,
 
-  // Creating a device object, which carries a device's identity and the ports it decodes. Only the
-  // Device Manager needs it: drivers are given their devices. See deviceCreate.
-  kCreateDevice = 1ull << 14,
-
-  kAll = kDuplicate | kTransfer | kObserve | kCreatePhysicalPageset | kCreateContiguousPageset |
-      kCreateInterrupt | kCreateScatterPageset | kGrantIoPorts | kSeedRandom | kPowerOff |
-      kReadLog | kProcessorPower | kSetClock | kRaisePriority | kCreateDevice
+  kAll = kDuplicate | kTransfer | kObserve | kCreatePhysicalPageset | kCreateInterrupt |
+      kCreateDevice | kGrantIoPorts | kSeedRandom | kPowerOff | kReadLog | kProcessorPower |
+      kSetClock | kRaisePriority
 };
 
 template <> inline constexpr bool kIsRights<SystemRights> = true;

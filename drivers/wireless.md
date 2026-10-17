@@ -426,13 +426,16 @@ address could not be read is declined.
   as it finishes, so a message after that is a new one, which an acknowledgment after
   the handler could consume, leaving the function masked for good.
 - **Memory** for the device is [dma.cpp](wireless/dma.cpp), installed as the layer's
-  DMA allocator before `bsd_init`: physically contiguous memory below 2^36, since iwm
-  addresses descriptors with 36 bits, taken with the `contiguous-memory` right. Up to
-  64 KiB an allocation rounds up to a power of two, which keeps it aligned to its size
-  on the bus, and is carved from 512 KiB chunks and reused through free lists; larger
-  ones get blocks of their own, returned when freed. The frame pool the network service
-  shares is the [ethernet half's](ethernet.md), which needs `scatter-memory`, as every
-  ethernet driver's does.
+  DMA allocator before `bsd_init`: contiguous runs of device addresses below 2^36,
+  since iwm addresses descriptors with 36 bits, allocated through the function's device
+  handle from its bind (see [Devices](README.md#devices)). Up to 64 KiB an allocation
+  rounds up to a power of two, which keeps it aligned to its size on the bus, and is
+  carved from 512 KiB chunks and reused through free lists; larger ones get blocks of
+  their own, unmapped and returned when freed. One device serves the process, since the
+  layer's mbufs are shared by every interface; a second card's memory would be reached
+  through the first's device, which is only right while device addresses are physical.
+  The frame pool the network service shares is the [ethernet half's](ethernet.md), in
+  ordinary memory, since the radio copies frames to and from mbufs.
 - **Firmware** is linux-firmware's `iwlwifi-9260-th-b0-jf-b0-46.ucode`, installed at
   `/Desktop/Firmware/iwlwifi` (see [firmware/README.md](../firmware/README.md)); iwm asks
   for it by OpenBSD's name for the same file, `iwm-9260-46`.

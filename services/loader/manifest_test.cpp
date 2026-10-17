@@ -100,10 +100,9 @@ int run() {
   failures += expectManifest(R"({"program":"Program","services":["service"],"system":[]})",
                              desktop::SystemRights::kNone);
   failures += expectManifest(
-      R"({"program":"Program","services":["service"],"system":["physical-memory","contiguous-memory","scatter-memory"]})",
-      desktop::SystemRights::kCreatePhysicalPageset |
-          desktop::SystemRights::kCreateContiguousPageset |
-          desktop::SystemRights::kCreateScatterPageset);
+      R"({"program":"Program","services":["service"],"system":["physical-memory","devices","io-ports"]})",
+      desktop::SystemRights::kCreatePhysicalPageset | desktop::SystemRights::kCreateDevice |
+          desktop::SystemRights::kGrantIoPorts);
   failures += expectManifest(R"({"program":"Program","services":["service"],"system":["power"]})",
                              desktop::SystemRights::kPowerOff);
 

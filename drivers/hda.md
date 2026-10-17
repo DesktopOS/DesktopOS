@@ -48,8 +48,8 @@ asked.
 `queuePeriods=8`. `configure` allocates a new 32 KiB ordinary pageset, split into
 eight page-aligned producer ranges, and configures a private 16-period cyclic DMA
 ring. Each period holds exactly the requested number of stereo S16 frames.
-The producer pool needs no contiguous-memory authority. Only the driver's private
-128 KiB allocation is DMA-addressable; it contains CORB commands, RIRB responses,
+The producer pool is not device memory. Only the driver's private 128 KiB
+allocation is DMA-addressable; it contains CORB commands, RIRB responses,
 the buffer descriptor list, and PCM storage. The driver uses a read-only mapping
 of the producer pool and copies each submitted period into private PCM storage.
 RPC messages contain handles and metadata, never samples.

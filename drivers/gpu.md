@@ -88,8 +88,8 @@ heaps:
 
 | Heap | Backing | Client mapping |
 | --- | --- | --- |
-| VRAM | The carve-out, above the firmware framebuffer | A physical view, write-combining, revoked when the buffer is destroyed |
-| GTT | Scatter pagesets, PTEs marked system and snooped | The same pageset, write-back |
+| VRAM | The carve-out, above the firmware framebuffer | A view of the carve-out, write-combining, revoked when the buffer is destroyed |
+| GTT | Device memory in scattered pages, PTEs marked system and snooped | The same pageset, write-back |
 
 Unmapping or destroying a buffer frees its addresses for another mapping at once, but its PTEs
 stay until every fence its context had issued has passed, as amdgpu syncs a VM's unmapping to the

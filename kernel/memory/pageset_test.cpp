@@ -286,10 +286,11 @@ void checkCharges() {
 
 // Checks what user mode cannot reach.
 //
-// pagesetCreateContiguous is behind the same gate as pagesetCreatePhysical, and ordinary programs
-// cannot create pagesets over non-RAM memory, so apps/testsuite can test neither the allocation
-// below nor directMapped for a device aperture. The suite does check the other side: that a mapping
-// requesting a cache attribute over direct-mapped pages is refused.
+// Device memory needs a device handle, which only the Device Manager can create, and ordinary
+// programs cannot create pagesets over non-RAM memory, so apps/testsuite can test neither the
+// allocation below nor directMapped for a device aperture; the test service allocates through a
+// device it describes. The suite does check the other side: that a mapping requesting a cache
+// attribute over direct-mapped pages, or a view of them, is refused.
 void pagesetSelfTest() {
   // Warm up before counting: the first pageset can grow the kernel pool by a page that is never
   // returned, which is correct behavior but would look like a leak in a free page count.

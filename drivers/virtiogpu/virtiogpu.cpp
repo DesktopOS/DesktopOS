@@ -196,9 +196,9 @@ struct BoundDevice {
 
   // The framebuffer, owned by this driver rather than carved from the pool.
   //
-  // Unlike the command pool it need not be contiguous, since attach-backing accepts a list of
-  // physical runs. It is created here using the scatter-memory right the manifest declares. The
-  // runs are kept, since a resize attaches the same memory to a new resource.
+  // Unlike the command pool it need not be contiguous, since attach-backing accepts a list of runs
+  // of device addresses, so it is allocated through the device in scattered pages. The runs are
+  // kept, since a resize attaches the same memory to a new resource.
   desktop::base::Pageset frame;
   desktop::base::Vmar frameMapping;
   uint8_t *pixels = nullptr;

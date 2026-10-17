@@ -41,7 +41,7 @@ interface TestService {
   # two pages for it and check their addresses (`deviceMemory`, kUnexpected for a bad address),
   # unmap them twice (`deviceUnmap`, then kNotFound for `deviceUnmapAgain`), and take its ports and
   # one port past them (`devicePorts`, then kAccessDenied for `devicePortsOutside`).
-  authority @3 () -> (rights :UInt64, contiguous :Int64, physical :Int64, duplicate :Int64,
+  authority @3 () -> (rights :UInt64, physical :Int64, duplicate :Int64,
                       interruptInvalid :Int64, ioPorts :Int64, ioPortsInvalid :Int64,
                       device :Int64, deviceMemory :Int64, deviceUnmap :Int64,
                       deviceUnmapAgain :Int64, devicePorts :Int64, devicePortsOutside :Int64);
