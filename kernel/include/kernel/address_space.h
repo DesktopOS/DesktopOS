@@ -278,6 +278,9 @@ private:
 
   // Separate from Object::lock_, which Object::waitMultiple takes on arbitrary objects; ordering
   // page faults against it would order this against every object.
+  //
+  // Also what keeps the page tables below the root in place: a release frees the tables it
+  // empties (freeUserTables), so any walk of them, findUserPte included, holds this lock.
   Spinlock regionLock_;
 
   physaddr_t root_;

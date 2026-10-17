@@ -9,10 +9,12 @@
 #include <base/system/debug.h>
 #include <base/system/handle.h>
 #include <base/system/pageset.h>
+#include <base/system/process.h>
 #include <base/system/vmar.h>
 #include <cerrno>
 #include <cstdint>
 #include <cstring>
+#include <ctime>
 #include <initializer_list>
 #include <pthread.h>
 #include <sys/mman.h>
@@ -443,6 +445,192 @@ void align(Checks &checks) {
                 base::vmarReserve(kCurrentAddressSpace, kPageSize, size_t{1} << 62, &start, &vmar),
                 SystemCallError::kInvalid);
 }
+// Page tables a release or decommit empties are freed with it. Touching one page in each of 64
+// gigabytes builds a leaf table and the table above it for each, and the table above those for the
+// 512 GB; releasing the range must give every one back. Retried, since tablePages counts the whole
+// process, and the suite's other threads can build or free tables of their own at any moment.
+void freeTables(Checks &checks) {
+  constexpr size_t kGigabyte = size_t{1} << 30;
+  constexpr size_t kExtent = 512 * kGigabyte;
+  constexpr size_t kTouched = 64;
+  constexpr int kAttempts = 3;
+
+  auto tables = []() {
+    ProcessMemoryInfo info = {};
+    base::processMemoryInfo(kCurrentProcess, &info);
+    return info.tablePages;
+  };
+
+  // Touches the first page of each of the first kTouched gigabytes and returns how many tables
+  // that built.
+  auto touch = [&](uintptr_t start) {
+    auto before = tables();
+    for (size_t i = 0; i < kTouched; ++i) {
+      reinterpret_cast<volatile char *>(start + i * kGigabyte)[0] = 1;
+    }
+    return tables() - before;
+  };
+
+  for (int attempt = 0; attempt < kAttempts; ++attempt) {
+    auto last = attempt == kAttempts - 1;
+
+    uintptr_t start = 0;
+    VmarHandle vmar;
+    if (!checks.expect("Reserving 512 GB",
+                       base::vmarReserve(kCurrentAddressSpace, kExtent, kExtent, &start, &vmar),
+                       SystemCallError::kSuccess)) {
+      return;
+    }
+
+    auto request =
+        allocation(vmar, MemoryPermissions::kReadWrite, MemoryPermissions::kReadWrite, kExtent);
+    uintptr_t allocated = 0;
+    if (!checks.expect("Allocating all of it", base::vmarAlloc(&request, &allocated),
+                       SystemCallError::kSuccess)) {
+      base::handleClose(vmar);
+      return;
+    }
+
+    auto before = tables();
+    auto built = touch(start);
+    auto decommitted = base::vmarDecommit(vmar, start, kExtent);
+    auto afterDecommit = tables();
+    auto rebuilt = touch(start);
+    auto freed = base::vmarFree(vmar, start, kExtent);
+    auto afterFree = tables();
+    base::handleClose(vmar);
+
+    // A table for each gigabyte touched, one above each of those, and one for the 512 GB.
+    auto okay = (built >= 2 * kTouched + 1) && (rebuilt >= 2 * kTouched + 1) &&
+                (decommitted == SystemCallError::kSuccess) && (afterDecommit == before) &&
+                (freed == SystemCallError::kSuccess) && (afterFree == before);
+    if (okay) {
+      return;
+    }
+
+    if (last) {
+      base::logError("Large reservations: table pages ran %llu, built %llu, %llu after decommit "
+                     "(%d), rebuilt %llu, %llu after release (%d).",
+                     static_cast<unsigned long long>(before),
+                     static_cast<unsigned long long>(built),
+                     static_cast<unsigned long long>(afterDecommit), static_cast<int>(decommitted),
+                     static_cast<unsigned long long>(rebuilt),
+                     static_cast<unsigned long long>(afterFree), static_cast<int>(freed));
+      ++checks.failures;
+    }
+  }
+}
+uint64_t nowMicroseconds() {
+  timespec now = {};
+  clock_gettime(CLOCK_MONOTONIC, &now);
+  return static_cast<uint64_t>(now.tv_sec) * 1'000'000 + static_cast<uint64_t>(now.tv_nsec) / 1000;
+}
+
+// How edits cost as a reservation's span table grows: alternate pages of one allocation are made
+// read-only to give it `spans` spans, then one page in the middle is closed and reopened, and an
+// allocation that fits nowhere looks for a hole.
+void measureSpans(Checks &checks, size_t spans) {
+  constexpr int kRounds = 500;
+
+  uintptr_t start = 0;
+  VmarHandle vmar;
+  if (!checks.expect("Reserving",
+                     base::vmarReserve(kCurrentAddressSpace, spans * kPageSize, 0, &start, &vmar),
+                     SystemCallError::kSuccess)) {
+    return;
+  }
+
+  auto request = allocation(vmar, MemoryPermissions::kReadWrite, MemoryPermissions::kReadWrite,
+                            spans * kPageSize);
+  uintptr_t allocated = 0;
+  checks.expect("Allocating", base::vmarAlloc(&request, &allocated), SystemCallError::kSuccess);
+
+  auto began = nowMicroseconds();
+  for (size_t page = 1; page < spans; page += 2) {
+    base::vmarProtect(vmar, start + page * kPageSize, kPageSize, MemoryPermissions::kRead);
+  }
+  auto built = nowMicroseconds();
+
+  auto middle = start + (spans / 2 | 1) * kPageSize;
+  for (int round = 0; round < kRounds; ++round) {
+    base::vmarProtect(vmar, middle, kPageSize, MemoryPermissions::kNoAccess);
+    base::vmarProtect(vmar, middle, kPageSize, MemoryPermissions::kRead);
+  }
+  auto protectedAt = nowMicroseconds();
+
+  request =
+      allocation(vmar, MemoryPermissions::kReadWrite, MemoryPermissions::kReadWrite, 2 * kPageSize);
+  uintptr_t nowhere = 0;
+  auto refused = SystemCallError::kSuccess;
+  for (int round = 0; round < kRounds; ++round) {
+    refused = base::vmarAlloc(&request, &nowhere);
+  }
+  auto searched = nowMicroseconds();
+  checks.expect("Allocating where nothing fits", refused, SystemCallError::kNoMemory);
+
+  base::handleClose(vmar);
+  auto closed = nowMicroseconds();
+
+  base::logInfo("Reservations: %zu spans built in %llu ms; vmarProtect %llu us; a search that "
+                "fits nowhere %llu us; closing %llu ms.",
+                spans, static_cast<unsigned long long>((built - began) / 1000),
+                static_cast<unsigned long long>((protectedAt - built) / (2 * kRounds)),
+                static_cast<unsigned long long>((searched - protectedAt) / kRounds),
+                static_cast<unsigned long long>((closed - searched) / 1000));
+}
+
+// A reservation the shape of V8's sandbox: 1,376 GB at 4 GB alignment, allocated inaccessible, a
+// gigabyte of it committed and touched sparsely, then decommitted and released, each step timed.
+void measureSandbox(Checks &checks) {
+  constexpr size_t kGigabyte = size_t{1} << 30;
+  constexpr size_t kExtent = 1376 * kGigabyte;
+
+  auto began = nowMicroseconds();
+  uintptr_t start = 0;
+  VmarHandle vmar;
+  if (!checks.expect("Reserving a sandbox",
+                     base::vmarReserve(kCurrentAddressSpace, kExtent, 4 * kGigabyte, &start, &vmar),
+                     SystemCallError::kSuccess)) {
+    return;
+  }
+
+  auto request =
+      allocation(vmar, MemoryPermissions::kNoAccess, MemoryPermissions::kReadWrite, kExtent);
+  uintptr_t allocated = 0;
+  checks.expect("Allocating it inaccessible", base::vmarAlloc(&request, &allocated),
+                SystemCallError::kSuccess);
+  auto reserved = nowMicroseconds();
+
+  auto committed = start + 64 * kGigabyte;
+  checks.expect("Committing a gigabyte",
+                base::vmarProtect(vmar, committed, kGigabyte, MemoryPermissions::kReadWrite),
+                SystemCallError::kSuccess);
+  for (size_t offset = 0; offset < kGigabyte; offset += 2 * 1024 * 1024) {
+    reinterpret_cast<volatile char *>(committed + offset)[0] = 1;
+  }
+  auto touched = nowMicroseconds();
+
+  checks.expect("Closing the sandbox",
+                base::vmarProtect(vmar, start, kExtent, MemoryPermissions::kNoAccess),
+                SystemCallError::kSuccess);
+  auto closedAt = nowMicroseconds();
+  checks.expect("Decommitting the sandbox", base::vmarDecommit(vmar, start, kExtent),
+                SystemCallError::kSuccess);
+  auto decommitted = nowMicroseconds();
+  checks.expect("Releasing the sandbox", base::vmarFree(vmar, start, kExtent),
+                SystemCallError::kSuccess);
+  auto released = nowMicroseconds();
+  base::handleClose(vmar);
+
+  base::logInfo(
+      "Reservations: a 1,376 GB sandbox reserved in %llu us, 512 pages committed and "
+      "touched in %llu us, closed in %llu us, decommitted in %llu us, released in %llu us.",
+      static_cast<unsigned long long>(reserved - began),
+      static_cast<unsigned long long>(touched - reserved),
+      static_cast<unsigned long long>(closedAt - touched),
+      static_cast<unsigned long long>(decommitted - closedAt),
+      static_cast<unsigned long long>(released - decommitted));
+}
 } // namespace
 } // namespace desktop::reservations_test
 
@@ -453,5 +641,16 @@ int useLargeReservations() {
   discard(checks);
   replace(checks);
   align(checks);
+  freeTables(checks);
+  return checks.failures;
+}
+
+// The benchmark measure=reservations runs; see kernel/memory/large-reservations-proposal.md.
+int measureReservations() {
+  using namespace desktop::reservations_test;
+  Checks checks;
+  measureSpans(checks, 10'000);
+  measureSpans(checks, 50'000);
+  measureSandbox(checks);
   return checks.failures;
 }

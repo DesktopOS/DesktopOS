@@ -26,8 +26,8 @@ struct ProcessMemoryInfo {
   // it only maps. This is what ending the process would free.
   uint64_t privatePages;
 
-  // Page table pages, which belong to the address space and are only freed with it: an unmapped
-  // range leaves its tables for the next mapping nearby.
+  // Page table pages. An unmapped range leaves its tables for the next mapping nearby, except
+  // those lying entirely inside it, which are freed with it.
   uint64_t tablePages;
 
   // Pages this process produced that are now compressed. Not resident (their frames were freed) and

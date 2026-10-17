@@ -59,6 +59,7 @@ void AddressSpace::removePages(const PageRelease &release) {
   private_.fetch_sub(release.owned, std::memory_order_relaxed);
   compressed_.fetch_sub(release.compressed, std::memory_order_relaxed);
   compressedBytes_.fetch_sub(release.compressedBytes, std::memory_order_relaxed);
+  tables_.fetch_sub(release.tables, std::memory_order_relaxed);
 }
 
 void AddressSpace::adoptPage() { private_.fetch_add(1, std::memory_order_relaxed); }
@@ -726,7 +727,6 @@ bool AddressSpace::touch(const void *address, size_t size, bool write) {
 
   for (auto va = start; va < end; va += kPageSize) {
     auto page = reinterpret_cast<void *>(va);
-    auto pte = findUserPte(root_, page);
 
     // A present page that allows the access needs nothing. A page refusing a write goes to the
     // fault path: either the process may not write it, which fault refuses, or it is copy-on-write,
@@ -736,7 +736,16 @@ bool AddressSpace::touch(const void *address, size_t size, bool write) {
     // copyToUserAddressSpace writes through the direct map, where the entry's write bit has no
     // effect, so an out parameter pointing at a read-only page would otherwise be written, and one
     // pointing at a pageset page would overwrite the pageset's copy.
-    if (pte && pte->present() && (!write || pte->writable())) {
+    //
+    // Looked up under the lock, since a release frees the tables it empties.
+    auto ready = false;
+    {
+      Spinlock::Region lock(regionLock_);
+      auto pte = findUserPte(root_, page);
+      ready = pte && pte->present() && (!write || pte->writable());
+    }
+
+    if (ready) {
       continue;
     }
 

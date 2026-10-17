@@ -174,6 +174,8 @@ void Vmar::overwrite(uintptr_t start, size_t size, const Mapping &anonymous,
     }
   }
 
+  space_->removePages(freeUserTables(space_->root(), reinterpret_cast<void *>(start), size));
+
   if (showedPageset) {
     forgetUnmapped(unmapped);
   }
@@ -290,7 +292,7 @@ Vmar::FaultAnswer Vmar::fault(uintptr_t page, bool write, bool fetch, bool allow
     //
     // Allocated before any tables, so a table allocation failure does not leak it. Tables already
     // built are left in place: they cost a page each, the next fault in the same 2 MB reuses them,
-    // and destroyUserAddressSpace frees them.
+    // and a release covering them, or destroyUserAddressSpace, frees them.
     physical = allocatePage(true);
   } else if (record.kind == Kind::kPageset) {
     // Read-only until the pageset says the page may be written. The read-only entry routes the
@@ -863,6 +865,7 @@ bool Vmar::decommit(uintptr_t start, size_t size) {
     }
   }
 
+  space_->removePages(freeUserTables(space_->root(), reinterpret_cast<void *>(start), rounded));
   return true;
 }
 
@@ -893,6 +896,7 @@ void Vmar::release(uintptr_t start, size_t size, UnmappedPagesets &unmapped) {
   }
 
   mappings_.release(start, rounded);
+  space_->removePages(freeUserTables(space_->root(), reinterpret_cast<void *>(start), rounded));
 
   // A pageset this reservation stops showing stops being held by it, which is how a file a process
   // has unmapped stops being in use while the process goes on (the C library maps every file in
@@ -948,6 +952,8 @@ void Vmar::releaseAll() {
   }
 
   mappings_.reset(start_, limit_);
+  space_->removePages(
+      freeUserTables(space_->root(), reinterpret_cast<void *>(start_), limit_ - start_));
 }
 
 AddressSpace &Vmar::space() const { return *space_; }

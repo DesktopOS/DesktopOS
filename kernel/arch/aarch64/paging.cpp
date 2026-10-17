@@ -17,6 +17,7 @@
 #include <kernel/process.h>
 #include <kernel/processor.h>
 #include <kernel/runtime.h>
+#include <kernel/user_walk.h>
 
 // AArch64 kernel and user page tables. Walks use the direct map; TTBR1 supplies the kernel
 // root independently of user roots. Inner-shareable TLBI broadcasts invalidations, with
@@ -445,26 +446,28 @@ void protectUserPages(physaddr_t root, void *address, size_t size, MemoryPermiss
                       MemoryCache cache, bool copyOnWrite) {
   auto start = reinterpret_cast<uintptr_t>(pageAlign(address));
   auto end = alignUp(reinterpret_cast<uintptr_t>(address) + size, kPageSize);
-  bool invalidated = false;
+
+  // The first and last entries broken, which is all the invalidation needs to cover.
+  auto first = end;
+  uintptr_t last = 0;
 
   // Break every live entry before making its replacement. Protected entries are already invalid and
   // were invalidated when they became protected.
   //
   // Compressed pages are skipped by both passes: they stay compressed while access is refused and
   // are restored on first touch after the protection is lifted.
-  for (auto va = start; va < end; va += kPageSize) {
-    auto pte = findUserPte(root, reinterpret_cast<void *>(va));
-    if (!pte || !pte->present()) {
-      continue;
+  walkUserRange(root, start, end, [&](Pte &pte, uintptr_t at) {
+    if (!pte.present()) {
+      return;
     }
 
-    auto replacement = Pte(Pte::Type::kProtected, pte->physicalAddress()).copied(pte->copied());
-    pte->update(replacement);
-    invalidated = true;
-  }
+    pte.update(Pte(Pte::Type::kProtected, pte.physicalAddress()).copied(pte.copied()));
+    first = std::min(first, at);
+    last = at;
+  });
 
-  if (invalidated) {
-    invalidateTlbRange(reinterpret_cast<void *>(start), (end - start) / kPageSize);
+  if (first < end) {
+    invalidateTlbRange(reinterpret_cast<void *>(first), (last - first) / kPageSize + 1);
   }
 
   if (permissions == MemoryPermissions::kNoAccess) {
@@ -473,18 +476,16 @@ void protectUserPages(physaddr_t root, void *address, size_t size, MemoryPermiss
 
   // Invalid-to-valid needs no further maintenance: table walks may not cache invalid entries, and
   // every live entry was invalidated above.
-  for (auto va = start; va < end; va += kPageSize) {
-    auto pte = findUserPte(root, reinterpret_cast<void *>(va));
-    if (!pte || !pte->protectedPage()) {
-      continue;
+  walkUserRange(root, start, end, [&](Pte &pte, uintptr_t) {
+    if (!pte.protectedPage()) {
+      return;
     }
 
-    auto copied = pte->copied();
+    auto copied = pte.copied();
     auto applied = effectivePermissions(permissions, copyOnWrite, copied);
-    pte->update(Pte(Pte::Type::kPhysical, pte->physicalAddress(), applied, cache)
-                    .user(true)
-                    .copied(copied));
-  }
+    pte.update(
+        Pte(Pte::Type::kPhysical, pte.physicalAddress(), applied, cache).user(true).copied(copied));
+  });
 }
 
 PageTableChange allocateUserPages(physaddr_t root, void *address, size_t size,
@@ -554,39 +555,33 @@ PageRelease releaseUserPages(physaddr_t root, void *address, size_t size, Owners
     owingCount = 0;
   };
 
-  for (auto va = start; va < end; va += kPageSize) {
-    auto page = reinterpret_cast<void *>(va);
-    auto pte = findUserPte(root, page);
-
+  walkUserRange(root, start, end, [&](Pte &pte, uintptr_t at) {
     // Unmapping a range that was never mapped is allowed: the C library frees on paths where it
     // cannot know whether the mapping survived.
-    if (!pte || (!pte->present() && !pte->protectedPage() && !pte->compressed())) {
-      continue;
+    if (!pte.present() && !pte.protectedPage() && !pte.compressed()) {
+      return;
     }
 
     // A compressed page has no frame and is not resident, so it is counted separately and its block
     // freed here. The entry was already invalid, so there is nothing to invalidate.
-    if (pte->compressed()) {
-      auto handle = pte->compressedHandle();
-      pte->update(Pte(Pte::Type::kInvalid));
+    if (pte.compressed()) {
+      auto handle = pte.compressedHandle();
+      pte.update(Pte(Pte::Type::kInvalid));
       ++released.compressed;
       released.compressedBytes += compressedBlockBytes(handle);
       releaseCompressedPage(handle);
-      continue;
+      return;
     }
 
     auto owned =
-        (ownership == Ownership::kAll) || ((ownership == Ownership::kCopied) && pte->copied());
+        (ownership == Ownership::kAll) || ((ownership == Ownership::kCopied) && pte.copied());
     released.owned += owned ? 1 : 0;
 
-    auto physical = pte->physicalAddress();
-
-    // Intermediate tables are left in place: they cost a page each, will be reused by the next
-    // mapping in the same 2 MB, and destroyUserAddressSpace frees them regardless.
-    pte->update(Pte(Pte::Type::kInvalid));
+    auto physical = pte.physicalAddress();
+    pte.update(Pte(Pte::Type::kInvalid));
     ++released.pages;
 
-    taken[takenCount++] = va;
+    taken[takenCount++] = at;
     if (owned) {
       owing[owingCount++] = physical;
     }
@@ -594,7 +589,7 @@ PageRelease releaseUserPages(physaddr_t root, void *address, size_t size, Owners
     if (takenCount == kReleaseBatch) {
       retire();
     }
-  }
+  });
 
   retire();
   return released;
@@ -747,6 +742,52 @@ PageRelease unmapUserPages(physaddr_t root, void *address, size_t size) {
 
 PageRelease freeCopiedUserPages(physaddr_t root, void *address, size_t size) {
   return releaseUserPages(root, address, size, Ownership::kCopied);
+}
+
+PageRelease freeUserTables(physaddr_t root, void *address, size_t size) {
+  auto start = reinterpret_cast<uintptr_t>(pageAlign(address));
+  auto end = alignUp(reinterpret_cast<uintptr_t>(address) + size, kPageSize);
+  PageRelease released = {};
+
+  // Tables detached from their parents and not yet freed. The walk caches may hold an entry above a
+  // table, so each batch is freed after invalidating everything: tlbi vmalle1is drops the walk
+  // caches with the TLB, where the last-level-only forms (vale1is, vaale1is) would leave them.
+  physaddr_t detached[kReleaseBatch];
+  size_t count = 0;
+
+  auto retire = [&]() {
+    if (!count) {
+      return;
+    }
+
+    invalidateTlb();
+    for (size_t i = 0; i < count; ++i) {
+      freePage(detached[i]);
+    }
+    released.tables += count;
+    count = 0;
+  };
+
+  walkUserRange(
+      root, start, end, [](Pte &, uintptr_t) {},
+      [&](Pte &entry, Pte *table) {
+        // A table still mapping something stays: a release only frees what it unmapped. Its
+        // children were offered first, so a table emptied of tables is empty here.
+        for (unsigned i = 0; i < 512; ++i) {
+          if (!table[i].invalid()) {
+            return;
+          }
+        }
+
+        detached[count++] = entry.physicalAddress();
+        entry.update(Pte(Pte::Type::kInvalid));
+        if (count == kReleaseBatch) {
+          retire();
+        }
+      });
+
+  retire();
+  return released;
 }
 
 bool copyFromUserAddressSpace(physaddr_t root, void *destination, const void *address,

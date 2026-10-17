@@ -213,6 +213,10 @@ public:
     return software.mType == static_cast<uint64_t>(Type::kReserved);
   }
 
+  // Whether this entry points at another table. Only meaningful above the leaves, where bit 7 is
+  // the page size bit that largePage and mediumPage set instead.
+  constexpr bool table() const { return present() && !hardware.mPat; }
+
   // Encodes a 36-bit compressed handle in an invalid entry's frame field.
   // Preserve `copied` so release still identifies privately owned COW pages.
   // See <kernel/compress.h>.

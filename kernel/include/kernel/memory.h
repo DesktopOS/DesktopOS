@@ -175,8 +175,8 @@ constexpr uintptr_t kUserArenaStart = 0x10000;
 // The effect of a page table change on an address space's page counts.
 //
 // Both are unsigned; the caller knows which direction they apply. Tables are reported separately
-// because they are only freed with the address space: an unmapped range leaves its tables for the
-// next mapping in the same 2 MB.
+// because they outlive the pages they map: unmapping a range leaves its tables for the next mapping
+// nearby, and freeUserTables frees only those a release covers entirely.
 struct PageTableChange {
   uint64_t pages;
   uint64_t tables;
@@ -198,6 +198,9 @@ struct PageRelease {
 
   // Bytes occupied by those compressed blocks, which is what the machine actually gets back.
   uint64_t compressedBytes;
+
+  // Page table pages freed, which only freeUserTables does.
+  uint64_t tables;
 };
 
 physaddr_t createUserAddressSpace();
@@ -213,11 +216,18 @@ PageTableChange allocateUserPages(physaddr_t root, void *address, size_t size,
                                   MemoryPermissions permissions);
 
 // Frees every page backing [address, address + size) and invalidates the range. Unmapped pages are
-// skipped.
+// skipped, and so are missing tables, at every level, so the cost follows what is mapped rather
+// than the size of the range.
 //
 // Returns the number of entries removed and how many of those pages this address space owned.
-// Tables are not freed; see PageTableChange.
+// Tables are not freed; see freeUserTables.
 PageRelease freeUserPages(physaddr_t root, void *address, size_t size);
+
+// Frees the page tables that lie entirely inside [address, address + size) and map nothing, once
+// no processor can still hold a translation through them. Called after a release or decommit has
+// unmapped everything in the range. Tables reaching outside it are left, so a release never frees
+// one another range is using, and the root is never freed. Returns the count in `tables`.
+PageRelease freeUserTables(physaddr_t root, void *address, size_t size);
 
 // Unmaps one page, but only if the entry still refers to `physical`.
 //
@@ -273,7 +283,8 @@ void remapCopiedUserPage(physaddr_t root, void *address, physaddr_t physical,
                          MemoryPermissions permissions, MemoryCache cache);
 
 // Changes the permissions of every present page in a mapped range. Pages not yet produced by a
-// demand mapping are skipped; they get their permissions from the mapping record when they fault.
+// demand mapping are skipped, as are missing tables at every level; such pages get their
+// permissions from the mapping record when they fault.
 // kNoAccess keeps the physical page in a software-only entry, and a later call restores it with
 // `cache`.
 //

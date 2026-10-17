@@ -1,6 +1,6 @@
 # Large reservations for V8 and Chromium
 
-Status: proposal, 2026-10-17, with gaps 1, 2 and 5 closed; the rest is proposed. The
+Status: proposal, 2026-10-17, with gaps 1 to 5 closed; the rest is proposed. The
 upstream figures come from V8 and Chromium `main` as fetched on that date; the Electron
 port's first milestone pins a release (see [the Electron proposal](../../ports/electron/README.md)),
 and these figures should be checked again against it.
@@ -51,7 +51,7 @@ operations. On POSIX systems they are written as follows
 | Change permissions | `mprotect`, including RW to RX and RWX for code | Within what the process may do | Works for a program declaring `jit` ([executable memory](../../library/loader.md#executable-memory)) |
 | Discard | `madvise(MADV_DONTNEED)` or `MADV_FREE` | Frees the pages but keeps the mapping and its protection | `vmarDecommit` ([2](#2-discard-and-atomic-replacement)) |
 | Decommit | `mmap(MAP_FIXED, PROT_NONE)` over committed memory | Atomically replaces the range with inaccessible, zero-filled memory | `vmarAlloc` with `kVmarReplace` ([2](#2-discard-and-atomic-replacement)) |
-| Free | `munmap` | | Works, but takes time in proportion to the range's size ([gap 3](#3-cost-proportional-to-the-range)) |
+| Free | `munmap` | | Works, in time following what is mapped ([3](#3-cost-proportional-to-the-range)) |
 
 V8's Fuchsia platform does the same with child VMARs, and PartitionAlloc's Fuchsia allocator
 decommits with `ZX_VMO_OP_DECOMMIT` over a mapping. DesktopOS reservations are close to
@@ -106,35 +106,28 @@ declares it.
 
 ### 3. Cost proportional to the range
 
-`releaseUserPages` and `protectUserPages` in both architectures' `paging.cpp` step through a
-range 4 KB at a time and walk the tables from the root for each step, whether or not
-anything is mapped. `Vmar::releaseAll`, which runs at process exit, unmaps each span whole.
-Allocating the sandbox as one inaccessible span and releasing it is therefore 360 million
-steps (1,376 GB in 4 KB pages), at `munmap`, at an `mprotect` across it, and at exit, all
-with the address space's region lock held at dispatch level. An 8 GB WebAssembly memory is two
-million steps. This is counted from the code, not measured.
+Closed. Release, decommit and protection changes walk the tables with `walkUserRange`
+([user_walk.h](../include/kernel/user_walk.h)), which skips a missing table whole at
+whatever level it is missing and visits only the leaf tables that exist, so the cost follows
+the memory mapped rather than the size of the range. Stepping a page at a time from the root
+had made releasing a 1,376 GB inaccessible span 360 million steps, at `munmap`, at an
+`mprotect` across it and at exit. A release unmaps 32 entries between invalidations on both
+ports, which on x86-64 is one shootdown per batch where a small release used to send one per
+page.
 
-`nextUserPage` already skips a missing table's whole range, which is how the compression
-sweep avoids the same problem.
+### 4. Page tables are freed
 
-**Proposed:** one table walk shared by release, protect and decommit that skips missing
-tables at every level and visits only the leaf tables that exist, so cost follows the
-memory actually mapped.
-
-### 4. Page tables are never freed
-
-`releaseUserPages` leaves intermediate tables in place until the address space is destroyed
-(its comment says so). For most programs that is a page per 2 MB they ever touched. A
-renderer that keeps creating and dropping WebAssembly memories and V8 pages across a
-1.4 TB layout keeps every table it ever needed.
-
-**Proposed:** when a release or decommit covers the whole range of a leaf table (2 MB) or of
-the table above it (1 GB), free that table and clear its parent's entry, after the TLB
-invalidation that already follows. Partial coverage leaves tables alone, so no per-table
-count is needed. The invalidation must also clear cached intermediate entries: x86's
-`invlpg` and full flushes do, and aarch64's `tlbi vaae1is` does, but the last-level-only
-variants would not. The freed pages leave `tablePages()`, which the
+Closed. Once a release, a decommit or a replacing allocation has unmapped a range,
+`freeUserTables` frees every table lying entirely inside it that maps nothing, at every level
+below the root, and clears its parent's entry; a table reaching outside the range stays, so
+no per-table count is needed. The pages are freed after invalidating all of the address
+space's user translations, which drops the cached entries above a table that could still
+lead a walk to it: a cr3 reload on the processors running the address space on x86-64, and
+`tlbi vmalle1is` on aarch64. They leave `tablePages()`, which the
 [page limit](memory.md#per-process-limits) counts.
+
+Tables now go away while an address space lives, so every walk of them holds its region
+lock; `AddressSpace::touch` had looked entries up without it.
 
 ### 5. Aligned placement
 
@@ -214,10 +207,63 @@ enables its small-integer mitigation if it covers 4 GB and 4 KB. A process's are
 [toolchain](../../toolchain/README.md)), and placement is lowest-first, so libc's
 reservations take the low addresses before a program's own code runs.
 
-**Proposed:** move `kUserArenaStart` and the default link address above 4 GB and 4 KB, as
-macOS does with its 4 GB zero page, and report the arena's start as the zero-segment size.
-The address space is large enough that this costs nothing. Processes the Loader builds get
-their arena from `kUserArenaStart` in `processCreate` ([process.cpp](../syscall/process.cpp)).
+Moving the arena alone does not help while programs are linked at `0x400000`, and moving
+the link address is not free on x86-64. Every program there is compiled without `-fPIC` or
+`-fPIE` in the small code model, which addresses the program's own code and data with 32-bit
+absolute relocations (`R_X86_64_32` and `R_X86_64_32S`), so a program cannot be linked above
+4 GB. With the toolchain's default image base at `0x100400000`, the SDK fixtures in an x86-64
+test build failed to link for that reason, while the same fixtures linked and ran on aarch64,
+whose small code model reaches 4 GB either side of the program counter with `adrp`
+(2026-10-17). macOS can put its images above a 4 GB zero page because they are
+position-independent.
+
+**Proposed:** either of the following on x86-64, then move `kUserArenaStart` and the link
+address above 4 GB and 4 KB and report the arena's start as the zero-segment size. Processes
+the Loader builds get their arena from `kUserArenaStart` in `processCreate`
+([process.cpp](../syscall/process.cpp)).
+
+- Programs built as PIEs. The Loader ([image.cpp](../../services/loader/image.cpp)) and the
+  kernel's own loader ([loader.cpp](../process/loader.cpp)) accept only `ET_EXEC` programs,
+  so both would have to place and relocate `ET_DYN` ones, the kernel's without the Loader's
+  relocation code.
+- Code generated position-independent (`-fPIE`) for programs still linked at a fixed
+  address, which loads as today. Every compilation would have to do it: the tree's, the
+  SDK's, Rust's (its target's relocation model) and hand-written assembly.
+
+Either changes the toolchain's default, and changing a patch rebuilds LLVM, since the patch
+reset touches `Triple.h`: 2,351 steps, 18 minutes at `-j6` on an M1 Pro with test suites
+running alongside (2026-10-17). SDK programs built before the move, such as Doom in the ports
+repository, would need relinking.
+
+## Measuring
+
+`tools/run.py test aarch64 --headless --command-line measure=reservations` runs
+`measureReservations` in [reservations.cpp](../../apps/testsuite/reservations.cpp) before the
+rest of the suite. It gives a reservation 10,000 and then 50,000 spans by making alternate
+pages of one allocation read-only, and times building them, closing and reopening one page
+in the middle, an allocation that fits nowhere, and closing the reservation. Then it times a
+reservation shaped like V8's sandbox, 1,376 GB at 4 GB alignment allocated inaccessible:
+committing a gigabyte and touching a page in each 2 MB of it, closing all of it, decommitting
+it and releasing it.
+
+On 2026-10-17, QEMU's interpreter (TCG) with four processors on an Apple M1 Pro, nothing else
+running, with the span table still a sorted vector:
+
+| Spans | Building them | `vmarProtect` | A search that fits nowhere | Closing |
+|---|---:|---:|---:|---:|
+| 10,000 | 2.2 s | 776 us | 56 us | 2 ms |
+| 50,000 | 55.7 s | 4,083 us | 255 us | 12 ms |
+
+| Sandbox step | Time |
+|---|---:|
+| Reserving and allocating | 174 us |
+| Committing and touching 512 pages | 4.6 ms |
+| Closing all 1,376 GB | 1.1 ms |
+| Decommitting | 5.2 ms |
+| Releasing | 76 us |
+
+The sandbox steps were not measured before [gap 3](#3-cost-proportional-to-the-range) closed;
+each would have been 360 million steps.
 
 ## Already in place
 
@@ -251,14 +297,15 @@ don't need pagesets; Chromium's shared memory might, and that is a separate ques
 
 Each phase is testable on its own with `tools/run.py test aarch64 --headless` and x86_64.
 
-1. **Semantics:** done except the arena above 4 GB. `useLargeReservations` in
+1. **Semantics:** done except the arena above 4 GB, which waits on position-independent
+   code for x86-64 ([gap 9](#9-the-low-4-gb-is-mappable)). `useLargeReservations` in
    [reservations.cpp](../../apps/testsuite/reservations.cpp) checks an inaccessible
    reservation committed by `mprotect`, a decommitted range reading as zero with its
    protection kept, a concurrent `mmap` never landing inside a range `MAP_FIXED` is
    replacing, and aligned reservations and allocations.
-2. **Cost:** the table-skipping walk and freeing covered tables. Test that `tablePages()`
-   returns to its earlier value after a large range is touched sparsely and released,
-   rather than testing a time.
+2. **Cost:** done. `useLargeReservations` touches a page in each of 64 gigabytes of a
+   512 GB reservation and checks that `tablePages()` returns to its earlier value after a
+   decommit and after a release.
 3. **Scale:** the tree-based span table with gap search and charged nodes. Measure
    `mprotect` at 10,000 and 50,000 spans in the guest before and after.
 4. **With V8 running:** measure region-lock contention, a lazy `MADV_FREE`, large pages, and

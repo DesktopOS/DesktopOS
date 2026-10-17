@@ -1375,8 +1375,8 @@ static int anonymousCounts(size_t kPages, size_t kPageSize, bool complain) {
 
   failures += munmap(region, kPages * kPageSize) != 0;
 
-  // Exactly back. The page tables remain: they belong to the address space and are released only
-  // with it, so later mappings near these addresses reuse them.
+  // Exactly back. The page tables remain, since a release frees only the tables lying entirely
+  // inside it and these pages fill none, so later mappings near these addresses reuse them.
   desktop::ProcessMemoryInfo released = {};
   desktop::base::processMemoryInfo(desktop::kCurrentProcess, &released);
   failures += released.residentPages != before.residentPages;
@@ -24448,6 +24448,7 @@ int useSuspend(const std::string &dataRoot);
 int useIdleSleep();
 int useWallpaper();
 int useLargeReservations();
+int measureReservations();
 
 static int finishSuite();
 
@@ -24530,6 +24531,11 @@ int main(int argc, char *argv[], char *[]) {
   }
   if (measuring("fatwrites")) {
     if (auto result = runTest("measureFatWrites", measureFatWrites)) {
+      return result;
+    }
+  }
+  if (measuring("reservations")) {
+    if (auto result = runTest("measureReservations", measureReservations)) {
       return result;
     }
   }
