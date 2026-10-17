@@ -11,17 +11,36 @@
 #include <cassert>
 #include <cstddef>
 #include <cstdint>
+#include <iterator>
+#include <new>
+#include <optional>
 #include <utility>
 #include <vector>
 
 namespace desktop::kernel {
 
-// Sorted, non-overlapping spans within a bounded address range. Adjacent spans with
-// equal payloads merge. Address spaces use these for reservations; reservations
-// use them for backing spans. Lookup does not allocate; vector growth occurs on
-// mutation. Units are bytes; placement takes an alignment, and callers keep sizes and
-// requested addresses to whatever granularity they need.
-template <typename Payload> class RangeAllocator {
+// What a RangeAllocator charges its nodes to. The default charges nothing; an address space
+// supplies one that charges its account (SpanCharge in address_space.h).
+struct NoSpanCharge {
+  bool take(size_t) { return true; }
+  void give(size_t) {}
+};
+
+// Sorted, non-overlapping spans within a bounded address range. Adjacent spans with equal
+// payloads merge. Address spaces use these for reservations; reservations use them for backing
+// spans. Units are bytes; placement takes an alignment, and callers keep sizes and requested
+// addresses to whatever granularity they need.
+//
+// The spans are the nodes of an AVL tree ordered by address, each also holding the first start,
+// the last limit and the widest hole between two spans of its subtree. So lookup, every edit and
+// finding the lowest hole that fits all take time logarithmic in the number of spans, apart from
+// the spans an edit removes or adds. Lookup allocates nothing, since the page fault handler uses
+// it.
+//
+// An edit allocates the nodes it may need, and charges them to `Charge`, before it changes
+// anything, so an edit that throws leaves the allocator as it was. A refused charge throws
+// std::bad_alloc, which a system call reports as kNoMemory.
+template <typename Payload, typename Charge = NoSpanCharge> class RangeAllocator {
 public:
   struct Span {
     uintptr_t start;
@@ -29,28 +48,109 @@ public:
     Payload payload;
   };
 
+private:
+  struct Node {
+    Span span;
+    Node *left = nullptr;
+    Node *right = nullptr;
+    Node *parent = nullptr;
+    int height = 1;
+
+    // Over the subtree: the first span's start, the last span's limit, and the widest hole between
+    // two of its spans, zero if there is only one.
+    uintptr_t lowest = 0;
+    uintptr_t highest = 0;
+    uintptr_t widest = 0;
+  };
+
+public:
+  // Visits the spans in address order. Valid until the next edit.
+  class Iterator {
+  public:
+    using iterator_category = std::forward_iterator_tag;
+    using value_type = Span;
+    using difference_type = std::ptrdiff_t;
+    using pointer = const Span *;
+    using reference = const Span &;
+
+    Iterator() = default;
+
+    const Span &operator*() const { return node_->span; }
+    const Span *operator->() const { return &node_->span; }
+
+    Iterator &operator++() {
+      node_ = successor(node_);
+      return *this;
+    }
+
+    bool operator==(const Iterator &other) const = default;
+
+  private:
+    friend class RangeAllocator;
+    explicit Iterator(const Node *node) : node_(node) {}
+
+    const Node *node_ = nullptr;
+  };
+
+  RangeAllocator() = default;
+  RangeAllocator(const RangeAllocator &) = delete;
+  RangeAllocator &operator=(const RangeAllocator &) = delete;
+  ~RangeAllocator() { clear(); }
+
   // Sets the bounds to allocate from, discarding all existing spans.
   void reset(uintptr_t start, uintptr_t limit) {
-    spans_.clear();
+    clear();
     start_ = start;
     limit_ = limit;
   }
 
-  auto begin() const { return spans_.begin(); }
-  auto end() const { return spans_.end(); }
-  bool empty() const { return spans_.empty(); }
-  size_t size() const { return spans_.size(); }
+  Iterator begin() const { return Iterator(root_ ? leftmost(root_) : nullptr); }
+  Iterator end() const { return Iterator(); }
+
+  // The spans overlapping [start, limit), in address order, so a loop over a range visits those
+  // rather than every span.
+  class Within {
+  public:
+    Iterator begin() const { return first_; }
+    Iterator end() const { return last_; }
+
+  private:
+    friend class RangeAllocator;
+    Within(Iterator first, Iterator last) : first_(first), last_(last) {}
+
+    Iterator first_;
+    Iterator last_;
+  };
+
+  Within within(uintptr_t start, uintptr_t limit) const {
+    if (start >= limit) {
+      return Within(end(), end());
+    }
+
+    // The first span not overlapping is the first starting at or after the limit: the one ending
+    // after it, or the next if that one straddles it.
+    auto last = followingNode(limit);
+    if (last && (last->span.start < limit)) {
+      last = successor(last);
+    }
+
+    return Within(Iterator(followingNode(start)), Iterator(last));
+  }
+
+  bool empty() const { return !root_; }
+  size_t size() const { return count_; }
   uintptr_t start() const { return start_; }
   uintptr_t limit() const { return limit_; }
 
-  // Reserves room for `spans` spans while running out of memory is still harmless. A caller
-  // rewriting several spans cannot restore the ones it replaced, so it reserves first and the
-  // insertions that follow cannot allocate.
-  void reserve(size_t spans) { spans_.reserve(spans); }
+  // What nodes are charged to, for the owner to set up.
+  Charge &charge() { return charge_; }
+
+  // Bytes each span costs, which is what is charged for it.
+  static constexpr size_t kSpanBytes = sizeof(Node);
 
   // Replaces every span in a range with `replacements`, which must tile the range exactly and in
-  // order. The new table is built alongside the live one and swapped in when complete, so a
-  // throwing allocation or payload copy leaves the allocator unchanged.
+  // order, or be empty to leave it free. Throws, changing nothing, if the nodes this needs cannot
+  // be allocated or charged.
   void replace(uintptr_t start, size_t size, const std::vector<Span> &replacements) {
     assert(size && (size <= limit_) && (start >= start_) && (start <= limit_ - size));
 
@@ -60,41 +160,53 @@ public:
       assert((span.start == cursor) && (span.start < span.limit) && (span.limit <= limit));
       cursor = span.limit;
     }
-    assert(cursor == limit);
+    assert(replacements.empty() || (cursor == limit));
 
-    std::vector<Span> updated;
-    updated.reserve(spans_.size() + replacements.size() + 2);
-
-    auto append = [&](Span span) {
-      if (!updated.empty() && (updated.back().limit == span.start) &&
-          (updated.back().payload == span.payload)) {
-        updated.back().limit = span.limit;
-      } else {
-        updated.push_back(std::move(span));
-      }
-    };
-
-    for (const auto &span : spans_) {
-      if (span.limit <= start) {
-        append(span);
-      } else if (span.start < start) {
-        append(Span{span.start, start, span.payload});
+    // A span reaching past both ends is split in two, which takes a node; spans entirely inside
+    // the range give theirs back for the replacements to use.
+    auto first = followingNode(start);
+    auto split = first && (first->span.start < start) && (first->span.limit > limit);
+    size_t inside = 0;
+    for (auto node = first; node && (node->span.start < limit); node = successor(node)) {
+      if ((node->span.start >= start) && (node->span.limit <= limit)) {
+        ++inside;
       }
     }
 
-    for (const auto &replacement : replacements) {
-      append(replacement);
-    }
+    auto needed = replacements.size() + (split ? 1 : 0);
+    Pool pool(*this, (needed > inside) ? needed - inside : 0);
 
-    for (const auto &span : spans_) {
-      if (span.start >= limit) {
-        append(span);
-      } else if (span.limit > limit) {
-        append(Span{limit, span.limit, span.payload});
+    // Nothing below can fail.
+    std::optional<Span> tail;
+    if (split) {
+      tail = Span{limit, first->span.limit, first->span.payload};
+      first->span.limit = start;
+      fixUp(first);
+    } else {
+      if (first && (first->span.start < start)) {
+        first->span.limit = start;
+        fixUp(first);
+      }
+
+      auto last = followingNode(limit);
+      if (last && (last->span.start < limit)) {
+        last->span.start = limit;
+        fixUp(last);
       }
     }
 
-    spans_.swap(updated);
+    for (auto node = followingNode(start); node && (node->span.start < limit);
+         node = followingNode(start)) {
+      pool.put(unlink(node));
+    }
+
+    if (tail) {
+      link(pool.take(std::move(*tail)));
+    }
+
+    for (const auto &span : replacements) {
+      insert(span, pool);
+    }
   }
 
   // Allocates the lowest free range that fits at a multiple of `alignment`, a power of two, or
@@ -106,7 +218,8 @@ public:
   uintptr_t allocate(size_t size, size_t gap, size_t alignment, const Payload &payload) {
     auto address = findFree(size, gap, alignment);
     if (address) {
-      insert(address, address + size, payload);
+      Pool pool(*this, 1);
+      insert(Span{address, address + size, payload}, pool);
     }
 
     return address;
@@ -123,40 +236,22 @@ public:
       return 0;
     }
 
-    // Whether [candidate, candidate + size) fits below `end`, where candidate is the first multiple
-    // of the alignment at or after `cursor`. Arranged so nothing wraps, since the bounds can be
-    // near the top of the address space.
-    auto fits = [&](uintptr_t cursor, uintptr_t end, uintptr_t &candidate) {
-      if (cursor >= end) {
-        return false;
+    Search search{size, gap, alignment};
+    uintptr_t found = 0;
+    if (root_) {
+      if (search.within(*this, root_, start_, found)) {
+        return found;
       }
 
-      auto offset = (alignment - (cursor & (alignment - 1))) & (alignment - 1);
-      if (offset >= end - cursor) {
-        return false;
-      }
-
-      candidate = cursor + offset;
-      return end - candidate >= size;
-    };
-
-    auto cursor = start_;
-    uintptr_t candidate = 0;
-
-    for (const auto &span : spans_) {
-      if (fits(cursor, span.start, candidate)) {
-        return candidate;
-      }
-
-      // A gap reaching past the end leaves no room after this span.
-      if (gap > limit_ - span.limit) {
+      // After the last span, if a gap fits there at all.
+      if (gap > limit_ - root_->highest) {
         return 0;
       }
 
-      cursor = span.limit + gap;
+      return search.fits(root_->highest + gap, limit_, found) ? found : 0;
     }
 
-    return fits(cursor, limit_, candidate) ? candidate : 0;
+    return search.fits(start_, limit_, found) ? found : 0;
   }
 
   // Allocates at the caller's address. Parts of the range already carrying an equal payload are
@@ -172,29 +267,32 @@ public:
     }
 
     auto limit = start + size;
-    std::vector<Span> holes;
-
-    for (auto cursor = start; cursor < limit;) {
-      auto span = find(cursor);
-      if (!span) {
-        // A hole extends to the next occupied address or the end of the request.
-        auto next = following(cursor);
-        auto end = std::min(limit, next ? next->start : limit);
-        holes.push_back(Span{cursor, end, payload});
-        cursor = end;
-        continue;
-      }
-
-      if (!(span->payload == payload)) {
+    size_t holes = 0;
+    auto cursor = start;
+    for (auto node = followingNode(start); node && (node->span.start < limit);
+         node = successor(node)) {
+      if (!(node->span.payload == payload)) {
         return false;
       }
 
-      cursor = span->limit;
+      holes += (node->span.start > cursor) ? 1 : 0;
+      cursor = node->span.limit;
     }
+    holes += (cursor < limit) ? 1 : 0;
 
     // The holes were found before anything changed, and filling one cannot close another.
-    for (const auto &hole : holes) {
-      insert(hole.start, hole.limit, payload);
+    Pool pool(*this, holes);
+    cursor = start;
+    while (cursor < limit) {
+      auto next = followingNode(cursor);
+      if (next && (next->span.start <= cursor)) {
+        cursor = next->span.limit;
+        continue;
+      }
+
+      auto end = (next && (next->span.start < limit)) ? next->span.start : limit;
+      insert(Span{cursor, end, payload}, pool);
+      cursor = end;
     }
 
     return true;
@@ -203,88 +301,418 @@ public:
   // The span covering the address, or null. Const and allocation-free, since the page fault handler
   // calls it.
   const Span *find(uintptr_t address) const {
-    auto span = following(address);
-    if (!span || (span->start > address)) {
-      return nullptr;
-    }
-
-    return span;
-  }
-
-  // Frees the range, trimming and splitting spans it crosses. Parts already free are not an error.
-  void release(uintptr_t start, size_t size) {
-    if (!size) {
-      return;
-    }
-
-    auto limit = start + size;
-
-    for (size_t i = 0; i < spans_.size();) {
-      auto &span = spans_[i];
-
-      if ((span.limit <= start) || (span.start >= limit)) {
-        ++i;
-        continue;
-      }
-
-      if ((span.start >= start) && (span.limit <= limit)) {
-        spans_.erase(spans_.begin() + i);
-        continue;
-      }
-
-      if ((span.start < start) && (span.limit > limit)) {
-        // The range is strictly inside the span, leaving two spans.
-        auto tail = Span{limit, span.limit, span.payload};
-        span.limit = start;
-        spans_.insert(spans_.begin() + i + 1, tail);
-        return;
-      }
-
-      if (span.start < start) {
-        span.limit = start;
+    for (auto node = root_; node;) {
+      if (address < node->span.start) {
+        node = node->left;
+      } else if (address >= node->span.limit) {
+        node = node->right;
       } else {
-        span.start = limit;
+        return &node->span;
       }
-
-      ++i;
     }
+
+    return nullptr;
   }
 
   // The first span ending after the address: the only one that can contain it, otherwise the next
   // one. Null if there is none.
   const Span *following(uintptr_t address) const {
-    auto position =
-        std::lower_bound(spans_.begin(), spans_.end(), address,
-                         [](const Span &span, uintptr_t value) { return span.limit <= value; });
+    auto node = followingNode(address);
+    return node ? &node->span : nullptr;
+  }
 
-    return (position == spans_.end()) ? nullptr : &*position;
+  // Frees the range, trimming and splitting spans it crosses. Parts already free are not an error.
+  // Throws, changing nothing, only if a span must be split and the node cannot be allocated.
+  void release(uintptr_t start, size_t size) {
+    if (!size) {
+      return;
+    }
+
+    replace(start, size, {});
   }
 
 private:
-  // Records a free range as allocated, merging with a neighbour that has the same payload.
-  void insert(uintptr_t start, uintptr_t limit, const Payload &payload) {
-    auto position =
-        std::lower_bound(spans_.begin(), spans_.end(), start,
-                         [](const Span &span, uintptr_t value) { return span.limit <= value; });
+  // Nodes an edit allocated before changing anything, and nodes it freed, to reuse or delete
+  // afterwards. Spare nodes are chained through `left`.
+  class Pool {
+  public:
+    Pool(RangeAllocator &owner, size_t count) : owner_(owner) {
+      try {
+        for (size_t i = 0; i < count; ++i) {
+          if (!owner_.charge_.take(kSpanBytes)) {
+            throw std::bad_alloc();
+          }
 
-    position = spans_.insert(position, Span{start, limit, payload});
-    auto index = static_cast<size_t>(position - spans_.begin());
+          Node *node;
+          try {
+            node = new Node{};
+          } catch (...) {
+            owner_.charge_.give(kSpanBytes);
+            throw;
+          }
 
-    if ((index + 1 < spans_.size()) && (spans_[index].limit == spans_[index + 1].start) &&
-        (spans_[index].payload == spans_[index + 1].payload)) {
-      spans_[index].limit = spans_[index + 1].limit;
-      spans_.erase(spans_.begin() + index + 1);
+          node->left = spare_;
+          spare_ = node;
+        }
+      } catch (...) {
+        drain();
+        throw;
+      }
     }
 
-    if (index && (spans_[index - 1].limit == spans_[index].start) &&
-        (spans_[index - 1].payload == spans_[index].payload)) {
-      spans_[index - 1].limit = spans_[index].limit;
-      spans_.erase(spans_.begin() + index);
+    ~Pool() { drain(); }
+
+    Pool(const Pool &) = delete;
+    Pool &operator=(const Pool &) = delete;
+
+    Node *take(Span span) {
+      auto node = spare_;
+      assert(node);
+      spare_ = node->left;
+      node->span = std::move(span);
+      node->left = node->right = node->parent = nullptr;
+      node->height = 1;
+      return node;
+    }
+
+    void put(Node *node) {
+      node->span = Span{};
+      node->left = spare_;
+      spare_ = node;
+    }
+
+  private:
+    void drain() {
+      while (spare_) {
+        auto node = spare_;
+        spare_ = node->left;
+        delete node;
+        owner_.charge_.give(kSpanBytes);
+      }
+    }
+
+    RangeAllocator &owner_;
+    Node *spare_ = nullptr;
+  };
+
+  // Finding the lowest hole that fits, descending only into subtrees whose holes could.
+  struct Search {
+    size_t size;
+    size_t gap;
+    size_t alignment;
+
+    // Whether [candidate, candidate + size) fits below `end`, where candidate is the first multiple
+    // of the alignment at or after `cursor`. Arranged so nothing wraps, since the bounds can be
+    // near the top of the address space.
+    bool fits(uintptr_t cursor, uintptr_t end, uintptr_t &candidate) const {
+      if (cursor >= end) {
+        return false;
+      }
+
+      auto offset = (alignment - (cursor & (alignment - 1))) & (alignment - 1);
+      if (offset >= end - cursor) {
+        return false;
+      }
+
+      candidate = cursor + offset;
+      return end - candidate >= size;
+    }
+
+    // Searches the holes of `node`'s subtree in address order, including the one before its first
+    // span, which begins at `cursor`. False if none fits, or if the gap after a span reaches past
+    // the end of the range, leaving no room after it.
+    bool within(const RangeAllocator &owner, const Node *node, uintptr_t cursor,
+                uintptr_t &found) const {
+      // A hole between two spans must hold the gap and the size; the one before the subtree
+      // already starts after its gap.
+      auto leading = (node->lowest > cursor) && (node->lowest - cursor >= size);
+      auto inner = (node->widest >= size) && (node->widest - size >= gap);
+      if (!leading && !inner) {
+        return false;
+      }
+
+      if (node->left) {
+        if (within(owner, node->left, cursor, found)) {
+          return true;
+        }
+
+        if (gap > owner.limit_ - node->left->highest) {
+          return false;
+        }
+        cursor = node->left->highest + gap;
+      }
+
+      if (fits(cursor, node->span.start, found)) {
+        return true;
+      }
+
+      if (!node->right || (gap > owner.limit_ - node->span.limit)) {
+        return false;
+      }
+
+      return within(owner, node->right, node->span.limit + gap, found);
+    }
+  };
+
+  static int height(const Node *node) { return node ? node->height : 0; }
+
+  static Node *leftmost(Node *node) {
+    while (node->left) {
+      node = node->left;
+    }
+    return node;
+  }
+
+  static const Node *successor(const Node *node) {
+    if (node->right) {
+      return leftmost(node->right);
+    }
+
+    while (node->parent && (node == node->parent->right)) {
+      node = node->parent;
+    }
+    return node->parent;
+  }
+
+  static Node *successor(Node *node) {
+    return const_cast<Node *>(successor(static_cast<const Node *>(node)));
+  }
+
+  static const Node *predecessor(const Node *node) {
+    if (node->left) {
+      node = node->left;
+      while (node->right) {
+        node = node->right;
+      }
+      return node;
+    }
+
+    while (node->parent && (node == node->parent->left)) {
+      node = node->parent;
+    }
+    return node->parent;
+  }
+
+  static Node *predecessor(Node *node) {
+    return const_cast<Node *>(predecessor(static_cast<const Node *>(node)));
+  }
+
+  Node *followingNode(uintptr_t address) const {
+    Node *best = nullptr;
+    for (auto node = root_; node;) {
+      if (node->span.limit > address) {
+        best = node;
+        node = node->left;
+      } else {
+        node = node->right;
+      }
+    }
+    return best;
+  }
+
+  // Recomputes a node's height and summary from its children.
+  static void update(Node *node) {
+    auto left = node->left;
+    auto right = node->right;
+    node->height = 1 + std::max(height(left), height(right));
+    node->lowest = left ? left->lowest : node->span.start;
+    node->highest = right ? right->highest : node->span.limit;
+
+    uintptr_t widest = 0;
+    if (left) {
+      widest = std::max({widest, left->widest, node->span.start - left->highest});
+    }
+    if (right) {
+      widest = std::max({widest, right->widest, right->lowest - node->span.limit});
+    }
+    node->widest = widest;
+  }
+
+  void replaceChild(Node *parent, Node *from, Node *to) {
+    if (!parent) {
+      root_ = to;
+    } else if (parent->left == from) {
+      parent->left = to;
+    } else {
+      parent->right = to;
+    }
+
+    if (to) {
+      to->parent = parent;
     }
   }
 
-  std::vector<Span> spans_;
+  Node *rotateLeft(Node *node) {
+    auto right = node->right;
+    node->right = right->left;
+    if (right->left) {
+      right->left->parent = node;
+    }
+
+    replaceChild(node->parent, node, right);
+    right->left = node;
+    node->parent = right;
+    update(node);
+    update(right);
+    return right;
+  }
+
+  Node *rotateRight(Node *node) {
+    auto left = node->left;
+    node->left = left->right;
+    if (left->right) {
+      left->right->parent = node;
+    }
+
+    replaceChild(node->parent, node, left);
+    left->right = node;
+    node->parent = left;
+    update(node);
+    update(left);
+    return left;
+  }
+
+  // Restores the balance of a subtree whose children's heights differ by at most two, and returns
+  // its new root.
+  Node *rebalance(Node *node) {
+    auto balance = height(node->left) - height(node->right);
+    if (balance > 1) {
+      if (height(node->left->left) < height(node->left->right)) {
+        rotateLeft(node->left);
+      }
+      return rotateRight(node);
+    }
+
+    if (balance < -1) {
+      if (height(node->right->right) < height(node->right->left)) {
+        rotateRight(node->right);
+      }
+      return rotateLeft(node);
+    }
+
+    update(node);
+    return node;
+  }
+
+  // Rebalances and resummarizes from a changed node up to the root.
+  void fixUp(Node *node) {
+    while (node) {
+      node = rebalance(node)->parent;
+    }
+  }
+
+  // Adds a node whose span overlaps nothing, without merging.
+  void link(Node *node) {
+    Node *parent = nullptr;
+    for (auto at = root_; at;) {
+      parent = at;
+      at = (node->span.start < at->span.start) ? at->left : at->right;
+    }
+
+    node->parent = parent;
+    if (!parent) {
+      root_ = node;
+    } else if (node->span.start < parent->span.start) {
+      parent->left = node;
+    } else {
+      parent->right = node;
+    }
+
+    update(node);
+    fixUp(parent);
+    ++count_;
+  }
+
+  // Removes a node's span from the tree and returns a node no longer in it, which is that node or,
+  // if it had two children, its successor, whose span moved into it.
+  Node *unlink(Node *node) {
+    if (node->left && node->right) {
+      auto next = leftmost(node->right);
+      node->span = std::move(next->span);
+      node = next;
+    }
+
+    auto child = node->left ? node->left : node->right;
+    auto parent = node->parent;
+    replaceChild(parent, node, child);
+    fixUp(parent);
+    --count_;
+    return node;
+  }
+
+  // Adds a span over free addresses, merging it with a neighbour carrying an equal payload. Takes a
+  // node from the pool only if it merges with neither.
+  void insert(const Span &span, Pool &pool) {
+    auto next = followingNode(span.start);
+    assert(!next || (next->span.start >= span.limit));
+    auto previous = next ? predecessor(next) : (root_ ? rightmostNode() : nullptr);
+
+    auto joinsPrevious = previous && (previous->span.limit == span.start) &&
+                         (previous->span.payload == span.payload);
+    auto joinsNext =
+        next && (next->span.start == span.limit) && (next->span.payload == span.payload);
+
+    if (joinsPrevious && joinsNext) {
+      // unlink can move a span between nodes, but only `next`'s successor's into `next`, so
+      // `previous` still holds its own. Its summary changed before unlink resummarized only the
+      // path above the node it removed, so it is fixed up after.
+      previous->span.limit = next->span.limit;
+      pool.put(unlink(next));
+      fixUp(previous);
+      return;
+    }
+
+    if (joinsPrevious) {
+      previous->span.limit = span.limit;
+      fixUp(previous);
+      return;
+    }
+
+    if (joinsNext) {
+      next->span.start = span.start;
+      fixUp(next);
+      return;
+    }
+
+    link(pool.take(span));
+  }
+
+  Node *rightmostNode() const {
+    auto node = root_;
+    while (node->right) {
+      node = node->right;
+    }
+    return node;
+  }
+
+  void clear() {
+    // Iteratively, so a tree of any shape needs no stack: descend to a leaf, free it, and go back
+    // to its parent.
+    auto node = root_;
+    while (node) {
+      if (node->left) {
+        node = node->left;
+      } else if (node->right) {
+        node = node->right;
+      } else {
+        auto parent = node->parent;
+        if (parent) {
+          (parent->left == node ? parent->left : parent->right) = nullptr;
+        }
+        delete node;
+        charge_.give(kSpanBytes);
+        node = parent;
+      }
+    }
+
+    root_ = nullptr;
+    count_ = 0;
+  }
+
+  Node *root_ = nullptr;
+  size_t count_ = 0;
   uintptr_t start_ = 0;
   uintptr_t limit_ = 0;
+  Charge charge_;
 };
 } // namespace desktop::kernel

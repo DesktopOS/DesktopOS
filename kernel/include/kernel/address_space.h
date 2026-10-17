@@ -27,6 +27,21 @@ namespace desktop::kernel {
 class Vmar;
 typedef boost::intrusive_ptr<Vmar> VmarRef;
 
+// What a span table's nodes are charged to: the account of the address space it belongs to, as the
+// kernel memory it makes the kernel hold. No account, for the system address space, charges
+// nothing. See RangeAllocator.
+struct SpanCharge {
+  MemoryAccount *account = nullptr;
+  KernelCharge charge;
+
+  bool take(size_t bytes) { return charge.take(account, bytes); }
+  void give(size_t bytes) {
+    if (account) {
+      charge.shrink(bytes);
+    }
+  }
+};
+
 // A user address space: the top-level table whose lower half belongs to a process, and the arena
 // that reservations are placed in. The upper half is the kernel's and is shared, so this owns the
 // lower half and the tables beneath it.
@@ -274,7 +289,7 @@ private:
   // A pointer is only safe to use under the lock: Object::close deletes with nothing held, but
   // ~Vmar takes this lock first, so a reservation found here cannot be destroyed until the finder
   // is done.
-  RangeAllocator<Vmar *> regions_;
+  RangeAllocator<Vmar *, SpanCharge> regions_;
 
   // Separate from Object::lock_, which Object::waitMultiple takes on arbitrary objects; ordering
   // page faults against it would order this against every object.

@@ -288,12 +288,12 @@ size_t AddressSpace::regions(uintptr_t after, desktop::RegionEntry *entries, siz
   size_t found = 0;
 
   Spinlock::Region lock(regionLock_);
-  for (const auto &span : regions_) {
+  for (const auto &span : regions_.within(after, regions_.limit())) {
     if (found == count) {
       break;
     }
 
-    if ((span.limit <= after) || !span.payload->label_[0]) {
+    if (!span.payload->label_[0]) {
       continue;
     }
 
@@ -314,6 +314,7 @@ AddressSpaceRef AddressSpace::create() {
   auto account = MemoryAccount::create();
   auto space = (new AddressSpace(createUserAddressSpace(), true))->makeShared<AddressSpace>();
   space->account_ = std::move(account);
+  space->regions_.charge().account = space->account_.get();
   return space;
 }
 
@@ -495,14 +496,10 @@ size_t AddressSpace::compressSome(size_t wanted) {
   {
     Spinlock::Region lock(regionLock_);
 
-    for (const auto &region : regions_) {
+    for (const auto &region : regions_.within(compressCursor_, regions_.limit())) {
       if ((freed >= wanted) || !looked) {
         wrapped = false;
         break;
-      }
-
-      if (region.limit <= compressCursor_) {
-        continue;
       }
 
       freed += region.payload->compressSome(wanted - freed, compressCursor_, looked);

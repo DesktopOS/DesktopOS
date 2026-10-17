@@ -231,7 +231,9 @@ private:
   // region lock held.
   bool isExecutable(uintptr_t page);
 
-  RangeAllocator<Mapping> mappings_;
+  // The spans, each a node of the table charged to the address space's account.
+  using Spans = RangeAllocator<Mapping, SpanCharge>;
+  Spans mappings_;
 
   // What fault reports call this reservation, and the address offsets in it are measured from. See
   // AddressSpace::labelIn. Empty until labelled.

@@ -142,7 +142,7 @@ whatever it pays for and released with it:
 | A pageset | Its payer, moving with its pages | The object and its page table, eight bytes per page of its size |
 | A pager's pageset | The pager | The object and its page table; its pages are the file cache |
 | A thread | The process it runs in | The object and its kernel stack |
-| A reservation | The address space reserved in | The `Vmar` |
+| A reservation | The address space reserved in | The `Vmar`, and a node for each span of its table and its entry in the address space's |
 | A channel, event pair, timer or port | The creator | The objects, and a port's packet ring |
 | An empty process (`processCreate`) | The creator | The process, its address space and top-level table |
 | A handle table's growth | The process holding the handles | Each chunk of entries; the table never shrinks |

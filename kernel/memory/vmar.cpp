@@ -60,7 +60,9 @@ static unsigned permissionBits(MemoryPermissions permissions) {
   throw InvalidParameterException();
 }
 
-Vmar::Vmar(AddressSpaceRef space) : space_(std::move(space)), start_(0), limit_(0) {}
+Vmar::Vmar(AddressSpaceRef space) : space_(std::move(space)), start_(0), limit_(0) {
+  mappings_.charge().account = space_->account();
+}
 
 Vmar::~Vmar() {
   // Remove this from every pageset's reverse map before the spans go, so a pageset never walks an
@@ -152,8 +154,8 @@ void Vmar::overwrite(uintptr_t start, size_t size, const Mapping &anonymous,
   // What the range held, clipped to it, since how each part's pages are released depends on its
   // kind and the records are about to go. Copied before anything changes: this and the record
   // change are the only steps that can fail, and both fail with the region unchanged.
-  std::vector<RangeAllocator<Mapping>::Span> previous;
-  for (const auto &span : mappings_) {
+  std::vector<Spans::Span> previous;
+  for (const auto &span : mappings_.within(start, limit)) {
     auto from = std::max(span.start, start);
     auto to = std::min(span.limit, limit);
     if (from < to) {
@@ -417,7 +419,7 @@ bool Vmar::makePrivate(uintptr_t page) {
 size_t Vmar::compressSome(size_t wanted, uintptr_t &cursor, size_t &looked) {
   size_t freed = 0;
 
-  for (const auto &span : mappings_) {
+  for (const auto &span : mappings_.within(cursor, limit_)) {
     if (!wanted || (freed >= wanted) || !looked) {
       break;
     }
@@ -425,10 +427,6 @@ size_t Vmar::compressSome(size_t wanted, uintptr_t &cursor, size_t &looked) {
     // Pages in a pageset mapping are not this reservation's to compress. Pageset::compressSome
     // handles them through the reverse map.
     if (span.payload.kind == Kind::kPageset) {
-      continue;
-    }
-
-    if (span.limit <= cursor) {
       continue;
     }
 
@@ -718,11 +716,11 @@ bool Vmar::protect(uintptr_t start, size_t size, MemoryPermissions permissions) 
   auto requested = permissionBits(permissions);
   auto limit = start + rounded;
   auto cursor = start;
-  std::vector<RangeAllocator<Mapping>::Span> replacements;
+  std::vector<Spans::Span> replacements;
 
   // Check coverage and every ceiling before building the new table. A hole means the range is not
   // fully mapped; a ceiling violation is refused before any span changes.
-  for (const auto &span : mappings_) {
+  for (const auto &span : mappings_.within(start, limit)) {
     if (span.limit <= cursor) {
       continue;
     }
@@ -765,7 +763,7 @@ void Vmar::privatise(uintptr_t start, size_t size, const Mapping &anonymous) {
   // record, so every refusal happens before anything changes.
   std::vector<Local> locals;
 
-  for (const auto &span : mappings_) {
+  for (const auto &span : mappings_.within(start, limit)) {
     auto from = std::max(span.start, start);
     auto to = std::min(span.limit, limit);
     if (from >= to) {
@@ -807,7 +805,7 @@ void Vmar::privatise(uintptr_t start, size_t size, const Mapping &anonymous) {
   // No entries change. A page with no entry faults in when touched, and a read-only entry for a
   // pageset page already looks exactly like an unwritten copy-on-write page, which is what it now
   // is.
-  std::vector<RangeAllocator<Mapping>::Span> replacements;
+  std::vector<Spans::Span> replacements;
   replacements.reserve(2 * locals.size() + 1);
 
   auto cursor = start;
@@ -840,11 +838,8 @@ bool Vmar::decommit(uintptr_t start, size_t size) {
   // Refuse a hole before anything changes, as protect() does.
   auto limit = start + rounded;
   auto cursor = start;
-  for (const auto &span : mappings_) {
-    if (span.limit <= cursor) {
-      continue;
-    }
-    if ((span.start > cursor) || (cursor == limit)) {
+  for (const auto &span : mappings_.within(start, limit)) {
+    if (span.start > cursor) {
       break;
     }
 
@@ -857,7 +852,7 @@ bool Vmar::decommit(uintptr_t start, size_t size) {
 
   // Each span's pages as release() frees them, but the records stay, so every page is produced
   // again at its next touch, with the span's current permissions. Nothing here can fail.
-  for (const auto &span : mappings_) {
+  for (const auto &span : mappings_.within(start, limit)) {
     auto from = std::max(span.start, start);
     auto to = std::min(span.limit, limit);
     if (from < to) {
@@ -883,7 +878,7 @@ void Vmar::release(uintptr_t start, size_t size, UnmappedPagesets &unmapped) {
   // records are still present while this runs.
   auto limit = start + rounded;
   auto showedPageset = false;
-  for (const auto &span : mappings_) {
+  for (const auto &span : mappings_.within(start, limit)) {
     auto from = std::max(span.start, start);
     auto to = std::min(span.limit, limit);
     if (from < to) {

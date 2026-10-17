@@ -133,6 +133,9 @@ public:
   // grew in a way that should not be refused. Does nothing if nothing is charged.
   void grow(uint64_t bytes);
 
+  // Removes `bytes` of the charge, for something that shrank.
+  void shrink(uint64_t bytes);
+
   void release();
 
   MemoryAccount *account() const { return account_.get(); }

@@ -103,6 +103,12 @@ void KernelCharge::grow(uint64_t bytes) {
   }
 }
 
+void KernelCharge::shrink(uint64_t bytes) {
+  assert(bytes <= bytes_);
+  MemoryAccount::countKernel(account_.get(), -static_cast<int64_t>(bytes));
+  bytes_ -= bytes;
+}
+
 void KernelCharge::release() {
   MemoryAccount::countKernel(account_.get(), -static_cast<int64_t>(bytes_));
   account_ = nullptr;

@@ -1,16 +1,17 @@
 # Large reservations for V8 and Chromium
 
-Status: proposal, 2026-10-17, with gaps 1 to 5 closed; the rest is proposed. The
-upstream figures come from V8 and Chromium `main` as fetched on that date; the Electron
-port's first milestone pins a release (see [the Electron proposal](../../ports/electron/README.md)),
-and these figures should be checked again against it.
+Status: proposal, 2026-10-17, with gaps 1 to 6 and the first three phases done; the rest is
+proposed. The upstream figures come from V8 and Chromium `main` as fetched on that date; the
+Electron port's first milestone pins a release (see
+[the Electron proposal](../../ports/electron/README.md)), and these figures should be checked
+again against it.
 
 A Chromium renderer reserves about 1.4 TB of address space before it runs any script, and
 then commits, decommits and changes the protection of small pieces of it for as long as it
 runs. Physical memory is not the problem: the kernel already overcommits, and an untouched
-reservation costs no pages ([memory.md](memory.md)). What needs to change is that some
-of these operations can't be expressed, and others cost time in proportion to the size of a
-range rather than the pages actually in it.
+reservation costs no pages ([memory.md](memory.md)). What it needs is that each of these
+operations can be expressed, and costs time in proportion to the pages actually in a range
+rather than its size.
 
 ## What V8 and Chromium reserve
 
@@ -61,8 +62,9 @@ capture in the [Electron proposal](../../ports/electron/README.md).
 
 ## Gaps
 
-In priority order. The first two made the operations above impossible or unsafe, and are
-closed; the next four would make them too slow once a renderer has real work in it.
+In priority order. The first two made the operations above impossible or unsafe, and the
+next four would have made them too slow once a renderer has real work in it; those six are
+closed.
 
 ### 1. Inaccessible memory and its ceiling
 
@@ -72,13 +74,13 @@ exceed, and `vmarAlloc` and `vmarMap` take it separately from the starting prote
 [vmar.h](../../common-include/base/system/vmar.h)). An allocation needs the handle rights
 for its ceiling's reading and writing, so a handle with only `kAlloc` can make guards and
 nothing else; execute stays outside an anonymous ceiling and is decided by the handle
-`vmarProtect` is called through, as before. A `kNoAccess` ceiling is a guard that can never
+`vmarProtect` is called through. A `kNoAccess` ceiling is a guard that can never
 be opened.
 
 libc's anonymous `mmap` asks for a read/write ceiling whatever it starts with, as POSIX's
 `mprotect` allows, so `mmap(PROT_NONE)` followed by `mprotect` is how memory is reserved and
-committed. The two-argument `vmarAlloc` overload and `VmarRef::alloc` keep the protection as
-the ceiling.
+committed. The `vmarAlloc` overload taking separate arguments rather than a request, and
+`VmarRef::alloc` without a ceiling, use the protection as the ceiling.
 
 ### 2. Discard and atomic replacement
 
@@ -95,10 +97,9 @@ Closed, with two calls rather than the one first proposed:
   since POSIX advice may not change what memory holds; glibc does the same.
 - `vmarAlloc` with `kVmarReplace` releases whatever is in a range and makes it new anonymous
   memory in the same hold of the lock, so the addresses are never free for another thread
-  to take. libc's `MAP_FIXED` uses it whatever the range holds, pageset mappings included,
-  so there is no longer a release path for it. `kVmarExclusive` refuses a range with
-  anything in it, which is how libc honors an `mmap` hint without returning memory already
-  in use; before it, a hint over local memory returned that memory.
+  to take. libc's `MAP_FIXED` uses it whatever the range holds, pageset mappings included.
+  `kVmarExclusive` refuses a range with anything in it, which is how libc honors an `mmap`
+  hint without returning memory already in use.
 
 madvise belongs to mlibc's Linux option, which the port leaves off, so libbase defines it
 beside its sysdep and [vm-flags.h](../../library/base/mlibc/include/abi-bits/vm-flags.h)
@@ -133,49 +134,54 @@ lock; `AddressSpace::touch` had looked entries up without it.
 
 Closed. `vmarReserve` and `vmarAlloc` take an alignment, zero for a page or a power of two
 no smaller than one, and place at the lowest multiple of it with room; a requested start
-off the alignment is `kInvalid`. Finding it is still a walk of the sorted table until
-[gap 6](#6-the-span-table-is-a-sorted-vector) is closed.
+off the alignment is `kInvalid`. The search descends only into parts of the span table with
+a hole wide enough ([gap 6](#6-the-span-table)).
 
-### 6. The span table is a sorted vector
+### 6. The span table
 
-Each reservation's spans live in a `RangeAllocator`
-([range_allocator.h](../include/kernel/range_allocator.h)): a sorted vector. `replace`, which
-every `vmarProtect` and fixed-address `vmarAlloc` goes through, builds a whole new vector and swaps it in,
-and `findFree` searches from the bottom. Both run with the region lock held, so the copy
-also holds up every fault in the process. V8 and PartitionAlloc change protection at page
-and slot-span granularity, so a busy renderer could have thousands of spans or more; how
-many should be measured once V8 runs.
+Closed. A `RangeAllocator` ([range_allocator.h](../include/kernel/range_allocator.h)), which
+holds each reservation's spans and the address space's reservations, is an AVL tree of spans
+ordered by address. Each node also holds its subtree's first start, last limit and widest
+hole between two spans, so lookup, splitting, merging and finding the lowest aligned hole
+that fits take time logarithmic in the number of spans, apart from the spans an edit adds or
+removes. Edits run under the region lock, which every fault in the process takes, so their
+cost is also the faults'.
 
-A host benchmark of the unchanged header with 16-byte payloads, alternating spans, and
-one page replaced and restored in the middle (Apple M1 Pro, `clang++ -O2`, 2026-10-17):
+An edit allocates every node it may need before changing anything, so a refused or failed
+edit still changes nothing. They are allocated under the region lock rather than before it,
+as first proposed, since how many an edit needs depends on the table; the kernel heap allows
+that. Each node is charged to the address space's
+[account](memory.md#kernel-memory-charges), so the kernel memory limit bounds what a process
+can make the kernel hold by calling `mprotect`, which it could not before.
 
-| Spans | `replace` | `findFree` (4 GB, no fit) |
-|---|---|---|
-| 1,000 | 7.9 us | 0.5 us |
-| 10,000 | 26.6 us | 4.5 us |
-| 50,000 | 114 us | 22.6 us |
+The loops over a range in a reservation (protecting, releasing, decommitting, allocating
+over pagesets, the compression sweep) visit only the spans in it. Three still visit every
+span of a reservation: revoking or write-protecting a pageset page, which cannot tell from an
+offset where a reservation shows it, and, after a release that unmapped a pageset, checking
+whether any span still shows it. A reservation that maps no pageset never reaches them, and
+V8's heaps map none; the C library's heap reservation holds every file mapping, and an index
+of each reservation's pageset spans would bound them if that measures badly.
 
-A real `Mapping` is larger and holds a `PagesetRef`, and a guest under emulation is slower,
-so these are lower bounds. Each `replace` also allocates a vector as large as the whole
-table from the kernel heap. None of it is charged to the process: the
-[kernel memory charge](memory.md#kernel-memory-charges) counts the `Vmar` object, not its
-spans, so a process can grow the kernel heap without limit by calling `mprotect`.
+A host benchmark of the vector with 16-byte payloads, alternating spans, and one page
+replaced and restored in the middle, against the tree with 4-byte payloads (Apple M1 Pro,
+Apple `clang++ -O2`, 2026-10-17):
 
-**Proposed:** an intrusive balanced tree of spans, ordered by address and augmented with the
-largest free gap in each subtree. That makes lookup, split, merge and aligned first fit
-logarithmic. Nodes are allocated before the lock is taken (an edit splits at most two
-spans), which keeps the current property that a refused or failed edit changes nothing.
-Each node is charged to the address space's account. The reservation table, `regions_`,
-can share the type, though it stays small.
+| Spans | Vector `replace` | Tree `replace` | Vector `findFree` (4 GB, no fit) | Tree `findFree` |
+|---|---:|---:|---:|---:|
+| 1,000 | 7.9 us | 0.17 us | 0.5 us | 0.003 us |
+| 10,000 | 26.6 us | 0.25 us | 4.5 us | 0.003 us |
+| 50,000 | 114 us | 0.31 us | 22.6 us | 0.003 us |
+
+The guest's figures are under [measuring](#measuring).
 
 ### 7. One spinlock per address space
 
 Faults, protection changes, releases and the compression sweep all take `regionLock_` at
 dispatch level, so V8's many threads fault one at a time, and each waits behind any long
-operation. Gaps 3 and 6 are the long operations. Once they are fixed, measure the contention
-under a JavaScript and WebAssembly workload before deciding whether to switch to a
-sleeping or reader/writer lock; that change touches every caller and is not needed for
-correctness.
+operation. With gaps 3 and 6 closed, the long operations are those over many mapped pages;
+measure the contention under a JavaScript and WebAssembly workload before deciding whether
+to switch to a sleeping or reader/writer lock. That change touches every caller and is not
+needed for correctness.
 
 ### 8. One libc reservation
 
@@ -247,20 +253,25 @@ committing a gigabyte and touching a page in each 2 MB of it, closing all of it,
 it and releasing it.
 
 On 2026-10-17, QEMU's interpreter (TCG) with four processors on an Apple M1 Pro, nothing else
-running, with the span table still a sorted vector:
+running, one run each, with the span table a sorted vector and then a tree:
 
 | Spans | Building them | `vmarProtect` | A search that fits nowhere | Closing |
 |---|---:|---:|---:|---:|
-| 10,000 | 2.2 s | 776 us | 56 us | 2 ms |
-| 50,000 | 55.7 s | 4,083 us | 255 us | 12 ms |
+| 10,000, vector | 2.2 s | 776 us | 56 us | 2 ms |
+| 10,000, tree | 41 ms | 6 us | 4 us | 9 ms |
+| 50,000, vector | 55.7 s | 4,083 us | 255 us | 12 ms |
+| 50,000, tree | 222 ms | 6 us | 4 us | 50 ms |
 
-| Sandbox step | Time |
-|---|---:|
-| Reserving and allocating | 174 us |
-| Committing and touching 512 pages | 4.6 ms |
-| Closing all 1,376 GB | 1.1 ms |
-| Decommitting | 5.2 ms |
-| Releasing | 76 us |
+Closing the reservation is slower with the tree, since its spans are freed one node at a
+time rather than as one vector; it is the only step that grows with the number of spans.
+
+| Sandbox step | Vector | Tree |
+|---|---:|---:|
+| Reserving and allocating | 174 us | 175 us |
+| Committing and touching 512 pages | 4.6 ms | 4.1 ms |
+| Closing all 1,376 GB | 1.1 ms | 1.2 ms |
+| Decommitting | 5.2 ms | 4.7 ms |
+| Releasing | 76 us | 66 us |
 
 The sandbox steps were not measured before [gap 3](#3-cost-proportional-to-the-range) closed;
 each would have been 360 million steps.
@@ -293,7 +304,7 @@ Pagesets are capped at 1 GB because their slot table is flat (`Pageset::kMaxSize
 [pageset.h](../include/kernel/pageset.h)). The reservations above are anonymous memory and
 don't need pagesets; Chromium's shared memory might, and that is a separate question.
 
-## Proposed phases
+## Phases
 
 Each phase is testable on its own with `tools/run.py test aarch64 --headless` and x86_64.
 
@@ -306,8 +317,7 @@ Each phase is testable on its own with `tools/run.py test aarch64 --headless` an
 2. **Cost:** done. `useLargeReservations` touches a page in each of 64 gigabytes of a
    512 GB reservation and checks that `tablePages()` returns to its earlier value after a
    decommit and after a release.
-3. **Scale:** the tree-based span table with gap search and charged nodes. Measure
-   `mprotect` at 10,000 and 50,000 spans in the guest before and after.
+3. **Scale:** done, and measured under [measuring](#measuring).
 4. **With V8 running:** measure region-lock contention, a lazy `MADV_FREE`, large pages, and
    randomized placement, which the gap-augmented tree makes cheap (see the entropy point in
    the [Electron proposal](../../ports/electron/README.md)).
