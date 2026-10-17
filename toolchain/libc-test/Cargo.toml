@@ -1,0 +1,21 @@
+# The libc crate's DesktopOS module checked against the SDK's headers: ctest generates a C file
+# from the headers and a Rust file from the crate's source, and the program they make compares
+# every type's size and alignment, every field's offset and size, every constant's value and every
+# function's address between the two. A test build builds it through tools/build-with-cargo.py and
+# the suite runs it. See toolchain/README.md#the-libc-crate.
+[package]
+name = "libc-test"
+version = "0.1.0"
+edition = "2021"
+publish = false
+build = "build.rs"
+
+[[bin]]
+name = "LibcTest"
+path = "src/main.rs"
+
+[dependencies]
+libc = { path = "../../build-toolchain/libc-src", default-features = false, features = ["std", "extra_traits"] }
+
+[build-dependencies]
+ctest = "0.5.1"

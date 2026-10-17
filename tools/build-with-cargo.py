@@ -3,10 +3,12 @@
 copies named outputs out of it. The tree's Rust SDK fixture uses this; see library/sdk.md.
 
 Runs the toolchain's cargo and rustc (tools/toolchain.py installs both) for the SDK's target
-triple, which is the same name in Rust as in clang, with the SDK's desktop-cc as the linker. The
-package must build offline from its Cargo.lock. Its target directory is cleaned when the SDK has
-been exported again since its last build: cargo tracks its own sources and the compiler, but not
-the base libraries every link takes from the SDK."""
+triple, which is the same name in Rust as in clang, with the SDK's desktop-cc as the linker and as
+the C compiler for crates that build C (the cc crate's CC_<target>). The package builds offline
+from its Cargo.lock, against the crates tools/toolchain.py vendors for the tree's packages. Its
+target directory is cleaned when the SDK has been exported again or Rust rebuilt since its last
+build: cargo tracks its own sources and the compiler's version, but not the base libraries every
+link takes from the SDK, nor a compiler rebuilt at the same version."""
 
 from __future__ import annotations
 
@@ -30,7 +32,7 @@ def main() -> int:
     parser.add_argument("outputs", nargs="+", help="BUILT=COPY: a file the release build makes and where to copy it")
     options = parser.parse_args()
 
-    reason = toolchain.rust_stale_reason()
+    reason = toolchain.rust_stale_reason() or toolchain.crates_stale_reason()
     if reason:
         sys.stderr.write(f"build-with-cargo: {reason}\n  Build it with:  tools/toolchain.py build\n")
         return 1
@@ -38,9 +40,11 @@ def main() -> int:
     with open(os.path.join(options.sdk, "share", "desktop-sdk.json"), encoding="utf-8") as handle:
         triple = json.load(handle)["triple"]
 
-    # The export this build last used: the stamp's time, recorded beside the build.
+    # The export and the Rust this build last used: the stamp's time and what rust.json records,
+    # beside the build. Cargo knows the compiler only by its version, which a rebuilt Rust keeps, so
+    # its standard library's crates would otherwise be mixed with ones built by the one before.
     marker = os.path.join(options.build, "sdk-export")
-    export = str(os.stat(options.stamp).st_mtime_ns)
+    export = str(os.stat(options.stamp).st_mtime_ns) + "\n" + json.dumps(toolchain.rust_identity(), sort_keys=True)
     try:
         with open(marker, encoding="utf-8") as handle:
             previous = handle.read()
@@ -52,10 +56,14 @@ def main() -> int:
 
     tools = toolchain.bin_directory()
     variable = triple.upper().replace("-", "_")
+    target = triple.replace("-", "_")
     environment = {
         **os.environ,
         "RUSTC": os.path.join(tools, "rustc"),
         f"CARGO_TARGET_{variable}_LINKER": os.path.join(options.sdk, "bin", "desktop-cc"),
+        f"CC_{target}": os.path.join(options.sdk, "bin", "desktop-cc"),
+        f"CXX_{target}": os.path.join(options.sdk, "bin", "desktop-c++"),
+        f"AR_{target}": os.path.join(options.sdk, "bin", "ar"),
         # Nothing from the person's own cargo configuration or registry cache.
         "CARGO_HOME": os.path.join(options.build, "cargo-home"),
     }
@@ -75,6 +83,10 @@ def main() -> int:
         options.manifest,
         "--target-dir",
         options.build,
+        "--config",
+        'source.crates-io.replace-with = "toolchain"',
+        "--config",
+        f"source.toolchain.directory = {json.dumps(toolchain.CRATES)}",
     ]
     result = subprocess.run(command, env=environment)
     if result.returncode != 0:

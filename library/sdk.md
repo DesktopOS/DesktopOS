@@ -141,8 +141,12 @@ test bundles the suite's `useBundles` runs:
 - `RustFixture`, a cargo package, [apps/testsuite/sdk/rust](../apps/testsuite/sdk/rust),
   built by [build-with-cargo.py](../tools/build-with-cargo.py) with the toolchain's cargo for
   the [Rust target](../toolchain/README.md#the-rust-targets) of the SDK's triple, which has
-  the same name, and linked by `desktop-cc`. It uses only `core` and the C library, and
-  prints a line it checks.
+  the same name, linked by `desktop-cc`, and with `desktop-cc` as the C compiler for crates
+  that compile C. It checks the [standard library](../toolchain/README.md#the-standard-library)'s
+  fundamentals: arguments, the environment, files and links, threads and their locals,
+  locks, channels, unwinding, clocks, and starting itself again as a child.
+- `LibcTest`, the [libc crate's check](../toolchain/README.md#the-libc-crate), built the same
+  way from `toolchain/libc-test`.
 
 `tools/sdk_test.py` checks the driver's reading of command lines and the export's
 rewriting of include flags without a toolchain.

@@ -8,7 +8,8 @@ be one code generator, and the runtimes compiled out of external/llvm-project ha
 the toolchain from that submodule makes them one by construction; this refuses the two ways that can still go wrong:
 a tool from somewhere else (a cross file edited to name an installed LLVM), and a toolchain built before the
 submodule or toolchain/patches last changed. With --rust, it also refuses rustc and cargo when they are missing or
-stale. Prints a summary on success."""
+stale, and the vendored crates the tree's cargo packages use when their locks have changed. Prints a summary on
+success."""
 
 from __future__ import annotations
 
@@ -35,7 +36,9 @@ def main() -> int:
         )
         return 1
 
-    reason = toolchain.stale_reason() or (toolchain.rust_stale_reason() if options.rust else None)
+    reason = toolchain.stale_reason()
+    if options.rust:
+        reason = reason or toolchain.rust_stale_reason() or toolchain.crates_stale_reason()
     if reason:
         sys.stderr.write(
             f"check-toolchain: {reason}\n  Build it with:  tools/toolchain.py build\n  and then reconfigure.\n"

@@ -1,0 +1,45 @@
+From 06f9016328e19dd10ecdb268a87b00002fde6361 Mon Sep 17 00:00:00 2001
+From: Andrew Harper <andrew@harper.fm>
+Date: Sat, 17 Oct 2026 09:14:06 -0400
+Subject: [PATCH 2/3] Take libc from the DesktopOS worktree
+
+The standard library's workspace patches libc to library/libc, a link
+tools/toolchain.py makes to build-toolchain/libc-src, the libc crate
+with toolchain/patches/libc applied. It is a newer 0.2 release than the
+one vendored, which carries no DesktopOS module.
+---
+ library/Cargo.lock | 4 +---
+ library/Cargo.toml | 5 +++++
+ 2 files changed, 6 insertions(+), 3 deletions(-)
+
+diff --git a/library/Cargo.lock b/library/Cargo.lock
+index d029173e..ec380f83 100644
+--- a/library/Cargo.lock
++++ b/library/Cargo.lock
+@@ -146,9 +146,7 @@ dependencies = [
+ 
+ [[package]]
+ name = "libc"
+-version = "0.2.189"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "3eaf3ede3fee6db1a4c2ee091bf8a8b4dccdc6d17f656fb07896ee72867612f2"
++version = "0.2.191"
+ dependencies = [
+  "rustc-std-workspace-core",
+ ]
+diff --git a/library/Cargo.toml b/library/Cargo.toml
+index 788c990c..0f24a296 100644
+--- a/library/Cargo.toml
++++ b/library/Cargo.toml
+@@ -88,3 +88,8 @@ rustc-std-workspace-std = { path = 'rustc-std-workspace-std' }
+ 
+ # See comments in `library/windows-sys/Cargo.toml` for why this is patched
+ windows-sys = { path = 'windows-sys' }
++
++# The libc crate with DesktopOS's module: a link tools/toolchain.py makes to the worktree it
++# prepares beside this source, inside the tree so that the build's license scan counts it as
++# in-tree rather than looking for it among the vendored crates.
++libc = { path = 'libc' }
+-- 
+2.56.0
+

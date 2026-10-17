@@ -10,10 +10,3 @@ publish = false
 [[bin]]
 name = "RustFixture"
 path = "src/main.rs"
-
-# Only core so far, which has no unwinder to call.
-[profile.dev]
-panic = "abort"
-
-[profile.release]
-panic = "abort"

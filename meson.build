@@ -1262,6 +1262,36 @@ if testing
     ],
     build_by_default: true,
   )
+
+  # The libc crate's DesktopOS module checked against the SDK's headers by ctest, which the suite
+  # runs. See toolchain/README.md#the-libc-crate.
+  libc_test = custom_target(
+    'libc-test',
+    output: ['LibcTest'],
+    input: sdk_export,
+    depend_files: files(
+      'toolchain/libc-test/Cargo.toml',
+      'toolchain/libc-test/Cargo.lock',
+      'toolchain/libc-test/build.rs',
+      'toolchain/libc-test/src/main.rs',
+      'tools/build-with-cargo.py',
+      toolchain_bin / '..' / 'rust.json',
+      toolchain_bin / '..' / '..' / 'libc-source.json',
+    ),
+    command: [
+      find_program(src_root / 'tools' / 'build-with-cargo.py'),
+      '--sdk',
+      sdk_directory,
+      '--stamp',
+      '@INPUT@',
+      '--manifest',
+      src_root / 'toolchain' / 'libc-test' / 'Cargo.toml',
+      '--build',
+      meson.current_build_dir() / 'libc-test',
+      'LibcTest=@OUTPUT0@',
+    ],
+    build_by_default: true,
+  )
 endif
 
 program_bin_map = {}
@@ -2170,7 +2200,7 @@ boot_disk = custom_target(
 # libbundlefixture.so, BundleBare with no Libraries directory, which binds against the system's, and
 # UiFixture, which links libui and Skia, PngFixture, which uses libpng and zlib,
 # JpegFixture, which uses libjpeg and TurboJPEG, SettingsFixture, which carries a settings schema, and
-# RustFixture, which cargo builds.
+# RustFixture, which cargo builds, with LibcTest, the libc crate's check.
 sdk_settings_schema = files('apps/testsuite/sdk/settings.schema.json')[0]
 data_bundle_entries = []
 data_bundle_inputs = []
@@ -2206,9 +2236,13 @@ if testing
     '--entry',
     '/Apps/RustFixture/RustFixture',
     rust_fixtures[0],
+    '--entry',
+    '/Apps/LibcTest/LibcTest',
+    libc_test[0],
   ]
   data_bundle_inputs = [
     rust_fixtures[0],
+    libc_test[0],
     sdk_fixtures[0],
     sdk_fixtures[2],
     sdk_fixtures[3],

@@ -79,8 +79,8 @@ nothing about a user-space environment applies to them.
 ## Rust
 
 After LLVM, `tools/toolchain.py build` builds rustc and cargo and installs them in the
-same `build-toolchain/install/`, with the libraries for the build machine and for both
-DesktopOS targets under `lib/rustlib/`.
+same `build-toolchain/install/`, with the standard library for the build machine and for
+both DesktopOS targets under `lib/rustlib/`.
 
 - **Source.** The release's source archive, `rustc-<version>-src.tar.xz` from
   static.rust-lang.org, pinned by version and SHA-256 in `tools/toolchain.py`. It is not a
@@ -93,25 +93,34 @@ DesktopOS targets under `lib/rustlib/`.
   LLVM and its test suite, as a git repository whose first commit, tagged `upstream`, is the
   release, and whose later commits are [patches/rust](patches/rust), applied with `git am`.
   `vendor/` is not tracked. It is extracted again whenever the release or a patch changes.
+- **libc.** The standard library binds the C library through [the libc crate](#the-libc-crate),
+  which its workspace takes from `library/libc`, a link `tools/toolchain.py` makes to
+  `build-toolchain/libc-src`.
 - **LLVM.** rustc links the LLVM libraries of `build-toolchain/llvm` through that build's
   `llvm-config`, which `tools/toolchain.py` builds but does not install. So rustc's code
-  generator is the same revision as clang's, and it knows the DesktopOS triples.
+  generator is the same revision as clang's, and it knows the DesktopOS triples. rustc strips
+  the build machine's programs with `rust-objcopy` from its own sysroot, which is a link to the
+  toolchain's `llvm-objcopy`.
 - **Build.** One stage, from `build-toolchain/rust/bootstrap.toml`, which `tools/toolchain.py`
   writes: the previous release compiles the compiler that is installed, and that compiler
   builds the libraries. Cargo is the one tool.
 
 What it built from is recorded in `build-toolchain/install/rust.json`, apart from
 `toolchain.json`, so building Rust or changing its patches leaves build directories
-configured against the C toolchain current. It is built again when LLVM is.
-`tools/toolchain.py check --rust` says whether it is current, and a test build's configure
-requires it, since a test build builds the [SDK's Rust fixture](../library/sdk.md#keeping-it-honest).
+configured against the C toolchain current. It is built again when LLVM or the libc crate
+changes. `tools/toolchain.py check --rust` says whether it is current, and a test build's
+configure requires it, since a test build builds the
+[SDK's Rust fixture](../library/sdk.md#keeping-it-honest) and the libc crate's check.
 
 On 2026-10-17, on a 10-core Mac with 16 GB, with LLVM already built, `tools/toolchain.py build
---jobs 8` built Rust in 6 minutes. It downloads 253 MB, extracts 2.8 GB and builds 4.3 GB in
+--jobs 8` built Rust in 6 minutes, and a change to the standard library or the libc crate
+rebuilt it in about 2. It downloads 253 MB, extracts 2.8 GB and builds 4.3 GB in
 `build-toolchain/rust`.
 
 To change a patch, commit in `build-toolchain/rust-src` and export every commit after the
-release over the patch files:
+release over the patch files. Preparing the source again, which a changed patch or release
+does, refuses to run over uncommitted changes there, but not over commits that were never
+exported:
 
 ```bash
 git -C build-toolchain/rust-src format-patch --output-directory "$PWD/toolchain/patches/rust" upstream
@@ -120,6 +129,8 @@ git -C build-toolchain/rust-src format-patch --output-directory "$PWD/toolchain/
 | Patch | What it does |
 |---|---|
 | [0001](patches/rust/0001-Add-the-DesktopOS-targets.patch) | Adds `x86_64-unknown-desktopos` and `aarch64-unknown-desktopos`. See below. |
+| [0002](patches/rust/0002-Take-libc-from-the-DesktopOS-worktree.patch) | Patches the standard library's libc to `library/libc`, the crate with DesktopOS's module. |
+| [0003](patches/rust/0003-Port-the-standard-library-to-DesktopOS.patch) | Ports the standard library. See [The standard library](#the-standard-library). |
 
 ### The Rust targets
 
@@ -133,9 +144,57 @@ They are in the `unix` family, with no `target_env`. For them, rustc:
 - compiles position-independent objects, so they can go into shared libraries, and links
   programs at a fixed address rather than as position-independent executables, as the
   system's own are; with full RELRO and no run path;
+- builds shared libraries as `cdylib`s only, exporting a C ABI, so the standard library is an
+  rlib and every program links it statically;
 - compiles for the system's baselines: `x86-64-v3`, and `armv8-a` without outline atomics,
   which would need a run-time check nothing here supplies.
 
-The targets have `core`, `alloc` and `compiler_builtins`, but no standard library yet. A
-`no_std` program supplies a `#[panic_handler]`, and `rust_eh_personality`, since `core` is
-built to unwind and its unwind tables name one.
+### The standard library
+
+DesktopOS is a Unix built on mlibc, so `std` takes its Unix paths, with these choices:
+
+- errno is `__errno_location`, randomness `getentropy`, and the processor count
+  `sysconf(_SC_NPROCESSORS_ONLN)`;
+- `env::current_exe` is the `AT_EXECFN` the Loader passes, the path it found the program at;
+- threads have no names, since the C library's `pthread_setname_np` fails with `ENOSYS`;
+- unwinding is libunwind's, which is in libbase, so nothing more is linked for it;
+- a process is only ever started anew, with `posix_spawn`: there is no `fork` and no `exec`.
+  As on tvOS and watchOS, a `Command` that `posix_spawn` cannot run, one with a `pre_exec`
+  closure or a user, group or root to change to, fails with `Unsupported`, and so does
+  `CommandExt::exec`. A working directory is set with
+  `posix_spawn_file_actions_addchdir`.
+
+`std::os::desktopos` has `fs::MetadataExt` and the raw types. `std::os::unix` works as on
+any Unix.
+
+### The libc crate
+
+The libc crate is [external/rust-libc](../external/rust-libc), at a 0.2 release, with the
+DesktopOS module as [patches/libc](patches/libc), applied with `git am` to a worktree of the
+submodule at `build-toolchain/libc-src`. Change it as Rust's patches are changed, exporting
+every commit after the submodule's revision:
+
+```bash
+git -C build-toolchain/libc-src format-patch --output-directory "$PWD/toolchain/patches/libc" $(git -C external/rust-libc rev-parse HEAD)
+```
+
+`src/unix/desktopos` follows the SDK's headers, which are Linux's numbers and layouts per
+architecture (mlibc's abi-bits) and mlibc's own for the pthread types, `fd_set`, `FILE` and
+the rest. The constants were evaluated from the headers for both architectures rather than
+transcribed. The module links nothing: the SDK's driver adds libbase to every image.
+
+[libc-test](libc-test) checks it. It is a cargo package whose build script runs ctest: ctest
+expands the crate for the target and writes a C file from the headers, which `desktop-cc`
+compiles, and a Rust file, and the program the two make compares every type's size and
+alignment, every field's offset, size and type, every constant's value and every function's
+address. A test build builds it as `LibcTest`, and the suite runs it on both architectures. The
+few items it leaves out are listed in its [build script](libc-test/build.rs), each with its
+reason.
+
+### Vendored crates
+
+The tree's own cargo packages, listed in `tools/toolchain.py`, build offline. Their crates.io
+dependencies (ctest's, for the libc check) are vendored into `build-toolchain/crates` by
+`tools/toolchain.py build`, from each package's `Cargo.lock`, and
+[build-with-cargo.py](../tools/build-with-cargo.py) builds against that directory. A changed
+lock file makes `check --rust` ask for the toolchain to be built again.

@@ -94,3 +94,6 @@
 [submodule "external/sqlite"]
 	path = external/sqlite
 	url = https://github.com/sqlite/sqlite.git
+[submodule "external/rust-libc"]
+	path = external/rust-libc
+	url = https://github.com/rust-lang/libc.git

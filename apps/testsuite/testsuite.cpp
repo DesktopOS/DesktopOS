@@ -9013,12 +9013,25 @@ static int useBundles() {
   expect({"JpegFixture"}, 0, "installed libjpeg and TurboJPEG through the SDK");
 
   // Rust: cargo builds RustFixture for the same target and the SDK's driver links it. It checks
-  // its own line and exits 0 if it came out right; its argument shows argv reached it.
+  // the standard library's fundamentals itself, a line each, and exits 0 if all of them passed.
   {
     long code = -1;
     const auto output = runToybox({"RustFixture", "given"}, code, failures);
-    if (code != 0 || output.find("argument given\n") == std::string::npos) {
+    if (code != 0 || output.find("RustFixture: all checks passed\n") == std::string::npos) {
       desktop::base::logError("  a program built with cargo exited %ld and printed: %s", code,
+                              output.c_str());
+      ++failures;
+    }
+  }
+
+  // The libc crate's DesktopOS module against the C library's headers: ctest's program compares
+  // every type, field, constant and function the crate declares with what the headers say, and
+  // prints PASSED only if all of them agree (toolchain/libc-test).
+  {
+    long code = -1;
+    const auto output = runToybox({"LibcTest"}, code, failures);
+    if (code != 0 || output.find("PASSED ") == std::string::npos) {
+      desktop::base::logError("  the libc crate's check exited %ld and printed: %s", code,
                               output.c_str());
       ++failures;
     }

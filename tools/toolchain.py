@@ -134,6 +134,27 @@ RUST_CONFIG = os.path.join(RUST_BUILD, "bootstrap.toml")
 RUST_SOURCE_STAMP = os.path.join(WORK, "rust-source.json")
 RUST_INSTALL_STAMP = os.path.join(INSTALL, "rust.json")
 
+# The libc crate, through which std and the crates that call the C library bind it. Its DesktopOS module is a patch
+# series, toolchain/patches/libc, applied with git am to a worktree of the submodule at build-toolchain/libc-src.
+LIBC = os.path.join(ROOT, "external", "rust-libc")
+LIBC_PATCHES = os.path.join(ROOT, "toolchain", "patches", "libc")
+LIBC_SOURCE = os.path.join(WORK, "libc-src")
+LIBC_SOURCE_STAMP = os.path.join(WORK, "libc-source.json")
+
+# The tree's own cargo packages. Their crates.io dependencies are vendored into build-toolchain/crates when the
+# toolchain is built, from each package's Cargo.lock, so building them fetches nothing.
+CARGO_PACKAGES = ["toolchain/libc-test", "apps/testsuite/sdk/rust"]
+CRATES = os.path.join(WORK, "crates")
+CRATES_STAMP = os.path.join(WORK, "crates.json")
+
+# Who commits the patches git am applies; their authors stay the patches' own. The repositories are inside this one's
+# build-toolchain, and git must not look further up for them.
+GIT_ENVIRONMENT = {
+    "GIT_CEILING_DIRECTORIES": WORK,
+    "GIT_COMMITTER_NAME": "toolchain.py",
+    "GIT_COMMITTER_EMAIL": "toolchain@desktopos",
+}
+
 # The system's targets, which the patches add. The build machine's is built too, for build scripts and proc macros.
 RUST_TARGETS = ["x86_64-unknown-desktopos", "aarch64-unknown-desktopos"]
 
@@ -143,7 +164,7 @@ RUST_SOURCE_EXCLUDES = ["src/llvm-project", "tests"]
 # Left out of the extracted source's git repository, which exists to apply and export the patches: the vendored crates
 # are most of its size, and a crate is changed by a [patch] in the workspace that uses it, not in place, since cargo
 # checks vendored crates against their recorded checksums.
-RUST_UNTRACKED = ["/vendor/"]
+RUST_UNTRACKED = ["/vendor/", "/library/libc"]
 
 # The bootstrap configuration, apart from the paths it names. One stage: the compiler the previous release builds is
 # the one installed, and it builds the standard libraries. Cargo is the one tool. The desktopos targets have no
@@ -172,12 +193,12 @@ RUST_SETTINGS = {
         "jemalloc": False,
         "deny-warnings": False,
     },
-    "target": {"no-std": True, "llvm-libunwind": "no"},
+    "target": {"llvm-libunwind": "no"},
 }
 
 
-def run(command: list[str], **options) -> subprocess.CompletedProcess:
-    return subprocess.run(command, check=True, **options)
+def run(command: list[str], check: bool = True, **options) -> subprocess.CompletedProcess:
+    return subprocess.run(command, check=check, **options)
 
 
 def git_output(*arguments: str, cwd: str = LLVM_PROJECT) -> str:
@@ -275,10 +296,14 @@ def build(jobs: int | None) -> None:
     print("Installed in " + os.path.relpath(bin_directory(), ROOT))
 
 
-def rust_patch_files() -> list[str]:
-    if not os.path.isdir(RUST_PATCHES):
+def patches_in(directory: str) -> list[str]:
+    if not os.path.isdir(directory):
         return []
-    return sorted(os.path.join(RUST_PATCHES, name) for name in os.listdir(RUST_PATCHES) if name.endswith(".patch"))
+    return sorted(os.path.join(directory, name) for name in os.listdir(directory) if name.endswith(".patch"))
+
+
+def rust_patch_files() -> list[str]:
+    return patches_in(RUST_PATCHES)
 
 
 def digest_files(paths: list[str]) -> str:
@@ -302,11 +327,14 @@ def rust_source_identity() -> dict[str, str]:
 
 
 def rust_identity() -> dict[str, str]:
-    """Everything installed Rust depends on: its source, its configuration, and the LLVM it links."""
+    """Everything installed Rust depends on: its source, the libc crate its standard library binds the C library
+    through, its configuration, and the LLVM it links."""
     configuration = json.dumps(RUST_SETTINGS, sort_keys=True).encode()
     llvm = json.dumps(read_json(INSTALL_STAMP), sort_keys=True).encode()
+    libc = json.dumps(libc_source_identity(), sort_keys=True).encode()
     return {
         **rust_source_identity(),
+        "libc": hashlib.sha256(libc).hexdigest(),
         "configuration": hashlib.sha256(configuration).hexdigest(),
         "llvm": hashlib.sha256(llvm).hexdigest(),
     }
@@ -350,6 +378,7 @@ def prepare_rust_source() -> None:
     if read_json(RUST_SOURCE_STAMP) == wanted and os.path.isdir(RUST_SOURCE):
         return
 
+    refuse_to_discard(RUST_SOURCE)
     archive = fetch_rust_source()
     if os.path.exists(RUST_SOURCE):
         shutil.rmtree(RUST_SOURCE)
@@ -361,14 +390,11 @@ def prepare_rust_source() -> None:
     os.replace(os.path.join(staging, top), RUST_SOURCE)
     os.rmdir(staging)
 
-    # The repository is inside this one's build-toolchain; git must not look further up for it.
     environment = {
         **os.environ,
-        "GIT_CEILING_DIRECTORIES": WORK,
+        **GIT_ENVIRONMENT,
         "GIT_AUTHOR_NAME": "toolchain.py",
         "GIT_AUTHOR_EMAIL": "toolchain@desktopos",
-        "GIT_COMMITTER_NAME": "toolchain.py",
-        "GIT_COMMITTER_EMAIL": "toolchain@desktopos",
     }
     git = ["git", "-C", RUST_SOURCE]
     run([*git, "init", "--quiet"], env=environment)
@@ -382,6 +408,58 @@ def prepare_rust_source() -> None:
         run([*git, "am", "--quiet", "--whitespace=nowarn", patch], env=environment)
 
     write_json(RUST_SOURCE_STAMP, wanted)
+
+
+def refuse_to_discard(path: str) -> None:
+    """Stops before preparing a patched source tree again would discard changes no patch holds yet.
+
+    Preparing resets the tree to the upstream revision and applies the patch files, so uncommitted changes there, and
+    commits not yet exported over the patch files, would be lost."""
+    if not os.path.isdir(path):
+        return
+    status = subprocess.run(
+        ["git", "-C", path, "status", "--porcelain"],
+        env={**os.environ, **GIT_ENVIRONMENT},
+        capture_output=True,
+        text=True,
+    ).stdout
+    if status.strip():
+        raise SystemExit(
+            f"{os.path.relpath(path, ROOT)} has uncommitted changes, and preparing it again would discard them.\n"
+            "Commit them there and export the patches (see toolchain/README.md), or discard them, and build again."
+        )
+
+
+def libc_source_identity() -> dict[str, str]:
+    """The submodule revision and the patches applied to it."""
+    return {
+        "libc": git_output("rev-parse", "HEAD", cwd=LIBC),
+        "patches": digest_files(patches_in(LIBC_PATCHES)),
+    }
+
+
+def prepare_libc_source() -> None:
+    """Make build-toolchain/libc-src the submodule's revision with the patches committed on it, if it is not already.
+
+    A change to a patch is committed there and the commits after the revision exported again."""
+    wanted = libc_source_identity()
+    if read_json(LIBC_SOURCE_STAMP) == wanted and os.path.isdir(LIBC_SOURCE):
+        return
+
+    refuse_to_discard(LIBC_SOURCE)
+    environment = {**os.environ, **GIT_ENVIRONMENT}
+    if not os.path.isdir(LIBC_SOURCE):
+        run(["git", "worktree", "prune"], cwd=LIBC)
+        run(["git", "worktree", "add", "--detach", LIBC_SOURCE, wanted["libc"]], cwd=LIBC)
+    git = ["git", "-C", LIBC_SOURCE]
+    run([*git, "am", "--abort"], env=environment, stderr=subprocess.DEVNULL, check=False)
+    run([*git, "checkout", "--quiet", "--force", "--detach", wanted["libc"]], env=environment)
+    run([*git, "clean", "--force", "-d", "--quiet"], env=environment)
+    for patch in patches_in(LIBC_PATCHES):
+        print("Applying " + os.path.relpath(patch, ROOT), flush=True)
+        run([*git, "am", "--quiet", "--whitespace=nowarn", patch], env=environment)
+
+    write_json(LIBC_SOURCE_STAMP, wanted)
 
 
 def toml_value(value) -> str:
@@ -430,17 +508,42 @@ def write_rust_config() -> None:
         destination.write(text)
 
 
+def link_libc_into_rust() -> None:
+    """The standard library's workspace patches libc to library/libc, a link to build-toolchain/libc-src."""
+    link = os.path.join(RUST_SOURCE, "library", "libc")
+    target = os.path.relpath(LIBC_SOURCE, os.path.dirname(link))
+    if os.path.islink(link) and os.readlink(link) == target:
+        return
+    if os.path.lexists(link):
+        os.remove(link)
+    os.symlink(target, link)
+
+
+def link_rust_objcopy() -> None:
+    """rustc strips the build machine's programs, build scripts among them, with rust-objcopy from its own sysroot,
+    which Rust's LLVM tools would install. It is the toolchain's llvm-objcopy under that name."""
+    directory = os.path.join(INSTALL, "lib", "rustlib", rust_host(), "bin")
+    os.makedirs(directory, exist_ok=True)
+    link = os.path.join(directory, "rust-objcopy")
+    target = os.path.relpath(os.path.join(bin_directory(), "llvm-objcopy"), directory)
+    if os.path.lexists(link):
+        os.remove(link)
+    os.symlink(target, link)
+
+
 def build_rust(jobs: int | None) -> None:
     built_from = rust_identity()
     if read_json(RUST_INSTALL_STAMP) == built_from:
         return
     prepare_rust_source()
+    link_libc_into_rust()
     write_rust_config()
 
     command = [sys.executable, os.path.join(RUST_SOURCE, "x.py"), "install", "--config", RUST_CONFIG]
     if jobs:
         command += ["--jobs", str(jobs)]
     run(command, cwd=RUST_SOURCE)
+    link_rust_objcopy()
 
     write_json(RUST_INSTALL_STAMP, built_from)
     print("Installed rustc and cargo in " + os.path.relpath(bin_directory(), ROOT))
@@ -470,6 +573,35 @@ def description() -> str:
         "" if patches == 1 else "es",
         os.path.relpath(bin_directory(), ROOT),
     )
+
+
+def crates_identity() -> dict[str, str]:
+    """The lock files whose crates are vendored."""
+    return {package: digest_files([os.path.join(ROOT, package, "Cargo.lock")]) for package in CARGO_PACKAGES}
+
+
+def vendor_crates() -> None:
+    """Vendors the crates.io dependencies of CARGO_PACKAGES into build-toolchain/crates, if the locks changed."""
+    wanted = crates_identity()
+    if read_json(CRATES_STAMP) == wanted and os.path.isdir(CRATES):
+        return
+    command = [os.path.join(bin_directory(), "cargo"), "vendor", "--locked", "--versioned-dirs", "--quiet"]
+    manifests = [os.path.join(ROOT, package, "Cargo.toml") for package in CARGO_PACKAGES]
+    command += ["--manifest-path", manifests[0]]
+    for manifest in manifests[1:]:
+        command += ["--sync", manifest]
+    if os.path.exists(CRATES):
+        shutil.rmtree(CRATES)
+    environment = {**os.environ, "RUSTC": os.path.join(bin_directory(), "rustc")}
+    run([*command, CRATES], stdout=subprocess.DEVNULL, env=environment)
+    write_json(CRATES_STAMP, wanted)
+
+
+def crates_stale_reason() -> str | None:
+    """Why build-toolchain/crates does not hold the crates the tree's cargo packages lock, or None if it does."""
+    if read_json(CRATES_STAMP) != crates_identity() or not os.path.isdir(CRATES):
+        return "The crates the tree's cargo packages use are not vendored for their current Cargo.lock files."
+    return None
 
 
 def rust_stale_reason() -> str | None:
@@ -526,11 +658,13 @@ def main() -> int:
                 print(tool + " was not found. Install it with:  brew install " + tool, file=sys.stderr)
                 return 1
         build(options.jobs)
+        prepare_libc_source()
         build_rust(options.jobs)
+        vendor_crates()
         return 0
 
     if options.command == "check":
-        reason = rust_stale_reason() if options.rust else stale_reason()
+        reason = (rust_stale_reason() or crates_stale_reason()) if options.rust else stale_reason()
         if reason:
             print(reason + "\nBuild it with:  tools/toolchain.py build", file=sys.stderr)
             return 1
