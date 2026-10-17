@@ -15,7 +15,9 @@ name = "LibcTest"
 path = "src/main.rs"
 
 [dependencies]
-libc = { path = "../../build-toolchain/libc-src", default-features = false, features = ["std", "extra_traits"] }
+# crates.io's name, which the SDK's desktop-cargo patches to the SDK's copy with DesktopOS's module:
+# the copy a port builds against is the one checked.
+libc = { version = "0.2", default-features = false, features = ["std", "extra_traits"] }
 
 [build-dependencies]
 ctest = "0.5.1"

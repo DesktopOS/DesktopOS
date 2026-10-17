@@ -10,3 +10,8 @@ publish = false
 [[bin]]
 name = "RustFixture"
 path = "src/main.rs"
+
+# crates.io's name, as a port depends on it, which the SDK's desktop-cargo patches to the SDK's
+# copy with DesktopOS's module.
+[dependencies]
+libc = "0.2"

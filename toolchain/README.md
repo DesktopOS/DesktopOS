@@ -183,8 +183,9 @@ architecture (mlibc's abi-bits) and mlibc's own for the pthread types, `fd_set`,
 the rest. The constants were evaluated from the headers for both architectures rather than
 transcribed. The module links nothing: the SDK's driver adds libbase to every image.
 
-[libc-test](libc-test) checks it. It is a cargo package whose build script runs ctest: ctest
-expands the crate for the target and writes a C file from the headers, which `desktop-cc`
+The SDK exports it as `share/rust/libc`, which [`desktop-cargo`](../library/sdk.md#rust) puts in
+place of crates.io's libc. [libc-test](libc-test) checks that copy. It is a cargo package whose
+build script runs ctest: ctest expands the crate for the target and writes a C file from the headers, which `desktop-cc`
 compiles, and a Rust file, and the program the two make compares every type's size and
 alignment, every field's offset, size and type, every constant's value and every function's
 address. A test build builds it as `LibcTest`, and the suite runs it on both architectures. The
@@ -194,7 +195,9 @@ reason.
 ### Vendored crates
 
 The tree's own cargo packages, listed in `tools/toolchain.py`, build offline. Their crates.io
-dependencies (ctest's, for the libc check) are vendored into `build-toolchain/crates` by
-`tools/toolchain.py build`, from each package's `Cargo.lock`, and
-[build-with-cargo.py](../tools/build-with-cargo.py) builds against that directory. A changed
-lock file makes `check --rust` ask for the toolchain to be built again.
+dependencies (ctest's, for the libc check, and libc itself) are vendored into
+`build-toolchain/crates` by `tools/toolchain.py build`, from each package's `Cargo.lock`, with
+libc replaced by `build-toolchain/libc-src` as [the SDK describes](../library/sdk.md#rust), and
+[build-with-cargo.py](../tools/build-with-cargo.py) builds against that directory with the SDK's
+`desktop-cargo`. A changed lock file or libc makes `check --rust` ask for the toolchain to be
+built again.

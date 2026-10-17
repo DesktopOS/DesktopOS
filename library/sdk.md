@@ -25,8 +25,9 @@ that a test build builds its in-tree consumer (below).
 | `include/skia/include/` | Skia's public headers, found as `"include/core/..."` through the `skia` package |
 | `lib/` | The shared libraries a program can link (`libbase.so`, `libc++.so`, `libbase-cpp.so`, `libvulkan.so.1` and every library in `user_libraries`), `libbase-dynamic.a`, `libclang_rt.builtins.a`, and `libcapnp-<schema>.a` for each interface no shared library carries |
 | `lib/pkgconfig/` | A package per library and per interface; see below |
-| `bin/` | `desktop-cc`, `desktop-c++`, and `ar`, `ranlib`, `objcopy` and `strip` wrappers naming the build's tools |
-| `share/desktop-sdk.json` | Architecture, target triple, build mode, OS commit, the build's tools and the toolchain's stamp, compile flags per language, and what each link style adds to clang's |
+| `bin/` | `desktop-cc`, `desktop-c++`, [`desktop-cargo`](#rust), and `ar`, `ranlib`, `objcopy` and `strip` wrappers naming the build's tools |
+| `share/desktop-sdk.json` | Architecture, target triple, build mode, OS commit, the build's tools and the toolchain's stamp, compile flags per language, what each link style adds to clang's, and Rust's cargo, rustc and stamp |
+| `share/rust/libc/` | The libc crate with DesktopOS's module, the one the toolchain's standard library was built with |
 | `share/meson-cross.ini`, `share/toolchain.cmake`, `share/cmake/` | Cross files naming the wrappers. CMake's platform file, `share/cmake/Platform/DesktopOS.cmake`, also makes the SDK the place `find_library`, `find_path` and CMake's Find modules look: `lib/`, and `include/` for headers |
 | `share/link-and-split.py` | The link step, shared with the tree |
 | `share/mkicons.py` | The icon compiler, for a bundle's own icon set; see [Bundle icons](#bundle-icons) |
@@ -99,6 +100,35 @@ records the compiler's resolved path and the toolchain's stamp at export, and re
 run when either has changed, as rebuilding the toolchain after a submodule bump does,
 asking for the OS to be rebuilt and the SDK exported again.
 
+## Rust
+
+[tools/desktop-cargo.py](../tools/desktop-cargo.py), installed as `bin/desktop-cargo`, is the
+toolchain's cargo set up for the SDK's target: `desktop-cargo build` builds a package for
+DesktopOS. It names the target (the SDK's triple, which is Rust's name too), the toolchain's
+rustc, `desktop-cc` as the linker, and `desktop-cc`, `desktop-c++` and `ar` as the C compiler, C++
+compiler and archiver of crates that build C, through the cc crate's `CC_<target>` and the rest.
+These are environment variables, so the caller's own configuration and `--target` still apply. A
+program links the standard library statically and the base libraries as any program does; a
+`cdylib` is the one kind of shared library. See
+[the Rust targets](../toolchain/README.md#the-rust-targets) and
+[the standard library](../toolchain/README.md#the-standard-library).
+
+Crates reach the C library through crates.io's libc crate, which has no DesktopOS module, so the
+SDK carries one that does, `share/rust/libc`, and `desktop-cargo` patches crates.io's libc to it
+with a `[patch]`. Cargo keeps a lock file's existing libc over a patch, so a package whose
+`Cargo.lock` already names one moves to the SDK's with `desktop-cargo update -p libc`.
+
+Cargo applies no `[patch]` to vendored crates, which is how the tree's own packages and the
+[ports](#ports) build, offline. There each vendored release of libc is replaced with the SDK's
+copy, keeping the release's version and package checksum so the lock file holds, and
+`DESKTOP_CARGO_VENDORED_LIBC` tells `desktop-cargo` to leave the patch out.
+
+Crates.io crates other than libc that need a change for DesktopOS, such as those with a list of
+operating systems to choose an implementation from, are patched in the ports repository.
+
+`desktop-cargo` refuses to run when Rust has been rebuilt since the SDK was exported, since the
+SDK's libc and the toolchain's standard library go together.
+
 ## pkg-config
 
 Each `.pc` file locates the SDK through `${pcfiledir}`.
@@ -139,12 +169,11 @@ test bundles the suite's `useBundles` runs:
   button into a raster surface, and exits 0 only if something was drawn.
 - `SettingsFixture`, a bundle with a [settings domain](#bundle-settings) of its own.
 - `RustFixture`, a cargo package, [apps/testsuite/sdk/rust](../apps/testsuite/sdk/rust),
-  built by [build-with-cargo.py](../tools/build-with-cargo.py) with the toolchain's cargo for
-  the [Rust target](../toolchain/README.md#the-rust-targets) of the SDK's triple, which has
-  the same name, linked by `desktop-cc`, and with `desktop-cc` as the C compiler for crates
-  that compile C. It checks the [standard library](../toolchain/README.md#the-standard-library)'s
-  fundamentals: arguments, the environment, files and links, threads and their locals,
-  locks, channels, unwinding, clocks, and starting itself again as a child.
+  built by [build-with-cargo.py](../tools/build-with-cargo.py) with `desktop-cargo`, offline,
+  and depending on crates.io's libc, which reaches the SDK's. It checks the
+  [standard library](../toolchain/README.md#the-standard-library)'s fundamentals: arguments,
+  the environment, files and links, threads and their locals, locks, channels, unwinding,
+  clocks, and starting itself again as a child.
 - `LibcTest`, the [libc crate's check](../toolchain/README.md#the-libc-crate), built the same
   way from `toolchain/libc-test`.
 

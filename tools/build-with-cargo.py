@@ -1,14 +1,13 @@
 #!/usr/bin/env python3
 """Builds a cargo package against the SDK, as a Rust port outside this tree would be built, and
-copies named outputs out of it. The tree's Rust SDK fixture uses this; see library/sdk.md.
+copies named outputs out of it. The tree's Rust SDK fixtures use this; see library/sdk.md.
 
-Runs the toolchain's cargo and rustc (tools/toolchain.py installs both) for the SDK's target
-triple, which is the same name in Rust as in clang, with the SDK's desktop-cc as the linker and as
-the C compiler for crates that build C (the cc crate's CC_<target>). The package builds offline
-from its Cargo.lock, against the crates tools/toolchain.py vendors for the tree's packages. Its
-target directory is cleaned when the SDK has been exported again or Rust rebuilt since its last
-build: cargo tracks its own sources and the compiler's version, but not the base libraries every
-link takes from the SDK, nor a compiler rebuilt at the same version."""
+Builds with the SDK's desktop-cargo, as a port does, offline from the package's Cargo.lock and
+against the crates tools/toolchain.py vendors for the tree's packages, which carry DesktopOS's
+libc crate in place of crates.io's. Its target directory is
+cleaned when the SDK has been exported again or Rust rebuilt since its last build: cargo tracks
+its own sources and the compiler's version, but not the base libraries every link takes from the
+SDK, nor a compiler rebuilt at the same version."""
 
 from __future__ import annotations
 
@@ -54,31 +53,24 @@ def main() -> int:
         shutil.rmtree(options.build)
     os.makedirs(options.build, exist_ok=True)
 
-    tools = toolchain.bin_directory()
-    variable = triple.upper().replace("-", "_")
-    target = triple.replace("-", "_")
-    environment = {
-        **os.environ,
-        "RUSTC": os.path.join(tools, "rustc"),
-        f"CARGO_TARGET_{variable}_LINKER": os.path.join(options.sdk, "bin", "desktop-cc"),
-        f"CC_{target}": os.path.join(options.sdk, "bin", "desktop-cc"),
-        f"CXX_{target}": os.path.join(options.sdk, "bin", "desktop-c++"),
-        f"AR_{target}": os.path.join(options.sdk, "bin", "ar"),
-        # Nothing from the person's own cargo configuration or registry cache.
-        "CARGO_HOME": os.path.join(options.build, "cargo-home"),
-    }
+    # Nothing from the person's own cargo configuration or registry cache.
+    environment = dict(
+        os.environ,
+        CARGO_HOME=os.path.join(options.build, "cargo-home"),
+        DESKTOP_LIBC_SOURCE=os.path.join(options.sdk, "share", "rust", "libc"),
+        # The vendored crates carry DesktopOS's libc in place of crates.io's.
+        DESKTOP_CARGO_VENDORED_LIBC="1",
+    )
     for name in ("RUSTFLAGS", "CARGO_ENCODED_RUSTFLAGS", "CARGO_BUILD_TARGET"):
         environment.pop(name, None)
 
     command = [
-        os.path.join(tools, "cargo"),
+        os.path.join(options.sdk, "bin", "desktop-cargo"),
         "build",
         "--release",
         "--locked",
         "--offline",
         "--quiet",
-        "--target",
-        triple,
         "--manifest-path",
         options.manifest,
         "--target-dir",

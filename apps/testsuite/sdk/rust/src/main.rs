@@ -7,7 +7,8 @@
 // *********************************************************
 
 //! A program cargo builds for the DesktopOS target and links with the SDK's desktop-cc, as a port
-//! written in Rust is built. It checks the parts of `std` every port leans on: arguments and the
+//! written in Rust is built, depending on crates.io's libc crate, which the SDK's desktop-cargo
+//! patches to its own copy. It checks the parts of `std` every port leans on: arguments and the
 //! environment, files and directories, threads with their locals, locks and channels, unwinding,
 //! clocks, and starting a process, which is itself run again as `RustFixture child`.
 //!
@@ -50,8 +51,17 @@ fn environment() -> Check {
         other => return Err(format!("set_var then var gave {other:?}")),
     }
     let count = std::env::vars().count();
+
+    // The C library through the libc crate, crates.io's name for the SDK's copy.
+    let pid = unsafe { libc::getpid() };
+    if pid as u32 != std::process::id() {
+        return Err(format!(
+            "libc::getpid gave {pid}, std {}",
+            std::process::id()
+        ));
+    }
     Ok(format!(
-        "{count} variables, cwd {}",
+        "{count} variables, pid {pid} by libc, cwd {}",
         std::env::current_dir()
             .map_err(|e| e.to_string())?
             .display()

@@ -327,6 +327,21 @@ def toolchain_stamp(compiler: str) -> dict:
         return {}
 
 
+# What of the libc crate's source the SDK carries: the crate as it builds, without its tests,
+# continuous-integration files and test generator.
+LIBC_FILES = ("Cargo.toml", "build.rs", "LICENSE-APACHE", "LICENSE-MIT", "README.md")
+
+
+def export_libc(export: Export, source: str, destination: str) -> None:
+    for name in LIBC_FILES:
+        export.copy(os.path.join(source, name), os.path.join(destination, name))
+    for directory, subdirectories, names in os.walk(os.path.join(source, "src")):
+        subdirectories.sort()
+        relative = os.path.relpath(directory, source)
+        for name in sorted(names):
+            export.copy(os.path.join(directory, name), os.path.join(destination, relative, name))
+
+
 def depfile_path(path: str) -> str:
     """Names a file under the build directory, where ninja runs this, relative to it, as ninja
     names the outputs that generate it: an absolute name would be a second node, and ninja would
@@ -368,6 +383,9 @@ def main() -> int:
     parser.add_argument("--package-version", action="append", default=[], help="NAME=VERSION")
     parser.add_argument("--package-requires", action="append", default=[], help="NAME=REQUIRED")
     parser.add_argument("--package-cflag", action="append", default=[], help="NAME=FLAG")
+    parser.add_argument("--cargo-driver", required=True, help="tools/desktop-cargo.py")
+    parser.add_argument("--rust-stamp", required=True, help="what tools/toolchain.py built Rust from")
+    parser.add_argument("--rust-libc", required=True, help="the libc crate the standard library was built with")
     options = parser.parse_args()
 
     source_root = os.path.normpath(options.source_root)
@@ -408,6 +426,17 @@ def main() -> int:
     export.copy(options.link_tool, os.path.join("share", "link-and-split.py"))
     # The icon compiler, so a bundle can carry its own set, as the system's are made.
     export.copy(options.icon_tool, os.path.join("share", "mkicons.py"))
+    # Rust: the cargo driver, and the libc crate it patches in for crates.io's, the one the
+    # toolchain's standard library for the target was built with.
+    export.copy(options.cargo_driver, os.path.join("bin", "desktop-cargo"))
+    export_libc(export, options.rust_libc, os.path.join("share", "rust", "libc"))
+    try:
+        with open(options.rust_stamp, encoding="utf-8") as handle:
+            rust_identity = json.load(handle)
+    except (OSError, ValueError) as error:
+        raise SystemExit(
+            f"mksdk: Rust is not built ({options.rust_stamp}). Build it with:  tools/toolchain.py build"
+        ) from error
     # GNU format for the reason cross/aarch64-elf.ini gives.
     # ranlib is llvm-ar's s operation: a host ranlib cannot index bitcode members either.
     wrappers = (
@@ -426,6 +455,12 @@ def main() -> int:
         "triple": options.triple,
         "tools": {name: {"path": path, "resolved": os.path.realpath(path)} for name, path in sorted(tools.items())},
         "toolchain": toolchain_stamp(tools["clang"]),
+        "rust": {
+            "cargo": tools["cargo"],
+            "rustc": tools["rustc"],
+            "stamp": os.path.realpath(options.rust_stamp),
+            "identity": rust_identity,
+        },
         "compile": {
             "common": options.compile_flag,
             "c": options.c_flag,

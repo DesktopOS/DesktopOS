@@ -576,8 +576,9 @@ def description() -> str:
 
 
 def crates_identity() -> dict[str, str]:
-    """The lock files whose crates are vendored."""
-    return {package: digest_files([os.path.join(ROOT, package, "Cargo.lock")]) for package in CARGO_PACKAGES}
+    """The lock files whose crates are vendored, and the libc crate placed among them."""
+    locks = {package: digest_files([os.path.join(ROOT, package, "Cargo.lock")]) for package in CARGO_PACKAGES}
+    return {**locks, "libc": json.dumps(libc_source_identity(), sort_keys=True)}
 
 
 def vendor_crates() -> None:
@@ -594,7 +595,31 @@ def vendor_crates() -> None:
         shutil.rmtree(CRATES)
     environment = {**os.environ, "RUSTC": os.path.join(bin_directory(), "rustc")}
     run([*command, CRATES], stdout=subprocess.DEVNULL, env=environment)
+
+    for name in sorted(os.listdir(CRATES)):
+        if re.fullmatch(r"libc-\d+\.\d+\.\d+", name):
+            replace_libc(os.path.join(CRATES, name), LIBC_SOURCE)
     write_json(CRATES_STAMP, wanted)
+
+
+def replace_libc(vendored: str, source: str) -> None:
+    """Replaces a vendored release of the libc crate with `source`, the crate with DesktopOS's module, keeping the
+    vendored release's version and package checksum so the lock file naming it still holds. Cargo resolves a
+    vendored build against the vendored crates and applies no [patch] to them, so this is how such a build gets
+    DesktopOS's libc. The files go unchecked."""
+    with open(os.path.join(vendored, ".cargo-checksum.json"), encoding="utf-8") as checksums:
+        package = json.load(checksums).get("package")
+    with open(os.path.join(vendored, "Cargo.toml"), encoding="utf-8") as manifest:
+        version = re.search(r'^version = "([^"]+)"', manifest.read(), re.M).group(1)
+    shutil.rmtree(vendored)
+    ignored = shutil.ignore_patterns(".git", "target", "libc-test", "ctest", "ci", "tests")
+    shutil.copytree(source, vendored, ignore=ignored)
+    path = os.path.join(vendored, "Cargo.toml")
+    with open(path, encoding="utf-8") as manifest:
+        text = re.sub(r'^version = "[^"]+"', f'version = "{version}"', manifest.read(), count=1, flags=re.M)
+    with open(path, "w", encoding="utf-8") as manifest:
+        manifest.write(text)
+    write_json(os.path.join(vendored, ".cargo-checksum.json"), {"files": {}, "package": package})
 
 
 def crates_stale_reason() -> str | None:

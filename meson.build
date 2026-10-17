@@ -1014,6 +1014,16 @@ sdk_command = [
   src_root / 'tools' / 'link-and-split.py',
   '--icon-tool',
   src_root / 'tools' / 'mkicons.py',
+  # Rust: cargo and rustc from the toolchain, the cargo driver, and the libc crate the toolchain's
+  # standard library was built with. See toolchain/README.md#rust.
+  '--tool=cargo=' + toolchain_bin / 'cargo',
+  '--tool=rustc=' + toolchain_bin / 'rustc',
+  '--cargo-driver',
+  src_root / 'tools' / 'desktop-cargo.py',
+  '--rust-stamp',
+  toolchain_bin / '..' / 'rust.json',
+  '--rust-libc',
+  src_root / 'build-toolchain' / 'libc-src',
   # In-tree programs are -fno-pic, since they are linked at a fixed address; a build system asks for
   # -fPIC for a shared library's objects, and the caller's flags come last.
   '--program-flag=-fno-pic',
@@ -1181,7 +1191,13 @@ sdk_export = custom_target(
   depfile: 'sdk.d',
   input: sdk_inputs,
   depends: sdk_depends,
-  depend_files: files('tools/desktop-cc.py', 'tools/link-and-split.py', 'tools/mkicons.py'),
+  depend_files: files(
+    'tools/desktop-cc.py',
+    'tools/desktop-cargo.py',
+    'tools/link-and-split.py',
+    'tools/mkicons.py',
+    toolchain_bin / '..' / 'rust.json',
+  ),
   command: sdk_command,
   build_by_default: false,
 )

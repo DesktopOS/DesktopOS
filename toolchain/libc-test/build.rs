@@ -78,8 +78,12 @@ const ABSENT_FUNCTIONS: &[&str] = &["adjtime", "cfsetspeed", "open_wmemstream", 
 const ABSENT_CONSTANTS: &[&str] = &["ATF_COM", "ATF_PERM", "ATF_PUBL", "ATF_USETRAILERS"];
 
 fn main() {
-    let libc = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap())
-        .join("../../build-toolchain/libc-src");
+    // The libc crate's source, which ctest reads: the SDK's copy, which tools/build-with-cargo.py
+    // names, and which desktop-cargo patches in for crates.io's.
+    println!("cargo:rerun-if-env-changed=DESKTOP_LIBC_SOURCE");
+    let libc = PathBuf::from(
+        env::var("DESKTOP_LIBC_SOURCE").expect("DESKTOP_LIBC_SOURCE names the libc crate's source"),
+    );
     println!("cargo:rerun-if-changed={}", libc.join("src").display());
 
     let mut cfg = ctest::TestGenerator::new();
