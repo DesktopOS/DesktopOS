@@ -353,8 +353,13 @@ public:
       auto error = files.readinessSource(entry.fd, &events_[index]);
       if (error == EBADF) {
         entry.revents = POLLNVAL;
-      } else if (error) {
+      } else if (error == ENOMEM || error == EMFILE) {
         return error;
+      } else if (error) {
+        // A descriptor whose readiness cannot be learned, such as a standard stream given no
+        // channel or one whose server does not answer for its readiness, is reported in its own
+        // entry: poll() fails only for itself, never for one descriptor's state.
+        entry.revents = POLLERR;
       } else if (!events_[index].isValid()) {
         // Always ready.
         entry.revents = entry.events & (POLLIN | POLLOUT);
