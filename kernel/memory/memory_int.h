@@ -169,6 +169,21 @@ void memoryReserveSelfTest();
 constexpr unsigned kPoolMaxOrder = 18;
 constexpr unsigned kPoolOrderCount = kPoolMaxOrder + 1;
 
+// The alignment a reservation or allocation asked for, as a placement uses it: zero means a page,
+// and anything else must be a power of two no smaller than a page and no larger than user space.
+// Throws InvalidParameterException otherwise.
+inline size_t placementAlignment(size_t alignment) {
+  if (!alignment) {
+    return kPageSize;
+  }
+
+  if ((alignment & (alignment - 1)) || (alignment < kPageSize) || (alignment > kUserAddressLimit)) {
+    throw InvalidParameterException();
+  }
+
+  return alignment;
+}
+
 // Used by the statistics and the self test. Read without the pool lock, since a total is only ever
 // approximately current anyway.
 size_t poolFreePages();

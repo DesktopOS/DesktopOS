@@ -49,9 +49,9 @@ public:
     Kind kind;
 
     // Current permissions, and the ceiling fixed when the mapping was created. vmarProtect changes
-    // the first but can never exceed the second. A pageset mapping's ceiling is the protection it
-    // was mapped with; anonymous memory's adds execute to that, unless it was allocated
-    // inaccessible.
+    // the first but can never exceed the second. A pageset mapping's ceiling is the one it was
+    // mapped with; anonymous memory's adds execute to the one it was allocated with, unless that
+    // was kNoAccess.
     MemoryPermissions permissions;
     MemoryPermissions maximumPermissions;
     MemoryCache cache;
@@ -109,7 +109,16 @@ private:
   static VmarRef create(AddressSpaceRef space);
   void attach(uintptr_t start, uintptr_t limit);
 
-  uintptr_t allocate(uintptr_t requestedStart, size_t size, MemoryPermissions permissions);
+  // Allocates anonymous memory. `options` are vmarAlloc's. With kVmarReplace, whatever was in the
+  // range is released in the same step, and any pageset it stops showing moves to `unmapped`, as
+  // release() does.
+  uintptr_t allocate(uintptr_t requestedStart, size_t size, MemoryPermissions permissions,
+                     MemoryPermissions maximumPermissions, size_t alignment, uint32_t options,
+                     UnmappedPagesets &unmapped);
+
+  // Replaces everything in a range with `anonymous`, releasing what was there in the same step.
+  void overwrite(uintptr_t start, size_t size, const Mapping &anonymous,
+                 UnmappedPagesets &unmapped);
 
   // Makes a whole range local memory: read-only pageset spans in it become copy-on-write spans of
   // the same pages, and everything else becomes anonymous. Anything that cannot become local memory
@@ -151,7 +160,8 @@ private:
   // Maps a pageset at these addresses. Like allocate, it produces no pages; the first touch of each
   // fetches it.
   uintptr_t map(uintptr_t requestedStart, size_t size, MemoryPermissions permissions,
-                MemoryCache cache, PagesetRef pageset, size_t pagesetOffset);
+                MemoryPermissions maximumPermissions, MemoryCache cache, PagesetRef pageset,
+                size_t pagesetOffset);
 
   // The futex queue key for the word at `address`. False if this reservation does not cover the
   // address or the process cannot write it.
@@ -178,6 +188,11 @@ private:
   // ceiling. False if the range has a hole. All checks and allocations happen before any record or
   // entry changes.
   bool protect(uintptr_t start, size_t size, MemoryPermissions permissions);
+
+  // Frees the pages behind a fully mapped range and keeps its records, so each page is produced
+  // again at its next touch: zero for anonymous memory, the pageset's page otherwise. False if the
+  // range has a hole, having changed nothing.
+  bool decommit(uintptr_t start, size_t size);
 
   // Releases a range. A pageset no span shows any longer leaves this reservation's reverse map: its
   // entry moves to `unmapped`, which the caller destroys once regionLock_ is released.

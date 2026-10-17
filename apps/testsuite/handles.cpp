@@ -484,7 +484,7 @@ int checkHolds() {
 
   uintptr_t start = 0;
   VmarHandle vmar;
-  if (base::vmarReserve(kCurrentAddressSpace, 8 * kPageSize, &start, &vmar) !=
+  if (base::vmarReserve(kCurrentAddressSpace, 8 * kPageSize, 0, &start, &vmar) !=
       SystemCallError::kSuccess) {
     return failures + report("a reservation could not be made");
   }
@@ -495,6 +495,7 @@ int checkHolds() {
     request.requestedStart = at;
     request.size = kPageSize;
     request.protection = MemoryPermissions::kRead;
+    request.maximumProtection = MemoryPermissions::kRead;
     request.cache = MemoryCache::kWriteBack;
     request.pageset = client;
     request.pagesetOffset = offset;

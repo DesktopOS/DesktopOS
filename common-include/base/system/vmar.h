@@ -15,13 +15,54 @@
 
 namespace desktop {
 
-// The arguments to vmarMap. A struct in memory because the call needs seven arguments and there are
-// six argument registers, and so fields can be added later.
+// vmarAlloc's options, which apply to a requested start. Without either, existing local memory in
+// the range is kept and anything else in the way is refused, which is what a loader placing
+// segments that share pages needs.
+//
+// kVmarReplace: whatever already occupies the range is released and the whole range becomes new
+// anonymous memory, in one step, so the addresses are never free for another thread to take. This
+// is mmap's MAP_FIXED.
+inline constexpr uint32_t kVmarReplace = 1u << 0;
+
+// kVmarExclusive: the range must be entirely free, and anything in it is kExists. This is a hint
+// to mmap, which must never return memory already in use.
+inline constexpr uint32_t kVmarExclusive = 1u << 1;
+
+// The arguments to vmarAlloc. A struct in memory because the call needs more arguments than there
+// are argument registers, as vmarMap's does.
+struct VmarAllocRequest {
+  VmarHandle vmar;
+
+  // A page-aligned address, or zero to let the kernel choose one.
+  uintptr_t requestedStart;
+  size_t size;
+
+  // The protection the memory starts with, and the most vmarProtect may ever give it for reading
+  // and writing, which must include the first's. Execute is not part of the ceiling unless it is
+  // kNoAccess: whether anonymous memory may become executable is decided by the handle vmarProtect
+  // is called through. A kNoAccess ceiling is a guard that can never be opened.
+  MemoryPermissions protection;
+  MemoryPermissions maximumProtection;
+
+  // A power of two no smaller than a page that the chosen address is a multiple of, or zero for a
+  // page. A requested start must be a multiple of it too.
+  size_t alignment;
+
+  // kVmarReplace, kVmarExclusive or zero.
+  uint32_t options;
+};
+
+// The arguments to vmarMap, for the same reason.
 struct VmarMapRequest {
   VmarHandle vmar;
   uintptr_t requestedStart;
   size_t size;
+
+  // The protection the mapping starts with, and the most vmarProtect may ever give it, which must
+  // include the first. Unlike vmarAlloc's, the ceiling includes execute: a pageset's pages are
+  // executable only if mapped so.
   MemoryPermissions protection;
+  MemoryPermissions maximumProtection;
   MemoryCache cache;
   PagesetHandle pageset;
   size_t pagesetOffset;
@@ -39,26 +80,30 @@ namespace desktop::base {
 // arena return kOutOfBounds. Explicit placement never silently selects another address.
 // Automatic placements leave a page gap between reservations. Closing the last VMAR handle
 // releases its mappings and returns the range to the address space.
+//
+// `alignment` is zero for a page, or a power of two no smaller than a page that the start must be
+// a multiple of: automatic placement chooses the lowest such address with room, and a requested
+// start that is not one is kInvalid.
 SystemCall SystemCallError vmarReserve(AddressSpaceHandle addressSpace, size_t size,
-                                       uintptr_t *start, VmarHandle *vmar);
+                                       size_t alignment, uintptr_t *start, VmarHandle *vmar);
 
 // Allocates local memory within a VMAR. Size may be rounded up; start must be page-aligned
 // and the range must fit. A zero start asks the kernel to choose an address.
 //
 // Unmapped pages become demand-zero allocations. Existing local allocations are unchanged.
 // Read-only pageset mappings become copy-on-write; writable or non-direct-mapped pagesets
-// are rejected with kInvalid. Physical pages are allocated on first touch.
+// are rejected with kInvalid. Physical pages are allocated on first touch. With kVmarReplace,
+// everything in the range is released instead and the whole range is new anonymous memory.
 //
 // Copy-on-write is not a snapshot: changes through other mappings remain visible until the
 // local page is copied on first write. Unallocated source pages produce zeroes. The source
 // pageset retains its pages and other mappings are unaffected by local writes.
 //
-// The protection is the allocation's permanent ceiling for reading and writing. It may become
-// executable later, within the rights of the handle vmarProtect is called through. kNoAccess
-// claims addresses with a permanent kNoAccess ceiling, which vmarProtect cannot make accessible. On
-// success, start receives the selected address. Failure leaves the memory region unchanged.
-SystemCall SystemCallError vmarAlloc(VmarHandle vmar, uintptr_t requestedStart, size_t size,
-                                     MemoryPermissions protection, uintptr_t *start);
+// The handle needs kAlloc and the rights for both the protection and the ceiling's reading and
+// writing, so a handle with only kAlloc can make permanent guards and nothing else. A ceiling that
+// does not include the protection is kInvalid. On success, start receives the selected address.
+// Failure leaves the memory region unchanged.
+SystemCall SystemCallError vmarAlloc(const VmarAllocRequest *request, uintptr_t *start);
 
 // Releases a range within a VMAR.
 //
@@ -69,22 +114,34 @@ SystemCall SystemCallError vmarAlloc(VmarHandle vmar, uintptr_t requestedStart, 
 // where it cannot know what survived.
 SystemCall SystemCallError vmarFree(VmarHandle vmar, uintptr_t start, size_t size);
 
+// Frees the pages behind a range while keeping its mappings and their protection: madvise's
+// MADV_DONTNEED, and the decommit of a reservation's allocator.
+//
+// Anonymous pages, the copies a copy-on-write span took, and their compressed blocks are freed;
+// a pageset's pages are only unmapped. The next touch of each page reads zero, or the pageset's
+// page, as if newly allocated or mapped. The start must be page aligned and the size may be rounded
+// up. A range with a hole is kNotFound, and changes nothing. Needs kWrite, since it replaces the
+// memory's contents.
+SystemCall SystemCallError vmarDecommit(VmarHandle vmar, uintptr_t start, size_t size);
+
 // Maps a pageset into a VMAR. Start and pagesetOffset must be page-aligned; size may be
 // rounded up and the range must fit. A zero start lets the kernel select an address.
 // Unallocated pageset offsets fault on access. Mappings retain the pageset and releasing
 // a mapping does not release its backing pages while other references remain.
 //
-// kNoAccess still claims the addresses and permanently limits protection to kNoAccess.
-// On success start receives the selected address. Failure leaves the region unchanged.
+// Both handles need the rights for the ceiling, maximumProtection, which must include the
+// protection. A kNoAccess mapping claims the addresses and, with a ceiling above it, may be opened
+// later with vmarProtect. On success start receives the selected address. Failure leaves the region
+// unchanged.
 SystemCall SystemCallError vmarMap(const VmarMapRequest *request, uintptr_t *start);
 
 // Changes protection on a fully mapped range within a VMAR. Start must be page-aligned;
 // size may be rounded up. Holes return kNotFound and out-of-VMAR ranges kOutOfBounds.
 // kNoAccess preserves contents and can later be restored within the mapping's ceiling: a
-// pageset mapping's original protection, and vmarAlloc's original protection with execute
-// added, unless it was allocated kNoAccess. Corresponding read/write/execute handle rights are
-// required, not kAlloc, so making memory executable needs kExecute (see AddressSpaceRights).
-// Adjacent mappings may be covered; any validation failure leaves all unchanged.
+// pageset mapping's maximumProtection, and vmarAlloc's with execute added, unless that was
+// kNoAccess. Corresponding read/write/execute handle rights are required, not kAlloc, so making
+// memory executable needs kExecute (see AddressSpaceRights). Adjacent mappings may be covered;
+// any validation failure leaves all unchanged.
 SystemCall SystemCallError vmarProtect(VmarHandle vmar, uintptr_t start, size_t size,
                                        MemoryPermissions protection);
 
@@ -110,3 +167,20 @@ SystemCall SystemCallError cacheInvalidate(void *address, size_t size);
 
 // Generated wrappers require the types declared above.
 #include <base/system/vmar.calls.h>
+
+namespace desktop::base {
+
+// vmarAlloc for the common case: the protection is also the ceiling, at page alignment, keeping
+// whatever local memory is already in the range.
+inline SystemCallError vmarAlloc(VmarHandle vmar, uintptr_t requestedStart, size_t size,
+                                 MemoryPermissions protection, uintptr_t *start) {
+  VmarAllocRequest request{};
+  request.vmar = vmar;
+  request.requestedStart = requestedStart;
+  request.size = size;
+  request.protection = protection;
+  request.maximumProtection = protection;
+
+  return vmarAlloc(&request, start);
+}
+} // namespace desktop::base

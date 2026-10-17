@@ -228,6 +228,7 @@ program_sources += {
     'testsuite/localsockets.cpp',
     'testsuite/calls.cpp',
     'testsuite/handles.cpp',
+    'testsuite/reservations.cpp',
     'testsuite/signals.cpp',
     'testsuite/exceptions.cpp',
     'testsuite/rpc.cpp',

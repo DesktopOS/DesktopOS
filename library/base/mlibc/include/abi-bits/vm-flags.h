@@ -45,6 +45,35 @@
 #define POSIX_MADV_WILLNEED 3
 #define POSIX_MADV_DONTNEED 4
 
+/*
+ * madvise, which mlibc provides only with its Linux option, which this port leaves off. libbase
+ * defines it beside its sysdep instead (library/base/mlibc/sysdeps.cpp), and it is declared here,
+ * since sys/mman.h includes this header, with the advice it accepts; the rest of Linux's values
+ * stay with that option below.
+ */
+#if !__MLIBC_LINUX_OPTION && defined(_DEFAULT_SOURCE)
+#define MADV_NORMAL 0
+#define MADV_RANDOM 1
+#define MADV_SEQUENTIAL 2
+#define MADV_WILLNEED 3
+#define MADV_DONTNEED 4
+#define MADV_FREE 8
+
+#ifndef __MLIBC_ABI_ONLY
+#include <bits/size_t.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+int madvise(void *__addr, size_t __size, int __advise);
+
+#ifdef __cplusplus
+}
+#endif
+#endif /* !__MLIBC_ABI_ONLY */
+#endif /* !__MLIBC_LINUX_OPTION && defined(_DEFAULT_SOURCE) */
+
 #if __MLIBC_LINUX_OPTION
 
 #if defined(_DEFAULT_SOURCE)

@@ -19,7 +19,8 @@ namespace desktop::kernel {
 // Sorted, non-overlapping spans within a bounded address range. Adjacent spans with
 // equal payloads merge. Address spaces use these for reservations; reservations
 // use them for backing spans. Lookup does not allocate; vector growth occurs on
-// mutation. Units are bytes, with alignment handled by callers.
+// mutation. Units are bytes; placement takes an alignment, and callers keep sizes and
+// requested addresses to whatever granularity they need.
 template <typename Payload> class RangeAllocator {
 public:
   struct Span {
@@ -96,13 +97,14 @@ public:
     spans_.swap(updated);
   }
 
-  // Allocates the lowest free range that fits, or returns zero if none does.
+  // Allocates the lowest free range that fits at a multiple of `alignment`, a power of two, or
+  // returns zero if none does.
   //
-  // Each candidate starts `gap` bytes after the preceding span, so running off the end of one
-  // faults instead of reaching the next. The gap is part of choosing an address, not part of the
-  // span, so allocateAt (where the caller chose the address) adds none.
-  uintptr_t allocate(size_t size, size_t gap, const Payload &payload) {
-    auto address = findFree(size, gap);
+  // Each candidate starts at least `gap` bytes after the preceding span, so running off the end of
+  // one faults instead of reaching the next. The gap is part of choosing an address, not part of
+  // the span, so allocateAt (where the caller chose the address) adds none.
+  uintptr_t allocate(size_t size, size_t gap, size_t alignment, const Payload &payload) {
+    auto address = findFree(size, gap, alignment);
     if (address) {
       insert(address, address + size, payload);
     }
@@ -115,26 +117,46 @@ public:
   // For callers whose payload depends on the address: a mapping records the pageset offset of
   // address zero, which depends on where it lands. The payload must be right before inserting,
   // since it decides whether the span merges with its neighbour.
-  uintptr_t findFree(size_t size, size_t gap) const {
+  uintptr_t findFree(size_t size, size_t gap, size_t alignment) const {
+    assert(alignment && !(alignment & (alignment - 1)));
     if (!size) {
       return 0;
     }
 
+    // Whether [candidate, candidate + size) fits below `end`, where candidate is the first multiple
+    // of the alignment at or after `cursor`. Arranged so nothing wraps, since the bounds can be
+    // near the top of the address space.
+    auto fits = [&](uintptr_t cursor, uintptr_t end, uintptr_t &candidate) {
+      if (cursor >= end) {
+        return false;
+      }
+
+      auto offset = (alignment - (cursor & (alignment - 1))) & (alignment - 1);
+      if (offset >= end - cursor) {
+        return false;
+      }
+
+      candidate = cursor + offset;
+      return end - candidate >= size;
+    };
+
     auto cursor = start_;
+    uintptr_t candidate = 0;
 
     for (const auto &span : spans_) {
-      if ((span.start > cursor) && (span.start - cursor >= size)) {
-        return cursor;
+      if (fits(cursor, span.start, candidate)) {
+        return candidate;
+      }
+
+      // A gap reaching past the end leaves no room after this span.
+      if (gap > limit_ - span.limit) {
+        return 0;
       }
 
       cursor = span.limit + gap;
     }
 
-    if ((cursor >= limit_) || (limit_ - cursor < size)) {
-      return 0;
-    }
-
-    return cursor;
+    return fits(cursor, limit_, candidate) ? candidate : 0;
   }
 
   // Allocates at the caller's address. Parts of the range already carrying an equal payload are
@@ -228,9 +250,8 @@ public:
     }
   }
 
-private:
   // The first span ending after the address: the only one that can contain it, otherwise the next
-  // one.
+  // one. Null if there is none.
   const Span *following(uintptr_t address) const {
     auto position =
         std::lower_bound(spans_.begin(), spans_.end(), address,
@@ -239,6 +260,7 @@ private:
     return (position == spans_.end()) ? nullptr : &*position;
   }
 
+private:
   // Records a free range as allocated, merging with a neighbour that has the same payload.
   void insert(uintptr_t start, uintptr_t limit, const Payload &payload) {
     auto position =

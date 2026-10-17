@@ -929,6 +929,25 @@ int Sysdeps<AnonFree>::operator()(void *pointer, size_t size) {
   return failed(result) ? errorOf(result) : 0;
 }
 
+// A request for anonymous memory as mmap makes it.
+//
+// POSIX lets mprotect give a private mapping any protection, so the ceiling is read/write whatever
+// the mapping starts with, and PROT_NONE memory can be opened later. Execute is not part of the
+// ceiling: it is decided when mprotect asks for it (library/loader.md#executable-memory).
+static desktop::VmarAllocRequest anonymousRequest(desktop::VmarHandle vmar, uintptr_t start,
+                                                  size_t size,
+                                                  desktop::MemoryPermissions permissions,
+                                                  uint32_t options) {
+  desktop::VmarAllocRequest request{};
+  request.vmar = vmar;
+  request.requestedStart = start;
+  request.size = size;
+  request.protection = permissions;
+  request.maximumProtection = desktop::MemoryPermissions::kReadWrite;
+  request.options = options;
+  return request;
+}
+
 // Maps a file descriptor's pages. `offset` is relative to the file, and the pageset window is added
 // to it: boot archive files are windows onto one shared pageset.
 static int mapFile(int fd, void *hint, size_t size, off_t offset,
@@ -976,6 +995,7 @@ static int mapFile(int fd, void *hint, size_t size, off_t offset,
   // since the pages are the cache; the file system is consulted at the first store to each page.
   auto isPrivate = (flags & MAP_PRIVATE) != 0;
   request.protection = (isPrivate ? desktop::MemoryPermissions::kRead : permissions);
+  request.maximumProtection = request.protection;
   request.cache = desktop::MemoryCache::kWriteBack;
   request.pageset = pages;
   request.pagesetOffset = static_cast<size_t>(start);
@@ -985,10 +1005,12 @@ static int mapFile(int fd, void *hint, size_t size, off_t offset,
     return errorOf(error);
   }
 
+  // The copy is this process's memory, so like anonymous memory it may be given any protection
+  // later; see anonymousRequest.
   if (isPrivate) {
+    auto local = anonymousRequest(vmar, placed, rounded, permissions, 0);
     uintptr_t made = 0;
-    if (auto error = desktop::base::vmarAlloc(vmar, placed, rounded, permissions, &made);
-        failed(error)) {
+    if (auto error = desktop::base::vmarAlloc(&local, &made); failed(error)) {
       desktop::base::vmarFree(vmar, placed, rounded);
       return errorOf(error);
     }
@@ -1018,28 +1040,30 @@ int Sysdeps<VmMap>::operator()(void *hint, size_t size, int prot, int flags, int
   }
 
   auto requested = reinterpret_cast<uintptr_t>(hint);
-  if (flags & MAP_FIXED) {
-    constexpr size_t kPageSize = 0x1000;
-    if (!requested || (requested % kPageSize)) {
-      return EINVAL;
-    }
-
-    // MAP_FIXED replaces whatever occupies the range. vmarAlloc preserves existing local mappings,
-    // so free the range first. Protection was validated above, so an invalid value never destroys
-    // the old range.
-    auto released = desktop::base::release(requested, size);
-    if (failed(released)) {
-      return errorOf(released);
-    }
+  if ((flags & MAP_FIXED) && (!requested || (requested % 0x1000))) {
+    return EINVAL;
   }
 
+  desktop::VmarHandle vmar;
+  if (auto error = desktop::base::processVmar(&vmar); failed(error)) {
+    return errorOf(error);
+  }
+
+  // MAP_FIXED replaces whatever occupies the range, in one call, so the addresses are never free
+  // for another thread's mmap to take. Protection was validated above, so an invalid value never
+  // destroys the old range. A hint is only taken if nothing is there.
+  auto options = (flags & MAP_FIXED) ? desktop::kVmarReplace : desktop::kVmarExclusive;
+  auto request = anonymousRequest(vmar, requested, size, permissions, options);
+
   uintptr_t start = 0;
-  auto result = desktop::base::allocate(requested, size, permissions, &start);
+  auto result = desktop::base::vmarAlloc(&request, &start);
 
   // The hint is a preference unless MAP_FIXED makes it a requirement. It can only be honored within
-  // this process's reservation, so a hint outside it is dropped rather than failing.
+  // this process's reservation and where nothing is mapped, so otherwise it is dropped rather than
+  // failing.
   if (failed(result) && requested && !(flags & MAP_FIXED)) {
-    result = desktop::base::allocate(0, size, permissions, &start);
+    request.requestedStart = 0;
+    result = desktop::base::vmarAlloc(&request, &start);
   }
 
   if (failed(result)) {
@@ -1054,6 +1078,56 @@ int Sysdeps<VmUnmap>::operator()(void *pointer, size_t size) {
   auto result = desktop::base::release(reinterpret_cast<uintptr_t>(pointer), size);
 
   return failed(result) ? errorOf(result) : 0;
+}
+
+// Advice is a hint, and only discarding has an effect: the rest are accepted and ignored, as they
+// would be by a system with nothing to prefetch. MADV_FREE discards at once, like MADV_DONTNEED,
+// rather than when memory runs short. A range with a hole is ENOMEM, as on Linux.
+static int advise(void *pointer, size_t size, bool discard) {
+  if (reinterpret_cast<uintptr_t>(pointer) % 0x1000) {
+    return EINVAL;
+  }
+
+  if (!discard || !size) {
+    return 0;
+  }
+
+  auto result = desktop::base::decommit(reinterpret_cast<uintptr_t>(pointer), size);
+  if (result == desktop::SystemCallError::kNotFound) {
+    return ENOMEM;
+  }
+
+  return failed(result) ? errorOf(result) : 0;
+}
+
+int Sysdeps<Madvise>::operator()(void *pointer, size_t size, int advice) {
+  switch (advice) {
+  case MADV_NORMAL:
+  case MADV_RANDOM:
+  case MADV_SEQUENTIAL:
+  case MADV_WILLNEED:
+    return advise(pointer, size, false);
+  case MADV_DONTNEED:
+  case MADV_FREE:
+    return advise(pointer, size, true);
+  default:
+    return EINVAL;
+  }
+}
+
+// Never discards: POSIX advice may not change what memory holds, so POSIX_MADV_DONTNEED is only a
+// hint here, as in glibc, unlike madvise's MADV_DONTNEED.
+int Sysdeps<PosixMadvise>::operator()(void *pointer, size_t size, int advice) {
+  switch (advice) {
+  case POSIX_MADV_NORMAL:
+  case POSIX_MADV_RANDOM:
+  case POSIX_MADV_SEQUENTIAL:
+  case POSIX_MADV_WILLNEED:
+  case POSIX_MADV_DONTNEED:
+    return advise(pointer, size, false);
+  default:
+    return EINVAL;
+  }
 }
 
 int Sysdeps<VmProtect>::operator()(void *pointer, size_t size, int prot) {
@@ -2095,6 +2169,16 @@ int Sysdeps<FutexWake>::operator()(int *pointer, bool all) {
   return (error == desktop::SystemCallError::kSuccess) ? 0 : static_cast<int>(error);
 }
 } // namespace mlibc
+
+// madvise belongs to mlibc's Linux option, which is not built here, so its entry point is provided
+// beside its sysdep as ioctl's is below. abi-bits/vm-flags.h declares it.
+extern "C" int madvise(void *address, size_t size, int advice) {
+  if (auto error = mlibc::sysdep<Madvise>(address, size, advice)) {
+    errno = error;
+    return -1;
+  }
+  return 0;
+}
 
 // ioctl belongs to mlibc's optional glibc layer, which is not built here. zsh uses terminal window
 // sizing directly, so this provides the one entry point beside its sysdep rather than enabling that

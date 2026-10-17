@@ -58,8 +58,25 @@ public:
   //
   // Pages are produced as touched, so an oversized region only costs addresses until used.
   uintptr_t alloc(size_t size, MemoryPermissions protection, uintptr_t requestedStart = 0) const {
+    return alloc(size, protection, protection, 0, requestedStart);
+  }
+
+  // The same with the ceiling given separately, so memory can start inaccessible and be opened
+  // later, at a multiple of `alignment` (zero for a page). `options` is kVmarReplace or zero; see
+  // vmarAlloc.
+  uintptr_t alloc(size_t size, MemoryPermissions protection, MemoryPermissions maximumProtection,
+                  size_t alignment, uintptr_t requestedStart = 0, uint32_t options = 0) const {
+    VmarAllocRequest request{};
+    request.vmar = handle_;
+    request.requestedStart = requestedStart;
+    request.size = size;
+    request.protection = protection;
+    request.maximumProtection = maximumProtection;
+    request.alignment = alignment;
+    request.options = options;
+
     uintptr_t start = 0;
-    check(vmarAlloc(handle_, requestedStart, size, protection, &start));
+    check(vmarAlloc(&request, &start));
 
     return start;
   }
@@ -68,7 +85,12 @@ public:
   // can always release what it took.
   void free(uintptr_t start, size_t size) const { check(vmarFree(handle_, start, size)); }
 
-  // Maps a pageset into the reservation and returns the address.
+  // Frees the pages behind a range but keeps it allocated, so it reads as new memory. See
+  // vmarDecommit.
+  void decommit(uintptr_t start, size_t size) const { check(vmarDecommit(handle_, start, size)); }
+
+  // Maps a pageset into the reservation and returns the address. The protection is also the
+  // ceiling.
   //
   // Takes the protection and cache enumerations rather than the widened integers the call uses.
   // Rights are checked on both handles, so a mapping is never stronger than the weaker one.
@@ -80,6 +102,7 @@ public:
     request.requestedStart = requestedStart;
     request.size = size;
     request.protection = protection;
+    request.maximumProtection = protection;
     request.cache = cache;
     request.pageset = pageset.handle();
     request.pagesetOffset = pagesetOffset;
@@ -102,23 +125,26 @@ public:
     check(vmarLabel(handle_, name, length, base));
   }
 
-  // Reserves a range in `addressSpace` at `requestedStart`, or where the system chooses if zero.
+  // Reserves a range in `addressSpace` at `requestedStart`, or where the system chooses if zero,
+  // at a multiple of `alignment` (zero for a page).
   //
   // A requested address in use throws AlreadyExistsException and one outside the arena
   // OutOfBoundsException; a different address is never substituted.
-  static Vmar reserve(AddressSpaceRef addressSpace, size_t size, uintptr_t requestedStart = 0);
+  static Vmar reserve(AddressSpaceRef addressSpace, size_t size, uintptr_t requestedStart = 0,
+                      size_t alignment = 0);
 
 protected:
   uintptr_t start_ = 0;
   size_t size_ = 0;
 };
 
-inline Vmar VmarRef::reserve(AddressSpaceRef addressSpace, size_t size, uintptr_t requestedStart) {
+inline Vmar VmarRef::reserve(AddressSpaceRef addressSpace, size_t size, uintptr_t requestedStart,
+                             size_t alignment) {
   // In and out: the call reads the requested address from the same place it writes the result.
   uintptr_t start = requestedStart;
 
   VmarHandle vmar;
-  check(vmarReserve(addressSpace, size, &start, &vmar));
+  check(vmarReserve(addressSpace, size, alignment, &start, &vmar));
 
   return Vmar(VmarRef(vmar, start, size));
 }

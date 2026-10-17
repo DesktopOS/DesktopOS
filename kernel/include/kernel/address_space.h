@@ -110,17 +110,21 @@ public:
   //
   // A requested address of zero lets the arena choose. Any other address is required, as when a
   // loader places an image at the address the image specifies, and is refused if unavailable rather
-  // than moved.
-  uintptr_t reserve(uintptr_t requestedStart, size_t size, VmarRef &vmar);
+  // than moved. `alignment` is zero for a page, or a power of two no smaller than one, which the
+  // address must be a multiple of.
+  uintptr_t reserve(uintptr_t requestedStart, size_t size, size_t alignment, VmarRef &vmar);
 
-  // Allocate, map and protect within a reservation, and release part of one. These live here rather
-  // than on Vmar because the lock that orders them is here: the page fault handler must find the
-  // reservation covering an address before it can ask it anything.
+  // Allocate, map, protect and decommit within a reservation, and release part of one. These live
+  // here rather than on Vmar because the lock that orders them is here: the page fault handler must
+  // find the reservation covering an address before it can ask it anything.
   uintptr_t allocateIn(Vmar &vmar, uintptr_t requestedStart, size_t size,
-                       MemoryPermissions permissions);
+                       MemoryPermissions permissions, MemoryPermissions maximumPermissions,
+                       size_t alignment, uint32_t options);
   uintptr_t mapIn(Vmar &vmar, uintptr_t requestedStart, size_t size, MemoryPermissions permissions,
-                  MemoryCache cache, PagesetRef pageset, size_t pagesetOffset);
+                  MemoryPermissions maximumPermissions, MemoryCache cache, PagesetRef pageset,
+                  size_t pagesetOffset);
   bool protectIn(Vmar &vmar, uintptr_t start, size_t size, MemoryPermissions permissions);
+  bool decommitIn(Vmar &vmar, uintptr_t start, size_t size);
 
   // Compresses up to `wanted` pages of this address space's own memory and returns how many frames
   // were freed. Takes regionLock_, so must not be called with it held.

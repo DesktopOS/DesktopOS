@@ -118,9 +118,21 @@ void AddressSpace::allocate(void *address, size_t size, MemoryPermissions permis
 }
 
 uintptr_t AddressSpace::allocateIn(Vmar &vmar, uintptr_t requestedStart, size_t size,
-                                   MemoryPermissions permissions) {
-  Spinlock::Region lock(regionLock_);
-  return vmar.allocate(requestedStart, size, permissions);
+                                   MemoryPermissions permissions,
+                                   MemoryPermissions maximumPermissions, size_t alignment,
+                                   uint32_t options) {
+  UnmappedPagesets unmapped;
+  uintptr_t address;
+  {
+    Spinlock::Region lock(regionLock_);
+    address = vmar.allocate(requestedStart, size, permissions, maximumPermissions, alignment,
+                            options, unmapped);
+  }
+
+  // After the lock, as in releaseIn: a replaced pageset mapping can drop the pageset's last
+  // reference.
+  unmapped.clear_and_dispose([](PagesetMapping *entry) { delete entry; });
+  return address;
 }
 
 // How many times a copy that lost a page restarts.
@@ -442,16 +454,22 @@ void AddressSpace::free(void *address, size_t size) {
 bool AddressSpace::isSystem() const { return !owned_; }
 
 uintptr_t AddressSpace::mapIn(Vmar &vmar, uintptr_t requestedStart, size_t size,
-                              MemoryPermissions permissions, MemoryCache cache, PagesetRef pageset,
-                              size_t pagesetOffset) {
+                              MemoryPermissions permissions, MemoryPermissions maximumPermissions,
+                              MemoryCache cache, PagesetRef pageset, size_t pagesetOffset) {
   Spinlock::Region lock(regionLock_);
-  return vmar.map(requestedStart, size, permissions, cache, std::move(pageset), pagesetOffset);
+  return vmar.map(requestedStart, size, permissions, maximumPermissions, cache, std::move(pageset),
+                  pagesetOffset);
 }
 
 bool AddressSpace::protectIn(Vmar &vmar, uintptr_t start, size_t size,
                              MemoryPermissions permissions) {
   Spinlock::Region lock(regionLock_);
   return vmar.protect(start, size, permissions);
+}
+
+bool AddressSpace::decommitIn(Vmar &vmar, uintptr_t start, size_t size) {
+  Spinlock::Region lock(regionLock_);
+  return vmar.decommit(start, size);
 }
 
 size_t AddressSpace::compressSome(size_t wanted) {
@@ -573,9 +591,11 @@ bool AddressSpace::futexKeyLocked(void *address, FutexKey &key) {
   return true;
 }
 
-uintptr_t AddressSpace::reserve(uintptr_t requestedStart, size_t size, VmarRef &vmar) {
+uintptr_t AddressSpace::reserve(uintptr_t requestedStart, size_t size, size_t alignment,
+                                VmarRef &vmar) {
   auto rounded = alignUp(size, kPageSize);
-  if (!size || (rounded < size) || (requestedStart % kPageSize)) {
+  alignment = placementAlignment(alignment);
+  if (!size || (rounded < size) || (requestedStart % alignment)) {
     throw InvalidParameterException();
   }
 
@@ -606,7 +626,7 @@ uintptr_t AddressSpace::reserve(uintptr_t requestedStart, size_t size, VmarRef &
     } else {
       // Leave an untouched page after each reservation, so running off the end faults instead of
       // reaching the next one.
-      address = regions_.allocate(rounded, kPageSize, reservation.get());
+      address = regions_.allocate(rounded, kPageSize, alignment, reservation.get());
     }
 
     if (address) {

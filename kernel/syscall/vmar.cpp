@@ -36,8 +36,8 @@ SystemCallError cacheInvalidate(void *address, size_t size) {
   return SystemCallError::kSuccess;
 }
 
-SystemCallError vmarReserve(AddressSpaceHandle addressSpace, size_t size, uintptr_t *start,
-                            VmarHandle *vmar) {
+SystemCallError vmarReserve(AddressSpaceHandle addressSpace, size_t size, size_t alignment,
+                            uintptr_t *start, VmarHandle *vmar) {
   if (!size) {
     return SystemCallError::kInvalid;
   }
@@ -80,10 +80,10 @@ SystemCallError vmarReserve(AddressSpaceHandle addressSpace, size_t size, uintpt
     return SystemCallError::kInvalid;
   }
 
-  // An unaligned address, one outside the arena, and one already in use all throw, and reach user
-  // mode as an errno through the dispatcher.
+  // An unaligned address, an alignment that is not a power of two, an address outside the arena,
+  // and one already in use all throw, and reach user mode as an errno through the dispatcher.
   VmarRef reservation;
-  auto address = target->reserve(requestedStart, size, reservation);
+  auto address = target->reserve(requestedStart, size, alignment, reservation);
   if (!address) {
     return SystemCallError::kNoMemory;
   }
@@ -132,24 +132,41 @@ template <RightsSet T> static T rightsFor(MemoryPermissions protection) {
   }
 }
 
-SystemCallError vmarAlloc(VmarHandle vmar, uintptr_t requestedStart, size_t size,
-                          MemoryPermissions protection, uintptr_t *start) {
-  auto slot = slotOf(vmar);
-  if (!slot) {
-    return SystemCallError::kBadFile;
-  }
+// The rights an allocation of anonymous memory needs: those for its protection, and for reading and
+// writing up to its ceiling. Execute in the ceiling is not checked here, since whether anonymous
+// memory may become executable is decided when vmarProtect asks for it, through whatever handle
+// that is.
+static VmarRights allocationRights(MemoryPermissions protection, MemoryPermissions ceiling) {
+  return VmarRights::kAlloc | rightsFor<VmarRights>(protection) |
+         (rightsFor<VmarRights>(ceiling) & ~VmarRights::kExecute);
+}
 
-  if (!size || !isProtection(protection)) {
-    return SystemCallError::kInvalid;
-  }
-
+SystemCallError vmarAlloc(const VmarAllocRequest *request, uintptr_t *start) {
   auto &caller = *currentProcess();
   auto &callerSpace = caller.addressSpace();
 
   // Validated against the caller's address space, while the allocation happens in the
-  // reservation's. They are the same only when a process allocates for itself.
+  // reservation's. They are the same only when a process allocates for itself. The request is
+  // copied first, as vmarMap's is, since another thread of the caller can change it.
   if (!isWritable(callerSpace, start)) {
     return SystemCallError::kFault;
+  }
+
+  VmarAllocRequest local;
+  if (!isReadable(callerSpace, request, sizeof(*request)) ||
+      !callerSpace.copyOut(&local, request, sizeof(local))) {
+    return SystemCallError::kFault;
+  }
+
+  auto slot = slotOf(local.vmar);
+  if (!slot) {
+    return SystemCallError::kBadFile;
+  }
+
+  if (!local.size || !isProtection(local.protection) || !isProtection(local.maximumProtection) ||
+      (local.options & ~(kVmarReplace | kVmarExclusive)) ||
+      ((local.options & kVmarReplace) && (local.options & kVmarExclusive))) {
+    return SystemCallError::kInvalid;
   }
 
   VmarRights rights;
@@ -158,16 +175,16 @@ SystemCallError vmarAlloc(VmarHandle vmar, uintptr_t requestedStart, size_t size
     return SystemCallError::kBadFile;
   }
 
-  // Requires kAlloc to add to the reservation, plus the rights for the requested access. An
-  // inaccessible allocation only needs kAlloc.
-  if (!hasRights(rights, VmarRights::kAlloc | rightsFor<VmarRights>(protection))) {
+  if (!hasRights(rights, allocationRights(local.protection, local.maximumProtection))) {
     return SystemCallError::kAccessDenied;
   }
 
-  // A range outside the reservation, an unaligned start, an overlap that is not already local
-  // memory, and a writable pageset mapping in the way all throw, and reach user mode as an errno
-  // through the dispatcher.
-  auto address = reservation->space().allocateIn(*reservation, requestedStart, size, protection);
+  // A range outside the reservation, an unaligned start, a bad alignment, a ceiling below the
+  // protection, an overlap the options do not allow, and a writable pageset mapping in the way all
+  // throw, and reach user mode as an errno through the dispatcher.
+  auto address = reservation->space().allocateIn(*reservation, local.requestedStart, local.size,
+                                                 local.protection, local.maximumProtection,
+                                                 local.alignment, local.options);
   if (!address) {
     return SystemCallError::kNoMemory;
   }
@@ -198,7 +215,8 @@ SystemCallError vmarMap(const VmarMapRequest *request, uintptr_t *start) {
     return SystemCallError::kBadFile;
   }
 
-  if (!local.size || !isProtection(local.protection) || !isCache(local.cache)) {
+  if (!local.size || !isProtection(local.protection) || !isProtection(local.maximumProtection) ||
+      !isCache(local.cache)) {
     return SystemCallError::kInvalid;
   }
 
@@ -210,12 +228,13 @@ SystemCallError vmarMap(const VmarMapRequest *request, uintptr_t *start) {
     return SystemCallError::kBadFile;
   }
 
-  // Both handles must allow the access: a mapping is a pageset's pages at a VMAR's addresses, and
-  // either can forbid it. A read-only pageset stays read-only wherever it is mapped, and a VMAR
-  // that may not hold executable memory cannot gain it from an executable pageset.
-  auto protection = local.protection;
-  if (!hasRights(vmarRights, rightsFor<VmarRights>(protection) | VmarRights::kAlloc) ||
-      !hasRights(pagesetRights, rightsFor<PagesetRights>(protection))) {
+  // Both handles must allow every access the mapping may ever have: a mapping is a pageset's pages
+  // at a VMAR's addresses, and either can forbid it. A read-only pageset stays read-only wherever
+  // it is mapped, and a VMAR that may not hold executable memory cannot gain it from an executable
+  // pageset. The ceiling includes the protection, which Vmar::map checks.
+  auto ceiling = local.maximumProtection;
+  if (!hasRights(vmarRights, rightsFor<VmarRights>(ceiling) | VmarRights::kAlloc) ||
+      !hasRights(pagesetRights, rightsFor<PagesetRights>(ceiling))) {
     return SystemCallError::kAccessDenied;
   }
 
@@ -236,11 +255,12 @@ SystemCallError vmarMap(const VmarMapRequest *request, uintptr_t *start) {
     return SystemCallError::kInvalid;
   }
 
-  // An unaligned start or pageset offset, a mapping past the end of the pageset, a range outside
-  // the reservation, and an overlap that is not the same mapping all throw, and reach user mode as
-  // an errno through the dispatcher.
-  auto address = reservation->space().mapIn(*reservation, local.requestedStart, local.size,
-                                            local.protection, cache, pageset, local.pagesetOffset);
+  // An unaligned start or pageset offset, a ceiling below the protection, a mapping past the end of
+  // the pageset, a range outside the reservation, and an overlap that is not the same mapping all
+  // throw, and reach user mode as an errno through the dispatcher.
+  auto address =
+      reservation->space().mapIn(*reservation, local.requestedStart, local.size, local.protection,
+                                 ceiling, cache, pageset, local.pagesetOffset);
 
   if (!address) {
     return SystemCallError::kNoMemory;
@@ -349,6 +369,35 @@ SystemCallError vmarFree(VmarHandle vmar, uintptr_t start, size_t size) {
   (void)rights;
 
   reservation->space().releaseIn(*reservation, start, size);
+  return SystemCallError::kSuccess;
+}
+
+SystemCallError vmarDecommit(VmarHandle vmar, uintptr_t start, size_t size) {
+  auto slot = slotOf(vmar);
+  if (!slot) {
+    return SystemCallError::kBadFile;
+  }
+
+  if (!size) {
+    return SystemCallError::kInvalid;
+  }
+
+  VmarRights rights;
+  auto reservation = currentProcess()->handles().lookup<Vmar>(slot, rights);
+  if (!reservation) {
+    return SystemCallError::kBadFile;
+  }
+
+  // Unlike releasing, which leaves addresses that fault, this leaves memory that reads as zero, so
+  // it is a write to everything in the range.
+  if (!hasRights(rights, VmarRights::kWrite)) {
+    return SystemCallError::kAccessDenied;
+  }
+
+  if (!reservation->space().decommitIn(*reservation, start, size)) {
+    return SystemCallError::kNotFound;
+  }
+
   return SystemCallError::kSuccess;
 }
 } // namespace desktop::kernel::syscall

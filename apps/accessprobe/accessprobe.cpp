@@ -117,7 +117,7 @@ std::vector<SystemCallError> tryExecute() {
 
   uintptr_t start = 0;
   desktop::VmarHandle reservation;
-  if (desktop::base::vmarReserve(space, kPageSize, &start, &reservation) !=
+  if (desktop::base::vmarReserve(space, kPageSize, 0, &start, &reservation) !=
       SystemCallError::kSuccess) {
     results.push_back(SystemCallError::kNoMemory);
   } else {

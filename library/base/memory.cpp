@@ -45,7 +45,7 @@ SystemCallError reserve(Reservation &reservation, VmarHandle *vmar) {
   // anywhere with room for it.
   uintptr_t start = 0;
   VmarHandle reserved;
-  auto result = vmarReserve(kCurrentAddressSpace, reservation.size, &start, &reserved);
+  auto result = vmarReserve(kCurrentAddressSpace, reservation.size, 0, &start, &reserved);
   if (failed(result)) {
     return result;
   }

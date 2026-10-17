@@ -76,8 +76,16 @@ Vmar::~Vmar() {
   space_->unreserve(*this);
 }
 
-uintptr_t Vmar::allocate(uintptr_t requestedStart, size_t size, MemoryPermissions permissions) {
+// Whether `ceiling` allows everything `permissions` does.
+static bool within(MemoryPermissions permissions, MemoryPermissions ceiling) {
+  return !(permissionBits(permissions) & ~permissionBits(ceiling));
+}
+
+uintptr_t Vmar::allocate(uintptr_t requestedStart, size_t size, MemoryPermissions permissions,
+                         MemoryPermissions maximumPermissions, size_t alignment, uint32_t options,
+                         UnmappedPagesets &unmapped) {
   auto rounded = alignUp(size, kPageSize);
+  alignment = placementAlignment(alignment);
   if (!size || (rounded < size)) {
     throw InvalidParameterException();
   }
@@ -85,23 +93,28 @@ uintptr_t Vmar::allocate(uintptr_t requestedStart, size_t size, MemoryPermission
   // Anonymous memory records its permissions in the mapping record, since no entry exists until a
   // page is touched.
   //
-  // The protection it is allocated with is its ceiling for reading and writing, but not for
-  // execution: whether it may become executable is decided by the kExecute of the handle
-  // vmarProtect is called through, which is how a JIT writes code and then runs it. Memory claimed
-  // inaccessible stays so, which guard pages rely on.
-  auto ceiling = permissions;
-  if (permissions == MemoryPermissions::kRead) {
+  // The ceiling asked for limits reading and writing, but not execution: whether the memory may
+  // become executable is decided by the kExecute of the handle vmarProtect is called through, which
+  // is how a JIT writes code and then runs it. A kNoAccess ceiling stays so, which is how a guard
+  // that can never be opened is made.
+  auto ceiling = maximumPermissions;
+  if (maximumPermissions == MemoryPermissions::kRead) {
     ceiling = MemoryPermissions::kReadExecute;
-  } else if (permissions == MemoryPermissions::kReadWrite) {
+  } else if (maximumPermissions == MemoryPermissions::kReadWrite) {
     ceiling = MemoryPermissions::kReadWriteExecute;
   }
+
+  if (!within(permissions, ceiling)) {
+    throw InvalidParameterException();
+  }
+
   Mapping mapping{Kind::kAnonymous, permissions, ceiling, MemoryCache::kWriteBack, nullptr, 0};
 
   if (!requestedStart) {
-    return mappings_.allocate(rounded, kPageSize, mapping);
+    return mappings_.allocate(rounded, kPageSize, alignment, mapping);
   }
 
-  if (requestedStart % kPageSize) {
+  if (requestedStart % alignment) {
     throw InvalidParameterException();
   }
 
@@ -112,12 +125,58 @@ uintptr_t Vmar::allocate(uintptr_t requestedStart, size_t size, MemoryPermission
     throw OutOfBoundsException();
   }
 
+  if (options & kVmarReplace) {
+    overwrite(requestedStart, rounded, mapping, unmapped);
+    return requestedStart;
+  }
+
+  if (options & kVmarExclusive) {
+    auto next = mappings_.following(requestedStart);
+    if (next && (next->start < requestedStart + rounded)) {
+      throw AlreadyExistsException();
+    }
+  }
+
   // Replace the records over the range. A read-only pageset mapping in the way becomes a
   // copy-on-write mapping of the same pages. Nothing is allocated or copied here; the first write
   // to a page takes the copy.
   privatise(requestedStart, rounded, mapping);
 
   return requestedStart;
+}
+
+void Vmar::overwrite(uintptr_t start, size_t size, const Mapping &anonymous,
+                     UnmappedPagesets &unmapped) {
+  auto limit = start + size;
+
+  // What the range held, clipped to it, since how each part's pages are released depends on its
+  // kind and the records are about to go. Copied before anything changes: this and the record
+  // change are the only steps that can fail, and both fail with the region unchanged.
+  std::vector<RangeAllocator<Mapping>::Span> previous;
+  for (const auto &span : mappings_) {
+    auto from = std::max(span.start, start);
+    auto to = std::min(span.limit, limit);
+    if (from < to) {
+      previous.push_back({from, to, span.payload});
+    }
+  }
+
+  mappings_.replace(start, size, {{start, limit, anonymous}});
+
+  // As in release(). Each pageset keeps its reverse map entry until forgetUnmapped, so the
+  // references copied above are never the last.
+  auto showedPageset = false;
+  for (const auto &span : previous) {
+    unmap(span.payload, span.start, span.limit - span.start);
+    if (span.payload.pageset) {
+      markReleased(span.payload.pageset.get());
+      showedPageset = true;
+    }
+  }
+
+  if (showedPageset) {
+    forgetUnmapped(unmapped);
+  }
 }
 
 void Vmar::attach(uintptr_t start, uintptr_t limit) {
@@ -587,9 +646,11 @@ void Vmar::writeProtect(const Pageset &pageset, size_t offset, physaddr_t frame)
 }
 
 uintptr_t Vmar::map(uintptr_t requestedStart, size_t size, MemoryPermissions permissions,
-                    MemoryCache cache, PagesetRef pageset, size_t pagesetOffset) {
+                    MemoryPermissions maximumPermissions, MemoryCache cache, PagesetRef pageset,
+                    size_t pagesetOffset) {
   auto rounded = alignUp(size, kPageSize);
-  if (!size || (rounded < size) || (pagesetOffset % kPageSize)) {
+  if (!size || (rounded < size) || (pagesetOffset % kPageSize) ||
+      !within(permissions, maximumPermissions)) {
     throw InvalidParameterException();
   }
 
@@ -603,7 +664,7 @@ uintptr_t Vmar::map(uintptr_t requestedStart, size_t size, MemoryPermissions per
   if (!requestedStart) {
     // Choose the address first: the record stores the pageset offset relative to address zero,
     // which depends on the address.
-    auto address = mappings_.findFree(rounded, kPageSize);
+    auto address = mappings_.findFree(rounded, kPageSize, kPageSize);
     if (!address) {
       return 0;
     }
@@ -612,7 +673,7 @@ uintptr_t Vmar::map(uintptr_t requestedStart, size_t size, MemoryPermissions per
     // mapping.
     rememberMapping(pageset);
     mappings_.allocateAt(address, rounded,
-                         Mapping{Kind::kPageset, permissions, permissions, cache,
+                         Mapping{Kind::kPageset, permissions, maximumPermissions, cache,
                                  std::move(pageset), pagesetOffset - address});
 
     return address;
@@ -634,7 +695,7 @@ uintptr_t Vmar::map(uintptr_t requestedStart, size_t size, MemoryPermissions per
   // Mapping the same part of the same pageset the same way over addresses that already show it is
   // not a conflict: the payloads are equal, so allocateAt leaves them alone.
   if (!mappings_.allocateAt(requestedStart, rounded,
-                            Mapping{Kind::kPageset, permissions, permissions, cache,
+                            Mapping{Kind::kPageset, permissions, maximumPermissions, cache,
                                     std::move(pageset), pagesetOffset - requestedStart})) {
     throw AlreadyExistsException();
   }
@@ -762,6 +823,47 @@ void Vmar::privatise(uintptr_t start, size_t size, const Mapping &anonymous) {
   }
 
   mappings_.replace(start, size, replacements);
+}
+
+bool Vmar::decommit(uintptr_t start, size_t size) {
+  auto rounded = alignUp(size, kPageSize);
+  if (!size || (rounded < size) || (start % kPageSize)) {
+    throw InvalidParameterException();
+  }
+
+  if ((start < start_) || (start >= limit_) || (rounded > limit_ - start)) {
+    throw OutOfBoundsException();
+  }
+
+  // Refuse a hole before anything changes, as protect() does.
+  auto limit = start + rounded;
+  auto cursor = start;
+  for (const auto &span : mappings_) {
+    if (span.limit <= cursor) {
+      continue;
+    }
+    if ((span.start > cursor) || (cursor == limit)) {
+      break;
+    }
+
+    cursor = std::min(span.limit, limit);
+  }
+
+  if (cursor != limit) {
+    return false;
+  }
+
+  // Each span's pages as release() frees them, but the records stay, so every page is produced
+  // again at its next touch, with the span's current permissions. Nothing here can fail.
+  for (const auto &span : mappings_) {
+    auto from = std::max(span.start, start);
+    auto to = std::min(span.limit, limit);
+    if (from < to) {
+      unmap(span.payload, from, to - from);
+    }
+  }
+
+  return true;
 }
 
 void Vmar::release(uintptr_t start, size_t size, UnmappedPagesets &unmapped) {

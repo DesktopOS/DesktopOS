@@ -1,9 +1,9 @@
 # Large reservations for V8 and Chromium
 
-Status: proposal, 2026-10-17. Nothing here is implemented. The upstream figures come from
-V8 and Chromium `main` as fetched on that date; the Electron port's first milestone pins a
-release (see [the Electron proposal](../../ports/electron/README.md)), and these figures
-should be checked again against it.
+Status: proposal, 2026-10-17, with gaps 1, 2 and 5 closed; the rest is proposed. The
+upstream figures come from V8 and Chromium `main` as fetched on that date; the Electron
+port's first milestone pins a release (see [the Electron proposal](../../ports/electron/README.md)),
+and these figures should be checked again against it.
 
 A Chromium renderer reserves about 1.4 TB of address space before it runs any script, and
 then commits, decommits and changes the protection of small pieces of it for as long as it
@@ -44,13 +44,13 @@ operations. On POSIX systems they are written as follows
 ([platform-posix.cc](https://github.com/v8/v8/blob/main/src/base/platform/platform-posix.cc),
 [page_allocator_internals_posix.h](https://chromium.googlesource.com/chromium/src/+/main/base/allocator/partition_allocator/src/partition_alloc/page_allocator_internals_posix.h)):
 
-| Operation | POSIX form | Required behavior | DesktopOS today |
+| Operation | POSIX form | Required behavior | DesktopOS |
 |---|---|---|---|
-| Reserve | `mmap(PROT_NONE)`; aligned by reserving the size plus the alignment and unmapping both ends | Costs no pages and no page tables; may become accessible later | Inaccessible memory can never become accessible ([gap 1](#1-inaccessible-memory-stays-inaccessible)). Trimming works only within libc's 1 TB reservation, which is smaller than the sandbox ([gap 8](#8-one-libc-reservation)) |
-| Commit | `mprotect(PROT_READ \| PROT_WRITE)` | Pages are zero-filled on first touch | Refused, as above |
+| Reserve | `mmap(PROT_NONE)`; aligned by reserving the size plus the alignment and unmapping both ends | Costs no pages and no page tables; may become accessible later | Works, with a read/write ceiling ([1](#1-inaccessible-memory-and-its-ceiling)); `vmarReserve` and `vmarAlloc` also align directly ([5](#5-aligned-placement)). Within libc's 1 TB reservation, which is smaller than the sandbox ([gap 8](#8-one-libc-reservation)) |
+| Commit | `mprotect(PROT_READ \| PROT_WRITE)` | Pages are zero-filled on first touch | Works |
 | Change permissions | `mprotect`, including RW to RX and RWX for code | Within what the process may do | Works for a program declaring `jit` ([executable memory](../../library/loader.md#executable-memory)) |
-| Discard | `madvise(MADV_DONTNEED)` or `MADV_FREE` | Frees the pages but keeps the mapping and its protection | `madvise` is not implemented ([gap 2](#2-no-discard-and-no-atomic-replacement)) |
-| Decommit | `mmap(MAP_FIXED, PROT_NONE)` over committed memory | Atomically replaces the range with inaccessible, zero-filled memory | Emulated by releasing and allocating again, with a window in which another thread's `mmap` can take the addresses ([gap 2](#2-no-discard-and-no-atomic-replacement)) |
+| Discard | `madvise(MADV_DONTNEED)` or `MADV_FREE` | Frees the pages but keeps the mapping and its protection | `vmarDecommit` ([2](#2-discard-and-atomic-replacement)) |
+| Decommit | `mmap(MAP_FIXED, PROT_NONE)` over committed memory | Atomically replaces the range with inaccessible, zero-filled memory | `vmarAlloc` with `kVmarReplace` ([2](#2-discard-and-atomic-replacement)) |
 | Free | `munmap` | | Works, but takes time in proportion to the range's size ([gap 3](#3-cost-proportional-to-the-range)) |
 
 V8's Fuchsia platform does the same with child VMARs, and PartitionAlloc's Fuchsia allocator
@@ -61,53 +61,48 @@ capture in the [Electron proposal](../../ports/electron/README.md).
 
 ## Gaps
 
-In priority order. The first two make the operations above impossible or unsafe; the next
-four would make them too slow once a renderer has real work in it.
+In priority order. The first two made the operations above impossible or unsafe, and are
+closed; the next four would make them too slow once a renderer has real work in it.
 
-### 1. Inaccessible memory stays inaccessible
+### 1. Inaccessible memory and its ceiling
 
-`Vmar::allocate` in [vmar.cpp](vmar.cpp) gives anonymous memory a permanent ceiling: the
-protection it was allocated with, plus execute. Memory allocated with
-`MemoryPermissions::kNoAccess` keeps a ceiling of `kNoAccess`, so `mprotect` can never make
-it readable. That rule is there for guard pages, and `TestSuite`'s protected-allocation test
-checks it; but within one process it is a guard against mistakes, not a security
-boundary, since the same process can free the range and allocate it again. libc's thread
-stacks already work around it by allocating read/write and protecting the guard
-([thread.cpp](../../library/base/mlibc/thread.cpp)).
+Closed. Every mapping has a ceiling fixed when it is made, which `vmarProtect` can never
+exceed, and `vmarAlloc` and `vmarMap` take it separately from the starting protection
+(`maximumProtection` in `VmarAllocRequest` and `VmarMapRequest`,
+[vmar.h](../../common-include/base/system/vmar.h)). An allocation needs the handle rights
+for its ceiling's reading and writing, so a handle with only `kAlloc` can make guards and
+nothing else; execute stays outside an anonymous ceiling and is decided by the handle
+`vmarProtect` is called through, as before. A `kNoAccess` ceiling is a guard that can never
+be opened.
 
-**Proposed:** give `vmarAlloc` the ceiling as a separate argument, and `vmarMap` too, whose
-ceiling is likewise the protection a pageset was mapped with. `mmap(PROT_NONE)` asks for a read/write ceiling, with
-execute still decided by the handle's `kExecute`. A caller that wants a guard which can
-never be opened asks for a `kNoAccess` ceiling explicitly. The handle-rights rule is
-unchanged: an allocation needs the rights for its ceiling, so a handle with only `kAlloc`
-can still make permanent guards and nothing else.
+libc's anonymous `mmap` asks for a read/write ceiling whatever it starts with, as POSIX's
+`mprotect` allows, so `mmap(PROT_NONE)` followed by `mprotect` is how memory is reserved and
+committed. The two-argument `vmarAlloc` overload and `VmarRef::alloc` keep the protection as
+the ceiling.
 
-### 2. No discard and no atomic replacement
+### 2. Discard and atomic replacement
 
-There is no call that frees a range's pages while keeping its records. `madvise` returns
-`ENOSYS`, and `mmap(MAP_FIXED)` over anonymous memory is a `vmarFree` followed by a
-`vmarAlloc` in [sysdeps.cpp](../../library/base/mlibc/sysdeps.cpp). Between the two, the
-range is free in libc's shared reservation, and any other thread's `mmap` can be placed in
-it. V8 and PartitionAlloc both decommit with `MAP_FIXED`, from many threads.
-`protectUserPages` keeps the frame behind a page made inaccessible, so making memory
-inaccessible doesn't free it either.
+Closed, with two calls rather than the one first proposed:
 
-**Proposed:** one call, say `vmarDecommit(vmar, start, size, protection)`, that under a single
-hold of the region lock:
+- `vmarDecommit` frees a fully mapped range's pages under one hold of the region lock and
+  keeps its records and protection: anonymous pages, the copies a copy-on-write span took,
+  and their compressed blocks are freed, and a pageset's pages are only unmapped, so the
+  next touch reads zero or the pageset's page again. It needs `kWrite`, since it replaces
+  what memory holds, and refuses a range with a hole. libc's `madvise` gives `MADV_DONTNEED`
+  and `MADV_FREE` to it; `MADV_FREE` discards at once rather than when memory runs short,
+  and a lazy version, like a [volatile pageset](memory.md#volatile-memory-and-pressure), is
+  an optimization to measure later. `posix_madvise(POSIX_MADV_DONTNEED)` discards nothing,
+  since POSIX advice may not change what memory holds; glibc does the same.
+- `vmarAlloc` with `kVmarReplace` releases whatever is in a range and makes it new anonymous
+  memory in the same hold of the lock, so the addresses are never free for another thread
+  to take. libc's `MAP_FIXED` uses it whatever the range holds, pageset mappings included,
+  so there is no longer a release path for it. `kVmarExclusive` refuses a range with
+  anything in it, which is how libc honors an `mmap` hint without returning memory already
+  in use; before it, a hint over local memory returned that memory.
 
-- frees every page the range owns: anonymous pages, copied pages in copy-on-write spans, and
-  compressed blocks, as `releaseUserPages` does;
-- unmaps pageset pages without freeing them, so a shared mapping's next access sees the
-  pageset again and a copy-on-write span goes back to showing its pageset;
-- leaves the records in place, optionally with a new protection within each span's ceiling.
-
-Every page reads as zero, or as its pageset's contents, at its next touch. libc then provides
-`madvise(MADV_DONTNEED)` and `posix_madvise(POSIX_MADV_DONTNEED)` with the protection
-unchanged, and `mmap(MAP_FIXED)` over memory that is all anonymous with a decommit and a
-protection change, keeping the release path for ranges that hold pageset mappings.
-`MADV_FREE` can start as `MADV_DONTNEED`; a lazy version that leaves pages until the
-reclaimer wants them, like a [volatile pageset](memory.md#volatile-memory-and-pressure),
-is an optimization to measure later.
+madvise belongs to mlibc's Linux option, which the port leaves off, so libbase defines it
+beside its sysdep and [vm-flags.h](../../library/base/mlibc/include/abi-bits/vm-flags.h)
+declares it.
 
 ### 3. Cost proportional to the range
 
@@ -141,15 +136,12 @@ count is needed. The invalidation must also clear cached intermediate entries: x
 variants would not. The freed pages leave `tablePages()`, which the
 [page limit](memory.md#per-process-limits) counts.
 
-### 5. No aligned placement
+### 5. Aligned placement
 
-`RangeAllocator::findFree` takes no alignment, and a reservation can't be shrunk once
-placed, so the reserve-and-trim idiom only works inside a reservation, through `vmarFree`.
-The sandbox needs 4 GB alignment and PartitionAlloc's pools need 32 GiB.
-
-**Proposed:** an alignment argument, a power of two no smaller than a page, on `vmarReserve`
-and `vmarAlloc`. With the tree in gap 6, finding the lowest aligned hole takes
-logarithmic time.
+Closed. `vmarReserve` and `vmarAlloc` take an alignment, zero for a page or a power of two
+no smaller than one, and place at the lowest multiple of it with room; a requested start
+off the alignment is `kInvalid`. Finding it is still a walk of the sorted table until
+[gap 6](#6-the-span-table-is-a-sorted-vector) is closed.
 
 ### 6. The span table is a sorted vector
 
@@ -259,11 +251,11 @@ don't need pagesets; Chromium's shared memory might, and that is a separate ques
 
 Each phase is testable on its own with `tools/run.py test aarch64 --headless` and x86_64.
 
-1. **Semantics:** the separate ceiling for `vmarAlloc`, `vmarDecommit` with `madvise` and
-   `MAP_FIXED` in libc, alignment for `vmarReserve` and `vmarAlloc`, and the arena above
-   4 GB. Tests: an inaccessible reservation committed by `mprotect`; a decommitted range
-   reading as zero with its protection kept; a concurrent `mmap` never landing inside a
-   range being decommitted; an aligned reservation.
+1. **Semantics:** done except the arena above 4 GB. `useLargeReservations` in
+   [reservations.cpp](../../apps/testsuite/reservations.cpp) checks an inaccessible
+   reservation committed by `mprotect`, a decommitted range reading as zero with its
+   protection kept, a concurrent `mmap` never landing inside a range `MAP_FIXED` is
+   replacing, and aligned reservations and allocations.
 2. **Cost:** the table-skipping walk and freeing covered tables. Test that `tablePages()`
    returns to its earlier value after a large range is touched sparsely and released,
    rather than testing a time.

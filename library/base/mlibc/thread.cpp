@@ -114,9 +114,9 @@ int Sysdeps<PrepareStack>::operator()(void **stack, void *entry, void *user_arg,
       return EAGAIN;
     }
 
-    // Allocated read/write because that is its permanent protection ceiling. Removing access from
-    // the guard pages can then be done with the same mapping calls, whereas an allocation starting
-    // inaccessible could never be made writable for the usable stack.
+    // One read/write allocation with the guard protected afterwards, so the guard and the stack are
+    // one span to release. The guard's ceiling stays read/write, so it is a guard against overflow
+    // rather than against the program reopening it.
     if (*guard_size && failed(desktop::base::vmarProtect(stacks, allocated, *guard_size,
                                                          desktop::MemoryPermissions::kNoAccess))) {
       desktop::base::vmarFree(stacks, allocated, allocationSize);

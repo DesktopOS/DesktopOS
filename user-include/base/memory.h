@@ -76,6 +76,14 @@ inline SystemCallError release(uintptr_t start, size_t size) {
   return result != SystemCallError::kSuccess ? result : vmarFree(vmar, start, size);
 }
 
+// Frees the pages behind memory from allocate, keeping it allocated and reading as zero.
+inline SystemCallError decommit(uintptr_t start, size_t size) {
+  VmarHandle vmar;
+  auto result = processVmar(&vmar);
+
+  return result != SystemCallError::kSuccess ? result : vmarDecommit(vmar, start, size);
+}
+
 // Changes the protection of memory from allocate, within the protection it was allocated with.
 inline SystemCallError protect(uintptr_t start, size_t size, MemoryPermissions protection) {
   VmarHandle vmar;
