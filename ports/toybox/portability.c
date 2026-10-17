@@ -123,8 +123,9 @@ ssize_t xattr_fset(int fd, const char *name, const void *value, size_t size, int
   return -1;
 }
 
-// Watching files for changes needs a notification mechanism, and there is none: no inotify or
-// kqueue. `tail -f` is the only caller.
+// Upstream follows files with inotify or kqueue, which this system does not have. Directory.watch
+// reports a written file's changes to its directory, but only once its pages are collected (see
+// services/files.md), and nothing here is built on it. `tail -f` is the only caller.
 struct xnotify *xnotify_init(int max) {
   struct xnotify *watch = xzalloc(sizeof(struct xnotify));
 

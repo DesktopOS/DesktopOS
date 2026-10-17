@@ -6792,6 +6792,13 @@ static desktop::base::Task zshLauncher(desktop::base::Executor &executor,
       // Characters rather than bytes: the C library is UTF-8, so the length counts e acute once
       // and the case conversion reaches it. See library/text.md.
       "word=$'\\u00e9t\\u00e9'; print -- multibyte:${#word}:${(U)word}; "
+      // Toybox commands that replace or remove files: sed -i writes a temporary file beside the
+      // original and renames it over it, and find -delete removes depth first with unlinkat.
+      "print -- before > $dir/edited; /Desktop/Apps/sed -i 's/before/after/' $dir/edited; "
+      "read edited < $dir/edited; print -- sed-in-place:$edited; "
+      "/Desktop/Apps/mkdir -p $dir/tree/inner; print -- leaf > $dir/tree/inner/leaf; "
+      "/Desktop/Apps/find $dir/tree -delete; "
+      "[[ -e $dir/tree ]] && print -- find-delete:left || print -- find-delete:gone; "
       "print -- redir-last");
 
   auto environment = request.initEnvironment(6);
@@ -6834,13 +6841,10 @@ static desktop::base::Task zshLauncher(desktop::base::Executor &executor,
 
 // Where the script's redirection cases write. Created here rather than by the shell, so the test is
 // of redirection and not of whichever toybox command would create it. Cleaned first in case the
-// scratch volume kept files from another boot.
+// scratch volume kept files from another boot, including any a failed sed -i or find -delete left.
 static void clearRedirectionDirectory() {
-  const auto directory = onTestData("/redirection");
-  for (const char *name : {"out", "appended", "errors", "merged", "copied", "session", "here"}) {
-    unlink((directory + "/" + name).c_str());
-  }
-  rmdir(directory.c_str());
+  std::error_code ignored;
+  std::filesystem::remove_all(onTestData("/redirection"), ignored);
 }
 
 static int useZsh() {
@@ -6941,6 +6945,8 @@ static int useZsh() {
       "stage-merged-file:seen",
       "stage-rejected:1",
       "multibyte:3:\xc3\x89T\xc3\x89",
+      "sed-in-place:after",
+      "find-delete:gone",
       "redir-last",
   };
   for (auto fragment : expected) {

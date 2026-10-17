@@ -14,8 +14,9 @@ selects the installed command.
 
 The port includes text processing, checksums, file inspection and mutation, simple
 editors and pagers. Consult the miniconfig for the complete list rather than maintaining
-a second list here. Notable restrictions include no `sed -i`, `find -delete` or
-`tail -f`.
+a second list here. `tail -f` is refused: nothing connects toybox's file following to
+[directory watches](../../services/files.md#watching-directories) (see
+[portability.c](portability.c)). The suite's `useZsh` runs `sed -i` and `find -delete`.
 
 Writable volumes support file and directory creation, recursive copying, renaming
 and moving within a volume, copy/remove moves between volumes and modification-time
