@@ -111,12 +111,10 @@ uses a private Skia raster surface; the compositor draws chrome and
 composes client images with Skia. Skia provides drawing primitives, not buttons,
 layout, bindings or a complete text editor.
 
-The [CPU comparison](../apps/ui-demo/measurements.md) favors the specialized native
-renderer on its simple scene. The selection accepts Skia's dependency size and
-port maintenance in exchange for its broader capabilities and existing GPU
-backends. It is not a claim that Skia makes the current scene faster. The comparison
-predates the move to Skia throughout; profile Skia's text integration and realistic UI
-scenes as they develop.
+Choosing Skia accepts its dependency size and port maintenance in exchange for its
+broader capabilities and existing GPU backends, not a claim that it draws simple scenes
+faster than a specialized renderer would. Profile Skia's text integration and realistic
+UI scenes as they develop.
 
 Shaping, Unicode behavior and fallback come from HarfBuzz and ICU through Skia's text modules;
 see [text](text.md).

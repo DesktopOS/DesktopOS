@@ -469,7 +469,7 @@ The suite's window test checks `connect`, `attach`, commits through a second cha
 release on close with a stand-in for the GPU's buffers, on every machine.
 [vkwindow](../apps/vulkan/vkwindow.cpp), which the suite also runs, presents 240 frames into a
 window through Vulkan where the AMD GPU drives the display, and says there is no window
-support anywhere else. It has not been run on the laptop.
+support anywhere else. It has run on the laptop.
 
 ## Layout and decorations
 

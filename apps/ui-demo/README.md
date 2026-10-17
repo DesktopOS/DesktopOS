@@ -79,9 +79,5 @@ cold initial drawing. Acquisition, font setup, pacing waits and the later memory
 query are excluded. The final snapshot reports whole-process resident, private
 and page-table pages, not renderer heap peaks. Pixel storage is reported separately
 for two presentation buffers. Completion includes compositor/display work and
-supplies no physical-vblank or input-latency guarantee.
-
-The [historical CPU comparison](measurements.md) records its source revision and
-configuration; its renderer comparison code is in that revision. Those measurements
-do not describe the current Skia compositor or predict GPU performance. See
+supplies no physical-vblank or input-latency guarantee. See
 [rendering and text](../../library/ui.md#rendering-and-text) for the GPU direction.
