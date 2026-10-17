@@ -141,9 +141,13 @@ void Executor::run(void (*stray)(const PortPacket &)) {
     for (size_t i = 0; i < count; ++i) {
       const auto &packet = packets[i];
 
-      // A wake from post or stop, which runPosted below answers.
+      // A wake from post or stop, which runPosted below answers. Taking it lets the next post send
+      // another: a stop's wake taken by a later run would otherwise leave the flag set with no
+      // packet on its way, and a post from another thread would never wake this.
       if (packet.type == PortPacket::Type::kUser &&
           packet.key == reinterpret_cast<uintptr_t>(this)) {
+        std::lock_guard lock(postLock_);
+        woken_ = false;
         continue;
       }
 

@@ -129,6 +129,27 @@ void stopping(Checks &checks) {
   checks.check(stopped, "stop from another thread wakes a run waiting on its port");
 }
 
+// A run stopped from posted work leaves its stop's wake behind, which the next run takes. Work
+// posted from another thread during that run must still wake it. Before the fix, the taken wake
+// left the executor believing one was on its way, and this hung.
+void runningAgain(Checks &checks) {
+  base::Executor executor;
+  executor.post([&] { executor.stop(); });
+  executor.run();
+  bool ran = false;
+  std::thread poster([&] {
+    // Long enough that the second run has taken the stale wake and is waiting on its port.
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    executor.post([&] {
+      ran = true;
+      executor.stop();
+    });
+  });
+  executor.run();
+  poster.join();
+  checks.check(ran, "a run after a stop wakes for work posted from another thread");
+}
+
 void delivering(Checks &checks) {
   base::Executor executor;
   std::optional<std::string> got;
@@ -169,6 +190,7 @@ int useExecutorThreads() {
   Checks checks;
   posting(checks);
   stopping(checks);
+  runningAgain(checks);
   delivering(checks);
   return checks.failures;
 }
