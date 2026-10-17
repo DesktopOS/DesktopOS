@@ -1122,7 +1122,7 @@ private:
   const Overlay *overlayFor(uint32_t identifier) const;
 
   Scene scene_;
-  std::string clipboard_;
+  std::vector<desktop::window::ClipboardItem> clipboard_;
 
   // Every window with a frame, in the tree or floating in one of these, and which is shown. See
   // services/windows.md, Workspaces.

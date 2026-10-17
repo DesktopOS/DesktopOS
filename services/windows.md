@@ -868,22 +868,31 @@ dead keys and input methods are not implemented; see [text](../library/text.md).
 
 ### Clipboard
 
-`Window.writeClipboard` and `Window.readClipboard` share plain text across windows
-in one compositor session. A Window channel grants access, including while its window
-is unfocused. The compositor owns the stored value; closing the writer leaves it
-available, while restarting the compositor clears it. Empty text clears the value.
-The latest successful write replaces the whole value. Bytes are preserved without
-encoding validation or line-ending normalization, including embedded NULs.
+`Window.writeClipboard` and `Window.readClipboard` share data across windows in one compositor
+session. A Window channel grants access, including while its window is unfocused. The compositor
+owns the stored value; closing the writer leaves it available, while restarting the compositor
+clears it.
 
-Writes above [`window::kMaximumClipboardBytes`](../user-include/window/clipboard.h)
-(32 KiB) return `kInvalid` and leave the stored value unchanged. This bound leaves
-space for RPC framing in a channel message. A service without shared clipboard
-storage returns `kNoCall`. There are no alternate formats, lazy ownership callbacks,
-history, persistence or drag-and-drop support.
+What the clipboard holds is a list of formats, each a MIME type naming bytes, so one copy can be
+offered in more than one form, as copied files can be offered both in a file manager's format and
+as plain text of their paths, which a text field pastes. A write replaces every format, and a write of
+none clears the clipboard. A read names one format and gets its bytes, or nothing when the
+clipboard does not hold it. `text/plain` (`window::kClipboardText`) is UTF-8 text, which is what
+text fields copy and paste; other formats hold any bytes. Bytes are preserved without line-ending
+normalization, including embedded NULs.
+
+Writes whose data together exceed
+[`window::kMaximumClipboardBytes`](../user-include/window/clipboard.h) (32 KiB), with more than
+`kMaximumClipboardFormats` (8) formats, or with a format named twice, unnamed or longer than
+`kMaximumClipboardFormat` (255 bytes), return `kInvalid` and leave the stored value unchanged;
+plain text that is not UTF-8 returns `kIllegalSequence`. The bounds leave space for RPC framing in
+a channel message. A service without shared clipboard storage returns `kNoCall`. There are no lazy
+ownership callbacks, change notifications, history, persistence or drag-and-drop support.
 
 The client helpers [`Window::writeClipboard` and `Window::readClipboard`](../user-include/window/window.h)
-return false on refusal, transport failure or stopping the Window. Reads leave the
-caller's string unchanged on failure. Pending calls follow Window's stop/drain/close
+write a list of formats or plain text alone, where empty text clears the clipboard, and read one
+format or plain text. They return false on refusal, transport failure or stopping the Window.
+Reads leave the caller's string unchanged on failure. Pending calls follow Window's stop/drain/close
 lifetime. Toolkit integration and single-line paste policy are described in
 [text editing](../library/ui/README.md#text-editing).
 

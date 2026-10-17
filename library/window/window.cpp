@@ -520,30 +520,50 @@ base::Async<base::Channel> Window::connect() {
 }
 
 base::Async<bool> Window::writeClipboard(std::string_view text) {
-  if (!valid() || text.size() > kMaximumClipboardBytes) {
+  std::vector<ClipboardItem> items;
+  if (!text.empty()) {
+    items.push_back({std::string(kClipboardText), std::string(text)});
+  }
+  co_return co_await writeClipboard(std::move(items));
+}
+base::Async<bool> Window::writeClipboard(std::vector<ClipboardItem> items) {
+  size_t bytes = 0;
+  for (const auto &item : items) {
+    bytes += item.data.size();
+  }
+  if (!valid() || bytes > kMaximumClipboardBytes || items.size() > kMaximumClipboardFormats) {
     co_return false;
   }
   auto request = state_->window.writeClipboardRequest();
-  // Cap'n Proto requires storage terminated at size(), including for a sliced string_view.
-  std::string owned(text);
-  request.setText(capnp::Text::Reader(owned.data(), owned.size()));
+  auto list = request.initItems(static_cast<unsigned>(items.size()));
+  for (unsigned i = 0; i < items.size(); ++i) {
+    // Cap'n Proto requires text storage terminated at size(), which std::string has.
+    list[i].setFormat(capnp::Text::Reader(items[i].format.data(), items[i].format.size()));
+    list[i].setData(capnp::Data::Reader(reinterpret_cast<const capnp::byte *>(items[i].data.data()),
+                                        items[i].data.size()));
+  }
   auto answer = co_await request.send();
   co_return answer.ok() && valid();
 }
 base::Async<bool> Window::readClipboard(std::string &into) {
+  co_return co_await readClipboard(kClipboardText, into);
+}
+base::Async<bool> Window::readClipboard(std::string_view format, std::string &into) {
   if (!valid()) {
     co_return false;
   }
   auto request = state_->window.readClipboardRequest();
+  std::string owned(format);
+  request.setFormat(capnp::Text::Reader(owned.data(), owned.size()));
   auto answer = co_await request.send();
   if (!answer.ok() || !valid()) {
     co_return false;
   }
-  auto text = answer.results().getText();
-  if (text.size() > kMaximumClipboardBytes) {
+  auto data = answer.results().getData();
+  if (data.size() > kMaximumClipboardBytes) {
     co_return false;
   }
-  into.assign(text.begin(), text.size());
+  into.assign(reinterpret_cast<const char *>(data.begin()), data.size());
   co_return true;
 }
 

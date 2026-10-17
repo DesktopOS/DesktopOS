@@ -4,6 +4,7 @@
 #include "include/core/SkImage.h"
 #include "scene.h"
 #include "seat.h"
+#include <algorithm>
 #include <base/event.h>
 #include <base/executor.h>
 #include <base/log.h>
@@ -150,8 +151,9 @@ public:
                 std::function<void()> wake, uint32_t identifier, std::string title,
                 Reposition reposition = {}, Recursor recursor = {}, Dialog dialog = {},
                 Resize resize = {}, Capture capture = {}, Popup popup = {},
-                std::string *clipboard = nullptr, std::function<void()> redecorate = {},
-                Capture keyboard = {}, Repicture repicture = {}, Connect connect = {})
+                std::vector<window::ClipboardItem> *clipboard = nullptr,
+                std::function<void()> redecorate = {}, Capture keyboard = {},
+                Repicture repicture = {}, Connect connect = {})
       : executor_(executor), scene_(scene), buffers_(buffers), wake_(std::move(wake)),
         reposition_(std::move(reposition)), recursor_(std::move(recursor)),
         dialog_(std::move(dialog)), resize_(std::move(resize)), capture_(std::move(capture)),
@@ -375,16 +377,32 @@ public:
       context.fail(desktop::SystemCallError::kNoCall);
       co_return;
     }
-    auto text = context.params().getText();
-    if (text.size() > window::kMaximumClipboardBytes) {
+    auto items = context.params().getItems();
+    if (items.size() > window::kMaximumClipboardFormats) {
       context.fail(desktop::SystemCallError::kInvalid);
       co_return;
     }
-    if (!desktop::text::valid({text.cStr(), text.size()})) {
-      context.fail(desktop::SystemCallError::kIllegalSequence);
-      co_return;
+    std::vector<window::ClipboardItem> written;
+    size_t bytes = 0;
+    for (auto item : items) {
+      std::string_view format(item.getFormat().cStr(), item.getFormat().size());
+      auto data = item.getData();
+      bytes += data.size();
+      bool repeated = std::any_of(written.begin(), written.end(),
+                                  [&](const auto &other) { return other.format == format; });
+      if (format.empty() || format.size() > window::kMaximumClipboardFormat || repeated ||
+          bytes > window::kMaximumClipboardBytes) {
+        context.fail(desktop::SystemCallError::kInvalid);
+        co_return;
+      }
+      std::string_view value(reinterpret_cast<const char *>(data.begin()), data.size());
+      if (format == window::kClipboardText && !desktop::text::valid(value)) {
+        context.fail(desktop::SystemCallError::kIllegalSequence);
+        co_return;
+      }
+      written.push_back({std::string(format), std::string(value)});
     }
-    clipboard_->assign(text.begin(), text.size());
+    *clipboard_ = std::move(written);
     context.reply();
     co_return;
   }
@@ -393,7 +411,14 @@ public:
       context.fail(desktop::SystemCallError::kNoCall);
       co_return;
     }
-    context.results().setText(capnp::Text::Reader(clipboard_->data(), clipboard_->size()));
+    auto format = context.params().getFormat();
+    std::string_view wanted(format.cStr(), format.size());
+    for (const auto &item : *clipboard_) {
+      if (item.format == wanted) {
+        context.results().setData(capnp::Data::Reader(
+            reinterpret_cast<const capnp::byte *>(item.data.data()), item.data.size()));
+      }
+    }
     context.reply();
     co_return;
   }
@@ -1000,7 +1025,7 @@ private:
   Popup popup_;
   Hud hud_;
   Menu menu_;
-  std::string *clipboard_;
+  std::vector<window::ClipboardItem> *clipboard_;
   uint32_t identifier_;
   std::string title_;
 

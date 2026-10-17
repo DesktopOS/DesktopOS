@@ -302,11 +302,17 @@ public:
   // Super+Escape, which ends it. Observe kKeyboardCaptureChanged on input for its lifetime. False
   // on refusal; see services/windows.md.
   base::Async<bool> setKeyboardCapture(bool enabled);
-  // Shared plain-text clipboard, scoped to this compositor session. writeClipboard rejects
-  // values larger than kMaximumClipboardBytes. readClipboard leaves `into` unchanged on failure.
-  // Stop cancels pending calls; keep this Window alive until the executor has drained.
+  // The clipboard shared by this compositor session's windows, held in each format the last write
+  // offered (window/clipboard.h). Writing replaces every format; text alone is plain text, and
+  // empty text or no items clears the clipboard. Writes of more than kMaximumClipboardBytes of
+  // data or kMaximumClipboardFormats formats are refused. A read gives the data in one format, or
+  // plain text, empty when the clipboard does not hold it, and leaves `into` unchanged on failure.
+  // Stop cancels pending calls; keep this Window alive until the executor has drained. See
+  // services/windows.md, Clipboard.
   base::Async<bool> writeClipboard(std::string_view text);
+  base::Async<bool> writeClipboard(std::vector<ClipboardItem> items);
   base::Async<bool> readClipboard(std::string &into);
+  base::Async<bool> readClipboard(std::string_view format, std::string &into);
   // Takes ownership of an existing dedicated Window channel.
   base::Async<bool> attach(base::Channel channel);
   // Another channel to this window, for code that draws it on its own thread, such as a Vulkan

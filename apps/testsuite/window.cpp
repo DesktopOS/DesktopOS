@@ -66,8 +66,17 @@ struct Harness {
   sk_sp<SkSurface> surface = drawing::wrapRaster({pixels.data(), 128, 96, 128 * 4});
   compositor::Scene scene;
   AttachingBuffers buffers;
-  std::string clipboard;
+  std::vector<window::ClipboardItem> clipboard;
   bool clipboardHosted = true;
+  // The plain text the clipboard holds, or empty.
+  std::string clipboardText() const {
+    for (const auto &item : clipboard) {
+      if (item.format == window::kClipboardText) {
+        return item.data;
+      }
+    }
+    return {};
+  }
   bool hold = false;
   unsigned redecorations = 0;
   unsigned commits = 0;
@@ -506,9 +515,12 @@ base::Task clipboardTests(Harness &test, bool hosted) {
   std::string text("bytes\0preserved", 15);
   test.check(co_await test.window.writeClipboard(text),
              "clipboard write preserves embedded NUL bytes");
-  auto copied = co_await test.raw.readClipboardRequest().send();
-  test.check(copied.ok() && std::string(copied.results().getText().begin(),
-                                        copied.results().getText().size()) == text,
+  auto copiedRequest = test.raw.readClipboardRequest();
+  copiedRequest.setFormat("text/plain");
+  auto copied = co_await copiedRequest.send();
+  test.check(copied.ok() &&
+                 std::string(reinterpret_cast<const char *>(copied.results().getData().begin()),
+                             copied.results().getData().size()) == text,
              "clipboard storage is shared between dedicated channels");
   std::string maximum(window::kMaximumClipboardBytes, 'x');
   test.check(co_await test.window.writeClipboard(maximum) &&
@@ -517,18 +529,45 @@ base::Task clipboardTests(Harness &test, bool hosted) {
   maximum.push_back('x');
   test.check(!co_await test.window.writeClipboard(maximum),
              "client refuses oversized clipboard text");
-  auto request = test.raw.writeClipboardRequest();
-  request.setText(maximum.c_str());
-  auto refused = co_await request.send();
+  // A write by hand, without the client's checks.
+  auto rawWrite = [&](std::vector<window::ClipboardItem> items) {
+    auto request = test.raw.writeClipboardRequest();
+    auto list = request.initItems(static_cast<unsigned>(items.size()));
+    for (unsigned i = 0; i < items.size(); ++i) {
+      list[i].setFormat(items[i].format.c_str());
+      list[i].setData(capnp::Data::Reader(
+          reinterpret_cast<const capnp::byte *>(items[i].data.data()), items[i].data.size()));
+    }
+    return request.send();
+  };
+  auto refused = co_await rawWrite({{"text/plain", maximum}});
   test.check(!refused.ok() && refused.status() == SystemCallError::kInvalid &&
                  co_await test.window.readClipboard(read) &&
                  read.size() == window::kMaximumClipboardBytes,
              "server independently rejects oversized writes and keeps existing text");
-  auto latin = test.raw.writeClipboardRequest();
-  latin.setText("caf\xe9");
-  auto refusedLatin = co_await latin.send();
+  auto refusedLatin = co_await rawWrite({{"text/plain", "caf\xe9"}});
   test.check(!refusedLatin.ok() && refusedLatin.status() == SystemCallError::kIllegalSequence,
              "server refuses clipboard text that is not UTF-8");
+  auto repeated = co_await rawWrite({{"text/plain", "a"}, {"text/plain", "b"}});
+  auto unnamed = co_await rawWrite({{"", "a"}});
+  test.check(!repeated.ok() && repeated.status() == SystemCallError::kInvalid && !unnamed.ok() &&
+                 unnamed.status() == SystemCallError::kInvalid,
+             "server refuses a format named twice or without a name");
+
+  // Formats: a write offers each, a read takes one, and a format not offered reads as empty.
+  std::string files = "copy\n/Home/a\xff";
+  test.check(co_await test.window.writeClipboard(
+                 {{"application/x-test-files", files}, {"text/plain", "/Home/a"}}) &&
+                 co_await test.window.readClipboard("application/x-test-files", read) &&
+                 read == files && co_await test.window.readClipboard(read) && read == "/Home/a",
+             "the clipboard holds each format a write offers, bytes as they are");
+  test.check(co_await test.window.writeClipboard("text only") &&
+                 co_await test.window.readClipboard("application/x-test-files", read) &&
+                 read.empty(),
+             "a write replaces every format, and one not held reads as empty");
+  test.check(co_await test.window.writeClipboard("") && co_await test.window.readClipboard(read) &&
+                 read.empty(),
+             "empty text clears the clipboard");
 
   ui::State<std::string> value("alpha beta");
   ui::Tree tree;
@@ -567,7 +606,7 @@ base::Task clipboardTests(Harness &test, bool hosted) {
   (void)co_await edit(window::Input::kCopy);
   test.check(input.clipboardPending(), "Super copy request queues clipboard work");
   (void)co_await input.clipboard(tree, test.window);
-  test.check(test.clipboard == "alpha beta" && value.get() == "alpha beta",
+  test.check(test.clipboardText() == "alpha beta" && value.get() == "alpha beta",
              "copy preserves selected text");
   (void)co_await edit(window::Input::kCut);
   test.check(co_await input.clipboard(tree, test.window) && value.get().empty(),
@@ -1396,7 +1435,9 @@ base::Task settingsTests(Harness &test, settings::FormWindow &application, bool 
   test.check(ui::names(application.host.tree().focus(), "apps.example.name"),
              "Settings binding refresh preserves focus");
   auto seed = test.raw.writeClipboardRequest();
-  seed.setText("Pasted name");
+  auto seeded = seed.initItems(1);
+  seeded[0].setFormat("text/plain");
+  seeded[0].setData(capnp::Data::Reader(reinterpret_cast<const capnp::byte *>("Pasted name"), 11));
   test.check((co_await seed.send()).ok(), "seed Settings clipboard input");
   event.kind = compositor::Input::kKey;
   event.action = static_cast<uint8_t>(::KeyAction::PRESS);
@@ -1414,7 +1455,7 @@ base::Task settingsTests(Harness &test, settings::FormWindow &application, bool 
   event.kind = compositor::Input::kCut;
   test.service.post(event);
   test.check(co_await eventually(test, [&] { return desktopName(application).empty(); }) &&
-                 test.clipboard == "Pasted name",
+                 test.clipboardText() == "Pasted name",
              "Settings cut copies its current selection");
   event.kind = compositor::Input::kKey;
   event.code = static_cast<uint16_t>(::Key::Z);

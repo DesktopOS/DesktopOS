@@ -227,6 +227,13 @@ struct CompositionPass {
   gpuMicroseconds @5 :UInt32;
 }
 
+# One form of what the clipboard holds: its format, a MIME type such as "text/plain", and its
+# bytes. See Window.writeClipboard.
+struct ClipboardItem {
+  format @0 :Text;
+  data @1 :Data;
+}
+
 # A workspace as Compositor.workspaces lists it.
 struct WorkspaceInfo {
   # Stays with the workspace for its life, unlike its position, which changes as others are made
@@ -446,12 +453,17 @@ interface Window {
              width :UInt32, height :UInt32, tooltip :Bool)
       -> (window :UInt32 $Rpc.handle(channel), x :Int32, y :Int32, width :UInt32, height :UInt32);
 
-  # Shared, session-scoped plain text. Empty text clears it. Bytes are preserved without
-  # normalization; there are no formats, ownership callbacks, history or persistence.
-  # kInvalid above window::kMaximumClipboardBytes (32 KiB), kIllegalSequence for text that is not
-  # UTF-8, kNoCall without a clipboard host.
-  writeClipboard @11 (text :Text) -> ();
-  readClipboard @12 () -> (text :Text);
+  # Shared, session-scoped data, held in each of the formats a write offers, as a list of files
+  # may be offered both as paths for a file manager and as their text. A write replaces every
+  # format; an empty list clears the clipboard. A format it does not hold reads as empty. Bytes are
+  # preserved without normalization; there are no ownership callbacks, history or persistence.
+  # kInvalid when the formats' data together exceeds window::kMaximumClipboardBytes (32 KiB), for
+  # more than window::kMaximumClipboardFormats formats, or for a format named twice or with an
+  # empty name or one longer than window::kMaximumClipboardFormat; kIllegalSequence for
+  # "text/plain" that is not UTF-8; kNoCall without a clipboard host. See services/windows.md,
+  # Clipboard.
+  writeClipboard @11 (items :List(ClipboardItem)) -> ();
+  readClipboard @12 (format :Text) -> (data :Data);
 
   # Changes the caption and, in a stack, this window's tab. Empty text clears the title.
   # kInvalid above window::kMaximumTitleBytes (4096 bytes), kIllegalSequence for a title that is
