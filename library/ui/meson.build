@@ -11,6 +11,7 @@ ui_library = static_library(
     'buttons.cpp',
     'color.cpp',
     'combo.cpp',
+    'context.cpp',
     'control.cpp',
     'controls.cpp',
     'faces.cpp',

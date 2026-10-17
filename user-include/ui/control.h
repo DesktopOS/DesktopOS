@@ -58,6 +58,8 @@ public:
   // A triangle 7 wide and 4 tall pointing down, or up, with its top-left corner at `x`, `y`.
   void dropArrow(float x, float y, uint32_t color);
   void riseArrow(float x, float y, uint32_t color);
+  // A triangle 4 wide and 7 tall pointing right, with its top-left corner at `x`, `y`.
+  void sideArrow(float x, float y, uint32_t color);
 
   // A scroll bar in logical coordinates; see paintScrollBar.
   void scrollBar(const ScrollBar &bar, bool pointed, ScrollPart part, bool arrowSunk);
@@ -213,8 +215,9 @@ public:
   virtual bool repeating(const Tree &tree, const Node &node) const;
   virtual bool repeat(Tree &tree, Node &node) const;
 
-  // The cursor it wants under the pointer, by name in the Cursors icon set.
-  virtual std::string_view cursor() const;
+  // The cursor it wants under the pointer, by name in the Cursors icon set: where the pointer is
+  // over it (Tree::pointerX and pointerY), or wherever a capture it holds has taken the pointer.
+  virtual std::string_view cursor(const Tree &tree, const Node &node) const;
 
   // What it is to an accessibility provider. Unless overridden: its role, its label as its name and
   // its tooltip as its description, whether it is enabled, focusable and focused, and that it can
@@ -274,6 +277,82 @@ public:
   // there, as a menu's inset and rule. Unless overridden: what was asked, and nothing.
   virtual float padding(float requested) const;
   virtual void paintPadding(Painter &painter, const Tree &tree, const Node &node) const;
+};
+
+// A menu a control opens at the pointer as its overlay on a secondary press (Control::context), as
+// a text field's Cut, Copy and Paste and a table's declared menu are: a tree of its own holding a
+// ui::menu of the items it was given. A ContextMenuControl keeps it in its node's state and passes
+// it the overlay's input. An item's action runs once the menu has closed, after the tree has closed
+// the overlay, so it may replace the tree. See library/ui/README.md#context-menus.
+class Export ContextMenu {
+public:
+  // Menu items and separators, at `x`, `y` in `owner`'s units.
+  ContextMenu(const Tree &owner, float x, float y, std::vector<Element> items);
+  ContextMenu(const ContextMenu &) = delete;
+  ContextMenu &operator=(const ContextMenu &) = delete;
+
+  // It hangs from the pointer, and is not a toggle: a press on its control that dismisses it
+  // reaches the control.
+  Control::OverlayPopup popup() const;
+  // Where it is: the area a popup was granted, or at the pointer, kept inside the window.
+  Rect area(const Tree &owner) const;
+  void place(const Tree &owner);
+  void paint(Painter &painter, const Tree &owner) const;
+
+  // Input in the owner's coordinates, each returning whether anything changed. It takes every key,
+  // and a press outside it dismisses it. Input that chooses an item or dismisses it closes the
+  // owner's overlay, which destroys this, and then runs the item's action.
+  bool key(Tree &owner, const KeyPress &press);
+  bool press(Tree &owner, float x, float y);
+  bool hover(Tree &owner, float x, float y);
+  bool release(Tree &owner, float x, float y);
+  std::optional<bool> wheel(Tree &owner, float x, float y, float distance);
+  bool leave();
+  bool repeating() const;
+  bool repeat();
+
+  // Its own tree, as tests find its items.
+  const Tree &tree() const { return tree_; }
+
+private:
+  bool settle(Tree &owner);
+
+  Tree tree_;
+  Rect at_;
+  std::function<void()> chosen_;
+  bool dismissed_ = false;
+  Lifetime lifetime_;
+};
+
+// What a control that opens a ContextMenu keeps for it, as part of its node's state.
+struct Export ContextMenuState : ControlState {
+  std::unique_ptr<ContextMenu> menu;
+};
+
+// A control whose overlay is the ContextMenu its node's ContextMenuState holds: the overlay's
+// painting and input go to the menu, and the tree closing the overlay drops it.
+class Export ContextMenuControl : public Control {
+public:
+  std::optional<OverlayPopup> overlayPopup(const Tree &tree, const Node &node) const override;
+  void overlayPlaced(Tree &tree, Node &node) const override;
+  void paintOverlay(Painter &painter, const Tree &tree, const Node &node) const override;
+  bool overlayKey(Tree &tree, Node &node, const KeyPress &press) const override;
+  bool overlayPress(Tree &tree, Node &node, float x, float y) const override;
+  bool overlayHover(Tree &tree, Node &node, float x, float y) const override;
+  bool overlayRelease(Tree &tree, Node &node, float x, float y) const override;
+  std::optional<bool> overlayWheel(Tree &tree, Node &node, float x, float y,
+                                   float distance) const override;
+  // A popup showing the menu has the pointer.
+  bool overlayHolds(const Tree &tree, const Node &node) const override;
+  bool overlayLeave(Tree &tree, Node &node) const override;
+  bool repeating(const Tree &tree, const Node &node) const override;
+  bool repeat(Tree &tree, Node &node) const override;
+  void closed(Tree &tree, Node &node) const override;
+
+protected:
+  // Opens a menu of `items` at the pointer as the node's overlay.
+  static void openMenu(Tree &tree, Node &node, float x, float y, std::vector<Element> items);
+  static ContextMenu *menuOf(const Node &node);
 };
 
 // The node's state as the control that made it declared it, or null.

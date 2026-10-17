@@ -37,7 +37,9 @@ bool Control::enters(const Element &, bool) const { return false; }
 std::optional<bool> Control::wheel(Tree &, Node &, float) const { return {}; }
 bool Control::repeating(const Tree &, const Node &) const { return false; }
 bool Control::repeat(Tree &, Node &) const { return false; }
-std::string_view Control::cursor() const { return icons::cursors::kArrow; }
+std::string_view Control::cursor(const Tree &, const Node &) const {
+  return icons::cursors::kArrow;
+}
 
 Semantics Control::semantics(const Tree &tree, const Node &node) const {
   const auto &e = node.element;

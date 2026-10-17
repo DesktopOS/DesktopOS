@@ -4,6 +4,7 @@
 #include <desktop/export.h>
 #include <functional>
 #include <limits>
+#include <map>
 #include <memory>
 #include <optional>
 #include <string>
@@ -357,10 +358,20 @@ struct TableColumn {
   bool alignEnd = false;
 };
 
-// A table's row: the picture drawn before its first cell, and its cells' text, one per column.
+// Whether a row of an outline shows a disclosure triangle, and which way it points: at its first
+// cell while the rows beneath it are hidden, and down at them while they are shown.
+enum class Disclosure : uint8_t { None, Closed, Open };
+
+// A table's row: the picture drawn before its first cell, and its cells' text, one per column. In
+// an outline (Table::outline), `depth` is how many rows it is beneath, which indents its first
+// cell, and `disclosure` its triangle. A dimmed row's picture is drawn gray, as a file cut and not
+// yet pasted is.
 struct TableRow {
   Icon icon = Icon::None;
   std::vector<std::string> cells;
+  unsigned depth = 0;
+  Disclosure disclosure = Disclosure::None;
+  bool dimmed = false;
 };
 
 // Which column a table is sorted by, and which way. The table only shows it and changes it; the
@@ -370,6 +381,10 @@ struct TableSort {
   bool descending = false;
   bool operator==(const TableSort &) const = default;
 };
+
+// The widths a person has given a table's columns by dragging the dividers between their headers,
+// by column key, in logical units.
+using TableWidths = std::map<std::string, float, std::less<>>;
 
 // What a table shows: its columns, its rows, made on demand by `row` as they come into view, and
 // the bindings it shares with the application. See library/ui/README.md#tables.
@@ -382,19 +397,40 @@ struct Table {
   Binding<std::optional<size_t>> selected;
   Binding<TableSort> sort;
 
+  // The widths dragging the dividers between headers has set, which take the place of those
+  // columns' declared widths. Without a binding the columns cannot be resized.
+  Binding<TableWidths> widths;
+
   // What the rows are of, such as a folder's path. A change scrolls back to the top.
   std::string contents;
 
-  // Runs after input changes the selection, and after a header press changes the sort.
+  // Shows the rows as an outline: each first cell indented by its row's depth, after room for a
+  // disclosure triangle. A press on a triangle, or Right or Left on the selected row, asks
+  // `disclose` to show the rows beneath the row at an index, or to hide them; the application
+  // changes the rows, and the table only asks. It runs only while `selected` is live.
+  bool outline = false;
+  std::function<void(size_t index, bool open)> disclose;
+
+  // Runs after input changes the selection, after a header press changes the sort, and after a
+  // divider drag that changed a width ends.
   Action selectionChanged;
   Action sorted;
+  Action resized;
+
+  // The items of the context menu a secondary press opens: menu items and separators (ui::menu).
+  // The press selects the row under it first, or no row below the rows, so the items can act on
+  // the selection. Without it, or with no items, there is no menu.
+  std::function<std::vector<Element>()> menu;
 };
 
 // A list view of rows in columns, under a header whose items sort by their column: rows 18 units
 // tall, each with a 16-unit picture before its first cell, scrolling beneath the header. Pressing
 // a row selects it, and pressing it twice in quick succession runs `opened`, as Enter does. Up,
 // Down, Page Up, Page Down, Home and End move the selection, and typing selects the next row whose
-// first cell begins with what was typed. 240 units tall unless declared otherwise.
+// first cell begins with what was typed. Dragging the divider at a header's right edge resizes its
+// column, when the table has a widths binding. In an outline, Right and Left show and hide the rows
+// beneath the selected one, or move into them and back out. 240 units tall unless declared
+// otherwise.
 Export Element table(std::string key, Table table, Action opened = {});
 
 // One line of text: regular, a same-sized bold heading, or secondary. It clips what does not fit.
@@ -733,8 +769,8 @@ public:
   bool matches(const TextTarget &target);
   bool replace(const TextTarget &target, std::string value);
   // A secondary press, as the right button makes: it focuses the enabled control under it, which
-  // may open a context menu as its overlay, as a text field does (Control::context). Whether that
-  // changed anything.
+  // may open a context menu as its overlay, as a text field and a table with a menu do
+  // (Control::context). Whether that changed anything.
   bool context(float x, float y);
 
   // An edit a control asks of whatever reads the window's input, which has the clipboard: a text
@@ -870,8 +906,9 @@ public:
   bool repeating() const;
   bool repeat();
 
-  // The cursor the control under the pointer wants, by name in the Cursors icon set: the I-beam
-  // over a text field, the arrow elsewhere. Pass it to window::Window::setCursor when it changes.
+  // The cursor the control under the pointer, or holding a capture of it, wants, by name in the
+  // Cursors icon set: the I-beam over a text field, a two-headed arrow over a table's column
+  // divider, the arrow elsewhere. Pass it to window::Window::setCursor when it changes.
   std::string_view cursor() const;
 
   void focusWindow(bool focused);
@@ -972,11 +1009,18 @@ struct Export TextField {
 // A table's parts in its bounds' coordinates: inside a one-unit rule, its header 20 units tall, and
 // below it the body its rows scroll in, with a scroll bar at the body's right edge. `columns` gives
 // each column's span across the header and the rows; the bar's width is left out of them, so they
-// do not move when it appears. `first` is the first row in view, and `offset` how far the rows are
-// scrolled.
+// do not move when it appears. `offset` is how far the rows are scrolled.
 struct Export TableGeometry {
   static constexpr float kHeader = 20;
   static constexpr float kRow = 18;
+  // How narrow dragging a divider can make a column, and how far either side of a divider a press
+  // takes hold of it.
+  static constexpr float kNarrowest = 24;
+  static constexpr float kDividerReach = 3;
+  // How far an outline indents a row for each row it is beneath, and how wide the room for its
+  // disclosure triangle is.
+  static constexpr float kIndent = 16;
+  static constexpr float kDisclosure = 12;
 
   Rect header, body;
   std::vector<Rect> columns;
@@ -990,6 +1034,11 @@ struct Export TableGeometry {
   std::optional<size_t> rowAt(float x, float y) const;
   // The column whose header a point is on, or none.
   std::optional<size_t> headerAt(float x, float y) const;
+  // The column whose divider, at its header's right edge, a point in the header is within reach
+  // of, or none.
+  std::optional<size_t> dividerAt(float x, float y) const;
+  // Where an outline's row `index`, `depth` rows down, has its disclosure triangle.
+  Rect disclosure(size_t index, unsigned depth) const;
 
   static TableGeometry of(const Node &table);
 };

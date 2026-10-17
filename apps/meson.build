@@ -871,6 +871,7 @@ ui_test = executable(
     '../library/ui/buttons.cpp',
     '../library/ui/color.cpp',
     '../library/ui/combo.cpp',
+    '../library/ui/context.cpp',
     '../library/ui/control.cpp',
     '../library/ui/controls.cpp',
     '../library/ui/faces.cpp',

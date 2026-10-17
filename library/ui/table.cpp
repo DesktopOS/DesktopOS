@@ -2,6 +2,7 @@
 #include <cctype>
 #include <chrono>
 #include <cmath>
+#include <icons/cursors.h>
 #include <set>
 #include <string>
 #include <ui/control.h>
@@ -26,6 +27,7 @@ constexpr auto kTypeahead = std::chrono::milliseconds(1000);
 // What the pointer is over, for drawing what is under it: a header's index, or one of these.
 constexpr long kNothing = -1;
 constexpr long kBar = -2;
+constexpr long kDivider = -3;
 
 Rect inset(Rect r, float by) {
   return {r.x + by, r.y + by, std::max(0.0f, r.width - 2 * by), std::max(0.0f, r.height - 2 * by)};
@@ -39,7 +41,7 @@ std::string lowered(std::string_view text) {
   return result;
 }
 
-struct TableState : ControlState {
+struct TableState : ContextMenuState {
   float offset = 0; // how far the rows are scrolled
 
   // The contents and selection the declaration last gave, so a change can scroll to the top or
@@ -58,6 +60,12 @@ struct TableState : ControlState {
   std::optional<size_t> header;
   bool headerSunk = false;
 
+  // The column whose divider a press holds, how far right of the divider it took hold, and whether
+  // dragging it has changed the column's width.
+  std::optional<size_t> divider;
+  float dividerGrab = 0;
+  bool resized = false;
+
   // What the pointer was over when it last moved.
   long pointed = kNothing;
 
@@ -66,7 +74,7 @@ struct TableState : ControlState {
   std::chrono::steady_clock::time_point typedAt;
 };
 
-class TableControl : public Control {
+class TableControl : public ContextMenuControl {
 public:
   explicit TableControl(Table table) : table_(std::move(table)) {}
 
@@ -96,9 +104,13 @@ public:
     return state;
   }
   // New contents start at the top; a selection the application changed is shown once laid out.
-  void updated(Tree &, Node &node, const Element &) const override {
+  void updated(Tree &tree, Node &node, const Element &) const override {
     auto &state = *stateOf<TableState>(node);
     if (state.contents != table_.contents) {
+      // A menu opened on the rows before is no longer about the rows shown.
+      if (tree.overlay() == node.id) {
+        tree.closeOverlay();
+      }
       state.contents = table_.contents;
       state.offset = 0;
       state.typed.clear();
@@ -110,6 +122,9 @@ public:
     }
     if (state.header && *state.header >= table_.columns.size()) {
       state.header.reset();
+    }
+    if (state.divider && *state.divider >= table_.columns.size()) {
+      state.divider.reset();
     }
   }
 
@@ -139,14 +154,16 @@ public:
   }
 
   // A press on a row selects it, and a second press on the selected row in quick succession opens
-  // it. A press on a header holds it until the release, which sorts by its column if the pointer is
-  // still on it. A press on the bar works as a scroll region's does.
+  // it. A press on a divider takes hold of it until the release. A press on a header holds it until
+  // the release, which sorts by its column if the pointer is still on it. A press on the bar works
+  // as a scroll region's does.
   Grip press(Tree &tree, Node &node, const PointerPress &press) const override {
     auto &state = *stateOf<TableState>(node);
     auto geometry = geometryOf(node, state.offset);
     state.part = ScrollPart::None;
     state.sunk = false;
     state.header.reset();
+    state.divider.reset();
     if (geometry.bar.shown && geometry.bar.bar.contains(press.x, press.y)) {
       state.part = geometry.bar.at(press.x, press.y);
       if (state.part == ScrollPart::Thumb) {
@@ -155,6 +172,13 @@ public:
         state.sunk = state.part == ScrollPart::Up || state.part == ScrollPart::Down;
         step(tree, node);
       }
+      return Grip::Capture;
+    }
+    if (auto column = resizable() ? geometry.dividerAt(press.x, press.y) : std::nullopt) {
+      const auto &span = geometry.columns[*column];
+      state.divider = column;
+      state.dividerGrab = press.x - (span.x + span.width);
+      state.resized = false;
       return Grip::Capture;
     }
     if (auto column = geometry.headerAt(press.x, press.y)) {
@@ -166,6 +190,15 @@ public:
       return Grip::Taken;
     }
     auto index = geometry.rowAt(press.x, press.y);
+    // A press on a triangle opens or closes its row, and leaves the selection alone.
+    if (index && table_.outline) {
+      auto row = table_.row(*index);
+      if (row.disclosure != Disclosure::None &&
+          geometry.disclosure(*index, row.depth).contains(press.x, press.y)) {
+        disclose(*index, row.disclosure == Disclosure::Closed);
+        return Grip::Taken;
+      }
+    }
     bool again = index && press.clicks == 2 && table_.selected.get() == index;
     auto opened = again ? node.element.action : Action{};
     select(tree, node, index);
@@ -175,6 +208,9 @@ public:
   bool drag(Tree &tree, Node &node, float x, float y) const override {
     auto &state = *stateOf<TableState>(node);
     auto geometry = geometryOf(node, state.offset);
+    if (state.divider) {
+      return resize(tree, node, state, geometry, x);
+    }
     if (state.header) {
       bool sunk = geometry.headerAt(x, y) == state.header;
       return std::exchange(state.headerSunk, sunk) != sunk;
@@ -195,6 +231,14 @@ public:
     auto &state = *stateOf<TableState>(node);
     state.part = ScrollPart::None;
     state.sunk = false;
+    if (state.divider) {
+      state.divider.reset();
+      if (std::exchange(state.resized, false)) {
+        auto resized = table_.resized;
+        resized.invoke();
+      }
+      return true;
+    }
     auto header = std::exchange(state.header, std::nullopt);
     if (!header || geometryOf(node, state.offset).headerAt(x, y) != header) {
       return true;
@@ -214,11 +258,17 @@ public:
     auto pointed = at(geometryOf(node, state.offset), x, y);
     return std::exchange(state.pointed, pointed) != pointed;
   }
-  bool repeating(const Tree &, const Node &node) const override {
+  bool repeating(const Tree &tree, const Node &node) const override {
+    if (ContextMenuControl::repeating(tree, node)) {
+      return true;
+    }
     auto part = stateOf<TableState>(node)->part;
     return part != ScrollPart::None && part != ScrollPart::Thumb;
   }
   bool repeat(Tree &tree, Node &node) const override {
+    if (menuOf(node)) {
+      return ContextMenuControl::repeat(tree, node);
+    }
     auto &state = *stateOf<TableState>(node);
     auto geometry = geometryOf(node, state.offset);
     if (state.part == ScrollPart::Up || state.part == ScrollPart::Down) {
@@ -228,14 +278,47 @@ public:
            geometry.bar.at(tree.pointerX(), tree.pointerY()) == state.part && step(tree, node);
   }
 
+  // A two-headed arrow over a divider and while one is held.
+  std::string_view cursor(const Tree &tree, const Node &node) const override {
+    const auto *state = stateOf<TableState>(node);
+    if (!state || !resizable()) {
+      return icons::cursors::kArrow;
+    }
+    bool over = state->divider ||
+                geometryOf(node, state->offset).dividerAt(tree.pointerX(), tree.pointerY());
+    return over ? icons::cursors::kResizeEw : icons::cursors::kArrow;
+  }
+
+  // A secondary press on the rows selects the row under it, or none below them, and opens the
+  // declared menu at the pointer.
+  bool context(Tree &tree, Node &node, float x, float y) const override {
+    auto &state = *stateOf<TableState>(node);
+    auto geometry = geometryOf(node, state.offset);
+    if (!table_.menu || !geometry.body.contains(x, y) ||
+        (geometry.bar.shown && geometry.bar.bar.contains(x, y))) {
+      return false;
+    }
+    select(tree, node, geometry.rowAt(x, y));
+    auto items = table_.menu();
+    if (!items.empty()) {
+      openMenu(tree, node, x, y, std::move(items));
+    }
+    return true;
+  }
+
   // The arrows, the page keys, Home and End move the selection, starting from the first row when
-  // there is none, and end what typing was looking for.
+  // there is none, and end what typing was looking for. In an outline, Right shows the rows beneath
+  // the selected one, or moves into them when they are shown, and Left hides them, or moves out to
+  // the row it is beneath.
   bool key(Tree &tree, Node &node, const KeyPress &press) const override {
     if (press.control || table_.count == 0) {
       return false;
     }
     auto &state = *stateOf<TableState>(node);
     state.typed.clear();
+    if (table_.outline && (press.key == Key::Right || press.key == Key::Left)) {
+      return outlineKey(tree, node, press.key == Key::Right);
+    }
     auto geometry = geometryOf(node, state.offset);
     auto page =
         std::max<size_t>(1, static_cast<size_t>(geometry.body.height / TableGeometry::kRow));
@@ -364,7 +447,8 @@ public:
     // that overflow are shrunk in proportion, and leave nothing to the fills.
     float available = std::max(0.0f, inner.width - ScrollBar::kWidth);
     float fixed = 0, weights = 0;
-    for (const auto &column : table_.columns) {
+    auto lengths = this->lengths();
+    for (const auto &column : lengths) {
       if (column.width.kind == Length::Kind::Fixed) {
         fixed += column.width.clamp(column.width.value);
       } else {
@@ -374,7 +458,7 @@ public:
     float squeeze = fixed > available && fixed > 0 ? available / fixed : 1;
     float share = weights > 0 ? std::max(0.0f, available - fixed) / weights : 0;
     float x = inner.x;
-    for (const auto &column : table_.columns) {
+    for (const auto &column : lengths) {
       float width = 0;
       if (column.width.kind == Length::Kind::Fixed) {
         width = column.width.clamp(column.width.value) * squeeze;
@@ -392,9 +476,97 @@ public:
 private:
   float content() const { return static_cast<float>(table_.count) * TableGeometry::kRow; }
 
-  static long at(const TableGeometry &geometry, float x, float y) {
+  bool resizable() const { return table_.widths.valid(); }
+
+  // Asks the application to show or hide the rows beneath a row.
+  void disclose(size_t index, bool open) const {
+    if (table_.disclose && table_.selected.valid()) {
+      auto disclose = table_.disclose;
+      disclose(index, open);
+    }
+  }
+
+  bool outlineKey(Tree &tree, Node &node, bool right) const {
+    auto current = table_.selected.get();
+    if (!current || *current >= table_.count) {
+      return false;
+    }
+    auto index = *current;
+    auto row = table_.row(index);
+    if (right) {
+      if (row.disclosure == Disclosure::Closed) {
+        disclose(index, true);
+        return true;
+      }
+      if (row.disclosure == Disclosure::Open && index + 1 < table_.count &&
+          table_.row(index + 1).depth > row.depth) {
+        return select(tree, node, index + 1);
+      }
+      return false;
+    }
+    if (row.disclosure == Disclosure::Open) {
+      disclose(index, false);
+      return true;
+    }
+    for (auto above = index; row.depth > 0 && above-- > 0;) {
+      if (table_.row(above).depth < row.depth) {
+        return select(tree, node, above);
+      }
+    }
+    return false;
+  }
+
+  // The columns with the widths dragging has given them in place of those declared: fixed, and no
+  // narrower than kNarrowest.
+  std::vector<TableColumn> lengths() const {
+    auto result = table_.columns;
+    auto widths = table_.widths.get();
+    for (auto &column : result) {
+      if (auto found = widths.find(column.key); found != widths.end()) {
+        column.width.kind = Length::Kind::Fixed;
+        column.width.value = std::max(TableGeometry::kNarrowest, found->second);
+      }
+    }
+    return result;
+  }
+
+  // Gives the held divider's column the width that puts the divider under the pointer, leaving
+  // every other column at least kNarrowest or its own width, so the columns still fit.
+  bool resize(Tree &tree, Node &node, TableState &state, const TableGeometry &geometry,
+              float x) const {
+    auto index = *state.divider;
+    const auto &column = table_.columns[index];
+    auto lengths = this->lengths();
+    float others = 0;
+    for (size_t i = 0; i < lengths.size(); ++i) {
+      if (i != index) {
+        const auto &width = lengths[i].width;
+        others += width.kind == Length::Kind::Fixed
+                      ? width.clamp(width.value)
+                      : std::max(width.minimum, TableGeometry::kNarrowest);
+      }
+    }
+    float available = std::max(0.0f, geometry.header.width - ScrollBar::kWidth);
+    float widest = std::max(TableGeometry::kNarrowest, available - others);
+    float width = std::round(std::clamp(x - state.dividerGrab - geometry.columns[index].x,
+                                        TableGeometry::kNarrowest, widest));
+    auto widths = table_.widths.get();
+    if (auto found = widths.find(column.key); found != widths.end() && found->second == width) {
+      return false;
+    }
+    widths[column.key] = width;
+    table_.widths.set(std::move(widths));
+    state.resized = true;
+    tree.relayout();
+    return true;
+  }
+
+  long at(const TableGeometry &geometry, float x, float y) const {
     if (geometry.bar.shown && geometry.bar.bar.contains(x, y)) {
       return kBar;
+    }
+    if (resizable() && geometry.dividerAt(x, y)) {
+      return kDivider;
     }
     auto header = geometry.headerAt(x, y);
     return header ? static_cast<long>(*header) : kNothing;
@@ -471,7 +643,8 @@ private:
       bool held = state.header == i && state.headerSunk;
       if (held) {
         p.sink(item);
-      } else if (shown.available && !state.header && pointed == static_cast<long>(i)) {
+      } else if (shown.available && !state.header && !state.divider &&
+                 pointed == static_cast<long>(i)) {
         p.raise(item);
       } else {
         p.box({item.x + item.width - 1, item.y + 3, 1, item.height - 6}, colors.shadow);
@@ -534,10 +707,22 @@ private:
         SkAutoCanvasRestore cellClip(&p.canvas, true);
         p.canvas.clipRect(SkRect::MakeXYWH(cell.x, cell.y, cell.width, cell.height));
         float x = cell.x + kInset;
+        if (c == 0 && table_.outline) {
+          auto triangle = geometry.disclosure(index, row.depth);
+          auto ink = shown.available ? colors.text : colors.grayText;
+          if (row.disclosure == Disclosure::Closed) {
+            p.sideArrow(std::floor(triangle.x + (triangle.width - 4) / 2),
+                        std::floor(triangle.y + (triangle.height - 7) / 2), ink);
+          } else if (row.disclosure == Disclosure::Open) {
+            p.dropArrow(std::floor(triangle.x + (triangle.width - 7) / 2),
+                        std::floor(triangle.y + (triangle.height - 4) / 2), ink);
+          }
+          x = triangle.x + triangle.width;
+        }
         if (c == 0 && row.icon != Icon::None) {
           if (const auto *picture = p.pictures.of(row.icon)) {
             p.picture(*picture, {x, cell.y + 1, kPicture, kPicture},
-                      shown.available ? colors.text : colors.grayText);
+                      shown.available && !row.dimmed ? colors.text : colors.grayText);
           }
           x += kPicture + kInset;
         }
@@ -574,6 +759,21 @@ std::optional<size_t> TableGeometry::rowAt(float x, float y) const {
   }
   auto index = static_cast<size_t>((y - body.y + offset) / kRow);
   return index < count ? std::optional(index) : std::nullopt;
+}
+Rect TableGeometry::disclosure(size_t index, unsigned depth) const {
+  float left = columns.empty() ? body.x : columns.front().x;
+  return {left + kInset + static_cast<float>(depth) * kIndent, row(index).y, kDisclosure, kRow};
+}
+std::optional<size_t> TableGeometry::dividerAt(float x, float y) const {
+  if (!header.contains(x, y)) {
+    return {};
+  }
+  for (size_t i = 0; i < columns.size(); ++i) {
+    if (std::abs(x - (columns[i].x + columns[i].width)) <= kDividerReach) {
+      return i;
+    }
+  }
+  return {};
 }
 std::optional<size_t> TableGeometry::headerAt(float x, float y) const {
   if (!header.contains(x, y)) {

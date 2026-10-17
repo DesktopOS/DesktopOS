@@ -125,9 +125,11 @@ A table (`ui::table`) is a list view: rows in columns under a header, as in Wind
 drawn by one control rather than a node per row, so a folder of thousands of files costs only the
 rows in view. [`ui::Table`](../../user-include/ui/controls.h) declares its columns, how many rows
 there are and a function making the row at an index (a picture and one text per column), a binding
-to the selected row's index, a binding to the sort, and `contents` naming what the rows are of: a
-change to it, as showing another folder makes, scrolls back to the top. The element's action opens
-the selected row. `TableGeometry::of` gives its parts in the tree's coordinates.
+to the selected row's index, a binding to the sort, optionally a binding to the widths the
+columns have been dragged to and the items of a context menu, and `contents` naming what the rows
+are of: a change to it, as showing another folder makes, scrolls back to the top and closes a
+context menu opened on the rows. The element's action opens the selected row.
+`TableGeometry::of` gives its parts in the tree's coordinates.
 
 Inside a one-unit rule, the header is 20 units tall and the rows 18, with the first column's
 picture 16 units square, 4 in. A column is fixed or shares by weight what the fixed ones leave of
@@ -150,12 +152,38 @@ descending. The table only shows and changes the sort; the application sorts the
 the selection on the same item when their order changes. `selectionChanged` and `sorted` run after
 the bindings are written.
 
+A table with a `widths` binding has a divider at the right edge of each header, which a press
+within three units of takes hold of, showing the two-headed cursor, instead of pressing the header.
+Dragging it gives the column the width that keeps the divider under the pointer, in whole units,
+no narrower than `TableGeometry::kNarrowest` and no wider than leaves each other column its width,
+or the narrowest for a fill. The width goes into the binding by column key, where it replaces the
+column's declared width with a fixed one, so the application can keep it between runs and give it
+back; fills share what the columns given widths leave, and once no fill is left the rows end at the
+last column. `resized` runs when a drag that changed a width ends.
+
+A table declared as an `outline` shows rows within rows, as a folder's contents beneath it. Each
+row's first cell is indented `TableGeometry::kIndent` units for each row it is beneath
+(`TableRow::depth`), then has 12 units of room for a disclosure triangle (`TableRow::disclosure`),
+pointing right while the rows beneath it are hidden and down while they are shown, before its
+picture. A press on a triangle asks `Table::disclose` to show or hide the rows beneath that row
+without changing the selection, and so does Right on a selected row whose triangle points right, or
+Left on one whose triangle points down. Right on a row whose rows are shown selects the first of
+them, and Left on a row beneath another selects that one. The table only asks; the application
+changes the rows it declares. A `dimmed` row has its picture drawn gray, as a file cut and not yet
+pasted has.
+
+A secondary press on the rows selects the row under it, or nothing below the last row, and opens
+the [context menu](#context-menus) whose items `Table::menu` returns, so its items can act on the
+selection. Without `menu`, or when it returns no items, there is no menu; the header and the
+scroll bar open none.
+
 The selected row is tinted `selectionRow` across its cells, with its name on `selection` and the
 focus dots around it while the table has focus in a focused window, and `inactiveSelectionRow` with
 its name on `face` otherwise. With nothing selected, a focused table draws the focus dots around
 its first row. To an accessibility provider a table's value is the selected row's name and its
 range the rows; `Increment` and `Decrement` move the selection and `Activate` opens it. Rows are not
-nodes of their own. Column resizing, multiple selection and drag and drop remain future work.
+nodes of their own. Multiple selection, fitting a column to its contents and drag and drop remain
+future work.
 
 ## Interaction
 
@@ -255,6 +283,19 @@ owner and popup arrives on separate channels. Other controls receive the dismiss
 normally. A window host records the node of an overlay its control opens and closes, such as a
 combo box's, and each anchored [declared popup's](#declared-popups) element, as the trigger,
 which is how a combo box and the Shell's menu and slider buttons close their popups.
+
+### Context menus
+
+A secondary press, the right button's (`Tree::context`), focuses the enabled control under it and
+asks its control (`Control::context`) to open a context menu, which a text field and a table with
+a declared menu do. A [`ContextMenu`](../../user-include/ui/control.h) is a [menu](#menus) in a
+tree of its own, opened at the pointer as the control's overlay, which a
+[window host](#window-host) shows in a [popup](#popups) hanging from the pointer; without one it
+is drawn over the window, kept inside it. A control deriving from `ContextMenuControl` keeps the
+menu in its node's `ContextMenuState` and has the overlay's painting and input passed to it. The
+menu takes every key while open. Choosing an item closes the menu first and then runs the item's
+action, so the action may replace the tree; Escape, Tab, a click outside, owner placement changes,
+or input or focus loss dismiss it without one. There is no key that opens a context menu.
 
 ### Combo boxes
 
@@ -396,8 +437,9 @@ grayed one. A
 negative `value` draws an empty battery body with no percentage, meaning the firmware did
 not report a level, which is distinct from a flat battery.
 
-`Tree::cursor` names the cursor the control under the pointer wants: the I-beam over a text field
-and the arrow elsewhere. A caller passes it to `Window::setCursor` when it changes; see
+`Tree::cursor` names the cursor the control under the pointer, or the one holding a capture of
+it, wants (`Control::cursor`, which is told where the pointer is): the I-beam over a text field, a
+two-headed arrow over a table's column divider and while one is dragged, and the arrow elsewhere. A caller passes it to `Window::setCursor` when it changes; see
 [cursors](../../services/windows.md#cursors).
 
 `Element::label` on an icon or a slider describes it rather than being drawn, and is its name to
@@ -442,18 +484,15 @@ focus loss or input reset. Motion past an edge reveals the active end; there is 
 stationary-pointer auto-scroll timer. The retained horizontal viewport moves only
 when needed to reveal the caret or accommodate layout/text changes.
 
-Right-clicking an enabled text field (`Tree::context`) opens Cut, Copy and Paste at the pointer
-as the field's overlay, a [menu](#interaction) in a tree of its own that a
-[window host](#window-host) shows in a [popup](#popups). A click within the selected text
-preserves the selection; elsewhere it places the caret without starting a drag. Cut and Copy are
-disabled without a selection. Paste remains enabled and an empty or unavailable clipboard leaves
-the field unchanged. A command asks for its edit with `Tree::requestEdit`, which whatever reads
-the window's input carries out as it would the window's own editing request, with the same
-normalization, validation and undo rules as keyboard editing. The field keeps its selection while
-the menu's popup has focus, and typing goes to the menu. Escape, Tab, a click outside, owner
-placement changes, or input/focus loss dismiss the menu. A change to the field's value or
-selection closes it. Settings, the Shell launcher and workspace rename dialog have it through
-their window hosts.
+Right-clicking an enabled text field (`Tree::context`) opens Cut, Copy and Paste at the pointer,
+a [context menu](#context-menus). A click within the selected text preserves the selection;
+elsewhere it places the caret without starting a drag. Cut and Copy are disabled without a
+selection. Paste remains enabled and an empty or unavailable clipboard leaves the field unchanged.
+A command asks for its edit with `Tree::requestEdit`, which whatever reads the window's input
+carries out as it would the window's own editing request, with the same normalization, validation
+and undo rules as keyboard editing. The field keeps its selection while the menu's popup has
+focus. A change to the field's value or selection closes the menu. Settings, the Shell launcher
+and workspace rename dialog have it through their window hosts.
 
 `Tree::measure` must use the same face as painting for accurate pointer placement;
 without a measure, interaction assumes eight logical units per character. Selection

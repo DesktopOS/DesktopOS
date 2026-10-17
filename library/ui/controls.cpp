@@ -911,8 +911,9 @@ const Node *Tree::tooltipAt(float x, float y) const {
   return search(search, root_);
 }
 std::string_view Tree::cursor() const {
-  const auto *pointed = hovered_.empty() ? nullptr : find(hovered_);
-  return pointed && pointed->element.control ? pointed->element.control->cursor()
+  const auto &id = captured_.empty() ? hovered_ : captured_;
+  const auto *pointed = id.empty() ? nullptr : find(id);
+  return pointed && pointed->element.control ? pointed->element.control->cursor(*this, *pointed)
                                              : icons::cursors::kArrow;
 }
 bool Tree::exchangeHover(Id id) {

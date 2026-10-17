@@ -174,6 +174,10 @@ void Painter::riseArrow(float x, float y, uint32_t color) {
   const SkPoint outline[] = {{0, 0}, {7, 0}, {3.5f, 4}};
   polygon(canvas, x, y, outline, true, 4, color);
 }
+void Painter::sideArrow(float x, float y, uint32_t color) {
+  const SkPoint outline[] = {{0, 0}, {4, 3.5f}, {0, 7}};
+  polygon(canvas, x, y, outline, false, 7, color);
+}
 void Painter::scrollBar(const ScrollBar &bar, bool pointed, ScrollPart part, bool arrowSunk) {
   paintScrollBar(canvas, bar, colors, pointed, part, arrowSunk);
 }

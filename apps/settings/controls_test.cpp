@@ -1921,8 +1921,11 @@ void tables() {
   ui::State<std::optional<size_t>> selected(std::nullopt);
   ui::State<ui::TableSort> sort(ui::TableSort{"name", false});
   ui::State<std::string> address("/one");
+  ui::State<ui::TableWidths> widths({});
   ui::Lifetime lifetime;
-  int opened = 0, changes = 0, sorts = 0, went = 0, defaults = 0;
+  int opened = 0, changes = 0, sorts = 0, went = 0, defaults = 0, resized = 0, removed = 0,
+      pasted = 0;
+  std::optional<size_t> removedRow;
   std::string contents = "/one";
   auto view = [&] {
     ui::Table table;
@@ -1931,9 +1934,23 @@ void tables() {
     table.row = [&](size_t index) { return ui::TableRow{ui::Icon::File, {names[index], "1 KB"}}; };
     table.selected = selected.bind();
     table.sort = sort.bind();
+    table.widths = widths.bind();
     table.contents = contents;
     table.selectionChanged = {lifetime.token(), [&] { ++changes; }};
     table.sorted = {lifetime.token(), [&] { ++sorts; }};
+    table.resized = {lifetime.token(), [&] { ++resized; }};
+    table.menu = [&] {
+      auto row = selected.get();
+      return std::vector<ui::Element>{
+          ui::menuItem("remove", "Remove",
+                       {lifetime.token(),
+                        [&, row] {
+                          ++removed;
+                          removedRow = row;
+                        }},
+                       row.has_value()),
+          ui::menuItem("paste", "Paste", {lifetime.token(), [&] { ++pasted; }})};
+    };
     auto files = ui::table("files", std::move(table), {lifetime.token(), [&] { ++opened; }});
     files.height = ui::fill();
     auto field = ui::field("address", "Address", address.bind(), {.compact = true});
@@ -2027,6 +2044,124 @@ void tables() {
   click(tree, 20, 11);
   check(tree.key(ui::Key::Enter) && went == 1 && defaults == 0,
         "a field with an action takes Enter rather than the default button");
+
+  // Dragging the divider at a header's right edge resizes its column, within limits, and leaves
+  // the sort alone.
+  geometry = ui::TableGeometry::of(*tree.find("files"));
+  float divider = geometry.columns[0].x + geometry.columns[0].width;
+  float dividerY = geometry.header.y + 10;
+  float before = geometry.columns[0].width;
+  tree.hover(divider, dividerY);
+  check(tree.cursor() == icons::cursors::kResizeEw, "a divider shows the resizing cursor");
+  tree.press(divider + 1, dividerY);
+  tree.hover(divider - 39, dividerY);
+  check(ui::TableGeometry::of(*tree.find("files")).columns[0].width == before - 40 && resized == 0,
+        "dragging a divider resizes its column as it goes");
+  tree.hover(-500, dividerY);
+  check(tree.cursor() == icons::cursors::kResizeEw &&
+            ui::TableGeometry::of(*tree.find("files")).columns[0].width ==
+                ui::TableGeometry::kNarrowest,
+        "a column is no narrower than the narrowest, and the cursor stays while dragging");
+  tree.hover(1000, dividerY);
+  tree.release(1000, dividerY);
+  geometry = ui::TableGeometry::of(*tree.find("files"));
+  check(widths.get().at("name") == geometry.columns[0].width && resized == 1 &&
+            geometry.columns[0].width + geometry.columns[1].width <=
+                300 - 2 - ui::ScrollBar::kWidth &&
+            sort.get() == ui::TableSort{"size", true} && sorts == 2,
+        "the widths binding keeps the width, which leaves the other columns room");
+  widths.set({{"size", 100}});
+  tree.update(view());
+  tree.layout(300, 252, 0);
+  geometry = ui::TableGeometry::of(*tree.find("files"));
+  check(geometry.columns[1].width == 100 &&
+            geometry.columns[0].width == 300 - 2 - ui::ScrollBar::kWidth - 100,
+        "a width the application gives takes the place of the declared one");
+
+  // A secondary press selects the row under it, or none below the rows, and opens the declared
+  // menu, whose items run once it has closed.
+  names.resize(3);
+  contents = "/three";
+  tree.update(view());
+  tree.layout(300, 252, 0);
+  check(tree.context(40, rowY(1)) && selected.get() == 1 && ui::names(tree.overlay(), "files"),
+        "a secondary press on a row selects it and opens the table's menu");
+  check(tree.key(ui::Key::Down) && tree.key(ui::Key::Enter) && tree.overlay().empty() &&
+            removed == 1 && removedRow == 1,
+        "a menu item runs once the menu has closed");
+  check(tree.context(40, rowY(2) + 40) && !selected.get() && ui::names(tree.overlay(), "files"),
+        "a secondary press below the rows selects none");
+  tree.key(ui::Key::Down);
+  tree.key(ui::Key::Enter);
+  check(pasted == 1 && removed == 1, "the menu leaves out what needs a row");
+  tree.context(40, rowY(0));
+  contents = "/four";
+  tree.update(view());
+  check(tree.overlay().empty(), "new contents close a menu opened on the rows before");
+  check(!tree.context(40, ui::TableGeometry::of(*tree.find("files")).header.y + 5),
+        "the header opens no menu");
+}
+
+// A table as an outline: a press on a triangle and Right and Left ask for the rows beneath a row,
+// and the arrows move into and out of them.
+void tableOutlines() {
+  struct Item {
+    std::string name;
+    unsigned depth;
+    ui::Disclosure disclosure;
+  };
+  std::vector<Item> items = {{"Folder", 0, ui::Disclosure::Closed},
+                             {"file", 0, ui::Disclosure::None}};
+  ui::State<std::optional<size_t>> selected(std::nullopt);
+  ui::State<ui::TableSort> sort(ui::TableSort{"name", false});
+  std::vector<std::pair<size_t, bool>> asked;
+  auto view = [&] {
+    ui::Table table;
+    table.columns = {{"name", "Name"}};
+    table.count = items.size();
+    table.row = [&](size_t index) {
+      const auto &item = items[index];
+      return ui::TableRow{ui::Icon::Folder, {item.name}, item.depth, item.disclosure};
+    };
+    table.selected = selected.bind();
+    table.sort = sort.bind();
+    table.outline = true;
+    table.disclose = [&](size_t index, bool open) { asked.emplace_back(index, open); };
+    return ui::table("outline", std::move(table));
+  };
+  ui::Tree tree;
+  tree.update(view());
+  tree.layout(300, 200, 0);
+  auto geometry = ui::TableGeometry::of(*tree.find("outline"));
+  auto triangle = geometry.disclosure(0, 0);
+  click(tree, triangle.x + triangle.width / 2, triangle.y + triangle.height / 2);
+  check(asked == std::vector<std::pair<size_t, bool>>{{0, true}} && !selected.get(),
+        "a press on a triangle asks for the rows beneath and leaves the selection alone");
+  items = {{"Folder", 0, ui::Disclosure::Open},
+           {"inner", 1, ui::Disclosure::Closed},
+           {"deep", 2, ui::Disclosure::None},
+           {"file", 0, ui::Disclosure::None}};
+  tree.update(view());
+  tree.layout(300, 200, 0);
+  geometry = ui::TableGeometry::of(*tree.find("outline"));
+  check(geometry.disclosure(1, 1).x == triangle.x + ui::TableGeometry::kIndent,
+        "a row beneath another is indented a step");
+  click(tree, 200, geometry.row(0).y + 9);
+  check(tree.key(ui::Key::Right) && selected.get() == 1 && asked.size() == 1,
+        "Right on an open row moves into the rows beneath");
+  check(tree.key(ui::Key::Right) && asked.back() == std::pair<size_t, bool>{1, true},
+        "Right on a closed row asks to open it");
+  selected.set(2);
+  tree.update(view());
+  check(tree.key(ui::Key::Left) && selected.get() == 1, "Left moves out to the row above");
+  selected.set(0);
+  tree.update(view());
+  check(tree.key(ui::Key::Left) && asked.back() == std::pair<size_t, bool>{0, false},
+        "Left on an open row asks to close it");
+  selected.set(3);
+  tree.update(view());
+  check(!tree.key(ui::Key::Left) && !tree.key(ui::Key::Right) && asked.size() == 3,
+        "Left and Right do nothing on a row with nothing beneath it at the top");
 }
 
 // A table drawn whole matches one drawn only where Damage says it changed, through hovering a
@@ -2341,6 +2476,7 @@ void browsing() {
 
 int tests(const char *output) {
   tables();
+  tableOutlines();
   browsing();
   {
     ui::State<std::string> value("WWWW");
