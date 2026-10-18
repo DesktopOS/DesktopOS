@@ -12,6 +12,7 @@
 #include <base/error.h>
 #include <base/log.h>
 #include <base/system/event.h>
+#include <base/system/futex.h>
 #include <errno.h>
 #include <lwip/ip.h>
 #include <lwip/pbuf.h>
@@ -209,7 +210,17 @@ void Socket::notify(uint32_t extra) {
   if (!event_.valid()) {
     return;
   }
+
+  // Odd from before the rings are read until the bits are set, so a client clearing a bit it found
+  // false knows whether this could have set it again behind it. The fence orders the increment
+  // before the loads, as the client's orders its index stores before reading this.
+  header_->notifying.fetch_add(1, std::memory_order_relaxed);
+  std::atomic_thread_fence(std::memory_order_seq_cst);
   (void)event_.signalPeer(0, extra | socketReadiness(*header_));
+  header_->notifying.fetch_add(1, std::memory_order_seq_cst);
+  if (header_->notifyWaiters.load(std::memory_order_seq_cst)) {
+    (void)base::futexWake(reinterpret_cast<int *>(&header_->notifying), SIZE_MAX);
+  }
 }
 
 void Socket::changeState(uint32_t clear, uint32_t set) {

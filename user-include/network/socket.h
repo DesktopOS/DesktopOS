@@ -66,10 +66,15 @@ struct SocketHeader {
   // An errno the service recorded: why the connection failed, or why a datagram could not be sent.
   // The client takes it (exchanging zero) when an operation or SO_ERROR reports it.
   std::atomic<int32_t> error{0};
+  // Odd while the service, which notifies from one thread, is computing readiness and setting it,
+  // which is not one step; it counts up by two each time. A futex word. See socketReadiness.
+  std::atomic<uint32_t> notifying{0};
 
   // Written by the client.
   alignas(64) std::atomic<uint32_t> receiveTail{0};
   std::atomic<uint32_t> transmitHead{0};
+  // Client threads waiting on `notifying`, which the service wakes when there are any.
+  std::atomic<uint32_t> notifyWaiters{0};
 };
 
 // The pages begin with the header, and each ring starts on a page of its own.
@@ -120,8 +125,16 @@ inline uint32_t datagramNeed(uint32_t head, uint32_t size, uint32_t length) {
 //
 // Either side may compute and set these. The service sets them after changing what they describe;
 // the client clears one it has found stale and then computes them again, setting any that came
-// true in between, so a change is never lost, though poll() can report readiness an operation then
-// finds gone, as on other systems.
+// true in between, so a change is never lost.
+//
+// Only the service makes readable or writable come true, and apart from the shutdown and accept
+// calls the client makes to it, only the client's own receives and sends make them false. So a bit
+// the service computes can be stale only when the client drained or filled a ring between the
+// service computing it and setting it. The service holds `notifying` odd across those two steps,
+// and a client clearing a bit it found false makes sure no such set overlapped its clear, waiting
+// out one in progress and clearing again. Once a receive or send returns, its socket's bits are
+// what the rings say, so poll() reporting readable means a read finds data, the end of the stream
+// or an error, unless another thread took them first.
 inline uint32_t socketReadiness(const SocketHeader &header) {
   auto state = header.state.load(std::memory_order_acquire);
   auto received = header.receiveHead.load(std::memory_order_acquire) -

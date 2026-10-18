@@ -12,6 +12,7 @@
 #include <algorithm>
 #include <base/registry.h>
 #include <base/system/event.h>
+#include <base/system/futex.h>
 #include <base/system/handle.h>
 #include <base/system/object.h>
 #include <base/system/port.h>
@@ -26,6 +27,9 @@
 
 namespace desktop::files {
 namespace {
+// How long a client waits on a notify in progress before checking that the service is still there.
+constexpr int64_t kNotifyCheckMicroseconds = 10'000;
+
 int64_t now() {
   timespec time{};
   clock_gettime(CLOCK_MONOTONIC, &time);
@@ -226,10 +230,47 @@ SocketData::SocketData(int family, int type, base::Pageset pages, base::Event ev
 void SocketData::arm(uint32_t bit) { (void)base::eventSignal(event_.handle(), bit, 0); }
 
 void SocketData::refresh(uint32_t bit) {
-  (void)base::eventSignal(event_.handle(), bit, 0);
-  if (network::socketReadiness(*header_) & bit) {
-    (void)base::eventSignal(event_.handle(), 0, bit);
+  // Orders the index stores of the receive or send that found the bit stale before the reads of
+  // `notifying`, as the service orders its increment before reading the indices. A notify that
+  // starts after a read here so computes from the rings as this thread left them.
+  std::atomic_thread_fence(std::memory_order_seq_cst);
+  for (;;) {
+    auto sequence = header_->notifying.load(std::memory_order_seq_cst);
+    if (sequence & 1) {
+      if (!waitForNotify(sequence)) {
+        return;
+      }
+      continue;
+    }
+
+    (void)base::eventSignal(event_.handle(), bit, 0);
+    if (network::socketReadiness(*header_) & bit) {
+      // True, and only this side can make it false again, so nothing the service sets is stale.
+      (void)base::eventSignal(event_.handle(), 0, bit);
+      return;
+    }
+
+    // No notify began since the read above, so none set the bit again behind the clear.
+    if (header_->notifying.load(std::memory_order_seq_cst) == sequence) {
+      return;
+    }
   }
+}
+
+bool SocketData::waitForNotify(uint32_t sequence) {
+  header_->notifyWaiters.fetch_add(1, std::memory_order_seq_cst);
+  auto deadline = static_cast<uint64_t>(now() + kNotifyCheckMicroseconds) * 1000;
+  auto waited = base::futexWait(reinterpret_cast<int *>(&header_->notifying),
+                                static_cast<int>(sequence), deadline);
+  header_->notifyWaiters.fetch_sub(1, std::memory_order_relaxed);
+  if (waited != SystemCallError::kTimedOut) {
+    return true;
+  }
+
+  // A notify takes one system call, so one this long is a service that has stopped or gone.
+  uint32_t bits = 0;
+  return base::objectSignals(event_.handle(), &bits) == SystemCallError::kSuccess &&
+         !(bits & kSignalPeerClosed);
 }
 
 int SocketData::wait(uint32_t bit, int64_t started, int64_t timeout) {

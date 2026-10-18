@@ -167,8 +167,13 @@ bit it needs, looks at the ring once more, and only then waits for the bit, so a
 in between is never lost and a ring that is ready but too full for this caller does not
 wake it repeatedly. The readiness bits are computed from the pages by
 `socketReadiness`, so either side can set them: the service after a change, the client
-after finding one stale, which it clears and then recomputes. `poll()` can report
-readiness that an operation then finds gone, as on other systems, but never misses one.
+after finding one stale, which it clears and then recomputes. Computing and setting
+are two steps, so the service could set a bit from a ring the client drained or
+filled in between; it keeps a sequence word in the header odd across them, and a
+client clearing a bit waits out a set in progress and clears again if one overlapped.
+So once a receive or send returns, the bits match the rings: `poll()` never misses a
+change, and a socket it reports readable has data, the end of its stream or an error
+for the next read, unless another thread read first.
 
 **In the C library.** [library/base-cpp/sockets.cpp](../library/base-cpp/sockets.cpp)
 splits a socket into a data side and a control side. The data side, the mapping and

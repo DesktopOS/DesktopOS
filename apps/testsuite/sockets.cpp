@@ -302,6 +302,91 @@ void nonblocking(Checks &checks) {
   ::close(listener);
 }
 
+// The way ssh reads a connection: poll() for input, then a nonblocking read, which must find data
+// or the end of the stream rather than EAGAIN, while the peer keeps sending in small pieces and
+// each read is answered. The answers make the service report on the reading socket's transmit ring
+// while its receive ring changes, so a readiness bit it set from a ring the reader had just drained
+// would show here as a read failing after poll.
+void pollThenRead(Checks &checks) {
+  constexpr size_t kTotal = 1 << 20;
+  uint16_t port = 0;
+  auto listener = listenOn(checks, AF_INET, SOCK_STREAM, port);
+  auto client = connectTo(AF_INET, SOCK_STREAM, port);
+  auto server = accept4(listener, nullptr, nullptr, SOCK_NONBLOCK);
+  if (!checks.check(client >= 0 && server >= 0, "a connection to read after poll")) {
+    ::close(client);
+    ::close(server);
+    ::close(listener);
+    return;
+  }
+
+  int noDelay = 1;
+  setsockopt(client, IPPROTO_TCP, TCP_NODELAY, &noDelay, sizeof(noDelay));
+  setsockopt(server, IPPROTO_TCP, TCP_NODELAY, &noDelay, sizeof(noDelay));
+
+  bool sent = true;
+  std::thread sender([&] {
+    std::vector<uint8_t> buffer(1500);
+    size_t done = 0;
+    for (size_t piece = 0; done < kTotal; ++piece) {
+      auto count = std::min(kTotal - done, 1 + (piece * 389) % buffer.size());
+      for (size_t index = 0; index < count; ++index) {
+        buffer[index] = patternAt(done + index);
+      }
+      if (send(client, buffer.data(), count, MSG_NOSIGNAL) != static_cast<ssize_t>(count)) {
+        sent = false;
+        break;
+      }
+      done += count;
+    }
+    shutdown(client, SHUT_WR);
+  });
+
+  std::vector<uint8_t> buffer(64 * 1024);
+  size_t total = 0;
+  size_t mismatches = 0;
+  int stale = 0;
+  bool ended = false;
+  while (!ended) {
+    pollfd ready{server, POLLIN, 0};
+    if (!checks.check(poll(&ready, 1, kTimeoutSeconds * 1000) == 1 && (ready.revents & POLLIN),
+                      "poll says a socket being filled is readable")) {
+      break;
+    }
+
+    auto count = read(server, buffer.data(), buffer.size());
+    if (count < 0) {
+      if (errno != EAGAIN) {
+        checks.check(false, "a read after poll");
+        break;
+      }
+      ++stale;
+      continue;
+    }
+    if (!count) {
+      ended = true;
+      break;
+    }
+    for (ssize_t index = 0; index < count; ++index) {
+      mismatches +=
+          buffer[static_cast<size_t>(index)] != patternAt(total + static_cast<size_t>(index));
+    }
+    total += static_cast<size_t>(count);
+    (void)send(server, "+", 1, MSG_DONTWAIT | MSG_NOSIGNAL);
+  }
+
+  sender.join();
+  if (stale) {
+    base::logError("%d reads after poll found nothing.", stale);
+  }
+  checks.check(!stale, "every read after poll found data or the end of the stream");
+  checks.check(sent && ended && total == kTotal && !mismatches,
+               "everything sent arrived through poll and read");
+  ::close(client);
+  ::close(server);
+  ::close(listener);
+}
+
 // The way an event loop serves connections with epoll: a level-triggered listener, and an accepted
 // socket watched edge-triggered and read until EAGAIN after each report.
 void watched(Checks &checks) {
@@ -471,6 +556,7 @@ int useSockets() {
   exchange(checks, AF_INET);
   refused(checks);
   nonblocking(checks);
+  pollThenRead(checks);
   watched(checks);
   datagrams(checks);
   version6(checks);

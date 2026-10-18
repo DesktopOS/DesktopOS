@@ -70,6 +70,7 @@ public:
   void arm(uint32_t bit);
 
   // Clears a readiness bit an operation found stale, and sets it again if it came true meanwhile.
+  // Returns once the bit says what the rings do, or the service has gone. See socketReadiness.
   void refresh(uint32_t bit);
 
   // FIONREAD: bytes waiting in a stream, or the size of the next datagram.
@@ -89,6 +90,10 @@ private:
   Outcome tryReceiveDatagram(msghdr &message, int flags, ssize_t &length, int &error);
   Outcome trySendStream(const msghdr &message, size_t total, size_t &done, int &error);
   Outcome trySendDatagram(const msghdr &message, size_t total, int &error);
+
+  // Waits for the service to finish the notify that made `notifying` the odd `sequence`. False if
+  // the service has gone.
+  bool waitForNotify(uint32_t sequence);
 
   // Waits for `bit` until `timeout` microseconds from `started` (zero for no limit). Zero when it
   // was set, ETIMEDOUT when the time passed, ENETDOWN when the service has gone.
