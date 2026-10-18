@@ -162,10 +162,41 @@ int dev_makedev(int major, int minor) { return 0; }
 // this describes a structure statfs() did not fill.
 char *fs_type_name(struct statfs *statfs) { return NULL; }
 
-// The mount list. The namespace (services/vfs) mounts volumes, reachable by walking /Volumes rather
-// than reading a table, and there is no /proc or /etc/mtab. Callers get an empty list, as on a
-// system with nothing mounted.
-struct mtab_list *xgetmountlist(char *path) { return NULL; }
+// The mount list, from /etc/mtab, which PosixFs writes from the namespace's mount table in the
+// format of Linux's /proc/mounts (services/files.md#settings-files). mlibc's getmntent() is in its
+// Linux option, which is not built, so the lines are read here. A path names another file in that
+// format, as /etc/fstab would be; there is none, so the list is empty.
+struct mtab_list *xgetmountlist(char *path) {
+  struct mtab_list *mtlist = 0, *mt;
+  char line[1024], device[256], dir[256], type[64], opts[256];
+  FILE *fp = fopen(path ? path : "/etc/mtab", "r");
+
+  if (!fp)
+    return 0;
+  while (fgets(line, sizeof(line), fp)) {
+    if (sscanf(line, "%255s %255s %63s %255s", device, dir, type, opts) != 4)
+      continue;
+
+    mt = xzalloc(sizeof(struct mtab_list) + strlen(device) + strlen(dir) + strlen(type) +
+                 strlen(opts) + 4);
+    dlist_add_nomalloc((void *)&mtlist, (void *)mt);
+    mt->dir = stpcpy(mt->type, type) + 1;
+    mt->device = stpcpy(mt->dir, dir) + 1;
+    mt->opts = stpcpy(mt->device, device) + 1;
+    strcpy(mt->opts, opts);
+    octal_deslash(mt->dir);
+    octal_deslash(mt->device);
+
+    // As upstream, details only for the mounts themselves, not for a list of mounts to make.
+    if (!path) {
+      stat(mt->dir, &mt->stat);
+      statvfs(mt->dir, &mt->statvfs);
+    }
+  }
+  fclose(fp);
+
+  return mtlist;
+}
 
 int mountlist_istype(struct mtab_list *ml, char *typelist) { return 0; }
 

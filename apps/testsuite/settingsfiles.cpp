@@ -11,14 +11,17 @@
 #include <fcntl.h>
 #include <netdb.h>
 #include <pwd.h>
+#include <spawn.h>
 #include <string>
 #include <sys/stat.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 // /etc and /usr as programs that read them directly find them: the fixed files the C library's own
-// databases agree with, the generated names, and the zone files by the path POSIX programs look
-// under. Not the exact set of names, which grows as ports need more. The zone a generated name
-// follows is checked as it changes in useTimeZones. See services/files.md#posix-names.
+// databases agree with, the generated names, the mount table, and the zone files by the path POSIX
+// programs look under. Not the exact set of names, which grows as ports need more. The zone a
+// generated name follows is checked as it changes in useTimeZones. See
+// services/files.md#posix-names.
 namespace desktop::settings_files_test {
 namespace {
 
@@ -146,6 +149,49 @@ void links(Checks &checks) {
                    contents("/etc/localtime").starts_with("TZif"),
                "/etc/localtime does not lead to a zone file");
 }
+// /etc/mtab lists the namespace's mounts, and toybox finds a file's mount through it.
+void mounts(Checks &checks) {
+  auto table = "\n" + contents("/etc/mtab");
+  auto system = table.find(" /Desktop ");
+  checks.check((system != std::string::npos) &&
+                   (table.substr(system, table.find('\n', system) - system).find(" ro ") !=
+                    std::string::npos),
+               "/etc/mtab does not list the system volume as read-only");
+  checks.check(table.find("\netc /etc posix ro 0 0\n") != std::string::npos,
+               "/etc/mtab does not list /etc");
+
+  int ends[2];
+  if (!checks.check(pipe(ends) == 0, "no pipe")) {
+    return;
+  }
+
+  posix_spawn_file_actions_t actions;
+  posix_spawn_file_actions_init(&actions);
+  posix_spawn_file_actions_adddup2(&actions, ends[1], 1);
+  const char *arguments[] = {"stat", "-c", "%m", "/Desktop/Data/Posix", nullptr};
+  pid_t child = -1;
+  auto error = posix_spawn(&child, "/Desktop/Apps/toybox", &actions, nullptr,
+                           const_cast<char *const *>(arguments), nullptr);
+  posix_spawn_file_actions_destroy(&actions);
+  close(ends[1]);
+
+  std::string output;
+  if (checks.check(!error, "starting toybox failed")) {
+    char buffer[256];
+    ssize_t got;
+    while ((got = read(ends[0], buffer, sizeof(buffer))) > 0) {
+      output.append(buffer, static_cast<size_t>(got));
+    }
+    int status = 0;
+    checks.check((waitpid(child, &status, 0) == child) && WIFEXITED(status) && !WEXITSTATUS(status),
+                 "toybox stat failed");
+  }
+  close(ends[0]);
+
+  if (!checks.check(output == "/Desktop\n", "toybox stat did not find the system volume's mount")) {
+    desktop::base::logError("/etc: toybox stat wrote \"%s\".", output.c_str());
+  }
+}
 } // namespace
 } // namespace desktop::settings_files_test
 
@@ -155,5 +201,6 @@ int useSettingsFiles() {
   mount(checks);
   databases(checks);
   links(checks);
+  mounts(checks);
   return checks.failures;
 }

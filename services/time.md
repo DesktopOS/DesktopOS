@@ -79,8 +79,8 @@ cannot be had, as in a program with no libbase-cpp or before the service can sta
 UTC, and the C library asks again at most once a minute. `time` is in the Loader's
 [baseline](../library/loader.md#declared-use), since the C library opens it on any program's behalf.
 
-Programs that find the system's zone in the file system instead, as ICU and Go do, read
-`/etc/localtime`, a link to the zone's file that PosixFs makes from the same page, or
+Ported programs that look for the system's zone in the file system instead find it at
+`/etc/localtime`, a link to the zone's file that PosixFs makes from the same page, and
 `/etc/timezone`; see [settings files](files.md#settings-files).
 
 Asking is a call that starts the service, so a program the Time service needs in order to start --

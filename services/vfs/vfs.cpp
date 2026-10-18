@@ -71,12 +71,14 @@ constexpr const char *kHomeDirectory = "Home";
 constexpr const char *kTemporaryMount = "tmp";
 constexpr const char *kTemporaryService = "filesystem.tmpfs";
 constexpr const char *kTemporarySource = "tmpfs";
+constexpr const char *kTemporaryFormat = "tmpfs";
 
 // /dev, where devices such as /dev/null are names that open as streams, and /etc, where the time
 // zone and other state are files and links made from services, both served by one program as two
 // sources. Reached on first use for the same reasons as /tmp. /usr is a link to fixed files on the
 // system volume, since nothing in it is made. See services/files.md#posix-names.
 constexpr const char *kPosixService = "filesystem.posix";
+constexpr const char *kPosixFormat = "posix";
 constexpr const char *kDeviceMount = "dev";
 constexpr const char *kDeviceSource = "dev";
 constexpr const char *kSettingsMount = "etc";
@@ -499,9 +501,10 @@ public:
 
     roots.push_back({kVolumesMount, std::string(), 0, 0, false});
 
-    roots.push_back(deviceless(kTemporaryMount, kTemporaryService, kTemporarySource));
-    roots.push_back(deviceless(kDeviceMount, kPosixService, kDeviceSource));
-    roots.push_back(deviceless(kSettingsMount, kPosixService, kSettingsSource));
+    roots.push_back(
+        deviceless(kTemporaryMount, kTemporaryService, kTemporarySource, kTemporaryFormat, false));
+    roots.push_back(deviceless(kDeviceMount, kPosixService, kDeviceSource, kPosixFormat, false));
+    roots.push_back(deviceless(kSettingsMount, kPosixService, kSettingsSource, kPosixFormat, true));
     roots.push_back({kSharedMount, std::string(), 0, 0, false, kSharedTarget});
 
     assignInodes(volumes);
@@ -714,8 +717,10 @@ private:
   // A mount with no volume behind it, such as /tmp: published now and its service reached on first
   // use; see kTemporaryMount. A namespace whose service cannot be started still has the mount
   // point, and opening it fails, as a mount point on a failing volume does. Mounts of one service's
-  // sources share its connection.
-  Mounts::Point deviceless(const char *mount, const char *service, const char *source) {
+  // sources share its connection. The format's name is given rather than asked for, since the mount
+  // table lists it before the service has been reached.
+  Mounts::Point deviceless(const char *mount, const char *service, const char *source,
+                           const char *formatName, bool readOnly) {
     auto shared = std::find_if(formats_.begin(), formats_.end(), [service](const auto &format) {
       return !format->probes && (format->service == service);
     });
@@ -728,8 +733,8 @@ private:
     }
 
     auto index = static_cast<size_t>(shared - formats_.begin());
-    Mounts::Point point{mount, source, index, nextDevice_++, false};
-    point.formatName = source;
+    Mounts::Point point{mount, source, index, nextDevice_++, readOnly};
+    point.formatName = formatName;
     point.label = mount;
     point.identifier = source;
     return point;

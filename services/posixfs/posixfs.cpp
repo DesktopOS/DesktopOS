@@ -33,6 +33,7 @@
 #include <network.rpc.h>
 #include <service_registry.capnp.h>
 #include <service_registry.rpc.h>
+#include <stdio.h>
 #include <string.h>
 #include <string>
 #include <string_view>
@@ -105,6 +106,9 @@ enum class Content {
 
   // /etc/resolv.conf, the DNS servers the network service asks.
   kResolvers,
+
+  // /etc/mtab, the namespace's mounts in the format of Linux's /proc/mounts.
+  kMounts,
 };
 
 // One name this program makes.
@@ -204,6 +208,9 @@ private:
 
   // resolv.conf's text: a line for each DNS server the network service asks, in its order.
   base::Async<std::string> resolvers();
+
+  // mtab's text: a line for each mount the namespace has made, in its order.
+  base::Async<std::string> mounts();
 
   // A connection to a service, made the first time it is needed and again after it fails.
   template <typename Client> struct Connection {
@@ -671,6 +678,7 @@ Volume::Volume(base::Executor &executor)
   settings->names.emplace_back("localtime", ::Kind::SYMLINK, Content::kZoneLink);
   settings->names.emplace_back("timezone", ::Kind::FILE, Content::kZoneName);
   settings->names.emplace_back("resolv.conf", ::Kind::FILE, Content::kResolvers);
+  settings->names.emplace_back("mtab", ::Kind::FILE, Content::kMounts);
   sources_.push_back(std::move(settings));
 
   auto started = now();
@@ -710,6 +718,9 @@ base::Async<std::string> Volume::text(Name &name) {
     break;
   case Content::kResolvers:
     made = co_await resolvers();
+    break;
+  case Content::kMounts:
+    made = co_await mounts();
     break;
   case Content::kNull:
   case Content::kRandom:
@@ -873,6 +884,47 @@ base::Async<std::string> Volume::resolvers() {
     if (written && (server.getPort() == 53)) {
       made += std::string("nameserver ") + text + "\n";
     }
+  }
+
+  co_return made;
+}
+
+// A field of an mtab line, with the characters that would end it written as octal escapes, as Linux
+// writes them and getmntent reads them.
+std::string field(std::string_view text) {
+  std::string escaped;
+  for (auto character : text) {
+    if ((character == ' ') || (character == '\t') || (character == '\n') || (character == '\\')) {
+      char octal[5];
+      snprintf(octal, sizeof(octal), "\\%03o", static_cast<unsigned char>(character));
+      escaped += octal;
+    } else {
+      escaped += character;
+    }
+  }
+  return escaped.empty() ? "none" : escaped;
+}
+
+// The source, the mount point, the format and whether it is read-only, then two zeroes for the
+// dump and fsck fields, which mean nothing here.
+base::Async<std::string> Volume::mounts() {
+  std::string made;
+
+  auto *namespaces = co_await reach(vfs_, "vfs", rpc::Vfs::kInterfaceId);
+  if (!namespaces) {
+    co_return made;
+  }
+
+  auto answer = co_await namespaces->mountsRequest().send();
+  if (!answer.ok()) {
+    base::logWarning("Asking the namespace for its mounts failed with %ld.",
+                     static_cast<long>(answer.status()));
+    co_return made;
+  }
+
+  for (auto mount : answer.results().getMounts()) {
+    made += field(mount.getSource().cStr()) + " " + field(mount.getTarget().cStr()) + " " +
+            field(mount.getFormat().cStr()) + (mount.getReadOnly() ? " ro" : " rw") + " 0 0\n";
   }
 
   co_return made;

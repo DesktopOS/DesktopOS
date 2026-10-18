@@ -298,7 +298,8 @@ at the root give them those paths:
 
 As with `/tmp`, VFS publishes `/dev` and `/etc` at assembly and opens
 `filesystem.posix` from the system volume the first time something reaches either,
-so PosixFs is not in the boot archive. Neither takes new names, and neither is
+so PosixFs is not in the boot archive. `/etc` is mounted read-only; `/dev` is not, so
+its devices can be written. Neither takes new names, and neither is
 watchable: `Directory.watch` answers `kNoCall`, since a generated name changes without
 anything being written. Names are matched ignoring case, as on the volumes.
 
@@ -338,6 +339,7 @@ DesktopFs's own File channel. A made name hides a fixed one of the same name.
 | `localtime` | made link | `/usr/share/zoneinfo/<zone>`, the zone the [Time service](time.md#the-systems-zone) publishes |
 | `timezone` | made file | That zone's name on a line, as Debian writes it |
 | `resolv.conf` | made file | A `nameserver` line for each DNS server the [network service](network.md#name-resolution) asks on port 53 |
+| `mtab` | made file | The namespace's mounts, as `Vfs.mounts` lists them, in the format of Linux's `/proc/mounts`; toybox finds a file's mount through it |
 | `passwd`, `group` | fixed | The one user and group; the C library embeds the same text (`library/base/mlibc/users.cpp`) |
 | `shells` | fixed | zsh, for `getusershell` |
 | `hosts` | fixed | `localhost`, for resolvers other than the network service's, which answers for it itself |
