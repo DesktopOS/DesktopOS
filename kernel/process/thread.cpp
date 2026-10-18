@@ -10,6 +10,7 @@
 #include <arch/context.h>
 #include <base/system/system.h>
 #include <cstdio>
+#include <cstring>
 #include <kernel/trace.h>
 
 namespace desktop::kernel {
@@ -491,7 +492,28 @@ uint_fast8_t Thread::getAbsolutePriority() {
   return priority;
 }
 
-void Thread::fillInfo(ObjectInfo &info) { info.thread.processId = process_->getId(); }
+void Thread::fillInfo(ObjectInfo &info) {
+  info.thread.processId = process_->getId();
+  copyName(info.thread.name);
+}
+
+void Thread::setName(const char *name, size_t length) {
+  if (length >= sizeof(name_)) {
+    length = sizeof(name_) - 1;
+  }
+
+  Spinlock::Region lock(nameLock_);
+  for (size_t i = 0; i < length; ++i) {
+    auto byte = static_cast<unsigned char>(name[i]);
+    name_[i] = ((byte < 0x20) || (byte == 0x7f)) ? '?' : name[i];
+  }
+  name_[length] = '\0';
+}
+
+void Thread::copyName(char *into) {
+  Spinlock::Region lock(nameLock_);
+  memcpy(into, name_, sizeof(name_));
+}
 
 // The fixed top of the kernel stack, where traps from user mode land. Unlike kernelStackPointer_,
 // this does not move.

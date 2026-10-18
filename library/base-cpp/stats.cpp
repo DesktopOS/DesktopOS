@@ -370,6 +370,7 @@ base::Task readThreadsFrom(base::Executor &executor, rpc::Stats::Client &stats, 
           .priority = entry.getPriority(),
           .absolutePriority = entry.getAbsolutePriority(),
           .servicingPager = entry.getServicingPager(),
+          .name = entry.getName().cStr(),
       });
     }
 

@@ -325,6 +325,7 @@ public:
       listed[index].setPriority(entry.priority);
       listed[index].setAbsolutePriority(entry.absolutePriority);
       listed[index].setServicingPager(entry.servicingPager);
+      listed[index].setName(entry.name);
       listed[index].setState(threadStateOf(entry.state));
 
       // Charged only to the running thread. Of a process's threads only the running one is

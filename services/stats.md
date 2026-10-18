@@ -41,6 +41,10 @@ performance states also reports `cpu.N.pstate`, the state it last asked for (0
 fastest), and `cpu.N.pstateK.time`, the microseconds it was busy at each; see
 [kernel/performance.md](../kernel/performance.md#seeing-what-happened).
 
+A thread is listed with the name `threadSetName` gave it, which is what
+`pthread_setname_np` sets, or none; `ps -t <pid>` shows it. Names are labels
+for people: they are not unique, and nothing looks a thread up by one.
+
 Listings are cursor-based, not atomic snapshots. A process alive throughout a walk
 appears once, in ascending identity order. Process and thread identities share a
 counter and therefore have gaps. `threadList` acquires a process reference before

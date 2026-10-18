@@ -20,7 +20,8 @@
 // the shell's line editor arms and disarms an alarm around every line it reads.
 //
 // The five from PrepareStack implement thread creation, which is also optional. GetCurrentStackInfo
-// gives pthread_getattr_np the first thread's stack; mlibc's fallback reads /proc/self/maps. The
+// gives pthread_getattr_np the first thread's stack; mlibc's fallback reads /proc/self/maps.
+// ThreadSetname and ThreadGetname keep pthread names in the kernel. The
 // socket tags at the end go to the descriptor table's socket entries, which serve network sockets
 // and local (AF_UNIX) ones; mlibc builds send(), sendto(), recv() and recvfrom() on MsgSend and
 // MsgRecv. InetConfigured answers getaddrinfo()'s AI_ADDRCONFIG from the network service. The three
@@ -71,6 +72,8 @@ struct DesktopSysdepTags : LibcPanic,
                            ThreadExit,
                            FutexTid,
                            GetCurrentStackInfo,
+                           ThreadSetname,
+                           ThreadGetname,
                            GetTid,
                            GetPid,
                            GetPpid,

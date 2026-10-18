@@ -21,6 +21,7 @@
 #include <mlibc/tcb.hpp>
 #include <mlibc/thread.hpp>
 #include <mlibc/threads.hpp>
+#include <string.h>
 
 // mlibc thread sysdeps. PrepareStack reserves a stack and writes trampoline arguments;
 // Clone enters thread_entry.S; enter_thread installs the TCB, waits for its identity and
@@ -207,6 +208,69 @@ int Sysdeps<GetCurrentStackInfo>::operator()(void **stack_base, size_t *stack_si
 
   *stack_base = reinterpret_cast<void *>(stack.base);
   *stack_size = stack.size;
+  return 0;
+}
+
+// Thread names, which the kernel keeps so that ps, the Stats service and crash reports show them.
+// See threadSetName. Another thread is reached through a handle processThread gives for its ID.
+namespace {
+
+int threadNamed(void *tcb, desktop::ThreadRights rights, desktop::ThreadHandle *thread) {
+  if (tcb == mlibc::get_current_tcb()) {
+    *thread = desktop::kCurrentThread;
+    return 0;
+  }
+
+  auto id = __atomic_load_n(&static_cast<Tcb *>(tcb)->tid, __ATOMIC_RELAXED);
+  auto result = desktop::base::processThread(desktop::kCurrentProcess, static_cast<uint64_t>(id),
+                                             rights, thread);
+  if (result == desktop::SystemCallError::kNotFound) {
+    return ESRCH;
+  }
+  return failed(result) ? errorOf(result) : 0;
+}
+
+void releaseNamed(desktop::ThreadHandle thread) {
+  if (thread != desktop::kCurrentThread) {
+    desktop::base::handleClose(thread);
+  }
+}
+} // namespace
+
+int Sysdeps<ThreadSetname>::operator()(void *tcb, const char *name) {
+  // ERANGE for a name that does not fit, as other C libraries report a name over their own limit.
+  auto length = strlen(name);
+  if (length >= desktop::kThreadNameSize) {
+    return ERANGE;
+  }
+
+  desktop::ThreadHandle thread;
+  if (auto error = threadNamed(tcb, desktop::ThreadRights::kSetName, &thread)) {
+    return error;
+  }
+  auto result = desktop::base::threadSetName(thread, name, length);
+  releaseNamed(thread);
+  return failed(result) ? errorOf(result) : 0;
+}
+
+int Sysdeps<ThreadGetname>::operator()(void *tcb, char *name, size_t size) {
+  desktop::ThreadHandle thread;
+  if (auto error = threadNamed(tcb, desktop::ThreadRights::kObserve, &thread)) {
+    return error;
+  }
+  desktop::ObjectInfo described{};
+  auto result = desktop::base::objectInfo(thread, &described);
+  releaseNamed(thread);
+  if (failed(result)) {
+    return errorOf(result);
+  }
+
+  auto length = strnlen(described.thread.name, sizeof(described.thread.name));
+  if (length >= size) {
+    return ERANGE;
+  }
+  memcpy(name, described.thread.name, length);
+  name[length] = '\0';
   return 0;
 }
 

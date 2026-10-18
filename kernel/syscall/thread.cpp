@@ -73,6 +73,34 @@ SystemCallError threadSetPriority(ThreadHandle value, ThreadPriority priority) {
   return SystemCallError::kSuccess;
 }
 
+SystemCallError threadSetName(ThreadHandle value, const char *name, size_t nameLength) {
+  if (nameLength >= desktop::kThreadNameSize) {
+    return SystemCallError::kInvalid;
+  }
+
+  // Copied before resolving the handle, as vmarLabel does: reading user memory can fault, and
+  // nothing is changed if it does.
+  auto &caller = *currentProcess();
+  auto &space = caller.addressSpace();
+  char local[desktop::kThreadNameSize];
+  if (nameLength &&
+      (!isReadable(space, name, nameLength) || !space.copyOut(local, name, nameLength))) {
+    return SystemCallError::kFault;
+  }
+
+  ThreadRights rights;
+  auto thread = resolve(caller, value, rights);
+  if (!thread) {
+    return SystemCallError::kBadFile;
+  }
+  if (!hasRights(rights, ThreadRights::kSetName)) {
+    return SystemCallError::kAccessDenied;
+  }
+
+  thread->setName(local, nameLength);
+  return SystemCallError::kSuccess;
+}
+
 void threadExit() {
   // Ends this thread only. If it is the process's last thread, the reaper still tears the process
   // down, with exit code zero.

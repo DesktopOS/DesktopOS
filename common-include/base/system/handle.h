@@ -559,7 +559,7 @@ using ThreadHandle = TypedHandle<ThreadTag>;
 
 // Naming a thread and starting it are separate, so a caller can prepare a thread and hand out a
 // handle that cannot start it. kSetPriority moves the thread within its process's level and below,
-// never above it; see threadSetPriority.
+// never above it; see threadSetPriority. kSetName sets the name it is listed by (threadSetName).
 //
 // kSuspend stops the thread (threadSuspend), kReadState reads a stopped thread's registers and
 // kWriteState replaces them. A handle from processThread or exceptionThread carries the write right
@@ -575,9 +575,10 @@ enum class ThreadRights : uint64_t {
   kSuspend = 1ull << 5,
   kReadState = 1ull << 6,
   kWriteState = 1ull << 7,
+  kSetName = 1ull << 8,
 
   kAll = kDuplicate | kTransfer | kObserve | kStart | kSetPriority | kSuspend | kReadState |
-      kWriteState
+      kWriteState | kSetName
 };
 
 template <> inline constexpr bool kIsRights<ThreadRights> = true;

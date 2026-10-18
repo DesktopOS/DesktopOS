@@ -4,18 +4,26 @@
  *   SPDX-License-Identifier: MIT
  **********************************************************/
 #include <base/log.h>
+#include <base/system/object.h>
+#include <base/system/process.h>
+#include <base/system/thread.h>
 #include <cerrno>
+#include <condition_variable>
 #include <cstdint>
+#include <cstring>
 #include <fcntl.h>
+#include <mutex>
 #include <pthread.h>
+#include <string>
 #include <sys/resource.h>
 #include <unistd.h>
 
 // C library calls that language runtimes and browsers depend on and nothing else in the suite
-// reaches: what each thread's stack bounds are, resource limits, and fdatasync.
+// reaches: what each thread's stack bounds are, resource limits, fdatasync, and thread names.
 namespace desktop {
 int useStackBounds();
 int useResourceLimits();
+int useThreadNames();
 
 namespace {
 
@@ -235,6 +243,101 @@ int useResourceLimits() {
   errno = 0;
   checks.check(fdatasync(-1) < 0 && errno == EBADF, "fdatasync of a bad descriptor was not EBADF");
 
+  return checks.failures;
+}
+
+namespace {
+
+// A thread that waits to be named, then reads its own name.
+struct Named {
+  std::mutex lock;
+  std::condition_variable changed;
+  bool named = false;
+  bool read = false;
+  int error = -1;
+  char name[desktop::kThreadNameSize] = {};
+};
+
+void *readOwnName(void *argument) {
+  auto *named = static_cast<Named *>(argument);
+  std::unique_lock held(named->lock);
+  named->changed.wait(held, [named] { return named->named; });
+  named->error = pthread_getname_np(pthread_self(), named->name, sizeof(named->name));
+  named->read = true;
+  named->changed.notify_all();
+  return nullptr;
+}
+
+// The name threadList reports for one of this process's threads.
+std::string listedName(uint64_t thread) {
+  ObjectInfo self{};
+  if (base::objectInfo(kCurrentProcess, &self) != SystemCallError::kSuccess) {
+    return "(no process)";
+  }
+  ThreadListEntry entry{};
+  size_t count = 1;
+  if ((base::threadList(self.id, thread, &entry, &count) != SystemCallError::kSuccess) ||
+      (count != 1) || (entry.id != thread)) {
+    return "(not listed)";
+  }
+  return entry.name;
+}
+} // namespace
+
+int useThreadNames() {
+  Checks checks{"Thread names"};
+
+  char name[kThreadNameSize];
+  checks.check(!pthread_getname_np(pthread_self(), name, sizeof(name)) && !name[0],
+               "an unnamed thread's name is not empty");
+  checks.check(!pthread_setname_np(pthread_self(), "suite main"), "naming this thread failed");
+  checks.check(!pthread_getname_np(pthread_self(), name, sizeof(name)) &&
+                   !strcmp(name, "suite main"),
+               "this thread's name did not read back");
+  ObjectInfo self{};
+  base::objectInfo(kCurrentThread, &self);
+  checks.check(listedName(self.id) == "suite main",
+               "threadList does not report this thread's name");
+  checks.check(pthread_getname_np(pthread_self(), name, 5) == ERANGE,
+               "reading a name into too small a buffer was not ERANGE");
+
+  // A name that does not fit is refused rather than cut short, and leaves the old one.
+  char tooLong[kThreadNameSize + 1];
+  memset(tooLong, 'x', kThreadNameSize);
+  tooLong[kThreadNameSize] = '\0';
+  checks.check(pthread_setname_np(pthread_self(), tooLong) == ERANGE,
+               "a name of kThreadNameSize bytes was not ERANGE");
+  tooLong[kThreadNameSize - 1] = '\0';
+  checks.check(!pthread_setname_np(pthread_self(), tooLong), "the longest name was refused");
+
+  // A control character cannot reach a log line.
+  checks.check(!pthread_setname_np(pthread_self(), "line\nbreak") &&
+                   !pthread_getname_np(pthread_self(), name, sizeof(name)) &&
+                   !strcmp(name, "line?break"),
+               "a control character was kept in a name");
+
+  // Another thread, named from this one, sees its own name.
+  Named named;
+  pthread_t thread;
+  if (checks.check(!pthread_create(&thread, nullptr, readOwnName, &named),
+                   "pthread_create failed")) {
+    checks.check(!pthread_setname_np(thread, "named worker"), "naming another thread failed");
+    char other[kThreadNameSize];
+    checks.check(!pthread_getname_np(thread, other, sizeof(other)) &&
+                     !strcmp(other, "named worker"),
+                 "another thread's name did not read back");
+    {
+      std::unique_lock held(named.lock);
+      named.named = true;
+      named.changed.notify_all();
+      named.changed.wait(held, [&named] { return named.read; });
+    }
+    pthread_join(thread, nullptr);
+    checks.check(!named.error && !strcmp(named.name, "named worker"),
+                 "a thread did not see the name another gave it");
+  }
+
+  checks.check(!pthread_setname_np(pthread_self(), ""), "removing this thread's name failed");
   return checks.failures;
 }
 } // namespace desktop

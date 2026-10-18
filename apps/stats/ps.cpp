@@ -58,12 +58,13 @@ int listThreads(const char *text) {
     return 1;
   }
 
-  printf("%8s %-9s %5s %5s %10s  %s\n", "TID", "STATE", "PRI", "ABS", "TIME", "PAGER");
+  printf("%8s %-9s %5s %5s %10s  %-5s  %s\n", "TID", "STATE", "PRI", "ABS", "TIME", "PAGER",
+         "NAME");
   for (const auto &thread : threads) {
-    printf("%8llu %-9s %5d %5u %10s  %s\n", static_cast<unsigned long long>(thread.id),
+    printf("%8llu %-9s %5d %5u %10s  %-5s  %s\n", static_cast<unsigned long long>(thread.id),
            threadStateName(thread.state), thread.priority, thread.absolutePriority,
            desktop::stats::text::formatDuration(thread.processorMicroseconds).c_str(),
-           thread.servicingPager ? "yes" : "no");
+           thread.servicingPager ? "yes" : "no", thread.name.c_str());
   }
 
   return 0;

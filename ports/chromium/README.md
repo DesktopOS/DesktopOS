@@ -120,18 +120,20 @@ child would do nothing, without an error.
 
 ### 2. C library gaps
 
-Comparing the port's sysdeps against mlibc's full list
-([sysdep-tags.hpp](../../external/mlibc/options/internal/include/mlibc/sysdep-tags.hpp)) leaves
-these that Chromium, V8 or their storage libraries call:
+The calls a native port reaches beyond what the rest of the system uses are implemented: stack
+bounds through `pthread_getattr_np`, `fdatasync`, `getrlimit` and `setrlimit`, and thread names
+(see [the C library](../../library/README.md#the-c-library)). Three differ from Linux in ways the
+port has to allow for:
 
-| Missing | Effect | Who needs it |
-|---|---|---|
-| `GetCurrentStackInfo` | `pthread_getattr_np` on the main thread returns `ENOSYS`; mlibc's fallback reads `/proc/self/maps`, which does not exist | V8's stack limit and Oilpan's conservative stack scan need the main thread's stack bounds |
-| `Fdatasync` | `fdatasync` returns `ENOSYS` | SQLite and LevelDB |
-| `GetRlimit`, `SetRlimit` | `getrlimit` and `setrlimit` fail | Chromium checks the descriptor limit; V8 checks the address-space and data limits |
-| `ThreadSetname`, `ThreadGetname` | `pthread_setname_np` fails | Chromium names its threads, about 30 per process; debugging and tracing need the names |
+- The first thread's stack is fixed at 1 MiB unless the executable asks for more with
+  `-z stack-size`, where Linux grows it to `RLIMIT_STACK`, usually 8 MiB. The browser and
+  renderer executables should ask for what their main threads need.
+- Only `RLIMIT_NOFILE` is enforced, with a ceiling of 4096. Lowering any other limit fails with
+  `EINVAL`, so Linux sandbox code that lowers `RLIMIT_AS` or `RLIMIT_DATA` fails rather than
+  running unconfined.
+- A thread name is up to 63 bytes, where Linux keeps 15; a longer one fails with `ERANGE`.
 
-Also missing, and needed only if Linux paths are reused: fork and exec, eventfd, timerfd,
+Missing, and needed only if Linux paths are reused: fork and exec, eventfd, timerfd,
 signalfd, inotify (the native equivalent is
 [directory watching](../../services/files.md)), POSIX timers, CPU affinity, `sched_getcpu`,
 hard links, `msync` and pseudo-terminals.

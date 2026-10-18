@@ -8,6 +8,7 @@
  **********************************************************/
 #pragma once
 #include <base/system/handle.h>
+#include <base/system/process.h>
 #include <base/system/systemcall.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -24,6 +25,9 @@ namespace desktop {
 struct ThreadInfo {
   // The ID of the process the thread belongs to, which never changes.
   uint64_t processId;
+
+  // What threadSetName last set, terminated; empty if nothing has.
+  char name[kThreadNameSize];
 };
 
 // How soon a thread wants a processor once it is ready, and how fast it runs there. See
@@ -154,6 +158,15 @@ SystemCall SystemCallError threadSetLatency(ThreadLatency latency);
 // ThreadRights::kSetPriority, which kCurrentThread always has. A value that names no ThreadPriority
 // returns kInvalid.
 SystemCall SystemCallError threadSetPriority(ThreadHandle thread, ThreadPriority priority);
+
+// Names a thread, for whoever lists or inspects it: threadList, objectInfo, and the reports built
+// from them, such as the Loader's for a crash. `name` is `nameLength` bytes, not terminated, and
+// replaces any earlier name; an empty one removes it. A control character in it is kept as '?'.
+//
+// kInvalid if `nameLength` is kThreadNameSize or more. Requires ThreadRights::kSetName, which
+// kCurrentThread always has; pthread_setname_np is this. Names are not unique and carry no
+// authority.
+SystemCall SystemCallError threadSetName(ThreadHandle thread, const char *name, size_t nameLength);
 
 // Ends the calling thread; does not return. A thread has no exit code: if it was the process's last
 // thread, the process ends with code zero, so a program that wants its code reported ends with

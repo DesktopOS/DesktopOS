@@ -396,6 +396,13 @@ public:
   // System calls this thread has made, including ones that failed or have not returned.
   uint64_t getSystemCalls() const { return systemCalls_.load(std::memory_order_relaxed); }
 
+  // What threadSetName set: `length` bytes, already validated and copied into kernel memory. A
+  // control character is stored as '?', so a name printed in a log line cannot break it.
+  void setName(const char *name, size_t length);
+
+  // The name, terminated, into a buffer of kThreadNameSize bytes; empty if none was set.
+  void copyName(char *into);
+
   // Creates a kernel thread in the caller's process, starting at `address` with `context` as its
   // argument.
   static ThreadRef create(ThreadFunction address, void *context = nullptr);
@@ -691,6 +698,11 @@ private:
   // one. -1 if it has never competed.
   int fairLevel_ = -1;
   bool competing_ = false;
+
+  // Under nameLock_, a leaf lock, so threadList and objectInfo can copy it from any other thread.
+  // Always terminated.
+  Spinlock nameLock_;
+  char name_[desktop::kThreadNameSize] = {};
 
 #ifdef DBG
   // One-shot injection at wait commit, owned by this thread. False delays its scheduler IPI.

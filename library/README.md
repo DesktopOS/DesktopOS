@@ -74,6 +74,15 @@ rewritten where this system has no POSIX equivalent underneath
 - **Time.** The clocks, the calendar and local time are
   [time.cpp](base/mlibc/time.cpp), with time zones read from the installed
   database by [zone.cpp](base/mlibc/zone.cpp) (see [time zones](../services/time.md)).
+- **Threads.** `pthread_getattr_np` reports a thread's stack: for a created
+  thread, the usable stack above its guard page, with the guard size apart; for
+  the first thread, the stack the Loader built
+  ([the initial stack](loader.md#the-initial-stack)). `pthread_setname_np` names a
+  thread in the kernel (`threadSetName` in
+  [thread.h](../common-include/base/system/thread.h)), so `ps`, the Stats service
+  and the Loader's crash reports show the name. A name is up to 63 bytes; a
+  longer one fails with `ERANGE` and leaves the old one, and control characters
+  are kept as `?`. See [thread.cpp](base/mlibc/thread.cpp).
 - **Resource limits.** `getrlimit` answers every resource, and only
   `RLIMIT_NOFILE` is enforced: the descriptor table hands out numbers below its
   soft limit, which starts at the table's ceiling of 4096 and is also

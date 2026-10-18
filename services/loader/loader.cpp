@@ -2712,6 +2712,13 @@ private:
 
     for (size_t i = 0; i < count; ++i) {
       auto id = threads[i].id;
+
+      // The thread's name, quoted, if it was given one.
+      std::string named;
+      if (threads[i].name[0]) {
+        named = std::string(" \"") + threads[i].name + "\"";
+      }
+
       desktop::ThreadHandle thread;
       desktop::ThreadGeneralState state;
       if (desktop::base::processThread(process, id, desktop::ThreadRights::kReadState, &thread) !=
@@ -2724,8 +2731,8 @@ private:
                                                  sizeof(state));
       desktop::base::handleClose(thread);
       if (read != SystemCallError::kSuccess) {
-        desktop::base::logWarning("  thread %llu: still running",
-                                  static_cast<unsigned long long>(id));
+        desktop::base::logWarning("  thread %llu%s: still running",
+                                  static_cast<unsigned long long>(id), named.c_str());
         continue;
       }
 
@@ -2736,10 +2743,11 @@ private:
       uint64_t pc = state.pc;
       uint64_t sp = state.sp;
 #endif
-      desktop::base::logWarning(
-          "  thread %llu%s: pc %#llx%s, sp %#llx%s", static_cast<unsigned long long>(id),
-          (id == report.threadId) ? " (raised it)" : "", static_cast<unsigned long long>(pc),
-          where(pc).c_str(), static_cast<unsigned long long>(sp), where(sp).c_str());
+      desktop::base::logWarning("  thread %llu%s%s: pc %#llx%s, sp %#llx%s",
+                                static_cast<unsigned long long>(id), named.c_str(),
+                                (id == report.threadId) ? " (raised it)" : "",
+                                static_cast<unsigned long long>(pc), where(pc).c_str(),
+                                static_cast<unsigned long long>(sp), where(sp).c_str());
     }
   }
 

@@ -203,7 +203,7 @@ receives the exception channel's message with a second handle, the process with
 `kObserve`, `kInspect` and `kTerminate`, and the exception without `kResume`;
 deciding or dropping it ends the process, and the Loader ends a process its
 handler leaves for 30 seconds. With no handler, the Loader logs where each
-thread was, by region label, and ends the process. See
+thread was, by region label and with its name if it was given one, and ends the process. See
 [loader.capnp](../services/loader/loader.capnp).
 
 `Loader.launch` gives its caller a process handle that can wait for the process,

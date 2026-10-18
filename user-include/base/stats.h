@@ -34,6 +34,9 @@ struct Thread {
 
   // Whether it is handling a pager request, which a thread must never wait on.
   bool servicingPager = false;
+
+  // What pthread_setname_np set, or empty.
+  std::string name;
 };
 
 struct Memory {

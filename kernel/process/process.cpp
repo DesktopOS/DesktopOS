@@ -220,6 +220,7 @@ void Process::describe(Thread &thread, desktop::ThreadListEntry &into) {
   into.absolutePriority = thread.getAbsolutePriority();
   into.servicingPager = thread.servicingPager();
   into.systemCalls = thread.getSystemCalls();
+  thread.copyName(into.name);
 
   switch (thread.getState()) {
   case Thread::kCreating:

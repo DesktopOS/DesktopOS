@@ -276,6 +276,9 @@ struct ThreadInfo {
 
   # Whether it is servicing a pager request, the one thing a thread must never wait on.
   servicingPager @5 :Bool;
+
+  # What the thread was named with threadSetName (pthread_setname_np), or empty.
+  name @6 :Text;
 }
 
 # The scheduler's ten states collapsed to the distinctions callers need; three of them are variants

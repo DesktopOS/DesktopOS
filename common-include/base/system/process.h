@@ -93,6 +93,10 @@ enum class ProcessListState : uint32_t { kRunning, kExiting, kExited };
 // truncated.
 inline constexpr size_t kMaxProcessNameLength = 64;
 
+// The bytes a thread's name and its terminating zero take at most: a name is up to 63 bytes. See
+// threadSetName in thread.h.
+inline constexpr size_t kThreadNameSize = 64;
+
 // Maximum entries per processList call. Entries are staged on the kernel stack while holding the
 // live list, just as processCreate limits the handles it takes. Callers wanting more continue where
 // they stopped.
@@ -133,6 +137,9 @@ struct ThreadListEntry {
 
   // System calls it has made, counted at dispatch, including ones that failed.
   uint64_t systemCalls;
+
+  // What threadSetName last set, terminated; empty if nothing has.
+  char name[kThreadNameSize];
 };
 
 // What objectInfo reports about a process beyond what every object has. The process's own ID is
