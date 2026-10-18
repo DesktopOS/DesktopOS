@@ -38,7 +38,7 @@ public:
     // Build the view again: the rows, the field or the surface's size changed.
     std::function<void()> invalidate;
 
-    // Close the surface: an action was chosen, or Escape was pressed at the top.
+    // Close the surface: an action was chosen, or Escape was pressed.
     std::function<void()> close;
 
     // Run a command from the Run row, its words as Launcher::splitCommand split them.

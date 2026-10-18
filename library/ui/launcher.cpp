@@ -148,7 +148,7 @@ void Panel::apply(const Outcome &outcome, bool chose) {
   }
 }
 
-// Right and Backspace are the field's unless nothing is typed.
+// Left, Right and Backspace are the field's unless nothing is typed.
 bool Panel::key(const window::Event &event) {
   if (event.kind != window::Input::kKey ||
       event.keyAction == static_cast<uint8_t>(::KeyAction::RELEASE)) {
@@ -165,6 +165,9 @@ bool Panel::key(const window::Event &event) {
   case ::Key::ENTER:
   case ::Key::KP_ENTER:
     key = Key::kEnter;
+    break;
+  case ::Key::LEFT:
+    key = Key::kLeft;
     break;
   case ::Key::RIGHT:
     key = Key::kRight;

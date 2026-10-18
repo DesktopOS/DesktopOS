@@ -105,10 +105,16 @@ int run() {
   outcome = launcher.key(Key::kRight, 0);
   check(outcome.changed && launcher.path() == std::vector<std::string>{"Power"},
         "Right opens a menu with nothing typed");
+  outcome = launcher.key(Key::kLeft, 0);
+  check(outcome.changed && launcher.path().empty() && launcher.selected() == 1,
+        "Left with nothing typed goes up too");
+  launcher.key(Key::kRight, 0);
+  launcher.type("sl", 0);
+  outcome = launcher.key(Key::kLeft, 0);
+  check(!outcome.changed && launcher.path() == std::vector<std::string>{"Power"},
+        "Left with something typed is the field's");
   outcome = launcher.key(Key::kEscape, 0);
-  check(launcher.path().empty() && !outcome.close, "Escape goes up");
-  outcome = launcher.key(Key::kEscape, 0);
-  check(outcome.close, "and at the top, closes");
+  check(outcome.close, "Escape closes from inside a menu with something typed");
 
   // Searching from inside a menu searches everything.
   {

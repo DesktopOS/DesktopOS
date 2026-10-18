@@ -22,8 +22,8 @@ arrow keys move the selection.
 | Up, Down | Move the selection, wrapping; focus stays in the field |
 | Enter | Choose the selected row; on a menu, open it |
 | Right with an empty field | Open the selected menu |
-| Backspace with an empty field | Go up a level |
-| Escape | Clear the field; if it is empty, go up a level; at the top, close |
+| Left or Backspace with an empty field | Go up a level |
+| Escape | Close, from any level and whatever is typed |
 
 Choosing an action closes the launcher, as does a click anywhere else, which takes its focus. At
 most ten rows are shown, scrolled to keep the selected one in view; the wheel scrolls them. Rows
@@ -88,7 +88,7 @@ whatever menus and actions it has, with the typing, keys, matching, history and 
 It is asked for by the window's caption icon and by Super+M, which the compositor sends the window
 as `menu` requests, and the compositor places it with its top left corner just below the caption
 icon ([Window menus](../../services/windows.md#window-menus)). A second request closes it, as do
-choosing an action, Escape at the top and a click anywhere else.
+choosing an action, Escape and a click anywhere else.
 
 `ApplicationMenu` is one, for any window: one the program draws itself, as the Terminal does, or
 one a `WindowHost` draws. The program builds the tree (`setRoot`) and passes its window's events
