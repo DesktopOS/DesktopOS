@@ -277,6 +277,59 @@ def overlay_pthread(source: str) -> str:
     )
 
 
+def overlay_threads(source: str) -> str:
+    """Release control blocks, which upstream never does, and report a failed creation.
+
+    pthread_join and pthread_detach hand the block to __desktop_releaseThread, which frees it once
+    the thread has also stopped; see library/base/mlibc/thread.cpp. thread_create frees the block
+    when the stack or the thread cannot be made, and returns Clone's error rather than ignoring it.
+    """
+    source = replace_counted(
+        source,
+        'extern "C" Tcb *__rtld_allocateTcb();\n',
+        'extern "C" Tcb *__rtld_allocateTcb();\n'
+        'extern "C" void __desktop_releaseTcb(void *tcb);\n'
+        'extern "C" int __desktop_releaseThread(Tcb *tcb);\n',
+        1,
+    )
+    source = replace_counted(
+        source,
+        "\tif (ret)\n\t\treturn ret;\n",
+        "\tif (ret) {\n\t\t__desktop_releaseTcb(new_tcb);\n\t\treturn ret;\n\t}\n",
+        1,
+    )
+    source = replace_counted(
+        source,
+        "\tsysdep_or_panic<Clone>(new_tcb, &tid, stack);\n",
+        "\tif (int e = sysdep_or_panic<Clone>(new_tcb, &tid, stack)) {\n"
+        "\t\t__desktop_releaseTcb(new_tcb);\n"
+        "\t\treturn e;\n"
+        "\t}\n",
+        1,
+    )
+    source = replace_counted(
+        source,
+        "\t// FIXME: destroy tcb here, currently we leak it\n\n\treturn 0;\n",
+        "\t// The block is freed once the thread has also stopped, which may be at once.\n"
+        "\t__desktop_releaseThread(tcb);\n"
+        "\treturn 0;\n",
+        1,
+    )
+    source = replace_function(
+        source,
+        "int thread_detach(struct __mlibc_thread_data *thread)",
+        """int thread_detach(struct __mlibc_thread_data *thread) {
+\treturn __desktop_releaseThread(reinterpret_cast<Tcb *>(thread));
+}""",
+    )
+    return replace_counted(
+        source,
+        "\t// TODO: clean up thread resources when we are detached.\n",
+        "\t// The ThreadExit sysdep queues this thread's control block and stack for release.\n",
+        1,
+    )
+
+
 def overlay_rtld_main(source: str) -> str:
     declaration = "static constinit Tcb earlyTcb{};"
     replacement = """alignas(64) static constinit unsigned char earlyTcbStorage[8192 + sizeof(Tcb)]{};
@@ -510,6 +563,7 @@ def main() -> None:
             "grp",
             "spawn",
             "pthread",
+            "threads",
             "rtld-main",
             "mimalloc-prim",
             "mimalloc-alloc",
@@ -541,6 +595,8 @@ def main() -> None:
         source = overlay_spawn(source)
     elif args.kind == "pthread":
         source = overlay_pthread(source)
+    elif args.kind == "threads":
+        source = overlay_threads(source)
     elif args.kind == "rtld-main":
         source = overlay_rtld_main(source)
     elif args.kind == "mimalloc-prim":

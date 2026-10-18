@@ -57,6 +57,39 @@ struct Allocation {
   uintptr_t address;
   size_t size;
 };
+
+using Keys = frg::array<Tcb::LocalKey, PTHREAD_KEYS_MAX>;
+
+// Ends each control block's allocation, after the local keys: what freeing it needs, and the space
+// the thread library keeps its release record in (library/base/mlibc/thread.cpp).
+struct Tail {
+  Allocation allocation;
+  alignas(16) unsigned char record[desktop::base::kTcbRecordSize];
+};
+
+Tail *tailOf(Tcb *tcb) {
+  return reinterpret_cast<Tail *>(
+      alignUp(reinterpret_cast<uintptr_t>(tcb->localKeys + 1), alignof(Tail)));
+}
+
+// Releases a thread's vector and the blocks dlopen allocated it. The startup blocks are in the
+// control block's own allocation.
+void releaseStorage(Tcb *tcb) {
+  if (!tcb->dtvPointers) {
+    return;
+  }
+  for (size_t index = Initial->tlsSlots; index < tcb->dtvSize; ++index) {
+    if (auto block = tcb->dtvPointers[index]) {
+      Allocation allocation;
+      memcpy(&allocation, static_cast<char *>(block) - sizeof(Allocation), sizeof(allocation));
+      desktop::base::release(allocation.address, allocation.size);
+    }
+  }
+  desktop::base::release(reinterpret_cast<uintptr_t>(tcb->dtvPointers),
+                         tcb->dtvSize * sizeof(void *));
+  tcb->dtvPointers = nullptr;
+  tcb->dtvSize = 0;
+}
 } // namespace
 
 extern "C" {
@@ -82,9 +115,9 @@ void *__desktop_allocateTcb() {
   }
   auto slots = Initial ? Initial->tlsSlots : 1;
   auto alignment = Initial && Initial->tlsAlign > alignof(Tcb) ? Initial->tlsAlign : alignof(Tcb);
-  using Keys = frg::array<Tcb::LocalKey, PTHREAD_KEYS_MAX>;
 
-  auto extent = initial + alignment + sizeof(Tcb) + sizeof(Keys) + alignof(Keys);
+  auto extent = initial + alignment + sizeof(Tcb) + sizeof(Keys) + alignof(Keys) + sizeof(Tail) +
+                alignof(Tail);
   auto allocation = allocate(extent);
   if (!allocation) {
     return nullptr;
@@ -108,6 +141,7 @@ void *__desktop_allocateTcb() {
                    ? pointer + initial
                    : reinterpret_cast<uintptr_t>(tcb) + sizeof(Tcb);
   tcb->localKeys = reinterpret_cast<Keys *>(alignUp(after, alignof(Keys)));
+  tailOf(tcb)->allocation = {allocation, extent};
   tcb->dtvSize = slots;
   tcb->dtvPointers = reinterpret_cast<void **>(vector);
 
@@ -183,20 +217,22 @@ void *__desktop_tlsAddress(uint64_t index, uint64_t offset) {
 
 void __desktop_releaseTls() {
   // Statically linked bootstrap programs use mlibc's own TLS allocation.
+  if (Initial) {
+    releaseStorage(mlibc::get_current_tcb());
+  }
+}
+
+void *__desktop_tcbRecord(void *tcb) {
+  return Initial ? tailOf(static_cast<Tcb *>(tcb))->record : nullptr;
+}
+
+void __desktop_releaseTcb(void *block) {
   if (!Initial) {
     return;
   }
-  auto tcb = mlibc::get_current_tcb();
-  for (size_t index = Initial->tlsSlots; index < tcb->dtvSize; ++index) {
-    if (auto block = tcb->dtvPointers[index]) {
-      Allocation allocation;
-      memcpy(&allocation, static_cast<char *>(block) - sizeof(Allocation), sizeof(allocation));
-      desktop::base::release(allocation.address, allocation.size);
-    }
-  }
-  desktop::base::release(reinterpret_cast<uintptr_t>(tcb->dtvPointers),
-                         tcb->dtvSize * sizeof(void *));
-  tcb->dtvPointers = nullptr;
-  tcb->dtvSize = 0;
+  auto tcb = static_cast<Tcb *>(block);
+  releaseStorage(tcb);
+  auto allocation = tailOf(tcb)->allocation;
+  desktop::base::release(allocation.address, allocation.size);
 }
 }

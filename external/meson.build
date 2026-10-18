@@ -1093,6 +1093,13 @@ mlibc_pthread_overlay = custom_target(
   command: [mlibc_overlay_tool, 'pthread', '@INPUT@', '@OUTPUT@'],
 )
 
+mlibc_threads_overlay = custom_target(
+  'mlibc-threads-overlay',
+  input: mlibc / 'options' / 'internal' / 'generic' / 'threads.cpp',
+  output: 'mlibc-threads.cpp',
+  command: [mlibc_overlay_tool, 'threads', '@INPUT@', '@OUTPUT@'],
+)
+
 mlibc_spawn_overlay = custom_target(
   'mlibc-spawn-overlay',
   input: mlibc / 'options' / 'posix' / 'generic' / 'spawn.cpp',
@@ -1232,6 +1239,8 @@ foreach group : ['libc', 'rtld', 'math', 'regex']
       sources += mlibc_spawn_overlay
     elif path == 'options/posix/generic/pthread.cpp'
       sources += mlibc_pthread_overlay
+    elif path == 'options/internal/generic/threads.cpp'
+      sources += mlibc_threads_overlay
     elif path == 'options/rtld/generic/main.cpp'
       sources += mlibc_rtld_main_overlay
     elif path == 'options/internal/generic/locale-defaults.cpp'

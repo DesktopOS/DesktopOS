@@ -19,11 +19,12 @@
 #include <unistd.h>
 
 // C library calls that language runtimes and browsers depend on and nothing else in the suite
-// reaches: what each thread's stack bounds are, that ended threads' stacks are released, resource
-// limits, fdatasync, and thread names.
+// reaches: what each thread's stack bounds are, that ended threads' stacks and control blocks are
+// released, resource limits, fdatasync, and thread names.
 namespace desktop {
 int useStackBounds();
 int useStackRelease();
+int useThreadRelease();
 int useResourceLimits();
 int useThreadNames();
 
@@ -330,7 +331,7 @@ int useStackRelease() {
   }
 
   // Each stack kept would hold about 248 pages. Allow a few, for threads that had not yet stopped
-  // when the queue was last drained, and for each thread's control block, which is never freed.
+  // when the queue was last drained.
   auto grown = privatePages() - before;
   if (okay && !checks.check(grown < 4 * (kTouchedStack / kPageSize),
                             "ended threads' stacks were not released")) {
@@ -339,6 +340,106 @@ int useStackRelease() {
   }
 
   pthread_attr_destroy(&joinable);
+  pthread_attr_destroy(&detached);
+  return checks.failures;
+}
+
+namespace {
+
+void *returnAtOnce(void *) { return nullptr; }
+
+// Ends once released, then reports it has.
+struct Gate {
+  std::mutex lock;
+  std::condition_variable changed;
+  bool open = false;
+  int ended = 0;
+};
+
+void *endWhenOpened(void *argument) {
+  auto *gate = static_cast<Gate *>(argument);
+  std::unique_lock held(gate->lock);
+  gate->changed.wait(held, [gate] { return gate->open; });
+  ++gate->ended;
+  gate->changed.notify_all();
+  return nullptr;
+}
+} // namespace
+
+// Each way a thread is released: joined or detached after it has stopped, which frees its control
+// block at once; detached while it runs, or at creation, which leaves it to the drain after it
+// stops; and detached as it ends, which races the two. Whatever the order, the block must be freed
+// exactly once, so the process neither grows nor faults.
+int useThreadRelease() {
+  Checks checks{"Thread release"};
+  constexpr int kRounds = 64;
+
+  pthread_attr_t detached;
+  pthread_attr_init(&detached);
+  pthread_attr_setdetachstate(&detached, PTHREAD_CREATE_DETACHED);
+
+  // Outlives the rounds, since a thread may still be leaving its lock when the round ends.
+  Gate gate;
+  auto round = [&] {
+    {
+      std::lock_guard held(gate.lock);
+      gate.open = false;
+      gate.ended = 0;
+    }
+    pthread_t joined, detachedLater, running, racing, atCreation;
+    if (!checks.check(!pthread_create(&joined, nullptr, endWhenOpened, &gate) &&
+                          !pthread_create(&detachedLater, nullptr, endWhenOpened, &gate) &&
+                          !pthread_create(&running, nullptr, endWhenOpened, &gate),
+                      "pthread_create failed")) {
+      return false;
+    }
+
+    // Detached before it can have ended: the gate is closed.
+    checks.check(!pthread_detach(running), "detaching a running thread failed");
+    checks.check(pthread_detach(running) == EINVAL, "detaching a thread twice was not EINVAL");
+
+    // Then long enough for the others to reach threadExit, so the creations below find them
+    // stopped.
+    {
+      std::unique_lock held(gate.lock);
+      gate.open = true;
+      gate.changed.notify_all();
+      gate.changed.wait(held, [&] { return gate.ended == 3; });
+    }
+    usleep(1000);
+    auto okay = checks.check(!pthread_create(&racing, nullptr, returnAtOnce, nullptr) &&
+                                 !pthread_create(&atCreation, &detached, returnAtOnce, nullptr),
+                             "pthread_create failed");
+    if (okay) {
+      checks.check(!pthread_detach(racing), "detaching an ending thread failed");
+    }
+    void *result = &gate;
+    checks.check(!pthread_join(joined, &result) && !result, "joining a stopped thread failed");
+    checks.check(!pthread_detach(detachedLater), "detaching a stopped thread failed");
+    return okay;
+  };
+
+  // One first, so whatever the process sets up for its first created threads is counted before.
+  auto okay = round();
+  auto before = privatePages();
+  for (int i = 0; okay && i < kRounds; ++i) {
+    okay = round();
+  }
+
+  // Drains the queue of all but the threads that end in these rounds.
+  for (int i = 0; okay && i < 4; ++i) {
+    okay = round();
+  }
+
+  // Each control block kept would hold three or so pages, so a leak would be about a thousand; the
+  // allocator's own growth varies by a few dozen. Signed, since the process can end smaller than it
+  // started.
+  auto grown = static_cast<int64_t>(privatePages() - before);
+  if (okay && !checks.check(grown < 64, "ended threads' control blocks were not released")) {
+    base::logError("Thread release: %lld pages kept after %d threads.",
+                   static_cast<long long>(grown), 5 * (kRounds + 4));
+  }
+
   pthread_attr_destroy(&detached);
   return checks.failures;
 }

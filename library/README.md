@@ -87,8 +87,11 @@ rewritten where this system has no POSIX equivalent underneath
   thread has ended and the kernel reports it stopped: `pthread_create` and each
   ending thread release every such stack, whether the thread was joined,
   detached or neither, so only threads that ended since then hold one. A stack
-  supplied with `pthread_attr_setstack` stays the program's to free. The control
-  block is never freed: mlibc does not release it after `pthread_join`. See
+  supplied with `pthread_attr_setstack` stays the program's to free. A thread's
+  control block, with its thread-local storage, is freed once the thread has
+  both stopped and been released, by `pthread_join` or `pthread_detach` or by
+  being created detached; a joinable thread never joined keeps its block. The
+  static Loader's blocks are mlibc's and are never freed. See
   [thread.cpp](base/mlibc/thread.cpp).
 - **Resource limits.** `getrlimit` answers every resource, and only
   `RLIMIT_NOFILE` is enforced: the descriptor table hands out numbers below its
