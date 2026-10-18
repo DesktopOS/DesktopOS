@@ -245,8 +245,8 @@ replaces mlibc's own lookups and calls the descriptor table's resolver entries
 ([files.h](../user-include/base/files.h)), which [names.cpp](../library/base-cpp/names.cpp)
 implements. Each lookup opens its own connection to the service on an executor of its own
 on the calling thread and holds no lock, so a lookup waiting on a slow server holds back
-neither another thread's lookup nor any descriptor. There is no hosts file. `gethostbyname()`
-asks for IPv4 addresses only, since its callers copy four bytes from each.
+neither another thread's lookup nor any descriptor. The C library reads no hosts file.
+`gethostbyname()` asks for IPv4 addresses only, since its callers copy four bytes from each.
 `getnameinfo()` writes the numeric address when there is no name, including when no
 server answered, unless `NI_NAMEREQD` asks for a name. `AI_ADDRCONFIG` counts addresses
 other than loopback's and IPv6 link-local ones.
@@ -279,6 +279,13 @@ over lwIP's UDP:
   and an IPv6 router, when IPv6 comes first. That is RFC 6724's preference for native
   IPv6, without its per-address rules for scope and prefix.
 
+**Other resolvers.** A program with a resolver of its own, rather than the C library's,
+reads the servers from `/etc/resolv.conf`, which [PosixFs](files.md#settings-files)
+writes from `configuration` each time it is opened: a `nameserver` line for each server
+in the same order, leaving out any on a port other than 53, since resolv.conf cannot
+name one. Such a program bypasses the service's cache and its answers for `localhost`;
+`/etc/hosts` gives it those.
+
 Failures reach the C library as `getaddrinfo()` reports them:
 
 | `Network.resolve` | `getaddrinfo()` | When |
@@ -297,9 +304,10 @@ Failures reach the C library as `getaddrinfo()` reports them:
 - No DNSSEC validation. Answers are trusted as the configured server gives them; the
   random identifier and port are the only defense against forged replies.
 - No search domains: DHCP's domain options are not read.
-- No hosts file, and no services file, so `getaddrinfo()` with a service name such as
-  `"http"` fails with `EAI_SERVICE`; numeric ports work. `gethostbyaddr()` and
-  `gethostbyname2()` are mlibc's, which return nothing.
+- The C library reads no hosts file. `getaddrinfo()` takes a service name such as
+  `"http"` from `/etc/services`, which lists only common ones
+  ([settings files](files.md#settings-files)). `gethostbyaddr()` and `gethostbyname2()`
+  are mlibc's, which return nothing.
 
 The suite's `useNameResolution` ([apps/testsuite/names.cpp](../apps/testsuite/names.cpp))
 checks localhost both ways, `gethostbyname()` and a malformed name. With a network

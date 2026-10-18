@@ -7,6 +7,7 @@
  *   Desktop Core Program
  **********************************************************/
 #include <algorithm>
+#include <arpa/inet.h>
 #include <base/channel.h>
 #include <base/executor.h>
 #include <base/log.h>
@@ -28,6 +29,8 @@
 #include <filesystem/name.h>
 #include <filesystem/served.h>
 #include <memory>
+#include <network.capnp.h>
+#include <network.rpc.h>
 #include <service_registry.capnp.h>
 #include <service_registry.rpc.h>
 #include <string.h>
@@ -99,6 +102,9 @@ enum class Content {
   // as Debian writes it. The zone is the one the Time service publishes.
   kZoneLink,
   kZoneName,
+
+  // /etc/resolv.conf, the DNS servers the network service asks.
+  kResolvers,
 };
 
 // One name this program makes.
@@ -196,6 +202,9 @@ private:
   // The system's zone as the Time service publishes it, or UTC while the service cannot be had.
   base::Async<std::string> zone();
 
+  // resolv.conf's text: a line for each DNS server the network service asks, in its order.
+  base::Async<std::string> resolvers();
+
   // A connection to a service, made the first time it is needed and again after it fails.
   template <typename Client> struct Connection {
     std::unique_ptr<base::rpc::Client> transport;
@@ -218,6 +227,7 @@ private:
   const base::PublishedZone *zone_ = nullptr;
 
   Connection<rpc::Vfs::Client> vfs_;
+  Connection<rpc::Network::Client> network_;
 
   ServedChannels<DirectoryService, rpc::Directory::Server> directoryChannels_;
   ServedChannels<DeviceStream, rpc::Stream::Server> deviceChannels_;
@@ -660,6 +670,7 @@ Volume::Volume(base::Executor &executor)
   auto settings = std::make_unique<Source>("etc", kFixedEtc);
   settings->names.emplace_back("localtime", ::Kind::SYMLINK, Content::kZoneLink);
   settings->names.emplace_back("timezone", ::Kind::FILE, Content::kZoneName);
+  settings->names.emplace_back("resolv.conf", ::Kind::FILE, Content::kResolvers);
   sources_.push_back(std::move(settings));
 
   auto started = now();
@@ -696,6 +707,9 @@ base::Async<std::string> Volume::text(Name &name) {
     break;
   case Content::kZoneName:
     made = co_await zone() + "\n";
+    break;
+  case Content::kResolvers:
+    made = co_await resolvers();
     break;
   case Content::kNull:
   case Content::kRandom:
@@ -824,6 +838,44 @@ base::Async<std::string> Volume::zone() {
   }
 
   co_return "UTC";
+}
+
+// Servers on another port than 53 are left out, since resolv.conf has no way to say one that the
+// resolvers reading it understand. With no network service, there are none.
+base::Async<std::string> Volume::resolvers() {
+  std::string made = "# The DNS servers the network service asks, in its order of preference.\n"
+                     "# The C library asks the service itself. See services/files.md.\n";
+
+  auto *network = co_await reach(network_, "network", rpc::Network::kInterfaceId);
+  if (!network) {
+    co_return made;
+  }
+
+  auto request = network->configurationRequest();
+  request.setSince(0);
+  auto answer = co_await request.send();
+  if (!answer.ok()) {
+    base::logWarning("Asking the network service for its DNS servers failed with %ld.",
+                     static_cast<long>(answer.status()));
+    co_return made;
+  }
+
+  for (auto server : answer.results().getDnsServers()) {
+    auto address = server.getAddress();
+    char text[INET6_ADDRSTRLEN] = "";
+    const char *written = nullptr;
+    if (address.isIpv4() && (address.getIpv4().size() == 4)) {
+      written = inet_ntop(AF_INET, address.getIpv4().begin(), text, sizeof(text));
+    } else if (address.isIpv6() && (address.getIpv6().size() == 16)) {
+      written = inet_ntop(AF_INET6, address.getIpv6().begin(), text, sizeof(text));
+    }
+
+    if (written && (server.getPort() == 53)) {
+      made += std::string("nameserver ") + text + "\n";
+    }
+  }
+
+  co_return made;
 }
 
 class Mounter : public rpc::FileSystem::Service {

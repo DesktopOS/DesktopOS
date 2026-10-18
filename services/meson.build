@@ -168,7 +168,7 @@ program_schemas += {
   'DesktopFs': ['filesystem', 'volume', 'block', 'service_registry', 'logger'],
   'ArchiveFs': ['filesystem', 'service_registry', 'logger'],
   'TmpFs': ['filesystem', 'service_registry', 'logger'],
-  'PosixFs': ['filesystem', 'terminal', 'vfs', 'time', 'service_registry', 'logger'],
+  'PosixFs': ['filesystem', 'terminal', 'vfs', 'time', 'network', 'service_registry', 'logger'],
   'Vfs': ['vfs', 'filesystem', 'volume', 'block', 'service_registry', 'logger'],
   'Stats': ['stats', 'vfs', 'device', 'network', 'service_registry', 'logger'],
 }

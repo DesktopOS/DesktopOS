@@ -18,11 +18,13 @@
 #include <device.rpc.h>
 #include <ethernet.capnp.h>
 #include <ethernet.rpc.h>
+#include <fcntl.h>
 #include <functional>
 #include <network.capnp.h>
 #include <network.rpc.h>
 #include <settings/registry.h>
 #include <string>
+#include <unistd.h>
 #include <vector>
 
 namespace desktop::network_test {
@@ -257,6 +259,22 @@ std::string settingsKey(const uint8_t *address) {
   snprintf(key, sizeof(key), "interfaces.%02x:%02x:%02x:%02x:%02x:%02x", address[0], address[1],
            address[2], address[3], address[4], address[5]);
   return key;
+}
+
+// /etc/resolv.conf, which PosixFs makes from the configuration each time it is opened. See
+// services/files.md#settings-files.
+std::string resolverFile() {
+  std::string text;
+  int file = open("/etc/resolv.conf", O_RDONLY);
+  if (file >= 0) {
+    char buffer[1024];
+    ssize_t got;
+    while ((got = read(file, buffer, sizeof(buffer))) > 0) {
+      text.append(buffer, static_cast<size_t>(got));
+    }
+    close(file);
+  }
+  return text;
 }
 
 // Claims and releases the frame path every way a client can, with one ARP exchange in between.
@@ -602,6 +620,8 @@ base::Task exerciseService(Test &test) {
         resolver |= isAddress(server.getAddress(), kResolver) && server.getPort() == 53;
       }
       test.check(resolver, "DHCP's DNS server 10.0.2.3 is missing");
+      test.check(resolverFile().find("\nnameserver 10.0.2.3\n") != std::string::npos,
+                 "/etc/resolv.conf does not name DHCP's DNS server");
     }
   }
 
@@ -664,6 +684,10 @@ base::Task exerciseService(Test &test) {
         return addressed && servers.size() == 1 && isAddress(servers[0].getAddress(), kOverride);
       });
       test.check(applied, "static address and DNS server were not applied");
+      auto resolvers = resolverFile();
+      test.check((resolvers.find("\nnameserver 10.0.2.4\n") != std::string::npos) &&
+                     (resolvers.find("10.0.2.3") == std::string::npos),
+                 "/etc/resolv.conf does not follow the settings' DNS server");
       test.check((co_await echo(kGateway, 5000)).ok(),
                  "echo to 10.0.2.2 was not answered with a static address");
 

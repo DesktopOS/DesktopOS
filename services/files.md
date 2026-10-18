@@ -337,6 +337,7 @@ DesktopFs's own File channel. A made name hides a fixed one of the same name.
 |---|---|---|
 | `localtime` | made link | `/usr/share/zoneinfo/<zone>`, the zone the [Time service](time.md#the-systems-zone) publishes |
 | `timezone` | made file | That zone's name on a line, as Debian writes it |
+| `resolv.conf` | made file | A `nameserver` line for each DNS server the [network service](network.md#name-resolution) asks on port 53 |
 | `passwd`, `group` | fixed | The one user and group; the C library embeds the same text (`library/base/mlibc/users.cpp`) |
 | `shells` | fixed | zsh, for `getusershell` |
 | `hosts` | fixed | `localhost`, for resolvers other than the network service's, which answers for it itself |
