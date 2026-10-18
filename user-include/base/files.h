@@ -335,6 +335,13 @@ struct FileOperations {
   int (*watchSetControl)(int set, int operation, int descriptor, const struct epoll_event *event);
   int (*watchSetWait)(int set, struct epoll_event *events, int capacity, uint64_t deadline,
                       int *count);
+
+  // RLIMIT_NOFILE: one more than the highest descriptor number the table will hand out, and the
+  // ceiling that can be raised to. Setting takes both; raising the ceiling is EPERM, a soft limit
+  // above it EINVAL. Descriptors already open above a lowered limit stay open. See
+  // library/README.md#the-c-library.
+  int (*descriptorLimits)(uint64_t *soft, uint64_t *hard);
+  int (*setDescriptorLimits)(uint64_t soft, uint64_t hard);
 };
 
 // Installs the operations; whatever provides files does this once before use. Null uninstalls.

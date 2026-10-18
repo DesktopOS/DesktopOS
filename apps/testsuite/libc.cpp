@@ -6,12 +6,16 @@
 #include <base/log.h>
 #include <cerrno>
 #include <cstdint>
+#include <fcntl.h>
 #include <pthread.h>
+#include <sys/resource.h>
+#include <unistd.h>
 
 // C library calls that language runtimes and browsers depend on and nothing else in the suite
-// reaches: what each thread's stack bounds are.
+// reaches: what each thread's stack bounds are, resource limits, and fdatasync.
 namespace desktop {
 int useStackBounds();
+int useResourceLimits();
 
 namespace {
 
@@ -131,6 +135,106 @@ int useStackBounds() {
 
   desktop::base::logInfo("The main thread's stack is %zu KiB at %#lx.", main.size / 1024,
                          static_cast<unsigned long>(main.low));
+  return checks.failures;
+}
+
+int useResourceLimits() {
+  Checks checks{"Resource limits"};
+
+  // The descriptor table's ceiling, which a process can lower but not raise.
+  rlimit files{};
+  checks.check(!getrlimit(RLIMIT_NOFILE, &files), "getrlimit(RLIMIT_NOFILE) failed");
+  checks.check(files.rlim_cur == 4096 && files.rlim_max == 4096,
+               "the descriptor limit is not 4096 and 4096");
+  checks.check(sysconf(_SC_OPEN_MAX) == static_cast<long>(files.rlim_cur),
+               "sysconf(_SC_OPEN_MAX) is not the soft descriptor limit");
+
+  // With the soft limit at the lowest free number, nothing more can be opened. Every number below
+  // it is in use, since dup takes the lowest free one.
+  auto source = open("/tmp/limits-test", O_RDWR | O_CREAT | O_TRUNC, 0600);
+  auto lowest = (source >= 0) ? dup(source) : -1;
+  if (checks.check(lowest >= 0, "opening and duplicating a file in /tmp failed")) {
+    close(lowest);
+    rlimit lowered{static_cast<rlim_t>(lowest), files.rlim_max};
+    checks.check(!setrlimit(RLIMIT_NOFILE, &lowered), "lowering the soft descriptor limit failed");
+    errno = 0;
+    checks.check(dup(source) < 0 && errno == EMFILE, "dup past the soft limit was not EMFILE");
+    errno = 0;
+    checks.check(dup2(source, lowest) < 0 && errno == EBADF,
+                 "dup2 past the soft limit was not EBADF");
+    errno = 0;
+    checks.check(fcntl(source, F_DUPFD, lowest) < 0 && errno == EINVAL,
+                 "F_DUPFD from the soft limit was not EINVAL");
+
+    // Raised again to the hard limit, which is where it started.
+    checks.check(!setrlimit(RLIMIT_NOFILE, &files), "raising the soft descriptor limit failed");
+    auto again = dup(source);
+    checks.check(again == lowest, "dup after raising the limit did not take the freed number");
+    if (again >= 0) {
+      close(again);
+    }
+  }
+  if (source >= 0) {
+    close(source);
+    unlink("/tmp/limits-test");
+  }
+
+  rlimit higher{files.rlim_max, files.rlim_max * 2};
+  errno = 0;
+  checks.check(setrlimit(RLIMIT_NOFILE, &higher) < 0 && errno == EPERM,
+               "raising the hard descriptor limit was not EPERM");
+
+  // The first thread's stack is fixed, so its limit is its size.
+  rlimit stack{};
+  pthread_attr_t attributes;
+  size_t mainSize = 0;
+  void *mainLow = nullptr;
+  if (!pthread_getattr_np(pthread_self(), &attributes)) {
+    pthread_attr_getstack(&attributes, &mainLow, &mainSize);
+    pthread_attr_destroy(&attributes);
+  }
+  checks.check(!getrlimit(RLIMIT_STACK, &stack) && stack.rlim_cur == mainSize &&
+                   stack.rlim_max == mainSize,
+               "RLIMIT_STACK is not the first thread's stack size");
+
+  // Unenforced limits: unchanged requests pass, lowering one is refused rather than ignored.
+  rlimit core{};
+  checks.check(!getrlimit(RLIMIT_CORE, &core) && core.rlim_cur == 0 && core.rlim_max == 0,
+               "RLIMIT_CORE is not zero");
+  checks.check(!setrlimit(RLIMIT_CORE, &core), "setting RLIMIT_CORE to zero failed");
+  rlimit someCore{1, 1};
+  errno = 0;
+  checks.check(setrlimit(RLIMIT_CORE, &someCore) < 0 && errno == EPERM,
+               "raising RLIMIT_CORE was not EPERM");
+
+  rlimit space{};
+  checks.check(!getrlimit(RLIMIT_AS, &space) && space.rlim_cur == RLIM_INFINITY &&
+                   space.rlim_max == RLIM_INFINITY,
+               "RLIMIT_AS is not unlimited");
+  checks.check(!setrlimit(RLIMIT_AS, &space), "leaving RLIMIT_AS unlimited failed");
+  rlimit smaller{rlim_t{1} << 30, RLIM_INFINITY};
+  errno = 0;
+  checks.check(setrlimit(RLIMIT_AS, &smaller) < 0 && errno == EINVAL,
+               "lowering RLIMIT_AS was not refused with EINVAL");
+
+  rlimit inverted{2, 1};
+  errno = 0;
+  checks.check(setrlimit(RLIMIT_DATA, &inverted) < 0 && errno == EINVAL,
+               "a soft limit above the hard one was not EINVAL");
+  errno = 0;
+  checks.check(getrlimit(99, &space) < 0 && errno == EINVAL, "an unknown resource was not EINVAL");
+
+  // fdatasync reaches the same flush as fsync.
+  auto file = open("/tmp/fdatasync-test", O_RDWR | O_CREAT | O_TRUNC, 0600);
+  if (checks.check(file >= 0, "creating a file in /tmp failed")) {
+    checks.check(write(file, "data", 4) == 4, "writing the file failed");
+    checks.check(!fdatasync(file), "fdatasync failed");
+    close(file);
+    unlink("/tmp/fdatasync-test");
+  }
+  errno = 0;
+  checks.check(fdatasync(-1) < 0 && errno == EBADF, "fdatasync of a bad descriptor was not EBADF");
+
   return checks.failures;
 }
 } // namespace desktop

@@ -74,6 +74,20 @@ rewritten where this system has no POSIX equivalent underneath
 - **Time.** The clocks, the calendar and local time are
   [time.cpp](base/mlibc/time.cpp), with time zones read from the installed
   database by [zone.cpp](base/mlibc/zone.cpp) (see [time zones](../services/time.md)).
+- **Resource limits.** `getrlimit` answers every resource, and only
+  `RLIMIT_NOFILE` is enforced: the descriptor table hands out numbers below its
+  soft limit, which starts at the table's ceiling of 4096 and is also
+  `sysconf(_SC_OPEN_MAX)`. Above the limit, `dup2` fails with `EBADF`,
+  `fcntl(F_DUPFD)` with `EINVAL`, and anything else that would make a descriptor
+  with `EMFILE`; descriptors already open stay open. The rest report what holds
+  without a limit: `RLIMIT_CORE` is zero, since nothing writes core files,
+  `RLIMIT_NICE` and `RLIMIT_RTPRIO` are zero, since `setpriority` is not
+  implemented, `RLIMIT_STACK` is the first thread's fixed stack, and the others are
+  `RLIM_INFINITY`. `setrlimit` accepts any request that leaves one of those
+  unchanged and refuses to lower it with `EINVAL`, since nothing would enforce
+  the lower value; raising a hard limit is `EPERM` for every resource. Limits
+  belong to the process, and a child starts with the defaults rather than its
+  parent's. See [sysdeps.cpp](base/mlibc/sysdeps.cpp).
 - **Users and groups.** There is no `/etc`. `getpwuid`, `getpwnam`, `getgrgid` and
   the rest read a database built into the library ([users.cpp](base/mlibc/users.cpp))
   that holds one user, `user`, with user and group ID zero (every process's), home

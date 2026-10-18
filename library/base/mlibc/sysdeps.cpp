@@ -724,6 +724,16 @@ int Sysdeps<Sysconf>::operator()(int number, long *result) {
     return 0;
   }
 
+  case _SC_OPEN_MAX: {
+    // RLIMIT_NOFILE's soft limit, as POSIX defines it; mlibc's table has OPEN_MAX, a constant.
+    struct rlimit limit;
+    if (auto error = sysdep<GetRlimit>(RLIMIT_NOFILE, &limit)) {
+      return error;
+    }
+    *result = static_cast<long>(limit.rlim_cur);
+    return 0;
+  }
+
   case _SC_ARG_MAX:
     // A child's arguments and environment travel to the Loader in one launch message, which the
     // kernel caps at 65536 bytes. Cap'n Proto spends a pointer and up to seven bytes of padding on
@@ -755,6 +765,94 @@ int Sysdeps<Sysconf>::operator()(int number, long *result) {
   default:
     return EINVAL;
   }
+}
+
+// Resource limits. Only RLIMIT_NOFILE is enforced, by the descriptor table. The rest report what
+// the system does without a limit: no core files, a first-thread stack of the size the loader gave
+// it, no way to raise a priority, and nothing else bounded. setrlimit takes any request that
+// changes nothing, refuses to raise a hard limit with EPERM as an unprivileged process is refused
+// elsewhere, and refuses to lower one with EINVAL, rather than report a limit that would not hold.
+// Limits are per process and a child starts with the defaults. See library/README.md#the-c-library.
+namespace {
+
+int unenforcedLimit(int resource, struct rlimit *limit) {
+  switch (resource) {
+  case RLIMIT_CORE:
+  case RLIMIT_NICE:
+  case RLIMIT_RTPRIO:
+    *limit = {0, 0};
+    return 0;
+
+  case RLIMIT_STACK: {
+    auto stack = desktop::base::initialStack();
+    rlim_t size = stack.size ? static_cast<rlim_t>(stack.size) : RLIM_INFINITY;
+    *limit = {size, size};
+    return 0;
+  }
+
+  case RLIMIT_CPU:
+  case RLIMIT_FSIZE:
+  case RLIMIT_DATA:
+  case RLIMIT_RSS:
+  case RLIMIT_NPROC:
+  case RLIMIT_MEMLOCK:
+  case RLIMIT_AS:
+  case RLIMIT_LOCKS:
+  case RLIMIT_SIGPENDING:
+  case RLIMIT_MSGQUEUE:
+  case RLIMIT_RTTIME:
+    *limit = {RLIM_INFINITY, RLIM_INFINITY};
+    return 0;
+
+  default:
+    return EINVAL;
+  }
+}
+} // namespace
+
+int Sysdeps<GetRlimit>::operator()(int resource, struct rlimit *limit) {
+  if (resource != RLIMIT_NOFILE) {
+    return unenforcedLimit(resource, limit);
+  }
+
+  const auto *files = desktop::base::fileOperations();
+  if (!files || !files->descriptorLimits) {
+    return ENOSYS;
+  }
+
+  uint64_t soft = 0;
+  uint64_t hard = 0;
+  if (auto error = files->descriptorLimits(&soft, &hard)) {
+    return error;
+  }
+  *limit = {static_cast<rlim_t>(soft), static_cast<rlim_t>(hard)};
+  return 0;
+}
+
+int Sysdeps<SetRlimit>::operator()(int resource, const struct rlimit *limit) {
+  if (limit->rlim_cur > limit->rlim_max) {
+    return EINVAL;
+  }
+
+  if (resource == RLIMIT_NOFILE) {
+    const auto *files = desktop::base::fileOperations();
+    if (!files || !files->setDescriptorLimits) {
+      return ENOSYS;
+    }
+    return files->setDescriptorLimits(limit->rlim_cur, limit->rlim_max);
+  }
+
+  struct rlimit current;
+  if (auto error = unenforcedLimit(resource, &current)) {
+    return error;
+  }
+  if (limit->rlim_max > current.rlim_max) {
+    return EPERM;
+  }
+  if ((limit->rlim_cur != current.rlim_cur) || (limit->rlim_max != current.rlim_max)) {
+    return EINVAL;
+  }
+  return 0;
 }
 
 int Sysdeps<Sigprocmask>::operator()(int, const sigset_t *, sigset_t *oldMask) {
@@ -1620,6 +1718,13 @@ int Sysdeps<Renameat>::operator()(int olddirfd, const char *path, int newdirfd,
 }
 
 int Sysdeps<Fsync>::operator()(int fd) {
+  const auto *files = desktop::base::fileOperations();
+  return files ? files->sync(fd) : ENOSYS;
+}
+
+// The same request as fsync: File.flush writes a file's pages and its length together, and there
+// is no other metadata for fsync to add.
+int Sysdeps<Fdatasync>::operator()(int fd) {
   const auto *files = desktop::base::fileOperations();
   return files ? files->sync(fd) : ENOSYS;
 }

@@ -72,8 +72,9 @@ constexpr int kStandardStreams = 3;
 // much, which a read may always return less than.
 constexpr size_t kStreamChunk = 32 * 1024;
 
-// Maximum descriptors per process. Nothing underneath runs out; the limit exists to refuse things
-// like dup2(fd, 1 << 30) rather than sizing a table for them.
+// Maximum descriptors per process: RLIMIT_NOFILE's ceiling, and where its soft limit starts.
+// Nothing underneath runs out; the limit exists to refuse things like dup2(fd, 1 << 30) rather than
+// sizing a table for them.
 constexpr int kDescriptorLimit = 4096;
 
 bool isTerminalPath(std::string_view path) {
@@ -308,6 +309,8 @@ public:
   int rename(int fromDirectory, const char *from, int toDirectory, const char *to);
   int makeLink(const char *target, int directory, const char *path);
   int sync(int descriptor);
+  int descriptorLimits(uint64_t *soft, uint64_t *hard);
+  int setDescriptorLimits(uint64_t soft, uint64_t hard);
   int setTimes(int directory, const char *path, bool follow, bool updateModified,
                uint64_t modified);
   int readLink(int directory, const char *path, void *buffer, size_t capacity, size_t *used);
@@ -515,6 +518,11 @@ private:
 
   // Null for a closed number.
   std::vector<std::shared_ptr<OpenFile>> descriptors_;
+
+  // RLIMIT_NOFILE. New numbers are below the soft limit, which never exceeds the hard one. Guarded
+  // by the table lock.
+  int softLimit_ = kDescriptorLimit;
+  int hardLimit_ = kDescriptorLimit;
 
   // The working directory by the name it was changed to, which relative paths are walked from, and
   // that name with its links resolved, as getcwd() reports it, or empty until it is asked for.
@@ -1241,15 +1249,18 @@ int Files::list(const char *path, DirectoryDescription &directory) {
 
 // Places a descriptor in the lowest free slot at or above `minimum`, as open() requires, which
 // makes a shell's close-then-open redirection land where intended.
+//
+// A nonzero minimum at or above the limit is EINVAL, as fcntl(F_DUPFD) reports it; no free number
+// below the limit is EMFILE.
 int Files::place(std::shared_ptr<OpenFile> opened, int minimum, int *descriptor) {
   if (minimum < 0) {
     minimum = 0;
   }
-  if (minimum >= kDescriptorLimit) {
-    return EMFILE;
-  }
 
   std::lock_guard held(tableLock_);
+  if (minimum >= softLimit_) {
+    return minimum ? EINVAL : EMFILE;
+  }
   auto first = static_cast<size_t>(minimum);
   if (descriptors_.size() < first) {
     descriptors_.resize(first);
@@ -1259,7 +1270,7 @@ int Files::place(std::shared_ptr<OpenFile> opened, int minimum, int *descriptor)
   while ((index < descriptors_.size()) && descriptors_[index]) {
     ++index;
   }
-  if (index >= static_cast<size_t>(kDescriptorLimit)) {
+  if (index >= static_cast<size_t>(softLimit_)) {
     return EMFILE;
   }
   if (index == descriptors_.size()) {
@@ -2784,6 +2795,29 @@ int Files::sync(int descriptor) {
   return flush(*entry->file);
 }
 
+int Files::descriptorLimits(uint64_t *soft, uint64_t *hard) {
+  std::lock_guard held(tableLock_);
+  *soft = static_cast<uint64_t>(softLimit_);
+  *hard = static_cast<uint64_t>(hardLimit_);
+  return 0;
+}
+
+// Lowering the hard limit cannot be undone, as for an unprivileged process elsewhere: nothing here
+// holds the privilege raising it would need.
+int Files::setDescriptorLimits(uint64_t soft, uint64_t hard) {
+  std::lock_guard held(tableLock_);
+  if (soft > hard) {
+    return EINVAL;
+  }
+  if (hard > static_cast<uint64_t>(hardLimit_)) {
+    return EPERM;
+  }
+
+  softLimit_ = static_cast<int>(soft);
+  hardLimit_ = static_cast<int>(hard);
+  return 0;
+}
+
 int Files::setTimes(int directory, const char *path, bool follow, bool updateModified,
                     uint64_t modified) {
   std::string resolved;
@@ -3038,13 +3072,16 @@ int Files::duplicate(int descriptor, int minimum, int *copy) {
 // Like duplicate, onto a chosen number rather than the lowest free one: dup2(). This is how shells
 // redirect: open the file, place it where the command will look, then restore what was saved.
 int Files::duplicateTo(int descriptor, int copy) {
-  if ((copy < 0) || (copy >= kDescriptorLimit)) {
+  if (copy < 0) {
     return EBADF;
   }
 
   std::shared_ptr<OpenFile> replaced;
   {
     std::lock_guard held(tableLock_);
+    if (copy >= softLimit_) {
+      return EBADF;
+    }
     auto from = static_cast<size_t>(descriptor);
     if ((descriptor < 0) || (from >= descriptors_.size()) || !descriptors_[from]) {
       return EBADF;
@@ -3866,6 +3903,14 @@ int makeLinkAt(const char *target, int directory, const char *path) {
 }
 int syncFile(int descriptor) { return files().sync(descriptor); }
 
+int descriptorLimits(uint64_t *soft, uint64_t *hard) {
+  return files().descriptorLimits(soft, hard);
+}
+
+int setDescriptorLimits(uint64_t soft, uint64_t hard) {
+  return files().setDescriptorLimits(soft, hard);
+}
+
 int setFileTimes(int directory, const char *path, bool follow, bool updateModified,
                  uint64_t modified) {
   return files().setTimes(directory, path, follow, updateModified, modified);
@@ -4366,7 +4411,9 @@ constexpr base::FileOperations kOperations = {.open = openFile,
                                               .readinessSource = fileReadinessSource,
                                               .watchSetCreate = makeWatchSet,
                                               .watchSetControl = watchSetControl,
-                                              .watchSetWait = watchSetWait};
+                                              .watchSetWait = watchSetWait,
+                                              .descriptorLimits = descriptorLimits,
+                                              .setDescriptorLimits = setDescriptorLimits};
 
 // Installed before the program's code runs, which is the point of linking this library. A static
 // constructor gives that timing, and it only stores one pointer, so it can be noexcept.
