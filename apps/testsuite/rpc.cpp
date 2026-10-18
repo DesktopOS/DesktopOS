@@ -7,6 +7,7 @@
  *   Desktop Test Suite
  **********************************************************/
 #include <base/channel.h>
+#include <base/event.h>
 #include <base/executor.h>
 #include <base/log.h>
 #include <base/pageset.h>
@@ -29,11 +30,12 @@ namespace {
 struct Checks {
   int failures = 0;
 
-  void check(bool okay, const char *message) {
+  bool check(bool okay, const char *message) {
     if (!okay) {
       base::logError("RPC send ownership: %s.", message);
       ++failures;
     }
+    return okay;
   }
 };
 
@@ -256,6 +258,94 @@ void failedReply(Checks &checks) {
                "a reply to a closed caller was written");
   checks.check(base::handleClose(service.offered) == SystemCallError::kBadFile,
                "a reply that was not written leaked its result handle");
+}
+
+// The service half of carriedLists: hands back what it was given, saying what each one is.
+class Carrier final : public rpc::TestService::Service {
+public:
+  base::rpc::Handled carry(CarryContext context) override {
+    auto &given = context.paramHandles.given;
+    auto types = context.results().initTypes(static_cast<unsigned>(given.size()));
+    for (unsigned at = 0; at < given.size(); ++at) {
+      auto handle = given[at].take();
+      types.set(at, handle.valid() ? static_cast<uint32_t>(handle.info().type) : 0);
+      context.handles.returned.emplace_back(std::move(handle));
+    }
+    context.reply();
+    co_return;
+  }
+};
+
+base::Task awaitCarry(base::Executor &executor, rpc::TestService::CarrySend sending,
+                      rpc::TestService::CarryResponse &response) {
+  response = co_await sending;
+  executor.stop();
+}
+
+// A list of handles of any kind arrives in order with its absent elements, and one longer than a
+// message can carry is refused before anything is written, leaving the caller its handles.
+void carriedLists(Checks &checks) {
+  base::Executor executor;
+  auto pair = base::Channel::create();
+  Carrier service;
+  rpc::TestService::Server server(executor, std::move(pair.second), service);
+  server.start();
+
+  base::rpc::Client transport(executor, std::move(pair.first), rpc::TestService::kInterfaceId);
+  rpc::TestService::Client caller(transport);
+  transport.start();
+
+  auto channel = base::Channel::create();
+  auto pages = base::Pageset::create(0x1000);
+  auto event = base::Event::create().first;
+  const uint64_t ids[] = {channel.first.id(), pages.id(), event.id()};
+
+  auto request = caller.carryRequest();
+  request.handles.given.emplace_back(base::OwnedHandle(channel.first.release()));
+  request.handles.given.emplace_back();
+  request.handles.given.emplace_back(base::OwnedHandle(pages.release()));
+  request.handles.given.emplace_back(base::OwnedHandle(event.release()));
+
+  rpc::TestService::CarryResponse response;
+  executor.spawn(awaitCarry(executor, request.send(), response));
+  executor.run();
+
+  const ObjectType wanted[] = {ObjectType::kChannel, ObjectType::kNone, ObjectType::kPageset,
+                               ObjectType::kEvent};
+  auto &returned = response.handles.returned;
+  if (checks.check(response.ok() && (returned.size() == 4) &&
+                       (response.results().getTypes().size() == 4),
+                   "a list of handles did not come back whole")) {
+    for (unsigned at = 0; at < 4; ++at) {
+      checks.check(response.results().getTypes()[at] == static_cast<uint32_t>(wanted[at]),
+                   "a carried handle arrived as the wrong kind");
+    }
+    checks.check(!returned[1].valid(), "an absent element arrived as a handle");
+    checks.check((base::HandleRef(returned[0].handle()).info().id == ids[0]) &&
+                     (base::HandleRef(returned[2].handle()).info().id == ids[1]) &&
+                     (base::HandleRef(returned[3].handle()).info().id == ids[2]),
+                 "a list of handles came back out of order");
+  }
+
+  // One more than a message carries.
+  auto oversized = caller.carryRequest();
+  for (size_t at = 0; at <= base::rpc::kMaxMessageHandles; ++at) {
+    oversized.handles.given.emplace_back(base::OwnedHandle(base::Event::create().first.release()));
+  }
+  auto first = oversized.handles.given[0].handle();
+  auto refused = oversized.send();
+  checks.check(!refused.sent() && oversized.handles.given[0].valid(),
+               "a list of handles too long for a message was written");
+  checks.check(refused.await_ready() &&
+                   (refused.await_resume().status() == SystemCallError::kOutOfBounds),
+               "a list of handles too long for a message failed with the wrong status");
+  oversized.handles.given.clear();
+  checks.check(base::handleClose(first) == SystemCallError::kBadFile,
+               "a refused list of handles was not closed with its request");
+
+  transport.stop();
+  server.stop();
+  executor.drain();
 }
 
 // Ends the run once `channel` reports, which it does at once when its far end has closed.
@@ -610,6 +700,7 @@ int testRpcHandleCleanup() {
   callsWaitForRoom(checks);
   stalledCaller(checks);
   keptHandlesClosed(checks);
+  carriedLists(checks);
   return checks.failures;
 }
 } // namespace desktop

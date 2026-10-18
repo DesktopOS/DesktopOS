@@ -71,4 +71,9 @@ interface TestService {
   # many system calls the serving thread has made, read before and after a run of echoes.
   echo @8 (data :Data) -> (data :Data);
   systemCalls @9 () -> (count :UInt64);
+
+  # Handles of any kind in a list, both ways, for the checks in apps/testsuite/rpc.cpp: `returned`
+  # is `given` in the same order, and `types` the ObjectType of each, zero for an absent one.
+  carry @10 (given :List(UInt32) $Rpc.handle(any))
+      -> (types :List(UInt32), returned :List(UInt32) $Rpc.handle(any));
 }

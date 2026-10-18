@@ -29,8 +29,10 @@ itself, that a direct `Client::call` leaves the caller's handle alone after an
 encoding failure, and that a successful write gives the handle up whether the
 service then fails or the call is canceled. On the reply side they check that a
 response closes a result handle its caller does not take, and that a reply that
-cannot be written closes its handles with the context. The ownership rules are in
-[carried.h](../../user-include/base/rpc/carried.h).
+cannot be written closes its handles with the context. A list of handles of any
+kind comes back in order with its absent elements, and one longer than a message can
+carry is refused before anything is written, leaving the request its handles. The
+ownership rules are in [carried.h](../../user-include/base/rpc/carried.h).
 
 The [test service](../../services/testservice/testservice.cpp) exercises service
 activation, subsequent connections, and manifest-granted System authority. Both

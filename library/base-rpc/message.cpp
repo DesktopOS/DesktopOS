@@ -311,6 +311,12 @@ size_t assemble(const MessageHeader &header, capnp::MessageBuilder &payload,
 
 SystemCallError send(ChannelHandle channel, const MessageHeader &header,
                      capnp::MessageBuilder &payload, const Handle *handles, size_t handleCount) {
+  // Refused here rather than by the channel, so a message that could never be written is never kept
+  // for a full one either. The caller still holds the handles.
+  if (handleCount > kMaxMessageHandles) {
+    return SystemCallError::kOutOfBounds;
+  }
+
   // This thread's own buffer once its buffers are gone at exit.
   std::vector<uint64_t> own;
   auto *kept = buffers();
@@ -340,6 +346,9 @@ SystemCallError call(ChannelHandle channel, const MessageHeader &header,
                      capnp::MessageBuilder &payload, const Handle *handles, size_t handleCount,
                      Message &reply, bool &sent) {
   sent = false;
+  if (handleCount > kMaxMessageHandles) {
+    return SystemCallError::kOutOfBounds;
+  }
 
   // Assembled in this thread's buffer as send() does; the reply lands in a different one.
   std::vector<uint64_t> own;
@@ -505,6 +514,9 @@ SystemCallError Outbox::send(const MessageHeader &header, capnp::MessageBuilder 
   auto &state = *state_;
   if (!state.alive) {
     return SystemCallError::kBadFile;
+  }
+  if (handleCount > kMaxMessageHandles) {
+    return SystemCallError::kOutOfBounds;
   }
 
   // Nothing ahead of it, so the channel decides.

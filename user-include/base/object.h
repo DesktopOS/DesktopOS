@@ -196,4 +196,32 @@ private:
 // Closing an owner's handle behind its back would leave it holding the number, which its destructor
 // would close again, by then perhaps another object's. An owner is closed with close() or reset().
 template <typename Ref> SystemCallError handleClose(const Owned<Ref> &) = delete;
+
+// A handle of any kind, for code that carries handles on without using them, such as the handles a
+// launch gives a new process. Code that uses an object holds its typed reference instead, which
+// info() can confirm the kind for.
+class HandleRef {
+public:
+  using HandleType = Handle;
+  using Rights = HandleRights;
+
+  constexpr HandleRef() = default;
+  constexpr HandleRef(Handle handle) : handle_(handle) {}
+
+  constexpr Handle handle() const { return handle_; }
+  constexpr bool valid() const { return handle_.isValid(); }
+
+  // What the kernel reports about the object, its kind among it; see objectInfo in
+  // <base/system/object.h>.
+  ObjectInfo info() const {
+    ObjectInfo value;
+    check(objectInfo(handle_, &value));
+    return value;
+  }
+
+protected:
+  Handle handle_;
+};
+
+using OwnedHandle = Owned<HandleRef>;
 } // namespace desktop::base

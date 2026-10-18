@@ -10,7 +10,9 @@
 # of capnp compile rather than something the generator discovers.
 
 # Each kind is one the receiver checks an arriving handle against, and one with an owning wrapper in
-# user-include/base for the generated field to hold it in.
+# user-include/base for the generated field to hold it in. `any` is checked against nothing and held
+# as a base::OwnedHandle, for a field that carries handles on to someone else without using them,
+# such as the handles Loader.launch gives a new process.
 enum HandleType {
   addressSpace @0;
   channel @1;
@@ -25,10 +27,14 @@ enum HandleType {
   event @10;
   suspend @11;
   device @12;
+  any @13;
 }
 
 annotation handle @0xa90665240d42bad6 (field, param) :HandleType;
-# Marks a UInt32 field or method parameter as a transferred handle of the given kind.
+# Marks a UInt32 field or method parameter as a transferred handle of the given kind, or a
+# List(UInt32) as a list of them, each element a marker of its own. A list's handles follow the
+# fields declared before it in the channel's handle array, in the list's order, and a message
+# carries at most base::rpc::kMaxMessageHandles in all.
 # The generator sees both declarations as fields, including implicit parameter structs.
 
 annotation oneWay @0x8ac7a994bcf57158 (method) :Void;

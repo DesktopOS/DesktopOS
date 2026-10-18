@@ -23,8 +23,10 @@ ONE_WAY_ANNOTATION_NAME = "oneWay"
 CXX_NAMESPACE_ANNOTATION = 0xB9C6F99EBF805F2C
 
 # What each HandleType enumerant means here: the typed handle the channel carries, the owning wrapper a generated field
-# holds it in, the header declaring that wrapper, and the kind a receiver checks an arriving handle against.
+# holds it in, the header declaring that wrapper, and the kind a receiver checks an arriving handle against. `any` is
+# checked against nothing, for a field that passes handles along without using them.
 HANDLE_KINDS = {
+    "any": ("desktop::Handle", "OwnedHandle", "base/object.h", None),
     "addressSpace": ("desktop::AddressSpaceHandle", "AddressSpace", "base/vmar.h", "kAddressSpace"),
     "channel": ("desktop::ChannelHandle", "Channel", "base/channel.h", "kChannel"),
     "pageset": ("desktop::PagesetHandle", "Pageset", "base/pageset.h", "kPageset"),
@@ -41,7 +43,7 @@ HANDLE_KINDS = {
 }
 
 # Names the generated handle structs use for their own members, which a handle field cannot share.
-RESERVED_FIELD_NAMES = {"kCount", "put", "take", "release"}
+RESERVED_FIELD_NAMES = {"kCount", "count", "put", "take", "release"}
 
 LINE_LENGTH = 120
 
@@ -147,14 +149,16 @@ def capitalise(name: str) -> str:
 
 
 class Handle:
-    """One handle-carrying field of a method's parameters or results."""
+    """One handle-carrying field of a method's parameters or results: a UInt32, or a List(UInt32) of them."""
 
-    def __init__(self, field_name: str, kind: str):
+    def __init__(self, field_name: str, kind: str, is_list: bool = False):
         self.name = field_name
         self.kind = kind
+        self.is_list = is_list
         self.type, owner, self.header, self.object_type = HANDLE_KINDS[kind]
         self.owner = f"::desktop::base::{owner}"
-        self.field_type = f"::desktop::base::rpc::Carried<{self.owner}>"
+        carried = f"::desktop::base::rpc::Carried<{self.owner}>"
+        self.field_type = f"std::vector<{carried}>" if is_list else carried
 
 
 def handles_of(request, by_id, struct_id: int, annotation_id: int, values: dict[int, str], where: str) -> list[Handle]:
@@ -169,10 +173,12 @@ def handles_of(request, by_id, struct_id: int, annotation_id: int, values: dict[
         if not marked:
             continue
 
-        if field.which() != "slot" or field.slot.type.which() != "uint32":
+        slot = field.slot.type if field.which() == "slot" else None
+        is_list = slot is not None and slot.which() == "list" and slot.list.elementType.which() == "uint32"
+        if slot is None or (slot.which() != "uint32" and not is_list):
             raise GenerateError(
                 f"{where}.{field.name} is marked as a handle but is a "
-                f"{field.slot.type.which() if field.which() == 'slot' else 'group'} rather than a UInt32"
+                f"{slot.which() if slot is not None else 'group'} rather than a UInt32 or List(UInt32)"
             )
 
         value = marked[0].value
@@ -186,7 +192,7 @@ def handles_of(request, by_id, struct_id: int, annotation_id: int, values: dict[
         if field.name in RESERVED_FIELD_NAMES:
             raise GenerateError(f"{where}.{field.name} is a handle field named like a member of its handle struct")
 
-        found.append(Handle(field.name, kind))
+        found.append(Handle(field.name, kind, is_list))
 
     return found
 
@@ -266,32 +272,77 @@ def interfaces_in(request, file_id: int) -> list[Interface]:
     return found
 
 
+def has_lists(handles: list[Handle]) -> bool:
+    """Whether a message's handle count is known only when it is sent."""
+    return any(handle.is_list for handle in handles)
+
+
+def emit_carried(out: list[str], indent: str, which: str, handles: list[Handle]) -> str:
+    """Declares the array a message's handles are gathered into before the write, and returns its name. A fixed array
+    when the schema fixes the count, and otherwise one sized when sent: a list may hold more than a message can carry,
+    which the write then refuses, leaving the handles where they were."""
+    if has_lists(handles):
+        out.append(f"{indent}std::vector<desktop::Handle> carried({which}.count());")
+        return "carried.data()"
+
+    out.append(f"{indent}desktop::Handle carried[{max(len(handles), 1)}] = {{}};")
+    return "carried"
+
+
 def emit_handles(out: list[str], interface: Interface, method: Method, which: str, handles: list[Handle]) -> None:
-    """The struct that moves one method's handles between the payload's markers and the channel's handle array."""
+    """The struct that moves one method's handles between the payload's markers and the channel's handle array.
+
+    Its own locals and parameters end in an underscore, which a Cap'n Proto field name cannot, so no field shadows
+    them."""
     struct = f"{interface.scope}{interface.name}::{capitalise(method.name)}{which}"
     name = f"{capitalise(method.name)}{which}Handles"
+    scalars = [handle for handle in handles if not handle.is_list]
+    lists = [handle for handle in handles if handle.is_list]
 
-    out.append(f"  // The handles {method.name}'s {which.lower()} carry, in the order the schema declares them.")
-    out.append("  // Each field owns its handle; see base/rpc/carried.h.")
+    out.append(
+        f"  // The handles {method.name}'s {which.lower()} carry, in the order the schema declares them, a list's"
+    )
+    out.append("  // in its order. Each field owns its handles; see base/rpc/carried.h.")
     out.append(f"  struct {name} {{")
-    out.append(f"    static constexpr size_t kCount = {len(handles)};")
+    if lists:
+        out.append("    // How many handles put() appends, which the lists decide.")
+        terms = " + ".join(([str(len(scalars))] if scalars else []) + [f"{handle.name}.size()" for handle in lists])
+        out.append(f"    size_t count() const {{ return {terms}; }}")
+    else:
+        out.append(f"    static constexpr size_t kCount = {len(handles)};")
+        out.append("    static constexpr size_t count() { return kCount; }")
     out.append("")
 
     for handle in handles:
         out.append(f"    {handle.field_type} {handle.name};")
 
     out.append("")
-    out.append("    // Writes each field's marker and appends its handles to `handles`, which must have room for")
-    out.append("    // kCount more. `count` advances by the number appended. The fields keep their handles until")
+    out.append("    // Writes each field's marker and appends its handles to `handles_`, which must have room for")
+    out.append("    // count() more. `count_` advances by the number appended. The fields keep their handles until")
     out.append("    // release().")
-    out.append(f"    void put({struct}::Builder builder, desktop::Handle *handles, size_t &count) const {{")
+    out.append(f"    void put({struct}::Builder builder_, desktop::Handle *handles_, size_t &count_) const {{")
 
     for handle in handles:
+        if handle.is_list:
+            out.append("      {")
+            size = f"static_cast<unsigned>({handle.name}.size())"
+            out.append(f"        auto markers_ = builder_.init{capitalise(handle.name)}({size});")
+            out.append("        for (unsigned at_ = 0; at_ < markers_.size(); ++at_) {")
+            out.append(f"          if ({handle.name}[at_].valid()) {{")
+            out.append("            markers_.set(at_, ::desktop::base::rpc::kHandlePresent);")
+            out.append(f"            handles_[count_++] = {handle.name}[at_].handle();")
+            out.append("          } else {")
+            out.append("            markers_.set(at_, ::desktop::base::rpc::kHandleAbsent);")
+            out.append("          }")
+            out.append("        }")
+            out.append("      }")
+            continue
+
         out.append(f"      if ({handle.name}.valid()) {{")
-        out.append(f"        builder.set{capitalise(handle.name)}(::desktop::base::rpc::kHandlePresent);")
-        out.append(f"        handles[count++] = {handle.name}.handle();")
+        out.append(f"        builder_.set{capitalise(handle.name)}(::desktop::base::rpc::kHandlePresent);")
+        out.append(f"        handles_[count_++] = {handle.name}.handle();")
         out.append("      } else {")
-        out.append(f"        builder.set{capitalise(handle.name)}(::desktop::base::rpc::kHandleAbsent);")
+        out.append(f"        builder_.set{capitalise(handle.name)}(::desktop::base::rpc::kHandleAbsent);")
         out.append("      }")
 
     out.append("    }")
@@ -301,45 +352,85 @@ def emit_handles(out: list[str], interface: Interface, method: Method, which: st
     out.append("    // them.")
     out.append("    void release() {")
     for handle in handles:
-        out.append(f"      {handle.name}.release();")
+        if handle.is_list:
+            out.append(f"      for (auto &held_ : {handle.name}) {{")
+            out.append("        held_.release();")
+            out.append("      }")
+        else:
+            out.append(f"      {handle.name}.release();")
     out.append("    }")
     out.append("")
 
     out.append("    // Reads the markers, takes one handle per claim in declaration order, and checks each")
     out.append("    // against the kind the schema declares. Nothing is filled in unless every check passes.")
-    out.append(f"    ::desktop::base::rpc::HandleError take({struct}::Reader reader,")
-    out.append("                                           const desktop::HandleInfo *delivered, size_t count) {")
+    out.append(f"    ::desktop::base::rpc::HandleError take({struct}::Reader reader_,")
+    out.append("                                           const desktop::HandleInfo *delivered_, size_t count_) {")
     out.append("      using ::desktop::base::rpc::HandleError;")
-    out.append("      size_t next = 0;")
+    out.append("      size_t next_ = 0;")
+
+    def check_kind(indent: str, handle: Handle) -> None:
+        if handle.object_type is None:
+            return
+        out.append(f"{indent}if (info_.type != desktop::ObjectType::{handle.object_type}) {{")
+        out.append(f"{indent}  return HandleError::kWrongType;")
+        out.append(f"{indent}}}")
 
     for handle in handles:
         out.append("")
-        out.append(f"      {handle.type} {handle.name}Taken;")
-        out.append(f"      auto {handle.name}Marker = reader.get{capitalise(handle.name)}();")
-        out.append(f"      if ({handle.name}Marker == ::desktop::base::rpc::kHandlePresent) {{")
-        out.append("        if (next >= count) {")
+        if handle.is_list:
+            out.append(f"      std::vector<{handle.type}> {handle.name}Taken_;")
+            out.append(f"      for (auto marker_ : reader_.get{capitalise(handle.name)}()) {{")
+            out.append("        if (marker_ == ::desktop::base::rpc::kHandlePresent) {")
+            out.append("          if (next_ >= count_) {")
+            out.append("            return HandleError::kMissing;")
+            out.append("          }")
+            out.append("          const auto &info_ = delivered_[next_++];")
+            check_kind("          ", handle)
+            out.append(f"          {handle.name}Taken_.emplace_back(static_cast<uint64_t>(info_.handle));")
+            out.append("        } else if (marker_ == ::desktop::base::rpc::kHandleAbsent) {")
+            out.append(f"          {handle.name}Taken_.emplace_back();")
+            out.append("        } else {")
+            out.append("          return HandleError::kMarker;")
+            out.append("        }")
+            out.append("      }")
+            continue
+
+        out.append(f"      {handle.type} {handle.name}Taken_;")
+        out.append(f"      auto {handle.name}Marker_ = reader_.get{capitalise(handle.name)}();")
+        out.append(f"      if ({handle.name}Marker_ == ::desktop::base::rpc::kHandlePresent) {{")
+        out.append("        if (next_ >= count_) {")
         out.append("          return HandleError::kMissing;")
         out.append("        }")
-        out.append("        const auto &info = delivered[next++];")
-        out.append(f"        if (info.type != desktop::ObjectType::{handle.object_type}) {{")
-        out.append("          return HandleError::kWrongType;")
-        out.append("        }")
-        out.append(f"        {handle.name}Taken = {handle.type}(static_cast<uint64_t>(info.handle));")
-        out.append(f"      }} else if ({handle.name}Marker != ::desktop::base::rpc::kHandleAbsent) {{")
+        out.append("        const auto &info_ = delivered_[next_++];")
+        check_kind("        ", handle)
+        out.append(f"        {handle.name}Taken_ = {handle.type}(static_cast<uint64_t>(info_.handle));")
+        out.append(f"      }} else if ({handle.name}Marker_ != ::desktop::base::rpc::kHandleAbsent) {{")
         out.append("        return HandleError::kMarker;")
         out.append("      }")
 
     out.append("")
     out.append("      // Unclaimed handles mean the two sides disagree about the method, and accepting them")
     out.append("      // would leak handles nothing closes.")
-    out.append("      if (next != count) {")
+    out.append("      if (next_ != count_) {")
     out.append("        return HandleError::kSurplus;")
     out.append("      }")
     out.append("")
 
+    if lists:
+        out.append("      // Room for every list first, so nothing can fail once the fields start owning handles.")
+        for handle in lists:
+            out.append(f"      {handle.name}.clear();")
+            out.append(f"      {handle.name}.reserve({handle.name}Taken_.size());")
+        out.append("")
+
     out.append("      // Owned only now, since the message closes every handle it carried when this fails.")
     for handle in handles:
-        out.append(f"      {handle.name} = {handle.owner}({handle.name}Taken);")
+        if handle.is_list:
+            out.append(f"      for (auto taken_ : {handle.name}Taken_) {{")
+            out.append(f"        {handle.name}.emplace_back({handle.owner}(taken_));")
+            out.append("      }")
+        else:
+            out.append(f"      {handle.name} = {handle.owner}({handle.name}Taken_);")
 
     out.append("      return HandleError::kValid;")
     out.append("    }")
@@ -442,7 +533,6 @@ def emit_response(out: list[str], interface: Interface, method: Method) -> None:
 def emit_request(out: list[str], interface: Interface, method: Method) -> None:
     name = capitalise(method.name)
     params = f"{interface.scope}{interface.name}::{name}Params"
-    room = max(len(method.params), 1)
 
     if method.one_way:
         emit_one_way_request(out, interface, method)
@@ -486,17 +576,17 @@ def emit_request(out: list[str], interface: Interface, method: Method) -> None:
 
     out.append("")
     out.append(f"    {name}Send send() {{")
-    out.append(f"      desktop::Handle carried[{room}] = {{}};")
+    carried = emit_carried(out, "      ", "handles", method.params)
     out.append("      size_t count = 0;")
 
     if method.params:
-        out.append("      handles.put(*this, carried, count);")
+        out.append(f"      handles.put(*this, {carried}, count);")
 
     out.append("")
     # The name a round trip is traced under, written here since this is the only place both halves are known at compile
     # time: the transport knows the interface and the caller knows the method.
     out.append(
-        f"      auto inner = client_->call({method.ordinal}, *builder_, carried, count,"
+        f"      auto inner = client_->call({method.ordinal}, *builder_, {carried}, count,"
         f' "{interface.name}.{method.name}");'
     )
 
@@ -527,7 +617,6 @@ def emit_one_way_request(out: list[str], interface: Interface, method: Method) -
     """A $oneWay call: written and forgotten. There is no response class, since nothing replies."""
     name = capitalise(method.name)
     params = f"{interface.scope}{interface.name}::{name}Params"
-    room = max(len(method.params), 1)
 
     out.append(f"  // A {method.name} call being built. It is $oneWay, so sending is synchronous with nothing to")
     out.append("  // wait for: the result says whether the message was written. A full channel keeps it up to")
@@ -546,14 +635,14 @@ def emit_one_way_request(out: list[str], interface: Interface, method: Method) -
 
     out.append("")
     out.append("    ::desktop::SystemCallError send() {")
-    out.append(f"      desktop::Handle carried[{room}] = {{}};")
+    carried = emit_carried(out, "      ", "handles", method.params)
     out.append("      size_t count = 0;")
 
     if method.params:
-        out.append("      handles.put(*this, carried, count);")
+        out.append(f"      handles.put(*this, {carried}, count);")
 
     out.append("")
-    out.append(f"      auto status = client_->notify({method.ordinal}, *builder_, carried, count);")
+    out.append(f"      auto status = client_->notify({method.ordinal}, *builder_, {carried}, count);")
 
     if method.params:
         out.append("      if (status == ::desktop::SystemCallError::kSuccess) {")
@@ -630,7 +719,6 @@ def emit_context(out: list[str], interface: Interface, method: Method) -> None:
     scope = f"{interface.scope}{interface.name}"
     params = f"{scope}::{name}Params"
     results = f"{scope}::{name}Results"
-    room = max(len(method.results), 1)
 
     if method.one_way:
         emit_one_way_context(out, interface, method)
@@ -669,16 +757,16 @@ def emit_context(out: list[str], interface: Interface, method: Method) -> None:
     out.append("")
     out.append("    ::desktop::SystemCallError reply() {")
     out.append("      auto built = results();")
-    out.append(f"      desktop::Handle carried[{room}] = {{}};")
+    carried = emit_carried(out, "      ", "handles", method.results)
     out.append("      size_t count = 0;")
 
     if method.results:
-        out.append("      handles.put(built, carried, count);")
+        out.append(f"      handles.put(built, {carried}, count);")
     else:
         out.append("      (void)built;")
 
     out.append("")
-    out.append("      auto status = server_.reply(message_.header(), *response_, carried, count);")
+    out.append(f"      auto status = server_.reply(message_.header(), *response_, {carried}, count);")
 
     if method.results:
         out.append("      if (status == ::desktop::SystemCallError::kSuccess) {")
@@ -904,6 +992,7 @@ def emit(interfaces: list[Interface], schema_header: str) -> str:
         "#include <stddef.h>",
         "#include <stdint.h>",
         "#include <utility>",
+        "#include <vector>",
         "",
         f'#include "{schema_header}"',
         "",
