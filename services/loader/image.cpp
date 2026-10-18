@@ -368,6 +368,14 @@ desktop::base::Vmar buildStack(desktop::base::AddressSpaceRef space, desktop::Pr
   auto nameAddress = pushBytes(name, strlen(name) + 1);
   auto pathAddress = pushBytes(path, strlen(path) + 1);
 
+  // Word aligned, since the process reads it in place and clears entries as they are taken.
+  uintptr_t startupAddress = 0;
+  if (!handles.startup.empty()) {
+    top &= ~uintptr_t{alignof(desktop::base::StartupHandleEntry) - 1};
+    startupAddress = pushBytes(handles.startup.data(),
+                               handles.startup.size() * sizeof(desktop::base::StartupHandleEntry));
+  }
+
   std::vector<uintptr_t> environmentAddresses(environment.size());
   for (size_t i = environment.size(); i; --i) {
     const auto &entry = environment[i - 1];
@@ -413,6 +421,8 @@ desktop::base::Vmar buildStack(desktop::base::AddressSpaceRef space, desktop::Pr
       {desktop::base::kAuxStandardInPipeEvent, static_cast<uintptr_t>(handles.pipeEvents[0])},
       {desktop::base::kAuxStandardOutPipeEvent, static_cast<uintptr_t>(handles.pipeEvents[1])},
       {desktop::base::kAuxStandardErrorPipeEvent, static_cast<uintptr_t>(handles.pipeEvents[2])},
+      {desktop::base::kAuxStartupHandles, startupAddress},
+      {desktop::base::kAuxStartupHandleCount, handles.startup.size()},
       {kAuxNull, 0},
   };
 

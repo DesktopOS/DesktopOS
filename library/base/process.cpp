@@ -16,7 +16,8 @@
 // the bootstrap channel, and a shared object cannot resolve a definition that exists only in the
 // program image.
 //
-// Written once before anything else in the process runs, and read-only afterward.
+// Written once before anything else in the process runs, and read-only afterward, except that
+// taking a startup handle clears its entry.
 namespace desktop::base {
 namespace {
 
@@ -31,6 +32,11 @@ uint64_t StandardPipeEventValues[3];
 uint64_t HardwareCapabilities;
 uint64_t HardwareCapabilities2;
 uint64_t ProgramPathValue;
+
+// The startup handle table, which lives on the initial stack above everything the first thread's
+// frames use, so it lasts as long as the process. Entries are cleared as they are taken.
+StartupHandleEntry *StartupHandles;
+size_t StartupHandleCount;
 
 // AT_HWCAP, AT_HWCAP2 and AT_EXECFN, fixed by the ABI.
 constexpr uintptr_t kAuxHardwareCapabilities = 16;
@@ -83,6 +89,9 @@ void recordProcessHandles(uintptr_t *entryStack) {
   HardwareCapabilities = auxiliaryValue(entryStack, kAuxHardwareCapabilities);
   HardwareCapabilities2 = auxiliaryValue(entryStack, kAuxHardwareCapabilities2);
   ProgramPathValue = auxiliaryValue(entryStack, kAuxExecFn);
+  StartupHandles = reinterpret_cast<StartupHandleEntry *>(
+      static_cast<uintptr_t>(auxiliaryValue(entryStack, kAuxStartupHandles)));
+  StartupHandleCount = StartupHandles ? auxiliaryValue(entryStack, kAuxStartupHandleCount) : 0;
 }
 
 ChannelHandle bootstrapChannel() { return ChannelHandle(BootstrapValue); }
@@ -102,6 +111,30 @@ StandardPipe standardPipe(int stream) {
     return {};
   }
   return {PagesetHandle(StandardPipeValues[stream]), EventHandle(StandardPipeEventValues[stream])};
+}
+
+Handle takeStartupHandle(uint32_t id) {
+  for (size_t index = 0; index < StartupHandleCount; ++index) {
+    auto &entry = StartupHandles[index];
+    if (entry.id == id) {
+      return Handle(__atomic_exchange_n(&entry.handle, uint64_t{0}, __ATOMIC_ACQ_REL));
+    }
+  }
+  return Handle();
+}
+
+size_t startupHandleIds(uint32_t *ids, size_t capacity) {
+  size_t found = 0;
+  for (size_t index = 0; index < StartupHandleCount; ++index) {
+    const auto &entry = StartupHandles[index];
+    if (__atomic_load_n(&entry.handle, __ATOMIC_ACQUIRE)) {
+      if (found < capacity) {
+        ids[found] = static_cast<uint32_t>(entry.id);
+      }
+      ++found;
+    }
+  }
+  return found;
 }
 
 uint64_t hardwareCapabilities() { return HardwareCapabilities; }

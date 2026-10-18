@@ -69,6 +69,26 @@ inline constexpr uintptr_t kAuxStandardInPipeEvent = 0x100a;
 inline constexpr uintptr_t kAuxStandardOutPipeEvent = 0x100b;
 inline constexpr uintptr_t kAuxStandardErrorPipeEvent = 0x100c;
 
+// The handles a launcher gave the process beyond its streams: the address of a table of
+// StartupHandleEntry on the initial stack, and how many entries it has. See takeStartupHandle.
+inline constexpr uintptr_t kAuxStartupHandles = 0x100d;
+inline constexpr uintptr_t kAuxStartupHandleCount = 0x100e;
+
+// One entry of that table, as the Loader writes it. A taken entry's handle is zero.
+struct StartupHandleEntry {
+  uint64_t id;
+  uint64_t handle;
+};
+
+// The most handles one launch gives a process, which the Loader enforces. Below what a launch
+// message can carry beside its other handles (base::rpc::kMaxMessageHandles).
+inline constexpr size_t kMaxStartupHandles = 32;
+
+// Identifiers at and above this are the system libraries' own: the C library gives a child the
+// descriptors posix_spawn placed above standard error under them (see <base/spawn.h>). A program's
+// own identifiers are below it.
+inline constexpr uint32_t kSystemStartupHandles = 0x80000000;
+
 // The channel the process was started with, or an invalid handle if none.
 //
 // This is everything a program starts with; everything else arrives over it, since only the process
@@ -90,6 +110,18 @@ Export ChannelHandle bootstrapChannel();
 // Separate from the bootstrap channel because they run in opposite directions: on that one this
 // process is the client, on this one the server.
 Export ChannelHandle providerChannel();
+
+// A handle the launcher gave this process under `id` (Loader.launch's `handles`), or an invalid
+// handle if it gave none or it has been taken already. Each is taken once, and the caller then owns
+// it; one nobody takes stays open for the life of the process. See
+// library/loader.md#handles-at-launch.
+//
+// Safe from any thread: two calls for one identifier never both receive the handle.
+Export Handle takeStartupHandle(uint32_t id);
+
+// The identifiers of the startup handles not yet taken, in the order the launcher gave them. Fills
+// at most `capacity` of `ids` and returns how many there are in all.
+Export size_t startupHandleIds(uint32_t *ids, size_t capacity);
 
 // The streams this process was created with, or invalid handles if none.
 //

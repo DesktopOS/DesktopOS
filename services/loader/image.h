@@ -8,6 +8,7 @@
  **********************************************************/
 #pragma once
 #include <base/pageset.h>
+#include <base/process.h>
 #include <base/system/handle.h>
 #include <base/vmar.h>
 #include <desktop/boot_archive.h>
@@ -94,6 +95,10 @@ struct Bootstrap {
   // The address of the module table describing a dynamically linked program's objects. Zero for a
   // statically linked program.
   uint64_t modules = 0;
+
+  // The handles a launcher gave beyond the streams, each with its identifier: the table
+  // takeStartupHandle reads (see user-include/base/process.h).
+  std::vector<desktop::base::StartupHandleEntry> startup;
 };
 
 // Maps an image into the target address space. Read-only segments share its pageset;

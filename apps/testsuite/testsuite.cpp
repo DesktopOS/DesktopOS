@@ -24435,6 +24435,7 @@ int pipeWriterChild(const char *letter);
 int useConcurrentDescriptors();
 int usePositionedTransfers();
 int useDeclaredUse(const std::string &root);
+int useLaunchHandles();
 int useDevices();
 int useClock();
 int useTimeZones();
@@ -25193,6 +25194,10 @@ int main(int argc, char *argv[], char *[]) {
 
   // After useFileSystem, which finds the data volume this writes its bundle to.
   if (auto result = runTest("useDeclaredUse", [] { return useDeclaredUse(testDataRoot); })) {
+    return result;
+  }
+
+  if (auto result = runTest("useLaunchHandles", useLaunchHandles)) {
     return result;
   }
 

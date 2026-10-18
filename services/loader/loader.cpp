@@ -603,9 +603,17 @@ struct PipeEnd {
   bool valid() const { return pages.valid() && event.valid(); }
 };
 
+// A handle a launcher gives the new process beyond its streams, and the identifier the process
+// takes it by. See Loader.launch's `handles`.
+struct StartupHandle {
+  uint32_t id = 0;
+  desktop::base::OwnedHandle handle;
+};
+
 // How a launch asks for a program to start, beyond its name and arguments: its initial streams,
-// each a channel or a pipe end (a process given none has no terminal; see services/output.md),
-// whether it runs in a Terminal of its own, and whether it starts suspended for a debugger.
+// each a channel or a pipe end (a process given none has no terminal; see services/output.md), the
+// other handles it is given, whether it runs in a Terminal of its own, and whether it starts
+// suspended for a debugger.
 struct StartOptions {
   desktop::base::Channel standardIn;
   desktop::base::Channel standardOut;
@@ -613,6 +621,8 @@ struct StartOptions {
 
   // In stream order: standard input, output and error. Used only for a stream given no channel.
   PipeEnd pipes[3];
+
+  std::vector<StartupHandle> handles;
 
   // Whether a program given no streams that opens no windows runs in a new Terminal instead, as
   // Loader.launch's `terminal` asks.
@@ -627,10 +637,11 @@ struct StartOptions {
            pipes[1].valid() || pipes[2].valid();
   }
 
-  // Whether a program declaring `uses` starts in a Terminal of its own rather than by itself.
+  // Whether a program declaring `uses` starts in a Terminal of its own rather than by itself. Not
+  // one given handles, which its launcher means to go on using with it.
   bool needTerminal(const std::vector<std::string> &uses) const {
     std::vector<std::string> scopes;
-    return terminal && !any() && !loader::grants(uses, "windows", scopes);
+    return terminal && !any() && handles.empty() && !loader::grants(uses, "windows", scopes);
   }
 };
 
@@ -668,7 +679,9 @@ void buildProcess(const loader::Located &image, const loader::Source &libraries,
   // The far ends are placed in the new process's table at creation; this is the only time a handle
   // can be put into another process's table, and everything the program receives later arrives over
   // these.
-  desktop::Handle handles[12] = {serviceRegistry.handle()};
+  constexpr size_t kOwnHandles = 12;
+  desktop::Handle handles[kOwnHandles + desktop::base::kMaxStartupHandles] = {
+      serviceRegistry.handle()};
   size_t count = 1;
 
   size_t providerIndex = 0;
@@ -714,6 +727,13 @@ void buildProcess(const loader::Located &image, const loader::Source &libraries,
     }
   }
 
+  // The launcher's own, after every one the Loader gives, so the indices above do not depend on
+  // them. launch has already refused more than the table has room for.
+  const size_t startupIndex = count;
+  for (const auto &startup : options.handles) {
+    handles[count++] = startup.handle.handle();
+  }
+
   auto created = phase("Creating the process", [&] {
     return desktop::base::Process::create(name, strlen(name), handles, count);
   });
@@ -731,6 +751,9 @@ void buildProcess(const loader::Located &image, const loader::Source &libraries,
       options.pipes[stream].pages.release();
       options.pipes[stream].event.release();
     }
+  }
+  for (auto &startup : options.handles) {
+    startup.handle.release();
   }
 
   launched.process = std::move(created.process);
@@ -793,6 +816,10 @@ void buildProcess(const loader::Located &image, const loader::Source &libraries,
       bootstrap.pipes[stream] = static_cast<uint64_t>(handles[pipeIndex[stream]]);
       bootstrap.pipeEvents[stream] = static_cast<uint64_t>(handles[pipeIndex[stream] + 1]);
     }
+  }
+  for (size_t index = 0; index < options.handles.size(); ++index) {
+    bootstrap.startup.push_back(
+        {options.handles[index].id, static_cast<uint64_t>(handles[startupIndex + index])});
   }
 
   loader::Layout layout{};
@@ -1584,6 +1611,29 @@ public:
     options.pipes[2] = {context.paramHandles.standardErrorPipe.take(),
                         context.paramHandles.standardErrorPipeEvent.take()};
     options.terminal = context.params().getTerminal();
+
+    // The launcher's own handles, checked before anything is started so a refused launch starts
+    // nothing. Every one present, since a child could not tell a missing handle from one it was not
+    // meant to have, and each identifier once, since only one handle could be taken by it.
+    auto &given = context.paramHandles.handles;
+    auto ids = context.params().getHandleIds();
+    if ((given.size() != ids.size()) || (given.size() > desktop::base::kMaxStartupHandles)) {
+      context.fail(desktop::SystemCallError::kInvalid);
+      co_return;
+    }
+    for (unsigned index = 0; index < ids.size(); ++index) {
+      for (unsigned earlier = 0; earlier < index; ++earlier) {
+        if (ids[earlier] == ids[index]) {
+          context.fail(desktop::SystemCallError::kInvalid);
+          co_return;
+        }
+      }
+      if (!given[index].valid()) {
+        context.fail(desktop::SystemCallError::kInvalid);
+        co_return;
+      }
+      options.handles.push_back({ids[index], given[index].take()});
+    }
 
     // Once the installed catalog is active, bare names resolve through it as well. An absolute path
     // can still launch an image outside the catalog's Apps directory.

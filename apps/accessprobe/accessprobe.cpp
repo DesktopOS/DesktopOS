@@ -7,6 +7,8 @@
  *   Desktop Core Program
  **********************************************************/
 #include <base/async.h>
+#include <base/channel.h>
+#include <base/event.h>
 #include <base/executor.h>
 #include <base/process.h>
 #include <base/registry.h>
@@ -33,6 +35,7 @@
 //   AccessProbe list             opens `devices` and lists every device
 //   AccessProbe rescan           opens `devices` and asks it to rescan
 //   AccessProbe execute          tries every way a program could make or change code
+//   AccessProbe handles          takes the handles it was started with: see probeHandles
 //
 // The exit code is kAllowed, kRefused for kAccessDenied, or kFailed for anything else, so the suite
 // can tell a refusal from a failure. `execute` is kAllowed only if every way worked and kRefused
@@ -158,6 +161,32 @@ int probeExecute() {
   return kFailed;
 }
 
+// The handles a launch gave it, as apps/testsuite/launch.cpp gives them: a channel under 1, which
+// it writes kHandlesMessage to, and an event under 2, whose peer it signals. Each can be taken only
+// once, and nothing was given under 3. kAllowed if all of that holds.
+constexpr char kHandlesMessage[] = "taken";
+
+int probeHandles() {
+  uint32_t ids[4] = {};
+  if ((desktop::base::startupHandleIds(ids, 4) != 2) || (ids[0] != 1) || (ids[1] != 2)) {
+    fprintf(stderr, "AccessProbe handles: given %u, %u.\n", ids[0], ids[1]);
+    return kFailed;
+  }
+
+  desktop::base::Channel channel(
+      desktop::ChannelHandle(static_cast<uint64_t>(desktop::base::takeStartupHandle(1))));
+  desktop::base::Event event(
+      desktop::EventHandle(static_cast<uint64_t>(desktop::base::takeStartupHandle(2))));
+  if (!channel.valid() || !event.valid() || desktop::base::takeStartupHandle(1).isValid() ||
+      desktop::base::takeStartupHandle(3).isValid() ||
+      (desktop::base::startupHandleIds(ids, 4) != 0)) {
+    return kFailed;
+  }
+
+  channel.write(kHandlesMessage, sizeof(kHandlesMessage));
+  return event.signalPeer(0, desktop::userSignal(0)) ? kAllowed : kFailed;
+}
+
 desktop::base::Task probe(desktop::base::Executor &executor, std::string action, std::string name,
                           int &result) {
   auto opened =
@@ -198,10 +227,14 @@ int main(int argc, char *argv[], char *[]) {
   if ((argc == 2) && !strcmp(argv[1], "execute")) {
     return probeExecute();
   }
+  if ((argc == 2) && !strcmp(argv[1], "handles")) {
+    return probeHandles();
+  }
 
   const bool bare = (argc == 2) && (!strcmp(argv[1], "list") || !strcmp(argv[1], "rescan"));
   if (!named && !bare) {
-    fprintf(stderr, "usage: AccessProbe service|device <name> | list | rescan | execute\n");
+    fprintf(stderr,
+            "usage: AccessProbe service|device <name> | list | rescan | execute | handles\n");
     return kFailed;
   }
 

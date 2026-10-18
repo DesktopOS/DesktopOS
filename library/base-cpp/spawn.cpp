@@ -188,9 +188,29 @@ struct PipeHandout {
   base::Event event;
 };
 
+// The handles a request gives the child, owned from the start of spawn so every way out closes
+// them.
+struct Given {
+  std::vector<base::OwnedHandle> handles;
+  std::vector<uint32_t> ids;
+};
+
+// What a refused launch means to a POSIX caller. The Loader answers kNotFound both for a name it
+// cannot resolve and for an image it cannot start.
+int launchError(SystemCallError status) {
+  switch (status) {
+  case SystemCallError::kInvalid:
+    return EINVAL;
+  case SystemCallError::kOutOfBounds:
+    return E2BIG;
+  default:
+    return ENOENT;
+  }
+}
+
 // Sends the launch request, a single message once the streams are ready.
 base::Task launch(base::Executor &executor, const SpawnRequest &request, base::Channel streams[3],
-                  PipeHandout pipes[3], ProcessHandle &process, int &error) {
+                  PipeHandout pipes[3], Given &given, ProcessHandle &process, int &error) {
   auto opened = co_await base::openService(executor, "loader");
   if (!opened.ok()) {
     error = ENOSYS;
@@ -227,10 +247,16 @@ base::Task launch(base::Executor &executor, const SpawnRequest &request, base::C
   message.handles.standardErrorPipe = std::move(pipes[2].pages);
   message.handles.standardErrorPipeEvent = std::move(pipes[2].event);
 
+  auto ids = message.initHandleIds(static_cast<unsigned>(given.ids.size()));
+  for (unsigned index = 0; index < ids.size(); ++index) {
+    ids.set(index, given.ids[index]);
+    message.handles.handles.emplace_back(std::move(given.handles[index]));
+  }
+
   auto launched = co_await message.send();
   loaderTransport.stop();
   if (!launched.ok()) {
-    error = ENOENT;
+    error = launchError(launched.status());
     executor.stop();
     co_return;
   }
@@ -310,8 +336,19 @@ const Install install;
 } // namespace
 
 int spawn(const SpawnRequest &request, uint64_t *id) {
+  Given given;
+  for (size_t index = 0; index < request.handleCount; ++index) {
+    given.handles.emplace_back(request.handles[index].handle);
+    given.ids.push_back(request.handles[index].id);
+  }
+
   if (!request.name || !request.argumentCount) {
     return EINVAL;
+  }
+  for (auto handleId : given.ids) {
+    if (handleId >= kSystemStartupHandles) {
+      return EINVAL;
+    }
   }
 
   const auto *files = fileOperations();
@@ -408,7 +445,7 @@ int spawn(const SpawnRequest &request, uint64_t *id) {
 
   ProcessHandle process;
   int error = EIO;
-  executor.spawn(launch(executor, launched, handouts, pipes, process, error));
+  executor.spawn(launch(executor, launched, handouts, pipes, given, process, error));
   executor.run();
   if (error) {
     return error;

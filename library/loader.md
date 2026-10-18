@@ -157,6 +157,33 @@ bundle copy of it that declares it: `AccessProbe execute` in
   `processSetAddressSpaceRights` does not take it from reservations already made, the
   heap's among them.
 
+## Handles at launch
+
+A launcher can give the program it starts handles of its own beyond the standard streams: a channel
+it will talk to the child over, shared memory, an event. `Loader.launch` takes them as `handles`,
+of any kind, each under the 32-bit identifier at the same index of `handleIds`
+([loader.capnp](../services/loader/loader.capnp)). This is how Fuchsia's
+`LaunchOptions::handles_to_transfer` works, and what Chromium's multi-process launch needs.
+
+The Loader moves them into the new process's table when it creates it, with the rights they
+arrived with, so a launcher that wants a child to have less duplicates them with fewer rights first.
+The child takes each with `takeStartupHandle(id)` in
+[base/process.h](../user-include/base/process.h), which returns it once and an invalid handle
+afterward; `startupHandleIds` lists the identifiers not yet taken. The table is on the initial
+stack, pointed to by the `kAuxStartupHandles` auxiliary vector entry. A handle nobody takes stays
+open until the process ends.
+
+The Loader refuses with `kInvalid`, starting nothing, a list longer than `kMaxStartupHandles` (32),
+a list and identifiers of different lengths, an absent handle, and an identifier given twice. The
+handles close with the refused request. Identifiers from `kSystemStartupHandles` up belong to the
+system libraries: `base::spawn` refuses them from its callers. A program given handles is never
+started in a Terminal, whatever `terminal` says.
+
+`base::spawn` ([spawn.h](../user-include/base/spawn.h)) passes `SpawnHandle`s through, so a
+native launcher can give handles and still wait for its child as POSIX callers do.
+`useLaunchHandles` in [launch.cpp](../apps/testsuite/launch.cpp) gives AccessProbe a channel and
+an event and checks the refusals.
+
 ## Application bundles
 
 A program outside `/Desktop` is in a **bundle**: a directory holding the program and,

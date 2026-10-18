@@ -32,6 +32,11 @@ interface Loader {
   #
   # `crashHandler` receives the program's unhandled exceptions instead of the Loader logging them
   # and ending it, as setCrashHandler describes.
+  #
+  # `handles` are given to the program as they are, each under the identifier at the same index of
+  # `handleIds`, which it takes with takeStartupHandle (user-include/base/process.h). At most
+  # kMaxStartupHandles, every one present, and each identifier once; kInvalid otherwise. A program
+  # given handles is never started in a Terminal. See library/loader.md#handles-at-launch.
   launch @0 (name          :Text,
              standardOut   :UInt32 $Rpc.handle(channel),
              standardError :UInt32 $Rpc.handle(channel),
@@ -46,7 +51,9 @@ interface Loader {
              standardOutPipe        :UInt32 $Rpc.handle(pageset),
              standardOutPipeEvent   :UInt32 $Rpc.handle(event),
              standardErrorPipe      :UInt32 $Rpc.handle(pageset),
-             standardErrorPipeEvent :UInt32 $Rpc.handle(event))
+             standardErrorPipeEvent :UInt32 $Rpc.handle(event),
+             handles   :List(UInt32) $Rpc.handle(any),
+             handleIds :List(UInt32))
          -> (process    :UInt32 $Rpc.handle(process),
              suspension :UInt32 $Rpc.handle(suspend));
 

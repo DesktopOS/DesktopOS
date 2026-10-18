@@ -14,6 +14,13 @@
 
 namespace desktop::base {
 
+// A handle given to a child beyond its streams, and the identifier it takes it by; see
+// takeStartupHandle in <base/process.h>.
+struct SpawnHandle {
+  uint32_t id = 0;
+  Handle handle;
+};
+
 // Arguments for starting a program, and the result.
 //
 // This is the Loader's launch (services/loader/loader.capnp) with one translation for POSIX
@@ -48,6 +55,12 @@ struct SpawnRequest {
   int input = -1;
   int output = -1;
   int error = -1;
+
+  // Handles given to the child as they are (Loader.launch's `handles`): at most kMaxStartupHandles,
+  // each identifier once and below kSystemStartupHandles. spawn owns every one from the call, and
+  // closes them if it fails, so the caller closes none.
+  const SpawnHandle *handles = nullptr;
+  size_t handleCount = 0;
 };
 
 // Starts the program. `id` receives the child's process ID, which waitFor takes and POSIX calls a
@@ -59,8 +72,9 @@ struct SpawnRequest {
 // were a stream nobody had written to, a shared thread blocked reading it would leave standard
 // output unserviced, a deadlock.
 //
-// Returns zero or an errno; ENOENT if the Loader cannot resolve the name, and what resolving the
-// directory failed with (ENOENT, ENOTDIR) if it cannot.
+// Returns zero or an errno: ENOENT if the Loader cannot resolve the name or start what it names,
+// EINVAL for handles it refuses, E2BIG for a request too large for one message, and what resolving
+// the directory failed with (ENOENT, ENOTDIR) if it cannot.
 Export int spawn(const SpawnRequest &request, uint64_t *id);
 
 // waitpid(). `block` false is WNOHANG.

@@ -214,6 +214,7 @@ program_sources += {
     'testsuite/descriptors.cpp',
     'testsuite/pipes.cpp',
     'testsuite/declared.cpp',
+    'testsuite/launch.cpp',
     'testsuite/devices.cpp',
     'testsuite/clock.cpp',
     'testsuite/unicode.cpp',
