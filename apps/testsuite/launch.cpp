@@ -7,22 +7,34 @@
 #include <base/event.h>
 #include <base/log.h>
 #include <base/process.h>
+#include <base/registry.h>
+#include <base/rpc/client.h>
 #include <base/spawn.h>
 #include <base/system/object.h>
 #include <cerrno>
 #include <cstring>
+#include <loader.capnp.h>
+#include <loader.rpc.h>
+#include <optional>
 #include <string>
 #include <sys/wait.h>
 #include <vector>
 
-// Handles given at launch: a child takes each by the identifier its launcher chose, once, and the
-// Loader refuses a list it could not give whole. Checked through AccessProbe's `handles` action;
-// see library/loader.md#handles-at-launch.
+// Launching with handles and with restrictions, checked through AccessProbe, whose manifest
+// declares `stats` and `devices` and no `jit`.
+//
+// Handles: a child takes each by the identifier its launcher chose, once, and the Loader refuses a
+// list it could not give whole. See library/loader.md#handles-at-launch.
+//
+// Restrictions: a restricted child opens exactly what it was given, a restriction asking for more
+// than the manifest declares is refused, and a restricted child cannot start anything, itself
+// included, with more than it has. See library/loader.md#restricted-launch.
 namespace desktop::launch_test {
 namespace {
 
 // AccessProbe's exit codes; see apps/accessprobe/accessprobe.cpp.
 constexpr int kAllowed = 0;
+constexpr int kRefused = 13;
 
 constexpr const char *kProbe = "/Desktop/Apps/AccessProbe";
 
@@ -32,16 +44,23 @@ struct Checks {
   // Logged rather than printed, so a headless run's console says which check failed.
   bool expect(bool okay, const char *what) {
     if (!okay) {
-      desktop::base::logError("Launch handles: %s.", what);
+      desktop::base::logError("Launch: %s.", what);
       ++failures;
     }
     return okay;
   }
 };
 
-// Starts AccessProbe with `arguments` and `handles` through base::spawn. Returns spawn's errno, and
-// on success waits for the probe and leaves its exit code in `code`.
-int run(std::vector<const char *> arguments, std::vector<base::SpawnHandle> handles, int &code) {
+// A restriction as a test writes it.
+struct Restriction {
+  std::vector<const char *> uses;
+  bool jit = false;
+};
+
+// Starts AccessProbe with `arguments`, `handles` and `restricted` through base::spawn. Returns
+// spawn's errno, and on success waits for the probe and leaves its exit code in `code`.
+int run(std::vector<const char *> arguments, std::vector<base::SpawnHandle> handles, int &code,
+        const std::optional<Restriction> &restricted = std::nullopt) {
   arguments.insert(arguments.begin(), kProbe);
   const char *environment[] = {nullptr};
 
@@ -52,6 +71,14 @@ int run(std::vector<const char *> arguments, std::vector<base::SpawnHandle> hand
   request.environment = environment;
   request.handles = handles.data();
   request.handleCount = handles.size();
+
+  base::SpawnRestriction restriction;
+  if (restricted) {
+    restriction.uses = restricted->uses.data();
+    restriction.useCount = restricted->uses.size();
+    restriction.jit = restricted->jit;
+    request.restriction = &restriction;
+  }
 
   uint64_t child = 0;
   if (auto error = base::spawn(request, &child)) {
@@ -121,8 +148,96 @@ void refused(Checks &checks) {
   }
   expectRefused(std::move(many), "more than kMaxStartupHandles were accepted");
 }
+// The probe's exit code under `restriction`, or a negated errno if spawn refused it.
+int restricted(Restriction restriction, std::vector<const char *> arguments) {
+  int code = -1;
+  auto error = run(std::move(arguments), {}, code, restriction);
+  return error ? -error : code;
+}
+
+// A restricted child opens exactly what it was given: a declared service it was given, a baseline
+// service it was given by name, and nothing else, a baseline service included. One given nothing
+// still runs.
+void exactly(Checks &checks) {
+  const Restriction some = {{"logger", "stats"}};
+  checks.expect(restricted(some, {"service", "stats"}) == kAllowed,
+                "a restricted child could not open what it was given");
+  checks.expect(restricted(some, {"service", "logger"}) == kAllowed,
+                "a restricted child could not open a baseline service it was given");
+  checks.expect(restricted(some, {"service", "devices"}) == kRefused,
+                "a restricted child opened a declared service it was not given");
+  checks.expect(restricted(some, {"service", "vfs"}) == kRefused,
+                "a restricted child opened a baseline service it was not given");
+  checks.expect(restricted({}, {"service", "stats"}) == kRefused,
+                "a child given nothing opened a declared service");
+  checks.expect(restricted({}, {"execute"}) == kRefused,
+                "a child given nothing made executable memory");
+}
+
+// What the manifest does not declare cannot be asked for, and a malformed request is refused as
+// such.
+void beyond(Checks &checks) {
+  checks.expect(restricted({{"windows"}}, {"service", "logger"}) == -EACCES,
+                "a restriction naming an undeclared service was accepted");
+  checks.expect(restricted({{"devices:block"}}, {"service", "logger"}) == -EACCES,
+                "a restriction naming an undeclared scope was accepted");
+  checks.expect(restricted({{"logger"}, true}, {"service", "logger"}) == -EACCES,
+                "a restriction asking for jit the manifest does not declare was accepted");
+  checks.expect(restricted({{"stats", "stats"}}, {"service", "logger"}) == -EINVAL,
+                "a restriction repeating an entry was accepted");
+}
+
+// A restricted child bounds what it starts: an unrestricted launch of itself gets no more than it
+// has, nor does one from that, and a restriction of its own may not ask for more. Without `loader`
+// it starts nothing.
+void bounded(Checks &checks) {
+  const Restriction launcher = {{"logger", "loader", "stats"}};
+  checks.expect(restricted(launcher, {"launch", "service", "stats"}) == kAllowed,
+                "a restricted child's child could not open what both have");
+  checks.expect(restricted(launcher, {"launch", "service", "devices"}) == kRefused,
+                "a restricted child's child opened what its launcher was not given");
+  checks.expect(restricted(launcher, {"launch", "launch", "service", "devices"}) == kRefused,
+                "a restricted child's grandchild opened what its launcher was not given");
+  checks.expect(restricted(launcher, {"launch", "--uses", "logger,stats", "service", "stats"}) ==
+                    kAllowed,
+                "a restricted child could not restrict its own child further");
+  checks.expect(restricted(launcher, {"launch", "--uses", "logger,devices", "service",
+                                      "devices"}) == kRefused,
+                "a restricted child gave its child what it was not given");
+  checks.expect(restricted({{"logger", "stats"}}, {"launch", "service", "stats"}) == kRefused,
+                "a restricted child without loader started a program");
+}
+
+// A Terminal would run under the same bounds as the program in it, so a restricted launch cannot
+// ask for one.
+void noTerminal(Checks &checks) {
+  auto opened = base::openService("loader");
+  if (!checks.expect(opened.ok(), "the loader could not be opened")) {
+    return;
+  }
+
+  base::rpc::Client transport(opened.handles.service.take(), rpc::Loader::kInterfaceId);
+  rpc::Loader::Client loader(transport);
+  auto request = loader.launchRequest();
+  request.setName(kProbe);
+  request.setTerminal(true);
+  request.initRestriction().initUses(0);
+  auto response = request.send().wait();
+  checks.expect(response.status() == SystemCallError::kInvalid,
+                "a restricted launch in a Terminal was not refused");
+}
 } // namespace
 } // namespace desktop::launch_test
+
+int useRestrictedLaunch() {
+  using namespace desktop::launch_test;
+  Checks checks;
+  exactly(checks);
+  beyond(checks);
+  bounded(checks);
+  noTerminal(checks);
+  return checks.failures;
+}
 
 int useLaunchHandles() {
   using namespace desktop::launch_test;

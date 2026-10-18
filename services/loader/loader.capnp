@@ -37,6 +37,12 @@ interface Loader {
   # `handleIds`, which it takes with takeStartupHandle (user-include/base/process.h). At most
   # kMaxStartupHandles, every one present, and each identifier once; kInvalid otherwise. A program
   # given handles is never started in a Terminal. See library/loader.md#handles-at-launch.
+  #
+  # `restriction`, when set, is what the program may do instead of what its manifest declares, and
+  # must ask for nothing that declares not, or the launch fails with kAccessDenied. A restricted
+  # program also bounds everything it launches in turn, so it cannot start a copy of itself with
+  # more. kInvalid for `terminal` with a restriction, or from a restricted program. See
+  # library/loader.md#restricted-launch.
   launch @0 (name          :Text,
              standardOut   :UInt32 $Rpc.handle(channel),
              standardError :UInt32 $Rpc.handle(channel),
@@ -53,7 +59,8 @@ interface Loader {
              standardErrorPipe      :UInt32 $Rpc.handle(pageset),
              standardErrorPipeEvent :UInt32 $Rpc.handle(event),
              handles   :List(UInt32) $Rpc.handle(any),
-             handleIds :List(UInt32))
+             handleIds :List(UInt32),
+             restriction :Restriction)
          -> (process    :UInt32 $Rpc.handle(process),
              suspension :UInt32 $Rpc.handle(suspend));
 
@@ -113,6 +120,17 @@ interface Loader {
   # The object stays mapped; nothing is unloaded while the process lives. See library/loader.md for
   # what unloading would require.
   closeObject @2 (base :UInt64) -> ();
+}
+
+# What a restricted launch lets a program do, which is never more than its manifest declares. See
+# library/loader.md#restricted-launch.
+struct Restriction {
+  # Entries as a manifest's `uses` writes them, with the baseline services it keeps named: a
+  # restricted program opens no service it is not given here.
+  uses @0 :List(Text);
+
+  # Whether it may make executable memory, which its manifest's `jit` must also allow.
+  jit @1 :Bool;
 }
 
 # Which programs a stop applies to.

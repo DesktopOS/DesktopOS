@@ -558,10 +558,11 @@ struct Session {
   // for any other, so a program elsewhere cannot pass for an installed one. See Provider.connect.
   std::string application;
 
-  // What the program may open beyond the baseline, fixed when it starts: its catalog declaration's
-  // `uses` for a program installed in the system's Apps or Services directory, its Manifest.json
-  // for a bundle, and nothing for any other path. See library/loader.md#declared-use.
-  std::vector<std::string> uses;
+  // What the program may open and whether it may make executable memory, fixed when it starts: its
+  // catalog declaration's for a program installed in the system's Apps or Services directory, its
+  // Manifest.json's for a bundle, and only the baseline for any other path; or less, for a
+  // restricted launch or one by a restricted program. See library/loader.md#declared-use.
+  loader::Permissions permissions;
 
   Launched launched;
 
@@ -624,6 +625,15 @@ struct StartOptions {
 
   std::vector<StartupHandle> handles;
 
+  // What a restricted launch asked the program be limited to, and the permissions of a restricted
+  // launcher, which bound it either way. See library/loader.md#restricted-launch.
+  std::optional<loader::Permissions> restriction;
+  std::optional<loader::Permissions> ceiling;
+
+  // Set to kAccessDenied when the start fails because the restriction asked for more than the
+  // program may have, for a launch to report. Null when nobody asks.
+  desktop::SystemCallError *refusal = nullptr;
+
   // Whether a program given no streams that opens no windows runs in a new Terminal instead, as
   // Loader.launch's `terminal` asks.
   bool terminal = false;
@@ -637,11 +647,29 @@ struct StartOptions {
            pipes[1].valid() || pipes[2].valid();
   }
 
-  // Whether a program declaring `uses` starts in a Terminal of its own rather than by itself. Not
+  // Whether a program with `permissions` starts in a Terminal of its own rather than by itself. Not
   // one given handles, which its launcher means to go on using with it.
-  bool needTerminal(const std::vector<std::string> &uses) const {
+  bool needTerminal(const loader::Permissions &permissions) const {
     std::vector<std::string> scopes;
-    return terminal && !any() && handles.empty() && !loader::grants(uses, "windows", scopes);
+    return terminal && !any() && handles.empty() && !loader::allows(permissions, "windows", scopes);
+  }
+
+  // The permissions a program `declared` as `name` starts with, given this launch's restriction and
+  // ceiling. False, with `refusal` set and the reason logged, when the restriction asks for more.
+  bool permissionsFor(const std::string &name, const loader::Permissions &declared,
+                      loader::Permissions &result) const {
+    std::string error;
+    if (loader::narrow(declared, restriction ? &*restriction : nullptr,
+                       ceiling ? &*ceiling : nullptr, result, error)) {
+      return true;
+    }
+
+    desktop::base::logWarning("A restricted launch of %s was refused: %s.", name.c_str(),
+                              error.c_str());
+    if (refusal) {
+      *refusal = desktop::SystemCallError::kAccessDenied;
+    }
+    return false;
   }
 };
 
@@ -1146,20 +1174,25 @@ public:
 
     // The declared spelling, whichever one the caller used.
     const auto *declaration = catalogDeclaration(name);
-    std::vector<std::string> uses;
+    loader::Permissions declared;
     if (declaration) {
       name = declaration->program.c_str();
-      uses = declaration->uses;
-      grants.jit = declaration->jit;
+      declared = loader::permissionsOf(*declaration);
     }
 
-    if (!service && options.needTerminal(uses)) {
+    loader::Permissions permissions;
+    if (!options.permissionsFor(name, declared, permissions)) {
+      return nullptr;
+    }
+    grants.jit = permissions.jit;
+
+    if (!service && options.needTerminal(permissions)) {
       return startBoot(kTerminalProgram.data(), false, {}, {}, terminalArguments(name, arguments),
                        std::move(environment));
     }
 
     auto path = std::string(service ? kServicesDirectory : kAppsDirectory) + '/' + name;
-    return startWith(name, std::move(path), service, grants, std::move(uses), image,
+    return startWith(name, std::move(path), service, grants, std::move(permissions), image,
                      std::move(libraries), nullptr, std::move(options), std::move(arguments),
                      std::move(environment));
   }
@@ -1167,7 +1200,7 @@ public:
   // The rest of starting a program, once its image and library source are known. Everything from
   // here is the same for archive and volume programs.
   Session *startWith(const char *name, std::string path, bool service, Grants grants,
-                     std::vector<std::string> uses, const loader::Located &image,
+                     loader::Permissions permissions, const loader::Located &image,
                      std::shared_ptr<const loader::Source> libraries,
                      std::unique_ptr<MappedImage> program, StartOptions options = {},
                      std::vector<std::string> arguments = {},
@@ -1210,7 +1243,7 @@ public:
       session->id = ++lastSessionId_;
       session->name = name;
       session->application = name;
-      session->uses = std::move(uses);
+      session->permissions = std::move(permissions);
 
       // Before the graph is resolved, since the graph points into these mappings: the program's own
       // for the executable, and the source's for each library.
@@ -1279,7 +1312,7 @@ public:
     if (name == kLoaderService) {
       const auto *asking = sessionById(session);
       std::vector<std::string> scopes;
-      if (!asking || !loader::grants(asking->uses, name, scopes)) {
+      if (!asking || !loader::allows(asking->permissions, name, scopes)) {
         context.fail(SystemCallError::kAccessDenied);
         co_return;
       }
@@ -1340,9 +1373,11 @@ public:
         co_return desktop::base::Channel();
       }
 
-      if (!loader::grants(asking->uses, name, scopes)) {
-        desktop::base::logWarning("%s asked for %s, which its manifest does not declare.",
-                                  asking->application.c_str(), name.c_str());
+      if (!loader::allows(asking->permissions, name, scopes)) {
+        desktop::base::logWarning(
+            "%s asked for %s, which %s.", asking->application.c_str(), name.c_str(),
+            asking->permissions.restricted ? "its restricted launch did not grant"
+                                           : "its manifest does not declare");
         status = SystemCallError::kAccessDenied;
         co_return desktop::base::Channel();
       }
@@ -1546,12 +1581,11 @@ public:
     // program elsewhere cannot borrow an installed one's declaration by taking its name.
     // Names are matched ignoring case, as the file system matched them to reach the program, and an
     // installed program takes its declared spelling.
-    std::vector<std::string> uses;
+    loader::Permissions declared;
     if (installed) {
       if (const auto *declaration = catalogDeclaration(name)) {
         name = declaration->program;
-        uses = declaration->uses;
-        grants.jit = declaration->jit;
+        declared = loader::permissionsOf(*declaration);
       }
     } else if (bundled) {
       loader::Declaration declaration;
@@ -1559,19 +1593,24 @@ public:
                                         declaration)) {
         co_return nullptr;
       }
-      uses = std::move(declaration.uses);
-      grants.jit = declaration.jit;
+      declared = loader::permissionsOf(declaration);
     }
 
+    loader::Permissions permissions;
+    if (!options.permissionsFor(path, declared, permissions)) {
+      co_return nullptr;
+    }
+    grants.jit = permissions.jit;
+
     // Started again inside a Terminal, which launches it by the path just found.
-    if (!asService && options.needTerminal(uses)) {
+    if (!asService && options.needTerminal(permissions)) {
       co_return co_await startNamed(std::string(kTerminalProgram), false, {}, {},
                                     terminalArguments(path, arguments), std::move(environment));
     }
 
     loader::Located image{program->payload, program->pages};
     desktop::base::traceBegin(kTrace, "startWith");
-    auto *session = startWith(name.c_str(), path, asService, grants, std::move(uses), image,
+    auto *session = startWith(name.c_str(), path, asService, grants, std::move(permissions), image,
                               std::move(libraries), std::move(program), std::move(options),
                               std::move(arguments), std::move(environment));
     desktop::base::traceEnd(kTrace, "startWith");
@@ -1582,7 +1621,10 @@ public:
     co_return session;
   }
 
-  desktop::base::rpc::Handled launch(desktop::rpc::Loader::LaunchContext context) {
+  // `launcher` is the session the request came from, whose permissions bound the program if it is
+  // restricted.
+  desktop::base::rpc::Handled launch(uint64_t launcher,
+                                     desktop::rpc::Loader::LaunchContext context) {
     std::string requested = context.params().getName().cStr();
     desktop::base::logDebug("A program asked for %s to be started.", requested.c_str());
 
@@ -1635,6 +1677,46 @@ public:
       options.handles.push_back({ids[index], given[index].take()});
     }
 
+    // A restricted launch is exactly what it asks for, and a restricted launcher passes its own
+    // bounds on whether it asks or not. See library/loader.md#restricted-launch.
+    if (context.params().hasRestriction()) {
+      auto restriction = context.params().getRestriction();
+      loader::Permissions asked;
+      asked.restricted = true;
+      asked.jit = restriction.getJit();
+      for (auto entry : restriction.getUses()) {
+        asked.uses.emplace_back(entry.cStr());
+      }
+
+      std::string error;
+      if (!loader::checkRestriction(asked.uses, error)) {
+        desktop::base::logWarning("A restricted launch of %s was refused: %s.", requested.c_str(),
+                                  error.c_str());
+        context.fail(desktop::SystemCallError::kInvalid);
+        co_return;
+      }
+      options.restriction = std::move(asked);
+    }
+
+    const auto *starter = sessionById(launcher);
+    if (!starter) {
+      context.fail(desktop::SystemCallError::kAccessDenied);
+      co_return;
+    }
+    if (starter->permissions.restricted) {
+      options.ceiling = starter->permissions;
+    }
+
+    // A Terminal would run under the same bounds as the program in it, which a Terminal needing
+    // windows could rarely start under, so a restricted launch cannot ask for one.
+    if (options.terminal && (options.restriction || options.ceiling)) {
+      context.fail(desktop::SystemCallError::kInvalid);
+      co_return;
+    }
+
+    auto refusal = desktop::SystemCallError::kNotFound;
+    options.refusal = &refusal;
+
     // Once the installed catalog is active, bare names resolve through it as well. An absolute path
     // can still launch an image outside the catalog's Apps directory.
     auto *session = requested.starts_with('/')
@@ -1644,8 +1726,8 @@ public:
                                               std::move(arguments), std::move(environment));
     if (!session) {
       // At this level, a missing archive entry and an image that failed to load look the same: the
-      // name does not refer to something startable.
-      context.fail(desktop::SystemCallError::kNotFound);
+      // name does not refer to something startable. A restriction asking for more says so.
+      context.fail(refusal);
       co_return;
     }
 
@@ -2792,7 +2874,7 @@ desktop::base::rpc::Handled SessionRegistry::connect(ConnectContext context) {
 }
 
 desktop::base::rpc::Handled ConnectionLoader::launch(LaunchContext context) {
-  return loader_.launch(std::move(context));
+  return loader_.launch(session_, std::move(context));
 }
 
 desktop::base::rpc::Handled ConnectionLoader::openObject(OpenObjectContext context) {

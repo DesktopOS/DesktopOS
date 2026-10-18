@@ -46,7 +46,7 @@ The parser refuses a repeated entry, an empty name or scope, a `*` anywhere but 
 whole last component, a wildcard with a scope, and a bare baseline name.
 
 **Which declaration applies** is decided when the program starts and kept for its
-life:
+life, and a [restricted launch](#restricted-launch) can narrow it:
 
 | Started from | Uses |
 |---|---|
@@ -106,16 +106,53 @@ several classes has a name in each, and opening one needs that name's class, not
 the driver's. A driver may not declare or present a class named `rescan` or
 `suspend`.
 
+### Restricted launch
+
+A launcher can start a program with less than its declaration, as a browser starts
+a renderer that must not reach the files or the network its own manifest allows.
+`Loader.launch` takes a `restriction` ([loader.capnp](../services/loader/loader.capnp)):
+`uses` entries written as a manifest writes them, and `jit`. The program then has
+exactly those, from its first instruction, and has to: a program that discarded
+authority after starting would have run with it first. Unlike a manifest, a
+restriction names the baseline services it keeps, so one without `vfs` or `loader`
+leaves the program without files or without starting programs and `dlopen`.
+
+Every entry must be within the program's declaration: a service it may open, a scope
+it is given for that service, or a wildcard within one of its own; `jit` needs the
+manifest's `jit`. A restriction asking for more fails the launch with `kAccessDenied`,
+logging which entry, rather than running the program with something else. One that
+is malformed (an empty name or scope, a misplaced `*`, a repeated entry) fails with
+`kInvalid`.
+
+A restricted program bounds whatever it launches in turn, transitively. A launch
+from it without a restriction gets what both the launched program's declaration and
+the launcher's permissions allow, and one with a restriction must stay within both.
+So a restricted renderer that keeps `loader` cannot start a copy of itself, or of
+anything else, with more than it has. A restricted launch, or any launch from a
+restricted program, cannot ask for a Terminal (`kInvalid`), since the Terminal would
+run under the same bounds.
+
+`covers`, `intersect` and `narrow` in [manifest.h](../services/loader/manifest.h)
+implement these rules, and the host test
+([manifest_test.cpp](../services/loader/manifest_test.cpp)) checks them.
+`useRestrictedLaunch` in [launch.cpp](../apps/testsuite/launch.cpp) checks them from
+AccessProbe at run time. `base::spawn` takes a `SpawnRestriction`
+([spawn.h](../user-include/base/spawn.h)); `posix_spawn` has no way to ask for one.
+
 ### Limitations
 
-- **Starting a program is not a grant.** `loader` is in the baseline, and a program
-  started through `Loader.launch` runs with its own declaration, so a program
-  without `network` can start `curl`. Capping what a launched program may use by
-  what its starter may use is the follow-up.
+- **Starting a program is not a grant, unless the starter is restricted.** `loader`
+  is in the baseline, and a program started through `Loader.launch` by an
+  unrestricted program runs with its own declaration, so a program without
+  `network` can start `curl`. Only a [restricted](#restricted-launch) launcher's
+  permissions bound what it starts.
 - **Files are not covered.** `vfs` is in the baseline and the namespace serves
   every path to every program.
 - **Services are trusted with what they open.** A service can pass on a channel it
   opened, so its declaration bounds what its callers can reach through it too.
+- **Providers are not told of a restriction.** A service sees a restricted program
+  as the same application as an unrestricted one of the same program, with the
+  scopes its restriction kept.
 
 ## Executable memory
 
@@ -137,7 +174,8 @@ starts, and from then on it makes executable memory as it would on Linux, writab
 executable at once or written and then protected. TestSuite declares it as well, since
 some of its tests run code they wrote. A right is only ever passed on by a process that
 holds it, so a program with `jit` can give it to processes it builds itself; a program it
-starts through the Loader runs under its own declaration.
+starts through the Loader runs under its own declaration, or a
+[restriction](#restricted-launch)'s.
 
 The declared-use test checks every route from AccessProbe, which has no `jit`, and from a
 bundle copy of it that declares it: `AccessProbe execute` in

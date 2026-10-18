@@ -84,8 +84,9 @@ Use splitUse(std::string_view entry) {
 }
 
 // Whether `entry` is a `uses` entry, with `error` saying why not. Checked when parsing, so grants()
-// can assume every entry is well formed.
-bool checkUse(std::string_view entry, std::string &error) {
+// can assume every entry is well formed. A restriction names the baseline services it keeps, so
+// `restriction` allows them.
+bool checkUse(std::string_view entry, std::string &error, bool restriction = false) {
   auto use = splitUse(entry);
   auto quoted = "\"" + std::string(entry) + "\"";
   if (use.name.empty() || (use.wildcard && (use.name == "."))) {
@@ -111,7 +112,7 @@ bool checkUse(std::string_view entry, std::string &error) {
   }
 
   // Every program has these, so declaring one would suggest a program without it could exist.
-  if (!use.wildcard && !use.scoped && isBaseline(use.name)) {
+  if (!restriction && !use.wildcard && !use.scoped && isBaseline(use.name)) {
     error = "use " + quoted + " is granted to every program";
     return false;
   }
@@ -553,10 +554,11 @@ bool addDeclaration(Declaration declaration, std::vector<Declaration> &declarati
   return true;
 }
 
-bool grants(const std::vector<std::string> &uses, std::string_view service,
-            std::vector<std::string> &scopes) {
+namespace {
+bool grantsFrom(const std::vector<std::string> &uses, bool baseline, std::string_view service,
+                std::vector<std::string> &scopes) {
   scopes.clear();
-  auto granted = isBaseline(service);
+  auto granted = baseline && isBaseline(service);
   for (const auto &entry : uses) {
     auto use = splitUse(entry);
     if (use.wildcard) {
@@ -575,6 +577,130 @@ bool grants(const std::vector<std::string> &uses, std::string_view service,
   }
 
   return granted;
+}
+
+// Adds `entry` to `uses` unless it is there already.
+void addUse(std::vector<std::string> &uses, std::string_view entry) {
+  if (std::find(uses.begin(), uses.end(), entry) == uses.end()) {
+    uses.emplace_back(entry);
+  }
+}
+
+// What of `entry` `permissions` allows, added to `uses`: the entry itself if it allows all of it,
+// and otherwise opening the service without the entry's scope, if it allows that.
+void addCovered(const Permissions &permissions, std::string_view entry,
+                std::vector<std::string> &uses) {
+  if (covers(permissions, entry)) {
+    addUse(uses, entry);
+    return;
+  }
+
+  auto use = splitUse(entry);
+  if (use.scoped && covers(permissions, use.name)) {
+    addUse(uses, use.name);
+  }
+}
+} // namespace
+
+bool grants(const std::vector<std::string> &uses, std::string_view service,
+            std::vector<std::string> &scopes) {
+  return grantsFrom(uses, true, service, scopes);
+}
+
+Permissions permissionsOf(const Declaration &declaration) {
+  return {declaration.uses, false, declaration.jit};
+}
+
+bool allows(const Permissions &permissions, std::string_view service,
+            std::vector<std::string> &scopes) {
+  return grantsFrom(permissions.uses, !permissions.restricted, service, scopes);
+}
+
+bool covers(const Permissions &permissions, std::string_view entry) {
+  auto use = splitUse(entry);
+  if (use.wildcard) {
+    // Only a wildcard reaches every name under a prefix, so only a wildcard as wide covers one.
+    for (const auto &held : permissions.uses) {
+      auto own = splitUse(held);
+      if (own.wildcard && use.name.starts_with(own.name)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  std::vector<std::string> scopes;
+  if (!allows(permissions, use.name, scopes)) {
+    return false;
+  }
+  return !use.scoped || (std::find(scopes.begin(), scopes.end(), use.scope) != scopes.end());
+}
+
+Permissions intersect(const Permissions &first, const Permissions &second) {
+  Permissions both;
+  both.restricted = first.restricted || second.restricted;
+  both.jit = first.jit && second.jit;
+  for (const auto &entry : first.uses) {
+    addCovered(second, entry, both.uses);
+  }
+  for (const auto &entry : second.uses) {
+    addCovered(first, entry, both.uses);
+  }
+
+  // A restricted set grants a baseline service only by name, so one that both grant implicitly, or
+  // one implicitly and the other by name, is named.
+  if (both.restricted) {
+    for (auto service : kBaseline) {
+      if (covers(first, service) && covers(second, service)) {
+        addUse(both.uses, service);
+      }
+    }
+  }
+  return both;
+}
+
+bool checkRestriction(const std::vector<std::string> &uses, std::string &error) {
+  for (size_t index = 0; index < uses.size(); ++index) {
+    if (!checkUse(uses[index], error, true)) {
+      return false;
+    }
+    if (std::find(uses.begin(), uses.begin() + static_cast<ptrdiff_t>(index), uses[index]) !=
+        uses.begin() + static_cast<ptrdiff_t>(index)) {
+      error = "use \"" + uses[index] + "\" is repeated";
+      return false;
+    }
+  }
+  return true;
+}
+
+bool narrow(const Permissions &declared, const Permissions *requested, const Permissions *ceiling,
+            Permissions &result, std::string &error) {
+  auto bound = ceiling ? intersect(declared, *ceiling) : declared;
+  if (!requested) {
+    result = std::move(bound);
+    return true;
+  }
+
+  if (!checkRestriction(requested->uses, error)) {
+    return false;
+  }
+  for (const auto &entry : requested->uses) {
+    if (!covers(bound, entry)) {
+      error = "use \"" + entry + "\" is more than " +
+              (ceiling ? "the program and its launcher both have" : "the program declares");
+      return false;
+    }
+  }
+
+  if (requested->jit && !bound.jit) {
+    error = ceiling ? "jit is more than the program and its launcher both have"
+                    : "jit is more than the program declares";
+    return false;
+  }
+
+  result = *requested;
+  result.restricted = true;
+  return true;
 }
 
 bool checkBundleDeclaration(const Declaration &declaration, std::string_view bundle,

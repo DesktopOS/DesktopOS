@@ -201,6 +201,8 @@ int launchError(SystemCallError status) {
   switch (status) {
   case SystemCallError::kInvalid:
     return EINVAL;
+  case SystemCallError::kAccessDenied:
+    return EACCES;
   case SystemCallError::kOutOfBounds:
     return E2BIG;
   default:
@@ -213,7 +215,8 @@ base::Task launch(base::Executor &executor, const SpawnRequest &request, base::C
                   PipeHandout pipes[3], Given &given, ProcessHandle &process, int &error) {
   auto opened = co_await base::openService(executor, "loader");
   if (!opened.ok()) {
-    error = ENOSYS;
+    // A restricted program not given `loader`.
+    error = (opened.status() == SystemCallError::kAccessDenied) ? EACCES : ENOSYS;
     executor.stop();
     co_return;
   }
@@ -246,6 +249,15 @@ base::Task launch(base::Executor &executor, const SpawnRequest &request, base::C
   message.handles.standardOutPipeEvent = std::move(pipes[1].event);
   message.handles.standardErrorPipe = std::move(pipes[2].pages);
   message.handles.standardErrorPipeEvent = std::move(pipes[2].event);
+
+  if (const auto *restriction = request.restriction) {
+    auto restricted = message.initRestriction();
+    auto uses = restricted.initUses(static_cast<unsigned>(restriction->useCount));
+    for (unsigned index = 0; index < uses.size(); ++index) {
+      uses.set(index, restriction->uses[index]);
+    }
+    restricted.setJit(restriction->jit);
+  }
 
   auto ids = message.initHandleIds(static_cast<unsigned>(given.ids.size()));
   for (unsigned index = 0; index < ids.size(); ++index) {

@@ -24436,6 +24436,7 @@ int useConcurrentDescriptors();
 int usePositionedTransfers();
 int useDeclaredUse(const std::string &root);
 int useLaunchHandles();
+int useRestrictedLaunch();
 int useDevices();
 int useClock();
 int useTimeZones();
@@ -25198,6 +25199,10 @@ int main(int argc, char *argv[], char *[]) {
   }
 
   if (auto result = runTest("useLaunchHandles", useLaunchHandles)) {
+    return result;
+  }
+
+  if (auto result = runTest("useRestrictedLaunch", useRestrictedLaunch)) {
     return result;
   }
 

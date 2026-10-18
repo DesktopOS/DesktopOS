@@ -49,14 +49,14 @@ handles, channels, memory objects and address-space reservations rather than des
 
 | Area | Fuchsia implementation | DesktopOS counterpart |
 |---|---|---|
-| Process launch | [launch_fuchsia.cc](https://chromium.googlesource.com/chromium/src/+/main/base/process/launch_fuchsia.cc): `LaunchOptions::handles_to_transfer` hands each child its handles at creation | `Loader.launch`, once it can carry handles ([blocker 1](#1-launching-a-child-with-handles)) |
+| Process launch | [launch_fuchsia.cc](https://chromium.googlesource.com/chromium/src/+/main/base/process/launch_fuchsia.cc): `LaunchOptions::handles_to_transfer` hands each child its handles at creation | `Loader.launch`'s `handles`, which the child takes with `takeStartupHandle` ([handles at launch](../../library/loader.md#handles-at-launch)) |
 | Mojo transport | [channel_fuchsia.cc](https://chromium.googlesource.com/chromium/src/+/main/mojo/core/channel_fuchsia.cc) over Zircon channels | [Channels](../../common-include/base/system/channel.h), which carry bytes and typed handles |
 | Shared memory | [platform_shared_memory_region_fuchsia.cc](https://chromium.googlesource.com/chromium/src/+/main/base/memory/platform_shared_memory_region_fuchsia.cc) over VMOs | Pagesets, capped at 1 GB each (`Pageset::kMaxSize` in [pageset.h](../../kernel/include/kernel/pageset.h)) |
 | Message pump | [message_pump_fuchsia.cc](https://chromium.googlesource.com/chromium/src/+/main/base/message_loop/message_pump_fuchsia.cc) over a port | Ports and the [executor](../../library/executor.md) |
 | V8 platform | [platform-fuchsia.cc](https://github.com/v8/v8/blob/main/src/base/platform/platform-fuchsia.cc) over child VMARs | Reservations; see [large reservations](../../kernel/memory/large-reservations-proposal.md) |
 | PartitionAlloc pages | [page_allocator_internals_fuchsia.h](https://chromium.googlesource.com/chromium/src/+/main/base/allocator/partition_allocator/src/partition_alloc/page_allocator_internals_fuchsia.h) | The same reservations |
 | Crash capture | Crashpad's Fuchsia backend, over exception channels | [Exception channels and crash handlers](../../kernel/exceptions.md) |
-| Sandbox | [sandbox/policy/fuchsia](https://chromium.googlesource.com/chromium/src/+/main/sandbox/policy/fuchsia/) grants each child only the services it may use | [Declared use](../../library/loader.md#declared-use), per program rather than per process |
+| Sandbox | [sandbox/policy/fuchsia](https://chromium.googlesource.com/chromium/src/+/main/sandbox/policy/fuchsia/) grants each child only the services it may use | A [restricted launch](../../library/loader.md#restricted-launch), which names exactly the services a child may open within its program's [declared use](../../library/loader.md#declared-use) |
 
 Fuchsia's window and service integration (Flatland, FIDL, its component framework) does not
 carry over; Ozone, the Compositor and Cap'n Proto services replace them. A new `target_os` with
@@ -105,21 +105,7 @@ These need an answer before any code builds; none is OS work.
 What stands between the current tree and running Chromium's multi-process architecture, as
 checked on 2026-10-17.
 
-### 1. Launching a child with handles
-
-`Loader.launch` ([loader.capnp](../../services/loader/loader.capnp)) passes a child its three
-standard streams and nothing else, and `posix_spawn` refuses a `dup2` onto any other descriptor
-([spawn.cpp](../../library/base/mlibc/spawn.cpp)). Chromium hands every child process a Mojo
-invitation endpoint, and shared-memory regions such as its field-trial state, when it creates
-it. Until launch carries a list of handles, only `--single-process` can run.
-
-Design this with per-process authority: a renderer needs less than the browser process, while
-[declared use](../../library/loader.md#declared-use) gives every process of a program the same
-services. Restricted children must begin restricted, so the grant belongs in launch rather than
-in a child discarding access later. See
-[Chromium sandbox principles](https://chromium.googlesource.com/chromium/src/+/main/docs/design/sandbox.md).
-
-### 2. No asynchronous signals
+### 1. No asynchronous signals
 
 The kernel raises no signals. `kill` reaches only the calling process, `sigprocmask` keeps no
 mask, interval timers are accepted and never fire, and `pthread_kill` fails because thread-directed
@@ -132,7 +118,7 @@ handle, sampling profilers suspend threads and read their registers, and crashes
 channels. Any Linux path left in place that expects `SIGCHLD`, `SIGPROF` or a signal sent to a
 child would do nothing, without an error.
 
-### 3. C library gaps
+### 2. C library gaps
 
 Comparing the port's sysdeps against mlibc's full list
 ([sysdep-tags.hpp](../../external/mlibc/options/internal/include/mlibc/sysdep-tags.hpp)) leaves
@@ -150,7 +136,7 @@ signalfd, inotify (the native equivalent is
 [directory watching](../../services/files.md)), POSIX timers, CPU affinity, `sched_getcpu`,
 hard links, `msync` and pseudo-terminals.
 
-### 4. No debugger
+### 3. No debugger
 
 The kernel supports what a debugger needs: suspending threads, reading and writing registers and
 memory, a first-chance debugger stage and launching suspended
@@ -160,7 +146,7 @@ lldb remote stub. Hardware breakpoints and thread start and exit notices are not
 Loader's fault reports alone is the largest practical risk to the port. `lldb-server` is in
 the LLVM sources the toolchain already builds.
 
-### 5. Memory for the machine
+### 4. Memory for the machine
 
 QEMU runs get 1,024 MB by default (`qemu_memory` in [meson.options](../../meson.options)); a
 browser, a renderer and a GPU process will want more. `tools/run.py --memory` already gives one
@@ -176,15 +162,15 @@ Linux's implementation.
 |---|---|---|
 | Toolchain and ABI | Cross-built ELF programs on aarch64 and x86_64; mlibc, libc++, compiler-rt and shared libraries. Clang and Rust have `desktopos` targets ([toolchain](../../toolchain/README.md)), and the [SDK](../../library/sdk.md) is laid out as their sysroot. [Library architecture](../../library/README.md). | The GN toolchain and C++ library decision under [decisions](#decisions-before-the-first-build). Reconcile Chromium's compiler and runtime requirements with the OS runtime. |
 | Virtual memory and JIT | Demand paging, reservations, shared pagesets, copy-on-write and protection changes exist, and so do what V8 and PartitionAlloc ask of reservations: memory reserved inaccessible and opened later, discard, atomic replacement, aligned placement, and costs that follow mapped memory rather than range size ([large reservations](../../kernel/memory/large-reservations-proposal.md)). [VM sysdeps](../../library/base/mlibc/sysdeps.cpp), [memory contracts](../../kernel/memory/memory.md). | Adapt V8 and PartitionAlloc to reserve through `vmarReserve`, and close the remaining gaps in the [large reservations proposal](../../kernel/memory/large-reservations-proposal.md), above all an inaccessible low 4 GB, which on x86-64 needs position-independent code; aarch64 can start without it. User-mode instruction-cache maintenance on aarch64 is already allowed. WebAssembly trap handling can use V8's POSIX trap handler through `sigaction`, and sampling profilers can suspend threads and read their registers; see [exceptions](../../kernel/exceptions.md). Measure the cost of a handled fault before relying on fault-driven designs. Executable memory needs the manifest's `jit` ([executable memory](../../library/loader.md#executable-memory)). |
-| Processes | The Loader launches ELF images with arguments, environment and standard streams, returning a process handle that can wait for and end the process (every right, with the process started suspended, for a debugging launch), and supervises each one's unhandled exceptions. The working directory travels in `PWD`. [Launch protocol](../../services/loader/loader.capnp). | Handles passed at launch ([blocker 1](#1-launching-a-child-with-handles)), child launch policies and reliable asynchronous exit and cancellation handling. Adapt Chromium's child launch to this model, as Fuchsia's does. A Linux-style fork/exec or zygote is an alternative, not a prerequisite for a native backend. |
-| Threads and asynchronous I/O | Native threads, TLS, futexes, timers, waitable objects, event pairs and ports. libc poll/select wait on descriptor readiness events ([readiness](../../services/files.md#readiness-and-poll)), and epoll keeps them bound in a [watch set](../../services/files.md#watch-sets). [Sysdeps](../../library/base/mlibc/sysdeps.cpp), [Executor](../../library/executor.md). | Nonblocking behavior, wakeups, shutdown and cancellation. Integrate Chromium's message pumps with ports. Close the [C library gaps](#3-c-library-gaps), or adapt the callers. Existing descriptor serialization and RPC ownership need to support worker-pool use without serializing unrelated blocking I/O. |
+| Processes | The Loader launches ELF images with arguments, environment, standard streams and up to 32 further handles of the launcher's ([handles at launch](../../library/loader.md#handles-at-launch)), returning a process handle that can wait for and end the process (every right, with the process started suspended, for a debugging launch), and supervises each one's unhandled exceptions. A [restricted launch](../../library/loader.md#restricted-launch) gives a child less than its manifest. The working directory travels in `PWD`. [Launch protocol](../../services/loader/loader.capnp). | Child launch policies per process type and reliable asynchronous exit and cancellation handling. Adapt Chromium's child launch to this model, as Fuchsia's does. A Linux-style fork/exec or zygote is an alternative, not a prerequisite for a native backend. |
+| Threads and asynchronous I/O | Native threads, TLS, futexes, timers, waitable objects, event pairs and ports. libc poll/select wait on descriptor readiness events ([readiness](../../services/files.md#readiness-and-poll)), and epoll keeps them bound in a [watch set](../../services/files.md#watch-sets). [Sysdeps](../../library/base/mlibc/sysdeps.cpp), [Executor](../../library/executor.md). | Nonblocking behavior, wakeups, shutdown and cancellation. Integrate Chromium's message pumps with ports. Close the [C library gaps](#2-c-library-gaps), or adapt the callers. Existing descriptor serialization and RPC ownership need to support worker-pool use without serializing unrelated blocking I/O. |
 | IPC and shared memory | Channels transfer bytes and typed handles; pagesets support shared mappings. [Channel contract](../../common-include/base/system/channel.h). `AF_UNIX` sockets and `socketpair` are channels underneath, and `SCM_RIGHTS` passes local sockets and handle descriptors ([local sockets](../../services/local-sockets.md)). | Implement Mojo's platform transport, process bootstrap, shared-buffer operations and handle ownership. Handle queue pressure, message sizing, rights reduction and peer death. Keep Chromium's Mojo interfaces; Cap'n Proto remains the OS service protocol. Mojo's POSIX channel over local sockets is an alternative compatibility route, but it also passes shared-memory and other descriptors, which would have to become handle descriptors. [Mojo architecture](https://chromium.googlesource.com/chromium/src/+/main/mojo/README.md). |
 | Files and profiles | Writable desktopfs, cached mappings, shared/private mmap and explicit flushes; files removed while open, byte-range locks, atomic rename between directories and directory watching. [File contracts](../../services/files.md), [durability](../../services/storage.md). | Add the metadata and path operations Chromium requires. Validate database journals, WAL/shared-memory coordination, sync ordering and crash recovery before persistent profiles. |
 | Runtime loading | ELF dependency graphs, eager relocations, TLS and constructors support startup and runtime loading. [Loader](../../library/loader.md). | Prefer a static browser build at first. A component build loads hundreds of shared libraries; validate it against the Loader contract, including late initial-exec TLS. |
 | Networking | TCP and UDP [sockets](../../services/network.md#sockets) over IPv4 and IPv6 through the lwIP-based network service, a [resolver](../../services/network.md#name-resolution) for address lookups, and TLS through [OpenSSL](../openssl/README.md), on virtio, the laptop's Ethernet and Intel Wi-Fi. [Networking](../../services/network.md), [drivers](../../drivers/README.md). | Validate against Chromium's use of nonblocking readiness, loopback, configuration and routing changes, connection lifecycle, IPv6, and TLS trust policy. Later cover proxies, network changes and per-process network policy. |
 | Windows, input and software graphics | The Compositor accepts shared CPU-rendered and [GPU-drawn](../../services/windows.md#buffers-drawn-on-a-gpu) buffers, translucent windows, damage, configuration and input, with popups, cursors and a [clipboard](../../services/windows.md#clipboard) holding several MIME formats; one output. [Window contracts](../../services/windows.md). | Implement Ozone window, screen, surface and input backends. Map Viz software output into compositor buffers with correct stride, format, resize and release behavior. Extend window state and control, child windows, focus and text input: dead keys and input methods are [not implemented](../../services/windows.md#keyboard-text). Add drag and drop. Stage multi-display support. |
 | Fonts and internationalization | Skia's text stack over FreeType, HarfBuzz and ICU, with installed-font discovery and fallback. [Text](../../library/text.md). | Provide Chromium's font manager with family/style discovery and fallback over the installed fonts, and install suitable font and locale/timezone data. Add keyboard layout and composed-text support. The existing font drawing API does not need to become Chromium's text renderer. |
-| Security and authority | Kernel handle rights can be reduced on duplication; drivers receive selected grants. A program reaches only the services its manifest declares ([declared use](../../library/loader.md#declared-use)), and makes executable memory only with `jit`; every process of one program gets the same set. VFS supplies a common root. [Handle rights](../../kernel/syscall/handle.cpp), [VFS](../../services/files.md). | Add per-process bootstrap policy narrower than the program's manifest, restricted filesystem access and brokers for allowed operations. Define renderer, GPU and utility-process authority separately. Audit shared-memory permissions, executable mappings and resource abuse. Test that a compromised renderer cannot reacquire broad authority through the Loader, registry or device services. |
+| Security and authority | Kernel handle rights can be reduced on duplication; drivers receive selected grants. A program reaches only the services its manifest declares ([declared use](../../library/loader.md#declared-use)), and makes executable memory only with `jit`. A [restricted launch](../../library/loader.md#restricted-launch) gives one process less, the baseline included, from its first instruction, and bounds whatever that process launches, which the suite checks through the Loader. VFS supplies a common root. [Handle rights](../../kernel/syscall/handle.cpp), [VFS](../../services/files.md). | Write the renderer, GPU and utility-process policies as restrictions. Add restricted filesystem access, since a restriction can only keep or drop `vfs` as a whole, and brokers for allowed operations. Audit shared-memory permissions, executable mappings and resource abuse. Test that a compromised renderer cannot reacquire broad authority through the registry or device services, or through a service that opens others for it. |
 | Desktop and devices | Native [application menus](../../services/windows.md#window-menus), [file dialogs](../../library/ui/files.md#dialogs), application bundles with launcher entries, and an [audio service](../../services/audio.md) for playback over HD audio. [Services](../../services), [drivers](../../drivers/README.md). | Map Chromium's select-file dialogs onto the native ones; add notifications, URL and file launching, secret storage, accessibility and power/session reporting. Audio needs a Chromium backend over the audio service; capture needs recording, input devices and permission controls. Crash reporting has capture ([exceptions](../../kernel/exceptions.md)); dumps and symbolization are still needed. Printing and device APIs can follow. |
 
 Several details deserve early design work:
@@ -234,16 +220,17 @@ Smaller programs that share Chromium's build system, runtime or OS needs, and fi
 a browser-sized build does. In proposed order:
 
 1. **A debugger.** `lldb-server`, or a gdb remote stub, over the exception channels and thread
-   suspension ([blocker 4](#4-no-debugger)). Every later step is easier with it.
+   suspension ([blocker 3](#3-no-debugger)). Every later step is easier with it.
 2. **V8's `d8` shell.** V8 builds on its own with GN, so this proves the GN toolchain against the
    SDK at a fraction of Chromium's size. It exercises a native V8 platform modeled on
    `platform-fuchsia.cc`, JIT through `jit`, the sandbox reservation through `vmarReserve`,
    WebAssembly bounds traps through `sigaction`, main-thread stack bounds and ICU. V8's mjsunit
    and test262 suites are thorough runtime tests.
 3. **Node.js.** libuv's event loop on epoll watch sets, file watching, DNS, TCP and TLS over the
-   existing OpenSSL. Child processes with extra stdio descriptors meet
-   [blocker 1](#1-launching-a-child-with-handles) early. Electron needs Node, and its test suite
-   is large.
+   existing OpenSSL. Child processes with extra stdio descriptors need `posix_spawn` to place
+   descriptors above standard error, which it refuses
+   ([spawn.cpp](../../library/base/mlibc/spawn.cpp)). Electron needs Node, and its test suite is
+   large.
 4. **Crashpad**, standalone, with its Fuchsia backend as the template: minidumps for every later
    crash, and exception handling from another process.
 5. **LevelDB, and SQLite's WAL and locking tests:** the file semantics browser profiles depend
@@ -252,7 +239,7 @@ a browser-sized build does. In proposed order:
    Mesa before Chromium's GPU process depends on it, and belongs with the acceleration work.
 
 Within Chromium, the targets then stage the port: `base_unittests`, `mojo_unittests` (whose
-multi-process tests need handles at launch), `content_shell --single-process` over Ozone's
+multi-process tests give children handles at launch), `content_shell --single-process` over Ozone's
 headless platform (`--ozone-platform=headless`) or `headless_shell`, which render pages before
 the launch and sandbox work is done, then multiple processes, then the native Ozone backend.
 
@@ -265,7 +252,7 @@ defined; they need not wait for the complete renderer.
 | Milestone | Exit evidence |
 |---|---|
 | 1. Settle the build | Answer the [decisions](#decisions-before-the-first-build), pin a release, generate its dependency and feature inventory, and cross-build `d8` against the OS SDK. Record required runtime and compiler adjustments and disabled features. |
-| 2. Prove runtime primitives | Run V8's JavaScript, JIT and Wasm tests. Close the [C library gaps](#3-c-library-gaps). Exercise memory protection, aligned reservations, threads, timer wakeups, nonblocking streams, child exit and IPC transfer under failure. |
+| 2. Prove runtime primitives | Run V8's JavaScript, JIT and Wasm tests. Close the [C library gaps](#2-c-library-gaps). Exercise memory protection, aligned reservations, threads, timer wakeups, nonblocking streams, child exit and IPC transfer under failure. |
 | 3. Run Chromium's base and Mojo | `base_unittests` and `mojo_unittests`, with handles passed at launch. |
 | 4. Run Chromium content | Build `content_shell`, first single-process and headless, then multi-process through native Ozone. Render a local page with working input, resize and multiple processes. Demonstrate shared-buffer release and child-crash cleanup. |
 | 5. A usable browser | Add HTTPS and persistent storage, complete renderer confinement, and supply window and desktop integration. Prove profile restart and recovery, and denied access from a compromised-child test. Any earlier network tests run as development fixtures; an unrestricted build is not the distributable result. |

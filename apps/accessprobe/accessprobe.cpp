@@ -6,6 +6,7 @@
  *   AccessProbe
  *   Desktop Core Program
  **********************************************************/
+#include <algorithm>
 #include <base/async.h>
 #include <base/channel.h>
 #include <base/event.h>
@@ -13,6 +14,7 @@
 #include <base/process.h>
 #include <base/registry.h>
 #include <base/rpc/client.h>
+#include <base/spawn.h>
 #include <base/system/process.h>
 #include <base/system/vmar.h>
 #include <cerrno>
@@ -24,6 +26,7 @@
 #include <service_registry.capnp.h>
 #include <string>
 #include <sys/mman.h>
+#include <sys/wait.h>
 #include <vector>
 
 // A program for the suite to start under a known manifest, which reports whether it was let open
@@ -36,6 +39,9 @@
 //   AccessProbe rescan           opens `devices` and asks it to rescan
 //   AccessProbe execute          tries every way a program could make or change code
 //   AccessProbe handles          takes the handles it was started with: see probeHandles
+//   AccessProbe launch [--uses <a,b,...>] <arguments>
+//                                starts itself with <arguments>, restricted to the comma-separated
+//                                uses if given, and exits with its code
 //
 // The exit code is kAllowed, kRefused for kAccessDenied, or kFailed for anything else, so the suite
 // can tell a refusal from a failure. `execute` is kAllowed only if every way worked and kRefused
@@ -187,6 +193,47 @@ int probeHandles() {
   return event.signalPeer(0, desktop::userSignal(0)) ? kAllowed : kFailed;
 }
 
+// Starts this program again with `arguments`, restricted to `uses` if `restricted`. Its exit code,
+// kRefused if the Loader refused the launch, or kFailed.
+int probeLaunch(bool restricted, const std::string &uses, std::vector<const char *> arguments) {
+  std::vector<std::string> entries;
+  for (size_t start = 0; restricted && (start < uses.size());) {
+    auto end = std::min(uses.find(',', start), uses.size());
+    entries.push_back(uses.substr(start, end - start));
+    start = end + 1;
+  }
+  std::vector<const char *> pointers;
+  for (const auto &entry : entries) {
+    pointers.push_back(entry.c_str());
+  }
+
+  desktop::base::SpawnRestriction restriction;
+  restriction.uses = pointers.data();
+  restriction.useCount = pointers.size();
+
+  const char *self = desktop::base::programPath();
+  arguments.insert(arguments.begin(), self);
+  const char *environment[] = {nullptr};
+  desktop::base::SpawnRequest request;
+  request.name = self;
+  request.arguments = arguments.data();
+  request.argumentCount = arguments.size();
+  request.environment = environment;
+  request.restriction = restricted ? &restriction : nullptr;
+
+  uint64_t child = 0;
+  if (auto error = desktop::base::spawn(request, &child)) {
+    return (error == EACCES) ? kRefused : kFailed;
+  }
+
+  uint64_t ended = 0;
+  int status = 0;
+  if (desktop::base::waitFor(child, true, &ended, &status) || !WIFEXITED(status)) {
+    return kFailed;
+  }
+  return WEXITSTATUS(status);
+}
+
 desktop::base::Task probe(desktop::base::Executor &executor, std::string action, std::string name,
                           int &result) {
   auto opened =
@@ -230,11 +277,17 @@ int main(int argc, char *argv[], char *[]) {
   if ((argc == 2) && !strcmp(argv[1], "handles")) {
     return probeHandles();
   }
+  if ((argc >= 3) && !strcmp(argv[1], "launch")) {
+    const bool restricted = (argc >= 5) && !strcmp(argv[2], "--uses");
+    return probeLaunch(restricted, restricted ? argv[3] : "",
+                       std::vector<const char *>(argv + (restricted ? 4 : 2), argv + argc));
+  }
 
   const bool bare = (argc == 2) && (!strcmp(argv[1], "list") || !strcmp(argv[1], "rescan"));
   if (!named && !bare) {
     fprintf(stderr,
-            "usage: AccessProbe service|device <name> | list | rescan | execute | handles\n");
+            "usage: AccessProbe service|device <name> | list | rescan | execute | handles | "
+            "launch [--uses <a,b,...>] <arguments>\n");
     return kFailed;
   }
 

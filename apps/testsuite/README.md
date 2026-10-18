@@ -51,6 +51,15 @@ way to make or write executable memory, all refused without `jit` and all allowe
 bundle that declares it. See [loader.md](../../library/loader.md#declared-use) and
 [executable memory](../../library/loader.md#executable-memory).
 
+[Launch tests](launch.cpp) also start AccessProbe. `useLaunchHandles` gives it a
+channel and an event under chosen identifiers, which it takes once each and uses, and
+checks the lists the Loader refuses. `useRestrictedLaunch` starts it restricted: it
+opens exactly what it was given, baseline services included, a restriction asking for
+more than its manifest is refused, and the probe's own launches of itself, with and
+without a restriction, get no more than it has. See
+[handles at launch](../../library/loader.md#handles-at-launch) and
+[restricted launch](../../library/loader.md#restricted-launch).
+
 [Hello](../hello/hello.cpp) supplies a distinct executable with a recognizable
 exit status. `useLoader` launches it once with default arguments and once with
 explicit arguments and environment. Namespace and redirection tests also use it

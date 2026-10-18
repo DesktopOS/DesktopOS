@@ -163,6 +163,52 @@ bool addDeclaration(Declaration declaration, std::vector<Declaration> &declarati
 bool grants(const std::vector<std::string> &uses, std::string_view service,
             std::vector<std::string> &scopes);
 
+// What a running program may open and do, fixed when it starts: its declaration's, or less for a
+// restricted launch. See library/loader.md#restricted-launch.
+struct Permissions {
+  // Entries as a manifest's `uses` writes them.
+  std::vector<std::string> uses;
+
+  // Whether `uses` is all there is, so that a baseline service is granted only where it is named,
+  // and whether this also bounds whatever the program launches. Set by a restricted launch and for
+  // everything started under one.
+  bool restricted = false;
+
+  // Whether it may make executable memory. See library/loader.md#executable-memory.
+  bool jit = false;
+
+  bool operator==(const Permissions &) const = default;
+};
+
+// The permissions a declaration gives a program started without restriction.
+Permissions permissionsOf(const Declaration &declaration);
+
+// grants() for permissions: as above, except that a restricted set has no implicit baseline.
+bool allows(const Permissions &permissions, std::string_view service,
+            std::vector<std::string> &scopes);
+
+// Whether everything the `uses` entry `entry` allows, `permissions` allows too: a service it may
+// open, a scope it is given for that service, or a wildcard within one of its own.
+bool covers(const Permissions &permissions, std::string_view entry);
+
+// What both sets allow, restricted if either is.
+Permissions intersect(const Permissions &first, const Permissions &second);
+
+// Whether `uses` is well formed for a restriction: as parseManifest checks `uses`, except that the
+// baseline services are named rather than refused. False, with `error` saying which entry is not.
+bool checkRestriction(const std::vector<std::string> &uses, std::string &error);
+
+// The permissions a program starts with, given those it is `declared` (permissionsOf its
+// declaration), the `requested` restriction its launch carried, if any, and the `ceiling` of a
+// restricted launcher, if it has one.
+//
+// Without a request, the declaration bounded by the ceiling. With one, exactly what it asks for,
+// which must pass checkRestriction and be within both the declaration and the ceiling. False, with
+// `error` saying which entry was not, otherwise: a restricted launch that cannot have what it asked
+// for fails rather than running with something else.
+bool narrow(const Permissions &declared, const Permissions *requested, const Permissions *ceiling,
+            Permissions &result, std::string &error);
+
 // Checks a declaration read from a bundle's Manifest.json rather than the system's catalog, for the
 // bundle directory named `bundle`. A bundle declares what it uses and whether it compiles code
 // (`jit`) and nothing else, names itself,

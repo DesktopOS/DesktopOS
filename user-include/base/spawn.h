@@ -21,6 +21,15 @@ struct SpawnHandle {
   Handle handle;
 };
 
+// What a restricted child may do instead of what its manifest declares (Loader.launch's
+// `restriction`): `uses` entries as a manifest writes them, with the baseline services it keeps
+// named, and whether it may make executable memory. See library/loader.md#restricted-launch.
+struct SpawnRestriction {
+  const char *const *uses = nullptr;
+  size_t useCount = 0;
+  bool jit = false;
+};
+
 // Arguments for starting a program, and the result.
 //
 // This is the Loader's launch (services/loader/loader.capnp) with one translation for POSIX
@@ -61,6 +70,10 @@ struct SpawnRequest {
   // closes them if it fails, so the caller closes none.
   const SpawnHandle *handles = nullptr;
   size_t handleCount = 0;
+
+  // Null for a child with its manifest's permissions, or bounded by this process's if it was itself
+  // started restricted.
+  const SpawnRestriction *restriction = nullptr;
 };
 
 // Starts the program. `id` receives the child's process ID, which waitFor takes and POSIX calls a
@@ -73,8 +86,9 @@ struct SpawnRequest {
 // output unserviced, a deadlock.
 //
 // Returns zero or an errno: ENOENT if the Loader cannot resolve the name or start what it names,
-// EINVAL for handles it refuses, E2BIG for a request too large for one message, and what resolving
-// the directory failed with (ENOENT, ENOTDIR) if it cannot.
+// EACCES if this process may not start programs or the restriction asks for more than the child may
+// have, EINVAL for handles it refuses, E2BIG for a request too large for one message, and what
+// resolving the directory failed with (ENOENT, ENOTDIR) if it cannot.
 Export int spawn(const SpawnRequest &request, uint64_t *id);
 
 // waitpid(). `block` false is WNOHANG.

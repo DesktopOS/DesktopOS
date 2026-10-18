@@ -385,6 +385,73 @@ int run() {
     }
   }
 
+  // Restricted launches: what a request may ask for, what a restricted set allows, and what a
+  // restricted launcher passes on. See library/loader.md#restricted-launch.
+  {
+    const loader::Permissions declared = {{"stats", "devices:block", "driver.*"}, false, true};
+    std::vector<std::string> scopes;
+
+    auto expectCovers = [&](const loader::Permissions &held, const char *entry, bool covered) {
+      if (loader::covers(held, entry) != covered) {
+        std::fprintf(stderr, "Covering %s was wrong.\n", entry);
+        ++failures;
+      }
+    };
+    expectCovers(declared, "stats", true);
+    expectCovers(declared, "logger", true);
+    expectCovers(declared, "devices", true);
+    expectCovers(declared, "devices:block", true);
+    expectCovers(declared, "devices:gpu", false);
+    expectCovers(declared, "driver.usb", true);
+    expectCovers(declared, "driver.usb.*", true);
+    expectCovers(declared, "filesystem.*", false);
+    expectCovers(declared, "loader:end", false);
+    expectCovers(declared, "windows", false);
+
+    // Exactly what was asked, with the baseline named.
+    loader::Permissions result;
+    std::string narrowError;
+    const loader::Permissions asked = {{"logger", "stats", "devices"}, true, false};
+    if (!loader::narrow(declared, &asked, nullptr, result, narrowError) || (result != asked) ||
+        !loader::allows(result, "logger", scopes) || loader::allows(result, "vfs", scopes) ||
+        !loader::allows(result, "devices", scopes) || !scopes.empty() ||
+        loader::allows(result, "driver.usb", scopes)) {
+      std::fprintf(stderr, "A restriction did not give exactly what it asked for.\n");
+      ++failures;
+    }
+
+    auto expectRefused = [&](loader::Permissions request, const loader::Permissions *ceiling,
+                             const char *expected) {
+      request.restricted = true;
+      std::string refusal;
+      if (loader::narrow(declared, &request, ceiling, result, refusal) ||
+          (refusal.find(expected) == std::string::npos)) {
+        std::fprintf(stderr, "A restriction asking for %s was not refused as expected: %s.\n",
+                     expected, refusal.c_str());
+        ++failures;
+      }
+    };
+    expectRefused({{"windows"}}, nullptr, "\"windows\" is more than the program declares");
+    expectRefused({{"devices:gpu"}}, nullptr, "\"devices:gpu\"");
+    expectRefused({{"stats", "stats"}}, nullptr, "repeated");
+    expectRefused({{"st*ts"}}, nullptr, "wildcard");
+
+    // A restricted launcher bounds what it starts, with or without a request of its own.
+    const loader::Permissions ceiling = {
+        {"logger", "loader", "stats", "devices", "windows"}, true, false};
+    if (!loader::narrow(declared, nullptr, &ceiling, result, narrowError) || !result.restricted ||
+        result.jit || !loader::allows(result, "stats", scopes) ||
+        !loader::allows(result, "devices", scopes) || !scopes.empty() ||
+        !loader::allows(result, "loader", scopes) || loader::allows(result, "vfs", scopes) ||
+        loader::allows(result, "windows", scopes) || loader::allows(result, "driver.usb", scopes)) {
+      std::fprintf(stderr, "A restricted launcher did not bound what it started.\n");
+      ++failures;
+    }
+    expectRefused({{"logger"}, true, true}, &ceiling,
+                  "jit is more than the program and its launcher both have");
+    expectRefused({{"devices:block"}}, &ceiling, "both have");
+  }
+
   // A bundle names itself, provides nothing, and may not use what only the system grants.
   {
     auto expectBundle = [&](const char *text, bool accepted, const char *expected) {
