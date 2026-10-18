@@ -44,6 +44,15 @@
 #define HAVE_MMAP 1
 #define HAVE_MUNMAP 1
 #define HAVE_NL_LANGINFO 1
+// The line editor waits for the rest of a key sequence, and each byte of a bracketed paste, with
+// poll(), and `read -t` with select(), which the C library builds on poll(). Without them zsh
+// waits through termios VMIN and VTIME, which the Terminal does not enforce, and leaves the
+// terminal in a mode the line editor never asked for. zsh also counts redraw cost only with
+// select(). See services/files.md#readiness-and-poll.
+#define HAVE_POLL 1
+#define HAVE_POLL_H 1
+#define HAVE_SELECT 1
+#define HAVE_SYS_SELECT_H 1
 #define HAVE_PUTENV 1
 #define HAVE_SETENV 1
 #define HAVE_SETPGID 1

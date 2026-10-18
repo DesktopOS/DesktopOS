@@ -56,6 +56,9 @@ installed.
 keeps scripted test shells on plain input. See [terminal.md](../../services/terminal.md)
 for mode, escape and resize behavior.
 
+ZLE waits for the rest of a key sequence, up to `KEYTIMEOUT`, with `poll`, and reads a
+bracketed paste the same way.
+
 At a prompt, terminal read events synchronously invoke zsh's `SIGWINCH` or `SIGINT`
 handler and return `EINTR`. Ctrl-D is a raw byte handled by ZLE. These events do not
 provide asynchronous signal delivery or signal masking.
