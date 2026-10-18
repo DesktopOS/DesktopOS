@@ -19,6 +19,7 @@
 #include <filesystem.capnp.h>
 #include <filesystem.rpc.h>
 #include <filesystem/name.h>
+#include <filesystem/served.h>
 #include <iterator>
 #include <memory>
 #include <service_registry.capnp.h>
@@ -191,28 +192,11 @@ public:
   ChannelHandle serveDevice(const Device &device);
 
 private:
-  // One served channel and the service answering it. The server is declared after its service so it
-  // is destroyed first.
-  template <typename Service, typename Server> struct Served {
-    std::unique_ptr<Service> service;
-    std::unique_ptr<Server> server;
-
-    // The caller has gone and no call is still being answered, so destroying this is safe.
-    bool over() const { return server->finished() && server->idle(); }
-  };
-
-  // Destroys the channels whose callers have gone. Queued rather than run from Server::onEnded,
-  // which runs inside the server's own loop.
-  static void reapSoon(void *state);
-  base::Task reap();
-
-  base::Executor &executor_;
   bool readOnly_ = false;
-  bool reaping_ = false;
   uint64_t modified_ = now();
 
-  std::vector<Served<DirectoryService, rpc::Directory::Server>> directoryChannels_;
-  std::vector<Served<DeviceStream, rpc::Stream::Server>> deviceChannels_;
+  ServedChannels<DirectoryService, rpc::Directory::Server> directoryChannels_;
+  ServedChannels<DeviceStream, rpc::Stream::Server> deviceChannels_;
 };
 
 // The one directory. Names are matched ignoring case, as on every other mount.
@@ -338,48 +322,17 @@ private:
   Volume &volume_;
 };
 
-Volume::Volume(base::Executor &executor) : executor_(executor) {}
+Volume::Volume(base::Executor &executor)
+    : directoryChannels_(executor), deviceChannels_(executor) {}
 
 Volume::~Volume() = default;
 
 ChannelHandle Volume::serveDirectory() {
-  auto service = std::make_unique<DirectoryService>(*this);
-  auto pair = base::Channel::create();
-
-  auto server =
-      std::make_unique<rpc::Directory::Server>(executor_, std::move(pair.second), *service);
-  server->onEnded(&Volume::reapSoon, this);
-  server->start();
-
-  directoryChannels_.push_back({std::move(service), std::move(server)});
-  return pair.first.release();
+  return directoryChannels_.serve(std::make_unique<DirectoryService>(*this));
 }
 
 ChannelHandle Volume::serveDevice(const Device &device) {
-  auto service = std::make_unique<DeviceStream>(device, readOnly_);
-  auto pair = base::Channel::create();
-
-  auto server = std::make_unique<rpc::Stream::Server>(executor_, std::move(pair.second), *service);
-  server->onEnded(&Volume::reapSoon, this);
-  server->start();
-
-  deviceChannels_.push_back({std::move(service), std::move(server)});
-  return pair.first.release();
-}
-
-void Volume::reapSoon(void *state) {
-  auto &volume = *static_cast<Volume *>(state);
-  if (!volume.reaping_) {
-    volume.reaping_ = true;
-    volume.executor_.spawn(volume.reap());
-  }
-}
-
-base::Task Volume::reap() {
-  reaping_ = false;
-  std::erase_if(directoryChannels_, [](const auto &channel) { return channel.over(); });
-  std::erase_if(deviceChannels_, [](const auto &channel) { return channel.over(); });
-  co_return;
+  return deviceChannels_.serve(std::make_unique<DeviceStream>(device, readOnly_));
 }
 
 class Mounter : public rpc::FileSystem::Service {
@@ -450,26 +403,6 @@ private:
   Volume &volume_;
 };
 
-class ProviderImplementation : public rpc::Provider::Service {
-public:
-  ProviderImplementation(base::Executor &executor, Mounter &mounter)
-      : executor_(executor), mounter_(mounter) {}
-
-  base::rpc::Handled connect(ConnectContext context) override {
-    auto server = std::make_unique<rpc::FileSystem::Server>(
-        executor_, context.paramHandles.client.take(), mounter_);
-    server->start();
-    callers_.push_back(std::move(server));
-
-    context.reply();
-    co_return;
-  }
-
-private:
-  base::Executor &executor_;
-  Mounter &mounter_;
-  std::vector<std::unique_ptr<rpc::FileSystem::Server>> callers_;
-};
 } // namespace
 } // namespace desktop::filesystem
 
@@ -493,7 +426,7 @@ int main(int, char *[], char *[]) {
     }
 
     desktop::filesystem::Mounter mounter(volume);
-    desktop::filesystem::ProviderImplementation answering(executor, mounter);
+    desktop::filesystem::FileSystemProvider answering(executor, mounter);
     desktop::rpc::Provider::Server server(executor, desktop::base::Channel(provider), answering);
     server.start();
     executor.run();

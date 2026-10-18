@@ -25,6 +25,7 @@
 #include <filesystem/entry.h>
 #include <filesystem/lockservice.h>
 #include <filesystem/name.h>
+#include <filesystem/served.h>
 #include <memory>
 #include <service_registry.capnp.h>
 #include <service_registry.rpc.h>
@@ -243,32 +244,16 @@ public:
   // limit or the file past the largest pageset the kernel makes.
   bool resize(Node &file, uint64_t size);
 
+  // A file's channels are destroyed once their callers have gone, which is what lets go of a
+  // removed file's pages.
   ChannelHandle serveDirectory(std::shared_ptr<Node> directory);
+  ChannelHandle serveFile(std::shared_ptr<Node> file);
 
   // The directory a channel leads to, if its far end is one served here: `peer` is the channel's
   // ChannelInfo.peerId. Null for anything else.
   std::shared_ptr<Node> servedDirectory(uint64_t peer) const;
-  ChannelHandle serveFile(std::shared_ptr<Node> file);
-
-  // Destroys the channels whose callers have gone, which is what lets go of a removed file's pages.
-  // Queued rather than run from Server::onEnded, which runs inside the server's own loop.
-  void reapSoon();
 
 private:
-  // One served channel and the service answering it. The server is declared after its service so it
-  // is destroyed first.
-  template <typename Service, typename Server> struct Served {
-    std::unique_ptr<Service> service;
-    std::unique_ptr<Server> server;
-
-    // The object ID of the end served here, which is what the caller's end reports as its peer.
-    uint64_t channel = 0;
-
-    // The caller has gone and no call is still being answered, so destroying this is safe.
-    bool over() const { return server->finished() && server->idle(); }
-  };
-
-  base::Task reap();
   base::Task endListening(std::shared_ptr<Listener> listener);
 
   base::Executor &executor_;
@@ -276,14 +261,13 @@ private:
   uint64_t used_ = 0;
   uint64_t count_ = 0;
   bool readOnly_ = false;
-  bool reaping_ = false;
 
   // Never reused, since an inode identifies a file to stat() for as long as anything holds it.
   uint64_t nextInode_ = 1;
   std::shared_ptr<Node> root_;
 
-  std::vector<Served<DirectoryService, rpc::Directory::Server>> directoryChannels_;
-  std::vector<Served<FileService, rpc::File::Server>> fileChannels_;
+  ServedChannels<DirectoryService, rpc::Directory::Server> directoryChannels_;
+  ServedChannels<FileService, rpc::File::Server> fileChannels_;
   LockChannels lockChannels_;
   std::vector<std::shared_ptr<Listener>> listeners_;
 };
@@ -779,11 +763,10 @@ public:
   }
 
   // The caller's channel closed. Resume its parked watches so their frames finish instead of
-  // waiting for a change nobody will be told about, and have the channel reaped.
+  // waiting for a change nobody will be told about.
   void end() {
     ended_ = true;
     directory_->changes.release(this);
-    volume_.reapSoon();
   }
 
 private:
@@ -940,66 +923,29 @@ private:
   std::shared_ptr<Node> file_;
 };
 
-Volume::Volume(base::Executor &executor, uint64_t limit) : executor_(executor), limit_(limit) {
+Volume::Volume(base::Executor &executor, uint64_t limit)
+    : executor_(executor), limit_(limit), directoryChannels_(executor), fileChannels_(executor) {
   root_ = make(true);
 }
 
 Volume::~Volume() = default;
 
 ChannelHandle Volume::serveDirectory(std::shared_ptr<Node> directory) {
-  auto service = std::make_unique<DirectoryService>(*this, std::move(directory));
-  auto pair = base::Channel::create();
-  auto channel = pair.second.id();
-
-  auto server =
-      std::make_unique<rpc::Directory::Server>(executor_, std::move(pair.second), *service);
-  server->onEnded([](void *state) { static_cast<DirectoryService *>(state)->end(); },
-                  service.get());
-  server->start();
-
-  directoryChannels_.push_back({std::move(service), std::move(server), channel});
-  return pair.first.release();
+  return directoryChannels_.serve(std::make_unique<DirectoryService>(*this, std::move(directory)));
 }
 
 std::shared_ptr<Node> Volume::servedDirectory(uint64_t peer) const {
-  for (const auto &served : directoryChannels_) {
-    if (peer && (served.channel == peer) && !served.server->finished()) {
-      return served.service->directory();
-    }
-  }
-
-  return nullptr;
+  auto *found = directoryChannels_.find(peer);
+  return found ? found->directory() : nullptr;
 }
 
 ChannelHandle Volume::serveFile(std::shared_ptr<Node> file) {
-  auto service = std::make_unique<FileService>(*this, std::move(file));
-  auto pair = base::Channel::create();
-
-  auto server = std::make_unique<rpc::File::Server>(executor_, std::move(pair.second), *service);
-  server->onEnded([](void *state) { static_cast<Volume *>(state)->reapSoon(); }, this);
-  server->start();
-
-  fileChannels_.push_back({std::move(service), std::move(server)});
-  return pair.first.release();
-}
-
-void Volume::reapSoon() {
-  if (!reaping_) {
-    reaping_ = true;
-    executor_.spawn(reap());
-  }
+  return fileChannels_.serve(std::make_unique<FileService>(*this, std::move(file)));
 }
 
 base::Task Volume::endListening(std::shared_ptr<Listener> listener) {
   co_await base::Awaitable(executor_, listener->channel.handle(), kSignalPeerClosed);
   std::erase(listeners_, listener);
-}
-
-base::Task Volume::reap() {
-  reaping_ = false;
-  std::erase_if(directoryChannels_, [](const auto &channel) { return channel.over(); });
-  std::erase_if(fileChannels_, [](const auto &channel) { return channel.over(); });
-  co_return;
 }
 
 class Mounter : public rpc::FileSystem::Service {
@@ -1072,27 +1018,6 @@ private:
   Volume &volume_;
 };
 
-class ProviderImplementation : public rpc::Provider::Service {
-public:
-  ProviderImplementation(base::Executor &executor, Mounter &mounter)
-      : executor_(executor), mounter_(mounter) {}
-
-  base::rpc::Handled connect(ConnectContext context) override {
-    auto server = std::make_unique<rpc::FileSystem::Server>(
-        executor_, context.paramHandles.client.take(), mounter_);
-    server->start();
-    callers_.push_back(std::move(server));
-
-    context.reply();
-    co_return;
-  }
-
-private:
-  base::Executor &executor_;
-  Mounter &mounter_;
-  std::vector<std::unique_ptr<rpc::FileSystem::Server>> callers_;
-};
-
 // Half the machine's memory, as Linux's tmpfs takes by default. The pages are no process's, so
 // ending one does not recover them, and an unlimited /tmp could fill the machine with memory that
 // nothing would give back. See services/files.md#temporary-files.
@@ -1132,7 +1057,7 @@ int main(int, char *argv[], char *[]) {
   try {
     desktop::filesystem::Volume volume(executor, limit);
     desktop::filesystem::Mounter mounter(volume);
-    desktop::filesystem::ProviderImplementation answering(executor, mounter);
+    desktop::filesystem::FileSystemProvider answering(executor, mounter);
     desktop::rpc::Provider::Server server(executor, desktop::base::Channel(provider), answering);
     server.start();
     executor.run();

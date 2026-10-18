@@ -22,6 +22,7 @@
 #include <filesystem.rpc.h>
 #include <filesystem/entry.h>
 #include <filesystem/lockservice.h>
+#include <filesystem/served.h>
 #include <memory>
 #include <service_registry.capnp.h>
 #include <service_registry.rpc.h>
@@ -386,26 +387,6 @@ private:
   std::unique_ptr<ArchiveVolume> archive_;
 };
 
-class ProviderImplementation : public rpc::Provider::Service {
-public:
-  ProviderImplementation(base::Executor &executor, Mounter &mounter)
-      : executor_(executor), mounter_(mounter) {}
-
-  base::rpc::Handled connect(ConnectContext context) override {
-    auto server = std::make_unique<rpc::FileSystem::Server>(
-        executor_, context.paramHandles.client.take(), mounter_);
-    server->start();
-    callers_.push_back(std::move(server));
-
-    context.reply();
-    co_return;
-  }
-
-private:
-  base::Executor &executor_;
-  Mounter &mounter_;
-  std::vector<std::unique_ptr<rpc::FileSystem::Server>> callers_;
-};
 } // namespace
 } // namespace desktop::filesystem
 
@@ -425,7 +406,7 @@ int main(int, char *argv[], char *[]) {
   desktop::filesystem::Mounter mounter(executor);
 
   try {
-    desktop::filesystem::ProviderImplementation answering(executor, mounter);
+    desktop::filesystem::FileSystemProvider answering(executor, mounter);
     desktop::rpc::Provider::Server server(executor, desktop::base::Channel(provider), answering);
     server.start();
     executor.run();

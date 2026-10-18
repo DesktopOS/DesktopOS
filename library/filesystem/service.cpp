@@ -22,6 +22,7 @@
 #include <filesystem.capnp.h>
 #include <filesystem.rpc.h>
 #include <filesystem/entry.h>
+#include <filesystem/served.h>
 #include <filesystem/service.h>
 #include <filesystem/volume.h>
 #include <memory>
@@ -323,26 +324,6 @@ private:
   std::vector<std::unique_ptr<Volume>> retired_;
 };
 
-class ProviderImplementation : public rpc::Provider::Service {
-public:
-  ProviderImplementation(base::Executor &executor, Mounter &mounter)
-      : executor_(executor), mounter_(mounter) {}
-
-  base::rpc::Handled connect(ConnectContext context) override {
-    auto server = std::make_unique<rpc::FileSystem::Server>(
-        executor_, context.paramHandles.client.take(), mounter_);
-    server->start();
-    callers_.push_back(std::move(server));
-
-    context.reply();
-    co_return;
-  }
-
-private:
-  base::Executor &executor_;
-  Mounter &mounter_;
-  std::vector<std::unique_ptr<rpc::FileSystem::Server>> callers_;
-};
 } // namespace
 
 int serve(const char *what, const std::function<std::unique_ptr<Format>()> &make) {
@@ -367,7 +348,7 @@ int serve(const char *what, const std::function<std::unique_ptr<Format>()> &make
     // Device Manager and the partition layer both do. The Loader is inside the open() that started
     // this process and is waiting for the connect below, so nothing can ask for a mount until this
     // has somewhere to mount from.
-    ProviderImplementation answering(executor, mounter);
+    FileSystemProvider answering(executor, mounter);
     desktop::rpc::Provider::Server server(executor, desktop::base::Channel(provider), answering);
 
     executor.spawn(mounter.reach());
