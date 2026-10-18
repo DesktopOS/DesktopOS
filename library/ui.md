@@ -11,10 +11,10 @@ The demo and Terminal use presentation leases and the pinned CPU Skia port; the
 compositor selects CPU or Vulkan Graphite through the same scene drawing boundary. See
 [composition backends and effects](../services/windows.md#backends).
 [Drawing support](drawing/README.md) connects Skia to font resources and surfaces.
-See the [Electron proposal](../ports/electron/README.md) for the broader OS gaps.
+See the [Chromium proposal](../ports/chromium/README.md) for the broader OS gaps.
 
 A declarative native framework can deliver useful DesktopOS applications before
-Electron while developing platform facilities that Chromium will also need.
+Chromium while developing platform facilities that Chromium will also need.
 The shared foundation is windowing, presentation, input, text resources and
 desktop services. Chromium would retain its own web layout and rendering stack.
 
@@ -242,8 +242,8 @@ Measure frame time, idle wakeups, memory and input latency on specified workload
 before selecting acceleration or caching work. The demo measurements cover only
 their specified CPU workloads and emulated devices; they establish no input-latency or GPU-performance guarantee.
 
-This work closes a meaningful part of Electron's UI integration gap. Networking,
-V8/JIT, Node/libuv, process isolation, Mojo and browser storage still require the
-separate work described in the Electron proposal. Native toolkit controls would
+This work closes a meaningful part of Chromium's UI integration gap. Networking,
+V8/JIT, process isolation, Mojo and browser storage still require the
+separate work described in the [Chromium proposal](../ports/chromium/README.md). Native toolkit controls would
 not automatically replace HTML controls or make existing web content adopt the
 OS theme; that requires Chromium theme adapters or application styling.

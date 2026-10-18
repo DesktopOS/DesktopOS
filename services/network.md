@@ -353,7 +353,7 @@ forward by that day to within five seconds of the time measured on the monotonic
 | Need | Chosen | Why | Alternatives set aside |
 |---|---|---|---|
 | TCP/IP | [lwIP](https://savannah.nongnu.org/projects/lwip/) 2.2, submodule in `external/lwip` | C, BSD licensed, IPv4 and IPv6, TCP, UDP, DHCP, SLAAC, ARP/ND and loopback. Its raw (callback) API runs on one thread with no OS layer (`NO_SYS=1`), which matches a service executor. | smoltcp and Fuchsia's Netstack3 need a Rust toolchain; gVisor netstack needs Go; LKL and rump kernels bring a foreign kernel's threading and memory model; picoTCP is GPL and unmaintained. |
-| TLS and crypto | OpenSSL 3.5, submodule in `external/openssl` ([port](../ports/openssl/README.md)) | CPython's `ssl` and `hashlib` support only OpenSSL-compatible libraries, and OpenSSH and curl build against it. One library serves all three. | mbedTLS and wolfSSL do not serve Python's `ssl`. BoringSSL has no stable API and CPython does not support it; Chromium brings its own copy regardless (see [Electron](../ports/electron/README.md)). |
+| TLS and crypto | OpenSSL 3.5, submodule in `external/openssl` ([port](../ports/openssl/README.md)) | CPython's `ssl` and `hashlib` support only OpenSSL-compatible libraries, and OpenSSH and curl build against it. One library serves all three. | mbedTLS and wolfSSL do not serve Python's `ssl`. BoringSSL has no stable API and CPython does not support it; Chromium brings its own copy regardless (see [Chromium](../ports/chromium/README.md)). |
 | HTTP | libcurl and the `curl` tool ([port](../ports/curl/README.md)) | The expected client, and a library other ports link. | |
 | SSH | OpenSSH portable, the client ([port](../ports/openssh/README.md)) | `ssh`, `scp`, `sftp`, `ssh-keygen` behave as users expect, and `sshd` can follow. | Dropbear is smaller but its client differs from OpenSSH in configuration and agent behavior. |
 | Name resolution | The network service's own resolver | The service already knows the DNS servers as DHCP and the settings change them, one cache serves every program, and a lookup is one call rather than a socket's setup. | mlibc's resolver reads one IPv4 server from `/etc/resolv.conf`, asks only for A records when either family will do, uses a fixed query identifier and parses replies without bounds checks. lwIP's resolver returns one address per lookup from a single global server list. c-ares would still need the server list from the service, and a cache of its own in every program. |
@@ -399,7 +399,7 @@ device. What lets it do so:
   disable software checksums per interface), then segmentation.
 - Per-process network policy finer than [declared use](../library/loader.md#declared-use):
   a program whose manifest uses `network` can reach any address. The
-  [Electron proposal](../ports/electron/README.md)'s renderer confinement needs more.
+  [Chromium proposal](../ports/chromium/README.md)'s renderer confinement needs more.
 - ICMP sockets for `ping` without raw-socket authority, as Linux's ping sockets do.
 - Throughput measurement against a host fixture, with `--trace`, before
   committing to the ring transport for driver frames or replacing lwIP.
