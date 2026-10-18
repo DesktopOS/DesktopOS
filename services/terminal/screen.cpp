@@ -8,6 +8,7 @@
 #include <cmath>
 #include <cstring>
 #include <text/utf8.h>
+#include <tuple>
 #include <ui/fonts.h>
 #include <ui/paint.h>
 #include <wchar.h>
@@ -16,23 +17,218 @@ namespace desktop::terminal {
 const Screen::Cell &Screen::viewCellAt(uint32_t column, uint32_t row) const {
   auto index = history_.size() - viewOffset_ + row;
   if (index < history_.size()) {
-    const auto &saved = history_[index];
+    const auto &saved = history_[index].cells;
     static const Cell blank;
     return column < saved.size() ? saved[column] : blank;
   }
   return cells_[(index - history_.size()) * columns_ + column];
 }
 
+const Screen::Cell *Screen::lineCell(uint64_t line, uint32_t column) const {
+  if (line < oldestLine() || line >= endLine() || column >= lineWidth(line)) {
+    return nullptr;
+  }
+  if (line < retired_) {
+    return &history_[line - oldestLine()].cells[column];
+  }
+  return &cells_[(line - retired_) * columns_ + column];
+}
+
+uint32_t Screen::lineWidth(uint64_t line) const {
+  if (line < oldestLine() || line >= endLine()) {
+    return 0;
+  }
+  return line < retired_ ? static_cast<uint32_t>(history_[line - oldestLine()].cells.size())
+                         : columns_;
+}
+
+bool Screen::lineWrapped(uint64_t line) const {
+  if (line < oldestLine() || line >= endLine()) {
+    return false;
+  }
+  return line < retired_ ? history_[line - oldestLine()].wrapped : wrapped_[line - retired_];
+}
+
 void Screen::remember(uint32_t row) {
   auto first = cells_.begin() + static_cast<size_t>(row) * columns_;
-  history_.emplace_back(first, first + columns_);
+  history_.push_back({{first, first + columns_}, wrapped_[row]});
+  ++retired_;
   if (history_.size() > scrollback_) {
     history_.pop_front();
+    checkSelection();
   }
   if (viewOffset_) {
     viewOffset_ = std::min(viewOffset_ + 1, scrollbackRows());
   }
   damageBar();
+}
+
+namespace {
+// What a double click selects a run of: blanks, word characters, or other marks. Word characters
+// include those of paths and addresses, so a double click takes a whole file name or URL.
+int classOf(char32_t character) {
+  if (character == U' ') {
+    return 0;
+  }
+  if (character >= 0x80 || (character >= U'0' && character <= U'9') ||
+      (character >= U'a' && character <= U'z') || (character >= U'A' && character <= U'Z') ||
+      std::u32string_view(U"_-./~+@%#:=?&").find(character) != std::u32string_view::npos) {
+    return 1;
+  }
+  return 2;
+}
+} // namespace
+
+Screen::Point Screen::pointAt(float x, float y, bool cell) const {
+  auto scale = static_cast<float>(window_->configuration().scale) / window::kUnitScale;
+  auto across = x * scale / cellWidth();
+  auto down = y * scale / cellHeight();
+  auto top = retired_ - viewOffset_;
+  // Above the view is the start of its first row, and below it the end of its last.
+  if (down < 0) {
+    return {top, 0};
+  }
+  if (down >= rows_) {
+    return {top + rows_ - 1, cell ? columns_ - 1 : columns_};
+  }
+  auto line = top + static_cast<uint64_t>(down);
+  if (cell) {
+    return {line, static_cast<uint32_t>(std::clamp(across, 0.0f, columns_ - 1.0f))};
+  }
+  return {line, static_cast<uint32_t>(std::clamp(std::round(across), 0.0f, float(columns_)))};
+}
+
+std::pair<Screen::Point, Screen::Point> Screen::unitAt(Point point, Unit unit) const {
+  if (unit == Unit::kCharacter) {
+    return {point, point};
+  }
+  if (unit == Unit::kLine) {
+    auto first = point.line;
+    while (first > oldestLine() && lineWrapped(first - 1)) {
+      --first;
+    }
+    auto last = point.line;
+    while (last + 1 < endLine() && lineWrapped(last)) {
+      ++last;
+    }
+    return {{first, 0}, {last, lineWidth(last)}};
+  }
+
+  // A wide character's tail is of its character's class; a cell past a narrower saved row is
+  // blank.
+  auto classAt = [&](uint32_t column) {
+    if (column && lineCell(point.line, column) && lineCell(point.line, column)->tail) {
+      --column;
+    }
+    const auto *cell = lineCell(point.line, column);
+    return cell ? classOf(cell->character) : 0;
+  };
+  auto width = std::max(lineWidth(point.line), point.column + 1);
+  auto kind = classAt(point.column);
+  auto first = point.column;
+  while (first && classAt(first - 1) == kind) {
+    --first;
+  }
+  auto last = point.column + 1;
+  while (last < width && classAt(last) == kind) {
+    ++last;
+  }
+  return {{point.line, first}, {point.line, last}};
+}
+
+void Screen::select(Point head) {
+  auto [headStart, headEnd] = unitAt(head, unit_);
+  auto start = std::min(anchorStart_, headStart);
+  auto end = std::max(anchorEnd_, headEnd);
+  // Neither end splits a wide character.
+  if (const auto *cell = lineCell(start.line, start.column); cell && cell->tail && start.column) {
+    --start.column;
+  }
+  if (const auto *cell = lineCell(end.line, end.column); cell && cell->tail) {
+    ++end.column;
+  }
+  if (start == start_ && end == end_) {
+    return;
+  }
+  start_ = start;
+  end_ = end;
+  selectionText_ = textOf(start_, end_);
+  selectionTouched_ = false;
+  repaint();
+}
+
+void Screen::clearSelection() {
+  dragging_ = false;
+  if (!selecting()) {
+    return;
+  }
+  start_ = end_ = {};
+  selectionText_.clear();
+  selectionTouched_ = false;
+  repaint();
+}
+
+std::string Screen::textOf(Point start, Point end) const {
+  std::string text;
+  for (auto line = start.line; line <= end.line && line < endLine(); ++line) {
+    auto width = lineWidth(line);
+    auto from = line == start.line ? start.column : 0;
+    auto to = line == end.line ? std::min(end.column, width) : width;
+    std::string segment;
+    for (auto column = from; column < to; ++column) {
+      const auto *cell = lineCell(line, column);
+      if (cell->tail) {
+        continue;
+      }
+      desktop::text::append(segment, cell->character);
+      for (auto mark : marks_[cell->marks]) {
+        desktop::text::append(segment, mark);
+      }
+    }
+    // A row that ends where its text does, rather than wrapping, has blanks after it rather than
+    // spaces anyone typed.
+    auto wrapped = lineWrapped(line);
+    if (!wrapped && (line != end.line || end.column >= width)) {
+      segment.erase(segment.find_last_not_of(' ') + 1);
+    }
+    text += segment;
+    if (line != end.line && !wrapped) {
+      text += '\n';
+    }
+  }
+  return text;
+}
+
+std::pair<uint32_t, uint32_t> Screen::selectedColumns(uint32_t row) const {
+  auto line = retired_ - viewOffset_ + row;
+  if (!selecting() || line < start_.line || line > end_.line) {
+    return {0, 0};
+  }
+  auto from = line == start_.line ? start_.column : 0;
+  // To the edge from a selection reaching the end of a row, even one saved narrower than the view.
+  auto to = (line != end_.line || end_.column >= lineWidth(line)) ? columns_ : end_.column;
+  return {from, to};
+}
+
+void Screen::checkSelection() {
+  if (!selecting()) {
+    return;
+  }
+  if (start_.line < oldestLine()) {
+    clearSelection();
+    return;
+  }
+  if (selectionTouched_) {
+    selectionTouched_ = false;
+    if (textOf(start_, end_) != selectionText_) {
+      clearSelection();
+    }
+  }
+}
+
+std::string Screen::selection() {
+  checkSelection();
+  return selectionText_;
 }
 
 void Screen::repaint() {
@@ -75,10 +271,17 @@ ui::ScrollBar Screen::scrollBar() const {
 void Screen::damageBar() { dirtyBar_ = true; }
 
 void Screen::setColors(const ui::Colors &colors) {
-  if (colors_ != colors) {
-    colors_ = colors;
-    damageBar();
+  if (colors_ == colors) {
+    return;
   }
+  // Selected cells are drawn in the appearance's selection colors, which cells do not record.
+  if (selecting() &&
+      (colors_.selection != colors.selection || colors_.selectionText != colors.selectionText)) {
+    std::fill(painted_.begin(), painted_.end(), Painted{});
+    repaint();
+  }
+  colors_ = colors;
+  damageBar();
 }
 
 Screen::Scheme Screen::Scheme::from(const settings::Value &entry) {
@@ -119,6 +322,7 @@ void Screen::setScrollback(uint32_t rows) {
     return;
   }
   history_.erase(history_.begin(), history_.end() - rows);
+  checkSelection();
   if (viewOffset_ > scrollbackRows()) {
     lift();
     viewOffset_ = scrollbackRows();
@@ -172,6 +376,7 @@ bool Screen::repeat() {
 }
 
 void Screen::cancelPointer() {
+  dragging_ = false;
   if (heldPart_ != ui::ScrollPart::None || pointed_) {
     heldPart_ = ui::ScrollPart::None;
     pointed_ = false;
@@ -180,7 +385,7 @@ void Screen::cancelPointer() {
   }
 }
 
-void Screen::pointer(const window::Event &event) {
+void Screen::pointer(const window::Event &event, uint64_t now, bool extend) {
   using window::Input;
   if (event.kind == Input::kReset || event.kind == Input::kUnfocused) {
     cancelPointer();
@@ -207,7 +412,33 @@ void Screen::pointer(const window::Event &event) {
   }
 
   // The button ordinals are drivers/pointer.capnp's left (1), press (1), release (0).
+  if (event.kind == Input::kButton && event.button == 1 && event.buttonAction == 1 &&
+      part == ui::ScrollPart::None && !bar.bar.contains(pointerX_, pointerY_)) {
+    // A press in the text starts a selection, or with Shift extends one from the last press.
+    // Presses close together in time and place select words and then lines.
+    auto adjacent = !extend && clicks_ && now >= clickTime_ && now - clickTime_ <= kClickTime &&
+                    std::abs(pointerX_ - clickX_) <= kClickSlop &&
+                    std::abs(pointerY_ - clickY_) <= kClickSlop;
+    clicks_ = adjacent ? clicks_ % 3 + 1 : 1;
+    clickTime_ = now;
+    clickX_ = pointerX_;
+    clickY_ = pointerY_;
+    // Shift extends from where the selection began, in the unit it began with.
+    if (!extend || !anchored_ || anchorStart_.line < oldestLine()) {
+      unit_ = clicks_ == 3 ? Unit::kLine : clicks_ == 2 ? Unit::kWord : Unit::kCharacter;
+      clearSelection();
+      std::tie(anchorStart_, anchorEnd_) =
+          unitAt(pointAt(pointerX_, pointerY_, unit_ != Unit::kCharacter), unit_);
+      anchored_ = true;
+    }
+    dragging_ = true;
+    select(pointAt(pointerX_, pointerY_, unit_ != Unit::kCharacter));
+    return;
+  }
   if (event.kind == Input::kButton && event.button == 1) {
+    if (event.buttonAction != 1) {
+      dragging_ = false;
+    }
     heldPart_ = event.buttonAction == 1 ? part : ui::ScrollPart::None;
     if (heldPart_ == ui::ScrollPart::Thumb) {
       grab_ = pointerY_ - bar.thumb.y;
@@ -215,6 +446,14 @@ void Screen::pointer(const window::Event &event) {
       stepBar();
     }
     damageBar();
+    return;
+  }
+  if (dragging_ && event.kind == Input::kMotion) {
+    if (anchorStart_.line < oldestLine()) {
+      clearSelection();
+      return;
+    }
+    select(pointAt(pointerX_, pointerY_, unit_ != Unit::kCharacter));
     return;
   }
   if (heldPart_ == ui::ScrollPart::Thumb && bar.shown) {
@@ -238,6 +477,10 @@ void Screen::blank(uint32_t row, uint32_t from, uint32_t to) {
   for (auto column = from; column < to; ++column) {
     cellAt(column, row) = {' ', foreground_, background_, 0, bold_};
   }
+  // Erased to its end, the row's text no longer runs on to the next.
+  if (to == columns_) {
+    wrapped_[row] = false;
+  }
   dirty(row);
 }
 
@@ -247,17 +490,20 @@ void Screen::blankRows(uint32_t row, uint32_t count) {
 
   for (; row < last; ++row) {
     for (uint32_t column = 0; column < columns_; ++column) {
-      cellAt(column, row) = {' ', foreground_, background_, bold_};
+      cellAt(column, row) = {' ', foreground_, background_, 0, bold_};
     }
+    wrapped_[row] = false;
     dirty(row);
   }
 }
 
 void Screen::paint(uint32_t row) {
   auto *painted = &painted_[static_cast<size_t>(row) * columns_];
+  auto [selectedFrom, selectedTo] = selectedColumns(row);
   auto wanted = [&](uint32_t column) {
     return Painted{viewCellAt(column, row),
-                   cursorShown_ && (cursorY_ == row) && (cursorX_ == column), true};
+                   cursorShown_ && (cursorY_ == row) && (cursorX_ == column),
+                   column >= selectedFrom && column < selectedTo, true};
   };
 
   for (uint32_t column = 0; column < columns_;) {
@@ -291,16 +537,24 @@ void Screen::paintCells(uint32_t row, uint32_t first, uint32_t last) {
     ++last;
   }
 
+  // Selected cells are drawn in the appearance's selection colors rather than their own.
+  auto [selectedFrom, selectedTo] = selectedColumns(row);
+  auto selected = [&](uint32_t column) { return column >= selectedFrom && column < selectedTo; };
+  auto backgroundAt = [&](uint32_t column) {
+    return selected(column) ? colors_.selection
+                            : pixelFor(viewCellAt(column, row).background, scheme_.background);
+  };
+
   // Backgrounds first, a rectangle per run of one color, since most of a row is one color.
   SkPaint paint;
   for (uint32_t column = first; column < last;) {
-    auto color = viewCellAt(column, row).background;
+    auto color = backgroundAt(column);
     auto start = column;
-    while ((column < last) && (viewCellAt(column, row).background == color)) {
+    while ((column < last) && (backgroundAt(column) == color)) {
       ++column;
     }
     auto right = (column == columns_) ? textWidth_ : column * cellWidth();
-    paint.setColor(drawing::opaque(pixelFor(color, scheme_.background)));
+    paint.setColor(drawing::opaque(color));
     canvas.drawRect(SkRect::MakeLTRB(start * cellWidth(), top, right, bottom), paint);
   }
 
@@ -317,7 +571,8 @@ void Screen::paintCells(uint32_t row, uint32_t first, uint32_t last) {
     SkAutoCanvasRestore restore(&canvas, true);
     canvas.clipRect(SkRect::MakeXYWH(left, top, span * cellWidth(), cellHeight()));
     auto &text = cell.bold && boldText_ ? *boldText_ : *text_;
-    auto color = drawing::opaque(pixelFor(cell.foreground, scheme_.foreground));
+    auto color = drawing::opaque(selected(column) ? colors_.selectionText
+                                                  : pixelFor(cell.foreground, scheme_.foreground));
     if (!cell.marks) {
       text.draw(canvas, cell.character, left, top + cell_.baseline, color);
       continue;
@@ -342,6 +597,9 @@ void Screen::paintCells(uint32_t row, uint32_t first, uint32_t last) {
 }
 
 void Screen::render() {
+  // Output may have changed the selected text, which ends the selection before it is painted.
+  checkSelection();
+
   // The rows that stay on screen keep their pixels, moved up in one copy however many lines went
   // by. Their stale flags moved with their cells. Scrolling a whole screen or more leaves every row
   // stale, with nothing worth moving.
@@ -380,6 +638,9 @@ void Screen::render() {
 void Screen::mark(uint32_t row) { staleRows_[row] = true; }
 
 void Screen::dirty(uint32_t row) {
+  if (selecting() && retired_ + row >= start_.line && retired_ + row <= end_.line) {
+    selectionTouched_ = true;
+  }
   auto visible = row + viewOffset_;
   if (visible < rows_) {
     mark(visible);
@@ -449,6 +710,8 @@ void Screen::scroll() {
   remember(0);
   __builtin_memmove(cells_.data(), cells_.data() + columns_,
                     static_cast<size_t>(columns_) * (rows_ - 1) * sizeof(Cell));
+  wrapped_.erase(wrapped_.begin());
+  wrapped_.push_back(false);
 
   if (browsing) {
     // Incrementing the offset keeps the same rows in view, including any live rows at its foot.
@@ -531,11 +794,13 @@ void Screen::put(char32_t character) {
   // never asked for scrolling.
   if (pending_) {
     pending_ = false;
+    wrapped_[y_] = true;
     newline();
   }
 
   // A wide character never straddles the edge: one that would starts the next line, as xterm does.
   if (columns == 2 && x_ + 1 >= columns_) {
+    wrapped_[y_] = true;
     newline();
   }
 
@@ -901,9 +1166,9 @@ bool Screen::resize() {
   // The previous contents are kept from the top down, except that the cursor's row is always kept.
   // A screen that shrank past the prompt to keep scrolled-back output would leave nowhere to type.
   //
-  // Lines are not reflowed. A cell does not record whether the break above it was a wrap or a
-  // newline, so a narrower screen truncates long lines rather than folding them; a per-row flag
-  // would allow reflow, but there is none. See services/terminal.md.
+  // Lines are not reflowed: a narrower screen truncates long lines rather than folding them. Rows
+  // record whether they wrapped (wrapped_), which copying uses and reflow could. See
+  // services/terminal.md.
   auto carried = (rows < rows_) ? rows : rows_;
   auto across = (columns < columns_) ? columns : columns_;
 
@@ -924,10 +1189,12 @@ bool Screen::resize() {
 
   std::vector<Cell> kept(static_cast<size_t>(columns) * rows,
                          Cell{' ', foreground_, background_, 0, bold_});
+  std::vector<bool> keptWrapped(rows, false);
   for (uint32_t row = 0; row < carried; ++row) {
     for (uint32_t column = 0; column < across; ++column) {
       kept[static_cast<size_t>(row) * columns + column] = cellAt(column, first + row);
     }
+    keptWrapped[row] = wrapped_[first + row];
   }
 
   surface_.reset();
@@ -945,6 +1212,7 @@ bool Screen::resize() {
   columns_ = columns;
   rows_ = rows;
   cells_ = std::move(kept);
+  wrapped_ = std::move(keptWrapped);
   painted_.assign(static_cast<size_t>(columns_) * rows_, Painted{});
   dirtyRows_.assign(rows_, false);
   committed_.clear();
@@ -959,8 +1227,13 @@ bool Screen::resize() {
   cursorShown_ = false;
   pending_ = false;
 
-  // Layout changes end any press or drag measured against the previous scrollbar geometry.
+  // Layout changes end any press or drag measured against the previous scrollbar geometry, and
+  // any selection, whose rows may have been cut short.
   cancelPointer();
+  anchored_ = false;
+  start_ = end_ = {};
+  selectionText_.clear();
+  selectionTouched_ = false;
   // A new image holds nothing yet, so every row and the gutter are painted at the next flush.
   repaint();
   return true;

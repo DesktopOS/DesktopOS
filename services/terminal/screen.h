@@ -77,6 +77,7 @@ private:
   struct Painted {
     Cell cell;
     bool cursor = false;
+    bool selected = false;
     bool valid = false;
 
     bool operator==(const Painted &) const = default;
@@ -106,6 +107,10 @@ public:
   void resetBackground() override;
   void setBold(bool bold) override;
   void setTitle(std::string_view title) override;
+  void setBracketedPaste(bool enabled) override { bracketedPaste_ = enabled; }
+
+  // Whether the program has asked for pasted text to be marked; see Input::paste.
+  bool bracketedPaste() const { return bracketedPaste_; }
 
   // Sends pending titles and paints changed rows and the scrollbar into the private image,
   // copies what an acquired frame lacks into it and commits the damage. Changes made during the
@@ -139,7 +144,10 @@ public:
 
   // The scrollbar uses logical window coordinates, with its range measured in retained rows.
   ui::ScrollBar scrollBar() const;
-  void pointer(const window::Event &event);
+
+  // A pointer event, for the scrollbar and for selecting text. `now` is monotonic microseconds,
+  // which group presses into double and triple clicks, and `extend` is whether Shift is held.
+  void pointer(const window::Event &event, uint64_t now, bool extend);
   bool repeating() const;
   bool repeat();
   void cancelPointer();
@@ -157,10 +165,63 @@ public:
   // Rows one wheel detent moves the view.
   void setWheelRows(uint32_t rows) { wheelRows_ = rows; }
 
+  // The selected text, as UTF-8 with a newline between rows except where a row wrapped onto the
+  // next, and the blanks that end a row left out. Empty with nothing selected. A selection whose
+  // text has changed since it was made is cleared first. See services/terminal.md#copy-and-paste.
+  std::string selection();
+  bool selecting() const { return start_ != end_; }
+  void clearSelection();
+
   // Resizes the private image and preserves terminal cells for the current configuration.
   bool resize();
 
 private:
+  // A place in the screen's text: a line counted from the first ever retained, which history and
+  // the live grid share so a place keeps its text while output scrolls, and a column in that line.
+  // As a selection's end, the column is the boundary before that cell.
+  struct Point {
+    uint64_t line = 0;
+    uint32_t column = 0;
+
+    auto operator<=>(const Point &) const = default;
+  };
+
+  // A row that has left the live grid, and whether it wrapped onto the one after it.
+  struct Line {
+    std::vector<Cell> cells;
+    bool wrapped = false;
+  };
+
+  // What a press selects, and a drag from it extends by: characters, words or whole lines.
+  enum class Unit { kCharacter, kWord, kLine };
+
+  // Lines by their number: the oldest retained, the first past the live grid, and the cell and
+  // width of one, null and zero for one not retained.
+  uint64_t oldestLine() const { return retired_ - history_.size(); }
+  uint64_t endLine() const { return retired_ + rows_; }
+  const Cell *lineCell(uint64_t line, uint32_t column) const;
+  uint32_t lineWidth(uint64_t line) const;
+  bool lineWrapped(uint64_t line) const;
+
+  // The place under a pointer position in logical units, clamped to the viewport.
+  Point pointAt(float x, float y, bool cell) const;
+
+  // What `unit` selects at a point: the boundary itself for characters, the run of one class of
+  // character a cell is in for words, and the rows a line wrapped across for lines.
+  std::pair<Point, Point> unitAt(Point point, Unit unit) const;
+
+  // Selects from the press's unit to the one at `head`, widened so no wide character is split.
+  void select(Point head);
+
+  // The text of [start, end), as selection() gives it.
+  std::string textOf(Point start, Point end) const;
+
+  // The columns of a viewport row the selection covers, [first, second).
+  std::pair<uint32_t, uint32_t> selectedColumns(uint32_t row) const;
+
+  // Clears a selection whose text changed or whose first line left history.
+  void checkSelection();
+
   // Chooses the requested family. On initial attachment a missing family can use the default; on
   // restyle a missing family keeps the current one.
   bool openFonts(const desktop::ui::Font &font, bool fallback);
@@ -276,7 +337,14 @@ private:
 
   // Oldest first. Each saved row keeps its original width and attributes; resizing does not reflow
   // it. viewOffset_ is measured backwards from the live grid's first row.
-  std::deque<std::vector<Cell>> history_;
+  std::deque<Line> history_;
+
+  // Rows that have ever left the live grid, which is the number of its first row; see Point.
+  uint64_t retired_ = 0;
+
+  // Whether each live row's text continues on the next because it reached the right edge, rather
+  // than a program moving to the next line. Copying joins such rows.
+  std::vector<bool> wrapped_;
   uint32_t viewOffset_ = 0;
   uint32_t scrollback_ = kDefaultScrollback;
   int64_t wheelRemainder_ = 0;
@@ -291,6 +359,27 @@ private:
   bool pointed_ = false;
   bool dirtyBar_ = false;
   uint32_t textWidth_ = 0;
+
+  // The selection, [start_, end_), empty when they are equal, and the text it held when made. A
+  // change to a live row it covers sets selectionTouched_, and the next render compares its text.
+  Point start_, end_;
+  std::string selectionText_;
+  bool selectionTouched_ = false;
+
+  // A selecting drag: the unit the press chose, which the drag keeps, and what it selected, which
+  // stays selected wherever the drag goes, which a Shift press extends from while anchored_.
+  // Presses within kClickTime and kClickSlop of each other count up to a triple click.
+  static constexpr uint64_t kClickTime = 500000;
+  static constexpr float kClickSlop = 4;
+  bool dragging_ = false;
+  Unit unit_ = Unit::kCharacter;
+  Point anchorStart_, anchorEnd_;
+  bool anchored_ = false;
+  uint64_t clickTime_ = 0;
+  float clickX_ = 0, clickY_ = 0;
+  unsigned clicks_ = 0;
+
+  bool bracketedPaste_ = false;
 
   uint32_t width_ = 0;
   uint32_t height_ = 0;

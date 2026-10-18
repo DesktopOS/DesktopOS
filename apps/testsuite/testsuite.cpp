@@ -10159,8 +10159,10 @@ public:
   void resetBackground() override { background_ = kDefaultBackground; }
   void setBold(bool bold) override { bold_ = bold; }
   void setTitle(std::string_view title) override { titles.emplace_back(title); }
+  void setBracketedPaste(bool enabled) override { bracketedPaste = enabled; }
 
   std::vector<std::string> titles;
+  bool bracketedPaste = false;
 
   std::u32string row(unsigned row) const {
     return std::u32string(cells_.data() + static_cast<size_t>(row) * columns_, columns_);
@@ -10469,6 +10471,70 @@ static int useTerminalEscapes() {
       ++failures;
     }
   }
+
+  // DEC private modes: bracketed paste is set and reset among others, which are consumed. A private
+  // sequence with another final byte, or the mode's number without the marker, changes nothing.
+  TextSurface modes(8, 2);
+  desktop::terminal::Escape modal(modes);
+  auto modeWrite = [&](std::string_view text) { modal.write(text.data(), text.size()); };
+  modeWrite("\33[?25;2004hA");
+  auto set = modes.bracketedPaste;
+  modeWrite("\33[2004l\33[?2004K");
+  auto kept = modes.bracketedPaste && modes.row(0)[0] == U'A';
+  modeWrite("\33[?1049;2004lB");
+  if (!set || !kept || modes.bracketedPaste || modes.row(0).substr(0, 2) != U"AB") {
+    debugf("  DEC private modes did not set and reset bracketed paste alone.\n");
+    ++failures;
+  }
+
+  return failures;
+}
+
+// Pasting: line breaks as Enter, other control characters dropped, and in raw mode the markers a
+// program asks for. See services/terminal.md#copy-and-paste.
+static int useTerminalPaste() {
+  int failures = 0;
+  auto check = [&](bool good, const char *what) {
+    if (!good) {
+      debugf("  %s\n", what);
+      ++failures;
+    }
+  };
+
+  desktop::terminal::Input canonical;
+  check(canonical.paste("ls\r\n-l\tx\33[201~\7\nca", false) == "ls\n-l\tx[201~\nca" &&
+            canonical.viewCommand() == desktop::terminal::Input::ViewCommand::kLive,
+        "a canonical paste did not echo its text with control characters dropped.");
+  check(canonical.read(64) == "ls\n" && canonical.read(64) == "-l\tx[201~\n" &&
+            !canonical.readable(),
+        "a canonical paste did not commit each line it ended.");
+  // The text the key types is given, since the shared keymap's modifiers are whatever earlier
+  // tests left.
+  canonical.accept(::Key::T, ::KeyAction::PRESS, "t");
+  canonical.accept(::Key::ENTER, ::KeyAction::PRESS, "");
+  check(canonical.read(64) == "cat\n", "typing did not continue the line a paste left open.");
+
+  // Lines past the line bound are dropped, with those before it kept.
+  desktop::terminal::Input bounded;
+  std::string longLine(desktop::terminal::Input::kMaximumLine, 'a');
+  check(bounded.paste("ok\n" + longLine + "\nlost\n", false) == "ok\n" &&
+            bounded.read(64) == "ok\n" && !bounded.readable(),
+        "a canonical paste did not stop at a line past the bound.");
+
+  desktop::terminal::Mode raw;
+  raw.canonical = false;
+  raw.echo = false;
+  desktop::terminal::Input input;
+  input.setMode(raw);
+  check(input.paste("a\r\nb\rc\n", false).empty() && input.read(64) == "a\rb\rc\r",
+        "a raw paste did not end its lines as Enter does.");
+  check(input.paste("echo \33[201~x\x7f", true).empty() &&
+            input.read(64) == "\33[200~echo [201~x\33[201~",
+        "a bracketed raw paste was not marked, or its own markers survived.");
+  check(input.paste("", true).empty() && !input.readable(), "an empty paste queued input.");
+  check(input.paste("\33\7", true).empty() && !input.readable() &&
+            input.viewCommand() == desktop::terminal::Input::ViewCommand::kNone,
+        "a paste of only control characters queued input.");
 
   return failures;
 }
@@ -24973,6 +25039,10 @@ int main(int argc, char *argv[], char *[]) {
   }
 
   if (auto result = runTest("useTerminalEscapes", useTerminalEscapes)) {
+    return result;
+  }
+
+  if (auto result = runTest("useTerminalPaste", useTerminalPaste)) {
     return result;
   }
 

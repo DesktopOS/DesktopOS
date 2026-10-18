@@ -80,8 +80,9 @@ class StreamService : public desktop::rpc::Stream::Service {
   };
 
 public:
-  StreamService(desktop::base::Executor &executor, Screen &screen, desktop::terminal::Input &input)
-      : executor_(executor), screen_(screen), escape_(screen), input_(input) {}
+  StreamService(desktop::base::Executor &executor, desktop::window::Window &window, Screen &screen,
+                desktop::terminal::Input &input)
+      : executor_(executor), window_(window), screen_(screen), escape_(screen), input_(input) {}
 
   desktop::base::rpc::Handled write(WriteContext context) override {
     auto data = context.params().getData();
@@ -214,6 +215,8 @@ public:
     if (server == owner_) {
       owner_ = nullptr;
       input_.setMode({});
+      // Marked pastes too, which only a program that reads them should get.
+      screen_.setBracketedPaste(false);
       answerReaders();
     }
   }
@@ -239,7 +242,7 @@ public:
   // View navigation stays local; programs receive only the line discipline's input bytes.
   desktop::base::Async<bool> inputEvents(const std::vector<desktop::window::Event> &events) {
     for (const auto &event : events) {
-      screen_.pointer(event);
+      screen_.pointer(event, monotonicMicroseconds(), input_.shifted());
       if (event.kind == desktop::window::Input::kButton && event.button == 1) {
         ++repeatGeneration_;
         if (screen_.repeating()) {
@@ -258,6 +261,16 @@ public:
         screen_.wheel(event.scrollVertical);
         continue;
       }
+      // Waited for here, so keys typed after a paste reach the program after it.
+      if (event.kind == desktop::window::Input::kCopy ||
+          event.kind == desktop::window::Input::kCut) {
+        (void)co_await copy();
+        continue;
+      }
+      if (event.kind == desktop::window::Input::kPaste) {
+        (void)co_await paste();
+        continue;
+      }
       if (event.kind != desktop::window::Input::kKey) {
         continue;
       }
@@ -267,24 +280,7 @@ public:
       // schema, since the line discipline works with named keys.
       auto echo = input_.accept(static_cast<::Key>(event.key),
                                 static_cast<::KeyAction>(event.keyAction), event.text);
-      using ViewCommand = desktop::terminal::Input::ViewCommand;
-      auto page = static_cast<int64_t>(screen_.rows() > 1 ? screen_.rows() - 1 : 1);
-      switch (input_.viewCommand()) {
-      case ViewCommand::kPageUp:
-        screen_.scrollView(page);
-        break;
-      case ViewCommand::kPageDown:
-        screen_.scrollView(-page);
-        break;
-      case ViewCommand::kOldest:
-        screen_.scrollView(screen_.scrollbackRows());
-        break;
-      case ViewCommand::kLive:
-        screen_.scrollView(-static_cast<int64_t>(screen_.scrollbackRows()));
-        break;
-      case ViewCommand::kNone:
-        break;
-      }
+      moveView();
       // Once the program has ended, keys only move the view: there is no one to read them.
       if (ended_) {
         (void)input_.takeInterrupt();
@@ -301,6 +297,10 @@ public:
     (void)co_await settle();
     co_return shown;
   }
+
+  // The window menu's Copy and Paste, which work as Super+C and Super+V do.
+  void copyFromMenu() { executor_.spawn(menuCommand(false)); }
+  void pasteFromMenu() { executor_.spawn(menuCommand(true)); }
 
   // Keep the timer coroutines alive through Executor::drain: a timer completion may already have
   // queued a continuation. Their remaining waits are canceled when this service is destroyed.
@@ -319,6 +319,71 @@ public:
   }
 
 private:
+  // Puts the selected text on the clipboard. Cut does the same, since the screen is the program's
+  // output and nothing can be taken out of it. See services/terminal.md#copy-and-paste.
+  desktop::base::Async<bool> copy() {
+    auto text = screen_.selection();
+    if (text.empty()) {
+      co_return false;
+    }
+    // The clipboard's bound, cut back to the last whole character.
+    if (text.size() > desktop::window::kMaximumClipboardBytes) {
+      auto end = desktop::window::kMaximumClipboardBytes;
+      while (end && (static_cast<unsigned char>(text[end]) & 0xc0) == 0x80) {
+        --end;
+      }
+      text.resize(end);
+    }
+    co_return co_await window_.writeClipboard(text);
+  }
+
+  // Types the clipboard's text, as Input::paste describes.
+  desktop::base::Async<bool> paste() {
+    std::string text;
+    if (!co_await window_.readClipboard(text) || stopped_ || ended_) {
+      co_return false;
+    }
+    auto echo = input_.paste(text, screen_.bracketedPaste());
+    moveView();
+    escape_.write(echo.data(), echo.size());
+    co_return true;
+  }
+
+  desktop::base::Task menuCommand(bool pasting) {
+    if (pasting) {
+      if (!co_await paste() || stopped_) {
+        co_return;
+      }
+      (void)co_await screen_.show(!pacing_);
+      answerReaders();
+      (void)co_await settle();
+    } else {
+      (void)co_await copy();
+    }
+  }
+
+  // Moves the view as the last key or paste asked.
+  void moveView() {
+    using ViewCommand = desktop::terminal::Input::ViewCommand;
+    auto page = static_cast<int64_t>(screen_.rows() > 1 ? screen_.rows() - 1 : 1);
+    switch (input_.viewCommand()) {
+    case ViewCommand::kPageUp:
+      screen_.scrollView(page);
+      break;
+    case ViewCommand::kPageDown:
+      screen_.scrollView(-page);
+      break;
+    case ViewCommand::kOldest:
+      screen_.scrollView(screen_.scrollbackRows());
+      break;
+    case ViewCommand::kLive:
+      screen_.scrollView(-static_cast<int64_t>(screen_.scrollbackRows()));
+      break;
+    case ViewCommand::kNone:
+      break;
+    }
+  }
+
   desktop::base::Async<bool> repeatBar() {
     while (!stopped_ && screen_.repeating()) {
       auto generation = repeatGeneration_;
@@ -510,6 +575,7 @@ private:
   }
 
   desktop::base::Executor &executor_;
+  desktop::window::Window &window_;
   Screen &screen_;
   desktop::terminal::Escape escape_;
   desktop::terminal::Input &input_;
@@ -819,16 +885,24 @@ private:
 };
 
 // What the Terminal's menu holds. See services/terminal.md#menu.
-desktop::ui::launcher::Item menuOf(SettingsLauncher &settings) {
+desktop::ui::launcher::Item menuOf(SettingsLauncher &settings, StreamService &streams) {
   desktop::ui::launcher::Item root;
   root.kind = desktop::ui::launcher::Item::Kind::kMenu;
-  desktop::ui::launcher::Item item;
-  item.name = "Settings";
-  item.identity = "settings";
-  item.keywords = {"preferences", "colors", "scheme", "scrollback"};
-  item.shortcut = "Super+,";
-  item.run = [&settings] { settings.show(); };
-  root.children.push_back(std::move(item));
+  auto action = [&root](std::string name, std::string identity, std::string shortcut,
+                        std::vector<std::string> keywords, std::function<void()> run) {
+    desktop::ui::launcher::Item item;
+    item.name = std::move(name);
+    item.identity = std::move(identity);
+    item.shortcut = std::move(shortcut);
+    item.keywords = std::move(keywords);
+    item.run = std::move(run);
+    root.children.push_back(std::move(item));
+  };
+  action("Copy", "copy", "Super+C", {"clipboard", "selection"},
+         [&streams] { streams.copyFromMenu(); });
+  action("Paste", "paste", "Super+V", {"clipboard"}, [&streams] { streams.pasteFromMenu(); });
+  action("Settings", "settings", "Super+,", {"preferences", "colors", "scheme", "scrollback"},
+         [&settings] { settings.show(); });
   return root;
 }
 } // namespace
@@ -931,7 +1005,7 @@ int main(int argc, char *argv[], char *envp[]) {
                          window.configuration().scale);
 
   desktop::terminal::Input input;
-  StreamService streams(executor, screen, input);
+  StreamService streams(executor, window, screen, input);
   Callers callers(executor, streams);
   desktop::base::Process child;
   int result = 0;
@@ -947,7 +1021,7 @@ int main(int argc, char *argv[], char *envp[]) {
   std::function<void()> showSettings = [&settingsLauncher] { settingsLauncher.show(); };
   desktop::ui::launcher::ApplicationMenu menu(executor, window, appearance.current(),
                                               {.program = "Terminal"});
-  menu.setRoot(menuOf(settingsLauncher));
+  menu.setRoot(menuOf(settingsLauncher, streams));
 
   auto font = appearance.current().monospace;
   appearance.follow(executor, [&] {

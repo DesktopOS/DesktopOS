@@ -1170,7 +1170,7 @@ base::Task terminalScrollbackTests(Harness &test) {
     event.y = static_cast<int32_t>(y);
     event.button = 1;
     event.buttonAction = action;
-    screen.pointer(event);
+    screen.pointer(event, 0, false);
   };
   auto bar = screen.scrollBar();
   auto centerX = bar.bar.x + bar.bar.width / 2;
@@ -1256,6 +1256,115 @@ base::Task terminalScrollbackTests(Harness &test) {
   history = test.pixels;
   test.check(screen.resize() && co_await screen.show(true) && test.pixels == history,
              "history navigation during presentation matches a complete redraw");
+  test.executor.stop();
+}
+
+// Selecting with the pointer, and the text a copy takes. See services/terminal.md#copy-and-paste.
+base::Task terminalSelectionTests(Harness &test) {
+  test.service.reconfigure(120, 80, 120);
+  test.check(co_await test.window.attach(std::move(test.libraryPair.second)),
+             "attach selection test window");
+  terminal::Screen screen;
+  test.check(screen.attach(test.window, ui::Appearance{}.monospace),
+             "allocate the selection test grid");
+  if (!screen.valid()) {
+    test.executor.stop();
+    co_return;
+  }
+  terminal::Escape escape(screen);
+  auto write = [&](std::string_view text) { escape.write(text.data(), text.size()); };
+
+  // The window is at unit scale, so logical units are pixels. `at` is a column boundary; `in` is a
+  // cell's middle, which word and line selection go by.
+  uint64_t now = 1000000;
+  auto pointer = [&](window::Input kind, float x, uint32_t row, uint8_t action, bool extend) {
+    window::Event event;
+    event.kind = kind;
+    event.x = static_cast<int32_t>(x);
+    event.y = static_cast<int32_t>(row * screen.cellHeight() + screen.cellHeight() / 2);
+    event.button = 1;
+    event.buttonAction = action;
+    screen.pointer(event, now, extend);
+  };
+  auto at = [&](uint32_t column) { return static_cast<float>(column * screen.cellWidth()); };
+  auto in = [&](uint32_t column) { return at(column) + screen.cellWidth() / 2.0f; };
+  auto drag = [&](float fromX, uint32_t fromRow, float toX, uint32_t toRow) {
+    now += 1000000;
+    pointer(window::Input::kButton, fromX, fromRow, 1, false);
+    pointer(window::Input::kMotion, toX, toRow, 0, false);
+    pointer(window::Input::kButton, toX, toRow, 0, false);
+  };
+  auto click = [&](float x, uint32_t row, unsigned times, bool extend = false) {
+    now += 1000000;
+    for (unsigned count = 0; count < times; ++count, now += 100000) {
+      pointer(window::Input::kButton, x, row, 1, extend);
+      pointer(window::Input::kButton, x, row, 0, extend);
+    }
+  };
+
+  write("hello world\r\nsee a/b.txt, ok");
+  test.check(co_await screen.show(false), "present text to select");
+  auto unselected = test.pixels;
+  drag(at(0), 0, at(5), 0);
+  test.check(screen.selection() == "hello", "dragging selects the characters it passes");
+  test.check(co_await screen.show(false) && test.pixels != unselected,
+             "selected cells are drawn in the selection colors");
+  drag(at(6), 0, at(3), 1);
+  test.check(screen.selection() == "world\nsee",
+             "a selection across rows breaks lines and leaves out trailing blanks");
+  click(at(2), 0, 1);
+  test.check(!screen.selecting() && screen.selection().empty(), "a click clears the selection");
+  test.check(co_await screen.show(false) && test.pixels == unselected,
+             "clearing the selection restores the cells' own colors");
+
+  click(in(7), 0, 2);
+  test.check(screen.selection() == "world", "a double click selects a word");
+  click(in(6), 1, 2);
+  test.check(screen.selection() == "a/b.txt", "a word includes the characters of a path");
+  click(in(11), 1, 2);
+  test.check(screen.selection() == ",", "punctuation is a word of its own");
+  click(in(2), 0, 3);
+  test.check(screen.selection() == "hello world", "a triple click selects the line");
+  click(at(0), 0, 1);
+  click(at(5), 0, 1, true);
+  test.check(screen.selection() == "hello", "Shift extends from the press before it");
+
+  // Output that changes the selected text ends the selection; rewriting the same text does not,
+  // nor does scrolling it into history.
+  drag(at(0), 0, at(5), 0);
+  write("\33[1;1Hhello");
+  test.check(screen.selection() == "hello", "rewriting the selected text keeps the selection");
+  write("\33[1;1HJ");
+  test.check(screen.selection().empty(), "changing the selected text clears the selection");
+  write("\33[1;1Hhello\33[2;1H");
+  drag(at(0), 0, at(5), 0);
+  for (uint32_t row = 0; row < screen.rows(); ++row) {
+    write("\r\n");
+  }
+  test.check(screen.scrollbackRows() > 0 && screen.selection() == "hello",
+             "a selection follows its text into history");
+
+  // A row filled to the edge runs on to the next: a line copies as one, however it wrapped.
+  write("\33[2J\33[H");
+  std::string wrapped(screen.columns() + 3, 'x');
+  wrapped.back() = 'y';
+  write(wrapped + "\r\nnext");
+  click(in(1), 1, 3);
+  test.check(screen.selection() == wrapped, "a wrapped line copies without a break");
+  drag(at(0), 0, at(4), 2);
+  test.check(screen.selection() == wrapped + "\nnext", "a break the program wrote is kept");
+
+  // Neither end splits a wide character.
+  write("\33[2J\33[H\xe6\x97\xa5"
+        "a");
+  drag(at(1), 0, at(3), 0);
+  test.check(screen.selection() == "\xe6\x97\xa5"
+                                   "a",
+             "a selection takes all of a wide character");
+
+  // Resizing ends a selection.
+  drag(at(0), 0, at(3), 0);
+  test.check(screen.resize() && !screen.selecting(), "laying out again clears the selection");
   test.executor.stop();
 }
 
@@ -1674,6 +1783,15 @@ int testWindowPresentation() {
   {
     Harness test;
     test.executor.spawn(terminalScrollbackTests(test));
+    test.executor.run();
+    test.stop();
+    test.executor.drain();
+    test.window.close();
+    failures += test.failures;
+  }
+  {
+    Harness test;
+    test.executor.spawn(terminalSelectionTests(test));
     test.executor.run();
     test.stop();
     test.executor.drain();

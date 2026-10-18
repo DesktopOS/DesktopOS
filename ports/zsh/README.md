@@ -57,7 +57,8 @@ keeps scripted test shells on plain input. See [terminal.md](../../services/term
 for mode, escape and resize behavior.
 
 ZLE waits for the rest of a key sequence, up to `KEYTIMEOUT`, with `poll`, and reads a
-bracketed paste the same way.
+bracketed paste the same way; it turns bracketed paste on at every prompt, so pasted lines
+wait for Enter (see [Copy and paste](../../services/terminal.md#copy-and-paste)).
 
 At a prompt, terminal read events synchronously invoke zsh's `SIGWINCH` or `SIGINT`
 handler and return `EINTR`. Ctrl-D is a raw byte handled by ZLE. These events do not

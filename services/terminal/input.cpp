@@ -115,6 +115,28 @@ std::string Input::send(std::string bytes) {
   return mode_.echo ? bytes : std::string{};
 }
 
+bool Input::insert(std::string_view text) {
+  if (text.empty() || (editing_.size() + text.size() >= kMaximumLine) ||
+      (queued_ + editing_.size() + text.size() + 1 > kMaximumQueued)) {
+    return false;
+  }
+  editing_ += text;
+  return true;
+}
+
+bool Input::commit() {
+  auto length = editing_.size() + 1;
+  if ((length > kMaximumLine) || (queued_ + length > kMaximumQueued)) {
+    return false;
+  }
+
+  editing_ += '\n';
+  queued_ += editing_.size();
+  lines_.push_back(std::move(editing_));
+  editing_.clear();
+  return true;
+}
+
 std::string Input::edit(::Key key, const std::string &text) {
   if (key == ::Key::BACKSPACE) {
     if (editing_.empty()) {
@@ -128,25 +150,59 @@ std::string Input::edit(::Key key, const std::string &text) {
   }
 
   if (key == ::Key::ENTER) {
-    auto length = editing_.size() + 1;
-    if ((length > kMaximumLine) || (queued_ + length > kMaximumQueued)) {
-      return {};
-    }
-
-    editing_ += '\n';
-    queued_ += editing_.size();
-    lines_.push_back(std::move(editing_));
-    editing_.clear();
-    return mode_.echo ? "\n" : "";
+    return commit() && mode_.echo ? "\n" : "";
   }
 
-  if (text.empty() || (editing_.size() + text.size() >= kMaximumLine) ||
-      (queued_ + editing_.size() + text.size() + 1 > kMaximumQueued)) {
+  return insert(text) && mode_.echo ? text : std::string{};
+}
+
+std::string Input::paste(std::string_view text, bool bracketed) {
+  // Lines as Enter would end them: CR in raw mode, as the keyboard sends, and committed lines in
+  // canonical mode. A CRLF pair is one break.
+  std::string bytes;
+  for (size_t index = 0; index < text.size(); ++index) {
+    auto value = static_cast<unsigned char>(text[index]);
+    if (value == '\r' || value == '\n') {
+      if (value == '\r' && index + 1 < text.size() && text[index + 1] == '\n') {
+        ++index;
+      }
+      bytes += '\r';
+    } else if (value == '\t' || (value >= 0x20 && value != 0x7f)) {
+      bytes += static_cast<char>(value);
+    }
+  }
+
+  viewCommand_ = bytes.empty() ? ViewCommand::kNone : ViewCommand::kLive;
+  if (bytes.empty()) {
     return {};
   }
 
-  editing_ += text;
-  return mode_.echo ? text : std::string{};
+  if (!mode_.canonical) {
+    if (bracketed) {
+      bytes = "\33[200~" + bytes + "\33[201~";
+    }
+    return send(std::move(bytes));
+  }
+
+  // Each line as typed and then Enter, stopping at the first that does not fit.
+  std::string echo;
+  for (size_t start = 0; start < bytes.size();) {
+    auto end = bytes.find('\r', start);
+    auto line = std::string_view(bytes).substr(start, end - start);
+    if (!line.empty() && !insert(line)) {
+      break;
+    }
+    echo += line;
+    if (end == std::string::npos) {
+      break;
+    }
+    if (!commit()) {
+      break;
+    }
+    echo += '\n';
+    start = end + 1;
+  }
+  return mode_.echo ? echo : std::string{};
 }
 
 void Input::resetKeys() {

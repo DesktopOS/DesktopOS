@@ -65,6 +65,10 @@ public:
 
   // A completed OSC 0 or 2 names the window. Empty clears it; the bytes are UTF-8 as received.
   virtual void setTitle(std::string_view title) = 0;
+
+  // DEC private mode 2004, which asks for pasted text to be marked so the program can tell it from
+  // typing. The screen keeps it for the terminal's paste; see services/terminal.md#copy-and-paste.
+  virtual void setBracketedPaste(bool enabled) = 0;
 };
 
 // The parser between a byte stream and a screen.
@@ -106,6 +110,8 @@ private:
   size_t count_ = 0;
   bool digits_ = false;
   bool understood_ = true;
+  // The sequence began with `?`, a DEC private mode: only set and reset are dispatched.
+  bool private_ = false;
   size_t length_ = 0;
   bool osc_ = false;
   std::string string_;

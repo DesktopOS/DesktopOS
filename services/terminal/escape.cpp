@@ -69,6 +69,19 @@ void Escape::dispatch(char final) {
     return;
   }
 
+  // DECSET and DECRST. Each parameter is a mode, and the only one supported is bracketed paste;
+  // the others, such as cursor visibility (25) and the alternate screen (1049), are ignored.
+  if (private_) {
+    if ((final == 'h') || (final == 'l')) {
+      for (size_t index = 0; index < count_; ++index) {
+        if (parameters_[index] == 2004) {
+          surface_.setBracketedPaste(final == 'h');
+        }
+      }
+    }
+    return;
+  }
+
   auto distance = static_cast<int>(parameter(0, 1));
   switch (final) {
   case 'A':
@@ -224,6 +237,7 @@ void Escape::write(char byte) {
       count_ = 0;
       digits_ = false;
       understood_ = true;
+      private_ = false;
       for (auto &value : parameters_) {
         value = 0;
       }
@@ -320,8 +334,14 @@ void Escape::write(char byte) {
       return;
     }
 
-    // A private marker or intermediate byte. No supported sequence has one, so the sequence is
-    // consumed and ignored.
+    // `?` before any parameter marks a DEC private mode.
+    if ((byte == '?') && !count_ && !digits_ && !private_) {
+      private_ = true;
+      return;
+    }
+
+    // Another private marker or an intermediate byte. No supported sequence has one, so the
+    // sequence is consumed and ignored.
     if ((byte >= 0x20) && (byte < 0x40)) {
       understood_ = false;
       return;

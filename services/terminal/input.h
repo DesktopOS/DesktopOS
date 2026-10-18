@@ -51,6 +51,17 @@ public:
   // unsupported key, echo turned off, or input refused because its bound is full.
   std::string accept(::Key key, ::KeyAction action, std::string_view text);
 
+  // Applies pasted UTF-8 text as typing, returning what should be echoed. Its line breaks (CR, LF
+  // or CRLF) are Enter and its tabs Tab; other control characters, Escape among them, are dropped,
+  // so a paste cannot carry commands to the terminal or the program. In raw mode `bracketed` wraps
+  // it in the ESC [ 200 ~ and ESC [ 201 ~ markers. A raw paste the queue cannot hold is dropped
+  // whole; a canonical one keeps the lines before the first that exceeds a bound. See
+  // services/terminal.md#copy-and-paste.
+  std::string paste(std::string_view text, bool bracketed);
+
+  // Whether Shift is held, which extends a selection rather than starting one.
+  bool shifted() const { return leftShift_ || rightShift_; }
+
   // The last event's local view action. Shift+Page Up/Down and Shift+Home/End are consumed in both
   // modes; ordinary typing requests the live view even when echo is disabled.
   ViewCommand viewCommand() const { return viewCommand_; }
@@ -88,6 +99,11 @@ private:
   static const char *sequenceFor(::Key key);
 
   std::string edit(::Key key, const std::string &text);
+
+  // Canonical editing: adds text to the line, and commits it as Enter does. Each refuses what would
+  // exceed a bound, returning false and leaving the line unchanged.
+  bool insert(std::string_view text);
+  bool commit();
   std::string send(std::string bytes);
 
   bool control() const { return leftControl_ || rightControl_; }

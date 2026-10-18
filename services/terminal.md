@@ -54,9 +54,10 @@ The font is the system's `fonts.monospace` appearance setting; see
 ## Menu
 
 The Terminal's window has an [application menu](../library/ui/launcher.md#application-menus),
-which its caption icon and Super+M open. It holds **Settings**, which opens the settings window
-above. Choices made in it are kept in `/User/State/Terminal/Menu.json`. The menu's requests and
-Super+, reach the Terminal's window and never the program it runs.
+which its caption icon and Super+M open. It holds **Copy** and **Paste**, which work as Super+C
+and Super+V do (see [Copy and paste](#copy-and-paste)), and **Settings**, which opens the settings
+window above. Choices made in it are kept in `/User/State/Terminal/Menu.json`. The menu's
+requests, Super+C/X/V and Super+, reach the Terminal's window and never the program it runs.
 
 ## Modes and reads
 
@@ -138,6 +139,10 @@ installed font, and one no font has is drawn as the font's missing-glyph box.
 | `ESC [ J` | Erase display, with the requested mode |
 | `ESC [ m` | Set graphic attributes |
 | `ESC ] 0 ; title BEL` or `ESC ] 2 ; title BEL` | Change the terminal window title |
+| `ESC [ ? 2004 h`, `ESC [ ? 2004 l` | Mark pastes, or stop; see [Copy and paste](#copy-and-paste) |
+
+Other DEC private modes (`ESC [ ? n h` and `l`), such as cursor visibility and the alternate
+screen, are consumed and ignored, as is any other sequence with the `?` marker.
 
 SGR supports reset, foreground/background defaults, basic and bright ANSI colors,
 256-color indexing (`38;5;n`, `48;5;n`) and RGB (`38;2;r;g;b`, `48;2;r;g;b`).
@@ -181,7 +186,8 @@ shown only when output is presented after a pause; see
 Each Terminal retains up to `scrollback` rows (see [Settings](#settings)) that leave the top of
 the live grid, including
 rows displaced to keep the cursor visible during a height reduction. The oldest
-rows expire when the buffer fills. Saved rows retain their text and colors.
+rows expire when the buffer fills. Saved rows retain their text and colors, and whether they
+wrapped onto the next.
 Screen erases affect the live grid and leave history intact.
 
 A scrollbar at the right edge shows the viewport's position within history and the
@@ -210,6 +216,46 @@ History survives changes to the window size, scale and terminal font. Saved rows
 keep their original column count: a narrower view clips them, and a wider view
 fills the extra columns with default blank cells. Neither history nor live rows
 are reflowed.
+
+## Copy and paste
+
+Dragging across the text with the left button selects it, drawn in the appearance's selection
+colors. A double click selects a word and a triple click a line, and dragging after either extends
+by words or lines. A word is a run of letters, digits, characters outside ASCII and the characters
+of paths and addresses (`_-./~+@%#:=?&`); a run of blanks; or a run of other punctuation. A line
+is every row it wrapped across. Shift+click extends from where the last press began, and a click
+clears the selection. Presses within 500 ms and four units of each other count as one double or
+triple click, as in [text fields](../library/ui/README.md#text-editing). Dragging past the top or
+bottom of the view selects to its edge without scrolling it; the wheel still scrolls during a
+drag, and the next motion extends into what it shows.
+
+A selection belongs to its text rather than to a place on the screen. It moves with its rows as
+output scrolls them, into scrollback too, and ends when output changes the text it covers, when its
+first row expires from scrollback, or when the screen is laid out again for a resize or a new font.
+Output that rewrites it with the same text leaves it selected.
+
+Super+C, or **Copy** in the [menu](#menu), puts the selected text on the
+[clipboard](windows.md#clipboard) as `text/plain`. Rows are joined by a newline, except a row whose
+text reached the right edge and wrapped onto the next, and the blank cells that end a row are left
+out. Combining marks are copied with their characters. Text longer than the clipboard's 32 KiB is
+cut at the last whole character that fits. Super+X copies too: the screen is the program's output,
+so nothing can be cut from it. With nothing selected, both do nothing.
+
+Super+V, or **Paste** in the menu, types the clipboard's text into the terminal as if from the
+keyboard, and returns the view to live output. A line break (CR, LF or CRLF) is Enter and a tab is
+Tab; other control characters, Escape and Delete among them, are dropped, so pasted text cannot
+carry an escape sequence or a control key to the program. In canonical mode each line is committed
+as Enter commits it, keeping those before the first that exceeds the line or queue bound; a raw
+paste the queue cannot hold is dropped whole. Once the program has ended in a `--hold` window,
+Paste does nothing.
+
+A program that sets DEC private mode 2004 (`ESC [ ? 2004 h`), as zsh's line editor does, receives
+raw-mode pastes between `ESC [ 200 ~` and `ESC [ 201 ~`, so it can tell a paste from typing; zsh
+then runs pasted lines only on Enter. `ESC [ ? 2004 l` stops the marking, as does the connection
+that last set the terminal mode closing. Canonical-mode pastes are not marked.
+
+The pointer always selects, since there is no mouse reporting. There is no context menu,
+middle-click paste or separate primary selection.
 
 ## Resizing and presentation
 
