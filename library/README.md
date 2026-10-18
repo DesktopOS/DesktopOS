@@ -107,10 +107,12 @@ rewritten where this system has no POSIX equivalent underneath
   the lower value; raising a hard limit is `EPERM` for every resource. Limits
   belong to the process, and a child starts with the defaults rather than its
   parent's. See [sysdeps.cpp](base/mlibc/sysdeps.cpp).
-- **Users and groups.** There is no `/etc`. `getpwuid`, `getpwnam`, `getgrgid` and
-  the rest read a database built into the library ([users.cpp](base/mlibc/users.cpp))
-  that holds one user, `user`, with user and group ID zero (every process's), home
-  directory `/Home` and shell zsh, and one group of the same name.
+- **Users and groups.** `getpwuid`, `getpwnam`, `getgrgid` and the rest read a
+  database built into the library ([users.cpp](base/mlibc/users.cpp)) rather than
+  walking to `/etc` for each lookup. It holds one user, `user`, with user and group ID
+  zero (every process's), home directory `/Home` and shell zsh, and one group of the
+  same name, embedded from the `/etc/passwd` and `/etc/group` files
+  ([settings files](../services/files.md#settings-files)) so the two agree.
 
 ## Adding or changing a library
 

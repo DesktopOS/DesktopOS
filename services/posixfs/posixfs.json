@@ -1,0 +1,6 @@
+{
+  "program": "PosixFs",
+  "services": ["filesystem.posix"],
+  "filesystems": ["posix"],
+  "uses": ["network"]
+}

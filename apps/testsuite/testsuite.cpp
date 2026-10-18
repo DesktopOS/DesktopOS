@@ -8352,7 +8352,7 @@ static int usePython() {
 // debugf'd, as in usePython, so a headless run says which.
 // What the C library provides in place of fork and /etc: posix_spawn() over the Loader, with its
 // file actions translated into the child's three streams, and the one-user database. See
-// library/base/mlibc/spawn.cpp and users.cpp. useDevices covers /dev.
+// library/base/mlibc/spawn.cpp and users.cpp. useDeviceFiles covers /dev.
 static int usePosixAdditions() {
   int failures = 0;
 
@@ -24508,7 +24508,8 @@ int usePositionedTransfers();
 int useDeclaredUse(const std::string &root);
 int useLaunchHandles();
 int useRestrictedLaunch();
-int useDevices();
+int useDeviceFiles();
+int useSettingsFiles();
 int useClock();
 int useTimeZones();
 int useUnicodeLocale();
@@ -25335,7 +25336,12 @@ int main(int argc, char *argv[], char *[]) {
   }
 
   // /dev, whose names open as streams rather than files.
-  if (auto result = runTest("useDevices", useDevices)) {
+  if (auto result = runTest("useDeviceFiles", useDeviceFiles)) {
+    return result;
+  }
+
+  // /etc and /usr, fixed and generated.
+  if (auto result = runTest("useSettingsFiles", useSettingsFiles)) {
     return result;
   }
 

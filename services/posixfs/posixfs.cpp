@@ -1,0 +1,926 @@
+/**********************************************************
+ *   Desktop Operating System
+ *   Copyright (C) Andrew Harper
+ *   SPDX-License-Identifier: MIT
+ *
+ *   The names POSIX programs look for in /dev and /etc
+ *   Desktop Core Program
+ **********************************************************/
+#include <algorithm>
+#include <base/channel.h>
+#include <base/executor.h>
+#include <base/log.h>
+#include <base/pageset.h>
+#include <base/process.h>
+#include <base/registry.h>
+#include <base/rpc/client.h>
+#include <base/rpc/server.h>
+#include <base/system/random.h>
+#include <base/system/time.h>
+#include <base/vfs.h>
+#include <base/vmar.h>
+#include <base/zone.h>
+#include <coroutine>
+#include <exception>
+#include <filesystem.capnp.h>
+#include <filesystem.rpc.h>
+#include <filesystem/lockservice.h>
+#include <filesystem/name.h>
+#include <filesystem/served.h>
+#include <memory>
+#include <service_registry.capnp.h>
+#include <service_registry.rpc.h>
+#include <string.h>
+#include <string>
+#include <string_view>
+#include <terminal.capnp.h>
+#include <terminal.rpc.h>
+#include <time.capnp.h>
+#include <time.rpc.h>
+#include <utility>
+#include <vector>
+#include <vfs.capnp.h>
+#include <vfs.rpc.h>
+
+// The two directories every POSIX program expects, holding what this system keeps elsewhere:
+// devices, which are reached by opening services, and the time zone and other state that services
+// and settings hold. The namespace mounts this program's two sources, "dev" and "etc", at /dev and
+// /etc. See services/files.md#posix-names.
+//
+// A name here is one of three things. A device opens as a Stream rather than a File, and has no
+// device number: nothing outside this program needs to know which device a name is. A generated
+// file or link is made from a service's state each time it is asked for, so it is never stale and
+// nothing has to watch for changes. Every other name in /etc is the system volume's, forwarded to
+// /Desktop/Data/Posix/etc, so fixed files such as passwd are ordinary files sealed with the system.
+namespace desktop::filesystem {
+namespace {
+
+constexpr const char *kFormat = "posix";
+
+constexpr uint64_t kPageSize = 0x1000;
+
+// The most a device read returns, which the C library never asks past (kStreamChunk in
+// library/base-cpp/files.cpp), so a reply fits a channel message.
+constexpr uint32_t kLongestRead = 32 * 1024;
+
+// Where /etc's fixed names are. The namespace publishes /usr as a link into the same tree.
+constexpr const char *kFixedEtc = "/Desktop/Data/Posix/etc";
+
+// Where /etc/localtime points: the zone's file by the path POSIX programs look under, rather than
+// where it is installed, /Desktop/Data/Zoneinfo. ICU and Rust's iana-time-zone take the zone's name
+// from the link's target only when it is under a directory they know.
+constexpr const char *kZoneDirectory = "/usr/share/zoneinfo/";
+
+// Inodes for the names made here, far above any a volume hands out, since /etc mixes them with the
+// system volume's. Each source's directory takes one too.
+constexpr uint64_t kFirstInode = uint64_t{1} << 62;
+
+uint64_t roundUp(uint64_t value, uint64_t to) { return (value + to - 1) / to * to; }
+
+// Seconds since the epoch, or zero, which means unknown, if the clock cannot say.
+uint64_t now() {
+  uint64_t nanoseconds = 0;
+  if (base::clockGet(Clock::kRealtime, &nanoseconds) != SystemCallError::kSuccess) {
+    return 0;
+  }
+
+  return nanoseconds / 1000000000;
+}
+
+// What a name holds, and so how it is read.
+enum class Content {
+  // Devices. Reading null ends at once, and reading urandom returns bytes from the kernel's
+  // generator, which getentropy also reads (kernel/random.md). Writes to either are discarded,
+  // rather than mixed into the generator, since adding to it needs a right this program lacks.
+  kNull,
+  kRandom,
+
+  // /etc/localtime, a link to the system zone's file, and /etc/timezone, the zone's name on a line,
+  // as Debian writes it. The zone is the one the Time service publishes.
+  kZoneLink,
+  kZoneName,
+};
+
+// One name this program makes.
+struct Name {
+  Name(const char *what, ::Kind type, Content holds) : name(what), kind(type), content(holds) {}
+
+  const char *name;
+  ::Kind kind;
+  Content content;
+  uint64_t inode = 0;
+
+  // A generated name's text as last made, and when it last came out different. A program that
+  // rereads a file when its modification time moves, as resolvers do with resolv.conf, sees each
+  // change. A device's time is when this program started until Directory.setModified, as `touch`
+  // sends, replaces it.
+  std::string text;
+  uint64_t modified = 0;
+
+  // A generated file's byte-range locks, shared by every opening of it.
+  std::shared_ptr<LockState> locks;
+
+  bool device() const { return kind == ::Kind::STREAM; }
+  bool link() const { return kind == ::Kind::SYMLINK; }
+};
+
+// One source: a directory of names, and the system volume's directory whose names also appear in
+// it, if any. A name made here hides a fixed one of the same name.
+struct Source {
+  Source(const char *what, const char *fixedPath) : name(what), fixed(fixedPath) {}
+
+  const char *name;
+  const char *fixed;
+  std::vector<Name> names;
+  uint64_t inode = 0;
+  uint64_t modified = 0;
+
+  // Whether devices refuse writes. Set by the first mount asking for it and never cleared, as for a
+  // volume on a device.
+  bool readOnly = false;
+
+  // The fixed directory, opened the first time it is needed.
+  std::unique_ptr<base::rpc::Client> fixedTransport;
+  std::unique_ptr<rpc::Directory::Client> fixedDirectory;
+
+  // A made name, matched ignoring case, as on every other mount.
+  Name *find(const char *wanted) {
+    auto found = std::find_if(names.begin(), names.end(),
+                              [wanted](const Name &name) { return sameName(name.name, wanted); });
+    return (found == names.end()) ? nullptr : &*found;
+  }
+};
+
+class DirectoryService;
+class DeviceStream;
+class FileService;
+
+// Everything this program holds: the sources, the services generated names are made from, and the
+// channels it serves. Nothing in it is destroyed before the program ends.
+class Volume {
+public:
+  // Both defined after the services, which must be complete types to destroy the channels.
+  explicit Volume(base::Executor &executor);
+  ~Volume();
+
+  Source *source(std::string_view name) {
+    for (auto &source : sources_) {
+      if (name == source->name) {
+        return source.get();
+      }
+    }
+    return nullptr;
+  }
+
+  // Makes a generated name's text again, noting when it changed, and returns it.
+  base::Async<std::string> text(Name &name);
+
+  // A source's fixed directory, or null if it has none or it cannot be reached.
+  base::Async<rpc::Directory::Client *> fixed(Source &source);
+
+  ChannelHandle serveDirectory(Source &source);
+  ChannelHandle serveDevice(const Name &device, bool readOnly);
+
+  // A file holding `text`, which is what the name held when it was opened: rereading it means
+  // opening it again.
+  ChannelHandle serveFile(Name &file, const std::string &text);
+
+  ChannelHandle serveLocks(Name &file, uint64_t process) {
+    if (!file.locks) {
+      file.locks = std::make_shared<LockState>();
+    }
+    return lockChannels_.serve(executor_, file.locks, process);
+  }
+
+private:
+  // The system's zone as the Time service publishes it, or UTC while the service cannot be had.
+  base::Async<std::string> zone();
+
+  // A connection to a service, made the first time it is needed and again after it fails.
+  template <typename Client> struct Connection {
+    std::unique_ptr<base::rpc::Client> transport;
+    std::unique_ptr<Client> client;
+  };
+
+  template <typename Client>
+  base::Async<Client *> reach(Connection<Client> &connection, const char *service,
+                              uint64_t interface);
+
+  base::Executor &executor_;
+  std::vector<std::unique_ptr<Source>> sources_;
+
+  // Serializes opening a fixed directory, which two callers can ask for at once.
+  base::AsyncMutex opening_;
+
+  // The page the Time service publishes the zone in, mapped once and kept.
+  base::Pageset zonePages_;
+  base::Vmar zoneMapping_;
+  const base::PublishedZone *zone_ = nullptr;
+
+  Connection<rpc::Vfs::Client> vfs_;
+
+  ServedChannels<DirectoryService, rpc::Directory::Server> directoryChannels_;
+  ServedChannels<DeviceStream, rpc::Stream::Server> deviceChannels_;
+  ServedChannels<FileService, rpc::File::Server> fileChannels_;
+  LockChannels lockChannels_;
+};
+
+// One opened device. Not a terminal, never waits, and has no readiness event, which tells the
+// caller it is always ready.
+class DeviceStream : public rpc::Stream::Service {
+public:
+  DeviceStream(const Name &device, bool readOnly) : device_(device), readOnly_(readOnly) {}
+
+  base::rpc::Handled write(WriteContext context) override {
+    if (readOnly_) {
+      context.fail(SystemCallError::kAccessDenied);
+      co_return;
+    }
+
+    context.results().setWritten(static_cast<uint32_t>(context.params().getData().size()));
+    context.reply();
+    co_return;
+  }
+
+  base::rpc::Handled read(ReadContext context) override {
+    auto count = std::min(context.params().getCount(), kLongestRead);
+    if (device_.content == Content::kNull) {
+      count = 0;
+    }
+
+    auto data = context.results().initData(count);
+    if (count &&
+        (base::randomRead(data.begin(), count, kDeadlineNever) != SystemCallError::kSuccess)) {
+      context.fail(SystemCallError::kUnexpected);
+      co_return;
+    }
+
+    context.results().setEvent(::ReadEvent::NONE);
+    context.reply();
+    co_return;
+  }
+
+  base::rpc::Handled mode(ModeContext context) override {
+    context.results().setTerminal(false);
+    context.reply();
+    co_return;
+  }
+
+  base::rpc::Handled setMode(SetModeContext context) override {
+    context.results().setAccepted(false);
+    context.reply();
+    co_return;
+  }
+
+  base::rpc::Handled windowSize(WindowSizeContext context) override {
+    context.results().setColumns(0);
+    context.results().setRows(0);
+    context.reply();
+    co_return;
+  }
+
+  base::rpc::Handled readinessEvent(ReadinessEventContext context) override {
+    context.reply();
+    co_return;
+  }
+
+  base::rpc::Handled claimForeground(ClaimForegroundContext context) override {
+    context.results().setAccepted(false);
+    context.reply();
+    co_return;
+  }
+
+  base::rpc::Handled releaseForeground(ReleaseForegroundContext context) override {
+    context.results().setAccepted(false);
+    context.reply();
+    co_return;
+  }
+
+private:
+  const Name &device_;
+  bool readOnly_;
+};
+
+// A generated file, as it was when opened: its own pages, which nothing writes after they are
+// filled.
+class FileService : public rpc::File::Service {
+public:
+  FileService(Volume &volume, Name &file, const std::string &text)
+      : volume_(volume), file_(file), size_(text.size()), modified_(file.modified) {
+    auto length = roundUp(std::max<uint64_t>(size_, 1), kPageSize);
+    pages_ = base::PagesetRef::create(length);
+    pages_.alloc(0, length);
+
+    if (size_) {
+      auto mapping = base::Vmar::reserve(kCurrentAddressSpace, length);
+      auto *bytes =
+          reinterpret_cast<char *>(mapping.map(pages_, length, MemoryPermissions::kReadWrite,
+                                               MemoryCache::kWriteBack, 0, mapping.start()));
+      memcpy(bytes, text.data(), size_);
+    }
+  }
+
+  base::rpc::Handled info(InfoContext context) override {
+    context.results().setSize(size_);
+    context.results().setModified(modified_);
+    context.results().setReadOnly(true);
+    context.results().setInode(file_.inode);
+    context.reply();
+    co_return;
+  }
+
+  base::rpc::Handled map(MapContext context) override {
+    context.handles.pages = pages_.duplicate(PagesetRights::kDuplicate | PagesetRights::kTransfer |
+                                             PagesetRights::kRead);
+    context.results().setOffset(0);
+    context.results().setSize(size_);
+    context.results().setModified(modified_);
+    context.results().setReadOnly(true);
+    context.results().setInode(file_.inode);
+    context.reply();
+    co_return;
+  }
+
+  // Nothing is ever written.
+  base::rpc::Handled flush(FlushContext context) override {
+    context.reply();
+    co_return;
+  }
+
+  base::rpc::Handled setSize(SetSizeContext context) override {
+    context.fail(SystemCallError::kAccessDenied);
+    co_return;
+  }
+
+  base::rpc::Handled allocate(AllocateContext context) override {
+    context.fail(SystemCallError::kAccessDenied);
+    co_return;
+  }
+
+  base::rpc::Handled openLocks(OpenLocksContext context) override {
+    context.handles.locks = base::Channel(volume_.serveLocks(file_, context.params().getProcess()));
+    context.reply();
+    co_return;
+  }
+
+private:
+  Volume &volume_;
+  Name &file_;
+  uint64_t size_;
+  uint64_t modified_;
+  base::Pageset pages_;
+};
+
+// A source's directory: the names made here, then the fixed directory's.
+class DirectoryService : public rpc::Directory::Service {
+public:
+  DirectoryService(Volume &volume, Source &source) : volume_(volume), source_(source) {}
+
+  base::rpc::Handled open(OpenContext context) override {
+    auto *name = source_.find(context.params().getName().cStr());
+    if (name && name->device()) {
+      context.handles.file = base::Channel(volume_.serveDevice(*name, source_.readOnly));
+      context.results().setStream(true);
+      context.results().setModified(name->modified);
+      context.results().setInode(name->inode);
+      context.reply();
+      co_return;
+    }
+
+    // kInvalid, as every format answers for a link, which the walk then reads.
+    if (name && name->link()) {
+      context.fail(SystemCallError::kInvalid);
+      co_return;
+    }
+
+    if (name) {
+      auto text = co_await volume_.text(*name);
+      context.handles.file = base::Channel(volume_.serveFile(*name, text));
+      context.reply();
+      co_return;
+    }
+
+    auto *fixed = co_await volume_.fixed(source_);
+    if (!fixed) {
+      context.fail(SystemCallError::kNotFound);
+      co_return;
+    }
+
+    auto request = fixed->openRequest();
+    request.setName(context.params().getName());
+    auto answer = co_await request.send();
+    if (!answer.ok()) {
+      context.fail(answer.status());
+      co_return;
+    }
+
+    auto results = context.results();
+    if (answer.handles.file.valid()) {
+      context.handles.file = answer.handles.file.take();
+    }
+    results.setStream(answer.results().getStream());
+    results.setModified(answer.results().getModified());
+    results.setInode(answer.results().getInode());
+    results.setSocket(answer.results().getSocket());
+    context.reply();
+    co_return;
+  }
+
+  // kInvalid for a made name, the answer every format gives for a name that is there but is not a
+  // directory. A fixed directory is the system volume's, so everything below it is too.
+  base::rpc::Handled openDirectory(OpenDirectoryContext context) override {
+    if (source_.find(context.params().getName().cStr())) {
+      context.fail(SystemCallError::kInvalid);
+      co_return;
+    }
+
+    auto *fixed = co_await volume_.fixed(source_);
+    if (!fixed) {
+      context.fail(SystemCallError::kNotFound);
+      co_return;
+    }
+
+    auto request = fixed->openDirectoryRequest();
+    request.setName(context.params().getName());
+    auto answer = co_await request.send();
+    if (!answer.ok()) {
+      context.fail(answer.status());
+      co_return;
+    }
+
+    context.handles.directory = answer.handles.directory.take();
+    context.reply();
+    co_return;
+  }
+
+  base::rpc::Handled readLink(ReadLinkContext context) override {
+    if (auto *name = source_.find(context.params().getName().cStr())) {
+      if (!name->link()) {
+        context.fail(SystemCallError::kInvalid);
+        co_return;
+      }
+
+      auto target = co_await volume_.text(*name);
+      context.results().setTarget(target.c_str());
+      context.results().setModified(name->modified);
+      context.results().setReadOnly(true);
+      context.results().setInode(name->inode);
+      context.reply();
+      co_return;
+    }
+
+    auto *fixed = co_await volume_.fixed(source_);
+    if (!fixed) {
+      context.fail(SystemCallError::kNotFound);
+      co_return;
+    }
+
+    auto request = fixed->readLinkRequest();
+    request.setName(context.params().getName());
+    auto answer = co_await request.send();
+    if (!answer.ok()) {
+      context.fail(answer.status());
+      co_return;
+    }
+
+    context.results().setTarget(answer.results().getTarget());
+    context.results().setModified(answer.results().getModified());
+    context.results().setReadOnly(true);
+    context.results().setInode(answer.results().getInode());
+    context.reply();
+    co_return;
+  }
+
+  // Everything in one batch, since there are few names: the made ones, then the fixed ones they do
+  // not hide.
+  base::rpc::Handled list(ListContext context) override {
+    struct Listed {
+      std::string name;
+      uint64_t size = 0;
+      ::Kind kind = ::Kind::FILE;
+      bool executable = false;
+      uint64_t modified = 0;
+      bool readOnly = true;
+      uint64_t inode = 0;
+    };
+
+    std::vector<Listed> entries;
+    for (auto &name : source_.names) {
+      uint64_t size = 0;
+      if (!name.device()) {
+        size = (co_await volume_.text(name)).size();
+      }
+      entries.push_back({name.name, size, name.kind, false, name.modified,
+                         !name.device() || source_.readOnly, name.inode});
+    }
+
+    if (auto *fixed = co_await volume_.fixed(source_)) {
+      uint32_t cursor = 0;
+      for (;;) {
+        auto request = fixed->listRequest();
+        request.setCursor(cursor);
+        auto answer = co_await request.send();
+        if (!answer.ok()) {
+          break;
+        }
+
+        for (auto entry : answer.results().getEntries()) {
+          if (source_.find(entry.getName().cStr())) {
+            continue;
+          }
+          entries.push_back({entry.getName().cStr(), entry.getSize(), entry.getKind(),
+                             entry.getExecutable(), entry.getModified(), true, entry.getInode()});
+        }
+
+        if (!answer.results().getMore()) {
+          break;
+        }
+        cursor = answer.results().getNext();
+      }
+    }
+
+    auto total = static_cast<uint32_t>(entries.size());
+    auto cursor = context.params().getCursor();
+    if (cursor > total) {
+      context.fail(SystemCallError::kOutOfBounds);
+      co_return;
+    }
+
+    auto listed = context.results().initEntries(total - cursor);
+    for (uint32_t index = cursor; index < total; ++index) {
+      const auto &entry = entries[index];
+      auto out = listed[index - cursor];
+      out.setName(entry.name.c_str());
+      out.setSize(entry.size);
+      out.setKind(entry.kind);
+      out.setExecutable(entry.executable);
+      out.setModified(entry.modified);
+      out.setReadOnly(entry.readOnly);
+      out.setInode(entry.inode);
+    }
+
+    context.results().setNext(total);
+    context.results().setMore(false);
+    context.reply();
+    co_return;
+  }
+
+  // Read-only, since it takes no names, although devices may be written.
+  base::rpc::Handled info(InfoContext context) override {
+    context.results().setModified(source_.modified);
+    context.results().setReadOnly(true);
+    context.results().setInode(source_.inode);
+    context.reply();
+    co_return;
+  }
+
+  base::rpc::Handled create(CreateContext context) override {
+    context.fail(SystemCallError::kAccessDenied);
+    co_return;
+  }
+
+  base::rpc::Handled createLink(CreateLinkContext context) override {
+    context.fail(SystemCallError::kAccessDenied);
+    co_return;
+  }
+
+  base::rpc::Handled bind(BindContext context) override {
+    context.fail(SystemCallError::kAccessDenied);
+    co_return;
+  }
+
+  base::rpc::Handled remove(RemoveContext context) override {
+    context.fail(SystemCallError::kAccessDenied);
+    co_return;
+  }
+
+  base::rpc::Handled rename(RenameContext context) override {
+    context.fail(SystemCallError::kAccessDenied);
+    co_return;
+  }
+
+  // Accepted for a device, so `touch /dev/null` succeeds as it does elsewhere, and kept until the
+  // program ends. Everything else is read-only.
+  base::rpc::Handled setModified(SetModifiedContext context) override {
+    auto *name = source_.find(context.params().getName().cStr());
+    if (!name) {
+      auto there = co_await present(context.params().getName().cStr());
+      context.fail(there ? SystemCallError::kAccessDenied : SystemCallError::kNotFound);
+      co_return;
+    }
+
+    if (!name->device()) {
+      context.fail(SystemCallError::kAccessDenied);
+      co_return;
+    }
+
+    if (source_.readOnly) {
+      context.fail(SystemCallError::kAccessDenied);
+      co_return;
+    }
+
+    name->modified = context.params().getModified();
+    context.reply();
+    co_return;
+  }
+
+  // Generated names change without anything being written, so there is nothing to report them
+  // from; a caller rereads them instead.
+  base::rpc::Handled watch(WatchContext context) override {
+    context.fail(SystemCallError::kNoCall);
+    co_return;
+  }
+
+private:
+  // Whether the fixed directory has a name, as readLink would find it or not.
+  base::Async<bool> present(const char *wanted) {
+    auto *fixed = co_await volume_.fixed(source_);
+    if (!fixed) {
+      co_return false;
+    }
+
+    auto request = fixed->readLinkRequest();
+    request.setName(wanted);
+    auto answer = co_await request.send();
+    co_return answer.ok() || (answer.status() != SystemCallError::kNotFound);
+  }
+
+  Volume &volume_;
+  Source &source_;
+};
+
+Volume::Volume(base::Executor &executor)
+    : executor_(executor), opening_(executor), directoryChannels_(executor),
+      deviceChannels_(executor), fileChannels_(executor) {
+  auto devices = std::make_unique<Source>("dev", nullptr);
+  devices->names.emplace_back("null", ::Kind::STREAM, Content::kNull);
+  devices->names.emplace_back("urandom", ::Kind::STREAM, Content::kRandom);
+  sources_.push_back(std::move(devices));
+
+  auto settings = std::make_unique<Source>("etc", kFixedEtc);
+  settings->names.emplace_back("localtime", ::Kind::SYMLINK, Content::kZoneLink);
+  settings->names.emplace_back("timezone", ::Kind::FILE, Content::kZoneName);
+  sources_.push_back(std::move(settings));
+
+  auto started = now();
+  auto inode = kFirstInode;
+  for (auto &source : sources_) {
+    source->inode = inode++;
+    source->modified = started;
+    for (auto &name : source->names) {
+      name.inode = inode++;
+      name.modified = started;
+    }
+  }
+}
+
+Volume::~Volume() = default;
+
+ChannelHandle Volume::serveDirectory(Source &source) {
+  return directoryChannels_.serve(std::make_unique<DirectoryService>(*this, source));
+}
+
+ChannelHandle Volume::serveDevice(const Name &device, bool readOnly) {
+  return deviceChannels_.serve(std::make_unique<DeviceStream>(device, readOnly));
+}
+
+ChannelHandle Volume::serveFile(Name &file, const std::string &text) {
+  return fileChannels_.serve(std::make_unique<FileService>(*this, file, text));
+}
+
+base::Async<std::string> Volume::text(Name &name) {
+  std::string made;
+  switch (name.content) {
+  case Content::kZoneLink:
+    made = kZoneDirectory + co_await zone();
+    break;
+  case Content::kZoneName:
+    made = co_await zone() + "\n";
+    break;
+  case Content::kNull:
+  case Content::kRandom:
+    break;
+  }
+
+  if (made != name.text) {
+    name.text = made;
+    name.modified = now();
+  }
+
+  co_return made;
+}
+
+template <typename Client>
+base::Async<Client *> Volume::reach(Connection<Client> &connection, const char *service,
+                                    uint64_t interface) {
+  if (connection.transport && !connection.transport->finished()) {
+    co_return connection.client.get();
+  }
+
+  connection.client.reset();
+  connection.transport.reset();
+
+  auto opened = co_await base::openService(executor_, service);
+  if (!opened.ok()) {
+    base::logWarning("Opening %s failed with %ld.", service, static_cast<long>(opened.status()));
+    co_return nullptr;
+  }
+
+  connection.transport =
+      std::make_unique<base::rpc::Client>(executor_, opened.handles.service.take(), interface);
+  connection.client = std::make_unique<Client>(*connection.transport);
+  connection.transport->start();
+  co_return connection.client.get();
+}
+
+base::Async<rpc::Directory::Client *> Volume::fixed(Source &source) {
+  if (!source.fixed) {
+    co_return nullptr;
+  }
+
+  auto held = co_await opening_.lock();
+  if (source.fixedDirectory && !source.fixedTransport->finished()) {
+    co_return source.fixedDirectory.get();
+  }
+
+  auto *namespaces = co_await reach(vfs_, "vfs", rpc::Vfs::kInterfaceId);
+  if (!namespaces) {
+    co_return nullptr;
+  }
+
+  auto rooted = co_await namespaces->rootRequest().send();
+  if (!rooted.ok()) {
+    base::logWarning("The namespace's root could not be opened: %ld.",
+                     static_cast<long>(rooted.status()));
+    co_return nullptr;
+  }
+
+  base::rpc::Client rootTransport(executor_, rooted.handles.root.take(),
+                                  rpc::Directory::kInterfaceId);
+  rpc::Directory::Client root(rootTransport);
+  rootTransport.start();
+  auto opened = co_await vfs::openPath(executor_, root, source.fixed, rooted.results().getDevice());
+  rootTransport.close();
+
+  if (!opened.ok() || !opened.directory.valid()) {
+    base::logWarning("%s could not be opened: %ld.", source.fixed,
+                     static_cast<long>(opened.status));
+    co_return nullptr;
+  }
+
+  source.fixedTransport = std::make_unique<base::rpc::Client>(
+      executor_, std::move(opened.directory), rpc::Directory::kInterfaceId);
+  source.fixedDirectory = std::make_unique<rpc::Directory::Client>(*source.fixedTransport);
+  source.fixedTransport->start();
+  co_return source.fixedDirectory.get();
+}
+
+// Mapped on first use rather than at startup, so a program reaching only /dev never starts the Time
+// service. Asked again each time while it cannot be had, which is rare and costs one call.
+base::Async<std::string> Volume::zone() {
+  if (!zone_) {
+    auto opened = co_await base::openService(executor_, "time");
+    if (opened.ok()) {
+      base::rpc::Client transport(executor_, opened.handles.service.take(),
+                                  rpc::Time::kInterfaceId);
+      rpc::Time::Client time(transport);
+      transport.start();
+      auto answered = co_await time.zoneRequest().send();
+      transport.close();
+
+      if (answered.ok() && answered.handles.pages.valid()) {
+        try {
+          base::Pageset pages(answered.handles.pages.release());
+          if (pages.size() >= sizeof(base::PublishedZone)) {
+            auto mapping = base::Vmar::reserve(kCurrentAddressSpace, sizeof(base::PublishedZone));
+            zone_ = reinterpret_cast<const base::PublishedZone *>(
+                mapping.map(pages, sizeof(base::PublishedZone), MemoryPermissions::kRead,
+                            MemoryCache::kWriteBack, 0, mapping.start()));
+            zonePages_ = std::move(pages);
+            zoneMapping_ = std::move(mapping);
+          }
+        } catch (const std::exception &thrown) {
+          base::logWarning("The Time service's page could not be mapped: %s.", thrown.what());
+          zone_ = nullptr;
+        }
+      }
+    }
+  }
+
+  if (!zone_) {
+    co_return "UTC";
+  }
+
+  // Copied under the page's sequence count, which is odd while the service rewrites it.
+  for (int attempt = 0; attempt < 1000; ++attempt) {
+    auto sequence = __atomic_load_n(&zone_->sequence, __ATOMIC_ACQUIRE);
+    char name[sizeof(zone_->name)];
+    memcpy(name, zone_->name, sizeof(name));
+    __atomic_thread_fence(__ATOMIC_ACQUIRE);
+    if (!(sequence & 1) && (__atomic_load_n(&zone_->sequence, __ATOMIC_RELAXED) == sequence)) {
+      name[sizeof(name) - 1] = '\0';
+      co_return name[0] ? std::string(name) : std::string("UTC");
+    }
+  }
+
+  co_return "UTC";
+}
+
+class Mounter : public rpc::FileSystem::Service {
+public:
+  explicit Mounter(Volume &volume) : volume_(volume) {}
+
+  // The label is the source's name, which is also the mount point the namespace gives it.
+  base::rpc::Handled probe(ProbeContext context) override {
+    auto *source = volume_.source(context.params().getSource().cStr());
+
+    context.results().setRecognised(source != nullptr);
+    context.results().setLabel(source ? source->name : "");
+    context.results().setIdentifier(source ? source->name : "");
+    context.results().setFormat(source ? kFormat : "");
+    context.reply();
+    co_return;
+  }
+
+  base::rpc::Handled mount(MountContext context) override {
+    auto *source = volume_.source(context.params().getSource().cStr());
+    if (!source) {
+      context.fail(SystemCallError::kNotFound);
+      co_return;
+    }
+
+    if (context.params().getReadOnly()) {
+      source->readOnly = true;
+    }
+
+    context.handles.root = base::Channel(volume_.serveDirectory(*source));
+    context.results().setLabel(source->name);
+    context.results().setIdentifier(source->name);
+    context.results().setFormat(kFormat);
+    context.results().setReadOnly(source->readOnly);
+    context.reply();
+    co_return;
+  }
+
+  // Nothing is stored, so there is nothing to write.
+  base::rpc::Handled flush(FlushContext context) override {
+    if (!volume_.source(context.params().getSource().cStr())) {
+      context.fail(SystemCallError::kNotFound);
+      co_return;
+    }
+
+    context.reply();
+    co_return;
+  }
+
+  // No space at all, and a file for each name made here, so `df` shows the mounts as empty rather
+  // than failing.
+  base::rpc::Handled space(SpaceContext context) override {
+    auto *source = volume_.source(context.params().getSource().cStr());
+    if (!source) {
+      context.fail(SystemCallError::kNotFound);
+      co_return;
+    }
+
+    context.results().setBlockSize(kPageSize);
+    context.results().setTotalBlocks(0);
+    context.results().setFreeBlocks(0);
+    context.results().setFiles(source->names.size());
+    context.reply();
+    co_return;
+  }
+
+private:
+  Volume &volume_;
+};
+} // namespace
+} // namespace desktop::filesystem
+
+int main(int, char *[], char *[]) {
+  auto provider = desktop::base::providerChannel();
+  if (!provider.isValid()) {
+    desktop::base::logWarning("Not started as a service.");
+    return 1;
+  }
+
+  desktop::base::Executor executor;
+  if (!executor.valid()) {
+    desktop::base::logWarning("Could not create an executor.");
+    return 1;
+  }
+
+  try {
+    desktop::filesystem::Volume volume(executor);
+    desktop::filesystem::Mounter mounter(volume);
+    desktop::filesystem::FileSystemProvider answering(executor, mounter);
+    desktop::rpc::Provider::Server server(executor, desktop::base::Channel(provider), answering);
+    server.start();
+    executor.run();
+  } catch (const std::exception &thrown) {
+    desktop::base::logError("Could not start: %s.", thrown.what());
+    return 1;
+  }
+
+  desktop::base::logError("Executor returned unexpectedly.");
+  return 1;
+}

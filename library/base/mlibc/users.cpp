@@ -10,7 +10,9 @@
 
 // What mlibc's pwd.cpp and grp.cpp read in place of /etc/passwd and /etc/group
 // (tools/mlibc-overlay.py substitutes these for their fopen calls), so getpwuid(), getpwnam(),
-// getgrgid() and the rest keep mlibc's parsing.
+// getgrgid() and the rest keep mlibc's parsing without a walk to /etc for every lookup. The text is
+// embedded from the files /etc serves, services/posixfs/etc, so a program reading /etc/passwd
+// itself finds the same user (services/files.md#posix-names).
 //
 // There is one user. Every process reports user and group ID zero (the GetUid sysdeps), and that
 // user's home directory is /Home and its shell zsh. The name is "user": nothing on the system names
@@ -18,12 +20,20 @@
 // its own arguments.
 namespace mlibc {
 namespace {
-constexpr char kPasswd[] = "user:*:0:0:User:/Home:/Desktop/Apps/zsh\n";
-constexpr char kGroup[] = "user:*:0:\n";
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wc23-extensions"
+constexpr char kPasswd[] = {
+#embed "passwd"
+};
+
+constexpr char kGroup[] = {
+#embed "group"
+};
+#pragma clang diagnostic pop
 
 // Read-only, so the buffer is never written despite fmemopen's signature.
 FILE *open(const char *contents, size_t size) {
-  return fmemopen(const_cast<char *>(contents), size - 1, "r");
+  return fmemopen(const_cast<char *>(contents), size, "r");
 }
 } // namespace
 

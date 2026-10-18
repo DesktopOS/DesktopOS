@@ -1858,6 +1858,23 @@ desktop_inputs += icu_data
 desktop_command += ['--tree', '/Data/Zoneinfo', tz_zoneinfo_directory]
 desktop_inputs += tz_zoneinfo
 
+# The fixed names POSIX programs look for under /etc and /usr, which the namespace reaches here:
+# /etc through PosixFs, which adds the names it makes, and /usr through a link. The links name the
+# installed trust store and zones by the paths ports look for them under. See
+# services/files.md#posix-names.
+foreach name : ['group', 'hosts', 'os-release', 'passwd', 'protocols', 'services', 'shells']
+  desktop_command += ['--entry', '/Data/Posix/etc/' + name, files('services/posixfs/etc' / name)[0]]
+  desktop_inputs += files('services/posixfs/etc' / name)
+endforeach
+desktop_command += [
+  '--symlink',
+  '/Data/Posix/etc/ssl',
+  '/Desktop/Data/ssl',
+  '--symlink',
+  '/Data/Posix/usr/share/zoneinfo',
+  '/Desktop/Data/Zoneinfo',
+]
+
 # The license notices that the system's own code and the third-party code built into the image
 # require in a binary copy, installed under /Desktop/Licenses. README.md#licenses gives the rule and
 # names the components that need none. The fonts' and the firmware's licenses are installed beside

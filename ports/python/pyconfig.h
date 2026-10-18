@@ -199,7 +199,8 @@
 // Names resolve through the service's resolver with getaddrinfo and getnameinfo, and gethostbyname
 // is built on the same lookup. AF_UNIX sockets and socketpair are channels the C library makes
 // (services/local-sockets.md), so socket.socketpair, which asyncio wakes its loop with, needs no
-// network service. There is no /etc/protocols or /etc/services, and gethostbyaddr is mlibc's stub.
+// network service. getservbyname and getprotobyname read /etc/services and /etc/protocols
+// (services/files.md#settings-files), and gethostbyaddr is mlibc's stub.
 
 #define HAVE_SYS_SOCKET_H 1
 #define HAVE_NETDB_H 1

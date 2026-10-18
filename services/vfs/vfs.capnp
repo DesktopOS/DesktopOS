@@ -2,9 +2,9 @@
 
 using Rpc = import "/base/rpc/desktop.capnp";
 
-# Namespace root, including /Volumes, /Desktop, /tmp and /dev. Callers walk Directory channels
-# one component at a time through the VFS client library. Mounted filesystems serve
-# their subtrees directly. See services/files.md.
+# Namespace root, including /Volumes, /Desktop, /tmp, /dev and /etc. Callers walk Directory
+# channels one component at a time through the VFS client library. Mounted filesystems serve their
+# subtrees directly. See services/files.md.
 interface Vfs {
   # The device is the identity of the namespace's own synthetic directories. A walk begins with it
   # and replaces it whenever Directory.openDirectory says it crossed a mount.
@@ -54,8 +54,9 @@ struct Mount {
   # and is not listed; it is a second name for a place, not a second mount.
   target @0 :Text;
 
-  # The mounted source, as the partition layer names it in services/volumes/volume.capnp, or "tmpfs"
-  # for /tmp and "devfs" for /dev, which have no volume.
+  # The mounted source, as the partition layer names it in services/volumes/volume.capnp, or, for a
+  # mount with no volume, the name its service gives it: "tmpfs" for /tmp, "dev" for /dev and "etc"
+  # for /etc.
   source @1 :Text;
 
   # The format's name, shown to users, and the name of the service that serves it, for reopening.

@@ -44,7 +44,7 @@
 
 // Mount namespace: /Desktop is the system volume; other recognized volumes appear under
 // /Volumes. /User links to the configured user volume, and /Home to the Home directory on it. /tmp
-// is held in memory, and /dev holds devices.
+// is held in memory, and /dev, /etc and /usr hold the names POSIX programs look for.
 // Formats serve content below mount points; this service assembles roots and reports mount
 // membership.
 // Clients walk Directory capabilities, including readLink, one component at a time.
@@ -72,11 +72,17 @@ constexpr const char *kTemporaryMount = "tmp";
 constexpr const char *kTemporaryService = "filesystem.tmpfs";
 constexpr const char *kTemporarySource = "tmpfs";
 
-// /dev, where devices such as /dev/null are names that open as streams. Reached on first use for
-// the same reasons as /tmp. See services/files.md#devices.
+// /dev, where devices such as /dev/null are names that open as streams, and /etc, where the time
+// zone and other state are files and links made from services, both served by one program as two
+// sources. Reached on first use for the same reasons as /tmp. /usr is a link to fixed files on the
+// system volume, since nothing in it is made. See services/files.md#posix-names.
+constexpr const char *kPosixService = "filesystem.posix";
 constexpr const char *kDeviceMount = "dev";
-constexpr const char *kDeviceService = "filesystem.devfs";
-constexpr const char *kDeviceSource = "devfs";
+constexpr const char *kDeviceSource = "dev";
+constexpr const char *kSettingsMount = "etc";
+constexpr const char *kSettingsSource = "etc";
+constexpr const char *kSharedMount = "usr";
+constexpr const char *kSharedTarget = "/Desktop/Data/Posix/usr";
 
 // Device zero means "inherit the current mount" in Directory replies, so real devices start at one.
 // The namespace itself is one device, and each mounted volume gets the next as the fixed tree is
@@ -494,7 +500,9 @@ public:
     roots.push_back({kVolumesMount, std::string(), 0, 0, false});
 
     roots.push_back(deviceless(kTemporaryMount, kTemporaryService, kTemporarySource));
-    roots.push_back(deviceless(kDeviceMount, kDeviceService, kDeviceSource));
+    roots.push_back(deviceless(kDeviceMount, kPosixService, kDeviceSource));
+    roots.push_back(deviceless(kSettingsMount, kPosixService, kSettingsSource));
+    roots.push_back({kSharedMount, std::string(), 0, 0, false, kSharedTarget});
 
     assignInodes(volumes);
     assignInodes(roots);
@@ -705,14 +713,22 @@ public:
 private:
   // A mount with no volume behind it, such as /tmp: published now and its service reached on first
   // use; see kTemporaryMount. A namespace whose service cannot be started still has the mount
-  // point, and opening it fails, as a mount point on a failing volume does.
+  // point, and opening it fails, as a mount point on a failing volume does. Mounts of one service's
+  // sources share its connection.
   Mounts::Point deviceless(const char *mount, const char *service, const char *source) {
-    auto format = std::make_unique<Format>();
-    format->service = service;
-    format->probes = false;
-    formats_.push_back(std::move(format));
+    auto shared = std::find_if(formats_.begin(), formats_.end(), [service](const auto &format) {
+      return !format->probes && (format->service == service);
+    });
+    if (shared == formats_.end()) {
+      auto format = std::make_unique<Format>();
+      format->service = service;
+      format->probes = false;
+      formats_.push_back(std::move(format));
+      shared = formats_.end() - 1;
+    }
 
-    Mounts::Point point{mount, source, formats_.size() - 1, nextDevice_++, false};
+    auto index = static_cast<size_t>(shared - formats_.begin());
+    Mounts::Point point{mount, source, index, nextDevice_++, false};
     point.formatName = source;
     point.label = mount;
     point.identifier = source;
@@ -960,8 +976,8 @@ private:
     std::unique_ptr<base::rpc::Client> transport;
     std::unique_ptr<rpc::FileSystem::Client> client;
 
-    // Whether volumes are offered to it. False for /tmp's and /dev's, which have no volumes, only
-    // themselves.
+    // Whether volumes are offered to it. False for the services of /tmp, /dev and /etc, which have
+    // no volumes, only themselves.
     bool probes = true;
   };
 

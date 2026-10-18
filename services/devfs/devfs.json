@@ -1,5 +1,0 @@
-{
-  "program": "DevFs",
-  "services": ["filesystem.devfs"],
-  "filesystems": ["devfs"]
-}

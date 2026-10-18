@@ -176,7 +176,7 @@ void shell(Checks &checks) {
 } // namespace
 } // namespace desktop::device_test
 
-int useDevices() {
+int useDeviceFiles() {
   using namespace desktop::device_test;
   Checks checks;
   listing(checks);

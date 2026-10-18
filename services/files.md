@@ -88,9 +88,9 @@ Probe results are retained for mounting rather than discarded and reread.
 The Loader uses archive images for bootstrap and namespace files after the system
 volume is available. Both feed the same image-placement machinery.
 
-`/tmp` and `/dev` are the mounts with no volume behind them; see
-[Temporary files](#temporary-files) and [Devices](#devices). `/tmp` is also the one place
-`AF_UNIX` sockets can be named; see [local sockets](local-sockets.md#names).
+`/tmp`, `/dev` and `/etc` are the mounts with no volume behind them; see
+[Temporary files](#temporary-files) and [POSIX names](#posix-names). `/tmp` is also the
+one place `AF_UNIX` sockets can be named; see [local sockets](local-sockets.md#names).
 
 ## Symbolic links
 
@@ -109,7 +109,7 @@ Where links can be made:
 | desktopfs | The target is the object's contents, one block; the image writer makes them too |
 | TmpFs | Held in memory, each charged a page against the [limit](#temporary-files) |
 | FAT | None; `createLink` answers `kNoCall`, which `symlink()` reports as `EPERM` |
-| Namespace, DevFs, boot archive | Read-only; `/User` and `/Home` are links the namespace makes from its mount table |
+| Namespace, PosixFs, boot archive | Read-only; `/User`, `/Home` and `/usr` are links the namespace makes, and `/etc/localtime` one PosixFs makes |
 
 The [path walker](../library/base-cpp/vfs.cpp) follows links on the client, at most
 16 in one walk. An absolute target is walked from the walking process's root, so
@@ -158,7 +158,7 @@ What a volume stopped part way through holds depends on the format:
 | desktopfs | One step: a checkpoint has the name in one directory or the other; see [storage](storage.md#transactions-and-free-space) | The same step |
 | FAT | The new records are written before the old are deleted, and a moved directory's `..` record last; see [FAT](storage.md#fat) | The destination is removed first, so a crash before the new records are written loses it |
 | TmpFs | In memory | In memory |
-| DevFs | Refused with `kAccessDenied` (`EROFS`) | Refused |
+| PosixFs | Refused with `kAccessDenied` (`EROFS`) | Refused |
 | Namespace, boot archive | No `rename`: `kNoCall`, which `rename()` reports as `EXDEV` | None |
 
 `rename()` reports `kBadFile` and `kNoCall` (a file system that cannot move between
@@ -284,14 +284,32 @@ Names are UTF-8 and matched ignoring case, as on the volumes (see
 A mount asking for read-only access makes the whole file system read-only, as for a
 volume.
 
-## Devices
+## POSIX names
 
-`/dev` is served by [DevFs](devfs/devfs.cpp): one directory, fixed when the program is
-built, holding `null` and `urandom`. A name there is of kind `stream`, and opening it
-returns a [Stream](terminal/terminal.capnp) channel rather than a File, which
-`Directory.open` says with its `stream` result. There are no device numbers: what a
-device does is decided by the service that answered the open, so nothing else needs to
-know which device a name is.
+POSIX programs look for some things at fixed paths that this system keeps elsewhere:
+devices it reaches by opening services, and settings that services hold. Three names
+at the root give them those paths:
+
+| Path | What it is |
+|---|---|
+| `/dev` | [Devices](#devices), served by [PosixFs](posixfs/posixfs.cpp) as its `dev` source |
+| `/etc` | [Settings files](#settings-files), served by PosixFs as its `etc` source |
+| `/usr` | A link the namespace makes to `/Desktop/Data/Posix/usr`, fixed files on the system volume: `share/zoneinfo` is a link to the installed [zones](time.md#the-database) |
+
+As with `/tmp`, VFS publishes `/dev` and `/etc` at assembly and opens
+`filesystem.posix` from the system volume the first time something reaches either,
+so PosixFs is not in the boot archive. Neither takes new names, and neither is
+watchable: `Directory.watch` answers `kNoCall`, since a generated name changes without
+anything being written. Names are matched ignoring case, as on the volumes.
+
+### Devices
+
+`/dev` is one directory, fixed when PosixFs is built, holding `null` and `urandom`. A
+name there is of kind `stream`, and opening it returns a
+[Stream](terminal/terminal.capnp) channel rather than a File, which `Directory.open`
+says with its `stream` result. There are no device numbers: what a device does is
+decided by the service that answered the open, so nothing else needs to know which
+device a name is.
 
 | Name | Reading | Writing |
 |---|---|---|
@@ -299,18 +317,44 @@ know which device a name is.
 | `urandom` | bytes from the kernel's generator, as `getentropy` reads it (see [random.md](../kernel/random.md)) | discarded, not mixed into the generator |
 
 The C library opens a device as a descriptor of its own. Reads and writes are messages
-to DevFs, a read of at most 32 KiB each, and a read is waited for without the table
+to PosixFs, a read of at most 32 KiB each, and a read is waited for without the table
 lock as a standard stream's is. `stat` reports a character device, `isatty` says no,
 seeking is `ESPIPE`, `mmap` is `ENODEV` and `ftruncate` is `EINVAL`; `O_TRUNC` and
 `O_APPEND` are ignored, so `> /dev/null` works. A device has no readiness event, so
 `poll` finds it always ready. A child given one through `posix_spawn` or a shell
-redirection is served it from the parent's descriptor, as for a file. The directory
-takes no new names; `Directory.setModified` is accepted and kept until DevFs exits.
-Names are matched ignoring case, as on the volumes.
+redirection is served it from the parent's descriptor, as for a file.
+`Directory.setModified` on a device is accepted and kept until PosixFs exits.
 
-As with `/tmp`, VFS publishes `/dev` at assembly and opens `filesystem.devfs` from the
-system volume the first time something reaches `/dev`, so DevFs is not in the boot
-archive.
+### Settings files
+
+`/etc` holds two kinds of name. PosixFs makes some from a service's state each time
+one is opened or read, so they are never stale and nothing has to follow the service
+for changes. Every other name is forwarded to `/Desktop/Data/Posix/etc` on the system
+volume, so fixed files are ordinary files sealed with the system, and an open returns
+DesktopFs's own File channel. A made name hides a fixed one of the same name.
+
+| Name | Kind | Contents |
+|---|---|---|
+| `localtime` | made link | `/usr/share/zoneinfo/<zone>`, the zone the [Time service](time.md#the-systems-zone) publishes |
+| `timezone` | made file | That zone's name on a line, as Debian writes it |
+| `passwd`, `group` | fixed | The one user and group; the C library embeds the same text (`library/base/mlibc/users.cpp`) |
+| `shells` | fixed | zsh, for `getusershell` |
+| `hosts` | fixed | `localhost`, for resolvers other than the network service's, which answers for it itself |
+| `services`, `protocols` | fixed | Common ports and protocol numbers, for `getservbyname`, `getprotobyname` and `getaddrinfo` given a service name |
+| `os-release` | fixed | The system's name, as `uname` gives it |
+| `ssl` | fixed link | `/Desktop/Data/ssl`, the [OpenSSL](../ports/openssl/README.md) trust store |
+
+`localtime` names the zone under `/usr/share/zoneinfo` rather than
+`/Desktop/Data/Zoneinfo`, where it is installed, because ICU and Rust's
+`iana-time-zone` take a zone's name from that link only when it is under a directory
+they know. The C library does not read `/etc/localtime`; it maps the Time service's
+page directly. A made file is a snapshot taken at the open, in pages of its own, and
+its modification time is when its contents last came out different, so a program that
+rereads a file when its time moves sees each change.
+
+The paths the C library and the ports already use are not changed: OpenSSL and curl
+read `/Desktop/Data/ssl`, Python's `zoneinfo` and libc++ `/Desktop/Data/Zoneinfo`.
+The names here are for programs that hard-code the POSIX paths.
 
 ## Removing open files
 

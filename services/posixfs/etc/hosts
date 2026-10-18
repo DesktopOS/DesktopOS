@@ -1,0 +1,4 @@
+# The network service answers for localhost and the names under it itself, without reading this
+# file; it is here for programs with resolvers of their own. See services/files.md#posix-names.
+127.0.0.1	localhost
+::1		localhost

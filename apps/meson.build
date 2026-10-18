@@ -217,6 +217,7 @@ program_sources += {
     'testsuite/declared.cpp',
     'testsuite/launch.cpp',
     'testsuite/devices.cpp',
+    'testsuite/settingsfiles.cpp',
     'testsuite/clock.cpp',
     'testsuite/unicode.cpp',
     'testsuite/zones.cpp',

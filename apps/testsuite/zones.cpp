@@ -13,8 +13,10 @@
 #include <cstring>
 #include <ctime>
 #include <exception>
+#include <fcntl.h>
 #include <settings/registry.h>
 #include <string>
+#include <unistd.h>
 
 // Local time in the C library: the zones under /Desktop/Data/Zoneinfo, TZ naming one of them, a
 // file or a POSIX TZ string, the system's zone the Time service publishes when TZ is unset, and
@@ -124,6 +126,24 @@ bool becomes(const std::string &wanted) {
   return false;
 }
 
+// Whether /etc/localtime and /etc/timezone, which programs that read the system's zone themselves
+// look at, name `zone`. See services/files.md#posix-names.
+bool namedInEtc(const std::string &zone) {
+  char target[256] = {};
+  auto length = readlink("/etc/localtime", target, sizeof(target) - 1);
+
+  char name[128] = {};
+  ssize_t got = -1;
+  int file = open("/etc/timezone", O_RDONLY);
+  if (file >= 0) {
+    got = read(file, name, sizeof(name) - 1);
+    close(file);
+  }
+
+  return (length > 0) && (target == "/usr/share/zoneinfo/" + zone) && (got > 0) &&
+         (name == zone + "\n");
+}
+
 // With TZ unset, the zone system.time names, followed as it changes, and UTC when it names none.
 void systemZone(Checks &checks) {
   settings::Diagnostic error;
@@ -134,12 +154,14 @@ void systemZone(Checks &checks) {
 
   unsetenv("TZ");
   checks.check(becomes("1970-01-01 00:00:00 +0000 UTC"), "the default system zone is not UTC");
+  checks.check(namedInEtc("UTC"), "/etc does not name the default zone");
 
   checks.check(store->set("zone", settings::Value("Asia/Tokyo"), error) && store->save(error),
                "the zone could not be set");
   checks.check(becomes("1970-01-01 09:00:00 +0900 JST"), "the system zone did not become Tokyo");
   checks.check(currentChronoZone() == "Asia/Tokyo",
                "std::chrono's current zone is not the system's");
+  checks.check(namedInEtc("Asia/Tokyo"), "/etc does not name Tokyo");
   tzset();
   checks.check(!strcmp(tzname[0], "JST") && timezone == -32400 && !daylight,
                "tzset() did not describe Tokyo");
@@ -153,6 +175,7 @@ void systemZone(Checks &checks) {
                "the zone could not be set");
   checks.check(becomes("1970-01-01 00:00:00 +0000 UTC"),
                "a system zone that is not installed is not UTC");
+  checks.check(namedInEtc("UTC"), "/etc does not name UTC for a zone that is not installed");
 
   checks.check(store->reset("zone", error) && store->save(error), "the zone could not be reset");
   checks.check(becomes("1970-01-01 00:00:00 +0000 UTC"), "the reset system zone is not UTC");
