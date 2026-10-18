@@ -248,6 +248,35 @@ int desktop_spawn(pid_t *, const char *, const posix_spawn_file_actions_t *,
     )
 
 
+def overlay_pthread(source: str) -> str:
+    """Define pthread_getattr_np, which <pthread.h> declares for every option set but pthread.cpp
+    defines only under the Linux option, and drop the line it logs on every call.
+
+    The attributes it fills are complete here: the stack comes from the control block, or from the
+    GetCurrentStackInfo sysdep for the first thread (library/base/mlibc/thread.cpp). Garbage
+    collectors call it on each thread they attach, and every call would reach the debug port.
+    """
+    signature = "int pthread_getattr_np(pthread_t thread, pthread_attr_t *attr)"
+    begin = source.find(signature)
+    if begin < 0:
+        raise RuntimeError("mlibc overlay could not find pthread_getattr_np")
+    body = replace_function(source[begin:], signature, "")
+    definition = source[begin : len(source) - len(body)]
+    source = source[:begin] + body
+    definition = replace_counted(
+        definition,
+        '\tmlibc::infoLogger() << "pthread_getattr_np(): Implementation is incomplete!" << frg::endlog;\n',
+        "",
+        1,
+    )
+
+    # After get_own_stackinfo, which it calls and which is outside the Linux option.
+    anchor = "} // namespace\n\n#if __MLIBC_LINUX_OPTION\nint pthread_attr_getaffinity_np("
+    return replace_counted(
+        source, anchor, "} // namespace\n\n" + definition + "\n\n" + anchor[len("} // namespace\n\n") :], 1
+    )
+
+
 def overlay_rtld_main(source: str) -> str:
     declaration = "static constinit Tcb earlyTcb{};"
     replacement = """alignas(64) static constinit unsigned char earlyTcbStorage[8192 + sizeof(Tcb)]{};
@@ -480,6 +509,7 @@ def main() -> None:
             "pwd",
             "grp",
             "spawn",
+            "pthread",
             "rtld-main",
             "mimalloc-prim",
             "mimalloc-alloc",
@@ -509,6 +539,8 @@ def main() -> None:
         source = overlay_users(source, "/etc/group", "desktop_open_group")
     elif args.kind == "spawn":
         source = overlay_spawn(source)
+    elif args.kind == "pthread":
+        source = overlay_pthread(source)
     elif args.kind == "rtld-main":
         source = overlay_rtld_main(source)
     elif args.kind == "mimalloc-prim":

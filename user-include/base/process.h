@@ -74,6 +74,9 @@ inline constexpr uintptr_t kAuxStandardErrorPipeEvent = 0x100c;
 inline constexpr uintptr_t kAuxStartupHandles = 0x100d;
 inline constexpr uintptr_t kAuxStartupHandleCount = 0x100e;
 
+// 0x100f and 0x1010 are the first thread's stack, kAuxStack and kAuxStackSize in
+// <base/system/process.h>, which the kernel writes too.
+
 // One entry of that table, as the Loader writes it. A taken entry's handle is zero.
 struct StartupHandleEntry {
   uint64_t id;
@@ -162,6 +165,15 @@ Export SystemHandle systemHandle();
 // may use, in Linux's encoding for the architecture. See processorCapabilities in the kernel.
 Export uint64_t hardwareCapabilities();
 Export uint64_t hardwareCapabilities2();
+
+// The first thread's stack, from kAuxStack and kAuxStackSize: its lowest address and its size, or
+// zeros if the loader gave neither. Other threads' stacks are the C library's, and
+// pthread_getattr_np reports both kinds.
+struct InitialStack {
+  uintptr_t base;
+  size_t size;
+};
+Export InitialStack initialStack();
 
 // Where the Loader found this program, from AT_EXECFN: /Desktop/Apps/Settings, or
 // /User/Apps/Doom/Doom for a program in a bundle, which is how a bundle finds what was installed

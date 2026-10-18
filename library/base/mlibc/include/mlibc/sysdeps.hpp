@@ -19,11 +19,12 @@
 // fallback logs on every call, flooding the serial log. SetItimer is present for the same reason:
 // the shell's line editor arms and disarms an alarm around every line it reads.
 //
-// The five from PrepareStack implement thread creation, which is also optional. The socket tags at
-// the end go to the descriptor table's socket entries, which serve network sockets and local
-// (AF_UNIX) ones; mlibc builds send(), sendto(), recv() and recvfrom() on MsgSend and MsgRecv.
-// InetConfigured answers getaddrinfo()'s AI_ADDRCONFIG from the network service. The three Epoll
-// tags go to the descriptor table's watch sets.
+// The five from PrepareStack implement thread creation, which is also optional. GetCurrentStackInfo
+// gives pthread_getattr_np the first thread's stack; mlibc's fallback reads /proc/self/maps. The
+// socket tags at the end go to the descriptor table's socket entries, which serve network sockets
+// and local (AF_UNIX) ones; mlibc builds send(), sendto(), recv() and recvfrom() on MsgSend and
+// MsgRecv. InetConfigured answers getaddrinfo()'s AI_ADDRCONFIG from the network service. The three
+// Epoll tags go to the descriptor table's watch sets.
 namespace mlibc {
 
 struct DesktopSysdepTags : LibcPanic,
@@ -69,6 +70,7 @@ struct DesktopSysdepTags : LibcPanic,
                            Clone,
                            ThreadExit,
                            FutexTid,
+                           GetCurrentStackInfo,
                            GetTid,
                            GetPid,
                            GetPpid,

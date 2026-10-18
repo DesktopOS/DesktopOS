@@ -32,6 +32,8 @@ uint64_t StandardPipeEventValues[3];
 uint64_t HardwareCapabilities;
 uint64_t HardwareCapabilities2;
 uint64_t ProgramPathValue;
+uint64_t StackValue;
+uint64_t StackSizeValue;
 
 // The startup handle table, which lives on the initial stack above everything the first thread's
 // frames use, so it lasts as long as the process. Entries are cleared as they are taken.
@@ -89,6 +91,8 @@ void recordProcessHandles(uintptr_t *entryStack) {
   HardwareCapabilities = auxiliaryValue(entryStack, kAuxHardwareCapabilities);
   HardwareCapabilities2 = auxiliaryValue(entryStack, kAuxHardwareCapabilities2);
   ProgramPathValue = auxiliaryValue(entryStack, kAuxExecFn);
+  StackValue = auxiliaryValue(entryStack, kAuxStack);
+  StackSizeValue = auxiliaryValue(entryStack, kAuxStackSize);
   StartupHandles = reinterpret_cast<StartupHandleEntry *>(
       static_cast<uintptr_t>(auxiliaryValue(entryStack, kAuxStartupHandles)));
   StartupHandleCount = StartupHandles ? auxiliaryValue(entryStack, kAuxStartupHandleCount) : 0;
@@ -140,6 +144,8 @@ size_t startupHandleIds(uint32_t *ids, size_t capacity) {
 uint64_t hardwareCapabilities() { return HardwareCapabilities; }
 
 uint64_t hardwareCapabilities2() { return HardwareCapabilities2; }
+
+InitialStack initialStack() { return {static_cast<uintptr_t>(StackValue), StackSizeValue}; }
 
 // The string is on the initial stack, above everything the first thread's frames use, so it lasts
 // as long as the process.

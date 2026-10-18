@@ -215,6 +215,13 @@ namespace desktop::base {
 // main.
 inline constexpr uintptr_t kAuxSystem = 0x1003;
 
+// The first thread's stack: its lowest address and its size in bytes. The stack does not grow, so
+// these are its bounds for the life of the process. Written by both loaders for the same reason;
+// the C library reports them through pthread_getattr_np, which is how a garbage collector or a
+// JavaScript engine finds the main thread's stack. See library/loader.md#the-initial-stack.
+inline constexpr uintptr_t kAuxStack = 0x100f;
+inline constexpr uintptr_t kAuxStackSize = 0x1010;
+
 // Creates an empty address space and process with an initial handle table. The caller maps
 // an image and stack through the returned address-space handle, then creates threads.
 // `name` is a diagnostic label of nameLength bytes, not a path or a NUL-terminated string.

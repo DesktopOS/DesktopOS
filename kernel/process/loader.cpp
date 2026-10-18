@@ -139,6 +139,8 @@ void *buildEntryStack(AddressSpace &space, const std::string &name,
       {kAuxRandom, randomAddress},
       {kAuxExecFn, argumentAddresses.front()},
       {desktop::base::kAuxSystem, static_cast<uintptr_t>(static_cast<uint64_t>(system))},
+      {desktop::base::kAuxStack, kUserStackTop - kUserStackSize},
+      {desktop::base::kAuxStackSize, kUserStackSize},
       {kAuxNull, 0},
   };
 

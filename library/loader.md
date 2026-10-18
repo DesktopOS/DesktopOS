@@ -340,14 +340,25 @@ or `/Desktop/Apps/Settings`, whatever name it was asked for by; it is how a
 bundle finds what was installed beside its program, and libbase keeps it as
 `base::programPath()`.
 
+### The initial stack
+
 The initial stack is at least 1 MiB. An executable's `PT_GNU_STACK.p_memsz`
 can request a larger size, rounded up to a page, through the linker's
 `-z stack-size=<bytes>` option. Requests above 64 MiB and duplicate stack
 headers are invalid images. Shared libraries' stack requests do not contribute.
 The stack is mapped read/write; `PT_GNU_STACK` flags do not enable execution.
 The Loader owns its backing pages and releases its temporary mapping after
-building the entry stack. Later threads use the
-[pthread stack implementation](base/mlibc/thread.cpp).
+building the entry stack. The stack never grows, and the Loader adds no guard
+page below it.
+
+The auxiliary vector gives its lowest address and size as `kAuxStack` and
+`kAuxStackSize` ([process.h](../common-include/base/system/process.h)); the
+kernel writes the same two for the first process, whose stack is its own eight
+pages. libbase keeps them as `base::initialStack()`, and `pthread_getattr_np`
+reports them for the first thread. Later threads use the
+[pthread stack implementation](base/mlibc/thread.cpp), where
+`pthread_getattr_np` reports the usable stack above the guard page and the guard
+size apart.
 
 [dynamic.cpp](../services/loader/dynamic.cpp) reads `PT_DYNAMIC`, resolves the
 `DT_NEEDED` graph and applies relocations before the process starts. Relocations

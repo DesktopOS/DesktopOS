@@ -172,6 +172,7 @@ int testRpcHandleCleanup();
 int testPoll();
 int testEpoll();
 int testLocalSockets();
+int useStackBounds();
 int localSocketChild();
 int testGraphite(bool accelerated);
 int testSharedImage();
@@ -24735,6 +24736,10 @@ int main(int argc, char *argv[], char *[]) {
 #endif
 
   if (auto result = runTest("useThreads", useThreads)) {
+    return result;
+  }
+
+  if (auto result = runTest("useStackBounds", desktop::useStackBounds)) {
     return result;
   }
 

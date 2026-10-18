@@ -8,6 +8,7 @@
  **********************************************************/
 #include <abi-bits/errno.h>
 #include <base/memory.h>
+#include <base/process.h>
 #include <base/system/handle.h>
 #include <base/system/object.h>
 #include <base/system/process.h>
@@ -123,7 +124,10 @@ int Sysdeps<PrepareStack>::operator()(void **stack, void *entry, void *user_arg,
       return EAGAIN;
     }
 
-    *stack_base = reinterpret_cast<void *>(allocated);
+    // The lowest usable byte, above the guard, which is what pthread_getattr_np reports with the
+    // stack size: the two together must end at the top, where a garbage collector scanning the
+    // stack stops.
+    *stack_base = reinterpret_cast<void *>(allocated + *guard_size);
   }
 
   // The words the trampoline reads, pushed in reverse order. Three rather than two because threads
@@ -134,8 +138,7 @@ int Sysdeps<PrepareStack>::operator()(void **stack, void *entry, void *user_arg,
   // which restores 16-byte alignment (the top is aligned and three pushes leave it eight off).
   // AArch64 cannot: SCTLR_EL1.SA faults on a misaligned stack pointer when used, so a fourth word
   // is reserved here to keep alignment through the call.
-  auto sp = reinterpret_cast<uintptr_t *>(reinterpret_cast<uintptr_t>(*stack_base) + *guard_size +
-                                          *stack_size);
+  auto sp = reinterpret_cast<uintptr_t *>(reinterpret_cast<uintptr_t>(*stack_base) + *stack_size);
 
 #if defined(__aarch64__)
   --sp;
@@ -188,6 +191,22 @@ int Sysdeps<Clone>::operator()(void *tcb, pid_t *pid_out, void *stack) {
   }
 
   *pid_out = static_cast<pid_t>(identifier);
+  return 0;
+}
+
+// The first thread's stack, which pthread_getattr_np asks for because mlibc records no stack in
+// that thread's control block. The loader says where it put it; see kAuxStack.
+//
+// mlibc asks only for a control block with no stack recorded, which is the first thread's whichever
+// thread is asking, so this does not depend on the caller.
+int Sysdeps<GetCurrentStackInfo>::operator()(void **stack_base, size_t *stack_size) {
+  auto stack = desktop::base::initialStack();
+  if (!stack.size) {
+    return ESRCH;
+  }
+
+  *stack_base = reinterpret_cast<void *>(stack.base);
+  *stack_size = stack.size;
   return 0;
 }
 

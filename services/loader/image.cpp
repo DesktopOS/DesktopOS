@@ -423,6 +423,8 @@ desktop::base::Vmar buildStack(desktop::base::AddressSpaceRef space, desktop::Pr
       {desktop::base::kAuxStandardErrorPipeEvent, static_cast<uintptr_t>(handles.pipeEvents[2])},
       {desktop::base::kAuxStartupHandles, startupAddress},
       {desktop::base::kAuxStartupHandleCount, handles.startup.size()},
+      {desktop::base::kAuxStack, start},
+      {desktop::base::kAuxStackSize, stackSize},
       {kAuxNull, 0},
   };
 
