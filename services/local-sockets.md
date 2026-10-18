@@ -109,6 +109,11 @@ its pages and its event (see [pipes](files.md#pipes)), where a passed descriptor
 carries at most one, and a file description's position cannot be shared between
 processes without a service of its own. A socket bound but not yet listening is refused too.
 
+The same descriptors can be given to a child at a chosen number above standard error
+with `posix_spawn`'s `dup2` action, which sends them as startup handles instead of in
+a message ([the C library](../library/README.md#the-c-library)); an unconnected socket
+cannot go that way.
+
 A passed socket shares the channel end with the sender's, but what the C library keeps
 beside it is per process: `O_NONBLOCK`, the timeouts, shutdown and the names.
 

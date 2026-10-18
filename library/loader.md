@@ -218,7 +218,11 @@ system libraries: `base::spawn` refuses them from its callers. A program given h
 started in a Terminal, whatever `terminal` says.
 
 `base::spawn` ([spawn.h](../user-include/base/spawn.h)) passes `SpawnHandle`s through, so a
-native launcher can give handles and still wait for its child as POSIX callers do.
+native launcher can give handles and still wait for its child as POSIX callers do. It also gives
+the descriptors `posix_spawn` places above standard error as startup handles of the system's,
+whose identifier encodes the descriptor number and what it is (`spawnedDescriptorId` in
+[localsockets.h](base-cpp/localsockets.h)); the child's descriptor table takes and places them
+when it is first used.
 `useLaunchHandles` in [launch.cpp](../apps/testsuite/launch.cpp) gives AccessProbe a channel and
 an event and checks the refusals.
 

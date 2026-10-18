@@ -21,6 +21,13 @@ struct SpawnHandle {
   Handle handle;
 };
 
+// One of this process's descriptors given to a child under another number above standard error, as
+// posix_spawn's adddup2 asks.
+struct SpawnDescriptor {
+  int from = -1;
+  int to = -1;
+};
+
 // What a restricted child may do instead of what its manifest declares (Loader.launch's
 // `restriction`): `uses` entries as a manifest writes them, with the baseline services it keeps
 // named, and whether it may make executable memory. See library/loader.md#restricted-launch.
@@ -38,8 +45,8 @@ struct SpawnRestriction {
 // if it is one and served to it otherwise, or -1 to pass on this process's own stream.
 //
 // It is not fork() and cannot become one: the child is never a copy of the caller, so there is no
-// pre-exec hook, no inherited descriptors beyond these three, and no shared memory. Processes here
-// are built, not divided.
+// pre-exec hook, no shared memory, and no descriptor beyond these three that the request does not
+// name. Processes here are built, not divided.
 struct SpawnRequest {
   // Resolved by the Loader: a bare name within /Desktop/Apps, or an absolute path through the
   // namespace. A relative path with a slash is taken from the child's working directory below, as
@@ -71,6 +78,14 @@ struct SpawnRequest {
   const SpawnHandle *handles = nullptr;
   size_t handleCount = 0;
 
+  // Descriptors given to the child above standard error, each a duplicate of `from` at `to`. Only a
+  // descriptor that travels as one handle can go: a local socket that is connected or listening,
+  // or a handle descriptor, as SCM_RIGHTS passes them (services/local-sockets.md#passing). The
+  // child shares the socket's connection or the handle, and keeps its own flags. They count
+  // toward kMaxStartupHandles.
+  const SpawnDescriptor *descriptors = nullptr;
+  size_t descriptorCount = 0;
+
   // Null for a child with its manifest's permissions, or bounded by this process's if it was itself
   // started restricted.
   const SpawnRestriction *restriction = nullptr;
@@ -87,7 +102,8 @@ struct SpawnRequest {
 //
 // Returns zero or an errno: ENOENT if the Loader cannot resolve the name or start what it names,
 // EACCES if this process may not start programs or the restriction asks for more than the child may
-// have, EINVAL for handles it refuses, E2BIG for a request too large for one message, and what
+// have, EOPNOTSUPP for a descriptor that cannot be given, EBADF for one that is not open, EINVAL
+// for handles it refuses, E2BIG for a request too large for one message, and what
 // resolving the directory failed with (ENOENT, ENOTDIR) if it cannot.
 Export int spawn(const SpawnRequest &request, uint64_t *id);
 

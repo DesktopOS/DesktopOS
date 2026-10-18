@@ -13,18 +13,23 @@
 #include <base/system/object.h>
 #include <cerrno>
 #include <cstring>
+#include <fcntl.h>
 #include <loader.capnp.h>
 #include <loader.rpc.h>
 #include <optional>
+#include <spawn.h>
 #include <string>
+#include <sys/socket.h>
 #include <sys/wait.h>
+#include <unistd.h>
 #include <vector>
 
 // Launching with handles and with restrictions, checked through AccessProbe, whose manifest
 // declares `stats` and `devices` and no `jit`.
 //
 // Handles: a child takes each by the identifier its launcher chose, once, and the Loader refuses a
-// list it could not give whole. See library/loader.md#handles-at-launch.
+// list it could not give whole. posix_spawn gives a local socket placed above standard error the
+// same way. See library/loader.md#handles-at-launch.
 //
 // Restrictions: a restricted child opens exactly what it was given, a restriction asking for more
 // than the manifest declares is refused, and a restricted child cannot start anything, itself
@@ -148,6 +153,70 @@ void refused(Checks &checks) {
   }
   expectRefused(std::move(many), "more than kMaxStartupHandles were accepted");
 }
+// posix_spawn with `actions` and `arguments`; spawn's error, or the probe's exit code in `code`.
+int spawnProbe(posix_spawn_file_actions_t &actions, std::vector<const char *> arguments,
+               int &code) {
+  arguments.insert(arguments.begin(), kProbe);
+  arguments.push_back(nullptr);
+  char *environment[] = {nullptr};
+  pid_t child = -1;
+  if (auto error = posix_spawn(&child, kProbe, &actions, nullptr,
+                               const_cast<char *const *>(arguments.data()), environment)) {
+    return error;
+  }
+
+  int status = 0;
+  code = ((waitpid(child, &status, 0) == child) && WIFEXITED(status)) ? WEXITSTATUS(status) : -1;
+  return 0;
+}
+
+// A local socket placed above standard error reaches the child at that number, by itself or by way
+// of another number that a later action closes, and a descriptor that cannot travel as a handle
+// fails the spawn.
+void placed(Checks &checks) {
+  int sockets[2] = {-1, -1};
+  if (!checks.expect(!socketpair(AF_UNIX, SOCK_STREAM, 0, sockets), "socketpair failed")) {
+    return;
+  }
+
+  auto expectMessage = [&](const char *what) {
+    char message[16] = {};
+    checks.expect(
+        (read(sockets[0], message, sizeof(message)) > 0) && !strcmp(message, "descriptor"), what);
+  };
+
+  posix_spawn_file_actions_t actions;
+  posix_spawn_file_actions_init(&actions);
+  posix_spawn_file_actions_adddup2(&actions, sockets[1], 5);
+  int code = -1;
+  if (checks.expect(!spawnProbe(actions, {"descriptor", "5", "6"}, code) && (code == kAllowed),
+                    "a socket placed at 5 did not reach the child there")) {
+    expectMessage("the child's descriptor 5 was not the socket");
+  }
+  posix_spawn_file_actions_destroy(&actions);
+
+  posix_spawn_file_actions_init(&actions);
+  posix_spawn_file_actions_adddup2(&actions, sockets[1], 7);
+  posix_spawn_file_actions_adddup2(&actions, 7, 5);
+  posix_spawn_file_actions_addclose(&actions, 7);
+  if (checks.expect(!spawnProbe(actions, {"descriptor", "5", "7"}, code) && (code == kAllowed),
+                    "a socket placed by way of a closed number did not reach the child")) {
+    expectMessage("the child's descriptor 5 was not the socket placed through 7");
+  }
+  posix_spawn_file_actions_destroy(&actions);
+
+  auto file = open(kProbe, O_RDONLY);
+  posix_spawn_file_actions_init(&actions);
+  posix_spawn_file_actions_adddup2(&actions, file, 5);
+  checks.expect(spawnProbe(actions, {"descriptor", "5", "6"}, code) != 0,
+                "a file placed above standard error was accepted");
+  posix_spawn_file_actions_destroy(&actions);
+
+  close(file);
+  close(sockets[0]);
+  close(sockets[1]);
+}
+
 // The probe's exit code under `restriction`, or a negated errno if spawn refused it.
 int restricted(Restriction restriction, std::vector<const char *> arguments) {
   int code = -1;
@@ -244,5 +313,6 @@ int useLaunchHandles() {
   Checks checks;
   given(checks);
   refused(checks);
+  placed(checks);
   return checks.failures;
 }

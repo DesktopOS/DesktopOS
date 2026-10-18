@@ -346,6 +346,13 @@ public:
   // localsockets.h.
   int passDescriptor(int descriptor, PassedDescriptor &into);
   int placePassed(PassedDescriptor &&passed, int *descriptor);
+
+  // A passed descriptor's open file description, not yet placed.
+  int openPassed(PassedDescriptor &&passed, std::shared_ptr<OpenFile> &opened);
+
+  // Places the descriptors posix_spawn gave this process above standard error, each at its own
+  // number. See spawnedDescriptorId in localsockets.h.
+  void adoptSpawned();
   int setStatusFlags(int descriptor, int flags);
   int lock(int descriptor, struct flock *request, bool wait);
   int testLock(int descriptor, struct flock *request);
@@ -579,6 +586,9 @@ Files::Files() {
     }
     descriptors_[static_cast<size_t>(stream)] = std::move(entry);
   }
+
+  // Any posix_spawn placed above them, before anything can open another descriptor in their way.
+  adoptSpawned();
 
   const auto *inherited = getenv("PWD");
   if (!inherited || (*inherited != '/')) {
@@ -1485,12 +1495,19 @@ int Files::pipeEnd(int descriptor, PagesetHandle *pages, EventHandle *event) {
 
 // A descriptor holding a kernel handle, which it now owns. Neither readable nor writable: what the
 // handle refers to is used through its own interface, reached by readHandle().
-int Files::wrapHandle(Handle handle, HandleRights rights, int *descriptor) {
+namespace {
+// The open file description of a descriptor wrapping `handle`, which it then owns.
+std::shared_ptr<OpenFile> handleFile(Handle handle, HandleRights rights) {
   static std::atomic<uint64_t> lastInode{0};
   auto opened = std::make_shared<OpenFile>();
   opened->flags = O_RDWR;
   opened->handle = std::make_shared<HandleDescription>(handle, rights, ++lastInode);
-  return place(std::move(opened), 0, descriptor);
+  return opened;
+}
+} // namespace
+
+int Files::wrapHandle(Handle handle, HandleRights rights, int *descriptor) {
+  return place(handleFile(handle, rights), 0, descriptor);
 }
 
 // A new handle to what a descriptor holds, with the rights it was given. EBADF for a descriptor
@@ -3471,12 +3488,21 @@ int Files::passDescriptor(int descriptor, PassedDescriptor &into) {
 }
 
 int Files::placePassed(PassedDescriptor &&passed, int *descriptor) {
+  std::shared_ptr<OpenFile> opened;
+  if (auto error = openPassed(std::move(passed), opened)) {
+    return error;
+  }
+  return place(std::move(opened), 0, descriptor);
+}
+
+int Files::openPassed(PassedDescriptor &&passed, std::shared_ptr<OpenFile> &opened) {
   if (passed.kind == PassedDescriptor::Kind::kHandle) {
     if (!passed.handle.isValid()) {
       return EINVAL;
     }
     auto rights = passed.rights;
-    return wrapHandle(passed.release(), rights, descriptor);
+    opened = handleFile(passed.release(), rights);
+    return 0;
   }
 
   int kind = 0;
@@ -3499,7 +3525,48 @@ int Files::placePassed(PassedDescriptor &&passed, int *descriptor) {
       return error;
     }
   }
-  return placeLocal(std::move(socket), 0, descriptor);
+
+  opened = std::make_shared<OpenFile>();
+  opened->flags = O_RDWR;
+  opened->local = std::move(socket);
+  return 0;
+}
+
+void Files::adoptSpawned() {
+  uint32_t ids[base::kMaxStartupHandles];
+  auto count =
+      std::min(base::startupHandleIds(ids, base::kMaxStartupHandles), base::kMaxStartupHandles);
+  for (size_t index = 0; index < count; ++index) {
+    PassedDescriptor passed;
+    int descriptor = -1;
+    if (!spawnedDescriptor(ids[index], passed, descriptor)) {
+      continue;
+    }
+
+    // What the handle is, as a received one would be described, so a socket is only ever made of
+    // a channel.
+    passed.handle = base::takeStartupHandle(ids[index]);
+    ObjectInfo described{};
+    if (!passed.handle.isValid() ||
+        (base::objectInfo(passed.handle, &described) != SystemCallError::kSuccess)) {
+      continue;
+    }
+    passed.object = described.type;
+    passed.rights = described.rights;
+
+    std::shared_ptr<OpenFile> opened;
+    auto at = static_cast<size_t>(descriptor);
+    if ((descriptor < kStandardStreams) || (descriptor >= kDescriptorLimit) ||
+        ((at < descriptors_.size()) && descriptors_[at]) || openPassed(std::move(passed), opened)) {
+      continue;
+    }
+
+    if (descriptors_.size() <= at) {
+      descriptors_.resize(at + 1);
+    }
+    ++opened->slots;
+    descriptors_[at] = std::move(opened);
+  }
 }
 
 bool Files::isTerminal(int stream) {

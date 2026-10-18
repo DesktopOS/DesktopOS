@@ -54,9 +54,16 @@ rewritten where this system has no POSIX equivalent underneath
   ([spawn.cpp](base/mlibc/spawn.cpp), over `desktop::base::spawn` in
   [base/spawn.h](../user-include/base/spawn.h)), and `waitpid` collects it, by its ID
   or with -1 whichever ends first; there are no process groups. A
-  `dup2` action onto descriptor 0, 1 or 2 chooses that stream and a `close` action
-  does nothing, since no other descriptor reaches a child; `open` and `fchdir`
-  actions, process groups and scheduling attributes fail with `ENOTSUP`. The child
+  `dup2` action onto descriptor 0, 1 or 2 chooses that stream. Onto a higher number
+  it gives the child that descriptor, if it is one that
+  [passes over a local socket](../services/local-sockets.md#what-can-be-passed) as a
+  handle: a connected or listening local socket, or a handle descriptor; anything else
+  fails the spawn with `EOPNOTSUPP`. It travels as a
+  [startup handle](loader.md#handles-at-launch), which the child's descriptor table
+  places at that number when it is first used. A `close` action takes back a higher
+  descriptor an earlier `dup2` placed and otherwise does nothing, since no descriptor
+  reaches a child unless an action places it; `open` and `fchdir` actions, process
+  groups and scheduling attributes fail with `ENOTSUP`. The child
   starts in the caller's working directory, or the one `chdir` actions name, passed
   as its `PWD`, which replaces any `PWD` the environment holds; a directory that does
   not resolve fails the spawn. Both functions resolve a name as the Loader does,

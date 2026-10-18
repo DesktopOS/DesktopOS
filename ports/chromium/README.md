@@ -227,10 +227,10 @@ a browser-sized build does. In proposed order:
    WebAssembly bounds traps through `sigaction`, main-thread stack bounds and ICU. V8's mjsunit
    and test262 suites are thorough runtime tests.
 3. **Node.js.** libuv's event loop on epoll watch sets, file watching, DNS, TCP and TLS over the
-   existing OpenSSL. Child processes with extra stdio descriptors need `posix_spawn` to place
-   descriptors above standard error, which it refuses
-   ([spawn.cpp](../../library/base/mlibc/spawn.cpp)). Electron needs Node, and its test suite is
-   large.
+   existing OpenSSL. Child processes with extra stdio descriptors get them through
+   `posix_spawn` only if each is a local socket or a handle descriptor
+   ([the C library](../../library/README.md#the-c-library)); libuv's pipes are socket pairs.
+   Electron needs Node, and its test suite is large.
 4. **Crashpad**, standalone, with its Fuchsia backend as the template: minidumps for every later
    crash, and exception handling from another process.
 5. **LevelDB, and SQLite's WAL and locking tests:** the file semantics browser profiles depend

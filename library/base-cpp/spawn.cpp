@@ -6,6 +6,7 @@
  *   Starting a program, and waiting for it
  *   Desktop C++ Base Library
  **********************************************************/
+#include "localsockets.h"
 #include <algorithm>
 #include <base/async.h>
 #include <base/channel.h>
@@ -361,6 +362,27 @@ int spawn(const SpawnRequest &request, uint64_t *id) {
     if (handleId >= kSystemStartupHandles) {
       return EINVAL;
     }
+  }
+
+  // Each descriptor above the streams as it would cross a local socket, under an identifier the
+  // child's descriptor table reads it back from. See localsockets.h.
+  for (size_t index = 0; index < request.descriptorCount; ++index) {
+    const auto &placed = request.descriptors[index];
+    if ((placed.to <= 2) || (placed.to > 0xffff)) {
+      return EBADF;
+    }
+
+    files::PassedDescriptor passed;
+    if (auto error = files::passDescriptor(placed.from, passed)) {
+      return error;
+    }
+    if (!passed.handle.isValid()) {
+      // An unconnected socket, which a receiver would rebuild from nothing; a child has nobody to
+      // rebuild it with.
+      return EOPNOTSUPP;
+    }
+    given.ids.push_back(files::spawnedDescriptorId(passed, placed.to));
+    given.handles.emplace_back(passed.release());
   }
 
   const auto *files = fileOperations();

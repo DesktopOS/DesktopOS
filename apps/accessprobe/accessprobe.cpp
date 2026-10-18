@@ -19,6 +19,7 @@
 #include <base/system/vmar.h>
 #include <cerrno>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <desktop/types.h>
 #include <device.capnp.h>
@@ -27,6 +28,7 @@
 #include <string>
 #include <sys/mman.h>
 #include <sys/wait.h>
+#include <unistd.h>
 #include <vector>
 
 // A program for the suite to start under a known manifest, which reports whether it was let open
@@ -39,6 +41,9 @@
 //   AccessProbe rescan           opens `devices` and asks it to rescan
 //   AccessProbe execute          tries every way a program could make or change code
 //   AccessProbe handles          takes the handles it was started with: see probeHandles
+//   AccessProbe descriptor <n> <absent>
+//                                writes kDescriptorMessage to descriptor <n>, which posix_spawn
+//                                placed, and checks that <absent> is not open
 //   AccessProbe launch [--uses <a,b,...>] <arguments>
 //                                starts itself with <arguments>, restricted to the comma-separated
 //                                uses if given, and exits with its code
@@ -193,6 +198,17 @@ int probeHandles() {
   return event.signalPeer(0, desktop::userSignal(0)) ? kAllowed : kFailed;
 }
 
+constexpr char kDescriptorMessage[] = "descriptor";
+
+int probeDescriptor(int descriptor, int absent) {
+  errno = 0;
+  if ((write(absent, "x", 1) != -1) || (errno != EBADF)) {
+    return kFailed;
+  }
+  auto wrote = write(descriptor, kDescriptorMessage, sizeof(kDescriptorMessage));
+  return (wrote == static_cast<ssize_t>(sizeof(kDescriptorMessage))) ? kAllowed : kFailed;
+}
+
 // Starts this program again with `arguments`, restricted to `uses` if `restricted`. Its exit code,
 // kRefused if the Loader refused the launch, or kFailed.
 int probeLaunch(bool restricted, const std::string &uses, std::vector<const char *> arguments) {
@@ -277,6 +293,9 @@ int main(int argc, char *argv[], char *[]) {
   if ((argc == 2) && !strcmp(argv[1], "handles")) {
     return probeHandles();
   }
+  if ((argc == 4) && !strcmp(argv[1], "descriptor")) {
+    return probeDescriptor(atoi(argv[2]), atoi(argv[3]));
+  }
   if ((argc >= 3) && !strcmp(argv[1], "launch")) {
     const bool restricted = (argc >= 5) && !strcmp(argv[2], "--uses");
     return probeLaunch(restricted, restricted ? argv[3] : "",
@@ -287,7 +306,7 @@ int main(int argc, char *argv[], char *[]) {
   if (!named && !bare) {
     fprintf(stderr,
             "usage: AccessProbe service|device <name> | list | rescan | execute | handles | "
-            "launch [--uses <a,b,...>] <arguments>\n");
+            "descriptor <n> <absent> | launch [--uses <a,b,...>] <arguments>\n");
     return kFailed;
   }
 

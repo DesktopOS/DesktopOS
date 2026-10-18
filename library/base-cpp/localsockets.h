@@ -72,6 +72,17 @@ struct PassedDescriptor {
 int passDescriptor(int descriptor, PassedDescriptor &into);
 int placePassed(PassedDescriptor &&passed, int *descriptor);
 
+// A descriptor posix_spawn places in a child above standard error travels as a startup handle
+// (<base/process.h>) under an identifier that says where it goes and what it is: from
+// kSystemStartupHandles up, with the kind in bits 28 and 29, the socket type in bits 16 to 23 and
+// the descriptor in bits 0 to 15, the rest clear. The child's descriptor table places each when it
+// is first used. Only a descriptor that travels with a handle can go this way. See
+// user-include/base/spawn.h.
+uint32_t spawnedDescriptorId(const PassedDescriptor &passed, int descriptor);
+
+// The kind, type and descriptor an identifier of that form names, or false for any other.
+bool spawnedDescriptor(uint32_t id, PassedDescriptor &passed, int &descriptor);
+
 // One AF_UNIX socket. Descriptors share it, as they share an open file description, and a thread
 // sending, receiving or waiting holds a reference, so it can outlive every descriptor.
 //

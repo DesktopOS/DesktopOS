@@ -10,6 +10,7 @@
 
 #include <abi-bits/errno.h>
 #include <algorithm>
+#include <base/process.h>
 #include <base/system/channel.h>
 #include <base/system/object.h>
 #include <base/system/port.h>
@@ -290,6 +291,37 @@ PassedDescriptor::~PassedDescriptor() {
   if (handle.isValid()) {
     (void)base::handleClose(handle);
   }
+}
+
+namespace {
+constexpr uint32_t kSpawnedReserved = 0x4f000000;
+constexpr int kSpawnedKindShift = 28;
+constexpr int kSpawnedTypeShift = 16;
+constexpr uint32_t kSpawnedDescriptorMask = 0xffff;
+} // namespace
+
+uint32_t spawnedDescriptorId(const PassedDescriptor &passed, int descriptor) {
+  return base::kSystemStartupHandles | (static_cast<uint32_t>(passed.kind) << kSpawnedKindShift) |
+         (static_cast<uint32_t>(passed.type) << kSpawnedTypeShift) |
+         (static_cast<uint32_t>(descriptor) & kSpawnedDescriptorMask);
+}
+
+bool spawnedDescriptor(uint32_t id, PassedDescriptor &passed, int &descriptor) {
+  if (!(id & base::kSystemStartupHandles) || (id & kSpawnedReserved)) {
+    return false;
+  }
+
+  auto kind = (id >> kSpawnedKindShift) & 3;
+  if ((kind != static_cast<uint32_t>(PassedDescriptor::Kind::kSocket)) &&
+      (kind != static_cast<uint32_t>(PassedDescriptor::Kind::kListener)) &&
+      (kind != static_cast<uint32_t>(PassedDescriptor::Kind::kHandle))) {
+    return false;
+  }
+
+  passed.kind = static_cast<PassedDescriptor::Kind>(kind);
+  passed.type = static_cast<uint8_t>(id >> kSpawnedTypeShift);
+  descriptor = static_cast<int>(id & kSpawnedDescriptorMask);
+  return true;
 }
 
 int LocalSocket::pair(int type, std::shared_ptr<LocalSocket> &first,
