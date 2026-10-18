@@ -34,11 +34,19 @@ add and remove. The window is a program of its own, `Terminal --settings`, which
 launches through the Loader, so it stays open when the Terminal that opened it closes. While the
 one a Terminal opened is still open, asking that Terminal again opens no other; another Terminal
 opens one of its own. Each running Terminal follows the file, so a change of scheme
-recolors the screen and its
-scrollback at once, and fewer scrollback rows drop the oldest at once. A scheme name no
-scheme has, or a domain that will not open, leaves the built-in colors, which are the
-`Classic` scheme's. The system ships `Classic` and `Paper`; a person's own schemes add to
-them, and `Settings remove 'apps.terminal.schemes.Paper'` removes a shipped one.
+recolors the screen and its scrollback at once, and fewer scrollback rows drop the oldest at
+once. A scheme name no scheme has, or a domain that will not open, leaves the built-in colors,
+which are the `Classic` scheme's. The system ships three schemes:
+
+- `Classic`, the VGA text-mode colors on black.
+- `Paper`, black on white.
+- `Lamplight`, warm text on a deep blue-gray. Every color but `black` is at least 4.5:1
+  against its background by the WCAG contrast formula (`brightBlack`, for de-emphasized text,
+  is the lowest at 4.65:1; the rest are 5.7:1 or more), and `black` text is at least 3.7:1
+  on every other color.
+
+A person's own schemes add to these, and `Settings remove 'apps.terminal.schemes.Paper'`
+removes a shipped one.
 
 The font is the system's `fonts.monospace` appearance setting; see
 [Resizing and presentation](#resizing-and-presentation).

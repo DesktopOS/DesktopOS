@@ -48,6 +48,26 @@
           "background": "#FFFFFF",
           "white": "#808080",
           "brightWhite": "#C0C0C0"
+        },
+        "Lamplight": {
+          "foreground": "#D4D0C8",
+          "background": "#161A22",
+          "black": "#262B37",
+          "red": "#E5706A",
+          "green": "#8CBB6E",
+          "yellow": "#E0AE5C",
+          "blue": "#6A9FEA",
+          "magenta": "#C08AE6",
+          "cyan": "#4FBAB8",
+          "white": "#B8B4AA",
+          "brightBlack": "#7C8496",
+          "brightRed": "#FF9E92",
+          "brightGreen": "#BCE69A",
+          "brightYellow": "#FFE2A3",
+          "brightBlue": "#A2C8FF",
+          "brightMagenta": "#E4BEFF",
+          "brightCyan": "#92EAE2",
+          "brightWhite": "#F6F3EC"
         }
       },
       "additionalProperties": {
