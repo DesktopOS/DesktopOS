@@ -18,8 +18,8 @@
 // services/loader/loader.capnp). See services/files.md#pipes.
 //
 // The ring is copied with <base/ring.h>. Writers take `writerLock` to add bytes at `head`, readers
-// take `readerLock` to take them at `tail`, so a reader and a writer never wait for each other, and
-// each publishes its index with release order once it has finished with the bytes.
+// take `readerLock` to take them at `tail`, so a reader and a writer never wait for each other's
+// copy, and each publishes its index with release order once it has finished with the bytes.
 //
 // The kernel says when one side is gone: an end raises kSignalPeerClosed once every handle to the
 // other end is closed, by whoever held it or by its process ending. With no writer left that is
@@ -37,6 +37,24 @@ inline constexpr uint32_t kPipeWritten = userSignal(8);
 // for more room than one read made wakes for each read rather than spinning on a readiness bit
 // that is already set. A writer leaving room behind while another waits sets it again.
 inline constexpr uint32_t kPipeRead = userSignal(9);
+
+// How a readiness bit stays true to the ring, one for each end's bit (see services/files.md#pipes).
+//
+// Setting a bit from the ring is two steps, a change or a look and then a system call, so a set
+// can land after the other side has emptied or filled the ring again and cleared the bit. Whoever
+// sets the bit therefore counts itself in `word` from before it stores the index or looks at the
+// ring until the set has returned: a writer adding bytes for readable, a reader taking them for
+// writable, and a holder of the end setting the bit again after clearing it. A holder of the end
+// clearing a bit it found false waits until nobody is counted, clears, looks again, and clears
+// again if anyone began meanwhile, so no set from a ring it had already changed lands after it.
+struct PipeSetting {
+  // In the low 16 bits, how many are between beginning and finishing a set; in the high 16, how
+  // many have finished, wrapping, so the word changes whenever anyone begins or finishes. A futex
+  // word.
+  std::atomic<uint32_t> word{0};
+  // Holders waiting on `word` for a set to finish, which whoever finishes one wakes.
+  std::atomic<uint32_t> waiters{0};
+};
 
 struct PipeHeader {
   // Fixed by the creator before the pages are shared. Offsets are from the start of the pages.
@@ -59,6 +77,11 @@ struct PipeHeader {
   alignas(64) std::atomic<uint32_t> tail{0};
   std::atomic<int> readerLock{0};
   std::atomic<uint32_t> readersWaiting{0};
+
+  // The read end's readable bit, which writers set, and the write end's writable bit, which readers
+  // set. Changed by both sides without a lock.
+  alignas(64) PipeSetting readable;
+  alignas(64) PipeSetting writable;
 };
 
 // The pages begin with the header, and the ring starts on the page after it.

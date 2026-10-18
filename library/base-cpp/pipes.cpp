@@ -16,7 +16,10 @@
 #include <base/system/handle.h>
 #include <base/system/object.h>
 #include <base/system/port.h>
+#include <limits.h>
 #include <new>
+#include <optional>
+#include <time.h>
 
 namespace desktop::files {
 namespace {
@@ -56,6 +59,37 @@ public:
 private:
   std::atomic<int> &word_;
 };
+
+// Counted in a PipeSetting's word for the length of one set. Constructed before the index is
+// stored or the ring looked at, and destroyed once the signal has returned.
+class Setting {
+public:
+  explicit Setting(base::PipeSetting &setting) : setting_(setting) {
+    // Sequentially consistent, as is the waiting holder's read of the word after its own store: a
+    // holder that has seen what this set describes sees it counted.
+    setting_.word.fetch_add(kBegun, std::memory_order_seq_cst);
+  }
+
+  ~Setting() {
+    setting_.word.fetch_add(kFinished - kBegun, std::memory_order_seq_cst);
+    if (setting_.waiters.load(std::memory_order_seq_cst)) {
+      (void)base::futexWake(reinterpret_cast<int *>(&setting_.word), INT_MAX);
+    }
+  }
+
+  Setting(const Setting &) = delete;
+  Setting &operator=(const Setting &) = delete;
+
+  static constexpr uint32_t kBegun = 1;
+  static constexpr uint32_t kFinished = 1u << 16;
+  static constexpr uint32_t kInProgress = kFinished - 1;
+
+private:
+  base::PipeSetting &setting_;
+};
+
+// How long a holder waits for a set before checking that the other side is still there.
+constexpr uint64_t kSetterCheckNanoseconds = 10'000'000;
 
 // Readable while anything is buffered, writable while a PIPE_BUF write would fit.
 bool writable(uint32_t room) { return room >= base::kPipeAtomicWrite; }
@@ -197,11 +231,65 @@ uint32_t PipeEnd::buffered() const {
 
 uint32_t PipeEnd::room() const { return header_->ringSize - buffered(); }
 
+bool PipeEnd::ready() const { return writer_ ? writable(room()) : (buffered() != 0); }
+
+base::PipeSetting &PipeEnd::ownSetting() const {
+  return writer_ ? header_->writable : header_->readable;
+}
+
+base::PipeSetting &PipeEnd::peerSetting() const {
+  return writer_ ? header_->readable : header_->writable;
+}
+
 void PipeEnd::refresh(uint32_t bit) {
-  (void)base::eventSignal(event_.handle(), bit, 0);
-  if (writer_ ? writable(room()) : (buffered() != 0)) {
-    (void)base::eventSignal(event_.handle(), 0, bit);
+  auto &setting = ownSetting();
+
+  // Orders the index store that made the bit false before the reads of the word, as a set orders
+  // its count before its store. A set that is not yet counted below so sees the ring as this
+  // thread left it.
+  std::atomic_thread_fence(std::memory_order_seq_cst);
+  for (;;) {
+    auto seen = setting.word.load(std::memory_order_seq_cst);
+    if (seen & Setting::kInProgress) {
+      if (!waitForSetters(setting, seen)) {
+        return;
+      }
+      continue;
+    }
+
+    (void)base::eventSignal(event_.handle(), bit, 0);
+    std::atomic_thread_fence(std::memory_order_seq_cst);
+    if (ready()) {
+      // Set again as any set is, so a holder emptying or filling the ring meanwhile waits for it.
+      Setting counted(setting);
+      if (ready()) {
+        (void)base::eventSignal(event_.handle(), 0, bit);
+      }
+      return;
+    }
+
+    // Nobody began a set since before the clear, so none lands after it.
+    if (setting.word.load(std::memory_order_seq_cst) == seen) {
+      return;
+    }
   }
+}
+
+bool PipeEnd::waitForSetters(base::PipeSetting &setting, uint32_t seen) const {
+  timespec now{};
+  clock_gettime(CLOCK_MONOTONIC, &now);
+  auto deadline = static_cast<uint64_t>(now.tv_sec) * 1'000'000'000 +
+                  static_cast<uint64_t>(now.tv_nsec) + kSetterCheckNanoseconds;
+
+  setting.waiters.fetch_add(1, std::memory_order_seq_cst);
+  auto waited =
+      base::futexWait(reinterpret_cast<int *>(&setting.word), static_cast<int>(seen), deadline);
+  setting.waiters.fetch_sub(1, std::memory_order_relaxed);
+
+  // A set takes one system call, so one this long is a holder that has stopped or ended. Only
+  // once the other side has gone may the bit be left as it is: a read then finds the end of file
+  // and a write EPIPE, so the bit is no longer stale.
+  return (waited != SystemCallError::kTimedOut) || !peerClosed();
 }
 
 bool PipeEnd::peerClosed() const {
@@ -274,6 +362,7 @@ int PipeEnd::read(void *into, size_t count, long *transferred) {
   for (;;) {
     uint32_t moved = 0;
     bool drained = false;
+    std::optional<Setting> setting;
     {
       SharedLock held(header_->readerLock);
       auto tail = header_->tail.load(std::memory_order_relaxed);
@@ -281,6 +370,7 @@ int PipeEnd::read(void *into, size_t count, long *transferred) {
       if (available) {
         moved = static_cast<uint32_t>(std::min<size_t>(count, available));
         base::ringRead(ring_, header_->ringSize, tail, into, moved);
+        setting.emplace(peerSetting());
         header_->tail.store(tail + moved, std::memory_order_release);
         drained = (moved == available);
       }
@@ -290,6 +380,7 @@ int PipeEnd::read(void *into, size_t count, long *transferred) {
       // Room for the writers, who may be gone, which is no concern of a reader's.
       auto bits = base::kPipeRead | (writable(room()) ? base::kReadinessWritable : 0);
       (void)base::eventSignalPeer(event_.handle(), 0, bits);
+      setting.reset();
       if (drained) {
         refresh(base::kReadinessReadable);
       } else {
@@ -343,6 +434,7 @@ int PipeEnd::write(const void *from, size_t count, long *transferred) {
   for (;;) {
     uint32_t moved = 0;
     uint32_t left = 0;
+    std::optional<Setting> setting;
     {
       SharedLock held(header_->writerLock);
       auto head = header_->head.load(std::memory_order_relaxed);
@@ -350,6 +442,7 @@ int PipeEnd::write(const void *from, size_t count, long *transferred) {
       if (room >= need) {
         moved = static_cast<uint32_t>(std::min<size_t>(room, count - done));
         base::ringWrite(ring_, header_->ringSize, head, bytes + done, moved);
+        setting.emplace(peerSetting());
         header_->head.store(head + moved, std::memory_order_release);
         left = room - moved;
       }
@@ -361,6 +454,7 @@ int PipeEnd::write(const void *from, size_t count, long *transferred) {
       // reported instead if there were any.
       auto signalled =
           base::eventSignalPeer(event_.handle(), 0, base::kReadinessReadable | base::kPipeWritten);
+      setting.reset();
       if (signalled == SystemCallError::kPeerClosed) {
         *transferred = static_cast<long>(done);
         return done ? 0 : EPIPE;

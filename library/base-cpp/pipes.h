@@ -68,9 +68,22 @@ private:
   uint32_t buffered() const;
   uint32_t room() const;
 
-  // Clears a readiness bit on this end, then sets it again if the state says it holds, so a bit an
-  // operation found stale is cleared without losing one the other side set meanwhile.
+  // Whether this end's readiness bit holds: anything buffered for a reader, room for a PIPE_BUF
+  // write for a writer.
+  bool ready() const;
+
+  // This end's bit's PipeSetting, and the other end's.
+  base::PipeSetting &ownSetting() const;
+  base::PipeSetting &peerSetting() const;
+
+  // Clears this end's readiness bit, which an operation found false, and sets it again if it came
+  // true meanwhile. Returns once the bit says what the ring does, or the other side has gone. See
+  // PipeSetting.
   void refresh(uint32_t bit);
+
+  // Waits for the sets counted in `setting`'s word, which was `seen`, to finish. False if the other
+  // side has gone, in which case they need not.
+  bool waitForSetters(base::PipeSetting &setting, uint32_t seen) const;
 
   // Waits until the other side sets `bit` or is gone, counted in `waiting` meanwhile. `ready` looks
   // at the ring once more after the bit is cleared, so a change before the clear is never lost.

@@ -3,9 +3,11 @@
  *   Copyright (C) Andrew Harper
  *   SPDX-License-Identifier: MIT
  **********************************************************/
+#include <algorithm>
 #include <base/log.h>
 #include <base/process.h>
 #include <cerrno>
+#include <climits>
 #include <cstring>
 #include <fcntl.h>
 #include <poll.h>
@@ -173,6 +175,150 @@ void nonblocking(Checks &checks) {
   close(ends[1]);
 }
 
+// The byte at `offset` of what the poll tests below send.
+unsigned char patternAt(size_t offset) { return static_cast<unsigned char>((offset * 7) % 253); }
+
+// A piece size for the poll tests: varied, from one byte up to `largest`.
+size_t pieceSize(size_t piece, size_t largest) { return 1 + (piece * 389) % largest; }
+
+// The way ssh reads its input: poll() for input, then a nonblocking read, which must find data or
+// the end of file rather than EAGAIN, while another thread writes the pipe in small pieces. A
+// readable bit a writer set after this thread had already drained its bytes would show here as a
+// read failing after poll.
+void pollThenRead(Checks &checks) {
+  constexpr size_t kTotal = 1 << 20;
+  int ends[2];
+  if (!checks.check(pipe(ends) == 0, "no pipe to read after poll")) {
+    return;
+  }
+  (void)fcntl(ends[0], F_SETFL, O_NONBLOCK);
+
+  bool written = true;
+  std::thread writer([&] {
+    std::vector<unsigned char> buffer(1500);
+    size_t done = 0;
+    for (size_t piece = 0; done < kTotal; ++piece) {
+      auto count = std::min(kTotal - done, pieceSize(piece, buffer.size()));
+      for (size_t index = 0; index < count; ++index) {
+        buffer[index] = patternAt(done + index);
+      }
+      if (write(ends[1], buffer.data(), count) != static_cast<ssize_t>(count)) {
+        written = false;
+        break;
+      }
+      done += count;
+    }
+    close(ends[1]);
+  });
+
+  std::vector<unsigned char> buffer(64 * 1024);
+  size_t total = 0;
+  size_t mismatches = 0;
+  int stale = 0;
+  bool ended = false;
+  while (!ended) {
+    pollfd ready{ends[0], POLLIN, 0};
+    if (!checks.check((poll(&ready, 1, 10000) == 1) && (ready.revents & (POLLIN | POLLHUP)),
+                      "poll did not say a pipe being written is readable")) {
+      break;
+    }
+
+    auto count = read(ends[0], buffer.data(), buffer.size());
+    if (count < 0) {
+      if (!checks.check(errno == EAGAIN, "a read after poll failed")) {
+        break;
+      }
+      ++stale;
+      continue;
+    }
+    ended = !count;
+    for (ssize_t index = 0; index < count; ++index) {
+      mismatches +=
+          buffer[static_cast<size_t>(index)] != patternAt(total + static_cast<size_t>(index));
+    }
+    total += static_cast<size_t>(count);
+  }
+
+  writer.join();
+  close(ends[0]);
+  if (stale) {
+    desktop::base::logError("Pipes: %d reads after poll found nothing.", stale);
+  }
+  checks.check(!stale, "a read after poll found nothing");
+  checks.check(written && ended && (total == kTotal) && !mismatches,
+               "what was written did not all arrive through poll and read");
+}
+
+// The other way round: poll() for room, then a nonblocking write of up to PIPE_BUF bytes, which
+// must go in whole while another thread reads the pipe in small pieces. A writable bit a reader set
+// after this thread had filled the room it made would show here as a write failing after poll.
+void pollThenWrite(Checks &checks) {
+  constexpr size_t kTotal = 1 << 20;
+  int ends[2];
+  if (!checks.check(pipe(ends) == 0, "no pipe to write after poll")) {
+    return;
+  }
+  (void)fcntl(ends[1], F_SETFL, O_NONBLOCK);
+
+  size_t total = 0;
+  size_t mismatches = 0;
+  bool ended = false;
+  std::thread reader([&] {
+    std::vector<unsigned char> buffer(1500);
+    for (size_t piece = 0;; ++piece) {
+      auto count = read(ends[0], buffer.data(), pieceSize(piece, buffer.size()));
+      if (count <= 0) {
+        ended = !count;
+        break;
+      }
+      for (ssize_t index = 0; index < count; ++index) {
+        mismatches +=
+            buffer[static_cast<size_t>(index)] != patternAt(total + static_cast<size_t>(index));
+      }
+      total += static_cast<size_t>(count);
+    }
+    close(ends[0]);
+  });
+
+  std::vector<unsigned char> buffer(PIPE_BUF);
+  size_t done = 0;
+  int stale = 0;
+  for (size_t piece = 0; done < kTotal;) {
+    pollfd ready{ends[1], POLLOUT, 0};
+    if (!checks.check((poll(&ready, 1, 10000) == 1) && (ready.revents & POLLOUT),
+                      "poll did not say a pipe being read is writable")) {
+      break;
+    }
+
+    auto count = std::min(kTotal - done, pieceSize(piece, buffer.size()));
+    for (size_t index = 0; index < count; ++index) {
+      buffer[index] = patternAt(done + index);
+    }
+    auto wrote = write(ends[1], buffer.data(), count);
+    if (wrote < 0) {
+      if (!checks.check(errno == EAGAIN, "a write after poll failed")) {
+        break;
+      }
+      ++stale;
+      continue;
+    }
+    if (!checks.check(wrote == static_cast<ssize_t>(count), "a write after poll was split")) {
+      break;
+    }
+    done += count;
+    ++piece;
+  }
+  close(ends[1]);
+
+  reader.join();
+  if (stale) {
+    desktop::base::logError("Pipes: %d writes after poll found no room.", stale);
+  }
+  checks.check(!stale, "a write after poll found no room");
+  checks.check(ended && (done == kTotal) && (total == kTotal) && !mismatches,
+               "what was written did not all arrive through poll and write");
+}
+
 constexpr size_t kBytes = 4 * 1024 * 1024;
 constexpr size_t kChunk = 64 * 1024;
 
@@ -302,6 +448,8 @@ int usePipesAcrossProcesses() {
   interleaves(checks);
   endsWithChild(checks);
   nonblocking(checks);
+  pollThenRead(checks);
+  pollThenWrite(checks);
   return checks.failures;
 }
 

@@ -562,8 +562,8 @@ next, with one copy on each side and no message. `spawn`, `posix_spawn` and the
 nothing relays them; other descriptors are still served to children as Streams.
 
 - Writers take a futex lock in the header to add bytes, and readers another to take
-  them, so a reader and a writer never wait for each other. Only the copy is done
-  holding one. A writer then signals the read end, and a reader the write end; a
+  them, so a reader and a writer never wait for each other's copy. Only the copy is
+  done holding one. A writer then signals the read end, and a reader the write end; a
   blocked read or write waits on its own end's event for that signal, having cleared
   it and looked at the ring once more, as sockets do.
 - The kernel reports the other side going: an end raises `kSignalPeerClosed` once
@@ -581,13 +581,25 @@ nothing relays them; other descriptors are still served to children as Streams.
 - Each end's readiness is on its own event (see [Readiness and poll](#readiness-and-poll)):
   the read end is readable while bytes are buffered, and the write end writable
   while `PIPE_BUF` bytes fit. `FIONREAD` counts the bytes buffered.
+- Setting a bit from the ring is two steps, a change or a look and then a system
+  call, so a writer's readable could land after a reader had taken those bytes and
+  cleared it, and a reader's writable after a writer had filled the room. The header
+  counts, for each bit, everyone between beginning such a set and finishing it, and a
+  holder clearing a bit it found false waits for them and clears again if one began
+  meanwhile (`PipeSetting` in [pipe.h](../user-include/base/pipe.h)). So once a read
+  or write returns, its end's bits match the ring: an end `poll()` reports readable
+  has bytes or the end of file for the next read, and one it reports writable takes a
+  `PIPE_BUF` write whole, unless another holder of the end got there first.
 - `fstat` reports a FIFO, `isatty` says no, and seeking, `pread` and `pwrite` are
   `ESPIPE`.
 
 Limitations:
 
 - A process ended while it holds one of the header's locks, in the middle of a copy,
-  leaves it held, and every other holder of that end then waits for it forever.
+  leaves it held, and every other holder of that end then waits for it forever. One
+  ended between changing the ring and finishing the set that follows leaves that bit's
+  count raised, so every later read that empties the ring waits until no writer is
+  left, and every write that fills it until no reader is.
 - The last `close` of a descriptor on an end closes that end only once no read or
   write is still in progress on it: a thread blocked reading keeps the read end open,
   so a writer fails with `EPIPE` only after that read returns, as on Linux. A
@@ -601,7 +613,9 @@ Limitations:
 
 The suite's `usePipesAcrossProcesses` ([pipes.cpp](../apps/testsuite/pipes.cpp)) checks
 records from two child processes arriving whole, end of file and `EPIPE` once a child
-has exited, `poll` and `FIONREAD` on what a child wrote, and nonblocking reads.
+has exited, `poll` and `FIONREAD` on what a child wrote, nonblocking reads, and that
+a nonblocking read after `poll` finds bytes while another thread writes in small
+pieces, and a nonblocking write after `poll` finds room while one reads them.
 
 Its pipe benchmark (`benchmarkPipes`, same file) pushes 4 MiB through a pipe between
 two threads, through `toybox cat` with a pipe on each side, and through
@@ -677,9 +691,9 @@ A descriptor that can be not ready reports its readiness on one end of an
 [event pair](../common-include/base/system/event.h), with the bits in
 [readiness.h](../user-include/base/readiness.h): readable, writable and hang-up.
 Whatever owns the state sets the bits, and the watched end's holder never changes
-them, except a socket's, whose state both sides own. `FileOperations.readinessSource`
-returns a new handle to a descriptor's watched end, or no handle for a descriptor that
-is always ready (regular files, memory descriptors and devices). The two sources that
+them, except a pipe's or a socket's, whose state both sides own.
+`FileOperations.readinessSource` returns a new handle to a descriptor's watched end, or
+no handle for a descriptor that is always ready (regular files, memory descriptors and devices). The two sources that
 are not event ends are an epoll descriptor's port (see [watch sets](#watch-sets)) and a
 local socket's channel, whose own signals say whether a read or a write would wait (see
 [local sockets](local-sockets.md#connections)). `readinessOf` and `readinessSignals` in
