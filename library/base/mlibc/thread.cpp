@@ -25,8 +25,8 @@
 
 // mlibc thread sysdeps. PrepareStack reserves a stack and writes trampoline arguments;
 // Clone enters thread_entry.S; enter_thread installs the TCB, waits for its identity and
-// runs the function. ThreadExit follows mlibc's cleanup. pthread synchronization and
-// thread-local destructor handling remain in upstream mlibc.
+// runs the function. ThreadExit follows mlibc's cleanup and hands the stack back for release.
+// pthread synchronization and thread-local destructor handling remain in upstream mlibc.
 namespace {
 
 using desktop::SystemCallError;
@@ -39,6 +39,93 @@ int errorOf(SystemCallError error) { return static_cast<int>(error); }
 // use.
 constexpr size_t kDefaultStackSize = 0x200000;
 constexpr size_t kPageSize = 0x1000;
+
+// A stack this library allocated, recorded at its own top, above the words the trampoline reads.
+// Supplied stacks have none: they are the program's to free.
+//
+// A thread cannot release the stack it runs on, so an ending thread queues its record on Ended and
+// whoever next drains the queue releases the stack once the kernel says the thread has stopped:
+// its thread object raises kSignalReady inside threadExit, after the thread's last instruction in
+// ring three, so nothing touches the stack afterwards. The queue is drained by pthread_create and
+// by every ending thread, so at most the threads that ended since the last drain and had not yet
+// stopped by then hold a stack. Joining needs nothing: pthread_join reads the result from the
+// control block, never the stack.
+struct alignas(16) OwnedStack {
+  OwnedStack *next;
+  // Kept from Clone to ask whether the thread has stopped; closed when the stack is released.
+  desktop::ThreadHandle thread;
+  // The whole allocation, guard included.
+  uintptr_t base;
+  size_t size;
+};
+static_assert(!(sizeof(OwnedStack) % 16), "the trampoline's words below must stay aligned");
+
+// Set in the trampoline's control block word when the stack has an OwnedStack. The block is
+// aligned, so its low bit is free.
+constexpr uintptr_t kOwnedStack = 1;
+
+// Pushed by ending threads, and again by drains for threads not yet stopped. Drains take it whole,
+// so no node is ever popped singly and a compare-and-swap cannot mistake a recycled one.
+OwnedStack *Ended;
+
+// This thread's record, or null for the first thread and for supplied stacks. Read by ThreadExit,
+// which mlibc reaches from wherever the thread ends.
+constinit thread_local OwnedStack *Own = nullptr;
+
+OwnedStack *ownedStackOf(Tcb *tcb) {
+  return reinterpret_cast<OwnedStack *>(reinterpret_cast<uintptr_t>(tcb->stackAddr) +
+                                        tcb->stackSize) -
+         1;
+}
+
+void queue(OwnedStack *stack) {
+  auto head = __atomic_load_n(&Ended, __ATOMIC_RELAXED);
+  do {
+    stack->next = head;
+  } while (
+      !__atomic_compare_exchange_n(&Ended, &head, stack, true, __ATOMIC_RELEASE, __ATOMIC_RELAXED));
+}
+
+// Releases a stack's addresses and pages. Its fields are read first, since the record goes with it.
+void release(desktop::VmarHandle stacks, OwnedStack *stack) {
+  auto thread = stack->thread;
+  auto base = stack->base;
+  auto size = stack->size;
+  if (thread.isValid()) {
+    desktop::base::handleClose(thread);
+  }
+  desktop::base::vmarFree(stacks, base, size);
+}
+
+// Releases every queued stack whose thread has stopped and queues the rest again. Uses no heap and
+// no thread-local state, since ThreadExit calls it after both are torn down for the caller.
+void releaseEnded() {
+  auto stack = __atomic_exchange_n(&Ended, nullptr, __ATOMIC_ACQUIRE);
+  if (!stack) {
+    return;
+  }
+
+  desktop::VmarHandle stacks;
+  if (failed(desktop::base::stackVmar(&stacks))) {
+    // Not reached: a queued stack came from this reservation.
+    for (OwnedStack *next; stack; stack = next) {
+      next = stack->next;
+      queue(stack);
+    }
+    return;
+  }
+
+  for (OwnedStack *next; stack; stack = next) {
+    next = stack->next;
+    uint32_t signals = 0;
+    if (!failed(desktop::base::objectSignals(stack->thread, &signals)) &&
+        (signals & desktop::kSignalReady)) {
+      release(stacks, stack);
+    } else {
+      queue(stack);
+    }
+  }
+}
 } // namespace
 
 // thread_entry.S. Declared as taking nothing because no signature describes it: the kernel enters
@@ -53,9 +140,15 @@ extern "C" void __mlibc_start_thread();
 // yet), so a thread-local read would be a null dereference. That includes errno, and would include
 // the stack protector canary if user mode used one; it does not, so this can be an ordinary
 // function.
-extern "C" void __mlibc_enter_thread(void *entry, void *user_arg, Tcb *tcb) {
+//
+// `block` is the control block, with kOwnedStack set if the stack has a record.
+extern "C" void __mlibc_enter_thread(void *entry, void *user_arg, uintptr_t block) {
+  auto tcb = reinterpret_cast<Tcb *>(block & ~kOwnedStack);
   if (mlibc::sysdep<TcbSet>(tcb)) {
     __ensure(!"sys_tcb_set() failed");
+  }
+  if (block & kOwnedStack) {
+    Own = ownedStackOf(tcb);
   }
 
   // The parent writes the thread ID after the creating call returns, which may be after this thread
@@ -87,6 +180,11 @@ int Sysdeps<PrepareStack>::operator()(void **stack, void *entry, void *user_arg,
     *stack_size = kDefaultStackSize;
   }
 
+  // Before allocating, so the addresses of threads that have ended can be used again.
+  releaseEnded();
+
+  auto block = reinterpret_cast<uintptr_t>(tcb);
+  OwnedStack *owned = nullptr;
   if (*stack) {
     // A stack the caller provided with pthread_attr_setstack. The caller owns the memory, so
     // nothing here allocates, protects or frees it. POSIX makes the guard the caller's
@@ -94,13 +192,15 @@ int Sysdeps<PrepareStack>::operator()(void **stack, void *entry, void *user_arg,
     *guard_size = 0;
     *stack_base = *stack;
   } else {
-    // The guard is rounded up to whole pages even if less was requested. It is below the usable
-    // stack on both architectures, whose stacks grow down. Overflow is reported as an allocation
-    // failure to pthread_create, before the address space or the caller's result change.
-    if (*guard_size > SIZE_MAX - (kPageSize - 1)) {
+    // The guard and the stack are rounded up to whole pages even if less was requested, so the
+    // allocation is exactly what is released. The guard is below the usable stack on both
+    // architectures, whose stacks grow down. Overflow is reported as an allocation failure to
+    // pthread_create, before the address space or the caller's result change.
+    if (*guard_size > SIZE_MAX - (kPageSize - 1) || *stack_size > SIZE_MAX - (kPageSize - 1)) {
       return EAGAIN;
     }
     *guard_size = (*guard_size + kPageSize - 1) & ~(kPageSize - 1);
+    *stack_size = (*stack_size + kPageSize - 1) & ~(kPageSize - 1);
     if (*stack_size > SIZE_MAX - *guard_size) {
       return EAGAIN;
     }
@@ -129,6 +229,15 @@ int Sysdeps<PrepareStack>::operator()(void **stack, void *entry, void *user_arg,
     // stack size: the two together must end at the top, where a garbage collector scanning the
     // stack stops.
     *stack_base = reinterpret_cast<void *>(allocated + *guard_size);
+
+    // At the top of the usable stack, so pthread_getattr_np's range includes it; a collector
+    // scanning it finds only addresses this library owns.
+    owned = reinterpret_cast<OwnedStack *>(allocated + allocationSize) - 1;
+    owned->next = nullptr;
+    owned->thread = {};
+    owned->base = allocated;
+    owned->size = allocationSize;
+    block |= kOwnedStack;
   }
 
   // The words the trampoline reads, pushed in reverse order. Three rather than two because threads
@@ -139,13 +248,17 @@ int Sysdeps<PrepareStack>::operator()(void **stack, void *entry, void *user_arg,
   // which restores 16-byte alignment (the top is aligned and three pushes leave it eight off).
   // AArch64 cannot: SCTLR_EL1.SA faults on a misaligned stack pointer when used, so a fourth word
   // is reserved here to keep alignment through the call.
-  auto sp = reinterpret_cast<uintptr_t *>(reinterpret_cast<uintptr_t>(*stack_base) + *stack_size);
+  //
+  // Below the record, if there is one: it is 16-byte aligned, as the top is.
+  auto sp =
+      owned ? reinterpret_cast<uintptr_t *>(owned)
+            : reinterpret_cast<uintptr_t *>(reinterpret_cast<uintptr_t>(*stack_base) + *stack_size);
 
 #if defined(__aarch64__)
   --sp;
 #endif
 
-  *--sp = reinterpret_cast<uintptr_t>(tcb);
+  *--sp = block;
   *--sp = reinterpret_cast<uintptr_t>(user_arg);
   *--sp = reinterpret_cast<uintptr_t>(entry);
   *stack = reinterpret_cast<void *>(sp);
@@ -153,9 +266,14 @@ int Sysdeps<PrepareStack>::operator()(void **stack, void *entry, void *user_arg,
 }
 
 int Sysdeps<Clone>::operator()(void *tcb, pid_t *pid_out, void *stack) {
-  // The control block is not read here; the new thread takes what it needs from its stack. It is a
-  // parameter for ports whose kernel installs the block during clone.
-  (void)tcb;
+  // The control block is only read for the stack's record; the new thread takes what it needs from
+  // its stack. It is a parameter for ports whose kernel installs the block during clone. mlibc has
+  // already recorded the stack in it.
+  //
+  // The third word PrepareStack wrote is the block, tagged if the stack has a record.
+  auto owned = (static_cast<uintptr_t *>(stack)[2] & kOwnedStack)
+                   ? ownedStackOf(static_cast<Tcb *>(tcb))
+                   : nullptr;
 
   // Created suspended, which is why the interface separates creation from starting: the ID below
   // must be readable before the thread runs, and a started thread could reach its control block
@@ -174,12 +292,26 @@ int Sysdeps<Clone>::operator()(void *tcb, pid_t *pid_out, void *stack) {
   }
   auto identifier = described.id;
 
+  // A stack this library allocated keeps the handle, so whoever releases it can ask whether the
+  // thread has stopped. Stored before the thread starts, which orders it before the thread queues
+  // the record.
+  if (!failed(result) && owned) {
+    owned->thread = thread;
+  }
+
   if (!failed(result)) {
     result = desktop::base::threadStart(thread);
   }
 
-  // Either way, drop this handle: a running thread holds its own reference.
-  if (thread.isValid()) {
+  if (failed(result) && owned) {
+    // The thread never ran, so its stack can go now.
+    desktop::VmarHandle stacks;
+    if (!failed(desktop::base::stackVmar(&stacks))) {
+      owned->thread = thread;
+      release(stacks, owned);
+    }
+  } else if (!owned && thread.isValid()) {
+    // Otherwise nothing needs this handle: a running thread holds its own reference.
     desktop::base::handleClose(thread);
   }
 
@@ -279,7 +411,15 @@ void Sysdeps<ThreadExit>::operator()() {
   //
   // The code is zero because the kernel has nowhere to keep a thread's result: pthread_join reads
   // it from the control block.
+  //
+  // The stack is queued for whichever thread drains the queue next, after this one's own drain,
+  // which would find it still running.
   allocatorThreadDone();
+  auto owned = Own;
+  releaseEnded();
+  if (owned) {
+    queue(owned);
+  }
   __desktop_releaseTls();
   desktop::base::threadExit();
 }

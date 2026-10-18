@@ -19,9 +19,11 @@
 #include <unistd.h>
 
 // C library calls that language runtimes and browsers depend on and nothing else in the suite
-// reaches: what each thread's stack bounds are, resource limits, fdatasync, and thread names.
+// reaches: what each thread's stack bounds are, that ended threads' stacks are released, resource
+// limits, fdatasync, and thread names.
 namespace desktop {
 int useStackBounds();
+int useStackRelease();
 int useResourceLimits();
 int useThreadNames();
 
@@ -243,6 +245,101 @@ int useResourceLimits() {
   errno = 0;
   checks.check(fdatasync(-1) < 0 && errno == EBADF, "fdatasync of a bad descriptor was not EBADF");
 
+  return checks.failures;
+}
+
+namespace {
+
+// Large enough that a stack kept after its thread ends would dwarf the control block mlibc keeps.
+constexpr size_t kTouchedStack = 256 * kPageSize;
+
+struct Finished {
+  std::mutex lock;
+  std::condition_variable changed;
+  int count = 0;
+};
+
+// Writes to every page of its stack but the few its own frames and the C library's need, so each
+// stack not released holds that many pages.
+void *touchStack(void *argument) {
+  volatile char pages[kTouchedStack - 8 * kPageSize];
+  for (size_t at = 0; at < sizeof(pages); at += kPageSize) {
+    pages[at] = 1;
+  }
+  if (auto *finished = static_cast<Finished *>(argument)) {
+    std::lock_guard held(finished->lock);
+    ++finished->count;
+    finished->changed.notify_all();
+  }
+  return nullptr;
+}
+
+uint64_t privatePages() {
+  ProcessMemoryInfo info{};
+  base::processMemoryInfo(kCurrentProcess, &info);
+  return info.privatePages;
+}
+} // namespace
+
+int useStackRelease() {
+  Checks checks{"Stack release"};
+  constexpr int kThreads = 32;
+
+  pthread_attr_t joinable;
+  pthread_attr_init(&joinable);
+  pthread_attr_setstacksize(&joinable, kTouchedStack);
+  pthread_attr_t detached;
+  pthread_attr_init(&detached);
+  pthread_attr_setstacksize(&detached, kTouchedStack);
+  pthread_attr_setdetachstate(&detached, PTHREAD_CREATE_DETACHED);
+
+  auto joinOne = [&] {
+    pthread_t thread;
+    if (!checks.check(!pthread_create(&thread, &joinable, touchStack, nullptr),
+                      "pthread_create failed")) {
+      return false;
+    }
+    pthread_join(thread, nullptr);
+    return true;
+  };
+
+  // One first, so whatever the process sets up for its first created threads is counted before.
+  auto okay = joinOne();
+  auto before = privatePages();
+
+  for (int i = 0; okay && i < kThreads; ++i) {
+    okay = joinOne();
+  }
+
+  Finished finished;
+  int started = 0;
+  while (okay && started < kThreads) {
+    pthread_t thread;
+    okay = checks.check(!pthread_create(&thread, &detached, touchStack, &finished),
+                        "pthread_create of a detached thread failed");
+    started += okay;
+  }
+  {
+    std::unique_lock held(finished.lock);
+    finished.changed.wait(held, [&] { return finished.count == started; });
+  }
+
+  // The last threads to end may still be queued: each creation releases those that have stopped.
+  for (int i = 0; okay && i < 4; ++i) {
+    okay = joinOne();
+  }
+
+  // Each stack kept would hold about 248 pages. Allow a few, for threads that had not yet stopped
+  // when the queue was last drained, and for each thread's control block, which is never freed.
+  auto grown = privatePages() - before;
+  if (okay && !checks.check(grown < 4 * (kTouchedStack / kPageSize),
+                            "ended threads' stacks were not released")) {
+    base::logError("Stack release: %llu pages kept after %d threads.",
+                   static_cast<unsigned long long>(grown), 2 * kThreads + 4);
+  }
+
+  pthread_attr_destroy(&joinable);
+  pthread_attr_destroy(&detached);
   return checks.failures;
 }
 

@@ -75,14 +75,21 @@ rewritten where this system has no POSIX equivalent underneath
   [time.cpp](base/mlibc/time.cpp), with time zones read from the installed
   database by [zone.cpp](base/mlibc/zone.cpp) (see [time zones](../services/time.md)).
 - **Threads.** `pthread_getattr_np` reports a thread's stack: for a created
-  thread, the usable stack above its guard page, with the guard size apart; for
+  thread, the usable stack above its guard page, both rounded up to whole pages,
+  with the guard size apart; for
   the first thread, the stack the Loader built
   ([the initial stack](loader.md#the-initial-stack)). `pthread_setname_np` names a
   thread in the kernel (`threadSetName` in
   [thread.h](../common-include/base/system/thread.h)), so `ps`, the Stats service
   and the Loader's crash reports show the name. A name is up to 63 bytes; a
   longer one fails with `ERANGE` and leaves the old one, and control characters
-  are kept as `?`. See [thread.cpp](base/mlibc/thread.cpp).
+  are kept as `?`. A created thread's stack, guard included, is released once the
+  thread has ended and the kernel reports it stopped: `pthread_create` and each
+  ending thread release every such stack, whether the thread was joined,
+  detached or neither, so only threads that ended since then hold one. A stack
+  supplied with `pthread_attr_setstack` stays the program's to free. The control
+  block is never freed: mlibc does not release it after `pthread_join`. See
+  [thread.cpp](base/mlibc/thread.cpp).
 - **Resource limits.** `getrlimit` answers every resource, and only
   `RLIMIT_NOFILE` is enforced: the descriptor table hands out numbers below its
   soft limit, which starts at the table's ceiling of 4096 and is also

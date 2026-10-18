@@ -173,6 +173,7 @@ int testPoll();
 int testEpoll();
 int testLocalSockets();
 int useStackBounds();
+int useStackRelease();
 int useResourceLimits();
 int useThreadNames();
 int localSocketChild();
@@ -24742,6 +24743,10 @@ int main(int argc, char *argv[], char *[]) {
   }
 
   if (auto result = runTest("useStackBounds", desktop::useStackBounds)) {
+    return result;
+  }
+
+  if (auto result = runTest("useStackRelease", desktop::useStackRelease)) {
     return result;
   }
 

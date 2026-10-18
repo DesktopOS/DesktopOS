@@ -29,8 +29,8 @@ struct Reservation {
 Reservation Heap = {0, 0x10000000000, "heap"};
 
 // Every thread stack but the first, which the Loader places. Apart from the heap so a fault in one
-// says so: a fault in its guard pages is a stack overflow. 64 GB is 32,768 default stacks, and
-// stacks are never released (mlibc does not free them), so a process making more fails to.
+// says so: a fault in its guard pages is a stack overflow. 64 GB is 32,768 default stacks at once;
+// a thread's stack is released after it ends (see OwnedStack in mlibc/thread.cpp).
 Reservation Stacks = {0, 0x1000000000, "thread-stacks"};
 
 bool failed(SystemCallError error) { return error != SystemCallError::kSuccess; }
