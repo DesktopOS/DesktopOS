@@ -98,19 +98,55 @@ private:
   std::map<std::string, std::unique_ptr<vfs::PathWatch>> opened_;
 };
 
-// A file dialog shown by a window host (see FileDialog): it lists folders as the host's work,
-// shows hidden files as system.files says and follows changes to it, follows the folder shown
-// while it is open, and answers a browser's keys. The owner declares popup() on an element while
-// shown(), cancels it when stopping, so it stops following before the executor drains, and
-// destroys it after the host drains.
-class Export SystemFileDialog : public FileDialog {
+// An open or save dialog the system shows over the owner's window: the Open service draws a
+// FileDialog in a dialog of that window, in its own process, and the owner hears the path chosen
+// once this program can reach it, with a token that gives it the same file in a later run
+// (Open.redeem). The program sees nothing of the folders browsed. Waiting is the host's work, so
+// the host is not idle while a dialog is shown; the owner cancels it when stopping, before draining
+// the host. See library/ui/files.md#dialogs and services/open.md#the-powerbox.
+class Export SystemFileDialog {
 public:
-  SystemFileDialog(base::Executor &executor, WindowHost &host, std::string home = "/Home");
+  struct Chosen {
+    std::string path;
+    std::string token;
+  };
+
+  struct Request {
+    FileDialog::Mode mode = FileDialog::Mode::Open;
+    std::string title; // Its caption; "Open" or "Save As" when empty.
+
+    // Where it starts, as FileDialog::Request's does, and the name a Save starts with.
+    std::string path;
+    std::string name;
+    std::vector<Filter> filters;
+
+    // Hears the file chosen, which the program can now reach: to read for Open, and for Save to
+    // write or make, where the person agreed to replace one that exists.
+    std::function<void(Chosen)> chosen;
+
+    // Hears the dialog closed without a choice, or failing to show. Optional.
+    std::function<void()> canceled;
+  };
+
+  SystemFileDialog(base::Executor &executor, WindowHost &host);
+  ~SystemFileDialog();
+  SystemFileDialog(const SystemFileDialog &) = delete;
+  SystemFileDialog &operator=(const SystemFileDialog &) = delete;
+
+  // Shows a dialog for a request, closing any shown.
+  void show(Request request);
+  bool shown() const { return shown_; }
+
+  // Closes it without a choice, as Cancel does.
+  void cancel();
 
 private:
-  Lifetime lifetime_;
-  FileSettings settings_;
-  Shortcuts shortcuts_;
-  FolderWatch folders_;
+  struct Asking;
+  base::Async<bool> ask(std::shared_ptr<Asking> asking);
+
+  base::Executor &executor_;
+  WindowHost &host_;
+  std::shared_ptr<Asking> asking_;
+  bool shown_ = false;
 };
 } // namespace desktop::ui::files

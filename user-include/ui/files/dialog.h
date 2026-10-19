@@ -7,9 +7,10 @@
 #include <vector>
 
 // The system's open and save dialogs: a Browser with a file name, a choice of file types, and the
-// button that chooses. An application shows one as a dialog of its own window by attaching popup()
-// to an element while shown() is true, as the Settings window does for a wallpaper. The dialog runs
-// in the application's process and returns a path. See library/ui/files.md#dialogs.
+// button that chooses. The Open service shows one in a dialog of an application's window, so the
+// application sees only what is chosen; an application asks for one with SystemFileDialog
+// (listing.h). It can also be shown as a declared dialog, attaching popup() to an element while
+// shown() is true. See library/ui/files.md#dialogs.
 namespace desktop::ui::files {
 
 class Export FileDialog {
@@ -56,6 +57,10 @@ public:
   Popup popup();
   static constexpr const char *kPopup = "file-dialog";
 
+  // What popup() holds, for a window that shows the dialog as the whole of itself, and its caption.
+  Element view();
+  std::string title() const;
+
   // Its size in logical units.
   static constexpr float kWidth = 600, kHeight = 420;
 
@@ -86,7 +91,6 @@ public:
   std::function<void(const std::string &folder)> folderShown;
 
 private:
-  Element content();
   void finish(std::string path);
   void filterChanged();
 

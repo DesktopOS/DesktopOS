@@ -642,7 +642,9 @@ repainting even if no further commits arrive.
 
 `Window.dialog` opens a dialog of the window it is called on: a framed floating window
 centered over its parent, or over the screen for the panel's, at 320 by 200 units until
-its client sizes it with `Window.setSize`. It takes focus as it opens. While it is
+its client sizes it with `Window.setSize`. Its channel can be passed to another process to draw, as
+a program passes one to the Open service for a [file dialog](open.md#the-powerbox); the dialog is
+still charged to the program that made it. It takes focus as it opens. While it is
 open, it is modal to its parent: a press of any button anywhere on the parent, frame
 included, focuses the dialog instead and reaches neither the parent's client nor its
 frame, and focusing the parent by keyboard focuses the dialog. A dialog of a dialog

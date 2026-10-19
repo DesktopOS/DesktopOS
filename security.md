@@ -1,8 +1,8 @@
 # Security model (proposal)
 
 This is a proposal. None of it is built except [Spawning](#spawning), [Opening](#opening),
-[file views](#file-views), [terminal profiles](#terminal-profiles) where marked, and where it says
-**Today**.
+[file views](#file-views), [the powerbox](#the-powerbox), [terminal profiles](#terminal-profiles)
+where marked, and where it says **Today**.
 The pieces it builds on are described in [README.md](README.md#security) and their present limits
 in [loader.md](library/loader.md#limitations).
 
@@ -68,8 +68,8 @@ built; [Bounded launches](library/loader.md#bounded-launches) is the authoritati
 - **An application's own data is the user's data.** A mail client's data directory holds the
   user's mail. A spawned application sees its data directory only where it falls within its
   launcher's authority, as it sees anything else, so a sandboxed shell cannot run `Mail --export`
-  to read mail out. **Built** for data directories; approved grants and saved powerbox grants
-  follow with them.
+  to read mail out. **Built** for data directories and saved powerbox grants, which a spawned
+  program redeems only as itself; approved grants follow with the review sheet.
 
 ### Opening
 
@@ -174,13 +174,15 @@ system manifests and show no sheet.
 
 ### The powerbox
 
-Open and save dialogs, drag and drop, "open with" and URL opening run in trusted processes and hand
-the application a `File` or `Directory` capability, never a path to resolve. Picking the file is the
-consent. **Today** `FileDialog` is part of the UI library ([files.md](library/ui/files.md)) and runs
-in the application's own process, which can see whatever the application can.
+Open and save dialogs, drag and drop, "open with" and URL opening run in trusted processes and add
+what is chosen to what the application sees. Picking the file is the consent. A grant made through
+the powerbox lasts until it is revoked: the application gets a token, which is redeemed for that
+identity only, so "recent files" keep working across restarts.
 
-A grant made through the powerbox lasts until it is revoked: the application gets a token, which Vfs
-redeems for that identity only, so "recent files" keep working across restarts.
+**Built** for open and save dialogs: the [Open service](services/open.md#the-powerbox) draws them in
+a dialog of the application's window and widens its file view, rather than handing it a `File`
+capability, since the C library's descriptors are paths; and it keeps grants under tokens. Drag and
+drop and "open with" are not built.
 
 ### Revocation
 
@@ -284,19 +286,19 @@ such as window buffers and pipe rings, is copied before metadata in it is checke
 
 ## Phases
 
-[Spawning](#spawning), [file views](#file-views) with a private `/tmp`, and
-[terminal profiles](#terminal-profiles) with `sandbox` are built. Each remaining phase can be tested
-and committed by itself:
+[Spawning](#spawning), [opening](#opening) through a broker with typed intents,
+[file views](#file-views) with a private `/tmp`, the [powerbox](#the-powerbox) with saved grant
+tokens, and [terminal profiles](#terminal-profiles) with `sandbox` are built. Each remaining phase
+can be tested and committed by itself:
 
-1. Identity from the connection in the logger, settings and compositor.
+1. Identity from the connection in the logger, settings and compositor. Until then an opened
+   bundle cannot save its own settings, which are under the protected `/User/Settings`.
 2. `network:local` in the network service; internet as a grant.
-3. The powerbox, typed open intents and saved grant tokens, replacing the Shell's
-   `loader:delegate` with opening through a broker.
-4. Identity by signing key or path, protected bundle directories, and executable mapping only from
+3. Identity by signing key or path, protected bundle directories, and executable mapping only from
    files that cannot be written while mapped.
-5. The policy service, the trusted path, the review sheet and the Privacy page; GPU as a grant,
+4. The policy service, the trusted path, the review sheet and the Privacy page; GPU as a grant,
    after reviewing per-client GPU isolation.
-6. Quarantine labels and provenance; then enforcement, with the Loader starting `#!` scripts.
+5. Quarantine labels and provenance; then enforcement, with the Loader starting `#!` scripts.
 
 ## Open questions
 

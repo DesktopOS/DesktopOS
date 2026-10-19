@@ -36,6 +36,8 @@ ui_library = static_library(
     capnp_generated['pointer'][0],
     capnp_generated['filesystem'][0],
     capnp_rpc_generated['filesystem'],
+    capnp_generated['open'][0],
+    capnp_rpc_generated['open'],
   ],
   cpp_args: user_flags + user_visibility_flags + user_type_visibility_flags + user_include + user_cxx_flags + capnp_include + capnp_defines + skia_public_flags + icon_include_flags + first_party_warning_flags,
   pic: true,
@@ -46,6 +48,7 @@ ui_shared_library = custom_target(
   input: [
     ui_library,
     window_shared_library[0],
+    open_shared_library[0],
     settings_shared_library[0],
     drawing_shared_library[0],
     skia_shared_library[0],
@@ -81,6 +84,7 @@ ui_shared_library = custom_target(
     '@INPUT5@',
     '@INPUT6@',
     '@INPUT7@',
+    '@INPUT8@',
     '-z',
     'max-page-size=0x1000',
     '--eh-frame-hdr',
@@ -88,7 +92,7 @@ ui_shared_library = custom_target(
 )
 user_libraries += {'ui': ui_shared_library[0]}
 user_library_schemas += {'ui': []}
-user_library_requires += {'ui': ['window', 'settings', 'drawing', 'skia']}
+user_library_requires += {'ui': ['window', 'open', 'settings', 'drawing', 'skia']}
 
 # A launcher's model, which decides what it shows and how it answers keys, apart from drawing. It
 # runs on the build machine, like the compositor's shortcuts.

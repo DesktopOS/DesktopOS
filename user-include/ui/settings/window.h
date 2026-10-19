@@ -65,9 +65,9 @@ public:
       dialog_.show({.title = "Choose " + field.title,
                     .path = field.content.get(),
                     .filters = std::move(types),
-                    .chosen = [this, key = field.key](std::string path) {
+                    .chosen = [this, key = field.key](ui::files::SystemFileDialog::Chosen made) {
                       if (auto *chosen = form.field(key)) {
-                        chosen->content.set(std::move(path));
+                        chosen->content.set(std::move(made.path));
                         form.status = "Preview updated; not yet applied.";
                       }
                     }});
@@ -113,14 +113,8 @@ public:
   void close() { host.close(); }
 
 private:
-  // The form, and the file dialog over it while one is open.
-  ui::Element view() {
-    auto root = form.view();
-    if (dialog_.shown()) {
-      root.popups.push_back(dialog_.popup());
-    }
-    return root;
-  }
+  // The form. A file dialog over it is the Open service's, in a dialog of this window.
+  ui::Element view() { return form.view(); }
 
   ui::WindowHost::Options hostOptions() {
     ui::WindowHost::Options options;

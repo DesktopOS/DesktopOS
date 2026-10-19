@@ -6,7 +6,10 @@
  *   Opening programs as themselves
  *   Desktop Open Service
  **********************************************************/
+#include "chooser.h"
+#include "grants.h"
 #include <algorithm>
+
 #include <applications/catalog.h>
 #include <base/channel.h>
 #include <base/error.h>
@@ -16,13 +19,16 @@
 #include <base/registry.h>
 #include <base/rpc/client.h>
 #include <base/rpc/server.h>
+#include <ctime>
 #include <filesystem/view.h>
 #include <loader.rpc.h>
 #include <memory>
 #include <open.rpc.h>
 #include <open/intent.h>
 #include <service_registry.rpc.h>
+#include <settings/state.h>
 #include <string>
+#include <unistd.h>
 #include <vector>
 
 // The broker of security.md: opens programs as themselves, with what their declarations give them
@@ -34,6 +40,28 @@ namespace {
 // The scope of `open` that lets a caller run command lines, which only the desktop's launcher
 // holds.
 constexpr const char *kCommandScope = "command";
+
+// Where the files given to programs are kept, which no file view lets be written (kProtected in
+// services/vfs/vfs.cpp).
+constexpr const char *kProgram = "Open";
+constexpr const char *kGrantsFile = "Grants.json";
+
+int64_t now() { return static_cast<int64_t>(std::time(nullptr)); }
+
+// A token no one can guess: 128 random bits in hexadecimal.
+std::string newToken() {
+  uint8_t bytes[16] = {};
+  if (getentropy(bytes, sizeof(bytes)) != 0) {
+    return {};
+  }
+  std::string token;
+  for (auto byte : bytes) {
+    constexpr const char *kDigits = "0123456789abcdef";
+    token += kDigits[byte >> 4];
+    token += kDigits[byte & 15];
+  }
+  return token;
+}
 
 // What a launch through the Loader asks for, beyond the program and its arguments.
 struct Opening {
@@ -54,6 +82,56 @@ public:
   explicit Broker(base::Executor &executor) : executor_(executor) {}
 
   base::Executor &executor() { return executor_; }
+  Look &look() { return look_; }
+
+  // Adds a file to what the running program `session` sees, through the Loader.
+  base::Async<SystemCallError> widen(uint64_t session, std::string path, bool write) {
+    auto opened = co_await base::openService(executor_, "loader");
+    if (!opened.ok()) {
+      co_return opened.status();
+    }
+    base::rpc::Client transport(executor_, opened.handles.service.take(),
+                                rpc::Loader::kInterfaceId);
+    rpc::Loader::Client loader(transport);
+    transport.start();
+    auto request = loader.widenRequest();
+    request.setSession(session);
+    auto grants = request.initGrants(1);
+    grants[0].setPath(path.c_str());
+    grants[0].setWrite(write);
+    auto widened = co_await request.send();
+    transport.stop();
+    co_return widened.status();
+  }
+
+  // The files given to programs, read from where they are kept the first time they are needed.
+  Grants &grants() {
+    if (!grantsRead_) {
+      grantsRead_ = true;
+      settings::Value value;
+      settings::Diagnostic error;
+      auto missing = false;
+      if (settings::state::read(settings::state::file(kProgram, kGrantsFile), value, missing,
+                                error) &&
+          !grants_.load(value)) {
+        base::logWarning("The files given to programs could not be read, so none are kept.");
+      } else if (!missing && !error.message.empty()) {
+        base::logWarning("The files given to programs could not be read: %s.",
+                         error.format().c_str());
+      }
+    }
+    return grants_;
+  }
+
+  // Keeps what grants() holds, which a later run of each program redeems.
+  void keep() {
+    settings::Diagnostic error;
+    if (!settings::state::write(settings::state::file(kProgram, kGrantsFile), grants_.save(),
+                                error)) {
+      base::logWarning("The files given to programs could not be kept: %s.",
+                       error.format().c_str());
+    }
+  }
 
   // The installed application `path` names, with the entry `entry` names, or null. The catalog is
   // read again each time, so a bundle installed since is found; the system's manifests are read
@@ -127,6 +205,9 @@ public:
 private:
   base::Executor &executor_;
   applications::Catalog catalog_;
+  Look look_;
+  Grants grants_;
+  bool grantsRead_ = false;
 };
 
 // Whether an intent is within the bounds one may carry, with paths a view could hold.
@@ -216,19 +297,105 @@ public:
     co_return;
   }
 
+  // The powerbox: a file dialog in a dialog of the caller's window, and the file chosen given to
+  // the caller as it is answered. See services/open.md#the-powerbox.
   base::rpc::Handled choose(ChooseContext context) override {
-    context.fail(SystemCallError::kNoCall);
+    auto window = context.paramHandles.dialog.take();
+    if (!window.valid() || application_.empty()) {
+      context.fail(window.valid() ? SystemCallError::kAccessDenied : SystemCallError::kInvalid);
+      co_return;
+    }
+
+    ui::files::FileDialog::Request request;
+    auto save = context.params().getMode() == ::DialogMode::SAVE;
+    request.mode = save ? ui::files::FileDialog::Mode::Save : ui::files::FileDialog::Mode::Open;
+    request.title = context.params().getTitle().cStr();
+    request.path = context.params().getPath().cStr();
+    request.name = context.params().getName().cStr();
+    for (auto filter : context.params().getFilters()) {
+      auto &kept = request.filters.emplace_back();
+      kept.name = filter.getName().cStr();
+      for (auto extension : filter.getExtensions()) {
+        kept.extensions.emplace_back(extension.cStr());
+      }
+    }
+
+    // Stopped if the caller goes while it is shown.
+    auto chooser =
+        std::make_unique<Chooser>(broker_.executor(), broker_.look(), std::move(request));
+    choosers_.push_back(chooser.get());
+    if (ended_) {
+      chooser->stop();
+    }
+    auto chosen = co_await chooser->run(std::move(window));
+    std::erase(choosers_, chooser.get());
+    chooser.reset();
+    if (!chosen) {
+      context.fail(SystemCallError::kCanceled);
+      co_return;
+    }
+
+    if (auto status = co_await broker_.widen(session_, *chosen, save);
+        status != SystemCallError::kSuccess) {
+      base::logWarning("%s could not be given %s: %ld.", application_.c_str(), chosen->c_str(),
+                       static_cast<long>(status));
+      context.fail(status);
+      co_return;
+    }
+
+    // Kept for a later run, under the token the program holds.
+    auto token = newToken();
+    if (token.empty()) {
+      context.fail(SystemCallError::kUnexpected);
+      co_return;
+    }
+    const auto &grant = broker_.grants().add(application_, *chosen, save, token, now());
+    context.results().setPath(grant.path.c_str());
+    context.results().setToken(grant.token.c_str());
+    broker_.keep();
+    context.reply();
     co_return;
   }
 
   base::rpc::Handled redeem(RedeemContext context) override {
-    context.fail(SystemCallError::kNoCall);
+    std::string token = context.params().getToken().cStr();
+    const auto *grant = broker_.grants().use(application_, token, now());
+    if (application_.empty() || !grant) {
+      context.fail(SystemCallError::kNotFound);
+      co_return;
+    }
+    auto path = grant->path;
+    auto write = grant->write;
+    broker_.keep();
+
+    if (auto status = co_await broker_.widen(session_, path, write);
+        status != SystemCallError::kSuccess) {
+      context.fail(status);
+      co_return;
+    }
+    context.results().setPath(path.c_str());
+    context.results().setWrite(write);
+    context.reply();
     co_return;
   }
 
   base::rpc::Handled forget(ForgetContext context) override {
-    context.fail(SystemCallError::kNoCall);
+    if (application_.empty() ||
+        !broker_.grants().forget(application_, context.params().getToken().cStr())) {
+      context.fail(SystemCallError::kNotFound);
+      co_return;
+    }
+    broker_.keep();
+    context.reply();
     co_return;
+  }
+
+  // The caller's connection has ended: any dialog it is waiting on is closed.
+  void ended() {
+    ended_ = true;
+    for (auto *chooser : choosers_) {
+      chooser->stop();
+    }
   }
 
 private:
@@ -248,6 +415,8 @@ private:
   const uint64_t session_;
   const std::string application_;
   const bool mayCommand_;
+  std::vector<Chooser *> choosers_;
+  bool ended_ = false;
 };
 
 class ProviderImplementation : public rpc::Provider::Service {
@@ -271,6 +440,8 @@ public:
                                      context.params().getApplication().cStr(), mayCommand);
     caller.server = std::make_unique<rpc::Open::Server>(
         executor_, context.paramHandles.client.take(), *caller.connection);
+    caller.server->onEnded([](void *connection) { static_cast<Connection *>(connection)->ended(); },
+                           caller.connection.get());
     caller.server->start();
     callers_.push_back(std::move(caller));
 

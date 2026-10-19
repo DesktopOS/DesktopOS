@@ -133,7 +133,8 @@ declaration, and writable memory becomes executable only for a program granted t
 [security.md](security.md) proposes a model of sandboxing, application identity and consent built
 on them. Of it, bounded launches, opening and sandboxes are built: a program never starts another
 with more than it has itself, one without a manifest has its launcher's authority, the desktop opens
-applications as themselves, seeing only their own data and what their manifests declare, and a
+applications as themselves, seeing only their own data, what their manifests declare and the files
+a person picks for them in a file dialog, and a
 terminal or the `sandbox` command can run programs under a profile that limits their services and
 the files they see. Outside a sandbox or an opened application, nothing today is a boundary a
 hostile program could not get around:

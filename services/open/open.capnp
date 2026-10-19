@@ -41,8 +41,8 @@ interface Open {
   # `title` is its caption, "Open" or "Save As" when empty. It starts in the folder `path` names,
   # or the folder of the file it names with that file selected; `name` is the name a Save starts
   # with, and `filters` the kinds of file it offers, the first chosen at the start.
-  choose @2 (dialog :UInt32 $Rpc.handle(channel), mode :Mode, title :Text, path :Text, name :Text,
-             filters :List(Filter))
+  choose @2 (dialog :UInt32 $Rpc.handle(channel), mode :DialogMode, title :Text, path :Text,
+             name :Text, filters :List(DialogFilter))
       -> (path :Text, token :Text);
 
   # Gives this program a file chosen for it in an earlier run again, as choose gave it. kNotFound
@@ -77,13 +77,13 @@ struct IntentFile {
   write @1 :Bool;
 }
 
-enum Mode {
+enum DialogMode {
   open @0;
   save @1;
 }
 
 # A kind of file a dialog offers: a name to show and the extensions it matches, without dots.
-struct Filter {
+struct DialogFilter {
   name @0 :Text;
   extensions @1 :List(Text);
 }

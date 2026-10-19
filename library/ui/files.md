@@ -6,8 +6,9 @@ implementation in `libui.so`, under `desktop::ui::files`:
 | Part | Header | What it does |
 |---|---|---|
 | Browser | [browser.h](../../user-include/ui/files/browser.h) | Holds a folder's listing, its sort, filter, selection and history, and declares the toolbar, address bar, [table](README.md#tables) and status line that show them. |
-| FileDialog | [dialog.h](../../user-include/ui/files/dialog.h) | A Browser with a file name, a choice of file types, and Open or Save and Cancel, declared as a [dialog](README.md#declared-popups) of the owner's window. |
-| Listing, following, settings, keys | [listing.h](../../user-include/ui/files/listing.h) | Lists folders through the filesystem services, lists the folders shown again when they change, follows `system.files`, answers a browser's keyboard shortcuts, and wires them all into a `SystemFileDialog`. |
+| FileDialog | [dialog.h](../../user-include/ui/files/dialog.h) | A Browser with a file name, a choice of file types, and Open or Save and Cancel, which the Open service shows as the whole of a dialog window, or an owner declares as a [dialog](README.md#declared-popups) of its own window. |
+| Listing, following, settings, keys | [listing.h](../../user-include/ui/files/listing.h) | Lists folders through the filesystem services, lists the folders shown again when they change, follows `system.files` and answers a browser's keyboard shortcuts. |
+| SystemFileDialog | [listing.h](../../user-include/ui/files/listing.h) | Asks the [Open service](../../services/open.md#the-powerbox) for an open or save dialog over one of the program's windows. |
 | Operations | [operations.h](../../user-include/ui/files/operations.h) | Copies, moves and deletes files on a thread of its own, for a paste or a delete. |
 
 The Browser and FileDialog read nothing themselves: navigation asks the owner to list a folder
@@ -119,8 +120,8 @@ under way.
 
 ## Dialogs
 
-A program shows an open or save dialog by keeping a `SystemFileDialog`, calling `show` with a
-request, and attaching `popup()` to an element of its window host's declaration while `shown()`:
+A program shows an open or save dialog by keeping a `SystemFileDialog` and calling `show` with a
+request:
 
 ```cpp
 ui::files::SystemFileDialog dialog(executor, host);
@@ -128,17 +129,17 @@ ui::files::SystemFileDialog dialog(executor, host);
 dialog.show({.mode = ui::files::FileDialog::Mode::Open,
              .path = current,
              .filters = {{"Pictures", {"png", "jpg", "jpeg", "bmp"}}},
-             .chosen = [&](std::string path) { use(path); }});
-
-// In the host's view:
-if (dialog.shown()) {
-  root.popups.push_back(dialog.popup());
-}
+             .chosen = [&](ui::files::SystemFileDialog::Chosen chosen) { use(chosen.path); }});
 ```
 
-The dialog is a [declared dialog](README.md#declared-popups) of the owner's window, 600 by 420 units,
-holding the Browser's toolbar and table, a File name field, a Files of type list, a status line, and
-Open or Save beside Cancel. It starts in the request's folder, or the folder of the file it names
+The dialog is the [powerbox](../../services/open.md#the-powerbox): the program makes a dialog of
+its window (`window::Window::makeDialog`) and hands it to the Open service, which draws a
+`FileDialog` in it from its own process, listing folders as it sees them. The program sees nothing
+of the folders browsed; the file chosen is added to what it sees before `chosen` hears its path,
+with a token that gives the program the same file in a later run. Waiting counts as the host's
+work, and `cancel`, which the owner calls when stopping, closes the dialog. The dialog is 600 by 420
+units, holding the Browser's toolbar and table, a File name field, a Files of type list, a status
+line, and Open or Save beside Cancel. It starts in the request's folder, or the folder of the file it names
 with that file selected, or in its home folder, `/Home` by default, when that cannot be listed.
 Choosing a type shows only the files it matches, by extension and ignoring case; folders are always
 shown, and "All files" is always offered last.
@@ -150,10 +151,8 @@ and for an existing file first asks, in a dialog of the dialog, whether to repla
 a file does what Open or Save would with its name. Cancel, Escape and the dialog's close button
 close it without a choice. Save does not add an extension.
 
-The dialog runs in the program's process and returns a path, which the program then opens with its
-own access. A dialog that hands back a capability for only the chosen file, so a program need not
-reach the rest of the filesystem, is a [proposal](../ui.md#shared-platform-work); every program
-reaches the whole namespace today.
+A program that saves by writing a temporary file beside the one chosen and renaming it over it
+cannot do so where it was given only that file; it writes the file itself.
 
 ## Limitations
 

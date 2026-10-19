@@ -227,7 +227,8 @@ folder of documents or a game's files, its `Manifest.json` declares in `files`:
 {"program": "Doom", "uses": ["windows", "audio"], "files": {"/Home/Doom": "write"}}
 ```
 
-The same bundle started from a terminal sees what the terminal does.
+A file a person picks in a [file dialog](ui/files.md#dialogs) is added as it is chosen. The same
+bundle started from a terminal sees what the terminal does.
 
 An opened bundle cannot yet save its own settings: they are under `/User/Settings`, which no view
 lets be written, until settings are reached through a service that knows which application asks

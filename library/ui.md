@@ -91,10 +91,9 @@ Some existing limits affect the first native framework:
 
 Define input, clipboard and accessibility as capability-controlled protocols.
 Clients should receive only their own input and explicitly authorized data.
-A file dialog shown by a separate process could return a capability for the selected file without
-granting a client the whole filesystem; today's [dialogs](ui/files.md#dialogs) run in the client
-and return a path, which suits the namespace every process reaches now. These boundaries also help
-future browser confinement.
+File [dialogs](ui/files.md#dialogs) already work this way: the Open service shows them in its own
+process and adds only the file chosen to what the client sees. These boundaries also help future
+browser confinement.
 
 ## Rendering and text
 

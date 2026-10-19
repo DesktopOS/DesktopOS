@@ -249,6 +249,11 @@ public:
   // is not open, is an overlay, or the compositor refused.
   base::Async<bool> openDialog(Window &dialog, const char *title);
 
+  // Opens a dialog of this window as openDialog does, but returns its channel rather than drawing
+  // it, for another process to draw: the Open service draws file dialogs this way. The dialog is
+  // charged to this window's process. Invalid if this window is not open or the compositor refused.
+  base::Async<base::Channel> makeDialog(const char *title);
+
   // Opens an undecorated popup anchored to this window. `popup` must not be open. Placement
   // prefers below, then above, and is constrained to the output. `granted` is owner-relative.
   // Focus loss or owner movement/hiding requests closure; see services/windows.md.

@@ -1,11 +1,14 @@
 #include <algorithm>
 #include <base/log.h>
+#include <base/registry.h>
 #include <base/rpc/client.h>
 #include <base/vfs.h>
 #include <filesystem.capnp.h>
 #include <filesystem.rpc.h>
 #include <keyboard.capnp.h>
 #include <memory>
+#include <open.capnp.h>
+#include <open.rpc.h>
 #include <settings/registry.h>
 #include <settings/watcher.h>
 #include <ui/files/listing.h>
@@ -203,23 +206,115 @@ void FolderWatch::outline(Browser &browser) {
   }
 }
 
-SystemFileDialog::SystemFileDialog(base::Executor &executor, WindowHost &host, std::string home)
-    : FileDialog(
-          [this, &executor, &host](std::string path, uint64_t request) {
-            files::load(executor, host, browser(), lifetime_, std::move(path), request);
-          },
-          std::move(home)),
-      folders_(executor) {
-  folderShown = [this](const std::string &folder) { folders_.follow(browser(), folder); };
-  closed = [this] { folders_.stop(); };
-  showHidden(settings_.showHidden());
-  settings_.follow(executor, [this, &host] {
-    showHidden(settings_.showHidden());
-    host.invalidate();
-  });
-  intercept = [this, &host](const window::Event &event) {
-    auto *shown = host.popup(kPopup);
-    return shown && shortcuts_.accept(browser(), shown->tree(), event);
-  };
+// One request to the Open service, which outlives the dialog object only as long as its work does.
+struct SystemFileDialog::Asking {
+  Request request;
+  bool canceled = false;
+  std::unique_ptr<base::rpc::Client> transport;
+};
+
+SystemFileDialog::SystemFileDialog(base::Executor &executor, WindowHost &host)
+    : executor_(executor), host_(host) {}
+
+// Closes a dialog still shown without telling the owner, which is being destroyed.
+SystemFileDialog::~SystemFileDialog() {
+  if (asking_) {
+    asking_->request.canceled = nullptr;
+  }
+  cancel();
+}
+
+void SystemFileDialog::show(Request request) {
+  cancel();
+  shown_ = true;
+  asking_ = std::make_shared<Asking>();
+  asking_->request = std::move(request);
+  host_.perform([this, asking = asking_] { return ask(asking); });
+}
+
+void SystemFileDialog::cancel() {
+  auto asking = std::exchange(asking_, nullptr);
+  if (!asking || !std::exchange(shown_, false)) {
+    return;
+  }
+  // Closing the connection closes the dialog, and ends the call it is waiting on.
+  asking->canceled = true;
+  if (asking->transport) {
+    asking->transport->close();
+  }
+  if (asking->request.canceled) {
+    asking->request.canceled();
+  }
+}
+
+base::Async<bool> SystemFileDialog::ask(std::shared_ptr<Asking> asking) {
+  const auto &request = asking->request;
+  auto title = !request.title.empty()                     ? request.title
+               : (request.mode == FileDialog::Mode::Save) ? std::string("Save As")
+                                                          : std::string("Open");
+
+  // A dialog of the owner's window, which the Open service draws.
+  auto dialog = co_await host_.window().makeDialog(title.c_str());
+  auto status = dialog.valid() ? SystemCallError::kSuccess : SystemCallError::kUnexpected;
+  if (asking->canceled) {
+    co_return true;
+  }
+  if (dialog.valid()) {
+    auto opened = co_await base::openService(executor_, "open");
+    status = opened.ok() ? SystemCallError::kSuccess : opened.status();
+    if (asking->canceled) {
+      co_return true;
+    }
+    if (opened.ok()) {
+      asking->transport = std::make_unique<base::rpc::Client>(
+          executor_, opened.handles.service.take(), rpc::Open::kInterfaceId);
+    }
+  }
+
+  Chosen chosen;
+  if (asking->transport) {
+    rpc::Open::Client broker(*asking->transport);
+    asking->transport->start();
+    auto call = broker.chooseRequest();
+    call.handles.dialog = std::move(dialog);
+    call.setMode(request.mode == FileDialog::Mode::Save ? ::DialogMode::SAVE : ::DialogMode::OPEN);
+    call.setTitle(title.c_str());
+    call.setPath(request.path.c_str());
+    call.setName(request.name.c_str());
+    auto filters = call.initFilters(static_cast<unsigned>(request.filters.size()));
+    for (unsigned index = 0; index < filters.size(); ++index) {
+      filters[index].setName(request.filters[index].name.c_str());
+      auto extensions = filters[index].initExtensions(
+          static_cast<unsigned>(request.filters[index].extensions.size()));
+      for (unsigned at = 0; at < extensions.size(); ++at) {
+        extensions.set(at, request.filters[index].extensions[at].c_str());
+      }
+    }
+    auto answer = co_await call.send();
+    asking->transport->stop();
+    status = answer.status();
+    if (answer.ok()) {
+      chosen = {answer.results().getPath().cStr(), answer.results().getToken().cStr()};
+    }
+  }
+  if (asking->canceled) {
+    co_return true;
+  }
+
+  asking_.reset();
+  shown_ = false;
+  if (status == SystemCallError::kSuccess) {
+    if (asking->request.chosen) {
+      asking->request.chosen(std::move(chosen));
+    }
+    co_return true;
+  }
+  if (status != SystemCallError::kCanceled) {
+    base::logWarning("A file dialog could not be shown: %ld.", static_cast<long>(status));
+  }
+  if (asking->request.canceled) {
+    asking->request.canceled();
+  }
+  co_return true;
 }
 } // namespace desktop::ui::files

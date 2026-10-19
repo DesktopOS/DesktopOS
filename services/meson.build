@@ -272,9 +272,24 @@ capnp_schemas += {'power': 'services/power/power.capnp'}
 
 # Opens programs as themselves and gives them the files a person chooses for them; see open.md. Its
 # file dialogs are the UI library's, drawn in a dialog of the caller's window.
-program_sources += {'Open': files('open/open.cpp')}
-program_schemas += {'Open': ['open', 'loader', 'vfs', 'filesystem', 'service_registry', 'logger']}
-program_libraries += {'Open': ['applications', 'open']}
+program_sources += {'Open': files('open/open.cpp', 'open/chooser.cpp', 'open/grants.cpp')}
+program_schemas += {
+  'Open': [
+    'open',
+    'loader',
+    'window',
+    'keyboard',
+    'pointer',
+    'vfs',
+    'filesystem',
+    'service_registry',
+    'logger',
+  ],
+}
+program_libraries += {
+  'Open': ['applications', 'open', 'settings', 'ui', 'window', 'skia', 'drawing'],
+}
+program_extra_flags += {'Open': skia_public_flags}
 service_programs += ['Open']
 package_manifests += files('open/open.json')
 capnp_schemas += {'open': 'services/open/open.capnp'}
@@ -374,6 +389,26 @@ log_filter_test = executable(
   ] + boost_include + first_party_warning_flags,
 )
 test('log filtering', log_filter_test)
+
+# The files the Open service keeps for programs, tested the same way, with the settings library's
+# JSON, which the service saves them in.
+grants_test = executable(
+  'grants-test',
+  files(
+    'open/grants_test.cpp',
+    'open/grants.cpp',
+    '../library/settings/value.cpp',
+    '../library/settings/path.cpp',
+    '../library/settings/json.cpp',
+  ),
+  native: true,
+  cpp_args: [
+    '-std=gnu++23',
+    '-I' + meson.project_source_root() / 'common-include',
+    '-I' + meson.project_source_root() / 'user-include',
+  ] + boost_include + first_party_warning_flags,
+)
+test('open grants', grants_test)
 
 # Mount point naming, policy tested the same way.
 naming_test = executable(

@@ -311,6 +311,31 @@ void widened(Checks &checks, const std::string &outside) {
   }
   checks.expect(exitOf(child), kAllowed, "a file given to a running program");
 }
+// The powerbox's refusals, which need no person: a dialog it was not given a window for, and tokens
+// never given. Choosing a file needs a person, so it is checked by hand; see services/open.md.
+void powerbox(Checks &checks) {
+  auto opened = base::openService("open");
+  if (!opened.ok()) {
+    checks.expect(static_cast<int>(opened.status()), 0, "opening the Open service");
+    return;
+  }
+  base::rpc::Client transport(opened.handles.service.take(), rpc::Open::kInterfaceId);
+  rpc::Open::Client broker(transport);
+
+  auto choose = broker.chooseRequest();
+  checks.expect(static_cast<int>(choose.send().wait().status()),
+                static_cast<int>(SystemCallError::kInvalid), "a file dialog without a window");
+
+  auto redeem = broker.redeemRequest();
+  redeem.setToken("0123456789abcdef0123456789abcdef");
+  checks.expect(static_cast<int>(redeem.send().wait().status()),
+                static_cast<int>(SystemCallError::kNotFound), "a token never given");
+
+  auto forget = broker.forgetRequest();
+  forget.setToken("0123456789abcdef0123456789abcdef");
+  checks.expect(static_cast<int>(forget.send().wait().status()),
+                static_cast<int>(SystemCallError::kNotFound), "forgetting a token never given");
+}
 } // namespace
 } // namespace desktop::opening_test
 
@@ -326,6 +351,7 @@ int useOpening(const std::string &root) {
   commands(checks, outside);
   bundled(checks, root, outside);
   widened(checks, outside);
+  powerbox(checks);
   (void)unlink(outside.c_str());
   return checks.failures;
 }

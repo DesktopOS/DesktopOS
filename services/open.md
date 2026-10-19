@@ -43,8 +43,47 @@ The Settings application takes `settings:<domain>` and shows that domain, which 
 launcher's Settings menu opens it.
 
 `useOpening` in [opening.cpp](../apps/testsuite/opening.cpp) runs AccessProbe as a command line and
-installs it as a bundle with launch entries, to check what opened programs see, intents, and the
-refusals.
+installs it as a bundle with launch entries, to check what opened programs see, intents, widening a
+running program's view, and the refusals, the powerbox's included. Choosing a file needs a person,
+so the dialog itself is checked by hand.
+
+## The powerbox
+
+`Open.choose` shows an open or save dialog for a program and gives the program the file chosen,
+which is the consent: the program sees nothing of the folders browsed. Programs reach it through
+`ui::files::SystemFileDialog` ([files.md](../library/ui/files.md#dialogs)).
+
+- **Where it is drawn.** The program makes a dialog of one of its windows with `Window.dialog`
+  (`window::Window::makeDialog`) and passes its channel to `choose`. The service draws a
+  `FileDialog` in it with the UI library ([chooser.cpp](open/chooser.cpp)), listing folders as the
+  service sees them, the whole namespace. The compositor keeps the program's window modal to it, as
+  for any dialog of the program's, and charges it to the program.
+- **What is given.** Once the person chooses, the service asks the Loader to widen the program's
+  view (`Loader.widen`, see [opened programs](../library/loader.md#opened-programs)): the file, to
+  read for Open and to write for Save, where a file that does not yet exist may be made. Only then
+  does `choose` answer with the path, which the program opens as any other. A program that sees
+  the whole namespace is given nothing more.
+- **Ending.** Cancel, Escape and the dialog's close button fail the call with `kCanceled`. A program
+  that closes its connection while the dialog is shown, as `SystemFileDialog::cancel` does, closes
+  the dialog.
+
+The program is given a path rather than a channel to the file because the C library's descriptors
+are paths walked from the root (see [descriptors](files.md#libc-descriptors-and-concurrency)), so a
+widened view works for every program, ported ones included, where a handed channel would need each
+to be written for it. Views hide and never rename, so the path means the same thing in the program
+as in the dialog.
+
+### Saved grants
+
+Each file given is kept, with the program it was given to and a token, in
+`/User/State/Open/Grants.json`, which no file view lets be written (see
+[file views](files.md#file-views)). `choose` answers with the token, and the program keeps it, as in
+a list of recent files. In a later run, `Open.redeem` with the token gives the program the file
+again, and `Open.forget` forgets it. A token is honored only for the program it was given to, as
+the Loader names it to its services, and gives nothing to any other. A file given again keeps its
+first token, and becomes writable if it is given to write. A program keeps at most
+`Grants::kPerApplication` (256) grants, past which the one given longest ago goes.
+[grants.h](open/grants.h) holds the rules, which the `open grants` host test checks.
 
 ## Limitations
 
@@ -52,4 +91,14 @@ refusals.
   file, and the Files application cannot open one.
 - **Identity is a path.** A bundle is identified by where it is, and its data directory by its
   program's name, so two bundles with one name share a data directory. Identity by signing key is
-  phase 4 of [security.md](../security.md#phases).
+  phase 3 of [security.md](../security.md#phases). A program that is not opened, such as a script's
+  interpreter, keeps its grants under the interpreter's name.
+- **Programs launched before a file is chosen** do not see it; what the program launches from then
+  on does.
+- **Saving through a temporary file.** A program given one file cannot write a temporary file beside
+  it and rename it over the chosen one; it must write the file itself.
+- **The powerbox can be imitated.** A program can draw something that looks like the file dialog in
+  a window of its own. That gains it nothing it could not already reach, but the
+  [trusted path](../security.md#policy-and-the-trusted-path) that would let a person tell them apart
+  is still to come, as is synthesized input being kept from the service's dialog.
+- **Nothing lists or revokes grants** but the program itself, until the Privacy page.

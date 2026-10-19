@@ -795,7 +795,14 @@ void FileDialog::replace() {
   }
 }
 
-Element FileDialog::content() {
+std::string FileDialog::title() const {
+  if (!request_.title.empty()) {
+    return request_.title;
+  }
+  return request_.mode == Mode::Save ? "Save As" : "Open";
+}
+
+Element FileDialog::view() {
   bool save = request_.mode == Mode::Save;
   std::vector<std::string> types;
   for (const auto &filter : filters_) {
@@ -834,10 +841,8 @@ Element FileDialog::content() {
 }
 
 Popup FileDialog::popup() {
-  auto title =
-      request_.title.empty() ? (request_.mode == Mode::Save ? "Save As" : "Open") : request_.title;
-  auto result = dialog(kPopup, std::move(title), content(), kWidth, kHeight,
-                       {lifetime_.token(), [this] { cancel(); }});
+  auto result =
+      dialog(kPopup, title(), view(), kWidth, kHeight, {lifetime_.token(), [this] { cancel(); }});
   result.escape = true;
   result.focusOn = request_.mode == Mode::Save ? "name" : "files";
   result.intercept = intercept;

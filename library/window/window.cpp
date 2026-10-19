@@ -323,6 +323,21 @@ base::Async<bool> Window::openDialog(Window &dialog, const char *title) {
   co_return co_await dialog.attach(made.handles.window.take());
 }
 
+base::Async<base::Channel> Window::makeDialog(const char *title) {
+  if (!state_) {
+    co_return base::Channel();
+  }
+
+  auto request = state_->window.dialogRequest();
+  request.setTitle(title);
+  auto made = co_await request.send();
+  if (!made.ok()) {
+    base::logWarning("The compositor refused a dialog with %ld.", static_cast<long>(made.status()));
+    co_return base::Channel();
+  }
+  co_return made.handles.window.take();
+}
+
 base::Async<bool> Window::openPopup(Window &popup, PopupArea anchor, uint32_t width,
                                     uint32_t height, PopupArea *granted, bool tooltip) {
   if (!state_ || popup.state_ || popup.acquiring_) {
