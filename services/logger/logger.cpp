@@ -9,6 +9,7 @@
 #include "filter.h"
 #include "keeper.h"
 
+#include <algorithm>
 #include <base/executor.h>
 #include <base/log.h>
 #include <base/memory.h>
@@ -107,10 +108,79 @@ private:
   uint8_t *slots_ = nullptr;
 };
 
+// What every caller shares: what is kept, where kept lines go, and the page levels are published
+// in.
+class Logs {
+public:
+  explicit Logs(desktop::logger::Keeper &keeper)
+      : keeper_(keeper), published_(page_.slots(), page_.size()) {}
+
+  desktop::logger::Filter &filter() { return filter_; }
+  desktop::logger::Keeper &keeper() { return keeper_; }
+  const PublishedPage &page() const { return page_; }
+  desktop::logger::Published &published() { return published_; }
+
+private:
+  desktop::logger::Filter filter_;
+  desktop::logger::Keeper &keeper_;
+
+  // Declared in this order so the page exists before the slots in it are described.
+  PublishedPage page_;
+  desktop::logger::Published published_;
+};
+
+// Who a caller is and what it may do, from what the Loader said when it connected, never from a
+// message. See Provider.connect and library/loader.md#declared-use.
+struct Caller {
+  // The program, as the Loader names it: its installed name, or the path it was started from.
+  // Empty for the Loader's own opens.
+  std::string identity;
+
+  // Whether this is one of the Loader's own opens, which alone may keep the log.
+  bool loader = false;
+
+  // Whether it may change levels (`logger:levels`) and read the kernel's log (`logger:read`).
+  bool levels = false;
+  bool read = false;
+};
+
+// The name a caller's identity gives it among tags: the last component of a path.
+std::string_view baseName(std::string_view identity) {
+  auto slash = identity.rfind('/');
+  return (slash == std::string_view::npos) ? identity : identity.substr(slash + 1);
+}
+
+// The tag a caller's line is written under: its identity, which it cannot choose, followed by the
+// tag it asked for in parentheses when that names something else, as a driver names its device.
+// The Loader's own lines keep the tag they ask for.
+std::string tagFor(const Caller &caller, std::string_view asked) {
+  if (caller.identity.empty()) {
+    return std::string(asked);
+  }
+  if (asked.empty() || (asked == caller.identity) || (asked == baseName(caller.identity))) {
+    return caller.identity;
+  }
+  return caller.identity + " (" + std::string(asked) + ")";
+}
+
+// Writes a message as one line per line it holds, each under the tag, so a message cannot start a
+// line that seems to be another program's. A carriage return, which could take a terminal showing
+// the log back over the tag, is written as a space.
+void writeLines(desktop::base::LogLevel level, std::string_view tag, std::string_view message) {
+  std::string line;
+  do {
+    auto end = message.find('\n');
+    line.assign(message.substr(0, end));
+    std::replace(line.begin(), line.end(), '\r', ' ');
+    writeToPort(level, tag, line);
+    message = (end == std::string_view::npos) ? std::string_view() : message.substr(end + 1);
+  } while (!message.empty());
+}
+
+// One caller's connection.
 class LoggerImplementation : public desktop::rpc::Logger::Service {
 public:
-  explicit LoggerImplementation(desktop::logger::Keeper &keeper)
-      : keeper_(keeper), published_(page_.slots(), page_.size()) {}
+  LoggerImplementation(Logs &logs, Caller caller) : logs_(logs), caller_(std::move(caller)) {}
 
   desktop::base::rpc::Handled write(WriteContext context) override {
     auto parameters = context.params();
@@ -118,10 +188,10 @@ public:
     auto message = parameters.getMessage();
     auto level = toLogLevel(parameters.getLevel());
 
-    std::string_view name(tag.cStr(), tag.size());
-
-    if (filter_.keeps(level, name)) {
-      writeToPort(level, name, std::string_view(message.cStr(), message.size()));
+    // Filtered by the program, whatever it asked to be called: levels are a program's.
+    std::string_view asked(tag.cStr(), tag.size());
+    if (logs_.filter().keeps(level, caller_.identity.empty() ? asked : caller_.identity)) {
+      writeLines(level, tagFor(caller_, asked), std::string_view(message.cStr(), message.size()));
     }
 
     // No reply: the method is $oneWay.
@@ -129,38 +199,49 @@ public:
   }
 
   desktop::base::rpc::Handled setLevel(SetLevelContext context) override {
+    if (!caller_.levels) {
+      refuse(context, "change levels", "logger:levels");
+      co_return;
+    }
+
     auto tag = context.params().getTag();
     auto level = toLogLevel(context.params().getLevel());
 
     // An empty tag means the default, which cannot collide with any program's name.
     if (tag.size() == 0) {
-      filter_.setDefault(level);
+      logs_.filter().setDefault(level);
     } else {
-      filter_.set(std::string_view(tag.cStr(), tag.size()), level);
+      logs_.filter().set(std::string_view(tag.cStr(), tag.size()), level);
     }
 
-    published_.update(filter_);
+    logs_.published().update(logs_.filter());
     context.reply();
     co_return;
   }
 
   desktop::base::rpc::Handled clearLevel(ClearLevelContext context) override {
+    if (!caller_.levels) {
+      refuse(context, "change levels", "logger:levels");
+      co_return;
+    }
+
     auto tag = context.params().getTag();
-    if (!filter_.clear(std::string_view(tag.cStr(), tag.size()))) {
+    if (!logs_.filter().clear(std::string_view(tag.cStr(), tag.size()))) {
       context.fail(desktop::SystemCallError::kNotFound);
       co_return;
     }
 
-    published_.update(filter_);
+    logs_.published().update(logs_.filter());
     context.reply();
     co_return;
   }
 
   desktop::base::rpc::Handled levels(LevelsContext context) override {
+    const auto &filter = logs_.filter();
     auto results = context.results();
-    results.setDefaultLevel(toSchemaLevel(filter_.defaultLevel()));
+    results.setDefaultLevel(toSchemaLevel(filter.defaultLevel()));
 
-    const auto &overrides = filter_.overrides();
+    const auto &overrides = filter.overrides();
     auto rules = results.initRules(static_cast<unsigned>(overrides.size()));
     for (size_t at = 0; at < overrides.size(); ++at) {
       rules[static_cast<unsigned>(at)].setTag(overrides[at].tag);
@@ -172,19 +253,18 @@ public:
   }
 
   desktop::base::rpc::Handled levelOf(LevelOfContext context) override {
-    auto tag = context.params().getTag();
-    std::string_view name(tag.cStr(), tag.size());
+    const auto &name = caller_.identity;
     auto results = context.results();
-    results.setLevel(toSchemaLevel(filter_.levelFor(name)));
+    results.setLevel(toSchemaLevel(logs_.filter().levelFor(name)));
 
-    if (page_.slots()) {
+    // The Loader's own opens have no program to find a slot for, and are left with slot 0.
+    if (logs_.page().slots() && !name.empty()) {
       try {
-        context.handles.pages = page_.share();
-        results.setSlot(published_.slotFor(name, filter_));
+        context.handles.pages = logs_.page().share();
+        results.setSlot(logs_.published().slotFor(name, logs_.filter()));
       } catch (const std::exception &thrown) {
         desktop::base::log(desktop::base::LogLevel::kWarning,
-                           "Levels cannot be shared with %s: %s.", std::string(name).c_str(),
-                           thrown.what());
+                           "Levels cannot be shared with %s: %s.", name.c_str(), thrown.what());
       }
     }
 
@@ -193,20 +273,32 @@ public:
   }
 
   desktop::base::rpc::Handled keep(KeepContext context) override {
+    // Kept at a path the caller names, written by a program that can write anywhere.
+    if (!caller_.loader) {
+      refuse(context, "keep the log", nullptr);
+      co_return;
+    }
+
     auto path = context.params().getPath();
-    co_await keeper_.keep(std::string(path.cStr(), path.size()));
+    co_await logs_.keeper().keep(std::string(path.cStr(), path.size()));
     context.reply();
   }
 
   desktop::base::rpc::Handled sync(SyncContext context) override {
-    if (keeper_.keeping()) {
-      co_await keeper_.sync();
+    if (logs_.keeper().keeping()) {
+      co_await logs_.keeper().sync();
     }
 
     context.reply();
   }
 
   desktop::base::rpc::Handled read(ReadContext context) override {
+    // Every program's lines are in it.
+    if (!caller_.read) {
+      refuse(context, "read the log", "logger:read");
+      co_return;
+    }
+
     char buffer[kReadChunk];
     uint64_t start = 0;
     size_t copied = sizeof(buffer);
@@ -226,20 +318,26 @@ public:
     co_return;
   }
 
-  desktop::logger::Filter &filter() { return filter_; }
-
 private:
-  desktop::logger::Filter filter_;
-  desktop::logger::Keeper &keeper_;
+  // Fails a call the caller may not make with kAccessDenied, saying what it lacks.
+  template <typename Context> void refuse(Context &context, const char *what, const char *scope) {
+    if (scope) {
+      desktop::base::logWarning("%s may not %s: it was not given %s.", caller_.identity.c_str(),
+                                what, scope);
+    } else {
+      desktop::base::logWarning("%s may not %s: only the Loader may.", caller_.identity.c_str(),
+                                what);
+    }
+    context.fail(desktop::SystemCallError::kAccessDenied);
+  }
 
-  // Declared in this order so the page exists before the slots in it are described.
-  PublishedPage page_;
-  desktop::logger::Published published_;
+  Logs &logs_;
+  Caller caller_;
 };
 
 // This program's own lines, filtered and written like everything else it receives rather than
 // through the fallback, which has its own threshold.
-LoggerImplementation *Self = nullptr;
+Logs *Self = nullptr;
 
 void writeOwnLine(desktop::base::LogLevel level, const char *tag, const char *message,
                   size_t length) {
@@ -252,34 +350,51 @@ bool keepsOwnLine(desktop::base::LogLevel level, const char *tag) {
 
 constexpr desktop::base::LogOperations kOwnOperations = {writeOwnLine, keepsOwnLine, nullptr};
 
-// Each connect carries one caller's channel. The channel identifies the caller, which would allow
-// per-caller levels later.
+// Each connect carries one caller's channel, with who the caller is.
 class ProviderImplementation : public desktop::rpc::Provider::Service {
 public:
-  ProviderImplementation(desktop::base::Executor &executor, LoggerImplementation &service)
-      : executor_(executor), service_(service) {}
+  ProviderImplementation(desktop::base::Executor &executor, Logs &logs)
+      : executor_(executor), logs_(logs) {}
 
   desktop::base::rpc::Handled connect(ConnectContext context) override {
     // Callers that have gone, swept here since a connection is the next thing to happen in a
     // service driven by its callers. Each takes its channel with it. A finished server can still
     // have calls in flight (keep and sync wait on the keeper), so it waits for those too.
-    std::erase_if(callers_,
-                  [](const auto &caller) { return caller->finished() && caller->idle(); });
+    std::erase_if(callers_, [](const auto &caller) {
+      return caller.server->finished() && caller.server->idle();
+    });
+
+    auto parameters = context.params();
+    Caller caller;
+    caller.identity = parameters.getApplication().cStr();
+    caller.loader = (parameters.getSession() == 0);
+    for (auto scope : parameters.getScopes()) {
+      caller.levels = caller.levels || (scope == "levels");
+      caller.read = caller.read || (scope == "read");
+    }
 
     // Kept, since the server reads the channel from a coroutine that outlives this call.
-    auto server = std::make_unique<desktop::rpc::Logger::Server>(
-        executor_, context.paramHandles.client.take(), service_);
-    server->start();
-    callers_.push_back(std::move(server));
+    Connection connection;
+    connection.service = std::make_unique<LoggerImplementation>(logs_, std::move(caller));
+    connection.server = std::make_unique<desktop::rpc::Logger::Server>(
+        executor_, context.paramHandles.client.take(), *connection.service);
+    connection.server->start();
+    callers_.push_back(std::move(connection));
 
     context.reply();
     co_return;
   }
 
 private:
+  // Destroyed server first, since it calls into its service.
+  struct Connection {
+    std::unique_ptr<LoggerImplementation> service;
+    std::unique_ptr<desktop::rpc::Logger::Server> server;
+  };
+
   desktop::base::Executor &executor_;
-  LoggerImplementation &service_;
-  std::vector<std::unique_ptr<desktop::rpc::Logger::Server>> callers_;
+  Logs &logs_;
+  std::vector<Connection> callers_;
 };
 
 // The system.log settings, from the boot archive's copy of the schema rather than the namespace.
@@ -348,7 +463,7 @@ int main(int, char *argv[], char *[]) {
 
   // Idle, with no thread, unless the Loader asks it to keep the log.
   desktop::logger::Keeper keeper(executor.port());
-  LoggerImplementation service(keeper);
+  Logs service(keeper);
   Self = &service;
   desktop::base::setLogOperations(&kOwnOperations);
 

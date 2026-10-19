@@ -401,6 +401,7 @@ package_manifests += files('install/sysinstall.json')
 program_sources += {'logview': files('logview/logview.cpp')}
 program_schemas += {'logview': ['logger', 'service_registry', 'terminal']}
 app_programs += ['logview']
+package_manifests += files('logview/logview.json')
 
 # Runs a command under a sandbox profile; see library/loader.md#sandbox-profiles.
 program_sources += {'sandbox': files('sandbox/sandbox.cpp')}
@@ -412,6 +413,7 @@ app_programs += ['sandbox']
 program_sources += {'loglevel': files('loglevel/loglevel.cpp')}
 program_schemas += {'loglevel': ['logger', 'service_registry', 'terminal']}
 app_programs += ['loglevel']
+package_manifests += files('loglevel/loglevel.json')
 
 # Reports Vulkan devices and runs one fenced submission. It opens the loader at run time, so it
 # links nothing Vulkan and runs, and says so, on a machine with no ICD.

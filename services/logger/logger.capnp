@@ -19,16 +19,25 @@ enum Level {
   fatal @5;
 }
 
+# Who a caller is comes from its connection, as the Loader names the program (Provider.connect),
+# never from a message. Lines are written under that name, and the scopes a manifest declares for
+# `logger` decide what else a caller may do: `levels` to change levels and `read` to read the
+# kernel's log. Refused calls fail with kAccessDenied. See services/output.md.
 interface Logger {
   # Logs one line, already formatted, since the arguments belong to the caller and only it knows
   # their lifetimes.
+  #
+  # The line is written under the caller's program name, the name it was installed under or the
+  # path it was started from, and filtered by that program's level. A `tag` naming something else,
+  # as a driver names its device, follows it in parentheses. Each line of a message is written as
+  # a line of its own under the same name.
   #
   # One-way: a caller slowed to the logger's speed is worse than a dropped line, so a full channel
   # drops this rather than blocking. The result says only whether the message was written.
   write @0 (level :Level, tag :Text, message :Text) -> () $Rpc.oneWay;
 
   # Sets the level kept for a tag, or with an empty tag, for everything without its own rule. Takes
-  # effect at once in every program: see levelOf.
+  # effect at once in every program: see levelOf. Needs `logger:levels`, as clearLevel does.
   setLevel @1 (tag :Text, level :Level) -> ();
 
   # Removes a tag's own rule, so the default applies to it again. An empty tag, or one with no rule,
@@ -43,20 +52,20 @@ interface Logger {
     level @1 :Level;
   }
 
-  # The level in force for a tag, so callers can skip formatting lines that will be dropped.
+  # The level in force for the caller's program, so it can skip formatting lines that will be
+  # dropped.
   #
   # Also where to keep reading it: `pages` is a read-only page set, the same one for every caller,
-  # whose byte at `slot` holds the tag's level as a Level value and changes when the level does.
-  # Programs read their own tag's slot before every line, so a change reaches them without a
-  # message. Slot 0 always holds trace; a tag given it, because the slots ran out, has every line
-  # sent and filtered here. See services/output.md.
-  levelOf @2 (tag :Text)
-      -> (level :Level, slot :UInt32, pages :UInt32 $Rpc.handle(pageset));
+  # whose byte at `slot` holds the level as a Level value and changes when the level does. Programs
+  # read their slot before every line, so a change reaches them without a message. Slot 0 always
+  # holds trace; a program given it, because the slots ran out, has every line sent and filtered
+  # here. See services/output.md.
+  levelOf @2 () -> (level :Level, slot :UInt32, pages :UInt32 $Rpc.handle(pageset));
 
   # Starts keeping the kernel's copy of the debug port at an absolute path, moving an existing file
   # to path + ".previous". The Loader calls this once the system volume is mounted, when keeplog=
-  # names a path. Answers after attempting to open it and copy the retained bytes. See
-  # services/output.md.
+  # names a path. Answers after attempting to open it and copy the retained bytes. Only the Loader's
+  # own connection may. See services/output.md.
   keep @3 (path :Text) -> ();
 
   # Answers after attempting to store every line written before it on this channel, or at once
@@ -68,6 +77,7 @@ interface Logger {
   # start is later when older bytes were overwritten. Continue at start + data.size. An empty
   # result means there are no newer bytes yet. This includes kernel diagnostics and direct debug
   # port writes as well as lines accepted by the Logger; it is independent of keeplog=.
-  # Only the Logger holds the read-log right, so clients read through this method.
+  # Only the Logger holds the read-log right, so clients read through this method, given
+  # `logger:read`.
   read @5 (position :UInt64) -> (start :UInt64, data :Data);
 }

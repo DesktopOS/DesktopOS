@@ -15,8 +15,20 @@ application stdout --> descriptor --> Stream --> Terminal window --> Compositor 
 ## Logs
 
 [logger.capnp](logger/logger.capnp) defines the Logger interface. A log record has a
-level, tag and message. The tag defaults to the program name. Writes are one-way;
-a full logging channel drops the record instead of waiting for space.
+level, tag and message. Writes are one-way; a full logging channel drops the record
+instead of waiting for space.
+
+The Logger writes each line under the program that sent it, as the Loader named
+the connection ([Provider.connect](loader/service_registry.capnp)): the name it was
+installed under in `/Desktop/Apps` or `/Desktop/Services`, or the path it was
+started from anywhere else. So a program cannot log as another, and one at a plain
+path is told apart from an installed one of the same name. A program's tag
+defaults to its `argv[0]`, which for an installed program is that name. A line
+from `logTagged` naming something else, as a driver names its device, is written
+with that tag after the program's in parentheses, `INFO Shell (Panel): ...`, and
+each line of a multi-line message is written as a line of its own under the same
+name, so a message cannot start a line that seems to be another program's. Only
+the Loader's own lines keep the tag they ask for.
 
 `libbase` declares the logging operations table, and `libbase-cpp` installs the RPC
 client. If the client is unavailable, logging writes directly to `debugWrite`.
@@ -63,15 +75,18 @@ loglevel Vfs=default        # Vfs follows the default again
 ```
 
 It calls `Logger.levels`, `Logger.setLevel` and `Logger.clearLevel`
-([loglevel.cpp](../apps/loglevel/loglevel.cpp)). Unlike `log=`, it applies nothing
-if any item names no level. A change reaches every program at once, without a
-message to each: the Logger publishes the level for each tag in one read-only page
-that every program maps. A program asks `Logger.levelOf` for its own tag the first
-time it checks a level, and then reads its slot in that page before each line
-(`Published` in [filter.h](logger/filter.h); the client is
-[log.cpp](../library/base-cpp/log.cpp)). Lines under another tag, from
-`logTagged`, are sent and filtered by the Logger, so its current filter applies to
-them too.
+([loglevel.cpp](../apps/loglevel/loglevel.cpp)). Changing a level needs the
+`logger:levels` scope, which `loglevel`'s manifest declares, so it works from a
+full-access terminal and from a profile that grants it. Unlike `log=`, it applies
+nothing if any item names no level.
+
+A level is a program's: a tag in a rule is a program's name as the Logger writes
+it, and every line a program sends, whatever it is tagged, is kept or dropped by
+its program's level. A change reaches every program at once, without a message to
+each: the Logger publishes the level for each program in one read-only page that
+every program maps. A program asks `Logger.levelOf` for its level the first time it
+checks one, and then reads its slot in that page before each line (`Published` in
+[filter.h](logger/filter.h); the client is [log.cpp](../library/base-cpp/log.cpp)).
 
 Changes last until the next boot; `log=` and `system.log` remain what a boot
 starts with. Two kinds of program do not follow them: the Loader, which logs to
@@ -80,8 +95,7 @@ Logger could not give the page to, which keeps the level it was first told.
 
 ### The cost of a dropped line
 
-A dropped line is not formatted or sent. Checking a line under the program's own tag
-takes a call into `libbase`, an indirect call to the client, and a load from the
+A dropped line is not formatted or sent. Checking a line takes a call into `libbase`, an indirect call to the client, and a load from the
 published page, with no lock or message. The format arguments are still evaluated
 at the call site, so a line whose arguments are expensive to compute should be
 guarded with `logEnabled`.
@@ -97,9 +111,10 @@ The kernel keeps the most recent 1 MB written to the debug port: its own
 diagnostics, every line the Logger kept, and what programs wrote there directly.
 `debugLogRead` in [debug.h](../common-include/base/system/debug.h) reads it by
 position, and requires the `read-log` right, which only the Logger holds.
-`Logger.read` exposes bounded chunks from that ring to clients, with a byte position
-that advances across reads and reports when older bytes were overwritten.
-`logview` prints the retained bytes and exits. `logview -w` prints them and then
+`Logger.read` exposes bounded chunks from that ring to clients given the
+`logger:read` scope, since the ring holds every program's lines, with a byte
+position that advances across reads and reports when older bytes were overwritten.
+`logview`, whose manifest declares the scope, prints the retained bytes and exits. `logview -w` prints them and then
 polls for new ones about every 100 ms. It reads the live ring regardless of
 `keeplog=<path>`. The ring includes kernel diagnostics and direct debug-port writes;
 Logger-filtered lines do not enter it. `logview` writes those bytes without a
@@ -110,7 +125,7 @@ On a boot whose command line names an absolute file path, such as
 `keeplog=/Volumes/USB/log.txt`, the Logger copies that text to the requested file.
 It moves an existing file to the same path with `.previous` appended. The parent
 directory and target volume must already be available when the Loader calls
-`Logger.keep`, after the system volume is mounted and before its additional drivers
+`Logger.keep`, which only the Loader's own connection may, after the system volume is mounted and before its additional drivers
 and the initial program start. If opening the file fails, the Logger reports a
 warning and keeps no file. Without `keeplog=`, the Loader does not request a file.
 On success, the Logger answers after opening the file and copying the bytes still

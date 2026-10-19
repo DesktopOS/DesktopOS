@@ -267,9 +267,9 @@ A service that acts for its clients is where an untrusted program can borrow aut
 takes the client's identity and authority from its connection, which the Loader names, never from a
 message, and checks against it. Known cases **today**:
 
-- **Logger.** `write` takes its tag from the caller ([logger.capnp](services/logger/logger.capnp)),
-  so a program can log as another, and any program can change levels for every program with
-  `setLevel`.
+- **Logger.** **Built**: lines are written under the connection's program, whatever tag they ask
+  for; changing levels needs `logger:levels`, reading the kernel's log `logger:read`, and only the
+  Loader may have the log kept ([output.md](services/output.md#logs)).
 - **Settings.** Domains are files in the user tree ([settings.md](library/settings.md#domains)),
   which any program can write, the system's domains and other applications' included.
 - **Compositor.** Capture, synthesized input and the clipboard decide whether one application can

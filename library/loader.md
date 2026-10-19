@@ -103,6 +103,8 @@ The Loader's own opens are not checked, and carry the scopes they need: its open
 | `devices` | `display` | setting modes, blanking and brightness, and presenting through the display's GPU |
 | `devices` | `rescan` | `rescan` |
 | `devices` | `suspend` | `prepareToStop` and `suspend` |
+| `logger` | `levels` | `Logger.setLevel` and `clearLevel`; see [services/output.md](../services/output.md#changing-levels-while-running) |
+| `logger` | `read` | `Logger.read`, the kernel's log |
 | `loader` | `end` | `Loader.endPrograms` |
 | `loader` | `delegate` | launching under its launcher's authority rather than its own; see [Bounded launches](#bounded-launches) |
 | `loader` | `profile` | asking a launch to be bounded by the authority it was started with; see [Profile launches](#profile-launches) |

@@ -26,6 +26,8 @@
 #include <device.rpc.h>
 #include <dirent.h>
 #include <fcntl.h>
+#include <logger.capnp.h>
+#include <logger.rpc.h>
 #include <open.rpc.h>
 #include <open/intent.h>
 #include <service_registry.capnp.h>
@@ -43,6 +45,9 @@
 //   AccessProbe device <name>    opens `devices`, then the device <name>
 //   AccessProbe list             opens `devices` and lists every device
 //   AccessProbe rescan           opens `devices` and asks it to rescan
+//   AccessProbe logger <call>    asks the Logger to clear a level no tag has (`levels`), to read
+//                                the kernel's log (`read`) or to keep it (`keep`); a cleared level
+//                                that was not set counts as allowed
 //   AccessProbe execute          tries every way a program could make or change code
 //   AccessProbe handles          takes the handles it was started with: see probeHandles
 //   AccessProbe descriptor <n> <absent>
@@ -439,6 +444,42 @@ int probeLaunch(const char *program, bool restricted, const std::string &uses, b
   return WEXITSTATUS(status);
 }
 
+// One call to the Logger that needs more than the baseline. See services/logger/logger.capnp.
+desktop::base::Task probeLogger(desktop::base::Executor &executor, std::string call, int &result) {
+  auto opened = co_await desktop::base::openService(executor, "logger");
+  if (!opened.ok()) {
+    result = exitFor(opened.status());
+    executor.stop();
+    co_return;
+  }
+
+  desktop::base::rpc::Client transport(executor, opened.handles.service.take(),
+                                       desktop::rpc::Logger::kInterfaceId);
+  desktop::rpc::Logger::Client logger(transport);
+  transport.start();
+
+  auto status = SystemCallError::kNoCall;
+  if (call == "levels") {
+    auto request = logger.clearLevelRequest();
+    request.setTag("AccessProbe has no level of its own");
+    auto answered = co_await request.send();
+    status = (answered.status() == SystemCallError::kNotFound) ? SystemCallError::kSuccess
+                                                               : answered.status();
+  } else if (call == "read") {
+    auto answered = co_await logger.readRequest().send();
+    status = answered.ok() ? SystemCallError::kSuccess : answered.status();
+  } else if (call == "keep") {
+    auto request = logger.keepRequest();
+    request.setPath("/tmp/AccessProbe.log");
+    auto answered = co_await request.send();
+    status = answered.ok() ? SystemCallError::kSuccess : answered.status();
+  }
+
+  transport.stop();
+  result = exitFor(status);
+  executor.stop();
+}
+
 desktop::base::Task probe(desktop::base::Executor &executor, std::string action, std::string name,
                           int &result) {
   auto opened =
@@ -532,11 +573,22 @@ int main(int argc, char *argv[], char *[]) {
   if ((argc == 3) && !strcmp(argv[1], "widened")) {
     return probeWidened(argv[2]);
   }
+  if ((argc == 3) && !strcmp(argv[1], "logger")) {
+    desktop::base::Executor executor;
+    if (!executor.valid()) {
+      return kFailed;
+    }
+    int result = kFailed;
+    executor.spawn(probeLogger(executor, argv[2], result));
+    executor.run();
+    return result;
+  }
 
   const bool bare = (argc == 2) && (!strcmp(argv[1], "list") || !strcmp(argv[1], "rescan"));
   if (!named && !bare) {
     fprintf(stderr,
-            "usage: AccessProbe service|device <name> | list | rescan | execute | handles | "
+            "usage: AccessProbe service|device <name> | list | rescan | logger <call> | execute | "
+            "handles | "
             "descriptor <n> <absent> | launch [--uses <a,b,...>] [--files <r:path,...>] "
             "[--temporary <name>] "
             "<arguments> | run <program> <arguments> | read|write|remove <path> | "

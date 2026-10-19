@@ -12,6 +12,8 @@
     "wirelesssim",
     "open:command",
     "loader:open",
+    "logger:levels",
+    "logger:read",
     "volumes",
     "filesystem.desktopfs",
     "devices:audio-output",

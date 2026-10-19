@@ -20,7 +20,6 @@
 #include <mutex>
 #include <service_registry.capnp.h>
 #include <service_registry.rpc.h>
-#include <string.h>
 #include <string>
 
 // The part of logging that needs a channel.
@@ -111,19 +110,13 @@ public:
     sending_ = false;
   }
 
-  bool enabled(base::LogLevel level, const char *tag) {
-    // Only this program's own tag is answered locally. Lines under another tag are sent and
-    // filtered at the Logger, since the level for a tag this program does not own is not looked up
-    // here. That costs a message for a line that may be dropped, which is rare.
-    const auto *own = base::logTag();
-    if (!tag || !own || ((tag != own) && strcmp(tag, own))) {
-      return true;
-    }
-
+  // Answered here for every tag, since the Logger keeps or drops a program's lines by the program's
+  // level whatever they are tagged; see Logger.write.
+  bool enabled(base::LogLevel level) {
     // Read on every line, so without the lock: the slot is found once and never moves.
     const auto *slot = slot_.load(std::memory_order_acquire);
     if (!slot) {
-      slot = find(own);
+      slot = find();
     }
 
     return level >= static_cast<base::LogLevel>(__atomic_load_n(slot, __ATOMIC_RELAXED));
@@ -150,7 +143,7 @@ private:
   // changes; see levelOf in logger.capnp. Without that page, a copy of the level as first answered,
   // which a later change does not reach. Without a Logger, a level keeping everything, since
   // write() then drops lines itself.
-  const uint8_t *find(const char *own) {
+  const uint8_t *find() {
     std::lock_guard lock(mutex_);
     if (const auto *found = slot_.load(std::memory_order_relaxed)) {
       return found;
@@ -163,7 +156,7 @@ private:
     }
 
     finding_ = true;
-    executor_.spawn(levelOf(executor_, *client_, own, *this));
+    executor_.spawn(levelOf(executor_, *client_, *this));
     executor_.run();
     finding_ = false;
 
@@ -175,12 +168,9 @@ private:
     return published_;
   }
 
-  static base::Task levelOf(base::Executor &executor, rpc::Logger::Client &logger, std::string tag,
-                            Logging &self) {
-    auto request = logger.levelOfRequest();
-    request.setTag(tag);
-
-    auto answered = co_await request.send();
+  // The Logger answers for this program as the Loader named it, which is the tag it logs under.
+  static base::Task levelOf(base::Executor &executor, rpc::Logger::Client &logger, Logging &self) {
+    auto answered = co_await logger.levelOfRequest().send();
     if (answered.ok()) {
       auto results = answered.results();
       self.copied_ = static_cast<uint8_t>(results.getLevel());
@@ -242,7 +232,7 @@ void writeLine(base::LogLevel level, const char *tag, const char *message, size_
   logging().write(level, tag, message, length);
 }
 
-bool enabledLine(base::LogLevel level, const char *tag) { return logging().enabled(level, tag); }
+bool enabledLine(base::LogLevel level, const char *) { return logging().enabled(level); }
 
 void syncLines() { logging().sync(); }
 

@@ -1,0 +1,1 @@
+{ "program": "logview", "uses": ["logger:read"] }

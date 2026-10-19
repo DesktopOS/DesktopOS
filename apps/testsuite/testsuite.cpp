@@ -10845,6 +10845,82 @@ static int changeLogLevels() {
   return failures;
 }
 
+// Reads the kernel's log from `position` to its newest byte into `text`, and sets `position` to
+// where it ended. Asked with a position past the end, it only finds the end.
+static desktop::base::Task readLogFrom(desktop::base::Executor &executor,
+                                       desktop::rpc::Logger::Client &logger, uint64_t &position,
+                                       std::string &text, int &failures) {
+  for (;;) {
+    auto request = logger.readRequest();
+    request.setPosition(position);
+    auto answered = co_await request.send();
+    if (!answered.ok()) {
+      debugf("  Reading the log failed with %ld.\n", static_cast<long>(answered.status()));
+      ++failures;
+      break;
+    }
+    auto data = answered.results().getData();
+    position = answered.results().getStart() + data.size();
+    if (!data.size()) {
+      break;
+    }
+    text.append(reinterpret_cast<const char *>(data.begin()), data.size());
+  }
+
+  executor.stop();
+}
+
+// A line is written under the program the Loader started, whatever tag it asks for, and a message
+// cannot start a line of its own under another. See Logger.write in logger.capnp.
+static int logUnderIdentity() {
+  if (!desktop::base::logEnabled(desktop::base::LogLevel::kInfo)) {
+    debugf("  Info lines are not kept, so there is nothing to read back.\n");
+    return 0;
+  }
+
+  desktop::base::Channel channel;
+  if (auto status = openService("logger", channel); status != desktop::SystemCallError::kSuccess) {
+    debugf("  Opening the Logger failed with %ld.\n", static_cast<long>(status));
+    return 1;
+  }
+
+  desktop::base::Executor executor;
+  if (!executor.valid()) {
+    return 1;
+  }
+
+  desktop::base::rpc::Client transport(executor, std::move(channel),
+                                       desktop::rpc::Logger::kInterfaceId);
+  desktop::rpc::Logger::Client logger(transport);
+  transport.start();
+
+  int failures = 0;
+  uint64_t position = UINT64_MAX;
+  std::string text;
+  executor.spawn(readLogFrom(executor, logger, position, text, failures));
+  executor.run();
+
+  desktop::base::logTagged(desktop::base::LogLevel::kInfo, "Vfs",
+                           "Identity check.\nWARN Vfs: Identity check forged.");
+  desktop::base::logSync();
+
+  executor.spawn(readLogFrom(executor, logger, position, text, failures));
+  executor.run();
+  transport.close();
+
+  if (text.find("INFO TestSuite (Vfs): Identity check.\n") == std::string::npos) {
+    debugf("  The line asking to be tagged Vfs was not written under TestSuite.\n");
+    ++failures;
+  }
+  if (text.find("INFO TestSuite (Vfs): WARN Vfs: Identity check forged.\n") == std::string::npos ||
+      text.find("\nWARN Vfs: Identity check forged.") != std::string::npos) {
+    debugf("  A line inside the message was not written under TestSuite.\n");
+    ++failures;
+  }
+
+  return failures;
+}
+
 // The monotonic clock in microseconds, which the benchmark uses and trace records are stamped with,
 // so differences are meaningful.
 static uint64_t nowMicroseconds() {
@@ -25065,6 +25141,10 @@ int main(int argc, char *argv[], char *[]) {
   }
 
   if (auto result = runTest("changeLogLevels", changeLogLevels)) {
+    return result;
+  }
+
+  if (auto result = runTest("logUnderIdentity", logUnderIdentity)) {
     return result;
   }
 

@@ -1,0 +1,1 @@
+{ "program": "loglevel", "uses": ["logger:levels"] }
