@@ -26,7 +26,7 @@ bool isKnownKey(std::string_view key) {
   return (key == "program") || (key == "services") || (key == "system") || (key == "devices") ||
          (key == "class") || (key == "bus") || (key == "filesystems") || (key == "dma") ||
          (key == "start") || (key == "uses") || (key == "priority") || (key == "presents") ||
-         (key == "jit") || (key == "application");
+         (key == "jit") || (key == "files") || (key == "application");
 }
 
 // The manifest's names for the priorities a service may be given.
@@ -481,6 +481,29 @@ bool parseManifest(std::string_view text, Declaration &declaration, std::string 
     declaration.jit = jit->get_bool();
   }
 
+  // "all", or an object naming each path it sees and whether it may write there.
+  auto files = object->if_contains("files");
+  if (files) {
+    if (files->is_string() && (files->get_string() == "all")) {
+      declaration.allFiles = true;
+    } else if (const auto *grants = files->if_object()) {
+      for (const auto &grant : *grants) {
+        const auto *access = grant.value().if_string();
+        if (!access || ((*access != "read") && (*access != "write"))) {
+          error = "file grant \"" + std::string(grant.key()) + "\" is \"read\" or \"write\"";
+          return false;
+        }
+        declaration.files.push_back({std::string(grant.key()), *access == "write"});
+      }
+      if (!filesystem::view::checkGrants(declaration.files, error)) {
+        return false;
+      }
+    } else {
+      error = "\"files\" is \"all\" or an object of paths, each \"read\" or \"write\"";
+      return false;
+    }
+  }
+
   // What a program may be given or started for belongs to a program the Loader starts as a service.
   // An application is started by name, with no system rights and nothing routed to it.
   if (declaration.services.empty()) {
@@ -763,6 +786,31 @@ Permissions authorityOf(const Permissions &permissions, const Permissions *ceili
   return permissions;
 }
 
+std::string dataDirectory(std::string_view program) {
+  return "/User/State/" + std::string(program);
+}
+
+filesystem::FileView openedView(const Declaration *declaration, std::string_view program,
+                                std::string_view bundle) {
+  filesystem::FileView view;
+  if (!declaration || declaration->allFiles) {
+    return view;
+  }
+
+  view.full = false;
+  view.grants = {{"/Desktop", false},       {"/etc", false},        {"/dev", true},
+                 {"/User/Settings", false}, {"/User/Fonts", false}, {dataDirectory(program), true}};
+  if (!bundle.empty()) {
+    view.grants.push_back({std::string(bundle), false});
+  }
+  view = filesystem::view::widen(std::move(view), declaration->files);
+
+  // Named for the program, so each program opened sees its own, and kept within a name's length.
+  auto temporary = "app-" + std::string(program);
+  temporary.resize(std::min<size_t>(temporary.size(), 64));
+  return filesystem::view::withTemporary(std::move(view), temporary);
+}
+
 bool checkBundleDeclaration(const Declaration &declaration, std::string_view bundle,
                             std::string &error) {
   if (!desktop::filesystem::sameName(declaration.program, bundle)) {
@@ -786,10 +834,17 @@ bool checkBundleDeclaration(const Declaration &declaration, std::string_view bun
 
     if (use.wildcard || (use.name == "devices") || (use.name == "volumes") ||
         use.name.starts_with("driver.") || use.name.starts_with("filesystem.") ||
-        ((use.name == "loader") && use.scoped)) {
+        (((use.name == "loader") || (use.name == "open")) && use.scoped)) {
       error = "use \"" + entry + "\" is granted only by the system's manifests";
       return false;
     }
+  }
+
+  // Whatever a bundle may write, the settings and the bundles themselves stay read-only in every
+  // view but the whole namespace's (services/files.md#file-views), which a bundle cannot ask for.
+  if (declaration.allFiles) {
+    error = "\"files\": \"all\" is granted only by the system's manifests";
+    return false;
   }
 
   return true;

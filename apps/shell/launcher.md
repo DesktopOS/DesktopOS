@@ -17,8 +17,8 @@ The launcher shows a list of menus, **Apps**, **Workspaces**, **Settings** and *
   opens the bar's rename dialog, Delete Workspace, offered only while there is another, and Reset
   Arrangement. The menu is absent until the compositor answers.
 - **Settings** lists the system's [settings domains](../settings/README.md) by their schemas'
-  titles, in alphabetical order, and choosing one starts a Settings window showing it
-  (`Settings --domain system.display`). The domains are read once, when the Shell starts, since
+  titles, in alphabetical order, and choosing one opens a Settings window showing it, with the
+  [intent](../../services/open.md#intents) `settings:system.display`. The domains are read once, when the Shell starts, since
   their schemas are on the sealed system volume. The Settings application stays in **Apps** as
   well, opening on the first domain.
 - **Power** lists Sleep, Shut Down and Restart, which call the
@@ -37,12 +37,20 @@ after the launcher has closed.
 
 History is kept in `/User/State/Shell/Launcher.json`, and counts commands run with **Run** too.
 
+### Opening programs
+
+The launcher starts nothing itself. It asks the [Open service](../../services/open.md) to open an
+application's entry (`Open.application`, by the entry's path and name), or to run a **Run** row's
+command line (`Open.command`, which the Shell's `open:command` allows), and the program runs as
+itself: with what its own manifest gives it and what an
+[opened program](../../library/loader.md#opened-programs) sees, never with the Shell's authority.
+A program the Open service starts that opens no windows gets a Terminal window of its own.
+
 ### Running a command
 
 With text in the field, the last row is **Run "text"**. It splits the text into words, honoring
-double quotes and backslashes, with no other expansion, and launches the first word through the
-Loader with the rest as arguments and `terminal` set, so a command-line program gets a Terminal
-window of its own. The row moves to the top when the first word names an installed program, one in
+double quotes and backslashes, with no other expansion, and runs them as a command line through the
+Open service, so a command-line program gets a Terminal window of its own. The row moves to the top when the first word names an installed program, one in
 `/Desktop/Apps` or a bundle in `/User/Apps`, and no row matches as a whole name, so `vi notes.txt`
 followed by Enter runs vi even when a looser match exists. This is how programs without launcher
 entries stay one keystroke away. A command run this way joins usage history under its text, and is

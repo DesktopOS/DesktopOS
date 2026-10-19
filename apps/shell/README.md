@@ -23,19 +23,17 @@ applications, the workspaces, the settings domains, the power actions and a Run 
 program, searched as they are typed.
 It is a [launcher](../../library/ui/launcher.md) of the UI library's, as each application's menu is.
 
-The shell launches through the Loader with `terminal` set: a program that
-declares no use of `windows`, such as `zsh` or `top`, runs in a new Terminal window
+The shell starts nothing itself: the [Open service](../../services/open.md) opens what the
+launcher asks for as itself (see [Opening programs](launcher.md#opening-programs)), and a program
+that declares no use of `windows`, such as `zsh` or `top`, runs in a new Terminal window
 (see [Terminal launches](#terminal-launches)), and anything else starts by itself. Launch failures
 appear on the bar after the launcher's icon. The clock wakes at minute boundaries, or every second
 while its tooltip is targeted, and is an element of the bar. Closing applications leaves the bar
 available for another launch.
 
-The shell sends its inherited environment unchanged to Loader, including custom
-variables. Production sets PATH, HOME, TMPDIR, PWD, TERM and COLORTERM. Shell does
-not run zsh startup scripts; `.zshrc` customization applies when zsh starts. The
-shell does not change its working directory, so its inherited PWD remains correct.
-A future file-manager launch action that changes directory must also replace PWD:
-working directories are currently library state initialized from the environment.
+What the shell opens starts with the initial environment, the one the shell itself starts with, not
+the shell's own. Production sets PATH, HOME, TMPDIR, TERM, COLORTERM, LANG and PWD. Shell does not
+run zsh startup scripts; `.zshrc` customization applies when zsh starts.
 
 ## Power
 

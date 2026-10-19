@@ -1,6 +1,7 @@
 {
   "program": "Files",
   "uses": ["windows"],
+  "files": "all",
   "application": {
     "launch": [
       {

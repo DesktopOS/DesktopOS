@@ -674,6 +674,11 @@ struct StartOptions {
   // launch returns, so a debugger can attach before its first instruction. See Loader.launch.
   bool suspended = false;
 
+  // Whether it is opened as itself, as the Open service asks: bounded only by its declaration, with
+  // the file view an opened program has and `grants` added. See library/loader.md#opened-programs.
+  bool opened = false;
+  std::vector<desktop::filesystem::FileGrant> grants;
+
   bool any() const {
     return standardIn.valid() || standardOut.valid() || standardError.valid() || pipes[0].valid() ||
            pipes[1].valid() || pipes[2].valid();
@@ -694,6 +699,7 @@ struct StartOptions {
     wrapper.ceiling = ceiling;
     wrapper.launcher = launcher;
     wrapper.refusal = refusal;
+    wrapper.opened = opened;
     return wrapper;
   }
 
@@ -717,6 +723,20 @@ struct StartOptions {
       *refusal = desktop::SystemCallError::kAccessDenied;
     }
     return false;
+  }
+
+  // For an opened program, the file view it sees in place of its launcher's, given its declaration
+  // (null for none), its declared name and its bundle's directory (empty outside one), and what
+  // that bounds. Its authority is recomputed, since the view is part of it. See
+  // library/loader.md#opened-programs.
+  void openAs(const loader::Declaration *declaration, std::string_view program,
+              std::string_view bundle, Bounds &bounds) const {
+    if (!opened) {
+      return;
+    }
+    bounds.permissions.files =
+        desktop::filesystem::view::widen(loader::openedView(declaration, program, bundle), grants);
+    bounds.authority = loader::authorityOf(bounds.permissions, nullptr);
   }
 };
 
@@ -994,6 +1014,7 @@ public:
   desktop::base::rpc::Handled closeObject(CloseObjectContext context) override;
   desktop::base::rpc::Handled endPrograms(EndProgramsContext context) override;
   desktop::base::rpc::Handled setCrashHandler(SetCrashHandlerContext context) override;
+  desktop::base::rpc::Handled widen(WidenContext context) override;
 
 private:
   LoaderService &loader_;
@@ -1091,6 +1112,7 @@ public:
   // a file system, a driver stack and an ELF loader.
   desktop::base::Task bootstrap(std::string initialProgram,
                                 std::vector<std::string> initialEnvironment) {
+    initialEnvironment_ = initialEnvironment;
     try {
       // Starts Vfs, which starts the file systems, the partition layer, the device manager and
       // their drivers, and completes the handover: connectTo adopts the installed catalog before
@@ -1234,6 +1256,7 @@ public:
     if (!options.permissionsFor(name, declared, bounds)) {
       return nullptr;
     }
+    options.openAs(declaration, name, {}, bounds);
     grants.jit = bounds.permissions.jit;
 
     if (!service && options.needTerminal(declared)) {
@@ -1652,32 +1675,40 @@ public:
     // declaration by taking its name. Names are matched ignoring case, as the file system matched
     // them to reach the program, and an installed program takes its declared spelling.
     auto declared = loader::fullAccess();
+    std::optional<loader::Declaration> declaration;
     if (installed) {
-      if (const auto *declaration = catalogDeclaration(name)) {
-        name = declaration->program;
-        declared = loader::permissionsOf(*declaration);
+      if (const auto *found = catalogDeclaration(name)) {
+        name = found->program;
+        declaration = *found;
       }
     } else if (bundled) {
-      std::optional<loader::Declaration> declaration;
       if (!co_await bundleDeclarationAt(root, bundle, bundle.substr(bundle.rfind('/') + 1),
                                         declaration)) {
         co_return nullptr;
       }
-      if (declaration) {
-        declared = loader::permissionsOf(*declaration);
-      }
+    }
+    if (declaration) {
+      declared = loader::permissionsOf(*declaration);
     }
 
     Bounds bounds;
     if (!options.permissionsFor(path, declared, bounds)) {
       co_return nullptr;
     }
+    options.openAs(declaration ? &*declaration : nullptr, name, bundled ? bundle : std::string(),
+                   bounds);
     grants.jit = bounds.permissions.jit;
 
     // Started again inside a Terminal, which launches it by the path just found.
     if (!asService && options.needTerminal(declared)) {
       co_return co_await startNamed(std::string(kTerminalProgram), false, {}, options.forTerminal(),
                                     terminalArguments(path, arguments), std::move(environment));
+    }
+
+    // An opened program's data directory is made before it starts, since its view holds the
+    // directory but not the one it is made in.
+    if (options.opened && !bounds.permissions.files.full) {
+      co_await makeDataDirectory(root, loader::dataDirectory(name));
     }
 
     loader::Located image{program->payload, program->pages};
@@ -1691,6 +1722,37 @@ public:
     }
 
     co_return session;
+  }
+
+  // Makes the directory at `path`, and the one holding it, where they are missing. A failure is
+  // logged and left for the program to meet as a directory it cannot reach, since a missing user
+  // volume is no reason not to start it.
+  desktop::base::Async<bool> makeDataDirectory(desktop::rpc::Directory::Client &root,
+                                               std::string path) {
+    for (auto step : {path.substr(0, path.rfind('/')), path}) {
+      auto parent = co_await desktop::vfs::openParent(executor_, root, step);
+      if (!parent.ok() || !parent.directory.valid()) {
+        desktop::base::logWarning("%s could not be made: %ld.", path.c_str(),
+                                  static_cast<long>(parent.status));
+        co_return false;
+      }
+
+      desktop::base::rpc::Client transport(executor_, std::move(parent.directory),
+                                           desktop::rpc::Directory::kInterfaceId);
+      desktop::rpc::Directory::Client directory(transport);
+      transport.start();
+      auto request = directory.createRequest();
+      request.setName(parent.name.c_str());
+      request.setDirectory(true);
+      auto made = co_await request.send();
+      transport.stop();
+      if (!made.ok() && (made.status() != SystemCallError::kExists)) {
+        desktop::base::logWarning("%s could not be made: %ld.", step.c_str(),
+                                  static_cast<long>(made.status()));
+        co_return false;
+      }
+    }
+    co_return true;
   }
 
   // `launcher` is the session the request came from, whose permissions bound the program if it is
@@ -1796,12 +1858,48 @@ public:
     // loader:profile. One without it, such as a Terminal started by a program that lacks the scope
     // and so could not pass it on, is bounded by its own authority as any launch is. See
     // library/loader.md#profile-launches.
-    if (context.params().getProfile()) {
-      std::vector<std::string> scopes;
-      if (loader::allows(starter->permissions, kLoaderService, scopes) &&
-          (std::find(scopes.begin(), scopes.end(), loader::kProfileScope) != scopes.end())) {
-        options.ceiling = starter->startedUnder;
+    if (context.params().getProfile() && hasScope(*starter, loader::kProfileScope)) {
+      options.ceiling = starter->startedUnder;
+    }
+
+    // An opened program is bounded by its declaration alone, as the Loader's own starts are, and
+    // sees what an opened program sees, with the files the program asking for it chose to give
+    // added. See library/loader.md#opened-programs.
+    for (auto grant : context.params().getGrants()) {
+      options.grants.push_back({grant.getPath().cStr(), grant.getWrite()});
+    }
+    if (context.params().getOpen()) {
+      if (!hasScope(*starter, loader::kOpenScope)) {
+        desktop::base::logWarning("%s asked to open %s without loader:open.",
+                                  starter->application.c_str(), requested.c_str());
+        context.fail(desktop::SystemCallError::kAccessDenied);
+        co_return;
       }
+
+      std::string error;
+      if (options.restriction || context.params().getProfile() ||
+          !desktop::filesystem::view::checkGrants(options.grants, error)) {
+        context.fail(desktop::SystemCallError::kInvalid);
+        co_return;
+      }
+
+      if (!options.grants.empty()) {
+        const auto *grantor = sessionById(context.params().getGrantor());
+        if (!grantor || !desktop::filesystem::view::within({false, options.grants, {}},
+                                                           grantor->permissions.files)) {
+          desktop::base::logWarning("%s was not opened with files %s does not see.",
+                                    requested.c_str(),
+                                    grantor ? grantor->application.c_str() : "a program");
+          context.fail(desktop::SystemCallError::kAccessDenied);
+          co_return;
+        }
+      }
+      options.opened = true;
+      options.ceiling.reset();
+      environment = initialEnvironment_;
+    } else if (!options.grants.empty()) {
+      context.fail(desktop::SystemCallError::kInvalid);
+      co_return;
     }
 
     // A Terminal would run under the same bounds as the program in it, which a Terminal needing
@@ -1851,6 +1949,88 @@ public:
       co_return;
     }
 
+    context.results().setSession(session->id);
+    context.reply();
+    co_return;
+  }
+
+  // Whether `session` was given `loader:<scope>`.
+  static bool hasScope(const Session &session, std::string_view scope) {
+    std::vector<std::string> scopes;
+    return loader::allows(session.permissions, kLoaderService, scopes) &&
+           (std::find(scopes.begin(), scopes.end(), scope) != scopes.end());
+  }
+
+  // Adds files to a running program's view, for a caller given loader:open. The namespace is told
+  // before the reply, so the program sees them by the time its caller hears they were given. See
+  // library/loader.md#opened-programs.
+  desktop::base::rpc::Handled widen(uint64_t caller, desktop::rpc::Loader::WidenContext context) {
+    const auto *asking = sessionById(caller);
+    if (!asking || !hasScope(*asking, loader::kOpenScope)) {
+      desktop::base::logWarning("%s asked to widen a file view without loader:open.",
+                                asking ? asking->application.c_str() : "A collected session");
+      context.fail(SystemCallError::kAccessDenied);
+      co_return;
+    }
+
+    std::vector<desktop::filesystem::FileGrant> grants;
+    for (auto grant : context.params().getGrants()) {
+      grants.push_back({grant.getPath().cStr(), grant.getWrite()});
+    }
+    std::string error;
+    if (!desktop::filesystem::view::checkGrants(grants, error)) {
+      context.fail(SystemCallError::kInvalid);
+      co_return;
+    }
+
+    auto id = context.params().getSession();
+    auto *target = sessionById(id);
+    if (!target || target->ended) {
+      context.fail(SystemCallError::kNotFound);
+      co_return;
+    }
+    if (target->permissions.files.full) {
+      context.reply();
+      co_return;
+    }
+
+    // What it launches from now on may see them too, as it would anything else it sees.
+    namespace view = desktop::filesystem::view;
+    target->permissions.files = view::widen(std::move(target->permissions.files), grants);
+    if (!target->authority.full) {
+      target->authority.files = view::widen(std::move(target->authority.files), grants);
+    }
+    auto application = target->application;
+    desktop::base::logInfo("%s was given %zu more file%s by %s.", application.c_str(),
+                           grants.size(), (grants.size() == 1) ? "" : "s",
+                           asking->application.c_str());
+
+    // Every connection the program holds sees them now; one it makes later is told them as it
+    // connects.
+    auto status = SystemCallError::kSuccess;
+    auto service = co_await connectTo(kNamespaceService, status);
+    if (!service.valid()) {
+      context.fail(status);
+      co_return;
+    }
+    desktop::base::rpc::Client transport(executor_, std::move(service),
+                                         desktop::rpc::Vfs::kInterfaceId);
+    desktop::rpc::Vfs::Client namespaces(transport);
+    transport.start();
+    auto request = namespaces.extendRequest();
+    request.setSession(id);
+    auto scopes = request.initGrants(static_cast<unsigned>(grants.size()));
+    for (unsigned index = 0; index < grants.size(); ++index) {
+      scopes.set(index, ((grants[index].write ? "write:" : "read:") + grants[index].path).c_str());
+    }
+    auto extended = co_await request.send();
+    transport.stop();
+    if (!extended.ok()) {
+      desktop::base::logWarning("The namespace did not widen %s's view: %ld.", application.c_str(),
+                                static_cast<long>(extended.status()));
+      context.fail(extended.status());
+      co_return;
+    }
     context.reply();
     co_return;
   }
@@ -2960,6 +3140,9 @@ private:
   // The requested file, absent when the command line did not ask to keep the log.
   std::optional<std::string> keepLog_;
 
+  // What the initial program starts with, which a program opened as itself starts with too.
+  std::vector<std::string> initialEnvironment_;
+
   // Connections to the loader's own Loader interface, kept here since nothing else owns them.
   // Collected when their loops end, which happens when the process that opened them exits.
   std::vector<Connection> local_;
@@ -3000,6 +3183,10 @@ desktop::base::rpc::Handled ConnectionLoader::endPrograms(EndProgramsContext con
 
 desktop::base::rpc::Handled ConnectionLoader::setCrashHandler(SetCrashHandlerContext context) {
   return loader_.setCrashHandler(session_, std::move(context));
+}
+
+desktop::base::rpc::Handled ConnectionLoader::widen(WidenContext context) {
+  return loader_.widen(session_, std::move(context));
 }
 
 int run() {

@@ -278,6 +278,19 @@ inline bool within(FileView inner, const FileView &outer) {
   return equivalent(intersect(inner, outer), canonical(inner));
 }
 
+// `view` with `grants` added, each replacing a grant of the same path. A full view is left as it
+// is.
+inline FileView widen(FileView view, const std::vector<FileGrant> &grants) {
+  if (view.full) {
+    return view;
+  }
+  for (const auto &grant : grants) {
+    std::erase_if(view.grants, [&](const FileGrant &held) { return same(held.path, grant.path); });
+    view.grants.push_back(grant);
+  }
+  return canonical(std::move(view));
+}
+
 // Whether `name` may name a private /tmp: one component of up to 64 bytes, without a slash.
 inline bool checkTemporary(std::string_view name) {
   return !name.empty() && (name.size() <= 64) && (name.find('/') == std::string_view::npos) &&

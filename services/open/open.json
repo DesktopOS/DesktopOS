@@ -1,0 +1,5 @@
+{
+  "program": "Open",
+  "services": ["open"],
+  "uses": ["windows", "loader:open"]
+}

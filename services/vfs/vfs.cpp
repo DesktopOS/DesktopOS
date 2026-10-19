@@ -32,6 +32,7 @@
 #include <filesystem/name.h>
 #include <filesystem/served.h>
 #include <filesystem/view.h>
+#include <functional>
 #include <memory>
 #include <service_registry.capnp.h>
 #include <service_registry.rpc.h>
@@ -90,11 +91,12 @@ constexpr const char *kSharedTarget = "/Desktop/Data/Posix/usr";
 
 // Paths below where /User leads that no file view lets be written, whatever its grants say, since a
 // program confined to a view could otherwise plant code that an unconfined one later runs: the
-// settings, which hold what sandbox profiles allow, the bundles, and what zsh, ssh and git read at
-// startup. See services/files.md#file-views.
+// settings, which hold what sandbox profiles allow, the bundles, what zsh, ssh and git read at
+// startup, and the files the Open service has given programs, which it keeps in its state. See
+// services/files.md#file-views.
 constexpr std::string_view kProtected[] = {
     "/Settings",     "/Apps",          "/Home/.zshrc", "/Home/.zshenv",    "/Home/.zprofile",
-    "/Home/.zlogin", "/Home/.zlogout", "/Home/.ssh",   "/Home/.gitconfig",
+    "/Home/.zlogin", "/Home/.zlogout", "/Home/.ssh",   "/Home/.gitconfig", "/State/Open",
 };
 
 // Device zero means "inherit the current mount" in Directory replies, so real devices start at one.
@@ -541,20 +543,27 @@ public:
   // links resolved, since a walk through /User reaches what is under the volume it names, and every
   // protected path that the view would let be written made read-only. See
   // services/files.md#file-views.
-  std::shared_ptr<const filesystem::FileView> prepare(filesystem::FileView view) const {
+  filesystem::FileView prepare(filesystem::FileView view) const {
     for (auto &grant : view.grants) {
       grant.path = resolve(grant.path);
     }
 
+    // Nothing at or below a protected path is writable: a grant there is made read-only, and one
+    // above it that would let it be written is cut off by a read-only one at it.
     if (const auto *user = root_ ? root_->lookup(kUserMount) : nullptr) {
+      std::vector<filesystem::FileGrant> protect;
       for (auto suffix : kProtected) {
         auto path = user->target + std::string(suffix);
+        for (auto &grant : view.grants) {
+          grant.write = grant.write && !filesystem::view::holds(path, grant.path);
+        }
         if (filesystem::view::writable(view, path)) {
-          view.grants.push_back({path, false});
+          protect.push_back({std::move(path), false});
         }
       }
+      view = filesystem::view::widen(std::move(view), protect);
     }
-    return std::make_shared<filesystem::FileView>(filesystem::view::canonical(std::move(view)));
+    return filesystem::view::canonical(std::move(view));
   }
 
   // `path` with a leading link this namespace makes, such as /User or /Home, replaced by its target
@@ -665,6 +674,12 @@ public:
     }
 
     context.reply();
+    co_return;
+  }
+
+  // Only the Loader may widen a view, on a connection of its own; see LoaderNamespace.
+  base::rpc::Handled extend(ExtendContext context) override {
+    context.fail(SystemCallError::kAccessDenied);
     co_return;
   }
 
@@ -1531,12 +1546,47 @@ public:
     co_return;
   }
 
-  // Nothing here changes. See the class comment.
-  base::rpc::Handled create(CreateContext context) override { return refuse(std::move(context)); }
+  // A name the view holds whole and lets be written may be made or removed, as a file chosen to be
+  // saved is made; nothing else here changes. See the class comment.
+  base::rpc::Handled create(CreateContext context) override {
+    std::string name = context.params().getName().cStr();
+    if (!changeable(name)) {
+      context.fail(SystemCallError::kAccessDenied);
+      co_return;
+    }
+    auto request = real_->createRequest();
+    request.setName(name.c_str());
+    request.setDirectory(context.params().getDirectory());
+    auto answer = co_await request.send();
+    if (!answer.ok()) {
+      context.fail(answer.status());
+      co_return;
+    }
+    if (answer.handles.file.valid()) {
+      context.handles.file = answer.handles.file.take();
+    }
+    context.reply();
+    co_return;
+  }
+  base::rpc::Handled remove(RemoveContext context) override {
+    std::string name = context.params().getName().cStr();
+    if (!changeable(name)) {
+      context.fail(SystemCallError::kAccessDenied);
+      co_return;
+    }
+    auto request = real_->removeRequest();
+    request.setName(name.c_str());
+    auto answer = co_await request.send();
+    if (!answer.ok()) {
+      context.fail(answer.status());
+      co_return;
+    }
+    context.reply();
+    co_return;
+  }
   base::rpc::Handled createLink(CreateLinkContext context) override {
     return refuse(std::move(context));
   }
-  base::rpc::Handled remove(RemoveContext context) override { return refuse(std::move(context)); }
   base::rpc::Handled rename(RenameContext context) override { return refuse(std::move(context)); }
   base::rpc::Handled setModified(SetModifiedContext context) override {
     return refuse(std::move(context));
@@ -1555,6 +1605,14 @@ private:
   template <typename Context> base::rpc::Handled refuse(Context context) {
     context.fail(SystemCallError::kAccessDenied);
     co_return;
+  }
+
+  // Whether the name may be made or removed: on a volume, held whole by the view, with nothing of
+  // other rights below it, and writable.
+  bool changeable(std::string_view name) const {
+    auto child = childPath(name);
+    return (place_ == Place::kInside) && filesystem::view::covered(*view_, child) &&
+           !filesystem::view::divided(*view_, child) && filesystem::view::writable(*view_, child);
   }
 
   std::string childPath(std::string_view name) const {
@@ -1735,8 +1793,18 @@ ChannelHandle Namespace::serveView(std::unique_ptr<ViewDirectory> directory) {
 // the mount table cut to match. See services/files.md#file-views.
 class ViewedNamespace : public rpc::Vfs::Service {
 public:
-  ViewedNamespace(Namespace &tree, filesystem::FileView view)
-      : tree_(tree), view_(tree.prepare(std::move(view))) {}
+  ViewedNamespace(Namespace &tree, uint64_t session, filesystem::FileView view)
+      : tree_(tree), session_(session), requested_(std::move(view)),
+        view_(std::make_shared<filesystem::FileView>(tree.prepare(requested_))) {}
+
+  uint64_t session() const { return session_; }
+
+  // Adds grants to the view, which every directory served from it reads, so a walk from the root
+  // sees them at once. A directory already handed out whole keeps the rights it was given with.
+  void widen(const std::vector<filesystem::FileGrant> &grants) {
+    requested_ = filesystem::view::widen(std::move(requested_), grants);
+    *view_ = tree_.prepare(requested_);
+  }
 
   base::rpc::Handled root(RootContext context) override {
     if (!tree_.rootDirectory()) {
@@ -1766,6 +1834,11 @@ public:
     return tree_.flush(std::move(context));
   }
 
+  base::rpc::Handled extend(ExtendContext context) override {
+    context.fail(SystemCallError::kAccessDenied);
+    co_return;
+  }
+
 private:
   base::rpc::Handled refuse(SpaceContext context) {
     context.fail(SystemCallError::kNotFound);
@@ -1773,7 +1846,12 @@ private:
   }
 
   Namespace &tree_;
-  std::shared_ptr<const filesystem::FileView> view_;
+  uint64_t session_;
+
+  // The view as the Loader gave it, and as it is applied, which the directories served from it
+  // share.
+  filesystem::FileView requested_;
+  std::shared_ptr<filesystem::FileView> view_;
 };
 
 base::rpc::Handled Mounts::openDirectory(OpenDirectoryContext context) {
@@ -1831,19 +1909,70 @@ base::rpc::Handled Mounts::watch(WatchContext context) {
   co_return;
 }
 
+// The namespace as the Loader's own connections have it: the whole of it, and the one caller that
+// may widen another's view, since only the Loader computes views. See Vfs.extend.
+class LoaderNamespace : public rpc::Vfs::Service {
+public:
+  LoaderNamespace(Namespace &tree,
+                  std::function<void(uint64_t, std::vector<filesystem::FileGrant>)> extended)
+      : tree_(tree), extended_(std::move(extended)) {}
+
+  base::rpc::Handled root(RootContext context) override { return tree_.root(std::move(context)); }
+  base::rpc::Handled mounts(MountsContext context) override {
+    return tree_.mounts(std::move(context));
+  }
+  base::rpc::Handled space(SpaceContext context) override {
+    return tree_.space(std::move(context));
+  }
+  base::rpc::Handled flush(FlushContext context) override {
+    return tree_.flush(std::move(context));
+  }
+
+  // Malformed grants are dropped, as a connection's scopes are, which only gives less.
+  base::rpc::Handled extend(ExtendContext context) override {
+    std::vector<filesystem::FileGrant> grants;
+    for (auto scope : context.params().getGrants()) {
+      std::string_view text(scope.cStr());
+      for (auto [prefix, write] : {std::pair{std::string_view("read:"), false},
+                                   std::pair{std::string_view("write:"), true}}) {
+        if (text.starts_with(prefix) && filesystem::view::checkPath(text.substr(prefix.size()))) {
+          grants.push_back({std::string(text.substr(prefix.size())), write});
+        }
+      }
+    }
+    extended_(context.params().getSession(), std::move(grants));
+    context.reply();
+    co_return;
+  }
+
+private:
+  Namespace &tree_;
+  std::function<void(uint64_t, std::vector<filesystem::FileGrant>)> extended_;
+};
+
 class ProviderImplementation : public rpc::Provider::Service {
 public:
   ProviderImplementation(base::Executor &executor, Namespace &tree)
-      : executor_(executor), tree_(tree) {}
+      : executor_(executor), tree_(tree),
+        loader_(tree, [this](uint64_t session, std::vector<filesystem::FileGrant> grants) {
+          for (auto &caller : callers_) {
+            if (caller.viewed && (caller.viewed->session() == session)) {
+              caller.viewed->widen(grants);
+            }
+          }
+        }) {}
 
   // A caller with a file view, which the Loader says in the scopes, gets the namespace as it sees
-  // it; any other the whole of it.
+  // it; any other the whole of it. The Loader's own connections, session zero, may also widen
+  // another's view.
   base::rpc::Handled connect(ConnectContext context) override {
     auto view = filesystem::view::fromScopes(context.params().getScopes());
+    auto session = context.params().getSession();
     Caller caller;
-    rpc::Vfs::Service *answering = &tree_;
+    rpc::Vfs::Service *answering = (session == 0) ? static_cast<rpc::Vfs::Service *>(&loader_)
+                                                  : static_cast<rpc::Vfs::Service *>(&tree_);
     if (!view.full) {
-      caller.viewed = std::make_unique<ViewedNamespace>(tree_, std::move(view));
+      caller.viewed = std::make_unique<ViewedNamespace>(tree_, session, std::move(view));
       answering = caller.viewed.get();
     }
     caller.server = std::make_unique<rpc::Vfs::Server>(
@@ -1864,6 +1993,7 @@ private:
 
   base::Executor &executor_;
   Namespace &tree_;
+  LoaderNamespace loader_;
   std::vector<Caller> callers_;
 };
 } // namespace

@@ -5,7 +5,9 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <open/intent.h>
 #include <string>
+#include <string_view>
 
 namespace desktop::settings {
 namespace {
@@ -147,10 +149,13 @@ int runCommand(int argc, char **argv) {
 } // namespace
 
 int run(int argc, char **argv) {
-  // Without a command, the window, with any of its options; the launcher's Settings menu opens it
-  // on a domain (apps/shell/launcher.md).
+  // Without a command, the window, with any of its options. The launcher's Settings menu opens it
+  // on a domain with a settings: URL (apps/shell/launcher.md), which --domain overrides.
   bool smoke = false;
   std::string domain;
+  if (auto intent = open::takeIntent(); intent && intent->url.starts_with(open::kSettingsScheme)) {
+    domain = intent->url.substr(std::string_view(open::kSettingsScheme).size());
+  }
   bool window = true;
   for (int index = 1; index < argc && window; ++index) {
     if (std::strcmp(argv[index], "--smoke") == 0) {

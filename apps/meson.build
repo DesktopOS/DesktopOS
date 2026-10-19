@@ -217,6 +217,7 @@ program_sources += {
     'testsuite/declared.cpp',
     'testsuite/launch.cpp',
     'testsuite/views.cpp',
+    'testsuite/opening.cpp',
     'testsuite/devices.cpp',
     'testsuite/settingsfiles.cpp',
     'testsuite/clock.cpp',
@@ -257,7 +258,9 @@ program_sources += {
 # clients rather than one. font is for drawing captions with compositor_frame_source above, and ui
 # for the terminal font the Terminal's screen takes from ui::Appearance.
 program_libraries += {
+  'AccessProbe': ['open'],
   'TestSuite': [
+    'open',
     'window',
     'skia',
     'drawing',
@@ -276,11 +279,12 @@ program_libraries += {
 # and service_registry, the Device Manager serves device, and TestSuite calls all of them.
 program_schemas += {
   'Hello': ['service_registry', 'vfs', 'filesystem', 'terminal', 'logger'],
-  'AccessProbe': ['device', 'service_registry', 'vfs', 'filesystem', 'terminal', 'logger'],
+  'AccessProbe': ['device', 'open', 'service_registry', 'vfs', 'filesystem', 'terminal', 'logger'],
   'TestSuite': [
     'testservice',
     'playback',
     'loader',
+    'open',
     'service_registry',
     'device',
     'entropy',
@@ -866,7 +870,7 @@ program_generated_headers += {
 }
 
 program_sources += {'Settings': files('settings/main.cpp')}
-program_libraries += {'Settings': ['settings', 'ui', 'window', 'skia', 'drawing']}
+program_libraries += {'Settings': ['settings', 'ui', 'window', 'skia', 'drawing', 'open']}
 program_schemas += {'Settings': ['keyboard', 'pointer']}
 program_extra_flags += {'Settings': skia_public_flags}
 app_programs += ['Settings', 'Terminal']
@@ -917,11 +921,11 @@ app_programs += ['Files']
 package_manifests += files('files/files.json')
 
 program_sources += {'Shell': files('shell/main.cpp')}
-program_libraries += {'Shell': ['settings', 'ui', 'window', 'skia', 'drawing', 'applications']}
+program_libraries += {'Shell': ['settings', 'ui', 'window', 'skia', 'drawing', 'applications', 'open']}
 program_schemas += {
   'Shell': [
     'playback',
-    'loader',
+    'open',
     'service_registry',
     'keyboard',
     'pointer',

@@ -1,6 +1,7 @@
 {
   "program": "Settings",
-  "uses": ["windows"],
+  "uses": ["windows", "open"],
+  "files": "all",
   "application": {
     "launch": [
       {

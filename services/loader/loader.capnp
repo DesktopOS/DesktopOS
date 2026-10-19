@@ -48,6 +48,17 @@ interface Loader {
   # with or without a restriction, as a terminal runs its shell under a sandbox profile, if the
   # caller was given `loader:profile`; otherwise it bounds nothing more than any launch. See
   # library/loader.md#profile-launches.
+  #
+  # `open` starts the program as itself, as the Open service opens programs, if the caller was given
+  # `loader:open`: bounded only by its declaration, as the Loader's own starts are, with the file
+  # view an opened program has, which `grants` add to, and with the initial program's environment
+  # (system.boot's initialEnvironment) in place of `environment`. Each grant must be within what the
+  # session `grantor` sees, since it passes on files that program chose to give. kAccessDenied for `open`
+  # from a caller without the scope or for a grant beyond the grantor's view; kInvalid for a
+  # malformed grant, or for `open` with a restriction or `profile`. See
+  # library/loader.md#opened-programs.
+  #
+  # `session` identifies the program to its services (Provider.connect) and to `widen`.
   launch @0 (name          :Text,
              standardOut   :UInt32 $Rpc.handle(channel),
              standardError :UInt32 $Rpc.handle(channel),
@@ -66,9 +77,13 @@ interface Loader {
              handles   :List(UInt32) $Rpc.handle(any),
              handleIds :List(UInt32),
              restriction :Restriction,
-             profile     :Bool)
+             profile     :Bool,
+             open        :Bool,
+             grants      :List(FileGrant),
+             grantor     :UInt64)
          -> (process    :UInt32 $Rpc.handle(process),
-             suspension :UInt32 $Rpc.handle(suspend));
+             suspension :UInt32 $Rpc.handle(suspend),
+             session    :UInt64);
 
   # Loads a shared object into the calling process.
   #
@@ -120,6 +135,14 @@ interface Loader {
   # neither within 30 seconds has the process ended for it. A launcher sets this for its child with
   # launch's `crashHandler`.
   setCrashHandler @4 (handler :UInt32 $Rpc.handle(channel)) -> ();
+
+  # Adds `grants` to the file view of the running program `session`, and of what it launches from
+  # then on, each replacing whatever it had at that path, as the Open service does once a person has
+  # chosen a file for it. Its connections to the namespace see them at once. A program that sees the
+  # whole namespace is left as it is. kAccessDenied unless the caller was given `loader:open`,
+  # kNotFound for a session that has ended and kInvalid for a malformed grant. See
+  # library/loader.md#opened-programs.
+  widen @5 (session :UInt64, grants :List(FileGrant)) -> ();
 
   # Releases one reference taken by openObject. kNotFound if nothing was opened at `base`.
   #

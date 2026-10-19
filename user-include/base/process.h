@@ -92,6 +92,11 @@ inline constexpr size_t kMaxStartupHandles = 32;
 // own identifiers are below it.
 inline constexpr uint32_t kSystemStartupHandles = 0x80000000;
 
+// The system's identifier for the intent an opened program is given: a channel holding one
+// message, which desktop::open::takeIntent (<open/intent.h>) reads. Bit 30 keeps it apart from
+// the identifiers posix_spawn's descriptors travel under.
+inline constexpr uint32_t kIntentStartupHandle = kSystemStartupHandles | 0x40000000;
+
 // The channel the process was started with, or an invalid handle if none.
 //
 // This is everything a program starts with; everything else arrives over it, since only the process

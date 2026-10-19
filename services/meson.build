@@ -270,6 +270,15 @@ service_programs += ['Power']
 # fills in, so the generated code must exist wherever Power does.
 capnp_schemas += {'power': 'services/power/power.capnp'}
 
+# Opens programs as themselves and gives them the files a person chooses for them; see open.md. Its
+# file dialogs are the UI library's, drawn in a dialog of the caller's window.
+program_sources += {'Open': files('open/open.cpp')}
+program_schemas += {'Open': ['open', 'loader', 'vfs', 'filesystem', 'service_registry', 'logger']}
+program_libraries += {'Open': ['applications', 'open']}
+service_programs += ['Open']
+package_manifests += files('open/open.json')
+capnp_schemas += {'open': 'services/open/open.capnp'}
+
 # Publishes the system's time zone for every program's C library; see time.md.
 program_sources += {'Time': files('time/time.cpp')}
 program_schemas += {'Time': ['time', 'vfs', 'filesystem', 'service_registry', 'logger']}

@@ -46,6 +46,13 @@ interface Vfs {
   #
   # Part of a clean shutdown; see services/power.md.
   flush @3 () -> (flushed :UInt32, failed :UInt32);
+
+  # Adds to the file view of every connection the Loader's session `session` holds, as the Loader
+  # does when a running program is given a file (Loader.widen). Each grant is written as a view's
+  # scope is, "read:<path>" or "write:<path>", and replaces a grant of the same path; a connection
+  # that sees the whole namespace is left as it is. Only the Loader's own connections may ask:
+  # kAccessDenied on any other. See services/files.md#file-views.
+  extend @4 (session :UInt64, grants :List(Text)) -> ();
 }
 
 # One mount, as the namespace made it.

@@ -24513,6 +24513,7 @@ int useRestrictedLaunch();
 int useRestrictedDirectories(const std::string &root);
 int useFileViews(const std::string &root);
 int useSandboxProfiles(const std::string &root);
+int useOpening(const std::string &root);
 int useDeviceFiles();
 int useSettingsFiles();
 int useClock();
@@ -25325,6 +25326,10 @@ int main(int argc, char *argv[], char *[]) {
 
   if (auto result =
           runTest("useSandboxProfiles", [] { return useSandboxProfiles(testDataRoot); })) {
+    return result;
+  }
+
+  if (auto result = runTest("useOpening", [] { return useOpening(testDataRoot); })) {
     return result;
   }
 

@@ -95,6 +95,13 @@ struct Declaration {
   // thread runs; without it only the Loader places code. See library/loader.md#executable-memory.
   bool jit = false;
 
+  // What of the namespace the program sees when it is opened, beyond what every opened program
+  // sees (see openedView): subtrees, each read or written, or with `allFiles` the whole namespace,
+  // which only a system manifest may ask for. A spawned program's view is its launcher's, whatever
+  // this says. See library/loader.md#opened-programs.
+  std::vector<filesystem::FileGrant> files;
+  bool allFiles = false;
+
   bool operator==(const Declaration &) const = default;
 };
 
@@ -173,6 +180,10 @@ inline constexpr std::string_view kDelegateScope = "delegate";
 // library/loader.md#profile-launches.
 inline constexpr std::string_view kProfileScope = "profile";
 
+// The scope of `loader` that lets a program open programs as themselves and widen a running
+// program's file view, which the Open service holds. See library/loader.md#opened-programs.
+inline constexpr std::string_view kOpenScope = "open";
+
 // What a running program may open and do, fixed when it starts: its declaration's bounded by its
 // launcher's authority, or less for a restricted launch. Also what bounds the programs it launches
 // in turn. See library/loader.md#declared-use and #bounded-launches.
@@ -242,12 +253,26 @@ bool narrow(const Permissions &declared, const Permissions *requested, const Per
 // started with rather than what it uses itself. See library/loader.md#bounded-launches.
 Permissions authorityOf(const Permissions &permissions, const Permissions *ceiling);
 
+// Where an opened program keeps what it remembers, which it may write: /User/State/<program>. See
+// library/settings.md#program-state.
+std::string dataDirectory(std::string_view program);
+
+// The file view a program opened as itself starts with: the whole namespace for a program without a
+// declaration, which has its launcher's authority and so the Open service's, or for one declaring
+// `"files": "all"`. Otherwise the system volume, /etc, the settings and the user's fonts to read,
+// /dev and its data directory to write, its bundle's directory to read for a program in one at
+// `bundle`, what its declaration's `files` adds, and a private /tmp of its own. See
+// library/loader.md#opened-programs.
+filesystem::FileView openedView(const Declaration *declaration, std::string_view program,
+                                std::string_view bundle);
+
 // Checks a declaration read from a bundle's Manifest.json rather than the system's catalog, for the
-// bundle directory named `bundle`. A bundle declares what it uses and whether it compiles code
-// (`jit`) and nothing else, names itself,
-// and may not use what only a system manifest can grant: device access other than `devices:gpu`,
-// the partition layer, a wildcard, a driver or file system's service, or a scope of the Loader.
-// False, with `error` set, if it breaks any of those rules. See library/loader.md#bundles.
+// bundle directory named `bundle`. A bundle declares what it uses, whether it compiles code (`jit`)
+// and what it sees when opened (`files`) and nothing else, names itself, and may not use what only
+// a system manifest can grant: device access other than `devices:gpu`, the partition layer, a
+// wildcard, a driver or file system's service, a scope of the Loader or of Open, or the whole
+// namespace when opened. False, with `error` set, if it breaks any of those rules. See
+// library/loader.md#application-bundles.
 bool checkBundleDeclaration(const Declaration &declaration, std::string_view bundle,
                             std::string &error);
 } // namespace desktop::loader

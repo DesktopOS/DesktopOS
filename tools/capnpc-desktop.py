@@ -898,7 +898,7 @@ def emit_server(out: list[str], interface: Interface) -> None:
     out.append("    const ::desktop::base::rpc::Server &transport() const { return transport_; }")
     out.append("")
     out.append("  private:")
-    out.append("    // Not a coroutine: it builds a context and hands it to one.")
+    out.append("    // Not a coroutine: it hands the message to the method's own function below.")
     out.append("    static ::desktop::base::rpc::Handled dispatch(::desktop::base::rpc::Server &server,")
     out.append("                                                  ::desktop::base::rpc::Message message,")
     out.append("                                                  void *state) {")
@@ -911,22 +911,8 @@ def emit_server(out: list[str], interface: Interface) -> None:
 
     for method in interface.methods:
         name = capitalise(method.name)
-        out.append(f"      case {method.ordinal}: {{")
-        out.append(f"        {name}Context context(server, std::move(message));")
-        out.append("        if (auto error = context.decode(); error != ::desktop::SystemCallError::kSuccess) {")
-
-        if method.one_way:
-            out.append("          // No transaction to answer on, so a message this malformed is dropped.")
-            out.append("          (void)error;")
-        else:
-            out.append("          context.fail(error);")
-
-        out.append("          return {};")
-        out.append("        }")
-        out.append("")
-        out.append(f"        return service.{method.name}(std::move(context));")
-        out.append("      }")
-        out.append("")
+        out.append(f"      case {method.ordinal}:")
+        out.append(f"        return dispatch{name}(server, message, service);")
 
     out.append("      default:")
     out.append("        // An ordinal this build does not have. Its handles are still this process's to close.")
@@ -942,6 +928,32 @@ def emit_server(out: list[str], interface: Interface) -> None:
     out.append("      }")
     out.append("    }")
     out.append("")
+
+    # One function per method, kept out of dispatch and taking the message by reference: a context
+    # holds a message and a reply builder, several KiB, and inlined into one switch, or passed a
+    # message of its own, every method's would be on the stack at once.
+    for method in interface.methods:
+        name = capitalise(method.name)
+        out.append("    // Builds the method's context and hands it to the service's coroutine.")
+        out.append(f"    [[gnu::noinline]] static ::desktop::base::rpc::Handled dispatch{name}(")
+        out.append("        ::desktop::base::rpc::Server &server, ::desktop::base::rpc::Message &message,")
+        out.append("        Service &service) {")
+        out.append(f"      {name}Context context(server, std::move(message));")
+        out.append("      if (auto error = context.decode(); error != ::desktop::SystemCallError::kSuccess) {")
+
+        if method.one_way:
+            out.append("        // No transaction to answer on, so a message this malformed is dropped.")
+            out.append("        (void)error;")
+        else:
+            out.append("        context.fail(error);")
+
+        out.append("        return {};")
+        out.append("      }")
+        out.append("")
+        out.append(f"      return service.{method.name}(std::move(context));")
+        out.append("    }")
+        out.append("")
+
     out.append("    ::desktop::base::rpc::Server transport_;")
     out.append("  };")
     out.append("")

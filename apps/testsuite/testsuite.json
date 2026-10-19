@@ -10,6 +10,8 @@
     "network",
     "wireless",
     "wirelesssim",
+    "open:command",
+    "loader:open",
     "volumes",
     "filesystem.desktopfs",
     "devices:audio-output",

@@ -26,6 +26,8 @@
 #include <device.rpc.h>
 #include <dirent.h>
 #include <fcntl.h>
+#include <open.rpc.h>
+#include <open/intent.h>
 #include <service_registry.capnp.h>
 #include <string>
 #include <sys/mman.h>
@@ -58,6 +60,19 @@
 //   AccessProbe remove <path>    removes <path>
 //   AccessProbe lists <dir> <name>
 //                                lists <dir>, kAllowed if <name> is in it and kMissing if not
+//   AccessProbe command <program> <arguments>
+//                                asks the Open service to run <program> with <arguments> as a
+//                                command line, and exits with its code
+//   AccessProbe open <path> <entry> <url> [<file>...]
+//                                asks the Open service to open the application at <path> with its
+//                                entry <entry>, and an intent of <url> and <file>s to read, and
+//                                exits with its code
+//   AccessProbe intent <url> [<file>...]
+//                                checks that it was opened with an intent of <url> and <file>s,
+//                                and reads each
+//   AccessProbe widened <path>   checks that <path> is missing, writes a byte to the channel it
+//                                was given as startup handle 1, waits for a byte back, and then
+//                                reads <path>
 //
 // The exit code is kAllowed, kRefused for kAccessDenied, kMissing for a path that is not there, or
 // kFailed for anything else, so the suite can tell a refusal from a failure. `execute` is kAllowed
@@ -278,6 +293,104 @@ std::vector<std::string> split(const std::string &text) {
   return entries;
 }
 
+// Waits up to ten seconds for `process` to end. Its exit code, or kFailed.
+int exitOf(const desktop::base::Process &process) {
+  long code = kFailed;
+  for (int waited = 0; waited < 1000; ++waited) {
+    if (process.tryExitCode(&code)) {
+      return static_cast<int>(code);
+    }
+    usleep(10'000);
+  }
+  return kFailed;
+}
+
+// The exit code of what the Open service started, kRefused if it refused, kMissing if it found no
+// such program, or kFailed.
+template <typename Response> int exitOfOpened(Response &opened) {
+  if (!opened.ok()) {
+    return (opened.status() == SystemCallError::kAccessDenied) ? kRefused
+           : (opened.status() == SystemCallError::kNotFound)   ? kMissing
+                                                               : kFailed;
+  }
+  return exitOf(opened.handles.process.take());
+}
+
+// Asks the Open service to run a command line, or with a path, entry and URL in `arguments`, to
+// open an application with an intent of the URL and `files` to read.
+int probeOpen(bool command, std::vector<const char *> arguments) {
+  auto opened = desktop::base::openService("open");
+  if (!opened.ok()) {
+    return exitFor(opened.status());
+  }
+  desktop::base::rpc::Client transport(opened.handles.service.take(),
+                                       desktop::rpc::Open::kInterfaceId);
+  desktop::rpc::Open::Client broker(transport);
+  if (command) {
+    auto request = broker.commandRequest();
+    auto list = request.initArguments(static_cast<unsigned>(arguments.size()));
+    for (unsigned index = 0; index < list.size(); ++index) {
+      list.set(index, arguments[index]);
+    }
+    auto answer = request.send().wait();
+    return exitOfOpened(answer);
+  }
+
+  auto request = broker.applicationRequest();
+  request.setPath(arguments[0]);
+  request.setEntry(arguments[1]);
+  auto intent = request.initIntent();
+  intent.setUrl(arguments[2]);
+  auto files = intent.initFiles(static_cast<unsigned>(arguments.size() - 3));
+  for (unsigned index = 0; index < files.size(); ++index) {
+    files[index].setPath(arguments[index + 3]);
+  }
+  auto answer = request.send().wait();
+  return exitOfOpened(answer);
+}
+
+// Whether this program was opened with an intent of `url` and `files`, reading each.
+int probeIntent(const char *url, std::vector<const char *> files) {
+  auto intent = desktop::open::takeIntent();
+  if (!intent || (intent->url != url) || (intent->files.size() != files.size()) ||
+      desktop::open::takeIntent()) {
+    return kFailed;
+  }
+  for (size_t index = 0; index < files.size(); ++index) {
+    if (intent->files[index].path != files[index]) {
+      return kFailed;
+    }
+    if (auto read = probeFile("read", files[index])) {
+      return read;
+    }
+  }
+  return kAllowed;
+}
+
+// Whether `path` is missing until the launcher, told over startup handle 1, has widened this
+// program's view, and can be read after.
+int probeWidened(const char *path) {
+  desktop::base::Channel channel(
+      desktop::ChannelHandle(static_cast<uint64_t>(desktop::base::takeStartupHandle(1))));
+  if (!channel.valid() || (probeFile("read", path) != kMissing)) {
+    return kFailed;
+  }
+  try {
+    char byte = 1;
+    channel.write(&byte, 1);
+    for (int waited = 0; waited < 1000; ++waited) {
+      size_t size = 1;
+      size_t handles = 0;
+      if (channel.tryRead(&byte, &size, nullptr, &handles)) {
+        return probeFile("read", path);
+      }
+      usleep(10'000);
+    }
+  } catch (const std::exception &) {
+  }
+  return kFailed;
+}
+
 // Starts `program` with `arguments`, restricted to `uses` if `restricted`, and to the file view
 // `files` (`r:` or `w:` and a path, comma-separated) if `viewed`. Its exit code, kRefused if the
 // Loader refused the launch, kMissing if it found no such program, or kFailed.
@@ -407,6 +520,18 @@ int main(int argc, char *argv[], char *[]) {
   if ((argc == 4) && !strcmp(argv[1], "lists")) {
     return probeLists(argv[2], argv[3]);
   }
+  if ((argc >= 3) && !strcmp(argv[1], "command")) {
+    return probeOpen(true, std::vector<const char *>(argv + 2, argv + argc));
+  }
+  if ((argc >= 5) && !strcmp(argv[1], "open")) {
+    return probeOpen(false, std::vector<const char *>(argv + 2, argv + argc));
+  }
+  if ((argc >= 3) && !strcmp(argv[1], "intent")) {
+    return probeIntent(argv[2], std::vector<const char *>(argv + 3, argv + argc));
+  }
+  if ((argc == 3) && !strcmp(argv[1], "widened")) {
+    return probeWidened(argv[2]);
+  }
 
   const bool bare = (argc == 2) && (!strcmp(argv[1], "list") || !strcmp(argv[1], "rescan"));
   if (!named && !bare) {
@@ -415,7 +540,9 @@ int main(int argc, char *argv[], char *[]) {
             "descriptor <n> <absent> | launch [--uses <a,b,...>] [--files <r:path,...>] "
             "[--temporary <name>] "
             "<arguments> | run <program> <arguments> | read|write|remove <path> | "
-            "lists <dir> <name>\n");
+            "lists <dir> <name> | command <program> <arguments> | "
+            "open <path> <entry> <url> [<file>...] | intent <url> [<file>...] | "
+            "widened <path>\n");
     return kFailed;
   }
 

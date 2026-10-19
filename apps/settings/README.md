@@ -66,7 +66,9 @@ shapes no installed schema uses yet are covered by
 
 The drop-down lists domains with `system` first, then the rest, each alphabetically,
 and the window opens on the first, or on the one `--domain` names, as in
-`Settings --domain system.display`, which the [launcher](../shell/launcher.md)'s Settings menu runs. A form over one domain, as an application's
+`Settings --domain system.display`, or a `settings:system.display`
+[intent](../../services/open.md#intents) does, which is how the [launcher](../shell/launcher.md)'s
+Settings menu opens it. A form over one domain, as an application's
 settings window is, has no drop-down. Edits in a domain are kept while another is shown.
 Values are loaded from the installed domains and saved under `/User/Settings`.
 Apply writes only the controls that were edited in the window, validating each

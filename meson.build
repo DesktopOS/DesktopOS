@@ -1651,6 +1651,7 @@ system_libraries = {
   'libui.so': ui_shared_library[0],
   'libsettings.so': settings_shared_library[0],
   'libapplications.so': applications_shared_library[0],
+  'libopen.so': open_shared_library[0],
 }
 
 # The suite's run-time loading fixtures, which belong only to test images.

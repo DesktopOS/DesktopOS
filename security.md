@@ -1,7 +1,8 @@
 # Security model (proposal)
 
-This is a proposal. None of it is built except [Spawning](#spawning), [file views](#file-views),
-[terminal profiles](#terminal-profiles) where marked, and where it says **Today**.
+This is a proposal. None of it is built except [Spawning](#spawning), [Opening](#opening),
+[file views](#file-views), [terminal profiles](#terminal-profiles) where marked, and where it says
+**Today**.
 The pieces it builds on are described in [README.md](README.md#security) and their present limits
 in [loader.md](library/loader.md#limitations).
 
@@ -62,15 +63,13 @@ built; [Bounded launches](library/loader.md#bounded-launches) is the authoritati
   asked to, such as zsh and toybox, have no manifest, so that they pass their launcher's
   authority on.
 - **Every launch is bounded**, so a program without `network` cannot start `curl` with it.
-- **The desktop passes on full access** until [opening](#opening) is built: the Shell declares
-  `loader:delegate`, which has it pass on the authority it was started with, full access from the
-  Loader, rather than its own permissions. A Terminal runs its shell under a
-  [profile](#terminal-profiles) instead.
-- **An application's own data is the user's data** (proposed, with
-  [file views](#file-views)). A mail client's data directory holds the user's mail. A spawned
-  application gets its data directory, its approved grants and its saved powerbox grants only
-  where they fall within its launcher's authority, so a sandboxed shell cannot run `Mail --export`
-  to read mail out.
+- **The desktop [opens](#opening) programs** rather than spawning them, so nothing it starts has the
+  Shell's authority. A Terminal runs its shell under a [profile](#terminal-profiles).
+- **An application's own data is the user's data.** A mail client's data directory holds the
+  user's mail. A spawned application sees its data directory only where it falls within its
+  launcher's authority, as it sees anything else, so a sandboxed shell cannot run `Mail --export`
+  to read mail out. **Built** for data directories; approved grants and saved powerbox grants
+  follow with them.
 
 ### Opening
 
@@ -83,6 +82,12 @@ authority than its caller are a way to drive it. A sandboxed context may open on
 So one application has different authority from the desktop and from a full-access terminal. That
 follows the rule, but it has to be visible: an application's information panel says what it runs
 with and why.
+
+**Built**, except the information panel: the [Open service](services/open.md) is the broker, and
+[Opened programs](library/loader.md#opened-programs) describes what an opened program has. Until
+the [policy service](#policy-and-the-trusted-path), its identity's grants are what its manifest
+declares. Intents carry a URL, files and a document type; nothing yet chooses a program for a file.
+Command lines, the launcher's Run row, still pass arguments, and only the desktop may run them.
 
 ## Identity
 
@@ -125,7 +130,9 @@ capability per session. This is built, private `/tmp` included:
 
 An application opened from the desktop sees its data directory and its powerbox grants. One that
 needs a whole library, such as a music player, a photo manager, an IDE or a backup tool, declares a
-folder (`Music`, or all of `Home`), which appears on its review sheet.
+folder (`Music`, or all of `Home`), which appears on its review sheet. **Built** but for the review
+sheet: an opened program also sees the system volume and settings to read, and a manifest declares
+folders in `files`.
 
 ### Network
 

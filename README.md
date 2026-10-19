@@ -131,15 +131,16 @@ kernel objects are reached through handles that carry rights, programs declare t
 use in their manifests and are refused others, a launcher can start a program with less than its
 declaration, and writable memory becomes executable only for a program granted that right.
 [security.md](security.md) proposes a model of sandboxing, application identity and consent built
-on them. Of it, bounded launches and sandboxes are built: apart from the desktop's launcher and
-terminals, a program never starts another with more than it has itself, one without a manifest has
-its launcher's authority, and a terminal or the `sandbox` command can run programs under a profile
-that limits their services and the files they see. Outside a sandbox, nothing today is a boundary a
+on them. Of it, bounded launches, opening and sandboxes are built: a program never starts another
+with more than it has itself, one without a manifest has its launcher's authority, the desktop opens
+applications as themselves, seeing only their own data and what their manifests declare, and a
+terminal or the `sandbox` command can run programs under a profile that limits their services and
+the files they see. Outside a sandbox or an opened application, nothing today is a boundary a
 hostile program could not get around:
 
-- Any program outside a sandbox can read and write any file. There are no owners or permission
-  bits.
-- The desktop's launcher and terminals start programs with full access, or a terminal's profile, so
+- Any program started from a full-access terminal can read and write any file. There are no owners
+  or permission bits.
+- The launcher's Run row and terminals start programs with full access, or a terminal's profile, so
   whatever can drive them can too.
 - Anything that can write to the user volume can change what system applications run.
 - Drivers run in user space, but with no IOMMU a device can reach all of physical memory.

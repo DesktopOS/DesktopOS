@@ -65,7 +65,8 @@ system's do ([name.h](../user-include/filesystem/name.h)), so `settings` and
 `Settings` start the same program under the same declaration, and an installed
 program's session takes the declared spelling.
 An application's manifest declares `program`, `uses`, `jit` if it compiles code (see
-[Executable memory](#executable-memory)) and, to be listed in the
+[Executable memory](#executable-memory)), `files` for what it sees when
+[opened](#opened-programs) and, to be listed in the
 launcher, `application`, and is
 installed in `/Desktop/Manifests/Packages` beside the services'; `services` is what
 makes a manifest a service's, and the keys only a service can use (`system`,
@@ -105,6 +106,8 @@ The Loader's own opens are not checked, and carry the scopes they need: its open
 | `loader` | `end` | `Loader.endPrograms` |
 | `loader` | `delegate` | launching under its launcher's authority rather than its own; see [Bounded launches](#bounded-launches) |
 | `loader` | `profile` | asking a launch to be bounded by the authority it was started with; see [Profile launches](#profile-launches) |
+| `loader` | `open` | opening programs as themselves and widening a running program's file view; see [Opened programs](#opened-programs) |
+| `open` | `command` | running command lines through the Open service; see [services/open.md](../services/open.md) |
 
 The device scopes are enforced by the Device Manager, which holds each caller's
 scopes beside its connection; see
@@ -131,13 +134,12 @@ program has what its declaration and its launcher's **authority** both allow, as
   one bounded only by it would: zsh started from a terminal with full access has full
   access, and a program built under `~/bin` can open a socket when its launcher could.
 - **`loader:delegate`** has a program pass on its launcher's authority rather than its
-  own, for the desktop's launcher, whose programs should not be limited to what the Shell
-  uses itself. The Shell, started by the Loader, passes on full access. The scope is a
-  system grant, so a bundle cannot declare it, and a launcher without it narrows it away,
-  with the delegation, from what it starts. Interpreters and debuggers that need a
-  manifest of their own, `python` and `lldb-server`, declare it too, so the programs they
-  start are not limited to their `network`. Terminal instead asks for each launch of its
-  program to be a [profile launch](#profile-launches).
+  own, for interpreters and debuggers that need a manifest of their own, `python` and
+  `lldb-server`, so the programs they start are not limited to their `network`. The scope
+  is a system grant, so a bundle cannot declare it, and a launcher without it narrows it
+  away, with the delegation, from what it starts. Terminal instead asks for each launch of
+  its program to be a [profile launch](#profile-launches), and the desktop's launcher
+  [opens](#opened-programs) programs through the Open service.
 
 A use a program's declaration names but its launcher's authority left out is refused and
 logged like an undeclared one, naming the launcher. `useDeclaredUse` in
@@ -178,6 +180,45 @@ it cannot widen the next sandbox either. A sandboxed program sees the profiles i
 whose view leaves out `/User/Settings` sees only the system's defaults. `useSandboxProfiles` in
 [views.cpp](../apps/testsuite/views.cpp) runs AccessProbe under a profile it writes to the settings.
 
+### Opened programs
+
+A program the Open service ([services/open.md](../services/open.md)) starts is **opened**: it runs
+as itself, with what its own declaration gives it, rather than bounded by whoever asked. This is how
+the desktop starts programs. `open` in `Loader.launch` asks for it, and only a caller given
+`loader:open`, the Open service, may; from any other caller it fails with `kAccessDenied`.
+
+- **Authority.** An opened program is bounded by its declaration alone, as the Loader's own starts
+  are, and the authority it was started under is full access. So a program without a declaration
+  has full access, and Terminal's [profile launches](#profile-launches) of its shell are bounded
+  by full access, or by what its profile gives.
+- **Environment.** It starts with the initial program's environment, `initialEnvironment` in
+  `system.boot`, whatever the request carries. Its working directory, `PWD` there, may be outside
+  what it sees, so a relative path fails until it changes directory; it is not moved, since what it
+  launches inherits it, and a Terminal's shell should start where a person expects.
+- **Files.** A program with a declaration sees, instead of the whole namespace: `/Desktop`, `/etc`,
+  `/User/Settings` and `/User/Fonts` to read, `/dev` to write, its **data directory**
+  `/User/State/<program>` to write (see [program state](settings.md#program-state)), which the Loader
+  makes before it starts, its bundle's directory to read, and a private `/tmp` of its own,
+  `app-<program>`. Its manifest's `files` adds to that, as an object naming each path it sees and
+  whether it may `"read"` or `"write"` there, a declared path replacing a grant above of the same
+  path: Doom declares `{"/Home/Doom": "write"}`. `"files": "all"` gives it the whole namespace
+  instead, as the Files and Settings applications declare; only a system manifest may. `openedView`
+  in [manifest.h](../services/loader/manifest.h) computes the view.
+- **Given files.** The launch's `grants`, the files of an [intent](../services/open.md#intents),
+  are added to that view, each replacing a grant of the same path. Each must be within what the
+  session `grantor`, the program that asked for the opening, sees; otherwise the launch fails with
+  `kAccessDenied`.
+- **Widening.** `Loader.widen` adds files to a running program's view, and to what it launches from
+  then on, as the Open service does once a person has chosen a file for it. The Loader tells Vfs
+  (`Vfs.extend`, which only the Loader's own connections may call), which applies the grants to
+  every connection the program holds, so the next walk from its root sees them. A program that
+  sees the whole namespace is left as it is.
+
+A spawned program's view is its launcher's, whatever its manifest's `files` says: `files` applies
+only when the program is opened. `Loader.launch` answers with the program's `session`, as its
+services know it, which `widen` takes. `useOpening` in [opening.cpp](../apps/testsuite/opening.cpp)
+checks opened programs and widening, and the host test checks `openedView`.
+
 ### Restricted launch
 
 A launcher can start a program with less than its declaration, as a browser starts
@@ -216,9 +257,9 @@ AccessProbe at run time. `base::spawn` takes a `SpawnRestriction`
 
 ### Limitations
 
-- **Full access passes through the Shell and Terminal.** Whatever can drive either
-  starts programs with full access, or with the Terminal's profile. A broker that opens
-  programs as themselves is proposed in [security.md](../security.md#opening).
+- **Full access passes through command lines and Terminal.** Whatever can drive the
+  launcher's Run row or a Terminal starts programs with full access, or with the Terminal's
+  profile, and a program opened without a declaration has full access.
 - **Files are covered only by a view.** A program without one sees the whole
   namespace, as its launcher does, and the system's programs and services all do.
   A program with one still holds whatever channels it was given at launch, such as
@@ -344,10 +385,10 @@ relocatable, so the same directory runs as `/User/Apps/Doom/Doom` or
   so a replaced library is used by the next launch.
 - **Manifest.** `Manifest.json` declares what the bundle's program uses (see
   [Declared use](#declared-use)): `{"program": "Doom", "uses": ["windows", "audio"]}`.
-  `program` must be the bundle's name, and nothing but `program`, `uses`, `jit` and
+  `program` must be the bundle's name, and nothing but `program`, `uses`, `jit`, `files` and
   `application` may appear. A bundle may not use what only the system's manifests grant: `devices` with
-  any scope but `gpu`, `volumes`, a wildcard, a `driver.` or `filesystem.` service, or a scope of
-  `loader`. The manifest is not authenticated, so it limits honest programs rather
+  any scope but `gpu`, `volumes`, a wildcard, a `driver.` or `filesystem.` service, a scope of
+  `loader` or `open`, or `"files": "all"`. The manifest is not authenticated, so it limits honest programs rather
   than confining hostile ones; what makes it a boundary is that the system-only
   services stay out of reach. A manifest that does not parse or breaks these rules
   fails the launch, with the reason in the log, rather than running the program with

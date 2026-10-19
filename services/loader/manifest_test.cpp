@@ -673,6 +673,83 @@ int run() {
     expectBundle(R"({"program":"Doom","uses":["filesystem.fat"]})", false, "system");
     expectBundle(R"({"program":"Doom","uses":["loader:end"]})", false, "system");
     expectBundle(R"({"program":"Doom","application":{"launch":[{"name":"Doom"}]}})", true, "");
+    expectBundle(R"({"program":"Doom","uses":["open"]})", true, "");
+    expectBundle(R"({"program":"Doom","uses":["open:command"]})", false, "system");
+    expectBundle(R"({"program":"Doom","files":{"/Home/Doom":"write"}})", true, "");
+    expectBundle(R"({"program":"Doom","files":"all"})", false, "system");
+  }
+
+  // `files`: what a program sees when opened, which is "all" or paths each read or written.
+  {
+    loader::Declaration parsed;
+    std::string parsedError;
+    if (!loader::parseManifest(
+            R"({"program":"Program","files":{"/Home/Music":"read","/Home/Doom":"write"}})", parsed,
+            parsedError) ||
+        parsed.allFiles ||
+        (parsed.files !=
+         std::vector<filesystem::FileGrant>{{"/Home/Music", false}, {"/Home/Doom", true}})) {
+      std::fprintf(stderr, "Declared files were read wrongly: %s.\n", parsedError.c_str());
+      ++failures;
+    }
+    if (!loader::parseManifest(R"({"program":"Program","files":"all"})", parsed, parsedError) ||
+        !parsed.allFiles || !parsed.files.empty()) {
+      std::fprintf(stderr, "\"files\": \"all\" was read wrongly: %s.\n", parsedError.c_str());
+      ++failures;
+    }
+    failures += expectRefused(R"({"program":"Program","files":{"/Home":"execute"}})",
+                              "\"read\" or \"write\"");
+    failures += expectRefused(R"({"program":"Program","files":{"Home":"read"}})", "absolute");
+    failures +=
+        expectRefused(R"({"program":"Program","files":{"/Home/../etc":"read"}})", "absolute");
+    failures += expectRefused(R"({"program":"Program","files":{"/Home":"read","/home":"write"}})",
+                              "repeated");
+    failures += expectRefused(R"({"program":"Program","files":["/Home"]})", "\"all\" or");
+
+    // An opened program sees the system, its data directory, its bundle, what it declares, and a
+    // /tmp of its own; one declaring all of it, or with no declaration, sees everything.
+    namespace view = filesystem::view;
+    parsed.allFiles = false;
+    parsed.files = {{"/Home/Doom", true}, {"/etc", true}};
+    auto opened = loader::openedView(&parsed, "Doom", "/User/Apps/Doom");
+    auto expectView = [&](bool okay, const char *what) {
+      if (!okay) {
+        std::fprintf(stderr, "An opened program's view %s.\n", what);
+        ++failures;
+      }
+    };
+    expectView(!opened.full, "was the whole namespace");
+    expectView(view::covered(opened, "/Desktop/Apps/Doom") &&
+                   !view::writable(opened, "/Desktop/Apps/Doom"),
+               "did not hold the system volume to read");
+    expectView(view::writable(opened, "/User/State/Doom/Config.json") &&
+                   !view::visible(opened, "/User/State/Shell"),
+               "did not hold its own data directory alone");
+    expectView(view::covered(opened, "/User/Apps/Doom/Manifest.json") &&
+                   !view::writable(opened, "/User/Apps/Doom/Manifest.json") &&
+                   !view::visible(opened, "/User/Apps/Quake"),
+               "did not hold its bundle alone, to read");
+    expectView(view::writable(opened, "/Home/Doom/doom.wad") &&
+                   !view::visible(opened, "/Home/Mail"),
+               "did not hold what it declared alone");
+    expectView(view::writable(opened, "/etc/hosts") && !view::writable(opened, "/User/Settings"),
+               "did not let a declaration replace a grant it starts with");
+    expectView(view::writable(opened, "/dev/null") && view::writable(opened, "/tmp/file") &&
+                   (opened.temporary == "app-Doom"),
+               "did not hold /dev and a /tmp of its own");
+    expectView(loader::openedView(nullptr, "Doom", "").full, "without a declaration was not whole");
+    parsed.allFiles = true;
+    expectView(loader::openedView(&parsed, "Doom", "").full,
+               "declaring all of the namespace was not whole");
+
+    // Widening adds grants, each replacing whatever was at its path, and leaves a whole view be.
+    auto widened = view::widen(opened, {{"/Home/Mail/letter", false}, {"/Home/Doom", false}});
+    expectView(view::covered(widened, "/Home/Mail/letter") &&
+                   !view::visible(widened, "/Home/Mail/other") &&
+                   !view::writable(widened, "/Home/Doom/doom.wad"),
+               "was not widened as asked");
+    expectView(view::widen(filesystem::FileView(), {{"/Home", false}}).full,
+               "seeing everything was narrowed by widening");
   }
 
   // The application section: parseManifest knows the key and reads nothing inside it, so a mistake

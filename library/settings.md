@@ -275,7 +275,8 @@ own, named for the program:
 [`settings/state.h`](../user-include/settings/state.h) names a program's file and reads and writes
 it as JSON, replacing the file in one request the way a settings file is saved and making the
 directory on the first write. A program on the user volume that wants a setting rather than state
-declares a domain for it; see [Domains](#domains).
+declares a domain for it; see [Domains](#domains). A program the desktop opens sees its own
+directory here and no other program's; see [opened programs](loader.md#opened-programs).
 
 ## Other JSON
 

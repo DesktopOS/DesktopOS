@@ -216,6 +216,23 @@ The system's Settings window does not show an application's settings; a bundle p
 What it remembers rather than what a person chooses belongs in `/User/State/<Program>` instead (see
 [settings.md](settings.md#program-state)).
 
+## What a bundle sees
+
+A bundle the desktop opens sees only what an [opened program](loader.md#opened-programs) does: the
+system volume, the settings and fonts to read, `/dev`, a `/tmp` of its own, its own directory to
+read, and its data directory, `/User/State/<Program>`, to write. Anything else it needs, such as a
+folder of documents or a game's files, its `Manifest.json` declares in `files`:
+
+```json
+{"program": "Doom", "uses": ["windows", "audio"], "files": {"/Home/Doom": "write"}}
+```
+
+The same bundle started from a terminal sees what the terminal does.
+
+An opened bundle cannot yet save its own settings: they are under `/User/Settings`, which no view
+lets be written, until settings are reached through a service that knows which application asks
+(phase 1 of [security.md](../security.md#phases)).
+
 ## Ports
 
 Software that is not part of the OS is built outside this repository against the SDK

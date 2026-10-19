@@ -98,9 +98,10 @@ A program started with a file view sees subtrees of the one namespace, each read
 writable, at their real paths. Anything outside them is missing: walking to it, listing it and
 `Vfs.mounts` all behave as if it were not there. Views hide; they never rename, so a path means
 the same thing in every process. A view comes from a [restricted launch](../library/loader.md#restricted-launch)
-(`files` in [loader.capnp](loader/loader.capnp)), must be within what the launcher sees, and bounds
-everything the program launches in turn; a program without one sees what its launcher sees. The
-rules are in [view.h](../user-include/filesystem/view.h):
+(`files` in [loader.capnp](loader/loader.capnp)), which must be within what the launcher sees, or
+from [opening](../library/loader.md#opened-programs) a program, and bounds everything the program
+launches in turn; a program without one sees what its launcher sees. The rules are in
+[view.h](../user-include/filesystem/view.h):
 
 - A grant is an absolute path without `.` or `..` and whether what is below it may be written. The
   deepest grant holding a path decides, so a writable grant can sit inside a read-only one and the
@@ -114,14 +115,21 @@ rules are in [view.h](../user-include/filesystem/view.h):
 - Where a grant holds a directory whole, opening it returns the file system's own channel,
   restricted if the grant gives it only to read, and nothing passes through Vfs. A directory the
   view holds only part of, the root, `/Volumes`, or a directory that leads to a grant or has one of
-  other rights below it, is served by Vfs: it lists only what the view sees and changes nothing, so
-  the names leading to a grant cannot be moved or replaced, and it cannot be watched.
+  other rights below it, is served by Vfs: it lists only what the view sees, and cannot be watched.
+  It makes and removes only a name the view holds whole and lets be written, so a file chosen to be
+  saved can be made, and changes nothing else, so the names leading to a grant cannot be moved or
+  replaced.
 - A few paths on the user volume are read-only in every view whatever it grants, so a confined
   program cannot plant code that an unconfined one later runs: the settings (which hold what
-  sandbox profiles allow), the bundles in `/User/Apps`, and the files zsh, ssh and git read at
-  startup in the home directory; `kProtected` in [vfs.cpp](vfs/vfs.cpp) lists them. A grant of the
-  whole home directory therefore makes the home directory itself read-only, since protected names
-  are in it, and leaves what is below it writable.
+  sandbox profiles allow), the bundles in `/User/Apps`, the files zsh, ssh and git read at startup
+  in the home directory, and `/User/State/Open`, where the Open service keeps the files it has given
+  programs; `kProtected` in [vfs.cpp](vfs/vfs.cpp) lists them. Nothing at or below one is writable,
+  however a grant names it. A grant of the whole home directory therefore makes the home directory
+  itself read-only, since protected names are in it, and leaves what is below it writable.
+- A view can grow while its program runs: the Loader adds files a person chose for it
+  (`Loader.widen`) and tells Vfs with `Vfs.extend`, which only the Loader's own connections may
+  call. Every connection the program holds sees them from its next walk; a directory already handed
+  out whole keeps the rights it was given with.
 
 A view bounds what Vfs serves its program, not what the program was handed: a channel given at
 launch, such as a descriptor `posix_spawn` passes, reaches what it reaches. A service the program

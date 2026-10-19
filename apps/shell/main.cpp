@@ -14,8 +14,9 @@
 #include <drawing/icons.h>
 #include <drawing/skia.h>
 #include <keyboard.capnp.h>
-#include <loader.rpc.h>
 #include <map>
+#include <open.rpc.h>
+#include <open/intent.h>
 #include <optional>
 #include <playback.rpc.h>
 #include <power.capnp.h>
@@ -53,9 +54,8 @@ class Application {
   };
 
 public:
-  Application(base::Executor &executor, char **environment, bool smoke, bool wirelessSmoke)
-      : executor_(executor), environment_(environment), smoke_(smoke),
-        wirelessSmoke_(wirelessSmoke),
+  Application(base::Executor &executor, bool smoke, bool wirelessSmoke)
+      : executor_(executor), smoke_(smoke), wirelessSmoke_(wirelessSmoke),
         bar_(executor, [this] { return view(); }, fonts_, pictures_, barColors_, barOptions()) {
     // Buttons and menus are as wide as their labels, measured with the faces the windows draw with.
     model_.measure = [this](std::string_view value) {
@@ -291,45 +291,55 @@ private:
     stop();
   }
   void invalidate() { bar_.invalidate(); }
-  // Starts a program through the Loader: `name` resolves as a bare name or an absolute path, and
-  // `arguments` begins with the program's own name.
-  base::Task launch(std::string name, std::vector<std::string> arguments) {
+  // What the launcher asks the Open service to open: an installed application's entry, with a URL
+  // for it to show, or a command line. The program runs as itself rather than with the Shell's
+  // authority. See apps/shell/launcher.md#opening-programs.
+  struct Opening {
+    std::string path;
+    std::string entry;
+    std::string url;
+    std::vector<std::string> command;
+  };
+
+  base::Task open(Opening wanted) {
     Work held(*this);
-    auto opened = co_await base::openService(executor_, "loader");
+    auto named = wanted.command.empty() ? wanted.path : wanted.command.front();
+    auto opened = co_await base::openService(executor_, "open");
     if (!opened.ok()) {
-      status_ = "Loader unavailable";
+      status_ = "Could not open " + named;
+      base::logError("The Open service is unavailable (%ld).", static_cast<long>(opened.status()));
       invalidate();
       co_return;
     }
-    base::Channel channel = opened.handles.service.take();
-    base::rpc::Client transport(executor_, std::move(channel), rpc::Loader::kInterfaceId);
-    rpc::Loader::Client loader(transport);
+    base::rpc::Client transport(executor_, opened.handles.service.take(), rpc::Open::kInterfaceId);
+    rpc::Open::Client broker(transport);
     transport.start();
-    auto request = loader.launchRequest();
-    request.setName(name.c_str());
-    auto list = request.initArguments(static_cast<unsigned>(arguments.size()));
-    for (unsigned index = 0; index < arguments.size(); ++index) {
-      list.set(index, arguments[index].c_str());
+
+    auto status = SystemCallError::kSuccess;
+    if (wanted.command.empty()) {
+      auto request = broker.applicationRequest();
+      request.setPath(wanted.path.c_str());
+      request.setEntry(wanted.entry.c_str());
+      request.initIntent().setUrl(wanted.url.c_str());
+      auto answer = co_await request.send();
+      status = answer.status();
+    } else {
+      auto request = broker.commandRequest();
+      request.setTerminal(true);
+      auto list = request.initArguments(static_cast<unsigned>(wanted.command.size()));
+      for (unsigned index = 0; index < wanted.command.size(); ++index) {
+        list.set(index, wanted.command[index].c_str());
+      }
+      auto answer = co_await request.send();
+      status = answer.status();
     }
-    unsigned count = 0;
-    while (environment_ && environment_[count]) {
-      ++count;
-    }
-    auto environment = request.initEnvironment(count);
-    for (unsigned i = 0; i < count; ++i) {
-      environment.set(i, environment_[i]);
-    }
-    // A command-line program gets a Terminal window of its own, since the launcher has no terminal
-    // to give it.
-    request.setTerminal(true);
-    auto launched = co_await request.send();
     transport.stop();
-    if (launched.ok()) {
-      base::Process child = launched.handles.process.take();
+
+    if (status == SystemCallError::kSuccess) {
       status_.clear();
     } else {
-      status_ = "Could not launch " + name;
-      base::logError("%s (%ld)", status_.c_str(), static_cast<long>(launched.status()));
+      status_ = "Could not open " + named;
+      base::logError("%s (%ld)", status_.c_str(), static_cast<long>(status));
     }
     invalidate();
   }
@@ -1261,10 +1271,8 @@ private:
       app.keywords = entry.keywords;
       app.application = true;
       app.run = [this, entry] {
-        std::vector<std::string> arguments{entry.program};
-        arguments.insert(arguments.end(), entry.arguments.begin(), entry.arguments.end());
         status_.clear();
-        executor_.spawn(launch(entry.path, std::move(arguments)));
+        executor_.spawn(open({.path = entry.path, .entry = entry.name}));
       };
       apps_.children.push_back(std::move(app));
     }
@@ -1335,7 +1343,8 @@ private:
       menu.children.push_back(
           action(domain.title, "settings/" + domain.name, {}, false, [this, name = domain.name] {
             status_.clear();
-            executor_.spawn(launch("Settings", {"Settings", "--domain", name}));
+            executor_.spawn(open({.path = catalog_.roots().system + "/Settings",
+                                  .url = open::kSettingsScheme + name}));
           }));
     }
     return menu;
@@ -1384,8 +1393,7 @@ private:
             .command =
                 [this](std::vector<std::string> command) {
                   status_.clear();
-                  auto name = command.front();
-                  executor_.spawn(launch(std::move(name), std::move(command)));
+                  executor_.spawn(open({.command = std::move(command)}));
                 },
             .look =
                 [this](const launcher::Row &row, launcher::Look &look) {
@@ -1655,7 +1663,6 @@ private:
   static constexpr float kBarPadding = 3;
 
   base::Executor &executor_;
-  char **environment_;
   bool smoke_, running_ = true, presented_ = false;
   bool wirelessSmoke_ = false, wirelessSmokeStarted_ = false;
   bool clockPointed_ = false;
@@ -1721,13 +1728,12 @@ private:
   std::shared_ptr<const drawing::Icon> settingsIcon_;
 };
 } // namespace desktop::shell
-int main(int argc, char **argv, char **envp) {
+int main(int argc, char **argv, char **) {
   desktop::base::Executor executor;
   if (!executor.valid()) {
     return 1;
   }
-  desktop::shell::Application app(executor, envp,
-                                  argc == 2 && std::string_view(argv[1]) == "--smoke",
+  desktop::shell::Application app(executor, argc == 2 && std::string_view(argv[1]) == "--smoke",
                                   argc == 2 && std::string_view(argv[1]) == "--smoke-wireless");
   executor.spawn(app.start());
   executor.run();

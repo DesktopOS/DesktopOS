@@ -31,6 +31,7 @@ subdir('applications')
 # Libraries above the base system, which link against it and the interfaces they use. A program
 # names these in program_libraries.
 subdir('window')
+subdir('open')
 # The Vulkan drivers' window-system code presents into windows through libwindow.so.
 subdir('mesa')
 subdir('harfbuzz')

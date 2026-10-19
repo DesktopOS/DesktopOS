@@ -1,0 +1,331 @@
+/**********************************************************
+ *   Desktop Operating System
+ *   Copyright (C) Andrew Harper
+ *   SPDX-License-Identifier: MIT
+ **********************************************************/
+#include <base/channel.h>
+#include <base/log.h>
+#include <base/process.h>
+#include <base/registry.h>
+#include <base/rpc/client.h>
+#include <cerrno>
+#include <cstdio>
+#include <fstream>
+#include <iterator>
+#include <loader.capnp.h>
+#include <loader.rpc.h>
+#include <open.rpc.h>
+#include <spawn.h>
+#include <string>
+#include <sys/stat.h>
+#include <sys/wait.h>
+#include <unistd.h>
+#include <vector>
+
+// Opening: the Open service starts a program as itself, bounded by its own declaration and seeing
+// what an opened program sees (its data directory, the system volume, a private /tmp, what its
+// manifest's `files` adds and the files of its intent), and only a caller given open:command runs
+// command lines. Loader.widen adds to a running program's view. Checked through AccessProbe, run
+// as a command line and installed as a bundle with launch entries. See
+// library/loader.md#opened-programs and services/open.md.
+namespace desktop::opening_test {
+namespace {
+
+// AccessProbe's exit codes; see apps/accessprobe/accessprobe.cpp.
+constexpr int kAllowed = 0;
+constexpr int kFailed = 1;
+constexpr int kMissing = 2;
+constexpr int kRefused = 13;
+
+constexpr const char *kProbe = "/Desktop/Apps/AccessProbe";
+
+// A URL the probe ignores, given so that it has an intent and so runs without a Terminal, which a
+// program opened with none and no windows would get.
+constexpr const char *kNoTerminal = "probe:none";
+
+struct Checks {
+  int failures = 0;
+
+  // Logged rather than printed, so a headless run's console says which check failed.
+  void expect(int got, int wanted, const char *what) {
+    if (got != wanted) {
+      desktop::base::logError("Opening: %s gave %d, wanted %d.", what, got, wanted);
+      ++failures;
+    }
+  }
+};
+
+// Waits up to ten seconds for `process` to end. Its exit code, or kFailed.
+int exitOf(const base::Process &process) {
+  long code = kFailed;
+  for (int waited = 0; waited < 1000; ++waited) {
+    if (process.tryExitCode(&code)) {
+      return static_cast<int>(code);
+    }
+    usleep(10'000);
+  }
+  return kFailed;
+}
+
+// Runs a command line through the Open service, as the launcher does, and returns its exit code,
+// or a negated status if the service refused it.
+int command(std::vector<std::string> arguments) {
+  auto opened = base::openService("open");
+  if (!opened.ok()) {
+    return -static_cast<int>(opened.status());
+  }
+  base::rpc::Client transport(opened.handles.service.take(), rpc::Open::kInterfaceId);
+  rpc::Open::Client broker(transport);
+  auto request = broker.commandRequest();
+  auto list = request.initArguments(static_cast<unsigned>(arguments.size()));
+  for (unsigned index = 0; index < list.size(); ++index) {
+    list.set(index, arguments[index].c_str());
+  }
+  auto answer = request.send().wait();
+  if (!answer.ok()) {
+    return -static_cast<int>(answer.status());
+  }
+  return exitOf(answer.handles.process.take());
+}
+
+// Opens the application at `path` with the launch entry `entry` and an intent of `url` and
+// `files`, and returns its exit code, or a negated status if the service refused it.
+int application(const std::string &path, const std::string &entry, const std::string &url,
+                const std::vector<std::string> &files = {}) {
+  auto opened = base::openService("open");
+  if (!opened.ok()) {
+    return -static_cast<int>(opened.status());
+  }
+  base::rpc::Client transport(opened.handles.service.take(), rpc::Open::kInterfaceId);
+  rpc::Open::Client broker(transport);
+  auto request = broker.applicationRequest();
+  request.setPath(path.c_str());
+  request.setEntry(entry.c_str());
+  auto intent = request.initIntent();
+  intent.setUrl(url.c_str());
+  auto given = intent.initFiles(static_cast<unsigned>(files.size()));
+  for (unsigned index = 0; index < given.size(); ++index) {
+    given[index].setPath(files[index].c_str());
+  }
+  auto answer = request.send().wait();
+  if (!answer.ok()) {
+    return -static_cast<int>(answer.status());
+  }
+  return exitOf(answer.handles.process.take());
+}
+
+// Starts `program` with `arguments` through posix_spawn and returns its exit code, or -1.
+int run(const std::string &program, std::vector<std::string> arguments) {
+  arguments.insert(arguments.begin(), program);
+  std::vector<char *> pointers;
+  for (auto &argument : arguments) {
+    pointers.push_back(argument.data());
+  }
+  pointers.push_back(nullptr);
+  char *environment[] = {nullptr};
+  pid_t child = -1;
+  if (posix_spawn(&child, program.c_str(), nullptr, nullptr, pointers.data(), environment)) {
+    return -1;
+  }
+  int status = 0;
+  if ((waitpid(child, &status, 0) != child) || !WIFEXITED(status)) {
+    return -1;
+  }
+  return WEXITSTATUS(status);
+}
+
+bool write(const std::string &path, const std::string &bytes) {
+  std::ofstream out(path, std::ios::binary | std::ios::trunc);
+  out.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
+  return bool(out.flush());
+}
+
+std::string read(const std::string &path) {
+  std::ifstream in(path, std::ios::binary);
+  return std::string(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+}
+
+// AccessProbe run as a command line, which the suite's open:command allows.
+void commands(Checks &checks, const std::string &outside) {
+  checks.expect(command({"AccessProbe", "read", kProbe}), kAllowed, "the system volume");
+  checks.expect(command({"AccessProbe", "read", outside}), kMissing,
+                "a file outside an opened program's view");
+  checks.expect(command({"AccessProbe", "launch", "read", outside}), kMissing,
+                "a file outside the view, from a program an opened one launched");
+  checks.expect(command({"AccessProbe", "write", "/User/State/AccessProbe/opened"}), kAllowed,
+                "writing an opened program's data directory");
+  checks.expect(access("/User/State/AccessProbe/opened", F_OK), 0,
+                "an opened program's data directory is the one under /User/State");
+  checks.expect(command({"AccessProbe", "write", "/User/State/Opening"}), kRefused,
+                "writing beside an opened program's data directory");
+  auto madeSettings = !mkdir("/User/Settings", 0700);
+  checks.expect(command({"AccessProbe", "write", "/User/Settings/opening.json"}), kRefused,
+                "writing the settings from an opened program");
+  if (madeSettings) {
+    (void)rmdir("/User/Settings");
+  }
+  checks.expect(command({"AccessProbe", "write", "/tmp/opening"}), kAllowed,
+                "writing an opened program's /tmp");
+  checks.expect(access("/tmp/opening", F_OK) != 0, 1,
+                "a file an opened program wrote in its /tmp appeared in the shared one");
+  checks.expect(command({kProbe, "service", "windows"}), kRefused,
+                "a service its declaration does not give it");
+  checks.expect(command({"/Desktop/Apps/Nonexistent"}),
+                -static_cast<int>(SystemCallError::kNotFound), "a program that is not there");
+  (void)unlink("/User/State/AccessProbe/opened");
+}
+
+// An application installed as a bundle with launch entries, opened as the launcher opens one.
+void bundled(Checks &checks, const std::string &root, const std::string &outside) {
+  const std::string apps = "/User/Apps";
+  const auto bundle = apps + "/OpenProbe";
+  const auto program = bundle + "/OpenProbe";
+  const auto manifest = bundle + "/Manifest.json";
+  const auto declared = root + "/opening-declared";
+  const auto given = root + "/opening-given";
+  auto madeApps = !mkdir(apps.c_str(), 0755);
+  auto remove = [&] {
+    (void)unlink(manifest.c_str());
+    (void)unlink(program.c_str());
+    (void)rmdir(bundle.c_str());
+    (void)unlink((declared + "/file").c_str());
+    (void)rmdir(declared.c_str());
+    (void)unlink(given.c_str());
+  };
+  remove();
+
+  auto image = read(kProbe);
+  char text[2048];
+  std::snprintf(text, sizeof(text),
+                R"({"program": "OpenProbe", "uses": ["open"], "files": {"%s": "write"},
+                    "application": {"launch": [
+                      {"name": "Intent", "arguments": ["intent", "probe:given", "%s"]},
+                      {"name": "Outside", "arguments": ["read", "%s"]},
+                      {"name": "Declared", "arguments": ["write", "%s/file"]},
+                      {"name": "Bundle", "arguments": ["read", "%s"]},
+                      {"name": "Command", "arguments": ["command", "AccessProbe", "read", "%s"]}
+                    ]}})",
+                declared.c_str(), given.c_str(), outside.c_str(), declared.c_str(),
+                manifest.c_str(), kProbe);
+  if (image.empty() || mkdir(bundle.c_str(), 0755) || !write(program, image) ||
+      chmod(program.c_str(), 0755) || !write(manifest, text) || mkdir(declared.c_str(), 0755) ||
+      !write(given, "given")) {
+    desktop::base::logError("Opening: the bundle could not be written (errno %d).", errno);
+    ++checks.failures;
+    remove();
+    return;
+  }
+
+  checks.expect(application(program, "Outside", kNoTerminal), kMissing,
+                "a file outside an opened bundle's view");
+  checks.expect(application(program, "Declared", kNoTerminal), kAllowed,
+                "a folder an opened bundle's manifest declares");
+  checks.expect(application(program, "Bundle", kNoTerminal), kAllowed,
+                "an opened bundle's own directory");
+  checks.expect(application(program, "Intent", "probe:given", {given}), kAllowed,
+                "a file given with an intent");
+  checks.expect(application(program, "Intent", "probe:other", {given}), kFailed,
+                "an intent other than the one asked for");
+  checks.expect(application(program, "Command", kNoTerminal), kRefused,
+                "a command line from a program without open:command");
+  checks.expect(application(program, "Nonexistent", kNoTerminal),
+                -static_cast<int>(SystemCallError::kNotFound), "an entry the bundle does not have");
+  checks.expect(application(root + "/OpenProbe", "", kNoTerminal),
+                -static_cast<int>(SystemCallError::kNotFound), "a program that is not installed");
+
+  // An intent passes on only files its caller sees.
+  checks.expect(
+      run(kProbe, {"launch", "--uses", "logger,vfs,loader,open", "--files",
+                   "r:/Desktop,r:" + bundle, "open", program, "Intent", "probe:given", given}),
+      kRefused, "an intent with a file its caller does not see");
+  checks.expect(
+      run(kProbe, {"launch", "--uses", "logger,vfs,loader,open", "--files", "r:/Desktop,r:" + given,
+                   "open", program, "Intent", "probe:given", given}),
+      kAllowed, "an intent with a file its caller sees");
+
+  remove();
+  if (madeApps) {
+    (void)rmdir(apps.c_str());
+  }
+}
+
+// Loader.widen, which the suite's loader:open allows: a running program sees a file once it has
+// been given it, and not before.
+void widened(Checks &checks, const std::string &outside) {
+  auto opened = base::openService("loader");
+  if (!opened.ok()) {
+    checks.expect(static_cast<int>(opened.status()), 0, "opening the Loader");
+    return;
+  }
+  base::rpc::Client transport(opened.handles.service.take(), rpc::Loader::kInterfaceId);
+  rpc::Loader::Client loader(transport);
+
+  auto pair = base::Channel::create();
+  auto request = loader.launchRequest();
+  request.setName(kProbe);
+  auto arguments = request.initArguments(3);
+  arguments.set(0, kProbe);
+  arguments.set(1, "widened");
+  arguments.set(2, outside.c_str());
+  auto restriction = request.initRestriction();
+  auto uses = restriction.initUses(3);
+  uses.set(0, "logger");
+  uses.set(1, "vfs");
+  uses.set(2, "loader");
+  restriction.setView(true);
+  auto files = restriction.initFiles(1);
+  files[0].setPath("/Desktop");
+  request.initHandleIds(1).set(0, 1);
+  request.handles.handles.emplace_back(
+      base::OwnedHandle(Handle(static_cast<uint64_t>(pair.second.release()))));
+  auto launched = request.send().wait();
+  if (!launched.ok()) {
+    checks.expect(static_cast<int>(launched.status()), 0, "starting the probe to widen");
+    return;
+  }
+  base::Process child = launched.handles.process.take();
+
+  // Waits for the probe to find the file missing.
+  char byte = 0;
+  auto told = false;
+  for (int waited = 0; !told && (waited < 1000); ++waited) {
+    size_t size = 1;
+    size_t handles = 0;
+    try {
+      told = pair.first.tryRead(&byte, &size, nullptr, &handles);
+    } catch (const std::exception &) {
+      break;
+    }
+    if (!told) {
+      usleep(10'000);
+    }
+  }
+
+  if (told) {
+    auto widen = loader.widenRequest();
+    widen.setSession(launched.results().getSession());
+    auto grants = widen.initGrants(1);
+    grants[0].setPath(outside.c_str());
+    checks.expect(static_cast<int>(widen.send().wait().status()), 0, "widening a view");
+    pair.first.write(&byte, 1);
+  }
+  checks.expect(exitOf(child), kAllowed, "a file given to a running program");
+}
+} // namespace
+} // namespace desktop::opening_test
+
+// `root` is a writable directory on a volume.
+int useOpening(const std::string &root) {
+  using namespace desktop::opening_test;
+  Checks checks;
+  const auto outside = root + "/opening-outside";
+  if (!write(outside, "outside")) {
+    desktop::base::logError("Opening: %s could not be written.", outside.c_str());
+    return 1;
+  }
+  commands(checks, outside);
+  bundled(checks, root, outside);
+  widened(checks, outside);
+  (void)unlink(outside.c_str());
+  return checks.failures;
+}
