@@ -47,6 +47,7 @@ commits that were never exported.
 | Patch | What it does |
 |---|---|
 | [0001](patches/llvm/0001-Add-the-DesktopOS-target.patch) | Adds the `desktopos` OS to LLVM's triples, the predefined macros `__desktopos__`, `__unix__`, `__unix` and (in GNU modes) `unix`, and a clang driver for it. See [The target](#the-target). |
+| [0002](patches/llvm/0002-Make-DesktopOS-programs-position-independent-by-defa.patch) | Makes the driver compile and link programs as position-independent executables by default, and place a `-no-pie` program above 4 GB. |
 
 ## Keeping it current
 
@@ -69,11 +70,17 @@ records the compiler when it configures: `meson setup --wipe build-<arch>` does.
 - searches a sysroot's `include/c++/v1` (libc++), then its own headers, then the sysroot's
   `include/`, and links against the sysroot's `lib/`;
 - links with ld.lld, 4 KiB pages, an `.eh_frame_hdr`, and no program interpreter: a program
-  is placed at `0x400000` unless it asks for `-pie`, and gets the startup archive
+  is a position-independent executable, and gets the startup archive
   `libbase-dynamic.a`, then `libbase-cpp`, `libc++`, `libbase` and compiler-rt's builtins,
   the libraries a shared library records only if it uses them;
+- with `-no-pie`, places a program at `0x100010000`, above the low 4 GB every process keeps
+  unmapped ([gap 9](../kernel/memory/large-reservations-proposal.md#9-the-low-4-gb-is-unmappable)),
+  and has lld generate its LTO code position-independent, since x86-64 code for a fixed
+  address uses 32-bit absolute addresses, which cannot reach above 4 GB; objects compiled
+  `-fno-pic` without LTO still cannot be linked there on x86-64;
 - refuses `-static` and `-stdlib=libstdc++`, and defaults to asynchronous unwind tables and
-  no position-independent code, as the system's own programs are built.
+  position-independent executables (`-fPIE`, `-pie`), as the system's own programs are
+  built.
 
 The ABI is the bare-metal target's: the two predefine the same types, sizes and alignments,
 differing only in the macros above. User space is compiled for it; the tree still names its
@@ -178,6 +185,7 @@ git -C build-toolchain/rust-src format-patch --output-directory "$PWD/toolchain/
 | [0001](patches/rust/0001-Add-the-DesktopOS-targets.patch) | Adds `x86_64-unknown-desktopos` and `aarch64-unknown-desktopos`. See below. |
 | [0002](patches/rust/0002-Take-libc-from-the-DesktopOS-worktree.patch) | Patches the standard library's libc to `library/libc`, the crate with DesktopOS's module. |
 | [0003](patches/rust/0003-Port-the-standard-library-to-DesktopOS.patch) | Ports the standard library. See [The standard library](#the-standard-library). |
+| [0004](patches/rust/0004-Link-DesktopOS-programs-as-position-independent-exec.patch) | Links programs as position-independent executables. |
 
 ### The Rust targets
 
@@ -188,9 +196,8 @@ They are in the `unix` family, with no `target_env`. For them, rustc:
   default, so a build names the SDK's copy as the linker, and does not pass
   `-nodefaultlibs`, so the driver adds the startup archive and the base libraries every
   program links;
-- compiles position-independent objects, so they can go into shared libraries, and links
-  programs at a fixed address rather than as position-independent executables, as the
-  system's own are; with full RELRO and no run path;
+- compiles position-independent objects and links programs as position-independent
+  executables, as the system's own are, with full RELRO and no run path;
 - builds shared libraries as `cdylib`s only, exporting a C ABI, so the standard library is an
   rlib and every program links it statically;
 - compiles for the system's baselines: `x86-64-v3`, and `armv8-a` without outline atomics,

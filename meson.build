@@ -1027,9 +1027,6 @@ sdk_command = [
   toolchain_bin / '..' / 'rust.json',
   '--rust-libc',
   src_root / 'build-toolchain' / 'libc-src',
-  # In-tree programs are -fno-pic, since they are linked at a fixed address; a build system asks for
-  # -fPIC for a shared library's objects, and the caller's flags come last.
-  '--program-flag=-fno-pic',
 ]
 foreach flag : sdk_compile_flags
   sdk_command += '--compile-flag=' + flag

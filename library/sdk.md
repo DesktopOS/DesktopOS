@@ -61,14 +61,17 @@ link, `bin/desktop-c++`, presents an ordinary cross compiler to a build system.
   caller's arguments, so the caller's own `-O`, `-std` or `-fPIC` wins.
 - **Linking** is anything else. Sources among the inputs are compiled to temporary
   objects first. clang then links them as its DesktopOS driver links any program or,
-  with `-shared`, shared library: the image base `0x400000`, the startup archive
+  with `-shared`, shared library: a position-independent executable, the startup archive
   `libbase-dynamic.a`, then `libbase-cpp.so`, `libc++.so`, `libbase.so` and compiler-rt,
   the shared ones under `--as-needed` for a shared library. `desktop-cc` adds
   `--gc-sections` to a program, as the tree's links have. The caller's objects,
   archives, `-L`, `-l` and `-Wl,` arguments keep their order, linker options reaching
   the linker through `-Xlinker`. `-nostdlib`, `-nodefaultlibs` and `-nostartfiles`
-  leave out what they name. Each image gets a `.dbg` companion and is stripped, as
-  in-tree images are.
+  leave out what they name. `-pie` and `-no-pie` are ignored, so every program is a
+  position-independent executable, as the system's own are. Objects are `-fPIE` by
+  clang's default; a build system asks for `-fPIC` for a shared library's objects, and
+  `desktop-cc` adds it when it compiles a shared library's sources itself. Each image gets
+  a `.dbg` companion and is stripped, as in-tree images are.
 - `-Wl,--version` prints ld.lld's version, which is how Meson identifies the linker.
 
 Differences from the tree, each deliberate:
@@ -82,9 +85,6 @@ Differences from the tree, each deliberate:
   `-ftype-visibility=default` is kept, so exception types and RTTI have one identity
   across objects.
 - **No `-Wall`.** The tree's warning policy is the tree's.
-- **Programs are `-fno-pic`**, since they are linked at a fixed address. A build system
-  asks for `-fPIC` for a shared library's objects, and the driver adds it when it
-  compiles a shared library's sources itself.
 - **A shared library without `-soname`** is given its output's file name, since the
   Loader resolves `DT_NEEDED` by soname and ld.lld would otherwise record the path it
   was linked from.

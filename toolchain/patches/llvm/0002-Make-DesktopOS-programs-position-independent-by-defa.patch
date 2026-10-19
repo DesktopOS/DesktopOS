@@ -1,0 +1,63 @@
+From 06122ab9e48ed6216f0043d986caa7e81781380e Mon Sep 17 00:00:00 2001
+From: Andrew Harper <andrew@harper.fm>
+Date: Mon, 19 Oct 2026 08:24:49 -0400
+Subject: [PATCH 2/2] Make DesktopOS programs position-independent by default
+
+Compile and link programs as PIEs unless -no-pie is given. A program
+linked with -no-pie is placed above the low 4 GB and 64 KB that the
+system keeps unmapped, and its LTO code is generated
+position-independent, since lld otherwise uses 32-bit absolute
+addresses, which x86-64 cannot link above 4 GB.
+---
+ clang/lib/Driver/ToolChains/DesktopOS.cpp | 14 ++++++++++----
+ clang/lib/Driver/ToolChains/DesktopOS.h   |  2 +-
+ 2 files changed, 11 insertions(+), 5 deletions(-)
+
+diff --git a/clang/lib/Driver/ToolChains/DesktopOS.cpp b/clang/lib/Driver/ToolChains/DesktopOS.cpp
+index 3c267dae6..54495dd73 100644
+--- a/clang/lib/Driver/ToolChains/DesktopOS.cpp
++++ b/clang/lib/Driver/ToolChains/DesktopOS.cpp
+@@ -19,10 +19,12 @@ using namespace clang::driver::toolchains;
+ using namespace clang;
+ using namespace llvm::opt;
+ 
+-// Where programs are linked unless they are position independent: well above
+-// zero, so a null dereference faults, and the base the system's own programs
+-// use. Given as the image base, so the headers are placed by it too.
+-static constexpr const char *ProgramImageBase = "0x400000";
++// Where a program linked with -no-pie is placed. Programs are position
++// independent by default, and the system keeps the low 4 GB and 64 KB of every
++// process unmapped, so a fixed image goes at the bottom of what is left, where
++// the first PIE would be placed. Given as the image base, so the headers are
++// placed by it too.
++static constexpr const char *ProgramImageBase = "0x100010000";
+ 
+ void tools::desktopos::Linker::ConstructJob(Compilation &C,
+                                             const JobAction &JA,
+@@ -66,6 +68,10 @@ void tools::desktopos::Linker::ConstructJob(Compilation &C,
+     } else {
+       CmdArgs.push_back(
+           Args.MakeArgString(llvm::Twine("--image-base=") + ProgramImageBase));
++      // lld otherwise generates LTO code for a fixed image with 32-bit absolute
++      // addresses, which x86-64 cannot link above 4 GB.
++      CmdArgs.push_back("-mllvm");
++      CmdArgs.push_back("-relocation-model=pic");
+     }
+     if (Args.hasArg(options::OPT_rdynamic))
+       CmdArgs.push_back("--export-dynamic");
+diff --git a/clang/lib/Driver/ToolChains/DesktopOS.h b/clang/lib/Driver/ToolChains/DesktopOS.h
+index d462f6bd4..46927e8af 100644
+--- a/clang/lib/Driver/ToolChains/DesktopOS.h
++++ b/clang/lib/Driver/ToolChains/DesktopOS.h
+@@ -74,7 +74,7 @@ public:
+   bool HasNativeLLVMSupport() const override { return true; }
+   bool isPICDefault() const override { return false; }
+   bool isPIEDefault(const llvm::opt::ArgList &) const override {
+-    return false;
++    return true;
+   }
+   bool isPICDefaultForced() const override { return false; }
+ 
+-- 
+2.56.0
+

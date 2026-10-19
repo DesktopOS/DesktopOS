@@ -374,7 +374,6 @@ def main() -> int:
     parser.add_argument("--compile-flag", action="append", default=[])
     parser.add_argument("--c-flag", action="append", default=[])
     parser.add_argument("--cxx-flag", action="append", default=[])
-    parser.add_argument("--program-flag", action="append", default=[])
     parser.add_argument("--cxx-include", action="append", default=[], help="an -I flag of libc++'s headers, in order")
     parser.add_argument("--include", action="append", default=[], help="an -I flag of the global path, in order")
     parser.add_argument("--tree", action="append", default=[], help="DEST=SRC: headers not on the global path")
@@ -473,7 +472,6 @@ def main() -> int:
             "common": options.compile_flag,
             "c": options.c_flag,
             "c++": options.cxx_flag,
-            "program": options.program_flag,
         },
         "link": {"program": options.program_link_arg, "shared": options.shared_link_arg},
     }

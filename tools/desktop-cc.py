@@ -210,7 +210,7 @@ class Sdk:
 
     def compile_flags(self, language: str, user_args: list[str]) -> list[str]:
         flags = self.description["compile"]
-        result = self.target_flags() + list(flags["common"]) + list(flags[language]) + list(flags["program"])
+        result = self.target_flags() + list(flags["common"]) + list(flags[language])
         # Clang refuses whole-program vtables without LTO, so a caller turning LTO off drops it too.
         if "-fno-lto" in user_args:
             result = [flag for flag in result if flag != "-fwhole-program-vtables"]

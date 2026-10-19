@@ -1,0 +1,33 @@
+From c92674cbe8d5e504125191d6def2bb4ea82ee1c6 Mon Sep 17 00:00:00 2001
+From: Andrew Harper <andrew@harper.fm>
+Date: Mon, 19 Oct 2026 08:24:58 -0400
+Subject: [PATCH 4/4] Link DesktopOS programs as position-independent
+ executables
+
+The system's own programs are PIEs, placed above the low 4 GB every
+process keeps unmapped, and clang's DesktopOS driver now links programs
+that way by default.
+---
+ compiler/rustc_target/src/spec/base/desktopos.rs | 6 +++---
+ 1 file changed, 3 insertions(+), 3 deletions(-)
+
+diff --git a/compiler/rustc_target/src/spec/base/desktopos.rs b/compiler/rustc_target/src/spec/base/desktopos.rs
+index 69c127d2..d8baf0c7 100644
+--- a/compiler/rustc_target/src/spec/base/desktopos.rs
++++ b/compiler/rustc_target/src/spec/base/desktopos.rs
+@@ -15,9 +15,9 @@ pub(crate) fn opts() -> TargetOptions {
+         // are not built: programs link the standard library statically.
+         only_cdylib: true,
+         executables: true,
+-        // Objects are position-independent, so they can go into shared libraries, but programs
+-        // are linked at a fixed address, as the system's own are. The Loader reads no run path.
+-        position_independent_executables: false,
++        // Programs are position-independent executables, as the system's own are, placed above
++        // the low 4 GB every process keeps unmapped. The Loader reads no run path.
++        position_independent_executables: true,
+         has_rpath: false,
+         relro_level: RelroLevel::Full,
+         has_thread_local: true,
+-- 
+2.56.0
+
