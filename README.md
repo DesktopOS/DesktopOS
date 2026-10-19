@@ -129,9 +129,10 @@ There is no security model yet, and you should not be alarmed to find that any p
 more or less anything it likes to the system. The pieces a model would be built from are in place:
 kernel objects are reached through handles that carry rights, programs declare the services they
 use in their manifests and are refused others, a launcher can start a program with less than its
-declaration, and writable memory becomes executable only for a program granted that right. There
-are ideas for sandboxing, application identity and signing on top of them, but at this stage they
-are wide open, and nothing today is a boundary a hostile program could not get around:
+declaration, and writable memory becomes executable only for a program granted that right.
+[security.md](security.md) proposes a model of sandboxing, application identity and consent built
+on them, but none of it is built yet, and nothing today is a boundary a hostile program could not
+get around:
 
 - Any program can read and write any file. There are no owners or permission bits.
 - Any program can start any other with that program's full declaration, so declaring less does not

@@ -1,0 +1,284 @@
+# Security model (proposal)
+
+This is a proposal. None of it is built except where it says **Today**. The pieces it builds on are
+described in [README.md](README.md#security) and their present limits in
+[loader.md](library/loader.md#limitations).
+
+## Threat model
+
+- **In scope.** A hostile application the user installed, and a benign one that is buggy or has
+  been exploited, such as a renderer handed a malicious page. Command-line programs are in scope
+  when they run in a [sandboxed terminal](#terminal-profiles), so that a coding agent can be
+  confined.
+- **Trusted.** The kernel, drivers and everything else in the sealed system image. What is not
+  trusted is their input: every service and driver an untrusted program can reach is attack
+  surface, and keeping that set small matters more than anything else here (see
+  [Services acting for clients](#services-acting-for-clients)).
+- **Out of scope.** Physical access beyond a lock screen, DMA by devices (there is no IOMMU),
+  side channels, and denial of service by an approved program.
+- **One user.** The system has one user and always will. There are no user IDs and no
+  administrator account: the principal is the application, and the only authority above
+  applications is the [policy service](#policy-and-the-trusted-path).
+
+## Friction
+
+The system is for power users. Where a guarantee would cost the user's time again and again, as UAC
+and SELinux do, the guarantee gives way:
+
+- **Nothing prompts while it runs.** The user consents at two moments only: once, on a
+  [review sheet](#the-review-sheet), when an application is first opened from the desktop, and
+  by acting through the [powerbox](#the-powerbox), where the action is the consent. A use a program
+  did not declare is refused and logged, not prompted for.
+- **The command line has no hoops.** A program compiled or downloaded and run from a full-access
+  terminal has the terminal's authority, with no review and no flag to clear.
+- **A refusal names its gap.** "Doom has no `internet` grant", not a bare `EACCES`.
+
+## The rule
+
+> A program has the authority of wherever it was started, narrowed by its manifest. An application
+> opened from the desktop has what the user approved for it.
+
+Authority is everything a process can reach: the [service facets](#service-facets) it may open, its
+[file view](#file-views), its [network reach](#network), the [GPU](#gpu) and
+[executable memory](library/loader.md#executable-memory). The guarantee comes from capabilities,
+not from the Loader seeing every process: `processCreate` lets any process build a child, and the
+child holds only what its creator gave it. The Loader is where policy is applied.
+
+### Spawning
+
+Starting a program through `Loader.launch`, `base::spawn` or `posix_spawn` spawns it, and the child
+has
+
+    the launcher's authority ∩ the child's ceiling
+
+where the ceiling is the child's manifest if it has one and is unlimited if it does not.
+
+- **A program without a manifest inherits.** Since a child never exceeds its launcher this
+  escalates nothing, and a program built under `~/bin` can open a socket when its launcher could.
+  **Today** such a program has only the baseline.
+- **A manifest is a ceiling a program sets itself.** `toybox` declares no network, so an exploited
+  `toybox` reaches none, whoever started it.
+- **Every launch is bounded.** **Today** only a [restricted](library/loader.md#restricted-launch)
+  launcher bounds what it starts, so a program without `network` can start `curl`.
+- **An application's own data is the user's data.** A mail client's data directory holds the user's
+  mail. A spawned application gets its data directory, its approved grants and its saved powerbox
+  grants only where they fall within its launcher's authority, so a sandboxed shell cannot run
+  `Mail --export` to read mail out.
+
+### Opening
+
+The desktop's launcher, Files, "open with", opening a URL and starting a sandboxed terminal open a
+program through a broker instead. The program runs as itself, with what policy grants its
+[identity](#identity), and receives a **typed intent**: a URL, file or directory capabilities, a
+document type. It never receives an argument vector, since arguments to a program with more
+authority than its caller are a way to drive it. A sandboxed context may open only with intents.
+
+So one application has different authority from the desktop and from a full-access terminal. That
+follows the rule, but it has to be visible: an application's information panel says what it runs
+with and why.
+
+## Identity
+
+Grants belong to an identity:
+
+| Program | Identity |
+|---|---|
+| In the system image | Its catalog name, as **today** |
+| A signed bundle | Its signing key and name, so updates keep their grants |
+| An unsigned bundle, such as one built with the [SDK](library/sdk.md) | Its path, as **today**, so a rebuild keeps its grants |
+| A script | Its bundle; never the interpreter, so Python, shell and WINE programs are told apart |
+
+Since whatever can write a bundle can change what its identity runs, bundle directories are outside
+every sandboxed [file view](#file-views). Full-access contexts, the terminal and the SDK among them,
+write them freely. An installer service that alone writes a store of signed bundles, and executable
+mapping only from files nothing can write while they are mapped (see
+[Code from files](library/loader.md#limitations-1)), close the rest.
+
+## What authority is made of
+
+### Service facets
+
+`uses` entries and their scopes ([declared use](library/loader.md#declared-use)) carry over
+unchanged. A privileged operation goes on its own interface, a facet, which a scope selects; method
+lists in configuration are not a goal, since they would tie policy to schemas that change
+constantly.
+
+### File views
+
+A process sees a filtered root: subtrees of the one namespace, each read-only or read-write, at
+their real paths. Anything outside its view is missing. Views hide; they never rename, so a path
+means the same thing in every process and in every log. The exceptions are an application's private
+data directory and a private `/tmp` per sandbox, since a shared `/tmp` is a channel between
+sandboxes and is where `AF_UNIX` sockets are named.
+
+Vfs already hands each client a directory capability and leaves walking to it
+([files.md](services/files.md#namespace-and-mounting)), so a filtered root is a different root
+capability per session. **Today** every process gets the same one.
+
+An application opened from the desktop sees its data directory and its powerbox grants. One that
+needs a whole library, such as a music player, a photo manager, an IDE or a backup tool, declares a
+folder (`Music`, or all of `Home`), which appears on its review sheet.
+
+### Network
+
+Internet access is a grant the user approves. Reaching the local network is a separate one, a
+`network:local` scope checked by the network service, through which every socket call already goes
+([network.md](services/network.md)):
+
+- **Addresses, not names.** The check applies at `connect`, `sendto` and each datagram, to the
+  address, so DNS rebinding a public name to `192.168.1.1` gains nothing.
+- **What is local:** RFC 1918 ranges, link-local (`169.254.0.0/16`, `fe80::/10`), unique local
+  (`fc00::/7`), shared address space (`100.64.0.0/10`), multicast and so mDNS, every on-link prefix
+  of every interface, since a printer often has a global IPv6 address, and routes through a VPN
+  interface.
+- **Loopback is narrower still.** It reaches other programs' servers and the system's, so it is
+  open only within one sandbox.
+- **Listening is local exposure.** Binding anything but loopback, and `listen`, need
+  `network:local`.
+
+Approving internet access lets an application send out anything it can read, which is why
+[file views](#file-views) start empty.
+
+### GPU
+
+GPU access is a grant the user approves. **Today** `devices:gpu` is the one device scope a bundle
+may declare, and is granted without asking. With no IOMMU, a client submitting command buffers is
+only as contained as the driver's per-client GPU address spaces, so those need review before
+untrusted bundles are given the GPU at all; approval keeps a hostile application from reaching the
+driver unasked, but the user cannot judge the driver's isolation for it.
+
+## Consent
+
+### The review sheet
+
+The first time an application is opened from the desktop, one sheet lists everything its manifest
+declares, internet, GPU and local network among them, each with its reason from the manifest and
+each able to be switched off, under one button. Nothing is asked again. An update that declares
+more shows a sheet of only what is new. The system image's applications have their grants in the
+system manifests and show no sheet.
+
+### The powerbox
+
+Open and save dialogs, drag and drop, "open with" and URL opening run in trusted processes and hand
+the application a `File` or `Directory` capability, never a path to resolve. Picking the file is the
+consent. **Today** `FileDialog` is part of the UI library ([files.md](library/ui/files.md)) and runs
+in the application's own process, which can see whatever the application can.
+
+A grant made through the powerbox lasts until it is revoked: the application gets a token, which Vfs
+redeems for that identity only, so "recent files" keep working across restarts.
+
+### Revocation
+
+Settings has a Privacy page listing every application's approved grants and saved powerbox grants,
+each of which can be revoked. A revocation applies from the application's next start; ending
+capabilities already open needs revocable Vfs channels, and can follow.
+
+## Terminal profiles
+
+A sandbox profile is a named authority: file subtrees with their rights, service facets, network
+reach, whether processes inside it may [open](#opening) programs as themselves, and whether its
+output is [quarantined](#quarantine). A terminal runs its shell under one, and everything started
+from that shell is bounded by it.
+
+- **The default profile is full access**, and the user can choose a different default.
+- **Confining an agent is one step:** Terminal's New Window With Profile, or
+  `sandbox <profile> -- <command>`, which a program can also use to confine itself.
+- **A profile cannot widen itself.** Profiles are edited in Settings and saved through the
+  [policy service](#policy-and-the-trusted-path).
+- **Some files are never writable by a profile that does not own them:** shell startup files,
+  directories on `PATH`, `~/.ssh`, and bundle directories. The profile editor refuses them, so a
+  sandbox cannot plant something the full-access shell later runs.
+- **SSH sessions** run under a profile like any other terminal.
+
+## Policy and the trusted path
+
+Policy (approved grants, saved powerbox grants, profiles) is written only by a policy service, which
+accepts a change only through the trusted path: a surface the compositor owns, which no client can
+draw over, capture, or send synthesized input to, with a short delay before it accepts a click. An
+SSH session cannot approve anything. This is what replaces an administrator password; the lock
+screen is the one place the user authenticates.
+
+## Quarantine
+
+A sandbox's write grant is trust in its output: a coding agent that writes `.git/hooks/pre-commit`,
+rewrites `./configure` or plants a binary a build later runs has that code run by the next
+full-access `git commit` or `make`. Quarantine bounds what such a file runs with by who wrote it.
+Running a file on purpose is the user's decision, but the Loader cannot tell a purposeful start from
+one a build tool made, so the policy follows the writer.
+
+- **Labels.** Desktopfs records in each inode the principal, a profile or an application identity,
+  that last created or modified it. Only the file system sets it, and it is written only when the
+  writer differs from the label already there. Renames and hard links keep it. A copy made by a
+  full-access process has no label, so `make install` from the user's terminal launders an agent's
+  binary; tracking where data came from through every read would cost more than it saves.
+- **Enforcement per writer.** Each profile and application has an `enforce output` switch: on for
+  sandboxed profiles, off for approved applications. A browser's download is not bounded when it is
+  run, since the browser fetched it at the user's request.
+- **At start.** A program whose label is enforced runs with launcher ∩ ceiling ∩ the writer's
+  authority, and the Loader logs one line naming the label. It runs rather than failing. A labeled
+  library is refused, not bounded, by a process with more authority than its writer, since the
+  process has already used its handles.
+- **Clearing.** A Vfs facet that only unbounded contexts hold clears a label: `trust <file>` in a
+  full-access terminal, or Trust in Files.
+- **Provenance.** Labels are kept whether or not they are enforced, so Files can show "written by
+  agent" and list everything a sandbox touched.
+
+What it covers:
+
+| Route | Covered |
+|---|---|
+| A native binary started directly | Yes |
+| A `#!` script started directly, such as a git hook or `./configure` | Only once the Loader starts `#!` scripts itself, which it does not do today |
+| `sh script.sh`, `python setup.py` | No: the Loader sees only the interpreter |
+| A `Makefile`, `package.json` scripts, `build.rs` | No: they are data to a trusted program |
+| A volume that cannot hold labels, such as FAT | Left out of views whose output is enforced |
+| Pushing to a remote and pulling back | No |
+
+What remains is answered by building inside the same sandbox, which should be as easy as building
+outside it.
+
+## Services acting for clients
+
+A service that acts for its clients is where an untrusted program can borrow authority. Each one
+takes the client's identity and authority from its connection, which the Loader names, never from a
+message, and checks against it. Known cases **today**:
+
+- **Logger.** `write` takes its tag from the caller ([logger.capnp](services/logger/logger.capnp)),
+  so a program can log as another, and any program can change levels for every program with
+  `setLevel`.
+- **Settings.** Domains are files in the user tree ([settings.md](library/settings.md#domains)),
+  which any program can write, the system's domains and other applications' included.
+- **Compositor.** Capture, synthesized input and the clipboard decide whether one application can
+  read another's windows or drive it. The [trusted path](#policy-and-the-trusted-path) depends on
+  them.
+- **Loader, Files and Terminal**, which start and open programs for their callers.
+- **System applications that read untrusted content** run as sandboxed applications. Files can
+  reach all of the user's files, so its thumbnails and previews run in
+  [restricted](library/loader.md#restricted-launch) helpers.
+
+Every interface a bundle can reach also needs Cap'n Proto traversal limits, checks on the kind and
+rights of carried handles, and fuzzing. Shared memory a client can change while a service reads it,
+such as window buffers and pipe rings, is copied before metadata in it is checked.
+
+## Phases
+
+Each phase can be tested and committed by itself:
+
+1. Every spawn bounded, and a missing manifest inheriting.
+2. A filtered Vfs root per session and a private `/tmp`; sandbox profiles for terminals and
+   `sandbox`.
+3. Identity from the connection in the logger, settings and compositor.
+4. `network:local` in the network service; internet as a grant.
+5. The powerbox, typed open intents and saved grant tokens.
+6. Identity by signing key or path, protected bundle directories, and executable mapping only from
+   files that cannot be written while mapped.
+7. The policy service, the trusted path, the review sheet and the Privacy page; GPU as a grant,
+   after reviewing per-client GPU isolation.
+8. Quarantine labels and provenance; then enforcement, with the Loader starting `#!` scripts.
+
+## Open questions
+
+- **Does a sandboxed profile reach the internet by default?** Agents usually need it; internet
+  without the local network is the likely default.
+- **The local network is on the review sheet only when declared.** iOS asks at first use instead.
+  The design does not, by its rule against prompts while running.
