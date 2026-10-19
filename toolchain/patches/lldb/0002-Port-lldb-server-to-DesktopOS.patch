@@ -1,0 +1,2777 @@
+From 5850b3a043a17fff89559200601cdac27a5e4e93 Mon Sep 17 00:00:00 2001
+From: Andrew Harper <andrew@harper.fm>
+Date: Sun, 18 Oct 2026 21:14:21 -0400
+Subject: [PATCH 2/2] Port lldb-server to DesktopOS
+
+A host layer for DesktopOS and a process plugin built on its exception
+channels, suspension and inspection calls in place of ptrace
+(kernel/exceptions.md in the DesktopOS tree).
+
+- Host: processes listed with processList, the program's path from
+  AT_EXECFN, and programs started through the base library's spawn,
+  since there is no fork. ProcessLauncherPosixFork is not built.
+- The plugin launches the program through the Loader for a debugger,
+  held before its first instruction, and creates its debugger exception
+  channel. A thread waits on a port for the channel and the process and
+  hands each event to the main loop. A stop suspends the whole process,
+  waits for every thread to stop, and takes every exception raised.
+- Registers through threadReadState and threadWriteState, laid out by
+  RegisterInfoPOSIX_arm64 and RegisterContextFreeBSD_x86_64; breakpoints
+  through processWriteMemory; single steps through the kSingleStep state.
+- Stops are reported with the GDB remote protocol's signal numbers,
+  which lldb uses for a system it does not know, so a client reads them
+  without knowing DesktopOS.
+- The loaded libraries from the Loader's labelled reservations, and a
+  stop reply says when they changed, so a client with no dynamic loader
+  for the system loads them.
+- No pseudo-terminals: standard output and error come back through one
+  pipe and standard input goes through another, written by WriteStdin
+  as on Windows.
+- A process still debugged when the server lets go of it is ended.
+- getopt resets with optind = 0, as in glibc; mlibc has no optreset.
+
+Also fixes Socket::Close for a socket it does not own, such as
+lldb-server's --fd: it was left valid, so a connection whose client had
+gone read the end of the stream again forever instead of disconnecting.
+---
+ lldb/cmake/modules/LLDBConfig.cmake           |   2 +-
+ lldb/include/lldb/Host/HostInfo.h             |   3 +
+ .../lldb/Host/desktopos/HostInfoDesktopOS.h   |  27 +
+ .../Host/desktopos/ProcessLauncherDesktopOS.h |  48 +
+ lldb/source/Host/CMakeLists.txt               |  15 +-
+ lldb/source/Host/common/Host.cpp              |   4 +
+ lldb/source/Host/common/OptionParser.cpp      |   3 +-
+ lldb/source/Host/common/ProcessLaunchInfo.cpp |   4 +
+ lldb/source/Host/common/Socket.cpp            |  11 +-
+ lldb/source/Host/desktopos/Host.cpp           |  93 ++
+ .../Host/desktopos/HostInfoDesktopOS.cpp      |  27 +
+ .../desktopos/ProcessLauncherDesktopOS.cpp    | 158 +++
+ lldb/source/Initialization/CMakeLists.txt     |   2 +-
+ .../SystemInitializerCommon.cpp               |   6 +-
+ lldb/source/Plugins/Process/CMakeLists.txt    |   3 +
+ .../Plugins/Process/DesktopOS/CMakeLists.txt  |  17 +
+ .../DesktopOS/NativeProcessDesktopOS.cpp      | 921 ++++++++++++++++++
+ .../DesktopOS/NativeProcessDesktopOS.h        | 181 ++++
+ .../NativeRegisterContextDesktopOS.cpp        | 122 +++
+ .../NativeRegisterContextDesktopOS.h          |  78 ++
+ .../NativeRegisterContextDesktopOS_arm64.cpp  | 124 +++
+ .../NativeRegisterContextDesktopOS_x86_64.cpp | 216 ++++
+ .../DesktopOS/NativeThreadDesktopOS.cpp       | 226 +++++
+ .../Process/DesktopOS/NativeThreadDesktopOS.h | 124 +++
+ .../GDBRemoteCommunicationServerLLGS.cpp      |   6 +-
+ lldb/tools/lldb-server/CMakeLists.txt         |   4 +
+ lldb/tools/lldb-server/lldb-gdbserver.cpp     |   4 +
+ 27 files changed, 2419 insertions(+), 10 deletions(-)
+ create mode 100644 lldb/include/lldb/Host/desktopos/HostInfoDesktopOS.h
+ create mode 100644 lldb/include/lldb/Host/desktopos/ProcessLauncherDesktopOS.h
+ create mode 100644 lldb/source/Host/desktopos/Host.cpp
+ create mode 100644 lldb/source/Host/desktopos/HostInfoDesktopOS.cpp
+ create mode 100644 lldb/source/Host/desktopos/ProcessLauncherDesktopOS.cpp
+ create mode 100644 lldb/source/Plugins/Process/DesktopOS/CMakeLists.txt
+ create mode 100644 lldb/source/Plugins/Process/DesktopOS/NativeProcessDesktopOS.cpp
+ create mode 100644 lldb/source/Plugins/Process/DesktopOS/NativeProcessDesktopOS.h
+ create mode 100644 lldb/source/Plugins/Process/DesktopOS/NativeRegisterContextDesktopOS.cpp
+ create mode 100644 lldb/source/Plugins/Process/DesktopOS/NativeRegisterContextDesktopOS.h
+ create mode 100644 lldb/source/Plugins/Process/DesktopOS/NativeRegisterContextDesktopOS_arm64.cpp
+ create mode 100644 lldb/source/Plugins/Process/DesktopOS/NativeRegisterContextDesktopOS_x86_64.cpp
+ create mode 100644 lldb/source/Plugins/Process/DesktopOS/NativeThreadDesktopOS.cpp
+ create mode 100644 lldb/source/Plugins/Process/DesktopOS/NativeThreadDesktopOS.h
+
+diff --git a/lldb/cmake/modules/LLDBConfig.cmake b/lldb/cmake/modules/LLDBConfig.cmake
+index e086aaf5d..00f0cca76 100644
+--- a/lldb/cmake/modules/LLDBConfig.cmake
++++ b/lldb/cmake/modules/LLDBConfig.cmake
+@@ -398,7 +398,7 @@ endif()
+ 
+ # Figure out if lldb could use lldb-server.  If so, then we'll
+ # ensure we build lldb-server when an lldb target is being built.
+-if (CMAKE_SYSTEM_NAME MATCHES "AIX|Android|Darwin|FreeBSD|Linux|NetBSD|OpenBSD|Windows")
++if (CMAKE_SYSTEM_NAME MATCHES "AIX|Android|Darwin|DesktopOS|FreeBSD|Linux|NetBSD|OpenBSD|Windows")
+   set(LLDB_CAN_USE_LLDB_SERVER ON)
+ else()
+   set(LLDB_CAN_USE_LLDB_SERVER OFF)
+diff --git a/lldb/include/lldb/Host/HostInfo.h b/lldb/include/lldb/Host/HostInfo.h
+index 0f7ec0e0a..1053eae7a 100644
+--- a/lldb/include/lldb/Host/HostInfo.h
++++ b/lldb/include/lldb/Host/HostInfo.h
+@@ -55,6 +55,9 @@
+ #elif defined(__APPLE__)
+ #include "lldb/Host/macosx/HostInfoMacOSX.h"
+ #define HOST_INFO_TYPE HostInfoMacOSX
++#elif defined(__desktopos__)
++#include "lldb/Host/desktopos/HostInfoDesktopOS.h"
++#define HOST_INFO_TYPE HostInfoDesktopOS
+ #elif defined(_AIX)
+ #include "lldb/Host/aix/HostInfoAIX.h"
+ #define HOST_INFO_TYPE HostInfoAIX
+diff --git a/lldb/include/lldb/Host/desktopos/HostInfoDesktopOS.h b/lldb/include/lldb/Host/desktopos/HostInfoDesktopOS.h
+new file mode 100644
+index 000000000..0fb2333cc
+--- /dev/null
++++ b/lldb/include/lldb/Host/desktopos/HostInfoDesktopOS.h
+@@ -0,0 +1,27 @@
++//===-- HostInfoDesktopOS.h -------------------------------------*- C++ -*-===//
++//
++// Part of the LLVM Project, under the Apache License v2.0 with LLVM Exceptions.
++// See https://llvm.org/LICENSE.txt for license information.
++// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
++//
++//===----------------------------------------------------------------------===//
++
++#ifndef LLDB_HOST_DESKTOPOS_HOSTINFODESKTOPOS_H
++#define LLDB_HOST_DESKTOPOS_HOSTINFODESKTOPOS_H
++
++#include "lldb/Host/posix/HostInfoPosix.h"
++#include "lldb/Utility/FileSpec.h"
++#include "llvm/Support/VersionTuple.h"
++#include <optional>
++
++namespace lldb_private {
++
++class HostInfoDesktopOS : public HostInfoPosix {
++public:
++  static llvm::VersionTuple GetOSVersion();
++  static std::optional<std::string> GetOSBuildString();
++  static FileSpec GetProgramFileSpec();
++};
++} // namespace lldb_private
++
++#endif
+diff --git a/lldb/include/lldb/Host/desktopos/ProcessLauncherDesktopOS.h b/lldb/include/lldb/Host/desktopos/ProcessLauncherDesktopOS.h
+new file mode 100644
+index 000000000..5784b4d28
+--- /dev/null
++++ b/lldb/include/lldb/Host/desktopos/ProcessLauncherDesktopOS.h
+@@ -0,0 +1,48 @@
++//===-- ProcessLauncherDesktopOS.h ------------------------------*- C++ -*-===//
++//
++// Part of the LLVM Project, under the Apache License v2.0 with LLVM Exceptions.
++// See https://llvm.org/LICENSE.txt for license information.
++// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
++//
++//===----------------------------------------------------------------------===//
++
++#ifndef LLDB_HOST_DESKTOPOS_PROCESSLAUNCHERDESKTOPOS_H
++#define LLDB_HOST_DESKTOPOS_PROCESSLAUNCHERDESKTOPOS_H
++
++#include "lldb/Host/ProcessLauncher.h"
++#include "lldb/lldb-types.h"
++#include "llvm/Support/Error.h"
++
++#include <base/system/handle.h>
++
++namespace lldb_private {
++
++class ProcessLaunchInfo;
++
++/// Starts programs through the Loader, by way of the base library's spawn,
++/// since DesktopOS has no fork. A program is built rather than copied, so the
++/// launch info's file actions become the descriptors spawn gives the child.
++class ProcessLauncherDesktopOS : public ProcessLauncher {
++public:
++  HostProcess LaunchProcess(const ProcessLaunchInfo &launch_info,
++                            Status &error) override;
++
++  /// The streams a debugged launch gives the child in place of the launch
++  /// info's file actions, as descriptors of this process, or -1 to use the
++  /// action for that stream.
++  struct Streams {
++    int fds[3] = {-1, -1, -1};
++  };
++
++  /// Starts the program for a debugger: its threads are held by the
++  /// suspension placed in \a suspension until it is closed, and \a process has
++  /// every right over it. See kernel/exceptions.md in the DesktopOS tree.
++  static llvm::Expected<lldb::pid_t>
++  LaunchDebugged(const ProcessLaunchInfo &launch_info, const Streams &streams,
++                 desktop::ProcessHandle &process,
++                 desktop::SuspendHandle &suspension);
++};
++
++} // namespace lldb_private
++
++#endif
+diff --git a/lldb/source/Host/CMakeLists.txt b/lldb/source/Host/CMakeLists.txt
+index 57a833af9..fd94d0843 100644
+--- a/lldb/source/Host/CMakeLists.txt
++++ b/lldb/source/Host/CMakeLists.txt
+@@ -111,10 +111,16 @@ else()
+     posix/LockFilePosix.cpp
+     posix/MainLoopPosix.cpp
+     posix/PipePosix.cpp
+-    posix/ProcessLauncherPosixFork.cpp
+     posix/Support.cpp
+     )
+ 
++  # DesktopOS has no fork, and starts programs through desktopos/ProcessLauncherDesktopOS.cpp.
++  if (NOT CMAKE_SYSTEM_NAME MATCHES "DesktopOS")
++    add_host_subdirectory(posix
++      posix/ProcessLauncherPosixFork.cpp
++      )
++  endif()
++
+   if (CMAKE_SYSTEM_NAME MATCHES "Darwin")
+     add_subdirectory(macosx/objcxx)
+     set(LLDBObjCLibs lldbHostMacOSXObjCXX)
+@@ -173,6 +179,13 @@ else()
+       openbsd/HostInfoOpenBSD.cpp
+       )
+ 
++  elseif (CMAKE_SYSTEM_NAME MATCHES "DesktopOS")
++    add_host_subdirectory(desktopos
++      desktopos/Host.cpp
++      desktopos/HostInfoDesktopOS.cpp
++      desktopos/ProcessLauncherDesktopOS.cpp
++      )
++
+   elseif (CMAKE_SYSTEM_NAME MATCHES "AIX")
+     add_host_subdirectory(aix
+       aix/Host.cpp
+diff --git a/lldb/source/Host/common/Host.cpp b/lldb/source/Host/common/Host.cpp
+index c4e1500fe..f09318f18 100644
+--- a/lldb/source/Host/common/Host.cpp
++++ b/lldb/source/Host/common/Host.cpp
+@@ -67,6 +67,8 @@
+ #if defined(_WIN32)
+ #include "lldb/Host/windows/ConnectionGenericFileWindows.h"
+ #include "lldb/Host/windows/ProcessLauncherWindows.h"
++#elif defined(__desktopos__)
++#include "lldb/Host/desktopos/ProcessLauncherDesktopOS.h"
+ #else
+ #include "lldb/Host/posix/ProcessLauncherPosixFork.h"
+ #endif
+@@ -586,6 +588,8 @@ Status Host::LaunchProcess(ProcessLaunchInfo &launch_info) {
+   std::unique_ptr<ProcessLauncher> delegate_launcher;
+ #if defined(_WIN32)
+   delegate_launcher.reset(new ProcessLauncherWindows());
++#elif defined(__desktopos__)
++  delegate_launcher.reset(new ProcessLauncherDesktopOS());
+ #else
+   delegate_launcher.reset(new ProcessLauncherPosixFork());
+ #endif
+diff --git a/lldb/source/Host/common/OptionParser.cpp b/lldb/source/Host/common/OptionParser.cpp
+index 0274fdc4a..50c5a5d86 100644
+--- a/lldb/source/Host/common/OptionParser.cpp
++++ b/lldb/source/Host/common/OptionParser.cpp
+@@ -18,7 +18,8 @@ using namespace lldb_private;
+ void OptionParser::Prepare(std::unique_lock<std::mutex> &lock) {
+   static std::mutex g_mutex;
+   lock = std::unique_lock<std::mutex>(g_mutex);
+-#ifdef __GLIBC__
++// DesktopOS's C library, mlibc, resets as glibc does and has no optreset.
++#if defined(__GLIBC__) || defined(__desktopos__)
+   optind = 0;
+ #else
+   optreset = 1;
+diff --git a/lldb/source/Host/common/ProcessLaunchInfo.cpp b/lldb/source/Host/common/ProcessLaunchInfo.cpp
+index b93990473..2de2f9dea 100644
+--- a/lldb/source/Host/common/ProcessLaunchInfo.cpp
++++ b/lldb/source/Host/common/ProcessLaunchInfo.cpp
+@@ -248,6 +248,10 @@ llvm::Error ProcessLaunchInfo::SetUpPtyRedirection() {
+                                                  m_stdio_window_size.rows))
+     return Err;
+   return llvm::Error::success();
++#elif defined(__desktopos__)
++  // There are no pseudo-terminals. The streams are left without actions, and
++  // the process plugin gives the program pipes for them instead.
++  return llvm::Error::success();
+ #else
+   int open_flags = O_RDWR | O_NOCTTY | O_CLOEXEC;
+   if (llvm::Error Err = m_pty->OpenFirstAvailablePrimary(open_flags))
+diff --git a/lldb/source/Host/common/Socket.cpp b/lldb/source/Host/common/Socket.cpp
+index c0247509d..d742262b2 100644
+--- a/lldb/source/Host/common/Socket.cpp
++++ b/lldb/source/Host/common/Socket.cpp
+@@ -376,9 +376,18 @@ Status Socket::Write(const void *buf, size_t &num_bytes) {
+ 
+ Status Socket::Close() {
+   Status error;
+-  if (!IsValid() || !m_should_close_fd)
++  if (!IsValid())
+     return error;
+ 
++  // A descriptor passed in to be used, as lldb-server's --fd passes one, is let
++  // go of rather than closed. Either way the socket is done with, or a
++  // connection reading it would go on reading the end of the stream as if it
++  // were still connected.
++  if (!m_should_close_fd) {
++    m_socket = kInvalidSocketValue;
++    return error;
++  }
++
+   Log *log = GetLog(LLDBLog::Connection);
+   LLDB_LOGF(log, "%p Socket::Close (fd = %" PRIu64 ")",
+             static_cast<void *>(this), static_cast<uint64_t>(m_socket));
+diff --git a/lldb/source/Host/desktopos/Host.cpp b/lldb/source/Host/desktopos/Host.cpp
+new file mode 100644
+index 000000000..889a38224
+--- /dev/null
++++ b/lldb/source/Host/desktopos/Host.cpp
+@@ -0,0 +1,93 @@
++//===-- source/Host/desktopos/Host.cpp ------------------------------------===//
++//
++// Part of the LLVM Project, under the Apache License v2.0 with LLVM Exceptions.
++// See https://llvm.org/LICENSE.txt for license information.
++// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
++//
++//===----------------------------------------------------------------------===//
++
++#include "lldb/Host/Host.h"
++#include "lldb/Host/HostInfo.h"
++#include "lldb/Utility/NameMatches.h"
++#include "lldb/Utility/ProcessInfo.h"
++#include "lldb/Utility/Status.h"
++
++#include <base/system/process.h>
++
++using namespace lldb;
++using namespace lldb_private;
++
++namespace {
++
++// What processList says about a process. Its name is the label the Loader gave
++// the process, the program's name rather than a path, and the system has no
++// users, so every process is the same user's.
++void Describe(const desktop::ProcessListEntry &entry,
++              ProcessInstanceInfo &process_info) {
++  process_info.SetProcessID(entry.id);
++  process_info.SetParentProcessID(entry.parentId);
++  process_info.GetExecutableFile().SetFile(
++      llvm::StringRef(entry.name, entry.nameLength), FileSpec::Style::posix);
++  process_info.GetArchitecture() =
++      HostInfo::GetArchitecture(HostInfo::eArchKindDefault);
++  process_info.SetUserID(0);
++  process_info.SetGroupID(0);
++  process_info.SetEffectiveUserID(0);
++  process_info.SetEffectiveGroupID(0);
++}
++
++// Calls \a visit for each process but the kernel, in identity order, until it
++// returns false.
++template <typename Visit> void ForEachProcess(Visit visit) {
++  desktop::ProcessListEntry entries[desktop::kMaxProcessListBatch];
++  uint64_t after = 0;
++  for (;;) {
++    size_t count = desktop::kMaxProcessListBatch;
++    if (desktop::base::processList(after, entries, &count) !=
++        desktop::SystemCallError::kSuccess)
++      return;
++    for (size_t index = 0; index < count; ++index) {
++      if (!entries[index].system && !visit(entries[index]))
++        return;
++    }
++    if (count < desktop::kMaxProcessListBatch)
++      return;
++    after = entries[count - 1].id + 1;
++  }
++}
++} // namespace
++
++uint32_t Host::FindProcessesImpl(const ProcessInstanceInfoMatch &match_info,
++                                 ProcessInstanceInfoList &process_infos) {
++  const lldb::pid_t self = Host::GetCurrentProcessID();
++  ForEachProcess([&](const desktop::ProcessListEntry &entry) {
++    if (entry.id == self || entry.state == desktop::ProcessListState::kExited)
++      return true;
++    ProcessInstanceInfo process_info;
++    Describe(entry, process_info);
++    if (match_info.Matches(process_info))
++      process_infos.push_back(process_info);
++    return true;
++  });
++  return process_infos.size();
++}
++
++bool Host::GetProcessInfo(lldb::pid_t pid, ProcessInstanceInfo &process_info) {
++  bool found = false;
++  ForEachProcess([&](const desktop::ProcessListEntry &entry) {
++    if (entry.id < pid)
++      return true;
++    if (entry.id == pid) {
++      Describe(entry, process_info);
++      found = true;
++    }
++    return false;
++  });
++  if (!found)
++    process_info.Clear();
++  return found;
++}
++
++Status Host::ShellExpandArguments(ProcessLaunchInfo &launch_info) {
++  return Status::FromErrorString("unimplemented");
++}
+diff --git a/lldb/source/Host/desktopos/HostInfoDesktopOS.cpp b/lldb/source/Host/desktopos/HostInfoDesktopOS.cpp
+new file mode 100644
+index 000000000..76788fd3e
+--- /dev/null
++++ b/lldb/source/Host/desktopos/HostInfoDesktopOS.cpp
+@@ -0,0 +1,27 @@
++//===-- HostInfoDesktopOS.cpp ---------------------------------------------===//
++//
++// Part of the LLVM Project, under the Apache License v2.0 with LLVM Exceptions.
++// See https://llvm.org/LICENSE.txt for license information.
++// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
++//
++//===----------------------------------------------------------------------===//
++
++#include "lldb/Host/desktopos/HostInfoDesktopOS.h"
++
++#include <base/process.h>
++
++using namespace lldb_private;
++
++// The system has no release numbering a debugger could compare against.
++llvm::VersionTuple HostInfoDesktopOS::GetOSVersion() { return {}; }
++
++std::optional<std::string> HostInfoDesktopOS::GetOSBuildString() {
++  return std::nullopt;
++}
++
++// Where the Loader found this program, as the auxiliary vector's AT_EXECFN
++// gives it.
++FileSpec HostInfoDesktopOS::GetProgramFileSpec() {
++  static FileSpec g_program_filespec(desktop::base::programPath());
++  return g_program_filespec;
++}
+diff --git a/lldb/source/Host/desktopos/ProcessLauncherDesktopOS.cpp b/lldb/source/Host/desktopos/ProcessLauncherDesktopOS.cpp
+new file mode 100644
+index 000000000..7e2f71664
+--- /dev/null
++++ b/lldb/source/Host/desktopos/ProcessLauncherDesktopOS.cpp
+@@ -0,0 +1,158 @@
++//===-- ProcessLauncherDesktopOS.cpp --------------------------------------===//
++//
++// Part of the LLVM Project, under the Apache License v2.0 with LLVM Exceptions.
++// See https://llvm.org/LICENSE.txt for license information.
++// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
++//
++//===----------------------------------------------------------------------===//
++
++#include "lldb/Host/desktopos/ProcessLauncherDesktopOS.h"
++#include "lldb/Host/HostProcess.h"
++#include "lldb/Host/ProcessLaunchInfo.h"
++#include "llvm/Support/Errno.h"
++
++#include <base/spawn.h>
++#include <fcntl.h>
++#include <unistd.h>
++
++#include <string>
++#include <vector>
++
++using namespace lldb;
++using namespace lldb_private;
++
++namespace {
++
++// The descriptors this process opened for the child, closed once it has its
++// own.
++class OpenedDescriptors {
++public:
++  ~OpenedDescriptors() {
++    for (int fd : m_fds)
++      ::close(fd);
++  }
++
++  llvm::Expected<int> Open(const std::string &path, int flags) {
++    int fd = llvm::sys::RetryAfterSignal(-1, ::open, path.c_str(),
++                                         flags | O_CLOEXEC, 0666);
++    if (fd < 0)
++      return llvm::errorCodeToError(
++          std::error_code(errno, std::generic_category()));
++    m_fds.push_back(fd);
++    return fd;
++  }
++
++private:
++  std::vector<int> m_fds;
++};
++
++llvm::Expected<lldb::pid_t>
++Launch(const ProcessLaunchInfo &launch_info,
++       const ProcessLauncherDesktopOS::Streams &given,
++       desktop::ProcessHandle *process, desktop::SuspendHandle *suspension) {
++  std::string name = launch_info.GetExecutableFile().GetPath();
++  if (name.empty())
++    return llvm::createStringError("no program to launch");
++
++  std::vector<const char *> arguments;
++  const Args &args = launch_info.GetArguments();
++  for (size_t index = 0; index < args.GetArgumentCount(); ++index)
++    arguments.push_back(args.GetArgumentAtIndex(index));
++  if (arguments.empty())
++    arguments.push_back(name.c_str());
++
++  Environment::Envp envp = launch_info.GetEnvironment().getEnvp();
++  std::vector<const char *> environment;
++  for (char *const *entry = envp.get(); *entry; ++entry)
++    environment.push_back(*entry);
++
++  // The streams, and descriptors above them, from the file actions: a
++  // duplicate of one of this process's descriptors, a file opened here for the
++  // child, or for a closed stream an empty one, since a child cannot be given
++  // none.
++  OpenedDescriptors opened;
++  int streams[3] = {-1, -1, -1};
++  std::vector<desktop::base::SpawnDescriptor> above;
++  for (size_t index = 0; index < launch_info.GetNumFileActions(); ++index) {
++    const FileAction *action = launch_info.GetFileActionAtIndex(index);
++    int target = -1;
++    int source = -1;
++    switch (action->GetAction()) {
++    case FileAction::eFileActionNone:
++      continue;
++    case FileAction::eFileActionDuplicate:
++      source = action->GetFD();
++      target = action->GetActionArgument();
++      break;
++    case FileAction::eFileActionOpen: {
++      target = action->GetFD();
++      auto fd = opened.Open(action->GetFileSpec().GetPath(),
++                            action->GetActionArgument());
++      if (!fd)
++        return fd.takeError();
++      source = *fd;
++      break;
++    }
++    case FileAction::eFileActionClose: {
++      target = action->GetFD();
++      if (target > 2)
++        continue;
++      auto fd = opened.Open("/dev/null", O_RDWR);
++      if (!fd)
++        return fd.takeError();
++      source = *fd;
++      break;
++    }
++    }
++    if (target >= 0 && target <= 2)
++      streams[target] = source;
++    else if (target > 2)
++      above.push_back({source, target});
++  }
++  for (int index = 0; index < 3; ++index) {
++    if (given.fds[index] >= 0)
++      streams[index] = given.fds[index];
++  }
++
++  std::string directory = launch_info.GetWorkingDirectory().GetPath();
++
++  desktop::base::SpawnRequest request;
++  request.name = name.c_str();
++  request.arguments = arguments.data();
++  request.argumentCount = arguments.size();
++  request.environment = environment.data();
++  request.environmentCount = environment.size();
++  request.directory = directory.empty() ? nullptr : directory.c_str();
++  request.input = streams[0];
++  request.output = streams[1];
++  request.error = streams[2];
++  request.descriptors = above.data();
++  request.descriptorCount = above.size();
++  request.debugProcess = process;
++  request.debugSuspension = suspension;
++
++  uint64_t id = 0;
++  if (int error = desktop::base::spawn(request, &id))
++    return llvm::errorCodeToError(
++        std::error_code(error, std::generic_category()));
++  return id;
++}
++} // namespace
++
++HostProcess
++ProcessLauncherDesktopOS::LaunchProcess(const ProcessLaunchInfo &launch_info,
++                                        Status &error) {
++  auto pid = Launch(launch_info, Streams(), nullptr, nullptr);
++  if (!pid) {
++    error = Status::FromError(pid.takeError());
++    return HostProcess();
++  }
++  error.Clear();
++  return HostProcess(*pid);
++}
++
++llvm::Expected<lldb::pid_t> ProcessLauncherDesktopOS::LaunchDebugged(
++    const ProcessLaunchInfo &launch_info, const Streams &streams,
++    desktop::ProcessHandle &process, desktop::SuspendHandle &suspension) {
++  return Launch(launch_info, streams, &process, &suspension);
++}
+diff --git a/lldb/source/Initialization/CMakeLists.txt b/lldb/source/Initialization/CMakeLists.txt
+index 26343f93e..30f6a1340 100644
+--- a/lldb/source/Initialization/CMakeLists.txt
++++ b/lldb/source/Initialization/CMakeLists.txt
+@@ -1,4 +1,4 @@
+-if ( CMAKE_SYSTEM_NAME MATCHES "Linux|Android|FreeBSD|NetBSD|OpenBSD" )
++if ( CMAKE_SYSTEM_NAME MATCHES "Linux|Android|FreeBSD|NetBSD|OpenBSD|DesktopOS" )
+   list(APPEND EXTRA_PLUGINS lldbPluginProcessPOSIX)
+ endif()
+ 
+diff --git a/lldb/source/Initialization/SystemInitializerCommon.cpp b/lldb/source/Initialization/SystemInitializerCommon.cpp
+index b5d1c25e1..f9a349ffe 100644
+--- a/lldb/source/Initialization/SystemInitializerCommon.cpp
++++ b/lldb/source/Initialization/SystemInitializerCommon.cpp
+@@ -19,7 +19,7 @@
+ #include "lldb/Version/Version.h"
+ 
+ #if defined(__linux__) || defined(__FreeBSD__) || defined(__NetBSD__) ||       \
+-    defined(__OpenBSD__)
++    defined(__OpenBSD__) || defined(__desktopos__)
+ #include "Plugins/Process/POSIX/ProcessPOSIXLog.h"
+ #endif
+ 
+@@ -76,7 +76,7 @@ llvm::Error SystemInitializerCommon::Initialize() {
+   process_gdb_remote::ProcessGDBRemoteLog::Initialize();
+ 
+ #if defined(__linux__) || defined(__FreeBSD__) || defined(__NetBSD__) ||       \
+-    defined(__OpenBSD__)
++    defined(__OpenBSD__) || defined(__desktopos__)
+   ProcessPOSIXLog::Initialize();
+ #endif
+ #if defined(_WIN32)
+@@ -90,7 +90,7 @@ void SystemInitializerCommon::Terminate() {
+   LLDB_SCOPED_TIMER();
+ 
+ #if defined(__linux__) || defined(__FreeBSD__) || defined(__NetBSD__) ||       \
+-    defined(__OpenBSD__)
++    defined(__OpenBSD__) || defined(__desktopos__)
+   ProcessPOSIXLog::Terminate();
+ #endif
+ #if defined(_WIN32)
+diff --git a/lldb/source/Plugins/Process/CMakeLists.txt b/lldb/source/Plugins/Process/CMakeLists.txt
+index 84cc65e45..fe9f18c8a 100644
+--- a/lldb/source/Plugins/Process/CMakeLists.txt
++++ b/lldb/source/Plugins/Process/CMakeLists.txt
+@@ -17,6 +17,9 @@ elseif (CMAKE_SYSTEM_NAME MATCHES "AIX")
+   add_subdirectory(POSIX)
+ elseif (CMAKE_SYSTEM_NAME MATCHES "OpenBSD")
+   add_subdirectory(POSIX)
++elseif (CMAKE_SYSTEM_NAME MATCHES "DesktopOS")
++  add_subdirectory(DesktopOS)
++  add_subdirectory(POSIX)
+ elseif (CMAKE_SYSTEM_NAME MATCHES "Windows")
+   add_subdirectory(Windows/Common)
+ endif()
+diff --git a/lldb/source/Plugins/Process/DesktopOS/CMakeLists.txt b/lldb/source/Plugins/Process/DesktopOS/CMakeLists.txt
+new file mode 100644
+index 000000000..b36ef0446
+--- /dev/null
++++ b/lldb/source/Plugins/Process/DesktopOS/CMakeLists.txt
+@@ -0,0 +1,17 @@
++add_lldb_library(lldbPluginProcessDesktopOS
++  NativeProcessDesktopOS.cpp
++  NativeRegisterContextDesktopOS.cpp
++  NativeRegisterContextDesktopOS_arm64.cpp
++  NativeRegisterContextDesktopOS_x86_64.cpp
++  NativeThreadDesktopOS.cpp
++
++  LINK_COMPONENTS
++    Support
++  LINK_LIBS
++    lldbHost
++    lldbSymbol
++    lldbTarget
++    lldbUtility
++    lldbPluginProcessPOSIX
++    lldbPluginProcessUtility
++  )
+diff --git a/lldb/source/Plugins/Process/DesktopOS/NativeProcessDesktopOS.cpp b/lldb/source/Plugins/Process/DesktopOS/NativeProcessDesktopOS.cpp
+new file mode 100644
+index 000000000..3e517b756
+--- /dev/null
++++ b/lldb/source/Plugins/Process/DesktopOS/NativeProcessDesktopOS.cpp
+@@ -0,0 +1,921 @@
++//===-- NativeProcessDesktopOS.cpp ----------------------------------------===//
++//
++// Part of the LLVM Project, under the Apache License v2.0 with LLVM Exceptions.
++// See https://llvm.org/LICENSE.txt for license information.
++// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
++//
++//===----------------------------------------------------------------------===//
++
++#include "NativeProcessDesktopOS.h"
++
++#include "Plugins/Process/POSIX/ProcessPOSIXLog.h"
++#include "lldb/Host/Debug.h"
++#include "lldb/Host/Host.h"
++#include "lldb/Host/HostInfo.h"
++#include "lldb/Host/ProcessLaunchInfo.h"
++#include "lldb/Host/common/NativeRegisterContext.h"
++#include "lldb/Host/desktopos/ProcessLauncherDesktopOS.h"
++#include "lldb/Utility/State.h"
++#include "llvm/Support/MemoryBuffer.h"
++
++#include <base/system/channel.h>
++#include <base/system/object.h>
++#include <base/system/port.h>
++#include <base/system/process.h>
++#include <base/system/thread.h>
++#include <base/system/time.h>
++
++#include <chrono>
++#include <cinttypes>
++#include <csignal>
++#include <cstring>
++#include <elf.h>
++#include <fcntl.h>
++#include <iterator>
++#include <map>
++#include <sys/auxv.h>
++#include <sys/wait.h>
++#include <unistd.h>
++
++using namespace lldb;
++using namespace lldb_private;
++using namespace lldb_private::process_desktopos;
++
++namespace {
++
++// The port keys of the two bindings, which are also their bits in the events
++// handed to the main loop, and of the packet that ends the watcher.
++constexpr uintptr_t kExceptionKey = 1u << 0;
++constexpr uintptr_t kProcessKey = 1u << 1;
++constexpr uintptr_t kStopKey = 1u << 2;
++
++// What a thread taken from a process may be asked to do.
++constexpr desktop::ThreadRights kThreadRights =
++    desktop::ThreadRights::kObserve | desktop::ThreadRights::kSuspend |
++    desktop::ThreadRights::kReadState | desktop::ThreadRights::kWriteState;
++
++// How long a suspended process's threads have to reach a stop. A running
++// thread is interrupted and stops on its way back to ring three, and a
++// blocked one is stopped at once, so this is only a bound.
++constexpr std::chrono::seconds kStopTimeout(2);
++
++Status SystemStatus(desktop::SystemCallError result) {
++  if (result == desktop::SystemCallError::kSuccess)
++    return Status();
++  return Status(static_cast<int>(result), eErrorTypePOSIX);
++}
++
++// The signal Linux would raise for an exception, which the C library's
++// sigaction gives a handler for the same exception (library/base/faults.cpp in
++// the DesktopOS tree), in the protocol's numbering.
++int SignalFor(const desktop::ExceptionReport &report) {
++  switch (report.type) {
++  case desktop::ExceptionType::kPageFault:
++    return report.pagerError ? signal::kBus : signal::kSegmentation;
++  case desktop::ExceptionType::kGeneral:
++    return signal::kSegmentation;
++  case desktop::ExceptionType::kUndefinedInstruction:
++    return signal::kIllegal;
++  case desktop::ExceptionType::kBreakpoint:
++  case desktop::ExceptionType::kSingleStep:
++    return signal::kTrap;
++  case desktop::ExceptionType::kAlignment:
++    return signal::kBus;
++  case desktop::ExceptionType::kArithmetic:
++    return signal::kFloatingPoint;
++  case desktop::ExceptionType::kSoftware:
++    // raise() and abort() raise a signal that would end the program as a
++    // software exception with the signal as its code.
++    return ProtocolSignal(static_cast<int>(report.code));
++  }
++  return signal::kTrap;
++}
++
++void Close(int &fd) {
++  if (fd >= 0)
++    ::close(fd);
++  fd = -1;
++}
++} // namespace
++
++// Lets a callback the watcher queued on the main loop find out whether the
++// process it was queued for still exists when it runs. Both run on the main
++// loop's thread, so no lock is needed.
++struct NativeProcessDesktopOS::Liveness {};
++
++llvm::Expected<std::unique_ptr<NativeProcessProtocol>>
++NativeProcessDesktopOS::Manager::Launch(ProcessLaunchInfo &launch_info,
++                                        NativeDelegate &native_delegate) {
++  Log *log = GetLog(POSIXLog::Process);
++
++  // Streams the client did not redirect are forwarded over the protocol:
++  // standard output and error go to one pipe this process reads as the
++  // terminal, and standard input comes from another it writes.
++  ProcessLauncherDesktopOS::Streams streams;
++  int terminal = -1, input = -1, output_end = -1, input_end = -1;
++  const bool forward[3] = {
++      launch_info.GetFileActionForFD(STDIN_FILENO) == nullptr,
++      launch_info.GetFileActionForFD(STDOUT_FILENO) == nullptr,
++      launch_info.GetFileActionForFD(STDERR_FILENO) == nullptr};
++  if (forward[STDOUT_FILENO] || forward[STDERR_FILENO]) {
++    int fds[2];
++    if (::pipe2(fds, O_CLOEXEC))
++      return llvm::errorCodeToError(
++          std::error_code(errno, std::generic_category()));
++    terminal = fds[0];
++    output_end = fds[1];
++    if (forward[STDOUT_FILENO])
++      streams.fds[STDOUT_FILENO] = output_end;
++    if (forward[STDERR_FILENO])
++      streams.fds[STDERR_FILENO] = output_end;
++  }
++  if (forward[STDIN_FILENO]) {
++    int fds[2];
++    if (::pipe2(fds, O_CLOEXEC)) {
++      Close(terminal);
++      Close(output_end);
++      return llvm::errorCodeToError(
++          std::error_code(errno, std::generic_category()));
++    }
++    input_end = fds[0];
++    input = fds[1];
++    streams.fds[STDIN_FILENO] = input_end;
++  }
++
++  desktop::ProcessHandle process;
++  desktop::SuspendHandle suspension;
++  auto pid = ProcessLauncherDesktopOS::LaunchDebugged(launch_info, streams,
++                                                      process, suspension);
++  // The child has its own ends now.
++  Close(output_end);
++  Close(input_end);
++  if (!pid) {
++    Close(terminal);
++    Close(input);
++    return pid.takeError();
++  }
++  LLDB_LOG(log, "launched pid = {0}", *pid);
++
++  desktop::ChannelHandle exceptions;
++  Status status = SystemStatus(desktop::base::exceptionChannelCreate(
++      process, desktop::ExceptionStage::kDebugger, 0, {}, &exceptions));
++  if (status.Fail()) {
++    desktop::base::processTerminate(process, -1);
++    desktop::base::handleClose(suspension);
++    desktop::base::handleClose(process);
++    Close(terminal);
++    Close(input);
++    return status.ToError();
++  }
++
++  // Programs run on the processor the system does.
++  ArchSpec arch = HostInfo::GetArchitecture(HostInfo::eArchKindDefault);
++  std::unique_ptr<NativeProcessDesktopOS> process_up(new NativeProcessDesktopOS(
++      *pid, process, exceptions, suspension, terminal, input, native_delegate,
++      arch, m_mainloop));
++
++  process_up->RefreshThreads();
++  process_up->ReadInitialAuxv();
++  for (const auto &thread : process_up->m_threads)
++    static_cast<NativeThreadDesktopOS &>(*thread).SetStoppedBySignal(
++        signal::kStop);
++
++  status = process_up->StartWatching();
++  if (status.Fail())
++    return status.ToError();
++
++  process_up->SetState(StateType::eStateStopped, false);
++  return std::move(process_up);
++}
++
++// Only the Loader holds a handle that can debug a process it did not start
++// for a debugger; who else may is not decided. See kernel/exceptions.md in the
++// DesktopOS tree.
++llvm::Expected<std::unique_ptr<NativeProcessProtocol>>
++NativeProcessDesktopOS::Manager::Attach(lldb::pid_t pid,
++                                        NativeDelegate &native_delegate) {
++  return llvm::createStringError(
++      "attaching to a running process is not supported on DesktopOS; launch "
++      "it under lldb-server instead");
++}
++
++NativeProcessDesktopOS::Extension
++NativeProcessDesktopOS::Manager::GetSupportedExtensions() const {
++  return Extension::pass_signals | Extension::auxv | Extension::libraries_svr4;
++}
++
++NativeProcessDesktopOS::NativeProcessDesktopOS(
++    lldb::pid_t pid, desktop::ProcessHandle process,
++    desktop::ChannelHandle exceptions, desktop::SuspendHandle stopped,
++    int terminal_fd, int stdin_fd, NativeDelegate &delegate,
++    const ArchSpec &arch, MainLoop &mainloop)
++    : NativeProcessProtocol(pid, terminal_fd, delegate), m_process(process),
++      m_exceptions(exceptions), m_stopped(stopped), m_stdin_fd(stdin_fd),
++      m_arch(arch), m_main_loop(mainloop),
++      m_liveness(std::make_shared<Liveness>()) {
++  if (m_terminal_fd >= 0)
++    ::fcntl(m_terminal_fd, F_SETFL,
++            ::fcntl(m_terminal_fd, F_GETFL) | O_NONBLOCK);
++}
++
++// A process still debugged when the server lets go of it, as when its client
++// goes, ends with it, as ptrace's exit-kill would end it: left alone it would
++// run on into the breakpoints still written into its code. One detached or
++// ended has released its handle already.
++NativeProcessDesktopOS::~NativeProcessDesktopOS() {
++  StopWatching();
++  if (m_process.isValid())
++    desktop::base::processTerminate(m_process, 128 + SIGKILL);
++  m_threads.clear();
++  ReleaseKernelObjects();
++  Close(m_stdin_fd);
++  Close(m_terminal_fd);
++}
++
++void NativeProcessDesktopOS::ReleaseKernelObjects() {
++  if (m_exceptions.isValid())
++    desktop::base::handleClose(m_exceptions);
++  m_exceptions = {};
++  if (m_stopped.isValid())
++    desktop::base::handleClose(m_stopped);
++  m_stopped = {};
++  if (m_process.isValid())
++    desktop::base::handleClose(m_process);
++  m_process = {};
++}
++
++// Watching
++
++Status NativeProcessDesktopOS::StartWatching() {
++  Status status = SystemStatus(desktop::base::portCreate(&m_port));
++  if (status.Fail())
++    return status;
++  Arm(kExceptionKey);
++  Arm(kProcessKey);
++  m_watcher = std::thread([this] { Watch(); });
++  return Status();
++}
++
++void NativeProcessDesktopOS::StopWatching() {
++  if (!m_port.isValid())
++    return;
++  desktop::PortPacket packet{};
++  packet.key = kStopKey;
++  packet.type = desktop::PortPacket::Type::kUser;
++  desktop::base::portSend(m_port, &packet);
++  if (m_watcher.joinable())
++    m_watcher.join();
++  desktop::base::handleClose(m_port);
++  m_port = {};
++  m_armed = 0;
++}
++
++void NativeProcessDesktopOS::Arm(uintptr_t key) {
++  if (m_armed & key)
++    return;
++  desktop::SystemCallError result;
++  if (key == kExceptionKey)
++    result = desktop::base::objectWaitAsync(
++        m_exceptions, m_port, key,
++        desktop::kSignalReady | desktop::kSignalPeerClosed, desktop::kWaitOnce);
++  else
++    result = desktop::base::objectWaitAsync(
++        m_process, m_port, key, desktop::kSignalReady, desktop::kWaitOnce);
++  if (result == desktop::SystemCallError::kSuccess)
++    m_armed |= key;
++  else
++    LLDB_LOG(GetLog(POSIXLog::Process), "binding {0} failed: {1}", key,
++             static_cast<long>(result));
++}
++
++// Runs on its own thread: hands each binding's report to the main loop, which
++// arms the binding again once it has taken what the report was for, so a
++// report never repeats for something not yet taken.
++void NativeProcessDesktopOS::Watch() {
++  std::weak_ptr<Liveness> alive = m_liveness;
++  for (;;) {
++    desktop::PortPacket packets[4];
++    size_t count = std::size(packets);
++    if (desktop::base::portWait(m_port, packets, &count,
++                                desktop::kDeadlineNever) !=
++        desktop::SystemCallError::kSuccess)
++      return;
++
++    uint32_t fired = 0;
++    bool stop = false;
++    for (size_t index = 0; index < count; ++index) {
++      const auto &packet = packets[index];
++      if (packet.type == desktop::PortPacket::Type::kUser &&
++          packet.key == kStopKey)
++        stop = true;
++      else if (packet.type == desktop::PortPacket::Type::kSignal &&
++               packet.status == 0)
++        fired |= static_cast<uint32_t>(packet.key);
++    }
++    if (fired) {
++      m_main_loop.AddPendingCallback([this, alive, fired](MainLoopBase &) {
++        if (alive.lock())
++          HandleEvents(fired);
++      });
++    }
++    if (stop)
++      return;
++  }
++}
++
++void NativeProcessDesktopOS::HandleEvents(uint32_t fired) {
++  // Queued before the process's end was handled, which released everything.
++  if (!m_process.isValid())
++    return;
++  m_armed &= ~fired;
++
++  uint32_t signals = 0;
++  if (desktop::base::objectSignals(m_process, &signals) ==
++          desktop::SystemCallError::kSuccess &&
++      (signals & desktop::kSignalReady)) {
++    // HandleExit's delegates may destroy this object.
++    HandleExit();
++    return;
++  }
++
++  if (fired & kExceptionKey) {
++    if (IsRunning()) {
++      NativeThreadDesktopOS *reporting = nullptr;
++      Status status = StopAll(reporting);
++      if (status.Fail()) {
++        LLDB_LOG(GetLog(POSIXLog::Process), "stopping failed: {0}", status);
++        SetState(eStateInvalid, true);
++        return;
++      }
++      if (reporting) {
++        Arm(kExceptionKey);
++        Arm(kProcessKey);
++        ReportStop(reporting);
++        return;
++      }
++      // Woken for nothing an exception left, such as the channel's peer
++      // closing as the process ends, which the process's binding reports.
++      desktop::base::handleClose(m_stopped);
++      m_stopped = {};
++    } else {
++      // Raised by a thread that ran before the process was stopped; it is
++      // reported with the stop's other reasons when the process is resumed.
++      NativeThreadDesktopOS *reporting = nullptr;
++      DrainExceptions(reporting);
++    }
++  }
++
++  Arm(kExceptionKey);
++  Arm(kProcessKey);
++}
++
++// Stopping
++
++Status NativeProcessDesktopOS::StopAll(NativeThreadDesktopOS *&reporting) {
++  if (!m_stopped.isValid()) {
++    Status status =
++        SystemStatus(desktop::base::processSuspend(m_process, &m_stopped));
++    if (status.Fail())
++      return status;
++  }
++  WaitForThreadsToStop();
++
++  // Every exception a thread raised before it stopped is queued by now, since
++  // a thread held in an exception is a stopped one.
++  DrainExceptions(reporting);
++  return Status();
++}
++
++void NativeProcessDesktopOS::WaitForThreadsToStop() {
++  RefreshThreads();
++  auto deadline = std::chrono::steady_clock::now() + kStopTimeout;
++  for (const auto &thread : m_threads) {
++    auto handle = static_cast<NativeThreadDesktopOS &>(*thread).GetHandle();
++    for (;;) {
++      uint32_t signals = 0;
++      if (desktop::base::objectSignals(handle, &signals) !=
++              desktop::SystemCallError::kSuccess ||
++          (signals & (desktop::kSignalSuspended | desktop::kSignalReady)))
++        break;
++      if (std::chrono::steady_clock::now() > deadline) {
++        LLDB_LOG(GetLog(POSIXLog::Thread), "tid {0} did not stop",
++                 thread->GetID());
++        break;
++      }
++      std::this_thread::sleep_for(std::chrono::milliseconds(1));
++    }
++  }
++}
++
++void NativeProcessDesktopOS::DrainExceptions(
++    NativeThreadDesktopOS *&reporting) {
++  for (;;) {
++    desktop::ExceptionReport report{};
++    size_t size = sizeof(report);
++    desktop::HandleInfo handles[1]{};
++    size_t handle_count = std::size(handles);
++    auto result = desktop::base::channelRead(m_exceptions, &report, &size,
++                                             handles, &handle_count);
++    if (result != desktop::SystemCallError::kSuccess)
++      return;
++    if (handle_count != 1)
++      continue;
++    desktop::ExceptionHandle exception{
++        static_cast<uint64_t>(handles[0].handle)};
++    if (NativeThreadDesktopOS *thread = TakeException(report, exception))
++      if (!reporting)
++        reporting = thread;
++  }
++}
++
++NativeThreadDesktopOS *
++NativeProcessDesktopOS::TakeException(const desktop::ExceptionReport &report,
++                                      desktop::ExceptionHandle exception) {
++  Log *log = GetLog(POSIXLog::Process);
++  const int signo = SignalFor(report);
++  LLDB_LOG(log,
++           "tid {0}: exception {1} at {2:x}, signal {3}, access {4} to {5:x}, "
++           "flags {6:x}, "
++           "syndrome {7:x}",
++           report.threadId, static_cast<uint32_t>(report.type), report.pc,
++           signo, static_cast<uint32_t>(report.access), report.address,
++           report.flags, report.syndrome);
++
++  // Signals the client asked to have passed straight to the program.
++  const bool trap = report.type == desktop::ExceptionType::kBreakpoint ||
++                    report.type == desktop::ExceptionType::kSingleStep;
++  if (!trap && m_signals_to_ignore.contains(signo)) {
++    desktop::base::exceptionResolve(exception,
++                                    desktop::ExceptionResolution::kPass);
++    return nullptr;
++  }
++
++  NativeThreadDesktopOS *thread = FindThread(report.threadId);
++  if (!thread) {
++    desktop::ThreadHandle handle;
++    if (desktop::base::exceptionThread(exception, &handle) !=
++        desktop::SystemCallError::kSuccess) {
++      desktop::base::handleClose(exception);
++      return nullptr;
++    }
++    thread = &AddThread(report.threadId, handle);
++  }
++
++  thread->SetStoppedByException(report, exception, signo);
++  if (report.type == desktop::ExceptionType::kBreakpoint) {
++    thread->SetStoppedByBreakpoint();
++    FixupBreakpointPCAsNeeded(*thread);
++  } else if (report.type == desktop::ExceptionType::kSingleStep) {
++    thread->SetStoppedByTrace();
++  }
++  return thread;
++}
++
++void NativeProcessDesktopOS::ReportStop(NativeThreadDesktopOS *reporting) {
++  for (const auto &abstract : m_threads) {
++    auto &thread = static_cast<NativeThreadDesktopOS &>(*abstract);
++    if (thread.GetState() != eStateStopped)
++      thread.SetStoppedWithNoReason();
++  }
++  SetCurrentThreadID(reporting->GetID());
++  SetState(StateType::eStateStopped, true);
++}
++
++void NativeProcessDesktopOS::HandleExit() {
++  long code = 0;
++  desktop::base::processGetExitCode(m_process, &code);
++
++  // A process the kernel or its supervisor ended for an exception this
++  // passed on ends with -1, which is told as that exception's signal.
++  WaitStatus status(WaitStatus::Exit, static_cast<uint8_t>(code));
++  if (m_killed)
++    status = WaitStatus(WaitStatus::Signal, signal::kKill);
++  else if (code == -1 && m_passed_signal)
++    status = WaitStatus(WaitStatus::Signal, m_passed_signal);
++  LLDB_LOG(GetLog(POSIXLog::Process), "pid {0} exited with {1}", GetID(),
++           status);
++
++  StopWatching();
++  m_threads.clear();
++  ReleaseKernelObjects();
++
++  // Collected from the base library's children, as waitpid would be.
++  int ignored;
++  ::waitpid(static_cast<::pid_t>(GetID()), &ignored, WNOHANG);
++
++  SetExitStatus(status, true);
++  SetState(StateType::eStateExited, true);
++}
++
++// Threads
++
++NativeThreadDesktopOS *NativeProcessDesktopOS::FindThread(lldb::tid_t tid) {
++  for (const auto &thread : m_threads)
++    if (thread->GetID() == tid)
++      return static_cast<NativeThreadDesktopOS *>(thread.get());
++  return nullptr;
++}
++
++NativeThreadDesktopOS &
++NativeProcessDesktopOS::AddThread(lldb::tid_t tid,
++                                  desktop::ThreadHandle handle) {
++  LLDB_LOG(GetLog(POSIXLog::Thread), "pid {0} adding tid {1}", GetID(), tid);
++  if (m_threads.empty())
++    SetCurrentThreadID(tid);
++  m_threads.push_back(
++      std::make_unique<NativeThreadDesktopOS>(*this, tid, handle));
++  return static_cast<NativeThreadDesktopOS &>(*m_threads.back());
++}
++
++// The kernel does not tell a debugger when threads start and end, so the list
++// is taken again at each stop.
++void NativeProcessDesktopOS::RefreshThreads() {
++  std::map<lldb::tid_t, std::string> listed;
++  desktop::ThreadListEntry entries[16];
++  uint64_t after = 0;
++  for (;;) {
++    size_t count = std::size(entries);
++    if (desktop::base::threadList(GetID(), after, entries, &count) !=
++        desktop::SystemCallError::kSuccess)
++      break;
++    for (size_t index = 0; index < count; ++index)
++      if (entries[index].state != desktop::ThreadListState::kEnding)
++        listed[entries[index].id] = entries[index].name;
++    if (count < std::size(entries))
++      break;
++    after = entries[count - 1].id + 1;
++  }
++
++  // Ended threads go, unless an exception holds them, which an ending thread
++  // never is.
++  for (auto it = m_threads.begin(); it != m_threads.end();) {
++    auto &thread = static_cast<NativeThreadDesktopOS &>(**it);
++    if (!listed.count(thread.GetID()) && !thread.m_exception.isValid())
++      it = m_threads.erase(it);
++    else
++      ++it;
++  }
++
++  for (const auto &[tid, name] : listed) {
++    NativeThreadDesktopOS *thread = FindThread(tid);
++    if (!thread) {
++      desktop::ThreadHandle handle;
++      if (desktop::base::processThread(m_process, tid, kThreadRights,
++                                       &handle) !=
++          desktop::SystemCallError::kSuccess)
++        continue;
++      thread = &AddThread(tid, handle);
++    }
++    thread->m_name = name;
++  }
++
++  if (!m_threads.empty() && !FindThread(GetCurrentThreadID()))
++    SetCurrentThreadID(m_threads.front()->GetID());
++}
++
++size_t NativeProcessDesktopOS::UpdateThreads() { return m_threads.size(); }
++
++// Running and stopping
++
++Status NativeProcessDesktopOS::Resume(const ResumeActionList &resume_actions) {
++  Log *log = GetLog(POSIXLog::Process);
++  if (!m_stopped.isValid())
++    return Status::FromErrorString("the process is not stopped");
++
++  int passed = 0;
++  for (const auto &abstract : m_threads) {
++    auto &thread = static_cast<NativeThreadDesktopOS &>(*abstract);
++    const ResumeAction *action =
++        resume_actions.GetActionForThread(thread.GetID(), true);
++    const bool signalled = action &&
++                           action->signal != LLDB_INVALID_SIGNAL_NUMBER &&
++                           action->signal != 0;
++    LLDB_LOG(log, "tid {0}: {1}, signal {2}", thread.GetID(),
++             action ? StateAsCString(action->state) : "no action",
++             action ? action->signal : 0);
++
++    Status status;
++    switch (action ? action->state : eStateSuspended) {
++    case eStateRunning:
++      status = thread.Prepare(false, signalled);
++      break;
++    case eStateStepping:
++      status = thread.Prepare(true, signalled);
++      break;
++    case eStateSuspended:
++    case eStateStopped:
++      status = thread.Hold();
++      break;
++    default:
++      return Status::FromErrorStringWithFormat(
++          "unexpected state %s for tid %" PRIu64, StateAsCString(action->state),
++          thread.GetID());
++    }
++    if (status.Fail())
++      return status;
++    if (signalled)
++      passed = action->signal;
++  }
++
++  m_passed_signal = passed;
++  desktop::base::handleClose(m_stopped);
++  m_stopped = {};
++  SetState(eStateRunning, true);
++  return Status();
++}
++
++Status NativeProcessDesktopOS::Halt() {
++  if (StateIsStoppedState(m_state, false))
++    return Status();
++
++  NativeThreadDesktopOS *reporting = nullptr;
++  Status status = StopAll(reporting);
++  if (status.Fail())
++    return status;
++
++  // Stopped from outside, as SIGSTOP would have it, unless an exception was
++  // raised meanwhile.
++  if (!reporting) {
++    reporting = FindThread(GetCurrentThreadID());
++    if (!reporting && !m_threads.empty())
++      reporting = static_cast<NativeThreadDesktopOS *>(m_threads.front().get());
++    if (!reporting)
++      return Status::FromErrorString("the process has no threads");
++    reporting->SetStoppedBySignal(signal::kStop);
++  }
++  ReportStop(reporting);
++  return Status();
++}
++
++Status NativeProcessDesktopOS::Interrupt() { return Halt(); }
++
++Status NativeProcessDesktopOS::Detach() {
++  StopWatching();
++  // Each thread runs on as it would have: an exception the client left
++  // undecided is resumed, and nothing single steps.
++  for (const auto &abstract : m_threads) {
++    auto &thread = static_cast<NativeThreadDesktopOS &>(*abstract);
++    (void)thread.Prepare(false, false);
++  }
++  m_threads.clear();
++  ReleaseKernelObjects();
++  return Status();
++}
++
++// The system has no signals to send. A client stopping or ending the process
++// that way is given what it meant.
++Status NativeProcessDesktopOS::Signal(int signo) {
++  if (signo == signal::kKill)
++    return Kill();
++  if (signo == signal::kStop || signo == signal::kInterrupt)
++    return Halt();
++  return Status::FromErrorStringWithFormat(
++      "DesktopOS cannot send signal %d to a process", signo);
++}
++
++Status NativeProcessDesktopOS::Kill() {
++  switch (m_state) {
++  case StateType::eStateInvalid:
++  case StateType::eStateExited:
++  case StateType::eStateCrashed:
++  case StateType::eStateDetached:
++  case StateType::eStateUnloaded:
++    return Status();
++  default:
++    break;
++  }
++  m_killed = true;
++  Status status =
++      SystemStatus(desktop::base::processTerminate(m_process, 128 + SIGKILL));
++  if (status.Fail())
++    return status;
++
++  // Its threads unwind once nothing holds them.
++  for (const auto &abstract : m_threads)
++    static_cast<NativeThreadDesktopOS &>(*abstract).Resolve(
++        desktop::ExceptionResolution::kTerminate);
++  if (m_stopped.isValid()) {
++    desktop::base::handleClose(m_stopped);
++    m_stopped = {};
++  }
++  return Status();
++}
++
++// Memory
++
++Status NativeProcessDesktopOS::ReadMemory(lldb::addr_t addr, void *buf,
++                                          size_t size, size_t &bytes_read) {
++  bytes_read = size;
++  auto result =
++      desktop::base::processReadMemory(m_process, addr, buf, &bytes_read);
++  if (result != desktop::SystemCallError::kSuccess) {
++    LLDB_LOG(GetLog(POSIXLog::Memory), "reading {0} at {1:x} failed: {2}", size,
++             addr, static_cast<long>(result));
++    bytes_read = 0;
++    return SystemStatus(result);
++  }
++  return Status();
++}
++
++Status NativeProcessDesktopOS::WriteMemory(lldb::addr_t addr, const void *buf,
++                                           size_t size, size_t &bytes_written) {
++  bytes_written = size;
++  auto result =
++      desktop::base::processWriteMemory(m_process, addr, buf, &bytes_written);
++  if (result != desktop::SystemCallError::kSuccess || bytes_written != size)
++    LLDB_LOG(GetLog(POSIXLog::Memory), "writing {0} at {1:x} wrote {2}: {3}",
++             size, addr, bytes_written, static_cast<long>(result));
++  if (result == desktop::SystemCallError::kAccessDenied && bytes_written == 0)
++    return Status::FromErrorStringWithFormat(
++        "cannot write 0x%" PRIx64 ": code is written only by a debugger "
++        "granted jit, and shared read-only memory not at all",
++        addr);
++  if (result != desktop::SystemCallError::kSuccess) {
++    bytes_written = 0;
++    return SystemStatus(result);
++  }
++  return Status();
++}
++
++Status NativeProcessDesktopOS::SetBreakpoint(lldb::addr_t addr, uint32_t size,
++                                             bool hardware) {
++  if (hardware)
++    return SetHardwareBreakpoint(addr, size);
++  return SetSoftwareBreakpoint(addr, size);
++}
++
++// Standard input and the auxiliary vector
++
++size_t NativeProcessDesktopOS::WriteStdin(const void *buf, size_t len,
++                                          Status &error) {
++  if (m_stdin_fd < 0) {
++    error = Status::FromErrorString("the program's input is not forwarded");
++    return 0;
++  }
++  const auto *bytes = static_cast<const uint8_t *>(buf);
++  size_t written = 0;
++  while (written < len) {
++    ssize_t result = ::write(m_stdin_fd, bytes + written, len - written);
++    if (result < 0) {
++      if (errno == EINTR)
++        continue;
++      error = Status::FromErrno();
++      break;
++    }
++    written += result;
++  }
++  return written;
++}
++
++// The auxiliary vector is on the first thread's stack, after the arguments
++// and environment, where the Loader put it before the thread started.
++void NativeProcessDesktopOS::ReadInitialAuxv() {
++  if (m_threads.empty())
++    return;
++  auto handle =
++      static_cast<NativeThreadDesktopOS &>(*m_threads.front()).GetHandle();
++  desktop::ThreadGeneralState state;
++  if (desktop::base::threadReadState(handle, desktop::ThreadStateKind::kGeneral,
++                                     &state, sizeof(state)) !=
++      desktop::SystemCallError::kSuccess)
++    return;
++#if defined(__x86_64__)
++  lldb::addr_t sp = state.rsp;
++#else
++  lldb::addr_t sp = state.sp;
++#endif
++
++  auto word = [this](lldb::addr_t address, uint64_t &value) {
++    size_t read = 0;
++    return ReadMemory(address, &value, sizeof(value), read).Success() &&
++           read == sizeof(value);
++  };
++
++  uint64_t argc;
++  if (!word(sp, argc))
++    return;
++  lldb::addr_t at = sp + (argc + 2) * sizeof(uint64_t);
++  for (uint64_t entry = 1; word(at, entry) && entry; at += sizeof(uint64_t))
++    ;
++  at += sizeof(uint64_t);
++
++  for (unsigned index = 0; index < 64; ++index, at += 2 * sizeof(uint64_t)) {
++    uint64_t pair[2];
++    if (!word(at, pair[0]) || !word(at + sizeof(uint64_t), pair[1]))
++      return;
++    m_auxv.insert(m_auxv.end(), reinterpret_cast<uint8_t *>(pair),
++                  reinterpret_cast<uint8_t *>(pair + 2));
++    if (pair[0] == AT_ENTRY)
++      m_entry = pair[1];
++    if (pair[0] == AT_NULL)
++      return;
++  }
++}
++
++llvm::ErrorOr<std::unique_ptr<llvm::MemoryBuffer>>
++NativeProcessDesktopOS::GetAuxvData() const {
++  if (m_auxv.empty())
++    return std::make_error_code(std::errc::not_supported);
++  return llvm::MemoryBuffer::getMemBufferCopy(llvm::StringRef(
++      reinterpret_cast<const char *>(m_auxv.data()), m_auxv.size()));
++}
++
++// Loaded objects
++
++// Each reservation the Loader labelled with an object's name, at start-up or
++// by dlopen, holds its ELF header at its start. A soname names a file in the
++// library directory, and any other name is the path it was opened by; see
++// library/loader.md in the DesktopOS tree.
++std::vector<NativeProcessDesktopOS::LoadedObject>
++NativeProcessDesktopOS::LoadedObjects() {
++  std::vector<LoadedObject> objects;
++  desktop::RegionEntry entries[desktop::kMaxRegionBatch];
++  uintptr_t after = 0;
++  for (;;) {
++    size_t count = desktop::kMaxRegionBatch;
++    if (desktop::base::processRegions(m_process, after, entries, &count) !=
++        desktop::SystemCallError::kSuccess)
++      break;
++    for (size_t index = 0; index < count; ++index) {
++      const auto &entry = entries[index];
++      llvm::StringRef label(entry.label,
++                            strnlen(entry.label, sizeof(entry.label)));
++      if (label.empty() || label == "stack" || label == "thread-stacks" ||
++          label == "heap")
++        continue;
++
++      char magic[SELFMAG];
++      size_t read = 0;
++      if (ReadMemory(entry.start, magic, sizeof(magic), read).Fail() ||
++          read != sizeof(magic) || ::memcmp(magic, ELFMAG, SELFMAG))
++        continue;
++
++      // The program itself, which the client has as its target.
++      if (m_entry != LLDB_INVALID_ADDRESS && m_entry >= entry.start &&
++          m_entry < entry.start + entry.size)
++        continue;
++
++      std::string name = label.contains('/')
++                             ? label.str()
++                             : ("/Desktop/Libraries/" + label).str();
++      objects.push_back({name, entry.start, entry.base});
++    }
++    if (count < desktop::kMaxRegionBatch)
++      break;
++    after = entries[count - 1].start + entries[count - 1].size;
++  }
++  return objects;
++}
++
++llvm::Expected<std::vector<SVR4LibraryInfo>>
++NativeProcessDesktopOS::GetLoadedSVR4Libraries() {
++  std::vector<SVR4LibraryInfo> libraries;
++  for (const auto &object : LoadedObjects())
++    libraries.push_back({object.name, object.start, object.base, 0, 0});
++  return libraries;
++}
++
++// Nothing tells the server when the Loader opens an object, so each stop
++// compares what is loaded now with what was listed.
++bool NativeProcessDesktopOS::HasPendingLibraryEvents() {
++  if (!m_process.isValid())
++    return false;
++  std::vector<lldb::addr_t> loaded;
++  for (const auto &object : LoadedObjects())
++    loaded.push_back(object.start);
++  if (m_objects_reported && loaded == m_reported_objects)
++    return false;
++  m_reported_objects = std::move(loaded);
++  m_objects_reported = true;
++  return true;
++}
++
++Status NativeProcessDesktopOS::GetLoadedModuleFileSpec(const char *module_path,
++                                                       FileSpec &file_spec) {
++  FileSpec wanted(module_path);
++  for (const auto &object : LoadedObjects()) {
++    FileSpec found(object.name);
++    if (found.GetFilename() == wanted.GetFilename()) {
++      file_spec = found;
++      return Status();
++    }
++  }
++  file_spec.Clear();
++  return Status::FromErrorStringWithFormatv("{0} is not loaded",
++                                            wanted.GetFilename());
++}
++
++Status
++NativeProcessDesktopOS::GetFileLoadAddress(const llvm::StringRef &file_name,
++                                           lldb::addr_t &load_addr) {
++  FileSpec wanted(file_name);
++  for (const auto &object : LoadedObjects()) {
++    if (FileSpec(object.name) == wanted) {
++      load_addr = object.start;
++      return Status();
++    }
++  }
++  load_addr = LLDB_INVALID_ADDRESS;
++  return Status::FromErrorStringWithFormat("%s is not loaded",
++                                           file_name.str().c_str());
++}
+diff --git a/lldb/source/Plugins/Process/DesktopOS/NativeProcessDesktopOS.h b/lldb/source/Plugins/Process/DesktopOS/NativeProcessDesktopOS.h
+new file mode 100644
+index 000000000..6b2aeef56
+--- /dev/null
++++ b/lldb/source/Plugins/Process/DesktopOS/NativeProcessDesktopOS.h
+@@ -0,0 +1,181 @@
++//===-- NativeProcessDesktopOS.h --------------------------------*- C++ -*-===//
++//
++// Part of the LLVM Project, under the Apache License v2.0 with LLVM Exceptions.
++// See https://llvm.org/LICENSE.txt for license information.
++// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
++//
++//===----------------------------------------------------------------------===//
++
++#ifndef LLDB_SOURCE_PLUGINS_PROCESS_DESKTOPOS_NATIVEPROCESSDESKTOPOS_H
++#define LLDB_SOURCE_PLUGINS_PROCESS_DESKTOPOS_NATIVEPROCESSDESKTOPOS_H
++
++#include "lldb/Host/MainLoop.h"
++#include "lldb/Host/common/NativeProcessProtocol.h"
++#include "lldb/Utility/ArchSpec.h"
++
++#include "NativeThreadDesktopOS.h"
++
++#include <base/system/exception.h>
++#include <base/system/handle.h>
++
++#include <memory>
++#include <thread>
++#include <vector>
++
++namespace lldb_private {
++namespace process_desktopos {
++
++/// A process debugged through DesktopOS's exception channels and suspension
++/// (kernel/exceptions.md in the DesktopOS tree) rather than ptrace.
++///
++/// The process is started by the Loader for a debugger, held by a suspension
++/// until it is first resumed. Every exception its threads raise is offered
++/// first to this process's debugger channel, where the thread waits while the
++/// exception handle is held. A stop holds a suspension of the whole process as
++/// well, so every thread is stopped while the client looks.
++///
++/// Kernel objects cannot be watched with poll, so a thread waits on a port for
++/// the channel and the process, and hands each event to the main loop.
++class NativeProcessDesktopOS : public NativeProcessProtocol {
++public:
++  class Manager : public NativeProcessProtocol::Manager {
++  public:
++    using NativeProcessProtocol::Manager::Manager;
++
++    llvm::Expected<std::unique_ptr<NativeProcessProtocol>>
++    Launch(ProcessLaunchInfo &launch_info,
++           NativeDelegate &native_delegate) override;
++
++    llvm::Expected<std::unique_ptr<NativeProcessProtocol>>
++    Attach(lldb::pid_t pid, NativeDelegate &native_delegate) override;
++
++    Extension GetSupportedExtensions() const override;
++  };
++
++  ~NativeProcessDesktopOS() override;
++
++  // NativeProcessProtocol interface.
++  Status Resume(const ResumeActionList &resume_actions) override;
++  Status Halt() override;
++  Status Detach() override;
++  Status Signal(int signo) override;
++  Status Interrupt() override;
++  Status Kill() override;
++
++  Status ReadMemory(lldb::addr_t addr, void *buf, size_t size,
++                    size_t &bytes_read) override;
++  Status WriteMemory(lldb::addr_t addr, const void *buf, size_t size,
++                     size_t &bytes_written) override;
++
++  lldb::addr_t GetSharedLibraryInfoAddress() override {
++    return LLDB_INVALID_ADDRESS;
++  }
++  llvm::Expected<std::vector<SVR4LibraryInfo>>
++  GetLoadedSVR4Libraries() override;
++
++  // Whether the objects loaded differ from those a stop reply last reported,
++  // which tells the client to list them, so a client with no dynamic loader
++  // for the system still loads their modules. A stop's replies can be asked
++  // for more than once, and only the first says so.
++  bool HasPendingLibraryEvents() override;
++
++  size_t UpdateThreads() override;
++
++  const ArchSpec &GetArchitecture() const override { return m_arch; }
++
++  Status SetBreakpoint(lldb::addr_t addr, uint32_t size,
++                       bool hardware) override;
++
++  Status GetLoadedModuleFileSpec(const char *module_path,
++                                 FileSpec &file_spec) override;
++  Status GetFileLoadAddress(const llvm::StringRef &file_name,
++                            lldb::addr_t &load_addr) override;
++
++  llvm::ErrorOr<std::unique_ptr<llvm::MemoryBuffer>>
++  GetAuxvData() const override;
++
++  size_t WriteStdin(const void *buf, size_t len, Status &error) override;
++
++  desktop::ProcessHandle GetProcessHandle() const { return m_process; }
++
++private:
++  // One loaded object, as the Loader labelled its reservation.
++  struct LoadedObject {
++    std::string name;
++    lldb::addr_t start;
++    lldb::addr_t base;
++  };
++
++  NativeProcessDesktopOS(lldb::pid_t pid, desktop::ProcessHandle process,
++                         desktop::ChannelHandle exceptions,
++                         desktop::SuspendHandle stopped, int terminal_fd,
++                         int stdin_fd, NativeDelegate &delegate,
++                         const ArchSpec &arch, MainLoop &mainloop);
++
++  struct Liveness;
++
++  Status StartWatching();
++  void StopWatching();
++  void Watch();
++  void Arm(uintptr_t key);
++  void HandleEvents(uint32_t fired);
++
++  // Stops every thread and takes the exceptions they raised, the first of
++  // which is `reporting`, or null if none was raised.
++  Status StopAll(NativeThreadDesktopOS *&reporting);
++  void WaitForThreadsToStop();
++  void DrainExceptions(NativeThreadDesktopOS *&reporting);
++  NativeThreadDesktopOS *TakeException(const desktop::ExceptionReport &report,
++                                       desktop::ExceptionHandle exception);
++  void ReportStop(NativeThreadDesktopOS *reporting);
++  void HandleExit();
++  void ReleaseKernelObjects();
++
++  void RefreshThreads();
++  NativeThreadDesktopOS *FindThread(lldb::tid_t tid);
++  NativeThreadDesktopOS &AddThread(lldb::tid_t tid,
++                                   desktop::ThreadHandle handle);
++
++  void ReadInitialAuxv();
++  std::vector<LoadedObject> LoadedObjects();
++
++  desktop::ProcessHandle m_process;
++  desktop::ChannelHandle m_exceptions;
++
++  // The suspension of every thread that holds the process stopped, valid
++  // whenever the process is stopped.
++  desktop::SuspendHandle m_stopped;
++
++  // The write end of the program's standard input, or -1.
++  int m_stdin_fd;
++
++  ArchSpec m_arch;
++  MainLoop &m_main_loop;
++
++  desktop::PortHandle m_port;
++  std::thread m_watcher;
++
++  // The bindings the watcher may still report, and so need no arming.
++  uint32_t m_armed = 0;
++
++  // The signal the last resume passed to the program's own handler, which an
++  // exit at the end of that exception is reported as.
++  int m_passed_signal = 0;
++
++  // Whether Kill ended it, which its exit is reported as.
++  bool m_killed = false;
++
++  // The start of each object a stop reply last reported.
++  std::vector<lldb::addr_t> m_reported_objects;
++  bool m_objects_reported = false;
++
++  std::vector<uint8_t> m_auxv;
++  lldb::addr_t m_entry = LLDB_INVALID_ADDRESS;
++
++  std::shared_ptr<Liveness> m_liveness;
++};
++
++} // namespace process_desktopos
++} // namespace lldb_private
++
++#endif
+diff --git a/lldb/source/Plugins/Process/DesktopOS/NativeRegisterContextDesktopOS.cpp b/lldb/source/Plugins/Process/DesktopOS/NativeRegisterContextDesktopOS.cpp
+new file mode 100644
+index 000000000..66c53d1e9
+--- /dev/null
++++ b/lldb/source/Plugins/Process/DesktopOS/NativeRegisterContextDesktopOS.cpp
+@@ -0,0 +1,122 @@
++//===-- NativeRegisterContextDesktopOS.cpp --------------------------------===//
++//
++// Part of the LLVM Project, under the Apache License v2.0 with LLVM Exceptions.
++// See https://llvm.org/LICENSE.txt for license information.
++// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
++//
++//===----------------------------------------------------------------------===//
++
++#include "NativeRegisterContextDesktopOS.h"
++#include "NativeThreadDesktopOS.h"
++
++#include "lldb/Utility/DataBufferHeap.h"
++#include "lldb/Utility/Endian.h"
++#include "lldb/Utility/RegisterValue.h"
++#include "lldb/Utility/Status.h"
++
++#include <cinttypes>
++#include <cstring>
++
++using namespace lldb;
++using namespace lldb_private;
++using namespace lldb_private::process_desktopos;
++
++NativeRegisterContextDesktopOS::NativeRegisterContextDesktopOS(
++    NativeThreadDesktopOS &thread, RegisterInfoInterface *register_info,
++    size_t size)
++    : NativeRegisterContextRegisterInfo(thread, register_info), m_data(size) {}
++
++uint32_t NativeRegisterContextDesktopOS::GetUserRegisterCount() const {
++  uint32_t count = 0;
++  for (uint32_t set = 0; set < GetRegisterSetCount(); ++set)
++    count += GetRegisterSet(set)->num_registers;
++  return count;
++}
++
++// A register of the provided sets, which come first in the interface's
++// numbering.
++Status
++NativeRegisterContextDesktopOS::Check(const RegisterInfo *reg_info) const {
++  if (!reg_info)
++    return Status::FromErrorString("reg_info NULL");
++  if (reg_info->kinds[eRegisterKindLLDB] >= GetUserRegisterCount() ||
++      reg_info->byte_offset + reg_info->byte_size > m_data.size())
++    return Status::FromErrorStringWithFormat("register %s is not available",
++                                             reg_info->name);
++  return Status();
++}
++
++Status
++NativeRegisterContextDesktopOS::ReadRegister(const RegisterInfo *reg_info,
++                                             RegisterValue &reg_value) {
++  Status error = Check(reg_info);
++  if (error.Fail())
++    return error;
++  error = Fill(m_data.data());
++  if (error.Fail())
++    return error;
++  reg_value.SetBytes(m_data.data() + reg_info->byte_offset, reg_info->byte_size,
++                     endian::InlHostByteOrder());
++  return error;
++}
++
++Status
++NativeRegisterContextDesktopOS::WriteRegister(const RegisterInfo *reg_info,
++                                              const RegisterValue &reg_value) {
++  Status error = Check(reg_info);
++  if (error.Fail())
++    return error;
++  if (reg_value.GetByteSize() < reg_info->byte_size)
++    return Status::FromErrorStringWithFormat(
++        "value for register %s is too small", reg_info->name);
++  error = Fill(m_data.data());
++  if (error.Fail())
++    return error;
++  ::memcpy(m_data.data() + reg_info->byte_offset, reg_value.GetBytes(),
++           reg_info->byte_size);
++  Written(*reg_info, m_data.data());
++  return Store(m_data.data());
++}
++
++Status NativeRegisterContextDesktopOS::ReadAllRegisterValues(
++    WritableDataBufferSP &data_sp) {
++  Status error = Fill(m_data.data());
++  if (error.Fail())
++    return error;
++  data_sp = std::make_shared<DataBufferHeap>(m_data.data(), m_data.size());
++  return error;
++}
++
++Status NativeRegisterContextDesktopOS::WriteAllRegisterValues(
++    const DataBufferSP &data_sp) {
++  if (!data_sp || data_sp->GetByteSize() != m_data.size())
++    return Status::FromErrorStringWithFormat(
++        "register data is %" PRIu64 " bytes, expected %zu",
++        data_sp ? data_sp->GetByteSize() : 0, m_data.size());
++  return Store(data_sp->GetBytes());
++}
++
++Status NativeRegisterContextDesktopOS::ReadState(desktop::ThreadStateKind kind,
++                                                 void *state, size_t size) {
++  auto &thread = static_cast<NativeThreadDesktopOS &>(m_thread);
++  auto result =
++      desktop::base::threadReadState(thread.GetHandle(), kind, state, size);
++  if (result != desktop::SystemCallError::kSuccess)
++    return Status(static_cast<int>(result), eErrorTypePOSIX);
++  return Status();
++}
++
++Status NativeRegisterContextDesktopOS::WriteState(desktop::ThreadStateKind kind,
++                                                  const void *state,
++                                                  size_t size) {
++  auto &thread = static_cast<NativeThreadDesktopOS &>(m_thread);
++  auto result =
++      desktop::base::threadWriteState(thread.GetHandle(), kind, state, size);
++  if (result == desktop::SystemCallError::kNotReady)
++    return Status::FromErrorString(
++        "the thread is blocked in a system call, and its registers can be "
++        "changed once the call returns");
++  if (result != desktop::SystemCallError::kSuccess)
++    return Status(static_cast<int>(result), eErrorTypePOSIX);
++  return Status();
++}
+diff --git a/lldb/source/Plugins/Process/DesktopOS/NativeRegisterContextDesktopOS.h b/lldb/source/Plugins/Process/DesktopOS/NativeRegisterContextDesktopOS.h
+new file mode 100644
+index 000000000..f7c6ef6d2
+--- /dev/null
++++ b/lldb/source/Plugins/Process/DesktopOS/NativeRegisterContextDesktopOS.h
+@@ -0,0 +1,78 @@
++//===-- NativeRegisterContextDesktopOS.h ------------------------*- C++ -*-===//
++//
++// Part of the LLVM Project, under the Apache License v2.0 with LLVM Exceptions.
++// See https://llvm.org/LICENSE.txt for license information.
++// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
++//
++//===----------------------------------------------------------------------===//
++
++#ifndef LLDB_SOURCE_PLUGINS_PROCESS_DESKTOPOS_NATIVEREGISTERCONTEXTDESKTOPOS_H
++#define LLDB_SOURCE_PLUGINS_PROCESS_DESKTOPOS_NATIVEREGISTERCONTEXTDESKTOPOS_H
++
++#include "Plugins/Process/Utility/NativeRegisterContextRegisterInfo.h"
++
++#include <base/system/thread.h>
++
++#include <memory>
++#include <vector>
++
++namespace lldb_private {
++namespace process_desktopos {
++
++class NativeThreadDesktopOS;
++
++/// A thread's registers, laid out as the register information the
++/// architecture shares with other ports describes them, and filled from and
++/// stored to the thread's state through threadReadState and threadWriteState.
++///
++/// Every access reads the whole state, which is two system calls, rather than
++/// caching it across a stop: the state belongs to a stopped thread, and the
++/// calls are cheap beside a remote protocol round trip.
++class NativeRegisterContextDesktopOS
++    : public NativeRegisterContextRegisterInfo {
++public:
++  static std::unique_ptr<NativeRegisterContextDesktopOS>
++  Create(const ArchSpec &target_arch, NativeThreadDesktopOS &thread);
++
++  uint32_t GetUserRegisterCount() const override;
++
++  Status ReadRegister(const RegisterInfo *reg_info,
++                      RegisterValue &reg_value) override;
++  Status WriteRegister(const RegisterInfo *reg_info,
++                       const RegisterValue &reg_value) override;
++  Status ReadAllRegisterValues(lldb::WritableDataBufferSP &data_sp) override;
++  Status WriteAllRegisterValues(const lldb::DataBufferSP &data_sp) override;
++
++protected:
++  /// The register sets the state provides are the architecture's to name, and
++  /// their registers are the interface's first ones; \a size is the bytes
++  /// their layout takes.
++  NativeRegisterContextDesktopOS(NativeThreadDesktopOS &thread,
++                                 RegisterInfoInterface *register_info,
++                                 size_t size);
++
++  /// Fills the buffer, laid out as the register information gives offsets,
++  /// from the thread's state.
++  virtual Status Fill(uint8_t *data) = 0;
++
++  /// Stores the buffer into the thread's state.
++  virtual Status Store(const uint8_t *data) = 0;
++
++  /// Called after a register's bytes are written into the buffer, for a
++  /// register that shares state with another, so Store sees one value.
++  virtual void Written(const RegisterInfo &reg_info, uint8_t *data) {}
++
++  Status ReadState(desktop::ThreadStateKind kind, void *state, size_t size);
++  Status WriteState(desktop::ThreadStateKind kind, const void *state,
++                    size_t size);
++
++private:
++  Status Check(const RegisterInfo *reg_info) const;
++
++  std::vector<uint8_t> m_data;
++};
++
++} // namespace process_desktopos
++} // namespace lldb_private
++
++#endif
+diff --git a/lldb/source/Plugins/Process/DesktopOS/NativeRegisterContextDesktopOS_arm64.cpp b/lldb/source/Plugins/Process/DesktopOS/NativeRegisterContextDesktopOS_arm64.cpp
+new file mode 100644
+index 000000000..6f34ced21
+--- /dev/null
++++ b/lldb/source/Plugins/Process/DesktopOS/NativeRegisterContextDesktopOS_arm64.cpp
+@@ -0,0 +1,124 @@
++//===-- NativeRegisterContextDesktopOS_arm64.cpp --------------------------===//
++//
++// Part of the LLVM Project, under the Apache License v2.0 with LLVM Exceptions.
++// See https://llvm.org/LICENSE.txt for license information.
++// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
++//
++//===----------------------------------------------------------------------===//
++
++#if defined(__aarch64__)
++
++#include "NativeRegisterContextDesktopOS.h"
++#include "NativeThreadDesktopOS.h"
++
++#include "Plugins/Process/Utility/RegisterInfoPOSIX_arm64.h"
++#include "lldb/Utility/Status.h"
++
++#include <cassert>
++#include <cstring>
++
++using namespace lldb;
++using namespace lldb_private;
++using namespace lldb_private::process_desktopos;
++
++namespace {
++
++using GPR = RegisterInfoPOSIX_arm64::GPR;
++using FPU = RegisterInfoPOSIX_arm64::FPU;
++
++static_assert(sizeof(desktop::ThreadVectorState) == sizeof(FPU),
++              "the vector state is laid out as the FPU registers are");
++
++// The general registers, the vector registers, and TPIDR_EL0, in the sets
++// RegisterInfoPOSIX_arm64 builds in that order.
++class NativeRegisterContextDesktopOS_arm64
++    : public NativeRegisterContextDesktopOS {
++public:
++  NativeRegisterContextDesktopOS_arm64(const ArchSpec &target_arch,
++                                       NativeThreadDesktopOS &thread)
++      : NativeRegisterContextDesktopOS(thread, Interface(target_arch), kSize) {}
++
++  uint32_t GetRegisterSetCount() const override { return 3; }
++
++  const RegisterSet *GetRegisterSet(uint32_t set_index) const override {
++    if (set_index >= GetRegisterSetCount())
++      return nullptr;
++    return GetRegisterInfo().GetRegisterSet(set_index);
++  }
++
++protected:
++  // TPIDR_EL0 follows the FPU registers.
++  static constexpr size_t kSize = sizeof(GPR) + sizeof(FPU) + sizeof(uint64_t);
++
++  static RegisterInfoPOSIX_arm64 *Interface(const ArchSpec &target_arch) {
++    auto *info = new RegisterInfoPOSIX_arm64(
++        target_arch, RegisterInfoPOSIX_arm64::eRegsetMaskTLS);
++    assert(info->GetTLSOffset() == sizeof(GPR) + sizeof(FPU));
++    return info;
++  }
++
++  RegisterInfoPOSIX_arm64 &GetRegisterInfo() const {
++    return static_cast<RegisterInfoPOSIX_arm64 &>(
++        *m_register_info_interface_up);
++  }
++
++  Status Fill(uint8_t *data) override {
++    desktop::ThreadGeneralState general;
++    Status error = ReadState(desktop::ThreadStateKind::kGeneral, &general,
++                             sizeof(general));
++    if (error.Fail())
++      return error;
++    desktop::ThreadVectorState vector;
++    error =
++        ReadState(desktop::ThreadStateKind::kVector, &vector, sizeof(vector));
++    if (error.Fail())
++      return error;
++
++    GPR gpr{};
++    ::memcpy(gpr.x, general.x, sizeof(gpr.x));
++    gpr.fp = general.x[29];
++    gpr.lr = general.x[30];
++    gpr.sp = general.sp;
++    gpr.pc = general.pc;
++    gpr.cpsr = static_cast<uint32_t>(general.pstate);
++    ::memcpy(data, &gpr, sizeof(gpr));
++    ::memcpy(data + sizeof(GPR), &vector, sizeof(vector));
++    ::memcpy(data + sizeof(GPR) + sizeof(FPU), &general.threadPointer,
++             sizeof(general.threadPointer));
++    return error;
++  }
++
++  Status Store(const uint8_t *data) override {
++    GPR gpr;
++    ::memcpy(&gpr, data, sizeof(gpr));
++    desktop::ThreadGeneralState general;
++    ::memcpy(general.x, gpr.x, sizeof(gpr.x));
++    general.x[29] = gpr.fp;
++    general.x[30] = gpr.lr;
++    general.sp = gpr.sp;
++    general.pc = gpr.pc;
++    general.pstate = gpr.cpsr;
++    ::memcpy(&general.threadPointer, data + sizeof(GPR) + sizeof(FPU),
++             sizeof(general.threadPointer));
++
++    desktop::ThreadVectorState vector;
++    ::memcpy(&vector, data + sizeof(GPR), sizeof(vector));
++
++    Status error = WriteState(desktop::ThreadStateKind::kGeneral, &general,
++                              sizeof(general));
++    if (error.Fail())
++      return error;
++    return WriteState(desktop::ThreadStateKind::kVector, &vector,
++                      sizeof(vector));
++  }
++};
++} // namespace
++
++std::unique_ptr<NativeRegisterContextDesktopOS>
++NativeRegisterContextDesktopOS::Create(const ArchSpec &target_arch,
++                                       NativeThreadDesktopOS &thread) {
++  return std::make_unique<NativeRegisterContextDesktopOS_arm64>(target_arch,
++                                                                thread);
++}
++
++#endif // defined(__aarch64__)
+diff --git a/lldb/source/Plugins/Process/DesktopOS/NativeRegisterContextDesktopOS_x86_64.cpp b/lldb/source/Plugins/Process/DesktopOS/NativeRegisterContextDesktopOS_x86_64.cpp
+new file mode 100644
+index 000000000..1b6e95eff
+--- /dev/null
++++ b/lldb/source/Plugins/Process/DesktopOS/NativeRegisterContextDesktopOS_x86_64.cpp
+@@ -0,0 +1,216 @@
++//===-- NativeRegisterContextDesktopOS_x86_64.cpp -------------------------===//
++//
++// Part of the LLVM Project, under the Apache License v2.0 with LLVM Exceptions.
++// See https://llvm.org/LICENSE.txt for license information.
++// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
++//
++//===----------------------------------------------------------------------===//
++
++#if defined(__x86_64__)
++
++#include "NativeRegisterContextDesktopOS.h"
++#include "NativeThreadDesktopOS.h"
++
++#include "Plugins/Process/Utility/RegisterContextFreeBSD_x86_64.h"
++#include "Plugins/Process/Utility/lldb-x86-register-enums.h"
++#include "lldb/Utility/Status.h"
++
++#include <cstddef>
++#include <cstring>
++#include <iterator>
++#include <vector>
++
++using namespace lldb;
++using namespace lldb_private;
++
++namespace lldb_private {
++namespace process_desktopos {
++namespace {
++
++// The bytes of FXSAVE the vector state begins with: the x87 and SSE control
++// state, the x87 registers and the sixteen XMM registers, without FXSAVE's
++// trailing reserved area.
++constexpr size_t kFxsaveBytes = offsetof(desktop::ThreadVectorState, ymmHigh);
++static_assert(kFxsaveBytes == 416, "the vector state begins as FXSAVE does");
++
++constexpr size_t kXmmOffset = offsetof(desktop::ThreadVectorState, xmm);
++constexpr size_t kVectorBytes = 16;
++
++// The register numbers of a contiguous range of the x86_64 enumeration, as a
++// register set lists them.
++std::vector<uint32_t> Range(uint32_t first, uint32_t last) {
++  std::vector<uint32_t> numbers;
++  for (uint32_t number = first; number <= last; ++number)
++    numbers.push_back(number);
++  return numbers;
++}
++
++const std::vector<uint32_t> g_gpr =
++    Range(k_first_gpr_x86_64, k_last_gpr_x86_64);
++const std::vector<uint32_t> g_fpr =
++    Range(k_first_fpr_x86_64, k_last_fpr_x86_64);
++const std::vector<uint32_t> g_avx =
++    Range(k_first_avx_x86_64, k_last_avx_x86_64);
++
++const RegisterSet g_sets[] = {
++    {"General Purpose Registers", "gpr", g_gpr.size(), g_gpr.data()},
++    {"Floating Point Registers", "fpu", g_fpr.size(), g_fpr.data()},
++    {"Advanced Vector Extensions", "avx", g_avx.size(), g_avx.data()},
++};
++
++// The register information FreeBSD's port uses, which is the processor's
++// rather than FreeBSD's: numbered as lldb's x86_64 registers are, with the
++// general registers laid out as FreeBSD's struct reg has them, the x87 and SSE
++// state as FXSAVE after them, and the YMM registers whole after FXSAVE and the
++// XSAVE header. Registers are placed by the offsets it gives, so nothing here
++// depends on that layout.
++//
++// Segment registers read as zero and their writes are dropped: the kernel
++// does not let a thread choose them.
++class NativeRegisterContextDesktopOS_x86_64
++    : public NativeRegisterContextDesktopOS {
++public:
++  NativeRegisterContextDesktopOS_x86_64(const ArchSpec &target_arch,
++                                        NativeThreadDesktopOS &thread)
++      : NativeRegisterContextDesktopOS(
++            thread, new RegisterContextFreeBSD_x86_64(target_arch),
++            Size(target_arch)) {}
++
++  uint32_t GetRegisterSetCount() const override { return std::size(g_sets); }
++
++  const RegisterSet *GetRegisterSet(uint32_t set_index) const override {
++    if (set_index >= GetRegisterSetCount())
++      return nullptr;
++    return &g_sets[set_index];
++  }
++
++protected:
++  static size_t Size(const ArchSpec &target_arch) {
++    RegisterContextFreeBSD_x86_64 info(target_arch);
++    const RegisterInfo &last = info.GetRegisterInfo()[k_last_avx_x86_64];
++    return last.byte_offset + last.byte_size;
++  }
++
++  size_t Offset(uint32_t number) const {
++    return GetRegisterInfoAtIndex(number)->byte_offset;
++  }
++
++  void Put(uint8_t *data, uint32_t number, uint64_t value) const {
++    ::memcpy(data + Offset(number), &value, sizeof(value));
++  }
++
++  uint64_t Get(const uint8_t *data, uint32_t number) const {
++    uint64_t value;
++    ::memcpy(&value, data + Offset(number), sizeof(value));
++    return value;
++  }
++
++  Status Fill(uint8_t *data) override {
++    desktop::ThreadGeneralState general;
++    Status error = ReadState(desktop::ThreadStateKind::kGeneral, &general,
++                             sizeof(general));
++    if (error.Fail())
++      return error;
++    desktop::ThreadVectorState vector;
++    error =
++        ReadState(desktop::ThreadStateKind::kVector, &vector, sizeof(vector));
++    if (error.Fail())
++      return error;
++
++    ::memset(data, 0, Offset(lldb_fctrl_x86_64));
++    Put(data, lldb_rax_x86_64, general.rax);
++    Put(data, lldb_rbx_x86_64, general.rbx);
++    Put(data, lldb_rcx_x86_64, general.rcx);
++    Put(data, lldb_rdx_x86_64, general.rdx);
++    Put(data, lldb_rsi_x86_64, general.rsi);
++    Put(data, lldb_rdi_x86_64, general.rdi);
++    Put(data, lldb_rbp_x86_64, general.rbp);
++    Put(data, lldb_rsp_x86_64, general.rsp);
++    Put(data, lldb_r8_x86_64, general.r8);
++    Put(data, lldb_r9_x86_64, general.r9);
++    Put(data, lldb_r10_x86_64, general.r10);
++    Put(data, lldb_r11_x86_64, general.r11);
++    Put(data, lldb_r12_x86_64, general.r12);
++    Put(data, lldb_r13_x86_64, general.r13);
++    Put(data, lldb_r14_x86_64, general.r14);
++    Put(data, lldb_r15_x86_64, general.r15);
++    Put(data, lldb_rip_x86_64, general.rip);
++    Put(data, lldb_rflags_x86_64, general.rflags);
++
++    uint8_t *fxsave = data + Offset(lldb_fctrl_x86_64);
++    ::memset(fxsave, 0, Offset(lldb_ymm0_x86_64) - Offset(lldb_fctrl_x86_64));
++    ::memcpy(fxsave, &vector, kFxsaveBytes);
++    for (unsigned index = 0; index < 16; ++index) {
++      uint8_t *ymm = data + Offset(lldb_ymm0_x86_64 + index);
++      ::memcpy(ymm, vector.xmm[index], kVectorBytes);
++      ::memcpy(ymm + kVectorBytes, vector.ymmHigh[index], kVectorBytes);
++    }
++    return error;
++  }
++
++  // A YMM register's low half is its XMM register, which Store takes from the
++  // FXSAVE area.
++  void Written(const RegisterInfo &reg_info, uint8_t *data) override {
++    uint32_t number = reg_info.kinds[eRegisterKindLLDB];
++    if (number < k_first_avx_x86_64 || number > k_last_avx_x86_64)
++      return;
++    unsigned index = number - k_first_avx_x86_64;
++    ::memcpy(data + Offset(lldb_xmm0_x86_64 + index), data + Offset(number),
++             kVectorBytes);
++  }
++
++  Status Store(const uint8_t *data) override {
++    // Read first for the thread pointer, which no register here carries.
++    desktop::ThreadGeneralState general;
++    Status error = ReadState(desktop::ThreadStateKind::kGeneral, &general,
++                             sizeof(general));
++    if (error.Fail())
++      return error;
++    general.rax = Get(data, lldb_rax_x86_64);
++    general.rbx = Get(data, lldb_rbx_x86_64);
++    general.rcx = Get(data, lldb_rcx_x86_64);
++    general.rdx = Get(data, lldb_rdx_x86_64);
++    general.rsi = Get(data, lldb_rsi_x86_64);
++    general.rdi = Get(data, lldb_rdi_x86_64);
++    general.rbp = Get(data, lldb_rbp_x86_64);
++    general.rsp = Get(data, lldb_rsp_x86_64);
++    general.r8 = Get(data, lldb_r8_x86_64);
++    general.r9 = Get(data, lldb_r9_x86_64);
++    general.r10 = Get(data, lldb_r10_x86_64);
++    general.r11 = Get(data, lldb_r11_x86_64);
++    general.r12 = Get(data, lldb_r12_x86_64);
++    general.r13 = Get(data, lldb_r13_x86_64);
++    general.r14 = Get(data, lldb_r14_x86_64);
++    general.r15 = Get(data, lldb_r15_x86_64);
++    general.rip = Get(data, lldb_rip_x86_64);
++    general.rflags = Get(data, lldb_rflags_x86_64);
++
++    desktop::ThreadVectorState vector;
++    ::memcpy(&vector, data + Offset(lldb_fctrl_x86_64), kFxsaveBytes);
++    for (unsigned index = 0; index < 16; ++index)
++      ::memcpy(vector.ymmHigh[index],
++               data + Offset(lldb_ymm0_x86_64 + index) + kVectorBytes,
++               kVectorBytes);
++    static_assert(kXmmOffset + 16 * kVectorBytes == kFxsaveBytes);
++
++    error = WriteState(desktop::ThreadStateKind::kGeneral, &general,
++                       sizeof(general));
++    if (error.Fail())
++      return error;
++    return WriteState(desktop::ThreadStateKind::kVector, &vector,
++                      sizeof(vector));
++  }
++};
++} // namespace
++
++std::unique_ptr<NativeRegisterContextDesktopOS>
++NativeRegisterContextDesktopOS::Create(const ArchSpec &target_arch,
++                                       NativeThreadDesktopOS &thread) {
++  return std::make_unique<NativeRegisterContextDesktopOS_x86_64>(target_arch,
++                                                                 thread);
++}
++
++} // namespace process_desktopos
++} // namespace lldb_private
++
++#endif // defined(__x86_64__)
+diff --git a/lldb/source/Plugins/Process/DesktopOS/NativeThreadDesktopOS.cpp b/lldb/source/Plugins/Process/DesktopOS/NativeThreadDesktopOS.cpp
+new file mode 100644
+index 000000000..ff7b284ab
+--- /dev/null
++++ b/lldb/source/Plugins/Process/DesktopOS/NativeThreadDesktopOS.cpp
+@@ -0,0 +1,226 @@
++//===-- NativeThreadDesktopOS.cpp -----------------------------------------===//
++//
++// Part of the LLVM Project, under the Apache License v2.0 with LLVM Exceptions.
++// See https://llvm.org/LICENSE.txt for license information.
++// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
++//
++//===----------------------------------------------------------------------===//
++
++#include "NativeThreadDesktopOS.h"
++#include "NativeProcessDesktopOS.h"
++
++#include "Plugins/Process/POSIX/ProcessPOSIXLog.h"
++#include "lldb/Utility/LLDBAssert.h"
++#include "lldb/Utility/State.h"
++
++#include <base/system/handle.h>
++#include <base/system/thread.h>
++
++#include <cinttypes>
++#include <csignal>
++
++using namespace lldb;
++using namespace lldb_private;
++using namespace lldb_private::process_desktopos;
++
++NativeThreadDesktopOS::NativeThreadDesktopOS(NativeProcessDesktopOS &process,
++                                             lldb::tid_t tid,
++                                             desktop::ThreadHandle handle)
++    : NativeThreadProtocol(process, tid), m_handle(handle),
++      m_reg_context_up(NativeRegisterContextDesktopOS::Create(
++          process.GetArchitecture(), *this)) {}
++
++// Closing a held exception passes it on, as the kernel decides any exception
++// whose handle is closed undecided.
++NativeThreadDesktopOS::~NativeThreadDesktopOS() {
++  if (m_exception.isValid())
++    desktop::base::handleClose(m_exception);
++  if (m_suspension.isValid())
++    desktop::base::handleClose(m_suspension);
++  desktop::base::handleClose(m_handle);
++}
++
++NativeProcessDesktopOS &NativeThreadDesktopOS::GetProcess() {
++  return static_cast<NativeProcessDesktopOS &>(m_process);
++}
++
++NativeRegisterContextDesktopOS &NativeThreadDesktopOS::GetRegisterContext() {
++  assert(m_reg_context_up);
++  return *m_reg_context_up;
++}
++
++Status NativeThreadDesktopOS::Prepare(bool step, bool pass) {
++  if (step != m_stepping) {
++    uint32_t setting = step ? 1 : 0;
++    auto result = desktop::base::threadWriteState(
++        m_handle, desktop::ThreadStateKind::kSingleStep, &setting,
++        sizeof(setting));
++    if (result == desktop::SystemCallError::kNotReady)
++      return Status::FromErrorStringWithFormat(
++          "thread %" PRIu64 " is blocked in a system call, and can be "
++          "stepped once the call returns",
++          GetID());
++    if (result != desktop::SystemCallError::kSuccess)
++      return Status(static_cast<int>(result), eErrorTypePOSIX);
++    m_stepping = step;
++  }
++
++  if (m_suspension.isValid()) {
++    desktop::base::handleClose(m_suspension);
++    m_suspension = {};
++  }
++  Resolve(pass ? desktop::ExceptionResolution::kPass
++               : desktop::ExceptionResolution::kResume);
++  SetRunning(step);
++  return Status();
++}
++
++Status NativeThreadDesktopOS::Hold() {
++  if (!m_suspension.isValid()) {
++    auto result = desktop::base::threadSuspend(m_handle, &m_suspension);
++    if (result != desktop::SystemCallError::kSuccess)
++      return Status(static_cast<int>(result), eErrorTypePOSIX);
++  }
++  m_state = eStateStopped;
++  return Status();
++}
++
++void NativeThreadDesktopOS::Resolve(desktop::ExceptionResolution resolution) {
++  if (!m_exception.isValid())
++    return;
++  // kAlready, for a thread that ended first, needs nothing more.
++  (void)desktop::base::exceptionResolve(m_exception, resolution);
++  m_exception = {};
++}
++
++void NativeThreadDesktopOS::SetStoppedByException(
++    const desktop::ExceptionReport &report, desktop::ExceptionHandle exception,
++    int signo) {
++  Resolve(desktop::ExceptionResolution::kPass);
++  m_exception = exception;
++  m_report = report;
++  SetStoppedBySignal(signo);
++}
++
++void NativeThreadDesktopOS::SetStoppedBySignal(int signo) {
++  m_state = eStateStopped;
++  m_stop_description.clear();
++  m_stop_info.reason = StopReason::eStopReasonSignal;
++  m_stop_info.signo = signo;
++}
++
++int lldb_private::process_desktopos::ProtocolSignal(int libc_signal) {
++  switch (libc_signal) {
++  case SIGHUP:
++    return signal::kHangup;
++  case SIGINT:
++    return signal::kInterrupt;
++  case SIGQUIT:
++    return signal::kQuit;
++  case SIGILL:
++    return signal::kIllegal;
++  case SIGTRAP:
++    return signal::kTrap;
++  case SIGABRT:
++    return signal::kAbort;
++  case SIGBUS:
++    return signal::kBus;
++  case SIGFPE:
++    return signal::kFloatingPoint;
++  case SIGKILL:
++    return signal::kKill;
++  case SIGUSR1:
++    return signal::kUser1;
++  case SIGSEGV:
++    return signal::kSegmentation;
++  case SIGUSR2:
++    return signal::kUser2;
++  case SIGPIPE:
++    return signal::kPipe;
++  case SIGALRM:
++    return signal::kAlarm;
++  case SIGTERM:
++    return signal::kTerminate;
++  case SIGCHLD:
++    return signal::kChild;
++  case SIGCONT:
++    return signal::kContinue;
++  case SIGSTOP:
++    return signal::kStop;
++  case SIGTSTP:
++    return signal::kTerminalStop;
++  case SIGSYS:
++    return signal::kSystemCall;
++  default:
++    return signal::kTrap;
++  }
++}
++
++void NativeThreadDesktopOS::SetStoppedByBreakpoint() {
++  SetStoppedBySignal(signal::kTrap);
++  m_stop_info.reason = StopReason::eStopReasonBreakpoint;
++}
++
++void NativeThreadDesktopOS::SetStoppedByTrace() {
++  SetStoppedBySignal(signal::kTrap);
++  m_stop_info.reason = StopReason::eStopReasonTrace;
++}
++
++void NativeThreadDesktopOS::SetStoppedWithNoReason() {
++  m_state = eStateStopped;
++  ClearStopInfo();
++  m_stop_info.reason = StopReason::eStopReasonNone;
++}
++
++void NativeThreadDesktopOS::SetRunning(bool stepping) {
++  m_state = stepping ? eStateStepping : eStateRunning;
++  ClearStopInfo();
++}
++
++bool NativeThreadDesktopOS::GetStopReason(ThreadStopInfo &stop_info,
++                                          std::string &description) {
++  description.clear();
++  switch (m_state) {
++  case eStateStopped:
++  case eStateCrashed:
++  case eStateExited:
++  case eStateSuspended:
++  case eStateUnloaded:
++    stop_info = m_stop_info;
++    description = m_stop_description;
++    return true;
++
++  case eStateInvalid:
++  case eStateConnected:
++  case eStateAttaching:
++  case eStateLaunching:
++  case eStateRunning:
++  case eStateStepping:
++  case eStateDetached:
++    LLDB_LOG(GetLog(POSIXLog::Thread),
++             "tid = {0} in state {1} cannot answer stop reason", GetID(),
++             StateAsCString(m_state));
++    return false;
++  }
++  llvm_unreachable("unhandled StateType!");
++}
++
++// The kernel does not yet give debuggers the debug registers.
++Status NativeThreadDesktopOS::SetWatchpoint(lldb::addr_t addr, size_t size,
++                                            uint32_t watch_flags,
++                                            bool hardware) {
++  return Status::FromErrorString("watchpoints are not supported");
++}
++
++Status NativeThreadDesktopOS::RemoveWatchpoint(lldb::addr_t addr) {
++  return Status();
++}
++
++Status NativeThreadDesktopOS::SetHardwareBreakpoint(lldb::addr_t addr,
++                                                    size_t size) {
++  return Status::FromErrorString("hardware breakpoints are not supported");
++}
++
++Status NativeThreadDesktopOS::RemoveHardwareBreakpoint(lldb::addr_t addr) {
++  return Status();
++}
+diff --git a/lldb/source/Plugins/Process/DesktopOS/NativeThreadDesktopOS.h b/lldb/source/Plugins/Process/DesktopOS/NativeThreadDesktopOS.h
+new file mode 100644
+index 000000000..7731d6c88
+--- /dev/null
++++ b/lldb/source/Plugins/Process/DesktopOS/NativeThreadDesktopOS.h
+@@ -0,0 +1,124 @@
++//===-- NativeThreadDesktopOS.h ---------------------------------*- C++ -*-===//
++//
++// Part of the LLVM Project, under the Apache License v2.0 with LLVM Exceptions.
++// See https://llvm.org/LICENSE.txt for license information.
++// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
++//
++//===----------------------------------------------------------------------===//
++
++#ifndef LLDB_SOURCE_PLUGINS_PROCESS_DESKTOPOS_NATIVETHREADDESKTOPOS_H
++#define LLDB_SOURCE_PLUGINS_PROCESS_DESKTOPOS_NATIVETHREADDESKTOPOS_H
++
++#include "lldb/Host/common/NativeThreadProtocol.h"
++
++#include "NativeRegisterContextDesktopOS.h"
++
++#include <base/system/exception.h>
++#include <base/system/handle.h>
++
++#include <memory>
++#include <string>
++
++namespace lldb_private {
++namespace process_desktopos {
++
++class NativeProcessDesktopOS;
++
++// The signals stops are reported with, numbered as the GDB remote protocol
++// numbers them, which is also lldb's numbering for a system it does not know.
++// DesktopOS has no signals to deliver: these only name what a thread stopped
++// for, and a client's lldb or gdb reads them correctly without knowing the
++// system. The C library numbers its own as Linux does; see ProtocolSignal.
++namespace signal {
++constexpr int kHangup = 1;
++constexpr int kInterrupt = 2;
++constexpr int kQuit = 3;
++constexpr int kIllegal = 4;
++constexpr int kTrap = 5;
++constexpr int kAbort = 6;
++constexpr int kFloatingPoint = 8;
++constexpr int kKill = 9;
++constexpr int kBus = 10;
++constexpr int kSegmentation = 11;
++constexpr int kSystemCall = 12;
++constexpr int kPipe = 13;
++constexpr int kAlarm = 14;
++constexpr int kTerminate = 15;
++constexpr int kStop = 17;
++constexpr int kTerminalStop = 18;
++constexpr int kContinue = 19;
++constexpr int kChild = 20;
++constexpr int kUser1 = 30;
++constexpr int kUser2 = 31;
++} // namespace signal
++
++/// The protocol's number for one of the C library's signals, as abort() and
++/// raise() give them.
++int ProtocolSignal(int libc_signal);
++
++class NativeThreadDesktopOS : public NativeThreadProtocol {
++  friend class NativeProcessDesktopOS;
++
++public:
++  NativeThreadDesktopOS(NativeProcessDesktopOS &process, lldb::tid_t tid,
++                        desktop::ThreadHandle handle);
++  ~NativeThreadDesktopOS() override;
++
++  // NativeThreadProtocol interface.
++  std::string GetName() override { return m_name; }
++  lldb::StateType GetState() override { return m_state; }
++  bool GetStopReason(ThreadStopInfo &stop_info,
++                     std::string &description) override;
++  NativeRegisterContextDesktopOS &GetRegisterContext() override;
++
++  Status SetWatchpoint(lldb::addr_t addr, size_t size, uint32_t watch_flags,
++                       bool hardware) override;
++  Status RemoveWatchpoint(lldb::addr_t addr) override;
++  Status SetHardwareBreakpoint(lldb::addr_t addr, size_t size) override;
++  Status RemoveHardwareBreakpoint(lldb::addr_t addr) override;
++
++  desktop::ThreadHandle GetHandle() const { return m_handle; }
++  NativeProcessDesktopOS &GetProcess();
++
++private:
++  // Lets the thread run when the process does, single stepping if `step`,
++  // and decides an exception it is held in: passed on to the program's own
++  // handler if `pass`, resumed otherwise.
++  Status Prepare(bool step, bool pass);
++
++  // Keeps the thread stopped while the rest of the process runs.
++  Status Hold();
++
++  void SetStoppedByException(const desktop::ExceptionReport &report,
++                             desktop::ExceptionHandle exception, int signo);
++  void SetStoppedByBreakpoint();
++  void SetStoppedByTrace();
++  void SetStoppedBySignal(int signo);
++  void SetStoppedWithNoReason();
++  void SetRunning(bool stepping);
++
++  // Closes the exception the thread is held in, if any, deciding it as
++  // `resolution`.
++  void Resolve(desktop::ExceptionResolution resolution);
++
++  desktop::ThreadHandle m_handle;
++  lldb::StateType m_state = lldb::eStateStopped;
++  std::string m_name;
++
++  // The exception the thread is held in, and what it reported.
++  desktop::ExceptionHandle m_exception;
++  desktop::ExceptionReport m_report{};
++
++  // The thread's own suspension, while a resume leaves it stopped.
++  desktop::SuspendHandle m_suspension;
++
++  // Whether its single-step setting is on.
++  bool m_stepping = false;
++
++  std::unique_ptr<NativeRegisterContextDesktopOS> m_reg_context_up;
++};
++
++} // namespace process_desktopos
++} // namespace lldb_private
++
++#endif
+diff --git a/lldb/source/Plugins/Process/gdb-remote/GDBRemoteCommunicationServerLLGS.cpp b/lldb/source/Plugins/Process/gdb-remote/GDBRemoteCommunicationServerLLGS.cpp
+index 769705588..24396b01e 100644
+--- a/lldb/source/Plugins/Process/gdb-remote/GDBRemoteCommunicationServerLLGS.cpp
++++ b/lldb/source/Plugins/Process/gdb-remote/GDBRemoteCommunicationServerLLGS.cpp
+@@ -2584,10 +2584,12 @@ GDBRemoteCommunicationServerLLGS::Handle_I(StringExtractorGDBRemote &packet) {
+     // remote host
+     Status error;
+ 
+-#if defined(_WIN32)
++#if defined(_WIN32) || defined(__desktopos__)
+     // On Windows the inferior's stdio is owned by NativeProcessWindows (which
+     // holds the ConPTY). Route stdin through NativeProcessProtocol::WriteStdin
+-    // rather than m_stdio_communication, which is unconnected on Windows.
++    // rather than m_stdio_communication, which is unconnected on Windows. On
++    // DesktopOS, which has no pseudo-terminals, standard input is a pipe of its
++    // own, apart from the one output is read from.
+     if (m_current_process->WriteStdin(tmp, read, error) != read || error.Fail())
+       return SendErrorResponse(0x15);
+ #else
+diff --git a/lldb/tools/lldb-server/CMakeLists.txt b/lldb/tools/lldb-server/CMakeLists.txt
+index fd31d81a3..f2eee2d8d 100644
+--- a/lldb/tools/lldb-server/CMakeLists.txt
++++ b/lldb/tools/lldb-server/CMakeLists.txt
+@@ -24,6 +24,10 @@ if(CMAKE_SYSTEM_NAME MATCHES "NetBSD")
+   list(APPEND LLDB_PLUGINS lldbPluginProcessNetBSD)
+ endif()
+ 
++if(CMAKE_SYSTEM_NAME MATCHES "DesktopOS")
++  list(APPEND LLDB_PLUGINS lldbPluginProcessDesktopOS)
++endif()
++
+ if(CMAKE_SYSTEM_NAME MATCHES "Darwin")
+   list(APPEND LLDB_PLUGINS lldbPluginObjectFileMachO)
+ elseif(CMAKE_SYSTEM_NAME MATCHES "Windows")
+diff --git a/lldb/tools/lldb-server/lldb-gdbserver.cpp b/lldb/tools/lldb-server/lldb-gdbserver.cpp
+index dc3c45358..c92d25b7b 100644
+--- a/lldb/tools/lldb-server/lldb-gdbserver.cpp
++++ b/lldb/tools/lldb-server/lldb-gdbserver.cpp
+@@ -52,6 +52,8 @@
+ #include "Plugins/Process/Windows/Common/NativeProcessWindows.h"
+ #elif defined(_AIX)
+ #include "Plugins/Process/AIX/NativeProcessAIX.h"
++#elif defined(__desktopos__)
++#include "Plugins/Process/DesktopOS/NativeProcessDesktopOS.h"
+ #endif
+ 
+ #ifndef LLGS_PROGRAM_NAME
+@@ -79,6 +81,8 @@ typedef process_netbsd::NativeProcessNetBSD::Manager NativeProcessManager;
+ typedef NativeProcessWindows::Manager NativeProcessManager;
+ #elif defined(_AIX)
+ typedef process_aix::NativeProcessAIX::Manager NativeProcessManager;
++#elif defined(__desktopos__)
++typedef process_desktopos::NativeProcessDesktopOS::Manager NativeProcessManager;
+ #else
+ // Dummy implementation to make sure the code compiles
+ class NativeProcessManager : public NativeProcessProtocol::Manager {
+-- 
+2.56.0
+

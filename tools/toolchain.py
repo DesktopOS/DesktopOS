@@ -6,6 +6,8 @@ cargo against them.
     tools/toolchain.py build --jobs 6     the same with fewer compile jobs
     tools/toolchain.py check              exit non-zero, saying why, if the installed toolchain is stale
     tools/toolchain.py check --rust       the same for rustc and cargo
+    tools/toolchain.py check --lldb       the same for the debugger's source, build-toolchain/lldb-src
+    tools/toolchain.py prepare            apply the patches to both worktrees without building
     tools/toolchain.py bin                print the directory the tools are installed in
 
 The toolchain is clang, lld and the LLVM binary tools, built from the same llvm-project revision as the runtimes
@@ -13,9 +15,15 @@ The toolchain is clang, lld and the LLVM binary tools, built from the same llvm-
 the submodule rather than taking an installed LLVM means the compiler and the runtimes are one revision, the version
 changes only when the submodule does, and the compiler can carry the DesktopOS target. See toolchain/README.md.
 
-The patches are applied in a sparse git worktree of the submodule, build-toolchain/src, so the submodule itself stays
-the upstream revision. The worktree is reset and the patches applied again only when the revision or a patch changes;
-doing it on every build would touch the patched files and rebuild everything that includes them.
+The patches are committed with git am in a sparse git worktree of the submodule, build-toolchain/src, so the submodule
+itself stays the upstream revision. The worktree is reset and the patches applied again only when the revision or a
+patch changes, and a file the patches leave as it was keeps its modification time, so changing one patch rebuilds only
+what includes the files it changes.
+
+The debugger is built from a second worktree, build-toolchain/lldb-src, with the compiler's patches and then
+toolchain/patches/lldb. Nothing here builds it: the system build cross-compiles lldb-server from it against its own SDK.
+It is apart from the compiler's worktree so the debugger's patches, which change LLVM's support headers for DesktopOS
+as a host, never touch the files the compiler is built from.
 
 The installed toolchain records what it was built from in build-toolchain/install/toolchain.json. `check` compares
 that with the submodule, the patches and this script's configuration, which is how a Meson configure (through
@@ -48,6 +56,8 @@ SOURCE = os.path.join(WORK, "src")
 BUILD = os.path.join(WORK, "llvm")
 INSTALL = os.path.join(WORK, "install")
 SOURCE_STAMP = os.path.join(WORK, "source.json")
+LLDB_SOURCE = os.path.join(WORK, "lldb-src")
+LLDB_SOURCE_STAMP = os.path.join(WORK, "lldb-source.json")
 INSTALL_STAMP = os.path.join(INSTALL, "toolchain.json")
 
 # What the worktree checks out: the three projects built, LLVM's shared CMake modules, the third-party code LLVM's
@@ -68,6 +78,22 @@ SPARSE_PATTERNS = [
     "!/lld/test/",
     "!/lld/unittests/",
 ]
+
+# The debugger's worktree: the compiler's projects, which lldb-server is built with, and lldb. Its patches are applied
+# after the compiler's. Neither is part of the toolchain's identity, since the toolchain does not include lldb, so
+# changing them leaves the compiler, and Rust built against it, current. See toolchain/README.md#the-debugger.
+LLDB_PATCHES = os.path.join(ROOT, "toolchain", "patches", "lldb")
+LLDB_SPARSE_PATTERNS = [
+    *SPARSE_PATTERNS,
+    "/lldb/",
+    "!/lldb/test/",
+    "!/lldb/unittests/",
+]
+
+# The ref marking the last of the compiler's patches in the debugger's worktree, which its own patches follow, so they
+# can be exported apart. Refs under refs/worktree/ belong to one worktree, so the submodule's repository has no such
+# name.
+COMPILER_PATCHED = "refs/worktree/compiler"
 
 # What is installed. clang is also clang++ and lld is also ld.lld and lld-link; the LLVM tools are the binutils the
 # build uses (llvm-strip and llvm-objcopy are one program, as are llvm-readelf and llvm-readobj, and llvm-addr2line
@@ -206,23 +232,25 @@ def git_output(*arguments: str, cwd: str = LLVM_PROJECT) -> str:
 
 
 def patch_files() -> list[str]:
-    if not os.path.isdir(PATCHES):
-        return []
-    return sorted(os.path.join(PATCHES, name) for name in os.listdir(PATCHES) if name.endswith(".patch"))
+    return patches_in(PATCHES)
 
 
 def source_identity() -> dict[str, str]:
-    """The submodule revision and the patches applied to it: what the source tree has to be rebuilt from."""
-    digest = hashlib.sha256()
-    for path in patch_files():
-        digest.update(os.path.basename(path).encode() + b"\0")
-        with open(path, "rb") as patch:
-            digest.update(patch.read())
-        digest.update(b"\0")
+    """The submodule revision and the patches applied to it: what the compiler has to be rebuilt from."""
     return {
         "llvm-project": git_output("rev-parse", "HEAD"),
-        "patches": digest.hexdigest(),
+        "patches": digest_files(patch_files()),
         "sparse": hashlib.sha256("\n".join(SPARSE_PATTERNS).encode()).hexdigest(),
+    }
+
+
+def lldb_source_identity() -> dict[str, str]:
+    """What build-toolchain/lldb-src is prepared from: the compiler's source and the debugger's patches."""
+    return {
+        "llvm-project": git_output("rev-parse", "HEAD"),
+        "patches": digest_files(patch_files()),
+        "lldb-patches": digest_files(patches_in(LLDB_PATCHES)),
+        "sparse": hashlib.sha256("\n".join(LLDB_SPARSE_PATTERNS).encode()).hexdigest(),
     }
 
 
@@ -247,29 +275,102 @@ def write_json(path: str, value: dict) -> None:
 
 
 def prepare_source() -> None:
-    """Make build-toolchain/src the submodule's revision with the patches applied, if it is not already."""
-    wanted = source_identity()
-    if read_json(SOURCE_STAMP) == wanted and os.path.isdir(SOURCE):
+    """Make build-toolchain/src the submodule's revision with the compiler's patches committed on it, if it is not
+    already."""
+    prepare_worktree(SOURCE, SOURCE_STAMP, source_identity(), SPARSE_PATTERNS, [patch_files()])
+
+
+def prepare_lldb_source() -> None:
+    """Make build-toolchain/lldb-src the submodule's revision with the compiler's patches and then the debugger's
+    committed on it, if it is not already."""
+    prepare_worktree(
+        LLDB_SOURCE,
+        LLDB_SOURCE_STAMP,
+        lldb_source_identity(),
+        LLDB_SPARSE_PATTERNS,
+        [patch_files(), patches_in(LLDB_PATCHES)],
+        marks=[COMPILER_PATCHED],
+    )
+
+
+def prepare_worktree(
+    path: str, stamp: str, wanted: dict[str, str], patterns: list[str], series: list[list[str]], marks: list[str] = ()
+) -> None:
+    """Make `path` a sparse worktree of the submodule's revision with each series of patches committed on it in turn,
+    unless `stamp` already records `wanted`. After each series but the last, the matching ref of `marks` is set to its
+    last commit.
+
+    A change to a patch is committed in the worktree and the commits exported again. Files the patches leave as they
+    were keep their modification times, so the build recompiles only what the changed patches reach."""
+    if read_json(stamp) == wanted and os.path.isdir(path):
         return
 
     os.makedirs(WORK, exist_ok=True)
-    if not os.path.isdir(SOURCE):
+    refuse_to_discard(path)
+    environment = {**os.environ, **GIT_ENVIRONMENT}
+    if not os.path.isdir(path):
         # A worktree left registered by a deleted directory would refuse the add.
         run(["git", "worktree", "prune"], cwd=LLVM_PROJECT)
-        run(["git", "worktree", "add", "--no-checkout", "--detach", SOURCE, wanted["llvm-project"]], cwd=LLVM_PROJECT)
+        run(["git", "worktree", "add", "--no-checkout", "--detach", path, wanted["llvm-project"]], cwd=LLVM_PROJECT)
+    previous = read_json(stamp) or {}
+    kept = patched_file_times(path, previous.get("llvm-project"))
 
+    git = ["git", "-C", path]
+    run([*git, "am", "--abort"], env=environment, stderr=subprocess.DEVNULL, check=False)
     # Set every time, since the patterns are part of what the stamp compares. Setting them also updates the checkout.
-    run(["git", "sparse-checkout", "set", "--no-cone", *SPARSE_PATTERNS], cwd=SOURCE)
+    run([*git, "sparse-checkout", "set", "--no-cone", *patterns], env=environment)
 
-    # Forced, so files an earlier set of patches changed go back to the revision's, and cleaned, so files they added
-    # are gone and the patches can add them again.
-    run(["git", "checkout", "--force", "--detach", wanted["llvm-project"]], cwd=SOURCE)
-    run(["git", "clean", "--force", "-d", "--quiet"], cwd=SOURCE)
-    for patch in patch_files():
-        print("Applying " + os.path.relpath(patch, ROOT), flush=True)
-        run(["git", "apply", "--whitespace=nowarn", patch], cwd=SOURCE)
+    # Forced, so files earlier patches changed go back to the revision's, and cleaned, so files they added are gone and
+    # the patches can add them again.
+    run([*git, "checkout", "--quiet", "--force", "--detach", wanted["llvm-project"]], env=environment)
+    run([*git, "clean", "--force", "-d", "--quiet"], env=environment)
 
-    write_json(SOURCE_STAMP, wanted)
+    # Committed with the patches' own dates, so the same patches make the same commits: LLVM's build records the
+    # worktree's HEAD in its version, and a new commit for an unchanged patch would relink clang.
+    apply = [*git, "am", "--quiet", "--whitespace=nowarn", "--committer-date-is-author-date"]
+    for index, patches in enumerate(series):
+        for patch in patches:
+            print("Applying " + os.path.relpath(patch, ROOT), flush=True)
+            run([*apply, patch], env=environment)
+        if index < len(marks):
+            run([*git, "update-ref", marks[index], "HEAD"], env=environment)
+
+    restore_file_times(path, kept)
+    write_json(stamp, wanted)
+
+
+def file_digest(path: str) -> str:
+    with open(path, "rb") as source:
+        return hashlib.sha256(source.read()).hexdigest()
+
+
+def patched_file_times(worktree: str, revision: str | None) -> dict[str, tuple[str, int]]:
+    """The content digest and modification time of each file in `worktree` that differs from `revision`, the one it
+    was last prepared from: what applying the patches again rewrites."""
+    if not revision or not os.path.isdir(worktree):
+        return {}
+    environment = {**os.environ, **GIT_ENVIRONMENT}
+    git = ["git", "-C", worktree]
+    changed = subprocess.run(
+        [*git, "diff", "--name-only", "-z", revision], env=environment, capture_output=True, text=True
+    ).stdout.split("\0")
+    added = subprocess.run(
+        [*git, "ls-files", "--others", "--exclude-standard", "-z"], env=environment, capture_output=True, text=True
+    ).stdout.split("\0")
+    times = {}
+    for name in changed + added:
+        path = os.path.join(worktree, name)
+        if name and os.path.isfile(path):
+            times[name] = (file_digest(path), os.stat(path).st_mtime_ns)
+    return times
+
+
+def restore_file_times(worktree: str, times: dict[str, tuple[str, int]]) -> None:
+    """Gives each file whose content is what it was before the patches were applied again its earlier time."""
+    for name, (digest, modified) in times.items():
+        path = os.path.join(worktree, name)
+        if os.path.isfile(path) and file_digest(path) == digest:
+            os.utime(path, ns=(os.stat(path).st_atime_ns, modified))
 
 
 def configure() -> None:
@@ -667,6 +768,23 @@ def stale_reason() -> str | None:
     return None
 
 
+def lldb_stale_reason() -> str | None:
+    """Why build-toolchain/lldb-src does not match the submodule and the patches, or None if it does."""
+    prepared = read_json(LLDB_SOURCE_STAMP)
+    if prepared is None or not os.path.isdir(LLDB_SOURCE):
+        return os.path.relpath(LLDB_SOURCE, ROOT) + " has not been prepared."
+    wanted = lldb_source_identity()
+    if prepared.get("lldb-patches") != wanted["lldb-patches"]:
+        return "toolchain/patches/lldb changed since " + os.path.relpath(LLDB_SOURCE, ROOT) + " was prepared."
+    if prepared != wanted:
+        return (
+            "The submodule or the compiler's patches changed since "
+            + os.path.relpath(LLDB_SOURCE, ROOT)
+            + (" was prepared.")
+        )
+    return None
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     commands = parser.add_subparsers(dest="command", required=True)
@@ -674,6 +792,10 @@ def main() -> int:
     build_command.add_argument("--jobs", type=int, help="compile jobs (ninja's default otherwise)")
     check_command = commands.add_parser("check", help="exit non-zero if the installed toolchain is stale")
     check_command.add_argument("--rust", action="store_true", help="check rustc and cargo instead")
+    check_command.add_argument(
+        "--lldb", action="store_true", help="check the debugger's source, build-toolchain/lldb-src, instead"
+    )
+    commands.add_parser("prepare", help="apply the patches to both worktrees, building nothing")
     commands.add_parser("bin", help="print the directory the tools are installed in")
     options = parser.parse_args()
 
@@ -683,12 +805,24 @@ def main() -> int:
                 print(tool + " was not found. Install it with:  brew install " + tool, file=sys.stderr)
                 return 1
         build(options.jobs)
+        prepare_lldb_source()
         prepare_libc_source()
         build_rust(options.jobs)
         vendor_crates()
         return 0
 
+    if options.command == "prepare":
+        prepare_source()
+        prepare_lldb_source()
+        return 0
+
     if options.command == "check":
+        if options.lldb:
+            reason = lldb_stale_reason()
+            if reason:
+                print(reason + "\nPrepare it with:  tools/toolchain.py prepare", file=sys.stderr)
+                return 1
+            return 0
         reason = (rust_stale_reason() or crates_stale_reason()) if options.rust else stale_reason()
         if reason:
             print(reason + "\nBuild it with:  tools/toolchain.py build", file=sys.stderr)

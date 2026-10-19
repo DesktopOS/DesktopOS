@@ -30,13 +30,19 @@ the [cross files](../cross) name relative to themselves.
 
 [patches/llvm](patches/llvm) holds the changes to LLVM, applied in name order by
 `tools/toolchain.py` to a sparse git worktree of the submodule at `build-toolchain/src`, so
-the submodule itself stays the upstream revision. They are written as `git format-patch`
-output, to be applied with `git apply`. To change one, edit `build-toolchain/src`, commit
-there and export the commit over the patch file:
+the submodule itself stays the upstream revision. They are `git format-patch` output,
+committed there with `git am` on top of the submodule's revision. Applying them again, which
+a changed patch or a moved submodule does, keeps the modification time of every file that
+comes out the same, so only what includes a changed file rebuilds. To change a patch, edit
+`build-toolchain/src`, commit there and export the commits after the revision over the patch
+files:
 
 ```bash
-git -C build-toolchain/src format-patch -1 --stdout > toolchain/patches/llvm/0001-Add-the-DesktopOS-target.patch
+git -C build-toolchain/src format-patch --output-directory "$PWD/toolchain/patches/llvm" $(git -C external/llvm-project rev-parse HEAD)
 ```
+
+Preparing the worktree again refuses to run over uncommitted changes there, but not over
+commits that were never exported.
 
 | Patch | What it does |
 |---|---|
@@ -75,6 +81,34 @@ include roots and links each image with ld.lld itself, so the driver's defaults 
 [the SDK](../library/sdk.md), which is laid out as such a sysroot. The kernel and the EFI
 loader stay on the bare-metal triples (`x86_64-pc-elf`, `aarch64-unknown-elf`), since
 nothing about a user-space environment applies to them.
+
+## The debugger
+
+The system's `lldb-server` is built from a second worktree, `build-toolchain/lldb-src`, with
+the compiler's patches and then [patches/lldb](patches/lldb). `tools/toolchain.py build`
+prepares it, and `tools/toolchain.py prepare` prepares both worktrees without building
+anything. Nothing here builds lldb: the system build cross-compiles `lldb-server` from this
+worktree against its own SDK, as [ports/lldb](../ports/lldb/README.md) describes, and refuses
+to while `tools/toolchain.py check --lldb` says the worktree is stale.
+
+It is a worktree of its own so that the debugger's patches, which teach LLVM's support
+library and lldb about DesktopOS as the system they run on, never touch a file the compiler
+is built from. For the same reason neither they nor its sparse checkout are part of what
+`toolchain.json` records, so changing them leaves the compiler, and Rust built against it,
+current. `build-toolchain/lldb-source.json` records what the worktree was prepared from.
+
+The compiler's patches end at the worktree's `refs/worktree/compiler`, and the debugger's
+follow it. To change one, commit in `build-toolchain/lldb-src` and export the commits after
+that ref:
+
+```bash
+git -C build-toolchain/lldb-src format-patch --output-directory "$PWD/toolchain/patches/lldb" refs/worktree/compiler
+```
+
+| Patch | What it does |
+|---|---|
+| [0001](patches/lldb/0001-Port-LLVM-s-support-library-to-DesktopOS.patch) | Builds LLVM's support library for DesktopOS: `_GNU_SOURCE` with mlibc as with glibc, `<endian.h>`, the program's path from `AT_EXECFN`, local file systems, and no `std::wstring` when libc++ has no wide characters. |
+| [0002](patches/lldb/0002-Port-lldb-server-to-DesktopOS.patch) | lldb's host layer for DesktopOS and a process plugin on its exception channels and suspension. See [ports/lldb](../ports/lldb/README.md). |
 
 ## Rust
 
