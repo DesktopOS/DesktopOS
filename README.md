@@ -8,14 +8,24 @@ in QEMU and on real hardware.
 It is a personal project and a working system, not a product. Nothing about it is stable: the
 whole system is built from this repository, so any interface can change in a single commit.
 
+> [!WARNING]
+> DesktopOS is an experiment. Do not use it in production, trust it with data you cannot afford
+> to lose, or rely on it for anything that matters. Its file system is young, on-disk formats
+> change without migration, and it has no security model yet (see [Security](#security)). Keep
+> backups of anything you put on it, and of any disk you install it beside another system on.
+
 <!-- A screenshot of the desktop belongs here. -->
 
 ## Background
 
 Operating systems have been a lifelong interest and passion of mine, and DesktopOS has been my
-outlet for playing with ideas and concepts in them over the years. It began in 2003 as a boot
-sector and a floppy disk image. The history goes back that far: the oldest commits are imported
-from backups made before the project used version control, and git takes over in 2008.
+outlet for playing with ideas and concepts in them over the years. The idea is older than any of
+the code: as a child I wrote an "operating system" in QuickBasic. Nothing from that era carries
+over, of course, but it planted the seed.
+
+This version began in 2003 as a boot sector and a floppy disk image. The history goes back that
+far: the oldest commits are imported from backups made before the project used version control,
+and git takes over in 2008.
 
 There have been long stretches when nothing happened at all, as other hobbies, work and family
 came first. AI-assisted development has brought my interest back, and with it I have taken the
@@ -31,8 +41,9 @@ stands was written in 2026.
 - **Small kernel, everything else a program.** The kernel provides threads, address spaces,
   memory, interrupts and a handful of kernel objects reached through handles with rights.
   Drivers, file systems, networking, the compositor and the rest run as user-space services that
-  talk over Cap'n Proto RPC on kernel channels. A program can reach only the services its
-  manifest declares that it uses.
+  talk over Cap'n Proto RPC on kernel channels. A program can open only the services its
+  manifest declares that it uses, though that is not yet a security boundary (see
+  [Security](#security)).
 - **Familiar from above, its own design underneath.** Programs get a C library (mlibc), libc++
   and enough POSIX to port real software, but the system underneath is not Unix: there is no
   `fork` or `exec`, programs start through the Loader with `posix_spawn`, and paths, devices and
@@ -69,6 +80,31 @@ stands was written in 2026.
 | User space | mlibc, libc++, dynamic linking, a settings system, an SDK for building programs outside the tree | [library/](library/README.md) |
 | Ports | zsh, toybox, Python, OpenSSH, curl, jq, SQLite | [ports/](ports) |
 
+### Settings
+
+Every setting is described by a schema. Settings come in domains, such as `system.display` or
+`system.appearance`, and each domain ships a JSON Schema that declares every key's type, limits
+and default. The schema is the system's layer of defaults. A person's changes live on the user
+volume in a small JSON file per domain, such as `/User/Settings/System/Display.json`, which holds
+only what differs and is merged over the defaults. Applications declare their own domains the
+same way, with a schema in their bundle.
+
+There are three ways to change a setting, and all of them write that same file:
+
+- **The Settings window**, which is generated from the schemas: adding a property to a schema is
+  all it takes to put a control for it on screen.
+- **The `Settings` command**, as in `Settings set system.display.scale 1.5`, with `get`, `reset`,
+  `remove`, `describe` and `list` beside it.
+- **Any text editor**, on the JSON file itself.
+
+However the file changes, the programs that read it see the change at once. The compositor, the
+shell, the terminal, the audio, network, power, time and Wi-Fi services, and every application's
+appearance follow their domains' files and apply a new value as soon as it is saved, with no
+restart. A value the schema does not allow is refused, whether it comes from the command line,
+the window or an edited file: `Settings set system.display.scale 9` fails, since the schema caps
+the scale at 4, and an edited file that breaks the schema leaves the running values as they
+were. See [library/settings.md](library/settings.md).
+
 ### More software
 
 The ports above are part of the system image. Software that is not lives in the separate
@@ -86,6 +122,24 @@ software is brought over.
   on it. Other PCs are untested; the system needs drivers for their disk and input devices, and
   without a GPU driver it draws on the UEFI framebuffer.
 - **Raspberry Pi** bring-up is under way but incomplete.
+
+## Security
+
+There is no security model yet, and you should not be alarmed to find that any program can do
+more or less anything it likes to the system. The pieces a model would be built from are in place:
+kernel objects are reached through handles that carry rights, programs declare the services they
+use in their manifests and are refused others, a launcher can start a program with less than its
+declaration, and writable memory becomes executable only for a program granted that right. There
+are ideas for sandboxing, application identity and signing on top of them, but at this stage they
+are wide open, and nothing today is a boundary a hostile program could not get around:
+
+- Any program can read and write any file. There are no owners or permission bits.
+- Any program can start any other with that program's full declaration, so declaring less does not
+  confine what a program can reach through others.
+- Anything that can write to the user volume can change what system applications run.
+- Drivers run in user space, but with no IOMMU a device can reach all of physical memory.
+
+[library/loader.md](library/loader.md#limitations) lists where declared use stops.
 
 ## Building
 
@@ -201,6 +255,11 @@ start:
 
 [AGENTS.md](AGENTS.md) holds the conventions for working in the tree, for people and coding
 agents alike.
+
+## Contributing
+
+Pull requests are welcome, though I am not actively looking for contributors.
+[CONTRIBUTING.md](CONTRIBUTING.md) says what to expect and how to send a change or report a bug.
 
 ## License
 
