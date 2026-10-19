@@ -16,10 +16,12 @@
 #include <vector>
 
 // Declared use: a program opens only the baseline and what its manifest declares, and a device only
-// if it declared the device's class, and makes executable memory only if it declared `jit`. Checked
-// through AccessProbe, whose system manifest declares `stats` and `devices` with no scope and no
-// `jit`, and copies of it as a bundle and at a plain path. See library/loader.md#declared-use and
-// #executable-memory.
+// if it declared the device's class, and makes executable memory only if it declared `jit`. Every
+// launch is bounded by the launcher's authority, and a program without a manifest has that
+// authority. Checked through AccessProbe, whose system manifest declares `stats` and `devices` with
+// no scope and no `jit`, and copies of it as a bundle and at a plain path, each started from the
+// suite, whose manifest grants nearly everything, and from AccessProbe. See
+// library/loader.md#declared-use, #bounded-launches and #executable-memory.
 namespace desktop::declared_test {
 namespace {
 
@@ -91,9 +93,16 @@ void installed(Checks &checks) {
                 "a declared service, with the program named in another case");
 }
 
+// Starts `program` from the installed AccessProbe, so that its launcher's authority is the probe's
+// declaration.
+int runFromProbe(const std::string &program, std::vector<const char *> arguments) {
+  arguments.insert(arguments.begin(), {"run", program.c_str()});
+  return run(kProbe, std::move(arguments));
+}
+
 // Copies of the same image elsewhere, which do not borrow the system's declaration.
 void elsewhere(Checks &checks, const std::string &root, const std::string &image) {
-  // A plain path: only the baseline, whatever the program is called.
+  // A plain path: no manifest, so its launcher's authority, whatever the program is called.
   const auto loose = root + "/AccessProbe";
   if (!write(loose, image) || chmod(loose.c_str(), 0755)) {
     desktop::base::logError("Declared use: %s could not be written (errno %d).", loose.c_str(),
@@ -101,9 +110,16 @@ void elsewhere(Checks &checks, const std::string &root, const std::string &image
     ++checks.failures;
     return;
   }
-  checks.expect(run(loose, {"service", "stats"}), kRefused,
-                "a program outside the system named after one in it");
-  checks.expect(run(loose, {"service", "logger"}), kAllowed, "the baseline at a plain path");
+  checks.expect(run(loose, {"service", "windows"}), kAllowed,
+                "a program at a plain path, with what its launcher has");
+  checks.expect(run(loose, {"execute"}), kAllowed,
+                "making executable memory at a plain path, under a launcher with jit");
+  checks.expect(runFromProbe(loose, {"service", "stats"}), kAllowed,
+                "a program at a plain path, with what AccessProbe has");
+  checks.expect(runFromProbe(loose, {"service", "windows"}), kRefused,
+                "a program at a plain path, with more than AccessProbe has");
+  checks.expect(runFromProbe(loose, {"execute"}), kRefused,
+                "making executable memory at a plain path, under a launcher without jit");
   (void)unlink(loose.c_str());
 
   // A bundle, first without a manifest, then with each kind of manifest.
@@ -128,7 +144,10 @@ void elsewhere(Checks &checks, const std::string &root, const std::string &image
     return;
   }
 
-  checks.expect(run(program, {"service", "stats"}), kRefused, "a bundle without a manifest");
+  checks.expect(run(program, {"service", "windows"}), kAllowed,
+                "a bundle without a manifest, with what its launcher has");
+  checks.expect(runFromProbe(program, {"service", "windows"}), kRefused,
+                "a bundle without a manifest, with more than AccessProbe has");
   checks.expect(run(program, {"service", "logger"}), kAllowed, "the baseline in a bundle");
 
   if (write(manifest, R"({"program": "AccessBundle", "uses": ["stats"]})")) {
@@ -152,9 +171,21 @@ void elsewhere(Checks &checks, const std::string &root, const std::string &image
     }
   }
 
+  // A manifest is a ceiling, and the launcher's authority bounds it too.
+  if (write(manifest, R"({"program": "AccessBundle", "uses": ["stats", "windows"]})")) {
+    checks.expect(run(program, {"service", "windows"}), kAllowed,
+                  "a service a bundle declared, from a launcher that has it");
+    checks.expect(runFromProbe(program, {"service", "windows"}), kRefused,
+                  "a service a bundle declared, from a launcher that does not have it");
+    checks.expect(runFromProbe(program, {"service", "stats"}), kAllowed,
+                  "a service a bundle declared, from AccessProbe, which has it");
+  }
+
   if (write(manifest, R"({"program": "AccessBundle", "jit": true})")) {
     checks.expect(run(program, {"execute"}), kAllowed,
                   "making executable memory in a bundle that declared jit");
+    checks.expect(runFromProbe(program, {"execute"}), kRefused,
+                  "making executable memory in a bundle that declared jit, from AccessProbe");
   }
 
   // What only the system grants, a manifest naming another program, and one that does not parse

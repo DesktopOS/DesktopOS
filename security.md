@@ -1,8 +1,8 @@
 # Security model (proposal)
 
-This is a proposal. None of it is built except where it says **Today**. The pieces it builds on are
-described in [README.md](README.md#security) and their present limits in
-[loader.md](library/loader.md#limitations).
+This is a proposal. None of it is built except [Spawning](#spawning) and where it says **Today**.
+The pieces it builds on are described in [README.md](README.md#security) and their present limits
+in [loader.md](library/loader.md#limitations).
 
 ## Threat model
 
@@ -51,19 +51,25 @@ has
 
     the launcher's authority ∩ the child's ceiling
 
-where the ceiling is the child's manifest if it has one and is unlimited if it does not.
+where the ceiling is the child's manifest if it has one and is unlimited if it does not. This is
+built; [Bounded launches](library/loader.md#bounded-launches) is the authoritative description.
 
 - **A program without a manifest inherits.** Since a child never exceeds its launcher this
   escalates nothing, and a program built under `~/bin` can open a socket when its launcher could.
-  **Today** such a program has only the baseline.
-- **A manifest is a ceiling a program sets itself.** `toybox` declares no network, so an exploited
-  `toybox` reaches none, whoever started it.
-- **Every launch is bounded.** **Today** only a [restricted](library/loader.md#restricted-launch)
-  launcher bounds what it starts, so a program without `network` can start `curl`.
-- **An application's own data is the user's data.** A mail client's data directory holds the user's
-  mail. A spawned application gets its data directory, its approved grants and its saved powerbox
-  grants only where they fall within its launcher's authority, so a sandboxed shell cannot run
-  `Mail --export` to read mail out.
+- **A manifest is a ceiling a program sets itself.** `curl` declares only `network`, so an
+  exploited `curl` reaches nothing else, whoever started it. Programs that start whatever they are
+  asked to, such as zsh and toybox, have no manifest, so that they pass their launcher's
+  authority on.
+- **Every launch is bounded**, so a program without `network` cannot start `curl` with it.
+- **The desktop and terminals pass on full access** until [opening](#opening) and
+  [terminal profiles](#terminal-profiles) are built: the Shell and Terminal declare
+  `loader:delegate`, which has them pass on the authority they were started with, full access from
+  the Loader, rather than their own permissions.
+- **An application's own data is the user's data** (proposed, with
+  [file views](#file-views)). A mail client's data directory holds the user's mail. A spawned
+  application gets its data directory, its approved grants and its saved powerbox grants only
+  where they fall within its launcher's authority, so a sandboxed shell cannot run `Mail --export`
+  to read mail out.
 
 ### Opening
 
@@ -262,19 +268,19 @@ such as window buffers and pipe rings, is copied before metadata in it is checke
 
 ## Phases
 
-Each phase can be tested and committed by itself:
+[Spawning](#spawning) is built. Each remaining phase can be tested and committed by itself:
 
-1. Every spawn bounded, and a missing manifest inheriting.
-2. A filtered Vfs root per session and a private `/tmp`; sandbox profiles for terminals and
-   `sandbox`.
-3. Identity from the connection in the logger, settings and compositor.
-4. `network:local` in the network service; internet as a grant.
-5. The powerbox, typed open intents and saved grant tokens.
-6. Identity by signing key or path, protected bundle directories, and executable mapping only from
+1. A filtered Vfs root per session and a private `/tmp`; sandbox profiles for terminals and
+   `sandbox`, replacing Terminal's `loader:delegate`.
+2. Identity from the connection in the logger, settings and compositor.
+3. `network:local` in the network service; internet as a grant.
+4. The powerbox, typed open intents and saved grant tokens, replacing the Shell's
+   `loader:delegate` with opening through a broker.
+5. Identity by signing key or path, protected bundle directories, and executable mapping only from
    files that cannot be written while mapped.
-7. The policy service, the trusted path, the review sheet and the Privacy page; GPU as a grant,
+6. The policy service, the trusted path, the review sheet and the Privacy page; GPU as a grant,
    after reviewing per-client GPU isolation.
-8. Quarantine labels and provenance; then enforcement, with the Loader starting `#!` scripts.
+7. Quarantine labels and provenance; then enforcement, with the Loader starting `#!` scripts.
 
 ## Open questions
 

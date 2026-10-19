@@ -131,12 +131,14 @@ kernel objects are reached through handles that carry rights, programs declare t
 use in their manifests and are refused others, a launcher can start a program with less than its
 declaration, and writable memory becomes executable only for a program granted that right.
 [security.md](security.md) proposes a model of sandboxing, application identity and consent built
-on them, but none of it is built yet, and nothing today is a boundary a hostile program could not
-get around:
+on them. Of it, only bounded launches are built: apart from the desktop's launcher and terminals, a
+program never starts another with more than it has itself, and one without a manifest has its
+launcher's authority. Nothing today is a boundary a
+hostile program could not get around:
 
 - Any program can read and write any file. There are no owners or permission bits.
-- Any program can start any other with that program's full declaration, so declaring less does not
-  confine what a program can reach through others.
+- The desktop's launcher and terminals start programs with full access, so whatever can drive them
+  can too.
 - Anything that can write to the user volume can change what system applications run.
 - Drivers run in user space, but with no IOMMU a device can reach all of physical memory.
 

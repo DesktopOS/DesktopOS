@@ -97,7 +97,8 @@ foreach name : ['ssh', 'scp', 'sftp', 'ssh-keygen', 'ssh-keyscan']
   program_link_archives += {name: openssh_libraries}
   program_libraries += {name: ['libcrypto', 'zlib']}
   app_programs += [name]
-  # ssh-keygen works on local files only, so it has no manifest and uses only the baseline.
+  # ssh-keygen works on local files only, so it needs no manifest and runs with its launcher's
+  # authority.
   if name != 'ssh-keygen'
     package_manifests += configure_file(
       input: 'manifest.json.in',

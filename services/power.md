@@ -305,8 +305,9 @@ Several grants are involved, and none can be claimed by the caller.
   `DeviceRegistry.prepareToStop` and `suspend` need `devices:suspend`. Power's
   manifest declares both. The scopes come from the manifest of the session the
   connection was opened from, which the Loader created with the process, so
-  nothing in a message can forge them, and a program merely named `Power`
-  outside `/Desktop/Services` has only the baseline.
+  nothing in a message can forge them. A program merely named `Power`
+  outside `/Desktop/Services` does not have Power's declaration, so it has the
+  scopes only if its launcher does, and full access gives none.
 - Opening `power` at all needs `power` in the opener's `uses`: the Shell,
   `shutdown` and `battery` declare it. Any of them can stop or suspend the
   machine; the service does not distinguish between its callers.

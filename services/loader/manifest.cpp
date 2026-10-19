@@ -607,16 +607,31 @@ bool grants(const std::vector<std::string> &uses, std::string_view service,
   return grantsFrom(uses, true, service, scopes);
 }
 
+Permissions fullAccess() {
+  Permissions all;
+  all.jit = true;
+  all.full = true;
+  return all;
+}
+
 Permissions permissionsOf(const Declaration &declaration) {
   return {declaration.uses, false, declaration.jit};
 }
 
 bool allows(const Permissions &permissions, std::string_view service,
             std::vector<std::string> &scopes) {
+  if (permissions.full) {
+    scopes.clear();
+    return true;
+  }
   return grantsFrom(permissions.uses, !permissions.restricted, service, scopes);
 }
 
 bool covers(const Permissions &permissions, std::string_view entry) {
+  if (permissions.full) {
+    return true;
+  }
+
   auto use = splitUse(entry);
   if (use.wildcard) {
     // Only a wildcard reaches every name under a prefix, so only a wildcard as wide covers one.
@@ -637,6 +652,13 @@ bool covers(const Permissions &permissions, std::string_view entry) {
 }
 
 Permissions intersect(const Permissions &first, const Permissions &second) {
+  if (first.full) {
+    return second;
+  }
+  if (second.full) {
+    return first;
+  }
+
   Permissions both;
   both.restricted = first.restricted || second.restricted;
   both.jit = first.jit && second.jit;
@@ -701,6 +723,15 @@ bool narrow(const Permissions &declared, const Permissions *requested, const Per
   result = *requested;
   result.restricted = true;
   return true;
+}
+
+Permissions authorityOf(const Permissions &permissions, const Permissions *ceiling) {
+  std::vector<std::string> scopes;
+  if (!permissions.full && allows(permissions, "loader", scopes) &&
+      (std::find(scopes.begin(), scopes.end(), kDelegateScope) != scopes.end())) {
+    return ceiling ? *ceiling : fullAccess();
+  }
+  return permissions;
 }
 
 bool checkBundleDeclaration(const Declaration &declaration, std::string_view bundle,

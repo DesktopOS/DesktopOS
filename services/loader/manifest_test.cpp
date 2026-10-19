@@ -452,6 +452,89 @@ int run() {
     expectRefused({{"devices:block"}}, &ceiling, "both have");
   }
 
+  // Every launch is bounded by its launcher's authority, a program without a manifest has that
+  // authority, and one given loader:delegate passes on its launcher's rather than its own. See
+  // library/loader.md#bounded-launches.
+  {
+    const auto full = loader::fullAccess();
+    const loader::Permissions declared = {{"stats", "devices:block"}, false, false};
+    const loader::Permissions launcher = {{"stats", "windows"}, false, true};
+    std::vector<std::string> scopes;
+    loader::Permissions result;
+    std::string error;
+
+    if (!loader::covers(full, "devices:block") || !loader::covers(full, "driver.*") ||
+        !loader::allows(full, "devices", scopes) || !scopes.empty() || !full.jit) {
+      std::fprintf(stderr, "Full access did not cover everything, with no scopes of its own.\n");
+      ++failures;
+    }
+    if ((loader::intersect(full, declared) != declared) ||
+        (loader::intersect(declared, full) != declared) ||
+        (loader::intersect(full, full) != full)) {
+      std::fprintf(stderr, "Full access narrowed what it was intersected with.\n");
+      ++failures;
+    }
+
+    // A manifest under full access is the whole declaration, scopes included.
+    if (!loader::narrow(declared, nullptr, nullptr, result, error) || (result != declared) ||
+        !loader::allows(result, "devices", scopes) ||
+        (scopes != std::vector<std::string>{"block"})) {
+      std::fprintf(stderr, "A declaration under full access was not whole.\n");
+      ++failures;
+    }
+
+    // A manifest under a launcher is what both have.
+    if (!loader::narrow(declared, nullptr, &launcher, result, error) || result.restricted ||
+        result.jit || !loader::allows(result, "stats", scopes) ||
+        loader::allows(result, "devices", scopes) || loader::allows(result, "windows", scopes) ||
+        !loader::allows(result, "logger", scopes)) {
+      std::fprintf(stderr, "A launcher did not bound what it started.\n");
+      ++failures;
+    }
+
+    // No manifest: the launcher's authority, or full access from the Loader.
+    if (!loader::narrow(full, nullptr, &launcher, result, error) || (result != launcher)) {
+      std::fprintf(stderr, "A program without a manifest did not inherit its launcher's.\n");
+      ++failures;
+    }
+    if (!loader::narrow(full, nullptr, nullptr, result, error) || !result.full) {
+      std::fprintf(stderr, "A program without a manifest did not have full access.\n");
+      ++failures;
+    }
+
+    // A restriction of a program without a manifest is within its launcher's authority.
+    loader::Permissions asked = {{"logger", "windows"}, true, false};
+    if (!loader::narrow(full, &asked, &launcher, result, error) || (result != asked)) {
+      std::fprintf(stderr, "A restriction within a launcher's authority was refused: %s.\n",
+                   error.c_str());
+      ++failures;
+    }
+    asked.uses = {"network"};
+    if (loader::narrow(full, &asked, &launcher, result, error)) {
+      std::fprintf(stderr, "A restriction beyond a launcher's authority was accepted.\n");
+      ++failures;
+    }
+
+    // Authority: a program's own permissions, or with loader:delegate, its launcher's.
+    const loader::Permissions delegating = {{"windows", "loader:delegate"}, false, false};
+    if ((loader::authorityOf(declared, &launcher) != declared) ||
+        (loader::authorityOf(declared, nullptr) != declared) ||
+        (loader::authorityOf(delegating, &launcher) != launcher) ||
+        !loader::authorityOf(delegating, nullptr).full ||
+        (loader::authorityOf(launcher, nullptr) != launcher)) {
+      std::fprintf(stderr, "A program's authority was wrong.\n");
+      ++failures;
+    }
+
+    // Under a launcher without it, loader:delegate is narrowed away, and with it the delegation.
+    if (!loader::narrow(delegating, nullptr, &launcher, result, error) ||
+        (loader::authorityOf(result, &launcher) != result) ||
+        loader::allows(result, "stats", scopes)) {
+      std::fprintf(stderr, "loader:delegate passed on what its launcher did not have.\n");
+      ++failures;
+    }
+  }
+
   // A bundle names itself, provides nothing, and may not use what only the system grants.
   {
     auto expectBundle = [&](const char *text, bool accepted, const char *expected) {

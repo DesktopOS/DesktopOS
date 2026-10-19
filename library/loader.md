@@ -17,7 +17,8 @@ image-placement code.
 ## Declared use
 
 A program opens only the services its manifest says it uses, plus a baseline every
-program has. The Loader checks each `ServiceRegistry.open` against the session the
+program has, and only as far as its launcher's authority reaches (see
+[Bounded launches](#bounded-launches)). The Loader checks each `ServiceRegistry.open` against the session the
 registry channel belongs to, and refuses anything else with `kAccessDenied`, logging a
 warning that names the program and the service, so a missing grant shows in the
 log rather than only as a failed call.
@@ -46,16 +47,19 @@ The parser refuses a repeated entry, an empty name or scope, a `*` anywhere but 
 whole last component, a wildcard with a scope, and a bare baseline name.
 
 **Which declaration applies** is decided when the program starts and kept for its
-life, and a [restricted launch](#restricted-launch) can narrow it:
+life. Its launcher's authority bounds it, and a [restricted launch](#restricted-launch)
+can narrow it further:
 
-| Started from | Uses |
+| Started from | Declaration |
 |---|---|
-| The boot archive, `/Desktop/Apps/<name>` or `/Desktop/Services/<name>` | The catalog declaration whose `program` is `<name>`, or only the baseline if there is none |
-| A bundle, `<dir>/<name>/<name>` anywhere else | Its `Manifest.json`, or only the baseline if it has none; see [Application bundles](#application-bundles) |
-| Further inside a bundle, such as `<dir>/<name>/libexec/<helper>` | The same bundle's `Manifest.json` |
-| Any other path | Only the baseline |
+| The boot archive, `/Desktop/Apps/<name>` or `/Desktop/Services/<name>` | The catalog declaration whose `program` is `<name>`, or none |
+| A bundle, `<dir>/<name>/<name>` anywhere else | Its `Manifest.json`, or none; see [Application bundles](#application-bundles) |
+| Further inside a bundle, such as `<dir>/<name>/libexec/<helper>` | The same bundle's `Manifest.json`, or none |
+| Any other path | None |
 
-So a program copied to `/tmp/curl` does not borrow the installed `curl`'s grants.
+A program with no declaration has its launcher's authority. So a program copied to
+`/tmp/curl` does not borrow the installed `curl`'s grants: it has what whatever started
+it has.
 Program, bundle and directory names here match ignoring case, as the file
 system's do ([name.h](../user-include/filesystem/name.h)), so `settings` and
 `Settings` start the same program under the same declaration, and an installed
@@ -69,8 +73,9 @@ makes a manifest a service's, and the keys only a service can use (`system`,
 `priority` is the level the Loader sets the service's process to, with its own
 System handle, before its first thread starts; see
 [Priority](../kernel/scheduling.md#who-runs-above-normal). A program that
-is both, such as Terminal, has one manifest for both. Programs that need only the
-baseline, such as zsh and the toybox commands, have none.
+is both has one manifest for both. Programs that start whatever they are asked to, such
+as zsh and the toybox commands, have none, so that they pass on their launcher's
+authority.
 
 `application` describes the program to people and the desktop: its launcher entries
 ([launcher.md](../apps/shell/launcher.md#application-entries)). The Loader, Device Manager
@@ -98,6 +103,7 @@ The Loader's own opens are not checked, and carry the scopes they need: its open
 | `devices` | `rescan` | `rescan` |
 | `devices` | `suspend` | `prepareToStop` and `suspend` |
 | `loader` | `end` | `Loader.endPrograms` |
+| `loader` | `delegate` | launching under its launcher's authority rather than its own; see [Bounded launches](#bounded-launches) |
 
 The device scopes are enforced by the Device Manager, which holds each caller's
 scopes beside its connection; see
@@ -105,6 +111,38 @@ scopes beside its connection; see
 several classes has a name in each, and opening one needs that name's class, not
 the driver's. A driver may not declare or present a class named `rescan` or
 `suspend`.
+
+### Bounded launches
+
+Every launch, through `Loader.launch`, `base::spawn` or `posix_spawn`, is bounded: the
+program has what its declaration and its launcher's **authority** both allow, as
+`narrow` and `intersect` in [manifest.h](../services/loader/manifest.h) compute it.
+
+- **Authority** is what a program may open and whether it may make executable memory,
+  and so what bounds what it launches in turn. A program's authority is its own
+  permissions, so a program without `network` cannot start `curl` with it.
+- **Full access** is the authority of the Loader's own starts: the initial program,
+  and services, drivers included, started on demand or at boot.
+  It covers every declaration, so each of them has its whole declaration. A program with
+  full access may open every service and make executable memory, but its opens carry no
+  scope, since a scope is a privilege a provider gives only where a manifest names it.
+- **A program without a declaration** has its launcher's authority, as a program with
+  one bounded only by it would: zsh started from a terminal with full access has full
+  access, and a program built under `~/bin` can open a socket when its launcher could.
+- **`loader:delegate`** has a program pass on its launcher's authority rather than its
+  own, for the desktop's launcher and a terminal, whose programs should not be limited to
+  what the Shell or Terminal use themselves. The Shell, started by the Loader, passes on
+  full access, and so does a Terminal it starts. The scope is a system grant, so a bundle
+  cannot declare it, and a launcher without it narrows it away, with the delegation, from
+  what it starts. Interpreters and debuggers that need a manifest of their own, `python`
+  and `lldb-server`, declare it too, so the programs they start are not limited to their
+  `network`.
+
+A use a program's declaration names but its launcher's authority left out is refused and
+logged like an undeclared one, naming the launcher. `useDeclaredUse` in
+[declared.cpp](../apps/testsuite/declared.cpp) starts AccessProbe's copies from the suite
+and from AccessProbe to check these rules; the host test
+([manifest_test.cpp](../services/loader/manifest_test.cpp)) checks the computation.
 
 ### Restricted launch
 
@@ -124,9 +162,8 @@ logging which entry, rather than running the program with something else. One th
 is malformed (an empty name or scope, a misplaced `*`, a repeated entry) fails with
 `kInvalid`.
 
-A restricted program bounds whatever it launches in turn, transitively. A launch
-from it without a restriction gets what both the launched program's declaration and
-the launcher's permissions allow, and one with a restriction must stay within both.
+Since every launch is bounded, a restriction must also stay within the launcher's
+authority, and a restricted program bounds whatever it launches in turn, transitively.
 So a restricted renderer that keeps `loader` cannot start a copy of itself, or of
 anything else, with more than it has. A restricted launch, or any launch from a
 restricted program, cannot ask for a Terminal (`kInvalid`), since the Terminal would
@@ -141,11 +178,9 @@ AccessProbe at run time. `base::spawn` takes a `SpawnRestriction`
 
 ### Limitations
 
-- **Starting a program is not a grant, unless the starter is restricted.** `loader`
-  is in the baseline, and a program started through `Loader.launch` by an
-  unrestricted program runs with its own declaration, so a program without
-  `network` can start `curl`. Only a [restricted](#restricted-launch) launcher's
-  permissions bound what it starts.
+- **Full access passes through the Shell and Terminal.** Whatever can drive either
+  starts programs with full access. A broker that opens programs as themselves, and
+  terminal profiles, are proposed in [security.md](../security.md).
 - **Files are not covered.** `vfs` is in the baseline and the namespace serves
   every path to every program.
 - **Services are trusted with what they open.** A service can pass on a channel it
@@ -171,10 +206,12 @@ A program that compiles code, such as the Quake 3 port's bytecode compiler, decl
 `"jit": true` in its manifest, the system's or a bundle's. The Loader grants its process
 every address-space right with `processSetAddressSpaceRights` before its first thread
 starts, and from then on it makes executable memory as it would on Linux, writable and
-executable at once or written and then protected. TestSuite declares it as well, since
+executable at once or written and then protected. Like any use, `jit` is bounded by the
+launcher's authority, and a program without a manifest has it when its launcher does. TestSuite declares it as well, since
 some of its tests run code they wrote. A right is only ever passed on by a process that
 holds it, so a program with `jit` can give it to processes it builds itself; a program it
-starts through the Loader runs under its own declaration, or a
+starts through the Loader runs under its own declaration bounded by its launcher's
+authority (see [Bounded launches](#bounded-launches)), or a
 [restriction](#restricted-launch)'s.
 
 The declared-use test checks every route from AccessProbe, which has no `jit`, and from a
@@ -254,7 +291,7 @@ relocatable, so the same directory runs as `/User/Apps/Doom/Doom` or
   subdirectory, belongs to the nearest directory at most four levels above it that
   holds a program named after itself, and has that bundle's manifest and
   `Libraries`, as Git's helpers in `libexec/git-core` do. A program in no bundle uses
-  a `Libraries` directory beside itself and only the baseline.
+  a `Libraries` directory beside itself and has no declaration.
 - **Library scope.** A bundle's program resolves each `DT_NEEDED`, and each later
   `dlopen` by soname, in the bundle's `Libraries` first and then `/Desktop/Libraries`.
   A soname in both binds to the bundle's copy for every object in the process,
@@ -273,7 +310,8 @@ relocatable, so the same directory runs as `/User/Apps/Doom/Doom` or
   than confining hostile ones; what makes it a boundary is that the system-only
   services stay out of reach. A manifest that does not parse or breaks these rules
   fails the launch, with the reason in the log, rather than running the program with
-  grants it did not expect. Without a manifest the program has only the baseline.
+  grants it did not expect. Without a manifest the program has its launcher's
+  authority.
 - **Identity.** A program launched from outside `/Desktop/Apps` and
   `/Desktop/Services` is identified by its full path (see
   [where windows go back to](../services/windows.md#where-windows-go-back-to)). `/User/Apps/Doom/Doom` is stable, but a

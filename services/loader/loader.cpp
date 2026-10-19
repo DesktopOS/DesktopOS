@@ -562,11 +562,23 @@ struct Session {
   // for any other, so a program elsewhere cannot pass for an installed one. See Provider.connect.
   std::string application;
 
+  // What the program declares: its catalog declaration's for a program installed in the system's
+  // Apps or Services directory, its Manifest.json's for a bundle, and full access for a program
+  // without either. Kept to say why an open was refused.
+  loader::Permissions declared;
+
   // What the program may open and whether it may make executable memory, fixed when it starts: its
-  // catalog declaration's for a program installed in the system's Apps or Services directory, its
-  // Manifest.json's for a bundle, and only the baseline for any other path; or less, for a
-  // restricted launch or one by a restricted program. See library/loader.md#declared-use.
+  // declaration bounded by its launcher's authority, or less for a restricted launch. See
+  // library/loader.md#declared-use.
   loader::Permissions permissions;
+
+  // What bounds the programs it launches: its permissions, or its launcher's authority for a
+  // program given `loader:delegate`. See library/loader.md#bounded-launches.
+  loader::Permissions authority;
+
+  // The application that launched it, named when an open is refused; empty for the Loader's own
+  // starts.
+  std::string launcher;
 
   Launched launched;
 
@@ -615,6 +627,14 @@ struct StartupHandle {
   desktop::base::OwnedHandle handle;
 };
 
+// What a program starts with: what it declares, what it may open, and what bounds the programs it
+// launches. See Session.
+struct Bounds {
+  loader::Permissions declared;
+  loader::Permissions permissions;
+  loader::Permissions authority;
+};
+
 // How a launch asks for a program to start, beyond its name and arguments: its initial streams,
 // each a channel or a pipe end (a process given none has no terminal; see services/output.md), the
 // other handles it is given, whether it runs in a Terminal of its own, and whether it starts
@@ -629,10 +649,14 @@ struct StartOptions {
 
   std::vector<StartupHandle> handles;
 
-  // What a restricted launch asked the program be limited to, and the permissions of a restricted
-  // launcher, which bound it either way. See library/loader.md#restricted-launch.
+  // What a restricted launch asked the program be limited to, and the authority of the program that
+  // asked for the launch, which bounds it either way. No ceiling is full access, as the Loader's
+  // own starts have. See library/loader.md#bounded-launches.
   std::optional<loader::Permissions> restriction;
   std::optional<loader::Permissions> ceiling;
+
+  // The application that asked for the launch, for the log; empty for the Loader's own starts.
+  std::string launcher;
 
   // Set to kAccessDenied when the start fails because the restriction asked for more than the
   // program may have, for a launch to report. Null when nobody asks.
@@ -651,20 +675,35 @@ struct StartOptions {
            pipes[1].valid() || pipes[2].valid();
   }
 
-  // Whether a program with `permissions` starts in a Terminal of its own rather than by itself. Not
-  // one given handles, which its launcher means to go on using with it.
-  bool needTerminal(const loader::Permissions &permissions) const {
+  // Whether a program `declared` as it is starts in a Terminal of its own rather than by itself:
+  // one that does not declare `windows`, which one without a manifest does not. Not one given
+  // handles, which its launcher means to go on using with it.
+  bool needTerminal(const loader::Permissions &declared) const {
     std::vector<std::string> scopes;
-    return terminal && !any() && handles.empty() && !loader::allows(permissions, "windows", scopes);
+    return terminal && !any() && handles.empty() &&
+           (declared.full || !loader::allows(declared, "windows", scopes));
   }
 
-  // The permissions a program `declared` as `name` starts with, given this launch's restriction and
-  // ceiling. False, with `refusal` set and the reason logged, when the restriction asks for more.
+  // How the Terminal that a program needing one runs in is started: under the same launcher.
+  StartOptions forTerminal() const {
+    StartOptions wrapper;
+    wrapper.ceiling = ceiling;
+    wrapper.launcher = launcher;
+    wrapper.refusal = refusal;
+    return wrapper;
+  }
+
+  // The permissions and authority a program `declared` as `name` starts with, given this launch's
+  // restriction and ceiling. False, with `refusal` set and the reason logged, when the restriction
+  // asks for more.
   bool permissionsFor(const std::string &name, const loader::Permissions &declared,
-                      loader::Permissions &result) const {
+                      Bounds &result) const {
     std::string error;
-    if (loader::narrow(declared, restriction ? &*restriction : nullptr,
-                       ceiling ? &*ceiling : nullptr, result, error)) {
+    const auto *bound = ceiling ? &*ceiling : nullptr;
+    result.declared = declared;
+    if (loader::narrow(declared, restriction ? &*restriction : nullptr, bound, result.permissions,
+                       error)) {
+      result.authority = loader::authorityOf(result.permissions, bound);
       return true;
     }
 
@@ -1178,36 +1217,36 @@ public:
       return nullptr;
     }
 
-    // The declared spelling, whichever one the caller used.
+    // The declared spelling, whichever one the caller used. A program without a declaration has
+    // its launcher's authority.
     const auto *declaration = catalogDeclaration(name);
-    loader::Permissions declared;
+    auto declared = loader::fullAccess();
     if (declaration) {
       name = declaration->program.c_str();
       declared = loader::permissionsOf(*declaration);
     }
 
-    loader::Permissions permissions;
-    if (!options.permissionsFor(name, declared, permissions)) {
+    Bounds bounds;
+    if (!options.permissionsFor(name, declared, bounds)) {
       return nullptr;
     }
-    grants.jit = permissions.jit;
+    grants.jit = bounds.permissions.jit;
 
-    if (!service && options.needTerminal(permissions)) {
-      return startBoot(kTerminalProgram.data(), false, {}, {}, terminalArguments(name, arguments),
-                       std::move(environment));
+    if (!service && options.needTerminal(declared)) {
+      return startBoot(kTerminalProgram.data(), false, {}, options.forTerminal(),
+                       terminalArguments(name, arguments), std::move(environment));
     }
 
     auto path = std::string(service ? kServicesDirectory : kAppsDirectory) + '/' + name;
-    return startWith(name, std::move(path), service, grants, std::move(permissions), image,
+    return startWith(name, std::move(path), service, grants, std::move(bounds), image,
                      std::move(libraries), nullptr, std::move(options), std::move(arguments),
                      std::move(environment));
   }
 
   // The rest of starting a program, once its image and library source are known. Everything from
   // here is the same for archive and volume programs.
-  Session *startWith(const char *name, std::string path, bool service, Grants grants,
-                     loader::Permissions permissions, const loader::Located &image,
-                     std::shared_ptr<const loader::Source> libraries,
+  Session *startWith(const char *name, std::string path, bool service, Grants grants, Bounds bounds,
+                     const loader::Located &image, std::shared_ptr<const loader::Source> libraries,
                      std::unique_ptr<MappedImage> program, StartOptions options = {},
                      std::vector<std::string> arguments = {},
                      std::vector<std::string> environment = {}) {
@@ -1249,7 +1288,10 @@ public:
       session->id = ++lastSessionId_;
       session->name = name;
       session->application = name;
-      session->permissions = std::move(permissions);
+      session->declared = std::move(bounds.declared);
+      session->permissions = std::move(bounds.permissions);
+      session->authority = std::move(bounds.authority);
+      session->launcher = options.launcher;
 
       // Before the graph is resolved, since the graph points into these mappings: the program's own
       // for the executable, and the source's for each library.
@@ -1380,10 +1422,15 @@ public:
       }
 
       if (!loader::allows(asking->permissions, name, scopes)) {
-        desktop::base::logWarning(
-            "%s asked for %s, which %s.", asking->application.c_str(), name.c_str(),
-            asking->permissions.restricted ? "its restricted launch did not grant"
-                                           : "its manifest does not declare");
+        // Naming the gap: the manifest, or the launch, which bounded the declaration.
+        if (!loader::allows(asking->declared, name, scopes)) {
+          desktop::base::logWarning("%s asked for %s, which its manifest does not declare.",
+                                    asking->application.c_str(), name.c_str());
+        } else {
+          desktop::base::logWarning("%s asked for %s, which its launch by %s did not grant.",
+                                    asking->application.c_str(), name.c_str(),
+                                    asking->launcher.c_str());
+        }
         status = SystemCallError::kAccessDenied;
         co_return desktop::base::Channel();
       }
@@ -1581,42 +1628,44 @@ public:
                                          where + " and " + std::string(kLibrariesDirectory));
     }
 
-    // What it may open. A program installed in the system's Apps or Services directory has its
+    // What it declares. A program installed in the system's Apps or Services directory has its
     // catalog declaration. A bundle, a directory named after its program, may carry its own
-    // manifest, which every program in the bundle uses. Anything else has the baseline, so a
-    // program elsewhere cannot borrow an installed one's declaration by taking its name.
-    // Names are matched ignoring case, as the file system matched them to reach the program, and an
-    // installed program takes its declared spelling.
-    loader::Permissions declared;
+    // manifest, which every program in the bundle uses. Anything else has no ceiling of its own and
+    // runs with its launcher's authority, so a program elsewhere cannot borrow an installed one's
+    // declaration by taking its name. Names are matched ignoring case, as the file system matched
+    // them to reach the program, and an installed program takes its declared spelling.
+    auto declared = loader::fullAccess();
     if (installed) {
       if (const auto *declaration = catalogDeclaration(name)) {
         name = declaration->program;
         declared = loader::permissionsOf(*declaration);
       }
     } else if (bundled) {
-      loader::Declaration declaration;
+      std::optional<loader::Declaration> declaration;
       if (!co_await bundleDeclarationAt(root, bundle, bundle.substr(bundle.rfind('/') + 1),
                                         declaration)) {
         co_return nullptr;
       }
-      declared = loader::permissionsOf(declaration);
+      if (declaration) {
+        declared = loader::permissionsOf(*declaration);
+      }
     }
 
-    loader::Permissions permissions;
-    if (!options.permissionsFor(path, declared, permissions)) {
+    Bounds bounds;
+    if (!options.permissionsFor(path, declared, bounds)) {
       co_return nullptr;
     }
-    grants.jit = permissions.jit;
+    grants.jit = bounds.permissions.jit;
 
     // Started again inside a Terminal, which launches it by the path just found.
-    if (!asService && options.needTerminal(permissions)) {
-      co_return co_await startNamed(std::string(kTerminalProgram), false, {}, {},
+    if (!asService && options.needTerminal(declared)) {
+      co_return co_await startNamed(std::string(kTerminalProgram), false, {}, options.forTerminal(),
                                     terminalArguments(path, arguments), std::move(environment));
     }
 
     loader::Located image{program->payload, program->pages};
     desktop::base::traceBegin(kTrace, "startWith");
-    auto *session = startWith(name.c_str(), path, asService, grants, std::move(permissions), image,
+    auto *session = startWith(name.c_str(), path, asService, grants, std::move(bounds), image,
                               std::move(libraries), std::move(program), std::move(options),
                               std::move(arguments), std::move(environment));
     desktop::base::traceEnd(kTrace, "startWith");
@@ -1683,8 +1732,8 @@ public:
       options.handles.push_back({ids[index], given[index].take()});
     }
 
-    // A restricted launch is exactly what it asks for, and a restricted launcher passes its own
-    // bounds on whether it asks or not. See library/loader.md#restricted-launch.
+    // A restricted launch is exactly what it asks for, and the launcher's authority bounds it
+    // whether it asks or not. See library/loader.md#bounded-launches.
     if (context.params().hasRestriction()) {
       auto restriction = context.params().getRestriction();
       loader::Permissions asked;
@@ -1709,13 +1758,15 @@ public:
       context.fail(desktop::SystemCallError::kAccessDenied);
       co_return;
     }
-    if (starter->permissions.restricted) {
-      options.ceiling = starter->permissions;
+    if (!starter->authority.full) {
+      options.ceiling = starter->authority;
     }
+    options.launcher = starter->application;
 
     // A Terminal would run under the same bounds as the program in it, which a Terminal needing
-    // windows could rarely start under, so a restricted launch cannot ask for one.
-    if (options.terminal && (options.restriction || options.ceiling)) {
+    // windows could rarely start under, so a restricted launch, or one by a restricted program,
+    // cannot ask for one.
+    if (options.terminal && (options.restriction || starter->authority.restricted)) {
       context.fail(desktop::SystemCallError::kInvalid);
       co_return;
     }
@@ -2217,14 +2268,14 @@ private:
   }
 
   // Reads the Manifest.json of the bundle at `directory`, whose program is `name`, into
-  // `declaration`. A bundle without one leaves it empty, so it uses only the baseline and makes no
-  // executable memory. False if the manifest is there but cannot be read, does not parse or asks
-  // for more than a bundle may, which fails the launch: running with silently dropped grants would
-  // fail later, further from the cause.
+  // `declaration`. A bundle without one leaves it empty, and runs with its launcher's authority.
+  // False if the manifest is there but cannot be read, does not parse or asks for more than a
+  // bundle may, which fails the launch: running with silently dropped grants would fail later,
+  // further from the cause.
   desktop::base::Async<bool> bundleDeclarationAt(desktop::rpc::Directory::Client &root,
                                                  const std::string &directory,
                                                  const std::string &name,
-                                                 loader::Declaration &declaration) {
+                                                 std::optional<loader::Declaration> &declaration) {
     auto path = directory + '/' + std::string(kBundleManifestName);
     auto opened = co_await desktop::vfs::openPath(executor_, root, path);
     if (opened.status == SystemCallError::kNotFound) {
@@ -2245,11 +2296,14 @@ private:
     std::string error;
     auto text =
         std::string_view(static_cast<const char *>(manifest.payload.data), manifest.payload.size);
-    if (!loader::parseManifest(text, declaration, error) ||
-        !loader::checkBundleDeclaration(declaration, name, error)) {
+    loader::Declaration parsed;
+    if (!loader::parseManifest(text, parsed, error) ||
+        !loader::checkBundleDeclaration(parsed, name, error)) {
       desktop::base::logError("%s is not a bundle manifest: %s.", path.c_str(), error.c_str());
       co_return false;
     }
+
+    declaration = std::move(parsed);
 
     co_return true;
   }

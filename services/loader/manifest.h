@@ -163,27 +163,42 @@ bool addDeclaration(Declaration declaration, std::vector<Declaration> &declarati
 bool grants(const std::vector<std::string> &uses, std::string_view service,
             std::vector<std::string> &scopes);
 
-// What a running program may open and do, fixed when it starts: its declaration's, or less for a
-// restricted launch. See library/loader.md#restricted-launch.
+// The scope of `loader` that has a program pass on its launcher's authority rather than its own:
+// see authorityOf.
+inline constexpr std::string_view kDelegateScope = "delegate";
+
+// What a running program may open and do, fixed when it starts: its declaration's bounded by its
+// launcher's authority, or less for a restricted launch. Also what bounds the programs it launches
+// in turn. See library/loader.md#declared-use and #bounded-launches.
 struct Permissions {
   // Entries as a manifest's `uses` writes them.
   std::vector<std::string> uses;
 
-  // Whether `uses` is all there is, so that a baseline service is granted only where it is named,
-  // and whether this also bounds whatever the program launches. Set by a restricted launch and for
-  // everything started under one.
+  // Whether `uses` is all there is, so that a baseline service is granted only where it is named.
+  // Set by a restricted launch and for everything started under one.
   bool restricted = false;
 
   // Whether it may make executable memory. See library/loader.md#executable-memory.
   bool jit = false;
 
+  // Full access: every service and executable memory, which `uses` and `restricted` then do not
+  // narrow. It covers every entry, so a program with a manifest started under it has its whole
+  // declaration. Its own opens carry no scope, since a scope is a privilege a provider gives only
+  // where a manifest names it. See fullAccess.
+  bool full = false;
+
   bool operator==(const Permissions &) const = default;
 };
 
-// The permissions a declaration gives a program started without restriction.
+// The authority of the Loader's own starts, and so of a program without a manifest started from
+// one: see library/loader.md#bounded-launches.
+Permissions fullAccess();
+
+// The permissions a declaration gives a program started with full access.
 Permissions permissionsOf(const Declaration &declaration);
 
-// grants() for permissions: as above, except that a restricted set has no implicit baseline.
+// grants() for permissions: as above, except that a restricted set has no implicit baseline and
+// full access grants every service, with no scopes.
 bool allows(const Permissions &permissions, std::string_view service,
             std::vector<std::string> &scopes);
 
@@ -199,8 +214,8 @@ Permissions intersect(const Permissions &first, const Permissions &second);
 bool checkRestriction(const std::vector<std::string> &uses, std::string &error);
 
 // The permissions a program starts with, given those it is `declared` (permissionsOf its
-// declaration), the `requested` restriction its launch carried, if any, and the `ceiling` of a
-// restricted launcher, if it has one.
+// declaration, or fullAccess for a program without one), the `requested` restriction its launch
+// carried, if any, and its launcher's authority `ceiling`, null for full access.
 //
 // Without a request, the declaration bounded by the ceiling. With one, exactly what it asks for,
 // which must pass checkRestriction and be within both the declaration and the ceiling. False, with
@@ -208,6 +223,12 @@ bool checkRestriction(const std::vector<std::string> &uses, std::string &error);
 // for fails rather than running with something else.
 bool narrow(const Permissions &declared, const Permissions *requested, const Permissions *ceiling,
             Permissions &result, std::string &error);
+
+// What bounds the programs launched by a program started with `permissions` under `ceiling`, null
+// for full access. Its permissions, unless they give it `loader:delegate`: then the ceiling, so
+// that a launcher the desktop or a terminal starts programs through passes on the authority it was
+// started with rather than what it uses itself. See library/loader.md#bounded-launches.
+Permissions authorityOf(const Permissions &permissions, const Permissions *ceiling);
 
 // Checks a declaration read from a bundle's Manifest.json rather than the system's catalog, for the
 // bundle directory named `bundle`. A bundle declares what it uses and whether it compiles code

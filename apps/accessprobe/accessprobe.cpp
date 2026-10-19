@@ -47,6 +47,8 @@
 //   AccessProbe launch [--uses <a,b,...>] <arguments>
 //                                starts itself with <arguments>, restricted to the comma-separated
 //                                uses if given, and exits with its code
+//   AccessProbe run <program> <arguments>
+//                                starts <program> with <arguments> and exits with its code
 //
 // The exit code is kAllowed, kRefused for kAccessDenied, or kFailed for anything else, so the suite
 // can tell a refusal from a failure. `execute` is kAllowed only if every way worked and kRefused
@@ -209,9 +211,10 @@ int probeDescriptor(int descriptor, int absent) {
   return (wrote == static_cast<ssize_t>(sizeof(kDescriptorMessage))) ? kAllowed : kFailed;
 }
 
-// Starts this program again with `arguments`, restricted to `uses` if `restricted`. Its exit code,
-// kRefused if the Loader refused the launch, or kFailed.
-int probeLaunch(bool restricted, const std::string &uses, std::vector<const char *> arguments) {
+// Starts `program` with `arguments`, restricted to `uses` if `restricted`. Its exit code, kRefused
+// if the Loader refused the launch, or kFailed.
+int probeLaunch(const char *program, bool restricted, const std::string &uses,
+                std::vector<const char *> arguments) {
   std::vector<std::string> entries;
   for (size_t start = 0; restricted && (start < uses.size());) {
     auto end = std::min(uses.find(',', start), uses.size());
@@ -227,11 +230,10 @@ int probeLaunch(bool restricted, const std::string &uses, std::vector<const char
   restriction.uses = pointers.data();
   restriction.useCount = pointers.size();
 
-  const char *self = desktop::base::programPath();
-  arguments.insert(arguments.begin(), self);
+  arguments.insert(arguments.begin(), program);
   const char *environment[] = {nullptr};
   desktop::base::SpawnRequest request;
-  request.name = self;
+  request.name = program;
   request.arguments = arguments.data();
   request.argumentCount = arguments.size();
   request.environment = environment;
@@ -298,15 +300,19 @@ int main(int argc, char *argv[], char *[]) {
   }
   if ((argc >= 3) && !strcmp(argv[1], "launch")) {
     const bool restricted = (argc >= 5) && !strcmp(argv[2], "--uses");
-    return probeLaunch(restricted, restricted ? argv[3] : "",
+    return probeLaunch(desktop::base::programPath(), restricted, restricted ? argv[3] : "",
                        std::vector<const char *>(argv + (restricted ? 4 : 2), argv + argc));
+  }
+  if ((argc >= 3) && !strcmp(argv[1], "run")) {
+    return probeLaunch(argv[2], false, "", std::vector<const char *>(argv + 3, argv + argc));
   }
 
   const bool bare = (argc == 2) && (!strcmp(argv[1], "list") || !strcmp(argv[1], "rescan"));
   if (!named && !bare) {
     fprintf(stderr,
             "usage: AccessProbe service|device <name> | list | rescan | execute | handles | "
-            "descriptor <n> <absent> | launch [--uses <a,b,...>] <arguments>\n");
+            "descriptor <n> <absent> | launch [--uses <a,b,...>] <arguments> | "
+            "run <program> <arguments>\n");
     return kFailed;
   }
 

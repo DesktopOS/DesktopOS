@@ -44,9 +44,10 @@ Loader startup handles or manifest rights.
 [AccessProbe](../accessprobe/accessprobe.cpp), since the suite's own manifest grants
 it nearly everything. The probe's system manifest declares `stats` and `devices`; the
 test checks that it can open those and the baseline but not another service, a device
-class or `rescan`, that a copy at a plain path gets only the baseline, and that a copy
-as a bundle on the data volume gets what its `Manifest.json` declares and fails to
-start when that asks for what only the system grants. `AccessProbe execute` tries every
+class or `rescan`, that a copy at a plain path has its launcher's authority, and that a
+copy as a bundle on the data volume gets what its `Manifest.json` declares and fails to
+start when that asks for what only the system grants. Each copy is started from the
+suite and from AccessProbe (`AccessProbe run`), whose declaration bounds what it starts. `AccessProbe execute` tries every
 way to make or write executable memory, all refused without `jit` and all allowed in a
 bundle that declares it. See [loader.md](../../library/loader.md#declared-use) and
 [executable memory](../../library/loader.md#executable-memory).

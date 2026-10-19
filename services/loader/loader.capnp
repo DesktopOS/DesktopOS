@@ -38,11 +38,11 @@ interface Loader {
   # kMaxStartupHandles, every one present, and each identifier once; kInvalid otherwise. A program
   # given handles is never started in a Terminal. See library/loader.md#handles-at-launch.
   #
-  # `restriction`, when set, is what the program may do instead of what its manifest declares, and
-  # must ask for nothing that declares not, or the launch fails with kAccessDenied. A restricted
-  # program also bounds everything it launches in turn, so it cannot start a copy of itself with
-  # more. kInvalid for `terminal` with a restriction, or from a restricted program. See
-  # library/loader.md#restricted-launch.
+  # Every launch is bounded by the caller's authority: the program has what both its manifest and
+  # the caller allow, and one without a manifest has the caller's. `restriction`, when set, is what
+  # the program may do instead, and must ask for nothing beyond both, or the launch fails with
+  # kAccessDenied. kInvalid for `terminal` with a restriction, or from a restricted program. See
+  # library/loader.md#bounded-launches and #restricted-launch.
   launch @0 (name          :Text,
              standardOut   :UInt32 $Rpc.handle(channel),
              standardError :UInt32 $Rpc.handle(channel),
@@ -122,8 +122,8 @@ interface Loader {
   closeObject @2 (base :UInt64) -> ();
 }
 
-# What a restricted launch lets a program do, which is never more than its manifest declares. See
-# library/loader.md#restricted-launch.
+# What a restricted launch lets a program do, which is never more than its manifest declares or its
+# launcher has. See library/loader.md#restricted-launch.
 struct Restriction {
   # Entries as a manifest's `uses` writes them, with the baseline services it keeps named: a
   # restricted program opens no service it is not given here.
@@ -136,9 +136,7 @@ struct Restriction {
 # Which programs a stop applies to.
 #
 # A session that provides a service is a service; everything else is an app, the same distinction
-# the Loader uses to decide what can be opened by name. `Terminal` is both a declared service and an
-# application: a user-launched instance provides nothing and counts as an app, while the declared
-# one is a service.
+# the Loader uses to decide what can be opened by name.
 enum ProgramScope {
   apps @0;
   services @1;
