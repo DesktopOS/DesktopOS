@@ -36,10 +36,14 @@ struct Object {
   Payload payload;
   desktop::base::PagesetRef pages;
 
-  // The load address and address span. An executable loads at its link address with a bias of zero;
-  // a shared object is placed and its bias is wherever that was.
+  // The load address and address span. A fixed object (ET_EXEC) loads at its link address with a
+  // bias of zero; anything else (ET_DYN) is placed and its bias is wherever that was.
   uintptr_t base = 0;
   uintptr_t span = 0;
+  bool fixed = false;
+
+  // Whether it is a program rather than a library: ET_EXEC, or ET_DYN marked DF_1_PIE. A program
+  // can only be a graph's root, never needed or opened, and its thread-local block comes first.
   bool executable = false;
 
   // The program headers, in the file image.

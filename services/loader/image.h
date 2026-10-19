@@ -22,8 +22,8 @@
 namespace desktop::loader {
 
 // The page size everything here is aligned to. Not queried from the system, since it is also the
-// maximum page size the images were linked with (see program_load_address in the top-level
-// meson.build); a loader using a larger one would map two segments onto one page.
+// maximum page size the images were linked with (`-z max-page-size` in the top-level meson.build);
+// a loader using a larger one would map two segments onto one page.
 inline constexpr size_t kPageSize = 0x1000;
 
 // The minimum initial stack size. Executables can request more with PT_GNU_STACK;

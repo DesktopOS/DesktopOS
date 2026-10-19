@@ -261,6 +261,11 @@ bool readDynamic(Object &object, const Elf64_Phdr *dynamic) {
       object.needed.emplace_back(strings + entry->d_un.d_val);
       break;
 
+    // A position-independent executable is ET_DYN like a library; only this flag tells them apart.
+    case DT_FLAGS_1:
+      object.executable = object.executable || (entry->d_un.d_val & DF_1_PIE);
+      break;
+
     default:
       break;
     }
@@ -301,7 +306,8 @@ bool readObject(const Located &image, const char *name, Object &object) {
     return false;
   }
 
-  object.executable = header->e_type == ET_EXEC;
+  object.fixed = header->e_type == ET_EXEC;
+  object.executable = object.fixed;
 
   if (header->e_phentsize != sizeof(Elf64_Phdr)) {
     desktop::base::logError("%s has program headers of the wrong size.", name);
@@ -319,8 +325,8 @@ bool readObject(const Located &image, const char *name, Object &object) {
   object.phdrCount = header->e_phnum;
 
   // The object's address span, which must be reserved before placing it. Measured from zero rather
-  // than the lowest segment, so an executable's bias stays zero and a shared object's span includes
-  // any gap before its first segment.
+  // than the lowest segment, so a fixed object's bias stays zero and a placed object's span
+  // includes any gap before its first segment.
   const Elf64_Phdr *dynamic = nullptr;
   for (size_t i = 0; i < object.phdrCount; ++i) {
     const auto &phdr = object.phdrs[i];
@@ -989,10 +995,10 @@ void loadGraph(desktop::base::AddressSpaceRef space, desktop::ProcessHandle paye
   auto reserve = [&](size_t index) {
     auto &object = objects[index];
 
-    // An executable goes at its link address; a shared object wherever there is room, which a zero
-    // start requests from vmarReserve.
+    // A fixed executable goes at its link address; anything else wherever there is room, which a
+    // zero start requests from vmarReserve.
     uintptr_t start = 0;
-    if (object.executable) {
+    if (object.fixed) {
       for (size_t i = 0; i < object.phdrCount; ++i) {
         if (object.phdrs[i].p_type == PT_LOAD) {
           start = alignDown(object.phdrs[i].p_vaddr);
@@ -1006,7 +1012,7 @@ void loadGraph(desktop::base::AddressSpaceRef space, desktop::ProcessHandle paye
         desktop::base::Vmar::reserve(space, alignUp(object.span) - alignDown(start), start);
 
     start = reservation.start();
-    object.base = object.executable ? 0 : start;
+    object.base = object.fixed ? 0 : start;
     label(reservation, object);
     reservations[index] = std::move(reservation);
 
@@ -1016,8 +1022,8 @@ void loadGraph(desktop::base::AddressSpaceRef space, desktop::ProcessHandle paye
     }
   };
 
-  // Reserve the executable's fixed address before placing movable libraries so library allocation
-  // cannot occupy its range.
+  // Reserve the executable first, so a fixed one's address is free when it is claimed, and a placed
+  // one is lowest in the arena.
   for (size_t i = 0; i < objects.size(); ++i) {
     if (objects[i].executable) {
       reserve(i);

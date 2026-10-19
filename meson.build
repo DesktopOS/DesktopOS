@@ -355,9 +355,10 @@ user_flags = standard_flags + user_target_flags + [
   '-D_LIBUNWIND_IS_NATIVE_ONLY',
 ]
 
-# Libraries use PIC and share those objects with static archives. Program images
-# are linked at fixed addresses, so explicitly disable compiler-default PIC here.
-user_program_flags = user_flags + ['-fno-pic']
+# Libraries use PIC and share those objects with static archives. Programs are position-independent
+# executables, placed wherever the Loader finds room, which is never in the low 4 GB
+# (kernel/memory/large-reservations-proposal.md#9-the-low-4-gb-is-unmappable).
+user_program_flags = user_flags + ['-fPIE']
 
 # Hide first-party symbols unless marked Export. Inline definitions are hidden
 # as well. mlibc's public/internal distinction is handled by the link version
@@ -947,13 +948,15 @@ test_tls_rejected_library = custom_target(
   ],
 )
 
-# The link address: page-aligned, well above zero so null dereferences fault, and in the lower half.
+# The Loader's link address. Every other program is a PIE, but the Loader is a static image the
+# kernel places at its link address, and the C library's static startup takes its load bias to be
+# zero. Page-aligned and above the low 4 GB and 64 KB the kernel keeps unmapped (kUserArenaStart in
+# kernel/include/kernel/memory.h).
 #
 # Given as the image base rather than .text's address, so it describes the whole image. Specifying
 # .text alone would leave the ELF headers and read-only segment before it at the linker's default
-# base, a lower address nothing here chose. Clang's DesktopOS driver places programs it links at the
-# same address (toolchain/patches), so the SDK's programs and the tree's agree.
-program_load_address = '0x400000'
+# base, a lower address nothing here chose.
+loader_load_address = '0x100010000'
 
 #############################################################
 # The SDK
@@ -1436,9 +1439,26 @@ foreach name, sources : program_sources
   # A static program is one image whose class hierarchy ends at this link, so the optimizer may
   # devirtualize across all of it. A dynamic program shares classes with the objects it links
   # against, so that is not true. The Loader is the only static program.
+  #
+  # It is also the only one linked at a fixed address. Its code is generated position-independent
+  # anyway, since lld otherwise generates ThinLTO code for a fixed address with 32-bit absolute
+  # references, which x86-64 cannot link above 4 GB.
   visibility_arguments = []
+  #
+  # frigg declares frg_panic weak and calls it only if it is defined, and an archive member is not
+  # extracted for a weak reference, so a static link leaves it at zero, which x86-64 code above 4 GB
+  # cannot reach with a 32-bit call. Pulling in mlibc's definition reports frigg's assertions too.
   if static_programs.contains(name)
+    placement_arguments = [
+      '--image-base=' + loader_load_address,
+      '-mllvm',
+      '-relocation-model=pic',
+      '--undefined',
+      'frg_panic',
+    ]
     visibility_arguments = ['--lto-whole-program-visibility']
+  else
+    placement_arguments = ['-pie']
   endif
 
   # The symbols kept and exported for objects opened later. --gc-sections would otherwise drop most
@@ -1467,7 +1487,7 @@ foreach name, sources : program_sources
       '--',
       '-z',
       'max-page-size=0x1000',
-      '--image-base=' + program_load_address,
+    ] + placement_arguments + [
       '--gc-sections',
       # PT_GNU_EH_FRAME, which an unwinder uses to find frame descriptions at run time: the tables
       # are in .eh_frame, but looking anything up in them needs the index this builds.

@@ -365,7 +365,14 @@ reports them for the first thread. Later threads use the
 size apart.
 
 [dynamic.cpp](../services/loader/dynamic.cpp) reads `PT_DYNAMIC`, resolves the
-`DT_NEEDED` graph and applies relocations before the process starts. Relocations
+`DT_NEEDED` graph and applies relocations before the process starts.
+
+Programs are position-independent executables: `ET_DYN`, told apart from a library by
+`DF_1_PIE`. The Loader reserves the program's span before its libraries', wherever the
+arena has room, and relocates it as it does a library; nothing may need or open it. An
+`ET_EXEC` program still loads at its link address. The only one built is the Loader
+itself, which the kernel places, since the C library's static startup assumes a load
+bias of zero. Relocations
 are patched through writable staging mappings in the Loader. Binding is eager;
 there is no `PT_INTERP` interpreter in the child. `PT_GNU_RELRO` ranges are protected
 read-only after relocation and before the first thread starts.
@@ -376,9 +383,12 @@ absolute, global-data, jump-slot, copy, TLS module/offset, thread-pointer offset
 and TLS descriptor relocations. Do not infer the supported set from a particular
 binary's relocation counts.
 
-A copy relocation reserves executable storage for data defined by a library.
-References throughout the graph bind to that storage; the initializer is found
-outside the executable. This matters for shared globals, vtables and RTTI.
+A copy relocation, which an `ET_EXEC` program addressing a library's data directly
+carries, reserves executable storage for data defined by a library. References
+throughout the graph bind to that storage; the initializer is found outside the
+executable. This matters for shared globals, vtables and RTTI. A PIE reaches library
+data through its global offset table instead, so every reference binds to the
+library's own definition.
 Preserve default type visibility across objects so exception matching can use the
 same type information. See [README.md](README.md) for library visibility rules.
 
@@ -492,8 +502,7 @@ Page fault in process 30 (Compositor) at 0x11000200ff8 in thread-stacks+0x200ff8
 ```
 
 For an object, the offset is the program counter minus the load bias, so it is the
-address to read the object's debug file at, for an executable at its link address as much
-as for a library. A fault address in `stack` or `thread-stacks` that is a protection fault
+address to read the object's debug file at, for a program as much as for a library. A fault address in `stack` or `thread-stacks` that is a protection fault
 is usually a stack overflow into a guard page; a program counter in any of the three is
 executing data. A reservation nothing labeled is given as its range
 (`in reservation <start>-<limit>`), and an address in no reservation as
