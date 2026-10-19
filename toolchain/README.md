@@ -84,15 +84,27 @@ nothing about a user-space environment applies to them.
 
 ## The debugger
 
-The system's `lldb-server` is built from a second worktree, `build-toolchain/lldb-src`, with
-the compiler's patches and then [patches/lldb](patches/lldb). `tools/toolchain.py build`
+The debugger is built from a second worktree, `build-toolchain/lldb-src`, with the
+compiler's patches and then [patches/lldb](patches/lldb). `tools/toolchain.py build`
 prepares it, and `tools/toolchain.py prepare` prepares both worktrees without building
-anything. Nothing here builds lldb: the system build cross-compiles `lldb-server` from this
-worktree against its own SDK, as [ports/lldb](../ports/lldb/README.md) describes, and refuses
-to while `tools/toolchain.py check --lldb` says the worktree is stale.
+anything. Two programs are built from it:
+
+- **`lldb-server`**, for DesktopOS. The system build cross-compiles it against its own SDK, as
+  [ports/lldb](../ports/lldb/README.md) describes, and refuses to while
+  `tools/toolchain.py check --lldb` says the worktree is stale.
+- **`lldb`**, for the Mac, which [tools/lldb.py](../tools/lldb.py) runs. `tools/toolchain.py
+  lldb` builds it in `build-toolchain/lldb-host`, as a standalone build of lldb alone, linked
+  with the LLVM and clang libraries `build-toolchain/llvm` built for the compiler. It needs the
+  compiler to be current, since those libraries and the worktree must be the same revision. It
+  uses the Mac's own libedit, curses and libxml2, the last of which reads the server's library
+  list, and has no Python: commands are lldb's own. It builds only the `lldb` target, so not
+  `debugserver`, which debugging DesktopOS does not need. `build-toolchain/lldb-host/lldb.json`
+  records what it was built from, and `tools/lldb.py` says when that is behind the worktree or
+  the compiler. On 2026-10-18, on a 10-core Mac with 16 GB, its first build took about 4
+  minutes with `--jobs 8`, and it takes 182 MB.
 
 It is a worktree of its own so that the debugger's patches, which teach LLVM's support
-library and lldb about DesktopOS as the system they run on, never touch a file the compiler
+library and lldb about DesktopOS, never touch a file the compiler
 is built from. For the same reason neither they nor its sparse checkout are part of what
 `toolchain.json` records, so changing them leaves the compiler, and Rust built against it,
 current. `build-toolchain/lldb-source.json` records what the worktree was prepared from.
@@ -109,6 +121,7 @@ git -C build-toolchain/lldb-src format-patch --output-directory "$PWD/toolchain/
 |---|---|
 | [0001](patches/lldb/0001-Port-LLVM-s-support-library-to-DesktopOS.patch) | Builds LLVM's support library for DesktopOS: `_GNU_SOURCE` with mlibc as with glibc, `<endian.h>`, the program's path from `AT_EXECFN`, local file systems, and no `std::wstring` when libc++ has no wide characters. |
 | [0002](patches/lldb/0002-Port-lldb-server-to-DesktopOS.patch) | lldb's host layer for DesktopOS and a process plugin on its exception channels and suspension. See [ports/lldb](../ports/lldb/README.md). |
+| [0003](patches/lldb/0003-Teach-lldb-s-client-about-DesktopOS.patch) | lldb as a client debugging DesktopOS: a dynamic loader that loads the objects the server lists, the x86-64 System V ABI, and the generic signal numbers. See [ports/lldb](../ports/lldb/README.md#the-client). |
 
 ## Rust
 

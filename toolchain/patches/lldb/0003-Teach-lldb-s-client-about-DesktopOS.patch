@@ -1,0 +1,318 @@
+From 8816291acd49215d6c102ed50d57a69c7e4b60bb Mon Sep 17 00:00:00 2001
+From: Andrew Harper <andrew@harper.fm>
+Date: Sun, 18 Oct 2026 22:30:26 -0400
+Subject: [PATCH 3/3] Teach lldb's client about DesktopOS
+
+What lldb needs to debug a DesktopOS program through lldb-server from
+another machine:
+
+- A dynamic loader for DesktopOS. The system's Loader keeps no r_debug
+  and calls nothing a debugger could stop at when it loads an object, so
+  the plugin places the program by the entry point in its auxiliary
+  vector and loads the objects the server lists (qXfer:libraries-svr4).
+  The server says in a stop reply when the list changed, so an object
+  opened by dlopen is loaded at the next stop. Calls through the PLT are
+  stepped through as DynamicLoaderPOSIXDYLD steps them. The server
+  allocates no memory for a client, so expressions are interpreted.
+- The x86-64 System V ABI for DesktopOS, which lldb otherwise gives no
+  ABI, as it does every OS it does not list, leaving it unable to call
+  functions or return from them.
+- The generic signal set, named for DesktopOS: its server reports faults
+  as the GDB remote protocol numbers signals.
+- Thread IDs in decimal, as the system prints them.
+---
+ lldb/source/Core/FormatEntity.cpp             |   3 +-
+ .../source/Plugins/ABI/X86/ABISysV_x86_64.cpp |   1 +
+ .../Plugins/DynamicLoader/CMakeLists.txt      |   1 +
+ .../DesktopOS-DYLD/CMakeLists.txt             |  11 ++
+ .../DesktopOS-DYLD/DynamicLoaderDesktopOS.cpp | 149 ++++++++++++++++++
+ .../DesktopOS-DYLD/DynamicLoaderDesktopOS.h   |  49 ++++++
+ lldb/source/Target/UnixSignals.cpp            |   4 +
+ 7 files changed, 217 insertions(+), 1 deletion(-)
+ create mode 100644 lldb/source/Plugins/DynamicLoader/DesktopOS-DYLD/CMakeLists.txt
+ create mode 100644 lldb/source/Plugins/DynamicLoader/DesktopOS-DYLD/DynamicLoaderDesktopOS.cpp
+ create mode 100644 lldb/source/Plugins/DynamicLoader/DesktopOS-DYLD/DynamicLoaderDesktopOS.h
+
+diff --git a/lldb/source/Core/FormatEntity.cpp b/lldb/source/Core/FormatEntity.cpp
+index e7b1d9846..9f7e581cc 100644
+--- a/lldb/source/Core/FormatEntity.cpp
++++ b/lldb/source/Core/FormatEntity.cpp
+@@ -1437,7 +1437,8 @@ bool FormatEntity::Formatter::Format(const Entry &entry, Stream &s,
+             llvm::Triple::OSType ostype = arch.IsValid()
+                                               ? arch.GetTriple().getOS()
+                                               : llvm::Triple::UnknownOS;
+-            if (ostype == llvm::Triple::FreeBSD ||
++            if (ostype == llvm::Triple::DesktopOS ||
++                ostype == llvm::Triple::FreeBSD ||
+                 ostype == llvm::Triple::Linux ||
+                 ostype == llvm::Triple::NetBSD ||
+                 ostype == llvm::Triple::OpenBSD) {
+diff --git a/lldb/source/Plugins/ABI/X86/ABISysV_x86_64.cpp b/lldb/source/Plugins/ABI/X86/ABISysV_x86_64.cpp
+index c033c0eda..90c7cfb78 100644
+--- a/lldb/source/Plugins/ABI/X86/ABISysV_x86_64.cpp
++++ b/lldb/source/Plugins/ABI/X86/ABISysV_x86_64.cpp
+@@ -92,6 +92,7 @@ ABISysV_x86_64::CreateInstance(lldb::ProcessSP process_sp, const ArchSpec &arch)
+         return ABISP();
+       }
+     case llvm::Triple::OSType::Darwin:
++    case llvm::Triple::OSType::DesktopOS:
+     case llvm::Triple::OSType::FreeBSD:
+     case llvm::Triple::OSType::Linux:
+     case llvm::Triple::OSType::MacOSX:
+diff --git a/lldb/source/Plugins/DynamicLoader/CMakeLists.txt b/lldb/source/Plugins/DynamicLoader/CMakeLists.txt
+index 01aba34b9..4713871af 100644
+--- a/lldb/source/Plugins/DynamicLoader/CMakeLists.txt
++++ b/lldb/source/Plugins/DynamicLoader/CMakeLists.txt
+@@ -6,6 +6,7 @@ set_property(DIRECTORY PROPERTY LLDB_TOLERATED_PLUGIN_DEPENDENCIES
+ )
+ 
+ add_subdirectory(Darwin-Kernel)
++add_subdirectory(DesktopOS-DYLD)
+ add_subdirectory(FreeBSD-Kernel)
+ add_subdirectory(MacOSX-DYLD)
+ add_subdirectory(POSIX-DYLD)
+diff --git a/lldb/source/Plugins/DynamicLoader/DesktopOS-DYLD/CMakeLists.txt b/lldb/source/Plugins/DynamicLoader/DesktopOS-DYLD/CMakeLists.txt
+new file mode 100644
+index 000000000..f184c016a
+--- /dev/null
++++ b/lldb/source/Plugins/DynamicLoader/DesktopOS-DYLD/CMakeLists.txt
+@@ -0,0 +1,11 @@
++add_lldb_library(lldbPluginDynamicLoaderDesktopOS PLUGIN
++  DynamicLoaderDesktopOS.cpp
++
++  LINK_COMPONENTS
++    Support
++    TargetParser
++  LINK_LIBS
++    lldbCore
++    lldbSymbol
++    lldbTarget
++  )
+diff --git a/lldb/source/Plugins/DynamicLoader/DesktopOS-DYLD/DynamicLoaderDesktopOS.cpp b/lldb/source/Plugins/DynamicLoader/DesktopOS-DYLD/DynamicLoaderDesktopOS.cpp
+new file mode 100644
+index 000000000..b696f07cd
+--- /dev/null
++++ b/lldb/source/Plugins/DynamicLoader/DesktopOS-DYLD/DynamicLoaderDesktopOS.cpp
+@@ -0,0 +1,149 @@
++//===-- DynamicLoaderDesktopOS.cpp ----------------------------------------===//
++//
++// Part of the LLVM Project, under the Apache License v2.0 with LLVM Exceptions.
++// See https://llvm.org/LICENSE.txt for license information.
++// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
++//
++//===----------------------------------------------------------------------===//
++
++#include "DynamicLoaderDesktopOS.h"
++
++#include "lldb/Core/Module.h"
++#include "lldb/Core/PluginManager.h"
++#include "lldb/Symbol/ObjectFile.h"
++#include "lldb/Target/Process.h"
++#include "lldb/Target/StackFrame.h"
++#include "lldb/Target/Target.h"
++#include "lldb/Target/Thread.h"
++#include "lldb/Target/ThreadPlanRunToAddress.h"
++#include "lldb/Utility/DataExtractor.h"
++#include "lldb/Utility/LLDBLog.h"
++#include "lldb/Utility/Log.h"
++
++using namespace lldb;
++using namespace lldb_private;
++
++LLDB_PLUGIN_DEFINE(DynamicLoaderDesktopOS)
++
++// The auxiliary vector's types, as the ELF ABI numbers them.
++static constexpr uint64_t kAuxvEnd = 0;   // AT_NULL
++static constexpr uint64_t kAuxvEntry = 9; // AT_ENTRY
++
++DynamicLoaderDesktopOS::DynamicLoaderDesktopOS(Process *process)
++    : DynamicLoader(process) {}
++
++void DynamicLoaderDesktopOS::Initialize() {
++  PluginManager::RegisterPlugin(GetPluginNameStatic(),
++                                GetPluginDescriptionStatic(), CreateInstance);
++}
++
++void DynamicLoaderDesktopOS::Terminate() {
++  PluginManager::UnregisterPlugin(CreateInstance);
++}
++
++llvm::StringRef DynamicLoaderDesktopOS::GetPluginDescriptionStatic() {
++  return "Dynamic loader plug-in for DesktopOS programs, loading the objects "
++         "the debug server lists.";
++}
++
++DynamicLoader *DynamicLoaderDesktopOS::CreateInstance(Process *process,
++                                                      bool force) {
++  const llvm::Triple &triple =
++      process->GetTarget().GetArchitecture().GetTriple();
++  if (force || triple.getOS() == llvm::Triple::DesktopOS)
++    return new DynamicLoaderDesktopOS(process);
++  return nullptr;
++}
++
++void DynamicLoaderDesktopOS::DidAttach() {
++  LoadExecutable();
++  LoadLibraries();
++}
++
++void DynamicLoaderDesktopOS::DidLaunch() { DidAttach(); }
++
++// The program at the address its entry point was given in the auxiliary
++// vector, which places it whether or not it is position-independent. Without
++// one, it is where it was linked to be.
++void DynamicLoaderDesktopOS::LoadExecutable() {
++  Target &target = m_process->GetTarget();
++  ModuleSP executable = target.GetExecutableModule();
++  if (!executable || !executable->GetObjectFile())
++    return;
++
++  addr_t slide = 0;
++  addr_t linked_entry =
++      executable->GetObjectFile()->GetEntryPointAddress().GetFileAddress();
++  DataExtractor auxv = m_process->GetAuxvData();
++  const uint32_t size = m_process->GetAddressByteSize();
++  lldb::offset_t offset = 0;
++  while (linked_entry != LLDB_INVALID_ADDRESS &&
++         auxv.ValidOffsetForDataOfSize(offset, 2 * size)) {
++    uint64_t type = auxv.GetMaxU64(&offset, size);
++    uint64_t value = auxv.GetMaxU64(&offset, size);
++    if (type == kAuxvEnd)
++      break;
++    if (type == kAuxvEntry) {
++      slide = value - linked_entry;
++      break;
++    }
++  }
++
++  bool changed = false;
++  executable->SetLoadAddress(target, slide, /*value_is_offset=*/true, changed);
++  if (changed) {
++    ModuleList loaded;
++    loaded.Append(executable);
++    target.ModulesDidLoad(loaded);
++  }
++}
++
++void DynamicLoaderDesktopOS::LoadLibraries() {
++  // The server allocates no memory for a client, so expressions are
++  // interpreted rather than compiled into the program.
++  m_process->SetCanJIT(false);
++
++  if (llvm::Error error = m_process->LoadModules())
++    LLDB_LOG_ERROR(GetLog(LLDBLog::DynamicLoader), std::move(error),
++                   "Failed to load the program's libraries: {0}");
++}
++
++Status DynamicLoaderDesktopOS::CanLoadImage() {
++  return Status::FromErrorString(
++      "loading an image into a DesktopOS program is not supported");
++}
++
++// A call through the PLT: run to the function it reaches, found by name, as
++// DynamicLoaderPOSIXDYLD does.
++ThreadPlanSP
++DynamicLoaderDesktopOS::GetStepThroughTrampolinePlan(Thread &thread,
++                                                     bool stop_others) {
++  StackFrame *frame = thread.GetStackFrameAtIndex(0).get();
++  if (!frame)
++    return nullptr;
++  const Symbol *symbol =
++      frame->GetSymbolContext(eSymbolContextSymbol).symbol;
++  if (!symbol || !symbol->IsTrampoline())
++    return nullptr;
++  ConstString name = symbol->GetMangled().GetName(Mangled::ePreferMangled);
++  if (!name)
++    return nullptr;
++
++  Target &target = thread.GetProcess()->GetTarget();
++  SymbolContextList found;
++  target.GetImages().FindSymbolsWithNameAndType(name, eSymbolTypeCode, found);
++  std::vector<addr_t> addresses;
++  for (const SymbolContext &context : found) {
++    addr_t address =
++        context.GetFunctionOrSymbolAddress().GetLoadAddress(&target);
++    if (address != LLDB_INVALID_ADDRESS)
++      addresses.push_back(address);
++  }
++  if (addresses.empty())
++    return nullptr;
++  llvm::sort(addresses);
++  addresses.erase(std::unique(addresses.begin(), addresses.end()),
++                  addresses.end());
++  return std::make_shared<ThreadPlanRunToAddress>(thread, addresses,
++                                                  stop_others);
++}
+diff --git a/lldb/source/Plugins/DynamicLoader/DesktopOS-DYLD/DynamicLoaderDesktopOS.h b/lldb/source/Plugins/DynamicLoader/DesktopOS-DYLD/DynamicLoaderDesktopOS.h
+new file mode 100644
+index 000000000..a1e6c377b
+--- /dev/null
++++ b/lldb/source/Plugins/DynamicLoader/DesktopOS-DYLD/DynamicLoaderDesktopOS.h
+@@ -0,0 +1,49 @@
++//===-- DynamicLoaderDesktopOS.h --------------------------------*- C++ -*-===//
++//
++// Part of the LLVM Project, under the Apache License v2.0 with LLVM Exceptions.
++// See https://llvm.org/LICENSE.txt for license information.
++// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
++//
++//===----------------------------------------------------------------------===//
++
++#ifndef LLDB_SOURCE_PLUGINS_DYNAMICLOADER_DESKTOPOS_DYLD_DYNAMICLOADERDESKTOPOS_H
++#define LLDB_SOURCE_PLUGINS_DYNAMICLOADER_DESKTOPOS_DYLD_DYNAMICLOADERDESKTOPOS_H
++
++#include "lldb/Target/DynamicLoader.h"
++
++namespace lldb_private {
++
++/// The loaded objects of a DesktopOS program, as its debug server lists them.
++///
++/// DesktopOS's Loader keeps no r_debug for a debugger to read and calls no
++/// function on a load that one could stop at. lldb-server lists the objects
++/// from the reservations the Loader labels with their names
++/// (qXfer:libraries-svr4) and says in a stop reply when the list changed since
++/// the last stop, which ProcessGDBRemote answers by loading it again through
++/// this plugin. So an object opened by dlopen is seen at the next stop.
++class DynamicLoaderDesktopOS : public DynamicLoader {
++public:
++  DynamicLoaderDesktopOS(Process *process);
++
++  static void Initialize();
++  static void Terminate();
++  static llvm::StringRef GetPluginNameStatic() { return "desktopos-dyld"; }
++  static llvm::StringRef GetPluginDescriptionStatic();
++  static DynamicLoader *CreateInstance(Process *process, bool force);
++
++  void DidAttach() override;
++  void DidLaunch() override;
++  Status CanLoadImage() override;
++  lldb::ThreadPlanSP GetStepThroughTrampolinePlan(Thread &thread,
++                                                  bool stop_others) override;
++
++  llvm::StringRef GetPluginName() override { return GetPluginNameStatic(); }
++
++private:
++  void LoadExecutable();
++  void LoadLibraries();
++};
++
++} // namespace lldb_private
++
++#endif // LLDB_SOURCE_PLUGINS_DYNAMICLOADER_DESKTOPOS_DYLD_DYNAMICLOADERDESKTOPOS_H
+diff --git a/lldb/source/Target/UnixSignals.cpp b/lldb/source/Target/UnixSignals.cpp
+index 881431f46..a8ddf4d72 100644
+--- a/lldb/source/Target/UnixSignals.cpp
++++ b/lldb/source/Target/UnixSignals.cpp
+@@ -38,6 +38,10 @@ lldb::UnixSignalsSP UnixSignals::Create(const ArchSpec &arch) {
+     return std::make_shared<NetBSDSignals>();
+   case llvm::Triple::OpenBSD:
+     return std::make_shared<OpenBSDSignals>();
++  // DesktopOS has no signals. Its debug server reports faults as the signals
++  // the C library's sigaction gives handlers for, numbered as the GDB remote
++  // protocol numbers them, which are this generic set's numbers.
++  case llvm::Triple::DesktopOS:
+   default:
+     return std::make_shared<UnixSignals>();
+   }
+-- 
+2.56.0
+

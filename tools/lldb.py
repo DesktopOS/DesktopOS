@@ -10,6 +10,9 @@ Start the program under the server on the DesktopOS machine first, from a Termin
 
 The server stops the program before its first instruction and waits for this.
 
+The lldb run is the one tools/toolchain.py builds from the toolchain's LLVM revision with DesktopOS's patches
+(`tools/toolchain.py lldb`), which knows the desktopos OS, or Xcode's until that is built.
+
 lldb is given the build's stripped objects, from a tree shaped like the system's install: its Desktop/Apps and
 Desktop/Libraries, under <build>/debug-root, hold links to each program and library the build linked, and to the debug
 file beside it, which the object's GNU debug link names. Nothing there is copied, so the tree is current as soon as
@@ -23,6 +26,9 @@ import os
 import shutil
 import subprocess
 import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import toolchain
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -71,13 +77,30 @@ def make_debug_root(build: str) -> str:
     return root
 
 
+def choose_lldb() -> list[str]:
+    """The toolchain's lldb if it is built, warning when it is behind its source, and Xcode's otherwise."""
+    program = toolchain.lldb_host_program()
+    if os.path.exists(program):
+        reason = toolchain.lldb_host_stale_reason()
+        if reason:
+            print(f"{reason}\nBuild it again with:  tools/toolchain.py lldb", file=sys.stderr)
+        return [program]
+    print(
+        "Using Xcode's lldb, which does not know DesktopOS. Build the toolchain's with:  tools/toolchain.py lldb",
+        file=sys.stderr,
+    )
+    return [shutil.which("xcrun") or "xcrun", "lldb"]
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("mode", choices=("test", "production"), help="which build the machine runs")
     parser.add_argument("architecture", choices=("aarch64", "x86_64"))
     parser.add_argument("program", help="the program lldb-server started, by its name in /Desktop/Apps")
     parser.add_argument("--connect", default="localhost:1234", metavar="HOST:PORT", help="where lldb-server listens")
-    parser.add_argument("--lldb", default=None, help="the lldb to run (default: Xcode's, through xcrun)")
+    parser.add_argument(
+        "--lldb", default=None, help="the lldb to run (default: the toolchain's if built, else Xcode's through xcrun)"
+    )
     options = parser.parse_args()
 
     build = build_directory(options.mode, options.architecture)
@@ -90,7 +113,7 @@ def main() -> int:
         print(f"{options.program} is not a program {os.path.relpath(build, ROOT)} built.", file=sys.stderr)
         return 1
 
-    lldb = [options.lldb] if options.lldb else [shutil.which("xcrun") or "xcrun", "lldb"]
+    lldb = [options.lldb] if options.lldb else choose_lldb()
     commands = [
         f"target create {program}",
         f"target modules search-paths add /Desktop {os.path.join(root, 'Desktop')}",

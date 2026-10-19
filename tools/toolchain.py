@@ -8,6 +8,7 @@ cargo against them.
     tools/toolchain.py check --rust       the same for rustc and cargo
     tools/toolchain.py check --lldb       the same for the debugger's source, build-toolchain/lldb-src
     tools/toolchain.py prepare            apply the patches to both worktrees without building
+    tools/toolchain.py lldb               build lldb for this machine from the debugger's source
     tools/toolchain.py bin                print the directory the tools are installed in
 
 The toolchain is clang, lld and the LLVM binary tools, built from the same llvm-project revision as the runtimes
@@ -21,9 +22,10 @@ patch changes, and a file the patches leave as it was keeps its modification tim
 what includes the files it changes.
 
 The debugger is built from a second worktree, build-toolchain/lldb-src, with the compiler's patches and then
-toolchain/patches/lldb. Nothing here builds it: the system build cross-compiles lldb-server from it against its own SDK.
-It is apart from the compiler's worktree so the debugger's patches, which change LLVM's support headers for DesktopOS
-as a host, never touch the files the compiler is built from.
+toolchain/patches/lldb. The system build cross-compiles lldb-server from it against its own SDK, and `lldb` builds the
+client for this machine from it, against the LLVM and clang libraries of the compiler's build, in
+build-toolchain/lldb-host. It is apart from the compiler's worktree so the debugger's patches, which change LLVM's
+support headers for DesktopOS as a host, never touch the files the compiler is built from.
 
 The installed toolchain records what it was built from in build-toolchain/install/toolchain.json. `check` compares
 that with the submodule, the patches and this script's configuration, which is how a Meson configure (through
@@ -58,6 +60,8 @@ INSTALL = os.path.join(WORK, "install")
 SOURCE_STAMP = os.path.join(WORK, "source.json")
 LLDB_SOURCE = os.path.join(WORK, "lldb-src")
 LLDB_SOURCE_STAMP = os.path.join(WORK, "lldb-source.json")
+LLDB_HOST = os.path.join(WORK, "lldb-host")
+LLDB_HOST_STAMP = os.path.join(LLDB_HOST, "lldb.json")
 INSTALL_STAMP = os.path.join(INSTALL, "toolchain.json")
 
 # What the worktree checks out: the three projects built, LLVM's shared CMake modules, the third-party code LLVM's
@@ -146,6 +150,29 @@ CMAKE_DEFINITIONS = {
     "LLVM_PARALLEL_LINK_JOBS": "2",
 }
 
+# lldb for this machine: a standalone build of lldb alone, linked with the LLVM and clang libraries the compiler's build
+# above made from the same revision, so it compiles lldb and nothing else. Its own patches reach only lldb's files; the
+# compiler's are in the libraries already, and the debugger's changes to LLVM's support library are for DesktopOS as a
+# host. The system's libedit, curses and libxml2 (which reads the server's library list) are used, and nothing a package
+# manager installed. No Python: commands are lldb's own. Only the `lldb` target is built, so not debugserver, which
+# debugging DesktopOS does not need and which would have to be signed.
+LLDB_HOST_DEFINITIONS = {
+    "CMAKE_BUILD_TYPE": "Release",
+    "LLVM_DIR": os.path.join(BUILD, "lib", "cmake", "llvm"),
+    "Clang_DIR": os.path.join(BUILD, "lib", "cmake", "clang"),
+    "LLVM_ENABLE_ASSERTIONS": "OFF",
+    "LLDB_INCLUDE_TESTS": "OFF",
+    "LLDB_ENABLE_PYTHON": "OFF",
+    "LLDB_ENABLE_LUA": "OFF",
+    "LLDB_ENABLE_SWIG": "OFF",
+    "LLDB_ENABLE_LIBEDIT": "ON",
+    "LLDB_ENABLE_CURSES": "ON",
+    "LLDB_ENABLE_LIBXML2": "ON",
+    "LLDB_ENABLE_LZMA": "OFF",
+    "LLDB_ENABLE_TREESITTER": "OFF",
+    "LLDB_USE_SYSTEM_DEBUGSERVER": "ON",
+    "LLVM_PARALLEL_LINK_JOBS": "2",
+}
 
 # Rust. The source archive carries the crates the build needs (vendor/), so nothing is fetched while building but the
 # previous release's compiler that Rust's bootstrap builds with. See toolchain/README.md#rust.
@@ -650,6 +677,70 @@ def build_rust(jobs: int | None) -> None:
     print("Installed rustc and cargo in " + os.path.relpath(bin_directory(), ROOT))
 
 
+def lldb_host_identity() -> dict[str, str]:
+    """What build-toolchain/lldb-host's lldb is built from: the debugger's source and the compiler's libraries."""
+    configuration = json.dumps(LLDB_HOST_DEFINITIONS, sort_keys=True).encode()
+    return {
+        "lldb-source": json.dumps(lldb_source_identity(), sort_keys=True),
+        "toolchain": json.dumps(read_json(INSTALL_STAMP), sort_keys=True),
+        "configuration": hashlib.sha256(configuration).hexdigest(),
+    }
+
+
+def build_lldb_host(jobs: int | None) -> None:
+    """Builds lldb for this machine in build-toolchain/lldb-host. See LLDB_HOST_DEFINITIONS."""
+    reason = stale_reason()
+    if reason:
+        raise SystemExit(reason + "\nlldb links the compiler's libraries. Build them with:  tools/toolchain.py build")
+    built_from = lldb_host_identity()
+    prepare_lldb_source()
+
+    # Configured again from nothing when the configuration changes, since CMake keeps what it found in its cache.
+    cmake = os.path.join(LLDB_HOST, "cmake")
+    configuration = built_from["configuration"]
+    marker = os.path.join(cmake, "configuration")
+    configured = None
+    if os.path.exists(marker):
+        with open(marker, encoding="utf-8") as source:
+            configured = source.read()
+    if configured != configuration or not os.path.exists(os.path.join(cmake, "build.ninja")):
+        if os.path.exists(cmake):
+            shutil.rmtree(cmake)
+        definitions = {
+            **LLDB_HOST_DEFINITIONS,
+            # clang's own headers, which the expression parser includes, from the compiler's build.
+            "LLDB_EXTERNAL_CLANG_RESOURCE_DIR": os.path.join(BUILD, "lib", "clang", llvm_version().split(".")[0]),
+        }
+        command = ["cmake", "-G", "Ninja", "-S", os.path.join(LLDB_SOURCE, "lldb"), "-B", cmake]
+        run(command + ["-D" + name + "=" + value for name, value in definitions.items()])
+        with open(marker, "w", encoding="utf-8") as destination:
+            destination.write(configuration)
+
+    command = ["ninja", "-C", cmake]
+    if jobs:
+        command += ["-j", str(jobs)]
+    run([*command, "lldb"])
+    write_json(LLDB_HOST_STAMP, built_from)
+    print("Built " + os.path.relpath(lldb_host_program(), ROOT))
+
+
+def lldb_host_program() -> str:
+    return os.path.join(LLDB_HOST, "cmake", "bin", "lldb")
+
+
+def lldb_host_stale_reason() -> str | None:
+    """Why build-toolchain/lldb-host's lldb is not what `lldb` would build now, or None if it is current."""
+    built = read_json(LLDB_HOST_STAMP)
+    if built is None or not os.path.exists(lldb_host_program()):
+        return "lldb for this machine has not been built."
+    wanted = lldb_host_identity()
+    if built.get("lldb-source") != wanted["lldb-source"]:
+        return "The debugger's source changed since lldb for this machine was built."
+    if built != wanted:
+        return "The toolchain or the configuration changed since lldb for this machine was built."
+    return None
+
+
 def bin_directory() -> str:
     return os.path.join(INSTALL, "bin")
 
@@ -797,6 +888,8 @@ def main() -> int:
     )
     commands.add_parser("prepare", help="apply the patches to both worktrees, building nothing")
     commands.add_parser("bin", help="print the directory the tools are installed in")
+    lldb_command = commands.add_parser("lldb", help="build lldb for this machine from the debugger's source")
+    lldb_command.add_argument("--jobs", type=int, help="compile jobs (ninja's default otherwise)")
     options = parser.parse_args()
 
     if options.command == "build":
@@ -809,6 +902,10 @@ def main() -> int:
         prepare_libc_source()
         build_rust(options.jobs)
         vendor_crates()
+        return 0
+
+    if options.command == "lldb":
+        build_lldb_host(options.jobs)
         return 0
 
     if options.command == "prepare":

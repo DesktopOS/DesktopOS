@@ -19,8 +19,9 @@ lldb-server gdbserver *:1234 -- /Desktop/Apps/TestSuite --debuggee
 ```
 
 The server starts it stopped before its first instruction and waits for a client. On the
-Mac, [tools/lldb.py](../../tools/lldb.py) starts lldb (Xcode's, through `xcrun`, unless
-`--lldb` names another) with the build's objects and connects:
+Mac, [tools/lldb.py](../../tools/lldb.py) starts lldb with the build's objects and connects.
+The lldb is [the client](#the-client) built from the toolchain's revision, or Xcode's until that
+has been built, or whichever `--lldb` names:
 
 ```bash
 tools/lldb.py test aarch64 TestSuite
@@ -35,13 +36,37 @@ for one found by soname. `tools/lldb.py` makes `<build>/debug-root`, a tree shap
 `/Desktop` of links to the build's stripped objects and the debug files beside them, which
 their GNU debug links name, and maps `/Desktop` there with `target modules search-paths`.
 
-On 2026-10-18, with Xcode's lldb-2103 against a test build in QEMU (aarch64, TCG), these
-worked: the stop at `_start`, breakpoints by name, `bt` through libbase and libc++ with their
-symbols and source lines, `frame variable`, `register read`, an `expression` assigning a
-global, `next`, `finish` with its return value, the program's output, and its exit status.
-That lldb does not know the `desktopos` OS, so it has no dynamic loader for it, and it lists
-each library twice in `image list`, having taken the library list from the first stop twice;
-symbols and breakpoints were not affected.
+On 2026-10-18, with the toolchain's lldb against a test build in QEMU (aarch64, TCG), these
+worked: the stop at `_start` with every library loaded and each listed once, breakpoints by
+name in the program and in libbase, `bt` from libbase through the program to `_start`, with
+symbols and source lines, a library the program opened with `dlopen` listed at the stop after
+it, `frame variable`, `register read`, `finish` with its return value, `next`, an `expression`
+assigning a global, the program's output, and its exit status. With the program connected
+without naming an architecture, lldb took `desktopos` from the server.
+
+## The client
+
+lldb has to know DesktopOS to pick a dynamic loader, an ABI and the signal numbers for its
+programs, which [patch 0003](../../toolchain/patches/lldb/0003-Teach-lldb-s-client-about-DesktopOS.patch)
+teaches it. `tools/toolchain.py lldb` builds that lldb for the Mac; see
+[the debugger](../../toolchain/README.md#the-debugger).
+
+- **Loaded objects.** The Loader keeps no `r_debug` for a debugger to read and calls nothing on
+  a load that one could stop at, so Linux's dynamic loader plugin has nothing to work with.
+  DesktopOS's, `desktopos-dyld`, places the program by the entry point in its auxiliary vector
+  and loads the objects the server lists, and again whenever a stop reply says the list
+  changed, dropping those no longer listed. So a library opened by `dlopen` is loaded at the
+  next stop rather than when it is opened, and a breakpoint in it resolves only then: one in
+  code that runs before the program next stops, such as the library's initializers, is not hit.
+- **Expressions** are interpreted, never compiled into the program, since the server allocates
+  no memory for a client.
+- **Signals** are lldb's generic set, which numbers them as the GDB remote protocol does, as
+  the server reports them.
+- **x86-64** programs get the System V ABI, which lldb gives no OS it does not list.
+
+Xcode's lldb, which `tools/lldb.py` falls back to, does not know `desktopos`. It debugs the
+program through its static loader, which loads the objects the server lists too, but lists each
+library twice in `image list`, and cannot compile expressions either.
 
 ## What works
 
@@ -54,11 +79,11 @@ symbols and breakpoints were not affected.
 - Faults reported as the signals the C library's `sigaction` would give a handler for them,
   and passed on to the program's own handler when the client continues with the signal.
   Signals are numbered as the GDB remote protocol numbers them (`SIGSTOP` is 17, `SIGBUS` 10),
-  which is also what lldb uses for a system it does not know, so neither needs to know
-  DesktopOS. `QPassSignals` lets faults through without stopping.
+  which is lldb's generic set: the one the toolchain's lldb uses for DesktopOS, and Xcode's for
+  a system it does not know. `QPassSignals` lets faults through without stopping.
 - The loaded libraries, from the reservations the Loader labels (`processRegions`). A stop
-  reply says when they changed since the last one, so a client with no dynamic loader for the
-  system loads them; one opened by `dlopen` is seen at the next stop. The auxiliary vector is
+  reply says when they changed since the last one, and the client loads the list again; one
+  opened by `dlopen` is seen at the next stop. The auxiliary vector is
   read from the first thread's stack before it starts.
 - A client that goes ends the server, and the program with it, as ptrace's exit-kill ends a
   Linux debuggee.
