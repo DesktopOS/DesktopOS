@@ -109,6 +109,7 @@ The Loader's own opens are not checked, and carry the scopes they need: its open
 | `loader` | `delegate` | launching under its launcher's authority rather than its own; see [Bounded launches](#bounded-launches) |
 | `loader` | `profile` | asking a launch to be bounded by the authority it was started with; see [Profile launches](#profile-launches) |
 | `loader` | `open` | opening programs as themselves and widening a running program's file view; see [Opened programs](#opened-programs) |
+| `windows` | `desktop` | the panel, overlays, `closeAll`, `setBrightness` and changing workspaces; see [window.capnp](../services/compositor/window.capnp) |
 | `open` | `command` | running command lines through the Open service; see [services/open.md](../services/open.md) |
 
 The device scopes are enforced by the Device Manager, which holds each caller's

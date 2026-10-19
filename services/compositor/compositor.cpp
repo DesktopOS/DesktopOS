@@ -1042,6 +1042,10 @@ private:
 
   Entry *entryFor(uint32_t identifier);
 
+  // Whether the window with keyboard focus is `application`'s, which is when its windows may use
+  // the clipboard. See services/windows.md, Clipboard.
+  bool focusedProgram(const std::string &application);
+
   // Serves a window on another channel, for Window.connect.
   desktop::ChannelHandle connectWindow(uint32_t identifier, desktop::SystemCallError &error);
 
@@ -1458,6 +1462,7 @@ desktop::ChannelHandle Screen::createWindow(std::string title, ::WindowRole role
       return openMenu(identifier, application, payer, width, height, x, y, error);
     });
   }
+  service->setClipboardGate([this, application] { return focusedProgram(application); });
   service->setPayer(std::move(payer));
   auto server =
       std::make_unique<desktop::rpc::Window::Server>(executor_, std::move(pair.first), *service);
@@ -1832,6 +1837,11 @@ Screen::Entry *Screen::entryFor(uint32_t identifier) {
   }
 
   return nullptr;
+}
+
+bool Screen::focusedProgram(const std::string &application) {
+  const auto *focused = entryFor(seat_.focus());
+  return focused && (focused->application == application);
 }
 
 bool Screen::chooseCursor(uint32_t identifier, std::string_view name) {
@@ -3794,11 +3804,20 @@ desktop::base::Task Screen::sendBrightness() {
 // Loader said opened it.
 class CompositorService : public desktop::rpc::Compositor::Service {
 public:
-  CompositorService(Screen &screen, DisplaySettings &settings, std::string application)
-      : screen_(screen), settings_(settings), application_(std::move(application)) {}
+  CompositorService(Screen &screen, DisplaySettings &settings, std::string application,
+                    bool desktop)
+      : screen_(screen), settings_(settings), application_(std::move(application)),
+        desktop_(desktop) {}
 
   desktop::base::rpc::Handled createWindow(CreateWindowContext context) override {
     screen_.reap();
+
+    // The panel and an overlay placed by its client are drawn where no other window can cover them,
+    // and are the desktop's.
+    if ((context.params().getRole() != ::WindowRole::TILED) &&
+        !allowed(context, "make a panel or overlay")) {
+      co_return;
+    }
 
     // Required, and checked here rather than when the first buffer is charged, so a client that
     // cannot pay finds out from the call that set it up.
@@ -3839,6 +3858,9 @@ public:
   }
 
   desktop::base::rpc::Handled closeAll(CloseAllContext context) override {
+    if (!allowed(context, "close every window")) {
+      co_return;
+    }
     screen_.reap();
 
     auto asked = screen_.closeAllWindows();
@@ -3876,7 +3898,7 @@ public:
   }
 
   desktop::base::rpc::Handled setBrightness(SetBrightnessContext context) override {
-    if (screen_.refuseBrightness(context)) {
+    if (!allowed(context, "set the brightness") || screen_.refuseBrightness(context)) {
       co_return;
     }
     auto percent = std::clamp(context.params().getPercent(), 0.0, 100.0);
@@ -3892,6 +3914,9 @@ public:
   }
 
   desktop::base::rpc::Handled showWorkspace(ShowWorkspaceContext context) override {
+    if (!allowed(context, "change workspaces")) {
+      co_return;
+    }
     if (!screen_.showWorkspace(position(context.params().getWorkspace()))) {
       context.fail(desktop::SystemCallError::kNotFound);
       co_return;
@@ -3901,6 +3926,9 @@ public:
   }
 
   desktop::base::rpc::Handled createWorkspace(CreateWorkspaceContext context) override {
+    if (!allowed(context, "change workspaces")) {
+      co_return;
+    }
     auto name = std::string_view(context.params().getName().cStr());
     if (name.size() > desktop::compositor::Workspaces::kMaximumName) {
       context.fail(desktop::SystemCallError::kInvalid);
@@ -3918,6 +3946,9 @@ public:
   }
 
   desktop::base::rpc::Handled renameWorkspace(RenameWorkspaceContext context) override {
+    if (!allowed(context, "change workspaces")) {
+      co_return;
+    }
     auto found = position(context.params().getWorkspace());
     auto name = std::string_view(context.params().getName().cStr());
     if (found >= screen_.workspaces().count()) {
@@ -3933,6 +3964,9 @@ public:
   }
 
   desktop::base::rpc::Handled deleteWorkspace(DeleteWorkspaceContext context) override {
+    if (!allowed(context, "change workspaces")) {
+      co_return;
+    }
     auto found = position(context.params().getWorkspace());
     if (found >= screen_.workspaces().count()) {
       context.fail(desktop::SystemCallError::kNotFound);
@@ -3947,6 +3981,9 @@ public:
   }
 
   desktop::base::rpc::Handled resetWorkspace(ResetWorkspaceContext context) override {
+    if (!allowed(context, "change workspaces")) {
+      co_return;
+    }
     auto found = position(context.params().getWorkspace());
     if (!screen_.resetWorkspace(found)) {
       context.fail(desktop::SystemCallError::kNotFound);
@@ -3971,11 +4008,25 @@ private:
   // The position of the workspace an identifier names, or the count when none does.
   size_t position(uint32_t identifier) const { return screen_.workspaces().find(identifier); }
 
+  // Whether this connection may do what only the desktop does, failing the call with kAccessDenied
+  // and saying what it lacks if not.
+  template <typename Context> bool allowed(Context &context, const char *what) {
+    if (desktop_) {
+      return true;
+    }
+    desktop::base::logWarning("%s may not %s: it was not given windows:desktop.",
+                              application_.c_str(), what);
+    context.fail(desktop::SystemCallError::kAccessDenied);
+    return false;
+  }
+
   Screen &screen_;
   DisplaySettings &settings_;
 
-  // The program this connection is for, as the Loader named it. See Provider.connect.
+  // The program this connection is for, as the Loader named it, and whether its manifest gave it
+  // `windows:desktop`. See Provider.connect.
   std::string application_;
+  bool desktop_;
 };
 
 class ProviderImplementation : public desktop::rpc::Provider::Service {
@@ -3987,9 +4038,14 @@ public:
   desktop::base::rpc::Handled connect(ConnectContext context) override {
     reap();
 
+    auto parameters = context.params();
+    auto scopes = parameters.getScopes();
+    auto desktop =
+        std::any_of(scopes.begin(), scopes.end(), [](auto scope) { return scope == "desktop"; });
+
     Caller caller;
-    caller.service = std::make_unique<CompositorService>(screen_, settings_,
-                                                         context.params().getApplication().cStr());
+    caller.service = std::make_unique<CompositorService>(
+        screen_, settings_, parameters.getApplication().cStr(), desktop);
     caller.server = std::make_unique<desktop::rpc::Compositor::Server>(
         executor_, context.paramHandles.client.take(), *caller.service);
     caller.server->start();

@@ -279,7 +279,7 @@ program_libraries += {
 # and service_registry, the Device Manager serves device, and TestSuite calls all of them.
 program_schemas += {
   'Hello': ['service_registry', 'vfs', 'filesystem', 'terminal', 'logger'],
-  'AccessProbe': ['device', 'open', 'service_registry', 'vfs', 'filesystem', 'terminal', 'logger'],
+  'AccessProbe': ['device', 'open', 'service_registry', 'vfs', 'filesystem', 'terminal', 'logger', 'window'],
   'TestSuite': [
     'testservice',
     'playback',

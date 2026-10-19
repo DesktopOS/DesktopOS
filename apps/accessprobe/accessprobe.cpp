@@ -36,6 +36,8 @@
 #include <sys/wait.h>
 #include <unistd.h>
 #include <vector>
+#include <window.capnp.h>
+#include <window.rpc.h>
 
 // A program for the suite to start under a known manifest, which reports whether it was let open
 // what it asked for. The suite's own manifest grants it nearly everything, so refusals have to be
@@ -48,6 +50,14 @@
 //   AccessProbe logger <call>    asks the Logger to clear a level no tag has (`levels`), to read
 //                                the kernel's log (`read`) or to keep it (`keep`); a cleared level
 //                                that was not set counts as allowed
+//   AccessProbe windows <call>   asks the compositor to rename a workspace no workspace has
+//                                (`workspace`), to make a panel (`panel`) or an overlay
+//                                (`overlay`), or to read the clipboard (`clipboard`) from a window
+//                                of its own, which takes focus; renaming nothing counts as
+//                                allowed. Given a channel as startup handle 1, `clipboard` then
+//                                writes a byte to it, waits for one back and reads again, exiting
+//                                with that read's answer, or kFailed if the first was refused
+
 //   AccessProbe execute          tries every way a program could make or change code
 //   AccessProbe handles          takes the handles it was started with: see probeHandles
 //   AccessProbe descriptor <n> <absent>
@@ -480,6 +490,84 @@ desktop::base::Task probeLogger(desktop::base::Executor &executor, std::string c
   executor.stop();
 }
 
+// One call to the compositor that only the desktop may make, or that only a program with focus may.
+// See services/windows.md.
+desktop::base::Task probeWindows(desktop::base::Executor &executor, std::string call, int &result) {
+  auto opened = co_await desktop::base::openService(executor, "windows");
+  if (!opened.ok()) {
+    result = exitFor(opened.status());
+    executor.stop();
+    co_return;
+  }
+
+  desktop::base::rpc::Client transport(executor, opened.handles.service.take(),
+                                       desktop::rpc::Compositor::kInterfaceId);
+  desktop::rpc::Compositor::Client compositor(transport);
+  transport.start();
+
+  auto status = SystemCallError::kNoCall;
+  if (call == "workspace") {
+    auto request = compositor.renameWorkspaceRequest();
+    request.setWorkspace(UINT32_MAX);
+    request.setName("AccessProbe");
+    auto answered = co_await request.send();
+    status = (answered.status() == SystemCallError::kNotFound) ? SystemCallError::kSuccess
+                                                               : answered.status();
+  } else if ((call == "panel") || (call == "overlay") || (call == "clipboard")) {
+    auto request = compositor.createWindowRequest();
+    request.setTitle("AccessProbe");
+    request.setRole((call == "panel")     ? ::WindowRole::PANEL
+                    : (call == "overlay") ? ::WindowRole::OVERLAY
+                                          : ::WindowRole::TILED);
+    request.handles.payer =
+        desktop::base::ProcessRef(desktop::kCurrentProcess)
+            .duplicate(desktop::ProcessRights::kCharge | desktop::ProcessRights::kTransfer);
+    auto made = co_await request.send();
+    status = made.ok() ? SystemCallError::kSuccess : made.status();
+    if (made.ok() && (call == "clipboard")) {
+      desktop::base::rpc::Client windowTransport(executor, made.handles.window.take(),
+                                                 desktop::rpc::Window::kInterfaceId);
+      desktop::rpc::Window::Client window(windowTransport);
+      windowTransport.start();
+      auto read = [&]() -> desktop::base::Async<SystemCallError> {
+        auto request = window.readClipboardRequest();
+        request.setFormat("text/plain");
+        auto answered = co_await request.send();
+        co_return answered.ok() ? SystemCallError::kSuccess : answered.status();
+      };
+      status = co_await read();
+
+      // Once something else has focus, if the launcher says when.
+      desktop::base::Channel told(
+          desktop::ChannelHandle(static_cast<uint64_t>(desktop::base::takeStartupHandle(1))));
+      if (told.valid()) {
+        auto first = status;
+        status = SystemCallError::kNoCall;
+        try {
+          char byte = 1;
+          told.write(&byte, 1);
+          for (int waited = 0; waited < 1000; ++waited) {
+            size_t size = 1;
+            size_t handles = 0;
+            if (told.tryRead(&byte, &size, nullptr, &handles)) {
+              status =
+                  (first == SystemCallError::kSuccess) ? co_await read() : SystemCallError::kNoCall;
+              break;
+            }
+            usleep(10'000);
+          }
+        } catch (const std::exception &) {
+        }
+      }
+      windowTransport.stop();
+    }
+  }
+
+  transport.stop();
+  result = exitFor(status);
+  executor.stop();
+}
+
 desktop::base::Task probe(desktop::base::Executor &executor, std::string action, std::string name,
                           int &result) {
   auto opened =
@@ -573,28 +661,28 @@ int main(int argc, char *argv[], char *[]) {
   if ((argc == 3) && !strcmp(argv[1], "widened")) {
     return probeWidened(argv[2]);
   }
-  if ((argc == 3) && !strcmp(argv[1], "logger")) {
+  if ((argc == 3) && (!strcmp(argv[1], "logger") || !strcmp(argv[1], "windows"))) {
     desktop::base::Executor executor;
     if (!executor.valid()) {
       return kFailed;
     }
     int result = kFailed;
-    executor.spawn(probeLogger(executor, argv[2], result));
+    executor.spawn(!strcmp(argv[1], "logger") ? probeLogger(executor, argv[2], result)
+                                              : probeWindows(executor, argv[2], result));
     executor.run();
     return result;
   }
 
   const bool bare = (argc == 2) && (!strcmp(argv[1], "list") || !strcmp(argv[1], "rescan"));
   if (!named && !bare) {
-    fprintf(stderr,
-            "usage: AccessProbe service|device <name> | list | rescan | logger <call> | execute | "
-            "handles | "
-            "descriptor <n> <absent> | launch [--uses <a,b,...>] [--files <r:path,...>] "
-            "[--temporary <name>] "
-            "<arguments> | run <program> <arguments> | read|write|remove <path> | "
-            "lists <dir> <name> | command <program> <arguments> | "
-            "open <path> <entry> <url> [<file>...] | intent <url> [<file>...] | "
-            "widened <path>\n");
+    fprintf(stderr, "usage: AccessProbe service|device <name> | list | rescan | logger <call> | "
+                    "windows <call> | execute | handles | "
+                    "descriptor <n> <absent> | launch [--uses <a,b,...>] [--files <r:path,...>] "
+                    "[--temporary <name>] "
+                    "<arguments> | run <program> <arguments> | read|write|remove <path> | "
+                    "lists <dir> <name> | command <program> <arguments> | "
+                    "open <path> <entry> <url> [<file>...] | intent <url> [<file>...] | "
+                    "widened <path>\n");
     return kFailed;
   }
 

@@ -1,7 +1,7 @@
 {
   "program": "Power",
   "services": ["power"],
-  "uses": ["devices:suspend", "devices:firmware", "windows", "loader:end"],
+  "uses": ["devices:suspend", "devices:firmware", "windows:desktop", "loader:end"],
   "start": "boot",
   "system": ["power"]
 }

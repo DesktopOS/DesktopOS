@@ -274,7 +274,10 @@ message, and checks against it. Known cases **today**:
   which any program can write, the system's domains and other applications' included.
 - **Compositor.** Capture, synthesized input and the clipboard decide whether one application can
   read another's windows or drive it. The [trusted path](#policy-and-the-trusted-path) depends on
-  them.
+  them. **Built** for what exists: the clipboard is the program's with focus, and the panel,
+  overlays, closing every window, brightness and workspaces need `windows:desktop`
+  ([windows.md](services/windows.md#clipboard)). There is no capture or synthesized input; each
+  would be a scope of its own.
 - **Loader, Files and Terminal**, which start and open programs for their callers.
 - **System applications that read untrusted content** run as sandboxed applications. Files can
   reach all of the user's files, so its thumbnails and previews run in

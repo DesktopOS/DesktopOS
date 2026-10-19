@@ -243,6 +243,11 @@ struct WorkspaceInfo {
 }
 
 # Owns the display and decides what is on screen. See services/windows.md.
+#
+# A program's manifest gives it `windows` to make windows, and `windows:desktop` for what only the
+# desktop does to the whole session: making the panel or an overlay with createWindow, closeAll,
+# setBrightness and changing workspaces. Without it those fail with kAccessDenied. Who a caller is
+# comes from its connection (Provider.connect), never from a message.
 interface Compositor {
   # Creates a window: one program's rectangle of the screen. It exists from this call and becomes
   # visible at its first commit; there is no map call, since an empty window has nothing to show.
@@ -251,7 +256,8 @@ interface Compositor {
   # have several. The title is written in the caption of the frame the compositor draws; the client
   # never sees that frame.
   #
-  # `role` selects the kind of window. kNoMemory for a second panel, or an overlay past the limit.
+  # `role` selects the kind of window. kAccessDenied for the panel or an overlay without
+  # `windows:desktop`, and kNoMemory for a second panel, or an overlay past the limit.
   #
   # `payer` is the process the window's buffers are charged to, normally the caller itself, by a
   # handle with kCharge (kAccessDenied without one), and kTransfer, which sending it takes. The compositor makes the buffers and passes
@@ -460,8 +466,9 @@ interface Window {
   # kInvalid when the formats' data together exceeds window::kMaximumClipboardBytes (32 KiB), for
   # more than window::kMaximumClipboardFormats formats, or for a format named twice or with an
   # empty name or one longer than window::kMaximumClipboardFormat; kIllegalSequence for
-  # "text/plain" that is not UTF-8; kNoCall without a clipboard host. See services/windows.md,
-  # Clipboard.
+  # "text/plain" that is not UTF-8; kNoCall without a clipboard host; kAccessDenied, for writes
+  # and reads alike, unless the window with keyboard focus is the same program's. See
+  # services/windows.md, Clipboard.
   writeClipboard @11 (items :List(ClipboardItem)) -> ();
   readClipboard @12 (format :Text) -> (data :Data);
 

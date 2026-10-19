@@ -871,9 +871,11 @@ dead keys and input methods are not implemented; see [text](../library/text.md).
 ### Clipboard
 
 `Window.writeClipboard` and `Window.readClipboard` share data across windows in one compositor
-session. A Window channel grants access, including while its window is unfocused. The compositor
-owns the stored value; closing the writer leaves it available, while restarting the compositor
-clears it.
+session. A window may use them while the window with keyboard focus belongs to the same program, as
+the Loader names it ([Provider.connect](loader/service_registry.capnp)), so a program copies and
+pastes from its own dialogs, popups and menus, and one in the background can neither read what
+another copied nor replace it; either is `kAccessDenied` otherwise. The compositor owns the stored
+value; closing the writer leaves it available, while restarting the compositor clears it.
 
 What the clipboard holds is a list of formats, each a MIME type naming bytes, so one copy can be
 offered in more than one form, as copied files can be offered both in a file manager's format and
@@ -1217,9 +1219,11 @@ makes that window the focus, so an overlay is told it was unfocused and its clie
 channel. The dismissing click also reaches whatever is under it; swallowing it
 would need a popup-specific pointer grab, which is not implemented.
 
-At most eight overlays exist at once, and a ninth is refused with `kNoMemory`. Any
-client may ask for one, as any client may claim the panel first; neither is restricted
-to a desktop capability.
+At most eight overlays exist at once, and a ninth is refused with `kNoMemory`. The
+panel and an independently positioned overlay are drawn where no other window can
+cover them, so only a program given `windows:desktop` may make one; anything else
+asking is refused with `kAccessDenied`. A popup, a menu and a dialog need nothing more
+than a window to own them.
 
 ## Anchored popups
 

@@ -3,7 +3,7 @@
   "jit": true,
   "uses": [
     "testservice",
-    "windows",
+    "windows:desktop",
     "audio",
     "power",
     "stats",

@@ -1,1 +1,1 @@
-{ "program": "Shell", "uses": ["windows", "power", "audio", "wireless", "open:command"] }
+{ "program": "Shell", "uses": ["windows:desktop", "power", "audio", "wireless", "open:command"] }

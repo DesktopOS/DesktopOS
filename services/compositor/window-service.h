@@ -182,6 +182,10 @@ public:
   // Lets this window open its menu; every window but an overlay is given this.
   void setMenu(Menu menu) { menu_ = std::move(menu); }
 
+  // Decides whether this window may use the clipboard now; without one, it always may. See
+  // Window.writeClipboard.
+  void setClipboardGate(std::function<bool()> gate) { clipboardGate_ = std::move(gate); }
+
   // The client process that pays for this window's buffers; see Compositor.createWindow. Shared by
   // the windows one connection makes, and the dialogs and popups they open.
   void setPayer(std::shared_ptr<const desktop::base::Process> payer) { payer_ = std::move(payer); }
@@ -377,6 +381,10 @@ public:
       context.fail(desktop::SystemCallError::kNoCall);
       co_return;
     }
+    if (clipboardGate_ && !clipboardGate_()) {
+      context.fail(desktop::SystemCallError::kAccessDenied);
+      co_return;
+    }
     auto items = context.params().getItems();
     if (items.size() > window::kMaximumClipboardFormats) {
       context.fail(desktop::SystemCallError::kInvalid);
@@ -409,6 +417,10 @@ public:
   desktop::base::rpc::Handled readClipboard(ReadClipboardContext context) override {
     if (!clipboard_) {
       context.fail(desktop::SystemCallError::kNoCall);
+      co_return;
+    }
+    if (clipboardGate_ && !clipboardGate_()) {
+      context.fail(desktop::SystemCallError::kAccessDenied);
       co_return;
     }
     auto format = context.params().getFormat();
@@ -1026,6 +1038,7 @@ private:
   Hud hud_;
   Menu menu_;
   std::vector<window::ClipboardItem> *clipboard_;
+  std::function<bool()> clipboardGate_;
   uint32_t identifier_;
   std::string title_;
 
