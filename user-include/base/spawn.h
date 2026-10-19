@@ -100,8 +100,8 @@ struct SpawnRequest {
   const SpawnDescriptor *descriptors = nullptr;
   size_t descriptorCount = 0;
 
-  // Null for a child with its manifest's permissions, or bounded by this process's if it was itself
-  // started restricted.
+  // Null for a child with its manifest's permissions bounded by this process's authority (see
+  // library/loader.md#bounded-launches), or what it may do instead.
   const SpawnRestriction *restriction = nullptr;
 
   // Non-null to start the child for a debugger, as Loader.launch's `debug` does: `*debugProcess`

@@ -398,6 +398,12 @@ program_sources += {'logview': files('logview/logview.cpp')}
 program_schemas += {'logview': ['logger', 'service_registry', 'terminal']}
 app_programs += ['logview']
 
+# Runs a command under a sandbox profile; see library/loader.md#sandbox-profiles.
+program_sources += {'sandbox': files('sandbox/sandbox.cpp')}
+program_schemas += {'sandbox': ['loader', 'service_registry', 'terminal', 'logger']}
+program_libraries += {'sandbox': ['settings']}
+app_programs += ['sandbox']
+
 # Shows and changes the Logger's levels while the system runs.
 program_sources += {'loglevel': files('loglevel/loglevel.cpp')}
 program_schemas += {'loglevel': ['logger', 'service_registry', 'terminal']}

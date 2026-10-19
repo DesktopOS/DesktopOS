@@ -67,7 +67,9 @@ without a restriction, get no more than it has. See
 checks that nothing can be changed through it or what it opens. `useFileViews` starts AccessProbe
 restricted to a view and has it read, write, remove and list (`AccessProbe read|write|remove|lists`)
 inside and outside its grants, launch itself with a narrower and a wider view, and write the paths
-the namespace protects.
+the namespace protects; it also checks private `/tmp` sharing and nesting. `useSandboxProfiles`
+writes a profile to the settings and runs AccessProbe under it with `sandbox`, and checks that a
+profile launch from the suite, which lacks `loader:profile`, is an ordinary one.
 
 [Hello](../hello/hello.cpp) supplies a distinct executable with a recognizable
 exit status. `useLoader` launches it once with default arguments and once with

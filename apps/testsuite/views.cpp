@@ -6,6 +6,7 @@
 #include <base/channel.h>
 #include <base/log.h>
 #include <base/process.h>
+#include <base/registry.h>
 #include <base/rpc/client.h>
 #include <base/spawn.h>
 #include <base/system/object.h>
@@ -14,6 +15,9 @@
 #include <cstdio>
 #include <filesystem.capnp.h>
 #include <filesystem.rpc.h>
+#include <loader.capnp.h>
+#include <loader.rpc.h>
+#include <spawn.h>
 #include <string>
 #include <sys/stat.h>
 #include <sys/wait.h>
@@ -27,6 +31,9 @@
 // File views: a program given one by a restricted launch sees only its grants, at their real
 // paths, each read-only or writable, and what it launches sees no more. Checked through
 // AccessProbe's file actions. See services/files.md#file-views.
+//
+// Sandbox profiles: `sandbox` runs a command under a profile from the settings, and only a program
+// given loader:profile may ask for a profile launch. See library/loader.md#sandbox-profiles.
 namespace desktop::views_test {
 namespace {
 
@@ -285,6 +292,8 @@ void viewed(Checks &checks, const std::string &root) {
   expect(view, {"read", kProbe}, kAllowed, "the system volume, granted to read");
   expect(view, {"read", "/tmp/views-file"}, kMissing, "/tmp, not granted");
   expect(view, {"lists", top, "inside"}, kAllowed, "listing a directory leading to a grant");
+  expect({{"/Desktop"}, {"/User/Home", true}}, {"lists", "/", "Home"}, kAllowed,
+         "listing a link to a link that leads to a grant");
   expect(view, {"lists", top, "outside"}, kMissing, "listing a name outside the view");
   expect(view, {"write", top + "/made"}, kRefused, "writing in a directory leading to a grant");
 
@@ -368,6 +377,103 @@ void temporary(Checks &checks) {
   expect({"remove", "/tmp/views-private"}, "views-a", kAllowed, "removing in a private /tmp");
   expect({"read", kProbe}, "views/a", -EINVAL, "a private /tmp named with a slash");
 }
+// Runs `program` with `arguments` through posix_spawn and returns its exit code, or -1.
+int run(const char *program, std::vector<std::string> arguments) {
+  arguments.insert(arguments.begin(), program);
+  std::vector<char *> pointers;
+  for (auto &argument : arguments) {
+    pointers.push_back(argument.data());
+  }
+  pointers.push_back(nullptr);
+  char *environment[] = {nullptr};
+  pid_t child = -1;
+  if (posix_spawn(&child, program, nullptr, nullptr, pointers.data(), environment)) {
+    return -1;
+  }
+  int status = 0;
+  if ((waitpid(child, &status, 0) != child) || !WIFEXITED(status)) {
+    return -1;
+  }
+  return WEXITSTATUS(status);
+}
+
+void profiles(Checks &checks, const std::string &root) {
+  constexpr const char *kSandbox = "/Desktop/Apps/sandbox";
+  constexpr const char *kSettings = "/User/Settings/System/Sandbox.json";
+  const auto inside = root + "/sandboxed";
+  (void)mkdir(inside.c_str(), 0755);
+  auto madeSettings = !mkdir("/User/Settings", 0700);
+  auto madeSystem = !mkdir("/User/Settings/System", 0700);
+  if (FILE *file = fopen(kSettings, "w")) {
+    fprintf(file,
+            "{\"profiles\": {\"Suite\": {\"files\": {\"/Desktop\": \"read\", \"%s\": "
+            "\"write\"}, \"temporary\": true}}}",
+            inside.c_str());
+    fclose(file);
+  }
+
+  auto expect = [&](std::vector<std::string> arguments, int wanted, const char *what) {
+    auto got = run(kSandbox, std::move(arguments));
+    if (got != wanted) {
+      desktop::base::logError("Sandbox profiles: %s gave %d, wanted %d.", what, got, wanted);
+      ++checks.failures;
+    }
+  };
+
+  expect({"Suite", "--", kProbe, "write", inside + "/file"}, kAllowed,
+         "writing where the profile grants it");
+  expect({"Suite", "--", kProbe, "read", root + "/declared"}, kMissing,
+         "a path the profile does not grant");
+  expect({"Suite", "--", kProbe, "service", "stats"}, kRefused,
+         "a service the profile does not keep");
+  expect({"Suite", "--", kProbe, "write", "/tmp/sandboxed"}, kAllowed, "the profile's /tmp");
+  checks.expect(access("/tmp/sandboxed", F_OK) != 0, "/tmp",
+                "a file written in a profile's /tmp appeared in the shared one");
+  expect({"suite", kProbe, "read", inside + "/file"}, kAllowed,
+         "a profile named in another case, without --");
+  expect({"Full access", "--", kProbe, "service", "stats"}, kAllowed,
+         "full access, which restricts nothing");
+  expect({"Nonexistent", "--", kProbe, "service", "logger"}, 2, "a profile that is not defined");
+
+  // A profile launch from a program not given loader:profile is bounded by its own authority, as
+  // any launch is: here the probe gets nothing it declares beyond what the suite has.
+  auto opened = base::openService("loader");
+  if (checks.expect(opened.ok(), "/", "the loader could not be opened")) {
+    base::rpc::Client transport(opened.handles.service.take(), rpc::Loader::kInterfaceId);
+    rpc::Loader::Client loader(transport);
+    auto request = loader.launchRequest();
+    request.setName(kProbe);
+    auto arguments = request.initArguments(3);
+    arguments.set(0, kProbe);
+    arguments.set(1, "service");
+    arguments.set(2, "stats");
+    request.setProfile(true);
+    auto launched = request.send().wait();
+    if (checks.expect(launched.ok(), "/", "a profile launch without loader:profile failed")) {
+      base::Process child = launched.handles.process.take();
+      long code = -1;
+      auto ended = false;
+      for (int waited = 0; !ended && (waited < 1000); ++waited) {
+        ended = child.tryExitCode(&code);
+        if (!ended) {
+          usleep(10'000);
+        }
+      }
+      checks.expect(ended && (code == kAllowed), "/",
+                    "a profile launch without loader:profile did not run as an ordinary one");
+    }
+  }
+
+  (void)unlink(kSettings);
+  if (madeSystem) {
+    (void)rmdir("/User/Settings/System");
+  }
+  if (madeSettings) {
+    (void)rmdir("/User/Settings");
+  }
+  (void)unlink((inside + "/file").c_str());
+  (void)rmdir(inside.c_str());
+}
 } // namespace
 } // namespace desktop::views_test
 
@@ -386,5 +492,13 @@ int useFileViews(const std::string &root) {
   Checks checks;
   viewed(checks, root);
   temporary(checks);
+  return checks.failures;
+}
+
+// `root` is a writable directory on a volume.
+int useSandboxProfiles(const std::string &root) {
+  using namespace desktop::views_test;
+  Checks checks;
+  profiles(checks, root);
   return checks.failures;
 }

@@ -104,6 +104,7 @@ The Loader's own opens are not checked, and carry the scopes they need: its open
 | `devices` | `suspend` | `prepareToStop` and `suspend` |
 | `loader` | `end` | `Loader.endPrograms` |
 | `loader` | `delegate` | launching under its launcher's authority rather than its own; see [Bounded launches](#bounded-launches) |
+| `loader` | `profile` | asking a launch to be bounded by the authority it was started with; see [Profile launches](#profile-launches) |
 
 The device scopes are enforced by the Device Manager, which holds each caller's
 scopes beside its connection; see
@@ -130,19 +131,52 @@ program has what its declaration and its launcher's **authority** both allow, as
   one bounded only by it would: zsh started from a terminal with full access has full
   access, and a program built under `~/bin` can open a socket when its launcher could.
 - **`loader:delegate`** has a program pass on its launcher's authority rather than its
-  own, for the desktop's launcher and a terminal, whose programs should not be limited to
-  what the Shell or Terminal use themselves. The Shell, started by the Loader, passes on
-  full access, and so does a Terminal it starts. The scope is a system grant, so a bundle
-  cannot declare it, and a launcher without it narrows it away, with the delegation, from
-  what it starts. Interpreters and debuggers that need a manifest of their own, `python`
-  and `lldb-server`, declare it too, so the programs they start are not limited to their
-  `network`.
+  own, for the desktop's launcher, whose programs should not be limited to what the Shell
+  uses itself. The Shell, started by the Loader, passes on full access. The scope is a
+  system grant, so a bundle cannot declare it, and a launcher without it narrows it away,
+  with the delegation, from what it starts. Interpreters and debuggers that need a
+  manifest of their own, `python` and `lldb-server`, declare it too, so the programs they
+  start are not limited to their `network`. Terminal instead asks for each launch of its
+  program to be a [profile launch](#profile-launches).
 
 A use a program's declaration names but its launcher's authority left out is refused and
 logged like an undeclared one, naming the launcher. `useDeclaredUse` in
 [declared.cpp](../apps/testsuite/declared.cpp) starts AccessProbe's copies from the suite
 and from AccessProbe to check these rules; the host test
 ([manifest_test.cpp](../services/loader/manifest_test.cpp)) checks the computation.
+
+### Profile launches
+
+A program given `loader:profile` may ask a launch to be bounded by the authority it was itself
+started with rather than its own: `profile` in `Loader.launch`. Terminal declares it, and launches
+the program it runs this way under its [sandbox profile](#sandbox-profiles), so a Terminal opened
+from the desktop runs its shell with full access, or with what a profile gives within that, while
+the Terminal itself has only what it uses. A profile launch from a program without the scope, such
+as a Terminal started by a program that lacks it and so could not pass it on, is bounded by the
+launcher's own authority, as any launch is.
+
+### Sandbox profiles
+
+A sandbox profile is a named [restriction](#restricted-launch): services, `jit`, a
+[file view](../services/files.md#file-views) and a [private /tmp](../services/files.md#private-tmp).
+Profiles are the `profiles` map of the `system.sandbox` settings domain
+([profiles.json](../apps/sandbox/profiles.json), read by
+[settings/sandbox.h](../user-include/settings/sandbox.h)), and `Full access`, which restricts
+nothing, is defined even when the settings cannot be read. A profile's `uses` are written as a
+manifest's, and the baseline is added; one with `temporary` sees a private `/tmp` named after the
+profile.
+
+- **Terminal** runs its program under its `profile` setting, or `--profile <name>`, through a
+  [profile launch](#profile-launches).
+- **`sandbox <profile> [--] <command> [arguments...]`** runs a command under a profile and exits with
+  its status. It is an ordinary launch, so the profile only narrows what `sandbox` has, and a
+  program can use it to confine itself. With no arguments it lists the profiles.
+
+A profile never gives more than wherever it is started from has, so a sandboxed program cannot widen
+itself by editing the profiles; and since the settings are among the paths no file view may write,
+it cannot widen the next sandbox either. A sandboxed program sees the profiles it can read: one
+whose view leaves out `/User/Settings` sees only the system's defaults. `useSandboxProfiles` in
+[views.cpp](../apps/testsuite/views.cpp) runs AccessProbe under a profile it writes to the settings.
 
 ### Restricted launch
 
@@ -183,8 +217,8 @@ AccessProbe at run time. `base::spawn` takes a `SpawnRestriction`
 ### Limitations
 
 - **Full access passes through the Shell and Terminal.** Whatever can drive either
-  starts programs with full access. A broker that opens programs as themselves, and
-  terminal profiles, are proposed in [security.md](../security.md).
+  starts programs with full access, or with the Terminal's profile. A broker that opens
+  programs as themselves is proposed in [security.md](../security.md#opening).
 - **Files are covered only by a view.** A program without one sees the whole
   namespace, as its launcher does, and the system's programs and services all do.
   A program with one still holds whatever channels it was given at launch, such as

@@ -23,6 +23,7 @@ kept in `/User/Settings/Apps/Terminal.json`.
 | Key | Effect |
 |---|---|
 | `program` | What runs when the Terminal is given no program, zsh by default. Read at start. |
+| `profile` | The [sandbox profile](../library/loader.md#sandbox-profiles) the program runs under, Full access by default; `Terminal --profile <name>` names another for one window. A profile that cannot be read runs nothing. Read at start. |
 | `scheme` | The color scheme in `schemes` the window draws in. |
 | `schemes` | Color schemes by name: default text and background and the sixteen ANSI colors. |
 | `scrollback` | Rows kept to scroll back to, 4,096 by default. |

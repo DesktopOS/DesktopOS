@@ -43,6 +43,11 @@ interface Loader {
   # the program may do instead, and must ask for nothing beyond both, or the launch fails with
   # kAccessDenied. kInvalid for `terminal` with a restriction, or from a restricted program. See
   # library/loader.md#bounded-launches and #restricted-launch.
+  #
+  # `profile` bounds the launch by the authority the caller was started with rather than its own,
+  # with or without a restriction, as a terminal runs its shell under a sandbox profile, if the
+  # caller was given `loader:profile`; otherwise it bounds nothing more than any launch. See
+  # library/loader.md#profile-launches.
   launch @0 (name          :Text,
              standardOut   :UInt32 $Rpc.handle(channel),
              standardError :UInt32 $Rpc.handle(channel),
@@ -60,7 +65,8 @@ interface Loader {
              standardErrorPipeEvent :UInt32 $Rpc.handle(event),
              handles   :List(UInt32) $Rpc.handle(any),
              handleIds :List(UInt32),
-             restriction :Restriction)
+             restriction :Restriction,
+             profile     :Bool)
          -> (process    :UInt32 $Rpc.handle(process),
              suspension :UInt32 $Rpc.handle(suspend));
 

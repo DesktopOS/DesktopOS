@@ -1570,9 +1570,11 @@ private:
     return mounts ? mounts->lookup(name.c_str()) : nullptr;
   }
 
-  // Whether a point at `path` is in the view: for a link, whether what it leads to is.
+  // Whether a point at `path` is in the view: for a link, whether what it leads to is, through any
+  // link it leads to in turn.
   bool seen(const Mounts::Point &point, const std::string &path) const {
-    return filesystem::view::visible(*view_, point.target.empty() ? path : point.target);
+    return filesystem::view::visible(*view_,
+                                     point.target.empty() ? path : owner_.resolve(point.target));
   }
 
   void listPoints(ListContext &context) {

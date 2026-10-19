@@ -12,6 +12,13 @@
       "minLength": 1,
       "default": "/Desktop/Apps/zsh"
     },
+    "profile": {
+      "type": "string",
+      "title": "Sandbox profile",
+      "description": "The sandbox profile, from the system's sandbox settings, that a Terminal runs its program under: Full access restricts nothing. A profile that cannot be found runs nothing. Read when a Terminal starts.",
+      "minLength": 1,
+      "default": "Full access"
+    },
     "scheme": {
       "type": "string",
       "title": "Color scheme",

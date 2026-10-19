@@ -1759,6 +1759,7 @@ settings_schemas = {
   'system.mouse': files('services/compositor/mouse.json')[0],
   'system.network': files('services/network/settings.json')[0],
   'system.power': files('services/power/settings.json')[0],
+  'system.sandbox': files('apps/sandbox/profiles.json')[0],
   'system.time': files('services/time/settings.json')[0],
   'system.touchpad': files('services/compositor/touchpad.json')[0],
   'system.wireless': files('services/wireless/settings.json')[0],

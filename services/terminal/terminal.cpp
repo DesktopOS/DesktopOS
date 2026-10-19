@@ -36,6 +36,7 @@
 #include <loader.rpc.h>
 #include <memory>
 #include <settings/registry.h>
+#include <settings/sandbox.h>
 #include <settings/watcher.h>
 #include <string>
 #include <string_view>
@@ -773,10 +774,15 @@ void describeLaunch(Request &request, const char *program,
 }
 
 // Starts the program this terminal runs, `program` with `arguments` (the first is the name it is
-// told it was started as), and waits for it to end. Without `hold`, the terminal ends with it.
+// told it was started as), under `profile`, and waits for it to end. Without `hold`, the terminal
+// ends with it.
+//
+// A profile launch: the program has what the profile gives within what this Terminal was started
+// with, not within the little the Terminal uses itself. See library/loader.md#profile-launches.
 desktop::base::Task runChild(desktop::base::Executor &executor, Callers &callers,
                              StreamService &streams, const char *program,
-                             std::vector<const char *> arguments, char **envp, bool hold,
+                             std::vector<const char *> arguments, char **envp,
+                             const desktop::settings::sandbox::Profile &profile, bool hold,
                              desktop::base::Process &child, int &result, const bool &stopping) {
   using namespace desktop;
   auto opened = co_await base::openService(executor, "loader");
@@ -797,6 +803,10 @@ desktop::base::Task runChild(desktop::base::Executor &executor, Callers &callers
   transport.start();
   auto request = loader.launchRequest();
   describeLaunch(request, program, arguments, envp);
+  request.setProfile(true);
+  if (!profile.full) {
+    desktop::settings::sandbox::describe(profile, request.initRestriction());
+  }
   request.handles.standardIn = callers.handout();
   request.handles.standardOut = callers.handout();
   request.handles.standardError = callers.handout();
@@ -933,17 +943,24 @@ int settingsWindow(bool smoke) {
   return window.result;
 }
 
-// Terminal [--hold] [program [arguments...]]
+// Terminal [--profile <name>] [--hold] [program [arguments...]]
 //
-// Runs the program named, or the one its settings name (zsh unless changed), in a new window. The
-// terminal ends when the program does, unless --hold keeps the window open until it is closed, so a
+// Runs the program named, or the one its settings name (zsh unless changed), in a new window, under
+// the sandbox profile named or the one its settings name (full access unless changed). The terminal
+// ends when the program does, unless --hold keeps the window open until it is closed, so a
 // program's last output can still be read.
 int main(int argc, char *argv[], char *envp[]) {
   if ((argc > 1) && (std::strcmp(argv[1], "--settings") == 0)) {
     return settingsWindow((argc > 2) && (std::strcmp(argv[2], "--smoke") == 0));
   }
-  auto hold = (argc > 1) && (std::strcmp(argv[1], "--hold") == 0);
-  std::vector<const char *> arguments(argv + 1 + (hold ? 1 : 0), argv + argc);
+  int first = 1;
+  const char *profileName = nullptr;
+  if ((argc > 2) && (std::strcmp(argv[1], "--profile") == 0)) {
+    profileName = argv[2];
+    first = 3;
+  }
+  auto hold = (argc > first) && (std::strcmp(argv[first], "--hold") == 0);
+  std::vector<const char *> arguments(argv + first + (hold ? 1 : 0), argv + argc);
 
   // The Terminal's own settings, at their defaults when the domain will not open. See
   // services/terminal.md#settings.
@@ -959,6 +976,23 @@ int main(int argc, char *argv[], char *envp[]) {
     configured = named->asString();
   }
   const char *program = arguments.empty() ? configured.c_str() : arguments.front();
+
+  // A profile that cannot be read runs nothing, rather than running the program with more than it
+  // was meant to have.
+  std::string profileWanted(desktop::settings::sandbox::kFullAccess);
+  if (profileName) {
+    profileWanted = profileName;
+  } else if (const auto *named = settings ? settings->get("profile") : nullptr;
+             named && named->isString()) {
+    profileWanted = named->asString();
+  }
+  desktop::settings::sandbox::Profile profile;
+  std::string profileError;
+  if (!desktop::settings::sandbox::read(profileWanted, profile, profileError)) {
+    desktop::base::logError("The Terminal's profile %s cannot be used: %s.", profileWanted.c_str(),
+                            profileError.c_str());
+    return 1;
+  }
   // The name the program is told it was started by: the last part of its path.
   const auto told = configured.substr(configured.rfind('/') + 1);
   if (arguments.empty()) {
@@ -1010,8 +1044,8 @@ int main(int argc, char *argv[], char *envp[]) {
   desktop::base::Process child;
   int result = 0;
   bool stopping = false;
-  executor.spawn(runChild(executor, callers, streams, program, std::move(arguments), envp, hold,
-                          child, result, stopping));
+  executor.spawn(runChild(executor, callers, streams, program, std::move(arguments), envp, profile,
+                          hold, child, result, stopping));
 
   executor.spawn(watchWindow(executor, window, screen, streams, stopping));
 

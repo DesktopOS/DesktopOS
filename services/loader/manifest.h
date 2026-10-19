@@ -168,6 +168,11 @@ bool grants(const std::vector<std::string> &uses, std::string_view service,
 // see authorityOf.
 inline constexpr std::string_view kDelegateScope = "delegate";
 
+// The scope of `loader` that lets a program ask a launch be bounded by the authority it was started
+// with rather than its own, as Terminal runs its shell under a profile. See
+// library/loader.md#profile-launches.
+inline constexpr std::string_view kProfileScope = "profile";
+
 // What a running program may open and do, fixed when it starts: its declaration's bounded by its
 // launcher's authority, or less for a restricted launch. Also what bounds the programs it launches
 // in turn. See library/loader.md#declared-use and #bounded-launches.

@@ -1,6 +1,7 @@
 # Security model (proposal)
 
-This is a proposal. None of it is built except [Spawning](#spawning) and where it says **Today**.
+This is a proposal. None of it is built except [Spawning](#spawning), [file views](#file-views),
+[terminal profiles](#terminal-profiles) where marked, and where it says **Today**.
 The pieces it builds on are described in [README.md](README.md#security) and their present limits
 in [loader.md](library/loader.md#limitations).
 
@@ -61,10 +62,10 @@ built; [Bounded launches](library/loader.md#bounded-launches) is the authoritati
   asked to, such as zsh and toybox, have no manifest, so that they pass their launcher's
   authority on.
 - **Every launch is bounded**, so a program without `network` cannot start `curl` with it.
-- **The desktop and terminals pass on full access** until [opening](#opening) and
-  [terminal profiles](#terminal-profiles) are built: the Shell and Terminal declare
-  `loader:delegate`, which has them pass on the authority they were started with, full access from
-  the Loader, rather than their own permissions.
+- **The desktop passes on full access** until [opening](#opening) is built: the Shell declares
+  `loader:delegate`, which has it pass on the authority it was started with, full access from the
+  Loader, rather than its own permissions. A Terminal runs its shell under a
+  [profile](#terminal-profiles) instead.
 - **An application's own data is the user's data** (proposed, with
   [file views](#file-views)). A mail client's data directory holds the user's mail. A spawned
   application gets its data directory, its approved grants and its saved powerbox grants only
@@ -185,16 +186,23 @@ capabilities already open needs revocable Vfs channels, and can follow.
 A sandbox profile is a named authority: file subtrees with their rights, service facets, network
 reach, whether processes inside it may [open](#opening) programs as themselves, and whether its
 output is [quarantined](#quarantine). A terminal runs its shell under one, and everything started
-from that shell is bounded by it.
+from that shell is bounded by it. **Built**, as [Sandbox profiles](library/loader.md#sandbox-profiles)
+describes: profiles with services, a file view and a private `/tmp`, kept in the settings; Terminal
+running its shell under one; and `sandbox`. Network reach, opening and quarantine follow their own
+phases.
 
-- **The default profile is full access**, and the user can choose a different default.
+- **The default profile is full access**, and the user can choose a different default. **Built.**
 - **Confining an agent is one step:** Terminal's New Window With Profile, or
-  `sandbox <profile> -- <command>`, which a program can also use to confine itself.
+  `sandbox <profile> -- <command>`, which a program can also use to confine itself. **Today**
+  `Terminal --profile <name>` and `sandbox` are built and the menu item is not.
 - **A profile cannot widen itself.** Profiles are edited in Settings and saved through the
-  [policy service](#policy-and-the-trusted-path).
+  [policy service](#policy-and-the-trusted-path). **Today** a profile never gives more than
+  wherever it is started from has, and the settings are read-only in every file view, but any
+  full-access program can still edit them.
 - **Some files are never writable by a profile that does not own them:** shell startup files,
-  directories on `PATH`, `~/.ssh`, and bundle directories. The profile editor refuses them, so a
-  sandbox cannot plant something the full-access shell later runs.
+  directories on `PATH`, `~/.ssh`, and bundle directories. **Today** the namespace keeps the
+  settings, `/User/Apps`, `~/.ssh` and the zsh and git startup files read-only in every file view;
+  a bundle elsewhere is not covered.
 - **SSH sessions** run under a profile like any other terminal.
 
 ## Policy and the trusted path
@@ -269,19 +277,19 @@ such as window buffers and pipe rings, is copied before metadata in it is checke
 
 ## Phases
 
-[Spawning](#spawning) is built. Each remaining phase can be tested and committed by itself:
+[Spawning](#spawning), [file views](#file-views) with a private `/tmp`, and
+[terminal profiles](#terminal-profiles) with `sandbox` are built. Each remaining phase can be tested
+and committed by itself:
 
-1. A filtered Vfs root per session and a private `/tmp`; sandbox profiles for terminals and
-   `sandbox`, replacing Terminal's `loader:delegate`.
-2. Identity from the connection in the logger, settings and compositor.
-3. `network:local` in the network service; internet as a grant.
-4. The powerbox, typed open intents and saved grant tokens, replacing the Shell's
+1. Identity from the connection in the logger, settings and compositor.
+2. `network:local` in the network service; internet as a grant.
+3. The powerbox, typed open intents and saved grant tokens, replacing the Shell's
    `loader:delegate` with opening through a broker.
-5. Identity by signing key or path, protected bundle directories, and executable mapping only from
+4. Identity by signing key or path, protected bundle directories, and executable mapping only from
    files that cannot be written while mapped.
-6. The policy service, the trusted path, the review sheet and the Privacy page; GPU as a grant,
+5. The policy service, the trusted path, the review sheet and the Privacy page; GPU as a grant,
    after reviewing per-client GPU isolation.
-7. Quarantine labels and provenance; then enforcement, with the Loader starting `#!` scripts.
+6. Quarantine labels and provenance; then enforcement, with the Loader starting `#!` scripts.
 
 ## Open questions
 

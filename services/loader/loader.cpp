@@ -580,6 +580,10 @@ struct Session {
   // starts.
   std::string launcher;
 
+  // The authority it was started under, its launcher's, which bounds a profile launch of its; none
+  // for full access. See library/loader.md#profile-launches.
+  std::optional<loader::Permissions> startedUnder;
+
   Launched launched;
 
   // The server reading the loader's end of the service registry channel, which it owns: requests
@@ -1292,6 +1296,7 @@ public:
       session->permissions = std::move(bounds.permissions);
       session->authority = std::move(bounds.authority);
       session->launcher = options.launcher;
+      session->startedUnder = options.ceiling;
 
       // Before the graph is resolved, since the graph points into these mappings: the program's own
       // for the executable, and the source's for each library.
@@ -1786,6 +1791,18 @@ public:
       options.ceiling = starter->authority;
     }
     options.launcher = starter->application;
+
+    // A profile launch is bounded by where the launcher was started instead, for a launcher given
+    // loader:profile. One without it, such as a Terminal started by a program that lacks the scope
+    // and so could not pass it on, is bounded by its own authority as any launch is. See
+    // library/loader.md#profile-launches.
+    if (context.params().getProfile()) {
+      std::vector<std::string> scopes;
+      if (loader::allows(starter->permissions, kLoaderService, scopes) &&
+          (std::find(scopes.begin(), scopes.end(), loader::kProfileScope) != scopes.end())) {
+        options.ceiling = starter->startedUnder;
+      }
+    }
 
     // A Terminal would run under the same bounds as the program in it, which a Terminal needing
     // windows could rarely start under, so a restricted launch, or one by a restricted program,
