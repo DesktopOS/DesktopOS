@@ -1440,10 +1440,10 @@ bool writeFile(const std::string &path, std::string_view text) {
 
 // Leaves nothing behind on the user volume, which keeps its state across runs.
 void removeSettingsTree(const std::string &root) {
-  for (const char *leaf : {"/System/Apps/Example.schema.json", "/User/Apps/Example.json"}) {
+  for (const char *leaf : {"/System/Apps/Example.schema.json", "/State/Example/Settings.json"}) {
     ::unlink((root + leaf).c_str());
   }
-  for (const char *leaf : {"/System/Apps", "/System", "/User/Apps", "/User", ""}) {
+  for (const char *leaf : {"/System/Apps", "/System", "/State/Example", "/State", ""}) {
     ::rmdir((root + leaf).c_str());
   }
 }
@@ -1463,7 +1463,8 @@ settings::Registry settingsRegistry(const std::string &root, bool &ready) {
   )json");
 
   // Its own bundles directory too, so the bundles the suite installs in /User/Apps stay out of it.
-  settings::Registry registry({root + "/System", root + "/User", root + "/Bundles"});
+  settings::Registry registry(
+      {root + "/System", root + "/User", root + "/Bundles", root + "/State"});
   std::vector<settings::Diagnostic> diagnostics;
   if (!registry.load(diagnostics)) {
     ready = false;

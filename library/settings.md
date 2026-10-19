@@ -66,19 +66,27 @@ and CLI can still describe and repair it.
 ## Application domains
 
 An application's domain is `apps.<program>`, its name the program's with the first letter lowered.
-Its user file is in the user tree like any other; where its schema is depends on where the program
-is installed:
+Where its schema is depends on where the program is installed; its user file is always in the
+program's data directory, `Settings.json` beside its [state](#program-state):
 
 | | system application | bundle |
 |---|---|---|
 | program | `/Desktop/Apps/Terminal` | `/User/Apps/Doom/Doom` |
 | schema | `/Desktop/Settings/Apps/Terminal.schema.json` | `/User/Apps/Doom/Settings.schema.json` |
-| user layer | `/User/Settings/Apps/Terminal.json` | `/User/Settings/Apps/Doom.json` |
+| user layer | `/User/State/Terminal/Settings.json` | `/User/State/Doom/Settings.json` |
+
+The data directory is what a program [opened](loader.md#opened-programs) from the desktop may write
+and no other opened program sees, while every file view keeps `/User/Settings` read only
+([files.md](../services/files.md#file-views)). So an opened application saves its own settings and
+cannot change the system's or another application's, and nothing needs to ask a service for it. A
+program spawned under a [sandbox profile](loader.md#sandbox-profiles) sees the directory only when
+the profile does.
 
 A bundle carries its schema beside its program, so it brings its settings with it wherever it is
 installed. A bundle in `/User/Apps` declares the same name a system application of its name would,
 and wins, as the Loader runs it in that application's place
-([loader.md](loader.md#application-bundles)); the two then share a user file, as they share a name.
+([loader.md](loader.md#application-bundles)); the two then share a user file, as they share a name
+and a data directory.
 A bundle's schema may be at most 64 KiB, since a bundle is not trusted and the Settings command
 reads its schema as the program does.
 
@@ -276,7 +284,9 @@ own, named for the program:
 it as JSON, replacing the file in one request the way a settings file is saved and making the
 directory on the first write. A program on the user volume that wants a setting rather than state
 declares a domain for it; see [Domains](#domains). A program the desktop opens sees its own
-directory here and no other program's; see [opened programs](loader.md#opened-programs).
+directory here and no other program's; see [opened programs](loader.md#opened-programs). The
+directory also holds its application domain's user file, `Settings.json`, so a program does not
+name a state file `Settings`.
 
 ## Other JSON
 

@@ -18,6 +18,9 @@ constexpr std::string_view kSettingsExtension = ".json";
 
 // A bundle's schema, beside its program, and the directory a system application is installed in.
 constexpr std::string_view kBundleSchema = "Settings.schema.json";
+
+// An application's user layer, in its data directory.
+constexpr std::string_view kApplicationSettings = "Settings.json";
 constexpr std::string_view kSystemApplications = "/Desktop/Apps";
 constexpr std::string_view kSystemPrefix = "/Desktop/";
 
@@ -279,7 +282,15 @@ SettingsPaths filesFor(const Roots &roots, std::string_view name) {
     return {};
   }
   const auto leaf = path + std::string(kSettingsExtension);
-  return {join(roots.system, leaf), join(roots.user, leaf)};
+
+  // An application's own, in its data directory: Apps/Doom is State/Doom/Settings.json.
+  constexpr std::string_view kApplications = "Apps/";
+  const auto application = std::string_view(path).starts_with(kApplications) &&
+                           (path.find('/', kApplications.size()) == std::string::npos);
+  return {join(roots.system, leaf),
+          application
+              ? join(join(roots.state, path.substr(kApplications.size())), kApplicationSettings)
+              : join(roots.user, leaf)};
 }
 
 bool forProgram(const Roots &roots, std::string_view path, Application &into) {

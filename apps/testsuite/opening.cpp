@@ -253,6 +253,26 @@ void bundled(Checks &checks, const std::string &root, const std::string &outside
   }
 }
 
+// An opened bundle saves its own settings, which are in its data directory rather than under the
+// /User/Settings no view lets it write. SettingsFixture has no manifest, and so would see
+// everything, so it is given one for the length of the check. See library/settings.md.
+void ownSettings(Checks &checks) {
+  const std::string manifest = "/User/Apps/SettingsFixture/Manifest.json";
+  const std::string saved = "/User/State/SettingsFixture/Settings.json";
+  if (!write(manifest, R"({"program": "SettingsFixture"})")) {
+    desktop::base::logError("Opening: %s could not be written (errno %d).", manifest.c_str(),
+                            errno);
+    ++checks.failures;
+    return;
+  }
+  checks.expect(command({"SettingsFixture", "save", "9"}), 0,
+                "an opened bundle saving its own setting");
+  checks.expect(run("/User/Apps/SettingsFixture/SettingsFixture", {}), 9,
+                "reading the setting an opened bundle saved");
+  (void)unlink(manifest.c_str());
+  (void)unlink(saved.c_str());
+}
+
 // Loader.widen, which the suite's loader:open allows: a running program sees a file once it has
 // been given it, and not before.
 void widened(Checks &checks, const std::string &outside) {
@@ -354,6 +374,7 @@ int useOpening(const std::string &root) {
   }
   commands(checks, outside);
   bundled(checks, root, outside);
+  ownSettings(checks);
   widened(checks, outside);
   powerbox(checks);
   (void)unlink(outside.c_str());

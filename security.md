@@ -2,7 +2,8 @@
 
 This is a proposal. None of it is built except [Spawning](#spawning), [Opening](#opening),
 [file views](#file-views), [the powerbox](#the-powerbox), [terminal profiles](#terminal-profiles)
-where marked, and where it says **Today**.
+and [services acting for clients](#services-acting-for-clients) where marked, and where it says
+**Today**.
 The pieces it builds on are described in [README.md](README.md#security) and their present limits
 in [loader.md](library/loader.md#limitations).
 
@@ -265,13 +266,15 @@ outside it.
 
 A service that acts for its clients is where an untrusted program can borrow authority. Each one
 takes the client's identity and authority from its connection, which the Loader names, never from a
-message, and checks against it. Known cases **today**:
+message, and checks against it. Known cases:
 
 - **Logger.** **Built**: lines are written under the connection's program, whatever tag they ask
   for; changing levels needs `logger:levels`, reading the kernel's log `logger:read`, and only the
   Loader may have the log kept ([output.md](services/output.md#logs)).
-- **Settings.** Domains are files in the user tree ([settings.md](library/settings.md#domains)),
-  which any program can write, the system's domains and other applications' included.
+- **Settings.** Domains are files ([settings.md](library/settings.md#domains)). **Built**: an
+  application's user layer is in its data directory, which an opened application writes as
+  itself, and every file view keeps `/User/Settings`, the system's domains, read only. A
+  full-access program can still write any of them.
 - **Compositor.** Capture, synthesized input and the clipboard decide whether one application can
   read another's windows or drive it. The [trusted path](#policy-and-the-trusted-path) depends on
   them. **Built** for what exists: the clipboard is the program's with focus, and the panel,
@@ -291,17 +294,16 @@ such as window buffers and pipe rings, is copied before metadata in it is checke
 
 [Spawning](#spawning), [opening](#opening) through a broker with typed intents,
 [file views](#file-views) with a private `/tmp`, the [powerbox](#the-powerbox) with saved grant
-tokens, and [terminal profiles](#terminal-profiles) with `sandbox` are built. Each remaining phase
+tokens, [terminal profiles](#terminal-profiles) with `sandbox`, and identity from the connection in
+the [logger, settings and compositor](#services-acting-for-clients) are built. Each remaining phase
 can be tested and committed by itself:
 
-1. Identity from the connection in the logger, settings and compositor. Until then an opened
-   bundle cannot save its own settings, which are under the protected `/User/Settings`.
-2. `network:local` in the network service; internet as a grant.
-3. Identity by signing key or path, protected bundle directories, and executable mapping only from
+1. `network:local` in the network service; internet as a grant.
+2. Identity by signing key or path, protected bundle directories, and executable mapping only from
    files that cannot be written while mapped.
-4. The policy service, the trusted path, the review sheet and the Privacy page; GPU as a grant,
+3. The policy service, the trusted path, the review sheet and the Privacy page; GPU as a grant,
    after reviewing per-client GPU isolation.
-5. Quarantine labels and provenance; then enforcement, with the Loader starting `#!` scripts.
+4. Quarantine labels and provenance; then enforcement, with the Loader starting `#!` scripts.
 
 ## Open questions
 

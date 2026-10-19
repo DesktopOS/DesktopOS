@@ -9,12 +9,14 @@
 
 namespace desktop::settings {
 
-// Where domains are resolved: the system and user settings trees, and the directory of application
-// bundles a bare name finds first. Data rather than constants so tests can use a scratch directory.
+// Where domains are resolved: the system and user settings trees, the directory of application
+// bundles a bare name finds first, and the one holding each program's data directory, where an
+// application's user layer is. Data rather than constants so tests can use a scratch directory.
 struct Export Roots {
   std::string system = "/Desktop/Settings";
   std::string user = "/User/Settings";
   std::string bundles = "/User/Apps";
+  std::string state = "/User/State";
 };
 
 // A settings domain: a schema and the files that override it.
@@ -33,7 +35,8 @@ struct Export Roots {
 //
 // An application's domain is apps.<program>. A system application's schema is in the system tree,
 // as /Desktop/Settings/Apps/Terminal.schema.json; a bundle carries its own beside its program, as
-// /User/Apps/Doom/Settings.schema.json. Either way the user file is /User/Settings/Apps/Doom.json.
+// /User/Apps/Doom/Settings.schema.json. Either way the user file is in the program's data
+// directory, /User/State/Doom/Settings.json, which the program can write when the desktop opens it.
 // A bundle in the bundles root declares the same name a system application of its name would, and
 // wins, as the Loader runs it in the system application's place.
 namespace domain {
@@ -48,7 +51,8 @@ Export std::string pathFor(std::string_view name);
 Export std::string nameFor(std::string_view path);
 
 // Where a name resolves under the given roots: the schema -- a bundle's, for an application with a
-// bundle in the bundles root, else the system tree's -- and the pair of values files a Store loads.
+// bundle in the bundles root, else the system tree's -- and the pair of values files a Store loads,
+// the user one in the state root for an application's domain.
 Export std::string schemaFile(const Roots &roots, std::string_view name);
 Export SettingsPaths filesFor(const Roots &roots, std::string_view name);
 

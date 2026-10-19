@@ -470,8 +470,8 @@ std::unique_ptr<Registry> scratchRegistry(const std::string &root) {
                       writeTree(root + "/System/Apps/Example.schema.json", kExampleSchema) &&
                       writeTree(root + "/System/System/Boot.schema.json", kBootSchema);
   check(seeded, "the form test schema tree was written");
-  auto registry =
-      std::make_unique<Registry>(Roots{root + "/System", root + "/User", root + "/Bundles"});
+  auto registry = std::make_unique<Registry>(
+      Roots{root + "/System", root + "/User", root + "/Bundles", root + "/State"});
   std::vector<Diagnostic> diagnostics;
   check(registry->load(diagnostics) && diagnostics.empty(), "the form test schema tree loaded");
   return registry;

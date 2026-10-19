@@ -302,7 +302,7 @@ void bundleTests() {
   std::snprintf(base, sizeof(base), "/tmp/desktopos-bundle-test-%ld",
                 static_cast<long>(::getpid()));
   const std::string root(base);
-  const Roots roots{root + "/System", root + "/User", root + "/Bundles"};
+  const Roots roots{root + "/System", root + "/User", root + "/Bundles", root + "/State"};
 
   check(writeTree(
             roots.system + "/System/Display.schema.json",
@@ -345,8 +345,8 @@ void bundleTests() {
         "a bundle did not take the place of the system application of its name");
   Diagnostic error;
   check(everything.set("apps.doom.music", Value(false), error) &&
-            readAll((roots.user + "/Apps/Doom.json").c_str()) == "{\n  \"music\": false\n}\n",
-        "a bundle's setting was not written to the user tree");
+            readAll((roots.state + "/Doom/Settings.json").c_str()) == "{\n  \"music\": false\n}\n",
+        "a bundle's setting was not written to its data directory");
   auto opened = domain::open(roots, "apps.doom", error);
   check(opened && opened->get("music") && !opened->get("music")->asBoolean(),
         "a bundle's domain did not open by name");
@@ -436,7 +436,7 @@ void registryTests() {
   std::snprintf(base, sizeof(base), "/tmp/desktopos-registry-test-%ld",
                 static_cast<long>(::getpid()));
   const std::string root(base);
-  const Roots roots{root + "/System", root + "/User", root + "/Bundles"};
+  const Roots roots{root + "/System", root + "/User", root + "/Bundles", root + "/State"};
 
   // Two domains, plus a values file beside a schema: the schema declares the domain and its
   // defaults, and the file beside it overrides some of them for this install.

@@ -18,7 +18,7 @@ The Terminal's settings are the `apps.terminal` domain
 ([settings.json](terminal/settings.json), installed as
 `/Desktop/Settings/Apps/Terminal.schema.json`; see
 [library/settings.md](../library/settings.md#application-domains)). What a person changes is
-kept in `/User/Settings/Apps/Terminal.json`.
+kept in `/User/State/Terminal/Settings.json`.
 
 | Key | Effect |
 |---|---|
