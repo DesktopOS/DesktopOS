@@ -337,6 +337,9 @@ private:
 
     if (status == SystemCallError::kSuccess) {
       status_.clear();
+    } else if (!wanted.command.empty() && (status == SystemCallError::kNotFound)) {
+      // A command naming nothing to run, as a mistyped one does; the status says so.
+      status_ = "Could not find " + named;
     } else {
       status_ = "Could not open " + named;
       base::logError("%s (%ld)", status_.c_str(), static_cast<long>(status));

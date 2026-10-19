@@ -194,8 +194,13 @@ public:
     transport.stop();
     if (!launched.ok()) {
       status = launched.status();
-      base::logWarning("%s could not be opened: %ld.", opening.name.c_str(),
-                       static_cast<long>(status));
+      // A name that runs nothing is usually a mistyped command, which the caller reports.
+      if (status == SystemCallError::kNotFound) {
+        base::logInfo("%s names nothing to open.", opening.name.c_str());
+      } else {
+        base::logWarning("%s could not be opened: %ld.", opening.name.c_str(),
+                         static_cast<long>(status));
+      }
       co_return base::Process();
     }
     status = SystemCallError::kSuccess;

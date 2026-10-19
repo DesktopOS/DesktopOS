@@ -1615,7 +1615,13 @@ public:
     if (path.empty()) {
       co_return nullptr;
     }
-    if (!opened.ok() || !opened.file.valid()) {
+    // A directory, or a path naming none at all such as "/", is not a program: a caller's mistake,
+    // such as a person running a folder from the launcher, refused as a missing program is.
+    if ((opened.ok() && !opened.file.valid()) || (opened.status == SystemCallError::kInvalid)) {
+      desktop::base::logDebug("%s is not a program.", path.c_str());
+      co_return nullptr;
+    }
+    if (!opened.ok()) {
       desktop::base::logWarning("%s could not be opened as a program: %ld.", path.c_str(),
                                 static_cast<long>(opened.status));
       co_return nullptr;

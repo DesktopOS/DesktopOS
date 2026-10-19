@@ -172,6 +172,10 @@ void commands(Checks &checks, const std::string &outside) {
                 "a service its declaration does not give it");
   checks.expect(command({"/Desktop/Apps/Nonexistent"}),
                 -static_cast<int>(SystemCallError::kNotFound), "a program that is not there");
+  checks.expect(command({"/Desktop/Apps"}), -static_cast<int>(SystemCallError::kNotFound),
+                "a directory run as a program");
+  checks.expect(command({"/"}), -static_cast<int>(SystemCallError::kNotFound),
+                "the root run as a program");
   (void)unlink("/User/State/AccessProbe/opened");
 }
 
