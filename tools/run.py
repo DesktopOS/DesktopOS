@@ -1129,6 +1129,15 @@ def main() -> int:
     parser.add_argument("--audio-file", default="audio.wav", help="host WAV output path for --audio wav")
     parser.add_argument("--debug", action="store_true", help="halt at reset with a gdb stub on :1234")
     parser.add_argument(
+        "--forward",
+        type=int,
+        action="append",
+        default=[],
+        metavar="PORT",
+        help="connect TCP PORT on this machine's loopback to PORT on the guest's virtio network, as a"
+        " debugger on this machine reaches lldb-server listening there. Repeatable. See ports/lldb/README.md",
+    )
+    parser.add_argument(
         "--relative-pointer",
         action="store_true",
         help="replace the emulated tablet with a relative mouse, for games that capture the pointer",
@@ -1348,6 +1357,8 @@ def main() -> int:
         command += ["-display", "none"]
     if arguments.debug:
         command += ["-s", "-S"]
+    if arguments.forward:
+        command = forward_ports(command, arguments.forward)
     if arguments.usb:
         monitor_port = MONITOR_PORTS[arguments.mode, arguments.architecture]
         command += usb_arguments(directory, monitor_port)
@@ -1394,6 +1405,15 @@ def main() -> int:
 WIRELESS_UPLINK_ADDRESS = "52:54:00:12:34:57"
 WIRELESS_UPLINK_NETWORK = "10.0.3.0/24"
 WIRELESS_UPLINK_IPV6_NETWORK = "fec1::/64"
+
+
+def forward_ports(command: list[str], ports: list[int]) -> list[str]:
+    """Adds each port to the user network the first virtio network device is on, from this machine's loopback."""
+    for index in range(1, len(command)):
+        if command[index - 1] == "-netdev" and command[index].startswith("user,id=net0"):
+            forwards = "".join(f",hostfwd=tcp:127.0.0.1:{port}-:{port}" for port in ports)
+            return [*command[:index], command[index] + forwards, *command[index + 1 :]]
+    raise SystemExit("--forward needs the virtio network, which --hardware and --network do not attach")
 
 
 def add_wireless_uplink(command: list[str]) -> list[str]:

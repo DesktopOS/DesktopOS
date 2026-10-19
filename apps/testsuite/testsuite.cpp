@@ -168,6 +168,8 @@ int testHandleInfo();
 int testSignals();
 int exceptionChild(const char *mode);
 int testExceptions();
+int debuggeeChild();
+int testDebugger();
 int testRpcHandleCleanup();
 int testPoll();
 int testEpoll();
@@ -24578,6 +24580,9 @@ int main(int argc, char *argv[], char *[]) {
   if ((argc == 2) && !strncmp(argv[1], "--exception=", 12)) {
     return desktop::exceptionChild(argv[1] + 12);
   }
+  if ((argc == 2) && !strcmp(argv[1], "--debuggee")) {
+    return desktop::debuggeeChild();
+  }
   printf("Running system tests from %s.\n", argv[0]);
   debugf("Started with %d argument(s).\n", argc);
 
@@ -24901,6 +24906,10 @@ int main(int argc, char *argv[], char *[]) {
   }
 
   if (auto result = runTest("exceptions", desktop::testExceptions)) {
+    return result;
+  }
+
+  if (auto result = runTest("debugger", desktop::testDebugger)) {
     return result;
   }
 

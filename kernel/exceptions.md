@@ -236,10 +236,12 @@ signal with no handler, and `abort()`. `debug traps in ring three` checks that
 a breakpoint and an x86_64 single step end the process. `tools/faults.py`
 recognizes the deliberate reports these leave.
 
-Not covered: a pager's failed page reaching a handler as `SIGBUS`,
-`processWriteMemory` into another process's code (the debugger test writes data,
-and AccessProbe only its own code; see
-[executable memory](../library/loader.md#executable-memory)), the crash
+`debugger` in [debugger.cpp](../apps/testsuite/debugger.cpp) debugs a child
+through [lldb-server](../ports/lldb/README.md), which sets a breakpoint in code
+the child has not run, so it writes another process's code, through a
+copy-on-write span the Loader made, from a page its pager had not yet supplied.
+
+Not covered: a pager's failed page reaching a handler as `SIGBUS`, the crash
 handler deadline, and `Loader.setCrashHandler`.
 
 ## Limitations
@@ -247,8 +249,9 @@ handler deadline, and `Loader.setCrashHandler`.
 - Hardware breakpoints and watchpoints, and thread start and exit notices for
   debuggers, are not implemented.
 - A thread blocked in a call cannot have its state written until the call
-  returns; restarting interrupted calls, as Fuchsia does, is the alternative if
-  a debugger needs it.
+  returns, its single-step setting included, so a debugger cannot step a thread
+  it stopped there until the call returns; restarting interrupted calls, as
+  Fuchsia does, is the alternative.
 - No system crash service writes dumps; the Loader's log is the default record.
   Who may attach a debugger to a running process it did not launch is not
   decided: only the Loader holds the rights to do so.

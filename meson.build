@@ -1310,6 +1310,35 @@ if testing
   )
 endif
 
+# The debugger's server, cross-compiled from the toolchain's lldb worktree by LLVM's own CMake build
+# against the SDK. It is a system program rather than a port because its process plugin is built on
+# the kernel's exception and suspension calls, which change with the kernel. See
+# ports/lldb/README.md.
+lldb_server = custom_target(
+  'lldb-server',
+  output: 'lldb-server',
+  input: sdk_export,
+  depend_files: files(
+    'tools/build-lldb-server.py',
+    'tools/toolchain.py',
+    toolchain_bin / '..' / '..' / 'lldb-source.json',
+  ),
+  command: [
+    find_program(src_root / 'tools' / 'build-lldb-server.py'),
+    '--sdk',
+    sdk_directory,
+    '--stamp',
+    '@INPUT@',
+    '--build',
+    meson.current_build_dir() / 'lldb',
+    '--output',
+    '@OUTPUT@',
+  ],
+  console: true,
+  build_by_default: true,
+)
+package_manifests += files('ports/lldb/lldb-server.json')
+
 program_bin_map = {}
 
 foreach name, sources : program_sources
@@ -1741,6 +1770,9 @@ endif
 # for why it is a zip.
 desktop_command += ['--entry', '/Apps/' + python_stdlib_name, python_stdlib]
 desktop_inputs += python_stdlib
+
+desktop_command += ['--entry', '/Apps/lldb-server', lldb_server]
+desktop_inputs += lldb_server
 
 # The extension modules not built into the interpreter, in their own directory beside it. Not in
 # /Desktop/Libraries, since the Loader maps every file there once per install and shares it with

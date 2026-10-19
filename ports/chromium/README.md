@@ -138,15 +138,13 @@ signalfd, inotify (the native equivalent is
 [directory watching](../../services/files.md)), POSIX timers, CPU affinity, `sched_getcpu`,
 hard links, `msync` and pseudo-terminals.
 
-### 3. No debugger
+### 3. Debugging
 
-The kernel supports what a debugger needs: suspending threads, reading and writing registers and
-memory, a first-chance debugger stage and launching suspended
-([exceptions](../../kernel/exceptions.md)). Nothing on the system uses it yet; there is no gdb or
-lldb remote stub. Hardware breakpoints and thread start and exit notices are not implemented
-([limitations](../../kernel/exceptions.md#limitations)). Debugging Chromium through logs and the
-Loader's fault reports alone is the largest practical risk to the port. `lldb-server` is in
-the LLVM sources the toolchain already builds.
+[lldb-server](../lldb/README.md) debugs a program it starts, from lldb on another machine:
+breakpoints, stepping, registers, memory and the loaded libraries. What a browser-sized program
+also wants is missing: attaching to a running process, so a renderer the browser started cannot
+be debugged, and watchpoints, since hardware breakpoints and thread start and exit notices are not
+implemented ([limitations](../../kernel/exceptions.md#limitations)).
 
 ### 4. Memory for the machine
 
@@ -221,23 +219,21 @@ every release.
 Smaller programs that share Chromium's build system, runtime or OS needs, and find gaps before
 a browser-sized build does. In proposed order:
 
-1. **A debugger.** `lldb-server`, or a gdb remote stub, over the exception channels and thread
-   suspension ([blocker 3](#3-no-debugger)). Every later step is easier with it.
-2. **V8's `d8` shell.** V8 builds on its own with GN, so this proves the GN toolchain against the
+1. **V8's `d8` shell.** V8 builds on its own with GN, so this proves the GN toolchain against the
    SDK at a fraction of Chromium's size. It exercises a native V8 platform modeled on
    `platform-fuchsia.cc`, JIT through `jit`, the sandbox reservation through `vmarReserve`,
    WebAssembly bounds traps through `sigaction`, main-thread stack bounds and ICU. V8's mjsunit
    and test262 suites are thorough runtime tests.
-3. **Node.js.** libuv's event loop on epoll watch sets, file watching, DNS, TCP and TLS over the
+2. **Node.js.** libuv's event loop on epoll watch sets, file watching, DNS, TCP and TLS over the
    existing OpenSSL. Child processes with extra stdio descriptors get them through
    `posix_spawn` only if each is a local socket or a handle descriptor
    ([the C library](../../library/README.md#the-c-library)); libuv's pipes are socket pairs.
    Electron needs Node, and its test suite is large.
-4. **Crashpad**, standalone, with its Fuchsia backend as the template: minidumps for every later
+3. **Crashpad**, standalone, with its Fuchsia backend as the template: minidumps for every later
    crash, and exception handling from another process.
-5. **LevelDB, and SQLite's WAL and locking tests:** the file semantics browser profiles depend
+4. **LevelDB, and SQLite's WAL and locking tests:** the file semantics browser profiles depend
    on (byte-range locks, `fdatasync`, atomic rename, mapped files), in small programs.
-6. **Dawn or ANGLE**, standalone, running their end-to-end tests over RADV and Venus. This checks
+5. **Dawn or ANGLE**, standalone, running their end-to-end tests over RADV and Venus. This checks
    Mesa before Chromium's GPU process depends on it, and belongs with the acceleration work.
 
 Within Chromium, the targets then stage the port: `base_unittests`, `mojo_unittests` (whose

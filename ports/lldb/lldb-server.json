@@ -1,0 +1,5 @@
+{
+  "program": "lldb-server",
+  "jit": true,
+  "uses": ["network"]
+}
