@@ -70,6 +70,13 @@ struct VmarMapRequest {
 
 // The most of a label vmarLabel keeps, counting the terminator.
 inline constexpr size_t kVmarLabelLength = 64;
+
+// The bottom of every address space's arena, and so the lowest address any reservation can have.
+// Nothing below it is ever mapped: not the low 4 GB, so a 32-bit value mistaken for a pointer
+// faults, which V8 requires of the bottom of the address space before it relies on that, nor the
+// 64 KB after it, so such a value plus a structure offset or array index faults too. A V8 platform
+// reports this as the zero segment's size. See kernel/memory/large-reservations-proposal.md.
+inline constexpr uintptr_t kUserArenaStart = 0x100010000;
 } // namespace desktop
 
 namespace desktop::base {

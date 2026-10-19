@@ -631,6 +631,49 @@ void measureSandbox(Checks &checks) {
       static_cast<unsigned long long>(decommitted - closedAt),
       static_cast<unsigned long long>(released - decommitted));
 }
+
+// The low 4 GB and 64 KB, which nothing may map, so that V8 can rely on a small integer mistaken
+// for a pointer faulting. Neither a reservation nor mmap may place anything there, and the program
+// itself, its stack and its heap are above it.
+void lowAddresses(Checks &checks) {
+  for (uintptr_t requested :
+       {uintptr_t{0x10000}, uintptr_t{0x400000}, kUserArenaStart - kPageSize}) {
+    uintptr_t start = requested;
+    VmarHandle vmar;
+    auto result = base::vmarReserve(kCurrentAddressSpace, kPageSize, 0, &start, &vmar);
+    checks.expect("Reserving below the arena", result, SystemCallError::kOutOfBounds);
+    if (result == SystemCallError::kSuccess) {
+      base::handleClose(vmar);
+    }
+  }
+
+  auto fixed = mmap(reinterpret_cast<void *>(0x80000000), kPageSize, PROT_READ | PROT_WRITE,
+                    kAnonymous | MAP_FIXED, -1, 0);
+  checks.check(fixed == MAP_FAILED, "MAP_FIXED placed memory in the low 4 GB");
+  if (fixed != MAP_FAILED) {
+    munmap(fixed, kPageSize);
+  }
+
+  auto hinted =
+      mmap(reinterpret_cast<void *>(0x10000), kPageSize, PROT_READ | PROT_WRITE, kAnonymous, -1, 0);
+  if (checks.check(hinted != MAP_FAILED, "mapping with a low hint")) {
+    checks.check(reinterpret_cast<uintptr_t>(hinted) >= kUserArenaStart,
+                 "a low hint placed memory in the low 4 GB");
+    munmap(hinted, kPageSize);
+  }
+
+  int local = 0;
+  auto heap = new int(0);
+  checks.check(reinterpret_cast<uintptr_t>(&lowAddresses) >= kUserArenaStart,
+               "the program's code is in the low 4 GB");
+  checks.check(reinterpret_cast<uintptr_t>(&local) >= kUserArenaStart,
+               "the stack is in the low 4 GB");
+  checks.check(reinterpret_cast<uintptr_t>(heap) >= kUserArenaStart, "the heap is in the low 4 GB");
+  delete heap;
+
+  checks.check(!readable(reinterpret_cast<const void *>(kUserArenaStart - kPageSize)),
+               "the page below the arena could be read");
+}
 } // namespace
 } // namespace desktop::reservations_test
 
@@ -642,6 +685,7 @@ int useLargeReservations() {
   replace(checks);
   align(checks);
   freeTables(checks);
+  lowAddresses(checks);
   return checks.failures;
 }
 

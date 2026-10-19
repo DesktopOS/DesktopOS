@@ -498,7 +498,7 @@ same for the fault address:
 
 ```
 Page fault in process 12 (vkpresent) at (nullptr) outside any reservation (rip 0x100012e33d4 in libvulkan_radeon.so+0xcca3d4, not present read user)
-Page fault in process 30 (Compositor) at 0x11000200ff8 in thread-stacks+0x200ff8 (rip 0x40a000 in Compositor+0x40a000, protection write user)
+Page fault in process 30 (Compositor) at 0x11000200ff8 in thread-stacks+0x200ff8 (rip 0x10001a000 in Compositor+0xa000, protection write user)
 ```
 
 For an object, the offset is the program counter minus the load bias, so it is the

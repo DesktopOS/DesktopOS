@@ -116,8 +116,8 @@ public:
   bool overPageLimit() const;
 
   // Sets the arena, once. The kernel's own loader narrows it around an image placed outside the
-  // reservation system; processes built through processCreate get the whole lower half, since a
-  // user-mode loader places everything as reservations.
+  // reservation system; processes built through processCreate get the whole lower half above
+  // kUserArenaStart, since a user-mode loader places everything as reservations.
   void setArena(uintptr_t start, uintptr_t limit);
 
   // Places a reservation in the arena and returns the object that owns it, or zero (creating

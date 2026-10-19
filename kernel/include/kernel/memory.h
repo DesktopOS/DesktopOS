@@ -164,14 +164,6 @@ void initializePool();
 constexpr uintptr_t kUserStackTop = kUserAddressLimit - 0x1000;
 constexpr size_t kUserStackSize = size_t{8} * 0x1000;
 
-// Start of the arena for a process created through processCreate. The kernel's own loader narrows
-// the arena of the one process it starts, since it places that image outside the reservation
-// system; a user-mode loader gets the whole lower half above this.
-//
-// The first 64 KB are excluded, not just the first page, so a null pointer plus a structure offset
-// or array index still faults.
-constexpr uintptr_t kUserArenaStart = 0x10000;
-
 // The effect of a page table change on an address space's page counts.
 //
 // Both are unsigned; the caller knows which direction they apply. Tables are reported separately

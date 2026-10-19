@@ -1,7 +1,7 @@
 # Large reservations for V8 and Chromium
 
-Status: proposal, 2026-10-17, with gaps 1 to 6 and the first three phases done; the rest is
-proposed. The upstream figures come from V8 and Chromium `main` as fetched on that date; the
+Status: proposal, 2026-10-17, with gaps 1 to 6 and 9 and the first three phases done; the rest
+is proposed. The upstream figures come from V8 and Chromium `main` as fetched on that date; the
 Chromium port's first milestone pins a release (see
 [the Chromium proposal](../../ports/chromium/README.md)), and these figures should be checked
 again against it.
@@ -64,7 +64,7 @@ capture in the [Chromium proposal](../../ports/chromium/README.md#fuchsia-as-the
 
 In priority order. The first two made the operations above impossible or unsafe, and the
 next four would have made them too slow once a renderer has real work in it; those six are
-closed.
+closed, and so is the ninth.
 
 ### 1. Inaccessible memory and its ceiling
 
@@ -204,42 +204,62 @@ reservations with `vmarReserve` rather than through `mmap`. This also helps in o
 
 libc's reservation stays as it is. The rest of Chromium's `mmap` calls are ordinary sizes.
 
-### 9. The low 4 GB is mappable
+### 9. The low 4 GB is unmappable
 
-V8 asks the platform how much of the bottom of the address space is unmappable and only
-enables its small-integer mitigation if it covers 4 GB and 4 KB. A process's arena starts at
-64 KB (`kUserArenaStart`), executables are linked at `0x400000` (`program_load_address` in
-[meson.build](../../meson.build), and the toolchain's default; see
-[toolchain](../../toolchain/README.md)), and placement is lowest-first, so libc's
-reservations take the low addresses before a program's own code runs.
+Closed. Nothing is ever mapped below `kUserArenaStart`
+([vmar.h](../../common-include/base/system/vmar.h)), 4 GB and 64 KB, in any process: it is
+the bottom of every arena, reservations exist only inside an arena, and the kernel refuses
+to place the Loader's image, the one image it places itself, below it
+([loader.cpp](../process/loader.cpp)). A V8 platform reports it as the zero segment's size,
+which covers the 4 GB and 4 KB V8 asks for. `lowAddresses` in
+[reservations.cpp](../../apps/testsuite/reservations.cpp) checks that neither a reservation
+nor `mmap` can place anything there, and that the program, its stack and its heap are above
+it.
 
-Moving the arena alone does not help while programs are linked at `0x400000`, and moving
-the link address is not free on x86-64. Every program there is compiled without `-fPIC` or
-`-fPIE` in the small code model, which addresses the program's own code and data with 32-bit
-absolute relocations (`R_X86_64_32` and `R_X86_64_32S`), so a program cannot be linked above
-4 GB. With the toolchain's default image base at `0x100400000`, the SDK fixtures in an x86-64
-test build failed to link for that reason, while the same fixtures linked and ran on aarch64,
-whose small code model reaches 4 GB either side of the program counter with `adrp`
-(2026-10-17). macOS can put its images above a 4 GB zero page because they are
-position-independent.
+Programs are position-independent executables, so they go wherever the arena has room.
+x86-64 code generated for a fixed address in the small code model addresses the image with
+32-bit absolute relocations, so it cannot be linked above 4 GB; position-independent code
+addresses it relative to the program counter.
 
-**Proposed:** either of the following on x86-64, then move `kUserArenaStart` and the link
-address above 4 GB and 4 KB and report the arena's start as the zero-segment size. Processes
-the Loader builds get their arena from `kUserArenaStart` in `processCreate`
-([process.cpp](../syscall/process.cpp)).
+- The tree compiles program code `-fPIE` and links programs with `-pie`
+  ([meson.build](../../meson.build)). The Loader reserves a program before its libraries, so
+  it lands at the bottom of the arena, and relocates it as it does a library
+  ([loader.md](../../library/loader.md#image-placement-and-relocation)).
+- clang's DesktopOS driver compiles and links programs that way by default, and so does
+  Rust's target ([toolchain](../../toolchain/README.md#the-target)). A `-no-pie` program is
+  placed at `0x100010000` and lld generates its ThinLTO code position-independent; lld
+  otherwise chooses code for a fixed address by itself, whatever the objects were compiled
+  with.
+- The Loader is the one fixed image: the kernel places it at its link address,
+  `0x100010000`, and mlibc's static startup assumes a load bias of zero. It is linked with
+  the same position-independent ThinLTO code.
 
-- Programs built as PIEs. The Loader ([image.cpp](../../services/loader/image.cpp)) and the
-  kernel's own loader ([loader.cpp](../process/loader.cpp)) accept only `ET_EXEC` programs,
-  so both would have to place and relocate `ET_DYN` ones, the kernel's without the Loader's
-  relocation code.
-- Code generated position-independent (`-fPIE`) for programs still linked at a fixed
-  address, which loads as today. Every compilation would have to do it: the tree's, the
-  SDK's, Rust's (its target's relocation model) and hand-written assembly.
+Programs linked before this, such as Doom in the ports repository, were linked at
+`0x400000`, and the Loader can no longer reserve their addresses; they need relinking.
 
-Either changes the toolchain's default, and changing a patch rebuilds LLVM, since the patch
-reset touches `Triple.h`: 2,351 steps, 18 minutes at `-j6` on an M1 Pro with test suites
-running alongside (2026-10-17). SDK programs built before the move, such as Doom in the ports
-repository, would need relinking.
+What it costs, measured on 2026-10-18 by relinking production programs from the build's
+ThinLTO archives with `ld.lld`, at `0x400000` with code for a fixed address and with `-pie`:
+
+| Program | `.text`, x86-64 | `.text`, aarch64 | Relocated data | Relative relocations |
+|---|---:|---:|---:|---:|
+| Compositor | +0.6% | +0.07% | 6 KB | 618 |
+| Terminal | +1.1% | | 5 KB | 507 |
+| zsh | +1.8% | +0.2% | 8 KB | 3,152 |
+| ssh | +2.0% | | 9 KB | 636 |
+| openssl | +4.1% | | 61 KB | 5,532 |
+| python | +6.4% | +2.2% | 372 KB | 19,482 |
+
+The x86-64 code grows with addresses loaded relative to the program counter rather than as
+32-bit immediates, indexed globals that need the table's address in a register first, and
+relative jump tables, which also make `.rodata` smaller. The relocated data, pointers in
+read-only data such as vtables, moves to `.data.rel.ro`, which the Loader copies and
+relocates for each process rather than sharing. For scale, `libbase.so`, `libc++.so` and
+`libbase-cpp.so`, which every process loads, have about 3,000 relative relocations, and
+`libskia.so` 11,280. Speed was not measured: the only machine was the Apple M1 host, where
+x86-64 runs under QEMU's interpreter, which would not show the difference.
+
+Placing programs at a random address, which position independence now allows, is not done;
+neither is placing libraries randomly.
 
 ## Measuring
 
@@ -308,12 +328,12 @@ don't need pagesets; Chromium's shared memory might, and that is a separate ques
 
 Each phase is testable on its own with `tools/run.py test aarch64 --headless` and x86_64.
 
-1. **Semantics:** done except the arena above 4 GB, which waits on position-independent
-   code for x86-64 ([gap 9](#9-the-low-4-gb-is-mappable)). `useLargeReservations` in
+1. **Semantics:** done, including the arena above 4 GB
+   ([gap 9](#9-the-low-4-gb-is-unmappable)). `useLargeReservations` in
    [reservations.cpp](../../apps/testsuite/reservations.cpp) checks an inaccessible
    reservation committed by `mprotect`, a decommitted range reading as zero with its
    protection kept, a concurrent `mmap` never landing inside a range `MAP_FIXED` is
-   replacing, and aligned reservations and allocations.
+   replacing, aligned reservations and allocations, and nothing below the arena.
 2. **Cost:** done. `useLargeReservations` touches a page in each of 64 gigabytes of a
    512 GB reservation and checks that `tablePages()` returns to its earlier value after a
    decommit and after a release.
