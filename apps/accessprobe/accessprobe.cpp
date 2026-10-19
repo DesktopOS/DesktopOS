@@ -46,10 +46,11 @@
 //   AccessProbe descriptor <n> <absent>
 //                                writes kDescriptorMessage to descriptor <n>, which posix_spawn
 //                                placed, and checks that <absent> is not open
-//   AccessProbe launch [--uses <a,b,...>] [--files <r:path,w:path,...>] <arguments>
+//   AccessProbe launch [--uses <a,b,...>] [--files <r:path,w:path,...>] [--temporary <name>]
+//                      <arguments>
 //                                starts itself with <arguments>, restricted to the comma-separated
-//                                uses if given, and to the file view if given, and exits with its
-//                                code
+//                                uses if given, to the file view if given and with a private /tmp
+//                                if named, and exits with its code
 //   AccessProbe run <program> <arguments>
 //                                starts <program> with <arguments> and exits with its code
 //   AccessProbe read <path>      opens <path> and reads it
@@ -281,7 +282,8 @@ std::vector<std::string> split(const std::string &text) {
 // `files` (`r:` or `w:` and a path, comma-separated) if `viewed`. Its exit code, kRefused if the
 // Loader refused the launch, kMissing if it found no such program, or kFailed.
 int probeLaunch(const char *program, bool restricted, const std::string &uses, bool viewed,
-                const std::string &files, std::vector<const char *> arguments) {
+                const std::string &files, const std::string &temporary,
+                std::vector<const char *> arguments) {
   auto entries = split(uses);
   std::vector<const char *> pointers;
   for (const auto &entry : entries) {
@@ -300,6 +302,7 @@ int probeLaunch(const char *program, bool restricted, const std::string &uses, b
   restriction.view = viewed;
   restriction.files = grants.data();
   restriction.fileCount = grants.size();
+  restriction.temporary = temporary.empty() ? nullptr : temporary.c_str();
 
   arguments.insert(arguments.begin(), program);
   const char *environment[] = {nullptr};
@@ -308,7 +311,7 @@ int probeLaunch(const char *program, bool restricted, const std::string &uses, b
   request.arguments = arguments.data();
   request.argumentCount = arguments.size();
   request.environment = environment;
-  request.restriction = (restricted || viewed) ? &restriction : nullptr;
+  request.restriction = (restricted || viewed || !temporary.empty()) ? &restriction : nullptr;
 
   uint64_t child = 0;
   if (auto error = desktop::base::spawn(request, &child)) {
@@ -373,19 +376,28 @@ int main(int argc, char *argv[], char *[]) {
     int next = 2;
     std::string uses;
     std::string files;
+    std::string temporary;
     bool restricted = false;
     bool viewed = false;
-    while ((next + 2 < argc) && (!strcmp(argv[next], "--uses") || !strcmp(argv[next], "--files"))) {
-      auto &into = (argv[next][2] == 'u') ? uses : files;
-      ((argv[next][2] == 'u') ? restricted : viewed) = true;
-      into = argv[next + 1];
+    while (next + 2 < argc) {
+      if (!strcmp(argv[next], "--uses")) {
+        restricted = true;
+        uses = argv[next + 1];
+      } else if (!strcmp(argv[next], "--files")) {
+        viewed = true;
+        files = argv[next + 1];
+      } else if (!strcmp(argv[next], "--temporary")) {
+        temporary = argv[next + 1];
+      } else {
+        break;
+      }
       next += 2;
     }
-    return probeLaunch(desktop::base::programPath(), restricted, uses, viewed, files,
+    return probeLaunch(desktop::base::programPath(), restricted, uses, viewed, files, temporary,
                        std::vector<const char *>(argv + next, argv + argc));
   }
   if ((argc >= 3) && !strcmp(argv[1], "run")) {
-    return probeLaunch(argv[2], false, "", false, "",
+    return probeLaunch(argv[2], false, "", false, "", "",
                        std::vector<const char *>(argv + 3, argv + argc));
   }
   if ((argc == 3) &&
@@ -401,6 +413,7 @@ int main(int argc, char *argv[], char *[]) {
     fprintf(stderr,
             "usage: AccessProbe service|device <name> | list | rescan | execute | handles | "
             "descriptor <n> <absent> | launch [--uses <a,b,...>] [--files <r:path,...>] "
+            "[--temporary <name>] "
             "<arguments> | run <program> <arguments> | read|write|remove <path> | "
             "lists <dir> <name>\n");
     return kFailed;

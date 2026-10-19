@@ -226,7 +226,8 @@ bool checkRestriction(const std::vector<std::string> &uses, std::string &error);
 // which must pass checkRestriction and be within both the declaration and the ceiling. False, with
 // `error` saying which entry was not, otherwise: a restricted launch that cannot have what it asked
 // for fails rather than running with something else. A request whose files are the full view
-// asks for none, and keeps the view of the declaration and ceiling.
+// asks for none, and keeps the view of the declaration and ceiling. A request's
+// `files.temporary` names a private /tmp to make inside the one the bound sees.
 bool narrow(const Permissions &declared, const Permissions *requested, const Permissions *ceiling,
             Permissions &result, std::string &error);
 

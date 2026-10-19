@@ -31,6 +31,7 @@
 #include <service_registry.rpc.h>
 #include <string.h>
 #include <string>
+#include <string_view>
 #include <text/utf8.h>
 #include <utility>
 #include <vector>
@@ -48,9 +49,11 @@ namespace {
 
 constexpr uint64_t kPageSize = 0x1000;
 
-// The one source this mounts. A name rather than a device, since there is no device, and what the
-// namespace's mount table shows as the source.
+// The source this mounts. A name rather than a device, since there is no device, and what the
+// namespace's mount table shows as the source. `tmpfs/<name>` is the private /tmp of that name,
+// another tree in the same limit; see services/files.md#private-tmp.
 constexpr const char *kSource = "tmpfs";
+constexpr std::string_view kPrivatePrefix = "tmpfs/";
 constexpr const char *kFormat = "tmpfs";
 
 // The mount point the namespace gives it, which is what the namespace's mount table shows as its
@@ -157,9 +160,10 @@ struct Node {
 class DirectoryService;
 class FileService;
 
-// Everything this program holds: the tree, what it may grow to, and the channels it serves.
+// Everything this program holds: the trees, what they may grow to, and the channels it serves.
 //
-// There is one, since there is one source. Nothing in it is destroyed before the program ends.
+// There is one, whose limit every tree shares. Nothing in it is destroyed before the program
+// ends, a private tree included.
 class Volume {
 public:
   // Both defined after the services, which must be complete types to destroy the channels.
@@ -168,6 +172,17 @@ public:
 
   base::Executor &executor() { return executor_; }
   const std::shared_ptr<Node> &root() const { return root_; }
+
+  // The root of the private tree named `name`, made empty the first time it is asked for.
+  std::shared_ptr<Node> privateRoot(const std::string &name) {
+    for (const auto &[known, root] : privateRoots_) {
+      if (known == name) {
+        return root;
+      }
+    }
+    privateRoots_.emplace_back(name, make(true));
+    return privateRoots_.back().second;
+  }
 
   // A new FileLocks channel on a file's locks, made the first time one is asked for.
   ChannelHandle serveLocks(Node &file, uint64_t process) {
@@ -266,6 +281,7 @@ private:
   // Never reused, since an inode identifies a file to stat() for as long as anything holds it.
   uint64_t nextInode_ = 1;
   std::shared_ptr<Node> root_;
+  std::vector<std::pair<std::string, std::shared_ptr<Node>>> privateRoots_;
 
   ServedChannels<DirectoryService, rpc::Directory::Server> directoryChannels_;
   ServedChannels<FileService, rpc::File::Server> fileChannels_;
@@ -1003,7 +1019,11 @@ public:
       volume_.restrict();
     }
 
-    context.handles.root = base::Channel(volume_.serveDirectory(volume_.root()));
+    std::string_view source = context.params().getSource().cStr();
+    auto root = source.starts_with(kPrivatePrefix)
+                    ? volume_.privateRoot(std::string(source.substr(kPrivatePrefix.size())))
+                    : volume_.root();
+    context.handles.root = base::Channel(volume_.serveDirectory(std::move(root)));
     context.results().setLabel(kLabel);
     context.results().setIdentifier(kSource);
     context.results().setFormat(kFormat);
@@ -1041,8 +1061,11 @@ public:
   }
 
 private:
+  // The shared source, or a private one with a name after the prefix.
   template <typename Context> static bool ours(Context &context) {
-    return std::string_view(context.params().getSource().cStr()) == kSource;
+    std::string_view source = context.params().getSource().cStr();
+    return (source == kSource) ||
+           (source.starts_with(kPrivatePrefix) && (source.size() > kPrivatePrefix.size()));
   }
 
   Volume &volume_;

@@ -721,20 +721,36 @@ bool narrow(const Permissions &declared, const Permissions *requested, const Per
     return false;
   }
 
-  if (!requested->files.full) {
-    if (!filesystem::view::checkGrants(requested->files.grants, error)) {
+  // A request's `temporary` names a private /tmp to make inside the launcher's; see
+  // services/files.md#private-tmp.
+  auto files = requested->files;
+  auto temporary = std::move(files.temporary);
+  files.temporary.clear();
+  if (!files.full) {
+    if (!filesystem::view::checkGrants(files.grants, error)) {
       return false;
     }
-    if (!filesystem::view::within(requested->files, bound.files)) {
+    if (!filesystem::view::within(files, bound.files)) {
       error = "its files are more than its launcher sees";
       return false;
     }
   }
+  if (!temporary.empty() && !filesystem::view::checkTemporary(temporary)) {
+    error = "\"" + temporary + "\" cannot name a private /tmp";
+    return false;
+  }
 
   result = *requested;
   result.restricted = true;
-  result.files =
-      requested->files.full ? bound.files : filesystem::view::canonical(requested->files);
+  if (files.full) {
+    result.files = bound.files;
+  } else {
+    result.files = filesystem::view::canonical(std::move(files));
+    result.files.temporary = bound.files.temporary;
+  }
+  if (!temporary.empty()) {
+    result.files = filesystem::view::withTemporary(std::move(result.files), temporary);
+  }
   return true;
 }
 

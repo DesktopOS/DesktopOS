@@ -1760,9 +1760,14 @@ public:
           asked.files.grants.push_back({grant.getPath().cStr(), grant.getWrite()});
         }
       }
+      asked.files.temporary = restriction.getTemporary().cStr();
 
       std::string error;
-      if (!loader::checkRestriction(asked.uses, error) ||
+      if (!asked.files.temporary.empty() &&
+          !desktop::filesystem::view::checkTemporary(asked.files.temporary)) {
+        error = "\"" + asked.files.temporary + "\" cannot name a private /tmp";
+      }
+      if (!error.empty() || !loader::checkRestriction(asked.uses, error) ||
           !desktop::filesystem::view::checkGrants(asked.files.grants, error)) {
         desktop::base::logWarning("A restricted launch of %s was refused: %s.", requested.c_str(),
                                   error.c_str());

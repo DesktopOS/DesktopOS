@@ -46,6 +46,9 @@ struct SpawnRestriction {
   bool view = false;
   const SpawnFileGrant *files = nullptr;
   size_t fileCount = 0;
+
+  // A private /tmp of this name inside the one this process sees, or null for that one itself.
+  const char *temporary = nullptr;
 };
 
 // Arguments for starting a program, and the result.

@@ -1661,8 +1661,13 @@ base::rpc::Handled ViewDirectory::openDirectory(OpenDirectoryContext context) {
       co_return;
     }
 
-    // Copied, as Mounts::openDirectory does, since the points can grow while this waits.
+    // Copied, as Mounts::openDirectory does, since the points can grow while this waits. A view
+    // with a private /tmp reaches that one, a source of TmpFs's own; see
+    // services/files.md#private-tmp.
     auto selected = *point;
+    if (filesystem::sameName(selected.name, kTemporaryMount) && !view_->temporary.empty()) {
+      selected.source = std::string(kTemporarySource) + "/" + view_->temporary;
+    }
     opened = co_await owner_.remount(selected.source, selected.format, selected.readOnly);
     device = selected.device;
     if (!opened.valid()) {

@@ -38,6 +38,11 @@ struct FileView {
   // only the names that lead there.
   std::vector<FileGrant> grants;
 
+  // Which /tmp it sees there: the shared one if empty, or the private one of this name, which
+  // only views with the same name see. A name nested in another's is written as both, separated
+  // by a slash. See services/files.md#private-tmp.
+  std::string temporary;
+
   bool operator==(const FileView &) const = default;
 };
 
@@ -195,6 +200,7 @@ inline std::string key(std::string_view path) {
 inline FileView canonical(FileView view) {
   if (view.full) {
     view.grants.clear();
+    view.temporary.clear();
     return view;
   }
 
@@ -233,9 +239,11 @@ inline FileView intersect(const FileView &first, const FileView &second) {
   }
 
   // Rights change only at the two views' grant paths, so those are the only grants the result
-  // needs.
+  // needs. Both views come from one line of launches, so the private /tmp of either is the one
+  // they share.
   FileView both;
   both.full = false;
+  both.temporary = first.temporary.empty() ? second.temporary : first.temporary;
   for (const auto *from : {&first, &second}) {
     for (const auto &grant : from->grants) {
       const auto *own = governing(first, grant.path);
@@ -250,7 +258,8 @@ inline FileView intersect(const FileView &first, const FileView &second) {
 
 // Whether two canonical views give the same rights everywhere, however their paths are spelled.
 inline bool equivalent(const FileView &first, const FileView &second) {
-  if ((first.full != second.full) || (first.grants.size() != second.grants.size())) {
+  if ((first.full != second.full) || (first.grants.size() != second.grants.size()) ||
+      (first.temporary != second.temporary)) {
     return false;
   }
   for (size_t index = 0; index < first.grants.size(); ++index) {
@@ -262,9 +271,30 @@ inline bool equivalent(const FileView &first, const FileView &second) {
   return true;
 }
 
-// Whether everything `inner` allows, `outer` allows too.
-inline bool within(const FileView &inner, const FileView &outer) {
+// Whether everything `inner` allows, `outer` allows too. The private /tmp is not compared: it is
+// set by the launch, not asked for.
+inline bool within(FileView inner, const FileView &outer) {
+  inner.temporary = outer.temporary;
   return equivalent(intersect(inner, outer), canonical(inner));
+}
+
+// Whether `name` may name a private /tmp: one component of up to 64 bytes, without a slash.
+inline bool checkTemporary(std::string_view name) {
+  return !name.empty() && (name.size() <= 64) && (name.find('/') == std::string_view::npos) &&
+         (name != ".") && (name != "..");
+}
+
+// `view` with a private /tmp named `name` inside whichever /tmp it sees now, and that /tmp
+// writable in it.
+inline FileView withTemporary(FileView view, std::string_view name) {
+  if (view.full) {
+    view.full = false;
+    view.grants = {{"/", true}};
+  }
+  view.temporary =
+      view.temporary.empty() ? std::string(name) : view.temporary + "/" + std::string(name);
+  view.grants.push_back({"/tmp", true});
+  return canonical(std::move(view));
 }
 
 // The scopes a view's `vfs` connection carries: none for the whole namespace; otherwise "view",
@@ -278,6 +308,9 @@ inline std::vector<std::string> scopesOf(const FileView &view) {
   for (const auto &grant : view.grants) {
     scopes.push_back((grant.write ? "write:" : "read:") + grant.path);
   }
+  if (!view.temporary.empty()) {
+    scopes.push_back("temporary:" + view.temporary);
+  }
   return scopes;
 }
 
@@ -289,6 +322,10 @@ template <typename Scopes> FileView fromScopes(const Scopes &scopes) {
     std::string_view text(scope.cStr());
     if (text == "view") {
       view.full = false;
+      continue;
+    }
+    if (text.starts_with("temporary:")) {
+      view.temporary = std::string(text.substr(10));
       continue;
     }
 

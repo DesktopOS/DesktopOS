@@ -137,6 +137,12 @@ struct Restriction {
   # none of them is missing. See services/files.md#file-views.
   view @2 :Bool;
   files @3 :List(FileGrant);
+
+  # When not empty, the program and what it launches see a private /tmp of this name at /tmp,
+  # writable, inside whichever /tmp the launcher sees: one component of up to 64 bytes. Programs
+  # given the same name by launchers seeing the same /tmp share it. See
+  # services/files.md#private-tmp.
+  temporary @4 :Text;
 }
 
 # One subtree of a file view: an absolute path, without `.` or `..`, and whether what is below it

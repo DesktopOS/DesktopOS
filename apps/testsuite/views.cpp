@@ -199,8 +199,10 @@ struct Grant {
 };
 
 // AccessProbe's exit code when started with `arguments`, restricted to the baseline and the view
-// `grants`; a negated errno if spawn refused it.
-int probe(const std::vector<Grant> &grants, std::vector<std::string> arguments) {
+// `grants`, with the private /tmp `temporary` if it is not empty; a negated errno if spawn refused
+// it.
+int probe(const std::vector<Grant> &grants, std::vector<std::string> arguments,
+          const std::string &temporary = "") {
   const char *uses[] = {"logger", "vfs", "loader"};
   std::vector<base::SpawnFileGrant> files;
   for (const auto &grant : grants) {
@@ -212,6 +214,7 @@ int probe(const std::vector<Grant> &grants, std::vector<std::string> arguments) 
   restriction.view = true;
   restriction.files = files.data();
   restriction.fileCount = files.size();
+  restriction.temporary = temporary.empty() ? nullptr : temporary.c_str();
 
   arguments.insert(arguments.begin(), kProbe);
   std::vector<const char *> pointers;
@@ -337,6 +340,34 @@ void viewed(Checks &checks, const std::string &root) {
     (void)rmdir(directory.c_str());
   }
 }
+// A private /tmp: seen by programs given its name and by nothing else, the shared /tmp included,
+// and nested inside the one its launcher sees.
+void temporary(Checks &checks) {
+  const std::vector<Grant> view = {{"/Desktop"}, {"/dev", true}};
+  auto expect = [&](std::vector<std::string> arguments, const std::string &name, int wanted,
+                    const char *what) {
+    auto got = probe(view, std::move(arguments), name);
+    if (got != wanted) {
+      desktop::base::logError("Private /tmp: %s gave %d, wanted %d.", what, got, wanted);
+      ++checks.failures;
+    }
+  };
+
+  expect({"write", "/tmp/views-private"}, "views-a", kAllowed, "writing a private /tmp");
+  checks.expect(access("/tmp/views-private", F_OK) != 0, "/tmp",
+                "a file written in a private /tmp appeared in the shared one");
+  expect({"read", "/tmp/views-private"}, "views-a", kAllowed,
+         "reading a private /tmp from another program given its name");
+  expect({"read", "/tmp/views-private"}, "views-b", kMissing,
+         "reading a private /tmp from a program given another name");
+  expect({"launch", "read", "/tmp/views-private"}, "views-a", kAllowed,
+         "reading a private /tmp from a program launched by one given its name");
+  expect({"launch", "--uses", "logger,vfs,loader", "--temporary", "inner", "read",
+          "/tmp/views-private"},
+         "views-a", kMissing, "reading a private /tmp from inside a nested one");
+  expect({"remove", "/tmp/views-private"}, "views-a", kAllowed, "removing in a private /tmp");
+  expect({"read", kProbe}, "views/a", -EINVAL, "a private /tmp named with a slash");
+}
 } // namespace
 } // namespace desktop::views_test
 
@@ -354,5 +385,6 @@ int useFileViews(const std::string &root) {
   using namespace desktop::views_test;
   Checks checks;
   viewed(checks, root);
+  temporary(checks);
   return checks.failures;
 }

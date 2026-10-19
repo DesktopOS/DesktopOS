@@ -262,6 +262,9 @@ base::Task launch(base::Executor &executor, const SpawnRequest &request, base::C
     }
     restricted.setJit(restriction->jit);
     restricted.setView(restriction->view);
+    if (restriction->temporary) {
+      restricted.setTemporary(restriction->temporary);
+    }
     auto files =
         restricted.initFiles(static_cast<unsigned>(restriction->view ? restriction->fileCount : 0));
     for (unsigned index = 0; index < files.size(); ++index) {

@@ -131,6 +131,19 @@ wallpaper named in the settings.
 `useFileViews` in [views.cpp](../apps/testsuite/views.cpp) checks these through AccessProbe's file
 actions, and the host test ([manifest_test.cpp](loader/manifest_test.cpp)) checks the rules.
 
+### Private /tmp
+
+A shared `/tmp` would be a channel between programs with different views, and is where `AF_UNIX`
+sockets are named, so a restricted launch can give a program a private one instead: `temporary` in
+[loader.capnp](loader/loader.capnp) names it. The program and everything it launches then see that
+tree at `/tmp`, writable, and nothing else sees it, the shared `/tmp` included. Programs whose
+launches give the same name inside the same `/tmp` share it, and a name given inside a private
+`/tmp` makes another nested in it (`agent/inner`), so a sandbox started inside another does not
+share the outer one's. TmpFs serves each as the source `tmpfs/<name>`, another tree under the same
+[limit](#temporary-files), made empty the first time it is reached and kept, like the shared one,
+until the machine restarts. A view with no private `/tmp` sees the shared one only where a grant
+holds `/tmp`. `useFileViews` checks this too.
+
 ### Restricted directories
 
 `Directory.restrict` returns a second channel to a directory through which nothing can be changed:
@@ -304,6 +317,8 @@ file, and `File.flush` has nothing to write and only reports the file changed to
 watchers of its directory. Directory watching otherwise follows the table above.
 Under memory pressure the pages are compressed like other anonymous memory; with no
 swap, they are never written out.
+
+A [private /tmp](#private-tmp) is another tree in the same program and limit.
 
 TmpFs is not in the boot archive, since nothing needs it to mount a volume. VFS
 publishes `/tmp` when it assembles the namespace and opens `filesystem.tmpfs` from

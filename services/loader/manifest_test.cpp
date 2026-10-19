@@ -608,6 +608,29 @@ int run() {
       ++failures;
     }
 
+    // A private /tmp is made inside the launcher's, and seen, writable, at /tmp.
+    asked.files = FileView{};
+    asked.files.temporary = "agent";
+    if (!loader::narrow(loader::fullAccess(), &asked, nullptr, result, narrowError) ||
+        (result.files.temporary != "agent") || !view::writable(result.files, "/tmp/x") ||
+        !view::writable(result.files, "/Volumes/x")) {
+      std::fprintf(stderr, "A private /tmp was not made under full access.\n");
+      ++failures;
+    }
+    auto inside = result;
+    asked.files.temporary = "inner";
+    if (!loader::narrow(loader::fullAccess(), &asked, &inside, result, narrowError) ||
+        (result.files.temporary != "agent/inner")) {
+      std::fprintf(stderr, "A private /tmp was not nested in its launcher's.\n");
+      ++failures;
+    }
+    asked.files.temporary = "a/b";
+    if (loader::narrow(loader::fullAccess(), &asked, nullptr, result, narrowError)) {
+      std::fprintf(stderr, "A private /tmp named with a slash was accepted.\n");
+      ++failures;
+    }
+    asked.files.temporary.clear();
+
     // A program without a manifest has its launcher's view.
     if (!loader::narrow(loader::fullAccess(), nullptr, &ceiling, result, narrowError) ||
         !view::equivalent(result.files, view::canonical(launcher))) {
