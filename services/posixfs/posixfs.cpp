@@ -188,7 +188,7 @@ public:
   // A source's fixed directory, or null if it has none or it cannot be reached.
   base::Async<rpc::Directory::Client *> fixed(Source &source);
 
-  ChannelHandle serveDirectory(Source &source);
+  ChannelHandle serveDirectory(Source &source, bool restricted = false);
   ChannelHandle serveDevice(const Name &device, bool readOnly);
 
   // A file holding `text`, which is what the name held when it was opened: rereading it means
@@ -391,12 +391,21 @@ private:
 // A source's directory: the names made here, then the fixed directory's.
 class DirectoryService : public rpc::Directory::Service {
 public:
-  DirectoryService(Volume &volume, Source &source) : volume_(volume), source_(source) {}
+  // A restricted one writes no device; see Directory.restrict. Everything else here is read-only.
+  DirectoryService(Volume &volume, Source &source, bool restricted)
+      : volume_(volume), source_(source), restricted_(restricted) {}
+
+  base::rpc::Handled restrict(RestrictContext context) override {
+    context.handles.directory = base::Channel(volume_.serveDirectory(source_, true));
+    context.reply();
+    co_return;
+  }
 
   base::rpc::Handled open(OpenContext context) override {
     auto *name = source_.find(context.params().getName().cStr());
     if (name && name->device()) {
-      context.handles.file = base::Channel(volume_.serveDevice(*name, source_.readOnly));
+      context.handles.file =
+          base::Channel(volume_.serveDevice(*name, source_.readOnly || restricted_));
       context.results().setStream(true);
       context.results().setModified(name->modified);
       context.results().setInode(name->inode);
@@ -528,7 +537,7 @@ public:
         size = (co_await volume_.text(name)).size();
       }
       entries.push_back({name.name, size, name.kind, false, name.modified,
-                         !name.device() || source_.readOnly, name.inode});
+                         !name.device() || source_.readOnly || restricted_, name.inode});
     }
 
     if (auto *fixed = co_await volume_.fixed(source_)) {
@@ -631,7 +640,7 @@ public:
       co_return;
     }
 
-    if (source_.readOnly) {
+    if (source_.readOnly || restricted_) {
       context.fail(SystemCallError::kAccessDenied);
       co_return;
     }
@@ -664,6 +673,7 @@ private:
 
   Volume &volume_;
   Source &source_;
+  bool restricted_ = false;
 };
 
 Volume::Volume(base::Executor &executor)
@@ -695,8 +705,8 @@ Volume::Volume(base::Executor &executor)
 
 Volume::~Volume() = default;
 
-ChannelHandle Volume::serveDirectory(Source &source) {
-  return directoryChannels_.serve(std::make_unique<DirectoryService>(*this, source));
+ChannelHandle Volume::serveDirectory(Source &source, bool restricted) {
+  return directoryChannels_.serve(std::make_unique<DirectoryService>(*this, source, restricted));
 }
 
 ChannelHandle Volume::serveDevice(const Name &device, bool readOnly) {

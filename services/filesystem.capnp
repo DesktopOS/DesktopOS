@@ -231,6 +231,15 @@ interface Directory {
   # kPeerClosed if nothing listens on it, kBadFormat if what listens is of another type, and
   # kNotReady if its queue of connections not yet accepted is full.
   connect @13 (name :Text, connection :UInt32 $Rpc.handle(channel), type :SocketType) -> ();
+
+  # A second channel to this directory through which nothing can be changed: create, createLink,
+  # remove, rename (from it or into it), setModified, bind and listen answer kAccessDenied, and
+  # every directory and file opened through it is restricted the same way, a file's pages mapping
+  # only for reading. Reading, watching and connecting to sockets work as they do here. A mount's
+  # read-only setting covers its whole volume for every caller, so this is how one caller is given
+  # a part of a volume to read. kNoCall from a file system that cannot restrict a channel. See
+  # services/files.md#file-views.
+  restrict @14 () -> (directory :UInt32 $Rpc.handle(channel));
 }
 
 # One change to one name in a directory, as Directory.watch reports it.

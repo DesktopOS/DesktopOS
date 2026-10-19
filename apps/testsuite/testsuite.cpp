@@ -24510,6 +24510,7 @@ int usePositionedTransfers();
 int useDeclaredUse(const std::string &root);
 int useLaunchHandles();
 int useRestrictedLaunch();
+int useRestrictedDirectories(const std::string &root);
 int useDeviceFiles();
 int useSettingsFiles();
 int useClock();
@@ -25308,6 +25309,11 @@ int main(int argc, char *argv[], char *[]) {
   }
 
   if (auto result = runTest("useRestrictedLaunch", useRestrictedLaunch)) {
+    return result;
+  }
+
+  if (auto result = runTest("useRestrictedDirectories",
+                            [] { return useRestrictedDirectories(testDataRoot); })) {
     return result;
   }
 

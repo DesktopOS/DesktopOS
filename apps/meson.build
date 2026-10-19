@@ -216,6 +216,7 @@ program_sources += {
     'testsuite/pipes.cpp',
     'testsuite/declared.cpp',
     'testsuite/launch.cpp',
+    'testsuite/views.cpp',
     'testsuite/devices.cpp',
     'testsuite/settingsfiles.cpp',
     'testsuite/clock.cpp',

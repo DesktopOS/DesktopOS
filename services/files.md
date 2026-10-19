@@ -92,6 +92,20 @@ volume is available. Both feed the same image-placement machinery.
 [Temporary files](#temporary-files) and [POSIX names](#posix-names). `/tmp` is also the
 one place `AF_UNIX` sockets can be named; see [local sockets](local-sockets.md#names).
 
+## File views
+
+`Directory.restrict` returns a second channel to a directory through which nothing can be changed:
+creating, linking, removing, renaming from it or into it, setting times, binding and listening
+answer `kAccessDenied`, and every directory and file opened through it is restricted the same way,
+a file's pages coming with no write right, so a writable mapping is refused by the kernel. Reading,
+watching and connecting to a socket are unchanged, and the channel it was made from is not
+narrowed. A mount's read-only setting applies to its whole volume for every caller and is never
+cleared (see `Volume::restrict` in [volume.h](../user-include/filesystem/volume.h)), so this is how
+one caller is given part of a volume to read. Every file system answers it: library/filesystem's
+volumes, TmpFs, PosixFs (whose devices then refuse writes) and the boot archive, whose channels are
+read-only already. `useRestrictedDirectories` in [views.cpp](../apps/testsuite/views.cpp) checks it
+on the data volume and on `/tmp`.
+
 ## Symbolic links
 
 A link is a directory entry of kind `symlink` whose contents are a target path,

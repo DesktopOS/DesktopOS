@@ -222,11 +222,14 @@ struct Volume::State {
   base::Async<Directory *> openDirectory(Inode inode, uint64_t modified = 0, bool readOnly = false,
                                          Inode parent = 0);
 
-  ChannelHandle serveDirectory(Directory &directory);
+  // A channel to `directory`, through which nothing can be changed if `restricted`; see
+  // Directory.restrict.
+  ChannelHandle serveDirectory(Directory &directory, bool restricted = false);
 
   // The directory a channel leads to, if its far end is one this volume serves: `peer` is the
   // channel's ChannelInfo.peerId. Null for anything else, a channel to another volume included.
-  Directory *servedDirectory(uint64_t peer);
+  // `restricted` says whether the channel is read-only.
+  Directory *servedDirectory(uint64_t peer, bool &restricted);
 
   // The held directory with an inode, if any.
   Directory *heldDirectory(Inode inode);
@@ -235,7 +238,7 @@ struct Volume::State {
   // True too if the chain is broken, which would make the answer unknown.
   bool within(const Directory &directory, Inode ancestor);
 
-  ChannelHandle serveFile(size_t index);
+  ChannelHandle serveFile(size_t index, bool restricted = false);
 
   // Where the format finds a file: its directory and name, or its inode alone once it is an orphan.
   static Place placeOf(const File &file);
@@ -358,11 +361,12 @@ struct Volume::State {
   base::AsyncMutex moving{executor};
 };
 
-// A directory, and everything a caller holding it can reach.
+// A directory, and everything a caller holding it can reach. A restricted one changes nothing and
+// opens nothing that can; see Directory.restrict.
 class DirectoryService : public rpc::Directory::Service {
 public:
-  DirectoryService(Volume::State &volume, Volume::State::Directory &directory)
-      : volume_(volume), directory_(directory) {}
+  DirectoryService(Volume::State &volume, Volume::State::Directory &directory, bool restricted)
+      : volume_(volume), directory_(directory), restricted_(restricted) {}
 
   base::rpc::Handled open(OpenContext context) override {
     if (!available(context)) {
@@ -383,7 +387,16 @@ public:
     }
 
     context.handles.file =
-        base::Channel(volume_.serveFile(volume_.openFile(directory_.inode, *entry)));
+        base::Channel(volume_.serveFile(volume_.openFile(directory_.inode, *entry), restricted_));
+    context.reply();
+    co_return;
+  }
+
+  base::rpc::Handled restrict(RestrictContext context) override {
+    if (!available(context)) {
+      co_return;
+    }
+    context.handles.directory = base::Channel(volume_.serveDirectory(directory_, true));
     context.reply();
     co_return;
   }
@@ -395,7 +408,7 @@ public:
     std::string name = context.params().getName().cStr();
     auto directory = context.params().getDirectory();
 
-    if (volume_.readOnly || directory_.readOnly) {
+    if (readOnly()) {
       context.fail(SystemCallError::kAccessDenied);
       co_return;
     }
@@ -444,8 +457,7 @@ public:
     if (!available(context)) {
       co_return;
     }
-    context.fail((volume_.readOnly || directory_.readOnly) ? SystemCallError::kAccessDenied
-                                                           : SystemCallError::kNoCall);
+    context.fail(readOnly() ? SystemCallError::kAccessDenied : SystemCallError::kNoCall);
     co_return;
   }
 
@@ -475,7 +487,7 @@ public:
       co_return;
     }
 
-    if (volume_.readOnly || directory_.readOnly) {
+    if (readOnly()) {
       context.fail(SystemCallError::kAccessDenied);
       co_return;
     }
@@ -533,7 +545,12 @@ public:
       } catch (const std::exception &) {
       }
 
-      into = volume_.servedDirectory(peer);
+      auto intoRestricted = false;
+      into = volume_.servedDirectory(peer, intoRestricted);
+      if (into && intoRestricted) {
+        context.fail(SystemCallError::kAccessDenied);
+        co_return;
+      }
       if (!into) {
         context.fail(SystemCallError::kBadFile);
         co_return;
@@ -545,7 +562,7 @@ public:
     }
     auto moving = into != &directory_;
 
-    if (volume_.readOnly || directory_.readOnly || into->readOnly) {
+    if (readOnly() || into->readOnly) {
       context.fail(SystemCallError::kAccessDenied);
       co_return;
     }
@@ -691,7 +708,7 @@ public:
     }
     std::string name = context.params().getName().cStr();
 
-    if (volume_.readOnly || directory_.readOnly) {
+    if (readOnly()) {
       context.fail(SystemCallError::kAccessDenied);
       co_return;
     }
@@ -754,7 +771,7 @@ public:
     }
     std::string name = context.params().getName().cStr();
 
-    if (volume_.readOnly || directory_.readOnly) {
+    if (readOnly()) {
       context.fail(SystemCallError::kAccessDenied);
       co_return;
     }
@@ -796,7 +813,7 @@ public:
       co_return;
     }
     context.results().setModified(directory_.modified);
-    context.results().setReadOnly(volume_.readOnly || directory_.readOnly);
+    context.results().setReadOnly(readOnly());
     context.results().setInode(directory_.inode);
     context.results().setChanges(directory_.changes.count());
     context.reply();
@@ -861,7 +878,7 @@ public:
       co_return;
     }
 
-    context.handles.directory = base::Channel(volume_.serveDirectory(*opened));
+    context.handles.directory = base::Channel(volume_.serveDirectory(*opened, restricted_));
     context.reply();
     co_return;
   }
@@ -896,7 +913,7 @@ public:
 
     context.results().setTarget(target.c_str());
     context.results().setModified(modified);
-    context.results().setReadOnly(volume_.readOnly || readOnly);
+    context.results().setReadOnly(volume_.readOnly || restricted_ || readOnly);
     context.results().setInode(inode);
     context.reply();
     co_return;
@@ -907,7 +924,7 @@ public:
       co_return;
     }
     if (!listEntries(context.results(), directory_.entries, context.params().getCursor(),
-                     volume_.readOnly)) {
+                     volume_.readOnly || restricted_)) {
       context.fail(SystemCallError::kOutOfBounds);
       co_return;
     }
@@ -926,6 +943,10 @@ private:
     return false;
   }
 
+  // Whether nothing may be changed through this channel: the volume's, the directory's or the
+  // channel's own restriction.
+  bool readOnly() const { return volume_.readOnly || directory_.readOnly || restricted_; }
+
   // What listening on or connecting to `name` meets, since nothing here is a socket: a name that is
   // something else, or none.
   SystemCallError notSocket(const char *name) const {
@@ -936,16 +957,19 @@ private:
 
   Volume::State &volume_;
   Volume::State::Directory &directory_;
+  bool restricted_ = false;
   bool ended_ = false;
 
 public:
   Volume::State::Directory &directory() { return directory_; }
+  bool restricted() const { return restricted_; }
 };
 
 // A file: its pages and length.
 class FileService : public rpc::File::Service {
 public:
-  FileService(Volume::State &volume, size_t index) : volume_(volume), index_(index) {}
+  FileService(Volume::State &volume, size_t index, bool restricted)
+      : volume_(volume), index_(index), restricted_(restricted) {}
 
   // The caller's channel closed, so it can no longer map the file.
   void end() { volume_.fileChannelEnded(index_); }
@@ -960,7 +984,7 @@ public:
 
     context.results().setSize(file.size);
     context.results().setModified(file.modified);
-    context.results().setReadOnly(volume_.readOnly || file.readOnly);
+    context.results().setReadOnly(readOnly(file));
     context.results().setInode(file.inode);
     context.results().setExecutable(file.executable);
     context.reply();
@@ -982,7 +1006,7 @@ public:
     // write paths below cannot reach the disk.
     auto rights = PagesetRights::kDuplicate | PagesetRights::kTransfer | PagesetRights::kRead |
                   PagesetRights::kExecute;
-    if (!volume_.readOnly && !file.readOnly) {
+    if (!readOnly(file)) {
       rights = rights | PagesetRights::kWrite;
     }
 
@@ -993,7 +1017,7 @@ public:
     context.results().setOffset(0);
     context.results().setSize(file.size);
     context.results().setModified(file.modified);
-    context.results().setReadOnly(volume_.readOnly || file.readOnly);
+    context.results().setReadOnly(readOnly(file));
     context.results().setInode(file.inode);
     context.results().setExecutable(file.executable);
     context.reply();
@@ -1030,7 +1054,7 @@ public:
       co_return;
     }
     auto &file = *volume_.files[index_];
-    if (volume_.readOnly || file.readOnly) {
+    if (readOnly(file)) {
       context.fail(SystemCallError::kAccessDenied);
       co_return;
     }
@@ -1054,7 +1078,7 @@ public:
       co_return;
     }
     auto &file = *volume_.files[index_];
-    if (volume_.readOnly || file.readOnly) {
+    if (readOnly(file)) {
       context.fail(SystemCallError::kAccessDenied);
       co_return;
     }
@@ -1107,8 +1131,15 @@ private:
     return false;
   }
 
+  // Whether `file` may not be changed through this channel: the volume's, the file's or the
+  // channel's own restriction.
+  bool readOnly(const Volume::State::File &file) const {
+    return volume_.readOnly || file.readOnly || restricted_;
+  }
+
   Volume::State &volume_;
   size_t index_;
+  bool restricted_ = false;
 };
 
 // Takes the whole entry, since everything a file knows about itself comes from it.
@@ -1423,10 +1454,10 @@ base::Async<Volume::State::Directory *> Volume::State::openDirectory(Inode inode
   co_return directories.back().get();
 }
 
-ChannelHandle Volume::State::serveDirectory(Directory &directory) {
+ChannelHandle Volume::State::serveDirectory(Directory &directory, bool restricted) {
   std::erase_if(directoryChannels, [](const auto &channel) { return channel.over(); });
 
-  auto service = std::make_unique<DirectoryService>(*this, directory);
+  auto service = std::make_unique<DirectoryService>(*this, directory, restricted);
   auto pair = base::Channel::create();
   auto channel = pair.second.id();
 
@@ -1440,9 +1471,10 @@ ChannelHandle Volume::State::serveDirectory(Directory &directory) {
   return pair.first.release();
 }
 
-Volume::State::Directory *Volume::State::servedDirectory(uint64_t peer) {
+Volume::State::Directory *Volume::State::servedDirectory(uint64_t peer, bool &restricted) {
   for (auto &served : directoryChannels) {
     if (peer && (served.channel == peer) && !served.server->finished()) {
+      restricted = served.service->restricted();
       return &served.service->directory();
     }
   }
@@ -1481,10 +1513,10 @@ bool Volume::State::within(const Directory &directory, Inode ancestor) {
   return true;
 }
 
-ChannelHandle Volume::State::serveFile(size_t index) {
+ChannelHandle Volume::State::serveFile(size_t index, bool restricted) {
   std::erase_if(fileChannels, [](const auto &channel) { return channel.over(); });
 
-  auto service = std::make_unique<FileService>(*this, index);
+  auto service = std::make_unique<FileService>(*this, index, restricted);
   auto pair = base::Channel::create();
 
   auto server = std::make_unique<rpc::File::Server>(executor, std::move(pair.second), *service);

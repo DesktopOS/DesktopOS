@@ -94,6 +94,9 @@ public:
   base::rpc::Handled openDirectory(OpenDirectoryContext context) override;
   base::rpc::Handled list(ListContext context) override;
 
+  // Everything here is read-only already, so a restricted channel is another of the same.
+  base::rpc::Handled restrict(RestrictContext context) override;
+
   // Answered rather than left to the default: the archive records no times or attributes, and
   // "unknown" differs from "no such directory", which the unimplemented default would say.
   base::rpc::Handled info(InfoContext context) override {
@@ -262,6 +265,12 @@ base::rpc::Handled ArchiveDirectory::list(ListContext context) {
     co_return;
   }
 
+  context.reply();
+  co_return;
+}
+
+base::rpc::Handled ArchiveDirectory::restrict(RestrictContext context) {
+  context.handles.directory = base::Channel(volume_.serveDirectory(node_));
   context.reply();
   co_return;
 }
