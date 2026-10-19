@@ -45,6 +45,10 @@ def skipped_directory(name: str) -> bool:
     return name.startswith((".", "meson-")) or name.endswith(".p")
 
 
+# The C library's traditional parts: see main.
+EMPTY_LIBRARIES = ("m", "pthread", "dl", "rt")
+
+
 class Export:
     def __init__(self, root: str):
         self.root = root
@@ -419,6 +423,10 @@ def main() -> int:
         export.copy(path, os.path.join("lib", os.path.basename(path)))
     for name, path in pairs(options.archive):
         copy_archive(export, tools["ar"], path, os.path.join("lib", name))
+    # The libraries other Unix systems split the C library into. Here libbase is all of them, so they
+    # are empty archives, as musl's are, for builds that link -lm or -lpthread unconditionally.
+    for name in EMPTY_LIBRARIES:
+        export.write(os.path.join("lib", "lib" + name + ".a"), "!<arch>\n")
 
     # The driver, and the link step it shares with the tree.
     export.copy(options.driver, os.path.join("bin", "desktop-cc"))

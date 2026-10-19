@@ -78,8 +78,9 @@ libcxx_user_config.set('_LIBCPP_LIBC_LLVM_LIBC', 0)
 # st_mode from the read-only bit, so a change reports success and does nothing.
 libcxx_user_config.set('_LIBCPP_HAS_FILESYSTEM', 1)
 
-# std::random_device has no entropy source.
-libcxx_user_config.set('_LIBCPP_HAS_RANDOM_DEVICE', 0)
+# std::random_device reads /dev/urandom, libc++'s choice for a system it does not
+# know, which PosixFs answers from the kernel's generator (services/files.md).
+libcxx_user_config.set('_LIBCPP_HAS_RANDOM_DEVICE', 1)
 
 # The time zone database is /Desktop/Data/Zoneinfo's tzdata.zi, and the current zone the Time
 # service's (see external/meson.build's libcxx_tzdb_overlay). Upstream still calls the interface

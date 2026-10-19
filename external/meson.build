@@ -220,9 +220,8 @@ libcxx_sources = files(
 # int128_builtins.cpp is omitted: it is a compiler-rt builtin kept in libc++ for historical reasons,
 # and library/compiler-rt supplies it.
 #
-# random.cpp and print.cpp are not built. print needs a terminal size; random.cpp's
-# std::random_device could now use getentropy, but nothing has needed it. fstream.cpp is omitted
-# because it contains nothing outside _LIBCPP_WIN32API; <fstream> is entirely inline.
+# print.cpp is not built: print needs a terminal size. fstream.cpp is omitted because it contains
+# nothing outside _LIBCPP_WIN32API; <fstream> is entirely inline.
 libcxx_user_sources = files(
   'llvm-project/libcxx/src/filesystem/directory_entry.cpp',
   'llvm-project/libcxx/src/filesystem/directory_iterator.cpp',
@@ -231,6 +230,7 @@ libcxx_user_sources = files(
   'llvm-project/libcxx/src/filesystem/operations.cpp',
   'llvm-project/libcxx/src/filesystem/path.cpp',
   'llvm-project/libcxx/src/iostream.cpp',
+  'llvm-project/libcxx/src/random.cpp',
 )
 
 # cxa_noexception.cpp is the -fno-exceptions build of cxa_exception.cpp and excludes it.
@@ -1261,6 +1261,13 @@ foreach group : ['libc', 'rtld', 'math', 'regex']
 
   mlibc_source_groups += {group: sources}
 endforeach
+
+# getopt_long and getopt_long_only, from mlibc's glibc option, which is otherwise not built. They are
+# getopt's own parser in its long modes, and most programs with long options call them; their header
+# is library/base/mlibc/include/getopt.h.
+mlibc_source_groups += {
+  'libc': mlibc_source_groups['libc'] + files(mlibc / 'options' / 'glibc' / 'generic' / 'getopt.cpp'),
+}
 
 mimalloc_sources = [
   mimalloc_alloc_overlay,

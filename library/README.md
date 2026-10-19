@@ -113,6 +113,16 @@ rewritten where this system has no POSIX equivalent underneath
   zero (every process's), home directory `/Home` and shell zsh, and one group of the
   same name, embedded from the `/etc/passwd` and `/etc/group` files
   ([settings files](../services/files.md#settings-files)) so the two agree.
+- **Headers from mlibc's options this system does not build**, in
+  [base/mlibc/include](base/mlibc/include): `<getopt.h>`, with `getopt_long` and
+  `getopt_long_only` compiled alone from mlibc's glibc option, and resetting as glibc
+  does, with `optind` set to zero; `<sysexits.h>`; and `<nl_types.h>`, whose catalogs
+  never open.
+
+libc++ is built without wide characters, so there is no `std::wstring` or wide stream:
+its wide locale facets would need a dozen `*_l` functions mlibc does not have.
+`std::random_device` reads `/dev/urandom` ([devices](../services/files.md)). The
+configuration is [libcxx-user/meson.build](../external/libcxx-user/meson.build).
 
 ## Adding or changing a library
 
