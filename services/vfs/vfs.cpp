@@ -30,6 +30,8 @@
 #include <filesystem.rpc.h>
 #include <filesystem/changes.h>
 #include <filesystem/name.h>
+#include <filesystem/served.h>
+#include <filesystem/view.h>
 #include <memory>
 #include <service_registry.capnp.h>
 #include <service_registry.rpc.h>
@@ -86,6 +88,15 @@ constexpr const char *kSettingsSource = "etc";
 constexpr const char *kSharedMount = "usr";
 constexpr const char *kSharedTarget = "/Desktop/Data/Posix/usr";
 
+// Paths below where /User leads that no file view lets be written, whatever its grants say, since a
+// program confined to a view could otherwise plant code that an unconfined one later runs: the
+// settings, which hold what sandbox profiles allow, the bundles, and what zsh, ssh and git read at
+// startup. See services/files.md#file-views.
+constexpr std::string_view kProtected[] = {
+    "/Settings",     "/Apps",          "/Home/.zshrc", "/Home/.zshenv",    "/Home/.zprofile",
+    "/Home/.zlogin", "/Home/.zlogout", "/Home/.ssh",   "/Home/.gitconfig",
+};
+
 // Device zero means "inherit the current mount" in Directory replies, so real devices start at one.
 // The namespace itself is one device, and each mounted volume gets the next as the fixed tree is
 // assembled.
@@ -103,6 +114,7 @@ constexpr std::string_view kBootConfiguration = desktop::settings::archived::kBo
 constexpr std::string_view kSystemSeal = "/Desktop/System/System.seal";
 
 class Namespace;
+class ViewDirectory;
 
 // Inode numbers for the directories the namespace creates itself. They need only be unique on
 // kNamespaceDevice; a mounted volume may reuse a number, since stat() identifies files by (device,
@@ -303,6 +315,9 @@ public:
     return false;
   }
 
+  // The active point named `name`, if any.
+  const Point *lookup(const char *name) const { return find(name); }
+
   // Names currently mounted, not every name ever mounted. A withdrawn point stays in the vector so
   // handles opened before it went keep working, but its name is released: nothing reaches an
   // inactive point by name, so a later volume gets the plain name rather than a numbered one.
@@ -337,12 +352,8 @@ private:
 
 class Namespace : public rpc::Vfs::Service {
 public:
-  Namespace(base::Executor &executor, base::Channel registry)
-      : executor_(executor),
-        registryTransport_(executor, std::move(registry), rpc::ServiceRegistry::kInterfaceId),
-        registry_(registryTransport_), connecting_(executor) {
-    registryTransport_.start();
-  }
+  // Defined after ViewDirectory, which must be complete for the views it serves to be destroyed.
+  Namespace(base::Executor &executor, base::Channel registry);
 
   base::Executor &executor() { return executor_; }
 
@@ -520,7 +531,47 @@ public:
 
   // The one directory that is not a mount point: /Volumes, which this serves rather than mounts.
   Mounts *volumes() { return volumes_.get(); }
+  Mounts *rootDirectory() { return root_.get(); }
   bool ready() const { return ready_; }
+
+  // Serves a directory of a file view on a new channel; defined after ViewDirectory.
+  ChannelHandle serveView(std::unique_ptr<ViewDirectory> directory);
+
+  // A connection's view as the namespace applies it: each grant's path with the namespace's own
+  // links resolved, since a walk through /User reaches what is under the volume it names, and every
+  // protected path that the view would let be written made read-only. See
+  // services/files.md#file-views.
+  std::shared_ptr<const filesystem::FileView> prepare(filesystem::FileView view) const {
+    for (auto &grant : view.grants) {
+      grant.path = resolve(grant.path);
+    }
+
+    if (const auto *user = root_ ? root_->lookup(kUserMount) : nullptr) {
+      for (auto suffix : kProtected) {
+        auto path = user->target + std::string(suffix);
+        if (filesystem::view::writable(view, path)) {
+          view.grants.push_back({path, false});
+        }
+      }
+    }
+    return std::make_shared<filesystem::FileView>(filesystem::view::canonical(std::move(view)));
+  }
+
+  // `path` with a leading link this namespace makes, such as /User or /Home, replaced by its target
+  // until none is left.
+  std::string resolve(std::string path) const {
+    for (int step = 0; root_ && (step < 4); ++step) {
+      auto parts = filesystem::view::components(path);
+      const auto *point =
+          parts.empty() ? nullptr : root_->lookup(std::string(parts.front()).c_str());
+      if (!point || point->target.empty()) {
+        break;
+      }
+      auto rest = path.substr(path.find(parts.front()) + parts.front().size());
+      path = point->target + rest;
+    }
+    return path;
+  }
 
   ChannelHandle serve(Mounts &directory) {
     auto pair = base::Channel::create();
@@ -546,6 +597,13 @@ public:
   // The mount table, built from what recognition already found rather than probing again, so
   // listing mounts costs no disk reads.
   base::rpc::Handled mounts(MountsContext context) override {
+    return mountsSeen(std::move(context), nullptr);
+  }
+
+  // The mount table as `view` sees it, every mount for none: a mount outside the view is missing
+  // from it, as from the tree.
+  base::rpc::Handled mountsSeen(MountsContext context,
+                                std::shared_ptr<const filesystem::FileView> view) {
     if (!root_ || !volumes_) {
       context.fail(SystemCallError::kNotFound);
       co_return;
@@ -565,6 +623,22 @@ public:
       if (point.active && !point.source.empty()) {
         listed.push_back(&point);
       }
+    }
+
+    if (view) {
+      std::vector<const Mounts::Point *> seen;
+      size_t seenRoots = 0;
+      for (size_t index = 0; index < listed.size(); ++index) {
+        auto target = (index < rootCount)
+                          ? ("/" + listed[index]->name)
+                          : (std::string("/") + kVolumesMount + "/" + listed[index]->name);
+        if (filesystem::view::visible(*view, target)) {
+          seen.push_back(listed[index]);
+          seenRoots += (index < rootCount) ? 1 : 0;
+        }
+      }
+      listed = std::move(seen);
+      rootCount = seenRoots;
     }
 
     auto answer = context.results().initMounts(static_cast<unsigned>(listed.size()));
@@ -1245,6 +1319,7 @@ private:
   };
 
   std::vector<std::unique_ptr<Caller>> servers_;
+  filesystem::ServedChannels<ViewDirectory, rpc::Directory::Server> views_{executor_};
   std::vector<std::string> currentVolumes_;
   std::string systemSource_;
   std::string userSource_;
@@ -1256,6 +1331,442 @@ private:
   uint64_t nextDevice_ = kNamespaceDevice + 1;
   uint64_t nextInode_ = kNamespaceInode + 2;
   bool ready_ = false;
+};
+
+// A directory of a file view that the view does not hold whole: the root and /Volumes, which hold
+// mount points, or a directory on a volume that leads to a grant below it or has one of other
+// rights below it. It lists only the names the view sees, opens nothing else, and changes nothing,
+// so the names leading to a grant cannot be moved or replaced. Where the view holds a directory
+// whole, opening it returns the file system's own channel, restricted if the view gives it only to
+// read, and nothing passes through here. See services/files.md#file-views.
+class ViewDirectory : public rpc::Directory::Service {
+public:
+  enum class Place { kRoot, kVolumes, kInside };
+
+  ViewDirectory(Namespace &owner, std::shared_ptr<const filesystem::FileView> view,
+                std::string path, Place place, base::Channel real = base::Channel(),
+                uint64_t device = 0)
+      : owner_(owner), view_(std::move(view)), path_(std::move(path)), place_(place),
+        device_(device) {
+    if (real.valid()) {
+      realTransport_ = std::make_unique<base::rpc::Client>(owner_.executor(), std::move(real),
+                                                           rpc::Directory::kInterfaceId);
+      real_ = std::make_unique<rpc::Directory::Client>(*realTransport_);
+      realTransport_->start();
+    }
+  }
+
+  base::rpc::Handled open(OpenContext context) override {
+    std::string name = context.params().getName().cStr();
+    auto child = childPath(name);
+    if (place_ != Place::kInside) {
+      const auto *point = pointNamed(name);
+      context.fail((point && seen(*point, child)) ? SystemCallError::kInvalid
+                                                  : SystemCallError::kNotFound);
+      co_return;
+    }
+
+    if (!filesystem::view::visible(*view_, child)) {
+      context.fail(SystemCallError::kNotFound);
+      co_return;
+    }
+
+    // A name on the way to a grant is a directory.
+    if (!filesystem::view::covered(*view_, child)) {
+      context.fail(SystemCallError::kInvalid);
+      co_return;
+    }
+
+    auto *through = co_await reader(filesystem::view::writable(*view_, child));
+    if (!through) {
+      context.fail(SystemCallError::kUnexpected);
+      co_return;
+    }
+    auto request = through->openRequest();
+    request.setName(name.c_str());
+    auto answer = co_await request.send();
+    if (!answer.ok()) {
+      context.fail(answer.status());
+      co_return;
+    }
+    if (answer.handles.file.valid()) {
+      context.handles.file = answer.handles.file.take();
+    }
+    context.results().setDevice(answer.results().getDevice());
+    context.results().setStream(answer.results().getStream());
+    context.results().setModified(answer.results().getModified());
+    context.results().setInode(answer.results().getInode());
+    context.results().setSocket(answer.results().getSocket());
+    context.reply();
+    co_return;
+  }
+
+  base::rpc::Handled openDirectory(OpenDirectoryContext context) override;
+
+  base::rpc::Handled readLink(ReadLinkContext context) override {
+    std::string name = context.params().getName().cStr();
+    auto child = childPath(name);
+    if (place_ != Place::kInside) {
+      const auto *point = pointNamed(name);
+      if (!point || !seen(*point, child)) {
+        context.fail(SystemCallError::kNotFound);
+        co_return;
+      }
+      if (point->target.empty()) {
+        context.fail(SystemCallError::kInvalid);
+        co_return;
+      }
+      context.results().setTarget(point->target.c_str());
+      context.results().setReadOnly(true);
+      context.results().setInode(point->inode);
+      context.reply();
+      co_return;
+    }
+
+    if (!filesystem::view::visible(*view_, child)) {
+      context.fail(SystemCallError::kNotFound);
+      co_return;
+    }
+    if (!filesystem::view::covered(*view_, child)) {
+      context.fail(SystemCallError::kInvalid);
+      co_return;
+    }
+
+    auto request = real_->readLinkRequest();
+    request.setName(name.c_str());
+    auto answer = co_await request.send();
+    if (!answer.ok()) {
+      context.fail(answer.status());
+      co_return;
+    }
+    context.results().setTarget(answer.results().getTarget());
+    context.results().setModified(answer.results().getModified());
+    context.results().setReadOnly(answer.results().getReadOnly() ||
+                                  !filesystem::view::writable(*view_, child));
+    context.results().setInode(answer.results().getInode());
+    context.reply();
+    co_return;
+  }
+
+  base::rpc::Handled list(ListContext context) override {
+    if (place_ != Place::kInside) {
+      listPoints(context);
+      co_return;
+    }
+
+    auto request = real_->listRequest();
+    request.setCursor(context.params().getCursor());
+    auto answer = co_await request.send();
+    if (!answer.ok()) {
+      context.fail(answer.status());
+      co_return;
+    }
+
+    std::vector<uint32_t> kept;
+    auto entries = answer.results().getEntries();
+    for (uint32_t index = 0; index < entries.size(); ++index) {
+      if (filesystem::view::visible(*view_, childPath(entries[index].getName().cStr()))) {
+        kept.push_back(index);
+      }
+    }
+
+    auto listed = context.results().initEntries(static_cast<unsigned>(kept.size()));
+    for (uint32_t index = 0; index < kept.size(); ++index) {
+      auto from = entries[kept[index]];
+      auto child = childPath(from.getName().cStr());
+      listed[index].setName(from.getName());
+      listed[index].setSize(from.getSize());
+      listed[index].setKind(from.getKind());
+      listed[index].setExecutable(from.getExecutable());
+      listed[index].setModified(from.getModified());
+      listed[index].setReadOnly(from.getReadOnly() || !filesystem::view::writable(*view_, child) ||
+                                !filesystem::view::covered(*view_, child));
+      listed[index].setInode(from.getInode());
+    }
+    context.results().setNext(answer.results().getNext());
+    context.results().setMore(answer.results().getMore());
+    context.reply();
+    co_return;
+  }
+
+  base::rpc::Handled info(InfoContext context) override {
+    if (place_ != Place::kInside) {
+      context.results().setInode((place_ == Place::kRoot) ? kNamespaceInode : kNamespaceInode + 1);
+      context.results().setReadOnly(true);
+      context.reply();
+      co_return;
+    }
+
+    auto answer = co_await real_->infoRequest().send();
+    if (!answer.ok()) {
+      context.fail(answer.status());
+      co_return;
+    }
+    context.results().setModified(answer.results().getModified());
+    context.results().setReadOnly(true);
+    context.results().setInode(answer.results().getInode());
+    context.reply();
+    co_return;
+  }
+
+  // A socket is reached as a file is read: where the view holds it.
+  base::rpc::Handled connect(ConnectContext context) override {
+    std::string name = context.params().getName().cStr();
+    auto child = childPath(name);
+    if ((place_ != Place::kInside) || !filesystem::view::covered(*view_, child)) {
+      context.fail(SystemCallError::kNotFound);
+      co_return;
+    }
+
+    auto request = real_->connectRequest();
+    request.setName(name.c_str());
+    request.setType(context.params().getType());
+    request.handles.connection = context.paramHandles.connection.take();
+    auto answer = co_await request.send();
+    if (!answer.ok()) {
+      context.fail(answer.status());
+      co_return;
+    }
+    context.reply();
+    co_return;
+  }
+
+  // Nothing here changes. See the class comment.
+  base::rpc::Handled create(CreateContext context) override { return refuse(std::move(context)); }
+  base::rpc::Handled createLink(CreateLinkContext context) override {
+    return refuse(std::move(context));
+  }
+  base::rpc::Handled remove(RemoveContext context) override { return refuse(std::move(context)); }
+  base::rpc::Handled rename(RenameContext context) override { return refuse(std::move(context)); }
+  base::rpc::Handled setModified(SetModifiedContext context) override {
+    return refuse(std::move(context));
+  }
+  base::rpc::Handled bind(BindContext context) override { return refuse(std::move(context)); }
+  base::rpc::Handled listen(ListenContext context) override { return refuse(std::move(context)); }
+
+  // What is under it changes without its being told, so it cannot say when.
+  base::rpc::Handled watch(WatchContext context) override {
+    context.fail(SystemCallError::kNoCall);
+    co_return;
+  }
+
+private:
+  // Takes the context, since the handler calling this has returned before it runs.
+  template <typename Context> base::rpc::Handled refuse(Context context) {
+    context.fail(SystemCallError::kAccessDenied);
+    co_return;
+  }
+
+  std::string childPath(std::string_view name) const {
+    return (path_ == "/") ? ("/" + std::string(name)) : (path_ + "/" + std::string(name));
+  }
+
+  const Mounts *points() const {
+    return (place_ == Place::kRoot) ? owner_.rootDirectory() : owner_.volumes();
+  }
+
+  const Mounts::Point *pointNamed(const std::string &name) const {
+    const auto *mounts = points();
+    return mounts ? mounts->lookup(name.c_str()) : nullptr;
+  }
+
+  // Whether a point at `path` is in the view: for a link, whether what it leads to is.
+  bool seen(const Mounts::Point &point, const std::string &path) const {
+    return filesystem::view::visible(*view_, point.target.empty() ? path : point.target);
+  }
+
+  void listPoints(ListContext &context) {
+    const auto *mounts = points();
+    std::vector<const Mounts::Point *> shown;
+    if (mounts) {
+      for (const auto &point : mounts->points()) {
+        if (point.active && seen(point, childPath(point.name))) {
+          shown.push_back(&point);
+        }
+      }
+    }
+
+    auto listed = context.results().initEntries(static_cast<unsigned>(shown.size()));
+    for (uint32_t index = 0; index < shown.size(); ++index) {
+      listed[index].setName(shown[index]->name.c_str());
+      listed[index].setSize(shown[index]->target.size());
+      listed[index].setKind(shown[index]->target.empty() ? ::Kind::DIRECTORY : ::Kind::SYMLINK);
+      listed[index].setReadOnly(true);
+      listed[index].setInode(shown[index]->inode);
+    }
+    context.results().setNext(static_cast<uint32_t>(shown.size()));
+    context.results().setMore(false);
+    context.reply();
+  }
+
+  // The channel to read through: the file system's own, or, for what the view gives only to read, a
+  // restricted one made from it the first time it is needed. Null if that cannot be made.
+  base::Async<rpc::Directory::Client *> reader(bool write) {
+    if (write) {
+      co_return real_.get();
+    }
+    if (!restricted_) {
+      auto made = co_await real_->restrictRequest().send();
+      if (!made.ok()) {
+        co_return nullptr;
+      }
+      restrictedTransport_ = std::make_unique<base::rpc::Client>(
+          owner_.executor(), made.handles.directory.take(), rpc::Directory::kInterfaceId);
+      restricted_ = std::make_unique<rpc::Directory::Client>(*restrictedTransport_);
+      restrictedTransport_->start();
+    }
+    co_return restricted_.get();
+  }
+
+  Namespace &owner_;
+  std::shared_ptr<const filesystem::FileView> view_;
+
+  // Where this is, with the namespace's links resolved.
+  std::string path_;
+  Place place_;
+
+  // The device of the mount it is on, for what it opens; zero for the root and /Volumes.
+  uint64_t device_ = 0;
+
+  // On a volume: the file system's channel to this directory, unrestricted, since this decides
+  // what passes; and a restricted one for reading.
+  std::unique_ptr<base::rpc::Client> realTransport_;
+  std::unique_ptr<rpc::Directory::Client> real_;
+  std::unique_ptr<base::rpc::Client> restrictedTransport_;
+  std::unique_ptr<rpc::Directory::Client> restricted_;
+};
+
+base::rpc::Handled ViewDirectory::openDirectory(OpenDirectoryContext context) {
+  std::string name = context.params().getName().cStr();
+  auto child = childPath(name);
+
+  base::Channel opened;
+  uint64_t device = device_;
+  if (place_ != Place::kInside) {
+    const auto *point = pointNamed(name);
+    if (!point || !seen(*point, child)) {
+      context.fail(SystemCallError::kNotFound);
+      co_return;
+    }
+    if (!point->target.empty()) {
+      context.fail(SystemCallError::kInvalid);
+      co_return;
+    }
+
+    // /Volumes, which holds only mount points.
+    if (point->source.empty()) {
+      context.handles.directory = base::Channel(owner_.serveView(
+          std::make_unique<ViewDirectory>(owner_, view_, child, ViewDirectory::Place::kVolumes)));
+      context.reply();
+      co_return;
+    }
+
+    // Copied, as Mounts::openDirectory does, since the points can grow while this waits.
+    auto selected = *point;
+    opened = co_await owner_.remount(selected.source, selected.format, selected.readOnly);
+    device = selected.device;
+    if (!opened.valid()) {
+      context.fail(SystemCallError::kUnexpected);
+      co_return;
+    }
+  } else {
+    if (!filesystem::view::visible(*view_, child)) {
+      context.fail(SystemCallError::kNotFound);
+      co_return;
+    }
+
+    auto request = real_->openDirectoryRequest();
+    request.setName(name.c_str());
+    auto answer = co_await request.send();
+    if (!answer.ok()) {
+      context.fail(answer.status());
+      co_return;
+    }
+    opened = answer.handles.directory.take();
+  }
+
+  // Held whole: the file system's own channel, restricted if it is only to be read.
+  if (filesystem::view::covered(*view_, child) && !filesystem::view::divided(*view_, child)) {
+    if (!filesystem::view::writable(*view_, child)) {
+      base::rpc::Client transport(owner_.executor(), std::move(opened),
+                                  rpc::Directory::kInterfaceId);
+      rpc::Directory::Client whole(transport);
+      transport.start();
+      auto made = co_await whole.restrictRequest().send();
+      transport.stop();
+      if (!made.ok()) {
+        context.fail(SystemCallError::kUnexpected);
+        co_return;
+      }
+      opened = made.handles.directory.take();
+    }
+    context.handles.directory = std::move(opened);
+  } else {
+    context.handles.directory = base::Channel(owner_.serveView(std::make_unique<ViewDirectory>(
+        owner_, view_, child, ViewDirectory::Place::kInside, std::move(opened), device)));
+  }
+
+  if (place_ != Place::kInside) {
+    context.results().setDevice(device);
+  }
+  context.reply();
+  co_return;
+}
+
+Namespace::Namespace(base::Executor &executor, base::Channel registry)
+    : executor_(executor),
+      registryTransport_(executor, std::move(registry), rpc::ServiceRegistry::kInterfaceId),
+      registry_(registryTransport_), connecting_(executor) {
+  registryTransport_.start();
+}
+
+ChannelHandle Namespace::serveView(std::unique_ptr<ViewDirectory> directory) {
+  return views_.serve(std::move(directory));
+}
+
+// The namespace as one connection's file view has it: a root holding only what the view does, and
+// the mount table cut to match. See services/files.md#file-views.
+class ViewedNamespace : public rpc::Vfs::Service {
+public:
+  ViewedNamespace(Namespace &tree, filesystem::FileView view)
+      : tree_(tree), view_(tree.prepare(std::move(view))) {}
+
+  base::rpc::Handled root(RootContext context) override {
+    if (!tree_.rootDirectory()) {
+      context.fail(SystemCallError::kNotFound);
+      co_return;
+    }
+
+    context.handles.root = base::Channel(tree_.serveView(
+        std::make_unique<ViewDirectory>(tree_, view_, "/", ViewDirectory::Place::kRoot)));
+    context.results().setDevice(kNamespaceDevice);
+    context.reply();
+    co_return;
+  }
+
+  base::rpc::Handled mounts(MountsContext context) override {
+    return tree_.mountsSeen(std::move(context), view_);
+  }
+
+  base::rpc::Handled space(SpaceContext context) override {
+    if (!filesystem::view::visible(*view_, tree_.resolve(context.params().getTarget().cStr()))) {
+      return refuse(std::move(context));
+    }
+    return tree_.space(std::move(context));
+  }
+
+  base::rpc::Handled flush(FlushContext context) override {
+    return tree_.flush(std::move(context));
+  }
+
+private:
+  base::rpc::Handled refuse(SpaceContext context) {
+    context.fail(SystemCallError::kNotFound);
+    co_return;
+  }
+
+  Namespace &tree_;
+  std::shared_ptr<const filesystem::FileView> view_;
 };
 
 base::rpc::Handled Mounts::openDirectory(OpenDirectoryContext context) {
@@ -1318,20 +1829,35 @@ public:
   ProviderImplementation(base::Executor &executor, Namespace &tree)
       : executor_(executor), tree_(tree) {}
 
+  // A caller with a file view, which the Loader says in the scopes, gets the namespace as it sees
+  // it; any other the whole of it.
   base::rpc::Handled connect(ConnectContext context) override {
-    auto server =
-        std::make_unique<rpc::Vfs::Server>(executor_, context.paramHandles.client.take(), tree_);
-    server->start();
-    callers_.push_back(std::move(server));
+    auto view = filesystem::view::fromScopes(context.params().getScopes());
+    Caller caller;
+    rpc::Vfs::Service *answering = &tree_;
+    if (!view.full) {
+      caller.viewed = std::make_unique<ViewedNamespace>(tree_, std::move(view));
+      answering = caller.viewed.get();
+    }
+    caller.server = std::make_unique<rpc::Vfs::Server>(
+        executor_, context.paramHandles.client.take(), *answering);
+    caller.server->start();
+    callers_.push_back(std::move(caller));
 
     context.reply();
     co_return;
   }
 
 private:
+  // The server is declared after what it answers through, so it is destroyed first.
+  struct Caller {
+    std::unique_ptr<ViewedNamespace> viewed;
+    std::unique_ptr<rpc::Vfs::Server> server;
+  };
+
   base::Executor &executor_;
   Namespace &tree_;
-  std::vector<std::unique_ptr<rpc::Vfs::Server>> callers_;
+  std::vector<Caller> callers_;
 };
 } // namespace
 } // namespace desktop::vfs

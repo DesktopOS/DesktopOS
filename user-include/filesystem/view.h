@@ -1,0 +1,305 @@
+/**********************************************************
+ *   Desktop Operating System
+ *   Copyright (C) Andrew Harper
+ *   SPDX-License-Identifier: MIT
+ *
+ *   File views
+ *   Desktop File System Library
+ **********************************************************/
+#pragma once
+#include <algorithm>
+#include <cctype>
+#include <filesystem/name.h>
+#include <string>
+#include <string_view>
+#include <vector>
+
+// What of the namespace a program sees: subtrees at their real paths, each readable or writable.
+// The Loader computes a program's view and tells the namespace with each `vfs` connection, as
+// scopes; the namespace serves that connection a root holding only what the view does. Header-only,
+// since the Loader, the namespace and the host test all need it. See services/files.md#file-views.
+namespace desktop::filesystem {
+
+// One subtree of a view: an absolute path, and whether what is below it may be changed.
+struct FileGrant {
+  std::string path;
+  bool write = false;
+
+  bool operator==(const FileGrant &) const = default;
+};
+
+struct FileView {
+  // The whole namespace, as writable as each mount allows, with the shared /tmp. Grants are then
+  // unused.
+  bool full = true;
+
+  // Otherwise the subtrees it sees. A path's rights are those of the deepest grant holding it; a
+  // path no grant holds is missing, unless a grant lies below it, when it is a directory holding
+  // only the names that lead there.
+  std::vector<FileGrant> grants;
+
+  bool operator==(const FileView &) const = default;
+};
+
+namespace view {
+
+// The components of an absolute path, with the empty ones a leading or doubled slash makes dropped.
+inline std::vector<std::string_view> components(std::string_view path) {
+  std::vector<std::string_view> parts;
+  size_t start = 0;
+  while (start < path.size()) {
+    auto end = path.find('/', start);
+    if (end == std::string_view::npos) {
+      end = path.size();
+    }
+    if (end > start) {
+      parts.push_back(path.substr(start, end - start));
+    }
+    start = end + 1;
+  }
+  return parts;
+}
+
+// Whether `ancestor` is `path` or a directory above it, with components matched as names are.
+inline bool holds(std::string_view ancestor, std::string_view path) {
+  auto above = components(ancestor);
+  auto below = components(path);
+  if (above.size() > below.size()) {
+    return false;
+  }
+  for (size_t index = 0; index < above.size(); ++index) {
+    if (!sameName(above[index], below[index])) {
+      return false;
+    }
+  }
+  return true;
+}
+
+// Whether two paths name the same place.
+inline bool same(std::string_view first, std::string_view second) {
+  return holds(first, second) && holds(second, first);
+}
+
+// The grant whose rights apply at `path`: the deepest holding it. Null if none does.
+inline const FileGrant *governing(const FileView &view, std::string_view path) {
+  const FileGrant *found = nullptr;
+  size_t depth = 0;
+  for (const auto &grant : view.grants) {
+    auto grantDepth = components(grant.path).size();
+    if (holds(grant.path, path) && (!found || (grantDepth > depth))) {
+      found = &grant;
+      depth = grantDepth;
+    }
+  }
+  return found;
+}
+
+// Whether anything at or below `path` is in the view.
+inline bool visible(const FileView &view, std::string_view path) {
+  if (view.full) {
+    return true;
+  }
+  for (const auto &grant : view.grants) {
+    if (holds(grant.path, path) || holds(path, grant.path)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+// Whether the whole of `path` is in the view: a grant holds it.
+inline bool covered(const FileView &view, std::string_view path) {
+  return view.full || governing(view, path);
+}
+
+// Whether what is at `path` may be changed: the governing grant's say.
+inline bool writable(const FileView &view, std::string_view path) {
+  if (view.full) {
+    return true;
+  }
+  const auto *grant = governing(view, path);
+  return grant && grant->write;
+}
+
+// Whether a grant lies strictly below `path`, so that what is under it is not all one way.
+inline bool divided(const FileView &view, std::string_view path) {
+  if (view.full) {
+    return false;
+  }
+  auto depth = components(path).size();
+  for (const auto &grant : view.grants) {
+    if (holds(path, grant.path) && (components(grant.path).size() > depth)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+// Whether `path` is a path a grant may name: absolute, with no `.` or `..` component and no
+// component longer than a name may be.
+inline bool checkPath(std::string_view path) {
+  if (path.empty() || (path.front() != '/')) {
+    return false;
+  }
+  for (auto part : components(path)) {
+    if ((part == ".") || (part == "..") || (part.size() > 255)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+// Whether `grants` are well formed, with `error` saying which is not: every path one checkPath
+// accepts, and none named twice.
+inline bool checkGrants(const std::vector<FileGrant> &grants, std::string &error) {
+  for (size_t index = 0; index < grants.size(); ++index) {
+    if (!checkPath(grants[index].path)) {
+      error = "file grant \"" + grants[index].path + "\" is not an absolute path without . or ..";
+      return false;
+    }
+    for (size_t earlier = 0; earlier < index; ++earlier) {
+      if (same(grants[earlier].path, grants[index].path)) {
+        error = "file grant \"" + grants[index].path + "\" is repeated";
+        return false;
+      }
+    }
+  }
+  return true;
+}
+
+// `path` with doubled and trailing slashes removed.
+inline std::string normal(std::string_view path) {
+  std::string joined;
+  for (auto part : components(path)) {
+    joined += '/';
+    joined += part;
+  }
+  return joined.empty() ? "/" : joined;
+}
+
+// normal(path) with its components in lower case, which orders grants and compares them.
+inline std::string key(std::string_view path) {
+  std::string folded;
+  for (auto part : components(path)) {
+    folded += '/';
+    for (auto character : part) {
+      folded += static_cast<char>(std::tolower(static_cast<unsigned char>(character)));
+    }
+  }
+  return folded.empty() ? "/" : folded;
+}
+
+// The same view in one form: grants ordered by path, each named once, and none whose rights are
+// those of the grant above it, which would change nothing. Two views that give the same rights
+// everywhere are equivalent once both are canonical.
+inline FileView canonical(FileView view) {
+  if (view.full) {
+    view.grants.clear();
+    return view;
+  }
+
+  std::sort(view.grants.begin(), view.grants.end(),
+            [](const FileGrant &first, const FileGrant &second) {
+              auto firstDepth = components(first.path).size();
+              auto secondDepth = components(second.path).size();
+              return (firstDepth != secondDepth) ? (firstDepth < secondDepth)
+                                                 : (key(first.path) < key(second.path));
+            });
+
+  std::vector<FileGrant> kept;
+  for (auto &grant : view.grants) {
+    FileView sofar{false, kept};
+    const auto *above = governing(sofar, grant.path);
+    if (above && ((above->write == grant.write) || same(above->path, grant.path))) {
+      continue;
+    }
+    kept.push_back({normal(grant.path), grant.write});
+  }
+
+  std::sort(kept.begin(), kept.end(), [](const FileGrant &first, const FileGrant &second) {
+    return key(first.path) < key(second.path);
+  });
+  view.grants = std::move(kept);
+  return view;
+}
+
+// What both views allow: a path is seen where both see it, and may be changed where both say so.
+inline FileView intersect(const FileView &first, const FileView &second) {
+  if (first.full) {
+    return canonical(second);
+  }
+  if (second.full) {
+    return canonical(first);
+  }
+
+  // Rights change only at the two views' grant paths, so those are the only grants the result
+  // needs.
+  FileView both;
+  both.full = false;
+  for (const auto *from : {&first, &second}) {
+    for (const auto &grant : from->grants) {
+      const auto *own = governing(first, grant.path);
+      const auto *other = governing(second, grant.path);
+      if (own && other) {
+        both.grants.push_back({grant.path, own->write && other->write});
+      }
+    }
+  }
+  return canonical(both);
+}
+
+// Whether two canonical views give the same rights everywhere, however their paths are spelled.
+inline bool equivalent(const FileView &first, const FileView &second) {
+  if ((first.full != second.full) || (first.grants.size() != second.grants.size())) {
+    return false;
+  }
+  for (size_t index = 0; index < first.grants.size(); ++index) {
+    if ((first.grants[index].write != second.grants[index].write) ||
+        !same(first.grants[index].path, second.grants[index].path)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+// Whether everything `inner` allows, `outer` allows too.
+inline bool within(const FileView &inner, const FileView &outer) {
+  return equivalent(intersect(inner, outer), canonical(inner));
+}
+
+// The scopes a view's `vfs` connection carries: none for the whole namespace; otherwise "view",
+// then "read:" or "write:" and each grant's path.
+inline std::vector<std::string> scopesOf(const FileView &view) {
+  std::vector<std::string> scopes;
+  if (view.full) {
+    return scopes;
+  }
+  scopes.emplace_back("view");
+  for (const auto &grant : view.grants) {
+    scopes.push_back((grant.write ? "write:" : "read:") + grant.path);
+  }
+  return scopes;
+}
+
+// The view a connection's scopes describe, as scopesOf writes them. Scopes it does not know are
+// ignored, and a malformed grant is dropped, which only narrows the view.
+template <typename Scopes> FileView fromScopes(const Scopes &scopes) {
+  FileView view;
+  for (const auto &scope : scopes) {
+    std::string_view text(scope.cStr());
+    if (text == "view") {
+      view.full = false;
+      continue;
+    }
+
+    for (auto [prefix, write] : {std::pair{std::string_view("read:"), false},
+                                 std::pair{std::string_view("write:"), true}}) {
+      if (text.starts_with(prefix) && checkPath(text.substr(prefix.size()))) {
+        view.grants.push_back({std::string(text.substr(prefix.size())), write});
+      }
+    }
+  }
+  return canonical(view);
+}
+} // namespace view
+} // namespace desktop::filesystem

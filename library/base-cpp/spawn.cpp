@@ -261,6 +261,13 @@ base::Task launch(base::Executor &executor, const SpawnRequest &request, base::C
       uses.set(index, restriction->uses[index]);
     }
     restricted.setJit(restriction->jit);
+    restricted.setView(restriction->view);
+    auto files =
+        restricted.initFiles(static_cast<unsigned>(restriction->view ? restriction->fileCount : 0));
+    for (unsigned index = 0; index < files.size(); ++index) {
+      files[index].setPath(restriction->files[index].path);
+      files[index].setWrite(restriction->files[index].write);
+    }
   }
 
   auto ids = message.initHandleIds(static_cast<unsigned>(given.ids.size()));

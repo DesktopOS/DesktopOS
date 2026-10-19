@@ -652,16 +652,17 @@ bool covers(const Permissions &permissions, std::string_view entry) {
 }
 
 Permissions intersect(const Permissions &first, const Permissions &second) {
-  if (first.full) {
-    return second;
-  }
-  if (second.full) {
-    return first;
+  // Full access is about services; what each sees of the files is narrowed either way.
+  if (first.full || second.full) {
+    auto both = first.full ? second : first;
+    both.files = filesystem::view::intersect(first.files, second.files);
+    return both;
   }
 
   Permissions both;
   both.restricted = first.restricted || second.restricted;
   both.jit = first.jit && second.jit;
+  both.files = filesystem::view::intersect(first.files, second.files);
   for (const auto &entry : first.uses) {
     addCovered(second, entry, both.uses);
   }
@@ -720,8 +721,20 @@ bool narrow(const Permissions &declared, const Permissions *requested, const Per
     return false;
   }
 
+  if (!requested->files.full) {
+    if (!filesystem::view::checkGrants(requested->files.grants, error)) {
+      return false;
+    }
+    if (!filesystem::view::within(requested->files, bound.files)) {
+      error = "its files are more than its launcher sees";
+      return false;
+    }
+  }
+
   result = *requested;
   result.restricted = true;
+  result.files =
+      requested->files.full ? bound.files : filesystem::view::canonical(requested->files);
   return true;
 }
 

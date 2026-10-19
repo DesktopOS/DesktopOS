@@ -1434,6 +1434,13 @@ public:
         status = SystemCallError::kAccessDenied;
         co_return desktop::base::Channel();
       }
+
+      // What of the namespace it sees, which the namespace serves it from what it is told here. See
+      // services/files.md#file-views.
+      if (name == kNamespaceService) {
+        auto view = desktop::filesystem::view::scopesOf(asking->permissions.files);
+        scopes.insert(scopes.end(), view.begin(), view.end());
+      }
     }
 
     // A successful namespace activation replaces declarations_ while this call may be suspended on
@@ -1517,9 +1524,14 @@ public:
                                                      std::vector<std::string> environment = {}) {
     DESKTOP_TRACE_SCOPE(kTrace, "startFromNamespace");
 
+    // Walked as the launcher sees the namespace, so a program it cannot see is missing, as are a
+    // bundle's manifest and libraries. See services/files.md#file-views.
     desktop::base::traceBegin(kTrace, "reachNamespace");
     auto status = SystemCallError::kSuccess;
-    auto service = co_await connectTo(kNamespaceService, status);
+    auto service = co_await connectTo(
+        kNamespaceService, status, 0,
+        options.ceiling ? desktop::filesystem::view::scopesOf(options.ceiling->files)
+                        : std::vector<std::string>{});
     if (!service.valid()) {
       desktop::base::logError("The loader could not reach the namespace: %ld.",
                               static_cast<long>(status));
@@ -1742,9 +1754,16 @@ public:
       for (auto entry : restriction.getUses()) {
         asked.uses.emplace_back(entry.cStr());
       }
+      if (restriction.getView()) {
+        asked.files.full = false;
+        for (auto grant : restriction.getFiles()) {
+          asked.files.grants.push_back({grant.getPath().cStr(), grant.getWrite()});
+        }
+      }
 
       std::string error;
-      if (!loader::checkRestriction(asked.uses, error)) {
+      if (!loader::checkRestriction(asked.uses, error) ||
+          !desktop::filesystem::view::checkGrants(asked.files.grants, error)) {
         desktop::base::logWarning("A restricted launch of %s was refused: %s.", requested.c_str(),
                                   error.c_str());
         context.fail(desktop::SystemCallError::kInvalid);

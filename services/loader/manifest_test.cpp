@@ -535,6 +535,87 @@ int run() {
     }
   }
 
+  // File views: what both see, whether one is within another, and a restriction's view checked
+  // against its launcher's. See services/files.md#file-views.
+  {
+    namespace view = desktop::filesystem::view;
+    using desktop::filesystem::FileView;
+    const FileView launcher = {false, {{"/Desktop", false}, {"/User/Home", true}}};
+
+    if (!view::visible(launcher, "/User") || view::covered(launcher, "/User") ||
+        !view::covered(launcher, "/user/home/code") || !view::writable(launcher, "/User/Home/x") ||
+        view::writable(launcher, "/Desktop/Apps") || view::visible(launcher, "/Volumes") ||
+        view::divided(launcher, "/User/Home") || !view::divided(launcher, "/User")) {
+      std::fprintf(stderr, "A view's paths were judged wrongly.\n");
+      ++failures;
+    }
+
+    const FileView narrower = {false, {{"/User/Home/Code", true}, {"/Desktop/Apps", false}}};
+    if (!view::within(narrower, launcher) ||
+        !view::within(FileView{false, {{"/User/Home", false}}}, launcher) ||
+        view::within(FileView{false, {{"/Desktop", true}}}, launcher) ||
+        view::within(FileView{false, {{"/User", false}}}, launcher) ||
+        view::within(FileView{}, launcher) || !view::within(launcher, FileView{})) {
+      std::fprintf(stderr, "Whether a view was within another was wrong.\n");
+      ++failures;
+    }
+
+    // A writable grant inside a read-only one, and the read-only rights where they meet.
+    auto both = view::intersect(FileView{false, {{"/A", true}}},
+                                FileView{false, {{"/A", false}, {"/A/B", true}}});
+    if (!view::equivalent(both, FileView{false, {{"/A", false}, {"/A/B", true}}})) {
+      std::fprintf(stderr, "Two views' intersection was wrong.\n");
+      ++failures;
+    }
+
+    // A grant that changes nothing is dropped, and spelling does not matter.
+    if (!view::equivalent(view::canonical(FileView{false, {{"/a", true}, {"/A/b//", true}}}),
+                          FileView{false, {{"/A", true}}})) {
+      std::fprintf(stderr, "A view was not made canonical.\n");
+      ++failures;
+    }
+
+    std::string viewError;
+    if (view::checkGrants({{"relative", false}}, viewError) ||
+        view::checkGrants({{"/a/../b", false}}, viewError) ||
+        view::checkGrants({{"/a", false}, {"/A", true}}, viewError) ||
+        !view::checkGrants({{"/a", false}, {"/b", true}}, viewError)) {
+      std::fprintf(stderr, "File grants were checked wrongly.\n");
+      ++failures;
+    }
+
+    // A restriction keeps its launcher's view unless it asks for one within it.
+    loader::Permissions ceiling = loader::fullAccess();
+    ceiling.files = launcher;
+    loader::Permissions asked = {{"logger", "vfs"}, true, false};
+    loader::Permissions result;
+    std::string narrowError;
+    if (!loader::narrow(loader::fullAccess(), &asked, &ceiling, result, narrowError) ||
+        !view::equivalent(result.files, view::canonical(launcher))) {
+      std::fprintf(stderr, "A restriction without a view did not keep its launcher's.\n");
+      ++failures;
+    }
+    asked.files = narrower;
+    if (!loader::narrow(loader::fullAccess(), &asked, &ceiling, result, narrowError) ||
+        !view::equivalent(result.files, view::canonical(narrower))) {
+      std::fprintf(stderr, "A restriction's view within its launcher's was refused: %s.\n",
+                   narrowError.c_str());
+      ++failures;
+    }
+    asked.files = FileView{false, {{"/Desktop", true}}};
+    if (loader::narrow(loader::fullAccess(), &asked, &ceiling, result, narrowError)) {
+      std::fprintf(stderr, "A restriction's view wider than its launcher's was accepted.\n");
+      ++failures;
+    }
+
+    // A program without a manifest has its launcher's view.
+    if (!loader::narrow(loader::fullAccess(), nullptr, &ceiling, result, narrowError) ||
+        !view::equivalent(result.files, view::canonical(launcher))) {
+      std::fprintf(stderr, "A program did not inherit its launcher's view.\n");
+      ++failures;
+    }
+  }
+
   // A bundle names itself, provides nothing, and may not use what only the system grants.
   {
     auto expectBundle = [&](const char *text, bool accepted, const char *expected) {

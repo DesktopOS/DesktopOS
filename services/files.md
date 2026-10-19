@@ -78,7 +78,7 @@ which is not mappable, and [pipes](#pipes) are rings in pages their holders shar
 `Vfs.root` returns a directory capability, and `Vfs.mounts` lists the mounts; see
 [vfs.capnp](vfs/vfs.capnp). The client walks paths one component at a time,
 including symlinks, in `library/base-cpp/vfs.cpp`. The root is obtained by opening
-the `vfs` service; every process gets the same one.
+the `vfs` service: the whole namespace, or what a [file view](#file-views) holds.
 
 Filesystem manifests declare a `filesystems` key. VFS asks candidate services to
 probe a source; the first successful probe supplies the mount. Names in the manifest
@@ -93,6 +93,45 @@ volume is available. Both feed the same image-placement machinery.
 one place `AF_UNIX` sockets can be named; see [local sockets](local-sockets.md#names).
 
 ## File views
+
+A program started with a file view sees subtrees of the one namespace, each read-only or
+writable, at their real paths. Anything outside them is missing: walking to it, listing it and
+`Vfs.mounts` all behave as if it were not there. Views hide; they never rename, so a path means
+the same thing in every process. A view comes from a [restricted launch](../library/loader.md#restricted-launch)
+(`files` in [loader.capnp](loader/loader.capnp)), must be within what the launcher sees, and bounds
+everything the program launches in turn; a program without one sees what its launcher sees. The
+rules are in [view.h](../user-include/filesystem/view.h):
+
+- A grant is an absolute path without `.` or `..` and whether what is below it may be written. The
+  deepest grant holding a path decides, so a writable grant can sit inside a read-only one and the
+  other way round. Paths match ignoring case, as names do.
+- The Loader tells Vfs a session's view with each `vfs` connection, as scopes (`view`, then
+  `read:` or `write:` and a path), and walks a program it launches, with its bundle's manifest and
+  libraries, as the launcher sees the namespace, so a program outside the launcher's view is
+  missing too.
+- Vfs resolves a grant through the links it makes, `/User`, `/Home` and `/usr`, since a walk
+  through `/User` continues on the volume it names.
+- Where a grant holds a directory whole, opening it returns the file system's own channel,
+  restricted if the grant gives it only to read, and nothing passes through Vfs. A directory the
+  view holds only part of, the root, `/Volumes`, or a directory that leads to a grant or has one of
+  other rights below it, is served by Vfs: it lists only what the view sees and changes nothing, so
+  the names leading to a grant cannot be moved or replaced, and it cannot be watched.
+- A few paths on the user volume are read-only in every view whatever it grants, so a confined
+  program cannot plant code that an unconfined one later runs: the settings (which hold what
+  sandbox profiles allow), the bundles in `/User/Apps`, and the files zsh, ssh and git read at
+  startup in the home directory; `kProtected` in [vfs.cpp](vfs/vfs.cpp) lists them. A grant of the
+  whole home directory therefore makes the home directory itself read-only, since protected names
+  are in it, and leaves what is below it writable.
+
+A view bounds what Vfs serves its program, not what the program was handed: a channel given at
+launch, such as a descriptor `posix_spawn` passes, reaches what it reaches. A service the program
+asks to read a path reads it as the service sees the namespace, as the compositor reads a
+wallpaper named in the settings.
+
+`useFileViews` in [views.cpp](../apps/testsuite/views.cpp) checks these through AccessProbe's file
+actions, and the host test ([manifest_test.cpp](loader/manifest_test.cpp)) checks the rules.
+
+### Restricted directories
 
 `Directory.restrict` returns a second channel to a directory through which nothing can be changed:
 creating, linking, removing, renaming from it or into it, setting times, binding and listening

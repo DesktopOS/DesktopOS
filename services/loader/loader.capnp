@@ -131,6 +131,19 @@ struct Restriction {
 
   # Whether it may make executable memory, which its manifest's `jit` must also allow.
   jit @1 :Bool;
+
+  # Whether `files` is the program's file view, rather than its launcher's: the subtrees of the
+  # namespace it sees, at their real paths, which must be within what its launcher sees. A path in
+  # none of them is missing. See services/files.md#file-views.
+  view @2 :Bool;
+  files @3 :List(FileGrant);
+}
+
+# One subtree of a file view: an absolute path, without `.` or `..`, and whether what is below it
+# may be changed. The deepest grant holding a path decides.
+struct FileGrant {
+  path @0 :Text;
+  write @1 :Bool;
 }
 
 # Which programs a stop applies to.

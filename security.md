@@ -119,7 +119,8 @@ sandboxes and is where `AF_UNIX` sockets are named.
 
 Vfs already hands each client a directory capability and leaves walking to it
 ([files.md](services/files.md#namespace-and-mounting)), so a filtered root is a different root
-capability per session. **Today** every process gets the same one.
+capability per session. This is built: [File views](services/files.md#file-views) describes it,
+and a restricted launch gives one.
 
 An application opened from the desktop sees its data directory and its powerbox grants. One that
 needs a whole library, such as a music player, a photo manager, an IDE or a backup tool, declares a

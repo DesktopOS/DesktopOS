@@ -24,6 +24,8 @@
 #include <desktop/types.h>
 #include <device.capnp.h>
 #include <device.rpc.h>
+#include <dirent.h>
+#include <fcntl.h>
 #include <service_registry.capnp.h>
 #include <string>
 #include <sys/mman.h>
@@ -44,22 +46,75 @@
 //   AccessProbe descriptor <n> <absent>
 //                                writes kDescriptorMessage to descriptor <n>, which posix_spawn
 //                                placed, and checks that <absent> is not open
-//   AccessProbe launch [--uses <a,b,...>] <arguments>
+//   AccessProbe launch [--uses <a,b,...>] [--files <r:path,w:path,...>] <arguments>
 //                                starts itself with <arguments>, restricted to the comma-separated
-//                                uses if given, and exits with its code
+//                                uses if given, and to the file view if given, and exits with its
+//                                code
 //   AccessProbe run <program> <arguments>
 //                                starts <program> with <arguments> and exits with its code
+//   AccessProbe read <path>      opens <path> and reads it
+//   AccessProbe write <path>     creates or truncates <path> and writes to it
+//   AccessProbe remove <path>    removes <path>
+//   AccessProbe lists <dir> <name>
+//                                lists <dir>, kAllowed if <name> is in it and kMissing if not
 //
-// The exit code is kAllowed, kRefused for kAccessDenied, or kFailed for anything else, so the suite
-// can tell a refusal from a failure. `execute` is kAllowed only if every way worked and kRefused
-// only if every one was refused, so a route left open or closed by mistake shows as kFailed.
+// The exit code is kAllowed, kRefused for kAccessDenied, kMissing for a path that is not there, or
+// kFailed for anything else, so the suite can tell a refusal from a failure. `execute` is kAllowed
+// only if every way worked and kRefused only if every one was refused, so a route left open or
+// closed by mistake shows as kFailed.
 namespace {
 
 using desktop::SystemCallError;
 
 constexpr int kAllowed = 0;
 constexpr int kFailed = 1;
+constexpr int kMissing = 2;
 constexpr int kRefused = 13;
+
+// The exit code for a file operation that failed with `error`.
+int exitForErrno(int error) {
+  if (error == ENOENT) {
+    return kMissing;
+  }
+  return ((error == EACCES) || (error == EROFS) || (error == EPERM)) ? kRefused : kFailed;
+}
+
+int probeFile(const char *action, const char *path) {
+  if (!strcmp(action, "read")) {
+    int descriptor = open(path, O_RDONLY);
+    if (descriptor < 0) {
+      return exitForErrno(errno);
+    }
+    char byte = 0;
+    auto read = ::read(descriptor, &byte, 1);
+    close(descriptor);
+    return (read >= 0) ? kAllowed : exitForErrno(errno);
+  }
+  if (!strcmp(action, "write")) {
+    int descriptor = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if (descriptor < 0) {
+      return exitForErrno(errno);
+    }
+    auto written = ::write(descriptor, "probe", 5);
+    auto error = errno;
+    close(descriptor);
+    return (written == 5) ? kAllowed : exitForErrno(error);
+  }
+  return !unlink(path) ? kAllowed : exitForErrno(errno);
+}
+
+int probeLists(const char *path, const char *name) {
+  auto *directory = opendir(path);
+  if (!directory) {
+    return exitForErrno(errno);
+  }
+  auto found = false;
+  while (auto *entry = readdir(directory)) {
+    found = found || !strcmp(entry->d_name, name);
+  }
+  closedir(directory);
+  return found ? kAllowed : kMissing;
+}
 
 int exitFor(SystemCallError status) {
   if (status == SystemCallError::kSuccess) {
@@ -211,24 +266,40 @@ int probeDescriptor(int descriptor, int absent) {
   return (wrote == static_cast<ssize_t>(sizeof(kDescriptorMessage))) ? kAllowed : kFailed;
 }
 
-// Starts `program` with `arguments`, restricted to `uses` if `restricted`. Its exit code, kRefused
-// if the Loader refused the launch, or kFailed.
-int probeLaunch(const char *program, bool restricted, const std::string &uses,
-                std::vector<const char *> arguments) {
+// `text` split at its commas.
+std::vector<std::string> split(const std::string &text) {
   std::vector<std::string> entries;
-  for (size_t start = 0; restricted && (start < uses.size());) {
-    auto end = std::min(uses.find(',', start), uses.size());
-    entries.push_back(uses.substr(start, end - start));
+  for (size_t start = 0; start < text.size();) {
+    auto end = std::min(text.find(',', start), text.size());
+    entries.push_back(text.substr(start, end - start));
     start = end + 1;
   }
+  return entries;
+}
+
+// Starts `program` with `arguments`, restricted to `uses` if `restricted`, and to the file view
+// `files` (`r:` or `w:` and a path, comma-separated) if `viewed`. Its exit code, kRefused if the
+// Loader refused the launch, kMissing if it found no such program, or kFailed.
+int probeLaunch(const char *program, bool restricted, const std::string &uses, bool viewed,
+                const std::string &files, std::vector<const char *> arguments) {
+  auto entries = split(uses);
   std::vector<const char *> pointers;
   for (const auto &entry : entries) {
     pointers.push_back(entry.c_str());
   }
 
+  auto granted = split(files);
+  std::vector<desktop::base::SpawnFileGrant> grants;
+  for (const auto &grant : granted) {
+    grants.push_back({grant.c_str() + 2, grant.starts_with("w:")});
+  }
+
   desktop::base::SpawnRestriction restriction;
   restriction.uses = pointers.data();
   restriction.useCount = pointers.size();
+  restriction.view = viewed;
+  restriction.files = grants.data();
+  restriction.fileCount = grants.size();
 
   arguments.insert(arguments.begin(), program);
   const char *environment[] = {nullptr};
@@ -237,11 +308,11 @@ int probeLaunch(const char *program, bool restricted, const std::string &uses,
   request.arguments = arguments.data();
   request.argumentCount = arguments.size();
   request.environment = environment;
-  request.restriction = restricted ? &restriction : nullptr;
+  request.restriction = (restricted || viewed) ? &restriction : nullptr;
 
   uint64_t child = 0;
   if (auto error = desktop::base::spawn(request, &child)) {
-    return (error == EACCES) ? kRefused : kFailed;
+    return (error == EACCES) ? kRefused : (error == ENOENT) ? kMissing : kFailed;
   }
 
   uint64_t ended = 0;
@@ -299,20 +370,39 @@ int main(int argc, char *argv[], char *[]) {
     return probeDescriptor(atoi(argv[2]), atoi(argv[3]));
   }
   if ((argc >= 3) && !strcmp(argv[1], "launch")) {
-    const bool restricted = (argc >= 5) && !strcmp(argv[2], "--uses");
-    return probeLaunch(desktop::base::programPath(), restricted, restricted ? argv[3] : "",
-                       std::vector<const char *>(argv + (restricted ? 4 : 2), argv + argc));
+    int next = 2;
+    std::string uses;
+    std::string files;
+    bool restricted = false;
+    bool viewed = false;
+    while ((next + 2 < argc) && (!strcmp(argv[next], "--uses") || !strcmp(argv[next], "--files"))) {
+      auto &into = (argv[next][2] == 'u') ? uses : files;
+      ((argv[next][2] == 'u') ? restricted : viewed) = true;
+      into = argv[next + 1];
+      next += 2;
+    }
+    return probeLaunch(desktop::base::programPath(), restricted, uses, viewed, files,
+                       std::vector<const char *>(argv + next, argv + argc));
   }
   if ((argc >= 3) && !strcmp(argv[1], "run")) {
-    return probeLaunch(argv[2], false, "", std::vector<const char *>(argv + 3, argv + argc));
+    return probeLaunch(argv[2], false, "", false, "",
+                       std::vector<const char *>(argv + 3, argv + argc));
+  }
+  if ((argc == 3) &&
+      (!strcmp(argv[1], "read") || !strcmp(argv[1], "write") || !strcmp(argv[1], "remove"))) {
+    return probeFile(argv[1], argv[2]);
+  }
+  if ((argc == 4) && !strcmp(argv[1], "lists")) {
+    return probeLists(argv[2], argv[3]);
   }
 
   const bool bare = (argc == 2) && (!strcmp(argv[1], "list") || !strcmp(argv[1], "rescan"));
   if (!named && !bare) {
     fprintf(stderr,
             "usage: AccessProbe service|device <name> | list | rescan | execute | handles | "
-            "descriptor <n> <absent> | launch [--uses <a,b,...>] <arguments> | "
-            "run <program> <arguments>\n");
+            "descriptor <n> <absent> | launch [--uses <a,b,...>] [--files <r:path,...>] "
+            "<arguments> | run <program> <arguments> | read|write|remove <path> | "
+            "lists <dir> <name>\n");
     return kFailed;
   }
 

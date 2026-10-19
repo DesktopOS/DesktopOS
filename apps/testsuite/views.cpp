@@ -5,18 +5,28 @@
  **********************************************************/
 #include <base/channel.h>
 #include <base/log.h>
+#include <base/process.h>
 #include <base/rpc/client.h>
+#include <base/spawn.h>
 #include <base/system/object.h>
 #include <base/vfs.h>
+#include <cerrno>
+#include <cstdio>
 #include <filesystem.capnp.h>
 #include <filesystem.rpc.h>
 #include <string>
 #include <sys/stat.h>
+#include <sys/wait.h>
 #include <unistd.h>
+#include <vector>
 
 // Restricted directory channels: Directory.restrict gives a channel through which nothing can be
 // changed, and everything opened through it is restricted too. Checked on a volume served by
-// library/filesystem and on /tmp, each its own implementation. See services/files.md#file-views.
+// library/filesystem and on /tmp, each its own implementation.
+//
+// File views: a program given one by a restricted launch sees only its grants, at their real
+// paths, each read-only or writable, and what it launches sees no more. Checked through
+// AccessProbe's file actions. See services/files.md#file-views.
 namespace desktop::views_test {
 namespace {
 
@@ -175,6 +185,158 @@ void restricted(Checks &checks, const std::string &scratch) {
   (void)rmdir((scratch + "/inner").c_str());
   (void)rmdir(scratch.c_str());
 }
+// AccessProbe's exit codes; see apps/accessprobe/accessprobe.cpp.
+constexpr int kAllowed = 0;
+constexpr int kMissing = 2;
+constexpr int kRefused = 13;
+
+constexpr const char *kProbe = "/Desktop/Apps/AccessProbe";
+
+// One grant as a test writes it.
+struct Grant {
+  std::string path;
+  bool write = false;
+};
+
+// AccessProbe's exit code when started with `arguments`, restricted to the baseline and the view
+// `grants`; a negated errno if spawn refused it.
+int probe(const std::vector<Grant> &grants, std::vector<std::string> arguments) {
+  const char *uses[] = {"logger", "vfs", "loader"};
+  std::vector<base::SpawnFileGrant> files;
+  for (const auto &grant : grants) {
+    files.push_back({grant.path.c_str(), grant.write});
+  }
+  base::SpawnRestriction restriction;
+  restriction.uses = uses;
+  restriction.useCount = 3;
+  restriction.view = true;
+  restriction.files = files.data();
+  restriction.fileCount = files.size();
+
+  arguments.insert(arguments.begin(), kProbe);
+  std::vector<const char *> pointers;
+  for (const auto &argument : arguments) {
+    pointers.push_back(argument.c_str());
+  }
+  const char *environment[] = {nullptr};
+  base::SpawnRequest request;
+  request.name = kProbe;
+  request.arguments = pointers.data();
+  request.argumentCount = pointers.size();
+  request.environment = environment;
+  request.restriction = &restriction;
+
+  uint64_t child = 0;
+  if (auto error = base::spawn(request, &child)) {
+    return -error;
+  }
+  uint64_t ended = 0;
+  int status = 0;
+  if (base::waitFor(child, true, &ended, &status) || !WIFEXITED(status)) {
+    return -EIO;
+  }
+  return WEXITSTATUS(status);
+}
+
+bool writeFile(const std::string &path) {
+  FILE *file = fopen(path.c_str(), "w");
+  if (!file) {
+    return false;
+  }
+  fputs("view", file);
+  return !fclose(file);
+}
+
+// `root` is a writable directory on a volume.
+void viewed(Checks &checks, const std::string &root) {
+  const auto top = root + "/views";
+  const auto inside = top + "/inside";
+  const auto readable = top + "/readable";
+  const auto outside = top + "/outside";
+  (void)mkdir(top.c_str(), 0755);
+  (void)mkdir(inside.c_str(), 0755);
+  (void)mkdir(readable.c_str(), 0755);
+  (void)mkdir(outside.c_str(), 0755);
+  if (!checks.expect(writeFile(readable + "/file") && writeFile(outside + "/file") &&
+                         writeFile("/tmp/views-file"),
+                     top, "the files to look for could not be written")) {
+    return;
+  }
+
+  const std::vector<Grant> view = {{"/Desktop"}, {inside, true}, {readable}, {"/dev", true}};
+  auto expect = [&](const std::vector<Grant> &grants, std::vector<std::string> arguments,
+                    int wanted, const char *what) {
+    auto got = probe(grants, std::move(arguments));
+    if (got != wanted) {
+      desktop::base::logError("File views: %s gave %d, wanted %d.", what, got, wanted);
+      ++checks.failures;
+    }
+  };
+
+  expect(view, {"read", outside + "/file"}, kMissing, "a file outside the view");
+  expect(view, {"read", readable + "/file"}, kAllowed, "a file in a read-only grant");
+  expect(view, {"write", readable + "/new"}, kRefused, "writing in a read-only grant");
+  expect(view, {"remove", readable + "/file"}, kRefused, "removing in a read-only grant");
+  expect(view, {"write", inside + "/new"}, kAllowed, "writing in a writable grant");
+  expect(view, {"remove", inside + "/new"}, kAllowed, "removing in a writable grant");
+  expect(view, {"read", kProbe}, kAllowed, "the system volume, granted to read");
+  expect(view, {"read", "/tmp/views-file"}, kMissing, "/tmp, not granted");
+  expect(view, {"lists", top, "inside"}, kAllowed, "listing a directory leading to a grant");
+  expect(view, {"lists", top, "outside"}, kMissing, "listing a name outside the view");
+  expect(view, {"write", top + "/made"}, kRefused, "writing in a directory leading to a grant");
+
+  // Names are matched ignoring case, as the file system matches them, and the namespace's links
+  // reach what they lead to: the data volume is /User in the suite.
+  expect({{"/desktop"}, {inside, true}}, {"read", kProbe}, kAllowed,
+         "a grant spelled in another case");
+
+  // What it launches sees no more, and a view it asks for must be within its own.
+  auto spec = [](const char *rights, const std::string &path) { return rights + path; };
+  expect(view, {"launch", "read", outside + "/file"}, kMissing,
+         "a file outside the view, from a program the restricted one launched");
+  expect(view,
+         {"launch", "--uses", "logger,vfs,loader", "--files",
+          spec("r:", "/Desktop") + "," + spec("r:", inside), "read", readable + "/file"},
+         kMissing, "a file outside a narrower view asked for");
+  expect(view,
+         {"launch", "--uses", "logger,vfs,loader", "--files",
+          spec("r:", "/Desktop") + "," + spec("r:", inside), "write", inside + "/narrowed"},
+         kRefused, "writing where a narrower view asked for gives only reading");
+  expect(view,
+         {"launch", "--uses", "logger,vfs,loader", "--files",
+          spec("r:", "/Desktop") + "," + spec("w:", readable), "read", readable + "/file"},
+         kRefused, "a view wider than the launcher's");
+
+  // A program its launcher cannot see is missing to it, as anything else outside its view is.
+  expect({{inside, true}}, {"launch", "read", inside}, kMissing,
+         "launching a program outside the launcher's view");
+
+  // A malformed view is refused as such.
+  expect({{"relative"}}, {"read", kProbe}, -EINVAL, "a grant that is not an absolute path");
+
+  // What the namespace protects stays read-only however it is granted.
+  (void)mkdir("/User/Home/views", 0755);
+  expect({{"/Desktop"}, {"/User/Home", true}}, {"write", "/User/Home/.zshrc"}, kRefused,
+         "a shell startup file under a writable grant");
+  expect({{"/Desktop"}, {"/User/Home", true}}, {"write", "/User/Home/views/file"}, kAllowed,
+         "a file under a writable grant beside a protected one");
+  auto madeSettings = !mkdir("/User/Settings", 0700);
+  expect({{"/Desktop"}, {"/User", true}}, {"write", "/User/Settings/views.json"}, kRefused,
+         "the settings under a writable grant");
+  if (madeSettings) {
+    (void)rmdir("/User/Settings");
+  }
+  (void)unlink("/User/Home/views/file");
+  (void)rmdir("/User/Home/views");
+
+  (void)unlink("/tmp/views-file");
+  (void)unlink((readable + "/file").c_str());
+  (void)unlink((outside + "/file").c_str());
+  (void)unlink((inside + "/narrowed").c_str());
+  for (const auto &directory : {inside, readable, outside, top}) {
+    (void)rmdir(directory.c_str());
+  }
+}
 } // namespace
 } // namespace desktop::views_test
 
@@ -184,5 +346,13 @@ int useRestrictedDirectories(const std::string &root) {
   Checks checks;
   restricted(checks, root + "/restricted");
   restricted(checks, "/tmp/restricted");
+  return checks.failures;
+}
+
+// `root` is a writable directory on a volume.
+int useFileViews(const std::string &root) {
+  using namespace desktop::views_test;
+  Checks checks;
+  viewed(checks, root);
   return checks.failures;
 }

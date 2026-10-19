@@ -149,18 +149,22 @@ and from AccessProbe to check these rules; the host test
 A launcher can start a program with less than its declaration, as a browser starts
 a renderer that must not reach the files or the network its own manifest allows.
 `Loader.launch` takes a `restriction` ([loader.capnp](../services/loader/loader.capnp)):
-`uses` entries written as a manifest writes them, and `jit`. The program then has
-exactly those, from its first instruction, and has to: a program that discarded
-authority after starting would have run with it first. Unlike a manifest, a
-restriction names the baseline services it keeps, so one without `vfs` or `loader`
-leaves the program without files or without starting programs and `dlopen`.
+`uses` entries written as a manifest writes them, `jit`, and optionally a file view,
+`files`, the subtrees of the namespace it sees (see
+[File views](../services/files.md#file-views)). The program then has exactly those,
+from its first instruction, and has to: a program that discarded authority after
+starting would have run with it first. Unlike a manifest, a restriction names the
+baseline services it keeps, so one without `vfs` or `loader` leaves the program
+without files or without starting programs and `dlopen`. One with no view keeps its
+launcher's.
 
 Every entry must be within the program's declaration: a service it may open, a scope
-it is given for that service, or a wildcard within one of its own; `jit` needs the
+it is given for that service, or a wildcard within one of its own; a view must be
+within what the launcher sees; `jit` needs the
 manifest's `jit`. A restriction asking for more fails the launch with `kAccessDenied`,
 logging which entry, rather than running the program with something else. One that
-is malformed (an empty name or scope, a misplaced `*`, a repeated entry) fails with
-`kInvalid`.
+is malformed (an empty name or scope, a misplaced `*`, a repeated entry or grant, a
+grant whose path is not absolute or holds `.` or `..`) fails with `kInvalid`.
 
 Since every launch is bounded, a restriction must also stay within the launcher's
 authority, and a restricted program bounds whatever it launches in turn, transitively.
@@ -181,8 +185,11 @@ AccessProbe at run time. `base::spawn` takes a `SpawnRestriction`
 - **Full access passes through the Shell and Terminal.** Whatever can drive either
   starts programs with full access. A broker that opens programs as themselves, and
   terminal profiles, are proposed in [security.md](../security.md).
-- **Files are not covered.** `vfs` is in the baseline and the namespace serves
-  every path to every program.
+- **Files are covered only by a view.** A program without one sees the whole
+  namespace, as its launcher does, and the system's programs and services all do.
+  A program with one still holds whatever channels it was given at launch, such as
+  the descriptors `posix_spawn` passes, and a service it reaches opens files as the
+  service sees the namespace.
 - **Services are trusted with what they open.** A service can pass on a channel it
   opened, so its declaration bounds what its callers can reach through it too.
 - **Providers are not told of a restriction.** A service sees a restricted program

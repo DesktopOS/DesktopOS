@@ -10,6 +10,7 @@
 #include <base/system/handle.h>
 #include <base/system/process.h>
 #include <cstddef>
+#include <filesystem/view.h>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -182,10 +183,14 @@ struct Permissions {
   bool jit = false;
 
   // Full access: every service and executable memory, which `uses` and `restricted` then do not
-  // narrow. It covers every entry, so a program with a manifest started under it has its whole
-  // declaration. Its own opens carry no scope, since a scope is a privilege a provider gives only
-  // where a manifest names it. See fullAccess.
+  // narrow; `files` still does. It covers every entry, so a program with a manifest started under
+  // it has its whole declaration. Its own opens carry no scope, since a scope is a privilege a
+  // provider gives only where a manifest names it. See fullAccess.
   bool full = false;
+
+  // What of the namespace it sees through `vfs`: all of it unless a restricted launch narrowed it.
+  // Manifests declare none. See services/files.md#file-views.
+  filesystem::FileView files;
 
   bool operator==(const Permissions &) const = default;
 };
@@ -220,7 +225,8 @@ bool checkRestriction(const std::vector<std::string> &uses, std::string &error);
 // Without a request, the declaration bounded by the ceiling. With one, exactly what it asks for,
 // which must pass checkRestriction and be within both the declaration and the ceiling. False, with
 // `error` saying which entry was not, otherwise: a restricted launch that cannot have what it asked
-// for fails rather than running with something else.
+// for fails rather than running with something else. A request whose files are the full view
+// asks for none, and keeps the view of the declaration and ceiling.
 bool narrow(const Permissions &declared, const Permissions *requested, const Permissions *ceiling,
             Permissions &result, std::string &error);
 

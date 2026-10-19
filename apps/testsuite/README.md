@@ -62,6 +62,13 @@ without a restriction, get no more than it has. See
 [handles at launch](../../library/loader.md#handles-at-launch) and
 [restricted launch](../../library/loader.md#restricted-launch).
 
+[View tests](views.cpp) check [file views](../../services/files.md#file-views).
+`useRestrictedDirectories` restricts a directory channel on the data volume and on `/tmp` and
+checks that nothing can be changed through it or what it opens. `useFileViews` starts AccessProbe
+restricted to a view and has it read, write, remove and list (`AccessProbe read|write|remove|lists`)
+inside and outside its grants, launch itself with a narrower and a wider view, and write the paths
+the namespace protects.
+
 [Hello](../hello/hello.cpp) supplies a distinct executable with a recognizable
 exit status. `useLoader` launches it once with default arguments and once with
 explicit arguments and environment. Namespace and redirection tests also use it

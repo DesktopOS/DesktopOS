@@ -28,13 +28,24 @@ struct SpawnDescriptor {
   int to = -1;
 };
 
+// One subtree of a restricted child's file view (Loader's FileGrant): an absolute path, and whether
+// what is below it may be changed.
+struct SpawnFileGrant {
+  const char *path = nullptr;
+  bool write = false;
+};
+
 // What a restricted child may do instead of what its manifest declares (Loader.launch's
 // `restriction`): `uses` entries as a manifest writes them, with the baseline services it keeps
-// named, and whether it may make executable memory. See library/loader.md#restricted-launch.
+// named, whether it may make executable memory, and, if `view`, the file view `files` rather than
+// this process's. See library/loader.md#restricted-launch and services/files.md#file-views.
 struct SpawnRestriction {
   const char *const *uses = nullptr;
   size_t useCount = 0;
   bool jit = false;
+  bool view = false;
+  const SpawnFileGrant *files = nullptr;
+  size_t fileCount = 0;
 };
 
 // Arguments for starting a program, and the result.
