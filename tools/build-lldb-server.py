@@ -10,8 +10,9 @@ from its four sources against that build's libraries, since a whole host build o
 the rest.
 
 The CMake build is configured once and then left to track its sources, including the SDK's headers, which the export
-keeps the times of. What it does not see is what the driver adds to every link, the base libraries and the startup
-archive, so the program is linked again whenever the SDK was exported again since its last build."""
+keeps the times of. It is configured again from nothing when the toolchain or the SDK's flags change, which CMake does
+not see. Nor does it see what the driver adds to every link, the base libraries and the startup archive, so the
+program is linked again whenever the SDK was exported again since its last build."""
 
 from __future__ import annotations
 
@@ -148,9 +149,17 @@ def main() -> int:
         "LLDB_TABLEGEN": tblgen,
     }
 
-    # Configured again from nothing when the configuration changes, since CMake keeps what it found in its cache.
+    # Configured again from nothing when the configuration changes, since CMake keeps what it found in its cache. That
+    # includes what CMake cannot see: the compiler, which a rebuilt toolchain replaces at the same path and whose
+    # precompiled headers a new one refuses, and the flags the driver adds to every compile and link.
     cmake = os.path.join(options.build, "cmake")
-    configuration = hashlib.sha256(json.dumps(definitions, sort_keys=True).encode()).hexdigest()
+    identity = {
+        "definitions": definitions,
+        "toolchain": toolchain.read_json(toolchain.INSTALL_STAMP),
+        "compile": description["compile"],
+        "link": description["link"],
+    }
+    configuration = hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()
     configured_marker = os.path.join(cmake, "configuration")
     try:
         with open(configured_marker, encoding="utf-8") as handle:
