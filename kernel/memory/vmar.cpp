@@ -316,10 +316,11 @@ Vmar::FaultAnswer Vmar::fault(uintptr_t page, bool write, bool fetch, bool allow
     physical = allocatePage(false);
     memcpy(physicalAddressToVirtual(physical), physicalAddressToVirtual(shared), kPageSize);
   } else {
-    // Read-only regardless of the record: the entry that refuses writes routes the first write back
-    // here to be copied, and afterwards the write bit shows that the page is a private copy.
+    // Without write regardless of the record: the entry that refuses writes routes the first write
+    // back here to be copied, and afterwards the write bit shows that the page is a private copy.
+    // Execution stays as the span has it, since a debugged process's code is a copy-on-write span.
     physical = shared;
-    permissions = MemoryPermissions::kRead;
+    permissions = readOnly(permissions);
     owned = false;
   }
 

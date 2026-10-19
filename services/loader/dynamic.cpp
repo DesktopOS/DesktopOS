@@ -639,6 +639,8 @@ struct Span {
 // Everything placed so far, and the local address to write to reach a given target address.
 struct Placement {
   std::vector<Span> spans;
+  // Whether read-only segments are mapped copy-on-write, for a process started for a debugger.
+  bool privateCode = false;
   // Space for immutable (module, offset) arguments used by dynamic TLS descriptors.
   uintptr_t descriptorNext = 0;
 
@@ -669,6 +671,11 @@ void mapAt(desktop::base::VmarRef vmar, uintptr_t address, size_t size,
 // process built from the same image without copying. This is correct only because none of these
 // objects has relocations outside a writable segment. Writable segments get their own pagesets,
 // filled here with the file's bytes and left mapped so relocation can patch them.
+//
+// In a process started for a debugger, read-only segments are copy-on-write instead: a debugger's
+// breakpoint is a write to code, which the kernel makes only to a span the process could be given a
+// copy of (kernel/exceptions.md#memory-and-regions). They still show the shared pages until one is
+// written, but without the mapping ahead a pageset span gets, so each page costs a fault.
 void placeObject(desktop::base::VmarRef vmar, desktop::ProcessHandle payer, const Object &object,
                  Placement &placement) {
   for (size_t i = 0; i < object.phdrCount; ++i) {
@@ -690,10 +697,14 @@ void placeObject(desktop::base::VmarRef vmar, desktop::ProcessHandle payer, cons
     }
 
     if (!(phdr.p_flags & PF_W)) {
-      mapAt(vmar, start, limit - start,
-            (phdr.p_flags & PF_X) ? desktop::MemoryPermissions::kReadExecute
-                                  : desktop::MemoryPermissions::kRead,
-            object.pages, object.payload.offset + alignDown(phdr.p_offset));
+      auto permissions = (phdr.p_flags & PF_X) ? desktop::MemoryPermissions::kReadExecute
+                                               : desktop::MemoryPermissions::kRead;
+      mapAt(vmar, start, limit - start, permissions, object.pages,
+            object.payload.offset + alignDown(phdr.p_offset));
+      // An allocation over a read-only pageset mapping makes it copy-on-write.
+      if (placement.privateCode) {
+        vmar.alloc(limit - start, permissions, start);
+      }
       continue;
     }
 
@@ -923,9 +934,10 @@ void label(const desktop::base::Vmar &reservation, const Object &object) {
 
 void loadGraph(desktop::base::AddressSpaceRef space, desktop::ProcessHandle payer,
                std::vector<Object> &objects, std::vector<desktop::base::Vmar> &reservations,
-               uintptr_t &entryPoint) {
+               uintptr_t &entryPoint, bool debugged) {
   DESKTOP_TRACE_SCOPE(desktop::TraceCategory::kLoader, "loadGraph");
   Placement placement;
+  placement.privateCode = debugged;
 
   // Place the executable's TLS block first: local-exec references already encode its ABI offset and
   // cannot be relocated. Architecture helpers define offsets relative to the thread pointer. TLS
@@ -1094,7 +1106,7 @@ void loadGraph(desktop::base::AddressSpaceRef space, desktop::ProcessHandle paye
 
 void loadAdded(desktop::base::AddressSpaceRef space, desktop::ProcessHandle payer,
                std::vector<Object> &objects, size_t added,
-               std::vector<desktop::base::Vmar> &reservations) {
+               std::vector<desktop::base::Vmar> &reservations, bool debugged) {
   DESKTOP_TRACE_SCOPE(desktop::TraceCategory::kLoader, "loadAdded");
   if (added >= objects.size()) {
     return;
@@ -1135,6 +1147,7 @@ void loadAdded(desktop::base::AddressSpaceRef space, desktop::ProcessHandle paye
   }
 
   Placement placement;
+  placement.privateCode = debugged;
   for (size_t i = added; i < objects.size(); ++i) {
     placeObject(placed[i - added], payer, objects[i], placement);
   }

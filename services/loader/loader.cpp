@@ -536,6 +536,10 @@ struct Launched {
 
   // For a launch that asked to start suspended, until launch hands it to the launcher.
   desktop::base::Suspension suspension;
+
+  // Whether it was started for a debugger, whose objects' code is then copy-on-write, those opened
+  // later included. See loadGraph in dynamic.h.
+  bool debugged = false;
 };
 
 // Everything the loader holds for one program it started: the process, its memory, and its
@@ -799,6 +803,7 @@ void buildProcess(const loader::Located &image, const loader::Source &libraries,
   // Likewise, so a launcher that asked to debug the program attaches before its first instruction.
   if (options.suspended) {
     launched.suspension = desktop::base::SuspensionRef::of(launched.process.handle());
+    launched.debugged = true;
   }
 
   // Before any thread exists, so the program never runs at another level. Raising a process takes a
@@ -864,7 +869,7 @@ void buildProcess(const loader::Located &image, const loader::Source &libraries,
 
     phase("Loading the object graph", [&] {
       loader::loadGraph(launched.space, launched.process.handle(), objects, launched.image,
-                        layout.entryPoint);
+                        layout.entryPoint, launched.debugged);
     });
 
     launched.image.push_back(phase("Placing the module table", [&] {
@@ -873,7 +878,8 @@ void buildProcess(const loader::Located &image, const loader::Source &libraries,
     }));
   } else {
     launched.image.push_back(phase("Placing the image", [&] {
-      return loader::placeImage(launched.space, launched.process.handle(), image, layout);
+      return loader::placeImage(launched.space, launched.process.handle(), image, layout,
+                                launched.debugged);
     }));
   }
 
@@ -1955,7 +1961,7 @@ public:
 
     try {
       loader::loadAdded(launched.space, launched.process.handle(), launched.objects, added,
-                        launched.image);
+                        launched.image, launched.debugged);
     } catch (const std::exception &thrown) {
       launched.objects.resize(before);
       desktop::base::logWarning("%s asked for %s, which failed to load: %s.", session->name.c_str(),

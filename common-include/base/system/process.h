@@ -348,8 +348,10 @@ SystemCall SystemCallError processThread(ProcessHandle process, uint64_t threadI
 
 // Copies up to `size` bytes from `address` in another process (or this one) and sets `size` to how
 // many were copied, stopping at the first page that cannot be read: one no mapping allows to be
-// read, or one its pager has not supplied, which is not asked for, so a crash reporter cannot wait
-// on a pager that is stopped or gone. kFault if nothing could be read. Needs kInspect.
+// read, or one its pager has not supplied. That page is asked for and waited for, as the process's
+// own read would, only through a handle with kControl, so a debugger can read code the program has
+// not run, and a crash reporter cannot wait on a pager that is stopped or gone. A thread serving a
+// pager never waits. kFault if nothing could be read. Needs kInspect.
 SystemCall SystemCallError processReadMemory(ProcessHandle process, uintptr_t address, void *buffer,
                                              size_t *size);
 

@@ -128,14 +128,15 @@ bool resolveGraph(const Source &libraries, const Located &program, const char *p
 bool extendGraph(const Source &libraries, const std::string &name, bool global,
                  std::vector<Object> &objects, size_t &added, size_t &root);
 
-// Places and relocates a resolved graph. Read-only segments share source pages; writable
-// segments use private pagesets filled here. Relocations must target writable staging
-// segments, so the child needs no interpreter for startup binding.
+// Places and relocates a resolved graph. Read-only segments share source pages, copy-on-write if
+// `debugged`, so a debugger can write breakpoints into them; writable segments use private
+// pagesets filled here. Relocations must target writable staging segments, so the child needs no
+// interpreter for startup binding.
 // reservations retains allocated VMARs for the caller; entryPoint receives the biased entry.
 // On exception, the caller releases reservations already accumulated.
 void loadGraph(desktop::base::AddressSpaceRef space, desktop::ProcessHandle payer,
                std::vector<Object> &objects, std::vector<desktop::base::Vmar> &reservations,
-               uintptr_t &entryPoint);
+               uintptr_t &entryPoint, bool debugged);
 
 // Places loaded-object metadata in a separate reservation and returns ownership.
 // The initial stack points to it; runtime startup and later thread creation use
@@ -154,5 +155,5 @@ desktop::base::Vmar placeModules(desktop::base::AddressSpaceRef space, desktop::
 // what was placed is released, the added objects are unusable, and the caller drops them.
 void loadAdded(desktop::base::AddressSpaceRef space, desktop::ProcessHandle payer,
                std::vector<Object> &objects, size_t added,
-               std::vector<desktop::base::Vmar> &reservations);
+               std::vector<desktop::base::Vmar> &reservations, bool debugged);
 } // namespace desktop::loader

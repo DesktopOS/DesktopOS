@@ -468,6 +468,12 @@ SystemCallError transferMemory(ProcessHandle value, uintptr_t address, void *buf
   auto executableAllowed = hasRights(caller.addressSpaceRights(), AddressSpaceRights::kExecute);
   auto refused = false;
 
+  // A debugger, which controls the process, has a page its pager has not supplied brought in, as
+  // the process's own access would: code the program has not run yet is where breakpoints go. A
+  // crash reporter, which may only inspect, is not made to wait on a pager that may be stopped or
+  // gone. A thread serving a pager never waits for one, since that may be itself.
+  auto askPager = hasRights(rights, ProcessRights::kControl) && !currentThread()->servicingPager();
+
   std::unique_ptr<uint8_t[]> staging(new uint8_t[kPageSize]);
   size_t done = 0;
   while (done < wanted) {
@@ -479,12 +485,13 @@ SystemCallError transferMemory(ProcessHandle value, uintptr_t address, void *buf
       if (!space.copyOut(staging.get(), mine, chunk)) {
         return SystemCallError::kFault;
       }
-      moved = target->writeMemory(address + done, staging.get(), chunk, executableAllowed, refused);
+      moved = target->writeMemory(address + done, staging.get(), chunk, executableAllowed, askPager,
+                                  refused);
     } else {
       if (!isWritable(space, mine, chunk)) {
         return SystemCallError::kFault;
       }
-      moved = target->readMemory(address + done, staging.get(), chunk);
+      moved = target->readMemory(address + done, staging.get(), chunk, askPager);
       space.copyIn(mine, staging.get(), moved);
     }
 

@@ -89,6 +89,13 @@ struct SpawnRequest {
   // Null for a child with its manifest's permissions, or bounded by this process's if it was itself
   // started restricted.
   const SpawnRestriction *restriction = nullptr;
+
+  // Non-null to start the child for a debugger, as Loader.launch's `debug` does: `*debugProcess`
+  // receives a handle to it with every right, and `*debugSuspension` the suspension that keeps its
+  // threads from running until the caller closes it (see kernel/exceptions.md). Both or neither.
+  // The child is still waited for and collected as any other is.
+  ProcessHandle *debugProcess = nullptr;
+  SuspendHandle *debugSuspension = nullptr;
 };
 
 // Starts the program. `id` receives the child's process ID, which waitFor takes and POSIX calls a

@@ -195,7 +195,7 @@ bool AddressSpace::copyOut(void *destination, const void *address, size_t size) 
   return false;
 }
 
-size_t AddressSpace::readMemory(uintptr_t address, void *buffer, size_t size) {
+size_t AddressSpace::readMemory(uintptr_t address, void *buffer, size_t size, bool askPager) {
   size_t done = 0;
 
   while (done < size) {
@@ -212,8 +212,8 @@ size_t AddressSpace::readMemory(uintptr_t address, void *buffer, size_t size) {
                                         chunk);
     }
 
-    // Produced as the process's own read would produce it, unless only a pager could.
-    if (!copied && fault(reinterpret_cast<void *>(at), false, false, false).resolved) {
+    // Produced as the process's own read would produce it, by its pager only if `askPager`.
+    if (!copied && fault(reinterpret_cast<void *>(at), false, false, askPager).resolved) {
       Spinlock::Region lock(regionLock_);
       copied = copyFromUserAddressSpace(root_, addPtr(buffer, done), reinterpret_cast<void *>(at),
                                         chunk);
@@ -230,7 +230,7 @@ size_t AddressSpace::readMemory(uintptr_t address, void *buffer, size_t size) {
 }
 
 size_t AddressSpace::writeMemory(uintptr_t address, const void *buffer, size_t size,
-                                 bool executableAllowed, bool &refused) {
+                                 bool executableAllowed, bool askPager, bool &refused) {
   size_t done = 0;
   refused = false;
 
@@ -269,7 +269,7 @@ size_t AddressSpace::writeMemory(uintptr_t address, const void *buffer, size_t s
         }
       }
 
-      if (!written && !fault(page, false, false, false).resolved) {
+      if (!written && !fault(page, false, false, askPager).resolved) {
         break;
       }
     }

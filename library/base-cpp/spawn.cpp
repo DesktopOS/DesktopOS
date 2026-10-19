@@ -20,6 +20,7 @@
 #include <base/rpc/client.h>
 #include <base/rpc/server.h>
 #include <base/spawn.h>
+#include <base/suspend.h>
 #include <errno.h>
 #include <limits.h>
 #include <loader.capnp.h>
@@ -213,7 +214,8 @@ int launchError(SystemCallError status) {
 
 // Sends the launch request, a single message once the streams are ready.
 base::Task launch(base::Executor &executor, const SpawnRequest &request, base::Channel streams[3],
-                  PipeHandout pipes[3], Given &given, ProcessHandle &process, int &error) {
+                  PipeHandout pipes[3], Given &given, ProcessHandle &process,
+                  SuspendHandle &suspension, int &error) {
   auto opened = co_await base::openService(executor, "loader");
   if (!opened.ok()) {
     // A restricted program not given `loader`.
@@ -229,6 +231,7 @@ base::Task launch(base::Executor &executor, const SpawnRequest &request, base::C
 
   auto message = loader.launchRequest();
   message.setName(request.name);
+  message.setDebug(request.debugProcess != nullptr);
 
   auto arguments = message.initArguments(static_cast<unsigned>(request.argumentCount));
   for (unsigned index = 0; index < arguments.size(); ++index) {
@@ -275,6 +278,7 @@ base::Task launch(base::Executor &executor, const SpawnRequest &request, base::C
   }
 
   process = launched.handles.process.release();
+  suspension = launched.handles.suspension.release();
   error = 0;
   executor.stop();
 }
@@ -355,7 +359,8 @@ int spawn(const SpawnRequest &request, uint64_t *id) {
     given.ids.push_back(request.handles[index].id);
   }
 
-  if (!request.name || !request.argumentCount) {
+  if (!request.name || !request.argumentCount ||
+      ((request.debugProcess == nullptr) != (request.debugSuspension == nullptr))) {
     return EINVAL;
   }
   for (auto handleId : given.ids) {
@@ -478,14 +483,16 @@ int spawn(const SpawnRequest &request, uint64_t *id) {
   }
 
   ProcessHandle process;
+  SuspendHandle suspension;
   int error = EIO;
-  executor.spawn(launch(executor, launched, handouts, pipes, given, process, error));
+  executor.spawn(launch(executor, launched, handouts, pipes, given, process, suspension, error));
   executor.run();
   if (error) {
     return error;
   }
 
   base::Process child{base::ProcessRef(process)};
+  base::Suspension held{suspension};
   ObjectInfo described;
   if (base::objectInfo(child.handle(), &described) != SystemCallError::kSuccess) {
     child.terminate(127);
@@ -522,8 +529,20 @@ int spawn(const SpawnRequest &request, uint64_t *id) {
     std::thread(serve, std::move(served[index]), held, watched).detach();
   }
 
+  // The debugger's own handle, with every right the launch gave; the registry keeps the other.
+  if (request.debugProcess) {
+    ProcessHandle debugged;
+    if (base::handleDuplicate(child.handle(), ProcessRights::kAll, &debugged) !=
+        SystemCallError::kSuccess) {
+      child.terminate(127);
+      return EIO;
+    }
+    *request.debugProcess = debugged;
+    *request.debugSuspension = held.release();
+  }
+
   {
-    std::lock_guard held(registryLock());
+    std::lock_guard locked(registryLock());
     children().emplace(childId, Child{std::move(child)});
   }
 

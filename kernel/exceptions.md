@@ -143,15 +143,21 @@ protection fault.
 `processReadMemory` and `processWriteMemory` copy through a kernel buffer a
 page at a time and report how much they copied, stopping at the first page they
 cannot reach. Pages are produced as the process's own access would, except that
-no pager is asked for one, so a crash reporter cannot wait on a pager that is
-itself stopped. Writing reaches pages the process may write and, for a debugger
-setting breakpoints, pages of copy-on-write spans it may not: the reservation
-gets a private copy with the span's own permissions, as a write fault would
-make. A shared pageset mapping the process may not write is refused, and so is
+a page its pager has not supplied is asked for, and waited for, only through a
+handle with `kControl`: a debugger sets breakpoints in code the program has not
+run yet, and a crash reporter, which may only inspect, cannot wait on a pager
+that is itself stopped. A thread serving a pager never waits for one. A debugger
+of a pager that reads memory the stopped pager itself serves waits for good.
+Writing reaches pages the process may write and, for a debugger setting
+breakpoints, pages of copy-on-write spans it may not: the reservation gets a
+private copy with the span's own permissions, as a write fault would make. A shared pageset mapping the process may not write is refused, and so is
 a page mapped executable unless the writer may make executable memory itself
 (see [executable memory](../library/loader.md#executable-memory)), so a debugger is
-a program granted `jit`. On aarch64 written code is cleaned from the data cache
-and the instruction caches are invalidated.
+a program granted `jit`. The code of a program the Loader starts for a debugger
+(`Loader.launch`'s `debug`) is mapped copy-on-write rather than shared, so it can
+be written; see [Image placement](../library/loader.md#image-placement-and-relocation).
+On aarch64 written code is cleaned from the data cache and the instruction caches
+are invalidated.
 
 `processRegions` lists the labeled reservations, the names and load biases the
 kernel's fault reports use, which is a crash reporter's module list.

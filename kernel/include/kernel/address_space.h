@@ -236,16 +236,16 @@ public:
 
   // Another process's view of this address space, for processReadMemory and processWriteMemory.
   // Each copies up to `size` bytes and returns how many it did, stopping at the first page the
-  // access cannot reach. Pages are produced as the process's own access would, except that no pager
-  // is asked for one. Writing reaches pages the process may write and, through a private copy,
-  // pages of copy-on-write spans it may not; see Vmar::makePrivate. Neither may be called with
-  // regionLock_ held.
+  // access cannot reach. Pages are produced as the process's own access would, except that a pager
+  // is asked for one, and waited for, only if `askPager`. Writing reaches pages the process may
+  // write and, through a private copy, pages of copy-on-write spans it may not; see
+  // Vmar::makePrivate. Neither may be called with regionLock_ held.
   //
   // Writing stops at a page mapped executable unless `executableAllowed`, setting `refused`: the
   // caller decides that from whether the writer may make executable memory itself.
-  size_t readMemory(uintptr_t address, void *buffer, size_t size);
+  size_t readMemory(uintptr_t address, void *buffer, size_t size, bool askPager);
   size_t writeMemory(uintptr_t address, const void *buffer, size_t size, bool executableAllowed,
-                     bool &refused);
+                     bool askPager, bool &refused);
 
   // Fills `entries` with the labelled reservations ending above `after`, in address order, and
   // returns how many. See processRegions.

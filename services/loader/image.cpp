@@ -187,9 +187,11 @@ void placeTailPage(desktop::base::VmarRef vmar, desktop::ProcessHandle payer, ui
 }
 
 // A read-only segment: the archive's pages at the image's link addresses, shared without copying.
+//
+// Copy-on-write instead if `debugged`, as dynamic.cpp's placeObject explains.
 void placeSharedSegment(desktop::base::VmarRef vmar, desktop::base::PagesetRef archive,
                         const Payload &payload, const Elf64_Phdr &phdr,
-                        desktop::MemoryPermissions permissions) {
+                        desktop::MemoryPermissions permissions, bool debugged) {
   auto start = alignDown(phdr.p_vaddr);
   auto extent = alignUp(phdr.p_vaddr + phdr.p_memsz) - start;
 
@@ -204,6 +206,9 @@ void placeSharedSegment(desktop::base::VmarRef vmar, desktop::base::PagesetRef a
   }
 
   mapAt(vmar, start, extent, permissions, archive, payload.offset + alignDown(phdr.p_offset));
+  if (debugged) {
+    vmar.alloc(extent, permissions, start);
+  }
 }
 
 // A writable segment, in three parts: the whole pages of file content, mapped from the archive; the
@@ -235,7 +240,7 @@ void placePrivateSegment(desktop::base::VmarRef vmar, desktop::ProcessHandle pay
 } // namespace
 
 desktop::base::Vmar placeImage(desktop::base::AddressSpaceRef space, desktop::ProcessHandle payer,
-                               const Located &image, Layout &layout) {
+                               const Located &image, Layout &layout, bool debugged) {
   const auto &payload = image.payload;
   auto header = static_cast<const Elf64_Ehdr *>(payload.data);
   if (!isLoadable(payload, header) || !imageBounds(payload, layout.base, layout.limit)) {
@@ -272,7 +277,7 @@ desktop::base::Vmar placeImage(desktop::base::AddressSpaceRef space, desktop::Pr
     if (phdr.p_flags & PF_W) {
       placePrivateSegment(vmar, payer, image.pages, payload, phdr, permissions);
     } else {
-      placeSharedSegment(vmar, image.pages, payload, phdr, permissions);
+      placeSharedSegment(vmar, image.pages, payload, phdr, permissions, debugged);
     }
 
     desktop::base::logDebug("  Segment %hu: %llx +%llx (%llx in file), flags %x, %s.", i,
