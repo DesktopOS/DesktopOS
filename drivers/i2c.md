@@ -99,9 +99,11 @@ It:
 A device asserts its interrupt while a report is waiting (7.4). Where `I2cDevice.describe`
 gives the device an interrupt, I2cHid finds the GPIO controller it names among the `gpio`
 devices by firmware name, waiting up to five seconds for its driver to bind, and claims the
-pin. Each time the pin fires it reads the input register once and acknowledges the pin; a
-device with another report keeps the pin asserted, so it fires again. A read every second
-besides catches a report whose interrupt was lost.
+pin. Opening the controller takes `devices:gpio` in I2cHid's manifest
+([declared use](../library/loader.md#declared-use)); without it the Device Manager refuses the
+open and the device is polled. Each time the pin fires it reads the input register once and
+acknowledges the pin; a device with another report keeps the pin asserted, so it fires again. A
+read every second besides catches a report whose interrupt was lost.
 
 Without an interrupt, or without a driver for its controller, input is polled: every 3 ms
 while the device has reported in the last half second, and every 20 ms otherwise. The

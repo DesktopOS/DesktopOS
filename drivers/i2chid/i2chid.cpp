@@ -358,8 +358,8 @@ private:
     auto gpioChannel = co_await drivers::openByFirmwareName(executor_, "gpio",
                                                             interrupt_.controller, kGpioPatience);
     if (!gpioChannel.valid()) {
-      base::logInfo("%s's interrupt is on %s, which has no driver.", name_.c_str(),
-                    interrupt_.controller.c_str());
+      base::logInfo("%s's interrupt is on %s, which has no driver or could not be opened.",
+                    name_.c_str(), interrupt_.controller.c_str());
       co_return false;
     }
 

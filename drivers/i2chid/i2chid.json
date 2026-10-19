@@ -1,7 +1,7 @@
 {
   "program": "I2cHid",
   "services": ["driver.i2c-hid"],
-  "uses": ["devices:firmware"],
+  "uses": ["devices:firmware", "devices:gpio"],
   "devices": ["acpi:PNP0C50"],
   "class": "bus",
   "bus": true,

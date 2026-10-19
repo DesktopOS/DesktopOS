@@ -249,7 +249,8 @@ Opening a bound device is a grant too. A program reaches a device through
 `DeviceRegistry.open` only if its manifest declares the device's class as a scope of
 `devices`, such as `devices:block` for the Volumes service or `devices:firmware` for
 the drivers that call ACPI methods through `firmware/0`
-([firmware.cpp](firmware/firmware.cpp)). A driver needs no such grant for the device
+([firmware.cpp](firmware/firmware.cpp)), or `devices:gpio` for I2cHid, which claims its
+device's interrupt pin from a GPIO controller ([i2c.md](i2c.md#gpio-interrupts)). A driver needs no such grant for the device
 it was bound to, which arrives with `DriverProvider.bind`. See
 [Declared use](../library/loader.md#declared-use).
 
