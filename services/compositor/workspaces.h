@@ -233,8 +233,10 @@ public:
   bool restore(const settings::Value &saved, std::string &why);
 
   // Counts every change to the names, order or shown workspace, from 1, so a follower can wait
-  // for the next. Window placement does not count.
+  // for the next. Window placement does not count, but the caller can count a change of its own,
+  // such as how many windows a workspace holds, with changed().
   uint32_t generation() const { return generation_; }
+  void changed() { ++generation_; }
 
   // Whether a name may be given: not empty, and no longer than kMaximumName bytes.
   static bool acceptable(std::string_view name) {

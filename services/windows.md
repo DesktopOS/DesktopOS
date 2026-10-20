@@ -703,9 +703,26 @@ New workspaces are named "Workspace" and the lowest number no other's name has, 
 renamed. Names are 1 to 64 bytes, need not be unique, and there are at most 32 workspaces.
 Programs list, follow, show, make, rename and delete them with the `Compositor` calls in
 [window.capnp](compositor/window.capnp), naming each by an identifier that, unlike its
-position, stays the same for its life. The shell's workspace menu is one
-([apps/shell/README.md](../apps/shell/README.md#workspaces)). The suite's `useWorkspaces`
-checks the calls, their refusals and focus following the workspace shown.
+position, stays the same for its life. The list also says how many windows each workspace holds,
+not counting dialogs, and following it hears when that changes. The shell's workspace buttons are
+one such program ([apps/shell/README.md](../apps/shell/README.md#workspaces)). The suite's
+`useWorkspaces` checks the calls, their refusals, the counts and focus following the workspace
+shown.
+
+### The current window
+
+The current window is the one the panel names: the window with keyboard focus, or the window a
+focused dialog belongs to. When the panel, one of its dialogs or an overlay takes focus, as a
+press on the panel or a window's own menu does, the window that had it stays current for as long
+as it is shown. Showing another workspace, or the current window closing or being hidden behind
+another tab, makes the window focused next current, or none.
+
+`Compositor.current` reports it, with its title and its program as the Loader names it (see
+[Where windows go back to](#where-windows-go-back-to)), and following it hears another window
+becoming current or its title changing. `Compositor.currentMenu` asks it for its menu as Super+M
+does; see [Window menus](#window-menus). Both need `windows:desktop`, since a title can say what a
+person is doing in another program. The suite's `useCurrentWindow` checks what is reported, a new
+title, the menu's placement and a closed window ceasing to be current.
 
 ### Where windows go back to
 
@@ -1288,11 +1305,16 @@ asked for and where it goes.
   on the icon that takes focus from the window's popup closes that popup and carries
   `dismissedPopup`, so a client that sees it leaves its menu closed rather than opening it again.
   Super+M answers only its press ([shortcuts.h](compositor/shortcuts.h)). A window with no menu
-  ignores the request.
+  ignores the request. The panel asks the [current window](#the-current-window) for its menu with
+  `Compositor.currentMenu`, which focuses that window first. A press on the panel that took focus
+  from that window's menu makes the next such call do nothing, so a panel control that opens the
+  menu also closes it.
 - **Opening.** `Window.menu` opens an [anchored popup](#anchored-popups) whose place the compositor
   chooses: its top left corner at the left edge of the caption icon of the window's own tab, and
   at the bottom of the caption, which is the content's top edge. A window with no caption, as a
-  fullscreen one or the panel, has its menu at its content's top left corner. Placement is
+  fullscreen one or the panel, has its menu at its content's top left corner. A menu the panel
+  asked for hangs instead from the bottom of the panel, at the left edge the panel gave; only that
+  menu does, and a press on the caption icon or Super+M puts the next one back under the icon. Placement is
   otherwise a popup's, below and then above, held inside the output (`popupArea` in
   [popup.h](compositor/popup.h)). A menu takes `setSize`, placed again by the same rule, and every
   arrangement places it again, so it follows its icon when a tab joins or leaves the stack.

@@ -240,6 +240,9 @@ struct WorkspaceInfo {
   # and deleted. Every other workspace call names one by this.
   identifier @0 :UInt32;
   name @1 :Text;
+
+  # How many windows it holds, not counting dialogs, which are with the windows they belong to.
+  windows @2 :UInt32;
 }
 
 # Owns the display and decides what is on screen. See services/windows.md.
@@ -304,9 +307,9 @@ interface Compositor {
   setBrightness @5 (percent :Float64) -> ();
 
   # The workspaces in order, and the identifier of the one shown. Answers at once when `since`
-  # differs from the current generation, and otherwise waits for a change to the names, the order
-  # or which is shown, as brightness does. Generations start at 1, so 0 reads the current list.
-  # Windows moving between workspaces are not changes. See services/windows.md, Workspaces.
+  # differs from the current generation, and otherwise waits for a change to the names, the order,
+  # which is shown or how many windows one holds, as brightness does. Generations start at 1, so 0
+  # reads the current list. See services/windows.md, Workspaces.
   workspaces @6 (since :UInt32)
       -> (workspaces :List(WorkspaceInfo), shown :UInt32, generation :UInt32);
 
@@ -335,6 +338,24 @@ interface Compositor {
   # is measured on does not count time asleep. The Power service suspends the machine by it; see
   # services/power.md, Sleeping when idle.
   idle @12 () -> (microseconds :UInt64);
+
+  # The current window: the one with keyboard focus, or the window a focused dialog belongs to, and
+  # while the panel or an overlay has focus, the window that had it before, for as long as it is
+  # shown. `window` is zero, and the rest empty, when there is none. `title` is its caption's and
+  # `application` the Loader's name for its program, as services/windows.md identifies one.
+  # Answers and waits as brightness does, a change being another window becoming current or its
+  # title changing. kAccessDenied without `windows:desktop`. See services/windows.md, The current
+  # window.
+  current @13 (since :UInt32)
+      -> (window :UInt32, title :Text, application :Text, generation :UInt32);
+
+  # Asks the current window for its menu, as Super+M does, focusing it first, and places the menu
+  # below the panel with its left edge at `left`, a length `width` of the panel's content being
+  # what it hangs from, in the panel's logical units. A press on the panel that took focus from that
+  # window's menu makes the next call do nothing, so a panel control that opens the menu also closes
+  # it. kNotFound without a panel or a current window, and kAccessDenied without
+  # `windows:desktop`. See services/windows.md, Window menus.
+  currentMenu @14 (left :Int32, width :UInt32) -> ();
 }
 
 interface Window {

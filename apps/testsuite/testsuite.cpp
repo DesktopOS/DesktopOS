@@ -14408,6 +14408,143 @@ static int usePopups() {
 // Workspaces: made, renamed, shown and deleted through the Compositor interface, with focus leaving
 // a window whose workspace is hidden and coming back with it, and the refusals. Leaves the
 // workspaces as it found them. See services/windows.md, Workspaces.
+// The current window the panel names: the focused window, its title as it changes, its program as
+// the Loader names this one, and its menu hung below the panel when the panel asks. The press on
+// the panel that closes the menu is the seat's, and is not tested. See services/windows.md, The
+// current window.
+static int useCurrentWindow() {
+  debugf("Following the current window:\n");
+  using desktop::window::Input;
+  using desktop::window::PopupArea;
+  using desktop::window::Role;
+  using desktop::window::Window;
+  desktop::base::Executor executor;
+  if (!executor.valid()) {
+    return 1;
+  }
+  desktop::base::Channel channel;
+  if (auto status = openService("windows", channel); status != desktop::SystemCallError::kSuccess) {
+    debugf("  opening \"windows\" failed with %ld.\n", static_cast<long>(status));
+    return 1;
+  }
+  desktop::base::rpc::Client transport(executor, std::move(channel),
+                                       desktop::rpc::Compositor::kInterfaceId);
+  desktop::rpc::Compositor::Client compositor(transport);
+  transport.start();
+  Window panel(executor), owner(executor), menu(executor);
+  int failures = 0;
+  executor.spawn([](desktop::base::Executor &executor, desktop::rpc::Compositor::Client &compositor,
+                    Window &panel, Window &owner, Window &menu,
+                    int &failures) -> desktop::base::Task {
+    auto check = [&](bool held, const char *what) {
+      if (!held) {
+        debugf("  %s\n", what);
+        ++failures;
+      }
+    };
+    std::vector<desktop::window::Event> events;
+    auto waitFor = [&](Window &window, Input kind) -> desktop::base::Async<bool> {
+      for (int batch = 0; batch < 8 && co_await window.input(events); ++batch) {
+        if (std::ranges::any_of(events, [kind](const auto &event) { return event.kind == kind; })) {
+          co_return true;
+        }
+      }
+      co_return false;
+    };
+    struct Current {
+      uint32_t window = 0;
+      std::string title, application;
+      uint32_t generation = 0;
+    };
+    auto current = [&compositor](uint32_t since) -> desktop::base::Async<std::optional<Current>> {
+      auto request = compositor.currentRequest();
+      request.setSince(since);
+      auto answer = co_await request.send();
+      if (!answer.ok()) {
+        co_return std::nullopt;
+      }
+      co_return Current{answer.results().getWindow(), answer.results().getTitle().cStr(),
+                        answer.results().getApplication().cStr(), answer.results().getGeneration()};
+    };
+    auto ask = [&compositor](int32_t left) {
+      auto request = compositor.currentMenuRequest();
+      request.setLeft(left);
+      request.setWidth(40);
+      return request.send();
+    };
+
+    if (!co_await panel.open("Current panel", Role::kPanel) ||
+        !co_await owner.open("Current window") || !co_await waitFor(owner, Input::kFocused)) {
+      check(false, "the panel or the window did not open with focus.");
+      executor.stop();
+      co_return;
+    }
+    auto first = co_await current(0);
+    if (!first || !first->window || first->title != "Current window" ||
+        first->application != "TestSuite") {
+      if (first) {
+        debugf("  window %u, \"%s\", program \"%s\"\n", first->window, first->title.c_str(),
+               first->application.c_str());
+      }
+      check(false, "the focused window was not current, with its title and program.");
+      executor.stop();
+      co_return;
+    }
+    if (co_await owner.setTitle("Renamed window")) {
+      auto renamed = co_await current(first->generation);
+      check(renamed && renamed->window == first->window && renamed->title == "Renamed window",
+            "a new title was not reported.");
+    }
+
+    // Asked for from the panel, the menu hangs below it rather than below the caption, so above
+    // the window's content, and moves with the left edge the panel gives.
+    PopupArea at;
+    if (!(co_await ask(100)).ok() || !co_await waitFor(owner, Input::kMenu) ||
+        !co_await owner.openMenu(menu, 200, 100, &at)) {
+      check(false, "the current window was not asked for its menu, or could not open it.");
+    } else {
+      check(at.y < 0, "the menu did not hang below the panel.");
+      check(co_await waitFor(menu, Input::kFocused), "the menu did not take focus.");
+      menu.close();
+      check(co_await waitFor(owner, Input::kFocused), "closing the menu did not give focus back.");
+      PopupArea moved;
+      if (!(co_await ask(150)).ok() || !co_await waitFor(owner, Input::kMenu) ||
+          !co_await owner.openMenu(menu, 200, 100, &moved)) {
+        check(false, "the menu could not be asked for again.");
+      } else {
+        check(moved.x == at.x + 50 && moved.y == at.y,
+              "the menu did not follow the left edge the panel gave.");
+        menu.close();
+        (void)co_await waitFor(owner, Input::kFocused);
+      }
+    }
+
+    // Closing is swept rather than told, so the change can take more than one answer to arrive.
+    auto before = first->window;
+    owner.close();
+    auto after = co_await current(0);
+    for (int tries = 0; tries < 4 && after && after->window == before; ++tries) {
+      after = co_await current(after->generation);
+    }
+    check(after && after->window != before, "a closed window stayed current.");
+    panel.close();
+    check((co_await ask(0)).status() == desktop::SystemCallError::kNotFound,
+          "asking for a menu without a panel was not refused with kNotFound.");
+    executor.stop();
+  }(executor, compositor, panel, owner, menu, failures));
+  executor.run();
+  for (auto *window : {&menu, &owner, &panel}) {
+    window->stop();
+  }
+  transport.stop();
+  executor.drain();
+  for (auto *window : {&menu, &owner, &panel}) {
+    window->close();
+  }
+  transport.close();
+  return failures;
+}
+
 static int useWorkspaces() {
   debugf("Using workspaces:\n");
   desktop::base::Executor executor;
@@ -14438,6 +14575,7 @@ static int useWorkspaces() {
     };
     struct Listed {
       std::vector<std::pair<uint32_t, std::string>> workspaces;
+      std::vector<uint32_t> windows;
       uint32_t shown = 0;
       uint32_t generation = 0;
     };
@@ -14451,6 +14589,7 @@ static int useWorkspaces() {
       Listed listed;
       for (auto workspace : answer.results().getWorkspaces()) {
         listed.workspaces.emplace_back(workspace.getIdentifier(), workspace.getName().cStr());
+        listed.windows.push_back(workspace.getWindows());
       }
       listed.shown = answer.results().getShown();
       listed.generation = answer.results().getGeneration();
@@ -14529,6 +14668,15 @@ static int useWorkspaces() {
     // where it waits behind the one focused there.
     if (!co_await other.open("Second workspace window")) {
       fail("the second window did not open.");
+    } else if (auto counted = co_await list(0); !counted || counted->windows.back() != 1) {
+      fail("the new workspace did not count the window opened in it.");
+    } else {
+      auto found = std::ranges::find_if(counted->workspaces,
+                                        [home](const auto &each) { return each.first == home; });
+      auto index = static_cast<size_t>(found - counted->workspaces.begin());
+      if (index >= counted->windows.size() || counted->windows[index] == 0) {
+        fail("the first workspace did not count the window left in it.");
+      }
     }
 
     if (auto renamed = co_await rename(made, "Suite"); !renamed.ok()) {
@@ -25275,6 +25423,9 @@ int main(int argc, char *argv[], char *[]) {
   }
 
   if (auto result = runTest("useWorkspaces", useWorkspaces)) {
+    return result;
+  }
+  if (auto result = runTest("useCurrentWindow", useCurrentWindow)) {
     return result;
   }
 

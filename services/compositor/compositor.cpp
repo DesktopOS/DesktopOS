@@ -753,6 +753,14 @@ public:
   // Answers `context` with the workspaces once their generation differs from the one asked about.
   void workspaces(desktop::rpc::Compositor::WorkspacesContext context);
 
+  // Answers `context` with the current window once its generation differs from the one asked about.
+  // See Compositor.current.
+  void current(desktop::rpc::Compositor::CurrentContext context);
+
+  // Asks the current window for its menu, placed below the panel at `left`, `width` in the panel's
+  // logical units. False without a panel or a current window. See Compositor.currentMenu.
+  bool currentMenu(int32_t left, uint32_t width);
+
   Rectangle hold(int32_t x, int32_t y, uint32_t width, uint32_t height) const;
 
   // Clamps an overlay's requested logical rectangle to the screen, records it and re-lays out.
@@ -1032,7 +1040,17 @@ private:
     // What this window's menu hangs from, in output pixels: the caption icon's left edge and the
     // caption's height, or the content's top left corner with no height. Set by every arrangement.
     Rectangle menuAnchor;
+
+    // Where the menu the panel asked for hangs instead, in output pixels: on an owner, until it
+    // opens its menu or a press or Super+M asks for it; then on the menu, for as long as it is
+    // open. Empty for none. See Compositor.currentMenu.
+    Rectangle barAnchor;
   };
+
+  // What a menu hangs from: the panel's control that asked for it, or its owner's caption icon.
+  static const Rectangle &anchorOf(const Entry &menu, const Entry &owner) {
+    return menu.barAnchor.empty() ? owner.menuAnchor : menu.barAnchor;
+  }
 
   // Whether a pass carries a window's commits: always for one on screen, and at most once each
   // kHiddenInterval for one hidden, as a tab behind another or in a workspace not shown, with a
@@ -1223,6 +1241,35 @@ private:
     uint32_t since = 0;
   };
   std::vector<WorkspacesWait> workspacesWaits_;
+
+  // How many windows each workspace held at the last arrangement, in order, which a change to
+  // counts as a change to the workspaces.
+  std::vector<uint32_t> held_;
+
+  // Counts the windows each workspace holds, and answers the workspace waits if that changed.
+  void countWindows();
+
+  // The current window, as Compositor.current reports it, what it said, its generation, counted
+  // from 1, and the calls waiting for a change.
+  uint32_t current_ = 0;
+  std::string currentTitle_;
+  std::string currentApplication_;
+  uint32_t currentGeneration_ = 1;
+  struct CurrentWait {
+    desktop::rpc::Compositor::CurrentContext context;
+    uint32_t since = 0;
+  };
+  std::vector<CurrentWait> currentWaits_;
+
+  // Follows focus and the current window's title, answering the waits when either changed what
+  // Compositor.current reports. Called whenever focus is delivered, after every arrangement and on
+  // every wake, which is cheap enough: a few lookups and a comparison.
+  void noticeCurrent();
+  void answerCurrent();
+
+  // The window whose menu the last press took focus from, or zero, so Compositor.currentMenu from
+  // the panel control pressed closes the menu rather than opening it again.
+  uint32_t menuDismissed_ = 0;
 
   // The workspaces as kept under /User, once keepWorkspaces() starts it. Declared after them, so it
   // is destroyed first.
@@ -1662,7 +1709,9 @@ desktop::ChannelHandle Screen::openMenu(uint32_t owner, std::string application,
     error = desktop::SystemCallError::kNotReady;
     return {};
   }
-  auto area = menuArea(entry->menuAnchor, width, height);
+  // A menu the panel asked for hangs from the panel's control, and only that one menu does.
+  auto barAnchor = std::exchange(entry->barAnchor, {});
+  auto area = menuArea(barAnchor.empty() ? entry->menuAnchor : barAnchor, width, height);
   auto ox = int32_t(desktop::compositor::logicalFor(entry->content.x, scale_));
   auto oy = int32_t(desktop::compositor::logicalFor(entry->content.y, scale_));
   for (auto &previous : windows_) {
@@ -1679,6 +1728,7 @@ desktop::ChannelHandle Screen::openMenu(uint32_t owner, std::string application,
     auto &made = windows_.back();
     made.menuWidth = width;
     made.menuHeight = height;
+    made.barAnchor = barAnchor;
     x = int32_t(area.x) - ox;
     y = int32_t(area.y) - oy;
     width = area.width;
@@ -1695,7 +1745,7 @@ bool Screen::resizeMenu(uint32_t window, uint32_t &width, uint32_t &height) {
   }
   entry->menuWidth = width;
   entry->menuHeight = height;
-  auto area = menuArea(owner->menuAnchor, width, height);
+  auto area = menuArea(anchorOf(*entry, *owner), width, height);
   width = area.width;
   height = area.height;
   arrange();
@@ -1937,7 +1987,9 @@ void Screen::recursor() {
 }
 
 void Screen::deliver(std::vector<Delivery> &deliveries) {
+  auto focusing = false;
   for (const auto &delivery : deliveries) {
+    focusing = focusing || delivery.event.kind == desktop::compositor::Input::kFocused;
     if (auto *service = windowFor(delivery.window)) {
       service->post(delivery.event);
       if (delivery.event.kind == desktop::compositor::Input::kUnfocused) {
@@ -1950,6 +2002,12 @@ void Screen::deliver(std::vector<Delivery> &deliveries) {
   }
 
   deliveries.clear();
+
+  // Focus moves by delivering it, which need not draw anything, as when a window that has drawn
+  // nothing yet is made.
+  if (focusing) {
+    noticeCurrent();
+  }
 }
 
 void Screen::pointer(uint8_t motion, int32_t x, int32_t y, uint16_t button, uint8_t action,
@@ -1966,10 +2024,17 @@ void Screen::pointer(uint8_t motion, int32_t x, int32_t y, uint16_t button, uint
     scrollHorizontal = 0;
   }
 
+  // A press that takes focus from a window's menu is remembered, so the panel control that asks
+  // for that menu, pressed, closes it rather than opening it again. See Compositor.currentMenu.
+  auto before = seat_.focus();
   std::vector<Delivery> deliveries;
   auto gesture =
       seat_.pointer(motion, x, y, button, action, scrollVertical, scrollHorizontal, deliveries);
   deliver(deliveries);
+  if (button && action == static_cast<uint8_t>(::ButtonAction::PRESS)) {
+    const auto *menu = entryFor(before);
+    menuDismissed_ = menu && menu->menu && seat_.focus() != before ? menu->popupOwner : 0;
+  }
 
   // Update the frames first, so a press that also closes a window visibly lands on it.
   if (seat_.pointing() != drawn_) {
@@ -2059,6 +2124,9 @@ void Screen::pointer(uint8_t motion, int32_t x, int32_t y, uint16_t button, uint
   }
 
   if (gesture.menu) {
+    if (auto *entry = entryFor(gesture.window)) {
+      entry->barAnchor = {};
+    }
     if (auto *window = windowFor(gesture.window)) {
       desktop::compositor::Event event;
       event.kind = desktop::compositor::Input::kMenu;
@@ -2248,6 +2316,9 @@ void Screen::command(desktop::compositor::Command command, uint32_t argument) {
   // To the window whose caption is active: a popup's owner, so Super+M closes the menu it shows.
   case Command::kMenu:
   case Command::kSettings:
+    if (auto *entry = entryFor(seat_.active()); entry && command == Command::kMenu) {
+      entry->barAnchor = {};
+    }
     if (auto *window = windowFor(seat_.active())) {
       desktop::compositor::Event event;
       event.kind = command == Command::kMenu ? desktop::compositor::Input::kMenu
@@ -2513,12 +2584,103 @@ void Screen::answerWorkspaces() {
     for (unsigned index = 0; index < list.size(); ++index) {
       list[index].setIdentifier(all[index].identifier);
       list[index].setName(all[index].name.c_str());
+      list[index].setWindows(index < held_.size() ? held_[index] : 0);
     }
     results.setShown(workspaces_.shown().identifier);
     results.setGeneration(generation);
     wait.context.reply();
     return true;
   });
+}
+
+void Screen::countWindows() {
+  std::vector<uint32_t> held;
+  held.reserve(workspaces_.count());
+  for (const auto &workspace : workspaces_.all()) {
+    uint32_t count = 0;
+    for (auto window : workspace.layout.windows()) {
+      count += isDialog(window) ? 0 : 1;
+    }
+    for (auto window : workspace.floating.order()) {
+      count += isDialog(window) ? 0 : 1;
+    }
+    held.push_back(count);
+  }
+  if (held != held_) {
+    held_ = std::move(held);
+    workspaces_.changed();
+    answerWorkspaces();
+  }
+}
+
+void Screen::current(desktop::rpc::Compositor::CurrentContext context) {
+  auto since = context.params().getSince();
+  currentWaits_.push_back({std::move(context), since});
+  answerCurrent();
+}
+
+void Screen::noticeCurrent() {
+  // A window in a workspace taking focus becomes current, as the window it is a dialog of. Focus on
+  // the panel, its dialogs or an overlay, such as the current window's own menu, leaves it be.
+  auto focused = seat_.focus();
+  auto next = current_;
+  if (focused && workspaces_.holding(focused) && rootOf(focused) != panel_) {
+    next = rootOf(focused);
+  }
+  const auto *entry = next ? entryFor(next) : nullptr;
+  if (!entry || entry->server->finished() || !visible(next)) {
+    next = 0;
+    entry = nullptr;
+  }
+  const auto &title = entry ? entry->service->title() : std::string();
+  const auto &application = entry ? entry->application : std::string();
+  if (next == current_ && title == currentTitle_ && application == currentApplication_) {
+    return;
+  }
+  current_ = next;
+  currentTitle_ = title;
+  currentApplication_ = application;
+  ++currentGeneration_;
+  answerCurrent();
+}
+
+void Screen::answerCurrent() {
+  std::erase_if(currentWaits_, [this](CurrentWait &wait) {
+    if (wait.since == currentGeneration_) {
+      return false;
+    }
+    auto results = wait.context.results();
+    results.setWindow(current_);
+    results.setTitle(currentTitle_.c_str());
+    results.setApplication(currentApplication_.c_str());
+    results.setGeneration(currentGeneration_);
+    wait.context.reply();
+    return true;
+  });
+}
+
+bool Screen::currentMenu(int32_t left, uint32_t width) {
+  noticeCurrent();
+  auto *entry = entryFor(current_);
+  if (!panel_ || !entry) {
+    return false;
+  }
+  // The press on the panel that asked closed this window's menu, which is what it meant.
+  if (std::exchange(menuDismissed_, 0) == current_) {
+    return true;
+  }
+  using desktop::compositor::pixelsFor;
+  auto height =
+      std::min(kPanelHeight, desktop::compositor::logicalFor(scene_.output().height, scale_));
+  entry->barAnchor = {pixelsFor(static_cast<uint32_t>(std::max(left, 0)), scale_), 0,
+                      std::max(pixelsFor(width, scale_), 1u), pixelsFor(height, scale_)};
+  focus(current_);
+  if (auto *window = windowFor(current_)) {
+    desktop::compositor::Event event;
+    event.kind = desktop::compositor::Input::kMenu;
+    window->post(event);
+  }
+  return true;
 }
 
 void Screen::restoreWorkspaces(const desktop::settings::Value &saved) {
@@ -2735,7 +2897,7 @@ void Screen::arrange(uint32_t successor) {
       if (const auto *owner = entry.menu ? entryFor(entry.popupOwner) : nullptr) {
         auto placed = std::ranges::find_if(
             overlays_, [identifier](const Overlay &each) { return each.window == identifier; });
-        placed->area = menuArea(owner->menuAnchor, entry.menuWidth, entry.menuHeight);
+        placed->area = menuArea(anchorOf(entry, *owner), entry.menuWidth, entry.menuHeight);
       }
       area = overlay->area;
     }
@@ -2866,6 +3028,10 @@ void Screen::arrange(uint32_t successor) {
   drawn_ = seat_.pointing();
   redecorate();
   recursor();
+
+  // What the panel shows of the windows: how many each workspace holds, and the current one.
+  countWindows();
+  noticeCurrent();
 }
 
 void Screen::redecorate() {
@@ -3180,6 +3346,9 @@ void Screen::fallBack(const std::string &why) {
 }
 
 void Screen::wake() {
+  // A title changing draws its frame again, which wakes this.
+  noticeCurrent();
+
   // Set here rather than inside the pass, since a Task is queued and does not start before this
   // returns; otherwise two calls before it started would run two passes.
   if (presenting_ || display_ == nullptr) {
@@ -3263,6 +3432,9 @@ void Screen::forget(const desktop::base::rpc::Server &caller) {
     return wait.context.replyTarget().server == &caller;
   });
   std::erase_if(workspacesWaits_, [&caller](const WorkspacesWait &wait) {
+    return wait.context.replyTarget().server == &caller;
+  });
+  std::erase_if(currentWaits_, [&caller](const CurrentWait &wait) {
     return wait.context.replyTarget().server == &caller;
   });
 }
@@ -3986,6 +4158,26 @@ public:
     }
     auto found = position(context.params().getWorkspace());
     if (!screen_.resetWorkspace(found)) {
+      context.fail(desktop::SystemCallError::kNotFound);
+      co_return;
+    }
+    context.reply();
+    co_return;
+  }
+
+  desktop::base::rpc::Handled current(CurrentContext context) override {
+    if (!allowed(context, "follow the current window")) {
+      co_return;
+    }
+    screen_.current(std::move(context));
+    co_return;
+  }
+
+  desktop::base::rpc::Handled currentMenu(CurrentMenuContext context) override {
+    if (!allowed(context, "open the current window's menu")) {
+      co_return;
+    }
+    if (!screen_.currentMenu(context.params().getLeft(), context.params().getWidth())) {
       context.fail(desktop::SystemCallError::kNotFound);
       co_return;
     }
