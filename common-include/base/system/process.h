@@ -148,6 +148,12 @@ struct ProcessInfo {
   // The ID of the process that created it. Recorded at creation and not changed when that process
   // ends, so it may name a process that no longer exists. Zero for one the kernel started.
   uint64_t parentId;
+
+  // Microseconds its threads have run, including exited threads, as ProcessListEntry reports, and
+  // still readable once the process has ended. Asked of the caller's own process, it includes the
+  // caller's current quantum, so a thread measuring its own work sees it advance without yielding;
+  // the current quanta of its other running threads are not included.
+  uint64_t processorMicroseconds;
 };
 
 // One process, as seen from outside.

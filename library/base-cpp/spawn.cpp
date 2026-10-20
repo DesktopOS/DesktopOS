@@ -327,8 +327,8 @@ int childDirectory(const char *requested, std::string &directory) {
   return S_ISDIR(status.st_mode) ? 0 : ENOTDIR;
 }
 
-int wait(uint64_t id, bool block, uint64_t *ended, int *status) {
-  return waitFor(id, block, ended, status);
+int wait(uint64_t id, bool block, uint64_t *ended, int *status, uint64_t *processorMicroseconds) {
+  return waitFor(id, block, ended, status, processorMicroseconds);
 }
 
 int start(const SpawnRequest &request, uint64_t *id) { return spawn(request, id); }
@@ -554,12 +554,28 @@ namespace {
 // byte, which WIFEXITED reads as a normal exit and WEXITSTATUS as the code. Processes here are
 // never stopped or signalled. Called with the registry lock held.
 //
+// Its processor time is read through the handle before it is closed: an ended process has left
+// processList, but its object, and the total, last as long as a handle does.
+//
 // Collected once, so a second wait returns ECHILD, telling subprocess the child was already
 // reaped.
-void collect(uint64_t id, long code, uint64_t *ended, int *status) {
+void collect(uint64_t id, long code, uint64_t *ended, int *status,
+             uint64_t *processorMicroseconds) {
+  uint64_t used = 0;
+  auto found = children().find(id);
+  ObjectInfo described;
+  if ((found != children().end()) &&
+      (base::objectInfo(found->second.process.handle(), &described) == SystemCallError::kSuccess)) {
+    used = described.process.processorMicroseconds;
+  }
+  addCollectedChildMicroseconds(used);
+
   children().erase(id);
   *ended = id;
   *status = static_cast<int>((code & 0xff) << 8);
+  if (processorMicroseconds) {
+    *processorMicroseconds = used;
+  }
 }
 
 // waitFor(0): whichever child ends first.
@@ -568,7 +584,7 @@ void collect(uint64_t id, long code, uint64_t *ended, int *status) {
 // own and waits for the first to report. Closing the port cancels the other bindings. The registry
 // is checked again after waking rather than trusting the packet's key, since a thread waiting for
 // one child by its ID may have collected it meanwhile.
-int waitAny(bool block, uint64_t *ended, int *status) {
+int waitAny(bool block, uint64_t *ended, int *status, uint64_t *processorMicroseconds) {
   for (;;) {
     std::vector<std::pair<uint64_t, ProcessHandle>> running;
     {
@@ -580,7 +596,7 @@ int waitAny(bool block, uint64_t *ended, int *status) {
       for (const auto &[id, child] : children()) {
         long code = 0;
         if (base::processGetExitCode(child.process.handle(), &code) == SystemCallError::kSuccess) {
-          collect(id, code, ended, status);
+          collect(id, code, ended, status, processorMicroseconds);
           return 0;
         }
         running.emplace_back(id, child.process.handle());
@@ -590,6 +606,9 @@ int waitAny(bool block, uint64_t *ended, int *status) {
     if (!block) {
       *ended = 0;
       *status = 0;
+      if (processorMicroseconds) {
+        *processorMicroseconds = 0;
+      }
       return 0;
     }
 
@@ -630,9 +649,10 @@ int waitAny(bool block, uint64_t *ended, int *status) {
 }
 } // namespace
 
-int waitFor(uint64_t id, bool block, uint64_t *ended, int *status) {
+int waitFor(uint64_t id, bool block, uint64_t *ended, int *status,
+            uint64_t *processorMicroseconds) {
   if (!id) {
-    return waitAny(block, ended, status);
+    return waitAny(block, ended, status, processorMicroseconds);
   }
 
   ProcessHandle handle;
@@ -652,6 +672,9 @@ int waitFor(uint64_t id, bool block, uint64_t *ended, int *status) {
       // WNOHANG with nothing to report: success, returning zero.
       *ended = 0;
       *status = 0;
+      if (processorMicroseconds) {
+        *processorMicroseconds = 0;
+      }
       return 0;
     }
 
@@ -666,7 +689,7 @@ int waitFor(uint64_t id, bool block, uint64_t *ended, int *status) {
   }
 
   std::lock_guard held(registryLock());
-  collect(id, code, ended, status);
+  collect(id, code, ended, status, processorMicroseconds);
   return 0;
 }
 

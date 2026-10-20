@@ -196,9 +196,44 @@ int Sysdeps<GetPriority>::operator()(int which, id_t, int *value) {
   return 0;
 }
 
-int Sysdeps<GetRusage>::operator()(int, struct rusage *usage) {
-  *usage = {};
-  return 0;
+namespace {
+
+// Microseconds the calling process's threads have run, or the calling thread's, including the
+// caller's current quantum (ProcessInfo and ThreadInfo in <base/system/process.h> and
+// <base/system/thread.h>).
+uint64_t processorMicroseconds(bool thread) {
+  desktop::ObjectInfo self;
+  auto result = thread ? desktop::base::objectInfo(desktop::kCurrentThread, &self)
+                       : desktop::base::objectInfo(desktop::kCurrentProcess, &self);
+  if (failed(result)) {
+    sysdep<LibcPanic>();
+  }
+  return thread ? self.thread.processorMicroseconds : self.process.processorMicroseconds;
+}
+
+// Processor time, all of it reported as user time: the kernel charges a thread for its whole
+// quantum, system calls and interrupts included, so there is no user/system split to report.
+// Nothing else in struct rusage is counted.
+void usageOf(uint64_t microseconds, struct rusage &usage) {
+  usage = {};
+  usage.ru_utime.tv_sec = static_cast<time_t>(microseconds / 1000000);
+  usage.ru_utime.tv_usec = static_cast<suseconds_t>(microseconds % 1000000);
+}
+} // namespace
+
+// The calling process's processor time, or that of the children it has collected (see
+// collectedChildrenMicroseconds in <base/spawn.h>).
+int Sysdeps<GetRusage>::operator()(int scope, struct rusage *usage) {
+  switch (scope) {
+  case RUSAGE_SELF:
+    usageOf(processorMicroseconds(false), *usage);
+    return 0;
+  case RUSAGE_CHILDREN:
+    usageOf(desktop::base::collectedChildrenMicroseconds(), *usage);
+    return 0;
+  default:
+    return EINVAL;
+  }
 }
 
 // waitpid() for children started by library/base-cpp/spawn.cpp.
@@ -227,15 +262,17 @@ int Sysdeps<Waitpid>::operator()(pid_t pid, int *status, int flags, struct rusag
 
   uint64_t endedId = 0;
   int code = 0;
+  uint64_t used = 0;
   // Zero is waitFor's "any child".
   const uint64_t id = (pid == -1) ? 0 : static_cast<uint64_t>(pid);
   if (auto error = desktop::base::interruptible(
-          true, [&] { return spawn->wait(id, !(flags & WNOHANG), &endedId, &code); })) {
+          true, [&] { return spawn->wait(id, !(flags & WNOHANG), &endedId, &code, &used); })) {
     return error;
   }
 
+  // wait4()'s: the collected child's processor time, as getrusage() reports a process's.
   if (usage) {
-    *usage = {};
+    usageOf(used, *usage);
   }
   if (status) {
     *status = code;
@@ -966,9 +1003,19 @@ int Sysdeps<Sigtimedwait>::operator()(const sigset_t *__restrict set, siginfo_t 
   return 0;
 }
 
+// In microseconds, the rate _SC_CLK_TCK reports. As with getrusage(), processor time is all user
+// time, and the children's is what this process has collected. The return value is the monotonic
+// clock, which POSIX leaves free to start anywhere.
 int Sysdeps<Times>::operator()(struct tms *times, clock_t *elapsed) {
+  uint64_t now = 0;
+  if (failed(desktop::base::clockGet(desktop::Clock::kMonotonic, &now))) {
+    return EINVAL;
+  }
+
   *times = {};
-  *elapsed = 0;
+  times->tms_utime = static_cast<clock_t>(processorMicroseconds(false));
+  times->tms_cutime = static_cast<clock_t>(desktop::base::collectedChildrenMicroseconds());
+  *elapsed = static_cast<clock_t>(now / 1000);
   return 0;
 }
 
@@ -1356,12 +1403,16 @@ int Sysdeps<VmProtect>::operator()(void *pointer, size_t size, int prot) {
   return failed(result) ? errorOf(result) : 0;
 }
 
+// The two kernel clocks, and the processor time of this process and of the calling thread, which
+// count microseconds.
 int Sysdeps<ClockGet>::operator()(int clock, time_t *secs, long *nanos) {
   uint64_t nanoseconds = 0;
 
-  auto result = desktop::base::clockGet(static_cast<desktop::Clock>(clock), &nanoseconds);
-
-  if (failed(result)) {
+  if ((clock == CLOCK_PROCESS_CPUTIME_ID) || (clock == CLOCK_THREAD_CPUTIME_ID)) {
+    nanoseconds = processorMicroseconds(clock == CLOCK_THREAD_CPUTIME_ID) * 1000;
+  } else if (auto result =
+                 desktop::base::clockGet(static_cast<desktop::Clock>(clock), &nanoseconds);
+             failed(result)) {
     return errorOf(result);
   }
 
@@ -1370,10 +1421,11 @@ int Sysdeps<ClockGet>::operator()(int clock, time_t *secs, long *nanos) {
   return 0;
 }
 
-// Both clocks advance a microsecond at a time (<base/system/time.h>), which asyncio and Python's
+// Every clock advances a microsecond at a time (<base/system/time.h>), which asyncio and Python's
 // time.get_clock_info ask about.
 int Sysdeps<ClockGetres>::operator()(int clock, time_t *secs, long *nanos) {
-  if (clock != CLOCK_REALTIME && clock != CLOCK_MONOTONIC) {
+  if ((clock != CLOCK_REALTIME) && (clock != CLOCK_MONOTONIC) &&
+      (clock != CLOCK_PROCESS_CPUTIME_ID) && (clock != CLOCK_THREAD_CPUTIME_ID)) {
     return EINVAL;
   }
 
@@ -2570,9 +2622,10 @@ int Sysdeps<Kill>::operator()(pid_t pid, int signal) {
 
 // Interval timers. ITIMER_REAL posts SIGALRM through the attention object when it expires (see
 // library/base/alarm.cpp). ITIMER_VIRTUAL and ITIMER_PROF would expire on processor time, which
-// nothing here measures per process, and their SIGVTALRM and SIGPROF exist to interrupt whatever
-// is running, which nothing here can: arming one is refused with ENOSYS rather than accepted and
-// left silent. Disarming one, or asking for it, reports a timer that is not running.
+// the kernel counts but nothing watches for a deadline, and their SIGVTALRM and SIGPROF exist to
+// interrupt whatever is running, which nothing here can: arming one is refused with ENOSYS rather
+// than accepted and left silent. Disarming one, or asking for it, reports a timer that is not
+// running.
 namespace {
 
 uint64_t nanosecondsOf(const struct timeval &time) {

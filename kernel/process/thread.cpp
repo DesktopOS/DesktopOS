@@ -495,6 +495,14 @@ uint_fast8_t Thread::getAbsolutePriority() {
 void Thread::fillInfo(ObjectInfo &info) {
   info.thread.processId = process_->getId();
   copyName(info.thread.name);
+
+  // The calling thread is running, so its current quantum is added; any other thread's is not.
+  if (this == currentThread()) {
+    uint64_t process = 0;
+    runningTotals(info.thread.processorMicroseconds, process);
+  } else {
+    info.thread.processorMicroseconds = getProcessorMicroseconds();
+  }
 }
 
 void Thread::setName(const char *name, size_t length) {
@@ -560,6 +568,14 @@ void Thread::setLatency(Latency latency) {
 void Thread::charge(uint64_t microseconds) {
   processorMicroseconds_.fetch_add(microseconds, std::memory_order_relaxed);
   process_->processorMicroseconds_.fetch_add(microseconds, std::memory_order_relaxed);
+}
+
+void Thread::runningTotals(uint64_t &thread, uint64_t &process) {
+  InterruptProtection::Region region(Irql::kDispatch);
+  auto *self = currentThread();
+  auto running = quantumOf(currentPcb());
+  thread = self->getProcessorMicroseconds() + running;
+  process = self->process_->getProcessorMicroseconds() + running;
 }
 
 ProcessRef Thread::getProcess() { return process_; }

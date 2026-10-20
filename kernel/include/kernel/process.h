@@ -407,6 +407,11 @@ public:
     return processorMicroseconds_.load(std::memory_order_relaxed);
   }
 
+  // What the calling thread's total and its process's will be once its current quantum is charged:
+  // each total plus the time since it was switched in. Read at dispatch level, so no switch can
+  // charge the quantum between the reads and count it twice.
+  static void runningTotals(uint64_t &thread, uint64_t &process);
+
   // Counts a system call this thread made. Called by the thread itself, at dispatch.
   void countSystemCall() {
     systemCalls_.store(systemCalls_.load(std::memory_order_relaxed) + 1, std::memory_order_relaxed);

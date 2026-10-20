@@ -141,7 +141,21 @@ Export int spawn(const SpawnRequest &request, uint64_t *id);
 //
 // ECHILD for an ID this process did not start or has already collected, so waiting twice fails
 // rather than hangs.
-Export int waitFor(uint64_t id, bool block, uint64_t *ended, int *status);
+//
+// `processorMicroseconds`, if given, receives how long the collected child's threads ran, as
+// wait4() reports it; zero when nothing was collected. Each child collected adds its time to
+// collectedChildrenMicroseconds().
+Export int waitFor(uint64_t id, bool block, uint64_t *ended, int *status,
+                   uint64_t *processorMicroseconds = nullptr);
+
+// The processor time of every child this process has collected, in microseconds: what
+// getrusage(RUSAGE_CHILDREN) and times() report for children. A child's own children are not
+// included, unlike POSIX, since nothing passes their time up when it collects them.
+Export uint64_t collectedChildrenMicroseconds();
+
+// Adds a collected child's processor time to that total. waitFor calls it; the total is kept in
+// libbase, beside the C library that reports it.
+Export void addCollectedChildMicroseconds(uint64_t microseconds);
 
 // kill() of a child spawn() started and waitFor() has not collected: SIGINT, SIGTERM, SIGHUP and
 // SIGWINCH are posted to its attention object (kernel/attention.md), SIGKILL ends it with 137, and
@@ -161,7 +175,8 @@ Export int childProcess(uint64_t id, ProcessHandle *child);
 // code runs; a program without it gets ENOSYS.
 struct SpawnOperations {
   int (*start)(const SpawnRequest &request, uint64_t *id);
-  int (*wait)(uint64_t id, bool block, uint64_t *ended, int *status);
+  int (*wait)(uint64_t id, bool block, uint64_t *ended, int *status,
+              uint64_t *processorMicroseconds);
   int (*signal)(uint64_t id, int signal);
 };
 

@@ -28,6 +28,10 @@ struct ThreadInfo {
 
   // What threadSetName last set, terminated; empty if nothing has.
   char name[kThreadNameSize];
+
+  // Microseconds the thread has run, as ThreadListEntry reports. Asked of the calling thread, it
+  // includes the current quantum.
+  uint64_t processorMicroseconds;
 };
 
 // How soon a thread wants a processor once it is ready, and how fast it runs there. See

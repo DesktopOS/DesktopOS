@@ -61,9 +61,15 @@ Its first screen has no interval, reports zero usage and sorts by accumulated ti
 a newly observed process also reports zero usage until its next sample. When output
 is not a terminal, it prints one plain screen.
 
-Kernel CPU accounting does not reach POSIX timing: the C library's `times` and
-`getrusage` return zeroed usage fields
-([sysdeps.cpp](../library/base/mlibc/sysdeps.cpp)).
+The C library reports the same accounting as POSIX timing
+([sysdeps.cpp](../library/base/mlibc/sysdeps.cpp)). `getrusage`, `times`, `clock` and the
+`CLOCK_PROCESS_CPUTIME_ID` and `CLOCK_THREAD_CPUTIME_ID` clocks read a process's or the
+calling thread's total through `objectInfo`, which adds the caller's current quantum but not
+the current quanta of the process's other running threads. `wait4` reports the collected
+child's total, which `objectInfo` still answers through the child's handle after it has left the
+process list. With no user/kernel split, all of it is reported as user time, and no other
+`rusage` field is counted. `RUSAGE_CHILDREN` and the children's fields of `times` count the
+children this process has collected, not their own children.
 
 ## Memory and allocators
 

@@ -523,7 +523,18 @@ void Process::reportExitTo(AttentionRef to) {
   (void)to->post(kSignalChild, ignored);
 }
 
-void Process::fillInfo(ObjectInfo &info) { info.process.parentId = parentId_; }
+void Process::fillInfo(ObjectInfo &info) {
+  info.process.parentId = parentId_;
+
+  // The caller's own process includes the caller's current quantum. The current quanta of its other
+  // running threads, and of any other process's, are not counted until they end.
+  if (this == currentProcess()) {
+    uint64_t thread = 0;
+    Thread::runningTotals(thread, info.process.processorMicroseconds);
+  } else {
+    info.process.processorMicroseconds = getProcessorMicroseconds();
+  }
+}
 
 const std::string &Process::getImageName() const { return imageName_; }
 
