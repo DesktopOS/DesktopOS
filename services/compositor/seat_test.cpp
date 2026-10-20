@@ -375,6 +375,17 @@ int main() {
     checkDelivery("the one that had it", out, 0, 1, Input::kUnfocused);
     checkDelivery("and the one that takes it", out, 1, 2, Input::kFocused);
 
+    // A press with another button focuses a window too, as a secondary press opening a context
+    // menu needs.
+    seat.axes(true, 100, 100);
+    out.clear();
+    seat.pointer(kAbsolute, 10, 10, 2, kPress, 0, 0, out);
+    seat.pointer(kAbsolute, 10, 10, 2, kRelease, 0, 0, out);
+    checkValue("a secondary press focuses the window under it", seat.focus(), 1);
+    seat.pointer(kAbsolute, 60, 10, 3, kPress, 0, 0, out);
+    seat.pointer(kAbsolute, 60, 10, 3, kRelease, 0, 0, out);
+    checkValue("and so does a middle press", seat.focus(), 2);
+
     // An unplaced window cannot receive keys.
     out.clear();
     seat.focusOn(3, out);

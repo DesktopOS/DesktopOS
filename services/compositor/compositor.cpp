@@ -2621,11 +2621,16 @@ void Screen::current(desktop::rpc::Compositor::CurrentContext context) {
 
 void Screen::noticeCurrent() {
   // A window in a workspace taking focus becomes current, as the window it is a dialog of. Focus on
-  // the panel, its dialogs or an overlay, such as the current window's own menu, leaves it be.
+  // the panel, its dialogs or an overlay, such as the current window's own menu, leaves it be while
+  // it is shown, and otherwise makes current the window showing the workspace would focus.
   auto focused = seat_.focus();
   auto next = current_;
   if (focused && workspaces_.holding(focused) && rootOf(focused) != panel_) {
     next = rootOf(focused);
+  } else if (!next || !visible(next)) {
+    // Which can be one of the panel's dialogs, which every workspace shows.
+    next = rootOf(focusIn(workspaces_.shown()));
+    next = next == panel_ ? 0 : next;
   }
   const auto *entry = next ? entryFor(next) : nullptr;
   if (!entry || entry->server->finished() || !visible(next)) {

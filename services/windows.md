@@ -714,8 +714,8 @@ shown.
 The current window is the one the panel names: the window with keyboard focus, or the window a
 focused dialog belongs to. When the panel, one of its dialogs or an overlay takes focus, as a
 press on the panel or a window's own menu does, the window that had it stays current for as long
-as it is shown. Showing another workspace, or the current window closing or being hidden behind
-another tab, makes the window focused next current, or none.
+as it is shown, and otherwise the window that showing the workspace would focus is current. A
+workspace with no windows has none.
 
 `Compositor.current` reports it, with its title and its program as the Loader names it (see
 [Where windows go back to](#where-windows-go-back-to)), and following it hears another window
@@ -834,7 +834,7 @@ Limitations:
 
 ## Input
 
-Keyboard focus is click-to-focus: a press anywhere on a window, chrome included,
+Keyboard focus is click-to-focus: a press of any button anywhere on a window, chrome included,
 makes it the window being typed at, and it keeps that until another window is pressed,
 it goes away, or its workspace is hidden. A new window is given focus when it is created, and a tab when it
 is shown. When the focused window closes, focus goes to the tab its stack shows next,

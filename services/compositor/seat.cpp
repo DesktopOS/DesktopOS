@@ -507,6 +507,12 @@ Gesture Seat::pointer(uint8_t motion, int32_t x, int32_t y, uint16_t button, uin
       return gesture;
     }
 
+    // Any button's press focuses the window, so a secondary press can open a context menu in one
+    // that did not have focus. Only the left button acts on the frame.
+    if (button && button != kLeftButton && action == kPress && pointing_.window) {
+      refocus(pointing_.window, into);
+    }
+
     if (button == kLeftButton && action == kPress && pointing_.window) {
       uint32_t tab = 0;
       auto part = partAt(pointing_.window, x_, y_, &tab);
