@@ -342,6 +342,11 @@ public:
       // Likewise, the field's when something is typed.
       return query_.empty() ? up() : Outcome{};
     case Key::kEscape:
+      // Clears what is typed, staying in the open menu; with nothing typed, closes from any level.
+      if (!query_.empty()) {
+        type("", now);
+        return {.changed = true, .query = std::string()};
+      }
       return {.close = true};
     }
     return {};

@@ -114,7 +114,12 @@ int run() {
   check(!outcome.changed && launcher.path() == std::vector<std::string>{"Power"},
         "Left with something typed is the field's");
   outcome = launcher.key(Key::kEscape, 0);
-  check(outcome.close, "Escape closes from inside a menu with something typed");
+  check(!outcome.close && outcome.changed && outcome.query == "" && launcher.query().empty() &&
+            launcher.path() == std::vector<std::string>{"Power"} &&
+            names(launcher) == std::vector<std::string>{"Sleep", "Shut Down", "Restart"},
+        "Escape with something typed clears it, staying in the menu");
+  outcome = launcher.key(Key::kEscape, 0);
+  check(outcome.close, "Escape with nothing typed closes from inside a menu");
 
   // Searching from inside a menu searches everything.
   {
