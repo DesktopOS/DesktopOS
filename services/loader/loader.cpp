@@ -72,9 +72,6 @@ constexpr std::string_view kServicesDirectory = "/Desktop/Services";
 // bundle; see library/loader.md.
 constexpr std::string_view kSystemRoot = "/Desktop/";
 
-// Where application bundles on the user volume are, searched before kAppsDirectory for a bare name:
-// /User/Apps/<name>/<name>. See library/loader.md.
-constexpr std::string_view kUserAppsDirectory = "/User/Apps";
 constexpr std::string_view kPackageManifestDirectory = "/Desktop/Manifests/Packages";
 constexpr std::string_view kBootConfiguration = desktop::settings::archived::kBootDomain;
 
@@ -2796,7 +2793,7 @@ private:
       // Services come only from the system install.
       std::vector<std::string> candidates;
       if (!service) {
-        candidates.push_back(std::string(kUserAppsDirectory) + '/' + name + '/' + name);
+        candidates.push_back(std::string(kInstalledBundles) + '/' + name + '/' + name);
       }
       candidates.push_back(std::string(service ? kServicesDirectory : kAppsDirectory) + '/' + name);
       co_return co_await startFromNamespace(std::move(candidates), service, grants,

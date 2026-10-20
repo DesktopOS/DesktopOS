@@ -263,12 +263,22 @@ Permissions authorityOf(const Permissions &permissions, const Permissions *ceili
 // library/settings.md#program-state.
 std::string dataDirectory(std::string_view program);
 
+// Where bundles are installed: /User/Apps, which no file view lets be written. See
+// library/loader.md#installed-bundles.
+inline constexpr std::string_view kInstalledBundles = "/User/Apps";
+
+// Whether the bundle whose directory is `bundle` is installed: directly in kInstalledBundles, named
+// by a path without `.` or `..`. Only an installed bundle is opened as an application of its own;
+// one anywhere else is opened as a full-access terminal would run it.
+bool installedBundle(std::string_view bundle);
+
 // The file view a program opened as itself starts with: the whole namespace for a program without a
-// declaration, which has its launcher's authority and so the Open service's, or for one declaring
-// `"files": "all"`. Otherwise the system volume, /etc, the settings and the user's fonts to read,
-// /dev and its data directory to write, its bundle's directory to read for a program in one at
-// `bundle`, what its declaration's `files` adds, and a private /tmp of its own. See
-// library/loader.md#opened-programs.
+// declaration, which has its launcher's authority and so the Open service's, for one declaring
+// `"files": "all"`, and for one in a bundle that is not installed, which whatever can write it
+// controls, so that it sees what it would from a terminal. Otherwise the system volume, /etc, the
+// settings and the user's fonts to read, /dev and its data directory to write, its bundle's
+// directory to read for a program in one at `bundle`, what its declaration's `files` adds, and a
+// private /tmp of its own. See library/loader.md#opened-programs.
 filesystem::FileView openedView(const Declaration *declaration, std::string_view program,
                                 std::string_view bundle);
 

@@ -199,12 +199,16 @@ the desktop starts programs. `open` in `Loader.launch` asks for it, and only a c
   are, and the authority it was started under is full access. So a program without a declaration
   has full access, and Terminal's [profile launches](#profile-launches) of its shell are bounded
   by full access, or by what its profile gives.
+- **Applications.** Only the system's programs and [installed bundles](#installed-bundles) are
+  opened as applications, with the file view below. A bundle anywhere else, such as one a build
+  just wrote, runs as a full-access terminal would run it: its declaration bounds what it uses, it
+  sees the whole namespace and the shared `/tmp`, and the Loader makes it no data directory.
 - **Environment.** It starts with the initial program's environment, `initialEnvironment` in
   `system.boot`, whatever the request carries. Its working directory, `PWD` there, may be outside
   what it sees, so a relative path fails until it changes directory; it is not moved, since what it
   launches inherits it, and a Terminal's shell should start where a person expects.
-- **Files.** A program with a declaration sees, instead of the whole namespace: `/Desktop`, `/etc`,
-  `/User/Settings` and `/User/Fonts` to read, `/dev` to write, its **data directory**
+- **Files.** An application with a declaration sees, instead of the whole namespace: `/Desktop`,
+  `/etc`, `/User/Settings` and `/User/Fonts` to read, `/dev` to write, its **data directory**
   `/User/State/<program>` to write (see [program state](settings.md#program-state)), which the Loader
   makes before it starts, its bundle's directory to read, and a private `/tmp` of its own,
   `app-<program>`. Its manifest's `files` adds to that, as an object naming each path it sees and
@@ -267,7 +271,10 @@ AccessProbe at run time. `base::spawn` takes a `SpawnRestriction`
 
 - **Full access passes through command lines and Terminal.** Whatever can drive the
   launcher's Run row or a Terminal starts programs with full access, or with the Terminal's
-  profile, and a program opened without a declaration has full access.
+  profile, and a program opened without a declaration, or from a bundle that is not
+  [installed](#installed-bundles), has full access within its declaration. So a bundle a
+  sandboxed program wrote, such as a build in a folder it may write, runs with full access
+  when a person runs it from the launcher, as it would from a terminal.
 - **Files are covered only by a view.** A program without one sees the whole
   namespace, as its launcher does, and the system's programs and services all do.
   A program with one still holds whatever channels it was given at launch, such as
@@ -408,12 +415,30 @@ relocatable, so the same directory runs as `/User/Apps/Doom/Doom` or
   [where windows go back to](../services/windows.md#where-windows-go-back-to)). `/User/Apps/Doom/Doom` is stable, but a
   mount point name under `/Volumes` depends on discovery order, so the same bundle on
   a stick can arrive with a different identity, and workspace placement memory with
-  it.
+  it. What is kept for an application, its data directory and the files the
+  [powerbox](../services/open.md#saved-grants) gave it, belongs only to
+  [installed bundles](#installed-bundles).
 - **Launching from zsh.** zsh searches `PATH` itself and skips directories, so a
   bundle is launched from a shell by its absolute path. The desktop panel's launcher
   goes through the Loader and resolves a bare name.
 
 Bundles are built outside this tree with the SDK ([sdk.md](sdk.md)).
+
+### Installed bundles
+
+A bundle directly in `/User/Apps`, such as `/User/Apps/Doom`, is **installed**: the application
+catalog lists it, the launcher opens it, and [opened](#opened-programs) it is an application of its
+own, with a file view, a data directory under `/User/State` and the files the powerbox gave it.
+`/User/Apps` is read-only in every [file view](../services/files.md#file-views), so only a program
+with the whole namespace, such as a full-access terminal, installs, changes or removes a bundle, and
+nothing confined can change what an installed application runs. `installedBundle` in
+[manifest.h](../services/loader/manifest.h) is the rule, and a path with `.` or `..` in it names no
+installed bundle.
+
+A bundle anywhere else is a set of files whoever can write them controls. It runs as any bundle does,
+with its own libraries and its manifest as a ceiling, but nothing kept for an application is given
+to it: opened, it runs as a full-access terminal would run it. A bundle is installed by
+copying it into `/User/Apps`.
 
 ### Limitations
 

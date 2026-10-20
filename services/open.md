@@ -85,14 +85,18 @@ first token, and becomes writable if it is given to write. A program keeps at mo
 `Grants::kPerApplication` (256) grants, past which the one given longest ago goes.
 [grants.h](open/grants.h) holds the rules, which the `open grants` host test checks.
 
+Grants are kept only for applications: the system's programs and what is inside a bundle
+[installed](../library/loader.md#installed-bundles) in `/User/Apps`, which nothing confined can
+change. A program anywhere else is named by its path, and whatever can write that path decides what
+runs under the name, so it is given the file it chose and an empty token, and redeems nothing.
+
 ## Limitations
 
 - **Nothing opens files yet.** There are no file associations, so nothing chooses a program for a
   file, and the Files application cannot open one.
-- **Identity is a path.** A bundle is identified by where it is, and its data directory by its
-  program's name, so two bundles with one name share a data directory. Identity by signing key is
-  phase 3 of [security.md](../security.md#phases). A program that is not opened, such as a script's
-  interpreter, keeps its grants under the interpreter's name.
+- **Identity is a path.** An installed bundle is identified by where it is, so moving or
+  reinstalling it elsewhere leaves its grants behind. A program that is not opened, such as a
+  script's interpreter, keeps its grants under the interpreter's name.
 - **Programs launched before a file is chosen** do not see it; what the program launches from then
   on does.
 - **Saving through a temporary file.** A program given one file cannot write a temporary file beside

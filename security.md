@@ -1,9 +1,10 @@
 # Security model (proposal)
 
 This is a proposal. None of it is built except [Spawning](#spawning), [Opening](#opening),
-[file views](#file-views), [network reach](#network), [the powerbox](#the-powerbox),
-[terminal profiles](#terminal-profiles) and [services acting for clients](#services-acting-for-clients)
-where marked, and where it says **Today**.
+[Identity](#identity), [file views](#file-views), [network reach](#network),
+[the powerbox](#the-powerbox), [terminal profiles](#terminal-profiles) and
+[services acting for clients](#services-acting-for-clients) where marked, and where it says
+**Today**.
 The pieces it builds on are described in [README.md](README.md#security) and their present limits
 in [loader.md](library/loader.md#limitations).
 
@@ -71,7 +72,8 @@ built; [Bounded launches](library/loader.md#bounded-launches) is the authoritati
   user's mail. A spawned application sees its data directory only where it falls within its
   launcher's authority, as it sees anything else, so a sandboxed shell cannot run `Mail --export`
   to read mail out. **Built** for data directories and saved powerbox grants, which a spawned
-  program redeems only as itself; approved grants follow with the review sheet.
+  program redeems only as itself, and only an [application](#identity) has; approved grants follow
+  with the review sheet.
 
 ### Opening
 
@@ -93,20 +95,27 @@ Command lines, the launcher's Run row, still pass arguments, and only the deskto
 
 ## Identity
 
-Grants belong to an identity:
+Grants belong to an identity, and only an **application** has one: a program in the system image,
+or a bundle [installed](library/loader.md#installed-bundles) in `/User/Apps`.
 
 | Program | Identity |
 |---|---|
-| In the system image | Its catalog name, as **today** |
-| A signed bundle | Its signing key and name, so updates keep their grants |
-| An unsigned bundle, such as one built with the [SDK](library/sdk.md) | Its path, as **today**, so a rebuild keeps its grants |
-| A script | Its bundle; never the interpreter, so Python, shell and WINE programs are told apart |
+| In the system image | Its catalog name |
+| An installed bundle | Its path, `/User/Apps/<name>/<name>`, so an update in place keeps its grants |
+| A script | Its bundle; never the interpreter, so Python, shell and WINE programs are told apart (proposed) |
 
-Since whatever can write a bundle can change what its identity runs, bundle directories are outside
-every sandboxed [file view](#file-views). Full-access contexts, the terminal and the SDK among them,
-write them freely. An installer service that alone writes a store of signed bundles, and executable
-mapping only from files nothing can write while they are mapped (see
-[Code from files](library/loader.md#limitations-1)), close the rest.
+Since whatever can write a bundle can change what its identity runs, `/User/Apps` is read-only in
+every [file view](#file-views), and only full-access contexts, the terminal among them, install,
+update and remove bundles. **Built.** A bundle anywhere else, such as an SDK build, belongs to
+whatever can write it, so nothing is kept for it: [opened](#opening), it runs as a full-access
+terminal would run it, with its manifest as a ceiling, the whole namespace, no data directory and no
+saved powerbox grants. That leaves running a sandbox's output to [quarantine](#quarantine).
+
+Executable mapping only from files nothing can write while they are mapped (see
+[Code from files](library/loader.md#limitations-1)) keeps a writer from changing code already
+running. An installer service that alone writes the store would close the rest; bundles signed by
+their developers, identified by key and name so that they keep their grants wherever they are
+installed, would come with it.
 
 ## What authority is made of
 
@@ -217,7 +226,8 @@ their own phases.
 - **Some files are never writable by a profile that does not own them:** shell startup files,
   directories on `PATH`, `~/.ssh`, and bundle directories. **Today** the namespace keeps the
   settings, `/User/Apps`, `~/.ssh` and the zsh and git startup files read-only in every file view;
-  a bundle elsewhere is not covered.
+  a bundle elsewhere is not protected, and is given nothing kept for an application
+  ([Identity](#identity)).
 - **SSH sessions** run under a profile like any other terminal.
 
 ## Policy and the trusted path
@@ -300,15 +310,15 @@ such as window buffers and pipe rings, is copied before metadata in it is checke
 [Spawning](#spawning), [opening](#opening) through a broker with typed intents,
 [file views](#file-views) with a private `/tmp`, [network reach](#network) with `network:internet`
 and `network:local`, the [powerbox](#the-powerbox) with saved grant tokens,
-[terminal profiles](#terminal-profiles) with `sandbox`, and identity from the connection in the
-[logger, settings and compositor](#services-acting-for-clients) are built. Each remaining phase can
-be tested and committed by itself:
+[terminal profiles](#terminal-profiles) with `sandbox`, identity from the connection in the
+[logger, settings and compositor](#services-acting-for-clients), and [identity](#identity) for
+applications only are built. Each remaining phase can be tested and committed by itself:
 
-1. Identity by signing key or path, protected bundle directories, and executable mapping only from
-   files that cannot be written while mapped.
+1. Executable mapping only from files that cannot be written while mapped.
 2. The policy service, the trusted path, the review sheet and the Privacy page; GPU and internet as
    grants the user approves, after reviewing per-client GPU isolation.
 3. Quarantine labels and provenance; then enforcement, with the Loader starting `#!` scripts.
+4. An installer service that alone writes `/User/Apps`, and bundles identified by signing key.
 
 ## Open questions
 

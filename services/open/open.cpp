@@ -348,7 +348,13 @@ public:
       co_return;
     }
 
-    // Kept for a later run, under the token the program holds.
+    // Kept for a later run of an application, under the token the program holds. A program that
+    // is not one is given the file and no token.
+    if (!keptFor(application_)) {
+      context.results().setPath(chosen->c_str());
+      context.reply();
+      co_return;
+    }
     auto token = newToken();
     if (token.empty()) {
       context.fail(SystemCallError::kUnexpected);
@@ -364,8 +370,9 @@ public:
 
   base::rpc::Handled redeem(RedeemContext context) override {
     std::string token = context.params().getToken().cStr();
-    const auto *grant = broker_.grants().use(application_, token, now());
-    if (application_.empty() || !grant) {
+    const auto *grant =
+        keptFor(application_) ? broker_.grants().use(application_, token, now()) : nullptr;
+    if (!grant) {
       context.fail(SystemCallError::kNotFound);
       co_return;
     }
@@ -385,7 +392,7 @@ public:
   }
 
   base::rpc::Handled forget(ForgetContext context) override {
-    if (application_.empty() ||
+    if (!keptFor(application_) ||
         !broker_.grants().forget(application_, context.params().getToken().cStr())) {
       context.fail(SystemCallError::kNotFound);
       co_return;

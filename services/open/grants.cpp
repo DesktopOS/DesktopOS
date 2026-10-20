@@ -13,6 +13,24 @@
 #include <utility>
 
 namespace desktop::open {
+namespace {
+
+// Where bundles are installed. See library/loader.md#installed-bundles.
+constexpr std::string_view kInstalledBundles = "/User/Apps";
+} // namespace
+
+bool keptFor(std::string_view application) {
+  namespace view = filesystem::view;
+  if (application.empty()) {
+    return false;
+  }
+  if (!application.starts_with('/')) {
+    return true;
+  }
+  return view::checkPath(application) &&
+         (view::components(application).size() > view::components(kInstalledBundles).size() + 1) &&
+         view::holds(kInstalledBundles, application);
+}
 
 bool Grants::load(const settings::Value &value) {
   grants_.clear();

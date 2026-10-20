@@ -84,6 +84,15 @@ int run() {
   check(!loaded.load(settings::Value(std::string("grants"))) && loaded.all().empty(),
         "something other than grants was loaded");
 
+  // Files are kept only for applications: the system's, named by their catalog names, and what is
+  // inside a bundle installed in /User/Apps.
+  check(keptFor("Notes") && keptFor("/User/Apps/Paint/Paint") &&
+            keptFor("/user/apps/Git/libexec/git-core/git-remote-https"),
+        "an application's files were not kept");
+  check(!keptFor("") && !keptFor("/Home/Build/Paint/Paint") && !keptFor("/User/Apps/Paint") &&
+            !keptFor("/User/Apps/../Home/Paint/Paint") && !keptFor("/Volumes/Stick/Paint/Paint"),
+        "files were kept for a program that is not installed");
+
   return failures;
 }
 } // namespace

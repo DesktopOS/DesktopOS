@@ -34,6 +34,12 @@ struct Grant {
   bool operator==(const Grant &) const = default;
 };
 
+// Whether files are kept for `application`, as the Loader names it: a program in the system, which
+// it names by its catalog name, or one inside a bundle installed in /User/Apps (see
+// library/loader.md#installed-bundles). A program anywhere else is whatever was last written at its
+// path, so a grant kept for it would go to whatever replaced it.
+bool keptFor(std::string_view application);
+
 class Grants {
 public:
   // The most one program keeps; past it, its grant given longest ago is dropped.

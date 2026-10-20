@@ -237,6 +237,29 @@ void bundled(Checks &checks, const std::string &root, const std::string &outside
   checks.expect(application(root + "/OpenProbe", "", kNoTerminal),
                 -static_cast<int>(SystemCallError::kNotFound), "a program that is not installed");
 
+  // The same bundle anywhere but /User/Apps runs as a command line does: its manifest still bounds
+  // what it uses, but it sees what a terminal would and is given no data directory.
+  const auto copy = root + "/OpenProbe";
+  const auto copied = copy + "/OpenProbe";
+  const auto copiedManifest = copy + "/Manifest.json";
+  const std::string state = "/User/State/OpenProbe";
+  (void)rmdir(state.c_str());
+  if (mkdir(copy.c_str(), 0755) || !write(copied, image) || chmod(copied.c_str(), 0755) ||
+      !write(copiedManifest, text)) {
+    desktop::base::logError("Opening: the copied bundle could not be written (errno %d).", errno);
+    ++checks.failures;
+  } else {
+    checks.expect(command({copied, "read", outside}), kAllowed,
+                  "a file outside an opened view, from a bundle that is not installed");
+    checks.expect(command({copied, "service", "windows"}), kRefused,
+                  "a service a bundle that is not installed does not declare");
+    checks.expect(access(state.c_str(), F_OK) != 0, 1,
+                  "a bundle that is not installed was given a data directory");
+  }
+  (void)unlink(copiedManifest.c_str());
+  (void)unlink(copied.c_str());
+  (void)rmdir(copy.c_str());
+
   // An intent passes on only files its caller sees.
   checks.expect(
       run(kProbe, {"launch", "--uses", "logger,vfs,loader,open", "--files",

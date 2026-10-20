@@ -757,6 +757,18 @@ int run() {
     expectView(loader::openedView(&parsed, "Doom", "").full,
                "declaring all of the namespace was not whole");
 
+    // Only a bundle installed in /User/Apps is opened with a view of its own; one anywhere else
+    // sees what it would from a terminal.
+    parsed.allFiles = false;
+    expectView(!loader::openedView(&parsed, "Doom", "/user/apps/Doom").full,
+               "of an installed bundle named in another case was whole");
+    expectView(loader::openedView(&parsed, "Doom", "/Home/Build/Doom").full,
+               "of a bundle that is not installed was not whole");
+    expectView(loader::openedView(&parsed, "Doom", "/User/Apps/Games/Doom").full,
+               "of a bundle below one in /User/Apps was not whole");
+    expectView(loader::openedView(&parsed, "Doom", "/User/Apps/../Home/Doom").full,
+               "of a bundle reached through .. was not whole");
+
     // Widening adds grants, each replacing whatever was at its path, and leaves a whole view be.
     auto widened = view::widen(opened, {{"/Home/Mail/letter", false}, {"/Home/Doom", false}});
     expectView(view::covered(widened, "/Home/Mail/letter") &&

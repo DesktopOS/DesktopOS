@@ -792,10 +792,17 @@ std::string dataDirectory(std::string_view program) {
   return "/User/State/" + std::string(program);
 }
 
+bool installedBundle(std::string_view bundle) {
+  return filesystem::view::checkPath(bundle) &&
+         (filesystem::view::components(bundle).size() ==
+          filesystem::view::components(kInstalledBundles).size() + 1) &&
+         filesystem::view::holds(kInstalledBundles, bundle);
+}
+
 filesystem::FileView openedView(const Declaration *declaration, std::string_view program,
                                 std::string_view bundle) {
   filesystem::FileView view;
-  if (!declaration || declaration->allFiles) {
+  if (!declaration || declaration->allFiles || (!bundle.empty() && !installedBundle(bundle))) {
     return view;
   }
 

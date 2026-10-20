@@ -219,8 +219,8 @@ What it remembers rather than what a person chooses belongs in `/User/State/<Pro
 
 ## What a bundle sees
 
-A bundle the desktop opens sees only what an [opened program](loader.md#opened-programs) does: the
-system volume, the settings and fonts to read, `/dev`, a `/tmp` of its own, its own directory to
+A bundle [installed](loader.md#installed-bundles) in `/User/Apps` that the desktop opens sees only
+what an [opened program](loader.md#opened-programs) does: the system volume, the settings and fonts to read, `/dev`, a `/tmp` of its own, its own directory to
 read, and its data directory, `/User/State/<Program>`, to write. Anything else it needs, such as a
 folder of documents or a game's files, its `Manifest.json` declares in `files`:
 
@@ -229,11 +229,8 @@ folder of documents or a game's files, its `Manifest.json` declares in `files`:
 ```
 
 A file a person picks in a [file dialog](ui/files.md#dialogs) is added as it is chosen. The same
-bundle started from a terminal sees what the terminal does.
-
-An opened bundle cannot yet save its own settings: they are under `/User/Settings`, which no view
-lets be written, until settings are reached through a service that knows which application asks
-(phase 1 of [security.md](../security.md#phases)).
+bundle started from a terminal sees what the terminal does, and so does one opened anywhere but
+`/User/Apps`, such as in its build directory, and that one is given no data directory.
 
 ## Ports
 
