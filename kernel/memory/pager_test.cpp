@@ -31,6 +31,9 @@ void expect(bool condition, const char *message) {
     panic(message);
   }
 }
+
+// Whether a request has been answered: its waiters wake, and later ones do not wait.
+bool finished(const PagerRequestRef &request) { return request->signals() & kSignalReady; }
 } // namespace
 
 void pagerSelfTest() {
@@ -246,6 +249,41 @@ void pagerSelfTest() {
   if (revoked.request) {
     revoked.request->finish();
   }
+
+  // Overlapping requests. One answered for part of its run stays outstanding for the rest, and a
+  // page it was answered for can lose its grant again (revoked here, as a volume does when a file
+  // grows past a page its old end shared), so the next write claims that page in a request of its
+  // own. Each finishes once its own pages are answered, in either order.
+  auto overlapping = Pageset::createPaged(pager->state(), kKey + 7, 2 * kPagerPageSize);
+  auto overlappingContents = Pageset::createAnonymous(2 * kPagerPageSize);
+  overlappingContents->allocate(0, 2 * kPagerPageSize);
+  overlapping->supply(0, *overlappingContents, 0, 2 * kPagerPageSize);
+
+  auto older = overlapping->fault(0, true, true);
+  overlapping->allowWrites(0, kPagerPageSize);
+  overlapping->revokeWrites(0, kPagerPageSize);
+  auto newer = overlapping->fault(0, true, true);
+  expect(older.request && newer.request && (newer.request != older.request) &&
+             !finished(older.request),
+         "A page claimed again did not wait on the request that claimed it");
+
+  overlapping->allowWrites(0, kPagerPageSize);
+  expect(finished(newer.request) && !finished(older.request),
+         "Answering a page claimed again did not finish the request that claimed it");
+  overlapping->allowWrites(kPagerPageSize, kPagerPageSize);
+  expect(finished(older.request), "An overlapped request was not finished by its last page");
+
+  // The other order: the older request's last page is answered while the newer still waits.
+  overlapping->revokeWrites(0, 2 * kPagerPageSize);
+  auto firstAsked = overlapping->fault(0, true, true);
+  overlapping->allowWrites(0, kPagerPageSize);
+  overlapping->revokeWrites(0, kPagerPageSize);
+  auto secondAsked = overlapping->fault(0, true, true);
+  overlapping->allowWrites(kPagerPageSize, kPagerPageSize);
+  overlapping->allowWrites(0, kPagerPageSize);
+  expect(firstAsked.request && secondAsked.request && finished(firstAsked.request) &&
+             finished(secondAsked.request),
+         "Overlapping requests answered out of order were not both finished");
 
   // Growing, as for a file that grew. Existing pages stay where they were, and new ones have not
   // been requested from the pager.

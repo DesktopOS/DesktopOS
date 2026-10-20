@@ -654,9 +654,9 @@ void Pageset::writeProtect(size_t offset, physaddr_t frame) {
 }
 
 PagerRequest *Pageset::requestFor(size_t at, PagerCommand command) const {
-  for (const auto &request : outstanding_) {
-    if ((request.command() == command) && request.covers(at)) {
-      return const_cast<PagerRequest *>(&request);
+  for (auto request = outstanding_.rbegin(); request != outstanding_.rend(); ++request) {
+    if ((request->command() == command) && request->covers(at)) {
+      return const_cast<PagerRequest *>(&*request);
     }
   }
 
@@ -1622,16 +1622,21 @@ void Pageset::resize(size_t size) {
 
 void Pageset::settle(size_t index, physaddr_t slot, PagerCommand command,
                      FinishedRequests &finished) {
-  auto *request =
-      awaiting(slots_.get(index), command) ? requestFor(index * kPageSize, command) : nullptr;
-
+  auto waited = awaiting(slots_.get(index), command);
   writeSlot(index, slot);
+  if (!waited) {
+    return;
+  }
 
-  // Retire the request once no page it covers is still waiting, keeping the outstanding list's
-  // reference for the caller, which wakes the waiters outside the lock.
-  if (request && !stillPending(*request)) {
-    outstanding_.erase(outstanding_.iterator_to(*request));
-    finished.push_back(*request);
+  // Retire each request covering the page once no page it covers is still waiting, keeping the
+  // outstanding list's reference for the caller, which wakes the waiters outside the lock.
+  auto at = index * kPageSize;
+  for (auto request = outstanding_.begin(); request != outstanding_.end();) {
+    auto &each = *request++;
+    if ((each.command() == command) && each.covers(at) && !stillPending(each)) {
+      outstanding_.erase(outstanding_.iterator_to(each));
+      finished.push_back(each);
+    }
   }
 }
 

@@ -207,8 +207,9 @@ public:
   // without making the pager read 64 KB for a single-page access.
   //
   // The whole run is claimed, so another fault anywhere in it waits on this request instead of
-  // making its own. This also guarantees requests never overlap and never both supply the same
-  // page.
+  // making its own, and two requests never both await the same page. They can still cover the same
+  // page: one answered for part of its run stays outstanding for the rest, and a page it was
+  // answered for may be claimed again (see settle).
   static constexpr size_t kFaultRun = 16;
 
   // Pages per collect call, limited by the one-bit-per-page result. Callers with more to write call
@@ -620,12 +621,18 @@ private:
   // can then take region locks.
   void mappers(std::vector<VmarRef> &into);
 
-  // The outstanding request covering a byte offset, or null. Called with pagesLock_ held.
+  // The outstanding request awaiting a byte offset, or null: the newest covering it, which is the
+  // one that claimed the page last. Called with pagesLock_ held.
   PagerRequest *requestFor(size_t at, PagerCommand command) const;
 
-  // Writes an awaited slot, and moves its request to `finished` if that answers it fully. Called
-  // with pagesLock_ held; the caller finishes the requests after releasing it, since finishing
-  // wakes threads and must not happen under the fault path's innermost lock.
+  // Writes an awaited slot, and moves each request covering it to `finished` if that answers it
+  // fully. Called with pagesLock_ held; the caller finishes the requests after releasing it, since
+  // finishing wakes threads and must not happen under the fault path's innermost lock.
+  //
+  // More than one request can cover a page. One answered for the page and still waiting for others
+  // stays outstanding, and when the page loses what the answer gave it (a grant revoked or
+  // collected, a page reclaimed) the next fault claims it again in a request of its own. Each must
+  // finish once none of its own pages waits, so every one covering the page is checked.
   void settle(size_t index, physaddr_t slot, PagerCommand command, FinishedRequests &finished);
 
   // Whether any page a request covers is still waiting on it. Called with pagesLock_ held.
@@ -695,9 +702,9 @@ private:
   // for lack of memory.
   PagerRequestRef completion_;
 
-  // Unanswered pager requests, one entry per request. Intrusive so a fault can add one under the
-  // lock without allocating. The list holds its own reference, managed manually as Port does for
-  // queued packets.
+  // Unanswered pager requests, one entry per request, oldest first. Intrusive so a fault can add
+  // one under the lock without allocating. The list holds its own reference, managed manually as
+  // Port does for queued packets.
   boost::intrusive::list<PagerRequest, boost::intrusive::base_hook<PagerOutstandingHook>>
       outstanding_;
 
