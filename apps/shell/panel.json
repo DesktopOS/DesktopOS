@@ -1,0 +1,16 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Panel",
+  "description": "What the bar along the top of the screen shows. See apps/shell/README.md.",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "quickLaunch": {
+      "type": "array",
+      "title": "Quick Launch",
+      "description": "The programs whose icons follow the launcher's on the bar, in order, each named as the Loader names it: its name for a program in /Desktop/Apps, such as Terminal, or the path of a bundle's program. One with no launcher entry is left off the bar.",
+      "default": ["Terminal", "Files"],
+      "items": {"type": "string"}
+    }
+  }
+}

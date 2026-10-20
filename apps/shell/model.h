@@ -1,4 +1,5 @@
 #pragma once
+#include "bar.h"
 #include "wireless.h"
 #include <algorithm>
 #include <base/power.h>
@@ -11,8 +12,9 @@
 
 namespace desktop::shell {
 
-// What the bar and the surfaces it opens are made of: the brightness and volume sliders, the
-// workspace menu with its rename dialog, and Wi-Fi. The launcher is apart; see launcher.md.
+// What the bar and the surfaces it opens are made of: the workspace buttons and their menu with its
+// rename dialog, Quick Launch, the current window, the brightness and volume sliders, and Wi-Fi.
+// The launcher is apart; see launcher.md.
 //
 // The views share the state they are drawn from: the battery the bar draws is the reading the shell
 // last asked for, and the sliders show the values their services own.
@@ -31,22 +33,54 @@ public:
   std::function<void()> workspaceMenu;
   std::function<void(uint32_t)> showWorkspace;
   std::function<void()> newWorkspace;
-  std::function<void()> renameWorkspace;
+  std::function<void(uint32_t)> renameWorkspace;
   std::function<void()> renamed;
-  std::function<void()> deleteWorkspace;
-  std::function<void()> resetWorkspace;
+  std::function<void(uint32_t)> deleteWorkspace;
+  std::function<void(uint32_t)> resetWorkspace;
+  std::function<void()> currentMenu;
+  std::function<void(size_t)> launchPinned;
+  std::function<void(size_t)> unpin;
+  std::function<void(size_t, size_t)> movePinned;
+  std::function<void()> pinCurrent;
+  std::function<void()> unpinCurrent;
 
-  // The compositor's workspaces in order, and the identifier of the one shown. Empty until it
-  // answers, which keeps the workspace button off the bar.
+  // The compositor's workspaces in order, with how many windows each holds, and the identifier of
+  // the one shown. Empty until it answers, which keeps the workspace buttons off the bar.
   struct Workspace {
     uint32_t identifier = 0;
     std::string name;
+    uint32_t windows = 0;
   };
   std::vector<Workspace> workspaces;
   uint32_t shownWorkspace = 0;
 
-  // The name being typed in the rename dialog.
+  // The workspace the rename dialog names, and the name being typed in it.
+  uint32_t renaming = 0;
   ui::State<std::string> draft{""};
+
+  // The current window, as the compositor reports it, and its program's icon, or null for the
+  // generic one. No window, as before the compositor answers, keeps its button off the bar.
+  //
+  // Whether its program has a launcher entry, which is what Quick Launch starts, and whether it is
+  // already there.
+  struct Current {
+    uint32_t window = 0;
+    std::string title;
+    std::string application;
+    std::shared_ptr<const drawing::Icon> icon;
+    bool pinnable = false;
+    bool pinned = false;
+  };
+  Current current;
+
+  // The programs on Quick Launch, in order, which system.panel.quickLaunch names: each as the
+  // Loader names it, with its launcher entry's name and icon. One with no entry is left out.
+  struct Pinned {
+    std::string program;
+    std::string name;
+    std::shared_ptr<const drawing::Icon> icon;
+  };
+  std::vector<Pinned> quickLaunch;
 
   // Whether the display has a backlight the system sets, which puts the brightness icon on the bar,
   // and the brightness as a percentage, which the slider shows and changes.
@@ -172,14 +206,94 @@ public:
     return text;
   }
 
-  // The shown workspace's name, or empty before the compositor has said.
-  std::string shownName() const {
+  // An action that calls `action` if it is set when it runs.
+  ui::Action call(std::function<void()> &action) {
+    return {lifetime.token(), [&action] {
+              if (action) {
+                action();
+              }
+            }};
+  }
+
+  // An icon for each program on Quick Launch, after the launcher's, which opens it as the launcher
+  // does. A secondary press moves it or takes it off.
+  void quickLaunchButtons(std::vector<ui::Element> &children) {
+    for (size_t index = 0; index < quickLaunch.size(); ++index) {
+      const auto &pinned = quickLaunch[index];
+      auto at = [this, index](auto &action, auto... more) {
+        return ui::Action{lifetime.token(), [&action, index, more...] {
+                            if (action) {
+                              action(index, more...);
+                            }
+                          }};
+      };
+      std::vector<ui::Element> menu{
+          ui::menuItem("left", "Move Left", at(movePinned, index - 1), index > 0),
+          ui::menuItem("right", "Move Right", at(movePinned, index + 1),
+                       index + 1 < quickLaunch.size()),
+          ui::separator("moving"), ui::menuItem("unpin", "Unpin from Quick Launch", at(unpin))};
+      auto button = bar::application("quick-" + std::to_string(index), pinned.name, pinned.icon,
+                                     false, at(launchPinned), std::move(menu));
+      button.tooltip = pinned.name;
+      children.push_back(std::move(button));
+    }
+  }
+
+  // A workspace's name, or empty for one the compositor has not listed.
+  std::string nameOf(uint32_t identifier) const {
     for (const auto &workspace : workspaces) {
-      if (workspace.identifier == shownWorkspace) {
+      if (workspace.identifier == identifier) {
         return workspace.name;
       }
     }
     return {};
+  }
+
+  // What a secondary press on a workspace's button offers, acting on that workspace, as the menu
+  // the shown one's button opens does on it.
+  std::vector<ui::Element> workspaceActions(uint32_t identifier) {
+    auto on = [this, identifier](std::function<void(uint32_t)> &action) {
+      return ui::Action{lifetime.token(), [&action, identifier] {
+                          if (action) {
+                            action(identifier);
+                          }
+                        }};
+    };
+    // The last workspace cannot be deleted, since every window must be in one.
+    return {ui::menuItem("rename", "Rename\u2026", on(renameWorkspace)),
+            ui::menuItem("delete", "Delete Workspace", on(deleteWorkspace), workspaces.size() > 1),
+            ui::menuItem("reset", "Reset Arrangement", on(resetWorkspace)), ui::separator("making"),
+            ui::menuItem("new", "New Workspace", call(newWorkspace))};
+  }
+
+  // A button for each workspace, in order. Pressing one shows it, and pressing the one shown opens
+  // its menu. See apps/shell/README.md#workspaces.
+  void workspaceButtons(std::vector<ui::Element> &children) {
+    for (size_t index = 0; index < workspaces.size(); ++index) {
+      const auto &workspace = workspaces[index];
+      auto shown = workspace.identifier == shownWorkspace;
+      auto button = bar::workspace("workspace-" + std::to_string(workspace.identifier),
+                                   workspace.name, shown, workspace.windows == 0,
+                                   {lifetime.token(),
+                                    [this, identifier = workspace.identifier] {
+                                      if (identifier == shownWorkspace) {
+                                        if (workspaceMenu) {
+                                          workspaceMenu();
+                                        }
+                                      } else if (showWorkspace) {
+                                        showWorkspace(identifier);
+                                      }
+                                    }},
+                                   workspaceActions(workspace.identifier));
+      button.tooltip = workspace.name + "\n" +
+                       (workspace.windows == 0   ? std::string("No windows")
+                        : workspace.windows == 1 ? std::string("1 window")
+                                                 : std::to_string(workspace.windows) + " windows");
+      if (index < 9) {
+        button.tooltip += "\nSuper+" + std::to_string(index + 1);
+      }
+      children.push_back(std::move(button));
+    }
   }
 
   static std::string clockNow(bool full = false) {
@@ -199,13 +313,10 @@ public:
 
     std::vector<ui::Element> children;
 
-    // The workspace shown, first on the bar, as wide as its name. It opens the workspace menu.
+    // The workspaces first, then the launcher.
     if (!workspaces.empty()) {
-      children.push_back(ui::button("workspace", shownName(), {lifetime.token(), [this] {
-                                                                 if (workspaceMenu) {
-                                                                   workspaceMenu();
-                                                                 }
-                                                               }}));
+      workspaceButtons(children);
+      children.push_back(bar::divider("workspaces-end"));
     }
     // The launcher's icon, which Super+Space also answers; see apps/shell/launcher.md.
     auto opener = ui::icon("launcher", ui::Icon::Launcher, "Launcher", {lifetime.token(), [this] {
@@ -215,6 +326,22 @@ public:
                                                                         }});
     opener.tooltip = "Launcher (Super+Space)";
     children.push_back(std::move(opener));
+    quickLaunchButtons(children);
+
+    // The current window's icon and title, which opens its menu below the bar, as Super+M opens it
+    // below the window's icon.
+    if (current.window) {
+      children.push_back(bar::divider("current-start"));
+      auto pinning =
+          current.pinned
+              ? ui::menuItem("unpin", "Unpin from Quick Launch", call(unpinCurrent))
+              : ui::menuItem("pin", "Pin to Quick Launch", call(pinCurrent), current.pinnable);
+      auto named = bar::application("current", current.title, current.icon, true, call(currentMenu),
+                                    {std::move(pinning)});
+      named.tooltip =
+          (current.title.empty() ? current.application : current.title) + "\nMenu (Super+M)";
+      children.push_back(std::move(named));
+    }
 
     // Everything after this is at the right edge, since a row divides leftover width among
     // zero-width children and this is the only one.
@@ -292,49 +419,9 @@ public:
              std::move(slider)});
   }
 
-  // The menu the workspace button opens: every workspace, the one shown marked with a bullet, then
-  // the actions on the one shown. Choosing a workspace shows it.
+  // The menu the shown workspace's button opens: what its context menu offers, on the one shown.
   ui::Element workspacesView() {
-    std::vector<ui::Element> children;
-    for (const auto &workspace : workspaces) {
-      auto shown = workspace.identifier == shownWorkspace;
-      children.push_back(ui::menuItem("workspace-" + std::to_string(workspace.identifier),
-                                      workspace.name,
-                                      {lifetime.token(),
-                                       [this, identifier = workspace.identifier] {
-                                         if (showWorkspace) {
-                                           showWorkspace(identifier);
-                                         }
-                                       }},
-                                      true, shown ? ui::MenuMark::Radio : ui::MenuMark::None));
-    }
-    children.push_back(ui::separator("workspace-actions"));
-    children.push_back(ui::menuItem("new", "New Workspace", {lifetime.token(), [this] {
-                                                               if (newWorkspace) {
-                                                                 newWorkspace();
-                                                               }
-                                                             }}));
-    children.push_back(ui::menuItem("rename", "Rename\u2026", {lifetime.token(), [this] {
-                                                                 if (renameWorkspace) {
-                                                                   renameWorkspace();
-                                                                 }
-                                                               }}));
-    // The last workspace cannot be deleted, since every window must be in one.
-    children.push_back(ui::menuItem("delete", "Delete Workspace",
-                                    {lifetime.token(),
-                                     [this] {
-                                       if (deleteWorkspace) {
-                                         deleteWorkspace();
-                                       }
-                                     }},
-                                    workspaces.size() > 1));
-    children.push_back(ui::separator("arrangement-actions"));
-    children.push_back(ui::menuItem("reset", "Reset Arrangement", {lifetime.token(), [this] {
-                                                                     if (resetWorkspace) {
-                                                                       resetWorkspace();
-                                                                     }
-                                                                   }}));
-    return ui::menu("workspaces", std::move(children), {lifetime.token(), dismiss});
+    return ui::menu("workspaces", workspaceActions(shownWorkspace), {lifetime.token(), dismiss});
   }
 
   // The dialog Rename opens: the name, and Rename, the default, so Enter in the field renames.
@@ -378,12 +465,11 @@ public:
     return std::max(kLevelWidth, (measure ? std::ceil(measure("Mute")) : 0.0f) + 22 + 2 * kPadding);
   }
 
-  // Menu rows share a selection gutter; two separators group workspace and arrangement actions.
+  // Menu rows share a selection gutter; a separator sets New Workspace apart from the actions on
+  // the one shown.
   static constexpr float kWorkspacesWidth = 180;
-  static float workspacesHeight(size_t count) {
-    return 2 * ui::MenuMetrics::kInset + static_cast<float>(count + 4) * ui::MenuMetrics::kRow +
-           2 * ui::MenuMetrics::kSeparator;
-  }
+  static constexpr float kWorkspacesHeight =
+      2 * ui::MenuMetrics::kInset + 4 * ui::MenuMetrics::kRow + ui::MenuMetrics::kSeparator;
 
   // The rename dialog: the field over a row of buttons.
   static constexpr float kRenameWidth = 260;

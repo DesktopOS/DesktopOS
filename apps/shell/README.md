@@ -1,10 +1,12 @@
 # Desktop shell
 
 Production boots `Shell` with the environment configured in the root Meson file.
-The top bar is one row: the shown workspace's name and the launcher's icon on the left, then a
-spacer, then the battery if there is one, the brightness icon if the display has a backlight the
-system sets, the volume icon once Audio answers, the Wi-Fi icon when a radio is present, and a
-local-time clock at the far right.
+The top bar is one row: a button for each workspace, the launcher's icon, Quick Launch and the
+current window on the left, then a spacer, then the battery if there is one, the brightness icon if the display has a
+backlight the system sets, the volume icon once Audio answers, the Wi-Fi icon when a radio is
+present, and a local-time clock at the far right. A one-unit rule sets the workspaces apart from the
+launcher, and Quick Launch from the current window. The controls the UI library has no control for,
+the workspace and application buttons and the rules, are the shell's own ([bar.h](bar.h)).
 It is dark and translucent, drawn with the HUD palette (`ui::hudColors`) as the launcher and
 notifications are, and so are the menus, sliders and tooltips it opens; the Rename and Wi-Fi
 dialogs keep the classic palette, since the compositor frames them as windows. See
@@ -27,7 +29,7 @@ The shell starts nothing itself: the [Open service](../../services/open.md) open
 launcher asks for as itself (see [Opening programs](launcher.md#opening-programs)), and a program
 that declares no use of `windows`, such as `zsh` or `top`, runs in a new Terminal window
 (see [Terminal launches](#terminal-launches)), and anything else starts by itself. Launch failures
-appear on the bar after the launcher's icon. The clock wakes at minute boundaries, or every second
+appear on the bar at the start of the spacer, when they fit there. The clock wakes at minute boundaries, or every second
 while its tooltip is targeted, and is an element of the bar. Closing applications leaves the bar
 available for another launch.
 
@@ -72,22 +74,54 @@ them, and opening a menu, slider or dialog suppresses them.
 
 ## Workspaces
 
-The first control on the bar is a button showing the name of the
-[workspace](../../services/windows.md#workspaces) shown, once the compositor has answered
-`Compositor.workspaces`, which the shell follows so the name changes with Super shortcuts too.
-Pressing it opens a menu below it: every workspace, the one shown marked with a bullet, then
-a separator, New Workspace, Rename…, Delete Workspace, which is disabled while there is only
-one, another separator, and Reset Arrangement. Choosing a workspace shows it, New Workspace makes one with a default name and shows
-it, Delete Workspace deletes the one shown, its windows joining the workspace before it, and Reset
-Arrangement forgets where applications' windows go back to in the one shown
-([windows.md](../../services/windows.md#where-windows-go-back-to)). It is an
+The bar starts with a button for each [workspace](../../services/windows.md#workspaces), in order,
+once the compositor has answered `Compositor.workspaces`, which the shell follows so the buttons
+change with Super shortcuts too. Each is as wide as its name, up to 160 units, which longer names
+are cut short to with an ellipsis. The one shown stands on the field color with the selection color
+along its bottom, as a tab does, and a workspace holding no windows has its name in the secondary
+color. Its tooltip gives its name, how many windows it holds, and for the first nine, the Super key
+that shows it.
+
+Pressing a workspace's button shows it. Pressing the shown one's opens a menu below it: Rename…,
+Delete Workspace, which is disabled while there is only one, Reset Arrangement, a separator, and New
+Workspace. A secondary press on any workspace's button opens the same menu at the pointer, acting on
+that workspace. Delete Workspace deletes it, its windows joining the workspace before it; Reset
+Arrangement forgets where applications' windows go back to in it
+([windows.md](../../services/windows.md#where-windows-go-back-to)); and New Workspace makes one
+with a default name and shows it. The menu below the button is an
 [anchored popup](../../services/windows.md#anchored-popups) and closes when it loses focus.
 
-Rename… opens a dialog of the panel with the shown workspace's name in a field that has focus,
+Rename… opens a dialog of the panel with the workspace's name in a field that has focus,
 and Rename, the default button, so Enter renames; it is disabled while the field is empty.
 Cancel and the close button leave the name alone. The shell asks the compositor for each
 change and shows what `Compositor.workspaces` then reports, so a refusal leaves the bar as it
 was, with a message beside the field.
+
+## Quick Launch
+
+After the launcher's icon are the icons of the programs pinned to Quick Launch, in order: each
+program's own icon, or the generic one, with its launcher entry's name as its tooltip. Pressing one
+opens the program as its launcher row does. A secondary press on one offers Move Left, Move Right
+and Unpin from Quick Launch, and one on the [current window](#current-window) offers Pin to Quick
+Launch, or Unpin when it is there; a program with no launcher entry cannot be pinned.
+
+The programs are the `system.panel.quickLaunch` setting ([panel.json](panel.json)), each named as
+the Loader names it: Terminal and Files unless changed. The shell saves each change to it and
+follows it, so a change saved by the Settings window or the `Settings` command reaches the bar too.
+A program the setting names that has no launcher entry, as a bundle that has been removed, is left
+off the bar and kept in the setting.
+
+## Current window
+
+After the launcher's icon, the bar shows the
+[current window](../../services/windows.md#the-current-window) once the compositor reports one:
+its program's own icon, or the generic one, and its title, as wide as they are, up to 320 units or
+a quarter of the bar, which a longer title is cut short to. The shell follows `Compositor.current`,
+so it changes as focus moves and as the window's title does, and finds the icon in the program's
+launcher entries, as the window's frame does. Pressing it asks the window for its menu with
+`Compositor.currentMenu`, which hangs below the button rather than below the window's caption icon;
+pressing it again while the menu is open closes it, as Super+M does. A window with no menu ignores
+the request.
 
 ## Brightness
 
@@ -139,8 +173,8 @@ mute, applies them to all streams, and saves `system.audio.volume` and
 `system.audio.muted` after the changes settle.
 
 `Shell --smoke` opens the panel, paints the bar, opens the launcher with "s" typed in it,
-paints it, and exits. The test suite runs it: the bar's layout and the icon's hit testing are
-checked on the build machine, the launcher's model by `shell launcher`, and the HUD surface
+paints it, and exits. The test suite runs it: the bar's layout, the workspace and current window
+buttons and the icon's hit testing are checked on the build machine, the launcher's model by `shell launcher`, and the HUD surface
 protocol by the suite's `useHud`, and this covers them together.
 
 ## Wi-Fi

@@ -1760,6 +1760,7 @@ settings_schemas = {
   'system.install': files('apps/install/settings.json')[0],
   'system.mouse': files('services/compositor/mouse.json')[0],
   'system.network': files('services/network/settings.json')[0],
+  'system.panel': files('apps/shell/panel.json')[0],
   'system.power': files('services/power/settings.json')[0],
   'system.sandbox': files('apps/sandbox/profiles.json')[0],
   'system.time': files('services/time/settings.json')[0],

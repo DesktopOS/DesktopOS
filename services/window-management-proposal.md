@@ -33,7 +33,7 @@ to where it was, and floating is an explicit exception rather than the default.
   or when an arrangement is built over them, rather than only when a workspace's bound on what it
   remembers is reached or it is reset.
 - Per-instance context from the client to choose among an application's places in a workspace.
-- Dragging a window to the panel's workspace button, or between workspaces in an overview.
+- Dragging a window to a workspace's button on the panel, or between workspaces in an overview.
 - The [launcher](../apps/shell/launcher.md), which lists applications, workspaces, settings and
   commands, also finds files.
 - Drawers: a Super shortcut summons and dismisses a tool, such as a terminal, over the workspace.

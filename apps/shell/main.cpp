@@ -24,6 +24,8 @@
 #include <service_registry.rpc.h>
 #include <settings/registry.h>
 #include <settings/state.h>
+#include <settings/store.h>
+#include <settings/watcher.h>
 #include <string>
 #include <sys/stat.h>
 #include <ui/host.h>
@@ -78,23 +80,68 @@ public:
       closeSurface();
       executor_.spawn(changeWorkspace(Change::kCreate, 0));
     };
-    model_.deleteWorkspace = [this] {
+    model_.deleteWorkspace = [this](uint32_t identifier) {
       closeSurface();
-      executor_.spawn(changeWorkspace(Change::kDelete, model_.shownWorkspace));
+      executor_.spawn(changeWorkspace(Change::kDelete, identifier));
     };
-    model_.resetWorkspace = [this] {
+    model_.resetWorkspace = [this](uint32_t identifier) {
       closeSurface();
-      executor_.spawn(changeWorkspace(Change::kReset, model_.shownWorkspace));
+      executor_.spawn(changeWorkspace(Change::kReset, identifier));
     };
-    model_.renameWorkspace = [this] {
-      model_.draft.set(model_.shownName());
+    model_.renameWorkspace = [this](uint32_t identifier) {
+      model_.renaming = identifier;
+      model_.draft.set(model_.nameOf(identifier));
       openSurface(Surface::Rename);
     };
     model_.renamed = [this] {
       closeSurface();
       if (!model_.draft.get().empty()) {
-        executor_.spawn(changeWorkspace(Change::kRename, model_.shownWorkspace));
+        executor_.spawn(changeWorkspace(Change::kRename, model_.renaming));
       }
+    };
+    model_.currentMenu = [this] {
+      closeSurface();
+      closeLauncher();
+      executor_.spawn(openCurrentMenu());
+    };
+    model_.launchPinned = [this](size_t index) {
+      if (index >= model_.quickLaunch.size()) {
+        return;
+      }
+      if (const auto *entry = catalog_.forProgram(model_.quickLaunch[index].program)) {
+        status_.clear();
+        executor_.spawn(open({.path = entry->path, .entry = entry->name}));
+      }
+    };
+    model_.unpin = [this](size_t index) {
+      if (index < model_.quickLaunch.size()) {
+        auto program = model_.quickLaunch[index].program;
+        std::erase(pinned_, program);
+        savePinned();
+      }
+    };
+    model_.movePinned = [this](size_t from, size_t to) {
+      if (from >= model_.quickLaunch.size() || to >= model_.quickLaunch.size()) {
+        return;
+      }
+      // By the programs shown, since the setting can name programs with no entry, which stay where
+      // they are among the others.
+      auto first = std::ranges::find(pinned_, model_.quickLaunch[from].program);
+      auto second = std::ranges::find(pinned_, model_.quickLaunch[to].program);
+      if (first != pinned_.end() && second != pinned_.end()) {
+        std::iter_swap(first, second);
+        savePinned();
+      }
+    };
+    model_.pinCurrent = [this] {
+      if (model_.current.pinnable && !model_.current.pinned) {
+        pinned_.push_back(model_.current.application);
+        savePinned();
+      }
+    };
+    model_.unpinCurrent = [this] {
+      std::erase(pinned_, model_.current.application);
+      savePinned();
     };
     auto &wifi = model_.wireless;
     wifi.open = [this] {
@@ -152,8 +199,9 @@ public:
     model_.wireless.password.set("");
     closeSurface();
     closeLauncher();
-    // Following the catalog keeps directory watches waiting.
+    // Following the catalog and the settings keeps directory watches waiting.
     catalogWatcher_.reset();
+    panelWatcher_.reset();
     bar_.stop();
     timer_.close();
     noticeTimer_.close();
@@ -196,6 +244,7 @@ public:
         std::make_unique<applications::Watcher>(executor_, catalog_, [this] { rebuildApps(); });
     findInstalled();
     findSettings();
+    followPanel();
     rebuildApps();
     noticeTimer_ = base::Timer::create();
     executor_.spawn(clock());
@@ -246,11 +295,12 @@ private:
       edge.setColor(drawing::opaque(colors.latched));
       canvas.drawRect(SkRect::MakeXYWH(0, rule * scale, configuration.width * scale, kRule * scale),
                       edge);
-      // After the launcher's icon, which the workspace name before it moves along.
-      if (const auto *launch = bar_.tree().find("launcher");
-          launch && !status_.empty() && configuration.width > 500) {
-        auto x = static_cast<int>(launch->bounds.x + launch->bounds.width) + 8;
-        faces.text().draw(canvas, status_, x * scale, 19 * scale, drawing::opaque(colors.text));
+      // In the space between the left of the bar and the right, when it fits there.
+      if (const auto *gap = bar_.tree().find("gap"); gap && !status_.empty()) {
+        auto x = static_cast<int>(gap->bounds.x) + 8;
+        if (faces.measure(status_) <= gap->bounds.width - 16) {
+          faces.text().draw(canvas, status_, x * scale, 19 * scale, drawing::opaque(colors.text));
+        }
       }
     };
     options.presented = [this] {
@@ -441,6 +491,7 @@ private:
     if (co_await reachCompositor()) {
       executor_.spawn(followBrightness());
       executor_.spawn(followWorkspaces());
+      executor_.spawn(followCurrent());
     }
 
     auto *power = co_await reachPower();
@@ -961,11 +1012,62 @@ private:
       generation = answered.results().getGeneration();
       model_.workspaces.clear();
       for (auto workspace : answered.results().getWorkspaces()) {
-        model_.workspaces.push_back({workspace.getIdentifier(), workspace.getName().cStr()});
+        model_.workspaces.push_back(
+            {workspace.getIdentifier(), workspace.getName().cStr(), workspace.getWindows()});
       }
       model_.shownWorkspace = answered.results().getShown();
       rebuildLauncher();
       invalidate();
+    }
+  }
+
+  // Follows the current window, whose icon and title the bar shows. See
+  // services/windows.md#the-current-window.
+  base::Task followCurrent() {
+    Work held(*this);
+    uint32_t generation = 0;
+    while (running_) {
+      auto request = compositorClient_->currentRequest();
+      request.setSince(generation);
+      auto answered = co_await request.send();
+      if (!running_) {
+        co_return;
+      }
+      if (!answered.ok()) {
+        base::logError("Following the current window failed with %ld.",
+                       static_cast<long>(answered.status()));
+        model_.current = {};
+        invalidate();
+        co_return;
+      }
+      generation = answered.results().getGeneration();
+      auto &current = model_.current;
+      std::string application = answered.results().getApplication().cStr();
+      if (application != current.application || !current.window) {
+        current.icon = iconOfProgram(application);
+      }
+      current.window = answered.results().getWindow();
+      current.title = answered.results().getTitle().cStr();
+      current.application = std::move(application);
+      markPinned();
+      invalidate();
+    }
+  }
+
+  // Asks the compositor for the current window's menu, hanging below the button that shows it.
+  base::Task openCurrentMenu() {
+    Work held(*this);
+    const auto *button = bar_.tree().find("current");
+    if (!compositorClient_ || !button) {
+      co_return;
+    }
+    auto request = compositorClient_->currentMenuRequest();
+    request.setLeft(static_cast<int32_t>(button->bounds.x));
+    request.setWidth(static_cast<uint32_t>(button->bounds.width));
+    auto answered = co_await request.send();
+    if (running_ && !answered.ok() && answered.status() != SystemCallError::kNotFound) {
+      base::logError("Opening the current window's menu failed with %ld.",
+                     static_cast<long>(answered.status()));
     }
   }
 
@@ -1219,6 +1321,94 @@ private:
     return found ? std::make_shared<const drawing::Icon>(std::move(*found)) : nullptr;
   }
 
+  // Quick Launch, from system.panel, followed so a change saved by the Settings window or the
+  // `Settings` command reaches the bar. See apps/shell/README.md#quick-launch.
+  static constexpr const char *kPanelDomain = "system.panel";
+  static constexpr const char *kQuickLaunch = "quickLaunch";
+
+  void followPanel() {
+    settings::Diagnostic error;
+    panel_ = settings::domain::open({}, kPanelDomain, error);
+    if (!panel_) {
+      base::logError("Could not read the %s settings (%s); Quick Launch is empty.", kPanelDomain,
+                     error.format().c_str());
+      return;
+    }
+    if (!error.message.empty()) {
+      base::logError("The %s settings were not usable (%s); using their defaults.", kPanelDomain,
+                     error.format().c_str());
+    }
+    readPinned();
+    panel_->subscribe(kQuickLaunch,
+                      [this](std::string_view, const settings::Value *, const settings::Value *) {
+                        readPinned();
+                        resolvePinned();
+                        invalidate();
+                      });
+    panelWatcher_ = std::make_unique<settings::Watcher>(
+        executor_, *panel_, settings::Roots{}, kPanelDomain, [](const settings::Diagnostic &error) {
+          base::logError("The %s settings were not applied: %s.", kPanelDomain,
+                         error.format().c_str());
+        });
+  }
+
+  void readPinned() {
+    pinned_.clear();
+    const auto *value = panel_ ? panel_->get(kQuickLaunch) : nullptr;
+    if (!value || !value->isArray()) {
+      return;
+    }
+    for (const auto &each : value->asArray()) {
+      if (each.isString() && std::ranges::find(pinned_, each.asString()) == pinned_.end()) {
+        pinned_.push_back(each.asString());
+      }
+    }
+  }
+
+  // What Quick Launch shows: each program the setting names that has a launcher entry.
+  void resolvePinned() {
+    model_.quickLaunch.clear();
+    for (const auto &program : pinned_) {
+      if (const auto *entry = catalog_.forProgram(program)) {
+        model_.quickLaunch.push_back({program, entry->name, iconOf(*entry)});
+      }
+    }
+    markPinned();
+  }
+
+  void markPinned() {
+    auto &current = model_.current;
+    current.pinnable = !current.application.empty() && catalog_.forProgram(current.application);
+    current.pinned = std::ranges::any_of(model_.quickLaunch, [&](const Model::Pinned &each) {
+      return each.program == current.application;
+    });
+  }
+
+  // Saves Quick Launch, which the store's subscriber then shows.
+  void savePinned() {
+    settings::Diagnostic error;
+    settings::Value::Array list;
+    for (const auto &program : pinned_) {
+      list.emplace_back(program);
+    }
+    if (!panel_ || !panel_->set(kQuickLaunch, settings::Value(std::move(list)), error) ||
+        !panel_->save(error)) {
+      base::logError("Could not save %s.%s: %s", kPanelDomain, kQuickLaunch,
+                     error.format().c_str());
+      status_ = "Could not change Quick Launch";
+      readPinned();
+    }
+    resolvePinned();
+    invalidate();
+  }
+
+  // The icon of a program as the Loader names it, by its launcher entries, or null for the generic
+  // one.
+  std::shared_ptr<const drawing::Icon> iconOfProgram(std::string_view application) {
+    const auto *entry = application.empty() ? nullptr : catalog_.forProgram(application);
+    return entry ? iconOf(*entry) : nullptr;
+  }
+
   static std::string folded(std::string name) {
     for (auto &character : name) {
       character = launcher::fold(character);
@@ -1281,7 +1471,10 @@ private:
     }
     const auto *settings = catalog_.forProgram("Settings");
     settingsIcon_ = settings ? iconOf(*settings) : nullptr;
+    model_.current.icon = iconOfProgram(model_.current.application);
+    resolvePinned();
     rebuildLauncher();
+    invalidate();
   }
 
   static launcher::Item action(std::string name, std::string identity,
@@ -1297,7 +1490,7 @@ private:
   }
 
   // The workspaces, to show one, and what the bar's workspace menu does to the one shown. Absent
-  // until the compositor answers, as the bar's button is.
+  // until the compositor answers, as the bar's buttons are.
   std::optional<launcher::Item> workspacesMenu() {
     if (model_.workspaces.empty()) {
       return std::nullopt;
@@ -1322,16 +1515,16 @@ private:
     made.shortcut = "Super+Ctrl+D";
     menu.children.push_back(std::move(made));
     menu.children.push_back(action("Rename Workspace…", "workspaces/rename", {}, false,
-                                   [this] { model_.renameWorkspace(); }));
+                                   [this] { model_.renameWorkspace(model_.shownWorkspace); }));
     // The last workspace cannot be deleted, since every window must be in one.
     if (model_.workspaces.size() > 1) {
       auto deleted = action("Delete Workspace", "workspaces/delete", {"remove"}, true,
-                            [this] { model_.deleteWorkspace(); });
+                            [this] { model_.deleteWorkspace(model_.shownWorkspace); });
       deleted.shortcut = "Super+Ctrl+Delete";
       menu.children.push_back(std::move(deleted));
     }
     menu.children.push_back(action("Reset Arrangement", "workspaces/reset", {"layout"}, true,
-                                   [this] { model_.resetWorkspace(); }));
+                                   [this] { model_.resetWorkspace(model_.shownWorkspace); }));
     return menu;
   }
 
@@ -1521,7 +1714,7 @@ private:
       break;
     case Surface::Workspaces:
       width = Model::kWorkspacesWidth;
-      height = Model::workspacesHeight(model_.workspaces.size());
+      height = Model::kWorkspacesHeight;
       title = "Workspaces";
       content = model_.workspacesView();
       break;
@@ -1607,12 +1800,13 @@ private:
     if (smoke_ || wirelessSmoke_) {
       popup.presented = [this, kind] { surfaceDrawn(kind); };
     }
-    const char *anchor = dialog                                                ? "bar"
-                         : kind == Surface::Workspaces                         ? "workspace"
+    std::string anchor = dialog ? "bar"
+                         : kind == Surface::Workspaces
+                             ? "workspace-" + std::to_string(model_.shownWorkspace)
                          : kind == Surface::Volume                             ? "volume"
                          : kind == Surface::Wireless || kind == Surface::Saved ? "wireless"
                                                                                : "brightness";
-    return {anchor, std::move(popup)};
+    return {std::move(anchor), std::move(popup)};
   }
 
   static const char *surfaceId(Surface kind) {
@@ -1729,6 +1923,11 @@ private:
   std::map<std::string, std::unique_ptr<drawing::Icons>> iconSets_;
   std::map<std::string, std::shared_ptr<const drawing::Icon>> appIcons_;
   std::shared_ptr<const drawing::Icon> settingsIcon_;
+
+  // The system.panel settings, and the programs Quick Launch names, as the setting lists them.
+  std::unique_ptr<settings::Store> panel_;
+  std::unique_ptr<settings::Watcher> panelWatcher_;
+  std::vector<std::string> pinned_;
 };
 } // namespace desktop::shell
 int main(int argc, char **argv, char **) {

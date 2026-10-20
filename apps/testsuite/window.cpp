@@ -723,7 +723,7 @@ base::Task libraryTests(Harness &test, bool &watchFinished) {
     }
     co_return true;
   };
-  for (const ui::Id trigger : {"launcher", "brightness", "volume", "workspace"}) {
+  for (const ui::Id trigger : {"launcher", "brightness", "volume", "workspace-1"}) {
     auto before = opened;
     co_await click(trigger, true, trigger);
     test.check(opened == before, "a dismissed shell popup does not reopen on release");

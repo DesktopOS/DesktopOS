@@ -2791,6 +2791,52 @@ int tests(const char *output) {
     check(model.supply() == ui::Supply::Charging, "a charging battery shows the bolt");
   }
   {
+    // A button for each workspace before the launcher, and the current window after it. Pressing
+    // another workspace shows it, pressing the one shown opens its menu, and pressing the current
+    // window asks for its menu.
+    shell::Model model;
+    model.workspaces = {{1, "Main", 2}, {2, "Other", 0}};
+    model.shownWorkspace = 1;
+    model.current = {7, "A window", "Terminal", nullptr};
+    uint32_t shown = 0;
+    unsigned menus = 0, windowMenus = 0;
+    model.showWorkspace = [&](uint32_t identifier) { shown = identifier; };
+    model.workspaceMenu = [&] { ++menus; };
+    model.currentMenu = [&] { ++windowMenus; };
+    ui::Tree tree;
+    tree.measure([](std::string_view text) { return 8.0f * static_cast<float>(text.size()); });
+    tree.update(model.view());
+    tree.layout(1280, 28, 3);
+    const auto *main = tree.find("workspace-1");
+    const auto *other = tree.find("workspace-2");
+    const auto *launcher = tree.find("launcher");
+    const auto *current = tree.find("current");
+    check(main && other && launcher && current && main->bounds.x < other->bounds.x &&
+              other->bounds.x < launcher->bounds.x && launcher->bounds.x < current->bounds.x,
+          "the workspaces come before the launcher, and the current window after it");
+    check(main && main->bounds.width == 4 * 8 + 16, "a workspace's button is its name's width");
+    check(current && current->bounds.width == 16 + 3 * 2 + 6 + 8 * 8,
+          "the current window's button is its icon and title");
+    if (main && other && current) {
+      auto middle = [](const ui::Node *node) {
+        return std::pair{node->bounds.x + node->bounds.width / 2,
+                         node->bounds.y + node->bounds.height / 2};
+      };
+      auto [x, y] = middle(other);
+      check(click(tree, x, y) && shown == 2 && menus == 0, "pressing a workspace shows it");
+      std::tie(x, y) = middle(tree.find("workspace-1"));
+      check(click(tree, x, y) && menus == 1 && shown == 2,
+            "pressing the workspace shown opens its menu");
+      std::tie(x, y) = middle(tree.find("current"));
+      check(click(tree, x, y) && windowMenus == 1, "pressing the current window asks for its menu");
+    }
+    check(other && other->element.tooltip == "Other\nNo windows\nSuper+2",
+          "a workspace's tooltip says how many windows it holds and its key");
+    model.current = {};
+    tree.update(model.view());
+    check(tree.find("current") == nullptr, "no current window means no button for one");
+  }
+  {
     shell::Model model;
     model.audio = true;
     bool opened = false;
