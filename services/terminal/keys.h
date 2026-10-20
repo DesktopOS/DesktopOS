@@ -1,0 +1,62 @@
+/**********************************************************
+ *   Desktop Operating System
+ *   Copyright (C) Andrew Harper
+ *   SPDX-License-Identifier: MIT
+ *
+ *   Terminal keys
+ *   Desktop Core Program
+ **********************************************************/
+#pragma once
+#include <keyboard.capnp.h>
+#include <string>
+#include <string_view>
+
+namespace desktop::terminal {
+
+// Key events turned into the bytes a terminal sends, the same in every mode: what a key types, as
+// the compositor's keymap gives it, and what a terminal sends for the rest -- Control and Alt
+// combinations, Enter, Backspace, navigation and function keys. What happens to the bytes then is
+// the line discipline's (library/base-cpp/discipline.h).
+//
+// The view shortcuts are the Terminal's own and send nothing. Kept apart from display and RPC, so
+// every key can be tested without a device or another process.
+class Keys {
+public:
+  enum class ViewCommand { kNone, kPageUp, kPageDown, kOldest, kLive };
+
+  // The bytes one key event sends, with the text it types as the compositor's keymap gives it
+  // (window::Event::text). Empty for a modifier, a release, a view shortcut or a key that sends
+  // nothing.
+  std::string accept(::Key key, ::KeyAction action, std::string_view text);
+
+  // Pasted UTF-8 text as the bytes typing it would send. Its line breaks (CR, LF or CRLF) become
+  // Enter's carriage return and its tabs Tab; other control characters, Escape among them, are
+  // dropped, so a paste cannot carry commands to the terminal or the program. `bracketed` wraps it
+  // in the ESC [ 200 ~ and ESC [ 201 ~ markers. A nonzero `lineLimit` ends the paste before the
+  // first line that, with its line break, would be longer, so that a line editor holding lines to
+  // that bound never receives one cut short. See services/terminal.md#copy-and-paste.
+  std::string paste(std::string_view text, bool bracketed, size_t lineLimit = 0);
+
+  // Whether Shift is held, which extends a selection rather than starting one.
+  bool shifted() const { return leftShift_ || rightShift_; }
+
+  // The last event's local view action. Shift+Page Up/Down and Shift+Home/End are consumed;
+  // ordinary typing requests the live view.
+  ViewCommand viewCommand() const { return viewCommand_; }
+
+  // Focus loss and queue reset can omit releases. Forget held modifiers.
+  void resetKeys();
+
+private:
+  bool control() const { return leftControl_ || rightControl_; }
+  bool alt() const { return leftAlt_ || rightAlt_; }
+
+  bool leftShift_ = false;
+  bool rightShift_ = false;
+  bool leftControl_ = false;
+  bool rightControl_ = false;
+  bool leftAlt_ = false;
+  bool rightAlt_ = false;
+  ViewCommand viewCommand_ = ViewCommand::kNone;
+};
+} // namespace desktop::terminal

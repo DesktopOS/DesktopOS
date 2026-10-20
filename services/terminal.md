@@ -5,8 +5,9 @@ window. Programs use the [Stream interface](terminal/terminal.capnp), normally t
 libc descriptors. Input arrives from the compositor's window events; window
 configuration determines the grid dimensions.
 
-`Input` and `Escape` are separate from display and RPC code so their behavior can be
-tested without a window. The Terminal draws its cells, scrolling and cursor with
+`Keys`, which turns key events into bytes, the line discipline in
+[discipline.h](../library/base-cpp/discipline.h), and `Escape` are separate from display and RPC
+code so their behavior can be tested without a window. The Terminal draws its cells, scrolling and cursor with
 [Skia drawing support](../library/drawing/README.md).
 
 For independent terminal windows and child environment handling, see
@@ -71,16 +72,20 @@ echo, signal-key handling and a minimum read size. Changing canonical mode prese
 queued input, converting buffered lines to raw bytes or raw bytes to lines.
 Closing the connection that last set the mode restores canonical defaults.
 
-What a key types is the text its event carries, from the compositor's keymap
-([keyboard text](windows.md#keyboard-text)); Tab types a tab. Canonical mode edits with
-Backspace, which removes a whole UTF-8 character, and commits input on Enter. Ctrl-D makes a
-partial line readable without a newline, or completes one empty read if the line
-is empty. Raw mode passes Ctrl-D as byte `0x04`.
+A key sends the same bytes in every mode. What a key types is the text its event carries, from
+the compositor's keymap ([keyboard text](windows.md#keyboard-text)); Tab types a tab. Enter sends
+a carriage return and Backspace DEL (`0x7f`). Control with a key typing one ASCII character
+produces its control byte; Alt prefixes Escape. Navigation keys and F1 to F12 produce terminal
+escape sequences, the function keys xterm's. The keypad's Enter is Enter. The keyboard schema
+carries named keys rather than device scan codes.
 
-Control with a key typing one ASCII character produces its control byte; Alt prefixes Escape. In
-raw mode, navigation keys and F1 to F12 produce terminal escape sequences, the function keys
-xterm's. The keypad's Enter is Enter. The keyboard schema carries named keys
-rather than device scan codes.
+The line discipline then works on those bytes. Canonical mode edits a line: DEL removes a whole
+UTF-8 character, Ctrl-U (`0x15`) removes the whole line, and a carriage return or newline commits
+it with a newline. Ctrl-D (`0x04`) makes a partial line readable without a newline, or completes
+one empty read if the line is empty. A line holds at most 4,096 bytes with its newline; what is
+typed past that is dropped. An escape sequence, and any other control character, is dropped, so a
+navigation key or a Control combination does nothing to the line. Raw mode passes every byte as it
+comes, carriage returns and Ctrl-D included.
 
 `VMIN` is retained in the mode but not enforced: raw input is readable as soon as
 bytes are queued. There is no `VTIME` deadline, so an isolated Escape can leave a
@@ -246,8 +251,8 @@ Super+V, or **Paste** in the menu, types the clipboard's text into the terminal 
 keyboard, and returns the view to live output. A line break (CR, LF or CRLF) is Enter and a tab is
 Tab; other control characters, Escape and Delete among them, are dropped, so pasted text cannot
 carry an escape sequence or a control key to the program. In canonical mode each line is committed
-as Enter commits it, keeping those before the first that exceeds the line or queue bound; a raw
-paste the queue cannot hold is dropped whole. Once the program has ended in a `--hold` window,
+as Enter commits it, and the paste stops before the first line longer than the line discipline
+holds, so no line is run cut short; a raw paste the queue cannot hold is dropped whole. Once the program has ended in a `--hold` window,
 Paste does nothing.
 
 A program that sets DEC private mode 2004 (`ESC [ ? 2004 h`), as zsh's line editor does, receives

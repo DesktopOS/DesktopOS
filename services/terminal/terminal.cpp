@@ -6,8 +6,9 @@
  *   Terminal
  *   Desktop Core Program
  **********************************************************/
+#include "../../library/base-cpp/discipline.h"
 #include "escape.h"
-#include "input.h"
+#include "keys.h"
 #include "screen.h"
 
 #include <algorithm>
@@ -57,6 +58,34 @@ namespace {
 
 using desktop::terminal::Screen;
 
+// What the terminal does with typing: keys become bytes, and the line discipline turns those into
+// what its readers take and what it echoes.
+struct Typing {
+  desktop::terminal::Keys keys;
+  desktop::base::TerminalSettings mode;
+  desktop::terminal::EditedLine line;
+  desktop::terminal::MemoryQueue queue;
+  bool interrupted = false;
+
+  // Returns what to echo.
+  std::string type(std::string_view bytes) {
+    std::string echo;
+    (void)desktop::terminal::Discipline::accept(mode, line, queue, bytes, echo, interrupted);
+    return echo;
+  }
+
+  bool readable() const { return queue.readable(mode.canonical); }
+  std::string read(size_t count) { return queue.read(count, mode.canonical); }
+
+  void setMode(const desktop::base::TerminalSettings &next) {
+    desktop::terminal::Discipline::change(mode, next, line, queue);
+    mode = next;
+  }
+
+  // Whether the interrupt character was typed since this was last asked.
+  bool takeInterrupt() { return std::exchange(interrupted, false); }
+};
+
 // How long output must pause before it is presented, and the longest it is held while output
 // continues, in microseconds. Programs draw a screen in several writes, and one presented between
 // them shows a half-drawn screen. See services/terminal.md.
@@ -82,8 +111,8 @@ class StreamService : public desktop::rpc::Stream::Service {
 
 public:
   StreamService(desktop::base::Executor &executor, desktop::window::Window &window, Screen &screen,
-                desktop::terminal::Input &input)
-      : executor_(executor), window_(window), screen_(screen), escape_(screen), input_(input) {}
+                Typing &typing)
+      : executor_(executor), window_(window), screen_(screen), escape_(screen), typing_(typing) {}
 
   desktop::base::rpc::Handled write(WriteContext context) override {
     auto data = context.params().getData();
@@ -113,7 +142,7 @@ public:
       co_return;
     }
 
-    if (input_.readable()) {
+    if (typing_.readable()) {
       replyRead(context);
       co_return;
     }
@@ -127,19 +156,19 @@ public:
 
   desktop::base::rpc::Handled mode(ModeContext context) override {
     context.results().setTerminal(true);
-    describe(context.results().initMode(), input_.mode());
+    describe(context.results().initMode(), typing_.mode);
     context.reply();
     co_return;
   }
 
   desktop::base::rpc::Handled setMode(SetModeContext context) override {
     auto wanted = context.params().getMode();
-    desktop::terminal::Mode mode;
+    desktop::base::TerminalSettings mode;
     mode.canonical = wanted.getCanonical();
     mode.echo = wanted.getEcho();
     mode.signals = wanted.getSignals();
     mode.minimum = wanted.getMinimum();
-    input_.setMode(mode);
+    typing_.setMode(mode);
 
     // Records the owner, so the terminal returns to line editing when it goes away. Otherwise a
     // shell that exited without restoring the terminal would leave it unusable.
@@ -215,7 +244,7 @@ public:
 
     if (server == owner_) {
       owner_ = nullptr;
-      input_.setMode({});
+      typing_.setMode({});
       // Marked pastes too, which only a program that reads them should get.
       screen_.setBracketedPaste(false);
       answerReaders();
@@ -243,7 +272,7 @@ public:
   // View navigation stays local; programs receive only the line discipline's input bytes.
   desktop::base::Async<bool> inputEvents(const std::vector<desktop::window::Event> &events) {
     for (const auto &event : events) {
-      screen_.pointer(event, monotonicMicroseconds(), input_.shifted());
+      screen_.pointer(event, monotonicMicroseconds(), typing_.keys.shifted());
       if (event.kind == desktop::window::Input::kButton && event.button == 1) {
         ++repeatGeneration_;
         if (screen_.repeating()) {
@@ -255,7 +284,7 @@ public:
       }
       if (event.kind == desktop::window::Input::kUnfocused ||
           event.kind == desktop::window::Input::kReset) {
-        input_.resetKeys();
+        typing_.keys.resetKeys();
         continue;
       }
       if (event.kind == desktop::window::Input::kScroll) {
@@ -278,17 +307,17 @@ public:
 
       // Converts the window library's ordinals back to drivers/keyboard.capnp's enums. The library
       // uses ordinals so programs drawing into windows need no schema; this program uses the
-      // schema, since the line discipline works with named keys.
-      auto echo = input_.accept(static_cast<::Key>(event.key),
-                                static_cast<::KeyAction>(event.keyAction), event.text);
+      // schema, since the keys are named there.
+      auto bytes = typing_.keys.accept(static_cast<::Key>(event.key),
+                                       static_cast<::KeyAction>(event.keyAction), event.text);
       moveView();
       // Once the program has ended, keys only move the view: there is no one to read them.
       if (ended_) {
-        (void)input_.takeInterrupt();
         continue;
       }
+      auto echo = typing_.type(bytes);
       escape_.write(echo.data(), echo.size());
-      if (input_.takeInterrupt()) {
+      if (typing_.takeInterrupt()) {
         (void)co_await interrupted();
       }
     }
@@ -338,14 +367,22 @@ private:
     co_return co_await window_.writeClipboard(text);
   }
 
-  // Types the clipboard's text, as Input::paste describes.
+  // Types the clipboard's text, as Keys::paste describes. Only raw pastes are marked; a canonical
+  // paste stops before a line too long for the line discipline, and a raw one the queue cannot hold
+  // is dropped whole. See services/terminal.md#copy-and-paste.
   desktop::base::Async<bool> paste() {
     std::string text;
     if (!co_await window_.readClipboard(text) || stopped_ || ended_) {
       co_return false;
     }
-    auto echo = input_.paste(text, screen_.bracketedPaste());
+    auto canonical = typing_.mode.canonical;
+    auto bytes = typing_.keys.paste(text, screen_.bracketedPaste() && !canonical,
+                                    canonical ? desktop::terminal::kMaximumLine : 0);
     moveView();
+    if (!canonical && (bytes.size() > typing_.queue.room())) {
+      co_return false;
+    }
+    auto echo = typing_.type(bytes);
     escape_.write(echo.data(), echo.size());
     co_return true;
   }
@@ -365,9 +402,9 @@ private:
 
   // Moves the view as the last key or paste asked.
   void moveView() {
-    using ViewCommand = desktop::terminal::Input::ViewCommand;
+    using ViewCommand = desktop::terminal::Keys::ViewCommand;
     auto page = static_cast<int64_t>(screen_.rows() > 1 ? screen_.rows() - 1 : 1);
-    switch (input_.viewCommand()) {
+    switch (typing_.keys.viewCommand()) {
     case ViewCommand::kPageUp:
       screen_.scrollView(page);
       break;
@@ -492,7 +529,7 @@ private:
     co_return co_await screen_.show(true);
   }
 
-  static void describe(::TerminalMode::Builder into, const desktop::terminal::Mode &mode) {
+  static void describe(::TerminalMode::Builder into, const desktop::base::TerminalSettings &mode) {
     into.setCanonical(mode.canonical);
     into.setEcho(mode.echo);
     into.setSignals(mode.signals);
@@ -500,7 +537,7 @@ private:
   }
 
   void replyRead(ReadContext &context) {
-    auto data = input_.read(context.params().getCount());
+    auto data = typing_.read(context.params().getCount());
     auto result = context.results().initData(static_cast<unsigned>(data.size()));
     if (!data.empty()) {
       memcpy(result.begin(), data.data(), data.size());
@@ -521,7 +558,7 @@ private:
   // input, so a caller that polls after its read returns sees the state after that read; see
   // <base/readiness.h>.
   void publishReadiness() {
-    auto readable = interruptPending_ || input_.readable();
+    auto readable = interruptPending_ || typing_.readable();
     readiness_.publish(desktop::base::kReadinessWritable |
                        (readable ? desktop::base::kReadinessReadable : 0));
   }
@@ -567,7 +604,7 @@ private:
   // Also publishes readiness, since everything that can make input readable ends here: keys, a
   // mode change, and the mode's owner going away.
   void answerReaders() {
-    while (input_.readable() && !readers_.empty()) {
+    while (typing_.readable() && !readers_.empty()) {
       auto context = std::move(readers_.front());
       readers_.pop_front();
       replyRead(context);
@@ -579,7 +616,7 @@ private:
   desktop::window::Window &window_;
   Screen &screen_;
   desktop::terminal::Escape escape_;
-  desktop::terminal::Input &input_;
+  Typing &typing_;
   std::deque<ReadContext> readers_;
   const desktop::base::rpc::Server *owner_ = nullptr;
   bool interruptPending_ = false;
@@ -1038,8 +1075,8 @@ int main(int argc, char *argv[], char *envp[]) {
                          screen.columns(), screen.rows(), screen.width(), screen.height(),
                          window.configuration().scale);
 
-  desktop::terminal::Input input;
-  StreamService streams(executor, window, screen, input);
+  Typing typing;
+  StreamService streams(executor, window, screen, typing);
   Callers callers(executor, streams);
   desktop::base::Process child;
   int result = 0;

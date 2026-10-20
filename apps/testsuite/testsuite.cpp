@@ -54,9 +54,10 @@
 #include <base/vmar.h>
 // For MemoryPermissions and MemoryCache, which the mapping request carries as numbers.
 #include "../../drivers/hid/report.h"
+#include "../../library/base-cpp/discipline.h"
 #include "../../services/compositor/frame.h"
 #include "../../services/terminal/escape.h"
-#include "../../services/terminal/input.h"
+#include "../../services/terminal/keys.h"
 
 #include <algorithm>
 #include <array>
@@ -9714,8 +9715,55 @@ static int useInputRedirection() {
   return failures;
 }
 
+// The Terminal's typing without the Terminal: keys become bytes, which the line discipline turns
+// into a queue in memory, read as a program reads its terminal. Pastes are prepared as the Terminal
+// prepares them.
+class TypedTerminal {
+public:
+  using ViewCommand = desktop::terminal::Keys::ViewCommand;
+  static constexpr size_t kMaximumLine = desktop::terminal::kMaximumLine;
+
+  // What a key event echoes.
+  std::string accept(::Key key, ::KeyAction action, std::string_view text) {
+    return type(keys_.accept(key, action, text));
+  }
+
+  std::string paste(std::string_view text, bool bracketed) {
+    auto bytes =
+        keys_.paste(text, bracketed && !mode_.canonical, mode_.canonical ? kMaximumLine : 0);
+    if (!mode_.canonical && (bytes.size() > queue_.room())) {
+      return {};
+    }
+    return type(bytes);
+  }
+
+  std::string type(std::string_view bytes) {
+    std::string echo;
+    (void)desktop::terminal::Discipline::accept(mode_, line_, queue_, bytes, echo, interrupted_);
+    return echo;
+  }
+
+  bool readable() const { return queue_.readable(mode_.canonical); }
+  std::string read(size_t count) { return queue_.read(count, mode_.canonical); }
+  const desktop::base::TerminalSettings &mode() const { return mode_; }
+  void setMode(const desktop::base::TerminalSettings &mode) {
+    desktop::terminal::Discipline::change(mode_, mode, line_, queue_);
+    mode_ = mode;
+  }
+  bool takeInterrupt() { return std::exchange(interrupted_, false); }
+  ViewCommand viewCommand() const { return keys_.viewCommand(); }
+  void resetKeys() { keys_.resetKeys(); }
+
+private:
+  desktop::terminal::Keys keys_;
+  desktop::base::TerminalSettings mode_;
+  desktop::terminal::EditedLine line_;
+  desktop::terminal::MemoryQueue queue_;
+  bool interrupted_ = false;
+};
+
 // The text a key types, as the compositor's keymap sends it with each key event, for tests that
-// feed a terminal's Input directly. One keymap, as there is one keyboard.
+// feed a terminal's keys directly. One keymap, as there is one keyboard.
 static std::string typedBy(::Key key, ::KeyAction action) {
   static desktop::window::Keymap keymap;
   return keymap.key(static_cast<uint16_t>(key), static_cast<uint8_t>(action));
@@ -9724,7 +9772,7 @@ static std::string typedBy(::Key key, ::KeyAction action) {
 // Exercises the Terminal code that turns key events into echoed canonical lines. It is ordinary
 // code, not device code, so every editing rule is deterministic and needs no QEMU input.
 static int useTerminalInput() {
-  desktop::terminal::Input input;
+  TypedTerminal input;
   int failures = 0;
 
   auto accept = [&](::Key key, ::KeyAction action, const char *expected) {
@@ -9797,7 +9845,7 @@ static int useTerminalInput() {
 
   // Canonical Ctrl-D commits an unterminated partial line, and on an empty line produces exactly
   // one zero-length read rather than closing the terminal permanently.
-  desktop::terminal::Input eof;
+  TypedTerminal eof;
   eof.accept(::Key::A, ::KeyAction::PRESS, typedBy(::Key::A, ::KeyAction::PRESS));
   eof.accept(::Key::B, ::KeyAction::PRESS, typedBy(::Key::B, ::KeyAction::PRESS));
   eof.accept(::Key::LEFT_CONTROL, ::KeyAction::PRESS,
@@ -9827,7 +9875,7 @@ static int useTerminalInput() {
   }
 
   // ISIG Ctrl-C is an event, flushes pending input and echoes visibly in canonical mode.
-  desktop::terminal::Input interrupted;
+  TypedTerminal interrupted;
   interrupted.accept(::Key::A, ::KeyAction::PRESS, typedBy(::Key::A, ::KeyAction::PRESS));
   interrupted.accept(::Key::LEFT_CONTROL, ::KeyAction::PRESS,
                      typedBy(::Key::LEFT_CONTROL, ::KeyAction::PRESS));
@@ -9840,8 +9888,8 @@ static int useTerminalInput() {
   interrupted.accept(::Key::LEFT_CONTROL, ::KeyAction::RELEASE,
                      typedBy(::Key::LEFT_CONTROL, ::KeyAction::RELEASE));
 
-  desktop::terminal::Input bounded;
-  for (size_t i = 0; i < desktop::terminal::Input::kMaximumLine - 1; ++i) {
+  TypedTerminal bounded;
+  for (size_t i = 0; i < TypedTerminal::kMaximumLine - 1; ++i) {
     if (bounded.accept(::Key::A, ::KeyAction::PRESS, typedBy(::Key::A, ::KeyAction::PRESS)) !=
         "a") {
       ++failures;
@@ -9852,10 +9900,9 @@ static int useTerminalInput() {
            .empty() ||
       (bounded.accept(::Key::ENTER, ::KeyAction::PRESS,
                       typedBy(::Key::ENTER, ::KeyAction::PRESS)) != "\n") ||
-      (bounded.read(desktop::terminal::Input::kMaximumLine).size() !=
-       desktop::terminal::Input::kMaximumLine)) {
+      (bounded.read(TypedTerminal::kMaximumLine).size() != TypedTerminal::kMaximumLine)) {
     debugf("  the canonical line bound was not enforced at %llu bytes.\n",
-           static_cast<unsigned long long>(desktop::terminal::Input::kMaximumLine));
+           static_cast<unsigned long long>(TypedTerminal::kMaximumLine));
     ++failures;
   }
 
@@ -9865,7 +9912,7 @@ static int useTerminalInput() {
 // Raw mode: one key at a time, the sequences services/terminal.md defines, and typed input carried
 // across a mode change.
 static int useTerminalModes() {
-  desktop::terminal::Input input;
+  TypedTerminal input;
   int failures = 0;
 
   auto accept = [&](::Key key, ::KeyAction action, const char *expected) {
@@ -9892,7 +9939,7 @@ static int useTerminalModes() {
     ++failures;
   }
 
-  desktop::terminal::Mode raw;
+  desktop::base::TerminalSettings raw;
   raw.canonical = false;
   input.setMode(raw);
 
@@ -9991,7 +10038,7 @@ static int useTerminalModes() {
   }
 
   // Input typed while the mode changed belongs to this terminal, in both directions.
-  desktop::terminal::Input carried;
+  TypedTerminal carried;
   carried.accept(::Key::L, ::KeyAction::PRESS, typedBy(::Key::L, ::KeyAction::PRESS));
   carried.accept(::Key::S, ::KeyAction::PRESS, typedBy(::Key::S, ::KeyAction::PRESS));
   carried.accept(::Key::ENTER, ::KeyAction::PRESS, typedBy(::Key::ENTER, ::KeyAction::PRESS));
@@ -10013,10 +10060,10 @@ static int useTerminalModes() {
 
   // View shortcuts never become application input, in either discipline. Echo-disabled input
   // still returns to the live view; modifier events and key releases leave the view alone.
-  using ViewCommand = desktop::terminal::Input::ViewCommand;
+  using ViewCommand = TypedTerminal::ViewCommand;
   for (bool canonical : {false, true}) {
-    desktop::terminal::Input viewing;
-    desktop::terminal::Mode mode;
+    TypedTerminal viewing;
+    desktop::base::TerminalSettings mode;
     mode.canonical = canonical;
     mode.echo = false;
     viewing.setMode(mode);
@@ -10503,9 +10550,9 @@ static int useTerminalPaste() {
     }
   };
 
-  desktop::terminal::Input canonical;
+  TypedTerminal canonical;
   check(canonical.paste("ls\r\n-l\tx\33[201~\7\nca", false) == "ls\n-l\tx[201~\nca" &&
-            canonical.viewCommand() == desktop::terminal::Input::ViewCommand::kLive,
+            canonical.viewCommand() == TypedTerminal::ViewCommand::kLive,
         "a canonical paste did not echo its text with control characters dropped.");
   check(canonical.read(64) == "ls\n" && canonical.read(64) == "-l\tx[201~\n" &&
             !canonical.readable(),
@@ -10517,16 +10564,16 @@ static int useTerminalPaste() {
   check(canonical.read(64) == "cat\n", "typing did not continue the line a paste left open.");
 
   // Lines past the line bound are dropped, with those before it kept.
-  desktop::terminal::Input bounded;
-  std::string longLine(desktop::terminal::Input::kMaximumLine, 'a');
+  TypedTerminal bounded;
+  std::string longLine(TypedTerminal::kMaximumLine, 'a');
   check(bounded.paste("ok\n" + longLine + "\nlost\n", false) == "ok\n" &&
             bounded.read(64) == "ok\n" && !bounded.readable(),
         "a canonical paste did not stop at a line past the bound.");
 
-  desktop::terminal::Mode raw;
+  desktop::base::TerminalSettings raw;
   raw.canonical = false;
   raw.echo = false;
-  desktop::terminal::Input input;
+  TypedTerminal input;
   input.setMode(raw);
   check(input.paste("a\r\nb\rc\n", false).empty() && input.read(64) == "a\rb\rc\r",
         "a raw paste did not end its lines as Enter does.");
@@ -10535,7 +10582,7 @@ static int useTerminalPaste() {
         "a bracketed raw paste was not marked, or its own markers survived.");
   check(input.paste("", true).empty() && !input.readable(), "an empty paste queued input.");
   check(input.paste("\33\7", true).empty() && !input.readable() &&
-            input.viewCommand() == desktop::terminal::Input::ViewCommand::kNone,
+            input.viewCommand() == TypedTerminal::ViewCommand::kNone,
         "a paste of only control characters queued input.");
 
   return failures;
