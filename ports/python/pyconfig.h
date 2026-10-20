@@ -250,6 +250,10 @@
 // Two clocks, CLOCK_REALTIME and CLOCK_MONOTONIC. nanosleep is a futex wait and never returns
 // EINTR, so time.sleep() runs to completion whatever a handler does.
 //
+// clock(), times() and getrusage() report processor time from the kernel's accounting, all of it
+// as user time; so do CLOCK_PROCESS_CPUTIME_ID and CLOCK_THREAD_CPUTIME_ID, behind
+// time.process_time() and time.thread_time().
+//
 // Local time is the C library's (services/time.md): localtime fills struct tm's tm_zone and
 // tm_gmtoff, and tzset rereads TZ. HAVE_DECL_TZNAME stays off, so the time module works out
 // timezone, altzone and tzname from localtime in January and July rather than from the globals.
@@ -308,6 +312,18 @@
 #define HAVE_GETHOSTNAME 1
 #define HAVE_SYSCONF 1
 #define HAVE_UNAME 1
+
+/* ---- Users ------------------------------------------------------------------------------- */
+// One user and one group, ID zero, from the database built into the C library
+// (library/base/mlibc/users.cpp): pwd and grp read it through mlibc's parsers.
+
+#define HAVE_GETPWENT 1
+#define HAVE_GETPWNAM_R 1
+#define HAVE_GETPWUID_R 1
+#define HAVE_GETGRGID_R 1
+#define HAVE_GETGRNAM_R 1
+#define HAVE_STRUCT_PASSWD_PW_GECOS 1
+#define HAVE_STRUCT_PASSWD_PW_PASSWD 1
 
 /* ---- Terminal ---------------------------------------------------------------------------- */
 //
@@ -368,8 +384,8 @@
 #define HAVE_DECL_RTLD_LAZY 1
 
 /* ---- Deliberately absent ----------------------------------------------------------------- */
-// Disabled facilities include fork/exec, asynchronous signal delivery,
-// ptys and APIs without working DesktopOS sysdeps. Declarations in mlibc
+// Disabled facilities include fork/exec, forkpty, signals from outside this process's own
+// family and APIs without working DesktopOS sysdeps. Declarations in mlibc
 // headers do not establish runtime support. See ports/python/README.md and
 // library/base/mlibc/include/mlibc/sysdeps.hpp before enabling another HAVE_* macro.
 // waitpid supports known children; dl_iterate_phdr exists for unwinding even though

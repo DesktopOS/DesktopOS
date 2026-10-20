@@ -14,13 +14,9 @@
 
 # --- Removed from the bootstrap set -----------------------------------------------------------
 #
-# The name must still be in Setup.bootstrap.in; the script fails if one stops being there, so a
-# rename upstream cannot quietly turn into a module coming back unnoticed.
-
-# Not built, though the C library now has a one-user database (library/README.md#the-c-library).
-# site._getuserbase() is the only bootstrap caller and it falls back to $HOME, which meson.build
-# already sets to /Home.
-exclude pwd
+# None. An `exclude` names a module that must still be in Setup.bootstrap.in; the script fails if
+# one stops being there, so a rename upstream cannot quietly turn into a module coming back
+# unnoticed.
 
 # --- Added on top of it -----------------------------------------------------------------------
 #
@@ -57,6 +53,14 @@ shared select
 shared mmap
 shared fcntl
 shared termios
+
+# pwd, built in with the bootstrap set, and grp read the C library's one-user database
+# (library/README.md#the-c-library).
+shared grp
+
+# getrusage() reports processor time, all of it as user time; getrlimit() and setrlimit() enforce
+# only RLIMIT_NOFILE and report the rest as unlimited.
+shared resource
 
 # Sockets over the network service, and the modules linking a system library: zlib links libz.so,
 # _ssl libssl.so and libcrypto.so, _hashlib libcrypto.so, and _sqlite3 libsqlite3.so.

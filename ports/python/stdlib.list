@@ -24,11 +24,6 @@ concurrent/futures/process.py
 
 ctypes
 
-# No pty layer, no /dev/pts, and no terminal driver to put one behind.
-
-pty
-tty
-
 # The sampling profiler reads another process's memory through _remote_debugging, which is not
 # built and has no way here to do that. profiling.tracing, behind cProfile, stays.
 

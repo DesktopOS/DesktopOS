@@ -7952,19 +7952,38 @@ static int usePython() {
   // -m, which is runpy: a frozen module reaching into the zip for the module to run.
   expect({"python", "-m", "json.tool", "--help"}, 0, "usage");
 
-  // A pseudoterminal through os.openpty, and termios on it: a canonical line, then raw input.
+  // A pseudoterminal through pty.openpty: a canonical line, then raw input once tty.setcbreak has
+  // turned ICANON and ECHO off through termios.
   expect({"python", "-c",
-          "import os, termios\n"
-          "m, s = os.openpty()\n"
+          "import os, pty, tty\n"
+          "m, s = pty.openpty()\n"
           "print(os.isatty(m) and os.isatty(s))\n"
           "os.write(m, b'hi\\r')\n"
           "print(os.read(s, 16))\n"
-          "mode = termios.tcgetattr(s)\n"
-          "mode[3] &= ~(termios.ICANON | termios.ECHO)\n"
-          "termios.tcsetattr(s, termios.TCSANOW, mode)\n"
+          "tty.setcbreak(s)\n"
           "os.write(m, b'x\\r')\n"
           "print(os.read(s, 16))\n"},
          0, "True\nb'hi\\n'\nb'x\\r'\n");
+
+  // The one-user database, through both modules.
+  expect({"python", "-c",
+          "import pwd, grp\n"
+          "u = pwd.getpwuid(0)\n"
+          "print(u.pw_name, u.pw_dir, pwd.getpwnam(u.pw_name).pw_uid)\n"
+          "print(grp.getgrgid(0).gr_name, len(pwd.getpwall()))\n"},
+         0, "user /Home 0\nuser 1\n");
+
+  // Processor time from the kernel's accounting. The process's own advances while it computes
+  // without yielding, since it includes the running quantum, and a child's is counted once it has
+  // been collected.
+  expect({"python", "-c",
+          "import os, resource, subprocess, time\n"
+          "start = time.process_time()\n"
+          "while time.process_time() == start: pass\n"
+          "print(resource.getrusage(resource.RUSAGE_SELF).ru_utime > 0, time.thread_time() > 0)\n"
+          "subprocess.run(['python', '-c', 'sum(range(200000))'])\n"
+          "print(os.times().children_user > 0)\n"},
+         0, "True True\nTrue\n");
 
   // Everything else runs several checks to an interpreter, each printing one line, since starting
   // the interpreter is most of what a check costs. A failure logs the whole output, so the first
