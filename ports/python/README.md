@@ -69,11 +69,14 @@ there is no system terminfo database. `PYTHON_BASIC_REPL=1` selects the basic pr
 The terminal supports a subset of the advertised terminal family; see
 [terminal.md](../../services/terminal.md).
 
-`SIGINT` and `SIGWINCH` handlers can run synchronously during terminal reads.
-This is not general asynchronous signal delivery. A Python process launched as a
-foreground zsh child is terminated by the shell when Ctrl-C is typed, whether or not it
-was reading the terminal; that path does not run Python's handler or cleanup code. See
+Ctrl-C raises `KeyboardInterrupt`, at the prompt, in a blocking call such as `time.sleep`, and in
+a loop that makes none: [main.c](main.c) starts the C library's attention thread, which runs
+CPython's handler as the interrupt arrives, and the interpreter raises the exception at its next
+check. A shell passes Ctrl-C on to the Python it is running rather than ending it; see
 [interrupts and window changes](../../services/terminal.md#interrupts-and-window-changes).
+`signal.signal` handlers for `SIGTERM`, `SIGHUP` and `SIGWINCH` run the same way, and `os.kill`
+reaches this process and the children `subprocess` started, so `Popen.terminate` and
+`Popen.send_signal` work.
 
 ## subprocess and threads
 
@@ -108,7 +111,7 @@ process or for any of them, collecting each once; group waits are unsupported.
 | `preexec_fn`, sessions, process groups, user/group changes and child umask | Rejected by the subprocess adapter |
 | Sockets | TCP and UDP over IPv4 and IPv6, as [the C library](../../services/network.md#sockets) provides, and `AF_UNIX` with [its limits](../../services/local-sockets.md#limitations): names only under `/tmp`, no named datagram sockets or abstract names, and `send_fds` passing only local sockets. No `getservbyname`, `getprotobyname` or `gethostbyaddr` |
 | `ctypes` | libffi is not built; the loading it would sit on works -- see Extension modules above |
-| Signals and alarms | `SIGINT`, `SIGTERM`, `SIGHUP` and `SIGWINCH` handlers run when a blocking call notices them ([attention](../../kernel/attention.md#the-c-library)), not between bytecodes of a loop that makes none; alarms and interval timers never fire |
+| Signals and alarms | Only `SIGINT`, `SIGTERM`, `SIGHUP` and `SIGWINCH` arrive from outside ([attention](../../kernel/attention.md#the-c-library)); alarms and interval timers never fire, and `os.kill` reaches only this process and its children |
 | Hard-link and FIFO creation | No creation API; `os.symlink` works where [the file system has links](../../services/files.md#symbolic-links) |
 | `pwd`, `grp` | Not built, though the C library has a [one-user database](../../library/README.md#the-c-library); `$HOME` supplies home lookup |
 | `pty.fork`, `pty.spawn` and full termios | `os.openpty` and `pty.openpty` work, but there is no `forkpty`; termios has only the documented terminal subset |

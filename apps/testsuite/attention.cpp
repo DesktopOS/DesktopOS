@@ -515,6 +515,57 @@ int killChild() {
   unlink(path);
   return failures;
 }
+// Python raises KeyboardInterrupt for kill(SIGINT) in a sleep, which is a blocking call, and in a
+// loop that makes none, which only the attention thread ports/python/main.c starts can reach.
+int interruptsPython() {
+  static constexpr const char *kScripts[] = {
+      "import time\n"
+      "try:\n"
+      "    open('/tmp/attention-python', 'w').close()\n"
+      "    time.sleep(30)\n"
+      "except KeyboardInterrupt:\n"
+      "    raise SystemExit(0)\n"
+      "raise SystemExit(2)\n",
+      "import time\n"
+      "try:\n"
+      "    open('/tmp/attention-python', 'w').close()\n"
+      "    end = time.monotonic() + 30\n"
+      "    while time.monotonic() < end:\n"
+      "        pass\n"
+      "except KeyboardInterrupt:\n"
+      "    raise SystemExit(0)\n"
+      "raise SystemExit(2)\n",
+  };
+
+  int failures = 0;
+  for (const auto *script : kScripts) {
+    unlink("/tmp/attention-python");
+    const char *arguments[] = {"python", "-c", script, nullptr};
+    pid_t child = 0;
+    if (posix_spawn(&child, "/Desktop/Apps/python", nullptr, nullptr,
+                    const_cast<char **>(arguments), environ)) {
+      failures += report("starting Python failed");
+      continue;
+    }
+
+    auto until = std::chrono::steady_clock::now() + std::chrono::seconds(30);
+    while (access("/tmp/attention-python", F_OK) && (std::chrono::steady_clock::now() < until)) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    unlink("/tmp/attention-python");
+    if (kill(child, SIGINT)) {
+      failures += report("interrupting Python failed");
+    }
+
+    int status = -1;
+    if ((waitpid(child, &status, 0) != child) || !WIFEXITED(status) || WEXITSTATUS(status)) {
+      base::logError("Attention: Python did not raise KeyboardInterrupt for SIGINT (%d) in:\n%s",
+                     status, script);
+      ++failures;
+    }
+  }
+  return failures;
+}
 } // namespace
 
 int attentionChild(const char *scenario) {
@@ -597,6 +648,7 @@ int testAttention() {
   failures += runTestSuiteChild("--attention=sigwait", 0, {}, watchTerminate);
   failures += runTestSuiteChild("--attention=thread", 0, {}, watchDefault);
   failures += runTestSuiteChild("--attention=kill", 0, {}, {});
+  failures += interruptsPython();
   return failures;
 }
 } // namespace desktop

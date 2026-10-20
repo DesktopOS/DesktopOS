@@ -28,7 +28,15 @@
 #define WIDE_(text) L##text
 #define WIDE(text) WIDE_(text)
 
+// In attention.cpp.
+void desktop_python_attend(void);
+
 int main(int argc, char **argv) {
+  // The interpreter checks for signals between bytecodes, which suits handlers run on a thread of
+  // their own: a loop that never blocks still raises KeyboardInterrupt. See
+  // kernel/attention.md#the-c-library.
+  desktop_python_attend();
+
   PyStatus status;
   PyConfig config;
   PyConfig_InitPythonConfig(&config);

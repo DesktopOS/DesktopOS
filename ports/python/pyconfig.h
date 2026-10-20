@@ -273,14 +273,20 @@
 #define WITH_THREAD 1
 
 /* ---- Signals ----------------------------------------------------------------------------- */
-// See user-include/base/signal.h. sigaction records a disposition, and only SIGWINCH and SIGINT are
-// delivered, synchronously from a blocking terminal read before it returns EINTR.
-// PyErr_CheckSignals handles that, so Ctrl-C at the prompt raises KeyboardInterrupt. No other
-// signal behaviour is supported.
+// See user-include/base/signal.h. SIGINT, SIGTERM, SIGHUP and SIGWINCH handlers run at blocking
+// calls, which then fail with EINTR, and on the C library's attention thread, which main.c starts
+// so a loop running bytecode hears of them too; PyErr_CheckSignals then raises KeyboardInterrupt
+// or runs the Python handler. The mask is per thread, kill() reaches this process and its
+// children, and sigwait takes a held signal. Other signals are only ever raised by the program.
 
 #define HAVE_SIGACTION 1
 #define HAVE_STRSIGNAL 1
 #define HAVE_SIGINFO_T_SI_BAND 1
+#define HAVE_KILL 1
+#define HAVE_PAUSE 1
+#define HAVE_PTHREAD_SIGMASK 1
+#define HAVE_SIGPENDING 1
+#define HAVE_SIGWAIT 1
 
 /* ---- Process identity -------------------------------------------------------------------- */
 // Identity only. There is no fork or exec; the Loader builds a process from an image and a set of
@@ -362,7 +368,7 @@
 #define HAVE_DECL_RTLD_LAZY 1
 
 /* ---- Deliberately absent ----------------------------------------------------------------- */
-// Disabled facilities include fork/exec, general signal delivery,
+// Disabled facilities include fork/exec, asynchronous signal delivery,
 // ptys and APIs without working DesktopOS sysdeps. Declarations in mlibc
 // headers do not establish runtime support. See ports/python/README.md and
 // library/base/mlibc/include/mlibc/sysdeps.hpp before enabling another HAVE_* macro.

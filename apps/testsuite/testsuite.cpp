@@ -8234,10 +8234,19 @@ static int usePython() {
           "    subprocess.run(['toybox', 'true'], preexec_fn=lambda: None)\n"
           "    print('accepted')\n"
           "except NotImplementedError:\n"
-          "    print('refused')\n"},
+          "    print('refused')\n"
+          // Ending a child, which reaches its attention object: by default a request to terminate
+          // ends it with the status a shell reports for SIGTERM, and SIGKILL with SIGKILL's. See
+          // kernel/attention.md.
+          "p = subprocess.Popen(['toybox', 'sleep', '100'])\n"
+          "p.terminate()\n"
+          "print(p.wait())\n"
+          "p = subprocess.Popen(['toybox', 'sleep', '100'])\n"
+          "p.kill()\n"
+          "print(p.wait())\n"},
          0,
          "0 from-a-child\n1\nTrue True\nthrough-a-pipe\nTrue 300000\nchecked\nOSError\n"
-         "refused\n");
+         "refused\n143\n137\n");
 
   // Local sockets and epoll, which ports/python/pyconfig.h enables: socketpair is the C library's
   // rather than socket.py's loopback fallback, a named socket meets its peer in /tmp, a socket

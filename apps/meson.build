@@ -706,9 +706,11 @@ python_generated = custom_target(
 # The port's sources and upstream's, split as for zsh and toybox. config.c is upstream's template
 # with the built-in module table filled in, so it goes with upstream's. _posixsubprocess.cpp is C++,
 # unlike the module it replaces, since starting a child calls library/base-cpp's spawn, which is
-# C++; ports/zsh/launcher.cpp is the same for the same reason.
+# C++; ports/zsh/launcher.cpp is the same for the same reason, and attention.cpp calls libbase's
+# C++ interface for main.c.
 python_sources = [
   files(python_port_root / 'main.c'),
+  files(python_port_root / 'attention.cpp'),
   files(python_port_root / '_posixsubprocess.cpp'),
 ]
 
