@@ -26,6 +26,7 @@
 #include <filesystem/lockservice.h>
 #include <filesystem/name.h>
 #include <filesystem/served.h>
+#include <filesystem/state.h>
 #include <memory>
 #include <service_registry.capnp.h>
 #include <service_registry.rpc.h>
@@ -133,6 +134,12 @@ struct Node {
   uint64_t size = 0;
   base::Pageset pages;
   uint64_t claimed = 0;
+
+  // A file's length and modification time, published to its descriptions while a File channel to
+  // it is open, which `opened` counts.
+  filesystem::PublishedState state;
+  unsigned opened = 0;
+  void publish() { state.publish(size, modified); }
 
   // A file's byte-range locks, made by the first File.openLocks. Each FileLocks channel keeps a
   // reference, so they last as long as one holds them.
@@ -357,6 +364,7 @@ SystemCallError Volume::resize(Node &file, uint64_t size) {
 
   used_ = used_ - had + wants;
   file.size = size;
+  file.publish();
   return SystemCallError::kSuccess;
 }
 
@@ -779,6 +787,7 @@ public:
     }
 
     (*found)->modified = context.params().getModified();
+    (*found)->publish();
     (*found)->changed();
     context.reply();
     co_return;
@@ -870,7 +879,16 @@ public:
 class FileService : public rpc::File::Service {
 public:
   FileService(Volume &volume, std::shared_ptr<Node> file, bool restricted)
-      : volume_(volume), file_(std::move(file)), restricted_(restricted) {}
+      : volume_(volume), file_(std::move(file)), restricted_(restricted) {
+    ++file_->opened;
+  }
+
+  // A name outlives its channels, so the page publishing its length goes with the last.
+  ~FileService() {
+    if (!--file_->opened) {
+      file_->state.release();
+    }
+  }
 
   base::rpc::Handled info(InfoContext context) override {
     context.results().setSize(file_->size);
@@ -893,6 +911,9 @@ public:
     }
 
     context.handles.pages = file_->pages.duplicate(rights);
+    if (!readOnly() && file_->state.make(file_->size, file_->modified)) {
+      context.handles.state = file_->state.share();
+    }
     context.results().setOffset(0);
     context.results().setSize(file_->size);
     context.results().setModified(file_->modified);
@@ -924,6 +945,7 @@ public:
     }
 
     file_->modified = now();
+    file_->publish();
     file_->changed();
     context.results().setSize(file_->size);
     context.reply();
@@ -958,6 +980,7 @@ public:
 
     // Allocation comes before a write, so it is when the write is dated.
     file_->modified = now();
+    file_->publish();
     if (file_->size != before) {
       file_->changed();
     }

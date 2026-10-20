@@ -23,6 +23,7 @@
 #include <filesystem/entry.h>
 #include <filesystem/lockservice.h>
 #include <filesystem/name.h>
+#include <filesystem/state.h>
 #include <filesystem/volume.h>
 #include <optional>
 #include <string.h>
@@ -80,6 +81,10 @@ struct Volume::State {
     // The modification time from the directory entry it was opened from. Kept because a file has no
     // record of its own; the entry holds it.
     uint64_t modified = 0;
+
+    // The length and modification time, published to the file's descriptions while one has the
+    // file open. Every change to either publishes: see record() and reading a directory.
+    filesystem::PublishedState state;
     bool readOnly = false;
     bool executable = false;
 
@@ -1017,6 +1022,11 @@ public:
 
     context.handles.pages = std::move(shared);
 
+    // A read-only file's length cannot change, so there is nothing to publish.
+    if (!readOnly(file) && file.state.make(file.size, file.modified)) {
+      context.handles.state = file.state.share();
+    }
+
     context.results().setOffset(0);
     context.results().setSize(file.size);
     context.results().setModified(file.modified);
@@ -1191,6 +1201,7 @@ void Volume::State::record(File &file, const Entry &updated) {
   file.inode = updated.inode;
   file.size = updated.size;
   file.modified = updated.modified;
+  file.state.publish(file.size, file.modified);
 
   // No directory names an orphan, and the one it was named in may by now hold another file under
   // the same name.
@@ -1311,7 +1322,18 @@ base::Async<bool> Volume::State::orphaned(std::optional<size_t> cached, const st
   co_return true;
 }
 
-void Volume::State::fileChannelEnded(size_t index) { reapOrphan(index); }
+void Volume::State::fileChannelEnded(size_t index) {
+  // A file's record lasts as long as the volume, so the page publishing its length goes with the
+  // last channel that could have mapped it, and the next map makes it again.
+  auto open = std::any_of(fileChannels.begin(), fileChannels.end(), [index](const auto &served) {
+    return (served.service->index() == index) && !served.server->finished();
+  });
+  if (!open) {
+    files[index]->state.release();
+  }
+
+  reapOrphan(index);
+}
 
 bool Volume::State::unreachable(size_t index) const {
   for (const auto &served : fileChannels) {
@@ -1420,6 +1442,7 @@ base::Async<bool> Volume::State::refresh(Directory &directory) {
         file->size = entry.size;
         file->modified = entry.modified;
         file->readOnly = entry.readOnly;
+        file->state.publish(file->size, file->modified);
         break;
       }
     }

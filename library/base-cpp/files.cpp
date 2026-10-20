@@ -41,6 +41,7 @@
 #include <filesystem.capnp.h>
 #include <filesystem.rpc.h>
 #include <filesystem/name.h>
+#include <filesystem/state.h>
 #include <limits.h>
 #include <memory>
 #include <mutex>
@@ -124,9 +125,15 @@ struct FileDescription {
 
   // The file, as a blocking client any thread may call through. Reading needs only the pageset, but
   // the length is the file system's: setting it and writing back are requests to it, and another
-  // description can change it, which only asking finds out (see refresh). Byte-range locks are
-  // asked for through it too.
+  // description can change it (see refresh). Byte-range locks are asked for through it too.
   std::unique_ptr<base::rpc::Client> transport;
+
+  // Where the file system publishes the length and modification time, mapped read-only: how a
+  // description learns of another's change without asking. Null when it gave no page, for a file
+  // whose length cannot change or from a file system that does not publish.
+  base::Pageset statePages;
+  base::Vmar stateMapping;
+  const filesystem::FileState *state = nullptr;
   bool writable = false;
 
   // Whether anything was written through the mapping since the last flush, so closing an unwritten
@@ -510,9 +517,10 @@ private:
   void forgetLocks(const FileDescription &closed);
 
   // Takes up the length and modification time the file system has for a file now, which another
-  // description, in this process or another, may have changed. The file's lock must be held. Asks
-  // nothing for a read-only file, whose length cannot change, and keeps what it had if the file
-  // system does not answer.
+  // description, in this process or another, may have changed. The file's lock must be held. Reads
+  // the page the file system publishes them in, or asks it where it gave none; does nothing for a
+  // read-only file, whose length cannot change, and keeps what it had if the file system does not
+  // answer.
   void refresh(FileDescription &file);
 
   // Copies `count` bytes into a file at `offset`, through its mapping once the volume has allocated
@@ -899,6 +907,20 @@ int walk(rpc::Directory::Client &root, const std::string &path, uint64_t device,
 
   if (!placed.ok()) {
     return EIO;
+  }
+
+  // Without the page, the length is asked for instead; see refresh.
+  auto published = placed.handles.state.release();
+  if (published.isValid()) {
+    try {
+      into.statePages = base::Pageset(published);
+      into.stateMapping = base::Vmar::reserve(kCurrentAddressSpace, kPageSize);
+      into.state = reinterpret_cast<const filesystem::FileState *>(
+          into.stateMapping.map(into.statePages, kPageSize, MemoryPermissions::kRead,
+                                MemoryCache::kWriteBack, 0, into.stateMapping.start()));
+    } catch (...) {
+      into.state = nullptr;
+    }
   }
 
   into.window = placed.results().getOffset();
@@ -1828,8 +1850,10 @@ int Files::read(int descriptor, void *buffer, size_t count, long *transferred) {
   }
   auto &file = *entry->file;
 
+  // With the published page, every read looks, since it costs a load: a file another description
+  // shortened reads to its new end. Without it, only a read past the end asks.
   std::lock_guard held(file.lock);
-  if (file.position + count > file.size) {
+  if (file.state || (file.position + count > file.size)) {
     refresh(file);
   }
   auto moved = load(file, buffer, count, file.position);
@@ -1988,7 +2012,7 @@ int Files::readAt(int descriptor, void *buffer, size_t count, int64_t offset, lo
 
   auto &file = *entry->file;
   std::lock_guard held(file.lock);
-  if (from + count > file.size) {
+  if (file.state || (from + count > file.size)) {
     refresh(file);
   }
   *transferred = static_cast<long>(load(file, buffer, count, from));
@@ -2660,6 +2684,16 @@ int Files::remap(FileDescription &file, uint64_t size) {
 }
 
 void Files::refresh(FileDescription &file) {
+  if (file.state) {
+    uint64_t size = 0;
+    uint64_t modified = 0;
+    file.state->read(size, modified);
+    if ((size == file.size) || !remap(file, size)) {
+      file.modified = modified;
+    }
+    return;
+  }
+
   if (file.readOnly || !file.transport) {
     return;
   }

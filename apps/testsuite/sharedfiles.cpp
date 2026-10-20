@@ -79,9 +79,18 @@ void sharesLength(Checks &checks, const std::string &path) {
   checks.check(lseek(reader, 0, SEEK_END) == static_cast<off_t>(5 + kGrown),
                "SEEK_END on the reader missed the growth");
 
-  // A read reaching the end the reader knew of finds the bytes past it.
+  // Shortened by the writer, the file reads to its new end through the reader, within the length
+  // the reader last knew, before anything asks for it.
   checks.check(ftruncate(writer, 5) == 0, "shrinking the file failed");
+  char shortened[16] = {};
+  checks.check(lseek(reader, 0, SEEK_SET) == 0, "rewinding the reader failed");
+  checks.check(read(reader, shortened, sizeof(shortened)) == 5,
+               "the reader read past the end another description cut the file at");
+  checks.check(pread(reader, shortened, sizeof(shortened), 5) == 0,
+               "the reader's pread past the new end found bytes");
   checks.check(lengthOf(reader) == 5, "the reader's fstat missed the shrink");
+
+  // A read reaching the end the reader knew of finds the bytes past it.
   checks.check(pwrite(writer, "-more", 5, 5) == 5, "writing past the shrink failed");
   checks.check(lseek(reader, 0, SEEK_SET) == 0, "rewinding the reader failed");
   char all[16] = {};

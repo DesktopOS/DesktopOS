@@ -579,14 +579,19 @@ given, and a read asks for at most that much.
 
 Every descriptor on a regular file keeps its `File` channel. The pages are shared, so
 what one description writes another reads at once, but the length is the file
-system's, and a description learns of another's change to it only by asking with
-`File.info`. It asks where a stale length would give a wrong answer: `fstat`,
-`lseek` with `SEEK_END`, and a read or `pread` reaching past the length it knew, so a
-reader sees a file grow. A read within that length does not ask, so after another
-description shrinks a file, reading the bytes past its new end finds zeroes rather
-than the end of the file until one of those asks. A read-only file's length cannot
-change, so nothing on one asks. See `Files::refresh` in
-[files.cpp](../library/base-cpp/files.cpp).
+system's. A writable file system publishes each open file's length and modification
+time in a page of their own, `File.map`'s `state`, which every description of the
+file maps read-only (`FileState` in
+[state.h](../user-include/filesystem/state.h)): the file system rewrites it under a
+sequence count whenever either changes, before it replies to the request that changed
+them. Every read and `pread` reads it, a few loads, so after another description, in
+any process, shortens a file, a read stops at the new end, and `fstat`, `lseek` with
+`SEEK_END` and `fcntl` locks relative to the end take the length from it without a
+message. The volume library and tmpfs publish, holding the page while a `File` channel
+to the file is open; a read-only file has no page, since its length cannot change. A file system that gives no page leaves a description asking
+with `File.info` where a stale length would give a wrong answer, at those calls and a
+read reaching past the length it knew, but not at a read within it. See
+`Files::refresh` in [files.cpp](../library/base-cpp/files.cpp).
 
 An `O_APPEND` write leaves choosing where it goes to the file system: `File.allocate`
 with `append` reserves the bytes at the file's end in one step, under the lock every

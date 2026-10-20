@@ -269,10 +269,15 @@ interface File {
   # Returns the shared cached pageset and the file's byte window within it. offset can be
   # nonzero for archive files; padding after size in the final page is zero.
   # Metadata accompanies the mapping to avoid another query during open/stat.
+  # `state` is a read-only page where the file system publishes the file's length and modification
+  # time as they change (FileState in user-include/filesystem/state.h), so a description reads them
+  # without asking; absent for a file whose length cannot change, and from a file system that does
+  # not publish, where a description asks with info.
   # The handle permits writing only when the mount and file do. Supplied pages initially
   # map read-only; first writes request backing from the pager before becoming writable.
   map @1 () -> (pages :UInt32 $Rpc.handle(pageset), offset :UInt64, size :UInt64,
-                modified :UInt64, readOnly :Bool, inode :UInt64, executable :Bool);
+                modified :UInt64, readOnly :Bool, inode :UInt64, executable :Bool,
+                state :UInt32 $Rpc.handle(pageset));
 
   # Writes dirty mapped pages back now. A background timer also schedules writeback.
   # See services/files.md for durability limits.
