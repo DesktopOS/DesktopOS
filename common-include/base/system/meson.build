@@ -7,6 +7,7 @@
 # systemcall.h defines markers and errors rather than calls.
 
 system_call_names = [
+  'attention',
   'channel',
   'debug',
   'device',

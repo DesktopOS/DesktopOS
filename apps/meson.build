@@ -240,6 +240,7 @@ program_sources += {
     'testsuite/signals.cpp',
     'testsuite/debugger.cpp',
     'testsuite/exceptions.cpp',
+    'testsuite/attention.cpp',
     'testsuite/rpc.cpp',
     'testsuite/window.cpp',
     'testsuite/graphite.cpp',

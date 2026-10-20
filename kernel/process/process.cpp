@@ -13,10 +13,11 @@ namespace desktop::kernel {
 static Process *SystemProcess;
 
 Process::Process(uint64_t id, uint64_t parentId, const std::string &name,
-                 AddressSpaceRef addressSpace, std::unique_ptr<HandleTable> handles)
+                 AddressSpaceRef addressSpace, std::unique_ptr<HandleTable> handles,
+                 AttentionRef attention)
     : Object(Wait::kSignalled, kSignalReady, 0, 0, id), addressSpace_(std::move(addressSpace)),
-      exitCode_(0), handles_(std::move(handles)), parentId_(parentId), imageName_(name),
-      priority_(Priority::kNormal), state_(State::kRunning) {
+      exitCode_(0), handles_(std::move(handles)), attention_(std::move(attention)),
+      parentId_(parentId), imageName_(name), priority_(Priority::kNormal), state_(State::kRunning) {
   if (!id) {
     // The system process is the kernel, which this processor is already running. It is created
     // once, and the extra reference keeps it from ever being destroyed.
@@ -296,8 +297,10 @@ ProcessRef Process::create(const std::string &name, uint64_t parentId) {
   // Created before the object, because the constructor must not throw.
   auto space = AddressSpace::create();
   auto handles = std::make_unique<HandleTable>(space->account());
+  auto attention = Attention::create();
 
-  auto created = (new Process(allocateId(), parentId, name, std::move(space), std::move(handles)))
+  auto created = (new Process(allocateId(), parentId, name, std::move(space), std::move(handles),
+                              std::move(attention)))
                      ->makeShared<Process>();
 
   {
@@ -321,7 +324,8 @@ ProcessRef Process::createSystemProcess() {
   auto id = allocateId();
   assert(!id);
 
-  return (new Process(id, 0, "Kernel", std::move(space), std::move(handles)))
+  // No attention object: nothing can post to the kernel, and its threads never take events.
+  return (new Process(id, 0, "Kernel", std::move(space), std::move(handles), AttentionRef()))
       ->makeShared<Process>();
 }
 
@@ -413,6 +417,20 @@ void Process::exit(long code) {
 
   for (const auto &thread : threads()) {
     thread->requestTerminate();
+  }
+}
+
+void Process::postAttention(uint32_t events) {
+  long code = 0;
+  if (!attention_ || !attention_->post(events, code)) {
+    return;
+  }
+
+  exit(code);
+
+  // As processTerminate: a thread ending its own process is one of those just asked to end.
+  if (this == currentProcess()) {
+    terminateCurrentThread();
   }
 }
 

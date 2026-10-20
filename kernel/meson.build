@@ -80,6 +80,7 @@ kernel_cpp_sources = boot_archive_source + device_table_source + lz4_source + fi
   'memory/pool.cpp',
   'memory/pool_test.cpp',
   'memory/vmar.cpp',
+  'object/attention.cpp',
   'object/channel.cpp',
   'object/device.cpp',
   'object/event.cpp',
@@ -115,6 +116,7 @@ kernel_cpp_sources = boot_archive_source + device_table_source + lz4_source + fi
   # caller, pointers that have to be checked before they are touched, an errno
   # for a result -- matters more than what they call.
   'syscall/arguments.cpp',
+  'syscall/attention.cpp',
   'syscall/channel.cpp',
   'syscall/event.cpp',
   'syscall/exception.cpp',

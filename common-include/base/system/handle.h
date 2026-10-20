@@ -201,7 +201,8 @@ enum class ObjectType : uint32_t {
   kEvent,
   kException,
   kSuspend,
-  kDevice
+  kDevice,
+  kAttention
 };
 
 // The object type for a handle kind, so a receiver can check what it was told against what it
@@ -526,6 +527,11 @@ using ProcessHandle = TypedHandle<ProcessTag>;
 // kTerminate is separate because it is the opposite power: stopping code rather than adding it.
 // Waiting for a process to exit needs none of these.
 //
+// kAttention posts events to the process's attention object (attentionPost in attention.h): an
+// interrupt, a request to terminate, a hang-up or a window change. The first three end a process
+// that has not chosen to catch or ignore them, so this is given where kTerminate is; it adds the
+// chance for the process to do something else first.
+//
 // kCharge lets pagesetCharge make the process pay for a pageset: a service passes the memory it
 // holds for a client to that client this way. It reads nothing and runs nothing, but a process that
 // pays for more can be ended at its page limit or chosen by the out-of-memory killer, so it is
@@ -539,8 +545,9 @@ enum class ProcessRights : uint64_t {
   kTerminate = 1ull << 4,
   kCharge = 1ull << 5,
   kInspect = 1ull << 6,
+  kAttention = 1ull << 7,
 
-  kAll = kDuplicate | kTransfer | kObserve | kControl | kTerminate | kCharge | kInspect
+  kAll = kDuplicate | kTransfer | kObserve | kControl | kTerminate | kCharge | kInspect | kAttention
 };
 
 template <> inline constexpr bool kIsRights<ProcessRights> = true;
@@ -665,6 +672,29 @@ template <> struct RightsOf<EventTag> {
 };
 template <> struct ObjectTypeOf<EventTag> {
   static constexpr ObjectType kValue = ObjectType::kEvent;
+};
+
+struct AttentionTag;
+using AttentionHandle = TypedHandle<AttentionTag>;
+
+// A handle to the calling process's attention object (see attention.h), which only watches it:
+// taking its events and choosing what they do are the process's own calls, and posting goes
+// through a process handle with ProcessRights::kAttention.
+enum class AttentionRights : uint64_t {
+  kNone = 0,
+  kDuplicate = static_cast<uint64_t>(CommonRights::kDuplicate),
+  kTransfer = static_cast<uint64_t>(CommonRights::kTransfer),
+  kObserve = static_cast<uint64_t>(CommonRights::kObserve),
+
+  kAll = kDuplicate | kTransfer | kObserve
+};
+
+template <> inline constexpr bool kIsRights<AttentionRights> = true;
+template <> struct RightsOf<AttentionTag> {
+  using Type = AttentionRights;
+};
+template <> struct ObjectTypeOf<AttentionTag> {
+  static constexpr ObjectType kValue = ObjectType::kAttention;
 };
 
 struct ExceptionTag;

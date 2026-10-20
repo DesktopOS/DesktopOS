@@ -231,6 +231,11 @@ protected:
   // The object lock must already be held.
   uint32_t changeSignalsLocked(uint32_t clear, uint32_t set, Notifications &pending);
 
+  // The signals, for a caller already inside its own critical section on this object.
+  //
+  // The object lock must already be held.
+  uint32_t signalsLocked() const { return signals_; }
+
   // Takes up to max of the count and returns how many it took: a wait with no timeout for callers
   // that can use several items at once, taking the lock once.
   //

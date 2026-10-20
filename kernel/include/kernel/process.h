@@ -14,6 +14,7 @@
 #include <base/system/process.h>
 #include <boost/intrusive/list.hpp>
 #include <kernel/account.h>
+#include <kernel/attention.h>
 #include <kernel/memory.h>
 #include <kernel/object.h>
 #include <kernel/semaphore.h>
@@ -239,6 +240,14 @@ public:
     uint64_t servingThread = 0;
   };
 
+  // The process's attention object, which every process but the system process has from creation
+  // until it is destroyed. See kernel/attention.md.
+  const AttentionRef &attention() const { return attention_; }
+
+  // Posts `events` to the attention object and ends the process if the action for one of them
+  // does. A caller posting to its own process does not return then.
+  void postAttention(uint32_t events);
+
   // Installs a stage's channel. False if the stage already has one whose reader is still open.
   bool setExceptionStage(desktop::ExceptionStage stage, ExceptionStageRecord record);
 
@@ -262,7 +271,7 @@ private:
   // The address space and handle table are created by the caller and moved in, so a failure to
   // create either means the process was never created, rather than half-built.
   Process(uint64_t id, uint64_t parentId, const std::string &name, AddressSpaceRef addressSpace,
-          std::unique_ptr<HandleTable> handles);
+          std::unique_ptr<HandleTable> handles, AttentionRef attention);
 
   // Adds a thread to this process's list. Threads are added by the constructor and removed as they
   // terminate, never by ~Thread; since a thread leaves the list while still referenced, every
@@ -288,6 +297,7 @@ private:
   AddressSpaceRef addressSpace_;
   long exitCode_;
   std::unique_ptr<HandleTable> handles_;
+  AttentionRef attention_;
   uint64_t parentId_;
   std::string imageName_;
 

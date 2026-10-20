@@ -29,10 +29,11 @@ interface Loader {
   # in a new Terminal window, as a person launching a command-line program expects. The process is
   # then that Terminal's, which ends with the program's status once its window is closed.
   #
-  # The process handle can wait for the process, read its exit code and end it. With `debug` it has
-  # every right instead, so the caller can inspect and control the process, and `suspension` keeps
-  # the process's threads from running until the caller closes it, so a debugger can attach before
-  # the first instruction. See kernel/exceptions.md.
+  # The process handle can wait for the process, read its exit code, post to its attention object
+  # (kernel/attention.md) and end it. With `debug` it has every right instead, so the caller can
+  # inspect and control the process, and `suspension` keeps the process's threads from running
+  # until the caller closes it, so a debugger can attach before the first instruction. See
+  # kernel/exceptions.md.
   #
   # `crashHandler` receives the program's unhandled exceptions instead of the Loader logging them
   # and ending it, as setCrashHandler describes.

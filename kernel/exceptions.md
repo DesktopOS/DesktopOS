@@ -1,7 +1,7 @@
 # Exceptions, suspension and inspection
 
-DesktopOS has no POSIX signals and no `fork`. A thread's synchronous fault is
-instead an *exception*: the kernel stops the thread and offers the exception, as
+DesktopOS has no asynchronous POSIX signals and no `fork`. A thread's
+synchronous fault is instead an *exception*: the kernel stops the thread and offers the exception, as
 a message on a channel, to whoever the process's handle rights let receive it.
 The receiver resumes the thread (after fixing the cause or changing its
 registers), passes the exception on, or ends the process. The same rights let a
@@ -31,7 +31,8 @@ the architecture's own syndrome.
 
 Not exceptions: a system call given a bad pointer returns `kFault`, and the
 policy terminations (a page limit reached at a fault, the out-of-memory killer,
-`processTerminate`) end the process without asking anyone. A supervisor sees
+`processTerminate`, and the default action for an [attention](attention.md)
+event) end the process without asking anyone. A supervisor sees
 those as the process's exit. SError on aarch64 remains fatal to the machine.
 
 ## Stages

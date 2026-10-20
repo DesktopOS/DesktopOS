@@ -167,6 +167,8 @@ int testEvents();
 int testChannelCall();
 int testHandleInfo();
 int testSignals();
+int attentionChild(const char *scenario);
+int testAttention();
 int exceptionChild(const char *mode);
 int testExceptions();
 int debuggeeChild();
@@ -24767,6 +24769,9 @@ int main(int argc, char *argv[], char *[]) {
   if ((argc == 2) && !strncmp(argv[1], "--shared-files=", 15)) {
     return desktop::shared_files_test::sharedFilesChild(argv[1] + 15);
   }
+  if ((argc == 2) && !strncmp(argv[1], "--attention=", 12)) {
+    return desktop::attentionChild(argv[1] + 12);
+  }
   if ((argc == 2) && !strncmp(argv[1], "--exception=", 12)) {
     return desktop::exceptionChild(argv[1] + 12);
   }
@@ -25101,6 +25106,10 @@ int main(int argc, char *argv[], char *[]) {
   }
 
   if (auto result = runTest("exceptions", desktop::testExceptions)) {
+    return result;
+  }
+
+  if (auto result = runTest("attention", desktop::testAttention)) {
     return result;
   }
 
