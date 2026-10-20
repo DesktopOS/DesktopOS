@@ -11,6 +11,7 @@
 #include <abi-bits/errno.h>
 #include <algorithm>
 #include <base/process.h>
+#include <base/signal.h>
 #include <base/system/channel.h>
 #include <base/system/object.h>
 #include <base/system/port.h>
@@ -104,32 +105,10 @@ iovec runAt(const msghdr &message, size_t skip, size_t most) {
 }
 
 // Waits for `signals` on `object` until `deadline` (kDeadlineNever for none). Zero when one is set,
-// ETIMEDOUT when the deadline passed, ENOMEM if the wait could not be made.
+// ETIMEDOUT when the deadline passed, EINTR for a caught attention event (see
+// base::awaitSignals), ENOMEM if the wait could not be made.
 int waitFor(Handle object, uint32_t signals, uint64_t deadline) {
-  // A port of this wait's own, as poll() uses: the binding is cancelled and its packets drained
-  // before the port closes.
-  PortHandle port;
-  if (base::portCreate(&port) != SystemCallError::kSuccess) {
-    return ENOMEM;
-  }
-  if (base::objectWaitAsync(object, port, 0, signals, kWaitOnce) != SystemCallError::kSuccess) {
-    (void)base::handleClose(port);
-    return ENOMEM;
-  }
-
-  PortPacket packets[4];
-  size_t taken = 1;
-  auto waited = base::portWait(port, packets, &taken, deadline);
-
-  (void)base::objectWaitCancel(object, port, 0);
-  for (;;) {
-    taken = 4;
-    if ((base::portWait(port, packets, &taken, 0) != SystemCallError::kSuccess) || !taken) {
-      break;
-    }
-  }
-  (void)base::handleClose(port);
-  return (waited == SystemCallError::kTimedOut) ? ETIMEDOUT : 0;
+  return base::awaitSignals(object, signals, deadline);
 }
 
 // The descriptors in a message's SCM_RIGHTS control messages, as they will travel. EINVAL for any

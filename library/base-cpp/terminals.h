@@ -48,10 +48,12 @@ public:
   uint64_t identity() const { return identity_; }
 
   // read() and write(), whose results are errno values. On the slave end a read returns what the
-  // line discipline lets a reader have, and EINTR with `signal` set when the terminal was
-  // interrupted or its window changed since this process last heard; a write goes to the master.
-  // On the master end a write is typing, and a read takes output.
-  int read(void *into, size_t count, long *transferred, int *signal);
+  // line discipline lets a reader have, and a write goes to the master; a read finding that the
+  // terminal was interrupted or its window changed since this process last heard posts the event
+  // to the process's attention object and returns EINTR, so the caller's blocking-call loop takes
+  // what the process asked for (see <base/signal.h>). On the master end a write is typing, and a
+  // read takes output.
+  int read(void *into, size_t count, long *transferred);
   int write(const void *from, size_t count, long *transferred);
 
   // FIONREAD: what a read could take without waiting.
@@ -103,7 +105,7 @@ private:
   bool signalWaiting() const;
   int takeSignal();
 
-  int readInput(void *into, size_t count, long *transferred, int *signal);
+  int readInput(void *into, size_t count, long *transferred);
   int type(const void *from, size_t count, long *transferred);
 
   // Puts the discipline's echo in the output ring, as much as fits.

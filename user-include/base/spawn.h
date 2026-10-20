@@ -143,8 +143,14 @@ Export int spawn(const SpawnRequest &request, uint64_t *id);
 // rather than hangs.
 Export int waitFor(uint64_t id, bool block, uint64_t *ended, int *status);
 
+// kill() of a child spawn() started and waitFor() has not collected: SIGINT, SIGTERM, SIGHUP and
+// SIGWINCH are posted to its attention object (kernel/attention.md), SIGKILL ends it with 137, and
+// zero only checks that it is there. ESRCH for any other ID, EINVAL for any other signal.
+Export int signalChild(uint64_t id, int signal);
+
 // The C library's hooks for the functions above, as a function table: posix_spawn() starts
-// through `start` (library/base/mlibc/spawn.cpp) and waitpid() collects through `wait`.
+// through `start` (library/base/mlibc/spawn.cpp), waitpid() collects through `wait` and kill()
+// reaches a child through `signal`.
 //
 // As with <base/files.h>: the sysdeps are in libbase, below the RPC stack, while reaching the
 // Loader needs a Cap'n Proto client on an executor. libbase-cpp installs this before a program's
@@ -152,6 +158,7 @@ Export int waitFor(uint64_t id, bool block, uint64_t *ended, int *status);
 struct SpawnOperations {
   int (*start)(const SpawnRequest &request, uint64_t *id);
   int (*wait)(uint64_t id, bool block, uint64_t *ended, int *status);
+  int (*signal)(uint64_t id, int signal);
 };
 
 Export void setSpawnOperations(const SpawnOperations *operations);

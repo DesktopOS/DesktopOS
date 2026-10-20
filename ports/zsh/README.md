@@ -62,11 +62,10 @@ ZLE waits for the rest of a key sequence, up to `KEYTIMEOUT`, with `poll`, and r
 bracketed paste the same way; it turns bracketed paste on at every prompt, so pasted lines
 wait for Enter (see [Copy and paste](../../services/terminal.md#copy-and-paste)).
 
-At a prompt, a window change or Ctrl-C reported by a terminal read synchronously invokes zsh's
-`SIGWINCH` or `SIGINT` handler and returns `EINTR` (see
+At a prompt, a window change or Ctrl-C reported by a terminal read runs zsh's `SIGWINCH` or
+`SIGINT` handler as the read returns `EINTR` (see
 [interrupts and window changes](../../services/terminal.md#interrupts-and-window-changes)).
-Ctrl-D is a raw byte handled by ZLE. These events do not provide asynchronous signal delivery or
-signal masking.
+Ctrl-D is a raw byte handled by ZLE.
 
 ## Interrupting commands
 

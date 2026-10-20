@@ -7,23 +7,34 @@
  *   Desktop Test Suite
  **********************************************************/
 #include "children.h"
+#include <atomic>
 #include <base/clock.h>
 #include <base/log.h>
+#include <base/process.h>
+#include <base/signal.h>
 #include <base/system/attention.h>
 #include <base/system/handle.h>
 #include <base/system/object.h>
 #include <base/system/port.h>
 #include <chrono>
+#include <errno.h>
+#include <poll.h>
+#include <signal.h>
+#include <spawn.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
+#include <sys/wait.h>
 #include <thread>
+#include <time.h>
 #include <unistd.h>
 
+extern char **environ;
+
 // A process's attention object: what each action does with a posted event, taking events, watching
-// the object, and posting from another process. Every scenario runs in a child, since the default
-// actions end the process and the suite's own C library keeps actions of its own. See
-// kernel/attention.md.
+// the object, and posting from another process; then the C library's sigaction, sigprocmask and
+// kill built on it. Every scenario runs in a child, since the default actions end the process and
+// the suite's own C library keeps actions of its own. See kernel/attention.md.
 namespace desktop {
 int testAttention();
 int attentionChild(const char *scenario);
@@ -263,12 +274,246 @@ int defaultChild() {
   return report("the interrupt did not end the child");
 }
 
+int postWhenReady(LaunchedChild &launched, uint32_t events) {
+  if (!awaitReady(launched.process)) {
+    return report("the child never became ready");
+  }
+  return expect(base::attentionPost(launched.process, events), SystemCallError::kSuccess,
+                "posting to the child");
+}
+
+int watchTerminate(LaunchedChild &launched) { return postWhenReady(launched, kSignalTerminate); }
+
+int watchHangUp(LaunchedChild &launched) { return postWhenReady(launched, kSignalHangUp); }
+
+// Ignored first, then ended.
+int watchIgnored(LaunchedChild &launched) {
+  auto failures = postWhenReady(launched, kSignalTerminate);
+  std::this_thread::sleep_for(std::chrono::milliseconds(100));
+  return failures + expect(base::attentionPost(launched.process, kSignalInterrupt),
+                           SystemCallError::kSuccess, "posting an interrupt");
+}
+
 int watchDefault(LaunchedChild &launched) {
   if (!awaitReady(launched.process)) {
     return report("the child never became ready");
   }
   return expect(base::attentionPost(launched.process, kSignalInterrupt), SystemCallError::kSuccess,
                 "posting an interrupt");
+}
+
+// The C library's side: handlers for posted events, run where <base/signal.h> says.
+std::atomic<int> Handled = 0;
+
+void count(int) { Handled.fetch_add(1); }
+
+bool handle(int signal, int flags) {
+  struct sigaction action{};
+  action.sa_handler = count;
+  action.sa_flags = flags;
+  sigemptyset(&action.sa_mask);
+  return sigaction(signal, &action, nullptr) == 0;
+}
+
+int expectErrno(long result, int wanted, const char *what) {
+  if ((result == -1) && (errno == wanted)) {
+    return 0;
+  }
+  base::logError("Attention: %s returned %ld with errno %d, not -1 with %d.", what, result, errno,
+                 wanted);
+  return 1;
+}
+
+int expectHandled(int wanted, const char *what) {
+  if (Handled.load() == wanted) {
+    return 0;
+  }
+  base::logError("Attention: %s ran the handler %d times, not %d.", what, Handled.load(), wanted);
+  return 1;
+}
+
+// A read of a pipe nothing writes to, ended by the parent's request to terminate.
+int readChild() {
+  int ends[2];
+  if (!handle(SIGTERM, 0) || pipe(ends) || !markReady()) {
+    return report("setting up failed");
+  }
+  char byte = 0;
+  auto failures = expectErrno(read(ends[0], &byte, 1), EINTR, "an interrupted read");
+  return failures + expectHandled(1, "an interrupted read");
+}
+
+// The same with SA_RESTART: the read goes on, and returns what a thread writes once the handler
+// has run.
+int restartChild() {
+  int ends[2];
+  if (!handle(SIGTERM, SA_RESTART) || pipe(ends) || !markReady()) {
+    return report("setting up failed");
+  }
+  std::thread writer([&] {
+    while (!Handled.load()) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    (void)write(ends[1], "x", 1);
+  });
+  char byte = 0;
+  auto got = read(ends[0], &byte, 1);
+  writer.join();
+  return ((got == 1) && (byte == 'x')) ? 0 : report("a restarted read did not finish");
+}
+
+// A sleep ends early with what was left of it.
+int sleepChild() {
+  if (!handle(SIGTERM, SA_RESTART) || !markReady()) {
+    return report("setting up failed");
+  }
+  timespec asked{30, 0};
+  timespec left{};
+  auto failures = expectErrno(nanosleep(&asked, &left), EINTR, "an interrupted sleep");
+  if ((left.tv_sec <= 0) || (left.tv_sec >= 30)) {
+    failures += report("an interrupted sleep left the wrong time");
+  }
+  return failures + expectHandled(1, "an interrupted sleep");
+}
+
+// poll() and pause() end with EINTR whatever SA_RESTART says.
+int pollChild() {
+  int ends[2];
+  if (!handle(SIGHUP, SA_RESTART) || pipe(ends) || !markReady()) {
+    return report("setting up failed");
+  }
+  pollfd entry{ends[0], POLLIN, 0};
+  auto failures = expectErrno(poll(&entry, 1, -1), EINTR, "an interrupted poll");
+  failures += expectHandled(1, "an interrupted poll");
+
+  // Posted to itself this time, with the handler already caught, so pause() finds it waiting.
+  (void)base::attentionPost(kCurrentProcess, kSignalHangUp);
+  failures += expectErrno(pause(), EINTR, "pause");
+  return failures + expectHandled(2, "pause");
+}
+
+// Ignored, the request to terminate changes nothing; the parent's interrupt then ends the child.
+int ignoreChild() {
+  if ((signal(SIGTERM, SIG_IGN) == SIG_ERR) || !markReady()) {
+    return report("setting up failed");
+  }
+  std::this_thread::sleep_for(std::chrono::seconds(30));
+  return report("the interrupt did not end the child");
+}
+
+// Held, a request to terminate waits, even with no handler, which would otherwise end the
+// process; released, it runs the handler before sigprocmask returns.
+int heldChild() {
+  sigset_t terminate;
+  sigemptyset(&terminate);
+  sigaddset(&terminate, SIGTERM);
+  if (sigprocmask(SIG_BLOCK, &terminate, nullptr) || !markReady()) {
+    return report("setting up failed");
+  }
+
+  auto until = std::chrono::steady_clock::now() + std::chrono::seconds(30);
+  sigset_t pending;
+  for (;;) {
+    sigpending(&pending);
+    if (sigismember(&pending, SIGTERM) == 1) {
+      break;
+    }
+    if (std::chrono::steady_clock::now() > until) {
+      return report("the request to terminate never waited");
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+  }
+
+  int failures = 0;
+  if (!handle(SIGTERM, 0)) {
+    return report("installing the handler failed");
+  }
+  failures += expectHandled(0, "a held request to terminate");
+  sigprocmask(SIG_UNBLOCK, &terminate, nullptr);
+  failures += expectHandled(1, "a released request to terminate");
+
+  // raise() of a held signal waits for its release too.
+  sigset_t interrupt;
+  sigemptyset(&interrupt);
+  sigaddset(&interrupt, SIGINT);
+  if (!handle(SIGINT, 0)) {
+    return failures + report("installing the interrupt handler failed");
+  }
+  sigprocmask(SIG_BLOCK, &interrupt, nullptr);
+  raise(SIGINT);
+  failures += expectHandled(1, "a raised, held interrupt");
+  sigprocmask(SIG_UNBLOCK, &interrupt, nullptr);
+  return failures + expectHandled(2, "a raised interrupt once released");
+}
+
+// sigwait() takes a held request to terminate without a handler.
+int sigwaitChild() {
+  sigset_t terminate;
+  sigemptyset(&terminate);
+  sigaddset(&terminate, SIGTERM);
+  if (sigprocmask(SIG_BLOCK, &terminate, nullptr) || !markReady()) {
+    return report("setting up failed");
+  }
+  int taken = 0;
+  if (sigwait(&terminate, &taken) || (taken != SIGTERM)) {
+    return report("sigwait did not take the request to terminate");
+  }
+  return 0;
+}
+
+// With the attention thread, a handler runs while the program only spins.
+int threadChild() {
+  if (!handle(SIGINT, 0) || !base::startAttentionThread() || !markReady()) {
+    return report("setting up failed");
+  }
+  auto until = std::chrono::steady_clock::now() + std::chrono::seconds(30);
+  while (!Handled.load() && (std::chrono::steady_clock::now() < until)) {
+  }
+  return expectHandled(1, "the attention thread");
+}
+
+// kill() reaches the children posix_spawn started, and only them; waitpid() is interruptible.
+int killChild() {
+  int failures = 0;
+  failures += expectErrno(kill(1, SIGTERM), ESRCH, "killing a process that is not a child");
+
+  const char *arguments[] = {base::programPath(), "--attention=default", nullptr};
+  pid_t child = 0;
+  if (posix_spawn(&child, arguments[0], nullptr, nullptr, const_cast<char **>(arguments),
+                  environ)) {
+    return failures + report("starting a child failed");
+  }
+  if (kill(child, 0)) {
+    failures += report("kill with no signal failed");
+  }
+  failures += expectErrno(kill(child, SIGUSR1), EINVAL, "killing with a signal it cannot post");
+
+  // A handled request to terminate, posted by this process to itself from another thread, ends the
+  // wait for the child.
+  if (!handle(SIGTERM, 0)) {
+    return failures + report("installing the handler failed");
+  }
+  std::thread poster([] {
+    std::this_thread::sleep_for(std::chrono::milliseconds(200));
+    (void)base::attentionPost(kCurrentProcess, kSignalTerminate);
+  });
+  int status = 0;
+  failures += expectErrno(waitpid(child, &status, 0), EINTR, "an interrupted waitpid");
+  poster.join();
+
+  if (kill(child, SIGTERM)) {
+    failures += report("killing the child failed");
+  }
+  if ((waitpid(child, &status, 0) != child) || !WIFEXITED(status) ||
+      (WEXITSTATUS(status) != kTerminateExitCode)) {
+    failures += report("the child did not end with a request to terminate's status");
+  }
+
+  // The child may have said it was ready, which nothing here waited for.
+  char path[64];
+  readyPath(static_cast<uint64_t>(child), path, sizeof(path));
+  unlink(path);
+  return failures;
 }
 } // namespace
 
@@ -312,6 +557,21 @@ int attentionChild(const char *scenario) {
     return defaultChild();
   }
 
+  struct Scenario {
+    const char *name;
+    int (*run)();
+  };
+  static constexpr Scenario kLibrary[] = {
+      {"read", readChild},       {"restart", restartChild}, {"sleep", sleepChild},
+      {"poll", pollChild},       {"ignore", ignoreChild},   {"held", heldChild},
+      {"sigwait", sigwaitChild}, {"thread", threadChild},   {"kill", killChild},
+  };
+  for (const auto &entry : kLibrary) {
+    if (!strcmp(scenario, entry.name)) {
+      return entry.run();
+    }
+  }
+
   return report("unknown scenario");
 }
 
@@ -326,6 +586,17 @@ int testAttention() {
   failures += runTestSuiteChild("--attention=ignored", 0, {}, {});
   failures += runTestSuiteChild("--attention=waiting", 7, {}, watchWaiting);
   failures += runTestSuiteChild("--attention=default", kInterruptExitCode, {}, watchDefault);
+
+  // Each ended by the parent's request to terminate, which the child catches, except where said.
+  failures += runTestSuiteChild("--attention=read", 0, {}, watchTerminate);
+  failures += runTestSuiteChild("--attention=restart", 0, {}, watchTerminate);
+  failures += runTestSuiteChild("--attention=sleep", 0, {}, watchTerminate);
+  failures += runTestSuiteChild("--attention=poll", 0, {}, watchHangUp);
+  failures += runTestSuiteChild("--attention=ignore", kInterruptExitCode, {}, watchIgnored);
+  failures += runTestSuiteChild("--attention=held", 0, {}, watchTerminate);
+  failures += runTestSuiteChild("--attention=sigwait", 0, {}, watchTerminate);
+  failures += runTestSuiteChild("--attention=thread", 0, {}, watchDefault);
+  failures += runTestSuiteChild("--attention=kill", 0, {}, {});
   return failures;
 }
 } // namespace desktop

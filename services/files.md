@@ -931,8 +931,9 @@ Limitations:
   until it can no longer send either.
 - Nothing detects a cycle of sets watching each other, which Linux refuses with
   `ELOOP`; each set in one stays readable.
-- `EPOLLEXCLUSIVE` and `EPOLLWAKEUP` are accepted and ignored, and so is
-  `epoll_pwait`'s signal mask, as `pselect`'s is.
+- `EPOLLEXCLUSIVE` and `EPOLLWAKEUP` are accepted and ignored. `epoll_pwait`'s
+  signal mask is held for the wait, as `pselect`'s is, and a caught signal's
+  handler ends it with `EINTR` ([attention](../kernel/attention.md#the-c-library)).
 
 The suite's `epoll` ([apps/testsuite/epoll.cpp](../apps/testsuite/epoll.cpp)) checks
 the three kinds of registration over pipes, waits woken from other threads, a wait

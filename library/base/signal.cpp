@@ -49,6 +49,9 @@ bool setSignalAction(int signal, const struct sigaction *action, struct sigactio
         (handler != reinterpret_cast<void *>(SIG_IGN))) {
       startSignalDispatcher();
     }
+
+    // The attention signals' actions are the kernel's to take; see attention.cpp.
+    noteAttentionAction(signal, *action);
   }
 
   return true;
@@ -66,8 +69,7 @@ bool deliverSignal(int signal) {
       return false;
     }
 
-    // Only the signal number: these terminal read events have no sender, faulting address or
-    // status.
+    // Only the signal number: a signal raised here has no sender, faulting address or status.
     siginfo_t information = {};
     information.si_signo = signal;
     action.sa_sigaction(signal, &information, nullptr);

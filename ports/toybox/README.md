@@ -29,8 +29,8 @@ with `EPERM` on FAT ([files.md](../../services/files.md#symbolic-links)). Hard l
 
 | Excluded commands | Reason |
 |---|---|
-| `timeout`, `watch` | End a running child with a signal, and nothing delivers one to another process |
-| `kill`, `killall` | No general POSIX signal delivery |
+| `timeout`, `watch` | Start the child with `vfork`, and `timeout` signals its process group |
+| `kill`, `killall` | `kill` reaches only the caller's own children ([attention](../../kernel/attention.md#the-c-library)), so a process ID typed at a shell names nothing it can signal |
 | `nohup` | Replaces itself with the command, and there is no `exec` |
 | `time` | Reads user and system time from the child's `rusage`, which `wait4` leaves zero |
 | `ps`, `free`, `uptime`, `top`, `mount`, `df` | First-party implementations in `apps/stats` |

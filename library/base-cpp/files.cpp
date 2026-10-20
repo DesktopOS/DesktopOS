@@ -322,7 +322,7 @@ public:
   int openAt(int directory, const char *path, int flags, int *descriptor);
   // A read that a terminal event ended returns EINTR with `signal` set to the signal it is owed as,
   // for the caller to deliver. See readFile.
-  int read(int descriptor, void *buffer, size_t count, long *transferred, int *signal);
+  int read(int descriptor, void *buffer, size_t count, long *transferred);
   int write(int descriptor, const void *buffer, size_t count, long *transferred);
   int readAt(int descriptor, void *buffer, size_t count, int64_t offset, long *transferred);
   int writeAt(int descriptor, const void *buffer, size_t count, int64_t offset, long *transferred);
@@ -1714,7 +1714,7 @@ size_t load(const FileDescription &file, void *buffer, size_t count, uint64_t of
   return moved;
 }
 
-int Files::read(int descriptor, void *buffer, size_t count, long *transferred, int *signal) {
+int Files::read(int descriptor, void *buffer, size_t count, long *transferred) {
   auto entry = find(descriptor);
   if (!entry) {
     return EBADF;
@@ -1740,7 +1740,7 @@ int Files::read(int descriptor, void *buffer, size_t count, long *transferred, i
     return entry->pipe->read(buffer, count, transferred);
   }
   if (entry->terminal) {
-    return entry->terminal->read(buffer, count, transferred, signal);
+    return entry->terminal->read(buffer, count, transferred);
   }
 
   // A stream's service holds the read until input arrives, which may be never; nothing is locked
@@ -4071,34 +4071,7 @@ int openFileAt(int directory, const char *path, int flags, int *descriptor) {
 }
 
 int readFile(int descriptor, void *buffer, size_t count, long *transferred) {
-  for (;;) {
-    int signal = 0;
-    auto error = files().read(descriptor, buffer, count, transferred, &signal);
-    if ((error != EINTR) || !signal) {
-      return error;
-    }
-
-    // A terminal's interrupt or window change, delivered here rather than where the read ended,
-    // since a handler is the program's own code and may call back into this table: zsh's SIGWINCH
-    // handler asks for the window size at once. This is synchronous read handling, not
-    // asynchronous signal delivery. What the program asked for decides what follows, as it would
-    // for a signal arriving during the read: the read goes on for an ignored signal, or one handled
-    // with SA_RESTART, and returns EINTR after any other handler. The default action ends the
-    // program for SIGINT and ignores SIGWINCH.
-    struct sigaction action{};
-    (void)base::setSignalAction(signal, nullptr, &action);
-    if (action.sa_handler == SIG_IGN) {
-      continue;
-    }
-    if (action.sa_handler == SIG_DFL) {
-      (void)raise(signal);
-      continue;
-    }
-    base::deliverSignal(signal);
-    if (!(action.sa_flags & SA_RESTART)) {
-      return EINTR;
-    }
-  }
+  return files().read(descriptor, buffer, count, transferred);
 }
 
 int writeFile(int descriptor, const void *buffer, size_t count, long *transferred) {

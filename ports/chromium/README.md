@@ -107,11 +107,13 @@ checked on 2026-10-17.
 
 ### 1. No asynchronous signals
 
-The kernel raises no signals. `kill` reaches only the calling process, `sigprocmask` keeps no
-mask, interval timers are accepted and never fire, and `pthread_kill` fails because thread-directed
-signals are not implemented ([sysdeps.cpp](../../library/base/mlibc/sysdeps.cpp)). Hardware
-faults do reach `sigaction` handlers, through [exceptions](../../kernel/exceptions.md), which is
-what V8's WebAssembly trap handler needs.
+The kernel raises no signals. `SIGINT`, `SIGTERM`, `SIGHUP` and `SIGWINCH` are events on a
+process's [attention object](../../kernel/attention.md), whose handlers run at blocking calls or
+on a thread of the C library's, and `kill` reaches only the calling process and the children it
+started. Interval timers are accepted and never fire, and `pthread_kill` fails because
+thread-directed signals are not implemented ([sysdeps.cpp](../../library/base/mlibc/sysdeps.cpp)).
+Hardware faults do reach `sigaction` handlers, through [exceptions](../../kernel/exceptions.md),
+which is what V8's WebAssembly trap handler needs.
 
 A port that follows Fuchsia does not need the rest: child exit comes from waiting on the process
 handle, sampling profilers suspend threads and read their registers, and crashes go to exception

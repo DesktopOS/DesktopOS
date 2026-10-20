@@ -178,6 +178,7 @@ base_library = static_library(
     'memory.cpp',
     'process.cpp',
     'signal.cpp',
+    'attention.cpp',
     'trace.cpp',
   ) + [system_call_stubs],
   # stubs.cpp is generated, so it is naturally ordered after its generator, but these three sources

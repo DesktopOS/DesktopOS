@@ -11,6 +11,7 @@
 #include <abi-bits/errno.h>
 #include <base/handle.h>
 #include <base/readiness.h>
+#include <base/signal.h>
 #include <base/system/object.h>
 #include <base/system/port.h>
 
@@ -267,6 +268,11 @@ int WatchSet::wait(epoll_event *events, int capacity, uint64_t deadline, int *co
   *count = 0;
   auto until = deadline;
   PortPacket packets[kBatch];
+
+  // Bound on the set's own port, beside its registrations, so a caught attention event ends the
+  // wait with EINTR as it ends any other blocking call. Threads waiting on one set share the port,
+  // so a thread may take another's report, which wakes it just the same.
+  base::AttentionWatch attention(port_);
   while (true) {
     auto room = static_cast<size_t>(capacity - *count);
     size_t taken = (room < kBatch) ? room : kBatch;
@@ -279,11 +285,16 @@ int WatchSet::wait(epoll_event *events, int capacity, uint64_t deadline, int *co
     }
 
     bool repeated = false;
+    bool interrupted = false;
     {
       std::lock_guard held(lock_);
       for (size_t index = 0; index < taken; ++index) {
         auto &packet = packets[index];
         if (packet.type != PortPacket::Type::kSignal) {
+          continue;
+        }
+        if (base::AttentionWatch::reports(packet)) {
+          interrupted = true;
           continue;
         }
 
@@ -299,6 +310,11 @@ int WatchSet::wait(epoll_event *events, int capacity, uint64_t deadline, int *co
 
         deliver(packet.key, serial, events, count, &repeated);
       }
+    }
+
+    // What was found is reported, and the attention event waits for the next blocking call.
+    if (interrupted) {
+      return *count ? 0 : EINTR;
     }
 
     // Full, or around to a registration already reported: a level binding goes back on the queue as

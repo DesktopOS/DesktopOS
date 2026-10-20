@@ -16,6 +16,7 @@
 #include <base/readiness.h>
 #include <base/signal.h>
 #include <base/spawn.h>
+#include <base/system/attention.h>
 #include <base/system/debug.h>
 #include <base/system/event.h>
 #include <base/system/exception.h>
@@ -226,7 +227,8 @@ int Sysdeps<Waitpid>::operator()(pid_t pid, int *status, int flags, struct rusag
   int code = 0;
   // Zero is waitFor's "any child".
   const uint64_t id = (pid == -1) ? 0 : static_cast<uint64_t>(pid);
-  if (auto error = spawn->wait(id, !(flags & WNOHANG), &endedId, &code)) {
+  if (auto error = desktop::base::interruptible(
+          true, [&] { return spawn->wait(id, !(flags & WNOHANG), &endedId, &code); })) {
     return error;
   }
 
@@ -309,6 +311,9 @@ public:
         (void)desktop::base::handleClose(events_[index]);
       }
     }
+
+    // Cancelled before the port is drained, so its packet, if any, is among those taken.
+    attention_.cancel();
 
     // Closing a source with a binding queues one last packet for it. A port closed with packets
     // still queued keeps itself and their bindings alive, so take them all first.
@@ -420,11 +425,16 @@ public:
         return static_cast<int>(error);
       }
     }
+    watchAttention();
     return 0;
   }
 
+  // Watches for a caught attention event beside the sources, again after one reported.
+  void watchAttention() { attention_.watch(port_); }
+
   // Waits for any bound source to report, or until the deadline passes. Returns false when it has.
-  bool wait(uint64_t deadline, int *error) {
+  // `interrupted` says an attention event reported.
+  bool wait(uint64_t deadline, int *error, bool *interrupted) {
     desktop::PortPacket packets[16];
     size_t taken = 16;
     auto waited = desktop::base::portWait(port_, packets, &taken, deadline);
@@ -433,6 +443,11 @@ public:
     }
     if (waited != SystemCallError::kSuccess) {
       *error = static_cast<int>(waited);
+    }
+    for (size_t index = 0; index < taken; ++index) {
+      if (desktop::base::AttentionWatch::reports(packets[index])) {
+        *interrupted = true;
+      }
     }
     return true;
   }
@@ -446,6 +461,7 @@ private:
   desktop::Handle inline_[kInline];
   desktop::Handle *events_ = nullptr;
   desktop::PortHandle port_;
+  desktop::base::AttentionWatch attention_;
   bool watching_ = false;
 };
 
@@ -519,15 +535,24 @@ int Sysdeps<Poll>::operator()(struct pollfd *fds, nfds_t count, int timeout, int
   }
 
   // A packet says a source changed, which may be back by the time it is read, so readiness is read
-  // again after each and the wait resumes until the same deadline.
+  // again after each and the wait resumes until the same deadline. A caught attention event runs
+  // its handler, which ends the call with EINTR whatever its SA_RESTART, as POSIX has poll().
+  auto mark = desktop::base::attentionMark();
   while (true) {
     int error = 0;
-    if (!watch.wait(deadline, &error)) {
+    bool interrupted = false;
+    if (!watch.wait(deadline, &error, &interrupted)) {
       *numEvents = 0;
       return 0;
     }
     if (error) {
       return error;
+    }
+    if (interrupted) {
+      if (desktop::base::dispatchAttention(mark, false)) {
+        return EINTR;
+      }
+      watch.watchAttention();
     }
 
     readyCount = watch.check();
@@ -546,11 +571,12 @@ int Sysdeps<Poll>::operator()(struct pollfd *fds, nfds_t count, int timeout, int
 // Implemented on the Poll sysdep, which holds the waiting, timeout and readiness logic in one loop;
 // this only converts between the two forms.
 //
-// The signal mask is ignored. Nothing delivers signals asynchronously (see
-// user-include/base/signal.h), so there is no window between unblocking and waiting, which is what
-// pselect's mask is for.
+// pselect's mask is the calling thread's held signals for the wait (see <base/signal.h>). Nothing
+// is delivered asynchronously, so there is no window between unblocking and waiting to close, but
+// the mask still decides which attention signals end the wait.
 int Sysdeps<Pselect>::operator()(int count, fd_set *readSet, fd_set *writeSet, fd_set *exceptSet,
-                                 const struct timespec *timeout, const sigset_t *, int *numEvents) {
+                                 const struct timespec *timeout, const sigset_t *mask,
+                                 int *numEvents) {
   if ((count < 0) || (count > FD_SETSIZE)) {
     return EINVAL;
   }
@@ -596,8 +622,16 @@ int Sysdeps<Pselect>::operator()(int count, fd_set *readSet, fd_set *writeSet, f
   }
 
   int polled = 0;
-  if (auto error = sysdep<Poll>(entries, used, milliseconds, &polled)) {
-    return error;
+  sigset_t held{};
+  if (mask) {
+    (void)desktop::base::holdSignals(SIG_SETMASK, mask, &held);
+  }
+  auto polledError = sysdep<Poll>(entries, used, milliseconds, &polled);
+  if (mask) {
+    (void)desktop::base::holdSignals(SIG_SETMASK, &held, nullptr);
+  }
+  if (polledError) {
+    return polledError;
   }
 
   // Built separately rather than cleared in place: select reports by leaving only ready descriptors
@@ -675,9 +709,10 @@ int Sysdeps<EpollCtl>::operator()(int epfd, int mode, int fd, struct epoll_event
   return files->watchSetControl(epfd, mode, fd, ev);
 }
 
-// The signal mask is ignored, as pselect's is.
+// The signal mask is held for the wait, as pselect's is. A caught attention event ends the wait
+// with EINTR once its handler has run, whatever its SA_RESTART, as on Linux.
 int Sysdeps<EpollPwait>::operator()(int epfd, struct epoll_event *ev, int n, int timeout,
-                                    const sigset_t *, int *raised) {
+                                    const sigset_t *mask, int *raised) {
   if (n <= 0) {
     return EINVAL;
   }
@@ -697,7 +732,16 @@ int Sysdeps<EpollPwait>::operator()(int epfd, struct epoll_event *ev, int n, int
     }
   }
 
-  return files->watchSetWait(epfd, ev, n, deadline, raised);
+  sigset_t held{};
+  if (mask) {
+    (void)desktop::base::holdSignals(SIG_SETMASK, mask, &held);
+  }
+  auto error = desktop::base::interruptible(
+      false, [&] { return files->watchSetWait(epfd, ev, n, deadline, raised); });
+  if (mask) {
+    (void)desktop::base::holdSignals(SIG_SETMASK, &held, nullptr);
+  }
+  return error;
 }
 
 // sysconf() values the system knows better than mlibc's table.
@@ -855,11 +899,46 @@ int Sysdeps<SetRlimit>::operator()(int resource, const struct rlimit *limit) {
   return 0;
 }
 
-int Sysdeps<Sigprocmask>::operator()(int, const sigset_t *, sigset_t *oldMask) {
-  // Signals are only delivered synchronously, so there is no mask; the effective mask is always
-  // empty.
-  if (oldMask) {
-    *oldMask = {};
+// The calling thread's held signals, which decide which attention signals its blocking calls take;
+// see <base/signal.h>. pthread_sigmask comes here too, since the mask is already per thread.
+int Sysdeps<Sigprocmask>::operator()(int how, const sigset_t *set, sigset_t *oldMask) {
+  return desktop::base::holdSignals(how, set, oldMask);
+}
+
+int Sysdeps<Sigsuspend>::operator()(const sigset_t *set) {
+  return desktop::base::suspendForSignal(set);
+}
+
+int Sysdeps<Pause>::operator()() { return desktop::base::suspendForSignal(nullptr); }
+
+int Sysdeps<Sigpending>::operator()(sigset_t *set) {
+  desktop::base::pendingSignals(set);
+  return 0;
+}
+
+// sigtimedwait, sigwaitinfo and sigwait: takes a waiting attention signal in the set without
+// running its handler. A null timeout waits for good.
+int Sysdeps<Sigtimedwait>::operator()(const sigset_t *__restrict set, siginfo_t *__restrict info,
+                                      const struct timespec *__restrict timeout, int *signal) {
+  uint64_t deadline = desktop::kDeadlineNever;
+  if (timeout) {
+    if ((timeout->tv_sec < 0) || (timeout->tv_nsec < 0) || (timeout->tv_nsec >= 1000000000l)) {
+      return EINVAL;
+    }
+    if (auto error = deadlineAfter(nanosecondsOf(static_cast<uint64_t>(timeout->tv_sec),
+                                                 static_cast<uint64_t>(timeout->tv_nsec)),
+                                   &deadline)) {
+      return error;
+    }
+  }
+
+  if (auto error = desktop::base::awaitSignal(set, deadline, signal)) {
+    return error;
+  }
+  if (info) {
+    *info = {};
+    info->si_signo = *signal;
+    info->si_code = SI_USER;
   }
   return 0;
 }
@@ -891,7 +970,8 @@ int Sysdeps<Write>::operator()(int fd, const void *buffer, size_t size, ssize_t 
 
   if (files) {
     long moved = 0;
-    auto error = files->write(fd, buffer, size, &moved);
+    auto error =
+        desktop::base::interruptible(true, [&] { return files->write(fd, buffer, size, &moved); });
     if (!error) {
       *written = static_cast<ssize_t>(moved);
     }
@@ -1294,9 +1374,9 @@ int Sysdeps<Umask>::operator()(mode_t mode, mode_t *old) {
   return 0;
 }
 
-// Sleeps on a private futex word until a deadline on the monotonic clock, since a sleep is a
-// duration and should not change if the date is set. A spurious wakeup waits again for the same
-// deadline. Signals do not interrupt this wait.
+// Sleeps on a port of its own until a deadline on the monotonic clock, since a sleep is a duration
+// and should not change if the date is set. A caught attention event ends it with EINTR and what is
+// left of it once its handler has run, whatever its SA_RESTART, as POSIX has nanosleep.
 int Sysdeps<Sleep>::operator()(time_t *secs, long *nanos) {
   if (*secs < 0 || *nanos < 0 || *nanos >= 1000000000l) {
     return EINVAL;
@@ -1311,17 +1391,40 @@ int Sysdeps<Sleep>::operator()(time_t *secs, long *nanos) {
     return error;
   }
 
-  int word = 0;
-  while (true) {
-    auto error = desktop::base::futexWait(&word, 0, deadline);
-    if (error == desktop::SystemCallError::kTimedOut) {
-      return 0;
+  auto error = desktop::base::interruptible(false, [deadline] {
+    desktop::PortHandle port;
+    if (failed(desktop::base::portCreate(&port))) {
+      return ENOMEM;
     }
 
-    if (error != desktop::SystemCallError::kSuccess) {
-      return static_cast<int>(error);
+    desktop::PortPacket packet{};
+    auto waited = SystemCallError::kSuccess;
+    {
+      desktop::base::AttentionWatch attention(port);
+      size_t count = 1;
+      waited = desktop::base::portWait(port, &packet, &count, deadline);
     }
+    desktop::PortPacket rest[4];
+    size_t taken = 4;
+    while ((desktop::base::portWait(port, rest, &taken, 0) == SystemCallError::kSuccess) && taken) {
+      taken = 4;
+    }
+    (void)desktop::base::handleClose(port);
+
+    if (waited == SystemCallError::kTimedOut) {
+      return 0;
+    }
+    return failed(waited) ? errorOf(waited) : EINTR;
+  });
+
+  if (error == EINTR) {
+    uint64_t now = 0;
+    (void)desktop::base::clockGet(desktop::Clock::kMonotonic, &now);
+    auto left = (deadline > now) ? deadline - now : 0;
+    *secs = static_cast<time_t>(left / 1000000000);
+    *nanos = static_cast<long>(left % 1000000000);
   }
+  return error;
 }
 
 // Everything below goes through the <base/files.h> table, which the file library installs before
@@ -1364,8 +1467,11 @@ int Sysdeps<Read>::operator()(int fd, void *buffer, size_t count, ssize_t *trans
     return ENOSYS;
   }
 
+  // Blocking reads of pipes, terminals and sockets are where caught attention events are taken;
+  // see <base/signal.h>.
   long moved = 0;
-  auto error = files->read(fd, buffer, count, &moved);
+  auto error =
+      desktop::base::interruptible(true, [&] { return files->read(fd, buffer, count, &moved); });
   if (!error) {
     *transferred = static_cast<ssize_t>(moved);
   }
@@ -2139,7 +2245,11 @@ int Sysdeps<Bind>::operator()(int fd, const struct sockaddr *address, socklen_t 
 
 int Sysdeps<Connect>::operator()(int fd, const struct sockaddr *address, socklen_t length) {
   const auto *files = socketOperations();
-  return files ? files->connect(fd, address, length) : ENOTSOCK;
+  // Not resumed after a handler, as POSIX has it: the connection goes on being made, and a second
+  // connect would find it under way.
+  return files ? desktop::base::interruptible(false,
+                                              [&] { return files->connect(fd, address, length); })
+               : ENOTSOCK;
 }
 
 int Sysdeps<Listen>::operator()(int fd, int backlog) {
@@ -2150,17 +2260,23 @@ int Sysdeps<Listen>::operator()(int fd, int backlog) {
 int Sysdeps<Accept>::operator()(int fd, int *newFd, struct sockaddr *address, socklen_t *length,
                                 int flags) {
   const auto *files = socketOperations();
-  return files ? files->accept(fd, flags, address, length, newFd) : ENOTSOCK;
+  return files ? desktop::base::interruptible(
+                     true, [&] { return files->accept(fd, flags, address, length, newFd); })
+               : ENOTSOCK;
 }
 
 int Sysdeps<MsgSend>::operator()(int fd, const struct msghdr *message, int flags, ssize_t *length) {
   const auto *files = socketOperations();
-  return files ? files->sendMessage(fd, message, flags, length) : ENOTSOCK;
+  return files ? desktop::base::interruptible(
+                     true, [&] { return files->sendMessage(fd, message, flags, length); })
+               : ENOTSOCK;
 }
 
 int Sysdeps<MsgRecv>::operator()(int fd, struct msghdr *message, int flags, ssize_t *length) {
   const auto *files = socketOperations();
-  return files ? files->receiveMessage(fd, message, flags, length) : ENOTSOCK;
+  return files ? desktop::base::interruptible(
+                     true, [&] { return files->receiveMessage(fd, message, flags, length); })
+               : ENOTSOCK;
 }
 
 int Sysdeps<GetSockopt>::operator()(int fd, int layer, int number, void *buffer, socklen_t *size) {
@@ -2203,12 +2319,11 @@ int Sysdeps<InetConfigured>::operator()(bool *ipv4, bool *ipv6) {
 
 int Sysdeps<Sigaction>::operator()(int signal, const struct sigaction *action,
                                    struct sigaction *oldAction) {
-  // Recorded rather than armed. The kernel raises no signals; only two things deliver them here:
-  // terminal events, which library/base-cpp's descriptor table turns into SIGWINCH or SIGINT from
-  // the read that returned them, and signals a program raises at itself. See <base/signal.h>.
+  // Recorded, and for SIGINT, SIGTERM, SIGHUP and SIGWINCH passed to the kernel as the action for
+  // the attention event each stands for. See <base/signal.h> for where handlers run.
   //
   // Other handlers are accepted but only run when the program raises the signal itself (see Kill
-  // below), which is why the minimal zsh port rejects background jobs and job control.
+  // below), or for the fault signals when an exception stands for one.
   if (!desktop::base::setSignalAction(signal, action, oldAction)) {
     return EINVAL;
   }
@@ -2222,15 +2337,27 @@ int Sysdeps<Sigaltstack>::operator()(const stack_t *stack, stack_t *previous) {
   return desktop::base::setAlternateStack(stack, previous);
 }
 
-// Signals a process raises at itself, the only meaning kill has here: there is no way to reach
-// another program's C library, and the kernel raises no signals. raise() and abort() arrive here.
+// Signals a process raises at itself, and posts to the children it started (see
+// base::signalChild): those are the processes kill can name, since a process ID is not a handle.
+// raise() and abort() arrive here.
 //
-// A recorded handler runs on this thread before the call returns, as for terminal events. Otherwise
-// the default applies, which is to ignore the signal or end the program; there is no core file and
-// no parent to report to beyond the exit status.
+// Raised at itself, a recorded handler runs on this thread before the call returns. An attention
+// signal this thread holds is posted instead, to wait until it is released, and one with no
+// handler is posted too, so the kernel's default ends the program as it would for a post from
+// elsewhere. Otherwise the default applies, which is to ignore the signal or end the program;
+// there is no core file and no parent to report to beyond the exit status.
 int Sysdeps<Kill>::operator()(pid_t pid, int signal) {
   if (pid != sysdep<GetPid>()) {
-    return ESRCH;
+    const auto *spawn = desktop::base::spawnOperations();
+    if ((pid <= 0) || !spawn || !spawn->signal) {
+      return ESRCH;
+    }
+    return spawn->signal(static_cast<uint64_t>(pid), signal);
+  }
+
+  // Zero asks only whether the process is there, and it is.
+  if (!signal) {
+    return 0;
   }
 
   struct sigaction current = {};
@@ -2238,11 +2365,26 @@ int Sysdeps<Kill>::operator()(pid_t pid, int signal) {
     return EINVAL;
   }
 
+  auto event = desktop::base::attentionEventOf(signal);
+  if (event) {
+    sigset_t held{};
+    (void)desktop::base::holdSignals(SIG_BLOCK, nullptr, &held);
+    if (sigismember(&held, signal) == 1) {
+      (void)desktop::base::attentionPost(desktop::kCurrentProcess, event);
+      return 0;
+    }
+  }
+
   if (desktop::base::deliverSignal(signal)) {
     return 0;
   }
 
   if ((current.sa_handler == SIG_IGN) || ignoredByDefault(signal)) {
+    return 0;
+  }
+
+  if (event) {
+    (void)desktop::base::attentionPost(desktop::kCurrentProcess, event);
     return 0;
   }
 

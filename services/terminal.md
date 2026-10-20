@@ -160,18 +160,17 @@ With signal-key handling enabled, Ctrl-C (`0x03`) in either mode drops everythin
 line being edited, echoes `^C` and a newline if echo is on, and counts an interrupt in the pages.
 Setting the window size counts a window change. A process holding the slave end remembers how
 many of each it has heard of, starting from when it was given the end, and a read of the slave end
-that finds more, waiting or not, reports the signal on the reading thread: `SIGINT` for an
-interrupt and `SIGWINCH` for a window change. Queued input survives a window change.
+that finds more, waiting or not, posts it to the process's own
+[attention object](../kernel/attention.md): an interrupt (`SIGINT`) or a window change
+(`SIGWINCH`). Queued input survives a window change.
 
-What the program asked for with `sigaction` decides what follows, as it would for a signal
-arriving during the read: a handler runs and the read returns `EINTR`, or goes on with
-`SA_RESTART`; an ignored signal changes nothing; and the default action ends the program for
-`SIGINT` (status 130) and ignores `SIGWINCH`. A handler runs after the read has released the
-descriptor table, so it can call back into the C library; asking for the new window size is the
-first thing a `SIGWINCH` handler does.
+What the program asked for with `sigaction` decides what follows, as for any other post: the
+default ends the program for an interrupt (status 130) and drops a window change; an ignored one
+changes nothing; and a handler runs as the read returns `EINTR`, or goes on with `SA_RESTART`. A
+handler runs after the read has released the descriptor table, so it can call back into the C
+library; asking for the new window size is the first thing a `SIGWINCH` handler does.
 
-These are the only delivery points: nothing interrupts arbitrary user code, sleeps, or a process
-that is not reading its terminal, and `sigprocmask` does not provide normal POSIX signal masking.
+Only a read notices: a process that is not reading its terminal hears of nothing typed meanwhile.
 A shell running a command therefore watches for the interrupt itself. The slave end raises
 `kTerminalInterrupted` on its event with each interrupt; a shell waits on it through
 `FileOperations::interruptEvent` while its command runs, and `takeInterrupt` says whether one was

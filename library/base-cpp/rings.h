@@ -72,8 +72,9 @@ bool writableRoom(uint32_t room);
 // Whether every holder of the other end of `event` has closed it.
 bool peerClosed(base::EventRef event);
 
-// Waits on a port of its own, as poll() does, until one of `signals` is set on `event`. The binding
-// is cancelled and its packets drained before the port closes. Returns an errno.
+// Waits on a port of its own, as poll() does, until one of `signals` is set on `event`, or until a
+// caught attention event wants the thread (see base::awaitSignals), which is EINTR. Returns an
+// errno.
 int waitForSignal(base::EventRef event, uint32_t signals);
 
 // Waits for the sets counted in `setting`'s word, which was `seen`, to finish. False if the other

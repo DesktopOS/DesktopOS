@@ -19,8 +19,11 @@
 #include <base/registry.h>
 #include <base/rpc/client.h>
 #include <base/rpc/server.h>
+#include <base/signal.h>
 #include <base/spawn.h>
 #include <base/suspend.h>
+#include <base/system/attention.h>
+#include <base/system/process.h>
 #include <errno.h>
 #include <limits.h>
 #include <loader.capnp.h>
@@ -30,6 +33,7 @@
 #include <mutex>
 #include <service_registry.capnp.h>
 #include <service_registry.rpc.h>
+#include <signal.h>
 #include <string.h>
 #include <string>
 #include <sys/stat.h>
@@ -275,11 +279,6 @@ base::Task launch(base::Executor &executor, const SpawnRequest &request, base::C
   executor.stop();
 }
 
-base::Task waitForEnd(base::Executor &executor, ProcessHandle process, int &error) {
-  error = (co_await base::Awaitable(executor, process) == SystemCallError::kSuccess) ? 0 : EIO;
-  executor.stop();
-}
-
 // `path` with `.` and `..` taken by name, as chdir() takes them here, so a directory reached
 // through a link such as /Home keeps that name, and the Loader, which walks no dot components, can
 // follow it.
@@ -333,7 +332,7 @@ int wait(uint64_t id, bool block, uint64_t *ended, int *status) {
 
 int start(const SpawnRequest &request, uint64_t *id) { return spawn(request, id); }
 
-constexpr SpawnOperations kOperations = {.start = start, .wait = wait};
+constexpr SpawnOperations kOperations = {.start = start, .wait = wait, .signal = signalChild};
 
 // Installed like library/base-cpp/files.cpp's table, for the same reason: the sysdep using it is in
 // libbase, below this library.
@@ -606,14 +605,20 @@ int waitAny(bool block, uint64_t *ended, int *status) {
       }
     }
 
+    auto interrupted = false;
     if (bound && (waited == SystemCallError::kSuccess)) {
+      base::AttentionWatch attention(port);
       PortPacket packet{};
       size_t count = 1;
       waited = base::portWait(port, &packet, &count, kDeadlineNever);
+      interrupted = base::AttentionWatch::reports(packet);
     }
     base::handleClose(port);
     if (waited != SystemCallError::kSuccess) {
       return EIO;
+    }
+    if (interrupted) {
+      return EINTR;
     }
   }
 }
@@ -644,16 +649,9 @@ int waitFor(uint64_t id, bool block, uint64_t *ended, int *status) {
       return 0;
     }
 
-    base::Executor executor;
-    if (!executor.valid()) {
-      return ENOMEM;
-    }
-
-    int error = EIO;
-    executor.spawn(waitForEnd(executor, handle, error));
-    executor.run();
-    if (error) {
-      return error;
+    // Interruptible as every blocking call is: EINTR for a caught attention event.
+    if (auto error = base::awaitSignals(handle, kSignalReady, kDeadlineNever)) {
+      return (error == EINTR) ? EINTR : EIO;
     }
 
     if (!child.tryExitCode(&code)) {
@@ -664,5 +662,37 @@ int waitFor(uint64_t id, bool block, uint64_t *ended, int *status) {
   std::lock_guard held(registryLock());
   collect(id, code, ended, status);
   return 0;
+}
+
+int signalChild(uint64_t id, int signal) {
+  ProcessHandle handle;
+  {
+    std::lock_guard held(registryLock());
+    auto found = children().find(id);
+    if (found == children().end()) {
+      return ESRCH;
+    }
+    handle = found->second.process.handle();
+  }
+
+  // Under no lock: a waiter collecting the child meanwhile closes the handle, which these then
+  // find closed, as they would a child already gone.
+  auto result = SystemCallError::kSuccess;
+  if (signal == SIGKILL) {
+    result = base::processTerminate(handle, 128 + SIGKILL);
+  } else if (auto event = base::attentionEventOf(signal)) {
+    result = base::attentionPost(handle, event);
+  } else if (signal) {
+    return EINVAL;
+  }
+
+  switch (result) {
+  case SystemCallError::kSuccess:
+    return 0;
+  case SystemCallError::kAccessDenied:
+    return EPERM;
+  default:
+    return ESRCH;
+  }
 }
 } // namespace desktop::base

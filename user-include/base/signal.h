@@ -7,19 +7,35 @@
  *   Desktop Base Library
  **********************************************************/
 #pragma once
+#include <base/system/handle.h>
+#include <base/system/port.h>
 #include <desktop/export.h>
+#include <errno.h>
 #include <signal.h>
+#include <stdint.h>
 
-// Signal-handler registrations used by terminal reads, by raise(), and for exceptions.
-// SIGINT and SIGWINCH handlers run synchronously on the reading thread, outside the
-// executor and outside the descriptor table's lock, before read returns EINTR. raise()
-// and a kill() naming the calling process reach the same table; a signal with no handler
-// takes its default action, which for everything but SIGCHLD, SIGCONT, SIGURG and
-// SIGWINCH ends the program with status 128 plus the signal, raised first as a software
-// exception so a crash handler sees it. SIGSEGV, SIGBUS, SIGILL, SIGFPE and SIGTRAP
-// handlers run on the faulting thread for the exceptions that stand for them; see
-// library/base/faults.cpp and kernel/exceptions.md. There is no delivery to another
-// process, no asynchronous delivery, no signal mask, and no pending-signal queue.
+// Signal-handler registrations and where the C library runs them. Nothing is delivered
+// asynchronously: a handler runs on a thread of the program's at a point the library defines.
+//
+// - SIGINT, SIGTERM, SIGHUP and SIGWINCH are events on the process's attention object (see
+//   common-include/base/system/attention.h and kernel/attention.md). sigaction tells the kernel
+//   which to catch and ignore; one with neither takes the kernel's default, which ends the program
+//   with 128 plus the signal, or drops SIGWINCH. A caught one waits on the object until a blocking
+//   call of a thread not holding it (sigprocmask), or the attention thread, takes it and runs its
+//   handler. The interrupted call then fails with EINTR, or carries on for a handler with
+//   SA_RESTART, as POSIX has it; see kernel/attention.md#the-c-library for which calls block.
+// - SIGSEGV, SIGBUS, SIGILL, SIGFPE and SIGTRAP handlers run on the faulting thread for the
+//   exceptions that stand for them; see library/base/faults.cpp and kernel/exceptions.md.
+// - raise() and a kill() naming the calling process run the handler on the calling thread before
+//   returning. A signal with no handler takes its default action, which for everything but
+//   SIGCHLD, SIGCONT, SIGURG and SIGWINCH ends the program with status 128 plus the signal. For
+//   the four attention signals that is the kernel's default, as if another program had posted it;
+//   for the rest it is raised first as a software exception so a crash handler sees it.
+// - kill() naming a child started with posix_spawn posts SIGINT, SIGTERM, SIGHUP or SIGWINCH to
+//   its attention object, and SIGKILL ends it.
+//
+// There is no other delivery between processes and no queue: a signal posted again before it is
+// taken runs its handler once.
 namespace desktop::base {
 
 // Records the action sigaction() set and returns the previous one. Either pointer may be null, as
@@ -40,4 +56,95 @@ void startSignalDispatcher();
 // sigaltstack: the calling thread's alternate stack for handlers that ask for it. Returns zero or
 // an errno value.
 int setAlternateStack(const stack_t *stack, stack_t *previous);
+
+// The attention event `signal` stands for (kSignalInterrupt and the rest in object.h), or zero for
+// a signal that is not one.
+Export uint32_t attentionEventOf(int signal);
+
+// Tells the kernel what sigaction() now asks of an attention signal. Called by setSignalAction.
+void noteAttentionAction(int signal, const struct sigaction &action);
+
+// Watches, on a port of the caller's, for what the calling thread should stop waiting for: the
+// caught attention events it does not hold. Watches nothing while the thread runs a handler, or
+// when nothing is caught. The binding is cancelled when this goes, so the port can then be drained
+// and closed. Every interruptible wait here is a port wait with one of these beside its sources.
+class Export AttentionWatch {
+public:
+  AttentionWatch() = default;
+  explicit AttentionWatch(PortHandle port) { watch(port); }
+  ~AttentionWatch() { cancel(); }
+
+  AttentionWatch(const AttentionWatch &) = delete;
+  AttentionWatch &operator=(const AttentionWatch &) = delete;
+
+  // Binds on `port`, replacing any binding this made, as after one reported.
+  void watch(PortHandle port);
+  void cancel();
+
+  // Whether `packet` came from a watch: its key is one no source uses. Any thread's, since threads
+  // can share a port (an epoll set's), and a wait finding another's has been woken for it just the
+  // same.
+  static bool reports(const PortPacket &packet);
+
+private:
+  PortHandle port_;
+  uintptr_t key_ = 0;
+  bool bound_ = false;
+};
+
+// How many handlers have run, and how many of those had no SA_RESTART. A blocking call reads this
+// as it starts, so it can tell whether a handler ran while it waited, on any thread.
+struct AttentionMark {
+  uint64_t handled = 0;
+  uint64_t interrupting = 0;
+};
+Export AttentionMark attentionMark();
+
+// Run by a blocking call whose AttentionWatch reported: runs, on the calling thread, the handlers
+// for the caught events waiting that it does not hold. True if the call should fail with EINTR: a
+// handler ran since `mark`, here or on another thread, and either `restartable` is false (poll,
+// sleep and the waits POSIX never resumes) or the handler had no SA_RESTART. False otherwise, and
+// the call waits again.
+Export bool dispatchAttention(const AttentionMark &mark, bool restartable);
+
+// Runs `call`, which returns an errno and EINTR when its AttentionWatch reported, until it returns
+// anything else or a handler decides it fails with EINTR. Run outside every lock the call takes,
+// since a handler may call back into the library.
+template <typename Call> int interruptible(bool restartable, Call call) {
+  auto mark = attentionMark();
+  for (;;) {
+    int error = call();
+    if ((error != EINTR) || dispatchAttention(mark, restartable)) {
+      return error;
+    }
+  }
+}
+
+// Waits on a port of its own for one of `signals` on `object`, until `deadline` (see
+// base/system/time.h), beside an AttentionWatch. Zero once one is set, ETIMEDOUT once the deadline
+// passes, EINTR when the watch reports first, ENOMEM if the wait could not be made.
+Export int awaitSignals(Handle object, uint32_t signals, uint64_t deadline);
+
+// sigprocmask and pthread_sigmask: the calling thread's held signals. Only the attention signals
+// mean anything held: one stays waiting while every thread that could take it holds it. Releasing
+// one that is waiting runs its handler before this returns. Zero or an errno.
+Export int holdSignals(int how, const sigset_t *set, sigset_t *previous);
+
+// sigpending: the attention signals waiting to be taken.
+Export void pendingSignals(sigset_t *set);
+
+// sigsuspend and pause: waits with `mask` held (the current mask if null) until a handler runs,
+// and restores the mask. Always EINTR, or ENOMEM if the wait could not be made.
+Export int suspendForSignal(const sigset_t *mask);
+
+// sigtimedwait: takes one of the attention signals in `set` without running its handler, waiting
+// until `deadline` for one. EAGAIN once it passes, EINTR if another signal's handler ran.
+Export int awaitSignal(const sigset_t *set, uint64_t deadline, int *signal);
+
+// Starts a thread that takes caught attention events as they arrive and runs their handlers, for a
+// program whose threads may not reach a blocking call soon, such as an interpreter running a loop
+// it checks a flag in. Its handlers then run beside the program's other threads, and every
+// interruptible call blocked when one ran fails with EINTR unless it had SA_RESTART. Idempotent;
+// false if the thread could not be started.
+Export bool startAttentionThread();
 } // namespace desktop::base

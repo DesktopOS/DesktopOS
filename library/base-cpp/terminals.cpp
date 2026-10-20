@@ -14,6 +14,8 @@
 #include <algorithm>
 #include <base/readiness.h>
 #include <base/ring.h>
+#include <base/signal.h>
+#include <base/system/attention.h>
 #include <base/system/event.h>
 #include <base/system/handle.h>
 #include <base/system/object.h>
@@ -269,9 +271,9 @@ int TerminalEnd::takeSignal() {
   return 0;
 }
 
-int TerminalEnd::read(void *into, size_t count, long *transferred, int *signal) {
+int TerminalEnd::read(void *into, size_t count, long *transferred) {
   if (!master_) {
-    return readInput(into, count, transferred, signal);
+    return readInput(into, count, transferred);
   }
   return readRing(output(), into, count, transferred, nonblocking);
 }
@@ -284,13 +286,16 @@ int TerminalEnd::write(const void *from, size_t count, long *transferred) {
   return writeRing(output(), from, count, transferred, nonblocking, EIO);
 }
 
-int TerminalEnd::readInput(void *into, size_t count, long *transferred, int *signal) {
+int TerminalEnd::readInput(void *into, size_t count, long *transferred) {
   auto &ring = header_->input;
   for (;;) {
     if (auto owed = takeSignal()) {
       // Others in this process or another may be waiting on the same wake.
       pass(event_, base::kPipeWritten, ring.readersWaiting);
-      *signal = owed;
+
+      // The process's action decides what follows, as for any other post: the default ends it for
+      // an interrupt, and a caught event waits for the dispatch the EINTR leads to.
+      (void)base::attentionPost(kCurrentProcess, base::attentionEventOf(owed));
       return EINTR;
     }
     if (!count) {
@@ -436,6 +441,10 @@ int TerminalEnd::type(const void *from, size_t count, long *transferred) {
     }
     if (auto error = waitFor(event_, base::kPipeRead, header_->input.writersWaiting,
                              [this] { return input().room() != 0; })) {
+      if ((error == EINTR) && done) {
+        *transferred = static_cast<long>(done);
+        return 0;
+      }
       return error;
     }
   }
@@ -601,8 +610,7 @@ size_t Pseudoterminal::room() const { return ends_->master->room(); }
 
 size_t Pseudoterminal::read(void *into, size_t count) {
   long moved = 0;
-  int signal = 0;
-  return ends_->master->read(into, count, &moved, &signal) ? 0 : static_cast<size_t>(moved);
+  return ends_->master->read(into, count, &moved) ? 0 : static_cast<size_t>(moved);
 }
 
 bool Pseudoterminal::ended() const { return !ends_->slave && ends_->master->ended(); }

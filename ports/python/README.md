@@ -108,11 +108,10 @@ process or for any of them, collecting each once; group waits are unsupported.
 | `preexec_fn`, sessions, process groups, user/group changes and child umask | Rejected by the subprocess adapter |
 | Sockets | TCP and UDP over IPv4 and IPv6, as [the C library](../../services/network.md#sockets) provides, and `AF_UNIX` with [its limits](../../services/local-sockets.md#limitations): names only under `/tmp`, no named datagram sockets or abstract names, and `send_fds` passing only local sockets. No `getservbyname`, `getprotobyname` or `gethostbyaddr` |
 | `ctypes` | libffi is not built; the loading it would sit on works -- see Extension modules above |
-| Signals and alarms | No asynchronous delivery; timer/signal compatibility calls do not provide it |
+| Signals and alarms | `SIGINT`, `SIGTERM`, `SIGHUP` and `SIGWINCH` handlers run when a blocking call notices them ([attention](../../kernel/attention.md#the-c-library)), not between bytecodes of a loop that makes none; alarms and interval timers never fire |
 | Hard-link and FIFO creation | No creation API; `os.symlink` works where [the file system has links](../../services/files.md#symbolic-links) |
 | `pwd`, `grp` | Not built, though the C library has a [one-user database](../../library/README.md#the-c-library); `$HOME` supplies home lookup |
 | `pty.fork`, `pty.spawn` and full termios | `os.openpty` and `pty.openpty` work, but there is no `forkpty`; termios has only the documented terminal subset |
-| Interrupting `time.sleep` | The futex-based sleep does not return `EINTR` |
 | `os.times`, `time.process_time` | libc usage sysdeps return zeroed usage despite kernel CPU accounting |
 
 Production sets `HOME` to `/Home` and `TMPDIR` to `/tmp`. Files carry no owner or

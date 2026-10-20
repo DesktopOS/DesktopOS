@@ -12,6 +12,7 @@
 #include <algorithm>
 #include <base/readiness.h>
 #include <base/ring.h>
+#include <base/signal.h>
 #include <base/system/futex.h>
 #include <base/system/handle.h>
 #include <limits.h>
@@ -100,29 +101,8 @@ void pass(base::EventRef event, uint32_t bit, const std::atomic<uint32_t> &waiti
 }
 
 int waitForSignal(base::EventRef event, uint32_t signals) {
-  PortHandle port;
-  if (base::portCreate(&port) != SystemCallError::kSuccess) {
-    return ENOMEM;
-  }
-  if (base::objectWaitAsync(event.handle(), port, 0, signals, kWaitOnce) !=
-      SystemCallError::kSuccess) {
-    (void)base::handleClose(port);
-    return ENOMEM;
-  }
-
-  PortPacket packets[4];
-  size_t taken = 1;
-  auto waited = base::portWait(port, packets, &taken, kDeadlineNever);
-
-  (void)base::objectWaitCancel(event.handle(), port, 0);
-  for (;;) {
-    taken = 4;
-    if ((base::portWait(port, packets, &taken, 0) != SystemCallError::kSuccess) || !taken) {
-      break;
-    }
-  }
-  (void)base::handleClose(port);
-  return (waited == SystemCallError::kSuccess) ? 0 : EIO;
+  auto error = base::awaitSignals(event.handle(), signals, kDeadlineNever);
+  return ((error == EINTR) || (error == ENOMEM)) ? error : (error ? EIO : 0);
 }
 
 int readRing(const RingAccess &ring, void *into, size_t count, long *transferred,
@@ -261,6 +241,12 @@ int writeRing(const RingAccess &ring, const void *from, size_t count, long *tran
     }
     if (auto error = waitFor(ring.event, base::kPipeRead, header.writersWaiting,
                              [&ring, need] { return ring.room() >= need; })) {
+      // An interrupted write reports what it wrote, as POSIX has it, and fails only if that was
+      // nothing.
+      if ((error == EINTR) && done) {
+        *transferred = static_cast<long>(done);
+        return 0;
+      }
       return error;
     }
   }
