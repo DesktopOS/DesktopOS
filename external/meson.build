@@ -220,8 +220,9 @@ libcxx_sources = files(
 # int128_builtins.cpp is omitted: it is a compiler-rt builtin kept in libc++ for historical reasons,
 # and library/compiler-rt supplies it.
 #
-# print.cpp is not built: print needs a terminal size. fstream.cpp is omitted because it contains
-# nothing outside _LIBCPP_WIN32API; <fstream> is entirely inline.
+# print.cpp and fstream.cpp are omitted because nothing outside _LIBCPP_WIN32API calls into them:
+# on POSIX, <print> writes without asking whether the stream is a terminal, and <fstream> is
+# entirely inline.
 libcxx_user_sources = files(
   'llvm-project/libcxx/src/filesystem/directory_entry.cpp',
   'llvm-project/libcxx/src/filesystem/directory_iterator.cpp',

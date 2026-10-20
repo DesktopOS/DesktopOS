@@ -29,12 +29,8 @@ libcxx_user_config.set('_LIBCPP_ABI_FORCE_MICROSOFT', 0)
 
 # mlibc implements pthreads in full and they are linked into the base library,
 # so libc++ drives them through the ordinary pthread thread API. Mutexes and
-# condition variables work: they are futexes underneath, and the futex sysdeps
-# are implemented. Spawning is the part that is not -- thread_create needs the
-# PrepareStack and thread-clone sysdeps, which library/base/mlibc/sysdeps.cpp
-# does not provide yet -- so std::thread compiles and links and fails at run
-# time until those are written. <mutex> is what most of user space wants from
-# this and it is sound today, which is why this is on rather than off.
+# condition variables are futexes underneath, and std::thread is a native thread
+# started by the PrepareStack and Clone sysdeps in library/base/mlibc/thread.cpp.
 libcxx_user_config.set('_LIBCPP_HAS_THREADS', 1)
 libcxx_user_config.set('_LIBCPP_HAS_MONOTONIC_CLOCK', 1)
 libcxx_user_config.set('_LIBCPP_HAS_THREAD_API_PTHREAD', 1)
@@ -67,12 +63,12 @@ libcxx_user_config.set('_LIBCPP_LIBC_LLVM_LIBC', 0)
 # rename, resize_file, canonical, absolute, current_path, equivalent, space,
 # both directory iterators and remove_all all work, as do the file streams.
 #
-# Two do not, and both fail loudly rather than silently. create_symlink and
-# create_hard_link are ENOSYS: the Symlink and Link sysdeps are unimplemented
-# because Directory in services/filesystem.capnp has no operation that makes
-# either, though desktopfs stores and reads a symlink already.
-# temp_directory_path is ENOTDIR, because the namespace has no /tmp and TMPDIR
-# is set per launch rather than for the system.
+# create_symlink and create_directory_symlink work where the file system has
+# links (services/files.md#symbolic-links) and fail with EPERM on FAT.
+# create_hard_link fails with ENOSYS: there is no Link sysdep, because nothing
+# makes a hard link. temp_directory_path falls back to /tmp when TMPDIR is
+# unset: the shared tmpfs, or a restricted launch's private one
+# (services/files.md#private-tmp).
 #
 # permissions() is the one that lies: Chmod ignores its mode and Stat invents
 # st_mode from the read-only bit, so a change reports success and does nothing.
@@ -92,9 +88,10 @@ libcxx_user_config.set('_LIBCPP_HAS_TIME_ZONE_DATABASE', 1)
 libcxx_user_config.set('_LIBCPP_HAS_LOCALIZATION', 1)
 libcxx_user_config.set('_LIBCPP_HAS_UNICODE', 1)
 
-# Wide characters are off for the reason they are off in the kernel: the only
-# thing that wants them is libc++'s own locale.cpp, whose wide facets demand a
-# dozen *_l entry points that the C library would then have to supply.
+# Wide characters are off because nothing in user space uses wchar_t streams or
+# strings. mlibc supplies the *_l entry points libc++'s wide facets call
+# (iswspace_l, wcscoll_l, wcsxfrm_l, ...), unlike the kernel's llvm-libc, so this
+# could be turned on; it is an ABI switch, so everything rebuilds when it is.
 libcxx_user_config.set('_LIBCPP_HAS_WIDE_CHARACTERS', 0)
 
 libcxx_user_config.set('_LIBCPP_HAS_VENDOR_AVAILABILITY_ANNOTATIONS', 0)
