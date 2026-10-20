@@ -2209,6 +2209,13 @@ int Sysdeps<Kill>::operator()(pid_t pid, int signal) {
     return 0;
   }
 
+  // A program ended by writing to a pipe nobody reads has done nothing wrong: its reader finished
+  // first, as `yes | head` intends. It ends quietly, as a shell treats it elsewhere.
+  if (signal == SIGPIPE) {
+    sysdep<Exit>(kSignalExitBase + signal);
+    return 0;
+  }
+
   // Straight to the port, as for LibcLog: abort() calls this, and an aborting program cannot trust
   // the allocator or the RPC stack.
   char line[64];

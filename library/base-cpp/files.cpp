@@ -3941,7 +3941,18 @@ int readFile(int descriptor, void *buffer, size_t count, long *transferred) {
 }
 
 int writeFile(int descriptor, const void *buffer, size_t count, long *transferred) {
-  return files().write(descriptor, buffer, count, transferred);
+  auto error = files().write(descriptor, buffer, count, transferred);
+
+  // A pipe with no reader left raises SIGPIPE in the writer, as POSIX has it, whose default action
+  // ends the program with 141; one that ignores or handles it is told EPIPE. So `yes | head` ends
+  // yes the same way however its last write and head's exit fall. Raised here, synchronously, since
+  // nothing delivers signals to a program from outside. See services/files.md#pipes.
+  if (error == EPIPE) {
+    if (std::shared_ptr<PipeEnd> pipe; !files().pipeFor(descriptor, pipe)) {
+      (void)raise(SIGPIPE);
+    }
+  }
+  return error;
 }
 
 int readFileAt(int descriptor, void *buffer, size_t count, int64_t offset, long *transferred) {

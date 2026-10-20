@@ -480,9 +480,9 @@ private:
       }
     }
 
-    // The stage before one that has ended is ended with 141, the status SIGPIPE gives, which
-    // elsewhere it would be sent on its next write. Nothing here delivers SIGPIPE, and a write
-    // failing with EPIPE does not stop every program.
+    // The stage before one that has ended is ended with 141, the status SIGPIPE gives. Its next
+    // write to the pipe would raise SIGPIPE and end it so itself, but it may not write again: it
+    // may be ignoring SIGPIPE, or waiting on something else.
     ended_[index] = true;
     if (index && !ended_[index - 1]) {
       (void)base::processTerminate(children_[index - 1].handle(), 141);

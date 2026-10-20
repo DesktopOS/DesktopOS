@@ -692,7 +692,10 @@ nothing relays them; other descriptors are still served to children as Streams.
 - The kernel reports the other side going: an end raises `kSignalPeerClosed` once
   every handle to the other end is closed, by whichever processes held them, however
   they ended. A read with nothing buffered and no writer left returns 0, and a write
-  with no reader left fails with `EPIPE`. Nothing delivers `SIGPIPE`.
+  with no reader left raises `SIGPIPE` in the writer, as `raise()` would, and fails with `EPIPE`
+  if that returns: its default action ends the program with status 141, without the log line or
+  software exception other signals' default actions give, and a program ignoring or handling it
+  sees `EPIPE`.
 - A blocking write returns once all of it is in the ring, waiting for room as often
   as it needs. A write of up to 4096 bytes (`PIPE_BUF`) goes in whole, never split
   around another writer's bytes, including another process's; a larger one may be.

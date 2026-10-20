@@ -11,6 +11,7 @@
 #include <cstring>
 #include <fcntl.h>
 #include <poll.h>
+#include <signal.h>
 #include <spawn.h>
 #include <string>
 #include <sys/ioctl.h>
@@ -143,9 +144,17 @@ void endsWithChild(Checks &checks) {
   child = start(done, ends[0], -1);
   close(ends[0]);
   checks.check(exitedCleanly(child), "the reading child failed");
+
+  // SIGPIPE's default would end this program, so it is ignored for the write, which is then told.
+  // useZsh sees the default end a pipeline stage with 141.
+  struct sigaction ignored{};
+  struct sigaction previous{};
+  ignored.sa_handler = SIG_IGN;
+  sigaction(SIGPIPE, &ignored, &previous);
   errno = 0;
   checks.check((write(ends[1], "x", 1) == -1) && (errno == EPIPE),
                "a write with no reader left did not fail with EPIPE");
+  sigaction(SIGPIPE, &previous, nullptr);
   watched = {ends[1], POLLOUT, 0};
   checks.check((poll(&watched, 1, 1000) == 1) && (watched.revents & POLLHUP),
                "the write end did not hang up after its reader exited");

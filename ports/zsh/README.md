@@ -32,7 +32,8 @@ Pipelines support simple external commands, connected by
 the bytes go from one stage to the next without passing through the shell. Stderr is
 inherited unless redirected or connected with `|&`. Parameter and pathname expansion
 happen before launch; `pipestatus`, `PIPEFAIL` and `!` reflect child results. An
-upstream producer whose consumer exits early is terminated with status 141.
+upstream producer whose consumer exits early ends with status 141: its next write raises
+`SIGPIPE`, or the launcher terminates it with that status first.
 
 The first stage can redirect input and the last output; any stage can redirect
 stderr or use `2>&1`. Conflicting pipe-end redirections are rejected. Files are

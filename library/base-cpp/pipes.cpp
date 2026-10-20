@@ -449,9 +449,8 @@ int PipeEnd::write(const void *from, size_t count, long *transferred) {
     }
 
     if (moved) {
-      // No reader left. POSIX also raises SIGPIPE, but nothing here delivers unrequested signals,
-      // so the error is all (as for a caller ignoring SIGPIPE anywhere). Bytes already written are
-      // reported instead if there were any.
+      // No reader left: EPIPE, which the descriptor table turns into SIGPIPE too. Bytes already
+      // written are reported instead if there were any.
       auto signalled =
           base::eventSignalPeer(event_.handle(), 0, base::kReadinessReadable | base::kPipeWritten);
       setting.reset();

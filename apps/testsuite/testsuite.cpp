@@ -6710,8 +6710,8 @@ static desktop::base::Task zshLauncher(desktop::base::Executor &executor,
       // together rather than the shell buffering a command's entire output.
       "/Desktop/Apps/seq 1 20000 | /Desktop/Apps/wc -l | "
       "  /Desktop/Apps/sed 's/^/pipeline-large:/'; "
-      // head closes its input while yes is still writing. The runner ends the producer with the
-      // conventional SIGPIPE status, although the OS has no signals.
+      // head closes its input while yes is still writing. yes's next write raises SIGPIPE, which
+      // ends it with 141, or the runner ends it with that status first once head has.
       "/Desktop/Apps/yes early | /Desktop/Apps/head -n 1 | "
       "  /Desktop/Apps/sed 's/^/pipeline-early:/'; "
       "print -- pipeline-early-status:${(j:,:)pipestatus}:$?; "
@@ -8181,9 +8181,8 @@ static int usePython() {
           "    got += chunk\n"
           "t.join()\n"
           "print(got == payload, len(got))\n"
-          // Writing with no reader left. POSIX also raises SIGPIPE; nothing here delivers
-          // signals other than those a terminal read requests, so the error is the whole answer,
-          // as a caller ignoring SIGPIPE sees anywhere.
+          // Writing with no reader left. Python ignores SIGPIPE, so the write raising it is told
+          // EPIPE.
           "r, w = os.pipe()\n"
           "os.close(r)\n"
           "try:\n"
