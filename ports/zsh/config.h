@@ -26,6 +26,12 @@
 #define HAVE_GETENV 1
 #define HAVE_GETHOSTNAME 1
 #define HAVE_GETLOGIN 1
+// The C library's one-user database (library/base/mlibc/users.cpp): USERNAME is its name, and
+// ~user and user-name completion find it.
+#define HAVE_GETPWENT 1
+#define HAVE_GETPWNAM 1
+#define HAVE_GETPWUID 1
+#define HAVE_PWD_H 1
 #define HAVE_GETRUSAGE 1
 #define HAVE_GETTIMEOFDAY 1
 #define HAVE_INTTYPES_H 1
@@ -54,6 +60,10 @@
 #define HAVE_SELECT 1
 #define HAVE_SYS_SELECT_H 1
 #define HAVE_PUTENV 1
+// Symbolic links resolve (services/files.md#symbolic-links), so the :A and :P modifiers, cd -P,
+// pwd -P and CHASE_LINKS follow them. Without these zsh replaces readlink() with one that fails.
+#define HAVE_READLINK 1
+#define HAVE_REALPATH 1
 #define HAVE_SETENV 1
 #define HAVE_SETPGID 1
 #define HAVE_SETEGID 1
@@ -89,6 +99,7 @@
 #define HAVE_TCSETPGRP 1
 #define HAVE_TERMIOS_H 1
 #define HAVE_UNISTD_H 1
+#define HAVE_UNAME 1
 #define HAVE_UNSETENV 1
 #define HAVE_UNION_INIT 1
 #define HAVE_VARIABLE_LENGTH_ARRAYS 1
