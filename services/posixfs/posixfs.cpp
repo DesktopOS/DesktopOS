@@ -134,6 +134,21 @@ struct Name {
   bool link() const { return kind == ::Kind::SYMLINK; }
 };
 
+// A connection to a service or directory. Shared by the calls using it, so a connection replaced
+// after it ends lives until the last call on it resumes: destroying a Client frees the records its
+// waiting calls resume into.
+template <typename Client> struct Connected {
+  Connected(base::Executor &executor, base::Channel channel, uint64_t interface)
+      : transport(executor, std::move(channel), interface), client(transport) {
+    transport.start();
+  }
+
+  base::rpc::Client transport;
+  Client client;
+};
+
+template <typename Client> using Connection = std::shared_ptr<Connected<Client>>;
+
 // One source: a directory of names, and the system volume's directory whose names also appear in
 // it, if any. A name made here hides a fixed one of the same name.
 struct Source {
@@ -149,9 +164,8 @@ struct Source {
   // volume on a device.
   bool readOnly = false;
 
-  // The fixed directory, opened the first time it is needed.
-  std::unique_ptr<base::rpc::Client> fixedTransport;
-  std::unique_ptr<rpc::Directory::Client> fixedDirectory;
+  // The fixed directory, opened the first time it is needed and again after its connection ends.
+  Connection<rpc::Directory::Client> fixedDirectory;
 
   // A made name, matched ignoring case, as on every other mount.
   Name *find(const char *wanted) {
@@ -185,8 +199,9 @@ public:
   // Makes a generated name's text again, noting when it changed, and returns it.
   base::Async<std::string> text(Name &name);
 
-  // A source's fixed directory, or null if it has none or it cannot be reached.
-  base::Async<rpc::Directory::Client *> fixed(Source &source);
+  // A source's fixed directory, or null if it has none or it cannot be reached. The caller keeps
+  // it while a call on it is outstanding.
+  base::Async<Connection<rpc::Directory::Client>> fixed(Source &source);
 
   ChannelHandle serveDirectory(Source &source, bool restricted = false);
   ChannelHandle serveDevice(const Name &device, bool readOnly);
@@ -212,21 +227,19 @@ private:
   // mtab's text: a line for each mount the namespace has made, in its order.
   base::Async<std::string> mounts();
 
-  // A connection to a service, made the first time it is needed and again after it fails.
-  template <typename Client> struct Connection {
-    std::unique_ptr<base::rpc::Client> transport;
-    std::unique_ptr<Client> client;
-  };
-
+  // A connection to a service, made the first time it is needed and again after it ends. The
+  // caller keeps it while a call on it is outstanding.
   template <typename Client>
-  base::Async<Client *> reach(Connection<Client> &connection, const char *service,
-                              uint64_t interface);
+  base::Async<Connection<Client>> reach(Connection<Client> &connection, const char *service,
+                                        uint64_t interface);
 
   base::Executor &executor_;
   std::vector<std::unique_ptr<Source>> sources_;
 
-  // Serializes opening a fixed directory, which two callers can ask for at once.
+  // Serialize opening a fixed directory and connecting to a service, which two callers can ask for
+  // at once.
   base::AsyncMutex opening_;
+  base::AsyncMutex connecting_;
 
   // The page the Time service publishes the zone in, mapped once and kept.
   base::Pageset zonePages_;
@@ -394,13 +407,13 @@ public:
       co_return;
     }
 
-    auto *fixed = co_await volume_.fixed(source_);
+    auto fixed = co_await volume_.fixed(source_);
     if (!fixed) {
       context.fail(SystemCallError::kNotFound);
       co_return;
     }
 
-    auto request = fixed->openRequest();
+    auto request = fixed->client.openRequest();
     request.setName(context.params().getName());
     auto answer = co_await request.send();
     if (!answer.ok()) {
@@ -428,13 +441,13 @@ public:
       co_return;
     }
 
-    auto *fixed = co_await volume_.fixed(source_);
+    auto fixed = co_await volume_.fixed(source_);
     if (!fixed) {
       context.fail(SystemCallError::kNotFound);
       co_return;
     }
 
-    auto request = fixed->openDirectoryRequest();
+    auto request = fixed->client.openDirectoryRequest();
     request.setName(context.params().getName());
     auto answer = co_await request.send();
     if (!answer.ok()) {
@@ -463,13 +476,13 @@ public:
       co_return;
     }
 
-    auto *fixed = co_await volume_.fixed(source_);
+    auto fixed = co_await volume_.fixed(source_);
     if (!fixed) {
       context.fail(SystemCallError::kNotFound);
       co_return;
     }
 
-    auto request = fixed->readLinkRequest();
+    auto request = fixed->client.readLinkRequest();
     request.setName(context.params().getName());
     auto answer = co_await request.send();
     if (!answer.ok()) {
@@ -508,10 +521,10 @@ public:
                          !name.device() || source_.readOnly || restricted_, name.inode});
     }
 
-    if (auto *fixed = co_await volume_.fixed(source_)) {
+    if (auto fixed = co_await volume_.fixed(source_)) {
       uint32_t cursor = 0;
       for (;;) {
-        auto request = fixed->listRequest();
+        auto request = fixed->client.listRequest();
         request.setCursor(cursor);
         auto answer = co_await request.send();
         if (!answer.ok()) {
@@ -628,12 +641,12 @@ public:
 private:
   // Whether the fixed directory has a name, as readLink would find it or not.
   base::Async<bool> present(const char *wanted) {
-    auto *fixed = co_await volume_.fixed(source_);
+    auto fixed = co_await volume_.fixed(source_);
     if (!fixed) {
       co_return false;
     }
 
-    auto request = fixed->readLinkRequest();
+    auto request = fixed->client.readLinkRequest();
     request.setName(wanted);
     auto answer = co_await request.send();
     co_return answer.ok() || (answer.status() != SystemCallError::kNotFound);
@@ -645,7 +658,7 @@ private:
 };
 
 Volume::Volume(base::Executor &executor)
-    : executor_(executor), opening_(executor), directoryChannels_(executor),
+    : executor_(executor), opening_(executor), connecting_(executor), directoryChannels_(executor),
       deviceChannels_(executor), fileChannels_(executor) {
   auto devices = std::make_unique<Source>("dev", nullptr);
   devices->names.emplace_back("null", ::Kind::STREAM, Content::kNull);
@@ -714,44 +727,42 @@ base::Async<std::string> Volume::text(Name &name) {
 }
 
 template <typename Client>
-base::Async<Client *> Volume::reach(Connection<Client> &connection, const char *service,
-                                    uint64_t interface) {
-  if (connection.transport && !connection.transport->finished()) {
-    co_return connection.client.get();
+base::Async<Connection<Client>> Volume::reach(Connection<Client> &connection, const char *service,
+                                              uint64_t interface) {
+  auto held = co_await connecting_.lock();
+  if (connection && !connection->transport.finished()) {
+    co_return connection;
   }
 
-  connection.client.reset();
-  connection.transport.reset();
-
+  connection.reset();
   auto opened = co_await base::openService(executor_, service);
   if (!opened.ok()) {
     base::logWarning("Opening %s failed with %ld.", service, static_cast<long>(opened.status()));
     co_return nullptr;
   }
 
-  connection.transport =
-      std::make_unique<base::rpc::Client>(executor_, opened.handles.service.take(), interface);
-  connection.client = std::make_unique<Client>(*connection.transport);
-  connection.transport->start();
-  co_return connection.client.get();
+  connection =
+      std::make_shared<Connected<Client>>(executor_, opened.handles.service.take(), interface);
+  co_return connection;
 }
 
-base::Async<rpc::Directory::Client *> Volume::fixed(Source &source) {
+base::Async<Connection<rpc::Directory::Client>> Volume::fixed(Source &source) {
   if (!source.fixed) {
     co_return nullptr;
   }
 
   auto held = co_await opening_.lock();
-  if (source.fixedDirectory && !source.fixedTransport->finished()) {
-    co_return source.fixedDirectory.get();
+  if (source.fixedDirectory && !source.fixedDirectory->transport.finished()) {
+    co_return source.fixedDirectory;
   }
 
-  auto *namespaces = co_await reach(vfs_, "vfs", rpc::Vfs::kInterfaceId);
+  source.fixedDirectory.reset();
+  auto namespaces = co_await reach(vfs_, "vfs", rpc::Vfs::kInterfaceId);
   if (!namespaces) {
     co_return nullptr;
   }
 
-  auto rooted = co_await namespaces->rootRequest().send();
+  auto rooted = co_await namespaces->client.rootRequest().send();
   if (!rooted.ok()) {
     base::logWarning("The namespace's root could not be opened: %ld.",
                      static_cast<long>(rooted.status()));
@@ -771,11 +782,9 @@ base::Async<rpc::Directory::Client *> Volume::fixed(Source &source) {
     co_return nullptr;
   }
 
-  source.fixedTransport = std::make_unique<base::rpc::Client>(
+  source.fixedDirectory = std::make_shared<Connected<rpc::Directory::Client>>(
       executor_, std::move(opened.directory), rpc::Directory::kInterfaceId);
-  source.fixedDirectory = std::make_unique<rpc::Directory::Client>(*source.fixedTransport);
-  source.fixedTransport->start();
-  co_return source.fixedDirectory.get();
+  co_return source.fixedDirectory;
 }
 
 // Mapped on first use rather than at startup, so a program reaching only /dev never starts the Time
@@ -835,12 +844,12 @@ base::Async<std::string> Volume::resolvers() {
   std::string made = "# The DNS servers the network service asks, in its order of preference.\n"
                      "# The C library asks the service itself. See services/files.md.\n";
 
-  auto *network = co_await reach(network_, "network", rpc::Network::kInterfaceId);
+  auto network = co_await reach(network_, "network", rpc::Network::kInterfaceId);
   if (!network) {
     co_return made;
   }
 
-  auto request = network->configurationRequest();
+  auto request = network->client.configurationRequest();
   request.setSince(0);
   auto answer = co_await request.send();
   if (!answer.ok()) {
@@ -888,12 +897,12 @@ std::string field(std::string_view text) {
 base::Async<std::string> Volume::mounts() {
   std::string made;
 
-  auto *namespaces = co_await reach(vfs_, "vfs", rpc::Vfs::kInterfaceId);
+  auto namespaces = co_await reach(vfs_, "vfs", rpc::Vfs::kInterfaceId);
   if (!namespaces) {
     co_return made;
   }
 
-  auto answer = co_await namespaces->mountsRequest().send();
+  auto answer = co_await namespaces->client.mountsRequest().send();
   if (!answer.ok()) {
     base::logWarning("Asking the namespace for its mounts failed with %ld.",
                      static_cast<long>(answer.status()));

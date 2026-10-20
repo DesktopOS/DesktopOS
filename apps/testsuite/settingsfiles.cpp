@@ -15,7 +15,9 @@
 #include <string>
 #include <sys/stat.h>
 #include <sys/wait.h>
+#include <thread>
 #include <unistd.h>
+#include <vector>
 
 // /etc and /usr as programs that read them directly find them: the fixed files the C library's own
 // databases agree with, the generated names, the mount table, and the zone files by the path POSIX
@@ -194,6 +196,31 @@ void mounts(Checks &checks) {
 }
 } // namespace
 } // namespace desktop::settings_files_test
+
+// The generated files read by several threads at once, as a file manager listing /etc twice does,
+// before anything else has used them: the first readers race PosixFs connecting to the services
+// those files are made from.
+int useSettingsFilesAtOnce() {
+  using namespace desktop::settings_files_test;
+  std::string resolvers[4];
+  std::string mounts[4];
+  std::vector<std::thread> readers;
+  for (size_t index = 0; index < std::size(resolvers); ++index) {
+    readers.emplace_back([&resolvers, &mounts, index] {
+      resolvers[index] = contents("/etc/resolv.conf");
+      mounts[index] = contents("/etc/mtab");
+    });
+  }
+
+  Checks checks;
+  for (size_t index = 0; index < readers.size(); ++index) {
+    readers[index].join();
+    checks.check(resolvers[index].starts_with("#"), "a concurrent read of resolv.conf failed");
+    checks.check(mounts[index].find("etc /etc posix ") != std::string::npos,
+                 "a concurrent read of mtab failed");
+  }
+  return checks.failures;
+}
 
 int useSettingsFiles() {
   using namespace desktop::settings_files_test;

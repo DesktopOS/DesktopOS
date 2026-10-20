@@ -24528,6 +24528,7 @@ int useSandboxProfiles(const std::string &root);
 int useOpening(const std::string &root);
 int useDeviceFiles();
 int useSettingsFiles();
+int useSettingsFilesAtOnce();
 int useClock();
 int useTimeZones();
 int useUnicodeLocale();
@@ -24604,6 +24605,11 @@ int main(int argc, char *argv[], char *[]) {
   }
   printf("Running system tests from %s.\n", argv[0]);
   debugf("Started with %d argument(s).\n", argc);
+
+  // First, since only the first use of /etc's generated files finds PosixFs unconnected.
+  if (auto result = runTest("useSettingsFilesAtOnce", useSettingsFilesAtOnce)) {
+    return result;
+  }
 
   if (auto result = runTest("RELRO protection", protectRelocations)) {
     return result;

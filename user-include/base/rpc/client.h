@@ -23,7 +23,10 @@ namespace desktop::base::rpc {
 //
 // On an executor, a single reader dispatches out-of-order replies to their awaiting coroutines.
 // Use only on the owning executor thread; transaction and continuation state are not synchronized.
-// Keep the client and dependencies alive until its reader finishes or the executor is torn down.
+// Keep the client and dependencies alive until its reader finishes or the executor is torn down,
+// and until every call made on it has resumed: stop() and the destructor hand waiting calls to the
+// ready queue, and one resumed after its client is destroyed reads the client's freed records. A
+// connection replaced while others may be waiting on it is shared with them for that reason.
 // stop() requests shutdown; finished() confirms that the reader has ended. Writes go through an
 // Outbox, so a call made while the channel is full waits for room rather than failing; see Outbox
 // in <base/rpc/message.h>.
