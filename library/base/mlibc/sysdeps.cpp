@@ -40,6 +40,7 @@
 #include <signal.h>
 #include <stdarg.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/epoll.h>
 #include <sys/ioctl.h>
@@ -1033,7 +1034,21 @@ int Sysdeps<Writev>::operator()(int fd, const struct iovec *vectors, int count, 
 
   // Gathered into one buffer rather than written per vector: each write is a round trip to whoever
   // serves the descriptor, and a caller with many short vectors (toybox's yes(1) passes 256 of six
-  // bytes) would make one pipe write into hundreds.
+  // bytes) would make one pipe write into hundreds. All of it at once when it fits in memory, so
+  // an O_APPEND writev is one append, as POSIX has it, and not one per 4 KiB.
+  if (total > 4096) {
+    if (auto *whole = static_cast<char *>(malloc(total))) {
+      size_t at = 0;
+      for (int index = 0; index < count; ++index) {
+        memcpy(whole + at, vectors[index].iov_base, vectors[index].iov_len);
+        at += vectors[index].iov_len;
+      }
+      auto error = sysdep<Write>(fd, whole, total, written);
+      free(whole);
+      return error;
+    }
+  }
+
   char gathered[4096];
   size_t filled = 0;
   *written = 0;

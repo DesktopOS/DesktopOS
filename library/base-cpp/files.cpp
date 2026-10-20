@@ -516,8 +516,10 @@ private:
   void refresh(FileDescription &file);
 
   // Copies `count` bytes into a file at `offset`, through its mapping once the volume has allocated
-  // them. The file's lock must be held. Returns an errno.
-  int store(FileDescription &file, const void *buffer, size_t count, uint64_t offset);
+  // them. With `append`, the file system chooses the offset, its end, and returns it in `offset`.
+  // The file's lock must be held. Returns an errno.
+  int store(FileDescription &file, const void *buffer, size_t count, uint64_t &offset,
+            bool append = false);
 
   // Writes back what was written through a file's pages. Takes the file's lock.
   int flush(FileDescription &file);
@@ -1056,7 +1058,8 @@ int changeFile(base::rpc::Client *transport, bool flushing, uint64_t length, uin
 // Prepares a range of a file for a store through its mapping: grows the file to reach it and has
 // the volume allocate it, so a full volume fails here rather than as a fault in the store. Returns
 // an errno.
-int allocateFile(base::rpc::Client *transport, uint64_t offset, uint64_t length, uint64_t &size) {
+int allocateFile(base::rpc::Client *transport, uint64_t &offset, uint64_t length, bool append,
+                 uint64_t &size) {
   if (!transport) {
     return EBADF;
   }
@@ -1065,12 +1068,21 @@ int allocateFile(base::rpc::Client *transport, uint64_t offset, uint64_t length,
   auto request = file.allocateRequest();
   request.setOffset(offset);
   request.setLength(length);
+  request.setAppend(append);
 
   auto allocated = request.send().wait();
   if (!allocated.ok()) {
-    return (allocated.status() == SystemCallError::kAccessDenied) ? EROFS : ENOSPC;
+    switch (allocated.status()) {
+    case SystemCallError::kAccessDenied:
+      return EROFS;
+    case SystemCallError::kInvalid:
+      return EFBIG;
+    default:
+      return ENOSPC;
+    }
   }
 
+  offset = allocated.results().getOffset();
   size = allocated.results().getSize();
   return 0;
 }
@@ -1882,17 +1894,14 @@ int Files::write(int descriptor, const void *buffer, size_t count, long *transfe
 
     std::lock_guard held(file.lock);
 
-    // O_APPEND writes at the current end of the file rather than at this descriptor's position,
-    // which another description may have moved.
-    if (entry->flags & O_APPEND) {
-      refresh(file);
-      file.position = file.size;
-    }
-
-    if (auto error = store(file, buffer, count, file.position)) {
+    // O_APPEND writes at the end of the file rather than at this descriptor's position. The file
+    // system finds the end and allocates the bytes there in one step, so appends from other
+    // descriptions, in this process or another, never land on the same bytes.
+    auto at = file.position;
+    if (auto error = store(file, buffer, count, at, (entry->flags & O_APPEND) != 0)) {
       return error;
     }
-    file.position += count;
+    file.position = at + count;
     *transferred = static_cast<long>(count);
     return 0;
   }
@@ -1922,9 +1931,13 @@ int Files::write(int descriptor, const void *buffer, size_t count, long *transfe
   return 0;
 }
 
-int Files::store(FileDescription &file, const void *buffer, size_t count, uint64_t offset) {
-  auto end = offset + count;
-  if ((end < offset) || (end > 0xffffffffull)) {
+int Files::store(FileDescription &file, const void *buffer, size_t count, uint64_t &offset,
+                 bool append) {
+  // An append is checked against the end this description last knew, since the file system
+  // chooses where it goes.
+  auto from = append ? file.size : offset;
+  auto end = from + count;
+  if ((end < from) || (end > 0xffffffffull)) {
     return EFBIG;
   }
 
@@ -1933,7 +1946,7 @@ int Files::store(FileDescription &file, const void *buffer, size_t count, uint64
   // without this would ask at the first touch of each page, and a refusal there is a fault that
   // kills the process.
   uint64_t size = 0;
-  if (auto error = allocateFile(file.transport.get(), offset, count, size)) {
+  if (auto error = allocateFile(file.transport.get(), offset, count, append, size)) {
     return error;
   }
 
@@ -2007,7 +2020,8 @@ int Files::writeAt(int descriptor, const void *buffer, size_t count, int64_t off
 
   auto &file = *entry->file;
   std::lock_guard held(file.lock);
-  if (auto error = store(file, buffer, count, static_cast<uint64_t>(offset))) {
+  auto at = static_cast<uint64_t>(offset);
+  if (auto error = store(file, buffer, count, at)) {
     return error;
   }
   *transferred = static_cast<long>(count);

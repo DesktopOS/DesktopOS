@@ -581,13 +581,20 @@ Every descriptor on a regular file keeps its `File` channel. The pages are share
 what one description writes another reads at once, but the length is the file
 system's, and a description learns of another's change to it only by asking with
 `File.info`. It asks where a stale length would give a wrong answer: `fstat`,
-`lseek` with `SEEK_END`, a write with `O_APPEND`, and a read or `pread` reaching past
-the length it knew, so a reader sees a file grow. A read within that length does not
-ask, so after another description shrinks a file, reading the bytes past its new end
-finds zeroes rather than the end of the file until one of those asks. A read-only
-file's length cannot change, so nothing on one asks. An `O_APPEND` write asks and
-then writes, which is not one step: appends from two descriptions at once can land at
-the same offset. See `Files::refresh` in [files.cpp](../library/base-cpp/files.cpp).
+`lseek` with `SEEK_END`, and a read or `pread` reaching past the length it knew, so a
+reader sees a file grow. A read within that length does not ask, so after another
+description shrinks a file, reading the bytes past its new end finds zeroes rather
+than the end of the file until one of those asks. A read-only file's length cannot
+change, so nothing on one asks. See `Files::refresh` in
+[files.cpp](../library/base-cpp/files.cpp).
+
+An `O_APPEND` write leaves choosing where it goes to the file system: `File.allocate`
+with `append` reserves the bytes at the file's end in one step, under the lock every
+change to the length takes, so appends from any number of descriptions, in any
+processes, land one after another and never on the same bytes. `writev` is one
+write, and so one append, whenever its vectors fit in memory together. Readers can
+see an append's bytes as zeroes between the reservation and the copy, as for any
+write.
 
 A descriptor can also hold a kernel handle (`FileOperations.wrapHandle`), the
 DesktopOS form of an object descriptor such as Linux's dma-buf. It cannot be read,

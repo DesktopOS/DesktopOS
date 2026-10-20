@@ -286,11 +286,15 @@ interface File {
 
   # Prepares bytes [offset, offset + length) for a store through the mapping: grows the file to
   # reach them, allocates their space, supplies the whole pages past the old end as zeroes, and
-  # grants writes to their cached pages. Returns the
-  # length, which may be more than offset + length but never less. kAccessDenied means read-only;
-  # kNoMemory means no space, and leaves the length as it was. This is how write() reports a full
-  # volume before storing; a store the pager refuses faults instead.
-  allocate @4 (offset :UInt64, length :UInt64) -> (size :UInt64);
+  # grants writes to their cached pages. Returns where the range starts and the length, which may
+  # be more than its end but never less. kAccessDenied means read-only; kNoMemory means no space,
+  # and leaves the length as it was. This is how write() reports a full volume before storing; a
+  # store the pager refuses faults instead.
+  #
+  # With `append`, `offset` is ignored and the range starts at the file's length as the file system
+  # takes the request, which is O_APPEND: appends from any number of descriptions at once are given
+  # ranges that do not overlap, in the order they are taken.
+  allocate @4 (offset :UInt64, length :UInt64, append :Bool) -> (size :UInt64, offset :UInt64);
 
   # Returns a new FileLocks channel on this file. The locks set through it are its own, and closing
   # it releases them, so whoever holds it owns them: the C library keeps one per file in each

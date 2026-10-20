@@ -12,9 +12,11 @@
 #include <fcntl.h>
 #include <string>
 #include <sys/stat.h>
+#include <sys/uio.h>
 #include <thread>
 #include <time.h>
 #include <unistd.h>
+#include <vector>
 
 #include "children.h"
 
@@ -270,6 +272,99 @@ void sharesWithChild(Checks &checks, const std::string &path) {
 
   close(descriptor);
 }
+
+// Appends from several descriptions at once each land on bytes of their own: every record is
+// whole and the length is all of them. One writer gathers its records with writev, which must
+// append them as one, so its records are found in runs of kGathered.
+void appendsConcurrently(Checks &checks, const std::string &path) {
+  constexpr int kWriters = 4;
+  constexpr int kRecords = 64;
+  constexpr size_t kRecord = 1500;
+  constexpr int kGathered = 4;
+
+  close(open(path.c_str(), O_CREAT | O_TRUNC | O_WRONLY, 0644));
+
+  std::atomic<int> failed = 0;
+  std::vector<std::thread> writers;
+  for (int writer = 0; writer < kWriters; ++writer) {
+    writers.emplace_back([&, writer] {
+      auto descriptor = open(path.c_str(), O_WRONLY | O_APPEND);
+      if (descriptor < 0) {
+        failed.fetch_add(1);
+        return;
+      }
+
+      char record[kRecord];
+      memset(record, 'a' + writer, sizeof(record));
+      record[kRecord - 1] = '\n';
+      for (int at = 0; at < kRecords;) {
+        if (!writer) {
+          iovec vectors[kGathered];
+          for (auto &vector : vectors) {
+            vector = {record, sizeof(record)};
+          }
+          if (writev(descriptor, vectors, kGathered) != static_cast<ssize_t>(kGathered * kRecord)) {
+            failed.fetch_add(1);
+          }
+          at += kGathered;
+        } else {
+          if (write(descriptor, record, sizeof(record)) != static_cast<ssize_t>(kRecord)) {
+            failed.fetch_add(1);
+          }
+          ++at;
+        }
+      }
+      close(descriptor);
+    });
+  }
+  for (auto &writer : writers) {
+    writer.join();
+  }
+  checks.check(!failed.load(), "an appending write failed");
+
+  auto descriptor = open(path.c_str(), O_RDONLY);
+  constexpr size_t kTotal = kWriters * kRecords * kRecord;
+  checks.check(lengthOf(descriptor) == static_cast<off_t>(kTotal),
+               "concurrent appends left the wrong length");
+
+  std::vector<char> contents(kTotal);
+  checks.check(pread(descriptor, contents.data(), kTotal, 0) == static_cast<ssize_t>(kTotal),
+               "reading the appended file failed");
+  close(descriptor);
+
+  int counts[kWriters] = {};
+  bool whole = true;
+  bool gathered = true;
+  for (size_t at = 0; at < kTotal; at += kRecord) {
+    auto letter = contents[at];
+    auto writer = letter - 'a';
+    if ((writer < 0) || (writer >= kWriters) || (contents[at + kRecord - 1] != '\n') ||
+        (memchr(contents.data() + at, '\n', kRecord - 1) != nullptr)) {
+      whole = false;
+      break;
+    }
+    for (size_t inside = 1; inside + 1 < kRecord; ++inside) {
+      if (contents[at + inside] != letter) {
+        whole = false;
+      }
+    }
+
+    // The gathering writer's records come in runs: the first of each run starts one.
+    if (!writer && !(counts[0] % kGathered)) {
+      for (int next = 1; next < kGathered; ++next) {
+        if (contents[at + next * kRecord] != letter) {
+          gathered = false;
+        }
+      }
+    }
+    ++counts[writer];
+  }
+  checks.check(whole, "two appends landed on the same bytes");
+  checks.check(gathered, "an appending writev was split");
+  for (int writer = 0; writer < kWriters; ++writer) {
+    checks.check(!whole || (counts[writer] == kRecords), "a writer's appends went missing");
+  }
+}
 } // namespace
 
 int sharesFiles(const std::string &root) {
@@ -278,6 +373,7 @@ int sharesFiles(const std::string &root) {
 
   sharesLength(checks, path);
   sharesWithChild(checks, path);
+  appendsConcurrently(checks, path);
   locksAlone(checks, path);
   locksBetweenProcesses(checks, path);
 

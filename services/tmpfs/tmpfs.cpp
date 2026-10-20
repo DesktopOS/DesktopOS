@@ -938,14 +938,16 @@ public:
       co_return;
     }
 
-    auto offset = context.params().getOffset();
+    // An append starts where the file ends now. Nothing here waits, so no other request changes
+    // the length before this one has grown it.
+    auto before = file_->size;
+    auto offset = context.params().getAppend() ? before : context.params().getOffset();
     auto length = context.params().getLength();
     if (offset + length < offset) {
       context.fail(SystemCallError::kInvalid);
       co_return;
     }
 
-    auto before = file_->size;
     if (offset + length > before) {
       if (auto status = volume_.resize(*file_, offset + length);
           status != SystemCallError::kSuccess) {
@@ -961,6 +963,7 @@ public:
     }
 
     context.results().setSize(file_->size);
+    context.results().setOffset(offset);
     context.reply();
     co_return;
   }

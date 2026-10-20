@@ -306,7 +306,8 @@ struct Volume::State {
 
   // File.allocate: grows the file to reach the range, allocates it and grants its cached pages.
   // Returns kNoMemory with the length unchanged if the volume is full.
-  base::Async<SystemCallError> prepare(size_t index, uint64_t offset, uint64_t length);
+  base::Async<SystemCallError> prepare(size_t index, uint64_t &offset, uint64_t length,
+                                       bool append);
 
   // Writes back dirty granted pages while retaining clean grants for later writes.
   base::Async<bool> writeBack(size_t index);
@@ -1086,7 +1087,8 @@ public:
       co_return;
     }
 
-    auto offset = context.params().getOffset();
+    auto append = context.params().getAppend();
+    auto offset = append ? 0 : context.params().getOffset();
     auto length = context.params().getLength();
     if (offset + length < offset) {
       context.fail(SystemCallError::kInvalid);
@@ -1094,7 +1096,7 @@ public:
     }
 
     auto before = file.size;
-    auto error = co_await volume_.prepare(index_, offset, length);
+    auto error = co_await volume_.prepare(index_, offset, length, append);
     if (error != SystemCallError::kSuccess) {
       context.fail(error);
       co_return;
@@ -1106,6 +1108,7 @@ public:
     }
 
     context.results().setSize(file.size);
+    context.results().setOffset(offset);
     context.reply();
     co_return;
   }
@@ -1815,12 +1818,21 @@ Volume::State::ungranted(const File &file, uint64_t offset, uint64_t length) {
   return missing;
 }
 
-base::Async<SystemCallError> Volume::State::prepare(size_t index, uint64_t offset,
-                                                    uint64_t length) {
+base::Async<SystemCallError> Volume::State::prepare(size_t index, uint64_t &offset, uint64_t length,
+                                                    bool append) {
   auto &file = *files[index];
   auto held = co_await file.writeLock.lock();
   if (!active || file.released) {
     co_return SystemCallError::kCanceled;
+  }
+
+  // An append's range starts where the file ends under the write lock, which every change to the
+  // length holds, so two appends are given ranges one after the other.
+  if (append) {
+    offset = file.size;
+    if (offset + length < offset) {
+      co_return SystemCallError::kInvalid;
+    }
   }
 
   auto before = file.size;
