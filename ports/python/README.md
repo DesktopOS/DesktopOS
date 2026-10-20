@@ -111,7 +111,7 @@ process or for any of them, collecting each once; group waits are unsupported.
 | Signals and alarms | No asynchronous delivery; timer/signal compatibility calls do not provide it |
 | Hard-link and FIFO creation | No creation API; `os.symlink` works where [the file system has links](../../services/files.md#symbolic-links) |
 | `pwd`, `grp` | Not built, though the C library has a [one-user database](../../library/README.md#the-c-library); `$HOME` supplies home lookup |
-| ptys and full termios | No pty in this port; only the documented terminal subset |
+| `pty.fork`, `pty.spawn` and full termios | `os.openpty` and `pty.openpty` work, but there is no `forkpty`; termios has only the documented terminal subset |
 | Interrupting `time.sleep` | The futex-based sleep does not return `EINTR` |
 | `os.times`, `time.process_time` | libc usage sysdeps return zeroed usage despite kernel CPU accounting |
 

@@ -7930,6 +7930,20 @@ static int usePython() {
   // -m, which is runpy: a frozen module reaching into the zip for the module to run.
   expect({"python", "-m", "json.tool", "--help"}, 0, "usage");
 
+  // A pseudoterminal through os.openpty, and termios on it: a canonical line, then raw input.
+  expect({"python", "-c",
+          "import os, termios\n"
+          "m, s = os.openpty()\n"
+          "print(os.isatty(m) and os.isatty(s))\n"
+          "os.write(m, b'hi\\r')\n"
+          "print(os.read(s, 16))\n"
+          "mode = termios.tcgetattr(s)\n"
+          "mode[3] &= ~(termios.ICANON | termios.ECHO)\n"
+          "termios.tcsetattr(s, termios.TCSANOW, mode)\n"
+          "os.write(m, b'x\\r')\n"
+          "print(os.read(s, 16))\n"},
+         0, "True\nb'hi\\n'\nb'x\\r'\n");
+
   // Everything else runs several checks to an interpreter, each printing one line, since starting
   // the interpreter is most of what a check costs. A failure logs the whole output, so the first
   // line that differs, or a traceback, says which check broke.

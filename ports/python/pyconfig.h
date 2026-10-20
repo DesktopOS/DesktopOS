@@ -190,6 +190,11 @@
 #define HAVE_PIPE 1
 #define HAVE_PIPE2 1
 
+// openpty() from the port's <pty.h>, over the descriptor table's pseudoterminals; see
+// services/terminal.md#pseudoterminals. There is no forkpty(), so pty.fork() and pty.spawn() fail.
+#define HAVE_OPENPTY 1
+#define HAVE_PTY_H 1
+
 // Only a child this process started, and only by its id: there is no process tree or process group,
 // so -1 is not supported. That is what subprocess uses.
 #define HAVE_WAITPID 1
