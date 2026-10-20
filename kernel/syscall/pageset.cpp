@@ -22,7 +22,8 @@ bool validOptions(uint32_t options) { return !(options & ~kPagesetRevocable); }
 
 PagesetHandle installPageset(Process &caller, const PagesetRef &created, uint32_t options,
                              PagesetRights limit) {
-  if (!chargeCreated(caller, *created, sizeof(Pageset) + created->tableBytes())) {
+  // Its slot table starts empty and is charged with the pages as it grows; see countTable.
+  if (!chargeCreated(caller, *created, sizeof(Pageset))) {
     throw OutOfMemoryException();
   }
 
@@ -52,8 +53,8 @@ SystemCallError pagesetCreate(size_t size, uint32_t options, PagesetHandle *page
     return SystemCallError::kFault;
   }
 
-  // A size that overflows when rounded, or exceeds the pageset limit, throws and reaches user mode
-  // as an errno through the dispatcher.
+  // A size that overflows when rounded throws and reaches user mode as an errno through the
+  // dispatcher.
   auto created = Pageset::createAnonymous(size);
 
   // No unwinding needed if this throws: the local reference is the only one, so dropping it
@@ -326,8 +327,8 @@ SystemCallError pagesetResize(PagesetHandle pageset, size_t size) {
     return SystemCallError::kAccessDenied;
   }
 
-  // A size smaller than the current one, larger than a page table can describe, or a fixed pageset
-  // all throw, and reach user mode as an errno through the dispatcher.
+  // A size smaller than the current one, or a fixed pageset, throws and reaches user mode as an
+  // errno through the dispatcher.
   target->resize(size);
   return SystemCallError::kSuccess;
 }

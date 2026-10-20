@@ -132,8 +132,9 @@ enum class KernelUse : uint8_t {
   // Thread kernel stacks, and the stacks each processor starts and handles faults on.
   kStacks,
 
-  // Page tables mapping the kernel's half of the address space. Never freed. Tables for user
-  // addresses are counted per address space instead.
+  // Page tables mapping the kernel's half of the address space, which are never freed, and the
+  // nodes of pagesets' slot tables. Tables for user addresses are counted per address space
+  // instead.
   kTables,
 
   // Tables read by hardware or user space rather than the kernel's own code: the device table and

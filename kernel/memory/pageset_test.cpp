@@ -206,7 +206,8 @@ void checkDevice() {
 }
 
 // Checks that a pageset's account follows its pages: produced, compressed, restored, discarded and
-// destroyed, and that a closed account leaves the pageset unattributed until another adopts it.
+// destroyed, and that a closed account leaves the pageset unattributed until another adopts it. The
+// slot table's pages follow them as kernel memory.
 //
 // Run before any process exists, so nothing else changes the unattributed count meanwhile. Mapped
 // pagesets moving to a surviving mapper are left to the test suite, which has address spaces.
@@ -224,6 +225,11 @@ void checkCharges() {
 
   if (account->pagesetPages() != 3) {
     panic("A pageset's produced pages were not charged to its account");
+  }
+
+  // Four of a leaf's 512 slots claimed, so the claim needed that leaf and nothing else.
+  if ((pageset->tablePages() != 1) || (account->kernelBytes() != kPageSize)) {
+    panic("A pageset's slot table was not charged to its account");
   }
 
   // Compression may decline a page, so only a page it took is checked. Either way the page is still
@@ -249,7 +255,8 @@ void checkCharges() {
 
   auto unattributed = unattributedPagesetPages();
   account->close();
-  if (account->pagesetPages() || (unattributedPagesetPages() != unattributed + 2)) {
+  if (account->pagesetPages() || account->kernelBytes() ||
+      (unattributedPagesetPages() != unattributed + 2)) {
     panic("A closed account with nothing mapping its pageset did not leave it unattributed");
   }
 
@@ -259,12 +266,12 @@ void checkCharges() {
 
   auto adopter = MemoryAccount::create();
   if (!pageset->charge(*adopter) || (adopter->pagesetPages() != 2) ||
-      (unattributedPagesetPages() != unattributed)) {
+      (adopter->kernelBytes() != kPageSize) || (unattributedPagesetPages() != unattributed)) {
     panic("An unattributed pageset was not adopted with its pages");
   }
 
   pageset = nullptr;
-  if (adopter->pagesetPages()) {
+  if (adopter->pagesetPages() || adopter->kernelBytes()) {
     panic("A destroyed pageset left its pages charged");
   }
 
@@ -282,6 +289,67 @@ void checkCharges() {
   }
   freePage(page);
 }
+// Checks that a pageset far larger than memory costs only what it holds: claiming all of it, the
+// page it holds, and the sweeps and discards that walk it.
+void checkLarge() {
+  constexpr size_t kSize = size_t{1} << 46;
+  auto account = MemoryAccount::create();
+  auto pageset = Pageset::createAnonymous(kSize);
+  pageset->charge(*account);
+
+  // Claiming every page changes whole spans. The root covers more than the pageset, and the slots
+  // past its end stay unclaimed, so at most the path to the last page is needed.
+  pageset->allocate(0, kSize);
+  auto claimed = pageset->tablePages();
+  if ((claimed > SlotTable::kMaxHeight) || (account->kernelBytes() != claimed * kPageSize)) {
+    panic("Claiming every page of a large pageset built more than a path to its end");
+  }
+
+  // One page at the far end needs at most a node per level more.
+  auto far = kSize - kPageSize;
+  auto page = pageset->fault(far, true);
+  auto nodes = pageset->tablePages();
+  if ((page.kind != PagesetFault::Kind::kReady) || (account->pagesetPages() != 1) ||
+      (nodes <= claimed) || (nodes > claimed + SlotTable::kMaxHeight) ||
+      (account->kernelBytes() != nodes * kPageSize)) {
+    panic("A page at the end of a large pageset was not held as a page and a path to it");
+  }
+
+  // Neither sweep may walk 2^34 slots to find it. Compression may decline the page; either way it
+  // is still held, and discarding it below lets go of what it became.
+  pageset->compressSome(1);
+
+  // Discarding everything empties the leaf, and each node above it in turn.
+  pageset->discard(0, kSize);
+  if ((pageset->tablePages() != claimed) || (account->kernelBytes() != claimed * kPageSize) ||
+      account->pagesetPages()) {
+    panic("Discarding a large pageset's only page left its slot table behind");
+  }
+
+  // A claim ending partway through a leaf needs that leaf, and claiming the rest frees it again.
+  auto partial = Pageset::createAnonymous(kSize);
+  partial->allocate(kPageSize, size_t{3} * kPageSize);
+  if (!partial->tablePages() || (partial->fault(0, false).kind != PagesetFault::Kind::kAbsent) ||
+      (partial->fault(kPageSize, false).kind != PagesetFault::Kind::kReady)) {
+    panic("Part of a large pageset was not claimed as asked");
+  }
+
+  partial->discard(kPageSize, kPageSize);
+  partial->allocate(0, kSize);
+  if (partial->tablePages() != claimed) {
+    panic("Claiming the rest of a partly claimed pageset kept its slot table");
+  }
+
+  // Growing within what the table already covers changes nothing in it: the pages past the old end
+  // were unclaimed all along.
+  partial->resize(size_t{2} * kSize);
+  if ((partial->tablePages() != claimed) ||
+      (partial->fault(kSize, false).kind != PagesetFault::Kind::kAbsent) ||
+      (partial->fault(kSize - kPageSize, false).kind != PagesetFault::Kind::kReady)) {
+    panic("Growing a large pageset changed what it held");
+  }
+}
+
 // Checks that no pageset is shown as part of a program's image and mapped writable at once, across
 // reservations and within one, and that a reservation letting go of one kind of mapping lets the
 // other in. The suite checks the same through vmarMap and the C library.
@@ -352,6 +420,7 @@ void pagesetSelfTest() {
   }
 
   checkCharges();
+  checkLarge();
   checkDevice();
   checkImages();
 

@@ -75,6 +75,8 @@ kernel_cpp_sources = boot_archive_source + device_table_source + lz4_source + fi
   'memory/physical_test.cpp',
   'memory/reclaim.cpp',
   'memory/reserve.cpp',
+  'memory/slot_table.cpp',
+  'memory/slot_table_test.cpp',
   'memory/pool.cpp',
   'memory/pool_test.cpp',
   'memory/vmar.cpp',

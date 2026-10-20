@@ -20,6 +20,7 @@
 #include <kernel/memory.h>
 #include <kernel/object.h>
 #include <kernel/observer.h>
+#include <kernel/slot_table.h>
 #include <kernel/spinlock.h>
 #include <memory>
 #include <vector>
@@ -125,8 +126,8 @@ struct PagesetFault {
 // A port packet and broadcast wait shared by every thread faulting on the run of pages it covers.
 //
 // Declared here rather than with the pager because the pageset holds the outstanding requests: a
-// pending page finds its request by searching that list, which keeps a page table slot at eight
-// bytes instead of thirty-two.
+// pending page finds its request by searching that list, which keeps a slot at eight bytes instead
+// of thirty-two.
 class PagerRequest : public Object, public QueueHook, public PagerOutstandingHook {
 public:
   ObjectType type() const override { return ObjectType::kNone; }
@@ -214,24 +215,17 @@ public:
   // again.
   static constexpr size_t kCollectRun = 64;
 
-  // Largest pageset that has a page table (every kind except fixed).
-  //
-  // The table is flat, one slot per page, allocated up front from a pool of committed pages, so
-  // 1 GB of pages costs 2 MB of slots. The limit stops one call from spending kernel memory on
-  // pages nobody has touched. It can be raised if the table stops being flat.
-  static constexpr size_t kMaxSize = 0x40000000;
-
   // Zero-filled memory produced on demand. Created by pagesetCreate.
   //
-  // Starts empty: pages are claimed by allocate() and produced on first touch, so an oversized
-  // pageset only costs its table. All produced pages are freed with it.
+  // Starts empty: pages are claimed by allocate() and produced on first touch, so a pageset of any
+  // size costs nothing until used. All produced pages are freed with it.
   static PagesetRef createAnonymous(size_t size);
 
   // Existing physical memory: the boot archive, the device table, device registers. Every page is
   // present from creation, and nothing is allocated or freed.
   //
-  // There is no page table: the page at an offset is base plus offset, so there is no lock on the
-  // fault path and no size limit beyond the address space's.
+  // There is no slot table: the page at an offset is base plus offset, so there is no lock on the
+  // fault path.
   //
   // The caller is trusted to name memory that may be handed out; user mode reaches this only after
   // checks.
@@ -266,7 +260,9 @@ public:
 
   // Claims a range of pages without producing them; a page is produced when a mapping touches it.
   //
-  // Already claimed pages are left alone, so this is idempotent. No-op for a fixed pageset.
+  // Already claimed pages are left alone, so this is idempotent. No-op for a fixed pageset. Costs
+  // at most the slot table nodes at the range's two ends, however long it is; throws
+  // OutOfMemoryException, claiming nothing, if those cannot be had.
   void allocate(size_t offset, size_t size);
 
   // Gets or produces the shared page at `offset`. Returns kAbsent for an unclaimed
@@ -282,9 +278,9 @@ public:
   // Size in bytes, rounded up to whole pages.
   uint64_t getSize() const { return size_; }
 
-  // Kernel memory its page table occupies: one slot per page of its size, whether or not the page
-  // exists. Zero for a fixed pageset, which has none.
-  size_t tableBytes() const { return slots_.size() * sizeof(physaddr_t); }
+  // Pages its slot table occupies, which follow the pages in use rather than the size. Zero for a
+  // fixed pageset, which has no table.
+  uint64_t tablePages();
 
   // Whether the kernel's direct map also covers these pages. If so, mappings must use write-back
   // (the direct map's attribute), since the kernel reads user memory through the direct map and two
@@ -432,7 +428,8 @@ public:
   uint64_t collect(size_t offset, Pageset &into, size_t intoOffset, size_t size);
 
   // Grows the pageset, for a file that grew. Shrinking is refused, since mappings keep their spans
-  // and would start faulting on pages that no longer exist.
+  // and would start faulting on pages that no longer exist. Costs at most a slot table node per
+  // level the table gains.
   void resize(size_t size);
 
   // Discards a range's contents, freeing its pages. The range stays claimed, so the next access
@@ -522,7 +519,7 @@ private:
   // failure also fits in eight bytes.
   //
   // Because only non-page states set bit zero, a present page can use the low bits for the flags
-  // below.
+  // below, and a non-page state can stand for a whole span in the slot table (see SlotTable).
   static constexpr physaddr_t kTagMask = 0xf;
   static constexpr physaddr_t kUnallocated = 0x1;
   static constexpr physaddr_t kAllocated = 0x3;
@@ -562,9 +559,21 @@ private:
   static physaddr_t failedSlot(SystemCallError error);
   static SystemCallError errorOf(physaddr_t slot);
 
+  // `initial` is what every slot holds at first: kUnallocated for kernel-filled memory, whose pages
+  // are claimed by allocate(), and kAllocated for a pager's, whose every page exists.
   Pageset(Source source, Ownership ownership, size_t size, bool directMapped, physaddr_t base,
-          std::vector<physaddr_t> slots, std::shared_ptr<PagerState> pager, uintptr_t key,
+          physaddr_t initial, std::shared_ptr<PagerState> pager, uintptr_t key,
           PagerRequestRef completion);
+
+  // Requests that settling slots has answered, taken off the outstanding list with the list's
+  // reference, to be finished once the pages lock is released. Intrusive, since settling happens
+  // under that lock and the number of requests answered is not known before taking it.
+  using FinishedRequests =
+      boost::intrusive::list<PagerRequest, boost::intrusive::base_hook<PagerOutstandingHook>>;
+
+  // Finishes each request, refusing it with `error` first unless that is kSuccess, and drops the
+  // list's reference. Called with no lock held, since finishing wakes threads.
+  static void finish(FinishedRequests &finished, SystemCallError error = SystemCallError::kSuccess);
 
   // Rounds a requested size up to whole pages. Throws InvalidParameterException for zero or if the
   // rounding overflows, which would otherwise create a tiny pageset for a huge request.
@@ -574,8 +583,17 @@ private:
   std::pair<size_t, size_t> pageRange(size_t offset, size_t size) const;
 
   // All slot writes go through here, so the file cache size and the charge are maintained in one
-  // place. Called with pagesLock_ held.
+  // place. Called with pagesLock_ held. The slot must have an entry of its own in the slot table
+  // unless the value is unchanged; reserveSlots() gives it one.
   void writeSlot(size_t index, physaddr_t value);
+
+  // Gives each slot of a range an entry of its own, so writeSlot can change it. Throws
+  // OutOfMemoryException, changing no slot. Called with pagesLock_ held.
+  void reserveSlots(size_t first, size_t count) { slots_.reserve(first, count); }
+
+  // The slot table's report of a node allocated or freed: kernel memory charged with the pages, to
+  // payer_. Called with pagesLock_ held, except while the pageset is created or destroyed.
+  static void countTable(void *pageset, int64_t pages);
 
   // A change in the memory this pageset is charged for, applied to its own totals and its
   // account's. Called with pagesLock_ held, except while the pageset is being created and nothing
@@ -605,17 +623,18 @@ private:
   // The outstanding request covering a byte offset, or null. Called with pagesLock_ held.
   PagerRequest *requestFor(size_t at, PagerCommand command) const;
 
-  // Removes a finished request from the outstanding list and drops the list's reference. Called
-  // with pagesLock_ held.
-  void retire(PagerRequest &request);
-
-  // Writes an awaited slot and returns the request if it is now fully answered, or null. Called
-  // with pagesLock_ held; the caller finishes the request after releasing it, since finishing wakes
-  // threads and must not happen under the fault path's innermost lock.
-  PagerRequestRef settle(size_t index, physaddr_t slot, PagerCommand command);
+  // Writes an awaited slot, and moves its request to `finished` if that answers it fully. Called
+  // with pagesLock_ held; the caller finishes the requests after releasing it, since finishing
+  // wakes threads and must not happen under the fault path's innermost lock.
+  void settle(size_t index, physaddr_t slot, PagerCommand command, FinishedRequests &finished);
 
   // Whether any page a request covers is still waiting on it. Called with pagesLock_ held.
   bool stillPending(const PagerRequest &request) const;
+
+  // Moves a sweep's cursor to the next stored slot, wrapping at the end, and adds the slots it
+  // passed to `looked`. Returns false once a whole lap has been looked at. Slots sharing an entry
+  // hold no page, so a sweep skips them. Called with pagesLock_ held.
+  bool advance(size_t &cursor, size_t &looked, size_t &index) const;
 
   // Number of pages from `index` that have not been requested from the pager, up to kFaultRun and
   // the end of the pageset. Called with pagesLock_ held.
@@ -627,6 +646,10 @@ private:
   // Whether a slot is still awaiting an answer to the given kind of request. Called with pagesLock_
   // held.
   static bool awaiting(physaddr_t slot, PagerCommand command);
+
+  // Whether a pager has already answered for a slot's page, so supplying or failing it again is
+  // refused: it is present, or it failed.
+  static bool answered(physaddr_t slot) { return present(slot) || (tagOf(slot) == kFailed); }
 
   // Not const because files can grow. Only increases, under pagesLock_.
   size_t size_;
@@ -649,10 +672,11 @@ private:
   // Physical base of a fixed pageset; unused otherwise.
   const physaddr_t base_;
 
-  // One slot per page, allocated before faults need it; fixed ranges need no slots.
-  // resize() prepares replacement storage outside the lock and swaps it under the lock.
-  // Metadata costs sizeof(physaddr_t) per page, including pages not yet resident.
-  std::vector<physaddr_t> slots_;
+  // One slot per page, sparse, so what it costs follows the pages in use rather than the size.
+  // Unused for a fixed pageset. A slot holding kAllocated is blank: a leaf holding nothing else is
+  // freed, which is what returns a pager's table to nothing as reclaim empties it. Under
+  // pagesLock_.
+  SlotTable slots_;
 
   // Separate from Object::lock_ for the same reason as AddressSpace::regionLock_:
   // Object::waitMultiple takes that lock on arbitrary objects, so ordering faults against it would
@@ -738,5 +762,8 @@ private:
   uint64_t chargedPages_ = 0;
   uint64_t chargedCompressed_ = 0;
   uint64_t chargedCompressedBytes_ = 0;
+
+  // Pages of slot table nodes, charged to payer_ as kernel memory. Under pagesLock_.
+  uint64_t tablePages_ = 0;
 };
 } // namespace desktop::kernel

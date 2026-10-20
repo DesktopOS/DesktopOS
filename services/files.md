@@ -28,8 +28,10 @@ A `Pageset` has one of three sources:
 - Pager: pages supplied by a service through a kernel pager object.
 
 The source controls how a missing page is produced. Shared slot and mapping machinery
-handles allocation, dirty state and reclamation. Fixed ranges compute addresses
-without a per-page slot table. Scattered device memory has the zero source but is
+handles allocation, dirty state and reclamation. The slots are a sparse table, so a
+pageset costs what it holds rather than its size, and a file has no size limit from it
+(see [Pageset slot tables](../kernel/memory/memory.md#pageset-slot-tables)). Fixed
+ranges compute addresses without one. Scattered device memory has the zero source but is
 pinned: every page is produced at creation, and none is compressed, discarded, moved
 or reclaimed (see [Devices](../drivers/README.md#devices)).
 
@@ -41,9 +43,10 @@ carries its error back to the waiter without making the page permanently failed.
 
 The mapping can install translations for already-present pages ahead of the fault.
 Pager supply moves frames from the staging pageset after revoking its old mappings;
-the emptied source offsets can produce fresh zero pages on later access. Pager
-reply operations allocate completion storage before changing page slots, so
-recording a completion cannot fail after page ownership has transferred.
+the emptied source offsets can produce fresh zero pages on later access. Supply gives
+every slot of its range a table entry before changing any, and answered requests are
+gathered on an intrusive list, so recording a completion cannot fail after page
+ownership has transferred.
 
 Syscalls validate user pointers through `AddressSpace::touch`. Ordinary callers may
 wait for paged data. A thread serving pager requests must not wait on its own pager;
@@ -338,9 +341,7 @@ The pages belong to no process, so the out-of-memory killer cannot recover them.
 TmpFs therefore limits the sum of its files' lengths, each rounded up to a page, to
 half the machine's memory as `systemMemoryInfo` reports it at startup. A length past
 the limit fails with `kNoMemory`, which `write` and `ftruncate` report as ENOSPC. The
-limit counts lengths, not touched pages, so a sparse file costs its whole length. A
-file is also limited to 1 GB, the largest pageset the kernel gives a page table
-(`Pageset::kMaxSize`).
+limit counts lengths, not touched pages, so a sparse file costs its whole length.
 
 Removing a name does not free the file while anything holds it open, as
 [on a volume](#removing-open-files) and as `tmpfile` relies on, but TmpFs needs no

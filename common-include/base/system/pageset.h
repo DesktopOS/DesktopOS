@@ -84,7 +84,8 @@ namespace desktop::base {
 // pageset has no address until vmarMap maps it.
 //
 // A new pageset is empty: pages are allocated by pagesetAlloc and produced on first touch through a
-// mapping, so an oversized pageset only costs its description.
+// mapping, so a pageset of any size costs only its description until used. See "Pageset slot
+// tables" in kernel/memory/memory.md.
 //
 // Its pages are charged to the calling process, whichever process maps or touches them, as are
 // those deviceAllocate makes: they count in its ProcessMemoryInfo::pagesetPages and
@@ -96,9 +97,10 @@ SystemCall SystemCallError pagesetCreate(size_t size, uint32_t options, PagesetH
 // The offset must be page aligned and the size may be rounded up. The whole range must be within
 // the pageset.
 //
-// Pages are produced on first touch through a mapping, not here, so a large range costs nothing
-// until used. Already allocated pages are left alone, so reallocating is free, and the call does
-// not report which pages it produced.
+// Pages are produced on first touch through a mapping, not here, so a range of any length costs at
+// most a few pages of kernel memory until used, and kNoMemory if those cannot be had. Already
+// allocated pages are left alone, so reallocating is free, and the call does not report which pages
+// it produced.
 //
 // If any part fails, the whole call fails and the pageset is unchanged.
 SystemCall SystemCallError pagesetAlloc(PagesetHandle pageset, size_t offset, size_t size);

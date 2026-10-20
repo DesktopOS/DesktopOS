@@ -66,9 +66,9 @@ SystemCallError pagerCreatePageset(PagerHandle pager, uintptr_t key, size_t size
 
   auto created = Pageset::createPaged(owner->state(), key, size);
 
-  // The pages are the file cache and charged to nobody, but the table describing them is the
-  // pager's kernel memory.
-  if (!chargeCreated(caller, *created, sizeof(Pageset) + created->tableBytes())) {
+  // The object is the pager's kernel memory. The pages are the file cache and charged to nobody, as
+  // is the slot table describing them, which grows and shrinks with them.
+  if (!chargeCreated(caller, *created, sizeof(Pageset))) {
     return SystemCallError::kNoMemory;
   }
 

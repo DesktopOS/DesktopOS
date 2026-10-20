@@ -45,7 +45,8 @@ struct SystemMemoryInfo {
   // Thread kernel stacks, including each processor's boot and fault stacks.
   uint64_t kernelStackPages;
 
-  // Page tables for the kernel's half of the address space, which are never freed.
+  // Page tables for the kernel's half of the address space, which are never freed, and pagesets'
+  // slot tables.
   uint64_t kernelTablePages;
 
   // Tables the kernel gives to hardware or user space: the device table, interrupt translation.

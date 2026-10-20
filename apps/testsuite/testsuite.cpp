@@ -2933,19 +2933,16 @@ static int copyPageset() {
   return 0;
 }
 
-// Exercises pagesets without mapping them: that a pageset is created, that a size is rounded up
-// rather than rejected, that unacceptable sizes and ranges are rejected, and that closing the
-// handle destroys it. Mapping is exercised by the tests above.
+// Exercises pagesets: that a pageset is created, that a size is rounded up rather than rejected,
+// that unacceptable sizes and ranges are rejected, and that closing the handle destroys it. Mapping
+// is exercised by the tests above.
 //
-// Allocation is shown by what it does not do: the loop at the end allocates every page of half a
-// terabyte of pagesets on a machine with half a gigabyte of memory, which only works because an
-// allocated page is a promise rather than a page.
+// Allocation is shown by what it does not do: the loop at the end allocates every page of two
+// petabytes of pagesets on a machine with a gigabyte of memory, which only works because an
+// allocated page is a promise rather than a page, and the kernel's table of a pageset's pages
+// describes what it holds rather than its size.
 static int usePagesets() {
   constexpr size_t kPageSize = 0x1000;
-
-  // The largest pageset the kernel creates. The limit is on the table describing the pages, not on
-  // memory, since none of the pages exist yet.
-  constexpr size_t kMaxSize = 0x40000000;
 
   desktop::PagesetHandle pageset;
   auto error = desktop::base::pagesetCreate(4 * kPageSize, 0, &pageset);
@@ -2962,14 +2959,13 @@ static int usePagesets() {
   debugf("Creating one of a single byte: %ld.\n",
          static_cast<long>(desktop::base::pagesetCreate(1, 0, &rounded)));
 
-  // A zero size, one that overflows when rounded to a page count, and one past the maximum are all
-  // kInvalid (EINVAL, 22). The overflow case matters: a wrapped rounding would create a tiny
-  // pageset for an enormous request instead of failing.
+  // A zero size and one that overflows when rounded to a page count are both kInvalid (EINVAL, 22).
+  // The overflow case matters: a wrapped rounding would create a tiny pageset for an enormous
+  // request instead of failing.
   desktop::PagesetHandle rejected;
-  debugf("Zero: %ld. Overflowing the rounding: %ld. Past the limit: %ld.\n",
+  debugf("Zero: %ld. Overflowing the rounding: %ld.\n",
          static_cast<long>(desktop::base::pagesetCreate(0, 0, &rejected)),
-         static_cast<long>(desktop::base::pagesetCreate(SIZE_MAX, 0, &rejected)),
-         static_cast<long>(desktop::base::pagesetCreate(kMaxSize + kPageSize, 0, &rejected)));
+         static_cast<long>(desktop::base::pagesetCreate(SIZE_MAX, 0, &rejected)));
 
   // Nowhere to store the handle, which is rejected before anything is created. kFault is EFAULT
   // (14).
@@ -3013,32 +3009,33 @@ static int usePagesets() {
          static_cast<long>(desktop::base::handleClose(pageset)),
          static_cast<long>(desktop::base::pagesetAlloc(pageset, 0, kPageSize)));
 
-  // Creates the largest pageset, allocates every page and closes it, several times. One iteration
-  // allocates a gigabyte on a machine with half of one, so an allocation that produced pages would
-  // fail on the first; that half needs no repetition.
-  //
-  // The other half is the table describing the pages, two megabytes per iteration and the loop's
-  // whole cost, so enough iterations for a leaked table to exhaust the machine would add seconds to
-  // every boot. These few catch a table freed only on a path the later iterations take.
+  // Creates a 64 TB pageset, allocates every page, writes its last page through a mapping and
+  // closes it, several times. An allocation that produced pages would fail on the first iteration.
+  // A table one slot per page would be half a terabyte, so the kernel's describes only the pages a
+  // pageset holds: here the path to the one page written, a few pages of kernel memory per
+  // iteration. Repeating catches that memory being freed only on a path later iterations take.
+  constexpr size_t kLarge = size_t{1} << 46;
   constexpr int kTurns = 32;
   for (int i = 0; i < kTurns; ++i) {
-    desktop::PagesetHandle each;
-    error = desktop::base::pagesetCreate(kMaxSize, 0, &each);
-    if (error != desktop::SystemCallError::kSuccess) {
-      debugf("pagesetCreate failed on iteration %d with %ld.\n", i, static_cast<long>(error));
+    auto each = desktop::base::PagesetRef::create(kLarge);
+    each.alloc(0, kLarge);
+
+    auto window = desktop::base::VmarRef::reserve(desktop::kCurrentAddressSpace, kPageSize);
+    auto last = reinterpret_cast<volatile unsigned char *>(
+        window.map(each, kPageSize, desktop::MemoryPermissions::kReadWrite,
+                   desktop::MemoryCache::kWriteBack, kLarge - kPageSize));
+    last[kPageSize - 1] = static_cast<unsigned char>(i + 1);
+    if (last[kPageSize - 1] != static_cast<unsigned char>(i + 1)) {
+      debugf("The last page of a 64 TB pageset did not keep what was written on iteration %d.\n",
+             i);
       return 1;
     }
 
-    error = desktop::base::pagesetAlloc(each, 0, kMaxSize);
-    if (error != desktop::SystemCallError::kSuccess) {
-      debugf("pagesetAlloc failed on iteration %d with %ld.\n", i, static_cast<long>(error));
-      return 1;
-    }
-
-    desktop::base::handleClose(each);
+    // The mapping holds the pageset, so it goes once both the mapping and the handle have.
+    window.free(reinterpret_cast<uintptr_t>(last), kPageSize);
   }
 
-  debugf("Created, filled and closed %d pagesets of a gigabyte each.\n", kTurns);
+  debugf("Created, filled, wrote and closed %d pagesets of 64 TB each.\n", kTurns);
   return 0;
 }
 
@@ -3440,6 +3437,27 @@ static int usePager() {
   noneCount = 1;
   failures +=
       desktop::base::portWait(port, &none, &noneCount, 0) != desktop::SystemCallError::kSuccess;
+
+  // A file far larger than memory: 64 TB, of which only the last page is read. The fault there asks
+  // for that page alone, since a run stops at the end.
+  constexpr size_t kLargeFile = size_t{1} << 46;
+  auto large = pager.createPageset(kKey + 6, kLargeFile);
+  auto largeVmar = desktop::base::VmarRef::reserve(desktop::kCurrentAddressSpace, kPagerPageSize);
+  auto largeAt = largeVmar.map(large, kPagerPageSize, desktop::MemoryPermissions::kRead,
+                               desktop::MemoryCache::kWriteBack, kLargeFile - kPagerPageSize);
+
+  sourceBytes[0] = 0x6c;
+  PagerAnswer largeAnswer{
+      port,           pager, large,          source, kLargeFile - kPagerPageSize,
+      kPagerPageSize, 0,     kPagerPageSize, nullptr};
+  if (pthread_create(&responder, nullptr, answerPageRequest, &largeAnswer)) {
+    return failures + 1;
+  }
+
+  auto largeByte = *reinterpret_cast<volatile const unsigned char *>(largeAt);
+  pthread_join(responder, nullptr);
+  failures += largeAnswer.failures;
+  failures += largeByte != 0x6c;
 
   // A page nothing will ever produce, and the completion the pager is owed for the pageset it can
   // stop tracking.
@@ -22923,10 +22941,21 @@ static int kernelLimitChild() {
     return 5;
   }
 
+  // A pageset's slot table grows with the pages it holds, so even a terabyte, all of it claimed,
+  // costs only its object and a few table pages until used.
+  desktop::PagesetHandle large;
+  if ((desktop::base::pagesetCreate(size_t{1} << 40, 0, &large) !=
+       desktop::SystemCallError::kSuccess) ||
+      (desktop::base::pagesetAlloc(large, 0, size_t{1} << 40) !=
+       desktop::SystemCallError::kSuccess) ||
+      (desktop::base::handleClose(large) != desktop::SystemCallError::kSuccess)) {
+    return 6;
+  }
+
   desktop::ChannelHandle writer;
   desktop::ChannelHandle reader;
   if (desktop::base::channelCreate(&writer, &reader) != desktop::SystemCallError::kSuccess) {
-    return 6;
+    return 7;
   }
 
   // Messages nobody reads are the writer's to pay for, until the limit refuses the next. The
@@ -22941,7 +22970,7 @@ static int kernelLimitChild() {
   }
 
   if (status != desktop::SystemCallError::kNoMemory) {
-    return 7;
+    return 8;
   }
 
   // Reading a message gives its charge back, so the next write fits again.
@@ -22952,14 +22981,6 @@ static int kernelLimitChild() {
        desktop::SystemCallError::kSuccess) ||
       (desktop::base::channelWrite(writer, buffer, sizeof(buffer), nullptr, 0) !=
        desktop::SystemCallError::kSuccess)) {
-    return 8;
-  }
-
-  // A pageset's page table is kernel memory from the moment it is created, before any page exists:
-  // a gigabyte's is two megabytes.
-  desktop::PagesetHandle large;
-  if (desktop::base::pagesetCreate(size_t{1} << 30, 0, &large) !=
-      desktop::SystemCallError::kNoMemory) {
     return 9;
   }
 

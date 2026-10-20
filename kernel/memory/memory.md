@@ -89,8 +89,8 @@ The charge is every frame the pageset holds, including one being compressed, plu
 compressed pages and the store bytes they occupy. `Pageset::writeSlot` sees every
 change and applies it to the pageset's own totals and its account's; a contiguous
 block is counted whole at creation. Offered volatile pages stay charged until they are
-reclaimed. The slot table, eight bytes per page of the pageset's size, is kernel
-memory and not part of this charge.
+reclaimed. The slot table is kernel memory and not part of this charge; see
+[Pageset slot tables](#pageset-slot-tables).
 
 The process that creates a pageset pays for it, whoever maps or touches it, until it
 passes the charge on with `pagesetCharge`. Only the paying process may do so, and only to
@@ -129,6 +129,41 @@ adoption; `chargesPagesetsToTheirCreator` in the suite covers a process's own fi
 `chargesPagesetsToAnotherProcess` covers `pagesetCharge` and the charge returning to the
 oldest surviving mapper.
 
+## Pageset slot tables
+
+Every pageset but a fixed one keeps one eight-byte slot per page, saying whether the
+page is unclaimed, claimed and empty, present (its frame and flags), pending, failed or
+compressed. The slots are a sparse table built like a page table
+([slot_table.h](../include/kernel/slot_table.h)): nodes of 512 entries, each a page
+from the allocator, reached through the direct map. An entry above the leaves holds
+either a node or one non-page state standing for every page it covers. A table is as
+tall as its size needs, up to six levels; a one-page pageset's table is just its root.
+
+So what a pageset costs follows what it holds rather than its size, and a pageset has
+no size limit of its own:
+
+- A new pageset has no nodes. Claiming a range (`pagesetAlloc`), failing one
+  (`pagerFailPages`) or growing (`pagesetResize`) changes whole spans in single
+  entries, and needs at most a path of nodes to each end of the range, or a node per
+  level gained.
+- A present page needs a leaf, which covers 2 MB, so pages near each other share one;
+  pages a leaf or more apart cost a leaf each, plus the nodes above.
+- A node whose entries all return to claimed and empty is freed, and its parent may
+  follow, so a pager's table shrinks back as reclaim empties its cache. A leaf holding
+  failed or unclaimed slots stays until those change or the pageset goes.
+- Sweeps, discards, grants and detaching skip spans in one step, so they cost what the
+  table holds.
+
+Nodes are taken under `pagesLock_`, as a produced page is, and only when a slot needs
+an entry of its own: claiming, producing, requesting, supplying or failing a page.
+Each such call throws `OutOfMemoryException` with no slot changed if it cannot get
+one. Nodes are counted as `KernelUse::kTables`, and charged as kernel bytes to the
+pageset's payer (moving with its pages, [below](#kernel-memory-charges)); a pager's
+pageset's table, like its pages, is charged to nobody. `slotTableSelfTest` covers the
+table itself, and `checkLarge` in [pageset_test.cpp](pageset_test.cpp) and the 64 TB
+pagesets in [pager_test.cpp](pager_test.cpp) and the suite's `usePagesets` and
+`usePager` cover pagesets far larger than memory.
+
 ## Kernel memory charges
 
 Kernel memory a process causes is charged to its `MemoryAccount` as a byte count,
@@ -139,8 +174,8 @@ whatever it pays for and released with it:
 |---|---|---|
 | A queued channel message | The writer, until it is read or destroyed | The record, its payload and its handles |
 | A binding (`objectWaitAsync`) | The process making it | The `Observer` |
-| A pageset | Its payer, moving with its pages | The object and its page table, eight bytes per page of its size |
-| A pager's pageset | The pager | The object and its page table; its pages are the file cache |
+| A pageset | Its payer, moving with its pages | The object, and its [slot table](#pageset-slot-tables) as it grows |
+| A pager's pageset | The pager | The object; its pages are the file cache, and its slot table is charged to nobody |
 | A thread | The process it runs in | The object and its kernel stack |
 | A reservation | The address space reserved in | The `Vmar`, and a node for each span of its table and its entry in the address space's |
 | A channel, event pair, timer or port | The creator | The objects, and a port's packet ring |
@@ -148,9 +183,9 @@ whatever it pays for and released with it:
 | A handle table's growth | The process holding the handles | Each chunk of entries; the table never shrinks |
 
 The sizes are estimates: the object and what it allocates up front, not a count of
-heap bytes. Page tables are counted as table pages, not here. A pageset's growth
-(`pagesetResize`, or a file growing) is charged without checking the limit, since a
-pager cannot refuse a write for it. What a process created stays charged to it while
+heap bytes. Page tables are counted as table pages, not here. A pageset's slot table
+is charged without checking the limit as it grows, since a page fault cannot be
+refused for it. What a process created stays charged to it while
 others hold it; after it exits the account is closed and the charge counts against
 nothing.
 
@@ -172,8 +207,8 @@ charged to their creators; only the table entries holding them are charged to th
 receiver. A call whose new handle would grow the table past the limit fails with
 `kNoMemory`. `limitsKernelMemory` in the suite has a child
 lower its limit and checks that unread messages are refused at it, that reading one
-lets the next write through, that a pageset whose table alone passes the limit is
-refused, that duplicating a handle is refused once the table's growth reaches it,
+lets the next write through, that a terabyte pageset, all of it claimed, fits within
+the limit, that duplicating a handle is refused once the table's growth reaches it,
 and that the child cannot raise the limit again.
 
 At the end of an aarch64 test suite run (`tools/run.py test aarch64 --headless`, 1 GB
@@ -235,7 +270,7 @@ crossed.
 | Pageset pages | Resident and compressed pages of the pagesets charged to a process's account |
 | Owned pages | Private, compressed, table and pageset pages: what a page limit counts |
 | Kernel bytes | An estimate of the kernel memory held on a process's behalf; see above |
-| Kernel pages | Pages the kernel holds for itself, per `KernelUse`: heap, stacks, kernel page tables, device tables |
+| Kernel pages | Pages the kernel holds for itself, per `KernelUse`: heap, stacks, kernel page tables and pageset slot tables, device tables |
 | Reserved pages | Pages taken at boot and never freed: the kernel image, page database and boot archive |
 | Cached pages | Resident pager-backed pages, including dirty pages |
 | Store pages | Physical pages allocated to compressed storage |
@@ -249,8 +284,8 @@ subtracting a resident page again.
 Kernel commits, cache slots and compression-store allocations are counted at their
 respective mutation points. Pool commits name their `KernelUse`
 ([memory.h](../include/kernel/memory.h)), which the matching release names again;
-pages the kernel takes from the allocator directly, for its page tables and device
-tables, are counted with `countKernelPages` where they are taken. The kernel heap
+pages the kernel takes from the allocator directly, for its page tables, pageset slot
+tables and device tables, are counted with `countKernelPages` where they are taken. The kernel heap
 also reports the bytes allocated from it (`heapBytesInUse`, from its per-class
 allocation and free counts), so its slack shows. Cache size is an upper bound on
 reclaimable cache: dirty pages cannot yet be dropped. Physical allocator magazines

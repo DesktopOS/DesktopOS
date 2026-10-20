@@ -267,6 +267,40 @@ void pagerSelfTest() {
          "A page a pageset grew into was not one the pager is asked for");
   fresh.request->finish();
 
+  // A pageset far larger than memory costs only what has arrived. The run a fault at the far end
+  // asks for stops at the end, and once reclaim takes the page back the slot table holds nothing
+  // again; the sweep finds that page without walking 2^34 slots.
+  constexpr size_t kHuge = size_t{1} << 46;
+  auto huge = Pageset::createPaged(pager->state(), kKey + 7, kHuge);
+  auto far = kHuge - kPagerPageSize;
+  auto asked = huge->fault(far, false, true);
+  expect((asked.kind == PagesetFault::Kind::kWait) && asked.request &&
+             (asked.request->offset() == far) && (asked.request->length() == kPagerPageSize),
+         "A fault at the end of a large paged pageset asked for the wrong run");
+
+  auto hugeContents = Pageset::createAnonymous(kPagerPageSize);
+  hugeContents->allocate(0, kPagerPageSize);
+  huge->supply(far, *hugeContents, 0, kPagerPageSize);
+  auto nodes = huge->tablePages();
+  expect((huge->fault(far, false).kind == PagesetFault::Kind::kReady) && nodes &&
+             (nodes <= SlotTable::kMaxHeight),
+         "A page supplied at the end of a large paged pageset was not held by a path to it");
+
+  expect((huge->reclaimSome(1) == 1) && !huge->tablePages(),
+         "Reclaiming the only page of a large paged pageset left its slot table behind");
+
+  // Failing everything before the last page changes a span per entry rather than a slot per page,
+  // so it costs at most the nodes at the range's ends.
+  huge->fail(0, far, SystemCallError::kNotFound);
+  auto failedFirst = huge->fault(0, false);
+  auto failedLast = huge->fault(far - kPagerPageSize, false);
+  expect((failedFirst.kind == PagesetFault::Kind::kFailed) &&
+             (failedFirst.error == SystemCallError::kNotFound) &&
+             (failedLast.kind == PagesetFault::Kind::kFailed) &&
+             (huge->fault(far, false, false).kind == PagesetFault::Kind::kWait) &&
+             (huge->tablePages() <= 2 * SlotTable::kMaxHeight),
+         "Failing most of a large paged pageset failed the wrong pages or built a slot table");
+
   auto second = Pageset::createPaged(pager->state(), kKey + 1, kPagerPageSize);
   auto waiting = second->fault(0, false, true);
   expect(waiting.kind == PagesetFault::Kind::kWait,

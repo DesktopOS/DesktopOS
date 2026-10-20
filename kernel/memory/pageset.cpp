@@ -165,12 +165,18 @@ size_t compressibleCopy(std::vector<PagesetRef> &into) {
 }
 
 Pageset::Pageset(Source source, Ownership ownership, size_t size, bool directMapped,
-                 physaddr_t base, std::vector<physaddr_t> slots, std::shared_ptr<PagerState> pager,
+                 physaddr_t base, physaddr_t initial, std::shared_ptr<PagerState> pager,
                  uintptr_t key, PagerRequestRef completion)
     : Object(Wait::kNone, pager ? kSignalUnused : 0, pager ? kSignalUnused : 0), size_(size),
       source_(source), ownership_(ownership), directMapped_(directMapped), base_(base),
-      slots_(std::move(slots)), pager_(std::move(pager)), key_(key),
-      completion_(std::move(completion)) {}
+      slots_(size / kPageSize, initial, kAllocated, countTable, this), pager_(std::move(pager)),
+      key_(key), completion_(std::move(completion)) {}
+
+void Pageset::countTable(void *pageset, int64_t pages) {
+  auto &counted = *static_cast<Pageset *>(pageset);
+  counted.tablePages_ += static_cast<uint64_t>(pages);
+  MemoryAccount::countKernel(counted.payer_.get(), pages * static_cast<int64_t>(kPageSize));
+}
 
 // No locking: this runs when the last reference is gone, and mappings hold references, so there is
 // no fault to race and no page table still using these pages.
@@ -214,6 +220,11 @@ void Pageset::fillInfo(ObjectInfo &info) {
   into.flags = flags;
 }
 
+uint64_t Pageset::tablePages() {
+  Spinlock::Region lock(pagesLock_);
+  return tablePages_;
+}
+
 Pageset::~Pageset() {
   reclaimableRemove(*this);
   compressibleRemove(*this);
@@ -249,12 +260,14 @@ Pageset::~Pageset() {
     break;
 
   case Ownership::kPages: {
+    // Only stored slots can hold anything to free: a span sharing one entry holds a non-page state.
+    // Clearing frees the table's nodes too, whose charge countTable takes back.
     uint64_t held = 0;
-    for (auto slot : slots_) {
+    slots_.clear([&held](physaddr_t slot) {
       if (present(slot)) {
         freePage(frameOf(slot));
         ++held;
-        continue;
+        return;
       }
 
       // A compressing page still owns its frame (the compressor is reading it and has stored
@@ -272,7 +285,7 @@ Pageset::~Pageset() {
       default:
         break;
       }
-    }
+    });
 
     // Counted in one step rather than through writeSlot, since the table is being destroyed.
     if (reclaimable()) {
@@ -314,17 +327,8 @@ SystemCallError Pageset::errorOf(physaddr_t slot) {
 }
 
 PagesetRef Pageset::createAnonymous(size_t size) {
-  auto rounded = roundSize(size);
-  if (rounded > kMaxSize) {
-    throw InvalidParameterException();
-  }
-
-  // Built before the object because the constructor must not throw. This is the only allocation
-  // that can, so running out of memory here leaves nothing half-created.
-  std::vector<physaddr_t> slots(rounded / kPageSize, kUnallocated);
-
-  auto created = (new Pageset(Source::kZero, Ownership::kPages, rounded, true, 0, std::move(slots),
-                              nullptr, 0, nullptr))
+  auto created = (new Pageset(Source::kZero, Ownership::kPages, roundSize(size), true, 0,
+                              kUnallocated, nullptr, 0, nullptr))
                      ->makeShared<Pageset>();
 
   // On the compress list for its whole life. While empty it costs a sweep one look at an empty
@@ -352,8 +356,8 @@ PagesetRef Pageset::createPhysical(physaddr_t address, size_t size) {
   // walks the page database and cannot change.
   auto reached = isPhysicalMemory(address) || isPhysicalMemory(address + rounded - 1);
 
-  return (new Pageset(Source::kFixed, Ownership::kNothing, rounded, reached, address, {}, nullptr,
-                      0, nullptr))
+  return (new Pageset(Source::kFixed, Ownership::kNothing, rounded, reached, address, kUnallocated,
+                      nullptr, 0, nullptr))
       ->makeShared<Pageset>();
 }
 
@@ -403,8 +407,8 @@ PagesetRef Pageset::createContiguous(size_t size, physaddr_t limit) {
 
   PagesetRef created;
   try {
-    created = (new Pageset(Source::kFixed, Ownership::kBlock, block, true, address, {}, nullptr, 0,
-                           nullptr))
+    created = (new Pageset(Source::kFixed, Ownership::kBlock, block, true, address, kUnallocated,
+                           nullptr, 0, nullptr))
                   ->makeShared<Pageset>();
   } catch (...) {
     freePage(address);
@@ -419,20 +423,18 @@ PagesetRef Pageset::createContiguous(size_t size, physaddr_t limit) {
 PagesetRef Pageset::createScatter(size_t size, physaddr_t limit,
                                   std::vector<physaddr_t> &addresses) {
   auto rounded = roundSize(size);
-  if (rounded > kMaxSize) {
-    throw InvalidParameterException();
-  }
+  auto pages = rounded / kPageSize;
 
   // Create the object first so that a failure below releases it normally and its destructor frees
-  // any pages already installed.
-  std::vector<physaddr_t> slots(rounded / kPageSize, kUnallocated);
-  auto created = (new Pageset(Source::kZero, Ownership::kPages, rounded, true, 0, std::move(slots),
+  // any pages already installed. No lock: nothing else can reach it yet.
+  auto created = (new Pageset(Source::kZero, Ownership::kPages, rounded, true, 0, kUnallocated,
                               nullptr, 0, nullptr))
                      ->makeShared<Pageset>();
   created->pinned_ = true;
+  created->reserveSlots(0, pages);
 
-  for (auto &slot : created->slots_) {
-    slot = allocatePages(0, true, limit);
+  for (size_t index = 0; index < pages; ++index) {
+    created->slots_.set(index, allocatePages(0, true, limit));
 
     // Counted page by page, so a failure partway leaves the destructor exactly what to subtract.
     created->countCharge(1, 0, 0);
@@ -440,18 +442,22 @@ PagesetRef Pageset::createScatter(size_t size, physaddr_t limit,
 
   // Sorting puts physically adjacent pages next to each other, so a driver can describe them as one
   // DMA run without requiring a contiguous allocation.
-  std::sort(created->slots_.begin(), created->slots_.end());
-  addresses = created->slots_;
+  addresses.resize(pages);
+  for (size_t index = 0; index < pages; ++index) {
+    addresses[index] = created->slots_.get(index);
+  }
+
+  std::sort(addresses.begin(), addresses.end());
+  for (size_t index = 0; index < pages; ++index) {
+    created->slots_.set(index, addresses[index]);
+  }
+
   return created;
 }
 
 PagesetRef Pageset::createPaged(const std::shared_ptr<PagerState> &pager, uintptr_t key,
                                 size_t size) {
   auto rounded = roundSize(size);
-  if (rounded > kMaxSize) {
-    throw InvalidParameterException();
-  }
-
   auto port = pager->port();
   if (!port) {
     throw InvalidOperationException();
@@ -459,10 +465,9 @@ PagesetRef Pageset::createPaged(const std::shared_ptr<PagerState> &pager, uintpt
 
   // Every offset exists from the start; the pager decides which pages are present, so allocate()
   // has nothing to do.
-  std::vector<physaddr_t> slots(rounded / kPageSize, kAllocated);
   auto completion = PagerRequest::create(std::move(port), key, PagerCommand::kComplete, 0, 0);
 
-  auto created = (new Pageset(Source::kPager, Ownership::kPages, rounded, true, 0, std::move(slots),
+  auto created = (new Pageset(Source::kPager, Ownership::kPages, rounded, true, 0, kAllocated,
                               pager, key, std::move(completion)))
                      ->makeShared<Pageset>();
 
@@ -494,14 +499,11 @@ void Pageset::allocate(size_t offset, size_t size) {
     return;
   }
 
-  // The whole range was checked above and claiming a page cannot fail, so this cannot leave a
-  // partial state.
+  // Claiming changes no page, so nothing writeSlot counts. A span of unclaimed pages becomes a span
+  // of claimed ones in one entry; only the range's ends can need nodes, and the fill throws before
+  // claiming anything if those cannot be had.
   Spinlock::Region lock(pagesLock_);
-  for (auto slot = first; slot < first + count; ++slot) {
-    if (slots_[slot] == kUnallocated) {
-      writeSlot(slot, kAllocated);
-    }
-  }
+  slots_.fill(first, count, kUnallocated, kAllocated);
 }
 
 PagesetMapping::~PagesetMapping() {
@@ -679,9 +681,17 @@ bool Pageset::awaiting(physaddr_t slot, PagerCommand command) {
   return false;
 }
 
-void Pageset::retire(PagerRequest &request) {
-  outstanding_.erase(outstanding_.iterator_to(request));
-  intrusive_ptr_release(&request);
+void Pageset::finish(FinishedRequests &finished, SystemCallError error) {
+  while (!finished.empty()) {
+    auto &request = finished.front();
+    finished.pop_front();
+    if (error != SystemCallError::kSuccess) {
+      request.refuse(error);
+    }
+
+    request.finish();
+    intrusive_ptr_release(&request);
+  }
 }
 
 PagesetFault Pageset::fault(size_t offset, bool write, bool allowPager) {
@@ -722,7 +732,7 @@ PagesetFault Pageset::fault(size_t offset, bool write, bool allowPager) {
       return answer;
     }
 
-    if (present(slots_[index])) {
+    if (present(slots_.get(index))) {
       command = PagerCommand::kWrite;
       run = unbackedRun(index);
     } else {
@@ -751,13 +761,19 @@ PagesetFault Pageset::fault(size_t offset, bool write, bool allowPager) {
   // when it is finished.
   size_t claimed = 0;
   if (command == PagerCommand::kWrite) {
-    while ((claimed < run) && present(slots_[index + claimed]) &&
-           !(slots_[index + claimed] & (kBacked | kWriting))) {
-      writeSlot(index + claimed, slots_[index + claimed] | kWriting);
-      ++claimed;
+    // Present pages, which are always stored.
+    for (; claimed < run; ++claimed) {
+      auto slot = slots_.get(index + claimed);
+      if (!present(slot) || (slot & (kBacked | kWriting))) {
+        break;
+      }
+
+      writeSlot(index + claimed, slot | kWriting);
     }
   } else {
-    while ((claimed < run) && (slots_[index + claimed] == kAllocated)) {
+    // Unrequested pages may share an entry, so the run is given entries before any is claimed.
+    reserveSlots(index, run);
+    while ((claimed < run) && (slots_.get(index + claimed) == kAllocated)) {
       writeSlot(index + claimed, kPending);
       ++claimed;
     }
@@ -768,7 +784,7 @@ PagesetFault Pageset::fault(size_t offset, bool write, bool allowPager) {
     outstanding_.push_back(*candidate);
 
     // The list holds its own reference, since a pending slot has no room for one. Released by
-    // retire() or the destructor.
+    // finish() or the destructor.
     intrusive_ptr_add_ref(candidate.get());
   }
 
@@ -788,13 +804,9 @@ void Pageset::revokeAll() {
 }
 
 size_t Pageset::missingRun(size_t index) const {
-  auto limit = slots_.size() - index;
-  if (limit > kFaultRun) {
-    limit = kFaultRun;
-  }
-
+  auto limit = std::min(size_ / kPageSize - index, kFaultRun);
   size_t run = 0;
-  while ((run < limit) && (slots_[index + run] == kAllocated)) {
+  while ((run < limit) && (slots_.get(index + run) == kAllocated)) {
     ++run;
   }
 
@@ -802,24 +814,25 @@ size_t Pageset::missingRun(size_t index) const {
 }
 
 size_t Pageset::unbackedRun(size_t index) const {
-  auto limit = slots_.size() - index;
-  if (limit > kFaultRun) {
-    limit = kFaultRun;
-  }
+  auto limit = std::min(size_ / kPageSize - index, kFaultRun);
 
   // Present, not backed, and not already requested. A missing page ends the run; the reader that
   // finds it makes its own request.
   size_t run = 0;
-  while ((run < limit) && present(slots_[index + run]) &&
-         !(slots_[index + run] & (kBacked | kWriting))) {
-    ++run;
+  for (; run < limit; ++run) {
+    auto slot = slots_.get(index + run);
+    if (!present(slot) || (slot & (kBacked | kWriting))) {
+      break;
+    }
   }
 
   return run;
 }
 
 bool Pageset::restore(size_t index) {
-  auto slot = slots_[index];
+  // A compressed or compressing slot holds a value of its own, so it is always stored and can be
+  // written without reserving.
+  auto slot = slots_.get(index);
 
   if (tagOf(slot) == kCompressing) {
     // The compressor has not stored anything yet. Writing the frame back undoes it: the compressor
@@ -851,17 +864,15 @@ PagesetFault Pageset::produce(size_t index, bool write) {
   //
   // A read of a compressing page is the exception: its frame still holds the data, so a reader can
   // map it read-only (the false below). A later write faults and cancels the compression.
-  if (!present(slots_[index]) &&
-      ((tagOf(slots_[index]) == kCompressed) || (tagOf(slots_[index]) == kCompressing))) {
-    if (!write && (tagOf(slots_[index]) == kCompressing)) {
-      return {PagesetFault::Kind::kReady, frameOf(slots_[index]), nullptr,
-              SystemCallError::kSuccess, false};
+  auto slot = slots_.get(index);
+  if (!present(slot) && ((tagOf(slot) == kCompressed) || (tagOf(slot) == kCompressing))) {
+    if (!write && (tagOf(slot) == kCompressing)) {
+      return {PagesetFault::Kind::kReady, frameOf(slot), nullptr, SystemCallError::kSuccess, false};
     }
 
     restore(index);
+    slot = slots_.get(index);
   }
-
-  auto slot = slots_[index];
 
   if (present(slot)) {
     // A present page satisfies any read. A write to a page the pager has not approved is the second
@@ -900,10 +911,12 @@ PagesetFault Pageset::produce(size_t index, bool write) {
     if (source_ == Source::kZero) {
       // Zeroed so the process cannot see previous contents. Produced under the lock so two
       // processors faulting on the same offset agree on one page instead of each allocating one and
-      // leaking the other.
-      writeSlot(index, allocatePage(true));
-      return {PagesetFault::Kind::kReady, frameOf(slots_[index]), nullptr,
-              SystemCallError::kSuccess, true};
+      // leaking the other. The slot may share an entry with its claimed neighbours, so it gets one
+      // of its own first, which allocates under the lock just as the page does.
+      reserveSlots(index, 1);
+      auto frame = allocatePage(true);
+      writeSlot(index, frame);
+      return {PagesetFault::Kind::kReady, frame, nullptr, SystemCallError::kSuccess, true};
     }
 
     // A page of a detached pageset that never arrived never will.
@@ -949,14 +962,13 @@ size_t Pageset::reclaimSome(size_t wanted) {
   }
 
   size_t freed = 0;
-  for (size_t looked = 0; (freed < wanted) && (looked < slots_.size()); ++looked) {
+  size_t looked = 0;
+  while (freed < wanted) {
     size_t index = 0;
     physaddr_t frame = 0;
 
     {
       Spinlock::Region lock(pagesLock_);
-      index = reclaimCursor_;
-      reclaimCursor_ = (reclaimCursor_ + 1) % slots_.size();
 
       // An offer withdrawn since the check above. Its pages are the program's again, so the rest of
       // this pass must leave them alone.
@@ -965,24 +977,20 @@ size_t Pageset::reclaimSome(size_t wanted) {
       }
 
       // A detached pageset has no pager, so a dropped page could never be fetched again.
-      if (detached_) {
-        continue;
+      if (detached_ || !advance(reclaimCursor_, looked, index)) {
+        break;
       }
 
       // An offered volatile page that was compressed before it was offered. Free its block as its
       // frame would be; otherwise compression would make volatile memory unreclaimable.
-      if (tagOf(slots_[index]) == kCompressed) {
-        auto handle = slots_[index] >> kHandleShift;
+      auto slot = slots_.get(index);
+      if (tagOf(slot) == kCompressed) {
         writeSlot(index, kAllocated);
         purged_ = true;
-        releaseCompressedPage(handle);
+        releaseCompressedPage(slot >> kHandleShift);
 
         // Not counted: freeing a block only frees a page once the page's last block goes, so
         // counting it could tell the sweep it succeeded when it recovered nothing.
-        continue;
-      }
-
-      if (!present(slots_[index])) {
         continue;
       }
 
@@ -990,13 +998,13 @@ size_t Pageset::reclaimSome(size_t wanted) {
       // write, and the kernel cannot push writeback: the pager pulls it, since pushing would mean
       // allocating a request exactly when memory is short. The pager's flush makes the page
       // reclaimable again. See services/files.md.
-      if (slots_[index] & (kDirty | kWriting)) {
+      if (!present(slot) || (slot & (kDirty | kWriting))) {
         continue;
       }
 
       // Empty the slot before unmapping. A fault in between asks the pager and gets a new page, and
       // the revoke below cannot touch it because it matches this frame. So no waiting is needed.
-      frame = frameOf(slots_[index]);
+      frame = frameOf(slot);
       writeSlot(index, kAllocated);
       purged_ = true;
       ++revoking_;
@@ -1023,22 +1031,25 @@ size_t Pageset::compressSome(size_t wanted) {
   }
 
   size_t freed = 0;
-  for (size_t looked = 0; (freed < wanted) && (looked < slots_.size()); ++looked) {
+  size_t looked = 0;
+  while (freed < wanted) {
     size_t index = 0;
     physaddr_t frame = 0;
 
     {
       Spinlock::Region lock(pagesLock_);
-      index = compressCursor_;
-      compressCursor_ = (compressCursor_ + 1) % slots_.size();
+      if (!advance(compressCursor_, looked, index)) {
+        break;
+      }
 
-      if (!present(slots_[index])) {
+      auto slot = slots_.get(index);
+      if (!present(slot)) {
         continue;
       }
 
       // Mark the slot before reading the page, so the frame cannot be reused. The frame stays in
       // the slot since it still holds the page.
-      frame = frameOf(slots_[index]);
+      frame = frameOf(slot);
       writeSlot(index, frame | kCompressing);
     }
 
@@ -1056,7 +1067,7 @@ size_t Pageset::compressSome(size_t wanted) {
     {
       Spinlock::Region lock(pagesLock_);
 
-      if (slots_[index] != (frame | kCompressing)) {
+      if (slots_.get(index) != (frame | kCompressing)) {
         // Cancelled: the page was written while being compressed, so the output is stale and the
         // slot holds the frame again.
         if (handle) {
@@ -1086,6 +1097,29 @@ size_t Pageset::compressSome(size_t wanted) {
   return freed;
 }
 
+bool Pageset::advance(size_t &cursor, size_t &looked, size_t &index) const {
+  auto pages = size_ / kPageSize;
+  while (looked < pages) {
+    if (cursor >= pages) {
+      cursor = 0;
+    }
+
+    auto next = slots_.nextStored(cursor, pages);
+    if (next == pages) {
+      looked += pages - cursor;
+      cursor = 0;
+      continue;
+    }
+
+    looked += next - cursor + 1;
+    index = next;
+    cursor = next + 1;
+    return true;
+  }
+
+  return false;
+}
+
 // All slot writes go through here, so the file cache size and the charge are counted in one place.
 // Called with pagesLock_ held.
 //
@@ -1093,7 +1127,7 @@ size_t Pageset::compressSome(size_t wanted) {
 // being compressed (it still holds its frame), and compressed blocks. A slot leaving the compressed
 // state is written before its block is released, so the block's size can still be read here.
 void Pageset::writeSlot(size_t index, physaddr_t value) {
-  auto previous = slots_[index];
+  auto previous = slots_.get(index);
 
   if (reclaimable()) {
     auto was = present(previous);
@@ -1125,7 +1159,7 @@ void Pageset::writeSlot(size_t index, physaddr_t value) {
     }
   }
 
-  slots_[index] = value;
+  slots_.set(index, value);
 }
 
 void Pageset::countCharge(int64_t pages, int64_t compressed, int64_t bytes) {
@@ -1181,12 +1215,18 @@ MemoryAccountRef Pageset::moveChargeLocked(MemoryAccount *to) {
     MemoryAccount::count(payer_.get(), -pages, -compressed, -bytes);
     MemoryAccount::count(to, pages, compressed, bytes);
 
+    // The slot table moves with the pages it describes, under the same lock as the nodes come and
+    // go (see countTable).
+    auto table = static_cast<int64_t>(tablePages_ * kPageSize);
+    MemoryAccount::countKernel(payer_.get(), -table);
+    MemoryAccount::countKernel(to, table);
+
     previous = std::move(payer_);
     payer_ = to;
   }
 
-  // The object and its table move with the pages, so a process paying for a pageset also pays for
-  // what describes it. An unattributed pageset's are charged to nobody.
+  // So does the object, so a process paying for a pageset also pays for what describes it. An
+  // unattributed pageset's are charged to nobody.
   kernelCharge().moveTo(to);
 
   // Not on a list if unattributed, or if a closing account has already taken it off.
@@ -1228,7 +1268,7 @@ physaddr_t Pageset::takePage(size_t offset) {
   // fault() that the page exists, and a sweep in between would otherwise make it look absent.
   restore(index);
 
-  auto slot = slots_[index];
+  auto slot = slots_.get(index);
   if (!present(slot)) {
     return 0;
   }
@@ -1255,17 +1295,15 @@ void Pageset::supply(size_t offset, Pageset &from, size_t fromOffset, size_t siz
   auto [first, count] = pageRange(offset, size);
   from.pageRange(fromOffset, size);
 
+  auto unanswered = [](size_t, size_t, physaddr_t slot) { return !answered(slot); };
   {
     Spinlock::Region lock(pagesLock_);
     if (detached_) {
       throw InvalidOperationException();
     }
 
-    for (size_t i = 0; i < count; ++i) {
-      auto slot = slots_[first + i];
-      if (present(slot) || (tagOf(slot) == kFailed)) {
-        throw AlreadyExistsException();
-      }
+    if (!slots_.visit(first, count, unanswered)) {
+      throw AlreadyExistsException();
     }
   }
 
@@ -1273,8 +1311,7 @@ void Pageset::supply(size_t offset, Pageset &from, size_t fromOffset, size_t siz
   // source's mappings: revoking first would let a fault map it back in, and once taken no entry can
   // reach it until it is installed below.
   std::vector<physaddr_t> arrived(count, 0);
-  // Completion storage must exist before settle transfers page ownership.
-  std::vector<PagerRequestRef> wake(count);
+  FinishedRequests finished;
 
   try {
     for (size_t i = 0; i < count; ++i) {
@@ -1300,15 +1337,15 @@ void Pageset::supply(size_t offset, Pageset &from, size_t fromOffset, size_t siz
       throw InvalidOperationException();
     }
 
-    for (size_t i = 0; i < count; ++i) {
-      auto slot = slots_[first + i];
-      if (present(slot) || (tagOf(slot) == kFailed)) {
-        throw AlreadyExistsException();
-      }
+    if (!slots_.visit(first, count, unanswered)) {
+      throw AlreadyExistsException();
     }
 
+    // Every slot gets an entry before any is written, so running out of memory here supplies
+    // nothing rather than part of the range.
+    reserveSlots(first, count);
     for (size_t i = 0; i < count; ++i) {
-      wake[i] = settle(first + i, arrived[i], PagerCommand::kRead);
+      settle(first + i, arrived[i], PagerCommand::kRead, finished);
       arrived[i] = 0;
     }
   } catch (...) {
@@ -1323,11 +1360,7 @@ void Pageset::supply(size_t offset, Pageset &from, size_t fromOffset, size_t siz
 
   // Outside the lock, since finishing wakes threads and must not happen under the fault path's
   // innermost lock.
-  for (auto &request : wake) {
-    if (request) {
-      request->finish();
-    }
-  }
+  finish(finished);
 }
 
 void Pageset::fail(size_t offset, size_t size, SystemCallError error) {
@@ -1336,7 +1369,8 @@ void Pageset::fail(size_t offset, size_t size, SystemCallError error) {
   }
 
   auto [first, count] = pageRange(offset, size);
-  std::vector<PagerRequestRef> wake(count);
+  auto end = first + count;
+  FinishedRequests finished;
 
   {
     Spinlock::Region lock(pagesLock_);
@@ -1344,23 +1378,26 @@ void Pageset::fail(size_t offset, size_t size, SystemCallError error) {
       throw InvalidOperationException();
     }
 
-    for (size_t i = 0; i < count; ++i) {
-      auto slot = slots_[first + i];
-      if (present(slot) || (tagOf(slot) == kFailed)) {
-        throw AlreadyExistsException();
+    auto unanswered = [](size_t, size_t, physaddr_t slot) { return !answered(slot); };
+    if (!slots_.visit(first, count, unanswered)) {
+      throw AlreadyExistsException();
+    }
+
+    // Pages never requested fail a span at a time, so failing a long range costs at most the nodes
+    // at its ends. Neither state is one writeSlot counts. This is the step that can run out of
+    // memory, and it changes nothing if it does.
+    slots_.fill(first, count, kAllocated, failedSlot(error));
+
+    // Requested pages are stored, and failing them answers their requests.
+    for (auto index = slots_.nextStored(first, end); index < end;
+         index = slots_.nextStored(index + 1, end)) {
+      if (tagOf(slots_.get(index)) == kPending) {
+        settle(index, failedSlot(error), PagerCommand::kRead, finished);
       }
     }
-
-    for (size_t i = 0; i < count; ++i) {
-      wake[i] = settle(first + i, failedSlot(error), PagerCommand::kRead);
-    }
   }
 
-  for (auto &request : wake) {
-    if (request) {
-      request->finish();
-    }
-  }
+  finish(finished);
 }
 
 void Pageset::allowWrites(size_t offset, size_t size) {
@@ -1369,7 +1406,8 @@ void Pageset::allowWrites(size_t offset, size_t size) {
   }
 
   auto [first, count] = pageRange(offset, size);
-  std::vector<PagerRequestRef> wake(count);
+  auto end = first + count;
+  FinishedRequests finished;
 
   {
     Spinlock::Region lock(pagesLock_);
@@ -1377,8 +1415,9 @@ void Pageset::allowWrites(size_t offset, size_t size) {
       throw InvalidOperationException();
     }
 
-    for (size_t i = 0; i < count; ++i) {
-      auto slot = slots_[first + i];
+    for (auto index = slots_.nextStored(first, end); index < end;
+         index = slots_.nextStored(index + 1, end)) {
+      auto slot = slots_.get(index);
 
       // The page was dropped between the request and the answer. It will come back through the
       // pager and its first write will ask again; granting the empty slot would grant whatever
@@ -1387,17 +1426,13 @@ void Pageset::allowWrites(size_t offset, size_t size) {
         continue;
       }
 
-      wake[i] = settle(first + i, (slot & ~kWriting) | kBacked, PagerCommand::kWrite);
+      settle(index, (slot & ~kWriting) | kBacked, PagerCommand::kWrite, finished);
     }
   }
 
   // Outside the lock, since finishing wakes threads and must not happen under the fault path's
   // innermost lock.
-  for (auto &request : wake) {
-    if (request) {
-      request->finish();
-    }
-  }
+  finish(finished);
 }
 
 void Pageset::refuseWrites(size_t offset, size_t size, SystemCallError error) {
@@ -1406,29 +1441,25 @@ void Pageset::refuseWrites(size_t offset, size_t size, SystemCallError error) {
   }
 
   auto [first, count] = pageRange(offset, size);
-  std::vector<PagerRequestRef> wake(count);
+  auto end = first + count;
+  FinishedRequests finished;
 
   {
     Spinlock::Region lock(pagesLock_);
-
-    for (size_t i = 0; i < count; ++i) {
-      auto slot = slots_[first + i];
+    for (auto index = slots_.nextStored(first, end); index < end;
+         index = slots_.nextStored(index + 1, end)) {
+      auto slot = slots_.get(index);
       if (!present(slot)) {
         continue;
       }
 
       // Restore the slot exactly. The refusal is recorded on the request, not the page, since the
       // volume may have space later.
-      wake[i] = settle(first + i, slot & ~kWriting, PagerCommand::kWrite);
+      settle(index, slot & ~kWriting, PagerCommand::kWrite, finished);
     }
   }
 
-  for (auto &request : wake) {
-    if (request) {
-      request->refuse(error);
-      request->finish();
-    }
-  }
+  finish(finished, error);
 }
 
 void Pageset::revokeWrites(size_t offset, size_t size) {
@@ -1437,12 +1468,14 @@ void Pageset::revokeWrites(size_t offset, size_t size) {
   }
 
   auto [first, count] = pageRange(offset, size);
+  auto end = first + count;
 
   Spinlock::Region lock(pagesLock_);
-  for (size_t i = 0; i < count; ++i) {
-    auto slot = slots_[first + i];
+  for (auto index = slots_.nextStored(first, end); index < end;
+       index = slots_.nextStored(index + 1, end)) {
+    auto slot = slots_.get(index);
     if (present(slot) && ((slot & (kBacked | kDirty | kWriting)) == kBacked)) {
-      writeSlot(first + i, slot & ~kBacked);
+      writeSlot(index, slot & ~kBacked);
     }
   }
 }
@@ -1471,7 +1504,7 @@ uint64_t Pageset::collect(size_t offset, Pageset &into, size_t intoOffset, size_
 
     {
       Spinlock::Region lock(pagesLock_);
-      auto slot = slots_[first + i];
+      auto slot = slots_.get(first + i);
       if (!present(slot) || !(slot & kDirty)) {
         continue;
       }
@@ -1506,26 +1539,33 @@ void Pageset::discard(size_t offset, size_t size) {
   }
 
   auto [first, count] = pageRange(offset, size);
+  auto end = first + count;
 
   // One page at a time, in the same order as reclaim: empty the slot before unmapping, so a fault
-  // in between gets a new page (from the pager, or zeroed), which the revoke will not match.
-  for (size_t i = 0; i < count; ++i) {
+  // in between gets a new page (from the pager, or zeroed), which the revoke will not match. Only
+  // stored slots can hold a page, so a sparse range costs what it holds.
+  for (auto index = first;; ++index) {
     physaddr_t frame = 0;
 
     {
       Spinlock::Region lock(pagesLock_);
-      auto slot = slots_[first + i];
+      index = slots_.nextStored(index, end);
+      if (index == end) {
+        break;
+      }
+
+      auto slot = slots_.get(index);
 
       // A page being compressed still holds its frame. Writing the frame back cancels the
       // compression, as restore() does, and the page is then discarded like any other.
       if (tagOf(slot) == kCompressing) {
         slot = frameOf(slot);
-        writeSlot(first + i, slot);
+        writeSlot(index, slot);
       }
 
       // A compressed page has no frame to unmap, only its block to give back.
       if (tagOf(slot) == kCompressed) {
-        writeSlot(first + i, kAllocated);
+        writeSlot(index, kAllocated);
         releaseCompressedPage(slot >> kHandleShift);
         continue;
       }
@@ -1537,10 +1577,10 @@ void Pageset::discard(size_t offset, size_t size) {
       }
 
       frame = frameOf(slot);
-      writeSlot(first + i, kAllocated);
+      writeSlot(index, kAllocated);
     }
 
-    revoke((first + i) * kPageSize, frame);
+    revoke(index * kPageSize, frame);
     freePage(frame);
   }
 }
@@ -1550,10 +1590,6 @@ void Pageset::resize(size_t size) {
 
   if (pinned()) {
     throw InvalidOperationException();
-  }
-
-  if (rounded > kMaxSize) {
-    throw OutOfBoundsException();
   }
 
   // Refuse to shrink. Mappings keep their spans, so removed pages would fault kAbsent inside a
@@ -1567,52 +1603,36 @@ void Pageset::resize(size_t size) {
     return;
   }
 
-  // Built outside the lock because it allocates and pagesLock_ is the fault path's innermost lock.
-  // New slots start as claimed-and-empty for a pager pageset and unclaimed for a zero one.
-  std::vector<physaddr_t> grown(rounded / kPageSize,
-                                (source_ == Source::kPager) ? kAllocated : kUnallocated);
-
-  size_t added = 0;
-  {
-    Spinlock::Region lock(pagesLock_);
-    if (detached_) {
-      throw InvalidOperationException();
-    }
-
-    if (rounded < size_) {
-      throw InvalidParameterException();
-    }
-
-    for (size_t i = 0; i < slots_.size(); ++i) {
-      grown[i] = slots_[i];
-    }
-
-    added = (grown.size() - slots_.size()) * sizeof(physaddr_t);
-    slots_ = std::move(grown);
-    size_ = rounded;
+  Spinlock::Region lock(pagesLock_);
+  if (detached_) {
+    throw InvalidOperationException();
   }
 
-  // The larger table is charged to whoever pays for the pageset, without checking the limit: a
-  // file that grew is not refused for it. Outside the page lock, which is inside ChargeLock.
-  Spinlock::Region lock(ChargeLock);
-  kernelCharge().grow(added);
+  if (rounded < size_) {
+    throw InvalidParameterException();
+  }
+
+  // Slots past the end already hold what a new slot starts as (claimed and empty for a pager
+  // pageset, unclaimed for a zero one), so only a table too short for the new size changes, by a
+  // node per level it gains. Those are charged without checking the limit: a file that grew is not
+  // refused for it.
+  slots_.grow(rounded / kPageSize);
+  size_ = rounded;
 }
 
-PagerRequestRef Pageset::settle(size_t index, physaddr_t slot, PagerCommand command) {
-  PagerRequestRef finished;
+void Pageset::settle(size_t index, physaddr_t slot, PagerCommand command,
+                     FinishedRequests &finished) {
   auto *request =
-      awaiting(slots_[index], command) ? requestFor(index * kPageSize, command) : nullptr;
+      awaiting(slots_.get(index), command) ? requestFor(index * kPageSize, command) : nullptr;
 
   writeSlot(index, slot);
 
-  // Retire the request once no page it covers is still waiting. The caller wakes the waiters
-  // outside the lock.
+  // Retire the request once no page it covers is still waiting, keeping the outstanding list's
+  // reference for the caller, which wakes the waiters outside the lock.
   if (request && !stillPending(*request)) {
-    finished = PagerRequestRef(request);
-    retire(*request);
+    outstanding_.erase(outstanding_.iterator_to(*request));
+    finished.push_back(*request);
   }
-
-  return finished;
 }
 
 bool Pageset::stillPending(const PagerRequest &request) const {
@@ -1620,7 +1640,7 @@ bool Pageset::stillPending(const PagerRequest &request) const {
   auto count = request.length() / kPageSize;
 
   for (size_t i = 0; i < count; ++i) {
-    if (awaiting(slots_[first + i], request.command())) {
+    if (awaiting(slots_.get(first + i), request.command())) {
       return true;
     }
   }
@@ -1646,11 +1666,10 @@ bool Pageset::setVolatile(bool wanted) {
     // Count the present pages, which join or leave the memory the system counts as available.
     // Computed on each change rather than tracked, to avoid a second count on the fault path.
     uint64_t held = 0;
-    for (auto slot : slots_) {
-      if (present(slot)) {
-        ++held;
-      }
-    }
+    slots_.visit(0, size_ / kPageSize, [&held](size_t, size_t, physaddr_t slot) {
+      held += present(slot) ? 1 : 0;
+      return true;
+    });
 
     volatile_ = wanted;
     if (wanted) {
@@ -1710,28 +1729,34 @@ bool Pageset::detach(bool complete) {
     detached_ = true;
   }
 
+  // Only requested pages need answering: produce() fails a claimed page of a detached pageset that
+  // never arrived. Those are stored, so this walks what the table holds rather than the whole size.
+  //
   // One page at a time, to avoid allocating in Pager::~Pager, since shutdown must not fail halfway
   // when the kernel is out of memory.
-  for (size_t index = 0; index < slots_.size(); ++index) {
-    PagerRequestRef request;
+  for (size_t index = 0;; ++index) {
+    FinishedRequests finished;
+    auto error = SystemCallError::kSuccess;
     {
       Spinlock::Region lock(pagesLock_);
-      auto slot = slots_[index];
-      if (!present(slot) && (tagOf(slot) != kFailed)) {
-        request = settle(index, failedSlot(SystemCallError::kCanceled), PagerCommand::kRead);
+      auto end = size_ / kPageSize;
+      index = slots_.nextStored(index, end);
+      if (index == end) {
+        break;
+      }
+
+      auto slot = slots_.get(index);
+      if (tagOf(slot) == kPending) {
+        settle(index, failedSlot(SystemCallError::kCanceled), PagerCommand::kRead, finished);
       } else if (present(slot) && (slot & kWriting)) {
         // The page stays readable. Only the outstanding write request is cancelled, along with its
         // waiter.
-        request = settle(index, slot & ~kWriting, PagerCommand::kWrite);
-        if (request) {
-          request->refuse(SystemCallError::kCanceled);
-        }
+        settle(index, slot & ~kWriting, PagerCommand::kWrite, finished);
+        error = SystemCallError::kCanceled;
       }
     }
 
-    if (request) {
-      request->finish();
-    }
+    finish(finished, error);
   }
 
   if (complete && pager_->active()) {

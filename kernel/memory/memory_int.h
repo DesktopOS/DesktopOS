@@ -154,6 +154,7 @@ uint64_t magazinePageCount();
 #ifdef DBG
 void physicalSelfTest();
 void poolSelfTest();
+void slotTableSelfTest();
 void pagesetSelfTest();
 void pagerSelfTest();
 void compressSelfTest();

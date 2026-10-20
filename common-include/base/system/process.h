@@ -46,8 +46,8 @@ struct ProcessMemoryInfo {
   uint64_t ownedPages;
 
   // Kernel memory held on the process's behalf, in bytes: messages it wrote that are still queued,
-  // its bindings, and the objects it created (with what they allocate up front, such as a thread's
-  // kernel stack or a pageset's page table). An estimate rather than an exact heap count. See
+  // its bindings, and the objects it created (with what they allocate, such as a thread's kernel
+  // stack or a pageset's slot table). An estimate rather than an exact heap count. See
   // "Kernel memory charges" in kernel/memory/memory.md.
   uint64_t kernelBytes;
 

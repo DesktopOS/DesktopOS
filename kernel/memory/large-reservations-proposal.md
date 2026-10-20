@@ -320,9 +320,9 @@ each would have been 360 million steps.
 - **Large pages and memory protection keys:** V8 and PartitionAlloc use them where present
   but don't require them. Large pages for committed heap ranges are worth measuring later.
 
-Pagesets are capped at 1 GB because their slot table is flat (`Pageset::kMaxSize` in
-[pageset.h](../include/kernel/pageset.h)). The reservations above are anonymous memory and
-don't need pagesets; Chromium's shared memory might, and that is a separate question.
+The reservations above are anonymous memory and don't need pagesets. Chromium's shared
+memory does, and a pageset has no size limit of its own (see
+[Pageset slot tables](memory.md#pageset-slot-tables)).
 
 ## Phases
 

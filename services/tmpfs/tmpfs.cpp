@@ -128,7 +128,7 @@ struct Node {
   std::weak_ptr<Listener> listener;
 
   // A file's length, and its pages. The pageset is at least a page, so an empty file can be mapped,
-  // and usually larger than the file, since it grows by doubling; `claimed` is how much of it is
+  // and can be larger than the file, since a pageset never shrinks; `claimed` is how much of it is
   // allocated, which every page a mapping can reach must be.
   uint64_t size = 0;
   base::Pageset pages;
@@ -256,8 +256,7 @@ public:
   }
 
   // Sets a file's length. kNoMemory, with nothing changed, if the length would take the volume past
-  // its limit or the file past the largest pageset the kernel makes, and kBusy for shortening a
-  // program or library something is running.
+  // its limit, and kBusy for shortening a program or library something is running.
   SystemCallError resize(Node &file, uint64_t size);
 
   // A file's channels are destroyed once their callers have gone, which is what lets go of a
@@ -316,19 +315,12 @@ SystemCallError Volume::resize(Node &file, uint64_t size) {
   }
 
   try {
-    // Grown by doubling, since the kernel rebuilds a pageset's page table each time it grows, and a
-    // file written a page at a time would otherwise be copied a page at a time. Exactly what is
-    // wanted if doubling would pass the largest pageset there is.
+    // Grown to exactly what is wanted: growing a pageset costs the kernel at most a table node per
+    // level the table gains, so there is nothing to amortize.
     auto capacity = file.pages.size();
     if (wants > capacity) {
-      auto grown = std::max(wants, capacity * 2);
-      try {
-        file.pages.resize(grown);
-      } catch (const std::exception &) {
-        grown = wants;
-        file.pages.resize(grown);
-      }
-      capacity = grown;
+      file.pages.resize(wants);
+      capacity = wants;
     }
 
     if (file.claimed < capacity) {

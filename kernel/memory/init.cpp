@@ -394,8 +394,10 @@ void initializeMemory() {
   poolSelfTest();
   heapSelfTest();
 
-  // Last, because it relies on the heap and allocator tested above: a pageset is an object, and a
-  // contiguous one holds an allocator block.
+  // Last, because they rely on the heap and allocator tested above: a pageset is an object, a
+  // contiguous one holds an allocator block, and the slot table describing its pages is made of
+  // allocator pages.
+  slotTableSelfTest();
   pagesetSelfTest();
   pagerSelfTest();
 
