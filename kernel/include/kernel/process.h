@@ -248,6 +248,10 @@ public:
   // does. A caller posting to its own process does not return then.
   void postAttention(uint32_t events);
 
+  // Makes `to` the attention object kSignalChild is posted to once this process has ended,
+  // replacing any earlier one; posts at once if it already has. See attentionReportExit.
+  void reportExitTo(AttentionRef to);
+
   // Installs a stage's channel. False if the stage already has one whose reader is still open.
   bool setExceptionStage(desktop::ExceptionStage stage, ExceptionStageRecord record);
 
@@ -298,6 +302,11 @@ private:
   long exitCode_;
   std::unique_ptr<HandleTable> handles_;
   AttentionRef attention_;
+
+  // Where teardown posts kSignalChild: the launcher's attention object. Under lock_, and taken by
+  // teardown in the same critical section that moves to kExited, so a report set afterwards finds
+  // the process ended and posts itself.
+  AttentionRef exitReport_;
   uint64_t parentId_;
   std::string imageName_;
 

@@ -25,6 +25,9 @@ long Attention::defaultExitCode(uint32_t events) {
   if (events & kSignalHangUp) {
     return kHangUpExitCode;
   }
+  if (events & kSignalAlarm) {
+    return kAlarmExitCode;
+  }
   return 0;
 }
 

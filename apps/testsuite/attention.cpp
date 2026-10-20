@@ -24,6 +24,7 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
+#include <sys/time.h>
 #include <sys/wait.h>
 #include <thread>
 #include <time.h>
@@ -32,9 +33,10 @@
 extern char **environ;
 
 // A process's attention object: what each action does with a posted event, taking events, watching
-// the object, and posting from another process; then the C library's sigaction, sigprocmask and
-// kill built on it. Every scenario runs in a child, since the default actions end the process and
-// the suite's own C library keeps actions of its own. See kernel/attention.md.
+// the object, and posting from another process; then the C library's sigaction, sigprocmask,
+// kill, interval timers and SIGCHLD built on it. Every scenario runs in a child, since the default
+// actions end the process and the suite's own C library keeps actions of its own. See
+// kernel/attention.md.
 namespace desktop {
 int testAttention();
 int attentionChild(const char *scenario);
@@ -475,7 +477,10 @@ int threadChild() {
 // kill() reaches the children posix_spawn started, and only them; waitpid() is interruptible.
 int killChild() {
   int failures = 0;
-  failures += expectErrno(kill(1, SIGTERM), ESRCH, "killing a process that is not a child");
+
+  // The Loader created this process, so its parent exists and is not this one's to signal.
+  failures += expectErrno(kill(getppid(), SIGTERM), EPERM, "killing a process that is not a child");
+  failures += expectErrno(kill(-1, SIGTERM), EPERM, "killing every process");
 
   const char *arguments[] = {base::programPath(), "--attention=default", nullptr};
   pid_t child = 0;
@@ -509,10 +514,104 @@ int killChild() {
     failures += report("the child did not end with a request to terminate's status");
   }
 
+  // Collected, it is gone.
+  failures += expectErrno(kill(child, 0), ESRCH, "killing a child already collected");
+
   // The child may have said it was ready, which nothing here waited for.
   char path[64];
   readyPath(static_cast<uint64_t>(child), path, sizeof(path));
   unlink(path);
+  return failures;
+}
+
+// An alarm with no handler ends the process with SIGALRM's status, whatever it is doing.
+int alarmDefaultChild() {
+  itimerval soon{};
+  soon.it_value.tv_usec = 50000;
+  if (setitimer(ITIMER_REAL, &soon, nullptr)) {
+    return report("arming the timer failed");
+  }
+  std::this_thread::sleep_for(std::chrono::seconds(30));
+  return report("the alarm did not end the process");
+}
+
+// A caught alarm ends pause() and repeats with its interval; getitimer and a new setting report
+// what is left. The processor-time timers are refused rather than left silent.
+int alarmChild() {
+  int failures = 0;
+  if (!handle(SIGALRM, 0)) {
+    return report("installing the handler failed");
+  }
+
+  itimerval repeating{};
+  repeating.it_value.tv_usec = 50000;
+  repeating.it_interval.tv_usec = 50000;
+  if (setitimer(ITIMER_REAL, &repeating, nullptr)) {
+    return report("arming the timer failed");
+  }
+
+  itimerval left{};
+  if (getitimer(ITIMER_REAL, &left) || (left.it_interval.tv_usec != 50000) ||
+      (!left.it_value.tv_sec && !left.it_value.tv_usec)) {
+    failures += report("getitimer did not report the armed timer");
+  }
+
+  failures += expectErrno(pause(), EINTR, "pause ended by an alarm");
+  failures += expectHandled(1, "an alarm");
+  failures += expectErrno(pause(), EINTR, "pause ended by the alarm's next period");
+  failures += expectHandled(2, "a repeated alarm");
+
+  itimerval stopped{};
+  itimerval previous{};
+  if (setitimer(ITIMER_REAL, &stopped, &previous) || (previous.it_interval.tv_usec != 50000)) {
+    failures += report("disarming did not report the previous setting");
+  }
+  if (alarm(0)) {
+    failures += report("alarm reported a disarmed timer as running");
+  }
+
+  failures +=
+      expectErrno(setitimer(ITIMER_PROF, &repeating, nullptr), ENOSYS, "arming a profiling timer");
+
+  // Nothing sends SIGUSR1, so waiting only for it is refused rather than endless: EINVAL, not
+  // the EAGAIN of a wait that ran out. (mlibc's sigwait returns -1 rather than the error.)
+  sigset_t user;
+  sigemptyset(&user);
+  sigaddset(&user, SIGUSR1);
+  timespec now{};
+  failures += expectErrno(sigtimedwait(&user, nullptr, &now), EINVAL, "waiting only for SIGUSR1");
+  if (setitimer(ITIMER_VIRTUAL, &stopped, nullptr)) {
+    failures += report("disarming a processor-time timer failed");
+  }
+  return failures;
+}
+
+// SIGCHLD reports a posix_spawn child's end, ending pause() however soon the child ended; the
+// handler then collects it. SIGKILL cannot be caught.
+int childChild() {
+  int failures = 0;
+  struct sigaction catching{};
+  catching.sa_handler = count;
+  failures += expectErrno(sigaction(SIGKILL, &catching, nullptr), EINVAL, "catching SIGKILL");
+
+  if (!handle(SIGCHLD, 0)) {
+    return failures + report("installing the handler failed");
+  }
+
+  const char *arguments[] = {base::programPath(), "--attention=window", nullptr};
+  pid_t child = 0;
+  if (posix_spawn(&child, arguments[0], nullptr, nullptr, const_cast<char **>(arguments),
+                  environ)) {
+    return failures + report("starting a child failed");
+  }
+
+  failures += expectErrno(pause(), EINTR, "pause ended by a child's end");
+  failures += expectHandled(1, "a child's end");
+
+  int status = -1;
+  if ((waitpid(child, &status, WNOHANG) != child) || !WIFEXITED(status) || WEXITSTATUS(status)) {
+    failures += report("the reported child could not be collected");
+  }
   return failures;
 }
 // Python raises KeyboardInterrupt for kill(SIGINT) in a sleep, which is a blocking call, and in a
@@ -613,9 +712,18 @@ int attentionChild(const char *scenario) {
     int (*run)();
   };
   static constexpr Scenario kLibrary[] = {
-      {"read", readChild},       {"restart", restartChild}, {"sleep", sleepChild},
-      {"poll", pollChild},       {"ignore", ignoreChild},   {"held", heldChild},
-      {"sigwait", sigwaitChild}, {"thread", threadChild},   {"kill", killChild},
+      {"read", readChild},
+      {"restart", restartChild},
+      {"sleep", sleepChild},
+      {"poll", pollChild},
+      {"ignore", ignoreChild},
+      {"held", heldChild},
+      {"sigwait", sigwaitChild},
+      {"thread", threadChild},
+      {"kill", killChild},
+      {"alarm", alarmChild},
+      {"alarm-default", alarmDefaultChild},
+      {"child", childChild},
   };
   for (const auto &entry : kLibrary) {
     if (!strcmp(scenario, entry.name)) {
@@ -648,6 +756,9 @@ int testAttention() {
   failures += runTestSuiteChild("--attention=sigwait", 0, {}, watchTerminate);
   failures += runTestSuiteChild("--attention=thread", 0, {}, watchDefault);
   failures += runTestSuiteChild("--attention=kill", 0, {}, {});
+  failures += runTestSuiteChild("--attention=alarm", 0, {}, {});
+  failures += runTestSuiteChild("--attention=alarm-default", kAlarmExitCode, {}, {});
+  failures += runTestSuiteChild("--attention=child", 0, {}, {});
   failures += interruptsPython();
   return failures;
 }

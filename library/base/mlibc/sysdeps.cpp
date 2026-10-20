@@ -8,6 +8,7 @@
  **********************************************************/
 #include <abi-bits/errno.h>
 #include <abi-bits/vm-flags.h>
+#include <atomic>
 #include <base/files.h>
 #include <base/log.h>
 #include <base/memory.h>
@@ -916,6 +917,10 @@ int Sysdeps<Sigpending>::operator()(sigset_t *set) {
   return 0;
 }
 
+namespace {
+std::atomic<bool> UnwaitableWarned = false;
+} // namespace
+
 // sigtimedwait, sigwaitinfo and sigwait: takes a waiting attention signal in the set without
 // running its handler. A null timeout waits for good.
 int Sysdeps<Sigtimedwait>::operator()(const sigset_t *__restrict set, siginfo_t *__restrict info,
@@ -930,6 +935,23 @@ int Sysdeps<Sigtimedwait>::operator()(const sigset_t *__restrict set, siginfo_t 
                                    &deadline)) {
       return error;
     }
+  }
+
+  // Only the attention signals ever wait to be taken: any other is handled or takes its default as
+  // it is raised. Waiting for none of them would wait forever, or until the deadline, in silence.
+  bool waitable = false;
+  for (int candidate = 1; candidate < NSIG; ++candidate) {
+    if ((sigismember(set, candidate) == 1) && desktop::base::attentionEventOf(candidate)) {
+      waitable = true;
+      break;
+    }
+  }
+  if (!waitable) {
+    if (!UnwaitableWarned.exchange(true)) {
+      desktop::base::logWarning("sigwait refused: none of the signals waited for can arrive here "
+                                "(kernel/attention.md).");
+    }
+    return EINVAL;
   }
 
   if (auto error = desktop::base::awaitSignal(set, deadline, signal)) {
@@ -2328,15 +2350,61 @@ int Sysdeps<InetConfigured>::operator()(bool *ipv4, bool *ipv6) {
   return files->addressesConfigured(ipv4, ipv6);
 }
 
+namespace {
+
+// Signals something other than the program itself delivers: the attention signals, the faults
+// exceptions stand for, SIGPIPE from a write to a pipe nobody reads (files.cpp) and SIGABRT from
+// abort(). A handler for any other runs only when the program raises it. SIGCANCEL is mlibc's own,
+// installed for pthread_cancel, so its handler says nothing about the program.
+bool deliveredHere(int signal) {
+  return desktop::base::attentionEventOf(signal) || desktop::base::synchronousSignal(signal) ||
+         (signal == SIGPIPE) || (signal == SIGABRT) || (signal == SIGCANCEL);
+}
+
+// One bit per signal number, set once the note about its handler has been logged.
+std::atomic<uint64_t> UndeliveredWarned[2] = {};
+
+// A debug line rather than a warning: programs commonly install one cleanup handler for every
+// signal that would end them (toybox, LLVM), which is right and expects nothing. A program waiting
+// for one is refused instead; see Sigtimedwait.
+void noteUndelivered(int signal) {
+  if ((signal <= 0) || (signal >= 128)) {
+    return;
+  }
+  auto bit = uint64_t{1} << (signal % 64);
+  if (UndeliveredWarned[signal / 64].fetch_or(bit) & bit) {
+    return;
+  }
+
+  // strsignal() names only the standard signals, and logs about any other.
+  desktop::base::logDebug("A handler for signal %d (%s) was installed, but nothing delivers it "
+                          "here except raise() or kill() of this process (kernel/attention.md).",
+                          signal, (signal < SIGCANCEL) ? strsignal(signal) : "real-time");
+}
+} // namespace
+
 int Sysdeps<Sigaction>::operator()(int signal, const struct sigaction *action,
                                    struct sigaction *oldAction) {
-  // Recorded, and for SIGINT, SIGTERM, SIGHUP and SIGWINCH passed to the kernel as the action for
-  // the attention event each stands for. See <base/signal.h> for where handlers run.
+  // Recorded, and for the attention signals passed to the kernel as the action for the event each
+  // stands for. See <base/signal.h> for where handlers run.
   //
-  // Other handlers are accepted but only run when the program raises the signal itself (see Kill
-  // below), or for the fault signals when an exception stands for one.
+  // SIGKILL and SIGSTOP cannot be caught or ignored, as POSIX has it. A handler for a signal
+  // nothing delivers is accepted, since the program may raise it.
+  if (action && ((signal == SIGKILL) || (signal == SIGSTOP))) {
+    return EINVAL;
+  }
+
   if (!desktop::base::setSignalAction(signal, action, oldAction)) {
     return EINVAL;
+  }
+
+  if (action && !deliveredHere(signal)) {
+    auto *handler = (action->sa_flags & SA_SIGINFO) ? reinterpret_cast<void *>(action->sa_sigaction)
+                                                    : reinterpret_cast<void *>(action->sa_handler);
+    if (handler && (handler != reinterpret_cast<void *>(SIG_DFL)) &&
+        (handler != reinterpret_cast<void *>(SIG_IGN))) {
+      noteUndelivered(signal);
+    }
   }
 
   return 0;
@@ -2348,9 +2416,47 @@ int Sysdeps<Sigaltstack>::operator()(const stack_t *stack, stack_t *previous) {
   return desktop::base::setAlternateStack(stack, previous);
 }
 
+namespace {
+
+// Whether a process with this ID is running, which says nothing about whether this one may act on
+// it: listing processes is open to anyone, and an ID is not a handle.
+bool processExists(pid_t pid) {
+  desktop::ProcessListEntry entry{};
+  size_t count = 1;
+  if (failed(desktop::base::processList(static_cast<uint64_t>(pid), &entry, &count)) || !count) {
+    return false;
+  }
+  return (entry.id == static_cast<uint64_t>(pid)) &&
+         (entry.state != desktop::ProcessListState::kExited);
+}
+
+std::atomic<bool> UnreachableWarned = false;
+std::atomic<bool> UnsentWarned = false;
+
+// A process this one cannot signal: EPERM if it exists, as POSIX has it for a process the caller
+// lacks permission to signal, and ESRCH if it does not. Logged once, since a program sending a
+// signal expects it to arrive.
+int unreachable(pid_t pid, int signal) {
+  if (!processExists(pid)) {
+    return ESRCH;
+  }
+  if (!UnreachableWarned.exchange(true)) {
+    desktop::base::logWarning("kill(%d, %d) refused: only this process and the children it started "
+                              "can be signalled (kernel/attention.md).",
+                              static_cast<int>(pid), signal);
+  }
+  return EPERM;
+}
+} // namespace
+
 // Signals a process raises at itself, and posts to the children it started (see
 // base::signalChild): those are the processes kill can name, since a process ID is not a handle.
 // raise() and abort() arrive here.
+//
+// Each process is its own process group, as getpgid reports, so zero and the negated ID of the
+// calling process name it, and the negated ID of another names that process's group, refused as
+// the process would be. -1, every process the caller may signal, is EPERM: it may signal none but
+// itself, and POSIX leaves the caller out.
 //
 // Raised at itself, a recorded handler runs on this thread before the call returns. An attention
 // signal this thread holds is posted instead, to wait until it is released, and one with no
@@ -2358,12 +2464,34 @@ int Sysdeps<Sigaltstack>::operator()(const stack_t *stack, stack_t *previous) {
 // elsewhere. Otherwise the default applies, which is to ignore the signal or end the program;
 // there is no core file and no parent to report to beyond the exit status.
 int Sysdeps<Kill>::operator()(pid_t pid, int signal) {
-  if (pid != sysdep<GetPid>()) {
+  auto self = sysdep<GetPid>();
+  if ((pid == 0) || (pid == -self)) {
+    pid = self;
+  }
+
+  if (pid == -1) {
+    return EPERM;
+  }
+
+  if (pid < 0) {
+    return unreachable(-pid, signal);
+  }
+
+  if (pid != self) {
     const auto *spawn = desktop::base::spawnOperations();
-    if ((pid <= 0) || !spawn || !spawn->signal) {
-      return ESRCH;
+    auto error =
+        (spawn && spawn->signal) ? spawn->signal(static_cast<uint64_t>(pid), signal) : ESRCH;
+    if (error == ESRCH) {
+      return unreachable(pid, signal);
     }
-    return spawn->signal(static_cast<uint64_t>(pid), signal);
+
+    // A signal a child has nothing to receive with: EINVAL, an unsupported signal, as POSIX has it.
+    if ((error == EINVAL) && !UnsentWarned.exchange(true)) {
+      desktop::base::logWarning("kill(%d, %d) refused: a child receives only SIGKILL and the "
+                                "attention signals (kernel/attention.md).",
+                                static_cast<int>(pid), signal);
+    }
+    return error;
   }
 
   // Zero asks only whether the process is there, and it is.
@@ -2425,20 +2553,88 @@ int Sysdeps<Kill>::operator()(pid_t pid, int signal) {
   return 0;
 }
 
-// Interval timers: accepted, not recorded, never fired. Every one would expire by raising a signal
-// (SIGALRM, SIGVTALRM or SIGPROF), which nothing can deliver asynchronously, so counting down would
-// only make the silence look like a bug.
-//
-// Implemented rather than omitted because zsh's line editor arms and disarms an alarm around every
-// line it reads, and an unimplemented sysdep logs a message each time. The old value is zero, a
-// timer that was never running.
-int Sysdeps<SetItimer>::operator()(int which, const struct itimerval *, struct itimerval *old) {
+// Interval timers. ITIMER_REAL posts SIGALRM through the attention object when it expires (see
+// library/base/alarm.cpp). ITIMER_VIRTUAL and ITIMER_PROF would expire on processor time, which
+// nothing here measures per process, and their SIGVTALRM and SIGPROF exist to interrupt whatever
+// is running, which nothing here can: arming one is refused with ENOSYS rather than accepted and
+// left silent. Disarming one, or asking for it, reports a timer that is not running.
+namespace {
+
+uint64_t nanosecondsOf(const struct timeval &time) {
+  return nanosecondsOf(static_cast<uint64_t>(time.tv_sec),
+                       static_cast<uint64_t>(time.tv_usec) * 1000);
+}
+
+struct timeval timevalOf(uint64_t nanoseconds) {
+  struct timeval time{};
+  time.tv_sec = static_cast<time_t>(nanoseconds / 1000000000ull);
+
+  // Rounded up, so a timer with less than a microsecond left is not reported as disarmed.
+  time.tv_usec = static_cast<suseconds_t>((nanoseconds % 1000000000ull + 999) / 1000);
+  if (time.tv_usec == 1000000) {
+    ++time.tv_sec;
+    time.tv_usec = 0;
+  }
+  return time;
+}
+
+bool validTimeval(const struct timeval &time) {
+  return (time.tv_sec >= 0) && (time.tv_usec >= 0) && (time.tv_usec < 1000000);
+}
+
+std::atomic<bool> ProcessorTimerRefused = false;
+} // namespace
+
+int Sysdeps<SetItimer>::operator()(int which, const struct itimerval *value,
+                                   struct itimerval *old) {
+  if (which != ITIMER_REAL && which != ITIMER_VIRTUAL && which != ITIMER_PROF) {
+    return EINVAL;
+  }
+  if (!validTimeval(value->it_value) || !validTimeval(value->it_interval)) {
+    return EINVAL;
+  }
+
+  auto armed = nanosecondsOf(value->it_value);
+  if (which != ITIMER_REAL) {
+    if (armed) {
+      if (!ProcessorTimerRefused.exchange(true)) {
+        desktop::base::logWarning("setitimer(%s) refused: processor-time timers are not supported, "
+                                  "and nothing could deliver their signal (kernel/attention.md).",
+                                  (which == ITIMER_PROF) ? "ITIMER_PROF" : "ITIMER_VIRTUAL");
+      }
+      return ENOSYS;
+    }
+    if (old) {
+      *old = {};
+    }
+    return 0;
+  }
+
+  uint64_t oldValue = 0;
+  uint64_t oldInterval = 0;
+  if (auto error = desktop::base::setRealTimer(armed, nanosecondsOf(value->it_interval), &oldValue,
+                                               &oldInterval)) {
+    return error;
+  }
+  if (old) {
+    old->it_value = timevalOf(oldValue);
+    old->it_interval = timevalOf(oldInterval);
+  }
+  return 0;
+}
+
+int Sysdeps<GetItimer>::operator()(int which, struct itimerval *value) {
   if (which != ITIMER_REAL && which != ITIMER_VIRTUAL && which != ITIMER_PROF) {
     return EINVAL;
   }
 
-  if (old) {
-    *old = {};
+  *value = {};
+  if (which == ITIMER_REAL) {
+    uint64_t left = 0;
+    uint64_t interval = 0;
+    desktop::base::realTimer(&left, &interval);
+    value->it_value = timevalOf(left);
+    value->it_interval = timevalOf(interval);
   }
   return 0;
 }

@@ -2,9 +2,9 @@
 
 A program asks another for attention by posting an event to its attention
 object: an interrupt (Ctrl-C at a terminal), a request to terminate, a hang-up
-(its terminal went away) or a window change. Every process has exactly one. The
-events are `SIGINT`, `SIGTERM`, `SIGHUP` and `SIGWINCH` without asynchronous
-delivery: nothing stops a thread to run a handler, so the object holds what was
+(its terminal went away), a window change, an alarm or a child that ended. Every
+process has exactly one. The events are `SIGINT`, `SIGTERM`, `SIGHUP`,
+`SIGWINCH`, `SIGALRM` and `SIGCHLD` without asynchronous delivery: nothing stops a thread to run a handler, so the object holds what was
 posted until the process looks, and the kernel itself only ever sets bits, drops
 events or ends the process.
 
@@ -20,7 +20,7 @@ for each event:
 
 | Action | Effect of a post |
 |---|---|
-| `kDefault` | An interrupt, a request to terminate or a hang-up ends the process at once with 130, 143 or 129, the exit code a shell reports for the signal; a window change is dropped. |
+| `kDefault` | An interrupt, a request to terminate, a hang-up or an alarm ends the process at once with 130, 143, 129 or 142, the exit code a shell reports for the signal; a window change or a child that ended is dropped. |
 | `kIgnore` | Dropped. |
 | `kCatch` | The event's bit is set on the object until the process takes it. |
 
@@ -51,7 +51,7 @@ process gives no control over it.
 ## Posting
 
 `attentionPost` takes a process handle, which must carry
-`ProcessRights::kAttention`. Since the default for three of the four events ends
+`ProcessRights::kAttention`. Since the default for most events ends
 the process, the right is given where `kTerminate` is: `Loader.launch` gives both
 to whoever launches a program ([loader.capnp](../services/loader/loader.capnp)).
 `kCurrentProcess` carries every right, so a process posts to itself, and a post
@@ -59,10 +59,19 @@ that ends the caller's own process does not return.
 
 The system process has no attention object.
 
+### Children that ended
+
+The kernel posts a child that ended. `attentionReportExit` names a process, through a
+handle with `kObserve`, whose end is posted to the caller's own object once its exit
+code can be read; one that has already ended is posted at once. A process reports to
+one object, the last named. The kernel's parent of a program is the Loader, which
+creates every process, so the launcher names its children here instead: `posix_spawn`
+does for each child it starts.
+
 ## The C library
 
 [attention.cpp](../library/base/attention.cpp) builds `SIGINT`, `SIGTERM`,
-`SIGHUP` and `SIGWINCH` on the object; [`<base/signal.h>`](../user-include/base/signal.h)
+`SIGHUP`, `SIGWINCH`, `SIGALRM` and `SIGCHLD` on the object; [`<base/signal.h>`](../user-include/base/signal.h)
 is the contract.
 
 `sigaction` sets the kernel's action: a handler catches the event, `SIG_IGN`
@@ -102,12 +111,38 @@ instead of taking its default; whoever takes it then runs the handler or, for
 waiting, `sigtimedwait` and `sigwait` take it without running a handler, and
 the masks of `pselect` and `epoll_pwait` are held for the wait.
 
+`setitimer(ITIMER_REAL)` and `alarm` post `SIGALRM` to the process's own object
+from a thread the library starts when one is first armed
+([alarm.cpp](../library/base/alarm.cpp)); a kernel timer's expiry runs where ending
+a process is not allowed. Periods that pass before the thread looks are one alarm.
+`ITIMER_VIRTUAL` and `ITIMER_PROF` count processor time, which nothing measures per
+process, and their signals exist to interrupt whatever runs, which nothing here
+can, so arming one fails with `ENOSYS`.
+
+`SIGCHLD` arrives for each child `posix_spawn` started, once it can be collected.
+A handler learns only that one or more ended, so it collects with
+`waitpid(-1, &status, WNOHANG)` until that finds none, as on any system that
+coalesces signals.
+
 `raise` and `kill` of the calling process run the handler at once, on the
 calling thread. One the thread holds, or one with no handler, is
 posted to the process's own object instead, so it waits or takes the kernel's
-default. `kill` of a child `posix_spawn` started posts to its object, and
-`SIGKILL` ends it ([spawn.cpp](../library/base-cpp/spawn.cpp)); any other
-process ID is `ESRCH`, since an ID is not a handle.
+default. Each process is its own process group, so `kill(0, …)` and the
+negated ID of the caller name it too. `kill` of a child `posix_spawn` started
+posts an attention signal to its object, and `SIGKILL` ends it
+([spawn.cpp](../library/base-cpp/spawn.cpp)); any other signal is `EINVAL`. Any
+other process is `EPERM` if it exists and `ESRCH` if not, since an ID is not a
+handle.
+
+Nothing else sends a signal. A handler for any other signal, such as `SIGUSR1`
+or `SIGPROF`, runs only when the program raises it. `sigaction` accepts it,
+since programs commonly install one cleanup handler for every signal that would
+end them, and notes it at debug level. What would wait for one in silence is
+refused instead, each refusal logging a warning once per process: `kill` of
+another process or with a signal a child cannot receive, arming a
+processor-time timer, and `sigwait` or `sigtimedwait` on a set holding no
+attention signal, which is `EINVAL`. `SIGKILL` and `SIGSTOP` cannot be caught
+or ignored.
 
 Limitations:
 
@@ -120,6 +155,11 @@ Limitations:
   process.
 - Threads do not inherit their creator's mask; each starts holding nothing,
   the attention thread included.
+- `SIGCHLD` comes only for children `posix_spawn` started: zsh's launcher starts
+  its own, and nothing reports a process started some other way. Ignoring
+  `SIGCHLD` does not reap children as POSIX has it; they wait to be collected.
+- A handler's `siginfo_t` carries only the signal number: no sender, child or
+  status.
 
 ## Testing
 
@@ -135,5 +175,8 @@ letting it finish; a sleep ended with its remaining time; `poll` and `pause`
 ended whatever `SA_RESTART` says; an ignored request to terminate; a held one
 waiting without a handler, then run when released, and a raised, held
 interrupt; `sigwait`; the attention thread running a handler while the program
-spins; and `kill` of a child, refused for any other process, with `waitpid`
-interrupted.
+spins; `kill` of a child, refused for any other process, with `waitpid`
+interrupted; an alarm ending a child, a caught repeating one ending `pause`
+twice, `getitimer` and disarming, a profiling timer and a `sigtimedwait` for
+`SIGUSR1` refused; and `SIGCHLD`
+for a spawned child, with `SIGKILL` refused to `sigaction`.

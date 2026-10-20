@@ -22,7 +22,7 @@ agreement. The implementation is [object.h](../include/kernel/object.h),
 | Exception | `kSignalReady` once decided | 0 | signaled; the faulting thread waits on it |
 | Timer | `kSignalReady` once its deadline passes, until `timerSet` arms it again | 0 | signaled |
 | Event end | the user bits (`kSignalUser`); `kSignalPeerClosed` | 0 | none |
-| Attention | `kSignalInterrupt`, `kSignalTerminate`, `kSignalHangUp`, `kSignalWindowChange`: the caught events not yet taken (see [attention](../attention.md)) | 0 | none |
+| Attention | `kSignalInterrupt`, `kSignalTerminate`, `kSignalHangUp`, `kSignalWindowChange`, `kSignalAlarm`, `kSignalChild`: the caught events not yet taken (see [attention](../attention.md)) | 0 | none |
 | Pressure | one of `kSignalPressureNormal`, `Warning`, `Critical`: the current level | 0 | none |
 | Pager-backed pageset | `kSignalUnused` while nothing but its pager holds it; see [holds](#pageset-holds) | 0 | none |
 | Semaphore, pager request, seeded event | `kSignalReady` | — | counting or signaled; no handle names them |

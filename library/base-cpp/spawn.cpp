@@ -14,6 +14,7 @@
 #include <base/executor.h>
 #include <base/files.h>
 #include <base/handle.h>
+#include <base/log.h>
 #include <base/pageset.h>
 #include <base/process.h>
 #include <base/registry.h>
@@ -531,6 +532,11 @@ int spawn(const SpawnRequest &request, uint64_t *id) {
     }
     *request.debugProcess = debugged;
     *request.debugSuspension = held.release();
+  }
+
+  // SIGCHLD when it ends. The default drops it, so this costs a program that never asks nothing.
+  if (base::attentionReportExit(child.handle()) != SystemCallError::kSuccess) {
+    base::logWarning("A child's end will not be reported with SIGCHLD.");
   }
 
   {

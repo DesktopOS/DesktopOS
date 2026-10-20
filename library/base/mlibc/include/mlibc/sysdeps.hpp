@@ -16,8 +16,8 @@
 // The mandatory tags are static_asserted in mlibc's all-sysdeps.hpp. Isatty is optional but
 // implemented because the C library queries it for every stream it opens, and the fallback logs a
 // warning. Writev is present so vectored output takes the same descriptor path as Write; mlibc's
-// fallback logs on every call, flooding the serial log. SetItimer is present for the same reason:
-// the shell's line editor arms and disarms an alarm around every line it reads.
+// fallback logs on every call, flooding the serial log. SetItimer and GetItimer run ITIMER_REAL
+// on a thread of the library's (library/base/alarm.cpp).
 //
 // The five from PrepareStack implement thread creation, which is also optional. GetCurrentStackInfo
 // gives pthread_getattr_np the first thread's stack; mlibc's fallback reads /proc/self/maps.
@@ -138,6 +138,7 @@ struct DesktopSysdepTags : LibcPanic,
                            Sigtimedwait,
                            Kill,
                            SetItimer,
+                           GetItimer,
                            Times,
                            Sysconf,
                            Uname,

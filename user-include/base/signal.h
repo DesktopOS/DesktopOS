@@ -17,25 +17,29 @@
 // Signal-handler registrations and where the C library runs them. Nothing is delivered
 // asynchronously: a handler runs on a thread of the program's at a point the library defines.
 //
-// - SIGINT, SIGTERM, SIGHUP and SIGWINCH are events on the process's attention object (see
-//   common-include/base/system/attention.h and kernel/attention.md). sigaction tells the kernel
-//   which to catch and ignore; one with neither takes the kernel's default, which ends the program
-//   with 128 plus the signal, or drops SIGWINCH. A caught one waits on the object until a blocking
-//   call of a thread not holding it (sigprocmask), or the attention thread, takes it and runs its
-//   handler. The interrupted call then fails with EINTR, or carries on for a handler with
-//   SA_RESTART, as POSIX has it; see kernel/attention.md#the-c-library for which calls block.
+// - SIGINT, SIGTERM, SIGHUP, SIGWINCH, SIGALRM and SIGCHLD are events on the process's attention
+//   object (see common-include/base/system/attention.h and kernel/attention.md). sigaction tells
+//   the kernel which to catch and ignore; one with neither takes the kernel's default, which ends
+//   the program with 128 plus the signal, or drops SIGWINCH and SIGCHLD. A caught one waits on the
+//   object until a blocking call of a thread not holding it (sigprocmask), or the attention thread,
+//   takes it and runs its handler. The interrupted call then fails with EINTR, or carries on for a
+//   handler with SA_RESTART, as POSIX has it; see kernel/attention.md#the-c-library for which calls
+//   block. SIGALRM comes from setitimer(ITIMER_REAL) and alarm() (alarm.cpp), and SIGCHLD when a
+//   child started with posix_spawn ends.
 // - SIGSEGV, SIGBUS, SIGILL, SIGFPE and SIGTRAP handlers run on the faulting thread for the
 //   exceptions that stand for them; see library/base/faults.cpp and kernel/exceptions.md.
 // - raise() and a kill() naming the calling process run the handler on the calling thread before
 //   returning. A signal with no handler takes its default action, which for everything but
 //   SIGCHLD, SIGCONT, SIGURG and SIGWINCH ends the program with status 128 plus the signal. For
-//   the four attention signals that is the kernel's default, as if another program had posted it;
-//   for the rest it is raised first as a software exception so a crash handler sees it.
-// - kill() naming a child started with posix_spawn posts SIGINT, SIGTERM, SIGHUP or SIGWINCH to
-//   its attention object, and SIGKILL ends it.
+//   the attention signals that is the kernel's default, as if another program had posted it; for
+//   the rest it is raised first as a software exception so a crash handler sees it.
+// - kill() naming a child started with posix_spawn posts an attention signal to its object, and
+//   SIGKILL ends it. Any other signal is EINVAL, and any other process EPERM if it exists, since a
+//   process ID is not a handle.
 //
-// There is no other delivery between processes and no queue: a signal posted again before it is
-// taken runs its handler once.
+// No other signal reaches a program: a handler sigaction installs for one runs only when the
+// program raises it, and sigwait on a set of only such signals is EINVAL. There is no queue: a
+// signal posted again before it is taken runs its handler once.
 namespace desktop::base {
 
 // Records the action sigaction() set and returns the previous one. Either pointer may be null, as
@@ -140,6 +144,15 @@ Export int suspendForSignal(const sigset_t *mask);
 // sigtimedwait: takes one of the attention signals in `set` without running its handler, waiting
 // until `deadline` for one. EAGAIN once it passes, EINTR if another signal's handler ran.
 Export int awaitSignal(const sigset_t *set, uint64_t deadline, int *signal);
+
+// setitimer(ITIMER_REAL): arms the timer to post SIGALRM `value` nanoseconds from now and every
+// `interval` after that, or disarms it for a zero `value`, reporting what was left of the previous
+// setting. Zero or EAGAIN if the thread that posts could not be started.
+Export int setRealTimer(uint64_t value, uint64_t interval, uint64_t *oldValue,
+                        uint64_t *oldInterval);
+
+// getitimer(ITIMER_REAL): what is left, zero when disarmed, and the period.
+Export void realTimer(uint64_t *value, uint64_t *interval);
 
 // Starts a thread that takes caught attention events as they arrive and runs their handlers, for a
 // program whose threads may not reach a blocking call soon, such as an interpreter running a loop

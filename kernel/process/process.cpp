@@ -444,6 +444,7 @@ void Process::teardown() {
   MemoryReserve::Region reserve;
 
   AddressSpaceRef released;
+  AttentionRef report;
   ExceptionStageRecord stages[kExceptionStages];
 
   {
@@ -458,6 +459,7 @@ void Process::teardown() {
 
     state_ = State::kExited;
     released.swap(addressSpace_);
+    report.swap(exitReport_);
 
     // Exception channels too, released with the handles below: nothing can raise an exception any
     // more, and the kernel's end of a channel whose reader is this process would otherwise keep
@@ -499,6 +501,26 @@ void Process::teardown() {
   // A process is a broadcast object, so every waiter wakes and later waits are satisfied
   // immediately.
   signal();
+
+  // After signalling, so a launcher woken by this finds the exit code to collect. The default for
+  // a child that ended drops it, so this never ends the launcher.
+  if (report) {
+    long ignored = 0;
+    (void)report->post(kSignalChild, ignored);
+  }
+}
+
+void Process::reportExitTo(AttentionRef to) {
+  {
+    Spinlock::Region lock(lock_);
+    if (state_ != State::kExited) {
+      exitReport_ = std::move(to);
+      return;
+    }
+  }
+
+  long ignored = 0;
+  (void)to->post(kSignalChild, ignored);
 }
 
 void Process::fillInfo(ObjectInfo &info) { info.process.parentId = parentId_; }

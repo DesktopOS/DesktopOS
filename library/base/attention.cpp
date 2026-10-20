@@ -19,9 +19,9 @@
 #include <signal.h>
 #include <string.h>
 
-// SIGINT, SIGTERM, SIGHUP and SIGWINCH, built on the process's attention object (see
-// kernel/attention.md). The kernel holds what each event does; this keeps it in step with sigaction
-// and sigprocmask, and runs handlers where <base/signal.h> says.
+// SIGINT, SIGTERM, SIGHUP, SIGWINCH, SIGALRM and SIGCHLD, built on the process's attention object
+// (see kernel/attention.md). The kernel holds what each event does; this keeps it in step with
+// sigaction and sigprocmask, and runs handlers where <base/signal.h> says.
 namespace desktop::base {
 namespace {
 
@@ -32,10 +32,8 @@ struct Mapping {
 
 // In the order handlers run when several are waiting at once.
 constexpr Mapping kMappings[] = {
-    {SIGHUP, kSignalHangUp},
-    {SIGINT, kSignalInterrupt},
-    {SIGTERM, kSignalTerminate},
-    {SIGWINCH, kSignalWindowChange},
+    {SIGHUP, kSignalHangUp},         {SIGINT, kSignalInterrupt}, {SIGTERM, kSignalTerminate},
+    {SIGWINCH, kSignalWindowChange}, {SIGALRM, kSignalAlarm},    {SIGCHLD, kSignalChild},
 };
 
 // The exit code the kernel's default gives, for when this library takes the default itself.
@@ -47,6 +45,8 @@ long exitCodeOf(uint32_t event) {
     return kTerminateExitCode;
   case kSignalHangUp:
     return kHangUpExitCode;
+  case kSignalAlarm:
+    return kAlarmExitCode;
   default:
     return 0;
   }
@@ -159,7 +159,7 @@ void run(int signal, uint32_t event) {
   }
 
   // Waiting because a thread held it, or reset meanwhile: the default ends the program as the
-  // kernel's would, and drops a window change.
+  // kernel's would, and drops a window change or a child that ended.
   if (!handler || (handler == reinterpret_cast<void *>(SIG_DFL))) {
     if (auto code = exitCodeOf(event)) {
       processExit(code);

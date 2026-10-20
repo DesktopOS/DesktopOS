@@ -60,16 +60,18 @@ inline constexpr uint32_t kSignalUnused = 1u << 6;
 inline constexpr uint32_t kSignalSuspended = 1u << 7;
 
 // An attention object's events (see attention.h), each set while it waits to be taken: an
-// interrupt (SIGINT), a request to terminate (SIGTERM), a hang-up (SIGHUP) and a window change
-// (SIGWINCH).
+// interrupt (SIGINT), a request to terminate (SIGTERM), a hang-up (SIGHUP), a window change
+// (SIGWINCH), an alarm (SIGALRM) and a child that ended (SIGCHLD).
 inline constexpr uint32_t kSignalInterrupt = 1u << 8;
 inline constexpr uint32_t kSignalTerminate = 1u << 9;
 inline constexpr uint32_t kSignalHangUp = 1u << 10;
 inline constexpr uint32_t kSignalWindowChange = 1u << 11;
-inline constexpr uint32_t kSignalAttention =
-    kSignalInterrupt | kSignalTerminate | kSignalHangUp | kSignalWindowChange;
+inline constexpr uint32_t kSignalAlarm = 1u << 12;
+inline constexpr uint32_t kSignalChild = 1u << 13;
+inline constexpr uint32_t kSignalAttention = kSignalInterrupt | kSignalTerminate | kSignalHangUp |
+                                             kSignalWindowChange | kSignalAlarm | kSignalChild;
 
-// Bits 12 to 15 are reserved for the kernel.
+// Bits 14 and 15 are reserved for the kernel.
 
 // The bits programs set and clear on an event pair's ends (see event.h). What each means is agreed
 // between the two holders; userSignal names them.

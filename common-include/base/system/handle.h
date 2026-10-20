@@ -528,9 +528,9 @@ using ProcessHandle = TypedHandle<ProcessTag>;
 // Waiting for a process to exit needs none of these.
 //
 // kAttention posts events to the process's attention object (attentionPost in attention.h): an
-// interrupt, a request to terminate, a hang-up or a window change. The first three end a process
-// that has not chosen to catch or ignore them, so this is given where kTerminate is; it adds the
-// chance for the process to do something else first.
+// interrupt, a request to terminate, a hang-up, a window change, an alarm or a child that ended.
+// Most end a process that has not chosen to catch or ignore them, so this is given where
+// kTerminate is; it adds the chance for the process to do something else first.
 //
 // kCharge lets pagesetCharge make the process pay for a pageset: a service passes the memory it
 // holds for a client to that client this way. It reads nothing and runs nothing, but a process that

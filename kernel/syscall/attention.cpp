@@ -101,4 +101,30 @@ SystemCallError attentionSetAction(uint32_t events, AttentionAction action) {
   }
   return SystemCallError::kSuccess;
 }
+
+SystemCallError attentionReportExit(ProcessHandle process) {
+  auto &caller = *currentProcess();
+  if (!caller.attention()) {
+    return SystemCallError::kInvalid;
+  }
+
+  ProcessRights rights;
+  auto target = resolve(caller, process, rights);
+  if (!target) {
+    return SystemCallError::kBadFile;
+  }
+
+  if (!hasRights(rights, ProcessRights::kObserve)) {
+    return SystemCallError::kAccessDenied;
+  }
+
+  // A process reporting its own end to itself would hold its own attention object past teardown
+  // for nothing: no thread is left to take the event.
+  if (target.get() == &caller) {
+    return SystemCallError::kInvalid;
+  }
+
+  target->reportExitTo(caller.attention());
+  return SystemCallError::kSuccess;
+}
 } // namespace desktop::kernel::syscall
