@@ -11,7 +11,7 @@ whole system is built from this repository, so any interface can change in a sin
 > [!WARNING]
 > DesktopOS is an experiment. Do not use it in production, trust it with data you cannot afford
 > to lose, or rely on it for anything that matters. Its file system is young, on-disk formats
-> change without migration, and it has no security model yet (see [Security](#security)). Keep
+> change without migration, and its security model is only partly built (see [Security](#security)). Keep
 > backups of anything you put on it, and of any disk you install it beside another system on.
 
 <!-- A screenshot of the desktop belongs here. -->
@@ -42,7 +42,7 @@ stands was written in 2026.
   memory, interrupts and a handful of kernel objects reached through handles with rights.
   Drivers, file systems, networking, the compositor and the rest run as user-space services that
   talk over Cap'n Proto RPC on kernel channels. A program can open only the services its
-  manifest declares that it uses, though that is not yet a security boundary (see
+  manifest declares that it uses, and never more than whatever started it could (see
   [Security](#security)).
 - **Familiar from above, its own design underneath.** Programs get a C library (mlibc), libc++
   and enough POSIX to port real software, but the system underneath is not Unix: there is no
@@ -66,6 +66,38 @@ stands was written in 2026.
 - **Measured, tested and documented.** A test suite runs inside the OS, on both architectures,
   with virtual and emulated real devices. Tracing shows where time goes. Design decisions and how
   each part works are written down in Markdown beside the code they describe.
+
+## How the design differs
+
+Starting from nothing let DesktopOS build in properties that mainstream systems retrofit or lack:
+
+- **The application is the principal.** Authority comes from handles and manifests, not a user
+  ID. A program has what started it, narrowed by its manifest, so an exploited `curl` reaches the
+  network and nothing else, while zsh and a program built in `~/bin`, having no manifest, pass on
+  their launcher's authority without prompting. The Loader builds each process from nothing
+  rather than forking one, so a child holds only what it was given.
+- **Services know who is calling.** A service acting for its callers, such as the Logger or the
+  compositor, takes the caller's identity from the connection the Loader named, never from a
+  message, so a program cannot log as another or borrow authority by claiming to be someone else.
+- **Confinement keeps paths meaningful.** A sandboxed program sees subtrees of the one namespace
+  at their real paths; what it may not see is missing rather than remapped, so a path means the
+  same thing in every process and every log. A terminal profile or the `sandbox` command confines a
+  coding agent's files, services and network reach in one step.
+- **Files are memory.** A file is a pageset that a user-space file system fills on demand, so file
+  systems outside the kernel share its one page cache. Pipes, window buffers, shared memory and
+  device buffers are the same kind of object.
+- **Address space has rights too.** Reservations are handles with rights, so a region can be
+  made that never holds executable code, and only a program whose manifest declares `jit` can make
+  writable memory executable.
+- **Memory is charged to whoever causes it.** The kernel objects a program creates, such as queued
+  messages and handles, count against its own limit, and each window's buffers are charged to the
+  program drawing it rather than the compositor, so the out-of-memory killer counts them where
+  they belong.
+- **Waiting is uniform, and faults are messages.** There are no asynchronous signals. A child's
+  exit, a timer, readiness and memory pressure are signals on objects, all waited on through
+  ports. A fault is a message on a channel to the process's own handler, a debugger or the
+  Loader, which sees a crash with the process's other threads already stopped; `sigaction` for
+  faults is built on it.
 
 ## What is here
 
@@ -125,20 +157,28 @@ software is brought over.
 
 ## Security
 
-There is no security model yet, and you should not be alarmed to find that any program can do
-more or less anything it likes to the system. The pieces a model would be built from are in place:
-kernel objects are reached through handles that carry rights, programs declare the services they
-use in their manifests and are refused others, a launcher can start a program with less than its
-declaration, and writable memory becomes executable only for a program granted that right.
-[security.md](security.md) proposes a model of sandboxing, application identity and consent built
-on them. Of it, bounded launches, opening, sandboxes and network reach are built: a program never
-starts another with more than it has itself, one without a manifest has its launcher's authority,
-the desktop opens applications as themselves, seeing only their own data, what their manifests
-declare and the files a person picks for them in a file dialog, a terminal or the `sandbox` command
-can run programs under a profile that limits their services and the files they see, and a program
-reaches the internet and the local network only where it was granted each, and other programs'
-servers on loopback only within its sandbox. Outside a sandbox or an opened application, nothing
-today is a boundary a hostile program could not get around:
+[security.md](security.md) describes the security model: its threat model, the rule that decides
+what each program may reach, and which parts are built. In it, the principal is the
+application, there are no user accounts, and a person consents by approving an application once
+and by choosing files in dialogs the system draws, never through prompts while programs run.
+
+What is built:
+
+- **Bounded launches.** A program never starts another with more than it has itself, and one
+  without a manifest has its launcher's authority.
+- **Opening.** The desktop opens applications as themselves, seeing only their own data, what
+  their manifests declare and the files a person picks for them in a file dialog.
+- **Sandboxes.** A terminal or the `sandbox` command runs programs under a profile that limits the
+  services they open, the files they see and their network reach.
+- **Network reach.** A program reaches the internet and the local network only where it was
+  granted each, and other programs' servers on loopback only within its sandbox.
+- **Executable memory.** Writable memory becomes executable only for a program whose manifest
+  declares `jit`.
+
+Not yet built are the policy service and trusted path through which a person approves and revokes
+grants, application identity by signing key, and quarantine of what sandboxed programs write. Until
+then a manifest's grants are given without asking. Outside a sandbox or an opened application,
+nothing is a boundary a hostile program could not get around:
 
 - Any program started from a full-access terminal can read and write any file. There are no owners
   or permission bits.
