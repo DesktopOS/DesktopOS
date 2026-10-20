@@ -66,8 +66,8 @@ requests, Super+C/X/V and Super+, reach the Terminal's window and never the prog
 ## Pseudoterminals
 
 A pseudoterminal is a pageset and an event pair, like a [pipe](files.md#pipes), with nothing
-serving it: two rings, the line discipline's state, the window size and two counters, all in the
-pages ([pseudoterminal.h](../user-include/base/pseudoterminal.h)). Holders of the master end hold
+serving it: two rings, the line discipline's state and the window size, all in the pages
+([pseudoterminal.h](../user-include/base/pseudoterminal.h)). Holders of the master end hold
 one end of the pair and holders of the slave end the other, in any number of processes, and the
 C library copies in and out of the rings itself
 ([terminals.cpp](../library/base-cpp/terminals.cpp)). Pseudoterminals have no names outside the
@@ -108,7 +108,8 @@ gives its program the slave end as all three standard streams; launchers pass a 
 either end to a child as it is, as they pass a pipe end, and its C library makes the descriptors
 one end shared by all three, as a shell's three descriptors on a terminal share an open file
 description elsewhere. The first standard stream that is a slave end is the process's terminal,
-which `/dev/tty` opens; there are no sessions or process groups.
+which `/dev/tty` opens. There are no process groups; the master's process tells one process, the
+terminal's session, of [interrupts and window changes](#interrupts-and-window-changes).
 
 Limitations:
 
@@ -157,28 +158,39 @@ termios implementation.
 ## Interrupts and window changes
 
 With signal-key handling enabled, Ctrl-C (`0x03`) in either mode drops everything queued and the
-line being edited, echoes `^C` and a newline if echo is on, and counts an interrupt in the pages.
-Setting the window size counts a window change. A process holding the slave end remembers how
-many of each it has heard of, starting from when it was given the end, and a read of the slave end
-that finds more, waiting or not, posts it to the process's own
-[attention object](../kernel/attention.md): an interrupt (`SIGINT`) or a window change
-(`SIGWINCH`). Queued input survives a window change.
+line being edited and echoes `^C` and a newline if echo is on. Queued input survives a window
+change.
 
-What the program asked for with `sigaction` decides what follows, as for any other post: the
-default ends the program for an interrupt (status 130) and drops a window change; an ignored one
-changes nothing; and a handler runs as the read returns `EINTR`, or goes on with `SA_RESTART`. A
+The master's process then tells the terminal's *session*, the one process it was given for that,
+by posting to the session's [attention object](../kernel/attention.md): an interrupt (`SIGINT`) for
+Ctrl-C, a window change (`SIGWINCH`) when the master sets a different window size, and a hang-up
+(`SIGHUP`) when the master end goes. A master held as
+[`base::Pseudoterminal`](../user-include/base/pseudoterminal.h) is given its session with
+`setSession`, and the Terminal gives it the program it starts, so the program hears of these
+whether or not it is reading its terminal. A master held as a descriptor is given one with
+`tcsetpgrp` on the master end, naming this process or a child it started with `posix_spawn`
+([files.h](../user-include/base/files.h)). Without a session the interrupt character only
+discards input. A window size set from the slave end tells nobody.
+
+What the session asked for with `sigaction` decides what follows, as for any other post: by
+default an interrupt ends it with status 130 and a hang-up with 129, and a window change is
+dropped; an ignored one changes nothing; and a handler runs at the program's next blocking call,
+such as the read of its terminal, which then returns `EINTR` or goes on with `SA_RESTART`. A
 handler runs after the read has released the descriptor table, so it can call back into the C
 library; asking for the new window size is the first thing a `SIGWINCH` handler does.
 
-Only a read notices: a process that is not reading its terminal hears of nothing typed meanwhile.
-A shell running a command therefore watches for the interrupt itself. The slave end raises
-`kTerminalInterrupted` on its event with each interrupt; a shell waits on it through
-`FileOperations::interruptEvent` while its command runs, and `takeInterrupt` says whether one was
-typed since the shell last heard of one ([files.h](../user-include/base/files.h)). zsh's launcher
-terminates every stage of a running pipeline with status 130 when one is, including one typed
-after the line was entered and before the command started. A stage reading the terminal hears of
-the interrupt too, but its handler does not save it from the shell. Process groups, Ctrl-Z and
-background job control are unsupported.
+A shell is the session while it runs a command, so it passes the three on, as a terminal gives
+its signals to the foreground job. zsh's launcher holds `SIGINT`, `SIGWINCH` and `SIGHUP` while a
+pipeline runs, so zsh's own handlers do not run for them, and posts each to every stage still
+running ([launcher.cpp](../ports/zsh/launcher.cpp)). A stage's own action decides: a program that
+handles `SIGINT`, such as Python, keeps running, and one that does not ends with 130. An
+interrupt also stops the pipeline launching stages it has not started, including one typed after
+the line was entered and before the command started. Only the stages hear of them, not what a
+stage starts in turn unless it passes them on itself. Process groups, Ctrl-Z and background job
+control are unsupported.
+
+When its window closes, the Terminal posts the hang-up to its program and gives it two seconds to
+end, enough for a shell to pass the hang-up to its command, before ending it.
 
 ## Screen operations
 

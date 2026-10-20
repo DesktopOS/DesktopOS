@@ -69,15 +69,16 @@ Ctrl-D is a raw byte handled by ZLE.
 
 ## Interrupting commands
 
-While a command runs, the launcher watches the terminal through zsh's stable `SHTTY`, so
-redirected stdin does not detach keyboard control, for the pseudoterminal's
-`kTerminalInterrupted`. Ctrl-C then stops launching further pipeline stages and terminates running
-children with status 130, including when it was typed after the line was entered and before the
-command started. A child reading the terminal hears of the interrupt itself, but the launcher
-terminates it whatever its handler does.
+The shell is its terminal's session, so Ctrl-C, window changes and the window closing reach it as
+attention events. While a command runs, the launcher holds `SIGINT`, `SIGWINCH` and `SIGHUP` and
+passes each to the command's stages instead of running zsh's handlers; an interrupt also stops
+launching further stages, including when it was typed after the line was entered and before the
+command started. See
+[interrupts and window changes](../../services/terminal.md#interrupts-and-window-changes).
 
-The watch ends once child results are collected, before the next prompt. There is no background
-job control, process-group model or trap delivery during child execution.
+The watch ends once child results are collected, before the next prompt, and what arrived after it
+ended runs zsh's own handler then. There is no background job control or process-group model, and
+a `trap` on these signals does not run while a command does.
 
 ## Persistent state
 

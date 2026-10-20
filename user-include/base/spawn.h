@@ -148,6 +148,10 @@ Export int waitFor(uint64_t id, bool block, uint64_t *ended, int *status);
 // zero only checks that it is there. ESRCH for any other ID, EINVAL for any other signal.
 Export int signalChild(uint64_t id, int signal);
 
+// A new handle, owned by the caller, to a child spawn() started and waitFor() has not collected,
+// which can post to its attention object and wait for it. ESRCH for any other ID.
+Export int childProcess(uint64_t id, ProcessHandle *child);
+
 // The C library's hooks for the functions above, as a function table: posix_spawn() starts
 // through `start` (library/base/mlibc/spawn.cpp), waitpid() collects through `wait` and kill()
 // reaches a child through `signal`.

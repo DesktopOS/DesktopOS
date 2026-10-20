@@ -30,6 +30,7 @@
 #include <base/registry.h>
 #include <base/rpc/client.h>
 #include <base/signal.h>
+#include <base/spawn.h>
 #include <base/stats.h>
 #include <base/system/debug.h>
 #include <base/vfs.h>
@@ -358,8 +359,7 @@ public:
   int readinessEvent(int descriptor, EventHandle *event);
   int readinessSource(int descriptor, Handle *source);
   int streamIndex(int descriptor, int *stream);
-  int interruptEvent(int descriptor, EventHandle *event);
-  int takeInterrupt(int descriptor, bool *interrupted);
+  int setTerminalSession(int descriptor, uint64_t process);
   int space(int descriptor, const char *path, base::FileSpace *into);
 
   int makeSocket(int family, int type, int protocol, int *descriptor);
@@ -3823,27 +3823,24 @@ int Files::setWindowSize(int descriptor, uint16_t columns, uint16_t rows) {
   return 0;
 }
 
-int Files::interruptEvent(int descriptor, EventHandle *event) {
-  *event = EventHandle();
+int Files::setTerminalSession(int descriptor, uint64_t process) {
   auto terminal = terminalFor(descriptor);
-  if (!terminal || terminal->master()) {
+  if (!terminal || !terminal->master()) {
     return find(descriptor) ? ENOTTY : EBADF;
   }
-  if (auto error =
-          base::handleDuplicate(terminal->event().handle(), base::kReadinessWatchRights, event);
-      error != SystemCallError::kSuccess) {
-    return (error == SystemCallError::kNoMemory) ? ENOMEM : EMFILE;
-  }
-  return 0;
-}
 
-int Files::takeInterrupt(int descriptor, bool *interrupted) {
-  auto terminal = terminalFor(descriptor);
-  if (!terminal || terminal->master()) {
-    return find(descriptor) ? ENOTTY : EBADF;
+  // A process ID names nothing to post to by itself: only this process and its own children are
+  // reachable, through handles it holds.
+  if (process == static_cast<uint64_t>(getpid())) {
+    return terminal->setSession(kCurrentProcess);
   }
-  *interrupted = terminal->takeInterrupt();
-  return 0;
+  ProcessHandle child;
+  if (auto error = base::childProcess(process, &child)) {
+    return error;
+  }
+  auto result = terminal->setSession(child);
+  (void)base::handleClose(child);
+  return result;
 }
 
 int Files::streamReadiness(int stream, base::EventRef &source) {
@@ -4264,11 +4261,8 @@ int watchSetControl(int set, int operation, int descriptor, const epoll_event *e
 int watchSetWait(int set, epoll_event *events, int capacity, uint64_t deadline, int *count) {
   return files().watchSetWait(set, events, capacity, deadline, count);
 }
-int terminalInterruptEvent(int descriptor, EventHandle *event) {
-  return files().interruptEvent(descriptor, event);
-}
-int takeTerminalInterrupt(int descriptor, bool *interrupted) {
-  return files().takeInterrupt(descriptor, interrupted);
+int setTerminalSession(int descriptor, uint64_t process) {
+  return files().setTerminalSession(descriptor, process);
 }
 
 int openSocket(int family, int type, int protocol, int *descriptor) {
@@ -4539,8 +4533,7 @@ constexpr base::FileOperations kOperations = {.open = openFile,
                                               .readLink = readLink,
                                               .readinessEvent = fileReadinessEvent,
                                               .streamIndex = fileStreamIndex,
-                                              .interruptEvent = terminalInterruptEvent,
-                                              .takeInterrupt = takeTerminalInterrupt,
+                                              .setTerminalSession = setTerminalSession,
                                               .space = fileSpace,
                                               .pipe = makePipe,
                                               .ringEnd = ringEndOf,

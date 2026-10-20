@@ -7130,8 +7130,8 @@ private:
   bool timedOut_ = false;
 };
 
-// Starts `arguments` on the slave end of `terminal`, as all three of its streams, and lets the
-// slave end go here, so the master sees the child's end of it.
+// Starts `arguments` on the slave end of `terminal`, as all three of its streams, makes it the
+// terminal's session, and lets the slave end go here, so the master sees the child's end of it.
 //
 // Given `input`, standard input is that channel instead.
 static desktop::base::Task
@@ -7173,7 +7173,9 @@ launchOnTerminal(desktop::base::Executor &executor, desktop::rpc::Loader::Client
            static_cast<long>(launched.status()));
     ++failures;
   } else {
+    // The child hears of the interrupt character as the Terminal's does.
     child = launched.handles.process.take();
+    (void)terminal.setSession(child.handle());
   }
   executor.stop();
 }

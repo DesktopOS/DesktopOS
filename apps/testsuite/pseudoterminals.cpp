@@ -28,7 +28,7 @@
 
 extern char **environ;
 
-// Pseudoterminals through the C library: both ends in this process, and a child on the slave end.
+// Pseudoterminals through the C library: both ends in this process, and children on the slave end.
 // See services/terminal.md#pseudoterminals.
 namespace desktop::pseudoterminals_test {
 namespace {
@@ -168,9 +168,14 @@ void changesMode(Checks &checks, int master, int slave) {
   checks.check(!tcsetattr(slave, TCSANOW, &canonical), "canonical mode could not be set");
 }
 
-// A window change and an interrupt end a pending read with EINTR after the program's handler, go
-// on with SA_RESTART or when ignored, and the interrupt drops what was typed.
+// With this process as the terminal's session, a window change and an interrupt end a pending read
+// with EINTR after the program's handler, go on with SA_RESTART or when ignored, and the interrupt
+// drops what was typed.
 void signals(Checks &checks, int master, int slave) {
+  checks.check(!tcsetpgrp(master, getpid()), "this process could not be the terminal's session");
+  checks.check((tcsetpgrp(master, 1) == -1) && (errno == ESRCH),
+               "a process that is not a child became the terminal's session");
+
   struct sigaction counting{};
   counting.sa_handler = countSignal;
   struct sigaction previousWindow{};
@@ -234,6 +239,21 @@ void signals(Checks &checks, int master, int slave) {
 
   sigaction(SIGWINCH, &previousWindow, nullptr);
   sigaction(SIGINT, &previousInterrupt, nullptr);
+}
+
+// The master end closing is a hang-up for the session, here this process.
+void hangsUpSession(Checks &checks, int master) {
+  struct sigaction counting{};
+  counting.sa_handler = countSignal;
+  struct sigaction previous{};
+  sigaction(SIGHUP, &counting, &previous);
+  handled = 0;
+  close(master);
+
+  // A sleep is a blocking call, so the handler runs in it if it has not already.
+  std::this_thread::sleep_for(std::chrono::milliseconds(100));
+  checks.check(handled == 1, "closing the master end did not hang up its session");
+  sigaction(SIGHUP, &previous, nullptr);
 }
 
 // posix_openpt's name opens the slave end in this process, and stops when nothing has it.
@@ -318,6 +338,47 @@ void child(Checks &checks) {
                "the master did not read the child's answer");
   close(master);
 }
+
+// A child made the terminal's session is posted the interrupt character, which by default ends it
+// with 130, and a hang-up when the master end closes, 129.
+void session(Checks &checks) {
+  auto started = [&checks](int &master) {
+    int slave = -1;
+    if (!checks.check(!openpty(&master, &slave, nullptr, nullptr, nullptr), "openpty failed")) {
+      return pid_t{-1};
+    }
+    posix_spawn_file_actions_t actions;
+    posix_spawn_file_actions_init(&actions);
+    for (int stream = 0; stream < 3; ++stream) {
+      posix_spawn_file_actions_adddup2(&actions, slave, stream);
+    }
+    const char *arguments[] = {"sleep", "100", nullptr};
+    pid_t pid = -1;
+    auto error = posix_spawn(&pid, "/Desktop/Apps/sleep", &actions, nullptr,
+                             const_cast<char **>(arguments), environ);
+    posix_spawn_file_actions_destroy(&actions);
+    close(slave);
+    if (!checks.check(!error && !tcsetpgrp(master, pid), "the child could not be the session")) {
+      return pid_t{-1};
+    }
+    return pid;
+  };
+  auto ended = [](pid_t pid, int code) {
+    int status = -1;
+    return (waitpid(pid, &status, 0) == pid) && WIFEXITED(status) && (WEXITSTATUS(status) == code);
+  };
+
+  int master = -1;
+  if (auto pid = started(master); pid > 0) {
+    checks.check(type(master, "\3") && ended(pid, 130),
+                 "the interrupt character did not end the session with 130");
+    close(master);
+  }
+  if (auto pid = started(master); pid > 0) {
+    close(master);
+    checks.check(ended(pid, 129), "closing the master end did not end the session with 129");
+  }
+}
 } // namespace
 } // namespace desktop::pseudoterminals_test
 
@@ -334,11 +395,12 @@ int usePseudoterminals() {
   edits(checks, master, slave);
   changesMode(checks, master, slave);
   signals(checks, master, slave);
-  close(master);
+  hangsUpSession(checks, master);
   close(slave);
   names(checks);
   hangsUp(checks);
   child(checks);
+  session(checks);
   return checks.failures;
 }
 

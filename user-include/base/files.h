@@ -213,14 +213,11 @@ struct FileOperations {
   // this process was given as a pipe or terminal end is -1 here, since it is one like any other.
   int (*streamIndex)(int descriptor, int *stream);
 
-  // For a shell running a command in front of its terminal: an event end (observe rights, owned by
-  // the caller) on which the slave end of the pseudoterminal behind `descriptor` raises
-  // kTerminalInterrupted when the interrupt character is typed, and whether it has been typed since
-  // this process last heard of an interrupt, by a read or by takeInterrupt. takeInterrupt clears
-  // the bit before it looks. ENOTTY for a descriptor that is not a slave end. See
-  // services/terminal.md#interrupts-and-window-changes.
-  int (*interruptEvent)(int descriptor, EventHandle *event);
-  int (*takeInterrupt)(int descriptor, bool *interrupted);
+  // tcsetpgrp() on a pseudoterminal's master end: the process its interrupts, window changes and
+  // hang-up are posted to (see base::Pseudoterminal::setSession), by process ID, which must be this
+  // process or a child it started with posix_spawn. ENOTTY for a descriptor that is not a master
+  // end, ESRCH for any other process. See services/terminal.md#interrupts-and-window-changes.
+  int (*setTerminalSession)(int descriptor, uint64_t process);
 
   // Free space on the volume holding a path or descriptor. Exactly one is given; a negative
   // `descriptor` means the path is used. This is statvfs().

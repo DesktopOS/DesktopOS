@@ -13,6 +13,7 @@
 #include <algorithm>
 #include <base/async.h>
 #include <base/channel.h>
+#include <base/clock.h>
 #include <base/executor.h>
 #include <base/handle.h>
 #include <base/log.h>
@@ -21,6 +22,7 @@
 #include <base/pseudoterminal.h>
 #include <base/registry.h>
 #include <base/rpc/client.h>
+#include <base/signal.h>
 #include <base/system/time.h>
 #include <base/timer.h>
 #include <base/vmar.h>
@@ -617,6 +619,10 @@ desktop::base::Task runChild(desktop::base::Executor &executor,
     (void)base::processTerminate(child.handle(), 0);
     co_return;
   }
+
+  // The program hears of the interrupt character, window changes and the window closing as
+  // attention events, as a session hears of its terminal's signals.
+  (void)terminal.setSession(child.handle());
   co_await base::Awaitable(executor, child.handle());
   long code = 1;
   child.tryExitCode(&code);
@@ -900,8 +906,17 @@ int main(int argc, char *argv[], char *envp[]) {
   menu.stop();
   settingsLauncher.stop();
   session.stop();
+  // A closed window is a hang-up, which the program is given a moment to act on (a shell passes it
+  // to the command it runs) before it is ended.
   if (child.valid()) {
-    (void)desktop::base::processTerminate(child.handle(), 0);
+    terminal->hangUp();
+    long code = 0;
+    if (!child.tryExitCode(&code) &&
+        desktop::base::awaitSignals(
+            child.handle(), desktop::kSignalReady,
+            desktop::base::systemDeadline(desktop::base::deadlineAfter(std::chrono::seconds(2))))) {
+      (void)desktop::base::processTerminate(child.handle(), 0);
+    }
   }
   window.stop();
   executor.drain();

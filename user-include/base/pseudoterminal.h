@@ -18,15 +18,17 @@
 
 // A pseudoterminal: a master end, held by a terminal emulator such as the Terminal, and a slave
 // end, which programs are given as their terminal. Like a pipe it is a pageset and an event pair
-// (see <base/pipe.h>), with no service behind it: two rings, the line discipline's state, the
-// window size and two counters, all in the pages. Every holder of the slave end holds one end of
-// the pair and every holder of the master end the other. See services/terminal.md#pseudoterminals.
+// (see <base/pipe.h>), with no service behind it: two rings, the line discipline's state and the
+// window size, all in the pages. Every holder of the slave end holds one end of the pair and every
+// holder of the master end the other. See services/terminal.md#pseudoterminals.
 //
 // - What the master writes goes through the line discipline (library/base-cpp/discipline.h), which
 //   runs in the master's process: canonical editing, echo, and the interrupt character. What it
 //   lets a reader have goes into the input ring, and its echo into the output ring.
 // - What the slave's holders write goes into the output ring, which the master reads.
 // - Either end may set the mode; the master sets the window size.
+// - The master's process posts the interrupt character, its window changes and its going away to
+//   the terminal's session, a process it was given, as attention events (kernel/attention.md).
 //
 // The pages are trusted by every holder, as a pipe's are: a holder that scribbles on them can
 // confuse the others or leave a lock held, but nothing else.
@@ -37,10 +39,6 @@ namespace desktop::base {
 // A hint, kept true only as far as a waiter count lets it be: one reader stopping as another
 // starts can leave it set with nobody waiting, which the master finds when it looks.
 inline constexpr uint32_t kTerminalReading = userSignal(10);
-
-// On the slave's end: the interrupt character was typed with signals enabled. Set by the master;
-// whoever watches for it clears it. See FileOperations::takeInterrupt in <base/files.h>.
-inline constexpr uint32_t kTerminalInterrupted = userSignal(11);
 
 // The longest canonical line, its newline included, and how many complete lines may wait unread.
 inline constexpr uint32_t kTerminalLine = 4096;
@@ -104,12 +102,6 @@ struct PseudoterminalHeader {
 
   // Columns in the high 16 bits and rows in the low, zero until the master sets them.
   std::atomic<uint32_t> window{0};
-
-  // How many interrupts have been typed and window changes made. A process given the slave end
-  // remembers how many it has seen, and a read finding more reports the signal: SIGINT or
-  // SIGWINCH.
-  std::atomic<uint32_t> interrupts{0};
-  std::atomic<uint32_t> windowChanges{0};
 };
 
 // The pages: the header, then the input ring, then the output ring.
@@ -152,8 +144,20 @@ public:
   // every byte of output has been read.
   bool ended() const;
 
-  // Sets the window size, which tells the slave end's readers that it changed.
+  // Sets the window size, which a change posts to the session as a window change.
   void setWindowSize(uint16_t columns, uint16_t rows);
+
+  // The process told of what happens at the terminal, as attention events: the interrupt
+  // character typed with signals enabled, a window change, and the master going away, which is a
+  // hang-up. Usually the program started on the slave end; a shell passes them on to the command
+  // it is running. A duplicate of `process` is kept, which needs kDuplicate and kAttention; an
+  // invalid handle clears it. Without one, the interrupt character only discards input. Returns
+  // an errno.
+  int setSession(ProcessHandle process);
+
+  // Posts a hang-up to the session now, as destroying this does: for a terminal emulator whose
+  // window has closed, before it waits for the session to end.
+  void hangUp();
 
   // The mode the slave's holders set.
   TerminalSettings mode() const;

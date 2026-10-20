@@ -664,6 +664,18 @@ int waitFor(uint64_t id, bool block, uint64_t *ended, int *status) {
   return 0;
 }
 
+int childProcess(uint64_t id, ProcessHandle *child) {
+  std::lock_guard held(registryLock());
+  auto found = children().find(id);
+  if (found == children().end()) {
+    return ESRCH;
+  }
+  auto error = base::handleDuplicate(found->second.process.handle(), kSameRights, child);
+  return (error == SystemCallError::kSuccess)
+             ? 0
+             : ((error == SystemCallError::kNoMemory) ? ENOMEM : EMFILE);
+}
+
 int signalChild(uint64_t id, int signal) {
   ProcessHandle handle;
   {

@@ -7,19 +7,22 @@
 #include <base/executor.h>
 #include <base/files.h>
 #include <base/handle.h>
+#include <base/object.h>
 #include <base/pageset.h>
 #include <base/process.h>
-#include <base/pseudoterminal.h>
 #include <base/registry.h>
 #include <base/rpc/client.h>
 #include <base/rpc/server.h>
+#include <base/system/attention.h>
 #include <base/timer.h>
 #include <desktop/types.h>
 #include <loader.capnp.h>
 #include <loader.rpc.h>
 #include <memory>
+#include <pthread.h>
 #include <service_registry.capnp.h>
 #include <service_registry.rpc.h>
+#include <signal.h>
 #include <string>
 #include <terminal.rpc.h>
 #include <unistd.h>
@@ -198,29 +201,39 @@ private:
   int descriptor_;
 };
 
+// The interrupts, window changes and hang-ups a pipeline is given while it runs. They reach the
+// shell as attention events, from its terminal or whoever started it, and were meant for what is in
+// front of the terminal: the command. See services/terminal.md#interrupts-and-window-changes.
+constexpr uint32_t kForwarded = kSignalInterrupt | kSignalWindowChange | kSignalHangUp;
+
 // The external commands of one pipeline, started together and waited for.
 //
-// While they run, the interrupt character typed at the shell's terminal ends every stage still
-// running with 130, the status SIGINT gives. Nothing delivers signals to other processes, so this
-// is the shell's to do, watching the terminal's kTerminalInterrupted (see
-// services/terminal.md#interrupts-and-window-changes). A stage reading the terminal hears of the
-// interrupt itself as well.
+// While they run, the shell holds SIGINT, SIGWINCH and SIGHUP, so its own handlers do not run for
+// them, and passes each one to every stage still running instead, as a terminal gives its signals
+// to the foreground job. A stage's own action decides what follows: by default an interrupt ends
+// it with 130, the status SIGINT gives.
 class Pipeline {
 public:
   Pipeline(base::Executor &executor, const desktop_zsh_pipeline_stage *stages, size_t count,
-           const std::vector<std::string> &environment, int statuses[], int terminal)
+           const std::vector<std::string> &environment, int statuses[])
       : executor_(executor), stages_(stages), count_(count), environment_(environment),
-        statuses_(statuses), terminal_(terminal), joints_(count ? count - 1 : 0), children_(count),
+        statuses_(statuses), joints_(count ? count - 1 : 0), children_(count),
         ended_(count, false) {}
 
   ~Pipeline() {
     for (size_t index = 0; index < joints_.size(); ++index) {
       closeJoint(index);
     }
+
+    // What arrived after the watch ended is the shell's again, and its handler runs here if one is
+    // waiting.
+    if (holding_) {
+      (void)pthread_sigmask(SIG_SETMASK, &held_, nullptr);
+    }
   }
 
   base::Task run() {
-    watchInterrupts();
+    watchAttention();
 
     if (!base::bootstrapChannel().isValid() || !makeJoints()) {
       failAll(127);
@@ -240,7 +253,7 @@ public:
 
     for (size_t index = 0; index < count_; ++index) {
       if (interrupted_) {
-        abortLaunch(index, 130);
+        abortLaunch(index, 130, false);
         break;
       }
 
@@ -333,11 +346,10 @@ public:
       executor_.spawn(wait(index));
 
       // The interrupt may have been typed while the Loader was answering, before there was a
-      // handle for this child. There is one now, and the child must join the cancellation already
-      // decided.
+      // handle for this child. There is one now, and the child is told of it as the others were.
       if (interrupted_) {
-        (void)base::processTerminate(children_[index].handle(), 130);
-        abortLaunch(index + 1, 130);
+        (void)base::attentionPost(children_[index].handle(), kSignalInterrupt);
+        abortLaunch(index + 1, 130, false);
         break;
       }
     }
@@ -348,46 +360,48 @@ public:
   }
 
 private:
-  void interrupt() {
-    interrupted_ = true;
+  // Passes `events` to every stage still running. An interrupt also stops the pipeline launching
+  // what it has not yet.
+  void forward(uint32_t events) {
+    if (events & kSignalInterrupt) {
+      interrupted_ = true;
+    }
     for (size_t index = 0; index < count_; ++index) {
       if (children_[index].valid() && !ended_[index]) {
-        (void)base::processTerminate(children_[index].handle(), 130);
+        (void)base::attentionPost(children_[index].handle(), events);
       }
     }
   }
 
-  // Watches the terminal for the interrupt character until the pipeline is done. One typed after
-  // the line was entered and before this began counts too: the shell had stopped reading, so it
-  // was meant for the command.
-  void watchInterrupts() {
-    const auto *files = base::fileOperations();
-    EventHandle event;
-    if ((terminal_ < 0) || !files || !files->interruptEvent || !files->takeInterrupt ||
-        files->interruptEvent(terminal_, &event)) {
+  // Holds the forwarded signals and watches the shell's attention object for them until the
+  // pipeline is done. Holding is what keeps them waiting to be taken here: one with no handler
+  // would otherwise end the shell, and one with a handler would run it at the shell's next
+  // blocking call. One that arrived after the line was entered and before this began counts too:
+  // the shell had stopped reading, so it was meant for the command.
+  void watchAttention() {
+    sigset_t forwarded;
+    sigemptyset(&forwarded);
+    sigaddset(&forwarded, SIGINT);
+    sigaddset(&forwarded, SIGWINCH);
+    sigaddset(&forwarded, SIGHUP);
+    holding_ = !pthread_sigmask(SIG_BLOCK, &forwarded, &held_);
+
+    AttentionHandle attention;
+    if (!holding_ || (base::attentionOpen(&attention) != SystemCallError::kSuccess)) {
       return;
     }
-    interrupts_ = base::Event(event);
+    attention_ = base::OwnedHandle(attention);
     watching_ = true;
     executor_.spawn(watch());
   }
 
   base::Task watch() {
-    const auto *files = base::fileOperations();
     while (!cleaning_) {
-      auto interrupted = false;
-      if (!files->takeInterrupt(terminal_, &interrupted) && interrupted) {
-        interrupt();
+      uint32_t taken = 0;
+      if ((base::attentionTake(kForwarded, &taken) == SystemCallError::kSuccess) && taken) {
+        forward(taken);
       }
-
-      // A terminal that has gone has nothing more to type.
-      uint32_t signals = 0;
-      if ((base::objectSignals(interrupts_.handle(), &signals) != SystemCallError::kSuccess) ||
-          (signals & kSignalPeerClosed)) {
-        break;
-      }
-      if (co_await base::Awaitable(executor_, interrupts_.handle(),
-                                   base::kTerminalInterrupted | kSignalPeerClosed) !=
+      if (co_await base::Awaitable(executor_, attention_.handle(), kForwarded) !=
           SystemCallError::kSuccess) {
         break;
       }
@@ -494,7 +508,10 @@ private:
     stopIfDone();
   }
 
-  void abortLaunch(size_t unlaunched, int status) {
+  // Gives up on the stages from `unlaunched` on, which report `status`. Those already running are
+  // ended with it too unless `endLaunched` is false, as after an interrupt, which they were told of
+  // and whose action is theirs.
+  void abortLaunch(size_t unlaunched, int status, bool endLaunched = true) {
     for (size_t index = unlaunched; index < count_; ++index) {
       statuses_[index] = status;
     }
@@ -502,7 +519,7 @@ private:
       if (index < joints_.size()) {
         closeJoint(index);
       }
-      if (children_[index].valid() && !ended_[index]) {
+      if (endLaunched && children_[index].valid() && !ended_[index]) {
         (void)base::processTerminate(children_[index].handle(), status);
       }
     }
@@ -516,8 +533,8 @@ private:
   }
 
   base::Task cleanup() {
-    // Closing the watched end cancels the watcher's wait, and it ends on its next turn.
-    interrupts_.reset();
+    // Closing the watched handle cancels the watcher's wait, and it ends on its next turn.
+    attention_.reset();
     if (watching_) {
       auto timer = base::Timer::create();
       while (watching_) {
@@ -552,7 +569,6 @@ private:
   size_t count_;
   const std::vector<std::string> &environment_;
   int *statuses_;
-  int terminal_;
 
   // The pipe between stage i and i + 1, by descriptor in this shell's table, -1 once given away.
   struct Joint {
@@ -561,9 +577,12 @@ private:
   };
   std::vector<Joint> joints_;
 
-  // The terminal's slave end, watched for interrupts while the pipeline runs.
-  base::Event interrupts_;
+  // The shell's attention object, watched while the pipeline runs, and the mask to restore once it
+  // is done.
+  base::OwnedHandle attention_;
   bool watching_ = false;
+  sigset_t held_{};
+  bool holding_ = false;
 
   // One per redirected descriptor given to a child, kept until every child has ended: the child
   // holds a channel to it.
@@ -577,7 +596,7 @@ private:
 };
 
 int runPipeline(const desktop_zsh_pipeline_stage *stages, size_t count, char *const environment[],
-                int statuses[], int terminal) {
+                int statuses[]) {
   if (!stages || !count || !statuses) {
     return 127;
   }
@@ -615,7 +634,7 @@ int runPipeline(const desktop_zsh_pipeline_stage *stages, size_t count, char *co
   }
 
   std::fill(statuses, statuses + count, 127);
-  Pipeline pipeline(executor, normalized.data(), count, values, statuses, terminal);
+  Pipeline pipeline(executor, normalized.data(), count, values, statuses);
   executor.spawn(pipeline.run());
   executor.run();
   return 0;
@@ -634,7 +653,7 @@ extern "C" int desktop_zsh_here_descriptor(const char *bytes, size_t length) {
 }
 
 extern "C" int desktop_zsh_launch(const char *path, char *const arguments[],
-                                  char *const environment[], int terminal) {
+                                  char *const environment[]) {
   std::string absolute(path ? path : "");
   if (absolute.empty()) {
     return 127;
@@ -647,14 +666,13 @@ extern "C" int desktop_zsh_launch(const char *path, char *const arguments[],
   stage.output = -1;
   stage.error = -1;
   int status = 127;
-  (void)runPipeline(&stage, 1, environment, &status, terminal);
+  (void)runPipeline(&stage, 1, environment, &status);
   return status;
 }
 
 extern "C" int desktop_zsh_launch_pipeline(const desktop_zsh_pipeline_stage *stages, size_t count,
-                                           char *const environment[], int statuses[],
-                                           int terminal) {
-  return runPipeline(stages, count, environment, statuses, terminal);
+                                           char *const environment[], int statuses[]) {
+  return runPipeline(stages, count, environment, statuses);
 }
 
 } // namespace desktop

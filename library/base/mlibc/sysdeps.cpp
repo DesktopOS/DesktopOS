@@ -2158,7 +2158,18 @@ int Sysdeps<Ioctl>::operator()(int fd, unsigned long request, void *argument, in
     *result = 0;
     return 0;
   }
+  // There are no process groups. On a pseudoterminal's master end, the foreground is the process
+  // its interrupts, window changes and hang-up are posted to; anywhere else, as when a shell gives
+  // its terminal to a job, it is accepted and changes nothing.
   if (request == TIOCSPGRP) {
+    const auto *files = desktop::base::fileOperations();
+    if (files && files->setTerminalSession) {
+      auto error = files->setTerminalSession(
+          fd, static_cast<uint64_t>(*static_cast<const pid_t *>(argument)));
+      if (error && (error != ENOTTY)) {
+        return error;
+      }
+    }
     *result = 0;
     return 0;
   }

@@ -11,9 +11,11 @@
 #include <base/event.h>
 #include <base/files.h>
 #include <base/pageset.h>
+#include <base/process.h>
 #include <base/pseudoterminal.h>
 #include <base/vmar.h>
 #include <memory>
+#include <mutex>
 #include <stddef.h>
 #include <string_view>
 
@@ -34,6 +36,7 @@ class TerminalEnd {
 public:
   TerminalEnd(const TerminalEnd &) = delete;
   TerminalEnd &operator=(const TerminalEnd &) = delete;
+  ~TerminalEnd();
 
   // A new pseudoterminal, both ends in this process. Returns an errno.
   static int create(std::shared_ptr<TerminalEnd> &master, std::shared_ptr<TerminalEnd> &slave);
@@ -48,11 +51,8 @@ public:
   uint64_t identity() const { return identity_; }
 
   // read() and write(), whose results are errno values. On the slave end a read returns what the
-  // line discipline lets a reader have, and a write goes to the master; a read finding that the
-  // terminal was interrupted or its window changed since this process last heard posts the event
-  // to the process's attention object and returns EINTR, so the caller's blocking-call loop takes
-  // what the process asked for (see <base/signal.h>). On the master end a write is typing, and a
-  // read takes output.
+  // line discipline lets a reader have, and a write goes to the master. On the master end a write
+  // is typing, and a read takes output.
   int read(void *into, size_t count, long *transferred);
   int write(const void *from, size_t count, long *transferred);
 
@@ -73,9 +73,10 @@ public:
   void windowSize(uint16_t &columns, uint16_t &rows) const;
   void setWindowSize(uint16_t columns, uint16_t rows);
 
-  // The slave end: whether the interrupt character was typed since this process last heard of an
-  // interrupt, by a read or by this. Clears kTerminalInterrupted on this end first.
-  bool takeInterrupt();
+  // The master end: the process told of interrupts, window changes and the hang-up when this goes
+  // (see base::Pseudoterminal::setSession), and posting `events` to it. Returns an errno.
+  int setSession(ProcessHandle process);
+  void notify(uint32_t events);
 
   // The master end: room in the input ring, whether a reader of the slave end is waiting for input
   // (clearing kTerminalReading first), and whether the slave end has gone with all its output
@@ -100,11 +101,6 @@ private:
   // in canonical mode, or a byte in raw mode.
   bool inputReady() const;
 
-  // Whether an interrupt or window change has happened that this process has not heard of, and
-  // taking it: the signal owed for it, or zero.
-  bool signalWaiting() const;
-  int takeSignal();
-
   int readInput(void *into, size_t count, long *transferred);
   int type(const void *from, size_t count, long *transferred);
 
@@ -120,8 +116,8 @@ private:
   bool master_ = false;
   uint64_t identity_ = 0;
 
-  // What this process has heard of; see PseudoterminalHeader's counters.
-  std::atomic<uint32_t> seenInterrupts_{0};
-  std::atomic<uint32_t> seenWindowChanges_{0};
+  // The master end's session, posted to from whichever thread types or sets the size.
+  std::mutex sessionLock_;
+  base::Process session_;
 };
 } // namespace desktop::files

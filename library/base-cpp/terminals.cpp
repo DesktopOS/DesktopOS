@@ -12,9 +12,9 @@
 
 #include <abi-bits/errno.h>
 #include <algorithm>
+#include <base/process.h>
 #include <base/readiness.h>
 #include <base/ring.h>
-#include <base/signal.h>
 #include <base/system/attention.h>
 #include <base/system/event.h>
 #include <base/system/handle.h>
@@ -123,6 +123,13 @@ private:
 TerminalEnd::TerminalEnd(base::Pageset pages, base::Event event)
     : pages_(std::move(pages)), event_(std::move(event)) {}
 
+TerminalEnd::~TerminalEnd() {
+  // The master going is a hang-up, as the slave's holders also see it as the end of their input.
+  if (master_) {
+    notify(kSignalHangUp);
+  }
+}
+
 bool TerminalEnd::attach() {
   if (!pages_.valid() || !event_.valid()) {
     return false;
@@ -158,10 +165,6 @@ bool TerminalEnd::attach() {
   auto *base = reinterpret_cast<uint8_t *>(header_);
   input_ = base + header_->input.offset;
   output_ = base + header_->output.offset;
-
-  // Interrupts and window changes from before this process held the end are not its to hear of.
-  seenInterrupts_ = header_->interrupts.load(std::memory_order_acquire);
-  seenWindowChanges_ = header_->windowChanges.load(std::memory_order_acquire);
 
   auto id = idOf(event_.handle());
   master_ = id && (id == header_->masterEvent);
@@ -252,23 +255,31 @@ bool TerminalEnd::inputReady() const {
   return input().buffered() != 0;
 }
 
-bool TerminalEnd::signalWaiting() const {
-  return (header_->interrupts.load(std::memory_order_acquire) != seenInterrupts_.load()) ||
-         (header_->windowChanges.load(std::memory_order_acquire) != seenWindowChanges_.load());
+int TerminalEnd::setSession(ProcessHandle process) {
+  base::Process kept;
+  if (process.isValid()) {
+    ProcessHandle duplicate;
+    if (auto error =
+            base::handleDuplicate(process,
+                                  HandleRights(ProcessRights::kAttention | ProcessRights::kObserve |
+                                               ProcessRights::kDuplicate),
+                                  &duplicate);
+        error != SystemCallError::kSuccess) {
+      return errnoOf(error);
+    }
+    kept = base::Process(duplicate);
+  }
+
+  std::lock_guard held(sessionLock_);
+  session_ = std::move(kept);
+  return 0;
 }
 
-int TerminalEnd::takeSignal() {
-  auto seen = seenInterrupts_.load();
-  auto now = header_->interrupts.load(std::memory_order_acquire);
-  if ((seen != now) && seenInterrupts_.compare_exchange_strong(seen, now)) {
-    return SIGINT;
+void TerminalEnd::notify(uint32_t events) {
+  std::lock_guard held(sessionLock_);
+  if (session_.valid()) {
+    (void)base::attentionPost(session_.handle(), events);
   }
-  seen = seenWindowChanges_.load();
-  now = header_->windowChanges.load(std::memory_order_acquire);
-  if ((seen != now) && seenWindowChanges_.compare_exchange_strong(seen, now)) {
-    return SIGWINCH;
-  }
-  return 0;
 }
 
 int TerminalEnd::read(void *into, size_t count, long *transferred) {
@@ -289,15 +300,6 @@ int TerminalEnd::write(const void *from, size_t count, long *transferred) {
 int TerminalEnd::readInput(void *into, size_t count, long *transferred) {
   auto &ring = header_->input;
   for (;;) {
-    if (auto owed = takeSignal()) {
-      // Others in this process or another may be waiting on the same wake.
-      pass(event_, base::kPipeWritten, ring.readersWaiting);
-
-      // The process's action decides what follows, as for any other post: the default ends it for
-      // an interrupt, and a caught event waits for the dispatch the EINTR leads to.
-      (void)base::attentionPost(kCurrentProcess, base::attentionEventOf(owed));
-      return EINTR;
-    }
     if (!count) {
       *transferred = 0;
       return 0;
@@ -367,8 +369,8 @@ int TerminalEnd::readInput(void *into, size_t count, long *transferred) {
       return EAGAIN;
     }
     if (auto error = waitFor(
-            event_, base::kPipeWritten, ring.readersWaiting,
-            [this] { return inputReady() || signalWaiting(); }, base::kTerminalReading)) {
+            event_, base::kPipeWritten, ring.readersWaiting, [this] { return inputReady(); },
+            base::kTerminalReading)) {
       return error;
     }
   }
@@ -406,20 +408,15 @@ int TerminalEnd::type(const void *from, size_t count, long *transferred) {
       ready = inputReady();
     }
 
-    uint32_t bits = 0;
-    if (interrupted) {
-      header_->interrupts.fetch_add(1, std::memory_order_seq_cst);
-      bits |= base::kTerminalInterrupted | base::kPipeWritten | base::kReadinessReadable;
-    }
     if (added && ready) {
-      bits |= base::kPipeWritten | base::kReadinessReadable;
-    }
-    if (bits) {
-      (void)base::eventSignalPeer(event_.handle(), 0, bits);
+      (void)base::eventSignalPeer(event_.handle(), 0,
+                                  base::kPipeWritten | base::kReadinessReadable);
     }
     setting.reset();
 
     if (interrupted) {
+      notify(kSignalInterrupt);
+
       // What was queued is gone, so there is room again.
       (void)base::eventSignal(event_.handle(), 0, base::kPipeRead | base::kReadinessWritable);
     }
@@ -535,24 +532,10 @@ void TerminalEnd::setWindowSize(uint16_t columns, uint16_t rows) {
   if (header_->window.exchange(window, std::memory_order_acq_rel) == window) {
     return;
   }
-  header_->windowChanges.fetch_add(1, std::memory_order_seq_cst);
+  // Only the master's process has the session to tell; a change from the slave end tells nobody.
   if (master_) {
-    (void)base::eventSignalPeer(event_.handle(), 0, base::kPipeWritten);
-  } else {
-    // This process has heard, having made the change.
-    seenWindowChanges_ = header_->windowChanges.load(std::memory_order_acquire);
-    (void)base::eventSignal(event_.handle(), 0, base::kPipeWritten);
+    notify(kSignalWindowChange);
   }
-}
-
-bool TerminalEnd::takeInterrupt() {
-  if (master_) {
-    return false;
-  }
-  (void)base::eventSignal(event_.handle(), base::kTerminalInterrupted, 0);
-  auto seen = seenInterrupts_.load();
-  auto now = header_->interrupts.load(std::memory_order_seq_cst);
-  return (seen != now) && seenInterrupts_.compare_exchange_strong(seen, now);
 }
 
 size_t TerminalEnd::room() const { return master_ ? input().room() : output().room(); }
@@ -617,6 +600,13 @@ bool Pseudoterminal::ended() const { return !ends_->slave && ends_->master->ende
 
 void Pseudoterminal::setWindowSize(uint16_t columns, uint16_t rows) {
   ends_->master->setWindowSize(columns, rows);
+}
+
+int Pseudoterminal::setSession(ProcessHandle process) { return ends_->master->setSession(process); }
+
+void Pseudoterminal::hangUp() {
+  ends_->master->notify(kSignalHangUp);
+  (void)ends_->master->setSession({});
 }
 
 TerminalSettings Pseudoterminal::mode() const { return ends_->master->mode(); }
