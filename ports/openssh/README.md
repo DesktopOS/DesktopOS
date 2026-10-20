@@ -32,13 +32,14 @@ account (`user@host` or `-l`).
 
 ## What does not
 
-The system has no `fork`, asynchronous signals or pseudo-terminals, so everything
-built on them is missing or fails when used. It has [local sockets](../../services/local-sockets.md),
+The system has no `fork` or asynchronous signals, so everything built on them is missing or
+fails when used. It has [pseudoterminals](../../services/terminal.md#pseudoterminals), though
+nothing here uses one yet. It has [local sockets](../../services/local-sockets.md),
 so `ssh` can reach an agent named by `SSH_AUTH_SOCK` and forward Unix-domain sockets named
 under `/tmp`; neither has been tried.
 
-- **No server.** `sshd`, `sftp-server` and `ssh-keysign` are not built; they need
-  pseudo-terminals and privilege separation.
+- **No server.** `sshd`, `sftp-server` and `ssh-keysign` are not built; `sshd` forks for privilege
+  separation and for each session, and starts a session's shell with `forkpty`.
 - **No agent.** `ssh-agent` and `ssh-add` are not built, and agent forwarding has nothing to
   forward, so a key's passphrase is asked for at each connection. The agent would need its
   start in the background, which forks, replaced.

@@ -674,11 +674,12 @@ flag on a terminal's open file description. Writes to a standard stream still wa
 A pipe is not a service's. `pipe()` creates a pageset holding a header and a 64 KiB
 ring, and an event pair whose two ends stand for the read and write sides; see
 [pipe.h](../user-include/base/pipe.h) for the layout and
-[pipes.cpp](../library/base-cpp/pipes.cpp) for the C library's side. A descriptor on
-an end maps the pages and holds that end's event. A child is given an end as a handle
-to the pages and one to the event, through `Loader.launch`'s `standardInPipe` and
-`standardInPipeEvent` and their siblings for output and error, and its C library makes
-that descriptor 0, 1 or 2 on the pipe. Every holder copies into or out of the same
+[pipes.cpp](../library/base-cpp/pipes.cpp) and [rings.cpp](../library/base-cpp/rings.cpp) for
+the C library's side. A descriptor on an end maps the pages and holds that end's event. A child is
+given an end as a handle to the pages and one to the event, through `Loader.launch`'s
+`standardInRing` and `standardInRingEvent` and their siblings for output and error, and its C
+library makes that descriptor 0, 1 or 2 on the pipe. A
+[pseudoterminal](terminal.md#pseudoterminals) is built the same way, from two such rings. Every holder copies into or out of the same
 ring, so bytes pass from a program to its child, or from one pipeline stage to the
 next, with one copy on each side and no message. `spawn`, `posix_spawn` and the
 [zsh port](../ports/zsh/README.md#pipelines)'s pipelines give pipe ends this way, and
@@ -817,7 +818,7 @@ A descriptor that can be not ready reports its readiness on one end of an
 [event pair](../common-include/base/system/event.h), with the bits in
 [readiness.h](../user-include/base/readiness.h): readable, writable and hang-up.
 Whatever owns the state sets the bits, and the watched end's holder never changes
-them, except a pipe's or a socket's, whose state both sides own.
+them, except a pipe's, a pseudoterminal's or a socket's, whose state both sides own.
 `FileOperations.readinessSource` returns a new handle to a descriptor's watched end, or
 no handle for a descriptor that is always ready (regular files, memory descriptors and devices). The two sources that
 are not event ends are an epoll descriptor's port (see [watch sets](#watch-sets)) and a
@@ -828,6 +829,9 @@ readiness.h translate the signals of all three, so `poll` and epoll treat them a
 - A pipe end is watched on its own end of the pipe's event pair. Readers and writers
   in every process holding the pipe set the bits from the ring after changing it, and
   clear one they find stale; see [Pipes](#pipes).
+- A pseudoterminal end is watched the same way on its end of the pseudoterminal's pair, its
+  readable bit from the ring it reads and its writable bit from the ring it writes; see
+  [pseudoterminals](terminal.md#pseudoterminals).
 - A stream asks its service once with `Stream.readinessEvent` and keeps the end.
   The service sets the bits before it answers a call that changed them, so a caller
   polling after a read returns sees the state after that read. A service with

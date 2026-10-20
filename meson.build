@@ -232,14 +232,11 @@ endforeach
 # implementations of the boot archive format.
 boot_archive_source = files('common/boot_archive.cpp')
 
-# The terminal's input logic, and the two parts that are rules rather than device code: key
-# interpretation and escape sequence parsing. Also compiled into TestSuite, so both can be checked
-# without a keyboard or screen.
-terminal_input_source = files(
-  'services/terminal/keys.cpp',
-  'services/terminal/escape.cpp',
-  'library/base-cpp/discipline.cpp',
-)
+# The two parts of the terminal that are rules rather than device code: key interpretation and
+# escape sequence parsing. Also compiled into TestSuite, so both can be checked without a keyboard
+# or screen, as is the line discipline, which libbase-cpp has but does not export.
+terminal_input_source = files('services/terminal/keys.cpp', 'services/terminal/escape.cpp')
+terminal_discipline_source = files('library/base-cpp/discipline.cpp')
 
 # Window frame geometry, which the Compositor draws and TestSuite measures: the suite requests a
 # window and checks it received the screen minus exactly this frame. Compiled into both, like the

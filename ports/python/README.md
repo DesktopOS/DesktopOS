@@ -71,8 +71,9 @@ The terminal supports a subset of the advertised terminal family; see
 
 `SIGINT` and `SIGWINCH` handlers can run synchronously during terminal reads.
 This is not general asynchronous signal delivery. A Python process launched as a
-foreground zsh child can instead be terminated by the shell's foreground controller;
-that path does not run Python's handler or cleanup code.
+foreground zsh child is terminated by the shell when Ctrl-C is typed, whether or not it
+was reading the terminal; that path does not run Python's handler or cleanup code. See
+[interrupts and window changes](../../services/terminal.md#interrupts-and-window-changes).
 
 ## subprocess and threads
 
@@ -110,7 +111,7 @@ process or for any of them, collecting each once; group waits are unsupported.
 | Signals and alarms | No asynchronous delivery; timer/signal compatibility calls do not provide it |
 | Hard-link and FIFO creation | No creation API; `os.symlink` works where [the file system has links](../../services/files.md#symbolic-links) |
 | `pwd`, `grp` | Not built, though the C library has a [one-user database](../../library/README.md#the-c-library); `$HOME` supplies home lookup |
-| ptys and full termios | No pty service; only the documented terminal subset |
+| ptys and full termios | No pty in this port; only the documented terminal subset |
 | Interrupting `time.sleep` | The futex-based sleep does not return `EINTR` |
 | `os.times`, `time.process_time` | libc usage sysdeps return zeroed usage despite kernel CPU accounting |
 

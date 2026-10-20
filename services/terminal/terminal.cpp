@@ -6,7 +6,6 @@
  *   Terminal
  *   Desktop Core Program
  **********************************************************/
-#include "../../library/base-cpp/discipline.h"
 #include "escape.h"
 #include "keys.h"
 #include "screen.h"
@@ -19,10 +18,9 @@
 #include <base/log.h>
 #include <base/pageset.h>
 #include <base/process.h>
-#include <base/publisher.h>
+#include <base/pseudoterminal.h>
 #include <base/registry.h>
 #include <base/rpc/client.h>
-#include <base/rpc/server.h>
 #include <base/system/time.h>
 #include <base/timer.h>
 #include <base/vmar.h>
@@ -41,8 +39,6 @@
 #include <settings/watcher.h>
 #include <string>
 #include <string_view>
-#include <terminal.capnp.h>
-#include <terminal.rpc.h>
 #include <ui/appearance.h>
 #include <ui/launcher/menu.h>
 #include <ui/settings/window.h>
@@ -57,34 +53,6 @@
 namespace {
 
 using desktop::terminal::Screen;
-
-// What the terminal does with typing: keys become bytes, and the line discipline turns those into
-// what its readers take and what it echoes.
-struct Typing {
-  desktop::terminal::Keys keys;
-  desktop::base::TerminalSettings mode;
-  desktop::terminal::EditedLine line;
-  desktop::terminal::MemoryQueue queue;
-  bool interrupted = false;
-
-  // Returns what to echo.
-  std::string type(std::string_view bytes) {
-    std::string echo;
-    (void)desktop::terminal::Discipline::accept(mode, line, queue, bytes, echo, interrupted);
-    return echo;
-  }
-
-  bool readable() const { return queue.readable(mode.canonical); }
-  std::string read(size_t count) { return queue.read(count, mode.canonical); }
-
-  void setMode(const desktop::base::TerminalSettings &next) {
-    desktop::terminal::Discipline::change(mode, next, line, queue);
-    mode = next;
-  }
-
-  // Whether the interrupt character was typed since this was last asked.
-  bool takeInterrupt() { return std::exchange(interrupted, false); }
-};
 
 // How long output must pause before it is presented, and the longest it is held while output
 // continues, in microseconds. Programs draw a screen in several writes, and one presented between
@@ -101,178 +69,36 @@ uint64_t monotonicMicroseconds() {
   return nanoseconds / 1000;
 }
 
-// One caller's stream. All callers write to the same screen; each has its own channel, which is
-// what makes redirection possible when a process is given a different one.
-class StreamService : public desktop::rpc::Stream::Service {
-  struct ForegroundConnection {
-    std::unique_ptr<desktop::base::rpc::Client> transport;
-    std::unique_ptr<desktop::rpc::TerminalForeground::Client> client;
-  };
-
+// The master end of the pseudoterminal the program runs on, and what is drawn from it. Keys become
+// bytes and are typed at the master end, whose line discipline echoes them; whatever the program,
+// its descendants and the discipline write is read back and drawn. See
+// services/terminal.md#pseudoterminals.
+class Session {
 public:
-  StreamService(desktop::base::Executor &executor, desktop::window::Window &window, Screen &screen,
-                Typing &typing)
-      : executor_(executor), window_(window), screen_(screen), escape_(screen), typing_(typing) {}
+  Session(desktop::base::Executor &executor, desktop::window::Window &window, Screen &screen,
+          desktop::base::Pseudoterminal &terminal)
+      : executor_(executor), window_(window), screen_(screen), escape_(screen),
+        terminal_(terminal) {}
 
-  desktop::base::rpc::Handled write(WriteContext context) override {
-    auto data = context.params().getData();
-
-    // Through the escape parser rather than directly to the screen, since some bytes position the
-    // next. See services/terminal.md.
-    escape_.write(reinterpret_cast<const char *>(data.begin()), data.size());
-
-    // Answered once the bytes are in the grid, not once they reach the display. The compositor
-    // answers a commit when its frame is on screen, so waiting for it would hold every write for a
-    // display refresh, and a program printing line by line would print a line per refresh.
-    context.results().setWritten(data.size());
-    context.reply();
-    pace();
-    co_return;
+  // Starts reading output, and tells the slave end the window's size.
+  void start() {
+    terminal_.setWindowSize(static_cast<uint16_t>(screen_.columns()),
+                            static_cast<uint16_t>(screen_.rows()));
+    output_.reset(new desktop::base::Async<bool>(watchOutput()));
   }
 
-  desktop::base::rpc::Handled read(ReadContext context) override {
-    if (!context.params().getCount()) {
-      replyRead(context);
-      co_return;
-    }
-
-    if (interruptPending_) {
-      interruptPending_ = false;
-      replyEvent(context, ::ReadEvent::INTERRUPT);
-      co_return;
-    }
-
-    if (typing_.readable()) {
-      replyRead(context);
-      co_return;
-    }
-
-    // The context owns the call's message and reply target, so keeping it keeps the read pending.
-    // Readers are answered in FIFO order when Enter commits a line.
-    readers_.push_back(std::move(context));
-    (void)co_await settle();
-    co_return;
-  }
-
-  desktop::base::rpc::Handled mode(ModeContext context) override {
-    context.results().setTerminal(true);
-    describe(context.results().initMode(), typing_.mode);
-    context.reply();
-    co_return;
-  }
-
-  desktop::base::rpc::Handled setMode(SetModeContext context) override {
-    auto wanted = context.params().getMode();
-    desktop::base::TerminalSettings mode;
-    mode.canonical = wanted.getCanonical();
-    mode.echo = wanted.getEcho();
-    mode.signals = wanted.getSignals();
-    mode.minimum = wanted.getMinimum();
-    typing_.setMode(mode);
-
-    // Records the owner, so the terminal returns to line editing when it goes away. Otherwise a
-    // shell that exited without restoring the terminal would leave it unusable.
-    owner_ = context.replyTarget().server;
-
-    context.results().setAccepted(true);
-    context.reply();
-
-    // The discipline may have carried over a typed-ahead line that can answer a pending reader.
-    answerReaders();
-    co_return;
-  }
-
-  desktop::base::rpc::Handled windowSize(WindowSizeContext context) override {
-    context.results().setColumns(static_cast<uint16_t>(screen_.columns()));
-    context.results().setRows(static_cast<uint16_t>(screen_.rows()));
-    context.reply();
-    co_return;
-  }
-
-  // One state for every caller, since there is one keyboard. Writes never wait.
-  desktop::base::rpc::Handled readinessEvent(ReadinessEventContext context) override {
-    context.handles.event = desktop::base::Event(readiness_.subscribe());
-    context.reply();
-    co_return;
-  }
-
-  desktop::base::rpc::Handled claimForeground(ClaimForegroundContext context) override {
-    desktop::base::Channel channel = context.paramHandles.controller.take();
-    clearForeground();
-
-    if (!channel.valid()) {
-      context.results().setAccepted(false);
-      context.reply();
-      co_return;
-    }
-
-    foreground_ = std::make_unique<ForegroundConnection>();
-    foreground_->transport = std::make_unique<desktop::base::rpc::Client>(
-        executor_, std::move(channel), desktop::rpc::TerminalForeground::kInterfaceId);
-    foreground_->client =
-        std::make_unique<desktop::rpc::TerminalForeground::Client>(*foreground_->transport);
-    foreground_->transport->start();
-    foregroundOwner_ = context.replyTarget().server;
-
-    context.results().setAccepted(true);
-    context.reply();
-    co_return;
-  }
-
-  desktop::base::rpc::Handled releaseForeground(ReleaseForegroundContext context) override {
-    auto accepted = foregroundOwner_ == context.replyTarget().server;
-    if (accepted) {
-      clearForeground();
-    }
-    context.results().setAccepted(accepted);
-    context.reply();
-    co_return;
-  }
-
-  // Called when a caller's channel closes. The mode belongs to the terminal, but does not outlive
-  // the caller that set it.
-  void forget(const desktop::base::rpc::Server *server) {
-    // Its waiting reads too, which would otherwise take the next line in place of a caller still
-    // here, and keep its server from going idle until they did.
-    std::erase_if(readers_, [server](const ReadContext &context) {
-      return context.replyTarget().server == server;
-    });
-
-    if (server == foregroundOwner_) {
-      clearForeground();
-    }
-
-    if (server == owner_) {
-      owner_ = nullptr;
-      typing_.setMode({});
-      // Marked pastes too, which only a program that reads them should get.
-      screen_.setBracketedPaste(false);
-      answerReaders();
-    }
-  }
-
-  // Called when the screen changes size.
-  //
-  // Every reader waiting for a key receives a window-change event; a program blocked on a terminal
-  // read is the only kind the terminal can notify. No typed input is lost, since the line
-  // discipline's buffer is in Input, not in the pending call, so a caller that reads again gets the
-  // same result.
+  // Called when the screen changes size: the slave end's readers hear of it as a window change.
   desktop::base::Async<bool> resized() {
-    auto waiting = std::move(readers_);
-    readers_.clear();
-
-    for (auto &context : waiting) {
-      replyEvent(context, ::ReadEvent::WINDOW_CHANGED);
-    }
-
+    terminal_.setWindowSize(static_cast<uint16_t>(screen_.columns()),
+                            static_cast<uint16_t>(screen_.rows()));
     co_return co_await screen_.show(!pacing_);
   }
 
   // The compositor routes keys to the focused window and wheel events to the hovered window.
-  // View navigation stays local; programs receive only the line discipline's input bytes.
+  // View navigation stays local; the program receives only the bytes keys send.
   desktop::base::Async<bool> inputEvents(const std::vector<desktop::window::Event> &events) {
     for (const auto &event : events) {
-      screen_.pointer(event, monotonicMicroseconds(), typing_.keys.shifted());
+      screen_.pointer(event, monotonicMicroseconds(), keys_.shifted());
       if (event.kind == desktop::window::Input::kButton && event.button == 1) {
         ++repeatGeneration_;
         if (screen_.repeating()) {
@@ -284,7 +110,7 @@ public:
       }
       if (event.kind == desktop::window::Input::kUnfocused ||
           event.kind == desktop::window::Input::kReset) {
-        typing_.keys.resetKeys();
+        keys_.resetKeys();
         continue;
       }
       if (event.kind == desktop::window::Input::kScroll) {
@@ -308,24 +134,18 @@ public:
       // Converts the window library's ordinals back to drivers/keyboard.capnp's enums. The library
       // uses ordinals so programs drawing into windows need no schema; this program uses the
       // schema, since the keys are named there.
-      auto bytes = typing_.keys.accept(static_cast<::Key>(event.key),
-                                       static_cast<::KeyAction>(event.keyAction), event.text);
+      auto bytes = keys_.accept(static_cast<::Key>(event.key),
+                                static_cast<::KeyAction>(event.keyAction), event.text);
       moveView();
       // Once the program has ended, keys only move the view: there is no one to read them.
-      if (ended_) {
-        continue;
-      }
-      auto echo = typing_.type(bytes);
-      escape_.write(echo.data(), echo.size());
-      if (typing_.takeInterrupt()) {
-        (void)co_await interrupted();
+      if (!ended_ && !bytes.empty()) {
+        (void)terminal_.type(bytes.data(), bytes.size());
       }
     }
 
-    auto shown = co_await screen_.show(!pacing_);
-    answerReaders();
-    (void)co_await settle();
-    co_return shown;
+    // The echo, shown at once rather than paced: typing is answered by what it typed.
+    drain();
+    co_return co_await present(terminal_.takeReading());
   }
 
   // The window menu's Copy and Paste, which work as Super+C and Super+V do.
@@ -333,22 +153,77 @@ public:
   void pasteFromMenu() { executor_.spawn(menuCommand(true)); }
 
   // Keep the timer coroutines alive through Executor::drain: a timer completion may already have
-  // queued a continuation. Their remaining waits are canceled when this service is destroyed.
+  // queued a continuation. Their remaining waits are canceled when this is destroyed. The output
+  // watcher is woken to see it should stop.
   void stop() {
     stopped_ = true;
     pacing_ = false;
     screen_.cancelPointer();
+    terminal_.event().signal(0, desktop::base::kTerminalReading);
   }
-  void appearanceChanged() { present(); }
+  void appearanceChanged() { queuePresent(); }
 
-  // Shows that the program has ended, for a window kept open afterward. Typing no longer echoes.
+  // Shows that the program has ended, for a window kept open afterward, after anything it wrote
+  // that is still to be read. Typing no longer reaches anyone.
   void ended(std::string_view note) {
+    drain();
     ended_ = true;
     escape_.write(note.data(), note.size());
     pace();
   }
 
 private:
+  // Reads what the program and its descendants write, until every holder of the slave end has
+  // closed it.
+  desktop::base::Async<bool> watchOutput() {
+    using desktop::base::kReadinessReadable;
+    using desktop::base::kTerminalReading;
+    while (!stopped_) {
+      auto drew = drain();
+      // A program waiting for input has finished drawing, so its output is presented at once with
+      // the cursor where it left it, without waiting for the pause.
+      if (terminal_.takeReading()) {
+        (void)co_await settle();
+      } else if (drew) {
+        pace();
+      }
+      if (stopped_ || terminal_.ended()) {
+        break;
+      }
+      auto status = co_await desktop::base::Awaitable(executor_, terminal_.event().handle(),
+                                                      kReadinessReadable | kTerminalReading |
+                                                          desktop::kSignalPeerClosed);
+      if (status != desktop::SystemCallError::kSuccess) {
+        break;
+      }
+    }
+    co_return true;
+  }
+
+  // Draws all the output there is. Whether there was any.
+  bool drain() {
+    auto drew = false;
+    for (;;) {
+      auto got = terminal_.read(buffer_, sizeof(buffer_));
+      if (!got) {
+        return drew;
+      }
+      // Through the escape parser rather than directly to the screen, since some bytes position the
+      // next. See services/terminal.md.
+      escape_.write(buffer_, got);
+      drew = true;
+    }
+  }
+
+  // Shows what changed: at once with the cursor if a reader is waiting, and otherwise without the
+  // cursor if output is still being held.
+  desktop::base::Async<bool> present(bool waiting) {
+    if (waiting) {
+      co_return co_await settle();
+    }
+    co_return co_await screen_.show(!pacing_);
+  }
+
   // Puts the selected text on the clipboard. Cut does the same, since the screen is the program's
   // output and nothing can be taken out of it. See services/terminal.md#copy-and-paste.
   desktop::base::Async<bool> copy() {
@@ -368,22 +243,21 @@ private:
   }
 
   // Types the clipboard's text, as Keys::paste describes. Only raw pastes are marked; a canonical
-  // paste stops before a line too long for the line discipline, and a raw one the queue cannot hold
-  // is dropped whole. See services/terminal.md#copy-and-paste.
+  // paste stops before a line too long for the line discipline, and a raw one the input ring cannot
+  // hold is dropped whole. See services/terminal.md#copy-and-paste.
   desktop::base::Async<bool> paste() {
     std::string text;
     if (!co_await window_.readClipboard(text) || stopped_ || ended_) {
       co_return false;
     }
-    auto canonical = typing_.mode.canonical;
-    auto bytes = typing_.keys.paste(text, screen_.bracketedPaste() && !canonical,
-                                    canonical ? desktop::terminal::kMaximumLine : 0);
+    auto canonical = terminal_.mode().canonical;
+    auto bytes = keys_.paste(text, screen_.bracketedPaste() && !canonical,
+                             canonical ? desktop::base::kTerminalLine : 0);
     moveView();
-    if (!canonical && (bytes.size() > typing_.queue.room())) {
+    if (!canonical && (bytes.size() > terminal_.room())) {
       co_return false;
     }
-    auto echo = typing_.type(bytes);
-    escape_.write(echo.data(), echo.size());
+    (void)terminal_.type(bytes.data(), bytes.size());
     co_return true;
   }
 
@@ -392,9 +266,8 @@ private:
       if (!co_await paste() || stopped_) {
         co_return;
       }
-      (void)co_await screen_.show(!pacing_);
-      answerReaders();
-      (void)co_await settle();
+      drain();
+      (void)co_await present(terminal_.takeReading());
     } else {
       (void)co_await copy();
     }
@@ -404,7 +277,7 @@ private:
   void moveView() {
     using ViewCommand = desktop::terminal::Keys::ViewCommand;
     auto page = static_cast<int64_t>(screen_.rows() > 1 ? screen_.rows() - 1 : 1);
-    switch (typing_.keys.viewCommand()) {
+    switch (keys_.viewCommand()) {
     case ViewCommand::kPageUp:
       screen_.scrollView(page);
       break;
@@ -434,7 +307,7 @@ private:
         continue;
       }
       if (screen_.repeat()) {
-        present();
+        queuePresent();
       }
       repeatTimer_.setAfter(std::chrono::microseconds(desktop::ui::ScrollBar::kRepeatInterval));
     }
@@ -443,7 +316,7 @@ private:
 
   // Queues one presentation of changes the terminal made itself, such as the scrollbar's. Output is
   // presented by pace() instead.
-  void present() {
+  void queuePresent() {
     if (presentQueued_) {
       return;
     }
@@ -461,8 +334,8 @@ private:
   // per write; presenting each write showed a blank or half-drawn screen with the cursor wherever
   // that write ended. Output that keeps arriving is presented every kOutputHeld without the cursor.
   //
-  // Writes only note the time. The pacer compares against it when its deadline passes, so a burst
-  // of writes costs one timer setting rather than one each.
+  // Reading output only notes the time. The pacer compares against it when its deadline passes, so
+  // a burst costs one timer setting rather than one each.
   void pace() {
     lastOutput_ = monotonicMicroseconds();
     if (pacing_) {
@@ -515,13 +388,8 @@ private:
     co_return true;
   }
 
-  // A program waiting for input has finished drawing, so its output is presented at once with the
-  // cursor where it left it, without waiting for the pause.
+  // Presents at once with the cursor shown, ending any held output.
   desktop::base::Async<bool> settle() {
-    if (readers_.empty()) {
-      co_return true;
-    }
-
     if (pacing_) {
       pacing_ = false;
       (void)paceTimer_.cancel();
@@ -529,100 +397,16 @@ private:
     co_return co_await screen_.show(true);
   }
 
-  static void describe(::TerminalMode::Builder into, const desktop::base::TerminalSettings &mode) {
-    into.setCanonical(mode.canonical);
-    into.setEcho(mode.echo);
-    into.setSignals(mode.signals);
-    into.setMinimum(mode.minimum);
-  }
-
-  void replyRead(ReadContext &context) {
-    auto data = typing_.read(context.params().getCount());
-    auto result = context.results().initData(static_cast<unsigned>(data.size()));
-    if (!data.empty()) {
-      memcpy(result.begin(), data.data(), data.size());
-    }
-    context.results().setEvent(::ReadEvent::NONE);
-    publishReadiness();
-    context.reply();
-  }
-
-  void replyEvent(ReadContext &context, ::ReadEvent event) {
-    context.results().initData(0);
-    context.results().setEvent(event);
-    publishReadiness();
-    context.reply();
-  }
-
-  // Sets every caller's readiness bits from the input state. Called before any reply that consumed
-  // input, so a caller that polls after its read returns sees the state after that read; see
-  // <base/readiness.h>.
-  void publishReadiness() {
-    auto readable = interruptPending_ || typing_.readable();
-    readiness_.publish(desktop::base::kReadinessWritable |
-                       (readable ? desktop::base::kReadinessReadable : 0));
-  }
-
-  // With no foreground controller yet, Ctrl-C answers a terminal read. If the shell is between
-  // reads, one event is remembered so it is not turned into an invisible key press.
-  desktop::base::Async<bool> interrupted() {
-    if (foreground_) {
-      auto answered = co_await foreground_->client->interruptRequest().send();
-      if (answered.ok()) {
-        co_return true;
-      }
-      clearForeground();
-    }
-
-    if (readers_.empty()) {
-      interruptPending_ = true;
-      publishReadiness();
-      co_return false;
-    }
-
-    auto waiting = std::move(readers_);
-    readers_.clear();
-    for (auto &context : waiting) {
-      replyEvent(context, ::ReadEvent::INTERRUPT);
-    }
-    co_return false;
-  }
-
-  void clearForeground() {
-    foregroundOwner_ = nullptr;
-    if (foreground_) {
-      foreground_->transport->close();
-      retiredForegrounds_.push_back(std::move(foreground_));
-    }
-
-    // A Client's reader is a detached coroutine. Keep the object until that reader has observed
-    // stop and ended; a claim can be replaced before its newly spawned reader has run.
-    std::erase_if(retiredForegrounds_,
-                  [](const auto &connection) { return connection->transport->finished(); });
-  }
-
-  // Also publishes readiness, since everything that can make input readable ends here: keys, a
-  // mode change, and the mode's owner going away.
-  void answerReaders() {
-    while (typing_.readable() && !readers_.empty()) {
-      auto context = std::move(readers_.front());
-      readers_.pop_front();
-      replyRead(context);
-    }
-    publishReadiness();
-  }
-
   desktop::base::Executor &executor_;
   desktop::window::Window &window_;
   Screen &screen_;
   desktop::terminal::Escape escape_;
-  Typing &typing_;
-  std::deque<ReadContext> readers_;
-  const desktop::base::rpc::Server *owner_ = nullptr;
-  bool interruptPending_ = false;
+  desktop::terminal::Keys keys_;
+  desktop::base::Pseudoterminal &terminal_;
   bool ended_ = false;
-  desktop::base::ReadinessPublisher readiness_{desktop::base::kReadinessWritable};
   bool presentQueued_ = false;
+  char buffer_[16 * 1024];
+  std::unique_ptr<desktop::base::Async<bool>> output_;
 
   // Output pacing; see pace(). Times are monotonic microseconds.
   static constexpr uint64_t kPaceSlack = 1000;
@@ -635,46 +419,6 @@ private:
   bool stopped_ = false;
   desktop::base::Timer repeatTimer_ = desktop::base::Timer::create();
   std::unique_ptr<desktop::base::Async<bool>> repeat_;
-  std::unique_ptr<ForegroundConnection> foreground_;
-  std::vector<std::unique_ptr<ForegroundConnection>> retiredForegrounds_;
-  const desktop::base::rpc::Server *foregroundOwner_ = nullptr;
-};
-
-// The stream connections this terminal has handed out: the child's three, and any it passes on.
-class Callers {
-public:
-  Callers(desktop::base::Executor &executor, StreamService &service)
-      : executor_(executor), service_(service) {}
-
-  desktop::base::Channel handout() {
-    auto pair = desktop::base::Channel::create();
-    auto server =
-        std::make_unique<desktop::rpc::Stream::Server>(executor_, std::move(pair.first), service_);
-    server->start();
-    callers_.push_back(std::move(server));
-    return std::move(pair.second);
-  }
-
-  // Drops callers whose channels have closed, as happens when a process exits. There are no
-  // subscriptions, so this sweeps rather than being notified: before the next key is handled, where
-  // a mode left behind would otherwise still apply.
-  //
-  // What a caller left is forgotten at once, but its server goes only once idle, since a read can
-  // still be waiting for the cursor to be shown. Forgetting again on a later sweep changes nothing.
-  void reap() {
-    std::erase_if(callers_, [this](const auto &caller) {
-      if (!caller->finished()) {
-        return false;
-      }
-      service_.forget(&caller->transport());
-      return caller->idle();
-    });
-  }
-
-private:
-  desktop::base::Executor &executor_;
-  StreamService &service_;
-  std::vector<std::unique_ptr<desktop::rpc::Stream::Server>> callers_;
 };
 
 // Follows the window's configuration while the terminal runs.
@@ -684,7 +428,7 @@ private:
 // while the terminal was repainting are still seen. A screen resize and a layout change arrive as
 // the same event.
 desktop::base::Task watchWindow(desktop::base::Executor &executor, desktop::window::Window &window,
-                                Screen &screen, StreamService &streams, const bool &stopping) {
+                                Screen &screen, Session &session, const bool &stopping) {
   for (;;) {
     if (!co_await window.reconfigured()) {
       if (!stopping) {
@@ -704,14 +448,14 @@ desktop::base::Task watchWindow(desktop::base::Executor &executor, desktop::wind
     desktop::base::logDebug("%u columns of %u rows in a %ux%u window at a scale of %u/120.",
                             screen.columns(), screen.rows(), screen.width(), screen.height(),
                             window.configuration().scale);
-    (void)co_await streams.resized();
+    (void)co_await session.resized();
   }
 }
 
 // Redraws the screen in a changed terminal font. The cell size changes with it, so readers hear
 // about it as they would a window resize.
-desktop::base::Task restyle(desktop::base::Executor &executor, Screen &screen,
-                            StreamService &streams, desktop::ui::Font font) {
+desktop::base::Task restyle(desktop::base::Executor &executor, Screen &screen, Session &session,
+                            desktop::ui::Font font) {
   if (!screen.restyle(font)) {
     desktop::base::logError("Could not lay out the terminal in %s at %u units.",
                             font.family.c_str(), font.size);
@@ -719,7 +463,7 @@ desktop::base::Task restyle(desktop::base::Executor &executor, Screen &screen,
     co_return;
   }
 
-  (void)co_await streams.resized();
+  (void)co_await session.resized();
 }
 
 // The scheme the settings name, from the map of schemes they hold. A name no scheme has leaves the
@@ -756,8 +500,7 @@ desktop::base::Task openWindow(desktop::base::Executor &executor, desktop::windo
 // window has focus; reading the device directly would keep receiving keys after another window took
 // focus.
 desktop::base::Task readInput(desktop::base::Executor &executor, desktop::window::Window &window,
-                              StreamService &streams, Callers &callers,
-                              desktop::ui::launcher::ApplicationMenu &menu,
+                              Session &session, desktop::ui::launcher::ApplicationMenu &menu,
                               const std::function<void()> &showSettings) {
   std::vector<desktop::window::Event> events;
 
@@ -767,7 +510,8 @@ desktop::base::Task readInput(desktop::base::Executor &executor, desktop::window
       co_return;
     }
 
-    // Closing this window ends this Terminal instance and its stream connections.
+    // Closing this window ends this Terminal instance, and with it the master end: a hangup for
+    // everything still holding the slave end.
     for (const auto &event : events) {
       if (event.kind == desktop::window::Input::kClose) {
         desktop::base::logInfo("The window was closed; exiting.");
@@ -785,8 +529,7 @@ desktop::base::Task readInput(desktop::base::Executor &executor, desktop::window
       return menu.accept(event);
     });
 
-    callers.reap();
-    (void)co_await streams.inputEvents(events);
+    (void)co_await session.inputEvents(events);
   }
 }
 
@@ -816,9 +559,9 @@ void describeLaunch(Request &request, const char *program,
 //
 // A profile launch: the program has what the profile gives within what this Terminal was started
 // with, not within the little the Terminal uses itself. See library/loader.md#profile-launches.
-desktop::base::Task runChild(desktop::base::Executor &executor, Callers &callers,
-                             StreamService &streams, const char *program,
-                             std::vector<const char *> arguments, char **envp,
+desktop::base::Task runChild(desktop::base::Executor &executor,
+                             desktop::base::Pseudoterminal &terminal, Session &session,
+                             const char *program, std::vector<const char *> arguments, char **envp,
                              const desktop::settings::sandbox::Profile &profile, bool hold,
                              desktop::base::Process &child, int &result, const bool &stopping) {
   using namespace desktop;
@@ -844,11 +587,24 @@ desktop::base::Task runChild(desktop::base::Executor &executor, Callers &callers
   if (!profile.full) {
     desktop::settings::sandbox::describe(profile, request.initRestriction());
   }
-  request.handles.standardIn = callers.handout();
-  request.handles.standardOut = callers.handout();
-  request.handles.standardError = callers.handout();
+  // The slave end as all three, each its own handles to it.
+  auto slave = [&terminal](auto &pages, auto &event) {
+    PagesetHandle pagesHandle;
+    EventHandle eventHandle;
+    if (!terminal.slave(&pagesHandle, &eventHandle)) {
+      pages = base::Pageset(pagesHandle);
+      event = base::Event(eventHandle);
+    }
+  };
+  slave(request.handles.standardInRing, request.handles.standardInRingEvent);
+  slave(request.handles.standardOutRing, request.handles.standardOutRingEvent);
+  slave(request.handles.standardErrorRing, request.handles.standardErrorRingEvent);
   auto launched = co_await request.send();
   transport.stop();
+
+  // The child holds the slave end now, and the master can only see it go once this process does
+  // not hold it too.
+  terminal.releaseSlave();
   if (!launched.ok()) {
     result = 1;
     base::logError("Terminal could not launch its child (%ld).",
@@ -868,7 +624,7 @@ desktop::base::Task runChild(desktop::base::Executor &executor, Callers &callers
   if (hold && !stopping) {
     std::string_view name = arguments.front();
     name = name.substr(name.rfind('/') + 1);
-    streams.ended("\r\n[" + std::string(name) + " exited with status " + std::to_string(code) +
+    session.ended("\r\n[" + std::string(name) + " exited with status " + std::to_string(code) +
                   "]\r\n");
     co_return;
   }
@@ -932,7 +688,7 @@ private:
 };
 
 // What the Terminal's menu holds. See services/terminal.md#menu.
-desktop::ui::launcher::Item menuOf(SettingsLauncher &settings, StreamService &streams) {
+desktop::ui::launcher::Item menuOf(SettingsLauncher &settings, Session &session) {
   desktop::ui::launcher::Item root;
   root.kind = desktop::ui::launcher::Item::Kind::kMenu;
   auto action = [&root](std::string name, std::string identity, std::string shortcut,
@@ -946,8 +702,8 @@ desktop::ui::launcher::Item menuOf(SettingsLauncher &settings, StreamService &st
     root.children.push_back(std::move(item));
   };
   action("Copy", "copy", "Super+C", {"clipboard", "selection"},
-         [&streams] { streams.copyFromMenu(); });
-  action("Paste", "paste", "Super+V", {"clipboard"}, [&streams] { streams.pasteFromMenu(); });
+         [&session] { session.copyFromMenu(); });
+  action("Paste", "paste", "Super+V", {"clipboard"}, [&session] { session.pasteFromMenu(); });
   action("Settings", "settings", "Super+,", {"preferences", "colors", "scheme", "scrollback"},
          [&settings] { settings.show(); });
   return root;
@@ -1075,16 +831,21 @@ int main(int argc, char *argv[], char *envp[]) {
                          screen.columns(), screen.rows(), screen.width(), screen.height(),
                          window.configuration().scale);
 
-  Typing typing;
-  StreamService streams(executor, window, screen, typing);
-  Callers callers(executor, streams);
+  // The program's terminal. See services/terminal.md#pseudoterminals.
+  auto terminal = desktop::base::Pseudoterminal::create();
+  if (!terminal) {
+    desktop::base::logError("Could not create a pseudoterminal.");
+    return 1;
+  }
+  Session session(executor, window, screen, *terminal);
+  session.start();
   desktop::base::Process child;
   int result = 0;
   bool stopping = false;
-  executor.spawn(runChild(executor, callers, streams, program, std::move(arguments), envp, profile,
-                          hold, child, result, stopping));
+  executor.spawn(runChild(executor, *terminal, session, program, std::move(arguments), envp,
+                          profile, hold, child, result, stopping));
 
-  executor.spawn(watchWindow(executor, window, screen, streams, stopping));
+  executor.spawn(watchWindow(executor, window, screen, session, stopping));
 
   // The window's menu, which its caption icon and Super+M open, and its settings, which the menu
   // and Super+, open.
@@ -1092,7 +853,7 @@ int main(int argc, char *argv[], char *envp[]) {
   std::function<void()> showSettings = [&settingsLauncher] { settingsLauncher.show(); };
   desktop::ui::launcher::ApplicationMenu menu(executor, window, appearance.current(),
                                               {.program = "Terminal"});
-  menu.setRoot(menuOf(settingsLauncher, streams));
+  menu.setRoot(menuOf(settingsLauncher, session));
 
   auto font = appearance.current().monospace;
   appearance.follow(executor, [&] {
@@ -1103,9 +864,9 @@ int main(int argc, char *argv[], char *envp[]) {
     screen.setColors(appearance.current().colors);
     if (appearance.current().monospace != font) {
       font = appearance.current().monospace;
-      executor.spawn(restyle(executor, screen, streams, font));
+      executor.spawn(restyle(executor, screen, session, font));
     } else {
-      streams.appearanceChanged();
+      session.appearanceChanged();
     }
   });
   // Followed while the terminal runs, so a scheme chosen in the settings window recolors it.
@@ -1115,7 +876,7 @@ int main(int argc, char *argv[], char *envp[]) {
                                 const desktop::settings::Value *) {
       if (!stopping) {
         applySettings(*settings, screen);
-        streams.appearanceChanged();
+        session.appearanceChanged();
       }
     });
     watcher = std::make_unique<desktop::settings::Watcher>(
@@ -1125,7 +886,7 @@ int main(int argc, char *argv[], char *envp[]) {
                                     failure.format().c_str());
         });
   }
-  executor.spawn(readInput(executor, window, streams, callers, menu, showSettings));
+  executor.spawn(readInput(executor, window, session, menu, showSettings));
   executor.run();
 
   // The loop ends when the window does, because it was closed or the compositor went away. Either
@@ -1138,7 +899,7 @@ int main(int argc, char *argv[], char *envp[]) {
   watcher.reset();
   menu.stop();
   settingsLauncher.stop();
-  streams.stop();
+  session.stop();
   if (child.valid()) {
     (void)desktop::base::processTerminate(child.handle(), 0);
   }

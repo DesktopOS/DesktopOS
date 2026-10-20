@@ -615,9 +615,9 @@ struct Session {
   bool supervising = false;
 };
 
-// One end of a pipe given as a standard stream: the pipe's pages and the end's event. See
-// user-include/base/pipe.h.
-struct PipeEnd {
+// One end of a pipe or pseudoterminal given as a standard stream: the pages and the end's event.
+// See user-include/base/pipe.h and user-include/base/pseudoterminal.h.
+struct RingEnd {
   desktop::base::Pageset pages;
   desktop::base::Event event;
 
@@ -640,7 +640,8 @@ struct Bounds {
 };
 
 // How a launch asks for a program to start, beyond its name and arguments: its initial streams,
-// each a channel or a pipe end (a process given none has no terminal; see services/output.md), the
+// each a channel or a pipe or pseudoterminal end (a process given none has no terminal; see
+// services/output.md), the
 // other handles it is given, whether it runs in a Terminal of its own, and whether it starts
 // suspended for a debugger.
 struct StartOptions {
@@ -649,7 +650,7 @@ struct StartOptions {
   desktop::base::Channel standardError;
 
   // In stream order: standard input, output and error. Used only for a stream given no channel.
-  PipeEnd pipes[3];
+  RingEnd rings[3];
 
   std::vector<StartupHandle> handles;
 
@@ -680,8 +681,8 @@ struct StartOptions {
   std::vector<desktop::filesystem::FileGrant> grants;
 
   bool any() const {
-    return standardIn.valid() || standardOut.valid() || standardError.valid() || pipes[0].valid() ||
-           pipes[1].valid() || pipes[2].valid();
+    return standardIn.valid() || standardOut.valid() || standardError.valid() || rings[0].valid() ||
+           rings[1].valid() || rings[2].valid();
   }
 
   // Whether a program `declared` as it is starts in a Terminal of its own rather than by itself:
@@ -809,16 +810,16 @@ void buildProcess(const loader::Located &image, const loader::Source &libraries,
     handles[count++] = options.standardError.handle();
   }
 
-  // A pipe end for each stream given no channel, its pages and then its event.
+  // A pipe or pseudoterminal end for each stream given no channel, its pages and then its event.
   const bool channels[3] = {options.standardIn.valid(), options.standardOut.valid(),
                             options.standardError.valid()};
-  size_t pipeIndex[3] = {};
+  size_t ringIndex[3] = {};
   for (size_t stream = 0; stream < 3; ++stream) {
-    auto &pipe = options.pipes[stream];
-    if (!channels[stream] && pipe.valid()) {
-      pipeIndex[stream] = count;
-      handles[count++] = pipe.pages.handle();
-      handles[count++] = pipe.event.handle();
+    auto &ring = options.rings[stream];
+    if (!channels[stream] && ring.valid()) {
+      ringIndex[stream] = count;
+      handles[count++] = ring.pages.handle();
+      handles[count++] = ring.event.handle();
     }
   }
 
@@ -842,9 +843,9 @@ void buildProcess(const loader::Located &image, const loader::Source &libraries,
   options.standardOut.release();
   options.standardError.release();
   for (size_t stream = 0; stream < 3; ++stream) {
-    if (pipeIndex[stream]) {
-      options.pipes[stream].pages.release();
-      options.pipes[stream].event.release();
+    if (ringIndex[stream]) {
+      options.rings[stream].pages.release();
+      options.rings[stream].event.release();
     }
   }
   for (auto &startup : options.handles) {
@@ -908,9 +909,9 @@ void buildProcess(const loader::Located &image, const loader::Source &libraries,
     bootstrap.standardError = static_cast<uint64_t>(handles[standardErrorIndex]);
   }
   for (size_t stream = 0; stream < 3; ++stream) {
-    if (pipeIndex[stream]) {
-      bootstrap.pipes[stream] = static_cast<uint64_t>(handles[pipeIndex[stream]]);
-      bootstrap.pipeEvents[stream] = static_cast<uint64_t>(handles[pipeIndex[stream] + 1]);
+    if (ringIndex[stream]) {
+      bootstrap.rings[stream] = static_cast<uint64_t>(handles[ringIndex[stream]]);
+      bootstrap.ringEvents[stream] = static_cast<uint64_t>(handles[ringIndex[stream] + 1]);
     }
   }
   for (size_t index = 0; index < options.handles.size(); ++index) {
@@ -1787,12 +1788,12 @@ public:
     options.standardIn = context.paramHandles.standardIn.take();
     options.standardOut = context.paramHandles.standardOut.take();
     options.standardError = context.paramHandles.standardError.take();
-    options.pipes[0] = {context.paramHandles.standardInPipe.take(),
-                        context.paramHandles.standardInPipeEvent.take()};
-    options.pipes[1] = {context.paramHandles.standardOutPipe.take(),
-                        context.paramHandles.standardOutPipeEvent.take()};
-    options.pipes[2] = {context.paramHandles.standardErrorPipe.take(),
-                        context.paramHandles.standardErrorPipeEvent.take()};
+    options.rings[0] = {context.paramHandles.standardInRing.take(),
+                        context.paramHandles.standardInRingEvent.take()};
+    options.rings[1] = {context.paramHandles.standardOutRing.take(),
+                        context.paramHandles.standardOutRingEvent.take()};
+    options.rings[2] = {context.paramHandles.standardErrorRing.take(),
+                        context.paramHandles.standardErrorRingEvent.take()};
     options.terminal = context.params().getTerminal();
 
     // The launcher's own handles, checked before anything is started so a refused launch starts

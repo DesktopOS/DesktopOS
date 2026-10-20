@@ -17,9 +17,10 @@
 // nothing serves a pipe, and a pipe given to a child is these two handles (see Loader.launch in
 // services/loader/loader.capnp). See services/files.md#pipes.
 //
-// The ring is copied with <base/ring.h>. Writers take `writerLock` to add bytes at `head`, readers
-// take `readerLock` to take them at `tail`, so a reader and a writer never wait for each other's
-// copy, and each publishes its index with release order once it has finished with the bytes.
+// The ring is copied with <base/ring.h>. Writers take the RingHeader's `writerLock` to add bytes at
+// `head`, readers take `readerLock` to take them at `tail`, so a reader and a writer never wait for
+// each other's copy, and each publishes its index with release order once it has finished with the
+// bytes.
 //
 // The kernel says when one side is gone: an end raises kSignalPeerClosed once every handle to the
 // other end is closed, by whoever held it or by its process ending. With no writer left that is
@@ -56,15 +57,12 @@ struct PipeSetting {
   std::atomic<uint32_t> waiters{0};
 };
 
-struct PipeHeader {
-  // Fixed by the creator before the pages are shared. Offsets are from the start of the pages.
-  uint32_t ringOffset = 0;
-  uint32_t ringSize = 0;
-
-  // The object IDs (ObjectInfo::id) of the two event ends, which is how a holder given an end
-  // learns which one it holds.
-  uint64_t readerEvent = 0;
-  uint64_t writerEvent = 0;
+// One direction of bytes through a ring in shared pages: the indices, the locks and the two
+// readiness settings. A pipe has one; a pseudoterminal two (<base/pseudoterminal.h>).
+struct RingHeader {
+  // Fixed by the creator before the pages are shared. The offset is from the start of the pages.
+  uint32_t offset = 0;
+  uint32_t size = 0;
 
   // Written by writers, under their lock: the futex word below, zero when free, one when held and
   // two when held with others waiting. `writersWaiting` counts writers between clearing kPipeRead
@@ -78,10 +76,28 @@ struct PipeHeader {
   std::atomic<int> readerLock{0};
   std::atomic<uint32_t> readersWaiting{0};
 
-  // The read end's readable bit, which writers set, and the write end's writable bit, which readers
-  // set. Changed by both sides without a lock.
+  // The reading end's readable bit, which writers set, and the writing end's writable bit, which
+  // readers set. Changed by both sides without a lock.
   alignas(64) PipeSetting readable;
   alignas(64) PipeSetting writable;
+};
+
+// What shared pages holding a stream begin with, so a process given pages and an event as a
+// standard stream (see Loader.launch) can tell a pipe from a pseudoterminal.
+enum class SharedStreamKind : uint32_t {
+  kPipe = 0x65706970,     // "pipe"
+  kTerminal = 0x79747470, // "ptty"
+};
+
+struct PipeHeader {
+  SharedStreamKind kind = SharedStreamKind::kPipe;
+
+  // The object IDs (ObjectInfo::id) of the two event ends, which is how a holder given an end
+  // learns which one it holds.
+  uint64_t readerEvent = 0;
+  uint64_t writerEvent = 0;
+
+  RingHeader ring;
 };
 
 // The pages begin with the header, and the ring starts on the page after it.

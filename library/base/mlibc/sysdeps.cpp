@@ -1985,13 +1985,31 @@ int Sysdeps<Tcsetattr>::operator()(int fd, int, const struct termios *attr) {
   return files->setTerminalMode(fd, &mode);
 }
 
-// A write to a terminal returns once the Terminal has answered it, so nothing this process wrote is
-// still on its way and there is nothing to wait for. getpass() calls this.
+// A write to a terminal returns once its bytes are in the pseudoterminal's output ring, where the
+// master reads them; nothing here holds them on the way, so there is nothing to wait for. getpass()
+// calls this.
 int Sysdeps<Tcdrain>::operator()(int fd) {
   if (sysdep<Isatty>(fd)) {
     return ENOTTY;
   }
   return 0;
+}
+
+// posix_openpt(), ptsname() and unlockpt() over the descriptor table's pseudoterminals; see
+// FileOperations::openTerminal. A slave end is never locked, and grantpt() has no owners to change.
+int Sysdeps<Openpt>::operator()(int flags, int *fd) {
+  const auto *files = desktop::base::fileOperations();
+  return (files && files->openTerminal) ? files->openTerminal(flags, fd) : ENOSYS;
+}
+
+int Sysdeps<Ptsname>::operator()(int fd, char *buffer, size_t length) {
+  const auto *files = desktop::base::fileOperations();
+  return (files && files->terminalName) ? files->terminalName(fd, buffer, length) : ENOTTY;
+}
+
+int Sysdeps<Unlockpt>::operator()(int fd) {
+  char name[64];
+  return sysdep<Ptsname>(fd, name, sizeof(name));
 }
 
 int Sysdeps<Ttyname>::operator()(int fd, char *buffer, size_t size) {
@@ -2047,6 +2065,25 @@ int Sysdeps<Ioctl>::operator()(int fd, unsigned long request, void *argument, in
   }
 
   const auto *files = desktop::base::fileOperations();
+  if (request == TIOCSWINSZ) {
+    if (!files || !files->setWindowSize) {
+      return ENOTTY;
+    }
+    const auto *window = static_cast<const struct winsize *>(argument);
+    auto error = files->setWindowSize(fd, window->ws_col, window->ws_row);
+    if (!error) {
+      *result = 0;
+    }
+    return error;
+  }
+  // There are no sessions, so a terminal is controlling for whoever holds it.
+  if ((request == TIOCSCTTY) || (request == TIOCNOTTY)) {
+    if (sysdep<Isatty>(fd)) {
+      return ENOTTY;
+    }
+    *result = 0;
+    return 0;
+  }
   if (request == FIONREAD) {
     if (!files || !files->readableBytes) {
       return ENOTTY;

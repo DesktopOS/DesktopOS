@@ -8,7 +8,8 @@ caller.
 kernel diagnostics ------------------------> debug port --> kernel log ring --> Logger --> file (keeplog=<path>)
                                                                                 \--> logview stdout
 service/driver logs --> Logger -------------> debug port
-application stdout --> descriptor --> Stream --> Terminal window --> Compositor --> Display
+application stdout --> descriptor --> pseudoterminal --> Terminal window --> Compositor --> Display
+                                  \--> Stream or pipe, when redirected
                                   \--> debug port, with no stream (services, windowed applications)
 ```
 
@@ -155,22 +156,24 @@ QEMU's `Data.img`.
 
 ## Standard streams
 
-[Stream](terminal/terminal.capnp) provides byte input/output, terminal modes,
-readiness and foreground control. Descriptors 0, 1 and 2 are ordinary entries in
+A process's standard streams are each a [Stream](terminal/terminal.capnp) channel, a ring in
+shared pages, or nothing. Descriptors 0, 1 and 2 are ordinary entries in
 `library/base-cpp/files.cpp`; `dup2` can replace them with files or other streams.
-Streams reject seeking with `ESPIPE`, and a stream the process was given is asked
-whether it is a terminal with `Stream.mode`.
 
-The Loader passes initial stream channels through the auxiliary vector, or, for a
-stream that is one end of a [pipe](files.md#pipes), the pipe's pages and the end's
-event, which the C library makes that descriptor. Launchers forward the channels they
-were given, give pipe ends as they are, and serve other redirected descriptors as
-streams to their children; `spawn` and `posix_spawn` pass a descriptor that is still
-the stream the caller was given as a duplicate of that channel. See the
-[zsh port](../ports/zsh/README.md) for redirection and pipeline behavior.
+- A terminal is the slave end of a [pseudoterminal](terminal.md#pseudoterminals), a ring the
+  C library reads and writes itself, as it does one end of a [pipe](files.md#pipes). The Loader
+  passes either as the pages and the end's event through the auxiliary vector, and the C library
+  makes that descriptor.
+- A Stream is bytes served by another process: a redirected file, a device, or a test's capture.
+  It rejects seeking with `ESPIPE` and is never a terminal, so asking costs no message.
+
+Launchers forward the channels they were given, give pipe and pseudoterminal ends as they are,
+and serve other redirected descriptors as streams to their children; `spawn` and `posix_spawn`
+pass a descriptor that is still the stream the caller was given as a duplicate of that channel.
+See the [zsh port](../ports/zsh/README.md) for redirection and pipeline behavior.
 
 A terminal belongs to the program a Terminal started and to whatever that program
-passes its streams on to; nothing else can open it. A program started with no streams,
+passes its slave end on to; nothing else can open it. A program started with no streams,
 such as a service or a windowed application launched from the bar, has no terminal:
 writes go to the `debugWrite` fallback and so to the log, reads fail with `EIO`, and
 terminal mode requests fail with `ENOTTY`. Such a descriptor still reports being a
@@ -180,8 +183,8 @@ A launcher that wants a command-line program in a window of its own asks the Loa
 for that with `Loader.launch`'s `terminal`; see
 [Terminal launches](../apps/shell/README.md#terminal-launches).
 
-A stream whose far end has gone (closing a Terminal window ends that Terminal) is a
-hangup, reported in ways a program can act on:
+A stream whose far end has gone, or a slave end whose master has (closing a Terminal window
+ends that Terminal), is a hangup, reported in ways a program can act on:
 
 - A write fails with `EIO`. The debug port is the fallback for a process given no
   stream, not for one whose stream went away, so output is not diverted to the log.
@@ -196,16 +199,15 @@ Programs that keep drawing should stop when their terminal does: `top` exits whe
 its terminal input ends, or on a failed write if the hangup arrives while it is
 drawing.
 
-The status distinguishes a hangup from other failures: writing to a closed
+For a Stream, the status distinguishes a hangup from other failures: writing to a closed
 channel returns `kPeerClosed`, and a call pending when the far end closes fails
-with `kCanceled`.
+with `kCanceled`. A slave end learns of it from `kSignalPeerClosed` on its event.
 
-A descriptor with a supplied stream asks that stream whether it is a terminal,
-once. Services are started with no streams, so none can wait on a Terminal drawing
-through the Compositor, or on itself: the C library asks whether standard output is
-a terminal before flushing it at exit, and a service cannot answer a request from
-its own executor while that executor is blocked on the request. The Logger avoids
-logging to itself for the same reason.
+Services are started with no streams, so none can wait on a Terminal drawing through the
+Compositor, or on itself. The C library asks whether standard output is a terminal before
+flushing it at exit, which for any descriptor is answered without a message. The Logger avoids
+logging to itself for a related reason: a service cannot answer a request from its own executor
+while that executor is blocked on the request.
 
 ## Display path
 
@@ -219,7 +221,7 @@ required to update scanout.
 See [terminal.md](terminal.md) for input and escape sequences,
 [windows.md](windows.md) for buffer ownership and presentation, and
 [Terminal launches](../apps/shell/README.md#terminal-launches) for independent
-windows. There is no pty service.
+windows.
 
 ## The kernel console
 

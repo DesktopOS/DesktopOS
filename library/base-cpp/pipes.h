@@ -15,6 +15,8 @@
 #include <memory>
 #include <stddef.h>
 
+#include "rings.h"
+
 // One end of a pipe as this process holds it, for files.cpp's descriptor table. See <base/pipe.h>
 // for what the holders share and services/files.md#pipes for the behavior.
 namespace desktop::files {
@@ -65,37 +67,7 @@ private:
   // Whether the mapping succeeded and the header describes these pages and one of their ends.
   bool attach();
 
-  uint32_t buffered() const;
-  uint32_t room() const;
-
-  // Whether this end's readiness bit holds: anything buffered for a reader, room for a PIPE_BUF
-  // write for a writer.
-  bool ready() const;
-
-  // This end's bit's PipeSetting, and the other end's.
-  base::PipeSetting &ownSetting() const;
-  base::PipeSetting &peerSetting() const;
-
-  // Clears this end's readiness bit, which an operation found false, and sets it again if it came
-  // true meanwhile. Returns once the bit says what the ring does, or the other side has gone. See
-  // PipeSetting.
-  void refresh(uint32_t bit);
-
-  // Waits for the sets counted in `setting`'s word, which was `seen`, to finish. False if the other
-  // side has gone, in which case they need not.
-  bool waitForSetters(base::PipeSetting &setting, uint32_t seen) const;
-
-  // Waits until the other side sets `bit` or is gone, counted in `waiting` meanwhile. `ready` looks
-  // at the ring once more after the bit is cleared, so a change before the clear is never lost.
-  // Returns an errno.
-  template <typename Ready> int wait(uint32_t bit, std::atomic<uint32_t> &waiting, Ready ready);
-
-  // Sets `bit` on this end again if another holder of it is waiting, after an operation that left
-  // something for it: that holder's clear may have taken the other side's signal.
-  void pass(uint32_t bit, const std::atomic<uint32_t> &waiting);
-
-  // Whether every holder of the other end has closed it.
-  bool peerClosed() const;
+  RingAccess access() const;
 
   base::Pageset pages_;
   base::Vmar mapping_;

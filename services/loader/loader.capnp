@@ -13,13 +13,16 @@ interface Loader {
   # Returns kNotFound for a name that is absent and for an image that cannot be started alike.
   # The returned handle permits observation and control; duplicate with fewer rights to delegate.
   # Optional Stream channels supply stdin/stdout/stderr. A program given none has no terminal: its
-  # output goes to the log and its input is unavailable. See services/output.md.
+  # output goes to the log and its input is unavailable. A Stream is never a terminal. See
+  # services/output.md.
   # Channels are transferred, so duplicate first if the caller needs to retain a handle.
   #
-  # A stream may instead be one end of a pipe: its `...Pipe` pages and `...PipeEvent` end (see
-  # user-include/base/pipe.h), both or neither, in place of the channel. The program then reads or
-  # writes the pipe itself, and nothing serves it. A pipe end given with a channel for the same
-  # stream is closed unused. See services/files.md#pipes.
+  # A stream may instead be a ring in shared pages, one end of a pipe or of a pseudoterminal: its
+  # `...Ring` pages and `...RingEvent` end (see user-include/base/pipe.h and
+  # user-include/base/pseudoterminal.h), both or neither, in place of the channel. The program then
+  # reads or writes the ring itself, and nothing serves it. A pseudoterminal's slave end is the
+  # program's terminal. A ring given with a channel for the same stream is closed unused. See
+  # services/files.md#pipes and services/terminal.md#pseudoterminals.
   #
   # `terminal` asks for a program that is given no streams and declares no use of `windows` to run
   # in a new Terminal window, as a person launching a command-line program expects. The process is
@@ -68,12 +71,12 @@ interface Loader {
              terminal      :Bool,
              crashHandler  :UInt32 $Rpc.handle(channel),
              debug         :Bool,
-             standardInPipe         :UInt32 $Rpc.handle(pageset),
-             standardInPipeEvent    :UInt32 $Rpc.handle(event),
-             standardOutPipe        :UInt32 $Rpc.handle(pageset),
-             standardOutPipeEvent   :UInt32 $Rpc.handle(event),
-             standardErrorPipe      :UInt32 $Rpc.handle(pageset),
-             standardErrorPipeEvent :UInt32 $Rpc.handle(event),
+             standardInRing         :UInt32 $Rpc.handle(pageset),
+             standardInRingEvent    :UInt32 $Rpc.handle(event),
+             standardOutRing        :UInt32 $Rpc.handle(pageset),
+             standardOutRingEvent   :UInt32 $Rpc.handle(event),
+             standardErrorRing      :UInt32 $Rpc.handle(pageset),
+             standardErrorRingEvent :UInt32 $Rpc.handle(event),
              handles   :List(UInt32) $Rpc.handle(any),
              handleIds :List(UInt32),
              restriction :Restriction,

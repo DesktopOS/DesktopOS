@@ -46,10 +46,10 @@
 // from zsh's descriptor table. This is the part underneath that anything else needs: start one
 // program with three streams and report when it ends.
 //
-// It makes the same translation the shell does: children receive channels and pipe ends (see
-// services/loader/loader.capnp) while POSIX callers have descriptors, so a pipe end passed to a
-// child is given to it as it is, and any other descriptor is served to it as a Stream from this
-// side.
+// It makes the same translation the shell does: children receive channels and rings (see
+// services/loader/loader.capnp) while POSIX callers have descriptors, so a pipe or pseudoterminal
+// end passed to a child is given to it as it is, and any other descriptor is served to it as a
+// Stream from this side, which a child never takes for a terminal.
 namespace desktop::base {
 namespace {
 
@@ -57,7 +57,7 @@ namespace {
 //
 // Uses the C library's read and write rather than the file table directly, so whatever the
 // descriptor is (a file, a device, one of this process's streams) behaves as it would for this
-// process. A pipe end is never served: the child is given the end itself.
+// process. A pipe or pseudoterminal end is never served: the child is given the end itself.
 class DescriptorStream : public ::desktop::rpc::Stream::Service {
 public:
   explicit DescriptorStream(int descriptor) : descriptor_(descriptor) {}
@@ -91,27 +91,6 @@ public:
     for (long index = 0; index < moved; ++index) {
       data[static_cast<unsigned>(index)] = buffer[static_cast<size_t>(index)];
     }
-    context.reply();
-    co_return;
-  }
-
-  // Never a terminal, so a child given one of these as output gets false from isatty() and does not
-  // format for a screen.
-  base::rpc::Handled mode(ModeContext context) override {
-    context.results().setTerminal(false);
-    context.reply();
-    co_return;
-  }
-
-  base::rpc::Handled setMode(SetModeContext context) override {
-    context.results().setAccepted(false);
-    context.reply();
-    co_return;
-  }
-
-  base::rpc::Handled windowSize(WindowSizeContext context) override {
-    context.results().setColumns(0);
-    context.results().setRows(0);
     context.reply();
     co_return;
   }
@@ -184,8 +163,8 @@ std::map<uint64_t, Child> &children() {
   return started;
 }
 
-// A pipe end given to a child as one of its streams.
-struct PipeHandout {
+// A pipe or pseudoterminal end given to a child as one of its streams.
+struct RingHandout {
   base::Pageset pages;
   base::Event event;
 };
@@ -214,7 +193,7 @@ int launchError(SystemCallError status) {
 
 // Sends the launch request, a single message once the streams are ready.
 base::Task launch(base::Executor &executor, const SpawnRequest &request, base::Channel streams[3],
-                  PipeHandout pipes[3], Given &given, ProcessHandle &process,
+                  RingHandout rings[3], Given &given, ProcessHandle &process,
                   SuspendHandle &suspension, int &error) {
   auto opened = co_await base::openService(executor, "loader");
   if (!opened.ok()) {
@@ -247,12 +226,12 @@ base::Task launch(base::Executor &executor, const SpawnRequest &request, base::C
   message.handles.standardIn = std::move(streams[0]);
   message.handles.standardOut = std::move(streams[1]);
   message.handles.standardError = std::move(streams[2]);
-  message.handles.standardInPipe = std::move(pipes[0].pages);
-  message.handles.standardInPipeEvent = std::move(pipes[0].event);
-  message.handles.standardOutPipe = std::move(pipes[1].pages);
-  message.handles.standardOutPipeEvent = std::move(pipes[1].event);
-  message.handles.standardErrorPipe = std::move(pipes[2].pages);
-  message.handles.standardErrorPipeEvent = std::move(pipes[2].event);
+  message.handles.standardInRing = std::move(rings[0].pages);
+  message.handles.standardInRingEvent = std::move(rings[0].event);
+  message.handles.standardOutRing = std::move(rings[1].pages);
+  message.handles.standardOutRingEvent = std::move(rings[1].event);
+  message.handles.standardErrorRing = std::move(rings[2].pages);
+  message.handles.standardErrorRingEvent = std::move(rings[2].event);
 
   if (const auto *restriction = request.restriction) {
     auto restricted = message.initRestriction();
@@ -465,10 +444,11 @@ int spawn(const SpawnRequest &request, uint64_t *id) {
     }
   }
 
-  // For each stream that is one of our descriptors, the end itself if it is a pipe end, which the
-  // child then shares with whoever else holds the pipe. Otherwise a channel pair: the far end goes
-  // to the child in the launch, and this end is served once the child exists.
-  PipeHandout pipes[3];
+  // For each stream that is one of our descriptors, the end itself if it is a pipe or
+  // pseudoterminal end, which the child then shares with whoever else holds it. Otherwise a channel
+  // pair: the far end goes to the child in the launch, and this end is served once the child
+  // exists.
+  RingHandout rings[3];
   base::Channel served[3];
   for (int index = 0; index < 3; ++index) {
     if (descriptors[index] < 0) {
@@ -477,8 +457,8 @@ int spawn(const SpawnRequest &request, uint64_t *id) {
 
     PagesetHandle pages;
     EventHandle event;
-    if (files->pipeEnd && !files->pipeEnd(descriptors[index], &pages, &event)) {
-      pipes[index] = {base::Pageset(pages), base::Event(event)};
+    if (files->ringEnd && !files->ringEnd(descriptors[index], &pages, &event)) {
+      rings[index] = {base::Pageset(pages), base::Event(event)};
       continue;
     }
 
@@ -495,7 +475,7 @@ int spawn(const SpawnRequest &request, uint64_t *id) {
   ProcessHandle process;
   SuspendHandle suspension;
   int error = EIO;
-  executor.spawn(launch(executor, launched, handouts, pipes, given, process, suspension, error));
+  executor.spawn(launch(executor, launched, handouts, rings, given, process, suspension, error));
   executor.run();
   if (error) {
     return error;

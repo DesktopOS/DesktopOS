@@ -12,8 +12,9 @@ logic. Descriptors 0–2 are ordinary entries, so `dup2` can redirect them. `exe
 keeps the redirection in the shell and affects later children.
 
 [launcher.cpp](launcher.cpp) exports the current descriptors when launching a child.
-Inherited streams are duplicated; files and other descriptors are served through
-Stream connections. Children receive channels, not a cloned descriptor table.
+Inherited streams are duplicated, pipe and pseudoterminal ends are given as they are, and files
+and other descriptors are served through Stream connections. Children receive channels and rings,
+not a cloned descriptor table.
 
 Here-documents and here-strings use `openMemory` descriptors rather than upstream's
 unlinked temporary file, so they need no writable temporary directory.
@@ -61,20 +62,23 @@ ZLE waits for the rest of a key sequence, up to `KEYTIMEOUT`, with `poll`, and r
 bracketed paste the same way; it turns bracketed paste on at every prompt, so pasted lines
 wait for Enter (see [Copy and paste](../../services/terminal.md#copy-and-paste)).
 
-At a prompt, terminal read events synchronously invoke zsh's `SIGWINCH` or `SIGINT`
-handler and return `EINTR`. Ctrl-D is a raw byte handled by ZLE. These events do not
-provide asynchronous signal delivery or signal masking.
+At a prompt, a window change or Ctrl-C reported by a terminal read synchronously invokes zsh's
+`SIGWINCH` or `SIGINT` handler and returns `EINTR` (see
+[interrupts and window changes](../../services/terminal.md#interrupts-and-window-changes)).
+Ctrl-D is a raw byte handled by ZLE. These events do not provide asynchronous signal delivery or
+signal masking.
 
-## Foreground control
+## Interrupting commands
 
-The launcher claims the terminal through zsh's stable `SHTTY`, so redirected stdin
-does not detach keyboard control. Ctrl-C then reaches a callback served by zsh's
-executor. It stops launching further pipeline stages and terminates running children
-with status 130. Child handlers do not run and child syscalls do not return `EINTR`.
+While a command runs, the launcher watches the terminal through zsh's stable `SHTTY`, so
+redirected stdin does not detach keyboard control, for the pseudoterminal's
+`kTerminalInterrupted`. Ctrl-C then stops launching further pipeline stages and terminates running
+children with status 130, including when it was typed after the line was entered and before the
+command started. A child reading the terminal hears of the interrupt itself, but the launcher
+terminates it whatever its handler does.
 
-The claim remains until child results are collected, then is released before the
-next prompt. There is no background job control, process-group model or trap delivery
-during child execution.
+The watch ends once child results are collected, before the next prompt. There is no background
+job control, process-group model or trap delivery during child execution.
 
 ## Persistent state
 

@@ -54,20 +54,21 @@ inline constexpr uintptr_t kAuxProvider = 0x1001;
 // these start.
 //
 // Each is a channel speaking Stream (see services/terminal/terminal.capnp), or invalid if none was
-// chosen, in which case the process has no terminal and writes to the debug port. Redirection is
-// just passing a different channel. See services/output.md#standard-streams.
+// chosen, in which case the process writes to the debug port unless it was given a ring for the
+// stream instead (below). Redirection is just passing a different channel. See
+// services/output.md#standard-streams.
 inline constexpr uintptr_t kAuxStandardIn = 0x1004;
 inline constexpr uintptr_t kAuxStandardOut = 0x1005;
 inline constexpr uintptr_t kAuxStandardError = 0x1006;
 
-// A standard stream given as one end of a pipe instead of a channel: the pipe's pages, then the
-// end's event (see <base/pipe.h>). Both or neither.
-inline constexpr uintptr_t kAuxStandardInPipe = 0x1007;
-inline constexpr uintptr_t kAuxStandardOutPipe = 0x1008;
-inline constexpr uintptr_t kAuxStandardErrorPipe = 0x1009;
-inline constexpr uintptr_t kAuxStandardInPipeEvent = 0x100a;
-inline constexpr uintptr_t kAuxStandardOutPipeEvent = 0x100b;
-inline constexpr uintptr_t kAuxStandardErrorPipeEvent = 0x100c;
+// A standard stream given as one end of a pipe or a pseudoterminal instead of a channel: the pages,
+// then the end's event (see <base/pipe.h> and <base/pseudoterminal.h>). Both or neither.
+inline constexpr uintptr_t kAuxStandardInRing = 0x1007;
+inline constexpr uintptr_t kAuxStandardOutRing = 0x1008;
+inline constexpr uintptr_t kAuxStandardErrorRing = 0x1009;
+inline constexpr uintptr_t kAuxStandardInRingEvent = 0x100a;
+inline constexpr uintptr_t kAuxStandardOutRingEvent = 0x100b;
+inline constexpr uintptr_t kAuxStandardErrorRingEvent = 0x100c;
 
 // The handles a launcher gave the process beyond its streams: the address of a table of
 // StartupHandleEntry on the initial stack, and how many entries it has. See takeStartupHandle.
@@ -140,17 +141,17 @@ Export ChannelHandle standardOutChannel();
 Export ChannelHandle standardErrorChannel();
 Export ChannelHandle standardInChannel();
 
-// A standard stream (0, 1 or 2) this process was given as a pipe end, or invalid handles if it was
-// given a channel or nothing.
+// A standard stream (0, 1 or 2) this process was given as a pipe or pseudoterminal end, or invalid
+// handles if it was given a channel or nothing.
 //
 // The C library's descriptor table takes both handles over when it starts, as descriptor 0, 1 or 2
-// on the pipe, and they are closed with that descriptor. Pass the end on with
-// FileOperations.pipeEnd on the descriptor, not with these.
-struct StandardPipe {
+// on the ring, and they are closed with that descriptor. Pass the end on with
+// FileOperations.ringEnd on the descriptor, not with these.
+struct StandardRing {
   PagesetHandle pages;
   EventHandle event;
 };
-Export StandardPipe standardPipe(int stream);
+Export StandardRing standardRing(int stream);
 
 // Called only by the startup code. A program is entered through library/base/mlibc/entry.cpp or
 // mlibc/dynamic.cpp, and each passes the initial stack here first; the accessors above read what

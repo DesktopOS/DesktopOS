@@ -6463,12 +6463,19 @@ static int useStreamHangup() {
   return failures;
 }
 
-// Holds every read until a write of "release" answers them, and reports how many it holds as the
-// window width, which the child can ask while one of its threads waits on a read.
+// Holds every read until a write of "release" answers them. Its readiness event reads as readable
+// until it holds a read, which the child polls for while one of its threads waits on a read.
 class HeldReadStream : public desktop::rpc::Stream::Service {
 public:
   desktop::base::rpc::Handled read(ReadContext context) override {
     held_.push_back(std::move(context));
+    readiness_.publish(desktop::base::kReadinessWritable);
+    co_return;
+  }
+
+  desktop::base::rpc::Handled readinessEvent(ReadinessEventContext context) override {
+    context.handles.event = desktop::base::Event(readiness_.subscribe());
+    context.reply();
     co_return;
   }
 
@@ -6483,22 +6490,16 @@ public:
       held_.clear();
       for (auto &held : waiting) {
         held.results().initData(1)[0] = 'r';
-        held.results().setEvent(::ReadEvent::NONE);
         held.reply();
       }
     }
     co_return;
   }
 
-  desktop::base::rpc::Handled windowSize(WindowSizeContext context) override {
-    context.results().setColumns(static_cast<uint16_t>(held_.size()));
-    context.results().setRows(1);
-    context.reply();
-    co_return;
-  }
-
 private:
   std::vector<ReadContext> held_;
+  desktop::base::ReadinessPublisher readiness_{desktop::base::kReadinessReadable |
+                                               desktop::base::kReadinessWritable};
 };
 
 // The held-read test's child. One thread reads standard input, which the parent holds unanswered,
@@ -6524,16 +6525,15 @@ static int heldStreamReadChild() {
   std::thread reader([&] { got.store(read(STDIN_FILENO, &byte, 1)); });
 
   // Until the service holds the read, so the calls below overlap it.
-  const auto *files = desktop::base::fileOperations();
   for (;;) {
-    uint16_t columns = 0;
-    uint16_t rows = 0;
-    if (auto error = files->windowSize(STDOUT_FILENO, &columns, &rows)) {
-      desktop::base::logError("Asking for the window size failed with %d.", error);
+    pollfd holding = {.fd = STDOUT_FILENO, .events = POLLIN, .revents = 0};
+    auto ready = poll(&holding, 1, 0);
+    if (ready < 0) {
+      desktop::base::logError("Polling the stream failed with errno %d.", errno);
       ++failures;
       break;
     }
-    if (columns) {
+    if (!ready) {
       break;
     }
     sched_yield();
@@ -6997,236 +6997,180 @@ static int useZsh() {
   return failures;
 }
 
-// A terminal served by this program: it responds as the terminal does, gives a child scripted
-// keystrokes, and keeps what the child drew, so the line editor can be tested without a person at a
-// keyboard.
-class TerminalStream : public desktop::rpc::Stream::Service {
-  struct ForegroundConnection {
-    std::unique_ptr<desktop::base::rpc::Client> transport;
-    std::unique_ptr<desktop::rpc::TerminalForeground::Client> client;
+// A terminal of this program's own: the master end of a pseudoterminal, typing a script at a child
+// on its slave end and keeping what the child drew, so the line editor can be tested without a
+// person at a keyboard.
+//
+// Each line is typed once the child has read everything typed before and is waiting to read more,
+// as a person types at a prompt. An interrupt is typed once the child has read everything and has
+// stopped reading for a while, as a person interrupts a command that is running.
+class ScriptedTerminal {
+public:
+  struct Step {
+    std::string typed;
+    bool interrupt = false;
+
+    // Typed only once the reader has left canonical mode, for a program that reads a key at a time
+    // and is sent keys a line editor would drop, such as Escape.
+    bool raw = false;
   };
 
-public:
-  TerminalStream(desktop::base::Executor &executor, std::string typed,
-                 std::vector<unsigned> interruptClaims = {})
-      : executor_(executor), typed_(std::move(typed)),
-        interruptClaims_(std::move(interruptClaims)) {
-    publish();
-  }
-
-  desktop::base::rpc::Handled write(WriteContext context) override {
-    auto data = context.params().getData();
-    captured_.append(reinterpret_cast<const char *>(data.begin()), data.size());
-    context.results().setWritten(data.size());
-    context.reply();
-    co_return;
-  }
-
-  // Once the script is used up this still returns empty as a safety net, but the test requires the
-  // final raw Ctrl-D to make zsh exit before it reaches that fallback.
-  desktop::base::rpc::Handled read(ReadContext context) override {
-    auto wanted = static_cast<size_t>(context.params().getCount());
-
-    // The real terminal recognizes ISIG Ctrl-C before it becomes a byte. Script the same terminal
-    // event here so the end-to-end test reaches the descriptor table and zsh's own handler.
-    if (wanted && (position_ < typed_.size()) && (typed_[position_] == '\3')) {
-      ++position_;
-      context.results().initData(0);
-      context.results().setEvent(::ReadEvent::INTERRUPT);
-      publish();
-      context.reply();
-      co_return;
+  ScriptedTerminal(desktop::base::Executor &executor, std::vector<Step> steps)
+      : executor_(executor), steps_(std::move(steps)),
+        terminal_(desktop::base::Pseudoterminal::create()) {
+    if (terminal_) {
+      terminal_->setWindowSize(80, 24);
     }
+  }
 
-    auto left = typed_.size() - position_;
-    auto moved = wanted < left ? wanted : left;
-    auto data = context.results().initData(static_cast<unsigned>(moved));
-    if (moved) {
-      memcpy(data.begin(), typed_.data() + position_, moved);
-      position_ += moved;
-    } else if (wanted) {
-      ++emptyReads_;
+  bool valid() const { return terminal_ != nullptr; }
+  desktop::base::Pseudoterminal &terminal() { return *terminal_; }
+
+  // Types the script and keeps the output, until every holder of the slave end has closed it or
+  // `seconds` have passed. Looks every few milliseconds rather than waiting on the master end,
+  // since an interrupt is typed on a pause, which nothing signals.
+  //
+  // A child drawing a megabyte has stopped waiting for the keyboard and is redrawing as fast as it
+  // can, as a pager that reads end of file in place of a keypress does. Nothing scripted here draws
+  // that much, so `runaway` is ended with 141 then, and the run fails with what was drawn rather
+  // than hanging until the boot is killed.
+  desktop::base::Async<bool> run(unsigned seconds, desktop::ProcessHandle runaway = {}) {
+    constexpr size_t kRunaway = 1u << 20;
+    constexpr uint64_t kTurn = 5000;
+    auto timer = desktop::base::Timer::create();
+    uint64_t elapsed = 0;
+    uint64_t quiet = 0;
+    while (!terminal_->ended()) {
+      if (elapsed > uint64_t{seconds} * 1'000'000) {
+        timedOut_ = true;
+        break;
+      }
+      drain();
+      if (runaway.isValid() && (captured_.size() > kRunaway)) {
+        (void)desktop::base::processTerminate(runaway, 141);
+        runaway = {};
+      }
+      auto consumed = terminal_->room() == desktop::base::kTerminalRingSize;
+      auto reading = terminal_->takeReading();
+      quiet = (consumed && !reading) ? quiet + kTurn : 0;
+      if (next_ < steps_.size()) {
+        const auto &step = steps_[next_];
+        if (!step.interrupt && consumed && reading && (!step.raw || !terminal_->mode().canonical)) {
+          auto mode = terminal_->mode();
+          editing_ += (!mode.canonical && !mode.echo) ? 1 : 0;
+          ++lines_;
+          type(step.typed);
+        } else if (step.interrupt && (quiet >= 300'000)) {
+          ++interrupts_;
+          type("\3");
+        }
+      }
+      timer.setAfter(std::chrono::microseconds(kTurn));
+      (void)co_await desktop::base::Awaitable(executor_, timer.handle());
+      elapsed += kTurn;
     }
-    context.results().setEvent(::ReadEvent::NONE);
-    publish();
-    context.reply();
-    co_return;
+    drain();
+    co_return !timedOut_;
   }
 
-  // Readable while any of the script is left, set before each reply that consumes some.
-  void publish() {
-    readiness_.publish(desktop::base::kReadinessWritable |
-                       ((position_ < typed_.size()) ? desktop::base::kReadinessReadable : 0));
-  }
-
-  desktop::base::rpc::Handled mode(ModeContext context) override {
-    context.results().setTerminal(true);
-    auto reported = context.results().initMode();
-    reported.setCanonical(canonical_);
-    reported.setEcho(echo_);
-    reported.setSignals(true);
-    reported.setMinimum(1);
-    context.reply();
-    co_return;
-  }
-
-  desktop::base::rpc::Handled setMode(SetModeContext context) override {
-    auto wanted = context.params().getMode();
-    canonical_ = wanted.getCanonical();
-    echo_ = wanted.getEcho();
-    if (!canonical_ && !echo_) {
-      ++edits_;
-    }
-    context.results().setAccepted(true);
-    context.reply();
-    co_return;
-  }
-
-  desktop::base::rpc::Handled windowSize(WindowSizeContext context) override {
-    context.results().setColumns(80);
-    context.results().setRows(24);
-    context.reply();
-    co_return;
-  }
-
-  desktop::base::rpc::Handled readinessEvent(ReadinessEventContext context) override {
-    context.handles.event = desktop::base::Event(readiness_.subscribe());
-    context.reply();
-    co_return;
-  }
-
-  desktop::base::rpc::Handled claimForeground(ClaimForegroundContext context) override {
-    clearForeground();
-    desktop::base::Channel channel = context.paramHandles.controller.take();
-    if (!channel.valid()) {
-      context.results().setAccepted(false);
-      context.reply();
-      co_return;
-    }
-
-    foreground_ = std::make_unique<ForegroundConnection>();
-    foreground_->transport = std::make_unique<desktop::base::rpc::Client>(
-        executor_, std::move(channel), desktop::rpc::TerminalForeground::kInterfaceId);
-    foreground_->client =
-        std::make_unique<desktop::rpc::TerminalForeground::Client>(*foreground_->transport);
-    foreground_->transport->start();
-
-    auto claim = ++foregroundClaims_;
-    auto generation = ++foregroundGeneration_;
-    if (std::find(interruptClaims_.begin(), interruptClaims_.end(), claim) !=
-        interruptClaims_.end()) {
-      executor_.spawn(interruptAfterDelay(generation));
-    }
-
-    context.results().setAccepted(true);
-    context.reply();
-    co_return;
-  }
-
-  desktop::base::rpc::Handled releaseForeground(ReleaseForegroundContext context) override {
-    auto accepted = foreground_ != nullptr;
-    clearForeground();
-    context.results().setAccepted(accepted);
-    context.reply();
-    co_return;
-  }
+  // Types bytes now, before anything reads them.
+  void typeAhead(std::string_view bytes) { (void)terminal_->type(bytes.data(), bytes.size()); }
 
   const std::string &captured() const { return captured_; }
+  bool finished() const { return next_ == steps_.size(); }
+  bool timedOut() const { return timedOut_; }
 
-  // How many times something asked to read a key at a time and draw its own line, which is all a
-  // line editor needs a terminal for. Once per edited line, so more than one means editing
-  // continued after whatever happened between.
-  unsigned edits() const { return edits_; }
-  unsigned emptyReads() const { return emptyReads_; }
-  unsigned foregroundClaims() const { return foregroundClaims_; }
-  unsigned interruptReplies() const { return interruptReplies_; }
+  // How many lines were typed, and at how many of those the reader had asked for a key at a time
+  // with no echo, which is what a line editor asks of a terminal.
+  unsigned lines() const { return lines_; }
+  unsigned editing() const { return editing_; }
+  unsigned interrupts() const { return interrupts_; }
 
 private:
-  desktop::base::Task interruptAfterDelay(unsigned generation) {
-    auto timer = desktop::base::Timer::create();
-    timer.setAfter(std::chrono::microseconds(50000));
-    (void)co_await desktop::base::Awaitable(executor_, timer.handle());
-    if ((generation != foregroundGeneration_) || !foreground_) {
-      co_return;
-    }
-
-    auto answered = co_await foreground_->client->interruptRequest().send();
-    if (answered.ok()) {
-      ++interruptReplies_;
-    }
+  void type(std::string_view bytes) {
+    (void)terminal_->type(bytes.data(), bytes.size());
+    ++next_;
   }
 
-  void clearForeground() {
-    ++foregroundGeneration_;
-    if (foreground_) {
-      foreground_->transport->close();
-      retiredForegrounds_.push_back(std::move(foreground_));
+  void drain() {
+    char buffer[4096];
+    while (auto got = terminal_->read(buffer, sizeof(buffer))) {
+      captured_.append(buffer, got);
     }
-    std::erase_if(retiredForegrounds_,
-                  [](const auto &connection) { return connection->transport->finished(); });
   }
 
   desktop::base::Executor &executor_;
-  std::string typed_;
+  std::vector<Step> steps_;
+  std::unique_ptr<desktop::base::Pseudoterminal> terminal_;
   std::string captured_;
-  size_t position_ = 0;
-  bool canonical_ = true;
-  bool echo_ = true;
-  unsigned edits_ = 0;
-  unsigned emptyReads_ = 0;
-  std::vector<unsigned> interruptClaims_;
-  std::unique_ptr<ForegroundConnection> foreground_;
-  std::vector<std::unique_ptr<ForegroundConnection>> retiredForegrounds_;
-  unsigned foregroundGeneration_ = 0;
-  unsigned foregroundClaims_ = 0;
-  unsigned interruptReplies_ = 0;
-  desktop::base::ReadinessPublisher readiness_;
+  size_t next_ = 0;
+  unsigned lines_ = 0;
+  unsigned editing_ = 0;
+  unsigned interrupts_ = 0;
+  bool timedOut_ = false;
 };
 
-// Starts an interactive shell on that terminal. No -c and no script: the shell reads lines because
-// its input reports being a terminal, which also makes it use ZLE.
-static desktop::base::Task zleLauncher(desktop::base::Executor &executor,
-                                       desktop::rpc::Loader::Client &loader,
-                                       desktop::ChannelHandle input, desktop::ChannelHandle output,
-                                       int &failures) {
+// Starts `arguments` on the slave end of `terminal`, as all three of its streams, and lets the
+// slave end go here, so the master sees the child's end of it.
+//
+// Given `input`, standard input is that channel instead.
+static desktop::base::Task
+launchOnTerminal(desktop::base::Executor &executor, desktop::rpc::Loader::Client &loader,
+                 desktop::base::Pseudoterminal &terminal, std::vector<std::string> arguments,
+                 std::vector<std::string> environment, desktop::base::Process &child, int &failures,
+                 desktop::ChannelHandle input = {}) {
   auto request = loader.launchRequest();
-  request.setName("zsh");
+  request.setName(arguments.front().c_str());
+  auto argumentList = request.initArguments(static_cast<unsigned>(arguments.size()));
+  for (unsigned index = 0; index < arguments.size(); ++index) {
+    argumentList.set(index, arguments[index].c_str());
+  }
+  auto environmentList = request.initEnvironment(static_cast<unsigned>(environment.size()));
+  for (unsigned index = 0; index < environment.size(); ++index) {
+    environmentList.set(index, environment[index].c_str());
+  }
 
-  auto arguments = request.initArguments(1);
-  arguments.set(0, "zsh");
-
-  auto environment = request.initEnvironment(5);
-  environment.set(0, "PATH=/Desktop/Apps");
-  environment.set(1, "HOME=/");
-  environment.set(2, "TERM=xterm-256color");
-  environment.set(3, "PWD=/Desktop");
-  environment.set(4, "COLORTERM=truecolor");
-
-  request.handles.standardIn = desktop::base::Channel(input);
-  request.handles.standardOut = desktop::base::Channel(output);
+  auto slave = [&terminal](auto &pages, auto &event) {
+    desktop::PagesetHandle pagesHandle;
+    desktop::EventHandle eventHandle;
+    if (!terminal.slave(&pagesHandle, &eventHandle)) {
+      pages = desktop::base::Pageset(pagesHandle);
+      event = desktop::base::Event(eventHandle);
+    }
+  };
+  if (input.isValid()) {
+    request.handles.standardIn = desktop::base::Channel(input);
+  } else {
+    slave(request.handles.standardInRing, request.handles.standardInRingEvent);
+  }
+  slave(request.handles.standardOutRing, request.handles.standardOutRingEvent);
+  slave(request.handles.standardErrorRing, request.handles.standardErrorRingEvent);
 
   auto launched = co_await request.send();
+  terminal.releaseSlave();
   if (!launched.ok()) {
-    debugf("  launching an interactive zsh failed with %ld.\n",
+    debugf("  launching %s on a pseudoterminal failed with %ld.\n", arguments.front().c_str(),
            static_cast<long>(launched.status()));
     ++failures;
-    executor.stop();
-    co_return;
+  } else {
+    child = launched.handles.process.take();
   }
+  executor.stop();
+}
 
-  desktop::base::Process child = launched.handles.process.take();
-  if (co_await desktop::base::Awaitable(executor, child.handle()) !=
-      desktop::SystemCallError::kSuccess) {
-    debugf("  waiting for the interactive zsh failed.\n");
-    ++failures;
+// Runs the script until the child's end of the terminal has gone, then collects its status.
+static desktop::base::Task runScript(desktop::base::Executor &executor, ScriptedTerminal &terminal,
+                                     desktop::base::Process &child, unsigned seconds, long &code) {
+  if (co_await terminal.run(seconds, child.handle())) {
+    (void)co_await desktop::base::Awaitable(executor, child.handle());
+    child.tryExitCode(&code);
   }
-
   executor.stop();
 }
 
 // The line editor end to end: completion, a command, navigation, Delete and Enter.
 static int useZle() {
-  debugf("Running zsh's line editor against a terminal of this program's own:\n");
+  debugf("Running zsh's line editor on a pseudoterminal of this program's own:\n");
 
   desktop::base::Channel channel;
   if (openService("loader", channel) != desktop::SystemCallError::kSuccess) {
@@ -7247,69 +7191,80 @@ static int useZle() {
   // upstream only reaches after fork, where everything assumes a process about to become the
   // command, including turning off the line editor. Nothing forks here, so a shell that runs `true`
   // and still edits did not do that to itself.
-  TerminalStream terminal(executor,
-                          "print -P '%F{red}basic%f %F{196}indexed%f %F{#123456}rgb%f'\r"
-                          // The first TAB loads zsh/compctl and completes a builtin command name.
-                          // No space follows it: an accepted command completion supplies its own.
-                          "ec\tcompletion-command\r"
-                          // A command argument takes the default file-completion path. basename
-                          // makes what ran distinct from the completed path ZLE drew on the line.
-                          "basename /Desktop/Test/Rel\t\r"
-                          "/Desktop/Apps/true\r"
-                          "/Desktop/Apps/sleep 100\recho foreground:$?\r"
-                          "/Desktop/Apps/sleep 100 | /Desktop/Apps/sleep 100\r"
-                          "echo pipeline:${(j:,:)pipestatus}:$?\r"
-                          "/Desktop/Apps/sleep 100 < /Desktop/Test/Relative.txt\r"
-                          "echo redirected:$?\r"
-                          "echo $((6*7))\r\33[A\r"
-                          // Ctrl-C is a terminal read event, not a byte. It abandons this line and
-                          // the command after it proves the editor remains usable.
-                          "echo should-not-run\3echo after-interrupt\r"
-                          // Delete is CSI 3 ~ from the terminal. It removes the character at the
-                          // cursor rather than inserting the trailing tilde into the command.
-                          "echo delete:ab\33[D\33[3~\r"
-                          // On a nonempty line Ctrl-D remains ZLE's delete-char-or-list widget.
-                          "echo xy\33[D\4\r"
-                          // On an empty line the same raw byte tells ZLE to exit.
-                          "\4",
-                          {3, 4, 5});
-
-  // Two channels and one terminal behind them, since a process gets a stream per descriptor, and
-  // this is one screen and one keyboard, as the terminal is.
-  auto in = desktop::base::Channel::create();
-  auto out = desktop::base::Channel::create();
-  desktop::rpc::Stream::Server reading(executor, std::move(in.first), terminal);
-  desktop::rpc::Stream::Server writing(executor, std::move(out.first), terminal);
-  reading.start();
-  writing.start();
+  using Step = ScriptedTerminal::Step;
+  ScriptedTerminal terminal(
+      executor, {
+                    Step{"print -P '%F{red}basic%f %F{196}indexed%f %F{#123456}rgb%f'\r"},
+                    // The first TAB loads zsh/compctl and completes a builtin command name. No
+                    // space follows it: an accepted command completion supplies its own.
+                    Step{"ec\tcompletion-command\r"},
+                    // A command argument takes the default file-completion path. basename makes
+                    // what ran distinct from the completed path ZLE drew on the line.
+                    Step{"basename /Desktop/Test/Rel\t\r"},
+                    Step{"/Desktop/Apps/true\r"},
+                    // The interrupt character typed while a command runs ends it with 130.
+                    Step{"/Desktop/Apps/sleep 100\r"},
+                    Step{"", true},
+                    Step{"echo foreground:$?\r"},
+                    Step{"/Desktop/Apps/sleep 100 | /Desktop/Apps/sleep 100\r"},
+                    Step{"", true},
+                    Step{"echo pipeline:${(j:,:)pipestatus}:$?\r"},
+                    Step{"/Desktop/Apps/sleep 100 < /Desktop/Test/Relative.txt\r"},
+                    Step{"", true},
+                    Step{"echo redirected:$?\r"},
+                    Step{"echo $((6*7))\r"},
+                    Step{"\33[A\r"},
+                    // Typed while the editor reads, the interrupt character abandons this line,
+                    // and the command after it proves the editor remains usable.
+                    Step{"echo should-not-run\3echo after-interrupt\r"},
+                    // Delete is CSI 3 ~ from the terminal. It removes the character at the cursor
+                    // rather than inserting the trailing tilde into the command.
+                    Step{"echo delete:ab\33[D\33[3~\r"},
+                    // On a nonempty line Ctrl-D remains ZLE's delete-char-or-list widget.
+                    Step{"echo xy\33[D\4\r"},
+                    // On an empty line the same byte tells ZLE to exit.
+                    Step{"\4"},
+                });
+  if (!terminal.valid()) {
+    debugf("  no pseudoterminal could be made.\n");
+    return 1;
+  }
 
   desktop::base::rpc::Client transport(executor, std::move(channel),
                                        desktop::rpc::Loader::kInterfaceId);
   desktop::rpc::Loader::Client loader(transport);
   transport.start();
-  executor.spawn(
-      zleLauncher(executor, loader, in.second.release(), out.second.release(), failures));
+  desktop::base::Process child;
+  executor.spawn(launchOnTerminal(executor, loader, terminal.terminal(), {"zsh"},
+                                  {"PATH=/Desktop/Apps", "HOME=/", "TERM=xterm-256color",
+                                   "PWD=/Desktop", "COLORTERM=truecolor"},
+                                  child, failures));
   executor.run();
+  long code = -1;
+  if (child.valid()) {
+    executor.spawn(runScript(executor, terminal, child, 60, code));
+    executor.run();
+    (void)desktop::base::processTerminate(child.handle(), 1);
+  }
   transport.close();
 
   const auto &text = terminal.captured();
-  if (!terminal.edits()) {
+  if (terminal.timedOut()) {
+    debugf("  zsh was still running a minute in, having been typed %u of the script's lines.\n",
+           terminal.lines());
+    ++failures;
+  }
+  if (!terminal.finished()) {
+    debugf("  zsh ended before the script did.\n");
+    ++failures;
+  }
+  if (!terminal.editing()) {
     debugf("  nothing asked the terminal for a key at a time, so no editor ran.\n");
     ++failures;
-  } else if (terminal.edits() < 3) {
-    debugf("  the editor asked for the terminal %u time(s), so it stopped editing after a"
+  } else if (terminal.editing() != terminal.lines()) {
+    debugf("  the editor read %u of %u lines a key at a time, so it stopped editing after a"
            " command ran.\n",
-           terminal.edits());
-    ++failures;
-  }
-
-  if (terminal.emptyReads()) {
-    debugf("  zsh reached backing-stream EOF instead of exiting on Ctrl-D.\n");
-    ++failures;
-  }
-  if ((terminal.foregroundClaims() != 5) || (terminal.interruptReplies() != 3)) {
-    debugf("  foreground control made %u claim(s) and answered %u interrupt(s).\n",
-           terminal.foregroundClaims(), terminal.interruptReplies());
+           terminal.editing(), terminal.lines());
     ++failures;
   }
 
@@ -9102,83 +9057,14 @@ static int useBundles() {
   return failures;
 }
 
-// Ends a run that has stopped waiting for the keyboard.
-//
-// A pager that cannot reach the terminal reads end of file instead of a keypress, and upstream's
-// more responds by redrawing its prompt rather than stopping, a redraw loop as fast as the channel
-// allows. Nothing scripted here draws a megabyte, so the capture size detects the problem, and
-// ending the run makes the suite fail with what was drawn instead of hanging until the boot is
-// killed.
-static desktop::base::Task watchTerminalRun(desktop::base::Executor &executor,
-                                            const TerminalStream &terminal,
-                                            desktop::ProcessHandle child) {
-  constexpr size_t kRunaway = 1u << 20;
-
-  auto timer = desktop::base::Timer::create();
-  while (terminal.captured().size() < kRunaway) {
-    timer.setAfter(std::chrono::microseconds(250000));
-    (void)co_await desktop::base::Awaitable(executor, timer.handle());
-  }
-
-  (void)desktop::base::processTerminate(child, 141);
-}
-
-// Runs a toybox command with a terminal on both sides. The same service backs both channels, as the
-// terminal's keyboard and screen are one terminal reached through separate handles. `typed` is the
-// scripted keyboard input, and the result is what was drawn.
-static desktop::base::Task
-toyboxTerminalLauncher(desktop::base::Executor &executor, desktop::rpc::Loader::Client &loader,
-                       desktop::ChannelHandle input, desktop::ChannelHandle output,
-                       const std::vector<std::string> &command, long &code, int &failures,
-                       const TerminalStream *watched = nullptr) {
-  auto request = loader.launchRequest();
-  request.setName(command.front().c_str());
-
-  auto arguments = request.initArguments(static_cast<unsigned>(command.size()));
-  for (unsigned i = 0; i < arguments.size(); ++i) {
-    arguments.set(i, command[i].c_str());
-  }
-
-  auto environment = request.initEnvironment(3);
-  environment.set(0, "PATH=/Desktop/Apps");
-  environment.set(1, "TERM=xterm-256color");
-  const std::string temporaryDirectory = "TMPDIR=" + onTestData("/toys");
-  environment.set(2, temporaryDirectory.c_str());
-  request.handles.standardIn = desktop::base::Channel(input);
-  request.handles.standardOut = desktop::base::Channel(output);
-
-  desktop::ChannelHandle errors;
-  if (desktop::base::handleDuplicate(output, desktop::ChannelRights::kAll, &errors) ==
-      desktop::SystemCallError::kSuccess) {
-    request.handles.standardError = desktop::base::Channel(errors);
-  }
-
-  auto launched = co_await request.send();
-  if (!launched.ok()) {
-    debugf("  launching interactive toybox failed with %ld.\n",
-           static_cast<long>(launched.status()));
-    ++failures;
-    executor.stop();
-    co_return;
-  }
-
-  desktop::base::Process child = launched.handles.process.take();
-  if (watched) {
-    executor.spawn(watchTerminalRun(executor, *watched, child.handle()));
-  }
-
-  if (co_await desktop::base::Awaitable(executor, child.handle()) !=
-      desktop::SystemCallError::kSuccess) {
-    debugf("  waiting for interactive toybox failed.\n");
-    ++failures;
-  } else {
-    desktop::base::processGetExitCode(child.handle(), &code);
-  }
-  executor.stop();
-}
-
-static std::string runToyboxTerminal(const std::vector<std::string> &command, std::string typed,
-                                     long &code, int &failures) {
+// Runs a command with a pseudoterminal of this program's own as its terminal, typing `typed` once
+// it reads a key at a time, and returns what it drew. Given `piped`, its standard input is a stream
+// holding those bytes instead, as a shell gives a pipeline's last stage, and the terminal is only
+// its output, which it reaches through /dev/tty to read keys. `typedAhead` is typed before it
+// starts.
+static std::string runOnTerminal(const std::vector<std::string> &command, std::string typed,
+                                 long &code, int &failures, const std::string *piped = nullptr,
+                                 std::string_view typedAhead = {}) {
   desktop::base::Channel channel;
   if (openService("loader", channel) != desktop::SystemCallError::kSuccess) {
     ++failures;
@@ -9191,76 +9077,64 @@ static std::string runToyboxTerminal(const std::vector<std::string> &command, st
     return {};
   }
 
-  TerminalStream terminal(executor, std::move(typed));
-  auto input = desktop::base::Channel::create();
-  auto output = desktop::base::Channel::create();
-  desktop::rpc::Stream::Server inputServer(executor, std::move(input.first), terminal);
-  desktop::rpc::Stream::Server outputServer(executor, std::move(output.first), terminal);
-  inputServer.start();
-  outputServer.start();
+  using Step = ScriptedTerminal::Step;
+  ScriptedTerminal terminal(executor, {Step{std::move(typed), false, true}});
+  if (!terminal.valid()) {
+    ++failures;
+    return {};
+  }
+  terminal.typeAhead(typedAhead);
+
+  std::unique_ptr<CannedStream> canned;
+  std::unique_ptr<desktop::rpc::Stream::Server> cannedServer;
+  desktop::ChannelHandle input;
+  if (piped) {
+    auto pair = desktop::base::Channel::create();
+    canned = std::make_unique<CannedStream>(*piped);
+    cannedServer =
+        std::make_unique<desktop::rpc::Stream::Server>(executor, std::move(pair.first), *canned);
+    cannedServer->start();
+    input = pair.second.release();
+  }
 
   desktop::base::rpc::Client transport(executor, std::move(channel),
                                        desktop::rpc::Loader::kInterfaceId);
   desktop::rpc::Loader::Client loader(transport);
   transport.start();
-  executor.spawn(toyboxTerminalLauncher(executor, loader, input.second.release(),
-                                        output.second.release(), command, code, failures));
+  desktop::base::Process child;
+  const std::string temporaryDirectory = "TMPDIR=" + onTestData("/toys");
+  executor.spawn(launchOnTerminal(executor, loader, terminal.terminal(), command,
+                                  {"PATH=/Desktop/Apps", "TERM=xterm-256color", temporaryDirectory},
+                                  child, failures, input));
   executor.run();
+  if (child.valid()) {
+    executor.spawn(runScript(executor, terminal, child, 30, code));
+    executor.run();
+    if (terminal.timedOut()) {
+      debugf("  %s was still running after 30 seconds.\n", command.front().c_str());
+      (void)desktop::base::processTerminate(child.handle(), 1);
+      ++failures;
+    }
+  }
   transport.close();
+  if (cannedServer) {
+    cannedServer->stop();
+  }
   return terminal.captured();
 }
 
 // A standard stream set O_NONBLOCK fails a read with EAGAIN when its readiness says nothing is
-// buffered, as Quake3e's console expects; see services/files.md. The child does the checking.
+// buffered, as Quake3e's console expects; see services/files.md. The child does the checking, on
+// a terminal holding "ab" as a line ended by Ctrl-D, so it is readable without a newline.
 static int useNonblockingStream() {
   int failures = 0;
   long code = -1;
-  runToyboxTerminal({"TestSuite", "--nonblocking-stream"}, "ab", code, failures);
+  runOnTerminal({"TestSuite", "--nonblocking-stream"}, "", code, failures, nullptr, "ab\4");
   if (code != 0) {
     desktop::base::logError("The nonblocking stream child reported %ld failures.", code);
     ++failures;
   }
   return failures;
-}
-
-// Runs a toybox command as a shell pipeline does: standard input from something that is not a
-// terminal, and the terminal on the other two descriptors.
-//
-// This tests /dev/tty. `command | more` gives the pager a pipe on descriptor zero, so the keyboard
-// it opens its controlling terminal to read is the same stream it prints to.
-static std::string runToyboxPiped(const std::vector<std::string> &command, std::string piped,
-                                  std::string typed, long &code, int &failures) {
-  desktop::base::Channel channel;
-  if (openService("loader", channel) != desktop::SystemCallError::kSuccess) {
-    ++failures;
-    return {};
-  }
-
-  desktop::base::Executor executor;
-  if (!executor.valid()) {
-    ++failures;
-    return {};
-  }
-
-  CannedStream piping(std::move(piped));
-  TerminalStream terminal(executor, std::move(typed));
-  auto input = desktop::base::Channel::create();
-  auto output = desktop::base::Channel::create();
-  desktop::rpc::Stream::Server inputServer(executor, std::move(input.first), piping);
-  desktop::rpc::Stream::Server outputServer(executor, std::move(output.first), terminal);
-  inputServer.start();
-  outputServer.start();
-
-  desktop::base::rpc::Client transport(executor, std::move(channel),
-                                       desktop::rpc::Loader::kInterfaceId);
-  desktop::rpc::Loader::Client loader(transport);
-  transport.start();
-  executor.spawn(toyboxTerminalLauncher(executor, loader, input.second.release(),
-                                        output.second.release(), command, code, failures,
-                                        &terminal));
-  executor.run();
-  transport.close();
-  return terminal.captured();
 }
 
 // The toybox port. Each command is chosen as the only test of some part of the system, not for the
@@ -9553,7 +9427,7 @@ static int useToybox() {
   }
   auto morePath = dynamicRoot + "/more.txt";
   if (writeFixture(morePath, pages)) {
-    auto shown = runToyboxTerminal({"toybox", "more", morePath}, "q", dynamicCode, failures);
+    auto shown = runOnTerminal({"toybox", "more", morePath}, "q", dynamicCode, failures);
     if (dynamicCode || (shown.find("page-line-0") == std::string::npos) ||
         (shown.find("--More--") == std::string::npos)) {
       desktop::base::logError("toybox more did not page and quit through /dev/tty: %.*s",
@@ -9566,7 +9440,7 @@ static int useToybox() {
   // zero, and the keypress to page must come from the terminal it draws on. Reading descriptor zero
   // instead reaches end of file, which more answers by redrawing its prompt forever; the hint line
   // below is what that looks like, so the check is that it is absent.
-  auto piped = runToyboxPiped({"toybox", "more"}, pages, "q", dynamicCode, failures);
+  auto piped = runOnTerminal({"toybox", "more"}, "q", dynamicCode, failures, &pages);
   if (dynamicCode || (piped.find("page-line-0") == std::string::npos) ||
       (piped.find("--More--") == std::string::npos) ||
       (piped.find("Enter:Next line") != std::string::npos)) {
@@ -9589,7 +9463,7 @@ static int useToybox() {
 
   auto viPath = dynamicRoot + "/vi.txt";
   if (writeFixture(viPath, "old\n")) {
-    auto shown = runToyboxTerminal({"toybox", "vi", viPath}, "iNEW \33ZZ", dynamicCode, failures);
+    auto shown = runOnTerminal({"toybox", "vi", viPath}, "iNEW \33ZZ", dynamicCode, failures);
     char changed[32] = {};
     auto descriptor = open(viPath.c_str(), O_RDONLY);
     auto changedSize = descriptor < 0 ? -1 : read(descriptor, changed, sizeof(changed));
@@ -9607,8 +9481,7 @@ static int useToybox() {
   auto hexPath = dynamicRoot + "/hex.bin";
   if (writeFixture(hexPath, "0123456789abcdef0123456789abcdef")) {
     // Move right with an escape sequence, replace the selected byte with 0x41, then quit.
-    auto shown =
-        runToyboxTerminal({"toybox", "hexedit", hexPath}, "\33[C41q", dynamicCode, failures);
+    auto shown = runOnTerminal({"toybox", "hexedit", hexPath}, "\33[C41q", dynamicCode, failures);
     char changed[2] = {};
     auto descriptor = open(hexPath.c_str(), O_RDONLY);
     auto changedSize = descriptor < 0 ? -1 : read(descriptor, changed, sizeof(changed));
@@ -24627,6 +24500,8 @@ int useSymbolicLinks(const std::string &dataRoot);
 int benchmarkDescriptors();
 int benchmarkPipes();
 int usePipesAcrossProcesses();
+int usePseudoterminals();
+int pseudoterminalChild();
 int pipeWriterChild(const char *letter);
 int useConcurrentDescriptors();
 int usePositionedTransfers();
@@ -24667,6 +24542,9 @@ int main(int argc, char *argv[], char *[]) {
   }
   if ((argc == 2) && !strcmp(argv[1], "--kernel-limit")) {
     return kernelLimitChild();
+  }
+  if ((argc == 2) && !strcmp(argv[1], "--pseudoterminal-child")) {
+    return pseudoterminalChild();
   }
   if ((argc == 2) && !strcmp(argv[1], "--terminal")) {
     return terminalChild();
@@ -25113,6 +24991,10 @@ int main(int argc, char *argv[], char *[]) {
   }
 
   if (auto result = runTest("useZsh", useZsh)) {
+    return result;
+  }
+
+  if (auto result = runTest("usePseudoterminals", usePseudoterminals)) {
     return result;
   }
 

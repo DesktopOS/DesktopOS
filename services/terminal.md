@@ -1,13 +1,15 @@
 # Terminal behavior
 
-The Terminal combines a line discipline, escape parser and text grid in a compositor
-window. Programs use the [Stream interface](terminal/terminal.capnp), normally through
-libc descriptors. Input arrives from the compositor's window events; window
-configuration determines the grid dimensions.
+The Terminal is a terminal emulator: it runs one program on the slave end of a
+[pseudoterminal](#pseudoterminals) and holds the master end, turning key events into the bytes a
+terminal sends and drawing what it reads back through an escape parser into a text grid in a
+compositor window. The program uses its terminal through libc descriptors. Input arrives from the
+compositor's window events; window configuration determines the grid dimensions.
 
-`Keys`, which turns key events into bytes, the line discipline in
-[discipline.h](../library/base-cpp/discipline.h), and `Escape` are separate from display and RPC
-code so their behavior can be tested without a window. The Terminal draws its cells, scrolling and cursor with
+`Keys`, which turns key events into bytes, and `Escape` are separate from display code so their
+behavior can be tested without a window, as is the line discipline in
+[discipline.h](../library/base-cpp/discipline.h), which belongs to the pseudoterminal rather than
+the Terminal. The Terminal draws its cells, scrolling and cursor with
 [Skia drawing support](../library/drawing/README.md).
 
 For independent terminal windows and child environment handling, see
@@ -61,16 +63,72 @@ and Super+V do (see [Copy and paste](#copy-and-paste)), and **Settings**, which 
 window above. Choices made in it are kept in `/User/State/Terminal/Menu.json`. The menu's
 requests, Super+C/X/V and Super+, reach the Terminal's window and never the program it runs.
 
+## Pseudoterminals
+
+A pseudoterminal is a pageset and an event pair, like a [pipe](files.md#pipes), with nothing
+serving it: two rings, the line discipline's state, the window size and two counters, all in the
+pages ([pseudoterminal.h](../user-include/base/pseudoterminal.h)). Holders of the master end hold
+one end of the pair and holders of the slave end the other, in any number of processes, and the
+C library copies in and out of the rings itself
+([terminals.cpp](../library/base-cpp/terminals.cpp)). Pseudoterminals have no names outside the
+process that made them.
+
+- What the master writes goes through the [line discipline](#modes-and-reads), which runs in the
+  master's process as it writes: what it lets a reader have goes into the input ring, and its echo
+  into the output ring. A master write takes only what fits, or waits for room unless it is
+  nonblocking; in canonical mode what is typed past a full line or queue is dropped.
+- What the slave end's holders write goes into the output ring, which the master reads. A write
+  of up to 4,096 bytes goes in whole.
+- Either end may read and set the mode with `tcgetattr` and `tcsetattr`; it belongs to the
+  pseudoterminal, so a change affects every reader. Either end may set the window size with
+  `TIOCSWINSZ`, which the master normally does, and either reads it with `TIOCGWINSZ`; it is zero by
+  zero until set, which the C library reports as 80 by 25.
+- Both ends are terminals to `isatty` and `fstat`, which reports a character device whose inode
+  identifies the pseudoterminal. Each end's readiness is on its own event, for
+  [polling](files.md#readiness-and-poll): the slave end is readable when a read would return, as
+  the mode decides, and writable while 4,096 bytes fit in the output ring; the master end is
+  readable while output is buffered and writable while 4,096 bytes fit in the input ring.
+- Closing every descriptor on one end, by whichever processes held it, is a hangup at the other.
+  The slave end then reads the end of input once nothing more is readable, writes fail with `EIO`,
+  and `poll` reports both directions ready, as for a [standard stream whose far end has
+  gone](output.md#standard-streams). The master end reads what was written and then the end of
+  input.
+
+A process makes one with `openpty()` ([pty.h](../library/base/mlibc/include/pty.h)), which gives
+a descriptor on each end, or with `posix_openpt()`, which gives the master end; `ptsname()` then
+names a path under `/dev/pts` that opens the slave end in that process only, until the slave end
+has been opened and every descriptor on it closed. `grantpt()` and `unlockpt()` succeed. A program
+in C++, such as the Terminal, can hold a master end as
+[`base::Pseudoterminal`](../user-include/base/pseudoterminal.h) instead, which never waits and
+also says whether a reader of the slave end is waiting for input.
+
+A child is given an end as handles to the pages and to the event, through `Loader.launch`'s ring
+fields, which carry a pipe end the same way ([loader.capnp](loader/loader.capnp)). The Terminal
+gives its program the slave end as all three standard streams; launchers pass a descriptor on
+either end to a child as it is, as they pass a pipe end, and its C library makes the descriptors
+one end shared by all three, as a shell's three descriptors on a terminal share an open file
+description elsewhere. The first standard stream that is a slave end is the process's terminal,
+which `/dev/tty` opens; there are no sessions or process groups.
+
+Limitations:
+
+- Every holder trusts the pages, as a pipe's holders do. A process ended while it holds one of the
+  locks in them leaves it held, and every other holder that needs it then waits forever; the master
+  takes them when it types and reads.
+- An end cannot be passed over a [local socket](local-sockets.md#what-can-be-passed), nor placed
+  above standard error by `posix_spawn`.
+- There is no `forkpty()`, since there is no `fork`: start a program on the slave end with
+  `posix_spawn` instead.
+- Each pseudoterminal is 140 KiB of pages, made as they are first touched and charged to the
+  process that created it.
+
 ## Modes and reads
 
-`Stream.mode`, `setMode`, `windowSize` and `readinessEvent` support terminal detection,
-`tcgetattr`/`tcsetattr`, `TIOCGWINSZ` and [polling](files.md#readiness-and-poll). Nonterminal streams report
-`terminal = false` and refuse terminal-mode changes.
-
-The mode is shared by all connections to one Terminal instance. It contains canonical mode,
-echo, signal-key handling and a minimum read size. Changing canonical mode preserves
-queued input, converting buffered lines to raw bytes or raw bytes to lines.
-Closing the connection that last set the mode restores canonical defaults.
+The mode contains canonical mode, echo, signal-key handling and a minimum read size; `tcgetattr`
+reports them as `ICANON`, `ECHO`, `ISIG` and `VMIN`, beside fixed flags and control characters that
+`tcsetattr` cannot change. Changing canonical mode preserves queued input, converting buffered
+lines to raw bytes or raw bytes to lines. The mode stays as it was last set when the program that
+set it exits; zsh sets its own before each prompt.
 
 A key sends the same bytes in every mode. What a key types is the text its event carries, from
 the compositor's keymap ([keyboard text](windows.md#keyboard-text)); Tab types a tab. Enter sends
@@ -79,42 +137,49 @@ produces its control byte; Alt prefixes Escape. Navigation keys and F1 to F12 pr
 escape sequences, the function keys xterm's. The keypad's Enter is Enter. The keyboard schema
 carries named keys rather than device scan codes.
 
-The line discipline then works on those bytes. Canonical mode edits a line: DEL removes a whole
-UTF-8 character, Ctrl-U (`0x15`) removes the whole line, and a carriage return or newline commits
-it with a newline. Ctrl-D (`0x04`) makes a partial line readable without a newline, or completes
-one empty read if the line is empty. A line holds at most 4,096 bytes with its newline; what is
-typed past that is dropped. An escape sequence, and any other control character, is dropped, so a
-navigation key or a Control combination does nothing to the line. Raw mode passes every byte as it
-comes, carriage returns and Ctrl-D included.
+The line discipline then works on those bytes, from the Terminal or any other master. Canonical
+mode edits a line: DEL removes a whole UTF-8 character, Ctrl-U (`0x15`) removes the whole line,
+and a carriage return or newline commits it with a newline. Ctrl-D (`0x04`) makes a partial line
+readable without a newline, or completes one empty read if the line is empty. A read returns at
+most one line. A line holds at most 4,096 bytes with its newline; what is typed past that is
+dropped, and at most 1,024 complete lines wait unread. An escape sequence written in one piece,
+and any other control character, is dropped, so a navigation key or a Control combination does
+nothing to the line. Raw mode passes every byte as it comes, carriage returns and Ctrl-D included.
+With echo on, canonical mode shows what it keeps and erases what is removed (`\b \b` for each
+character), and raw mode shows bytes as they come.
 
 `VMIN` is retained in the mode but not enforced: raw input is readable as soon as
 bytes are queued. There is no `VTIME` deadline, so an isolated Escape can leave a
 line editor waiting to distinguish it from a sequence.
-There is no software flow control, asynchronous signal masking or general termios
-implementation.
+There is no software flow control, output processing, asynchronous signal masking or general
+termios implementation.
 
-## Resize and interrupt events
+## Interrupts and window changes
 
-`Stream.read` returns bytes or a `ReadEvent`. `windowChanged` invokes the registered
-`SIGWINCH` handler synchronously on the reading thread and returns `EINTR`. With
-signal-key handling enabled, Ctrl-C similarly produces `SIGINT` and `EINTR` when
-no foreground controller is installed. Queued input survives these events.
+With signal-key handling enabled, Ctrl-C (`0x03`) in either mode drops everything queued and the
+line being edited, echoes `^C` and a newline if echo is on, and counts an interrupt in the pages.
+Setting the window size counts a window change. A process holding the slave end remembers how
+many of each it has heard of, starting from when it was given the end, and a read of the slave end
+that finds more, waiting or not, reports the signal on the reading thread: `SIGINT` for an
+interrupt and `SIGWINCH` for a window change. Queued input survives a window change.
 
-These are explicit compatibility delivery points in the file library. They do not
-interrupt arbitrary user code, sleeps or other threads, and `sigprocmask` does not
-provide normal POSIX signal masking. A handler runs after the read has released the
-descriptor table, so it can call back into the C library; asking for the new window
-size is the first thing a `SIGWINCH` handler does.
+What the program asked for with `sigaction` decides what follows, as it would for a signal
+arriving during the read: a handler runs and the read returns `EINTR`, or goes on with
+`SA_RESTART`; an ignored signal changes nothing; and the default action ends the program for
+`SIGINT` (status 130) and ignores `SIGWINCH`. A handler runs after the read has released the
+descriptor table, so it can call back into the C library; asking for the new window size is the
+first thing a `SIGWINCH` handler does.
 
-A shell can install a `TerminalForeground` callback using `claimForeground`. The
-claim belongs to the stream connection and is replaced by another claim, released
-explicitly, or removed when the connection closes. While claimed, Ctrl-C goes to
-the controller instead of the pending read.
-
-zsh's controller retains child process handles and terminates foreground children
-with status 130. Child signal handlers do not run. The claim is released after the
-children finish and before the next prompt. Process groups, Ctrl-Z and background
-job control are unsupported.
+These are the only delivery points: nothing interrupts arbitrary user code, sleeps, or a process
+that is not reading its terminal, and `sigprocmask` does not provide normal POSIX signal masking.
+A shell running a command therefore watches for the interrupt itself. The slave end raises
+`kTerminalInterrupted` on its event with each interrupt; a shell waits on it through
+`FileOperations::interruptEvent` while its command runs, and `takeInterrupt` says whether one was
+typed since the shell last heard of one ([files.h](../user-include/base/files.h)). zsh's launcher
+terminates every stage of a running pipeline with status 130 when one is, including one typed
+after the line was entered and before the command started. A stage reading the terminal hears of
+the interrupt too, but its handler does not save it from the shell. Process groups, Ctrl-Z and
+background job control are unsupported.
 
 ## Screen operations
 
@@ -247,18 +312,18 @@ out. Combining marks are copied with their characters. Text longer than the clip
 cut at the last whole character that fits. Super+X copies too: the screen is the program's output,
 so nothing can be cut from it. With nothing selected, both do nothing.
 
-Super+V, or **Paste** in the menu, types the clipboard's text into the terminal as if from the
+Super+V, or **Paste** in the menu, types the clipboard's text at the master end as if from the
 keyboard, and returns the view to live output. A line break (CR, LF or CRLF) is Enter and a tab is
 Tab; other control characters, Escape and Delete among them, are dropped, so pasted text cannot
 carry an escape sequence or a control key to the program. In canonical mode each line is committed
 as Enter commits it, and the paste stops before the first line longer than the line discipline
-holds, so no line is run cut short; a raw paste the queue cannot hold is dropped whole. Once the program has ended in a `--hold` window,
+holds, so no line is run cut short; a raw paste the input ring cannot hold is dropped whole. Once the program has ended in a `--hold` window,
 Paste does nothing.
 
 A program that sets DEC private mode 2004 (`ESC [ ? 2004 h`), as zsh's line editor does, receives
 raw-mode pastes between `ESC [ 200 ~` and `ESC [ 201 ~`, so it can tell a paste from typing; zsh
-then runs pasted lines only on Enter. `ESC [ ? 2004 l` stops the marking, as does the connection
-that last set the terminal mode closing. Canonical-mode pastes are not marked.
+then runs pasted lines only on Enter. `ESC [ ? 2004 l` stops the marking. Canonical-mode pastes
+are not marked.
 
 The pointer always selects, since there is no mouse reporting. There is no context menu,
 middle-click paste or separate primary selection.
@@ -268,18 +333,20 @@ middle-click paste or separate primary selection.
 The screen stores cells and their attributes, then repaints them when its window
 changes size or scale, or when the `fonts.monospace` appearance setting changes the
 cell font or its size; the grid is laid out again for the new cell size, as for a resize,
-and readers are told the window changed. Shrinking keeps the cursor visible by
+and the pseudoterminal's window size is set, which tells its readers. Shrinking keeps the cursor visible by
 moving rows above it into scrollback as needed. Growing adds blank cells. Live
 lines are not reflowed; narrowing truncates their ends. The final row and column
 extend their background into leftover pixel strips.
 
-Writing changes only the cells. A write is answered once its bytes are parsed, not when
-they reach the display: the compositor answers a commit when its frame is on screen, so
-a program printing line by line would otherwise print one line per display refresh.
+Output changes only the cells. A program's write returns once its bytes are in the output ring,
+not when they reach the display: the compositor answers a commit when its frame is on screen, so
+a program printing line by line would otherwise print one line per display refresh. The
+Terminal reads the ring whenever the master end says output is buffered.
 
 Output is presented once it pauses (`kOutputQuiet` in [terminal.cpp](terminal/terminal.cpp)),
-or as soon as a read finds no input waiting, since a program waiting for input has finished
-drawing. Programs draw a screen in several writes: toybox vi clears the screen in a write
+or as soon as a reader of the slave end waits with no input to read, since a program waiting
+for input has finished drawing; the reader raises `kTerminalReading` on the master end as it
+begins to wait. Programs draw a screen in several writes: toybox vi clears the screen in a write
 of its own before redrawing it, so presenting each write would show a blank screen and then
 a redrawn one. Output that keeps arriving is presented at intervals (`kOutputHeld`) with
 the cursor hidden. The cursor is shown where output left it once output pauses or a read
@@ -305,8 +372,8 @@ for another pass. Rows are cleared from the
 dirty set before sending, so later updates are not lost when the reply arrives. Failed
 commits restore dirty state for retry.
 
-There is no pty layer, alternate screen, mouse reporting or wrapped-line reflow.
-Terminal instances have independent screens, scrollback and input modes; see
+There is no alternate screen, mouse reporting or wrapped-line reflow.
+Terminal instances have independent screens, scrollback and pseudoterminals; see
 [Terminal launches](../apps/shell/README.md#terminal-launches).
 zsh supplies persistent history and basic
 completion; see its [port notes](../ports/zsh/README.md). CPython's `_pyrepl` also

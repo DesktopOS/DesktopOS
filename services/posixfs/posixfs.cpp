@@ -272,43 +272,11 @@ public:
       co_return;
     }
 
-    context.results().setEvent(::ReadEvent::NONE);
-    context.reply();
-    co_return;
-  }
-
-  base::rpc::Handled mode(ModeContext context) override {
-    context.results().setTerminal(false);
-    context.reply();
-    co_return;
-  }
-
-  base::rpc::Handled setMode(SetModeContext context) override {
-    context.results().setAccepted(false);
-    context.reply();
-    co_return;
-  }
-
-  base::rpc::Handled windowSize(WindowSizeContext context) override {
-    context.results().setColumns(0);
-    context.results().setRows(0);
     context.reply();
     co_return;
   }
 
   base::rpc::Handled readinessEvent(ReadinessEventContext context) override {
-    context.reply();
-    co_return;
-  }
-
-  base::rpc::Handled claimForeground(ClaimForegroundContext context) override {
-    context.results().setAccepted(false);
-    context.reply();
-    co_return;
-  }
-
-  base::rpc::Handled releaseForeground(ReleaseForegroundContext context) override {
-    context.results().setAccepted(false);
     context.reply();
     co_return;
   }

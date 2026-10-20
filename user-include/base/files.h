@@ -72,9 +72,8 @@ struct FileSpace {
   uint64_t files = 0;
 };
 
-// How the terminal behind a descriptor reads: the part of termios this system implements. It
-// repeats services/terminal/terminal.capnp's TerminalMode, because the C library's system
-// dependencies are below the RPC stack and cannot use it.
+// How the terminal behind a descriptor reads: the part of termios this system implements. A
+// pseudoterminal keeps it in its pages (see <base/pseudoterminal.h>).
 struct TerminalSettings {
   bool canonical = true;
   bool echo = true;
@@ -176,14 +175,17 @@ struct FileOperations {
   int (*setTimes)(int directory, const char *path, bool follow, bool updateModified,
                   uint64_t modified);
 
-  // Reports the terminal mode and size for a descriptor. ENOTTY if it is not a terminal, which is
-  // what tcgetattr and TIOCGWINSZ report for a file.
+  // Reports and changes the terminal mode and size for a descriptor on either end of a
+  // pseudoterminal. ENOTTY for any other descriptor, which is what tcgetattr and TIOCGWINSZ report
+  // for a file.
   //
   // The mode belongs to the terminal, not the descriptor: setting it affects everything reading
-  // that terminal, as with any tty. See services/terminal.md.
+  // that terminal, as with any tty. Setting the size tells the slave end's readers it changed. See
+  // services/terminal.md#pseudoterminals.
   int (*terminalMode)(int descriptor, TerminalSettings *mode);
   int (*setTerminalMode)(int descriptor, const TerminalSettings *mode);
   int (*windowSize)(int descriptor, uint16_t *columns, uint16_t *rows);
+  int (*setWindowSize)(int descriptor, uint16_t columns, uint16_t rows);
 
   // Reads a symbolic link's target, resolved against a directory like the other *at operations. The
   // bytes are not terminated, and a short buffer receives a truncated target rather than an error,
@@ -204,18 +206,21 @@ struct FileOperations {
   // closed.
   //
   // This lets a shell pass a child a redirection it applied to itself. Children receive channels
-  // and pipe ends rather than descriptors (see services/loader/loader.capnp), so the shell must
-  // know for each of its three streams whether there is a channel to pass, a pipe end (pipeEnd), or
-  // bytes to serve, which only the file table knows. fstat cannot tell: two descriptors can both be
-  // character devices and still be different streams. A standard stream this process was given as
-  // a pipe end is -1 here, since it is a pipe end like any other.
+  // and shared rings rather than descriptors (see services/loader/loader.capnp), so the shell must
+  // know for each of its three streams whether there is a channel to pass, a pipe or terminal end
+  // (ringEnd), or bytes to serve, which only the file table knows. fstat cannot tell: two
+  // descriptors can both be character devices and still be different streams. A standard stream
+  // this process was given as a pipe or terminal end is -1 here, since it is one like any other.
   int (*streamIndex)(int descriptor, int *stream);
 
-  // Gives the terminal an event channel for the external command or pipeline currently in front
-  // of it, and takes it back before the shell resumes reading. `controller` is consumed whether
-  // the operation succeeds or fails. ENOTTY when `descriptor` is not a terminal.
-  int (*claimTerminalForeground)(int descriptor, ChannelHandle controller);
-  int (*releaseTerminalForeground)(int descriptor);
+  // For a shell running a command in front of its terminal: an event end (observe rights, owned by
+  // the caller) on which the slave end of the pseudoterminal behind `descriptor` raises
+  // kTerminalInterrupted when the interrupt character is typed, and whether it has been typed since
+  // this process last heard of an interrupt, by a read or by takeInterrupt. takeInterrupt clears
+  // the bit before it looks. ENOTTY for a descriptor that is not a slave end. See
+  // services/terminal.md#interrupts-and-window-changes.
+  int (*interruptEvent)(int descriptor, EventHandle *event);
+  int (*takeInterrupt)(int descriptor, bool *interrupted);
 
   // Free space on the volume holding a path or descriptor. Exactly one is given; a negative
   // `descriptor` means the path is used. This is statvfs().
@@ -227,15 +232,26 @@ struct FileOperations {
   // Two descriptors over one ring: `descriptors[0]` reads and `descriptors[1]` writes.
   //
   // The ring is in pages this process creates and the ends are an event pair (see
-  // <base/pipe.h>), so no service is involved, and an end given to a child (pipeEnd below) is the
+  // <base/pipe.h>), so no service is involved, and an end given to a child (ringEnd below) is the
   // same pipe in both processes. Reading waits for data and writing to a full pipe waits for room,
   // on the event, without the descriptor table lock. See services/files.md#pipes.
   int (*pipe)(int descriptors[2]);
 
-  // New handles to a pipe end's pages and event, owned by the caller, for giving the end to a child
-  // through Loader.launch's pipe fields. EBADF for a closed descriptor and EINVAL for one that is
-  // not a pipe end.
-  int (*pipeEnd)(int descriptor, PagesetHandle *pages, EventHandle *event);
+  // New handles to a pipe end's or pseudoterminal end's pages and event, owned by the caller, for
+  // giving the end to a child through Loader.launch's ring fields. EBADF for a closed descriptor
+  // and EINVAL for one that is neither.
+  int (*ringEnd)(int descriptor, PagesetHandle *pages, EventHandle *event);
+
+  // openpty(): a new pseudoterminal, `descriptors[0]` on its master end and `descriptors[1]` on its
+  // slave end, both read and write. Nothing serves it (see <base/pseudoterminal.h>).
+  int (*terminal)(int descriptors[2]);
+
+  // posix_openpt() and ptsname(): a new pseudoterminal's master end, and the name its slave end
+  // opens by. The name means something only in the process that made the pseudoterminal, and only
+  // until the slave end it names has been opened and every descriptor on it closed. ENOTTY from
+  // terminalName for a descriptor that is not such a master end.
+  int (*openTerminal)(int flags, int *descriptor);
+  int (*terminalName)(int descriptor, char *buffer, size_t size);
 
   // A descriptor holding a kernel handle, which it takes whether or not this succeeds: the
   // DesktopOS form of an object descriptor such as Linux's dma-buf. It cannot be read, written or

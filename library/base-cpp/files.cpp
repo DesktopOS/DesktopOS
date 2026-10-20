@@ -9,6 +9,7 @@
 #include "localsockets.h"
 #include "pipes.h"
 #include "sockets.h"
+#include "terminals.h"
 #include "watchset.h"
 
 #include <terminal.capnp.h>
@@ -79,6 +80,39 @@ constexpr int kDescriptorLimit = 4096;
 
 bool isTerminalPath(std::string_view path) {
   return (path == "/dev/tty") || (path == "/dev/console");
+}
+
+// Where a pseudoterminal's slave end opens by name (see Files::openTerminal): a name only the
+// process that made it can use.
+constexpr std::string_view kSlavePrefix = "/dev/pts/";
+
+// The pseudoterminal a slave name names, or zero.
+uint64_t slaveNamed(std::string_view path) {
+  if (!path.starts_with(kSlavePrefix) || (path.size() == kSlavePrefix.size())) {
+    return 0;
+  }
+  uint64_t identity = 0;
+  for (auto digit : path.substr(kSlavePrefix.size())) {
+    if ((digit < '0') || (digit > '9')) {
+      return 0;
+    }
+    identity = identity * 10 + static_cast<uint64_t>(digit - '0');
+  }
+  return identity;
+}
+
+// The kind of stream the pages a process was given hold, read from a mapping of their first page
+// made for the purpose, or zero if they cannot be read.
+base::SharedStreamKind sharedStreamKind(PagesetHandle pages) {
+  try {
+    auto mapping = base::Vmar::reserve(kCurrentAddressSpace, kPageSize);
+    base::PagesetRef ref(pages);
+    const auto *kind = reinterpret_cast<const base::SharedStreamKind *>(mapping.map(
+        ref, kPageSize, MemoryPermissions::kRead, MemoryCache::kWriteBack, 0, mapping.start()));
+    return *kind;
+  } catch (...) {
+    return base::SharedStreamKind{};
+  }
 }
 
 // One open file: its pageset, where it is mapped, and the read position.
@@ -220,6 +254,9 @@ struct OpenFile {
   // One end of a pipe, shared with other processes holding it. See pipes.h.
   std::shared_ptr<PipeEnd> pipe;
 
+  // One end of a pseudoterminal, the same. See terminals.h.
+  std::shared_ptr<TerminalEnd> terminal;
+
   std::shared_ptr<HandleDescription> handle;
 
   // A socket: a control side making calls and a data side sending and receiving. See sockets.h.
@@ -275,7 +312,10 @@ public:
   int open(const char *path, int flags, int *descriptor);
   int openMemory(const void *bytes, size_t length, int *descriptor);
   int makePipe(int descriptors[2]);
-  int pipeEnd(int descriptor, PagesetHandle *pages, EventHandle *event);
+  int ringEnd(int descriptor, PagesetHandle *pages, EventHandle *event);
+  int makeTerminal(int descriptors[2]);
+  int openTerminal(int flags, int *descriptor);
+  int terminalName(int descriptor, char *buffer, size_t size);
   int wrapHandle(Handle handle, HandleRights rights, int *descriptor);
   int readHandle(int descriptor, Handle *duplicate, HandleRights *rights);
 
@@ -303,6 +343,7 @@ public:
   int terminalMode(int descriptor, base::TerminalSettings *mode);
   int setTerminalMode(int descriptor, const base::TerminalSettings *mode);
   int windowSize(int descriptor, uint16_t *columns, uint16_t *rows);
+  int setWindowSize(int descriptor, uint16_t columns, uint16_t rows);
   int resize(int descriptor, const char *path, uint64_t length);
   int remove(int directory, const char *path, bool isDirectory);
   int makeDirectory(int directory, const char *path);
@@ -317,8 +358,8 @@ public:
   int readinessEvent(int descriptor, EventHandle *event);
   int readinessSource(int descriptor, Handle *source);
   int streamIndex(int descriptor, int *stream);
-  int claimTerminalForeground(int descriptor, ChannelHandle controller);
-  int releaseTerminalForeground(int descriptor);
+  int interruptEvent(int descriptor, EventHandle *event);
+  int takeInterrupt(int descriptor, bool *interrupted);
   int space(int descriptor, const char *path, base::FileSpace *into);
 
   int makeSocket(int family, int type, int protocol, int *descriptor);
@@ -335,6 +376,12 @@ public:
   int localFor(int descriptor, std::shared_ptr<LocalSocket> &socket);
   // The pipe end behind a descriptor; EINVAL for any other kind.
   int pipeFor(int descriptor, std::shared_ptr<PipeEnd> &pipe);
+
+  // The pseudoterminal end behind a descriptor, or null.
+  std::shared_ptr<TerminalEnd> terminalFor(int descriptor) {
+    auto entry = find(descriptor);
+    return entry ? entry->terminal : nullptr;
+  }
 
   // Places a local socket, nonblocking if `flags` has SOCK_NONBLOCK.
   int placeLocal(std::shared_ptr<LocalSocket> socket, int flags, int *descriptor);
@@ -386,21 +433,21 @@ private:
   // far end has gone.
   base::rpc::Client *transportFor(int stream);
 
-  // Whether a standard descriptor is a terminal. A stream that does not implement the mode query is
-  // not (like ENOTTY): a pipe answers false, and a test capture implements no mode. A descriptor
-  // with no given stream answers yes, since it writes to the debug port, a serial console.
+  // Whether a standard descriptor given as a stream counts as a terminal: only one given no
+  // stream, which writes to the debug port, a serial console. A Stream is never a terminal; a
+  // terminal is a pseudoterminal's slave end.
   bool isTerminal(int stream);
 
-  // Which standard stream is this process's terminal, or -1 if none.
-  //
-  // /dev/tty is the terminal, not descriptor zero: `command | more` gives the pager a pipe on
-  // descriptor zero, while the keyboard it reads keypresses from via /dev/tty is the one it prints
-  // to. Reading the pipe would return end of file forever, which more answers by redrawing its
-  // prompt.
-  //
-  // There are no sessions, so the terminal is whichever standard stream is one. Standard input is
-  // checked first, since a program reading its terminal is normally given it there.
+  // Which standard stream is this process's terminal when it was given no pseudoterminal, or -1.
   int terminalStream();
+
+  // Opens the slave end a name from terminalName() names, if this process made it and it is still
+  // there. Returns an errno.
+  int openSlave(uint64_t identity, int flags, const std::string &path, int *descriptor);
+
+  // Gives a slave end this process made a name, held until it is first opened if `unopened`, and
+  // forgets names whose slave ends have gone.
+  void name(std::shared_ptr<TerminalEnd> slave, bool unopened);
 
   // What a descriptor names, or null. Found under the table lock and used after it, so a descriptor
   // closed meanwhile only loses its number: what it named lives as long as this reference.
@@ -480,22 +527,11 @@ private:
   int resolveAt(int directory, const char *path, std::string &normalized);
   int streamOf(int descriptor);
 
-  // The stream behind a standard descriptor or a duplicate of one; null for a file, so terminal
-  // queries on a file return ENOTTY.
-  //
-  // Programs asking for terminal modes or window size are asking about what they write to, so this
-  // resolves the stream the way writing does. Null for a descriptor given no stream: the debug port
-  // has no modes or size.
-  rpc::Stream::Client *terminalFor(int descriptor) {
-    auto stream = streamOf(descriptor);
-    return (stream >= 0) ? streamFor(stream) : nullptr;
-  }
-
   // The numbers and what they name. Guards descriptors_ and every OpenFile's `slots`.
   std::mutex tableLock_;
 
   // Guards reaching each connection below and the standard streams' answers, from reached_ to
-  // streams_. Recursive, since isTerminal() resolves a standard stream while holding it.
+  // streams_. Recursive, since streamReadiness() resolves a standard stream while holding it.
   std::recursive_mutex connectLock_;
 
   // Guards cwd_ and resolvedCwd_.
@@ -539,15 +575,6 @@ private:
     std::unique_ptr<base::rpc::Client> transport;
     std::unique_ptr<rpc::Stream::Client> owned;
 
-    // Whether it is a terminal, asked once. Separate from `reached` so writing does not need the
-    // answer: only isatty() and fstat() ask.
-    //
-    // The answer is cached, including the one given without asking for descriptors with no stream.
-    // stdio chooses buffering from its first answer, so a later different answer would change
-    // nothing.
-    bool asked = false;
-    bool terminal = false;
-
     // The event the service reports readiness on, asked for once. Invalid after asking means the
     // stream is always ready: the service gave none, or it had already gone.
     bool readinessAsked = false;
@@ -564,6 +591,25 @@ private:
   int streamReadiness(int stream, base::EventRef &source);
 
   Stream streams_[kStandardStreams];
+
+  // The slave end of the pseudoterminal this process was given as a standard stream, if any: its
+  // terminal, which /dev/tty opens. There are no sessions, so it is the first standard stream that
+  // is one, set as the table is built and never changed.
+  //
+  // /dev/tty is the terminal, not descriptor zero: `command | more` gives the pager a pipe on
+  // descriptor zero, while the keyboard it reads keypresses from via /dev/tty is the one it prints
+  // to.
+  std::shared_ptr<TerminalEnd> controlling_;
+
+  // The slave ends of pseudoterminals this process made with openTerminal(), by name, until each is
+  // opened, and then weakly, so the name opens it again while some descriptor still has it.
+  struct NamedSlave {
+    uint64_t identity = 0;
+    std::shared_ptr<TerminalEnd> unopened;
+    std::weak_ptr<TerminalEnd> opened;
+  };
+  std::mutex namedLock_;
+  std::vector<NamedSlave> named_;
 };
 
 // Initial working directory comes from PWD, defaulting to root. Do not resolve it
@@ -578,13 +624,47 @@ Files::Files() {
     auto entry = std::make_shared<OpenFile>();
     entry->slots = 1;
 
-    // A pipe end given in place of a channel is a pipe descriptor like one pipe() made: the bytes
-    // go through the ring, and the stream index says it is not one of the given streams. Pages
-    // that do not hold a pipe are closed, and the descriptor is then a stream given no channel.
-    if (auto given = base::standardPipe(stream); given.pages.isValid() && given.event.isValid()) {
-      entry->pipe = PipeEnd::adopt(base::Pageset(given.pages), base::Event(given.event));
+    // A ring given in place of a channel is a pipe or pseudoterminal descriptor like one pipe() or
+    // openpty() made: the bytes go through the ring, and the stream index says it is not one of the
+    // given streams. Pages that hold neither are closed, and the descriptor is then a stream given
+    // no channel.
+    //
+    // A terminal is normally given as all three, each its own handles to the same end. They become
+    // one end here, as the three descriptors of a shell started on a terminal share one open file
+    // description elsewhere, so the process maps it once and hears of each interrupt once.
+    if (auto given = base::standardRing(stream); given.pages.isValid() && given.event.isValid()) {
+      base::Pageset pages(given.pages);
+      base::Event event(given.event);
+      if (sharedStreamKind(pages.handle()) == base::SharedStreamKind::kTerminal) {
+        ObjectInfo about{};
+        auto identity =
+            (base::objectInfo(pages.handle(), &about) == SystemCallError::kSuccess) ? about.id : 0;
+        for (int earlier = 0; earlier < stream; ++earlier) {
+          const auto &other = descriptors_[static_cast<size_t>(earlier)]->terminal;
+          ObjectInfo side{};
+          ObjectInfo otherSide{};
+          if (other && (other->identity() == identity) &&
+              (base::objectInfo(event.handle(), &side) == SystemCallError::kSuccess) &&
+              (base::objectInfo(other->event().handle(), &otherSide) ==
+               SystemCallError::kSuccess) &&
+              (side.id == otherSide.id)) {
+            entry->terminal = other;
+            break;
+          }
+        }
+        if (!entry->terminal) {
+          entry->terminal = TerminalEnd::adopt(std::move(pages), std::move(event));
+        }
+      } else {
+        entry->pipe = PipeEnd::adopt(std::move(pages), std::move(event));
+      }
     }
-    if (entry->pipe) {
+    if (entry->terminal) {
+      entry->flags = O_RDWR;
+      if (!controlling_ && !entry->terminal->master()) {
+        controlling_ = entry->terminal;
+      }
+    } else if (entry->pipe) {
       entry->flags = entry->pipe->writer() ? O_WRONLY : O_RDONLY;
     } else {
       // Read and write for all three: a terminal is one object read and written through the same
@@ -700,10 +780,9 @@ int writeToStream(rpc::Stream::Client &stream, const void *buffer, size_t count,
 
 // One stream read. Unlike a file read this sends a message, since a stream has no pages; the
 // service holds the request until input is available, which may be never, so nothing is locked
-// while it waits. Returns an errno; a terminal event that ended the read is EINTR with `signal` set
-// to what it is owed as.
+// while it waits. Returns an errno.
 int readFromStream(rpc::Stream::Client &stream, const base::rpc::Client &transport, void *buffer,
-                   size_t count, long &read, int &signal) {
+                   size_t count, long &read) {
   auto request = stream.readRequest();
   request.setCount(static_cast<uint32_t>(count > kStreamChunk ? kStreamChunk : count));
 
@@ -718,17 +797,6 @@ int readFromStream(rpc::Stream::Client &stream, const base::rpc::Client &transpo
     return EIO;
   }
 
-  switch (received.results().getEvent()) {
-  case ::ReadEvent::WINDOW_CHANGED:
-    signal = SIGWINCH;
-    return EINTR;
-  case ::ReadEvent::INTERRUPT:
-    signal = SIGINT;
-    return EINTR;
-  case ::ReadEvent::NONE:
-    break;
-  }
-
   auto data = received.results().getData();
   if (data.size() > count) {
     return EIO;
@@ -736,49 +804,6 @@ int readFromStream(rpc::Stream::Client &stream, const base::rpc::Client &transpo
 
   memcpy(buffer, data.begin(), data.size());
   read = static_cast<long>(data.size());
-  return 0;
-}
-
-// The terminal's mode and size. Three messages because they are three questions: what the caller
-// cannot change, what it can, and the size. Each returns an errno.
-int modeOfStream(rpc::Stream::Client &stream, base::TerminalSettings &mode, bool &terminal) {
-  auto answered = stream.modeRequest().send().wait();
-  if (!answered.ok()) {
-    return EIO;
-  }
-
-  terminal = answered.results().getTerminal();
-  auto reported = answered.results().getMode();
-  mode.canonical = reported.getCanonical();
-  mode.echo = reported.getEcho();
-  mode.signals = reported.getSignals();
-  mode.minimum = reported.getMinimum();
-  return 0;
-}
-
-int setModeOfStream(rpc::Stream::Client &stream, const base::TerminalSettings &mode) {
-  auto request = stream.setModeRequest();
-  auto wanted = request.initMode();
-  wanted.setCanonical(mode.canonical);
-  wanted.setEcho(mode.echo);
-  wanted.setSignals(mode.signals);
-  wanted.setMinimum(mode.minimum);
-
-  auto answered = request.send().wait();
-  if (!answered.ok()) {
-    return EIO;
-  }
-  return answered.results().getAccepted() ? 0 : ENOTTY;
-}
-
-int windowOfStream(rpc::Stream::Client &stream, uint16_t &columns, uint16_t &rows) {
-  auto answered = stream.windowSizeRequest().send().wait();
-  if (!answered.ok()) {
-    return EIO;
-  }
-
-  columns = answered.results().getColumns();
-  rows = answered.results().getRows();
   return 0;
 }
 
@@ -794,24 +819,6 @@ int readinessEventOfStream(rpc::Stream::Client &stream, const base::rpc::Client 
 
   event = answered.handles.event.take();
   return 0;
-}
-
-int claimForegroundOfStream(rpc::Stream::Client &stream, base::Channel controller) {
-  auto request = stream.claimForegroundRequest();
-  request.handles.controller = std::move(controller);
-  auto answered = request.send().wait();
-  if (!answered.ok()) {
-    return EIO;
-  }
-  return answered.results().getAccepted() ? 0 : ENOTTY;
-}
-
-int releaseForegroundOfStream(rpc::Stream::Client &stream) {
-  auto answered = stream.releaseForegroundRequest().send().wait();
-  if (!answered.ok()) {
-    return EIO;
-  }
-  return answered.results().getAccepted() ? 0 : ENOTTY;
 }
 
 // Describes the root, which locate() handles without walking since it has no components. It must
@@ -1328,16 +1335,24 @@ int Files::openAt(int directory, const char *path, int flags, int *descriptor) {
       return (flags & O_DIRECTORY) ? ENOTDIR : EEXIST;
     }
 
+    auto opened = std::make_shared<OpenFile>();
+    opened->flags = flags;
+    opened->path = std::move(resolved);
+    if (controlling_) {
+      opened->flags = O_RDWR;
+      opened->terminal = controlling_;
+      return place(std::move(opened), 0, descriptor);
+    }
+
     auto stream = terminalStream();
     if (stream < 0) {
       return ENXIO;
     }
-
-    auto opened = std::make_shared<OpenFile>();
-    opened->flags = flags;
     opened->stream = stream;
-    opened->path = std::move(resolved);
     return place(std::move(opened), 0, descriptor);
+  }
+  if (auto identity = slaveNamed(resolved)) {
+    return openSlave(identity, flags, resolved, descriptor);
   }
 
   // O_PATH is one of O_ACCMODE's bits, and asks for neither reading nor writing: toybox's
@@ -1493,15 +1508,127 @@ int Files::makePipe(int descriptors[2]) {
   return 0;
 }
 
-int Files::pipeEnd(int descriptor, PagesetHandle *pages, EventHandle *event) {
+int Files::ringEnd(int descriptor, PagesetHandle *pages, EventHandle *event) {
   *pages = PagesetHandle();
   *event = EventHandle();
 
+  if (auto terminal = terminalFor(descriptor)) {
+    return terminal->duplicate(pages, event);
+  }
   std::shared_ptr<PipeEnd> pipe;
   if (auto error = pipeFor(descriptor, pipe)) {
     return error;
   }
   return pipe->duplicate(pages, event);
+}
+
+// openpty(): both ends as descriptors, each its own description, so closing every descriptor on the
+// slave end is a hangup the master sees.
+int Files::makeTerminal(int descriptors[2]) {
+  std::shared_ptr<TerminalEnd> masterEnd;
+  std::shared_ptr<TerminalEnd> slaveEnd;
+  if (auto error = TerminalEnd::create(masterEnd, slaveEnd)) {
+    return error;
+  }
+
+  auto master = std::make_shared<OpenFile>();
+  master->flags = O_RDWR;
+  master->terminal = std::move(masterEnd);
+  int first = -1;
+  if (auto error = place(std::move(master), 0, &first)) {
+    return error;
+  }
+
+  auto slave = std::make_shared<OpenFile>();
+  slave->flags = O_RDWR;
+  slave->terminal = slaveEnd;
+  int second = -1;
+  if (auto error = place(std::move(slave), 0, &second)) {
+    close(first);
+    return error;
+  }
+
+  // Named too, so ptsname() on the master works as it does after posix_openpt().
+  name(slaveEnd, false);
+  descriptors[0] = first;
+  descriptors[1] = second;
+  return 0;
+}
+
+// posix_openpt(): the master end, with the slave end kept by name until it is opened.
+int Files::openTerminal(int flags, int *descriptor) {
+  std::shared_ptr<TerminalEnd> masterEnd;
+  std::shared_ptr<TerminalEnd> slaveEnd;
+  if (auto error = TerminalEnd::create(masterEnd, slaveEnd)) {
+    return error;
+  }
+
+  auto master = std::make_shared<OpenFile>();
+  master->flags = O_RDWR;
+  master->terminal = std::move(masterEnd);
+  master->terminal->nonblocking = (flags & O_NONBLOCK) != 0;
+  if (auto error = place(std::move(master), 0, descriptor)) {
+    return error;
+  }
+
+  name(std::move(slaveEnd), true);
+  return 0;
+}
+
+void Files::name(std::shared_ptr<TerminalEnd> slave, bool unopened) {
+  std::lock_guard held(namedLock_);
+  std::erase_if(named_,
+                [](const NamedSlave &named) { return !named.unopened && named.opened.expired(); });
+  NamedSlave named{slave->identity(), nullptr, slave};
+  if (unopened) {
+    named.unopened = std::move(slave);
+  }
+  named_.push_back(std::move(named));
+}
+
+int Files::terminalName(int descriptor, char *buffer, size_t size) {
+  auto terminal = terminalFor(descriptor);
+  if (!terminal || !terminal->master()) {
+    return ENOTTY;
+  }
+  auto name = std::string(kSlavePrefix) + std::to_string(terminal->identity());
+  if (name.size() + 1 > size) {
+    return ERANGE;
+  }
+  memcpy(buffer, name.c_str(), name.size() + 1);
+  return 0;
+}
+
+int Files::openSlave(uint64_t identity, int flags, const std::string &path, int *descriptor) {
+  if (flags & O_DIRECTORY) {
+    return ENOTDIR;
+  }
+
+  std::shared_ptr<TerminalEnd> slave;
+  {
+    std::lock_guard held(namedLock_);
+    for (auto &named : named_) {
+      if (named.identity != identity) {
+        continue;
+      }
+      if (named.unopened) {
+        named.opened = named.unopened;
+        slave = std::move(named.unopened);
+      } else {
+        slave = named.opened.lock();
+      }
+      break;
+    }
+  }
+  if (!slave) {
+    return ENOENT;
+  }
+
+  auto opened = std::make_shared<OpenFile>();
+  opened->flags = O_RDWR;
+  opened->path = path;
+  opened->terminal = std::move(slave);
+  return place(std::move(opened), 0, descriptor);
 }
 
 // A descriptor holding a kernel handle, which it now owns. Neither readable nor writable: what the
@@ -1607,6 +1734,9 @@ int Files::read(int descriptor, void *buffer, size_t count, long *transferred, i
   if (entry->pipe) {
     return entry->pipe->read(buffer, count, transferred);
   }
+  if (entry->terminal) {
+    return entry->terminal->read(buffer, count, transferred, signal);
+  }
 
   // A stream's service holds the read until input arrives, which may be never; nothing is locked
   // while it does.
@@ -1626,10 +1756,8 @@ int Files::read(int descriptor, void *buffer, size_t count, long *transferred, i
       }
     }
 
-    // Any of the three, in either direction: a terminal is one object read and written through the
-    // same channel (zsh takes its tty from a duplicate of descriptor 0 and draws on it), so
-    // direction is the caller's choice. A failed read reports the failure; a stream that has gone
-    // reads as end of input.
+    // Any of the three, in either direction, as for a terminal, so direction is the caller's
+    // choice. A failed read reports the failure; a stream that has gone reads as end of input.
     client = streamFor(entry->stream);
     transport = transportFor(entry->stream);
     if (!client || !transport) {
@@ -1652,7 +1780,7 @@ int Files::read(int descriptor, void *buffer, size_t count, long *transferred, i
     }
 
     long read = 0;
-    auto error = readFromStream(*client, *transport, buffer, count, read, *signal);
+    auto error = readFromStream(*client, *transport, buffer, count, read);
     if (!error) {
       *transferred = read;
     }
@@ -1716,6 +1844,9 @@ int Files::write(int descriptor, const void *buffer, size_t count, long *transfe
 
   if (entry->pipe) {
     return entry->pipe->write(buffer, count, transferred);
+  }
+  if (entry->terminal) {
+    return entry->terminal->write(buffer, count, transferred);
   }
 
   auto stream = entry->stream;
@@ -1919,7 +2050,7 @@ ChannelHandle Files::givenChannelFor(int descriptor) {
 // the channel; a process given none has no terminal, and writes to the debug port instead. See
 // services/output.md#standard-streams.
 //
-// Used when writing, when a program asks for modes or width, and by isTerminal().
+// Used when reading, writing and polling.
 rpc::Stream::Client *Files::streamFor(int descriptor) {
   if ((descriptor < 0) || (descriptor >= kStandardStreams)) {
     return nullptr;
@@ -1964,7 +2095,8 @@ int Files::seek(int descriptor, int64_t offset, int whence, int64_t *position) {
   }
 
   auto entry = find(descriptor);
-  if (entry && (entry->pipe || entry->handle || entry->device || entry->socket || entry->local)) {
+  if (entry && (entry->pipe || entry->terminal || entry->handle || entry->device || entry->socket ||
+                entry->local)) {
     return ESPIPE;
   }
   if (!entry) {
@@ -2078,10 +2210,17 @@ int Files::measure(int descriptor, const char *path, bool follow, base::FileInfo
     // terminal reported as an empty regular file would get seeked. The entry is asked, not the
     // number, so a descriptor redirected to a file reports the file, which is what isatty() reads.
     //
-    // The stream reports whether it is a terminal, so a program reading from a pipe is not told it
-    // has a screen.
+    // A stream is not a terminal, so a program reading from one is not told it has a screen, unless
+    // it was given none and writes to the debug port.
     if (entry->stream >= 0) {
       into->kind = isTerminal(entry->stream) ? base::FileKind::kCharacter : base::FileKind::kFifo;
+      return 0;
+    }
+
+    // Either end of a pseudoterminal is a terminal, as on other systems, and identifies which.
+    if (entry->terminal) {
+      into->kind = base::FileKind::kCharacter;
+      into->inode = entry->terminal->identity();
       return 0;
     }
 
@@ -2158,6 +2297,17 @@ int Files::measure(int descriptor, const char *path, bool follow, base::FileInfo
   if (isTerminalPath(resolved)) {
     into->kind = base::FileKind::kCharacter;
     return 0;
+  }
+  if (auto identity = slaveNamed(resolved)) {
+    std::lock_guard held(namedLock_);
+    for (const auto &named : named_) {
+      if ((named.identity == identity) && (named.unopened || !named.opened.expired())) {
+        into->kind = base::FileKind::kCharacter;
+        into->inode = identity;
+        return 0;
+      }
+    }
+    return ENOENT;
   }
 
   FileDescription measured;
@@ -3146,7 +3296,8 @@ int Files::statusFlags(int descriptor, int *flags) {
   // pipe end, which its duplicates share.
   *flags = entry->flags | (entry->directory ? O_DIRECTORY : 0);
   if ((entry->socket && entry->socket->data()->nonblocking) ||
-      (entry->local && entry->local->nonblocking) || (entry->pipe && entry->pipe->nonblocking)) {
+      (entry->local && entry->local->nonblocking) || (entry->pipe && entry->pipe->nonblocking) ||
+      (entry->terminal && entry->terminal->nonblocking)) {
     *flags |= O_NONBLOCK;
   }
   return 0;
@@ -3169,6 +3320,9 @@ int Files::setStatusFlags(int descriptor, int flags) {
   }
   if (entry->pipe) {
     entry->pipe->nonblocking = (flags & O_NONBLOCK) != 0;
+  }
+  if (entry->terminal) {
+    entry->terminal->nonblocking = (flags & O_NONBLOCK) != 0;
   }
   return 0;
 }
@@ -3611,27 +3765,11 @@ bool Files::isTerminal(int stream) {
     return false;
   }
 
-  // Held across the question, asked once per stream.
-  std::lock_guard held(connectLock_);
-  auto &cached = streams_[stream];
-  if (cached.asked) {
-    return cached.terminal;
-  }
-
-  cached.asked = true;
-  if (auto *client = streamFor(stream)) {
-    base::TerminalSettings settings;
-    auto terminal = false;
-    auto error = modeOfStream(*client, settings, terminal);
-    cached.terminal = !error && terminal;
-    return cached.terminal;
-  }
-
   // No stream was given, so this descriptor writes to the debug port, a serial console. Answering
   // yes keeps stdio's output line buffered there, so a program that fails still leaves its last
-  // lines.
-  cached.terminal = !givenChannelFor(stream).isValid();
-  return cached.terminal;
+  // lines. Asking nothing matters too: the C library asks before flushing at exit, when a message
+  // to whatever serves the stream could wait on a process that is itself waiting.
+  return !givenChannelFor(stream).isValid();
 }
 
 int Files::terminalStream() {
@@ -3645,64 +3783,62 @@ int Files::terminalStream() {
 }
 
 int Files::terminalMode(int descriptor, base::TerminalSettings *mode) {
-  auto *client = terminalFor(descriptor);
-  if (!client) {
-    return ENOTTY;
+  auto terminal = terminalFor(descriptor);
+  if (!terminal) {
+    return find(descriptor) ? ENOTTY : EBADF;
   }
-
-  bool terminal = false;
-  if (auto error = modeOfStream(*client, *mode, terminal)) {
-    return error;
-  }
-  return terminal ? 0 : ENOTTY;
+  *mode = terminal->mode();
+  return 0;
 }
 
 int Files::setTerminalMode(int descriptor, const base::TerminalSettings *mode) {
-  auto *client = terminalFor(descriptor);
-  if (!client) {
-    return ENOTTY;
+  auto terminal = terminalFor(descriptor);
+  if (!terminal) {
+    return find(descriptor) ? ENOTTY : EBADF;
   }
-
-  return setModeOfStream(*client, *mode);
+  terminal->setMode(*mode);
+  return 0;
 }
 
 int Files::windowSize(int descriptor, uint16_t *columns, uint16_t *rows) {
-  auto *client = terminalFor(descriptor);
-  if (!client) {
-    return ENOTTY;
+  auto terminal = terminalFor(descriptor);
+  if (!terminal) {
+    return find(descriptor) ? ENOTTY : EBADF;
   }
-
-  return windowOfStream(*client, *columns, *rows);
+  terminal->windowSize(*columns, *rows);
+  return 0;
 }
 
-int Files::claimTerminalForeground(int descriptor, ChannelHandle controller) {
-  auto stream = streamOf(descriptor);
-  if ((stream < 0) || !isTerminal(stream)) {
-    (void)base::handleClose(controller);
-    return ENOTTY;
+int Files::setWindowSize(int descriptor, uint16_t columns, uint16_t rows) {
+  auto terminal = terminalFor(descriptor);
+  if (!terminal) {
+    return find(descriptor) ? ENOTTY : EBADF;
   }
-
-  auto *client = streamFor(stream);
-  if (!client) {
-    (void)base::handleClose(controller);
-    return EIO;
-  }
-
-  return claimForegroundOfStream(*client, base::Channel(controller));
+  terminal->setWindowSize(columns, rows);
+  return 0;
 }
 
-int Files::releaseTerminalForeground(int descriptor) {
-  auto stream = streamOf(descriptor);
-  if ((stream < 0) || !isTerminal(stream)) {
-    return ENOTTY;
+int Files::interruptEvent(int descriptor, EventHandle *event) {
+  *event = EventHandle();
+  auto terminal = terminalFor(descriptor);
+  if (!terminal || terminal->master()) {
+    return find(descriptor) ? ENOTTY : EBADF;
   }
-
-  auto *client = streamFor(stream);
-  if (!client) {
-    return EIO;
+  if (auto error =
+          base::handleDuplicate(terminal->event().handle(), base::kReadinessWatchRights, event);
+      error != SystemCallError::kSuccess) {
+    return (error == SystemCallError::kNoMemory) ? ENOMEM : EMFILE;
   }
+  return 0;
+}
 
-  return releaseForegroundOfStream(*client);
+int Files::takeInterrupt(int descriptor, bool *interrupted) {
+  auto terminal = terminalFor(descriptor);
+  if (!terminal || terminal->master()) {
+    return find(descriptor) ? ENOTTY : EBADF;
+  }
+  *interrupted = terminal->takeInterrupt();
+  return 0;
 }
 
 int Files::streamReadiness(int stream, base::EventRef &source) {
@@ -3742,6 +3878,8 @@ int Files::readinessEvent(int descriptor, EventHandle *event) {
 
     if (entry->pipe) {
       source = entry->pipe->event();
+    } else if (entry->terminal) {
+      source = entry->terminal->event();
     } else if (entry->socket) {
       source = entry->socket->data()->event();
     } else if (!entry->file && !entry->memory && !entry->device) {
@@ -3928,16 +4066,34 @@ int openFileAt(int directory, const char *path, int flags, int *descriptor) {
 }
 
 int readFile(int descriptor, void *buffer, size_t count, long *transferred) {
-  int signal = 0;
-  auto error = files().read(descriptor, buffer, count, transferred, &signal);
+  for (;;) {
+    int signal = 0;
+    auto error = files().read(descriptor, buffer, count, transferred, &signal);
+    if ((error != EINTR) || !signal) {
+      return error;
+    }
 
-  // A terminal event is delivered here rather than where the read ended, since the handler is the
-  // program's own code and may call back into this table: zsh's SIGWINCH handler asks for the
-  // window size at once. This is synchronous read handling, not asynchronous signal delivery.
-  if ((error == EINTR) && signal) {
+    // A terminal's interrupt or window change, delivered here rather than where the read ended,
+    // since a handler is the program's own code and may call back into this table: zsh's SIGWINCH
+    // handler asks for the window size at once. This is synchronous read handling, not
+    // asynchronous signal delivery. What the program asked for decides what follows, as it would
+    // for a signal arriving during the read: the read goes on for an ignored signal, or one handled
+    // with SA_RESTART, and returns EINTR after any other handler. The default action ends the
+    // program for SIGINT and ignores SIGWINCH.
+    struct sigaction action{};
+    (void)base::setSignalAction(signal, nullptr, &action);
+    if (action.sa_handler == SIG_IGN) {
+      continue;
+    }
+    if (action.sa_handler == SIG_DFL) {
+      (void)raise(signal);
+      continue;
+    }
     base::deliverSignal(signal);
+    if (!(action.sa_flags & SA_RESTART)) {
+      return EINTR;
+    }
   }
-  return error;
 }
 
 int writeFile(int descriptor, const void *buffer, size_t count, long *transferred) {
@@ -3973,8 +4129,16 @@ int readHandle(int descriptor, Handle *duplicate, HandleRights *rights) {
 
 int makePipe(int descriptors[2]) { return files().makePipe(descriptors); }
 
-int pipeEndOf(int descriptor, PagesetHandle *pages, EventHandle *event) {
-  return files().pipeEnd(descriptor, pages, event);
+int ringEndOf(int descriptor, PagesetHandle *pages, EventHandle *event) {
+  return files().ringEnd(descriptor, pages, event);
+}
+
+int makeTerminal(int descriptors[2]) { return files().makeTerminal(descriptors); }
+
+int openTerminal(int flags, int *descriptor) { return files().openTerminal(flags, descriptor); }
+
+int terminalName(int descriptor, char *buffer, size_t size) {
+  return files().terminalName(descriptor, buffer, size);
 }
 
 int seekFile(int descriptor, int64_t offset, int whence, int64_t *position) {
@@ -4106,6 +4270,9 @@ int setTerminalMode(int descriptor, const base::TerminalSettings *mode) {
 int terminalWindowSize(int descriptor, uint16_t *columns, uint16_t *rows) {
   return files().windowSize(descriptor, columns, rows);
 }
+int setTerminalWindowSize(int descriptor, uint16_t columns, uint16_t rows) {
+  return files().setWindowSize(descriptor, columns, rows);
+}
 int fileReadinessEvent(int descriptor, EventHandle *event) {
   return files().readinessEvent(descriptor, event);
 }
@@ -4119,11 +4286,11 @@ int watchSetControl(int set, int operation, int descriptor, const epoll_event *e
 int watchSetWait(int set, epoll_event *events, int capacity, uint64_t deadline, int *count) {
   return files().watchSetWait(set, events, capacity, deadline, count);
 }
-int claimTerminalForeground(int descriptor, ChannelHandle controller) {
-  return files().claimTerminalForeground(descriptor, controller);
+int terminalInterruptEvent(int descriptor, EventHandle *event) {
+  return files().interruptEvent(descriptor, event);
 }
-int releaseTerminalForeground(int descriptor) {
-  return files().releaseTerminalForeground(descriptor);
+int takeTerminalInterrupt(int descriptor, bool *interrupted) {
+  return files().takeInterrupt(descriptor, interrupted);
 }
 
 int openSocket(int family, int type, int protocol, int *descriptor) {
@@ -4328,6 +4495,9 @@ int readableBytes(int descriptor, int *bytes) {
   if (std::shared_ptr<PipeEnd> pipe; !files().pipeFor(descriptor, pipe)) {
     return pipe->pending(bytes);
   }
+  if (auto terminal = files().terminalFor(descriptor)) {
+    return terminal->pending(bytes);
+  }
   if (std::shared_ptr<LocalSocket> local; !files().localFor(descriptor, local)) {
     return local->pending(bytes);
   }
@@ -4387,15 +4557,18 @@ constexpr base::FileOperations kOperations = {.open = openFile,
                                               .terminalMode = terminalMode,
                                               .setTerminalMode = setTerminalMode,
                                               .windowSize = terminalWindowSize,
+                                              .setWindowSize = setTerminalWindowSize,
                                               .readLink = readLink,
                                               .readinessEvent = fileReadinessEvent,
                                               .streamIndex = fileStreamIndex,
-                                              .claimTerminalForeground = claimTerminalForeground,
-                                              .releaseTerminalForeground =
-                                                  releaseTerminalForeground,
+                                              .interruptEvent = terminalInterruptEvent,
+                                              .takeInterrupt = takeTerminalInterrupt,
                                               .space = fileSpace,
                                               .pipe = makePipe,
-                                              .pipeEnd = pipeEndOf,
+                                              .ringEnd = ringEndOf,
+                                              .terminal = makeTerminal,
+                                              .openTerminal = openTerminal,
+                                              .terminalName = terminalName,
                                               .wrapHandle = wrapHandle,
                                               .readHandle = readHandle,
                                               .socket = openSocket,

@@ -8,6 +8,7 @@
  **********************************************************/
 #pragma once
 #include <base/files.h>
+#include <base/pseudoterminal.h>
 #include <cstddef>
 #include <cstdint>
 #include <deque>
@@ -27,14 +28,11 @@ inline constexpr char kKill = 0x15;      // VKILL, Ctrl-U
 inline constexpr char kErase = 0x7f;     // VERASE, what Backspace sends
 
 // The longest canonical line, its newline included.
-inline constexpr uint32_t kMaximumLine = 4096;
+inline constexpr uint32_t kMaximumLine = base::kTerminalLine;
 
-// The line being edited in canonical mode. Plain data with a fixed bound, so it can live in pages
-// that two processes share.
-struct EditedLine {
-  uint32_t length = 0;
-  char bytes[kMaximumLine];
-};
+// The line being edited in canonical mode. Plain data with a fixed bound, so it can live in a
+// pseudoterminal's pages.
+using EditedLine = base::TerminalLine;
 
 // Where the discipline puts what a reader may take, in order. A canonical reader takes at most up
 // to the next line end; a raw reader ignores them.
@@ -89,7 +87,7 @@ private:
   static bool commit(EditedLine &line, InputQueue &queue, bool newline);
 };
 
-// A queue in private memory, for a terminal whose reader is in the same process and for tests.
+// A queue in private memory, for checking the rules without a pseudoterminal.
 class MemoryQueue : public InputQueue {
 public:
   // The most bytes it holds: a pipe's worth.

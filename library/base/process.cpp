@@ -27,8 +27,8 @@ uint64_t SystemValue;
 uint64_t StandardInValue;
 uint64_t StandardOutValue;
 uint64_t StandardErrorValue;
-uint64_t StandardPipeValues[3];
-uint64_t StandardPipeEventValues[3];
+uint64_t StandardRingValues[3];
+uint64_t StandardRingEventValues[3];
 uint64_t HardwareCapabilities;
 uint64_t HardwareCapabilities2;
 uint64_t ProgramPathValue;
@@ -82,12 +82,12 @@ void recordProcessHandles(uintptr_t *entryStack) {
   StandardInValue = auxiliaryValue(entryStack, kAuxStandardIn);
   StandardOutValue = auxiliaryValue(entryStack, kAuxStandardOut);
   StandardErrorValue = auxiliaryValue(entryStack, kAuxStandardError);
-  StandardPipeValues[0] = auxiliaryValue(entryStack, kAuxStandardInPipe);
-  StandardPipeValues[1] = auxiliaryValue(entryStack, kAuxStandardOutPipe);
-  StandardPipeValues[2] = auxiliaryValue(entryStack, kAuxStandardErrorPipe);
-  StandardPipeEventValues[0] = auxiliaryValue(entryStack, kAuxStandardInPipeEvent);
-  StandardPipeEventValues[1] = auxiliaryValue(entryStack, kAuxStandardOutPipeEvent);
-  StandardPipeEventValues[2] = auxiliaryValue(entryStack, kAuxStandardErrorPipeEvent);
+  StandardRingValues[0] = auxiliaryValue(entryStack, kAuxStandardInRing);
+  StandardRingValues[1] = auxiliaryValue(entryStack, kAuxStandardOutRing);
+  StandardRingValues[2] = auxiliaryValue(entryStack, kAuxStandardErrorRing);
+  StandardRingEventValues[0] = auxiliaryValue(entryStack, kAuxStandardInRingEvent);
+  StandardRingEventValues[1] = auxiliaryValue(entryStack, kAuxStandardOutRingEvent);
+  StandardRingEventValues[2] = auxiliaryValue(entryStack, kAuxStandardErrorRingEvent);
   HardwareCapabilities = auxiliaryValue(entryStack, kAuxHardwareCapabilities);
   HardwareCapabilities2 = auxiliaryValue(entryStack, kAuxHardwareCapabilities2);
   ProgramPathValue = auxiliaryValue(entryStack, kAuxExecFn);
@@ -110,11 +110,11 @@ ChannelHandle standardOutChannel() { return ChannelHandle(StandardOutValue); }
 
 ChannelHandle standardErrorChannel() { return ChannelHandle(StandardErrorValue); }
 
-StandardPipe standardPipe(int stream) {
+StandardRing standardRing(int stream) {
   if ((stream < 0) || (stream > 2)) {
     return {};
   }
-  return {PagesetHandle(StandardPipeValues[stream]), EventHandle(StandardPipeEventValues[stream])};
+  return {PagesetHandle(StandardRingValues[stream]), EventHandle(StandardRingEventValues[stream])};
 }
 
 Handle takeStartupHandle(uint32_t id) {

@@ -9,6 +9,7 @@
 #include <base/handle.h>
 #include <base/pageset.h>
 #include <base/process.h>
+#include <base/pseudoterminal.h>
 #include <base/registry.h>
 #include <base/rpc/client.h>
 #include <base/rpc/server.h>
@@ -116,7 +117,7 @@ private:
   std::vector<std::unique_ptr<Endpoint>> endpoints_;
 };
 
-// One of a child's three streams: a channel, or a pipe end's pages and event (see
+// One of a child's three streams: a channel, or a pipe or pseudoterminal end's pages and event (see
 // services/loader/loader.capnp).
 struct Handout {
   base::Channel channel;
@@ -124,13 +125,13 @@ struct Handout {
   base::Event event;
 };
 
-// A pipe end this shell holds as `descriptor`, given to a child as it is, so the child reads or
-// writes the pipe itself. False for a descriptor that is not a pipe end.
-bool pipeHandout(int descriptor, Handout &into) {
+// A pipe or pseudoterminal end this shell holds as `descriptor`, given to a child as it is, so the
+// child reads or writes it itself. False for a descriptor that is neither.
+bool ringHandout(int descriptor, Handout &into) {
   const auto *files = base::fileOperations();
   PagesetHandle pages;
   EventHandle event;
-  if ((descriptor < 0) || !files || !files->pipeEnd || files->pipeEnd(descriptor, &pages, &event)) {
+  if ((descriptor < 0) || !files || !files->ringEnd || files->ringEnd(descriptor, &pages, &event)) {
     return false;
   }
   into.pages = base::Pageset(pages);
@@ -139,8 +140,9 @@ bool pipeHandout(int descriptor, Handout &into) {
 }
 
 // Serves a shell descriptor to a child as a Stream. Existing inherited streams pass their channels
-// directly to avoid executor reentrancy, and pipe ends are given as they are. A descriptor of -1
-// discards writes for >&-; unlike POSIX close redirection, those writes do not fail.
+// directly to avoid executor reentrancy, and pipe and pseudoterminal ends are given as they are. A
+// descriptor of -1 discards writes for >&-; unlike POSIX close redirection, those writes do not
+// fail.
 class FileStream : public ServedStream {
 public:
   FileStream(base::Executor &executor, int descriptor)
@@ -178,25 +180,6 @@ public:
     co_return;
   }
 
-  base::rpc::Handled mode(ModeContext context) override {
-    context.results().setTerminal(false);
-    context.reply();
-    co_return;
-  }
-
-  base::rpc::Handled setMode(SetModeContext context) override {
-    context.results().setAccepted(false);
-    context.reply();
-    co_return;
-  }
-
-  base::rpc::Handled windowSize(WindowSizeContext context) override {
-    context.results().setColumns(0);
-    context.results().setRows(0);
-    context.reply();
-    co_return;
-  }
-
   // The descriptor's own event, if it has one. A file has none and is always ready: reading and
   // writing are copies to and from its pages, so there is nothing for poll() to wait on.
   base::rpc::Handled readinessEvent(ReadinessEventContext context) override {
@@ -215,7 +198,14 @@ private:
   int descriptor_;
 };
 
-class Pipeline : public rpc::TerminalForeground::Service {
+// The external commands of one pipeline, started together and waited for.
+//
+// While they run, the interrupt character typed at the shell's terminal ends every stage still
+// running with 130, the status SIGINT gives. Nothing delivers signals to other processes, so this
+// is the shell's to do, watching the terminal's kTerminalInterrupted (see
+// services/terminal.md#interrupts-and-window-changes). A stage reading the terminal hears of the
+// interrupt itself as well.
+class Pipeline {
 public:
   Pipeline(base::Executor &executor, const desktop_zsh_pipeline_stage *stages, size_t count,
            const std::vector<std::string> &environment, int statuses[], int terminal)
@@ -229,19 +219,8 @@ public:
     }
   }
 
-  base::rpc::Handled interrupt(InterruptContext context) override {
-    interrupted_ = true;
-    for (size_t index = 0; index < count_; ++index) {
-      if (children_[index].valid() && !ended_[index]) {
-        (void)base::processTerminate(children_[index].handle(), 130);
-      }
-    }
-    context.reply();
-    co_return;
-  }
-
   base::Task run() {
-    takeForeground();
+    watchInterrupts();
 
     if (!base::bootstrapChannel().isValid() || !makeJoints()) {
       failAll(127);
@@ -287,7 +266,7 @@ public:
           return true;
         }
         if (index + 1 < count_) {
-          return pipeHandout(joints_[index].write, into);
+          return ringHandout(joints_[index].write, into);
         }
         return shellStream(1, into);
       };
@@ -299,7 +278,7 @@ public:
       if (stages_[index].input >= 0) {
         input = fileStream(stages_[index].input);
       } else if (index) {
-        streamsReady = pipeHandout(joints_[index - 1].read, input);
+        streamsReady = ringHandout(joints_[index - 1].read, input);
       } else {
         streamsReady = shellStream(0, input);
       }
@@ -319,12 +298,12 @@ public:
       request.handles.standardIn = std::move(input.channel);
       request.handles.standardOut = std::move(output.channel);
       request.handles.standardError = std::move(error.channel);
-      request.handles.standardInPipe = std::move(input.pages);
-      request.handles.standardInPipeEvent = std::move(input.event);
-      request.handles.standardOutPipe = std::move(output.pages);
-      request.handles.standardOutPipeEvent = std::move(output.event);
-      request.handles.standardErrorPipe = std::move(error.pages);
-      request.handles.standardErrorPipeEvent = std::move(error.event);
+      request.handles.standardInRing = std::move(input.pages);
+      request.handles.standardInRingEvent = std::move(input.event);
+      request.handles.standardOutRing = std::move(output.pages);
+      request.handles.standardOutRingEvent = std::move(output.event);
+      request.handles.standardErrorRing = std::move(error.pages);
+      request.handles.standardErrorRingEvent = std::move(error.event);
 
       // The stage now holds its ends of the pipes on either side, and the shell keeps none: a
       // stage's reader sees the end of its input once the stage before it and any process it passed
@@ -353,8 +332,8 @@ public:
       ++running_;
       executor_.spawn(wait(index));
 
-      // The controller may have received Ctrl-C while the Loader was answering, before it had a
-      // handle for this child. It has one now, and the child must join the cancellation already
+      // The interrupt may have been typed while the Loader was answering, before there was a
+      // handle for this child. There is one now, and the child must join the cancellation already
       // decided.
       if (interrupted_) {
         (void)base::processTerminate(children_[index].handle(), 130);
@@ -369,42 +348,58 @@ public:
   }
 
 private:
-  void takeForeground() {
-    const auto *files = base::fileOperations();
-    if ((terminal_ < 0) || !files || !files->claimTerminalForeground) {
-      return;
+  void interrupt() {
+    interrupted_ = true;
+    for (size_t index = 0; index < count_; ++index) {
+      if (children_[index].valid() && !ended_[index]) {
+        (void)base::processTerminate(children_[index].handle(), 130);
+      }
     }
-
-    auto pair = base::Channel::create();
-    controllerServer_ =
-        std::make_unique<rpc::TerminalForeground::Server>(executor_, std::move(pair.first), *this);
-    controllerServer_->start();
-
-    if (files->claimTerminalForeground(terminal_, pair.second.release())) {
-      controllerServer_->close();
-      return;
-    }
-    foreground_ = true;
   }
 
-  void releaseForeground() {
-    if (foreground_) {
-      const auto *files = base::fileOperations();
-      if (files && files->releaseTerminalForeground) {
-        (void)files->releaseTerminalForeground(terminal_);
+  // Watches the terminal for the interrupt character until the pipeline is done. One typed after
+  // the line was entered and before this began counts too: the shell had stopped reading, so it
+  // was meant for the command.
+  void watchInterrupts() {
+    const auto *files = base::fileOperations();
+    EventHandle event;
+    if ((terminal_ < 0) || !files || !files->interruptEvent || !files->takeInterrupt ||
+        files->interruptEvent(terminal_, &event)) {
+      return;
+    }
+    interrupts_ = base::Event(event);
+    watching_ = true;
+    executor_.spawn(watch());
+  }
+
+  base::Task watch() {
+    const auto *files = base::fileOperations();
+    while (!cleaning_) {
+      auto interrupted = false;
+      if (!files->takeInterrupt(terminal_, &interrupted) && interrupted) {
+        interrupt();
       }
-      foreground_ = false;
+
+      // A terminal that has gone has nothing more to type.
+      uint32_t signals = 0;
+      if ((base::objectSignals(interrupts_.handle(), &signals) != SystemCallError::kSuccess) ||
+          (signals & kSignalPeerClosed)) {
+        break;
+      }
+      if (co_await base::Awaitable(executor_, interrupts_.handle(),
+                                   base::kTerminalInterrupted | kSignalPeerClosed) !=
+          SystemCallError::kSuccess) {
+        break;
+      }
     }
-    if (controllerServer_) {
-      controllerServer_->close();
-    }
+    watching_ = false;
   }
 
   // A descriptor this shell holds on a stage's behalf, for the child that requested it: the end
   // itself if it is a pipe end, and otherwise served from here.
   Handout fileStream(int descriptor) {
     Handout into;
-    if (!pipeHandout(descriptor, into)) {
+    if (!ringHandout(descriptor, into)) {
       files_.push_back(std::make_unique<FileStream>(executor_, descriptor));
       into.channel = files_.back()->handout();
     }
@@ -521,7 +516,15 @@ private:
   }
 
   base::Task cleanup() {
-    releaseForeground();
+    // Closing the watched end cancels the watcher's wait, and it ends on its next turn.
+    interrupts_.reset();
+    if (watching_) {
+      auto timer = base::Timer::create();
+      while (watching_) {
+        timer.setAfter(std::chrono::microseconds(1));
+        (void)co_await base::Awaitable(executor_, timer.handle());
+      }
+    }
 
     std::vector<ServedStream *> served;
     for (auto &file : files_) {
@@ -557,7 +560,10 @@ private:
     int write = -1;
   };
   std::vector<Joint> joints_;
-  std::unique_ptr<rpc::TerminalForeground::Server> controllerServer_;
+
+  // The terminal's slave end, watched for interrupts while the pipeline runs.
+  base::Event interrupts_;
+  bool watching_ = false;
 
   // One per redirected descriptor given to a child, kept until every child has ended: the child
   // holds a channel to it.
@@ -567,7 +573,6 @@ private:
   size_t running_ = 0;
   bool launching_ = true;
   bool cleaning_ = false;
-  bool foreground_ = false;
   bool interrupted_ = false;
 };
 

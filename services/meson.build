@@ -133,7 +133,6 @@ program_schemas += {
   # and again when the appearance names another family.
   'Terminal': [
     'loader',
-    'terminal',
     'window',
     'keyboard',
     'device',
