@@ -72,6 +72,11 @@ public:
     // the offset it shows, which is why it is unsigned and the sum wraps back.
     uintptr_t base;
 
+    // Whether the span shows part of a program's image (kVmarImage), whose pageset nothing may map
+    // writable meanwhile. A copy-on-write span made over one keeps it, since it shows the same
+    // pages until each is written.
+    bool image = false;
+
     // The range allocator merges adjacent spans that compare equal.
     bool operator==(const Mapping &other) const = default;
   };
@@ -158,10 +163,11 @@ private:
   static constexpr size_t kMapAhead = 16;
 
   // Maps a pageset at these addresses. Like allocate, it produces no pages; the first touch of each
-  // fetches it.
+  // fetches it. Throws BusyException, changing nothing, for an `image` mapping of a pageset
+  // something maps writable, or a writable one of a pageset an image mapping shows.
   uintptr_t map(uintptr_t requestedStart, size_t size, MemoryPermissions permissions,
                 MemoryPermissions maximumPermissions, MemoryCache cache, PagesetRef pageset,
-                size_t pagesetOffset);
+                size_t pagesetOffset, bool image);
 
   // The futex queue key for the word at `address`. False if this reservation does not cover the
   // address or the process cannot write it.
@@ -199,9 +205,10 @@ private:
   void release(uintptr_t start, size_t size, UnmappedPagesets &unmapped);
   void releaseAll();
 
-  // Records that this reservation maps a pageset, once per pageset regardless of how many spans.
-  // Called from map(), with regionLock_ held.
-  void rememberMapping(const PagesetRef &pageset);
+  // Records that this reservation maps a pageset, once per pageset regardless of how many spans,
+  // and whether a span of it is an image mapping or a writable one. Called from map(), with
+  // regionLock_ held. False, recording nothing, if the pageset would then be shown by both.
+  bool rememberMapping(const PagesetRef &pageset, bool image, bool writable);
 
   // The pagesets this reservation maps: the pagesets' reverse map seen from this side. Kept here so
   // the entries are removed with the reservation, so a pageset never walks a missing one.
@@ -210,7 +217,8 @@ private:
   // Marks the entry for a pageset a released span showed, for forgetUnmapped to look at.
   void markReleased(const Pageset *pageset);
 
-  // Moves every marked entry whose pageset no span shows any longer to `unmapped`.
+  // Moves every marked entry whose pageset no span shows any longer to `unmapped`, and updates
+  // whether the rest still show it as an image or writable.
   void forgetUnmapped(UnmappedPagesets &unmapped);
 
   // Unmaps the pages of one span, or the part of it inside a range. Done per span because whether

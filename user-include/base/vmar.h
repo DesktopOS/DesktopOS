@@ -90,13 +90,13 @@ public:
   void decommit(uintptr_t start, size_t size) const { check(vmarDecommit(handle_, start, size)); }
 
   // Maps a pageset into the reservation and returns the address. The protection is also the
-  // ceiling.
+  // ceiling. `options` is kVmarImage or zero; see vmarMap.
   //
   // Takes the protection and cache enumerations rather than the widened integers the call uses.
   // Rights are checked on both handles, so a mapping is never stronger than the weaker one.
   uintptr_t map(PagesetRef pageset, size_t size, MemoryPermissions protection,
                 MemoryCache cache = MemoryCache::kWriteBack, size_t pagesetOffset = 0,
-                uintptr_t requestedStart = 0) const {
+                uintptr_t requestedStart = 0, uint32_t options = 0) const {
     VmarMapRequest request{};
     request.vmar = handle_;
     request.requestedStart = requestedStart;
@@ -106,6 +106,7 @@ public:
     request.cache = cache;
     request.pageset = pageset.handle();
     request.pagesetOffset = pagesetOffset;
+    request.options = options;
 
     uintptr_t start = 0;
     check(vmarMap(&request, &start));

@@ -124,10 +124,13 @@ constexpr auto kTrace = desktop::TraceCategory::kLoader;
 // image and when handing over a stack.
 //
 // Used at one level only, in buildProcess below. Format failures deeper down already name the
-// object and segment, so one more line naming the phase is enough.
+// object and segment, so one more line naming the phase is enough. A file being written is no
+// fault of the loader's, and startWith says so.
 template <typename Work> auto phase(const char *name, Work work) {
   try {
     return work();
+  } catch (const desktop::BusyException &) {
+    throw;
   } catch (const std::exception &thrown) {
     desktop::base::logError("%s failed: %s.", name, thrown.what());
     throw;
@@ -1357,6 +1360,14 @@ public:
       executor_.spawn(reap(started));
       executor_.spawn(supervise(started));
       return started;
+    } catch (const desktop::BusyException &) {
+      // Its code would change under it. See library/loader.md#code-files.
+      desktop::base::logWarning("%s was not started: it or a library it uses is open for writing.",
+                                name);
+      if (options.refusal) {
+        *options.refusal = desktop::SystemCallError::kBusy;
+      }
+      return nullptr;
     } catch (const std::exception &thrown) {
       desktop::base::logError("Starting %s failed: %s.", name, thrown.what());
       return nullptr;

@@ -554,18 +554,24 @@ void Vmar::mapAhead(const Mapping &record, uintptr_t from, uintptr_t limit) {
 
 uintptr_t Vmar::limit() const { return limit_; }
 
-void Vmar::rememberMapping(const PagesetRef &pageset) {
+bool Vmar::rememberMapping(const PagesetRef &pageset, bool image, bool writable) {
   for (const auto &known : mapped_) {
     if (known->pageset == pageset) {
-      return;
+      return pageset->markMapping(*known, known->image || image, known->writable || writable);
     }
   }
 
+  // Room first, so nothing can fail once the pageset has counted the entry. An entry the pageset
+  // refuses was never attached, and is destroyed holding nothing.
+  mapped_.reserve(mapped_.size() + 1);
   auto entry = std::make_unique<PagesetMapping>();
   entry->vmar = this;
   entry->pageset = pageset;
-  pageset->attachMapping(*entry);
+  if (!pageset->attachMapping(*entry, image, writable)) {
+    return false;
+  }
   mapped_.push_back(std::move(entry));
+  return true;
 }
 
 bool Vmar::futexKey(uintptr_t address, FutexKey &key) const {
@@ -648,7 +654,7 @@ void Vmar::writeProtect(const Pageset &pageset, size_t offset, physaddr_t frame)
 
 uintptr_t Vmar::map(uintptr_t requestedStart, size_t size, MemoryPermissions permissions,
                     MemoryPermissions maximumPermissions, MemoryCache cache, PagesetRef pageset,
-                    size_t pagesetOffset) {
+                    size_t pagesetOffset, bool image) {
   auto rounded = alignUp(size, kPageSize);
   if (!size || (rounded < size) || (pagesetOffset % kPageSize) ||
       !within(permissions, maximumPermissions)) {
@@ -672,10 +678,12 @@ uintptr_t Vmar::map(uintptr_t requestedStart, size_t size, MemoryPermissions per
 
     // Registered in the reverse map before the span is installed, so reclaim never misses a
     // mapping.
-    rememberMapping(pageset);
+    if (!rememberMapping(pageset, image, writable(maximumPermissions))) {
+      throw BusyException();
+    }
     mappings_.allocateAt(address, rounded,
                          Mapping{Kind::kPageset, permissions, maximumPermissions, cache,
-                                 std::move(pageset), pagesetOffset - address});
+                                 std::move(pageset), pagesetOffset - address, image});
 
     return address;
   }
@@ -691,13 +699,17 @@ uintptr_t Vmar::map(uintptr_t requestedStart, size_t size, MemoryPermissions per
     throw OutOfBoundsException();
   }
 
-  rememberMapping(pageset);
+  // A refused overlap below leaves the entry counting what it asked for until the reservation next
+  // releases a span of the pageset or goes, which can only refuse more than it needs to.
+  if (!rememberMapping(pageset, image, writable(maximumPermissions))) {
+    throw BusyException();
+  }
 
   // Mapping the same part of the same pageset the same way over addresses that already show it is
   // not a conflict: the payloads are equal, so allocateAt leaves them alone.
   if (!mappings_.allocateAt(requestedStart, rounded,
                             Mapping{Kind::kPageset, permissions, maximumPermissions, cache,
-                                    std::move(pageset), pagesetOffset - requestedStart})) {
+                                    std::move(pageset), pagesetOffset - requestedStart, image})) {
     throw AlreadyExistsException();
   }
 
@@ -795,10 +807,10 @@ void Vmar::privatise(uintptr_t start, size_t size, const Mapping &anonymous) {
 
       // Keep the pageset and offset, since the pages are still there. Permissions and cache come
       // from the new anonymous mapping, not the pageset mapping.
-      locals.push_back(
-          Local{from, to,
-                Mapping{Kind::kCopyOnWrite, anonymous.permissions, anonymous.maximumPermissions,
-                        anonymous.cache, span.payload.pageset, span.payload.base}});
+      locals.push_back(Local{from, to,
+                             Mapping{Kind::kCopyOnWrite, anonymous.permissions,
+                                     anonymous.maximumPermissions, anonymous.cache,
+                                     span.payload.pageset, span.payload.base, span.payload.image}});
       break;
     }
   }
@@ -921,16 +933,23 @@ void Vmar::forgetUnmapped(UnmappedPagesets &unmapped) {
 
     (*entry)->examine = false;
 
-    // A copy-on-write span still shows the pageset's pages until each is copied, so it holds too.
+    // A copy-on-write span still shows the pageset's pages until each is copied, so it holds too,
+    // as an image if it was made over one. Only a shared span can write the pageset.
     auto shown = false;
+    auto image = false;
+    auto writing = false;
     for (const auto &span : mappings_) {
       if (span.payload.pageset == (*entry)->pageset) {
         shown = true;
-        break;
+        image = image || span.payload.image;
+        writing = writing || ((span.payload.kind == Kind::kPageset) &&
+                              writable(span.payload.maximumPermissions));
       }
     }
 
     if (shown) {
+      // Only ever fewer than before, which the pageset never refuses.
+      (void)(*entry)->pageset->markMapping(**entry, image, writing);
       ++entry;
       continue;
     }

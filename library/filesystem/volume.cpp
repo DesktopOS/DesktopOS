@@ -15,6 +15,7 @@
 #include <base/system/time.h>
 #include <base/timer.h>
 #include <base/trace.h>
+#include <base/vmar.h>
 #include <exception>
 #include <filesystem.capnp.h>
 #include <filesystem.rpc.h>
@@ -317,9 +318,10 @@ struct Volume::State {
   base::Async<bool> flushEverything();
   base::Task flusher();
 
-  // Sets a file's length, growing its pages if needed.
-  base::Async<bool> resize(size_t index, uint64_t size);
-  base::Async<bool> resizeLocked(size_t index, uint64_t size);
+  // Sets a file's length, growing its pages if needed. kBusy for shortening a program or library
+  // something is running; kNoMemory for anything else that fails.
+  base::Async<SystemCallError> resize(size_t index, uint64_t size);
+  base::Async<SystemCallError> resizeLocked(size_t index, uint64_t size);
 
   // Starts the flush timer on the first change, to a file or to a name, rather than at mount, so a
   // volume nothing writes to never wakes up. A name change alone must start it, or a link or
@@ -1059,8 +1061,9 @@ public:
       co_return;
     }
 
-    if (!co_await volume_.resize(index_, context.params().getSize())) {
-      context.fail(SystemCallError::kNoMemory);
+    if (auto status = co_await volume_.resize(index_, context.params().getSize());
+        status != SystemCallError::kSuccess) {
+      context.fail(status);
       co_return;
     }
 
@@ -1822,8 +1825,10 @@ base::Async<SystemCallError> Volume::State::prepare(size_t index, uint64_t offse
 
   auto before = file.size;
   auto end = offset + length;
-  if ((end > file.size) && !co_await resizeLocked(index, end)) {
-    co_return SystemCallError::kNoMemory;
+  if (end > file.size) {
+    if (auto status = co_await resizeLocked(index, end); status != SystemCallError::kSuccess) {
+      co_return status;
+    }
   }
 
   if (!length) {
@@ -1841,7 +1846,8 @@ base::Async<SystemCallError> Volume::State::prepare(size_t index, uint64_t offse
 
     // Nothing is written, so the file keeps the length it had. Blocks allocated before the one that
     // failed stay with the file and its grants, as a refused fault leaves them.
-    if ((file.size != before) && !co_await resizeLocked(index, before)) {
+    if ((file.size != before) &&
+        (co_await resizeLocked(index, before) != SystemCallError::kSuccess)) {
       desktop::base::logError("Restoring a file's length after a refused write failed.");
     }
     co_return SystemCallError::kNoMemory;
@@ -2136,18 +2142,34 @@ base::Task Volume::State::flusher() {
   }
 }
 
-base::Async<bool> Volume::State::resize(size_t index, uint64_t size) {
+base::Async<SystemCallError> Volume::State::resize(size_t index, uint64_t size) {
   auto held = co_await files[index]->writeLock.lock();
   co_return co_await resizeLocked(index, size);
 }
 
-base::Async<bool> Volume::State::resizeLocked(size_t index, uint64_t size) {
+base::Async<SystemCallError> Volume::State::resizeLocked(size_t index, uint64_t size) {
   auto &file = *files[index];
   if (file.released) {
-    co_return false;
+    co_return SystemCallError::kNoMemory;
   }
 
   auto before = file.size;
+
+  // A program or library something is running is not cut short under it. A writable mapping of the
+  // pages, held while the length changes, is refused while one is (kernel/memory/memory.md#images),
+  // and keeps it from starting meanwhile.
+  base::Vmar fence;
+  if ((size < before) && file.extent) {
+    try {
+      fence = base::Vmar::reserve(kCurrentAddressSpace, kPageSize);
+      fence.map(file.pages, kPageSize, MemoryPermissions::kReadWrite, MemoryCache::kWriteBack, 0,
+                fence.start());
+    } catch (const BusyException &) {
+      co_return SystemCallError::kBusy;
+    } catch (...) {
+      co_return SystemCallError::kNoMemory;
+    }
+  }
 
   // Runs past the old or new end are no longer known to be allocated: a shorter file freed their
   // blocks, and the page the old length ended in was allocated only up to that length, which on a
@@ -2167,7 +2189,7 @@ base::Async<bool> Volume::State::resizeLocked(size_t index, uint64_t size) {
   // waits for the write lock this holds. Dirty pages keep their grants and are collected below.
   if (trimming && (base::pagerRevokeWrites(pager.handle(), file.pages.handle(), allocated,
                                            reach - allocated) != SystemCallError::kSuccess)) {
-    co_return false;
+    co_return SystemCallError::kNoMemory;
   }
 
   // Write everything back first when shrinking, or when a run is about to be dropped: shrinking
@@ -2176,12 +2198,12 @@ base::Async<bool> Volume::State::resizeLocked(size_t index, uint64_t size) {
   // boundary, as one written from start to end in page-sized writes does, needs neither, and
   // writing it back on every write would make each one wait for the device.
   if (((size < before) || trimming) && !co_await writeBackLocked(index)) {
-    co_return false;
+    co_return SystemCallError::kNoMemory;
   }
 
   Entry updated;
   if (!co_await format->truncate(*reader, placeOf(file), size, now(), updated)) {
-    co_return false;
+    co_return SystemCallError::kNoMemory;
   }
 
   record(file, updated);
@@ -2216,11 +2238,11 @@ base::Async<bool> Volume::State::resizeLocked(size_t index, uint64_t size) {
       file.pages.resize(static_cast<size_t>(wanted));
       file.extent = wanted;
     } catch (...) {
-      co_return false;
+      co_return SystemCallError::kNoMemory;
     }
   }
 
-  co_return true;
+  co_return SystemCallError::kSuccess;
 }
 
 Volume::State::State(base::Executor &running, std::unique_ptr<Format> reading,

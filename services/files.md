@@ -551,6 +551,12 @@ the same failure while leaving the descriptor open for a later retry.
 Truncation discards obsolete cached data and clears tail bytes so regrowth does not
 expose old contents. Newly allocated storage must be initialized before exposure.
 
+A file something runs a program or library from cannot be mapped writable or shortened
+until it ends, and one mapped writable cannot be run: see
+[code files](../library/loader.md#code-files). A volume shortening a file holds a writable
+mapping of its pages for the length of the change, which the kernel refuses while the file
+runs, and answers `kBusy`.
+
 Read-only mounts refuse mutation operations and return pageset handles without
 write rights. Format-level read-only state, such as a sealed desktopfs volume,
 cannot be widened by a caller's mount request.

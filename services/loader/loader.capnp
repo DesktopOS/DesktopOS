@@ -10,7 +10,8 @@ using Rpc = import "/base/rpc/desktop.capnp";
 interface Loader {
   # Launches an app and returns its process handle. Bare names resolve under /Desktop/Apps;
   # absolute paths use VFS. Bootstrap launches use the archive until the catalog is active.
-  # Returns kNotFound for a name that is absent and for an image that cannot be started alike.
+  # Returns kNotFound for a name that is absent and for an image that cannot be started alike, and
+  # kBusy for a program or library something has open for writing (library/loader.md#code-files).
   # The returned handle permits observation and control; duplicate with fewer rights to delegate.
   # Optional Stream channels supply stdin/stdout/stderr. A program given none has no terminal: its
   # output goes to the log and its input is unavailable. A Stream is never a terminal. See

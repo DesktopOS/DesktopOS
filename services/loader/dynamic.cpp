@@ -666,17 +666,19 @@ struct Placement {
 // A wrapper around VmarRef::map, whose address argument comes last so callers can omit it;
 // everything here specifies an address.
 void mapAt(desktop::base::VmarRef vmar, uintptr_t address, size_t size,
-           desktop::MemoryPermissions permissions, desktop::base::PagesetRef pageset,
-           size_t offset) {
-  vmar.map(pageset, size, permissions, desktop::MemoryCache::kWriteBack, offset, address);
+           desktop::MemoryPermissions permissions, desktop::base::PagesetRef pageset, size_t offset,
+           uint32_t options = 0) {
+  vmar.map(pageset, size, permissions, desktop::MemoryCache::kWriteBack, offset, address, options);
 }
 
 // Places one object's segments.
 //
 // Read-only and read-execute segments are windows onto the object's pageset, shared with every
 // process built from the same image without copying. This is correct only because none of these
-// objects has relocations outside a writable segment. Writable segments get their own pagesets,
-// filled here with the file's bytes and left mapped so relocation can patch them.
+// objects has relocations outside a writable segment. They are image mappings (kVmarImage), so
+// nothing can write the file they show while the process runs; see library/loader.md#code-files.
+// Writable segments get their own pagesets, filled here with the file's bytes and left mapped so
+// relocation can patch them.
 //
 // In a process started for a debugger, read-only segments are copy-on-write instead: a debugger's
 // breakpoint is a write to code, which the kernel makes only to a span the process could be given a
@@ -706,7 +708,7 @@ void placeObject(desktop::base::VmarRef vmar, desktop::ProcessHandle payer, cons
       auto permissions = (phdr.p_flags & PF_X) ? desktop::MemoryPermissions::kReadExecute
                                                : desktop::MemoryPermissions::kRead;
       mapAt(vmar, start, limit - start, permissions, object.pages,
-            object.payload.offset + alignDown(phdr.p_offset));
+            object.payload.offset + alignDown(phdr.p_offset), desktop::kVmarImage);
       // An allocation over a read-only pageset mapping makes it copy-on-write.
       if (placement.privateCode) {
         vmar.alloc(limit - start, permissions, start);

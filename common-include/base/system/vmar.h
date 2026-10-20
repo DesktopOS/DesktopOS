@@ -28,6 +28,13 @@ inline constexpr uint32_t kVmarReplace = 1u << 0;
 // to mmap, which must never return memory already in use.
 inline constexpr uint32_t kVmarExclusive = 1u << 1;
 
+// vmarMap's option. kVmarImage: the mapping shows part of a program's image, as the Loader places
+// every segment it maps from a file, so the pageset is not to change while it does. Nothing may map
+// a pageset writable while an image mapping shows it, nor make an image mapping of one something
+// maps writable: either is kBusy. The handle to the reservation needs kExecute, so only a process
+// that may place code can keep a pageset from being written. See kernel/memory/memory.md#images.
+inline constexpr uint32_t kVmarImage = 1u << 2;
+
 // The arguments to vmarAlloc. A struct in memory because the call needs more arguments than there
 // are argument registers, as vmarMap's does.
 struct VmarAllocRequest {
@@ -66,6 +73,9 @@ struct VmarMapRequest {
   MemoryCache cache;
   PagesetHandle pageset;
   size_t pagesetOffset;
+
+  // kVmarImage or zero.
+  uint32_t options;
 };
 
 // The most of a label vmarLabel keeps, counting the terminator.
@@ -140,6 +150,13 @@ SystemCall SystemCallError vmarDecommit(VmarHandle vmar, uintptr_t start, size_t
 // protection. A kNoAccess mapping claims the addresses and, with a ceiling above it, may be opened
 // later with vmarProtect. On success start receives the selected address. Failure leaves the region
 // unchanged.
+//
+// A pageset is never shown by an image mapping (kVmarImage) and a writable one at once: a mapping
+// whose ceiling allows writing is kBusy while an image mapping shows the pageset anywhere, and an
+// image mapping is kBusy while a writable one does. Copy-on-write spans never write the pageset, so
+// only shared mappings count as writable. An unknown option, or kVmarImage with a ceiling that
+// allows writing, is kInvalid, and kVmarImage through a reservation handle without kExecute
+// kAccessDenied.
 SystemCall SystemCallError vmarMap(const VmarMapRequest *request, uintptr_t *start);
 
 // Changes protection on a fully mapped range within a VMAR. Start must be page-aligned;

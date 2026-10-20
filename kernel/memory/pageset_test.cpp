@@ -282,6 +282,41 @@ void checkCharges() {
   }
   freePage(page);
 }
+// Checks that no pageset is shown as part of a program's image and mapped writable at once, across
+// reservations and within one, and that a reservation letting go of one kind of mapping lets the
+// other in. The suite checks the same through vmarMap and the C library.
+void checkImages() {
+  auto pageset = Pageset::createAnonymous(kPageSize);
+  PagesetMapping writer;
+  writer.pageset = pageset;
+  PagesetMapping image;
+  image.pageset = pageset;
+
+  if (!pageset->attachMapping(writer, false, true)) {
+    panic("A writable mapping of a pageset nothing else maps was refused");
+  }
+  if (pageset->attachMapping(image, true, false) || image.PagesetMappingHook::is_linked()) {
+    panic("An image mapping of a pageset mapped writable was allowed");
+  }
+  if (pageset->markMapping(writer, true, true)) {
+    panic("One reservation was allowed to show a pageset as an image and map it writable");
+  }
+  if (!pageset->markMapping(writer, false, false) || !pageset->attachMapping(image, true, false)) {
+    panic("An image mapping was refused once the writable mapping went");
+  }
+  if (pageset->markMapping(writer, false, true)) {
+    panic("A writable mapping of a pageset shown as an image was allowed");
+  }
+  if (!pageset->markMapping(writer, true, false)) {
+    panic("A second image mapping of a pageset was refused");
+  }
+
+  pageset->detachMapping(image);
+  pageset->detachMapping(writer);
+  if (!pageset->attachMapping(image, false, true)) {
+    panic("A writable mapping was refused once every image mapping went");
+  }
+}
 } // namespace
 
 // Checks what user mode cannot reach.
@@ -318,6 +353,7 @@ void pagesetSelfTest() {
 
   checkCharges();
   checkDevice();
+  checkImages();
 
   // A request larger than the allocator's largest block must be refused, not panic inside the
   // allocator.

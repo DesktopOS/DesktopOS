@@ -510,9 +510,31 @@ PagesetMapping::~PagesetMapping() {
   }
 }
 
-void Pageset::attachMapping(PagesetMapping &mapping) {
+bool Pageset::countMappingLocked(PagesetMapping &mapping, bool image, bool writable) {
+  auto images = imageMappings_ - (mapping.image ? 1 : 0) + (image ? 1 : 0);
+  auto writers = writableMappings_ - (mapping.writable ? 1 : 0) + (writable ? 1 : 0);
+  if (images && writers) {
+    return false;
+  }
+
+  imageMappings_ = images;
+  writableMappings_ = writers;
+  mapping.image = image;
+  mapping.writable = writable;
+  return true;
+}
+
+bool Pageset::markMapping(PagesetMapping &mapping, bool image, bool writable) {
+  Spinlock::Region lock(mappingsLock_);
+  return countMappingLocked(mapping, image, writable);
+}
+
+bool Pageset::attachMapping(PagesetMapping &mapping, bool image, bool writable) {
   {
     Spinlock::Region lock(mappingsLock_);
+    if (!countMappingLocked(mapping, image, writable)) {
+      return false;
+    }
     mappings_.push_back(mapping);
     ++mappingCount_;
   }
@@ -520,6 +542,7 @@ void Pageset::attachMapping(PagesetMapping &mapping) {
   // Under the region lock, but a hold only clears kSignalUnused, which owes no watcher a packet, so
   // nothing is delivered here.
   hold();
+  return true;
 }
 
 void Pageset::detachMapping(PagesetMapping &mapping) {
@@ -527,6 +550,7 @@ void Pageset::detachMapping(PagesetMapping &mapping) {
   {
     Spinlock::Region lock(mappingsLock_);
     if (mapping.PagesetMappingHook::is_linked()) {
+      (void)countMappingLocked(mapping, false, false);
       mappings_.erase(mappings_.iterator_to(mapping));
       --mappingCount_;
       attached = true;

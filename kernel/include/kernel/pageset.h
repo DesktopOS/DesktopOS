@@ -89,6 +89,12 @@ struct PagesetMapping : public PagesetMappingHook {
   // Set while Vmar::release finds out whether any span still shows the pageset.
   bool examine = false;
 
+  // Whether a span in the reservation shows the pageset as part of a program's image, and whether
+  // one maps it shared and writable, as the pageset counts them. Changed only under its
+  // mappingsLock_, through Pageset::attachMapping and markMapping.
+  bool image = false;
+  bool writable = false;
+
   // Links an entry Vmar::release took out of its reservation, for the caller to destroy once the
   // region lock is released.
   boost::intrusive::slist_member_hook<> unmappedHook;
@@ -320,7 +326,14 @@ public:
   // Attaching is called with the address space's region lock held, which fixes the ordering between
   // that lock and mappingsLock_. Detaching is called by ~PagesetMapping, with no lock held, since
   // it can report the pageset unused.
-  void attachMapping(PagesetMapping &mapping);
+  //
+  // `image` and `writable` say whether the reservation shows the pageset as part of a program's
+  // image and whether it maps it shared and writable. No pageset is shown both ways at once, by one
+  // reservation or by two, so a program's code cannot change while it runs: attaching or marking a
+  // mapping that would make it so returns false and changes nothing. Marking sets both, and is how
+  // a reservation that stopped showing the pageset one way says so. See memory.md#images.
+  bool attachMapping(PagesetMapping &mapping, bool image, bool writable);
+  bool markMapping(PagesetMapping &mapping, bool image, bool writable);
   void detachMapping(PagesetMapping &mapping);
 
   // Unmaps one page from every mapping of this pageset without freeing it.
@@ -672,6 +685,15 @@ private:
   boost::intrusive::list<PagesetMapping, boost::intrusive::base_hook<PagesetMappingHook>> mappings_;
   size_t mappingCount_ = 0;
   Spinlock mappingsLock_;
+
+  // How many reservations show this as part of a program's image, and how many map it shared and
+  // writable; never both nonzero. Under mappingsLock_.
+  size_t imageMappings_ = 0;
+  size_t writableMappings_ = 0;
+
+  // Sets what `mapping` counts for, unless the pageset would then be shown as an image and mapped
+  // writable at once. Called with mappingsLock_ held.
+  bool countMappingLocked(PagesetMapping &mapping, bool image, bool writable);
 
   // Where the next reclaim sweep of this pageset starts, so repeated sweeps do not always take the
   // same pages.

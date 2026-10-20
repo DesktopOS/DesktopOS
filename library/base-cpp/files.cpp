@@ -918,13 +918,16 @@ int walk(rpc::Directory::Client &root, const std::string &path, uint64_t device,
 
     // A writable mapping for a writable descriptor. The kernel refuses one over a handle without
     // write rights, which read-only mounts give out, so opening a file on the system volume for
-    // writing fails here.
+    // writing fails here; and one over a program or library something is running, which is busy
+    // until it ends (see library/loader.md#code-files).
     auto protection = into.writable ? MemoryPermissions::kReadWrite : MemoryPermissions::kRead;
 
     into.at = reinterpret_cast<const uint8_t *>(
                   into.reservation.map(into.pages, static_cast<size_t>(extent), protection,
                                        MemoryCache::kWriteBack, 0, into.reservation.start())) +
               into.window;
+  } catch (const BusyException &) {
+    return ETXTBSY;
   } catch (...) {
     return into.writable ? EACCES : ENOMEM;
   }
@@ -1041,7 +1044,9 @@ int changeFile(base::rpc::Client *transport, bool flushing, uint64_t length, uin
 
   auto sized = request.send().wait();
   if (!sized.ok()) {
-    return (sized.status() == SystemCallError::kAccessDenied) ? EROFS : ENOSPC;
+    return (sized.status() == SystemCallError::kAccessDenied) ? EROFS
+           : (sized.status() == SystemCallError::kBusy)       ? ETXTBSY
+                                                              : ENOSPC;
   }
 
   size = sized.results().getSize();

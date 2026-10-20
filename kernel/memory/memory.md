@@ -309,6 +309,33 @@ Two cases leave a waiter to its timeout: unmapping the word while a thread waits
 and `vmarAlloc` over a pageset mapping, which turns a shared word into a private one.
 Both mean the program is tearing down memory it is using as a lock.
 
+## Images
+
+A pageset is never shown as part of a program's image and mapped writable at once, so code
+cannot change under a running program. `vmarMap` with `kVmarImage`
+([vmar.h](../../common-include/base/system/vmar.h)) makes an image mapping, which the Loader
+uses for every segment it maps from a file (see
+[code files](../../library/loader.md#code-files)). While one shows a pageset anywhere, a mapping
+of it whose ceiling allows writing is `kBusy`; while a writable one does, an image mapping is
+`kBusy`. A copy-on-write span never writes its pageset, so only shared mappings count as writable,
+and one made over an image mapping counts as an image, since it shows the same pages until each is
+written. Ceilings are fixed when a mapping is made, so `vmarProtect` cannot get around the rule.
+An image mapping needs `kExecute` on the reservation's handle, so only a process that may place
+code can keep a pageset from being written.
+
+Each reservation's reverse-map entry (`PagesetMapping` in
+[pageset.h](../../kernel/include/kernel/pageset.h)) records whether the reservation shows the
+pageset as an image and whether it maps it writable, and the pageset counts both under its
+mappings lock, refusing the mapping that would make both nonzero. The entry goes when the
+reservation does or no span shows the pageset; until a release looks at the reservation again, an
+entry can count a kind of mapping its spans no longer have, which can only refuse more.
+
+The pager's own work is not a mapping: supplying, collecting and discarding pages go on as before.
+A file system shortening a file holds a writable mapping of it while the length changes, so it
+cannot take pages from a running program, and answers `kBusy` instead. `pagesetSelfTest` checks the
+counting, and `useCodeFiles` in [codefiles.cpp](../../apps/testsuite/codefiles.cpp) what programs
+see.
+
 ## What reclaim is tested for
 
 `offersVolatileMemory` covers the case where nothing needs the memory: offering pages

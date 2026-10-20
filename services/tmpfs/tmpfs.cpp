@@ -255,9 +255,10 @@ public:
     --count_;
   }
 
-  // Sets a file's length. False, with nothing changed, if the length would take the volume past its
-  // limit or the file past the largest pageset the kernel makes.
-  bool resize(Node &file, uint64_t size);
+  // Sets a file's length. kNoMemory, with nothing changed, if the length would take the volume past
+  // its limit or the file past the largest pageset the kernel makes, and kBusy for shortening a
+  // program or library something is running.
+  SystemCallError resize(Node &file, uint64_t size);
 
   // A file's channels are destroyed once their callers have gone, which is what lets go of a
   // removed file's pages.
@@ -291,11 +292,27 @@ private:
 
 Node::~Node() { volume.forget(*this); }
 
-bool Volume::resize(Node &file, uint64_t size) {
+SystemCallError Volume::resize(Node &file, uint64_t size) {
   auto had = roundUp(file.size, kPageSize);
   auto wants = roundUp(size, kPageSize);
   if ((wants > had) && (wants - had > limit_ - std::min(limit_, used_))) {
-    return false;
+    return SystemCallError::kNoMemory;
+  }
+
+  // A program or library something is running is not cut short under it. A writable mapping of the
+  // pages, held while the length changes, is refused while one is (kernel/memory/memory.md#images),
+  // and keeps it from starting meanwhile.
+  base::Vmar fence;
+  if ((size < file.size) && file.pages.valid()) {
+    try {
+      fence = base::Vmar::reserve(kCurrentAddressSpace, kPageSize);
+      fence.map(file.pages, kPageSize, MemoryPermissions::kReadWrite, MemoryCache::kWriteBack, 0,
+                fence.start());
+    } catch (const BusyException &) {
+      return SystemCallError::kBusy;
+    } catch (const std::exception &) {
+      return SystemCallError::kNoMemory;
+    }
   }
 
   try {
@@ -343,12 +360,12 @@ bool Volume::resize(Node &file, uint64_t size) {
     desktop::base::logWarning("Resizing a %llu-byte file to %llu failed: %s.",
                               static_cast<unsigned long long>(file.size),
                               static_cast<unsigned long long>(size), thrown.what());
-    return false;
+    return SystemCallError::kNoMemory;
   }
 
   used_ = used_ - had + wants;
   file.size = size;
-  return true;
+  return SystemCallError::kSuccess;
 }
 
 // A directory, and everything a caller holding it can reach. A restricted one changes nothing and
@@ -908,8 +925,9 @@ public:
       co_return;
     }
 
-    if (!volume_.resize(*file_, context.params().getSize())) {
-      context.fail(SystemCallError::kNoMemory);
+    if (auto status = volume_.resize(*file_, context.params().getSize());
+        status != SystemCallError::kSuccess) {
+      context.fail(status);
       co_return;
     }
 
@@ -936,9 +954,12 @@ public:
     }
 
     auto before = file_->size;
-    if ((offset + length > before) && !volume_.resize(*file_, offset + length)) {
-      context.fail(SystemCallError::kNoMemory);
-      co_return;
+    if (offset + length > before) {
+      if (auto status = volume_.resize(*file_, offset + length);
+          status != SystemCallError::kSuccess) {
+        context.fail(status);
+        co_return;
+      }
     }
 
     // Allocation comes before a write, so it is when the write is dated.

@@ -220,6 +220,7 @@ program_sources += {
     'testsuite/views.cpp',
     'testsuite/reach.cpp',
     'testsuite/opening.cpp',
+    'testsuite/codefiles.cpp',
     'testsuite/devices.cpp',
     'testsuite/settingsfiles.cpp',
     'testsuite/clock.cpp',

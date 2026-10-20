@@ -278,8 +278,10 @@ interface File {
   # See services/files.md for durability limits.
   flush @2 () -> ();
 
-  # Sets and returns file length. kAccessDenied means read-only; kNoMemory means no space.
-  # After growth, remap to reach pages beyond the existing mapping's bounds.
+  # Sets and returns file length. kAccessDenied means read-only; kNoMemory means no space; kBusy
+  # means it would shorten a program or library something runs, whose pages cannot go
+  # (library/loader.md#code-files). After growth, remap to reach pages beyond the existing mapping's
+  # bounds.
   setSize @3 (size :UInt64) -> (size :UInt64);
 
   # Prepares bytes [offset, offset + length) for a store through the mapping: grows the file to

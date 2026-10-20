@@ -457,10 +457,11 @@ bool AddressSpace::isSystem() const { return !owned_; }
 
 uintptr_t AddressSpace::mapIn(Vmar &vmar, uintptr_t requestedStart, size_t size,
                               MemoryPermissions permissions, MemoryPermissions maximumPermissions,
-                              MemoryCache cache, PagesetRef pageset, size_t pagesetOffset) {
+                              MemoryCache cache, PagesetRef pageset, size_t pagesetOffset,
+                              bool image) {
   Spinlock::Region lock(regionLock_);
   return vmar.map(requestedStart, size, permissions, maximumPermissions, cache, std::move(pageset),
-                  pagesetOffset);
+                  pagesetOffset, image);
 }
 
 bool AddressSpace::protectIn(Vmar &vmar, uintptr_t start, size_t size,

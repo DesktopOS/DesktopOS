@@ -53,11 +53,12 @@ bool permissionsOf(Elf64_Word flags, desktop::MemoryPermissions &permissions) {
 // these.
 //
 // A wrapper around VmarRef::map, whose address argument comes last so callers can omit it;
-// everything here specifies an address.
+// everything here specifies an address. `options` is kVmarImage for the image's own pages, which
+// nothing may then write while the process shows them.
 void mapAt(desktop::base::VmarRef vmar, uintptr_t address, size_t size,
-           desktop::MemoryPermissions permissions, desktop::base::PagesetRef pageset,
-           size_t offset) {
-  vmar.map(pageset, size, permissions, desktop::MemoryCache::kWriteBack, offset, address);
+           desktop::MemoryPermissions permissions, desktop::base::PagesetRef pageset, size_t offset,
+           uint32_t options = 0) {
+  vmar.map(pageset, size, permissions, desktop::MemoryCache::kWriteBack, offset, address, options);
 }
 
 // Whether an image's header describes something loadable. Everything below reads the program
@@ -205,7 +206,8 @@ void placeSharedSegment(desktop::base::VmarRef vmar, desktop::base::PagesetRef a
     throw desktop::InvalidFormatException();
   }
 
-  mapAt(vmar, start, extent, permissions, archive, payload.offset + alignDown(phdr.p_offset));
+  mapAt(vmar, start, extent, permissions, archive, payload.offset + alignDown(phdr.p_offset),
+        desktop::kVmarImage);
   if (debugged) {
     vmar.alloc(extent, permissions, start);
   }
@@ -226,7 +228,7 @@ void placePrivateSegment(desktop::base::VmarRef vmar, desktop::ProcessHandle pay
 
   if (whole > start) {
     mapAt(vmar, start, whole - start, desktop::MemoryPermissions::kRead, archive,
-          payload.offset + alignDown(phdr.p_offset));
+          payload.offset + alignDown(phdr.p_offset), desktop::kVmarImage);
   }
 
   if (fileEnd > whole) {

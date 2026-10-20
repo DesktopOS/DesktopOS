@@ -137,7 +137,7 @@ public:
                        size_t alignment, uint32_t options);
   uintptr_t mapIn(Vmar &vmar, uintptr_t requestedStart, size_t size, MemoryPermissions permissions,
                   MemoryPermissions maximumPermissions, MemoryCache cache, PagesetRef pageset,
-                  size_t pagesetOffset);
+                  size_t pagesetOffset, bool image);
   bool protectIn(Vmar &vmar, uintptr_t start, size_t size, MemoryPermissions permissions);
   bool decommitIn(Vmar &vmar, uintptr_t start, size_t size);
 

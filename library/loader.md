@@ -316,14 +316,35 @@ The declared-use test checks every route from AccessProbe, which has no `jit`, a
 bundle copy of it that declares it: `AccessProbe execute` in
 [accessprobe.cpp](../apps/accessprobe/accessprobe.cpp) lists them.
 
+### Code files
+
+A file's pages are its cache, so the Loader maps a program's and its libraries' read-only segments
+straight from the files, and a write to a file would change every process running it. So nothing
+can write a program or library while something runs it, as Linux's `ETXTBSY` has it: the Loader
+makes each of those mappings an image mapping (`kVmarImage`), and the kernel never lets a pageset be
+shown by one and mapped writable at once ([memory.md](../kernel/memory/memory.md#images)). Its
+writable segments are copies, made as it places them.
+
+- **While a program runs**, opening it or a library it uses for writing fails with `ETXTBSY`, the
+  C library mapping a writable descriptor's file writable when it opens it, and so does shortening
+  it, which a file system answers with `kBusy`. Reading, running it again and removing it work:
+  a process keeps a removed file (see [removing open files](../services/files.md#removing-open-files)),
+  so an update that writes a new file and renames it into place is safe for what is running.
+- **While something has a program or library open for writing**, or maps it writable, starting
+  it fails: `Loader.launch` answers `kBusy`, which `posix_spawn` reports as `ETXTBSY`, and the
+  Loader logs the path. A `dlopen` of such a library fails.
+- **Once the program ends**, its file can be written again. The Loader lets go of a process's
+  memory a moment after it ends, so a writer that opens the file at once may still meet
+  `ETXTBSY`.
+
+This holds on every volume and on `/tmp`, since it depends on mappings rather than on a file
+system. `useCodeFiles` in [codefiles.cpp](../apps/testsuite/codefiles.cpp) checks it on both.
+
 ### Limitations
 
 - **Code from files.** The right governs memory, not files. A program can write an ELF
-  file and start it, or `dlopen` it by path, and the Loader maps its code. And since a
-  mapped file's pages are its cache, writing a program or library on a writable volume
-  changes the code of every process running it (see
-  [Application bundles](#application-bundles)). Closing this means executing only from the sealed system
-  volume, or from files that cannot be written while they are mapped executable.
+  file and start it, or `dlopen` it by path, and the Loader maps its code; what it can
+  not do is change code that is already running (see [code files](#code-files)).
 - **Bundles are not authenticated.** As with `uses`, any program that can write a bundle
   can start a program with `jit`.
 - **Reservations keep their rights.** Taking `kExecute` away with
@@ -446,11 +467,9 @@ A bundle's program and libraries are mapped, not copied, so they share the limit
 any mapped file on a writable volume (see
 [files.md](../services/files.md#removal-and-limitations)):
 
-- **Writing files under a running program.** Writing into a bundle's program or
-  library while a process maps it changes that process's code. Removing the file, or
-  renaming a new copy over it, does not: the process keeps the old file (see
-  [removing open files](../services/files.md#removing-open-files)), so an update that
-  writes new files and renames them into place is safe for what is running.
+- **Writing files under a running program.** A bundle's program and libraries cannot be
+  written while a process runs them ([code files](#code-files)). Its other files can, and
+  a program reads whatever they hold when it reads them.
 - **Removing the medium.** Removing a volume discards its cached pages and detaches
   its files' pagesets, so a program running from it faults the next time it needs a
   page it does not hold: at once if it is running, or when it next wakes if it is

@@ -215,8 +215,10 @@ SystemCallError vmarMap(const VmarMapRequest *request, uintptr_t *start) {
     return SystemCallError::kBadFile;
   }
 
+  auto image = (local.options & kVmarImage) != 0;
   if (!local.size || !isProtection(local.protection) || !isProtection(local.maximumProtection) ||
-      !isCache(local.cache)) {
+      !isCache(local.cache) || (local.options & ~kVmarImage) ||
+      (image && hasRights(rightsFor<VmarRights>(local.maximumProtection), VmarRights::kWrite))) {
     return SystemCallError::kInvalid;
   }
 
@@ -232,9 +234,13 @@ SystemCallError vmarMap(const VmarMapRequest *request, uintptr_t *start) {
   // at a VMAR's addresses, and either can forbid it. A read-only pageset stays read-only wherever
   // it is mapped, and a VMAR that may not hold executable memory cannot gain it from an executable
   // pageset. The ceiling includes the protection, which Vmar::map checks.
+  //
+  // An image mapping keeps the pageset from being written, so it needs the right to place code: a
+  // process that may only read a file cannot stop others writing it.
   auto ceiling = local.maximumProtection;
   if (!hasRights(vmarRights, rightsFor<VmarRights>(ceiling) | VmarRights::kAlloc) ||
-      !hasRights(pagesetRights, rightsFor<PagesetRights>(ceiling))) {
+      !hasRights(pagesetRights, rightsFor<PagesetRights>(ceiling)) ||
+      (image && !hasRights(vmarRights, VmarRights::kExecute))) {
     return SystemCallError::kAccessDenied;
   }
 
@@ -256,11 +262,12 @@ SystemCallError vmarMap(const VmarMapRequest *request, uintptr_t *start) {
   }
 
   // An unaligned start or pageset offset, a ceiling below the protection, a mapping past the end of
-  // the pageset, a range outside the reservation, and an overlap that is not the same mapping all
-  // throw, and reach user mode as an errno through the dispatcher.
+  // the pageset, a range outside the reservation, an overlap that is not the same mapping, and an
+  // image mapping and a writable one of the same pageset all throw, and reach user mode as an errno
+  // through the dispatcher.
   auto address =
       reservation->space().mapIn(*reservation, local.requestedStart, local.size, local.protection,
-                                 ceiling, cache, pageset, local.pagesetOffset);
+                                 ceiling, cache, pageset, local.pagesetOffset, image);
 
   if (!address) {
     return SystemCallError::kNoMemory;
