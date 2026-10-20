@@ -111,6 +111,18 @@ ssize_t xattr_flist(int fd, char *list, size_t size) {
   return 0;
 }
 
+ssize_t xattr_get(const char *path, const char *name, void *value, size_t size) {
+  (void)path, (void)name, (void)value, (void)size;
+  errno = ENOTSUP;
+  return -1;
+}
+
+ssize_t xattr_lget(const char *path, const char *name, void *value, size_t size) {
+  (void)path, (void)name, (void)value, (void)size;
+  errno = ENOTSUP;
+  return -1;
+}
+
 ssize_t xattr_fget(int fd, const char *name, void *value, size_t size) {
   (void)fd, (void)name, (void)value, (void)size;
   errno = ENOTSUP;

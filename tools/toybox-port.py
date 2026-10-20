@@ -21,7 +21,7 @@ import tempfile
 HEADERS = ("config", "newtoys", "flags", "globals", "tags", "help")
 
 # Upstream sources compiled from a rewritten copy, written as toybox-<stem>.c, in place of the original.
-REWRITTEN = ("lib/xwrap.c", "toys/posix/env.c", "toys/posix/xargs.c")
+REWRITTEN = ("lib/xwrap.c", "toys/posix/env.c", "toys/posix/time.c", "toys/posix/xargs.c")
 
 
 def read(path: pathlib.Path) -> str:
@@ -350,6 +350,23 @@ ENV_CHILD = (
 )
 
 
+# time vforks and execs the command it times. It starts it as a child instead, resolved as every
+# other child is, and reads the child's processor time from wait4() as before. A command that
+# cannot be started is reported with upstream's 126 or 127, as its child would have exited, but
+# with no times printed.
+TIME_CHILD = (
+    """  if (!(pid = XVFORK())) xexec(toys.optargs);
+""",
+    """  if ((ii = spawn_command(&pid, 0, *toys.optargs, toys.optargs, environ))) {
+    errno = ii;
+    perror_msg("exec %s", *toys.optargs);
+    toys.exitval = 126+(ii == ENOENT);
+    return;
+  }
+""",
+)
+
+
 def rewritten_sources(source_root: pathlib.Path, resolved: str) -> dict[str, str]:
     """The REWRITTEN files' replacements, by stem.
 
@@ -372,7 +389,11 @@ def rewritten_sources(source_root: pathlib.Path, resolved: str) -> dict[str, str
         for old, new in ENV_CHILD:
             env = replace_once(env, old, new)
 
-    return {"xwrap": xwrap, "env": env, "xargs": xargs}
+    time = ""
+    if re.search(r"^CONFIG_TIME=y", resolved, re.MULTILINE):
+        time = replace_once(read(source_root / "toys" / "posix" / "time.c"), *TIME_CHILD)
+
+    return {"xwrap": xwrap, "env": env, "time": time, "xargs": xargs}
 
 
 def selected_sources(source_root: pathlib.Path, resolved: str) -> list[pathlib.Path]:

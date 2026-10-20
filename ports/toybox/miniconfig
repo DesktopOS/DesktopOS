@@ -8,8 +8,9 @@
 # The set is what the system underneath can carry. Volumes under /Volumes can be written to now, so
 # the commands that change what is there are in -- and refuse on /Desktop, which is mounted
 # read-only. Children start with posix_spawn, so the commands that run one and wait for it are in
-# (xargs, find -exec); those that signal or time a child are not. The port reports an empty
-# extended-attribute set so ordinary copies work without pretending attributes are stored.
+# (xargs, find -exec, time, watch, tar's compressors); timeout, which sets its child up from inside
+# it, is not. The port reports an empty extended-attribute set so ordinary copies work without
+# pretending attributes are stored.
 # ports/toybox/README.md describes the supported subset and what remains deferred.
 
 CONFIG_TOYBOX=y
@@ -17,11 +18,19 @@ CONFIG_TOYBOX_FLOAT=y
 CONFIG_TOYBOX_HELP=y
 CONFIG_TOYBOX_HELP_DASHDASH=y
 CONFIG_TOYBOX_LSM_NONE=y
+# gzip, zcat and tar's -z through the system's zlib (ports/zlib), since upstream's own deflate only
+# stores. Decompression would work either way.
+CONFIG_TOYBOX_LIBZ=y
 
+CONFIG_BASE32=y
+CONFIG_BASE64=y
 CONFIG_BASENAME=y
+CONFIG_BUNZIP2=y
+CONFIG_BZCAT=y
 CONFIG_CAL=y
 CONFIG_CAT=y
 CONFIG_CKSUM=y
+CONFIG_CLEAR=y
 CONFIG_CMP=y
 CONFIG_COMM=y
 CONFIG_COUNT=y
@@ -31,6 +40,7 @@ CONFIG_CUT=y
 CONFIG_DATE=y
 CONFIG_DD=y
 CONFIG_DIRNAME=y
+CONFIG_DOS2UNIX=y
 CONFIG_DU=y
 CONFIG_ECHO=y
 CONFIG_ENV=y
@@ -41,12 +51,16 @@ CONFIG_FILE=y
 CONFIG_FIND=y
 CONFIG_FMT=y
 CONFIG_FOLD=y
+CONFIG_FSYNC=y
+CONFIG_GETOPT=y
 CONFIG_GREP=y
 CONFIG_EGREP=y
 CONFIG_FGREP=y
+CONFIG_GUNZIP=y
+CONFIG_GZIP=y
 CONFIG_HEAD=y
-CONFIG_HEXEDIT=y
 CONFIG_HELP=y
+CONFIG_HEXEDIT=y
 CONFIG_ID=y
 CONFIG_INSTALL=y
 CONFIG_LN=y
@@ -60,12 +74,15 @@ CONFIG_MV=y
 CONFIG_NL=y
 CONFIG_OD=y
 CONFIG_PASTE=y
+CONFIG_PATCH=y
 CONFIG_PRINTENV=y
 CONFIG_PRINTF=y
 CONFIG_PWD=y
 CONFIG_PWGEN=y
+CONFIG_READELF=y
 CONFIG_READLINK=y
 CONFIG_REALPATH=y
+CONFIG_RESET=y
 CONFIG_REV=y
 CONFIG_RM=y
 CONFIG_RMDIR=y
@@ -75,6 +92,7 @@ CONFIG_SHA1SUM=y
 CONFIG_SHA224SUM=y
 CONFIG_SHA256SUM=y
 CONFIG_SHA384SUM=y
+CONFIG_SHA3SUM=y
 CONFIG_SHA512SUM=y
 CONFIG_SHUF=y
 CONFIG_SLEEP=y
@@ -84,19 +102,28 @@ CONFIG_STAT=y
 CONFIG_STRINGS=y
 CONFIG_TAC=y
 CONFIG_TAIL=y
+CONFIG_TAR=y
 CONFIG_TEE=y
 CONFIG_TEST=y
+CONFIG_TIME=y
 CONFIG_TOUCH=y
-CONFIG_TRUNCATE=y
 CONFIG_TR=y
 CONFIG_TRUE=y
+CONFIG_TRUNCATE=y
+CONFIG_TSORT=y
 CONFIG_TTY=y
 CONFIG_UNAME=y
 CONFIG_UNIQ=y
+CONFIG_UNIX2DOS=y
+CONFIG_UUDECODE=y
+CONFIG_UUENCODE=y
+CONFIG_UUIDGEN=y
 CONFIG_VI=y
+CONFIG_WATCH=y
 CONFIG_WC=y
 CONFIG_WHICH=y
 CONFIG_WHOAMI=y
 CONFIG_XARGS=y
 CONFIG_XXD=y
 CONFIG_YES=y
+CONFIG_ZCAT=y

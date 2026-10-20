@@ -530,8 +530,8 @@ toybox_upstream_sources = files(toybox_sources_result.stdout().strip().split('\n
 
 # Flat, since meson forbids path separators in output names while toys.h includes these as
 # "generated/<name>.h". The script writes a generated/ directory of one-line forwarders beside them,
-# which the include path below finds. The three sources are upstream's lib/xwrap.c, env.c and
-# xargs.c, rewritten to start children with posix_spawn; --sources leaves out the originals.
+# which the include path below finds. The four sources are upstream's lib/xwrap.c, env.c, time.c
+# and xargs.c, rewritten to start children with posix_spawn; --sources leaves out the originals.
 toybox_generated_outputs = [
   'toybox-config.h',
   'toybox-newtoys.h',
@@ -541,6 +541,7 @@ toybox_generated_outputs = [
   'toybox-help.h',
   'toybox-xwrap.c',
   'toybox-env.c',
+  'toybox-time.c',
   'toybox-xargs.c',
 ]
 
@@ -554,6 +555,7 @@ toybox_generated = custom_target(
     toybox_source_root / 'scripts' / 'mkflags.c',
     toybox_source_root / 'lib' / 'xwrap.c',
     toybox_source_root / 'toys' / 'posix' / 'env.c',
+    toybox_source_root / 'toys' / 'posix' / 'time.c',
     toybox_source_root / 'toys' / 'posix' / 'xargs.c',
   ) + toybox_upstream_sources,
   output: toybox_generated_outputs,
@@ -589,11 +591,19 @@ toybox_sources = [
 
 program_sources += {'toybox': toybox_sources}
 program_upstream_sources += {
-  'toybox': toybox_upstream_sources + [toybox_generated[6], toybox_generated[7], toybox_generated[8]],
+  'toybox': toybox_upstream_sources + [
+    toybox_generated[6],
+    toybox_generated[7],
+    toybox_generated[8],
+    toybox_generated[9],
+  ],
 }
 program_schemas += {
   'toybox': ['service_registry', 'vfs', 'filesystem', 'terminal', 'logger'],
 }
+
+# gzip, zcat and tar's compression, as CONFIG_TOYBOX_LIBZ in the miniconfig chooses.
+program_libraries += {'toybox': ['zlib']}
 
 # The generated headers relative to the build directory, where compilers run, rather than absolute:
 # the depfile then names them as the generator's outputs are named. Absolute, ninja sees two files,
@@ -602,7 +612,7 @@ toybox_include_flags = [
   '-I' + fs.relative_to(meson.current_build_dir(), meson.global_build_root()),
   '-I' + toybox_port_root / 'include',
   '-I' + toybox_source_root,
-]
+] + zlib_include
 
 program_extra_c_flags += {
   'toybox': toybox_include_flags + [

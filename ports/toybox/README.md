@@ -12,9 +12,19 @@ selects the installed command.
 
 ## Supported behavior
 
-The port includes text processing, checksums, file inspection and mutation, simple
-editors and pagers. Consult the miniconfig for the complete list rather than maintaining
-a second list here. `tail -f` is refused: nothing connects toybox's file following to
+The port includes text processing, checksums, file inspection and mutation, archives
+and compression, simple editors and pagers. Consult the miniconfig for the complete list
+rather than maintaining a second list here.
+
+`gzip`, `zcat` and the compression `tar -z` runs use the system's [zlib](../zlib/README.md).
+`tar` starts its compressor or decompressor as a child, found by name, except when it reads an
+archive of a kind it has to detect from a stream it cannot seek back in, such as `tar x` from a
+pipe without `-z`: then it restarts itself in a child, which is refused. Hard links in an archive
+are not made, and device nodes and FIFOs are not created.
+
+`time` reports the processor time the C library reads from the kernel, all of it as user time
+(see `GetRusage` in [sysdeps.cpp](../../library/base/mlibc/sysdeps.cpp)). `watch` reruns its
+command as a child and signals only that child. `tail -f` is refused: nothing connects toybox's file following to
 [directory watches](../../services/files.md#watching-directories) (see
 [portability.c](portability.c)). The suite's `useZsh` runs `sed -i` and `find -delete`.
 
@@ -29,10 +39,10 @@ with `EPERM` on FAT ([files.md](../../services/files.md#symbolic-links)). Hard l
 
 | Excluded commands | Reason |
 |---|---|
-| `timeout`, `watch` | Start the child with `vfork`, and `timeout` signals its process group |
+| `timeout` | Sets its child up through a callback in the child (`xpopen_setup()`), which needs a copy of the running process |
+| `cpio` | Restarts itself in a child to copy file data, which needs a copy of the running process |
 | `kill`, `killall` | `kill` reaches only the caller's own children ([attention](../../kernel/attention.md#the-c-library)), so a process ID typed at a shell names nothing it can signal |
 | `nohup` | Replaces itself with the command, and there is no `exec` |
-| `time` | Reads user and system time from the child's `rusage`, which `wait4` leaves zero |
 | `ps`, `free`, `uptime`, `top`, `mount`, `df` | First-party implementations in `apps/stats` |
 | `w` | No login-session model |
 | `less` | Absent from the pinned Toybox source |
@@ -46,8 +56,9 @@ There is no `fork`, so the port starts children with `posix_spawn`
 actions. `xargs` vforks itself, so its child setup is rewritten into a call to the same function.
 `env` with a command would replace itself with it, so it is rewritten to start the command as a
 child with the environment it built, wait for it and exit with its status. As upstream's does, it
-exits with 127 when the command is not found and 126 when it cannot be started for another reason. `find -exec` (through `xrun()`),
-`xargs` and `env` are the built commands that start children; the test suite runs all three.
+exits with 127 when the command is not found and 126 when it cannot be started for another reason. `time` would exec in a vforked child, and is rewritten
+the same way as `env`. `find -exec` (through `xrun()`), `xargs`, `env`, `time`, `watch` and
+`tar`'s compressors are the built commands that start children.
 
 - A name without a slash that is a toybox command starts the toybox binary with that name as
   `argv[0]`, as upstream runs a builtin in its forked child. Any other name is resolved by the
@@ -71,8 +82,8 @@ exits with 127 when the command is not found and 126 when it cannot be started f
 - `portability.c` replaces upstream platform-specific portability code, and `xpopen_setup()`;
   its `spawn_command()` resolves and starts every child.
 - [toybox-port.py](../../tools/toybox-port.py) compiles `lib/xwrap.c` without its
-  `xpopen_setup()`, and `env.c` and `xargs.c` with their child setup replaced, from rewritten
-  copies. Each
+  `xpopen_setup()`, and `env.c`, `time.c` and `xargs.c` with their child setup replaced, from
+  rewritten copies. Each
   replacement must find its text exactly once, so an upstream change fails the build.
 - `compat.c` implements the required `statfs`, `fstatfs` and terminal-speed wrappers.
 

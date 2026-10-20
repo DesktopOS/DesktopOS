@@ -48,10 +48,12 @@ int fstatfs(int __fd, struct statfs *__buf);
 #include <termios.h>
 int cfsetspeed(struct termios *__termios, speed_t __speed);
 
-// DesktopOS file systems have no extended attributes. cp.c references toybox's portability wrappers
-// unconditionally, though it only calls them for --preserve=xattr/context, so portability.c
-// supplies empty or unsupported results.
+// DesktopOS file systems have no extended attributes. cp.c and tar.c reference toybox's portability
+// wrappers unconditionally, though they only call them for --preserve=xattr/context and --selinux,
+// so portability.c supplies empty or unsupported results.
 #include <sys/types.h>
+ssize_t xattr_get(const char *__path, const char *__name, void *__value, size_t __size);
+ssize_t xattr_lget(const char *__path, const char *__name, void *__value, size_t __size);
 ssize_t xattr_fget(int __fd, const char *__name, void *__value, size_t __size);
 ssize_t xattr_flist(int __fd, char *__list, size_t __size);
 ssize_t xattr_fset(int __fd, const char *__name, const void *__value, size_t __size, int __flags);
