@@ -1511,6 +1511,7 @@ public:
     request.setService(name);
     if (const auto *asking = sessionById(requester)) {
       request.setApplication(asking->application);
+      request.setSandbox(asking->permissions.files.temporary);
     }
 
     auto scopeList = request.initScopes(static_cast<unsigned>(scopes.size()));

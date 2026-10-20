@@ -23,10 +23,10 @@
 // Declared use: a program opens only the baseline and what its manifest declares, and a device only
 // if it declared the device's class, and makes executable memory only if it declared `jit`. Every
 // launch is bounded by the launcher's authority, and a program without a manifest has that
-// authority. Checked through AccessProbe, whose system manifest declares `stats` and `devices` with
-// no scope and no `jit`, and copies of it as a bundle and at a plain path, each started from the
-// suite, whose manifest grants nearly everything, and from AccessProbe. See
-// library/loader.md#declared-use, #bounded-launches and #executable-memory.
+// authority. Checked through AccessProbe, whose system manifest declares `stats`, `devices` and
+// `open` with no scope, the network's two scopes and no `jit`, and copies of it as a bundle and at
+// a plain path, each started from the suite, whose manifest grants nearly everything, and from
+// AccessProbe. See library/loader.md#declared-use, #bounded-launches and #executable-memory.
 namespace desktop::declared_test {
 namespace {
 

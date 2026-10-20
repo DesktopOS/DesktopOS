@@ -33,7 +33,8 @@ Three boundaries carry the design:
    Ethernet frames on every mainstream system.
 2. **The network service.** One process owns every interface, the TCP/IP stack,
    address configuration and the socket table. Holding a `Network` channel is
-   the authority to use the network.
+   the authority to use the network, as far as the scopes the Loader gave it
+   with the channel [reach](#reach).
 3. **The socket protocol.** libc implements BSD sockets as descriptors over a
    `Socket` channel. Data moves through shared memory; waiting happens on a
    kernel object, never inside an RPC held under the descriptor table lock.
@@ -296,6 +297,7 @@ Failures reach the C library as `getaddrinfo()` reports them:
 | `kTimedOut` | `EAI_AGAIN` | No server answered |
 | `kUnexpected` | `EAI_AGAIN` | Every server that answered failed |
 | `kNoMemory` | `EAI_MEMORY` | 256 questions are already being asked |
+| `kAccessDenied` | `EAI_FAIL` | The program may not ask DNS servers; see [Reach](#reach) |
 
 **Limitations.**
 
@@ -318,6 +320,68 @@ records, a name with only IPv4, one that does not exist, a failing server, an an
 larger than 512 bytes, that a TTL is honored and a zero one is not, and reverse lookups of
 both families. Lookups through QEMU's own forwarder at `10.0.2.3` depend on the host's
 connection to the internet, so they are a manual check.
+
+## Reach
+
+What a program reaches through the service depends on the scopes its connection carries, which
+its manifest declares ([declared use](../library/loader.md#declared-use)):
+
+| Destination | Needs |
+|---|---|
+| This machine: loopback, the unspecified address and every interface's own addresses | `network`, and the other end in the same sandbox |
+| The local network | `network:local` |
+| Anywhere else: the internet | `network:internet` |
+
+`network` with no scope reaches only this machine, and reads the configuration, counters and time,
+which is all PosixFs and Stats need. Full access carries both scopes
+([bounded launches](../library/loader.md#bounded-launches)), so a program without a manifest
+started from a terminal with full access reaches everything, as it would on another system.
+
+- **What is local.** RFC 1918's ranges, link-local (`169.254.0.0/16`, `fe80::/10`), shared address
+  space (`100.64.0.0/10`), `0.0.0.0/8`, unique local (`fc00::/7`), site-local (`fec0::/10`, which
+  QEMU's user network advertises), multicast and broadcast, and every prefix an interface is on:
+  each IPv4 subnet, each IPv6 address's `/64` and the prefixes routers advertise as on-link, so a
+  printer with a global IPv6 address is local. An IPv4-mapped address, and one translated by NAT64
+  (`64:ff9b::/96`), leads where its IPv4 address does. [reach.cpp](network/reach.cpp) classifies
+  addresses, as the interfaces are when it is asked.
+- **Addresses, not names.** The address is checked when a stream connects or a connection is
+  accepted, when a datagram socket connects, for each datagram sent or received, and for `echo`, so
+  a public name that resolves to `192.168.1.1` gains nothing.
+- **Lookups.** A question carries its name to whoever answers for the name's zone, so `resolve` and
+  `resolveAddress` ask DNS servers only for a program with `network:internet`, and otherwise fail
+  with `kAccessDenied`. Numeric addresses, `localhost` and loopback addresses need no server and
+  are answered for any program.
+- **Exposure.** Binding to a port other than zero at an address other than loopback
+  (`127.0.0.0/8` and `::1`), and listening anywhere but loopback, need `network:local`. Binding to
+  port zero is allowed anywhere, since sending from an unbound socket does the same.
+- **Loopback stays within a sandbox.** A sandbox is the private `/tmp` a program sees
+  ([private /tmp](files.md#private-tmp)), which the Loader names in `Provider.connect`;
+  programs that see the shared `/tmp`, those with full access among them, are one sandbox. A
+  connection to a listener in another sandbox fails with `ECONNREFUSED`, as if nothing listened,
+  and accepting checks again by finding the connecting socket. A datagram to or from a socket in
+  another sandbox is dropped, as is one whose sender has gone, since where it came from can no
+  longer be told; the service delivers datagrams to this machine as they are sent, so a sender
+  that closes its socket straight after is still there. The service's own sockets, the
+  resolver's and the clock's, belong to no sandbox and take only replies.
+- **Refusals.** `connect`, `bind` and `listen` fail with `EACCES`, or `ECONNREFUSED` for a
+  listener in another sandbox, and `echo` with `kAccessDenied`. A datagram `sendto` addresses
+  where the socket may not send is dropped after the call has returned, with `EACCES` recorded for
+  `SO_ERROR`, since sending does not wait for the service. Each socket logs its first refusal of
+  each kind, naming the program and the scope it lacks.
+
+**Limitations.**
+
+- An established connection is not checked again when the interfaces change, as when an address
+  that was on the internet becomes on-link; datagrams are.
+- A program with `network:local` and not `network:internet` cannot look names up, and there is no
+  mDNS for it to use instead.
+- There are no VPN interfaces. Destinations routed through one will need to count as local.
+
+The host test ([reach_test.cpp](network/reach_test.cpp)) checks the classification. The suite's
+`useNetworkReach` ([apps/testsuite/reach.cpp](../apps/testsuite/reach.cpp)) starts copies of
+AccessProbe restricted to `network`, `network:local` or `network:internet`, and checks connecting
+to the local network and the internet, listening, datagrams, lookups, and loopback within and
+across sandboxes. None of it needs a network attached.
 
 ## The clock
 
@@ -410,9 +474,7 @@ device. What lets it do so:
 
 - Offloads: checksum first (virtio-net and the Realtek both offer it; lwIP can
   disable software checksums per interface), then segmentation.
-- Per-process network policy finer than [declared use](../library/loader.md#declared-use):
-  a program whose manifest uses `network` can reach any address. The
-  [Chromium proposal](../ports/chromium/README.md)'s renderer confinement needs more.
+- Policy finer than [reach](#reach), by host or port, if something needs it.
 - ICMP sockets for `ping` without raw-socket authority, as Linux's ping sockets do.
 - Throughput measurement against a host fixture, with `--trace`, before
   committing to the ring transport for driver frames or replacing lwIP.

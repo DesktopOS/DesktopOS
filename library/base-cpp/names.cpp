@@ -55,6 +55,9 @@ int lookupError(SystemCallError status) {
     return EAI_NONAME;
   case SystemCallError::kNoMemory:
     return EAI_MEMORY;
+  // The program may not reach the internet, so may not ask DNS servers: services/network.md#reach.
+  case SystemCallError::kAccessDenied:
+    return EAI_FAIL;
   default:
     return EAI_AGAIN;
   }

@@ -117,7 +117,8 @@ to the debugger's worktree; see [the debugger](../../toolchain/README.md#the-deb
 [tools/build-lldb-server.py](../../tools/build-lldb-server.py) cross-compiles `lldb-server`
 from it with LLVM's own CMake build against the build directory's SDK, in `build-<arch>/lldb`.
 The manifest, [lldb-server.json](lldb-server.json), grants `jit`, since a breakpoint is a write
-to code (see [executable memory](../../library/loader.md#executable-memory)), and `network`.
+to code (see [executable memory](../../library/loader.md#executable-memory)), and `network:local`,
+since the debugger connects to it from the local network ([reach](../../services/network.md#reach)).
 The Loader maps the code of a program it starts for a debugger copy-on-write, so the write can
 be made ([image placement](../../library/loader.md#image-placement-and-relocation)).
 

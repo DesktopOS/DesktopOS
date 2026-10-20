@@ -1,1 +1,1 @@
-{ "program": "net", "uses": ["network", "wireless"] }
+{ "program": "net", "uses": ["network:internet", "network:local", "wireless"] }

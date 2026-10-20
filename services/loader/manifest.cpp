@@ -644,7 +644,9 @@ Permissions permissionsOf(const Declaration &declaration) {
 bool allows(const Permissions &permissions, std::string_view service,
             std::vector<std::string> &scopes) {
   if (permissions.full) {
-    scopes.clear();
+    static const std::vector<std::string> ordinary(std::begin(kFullAccessScopes),
+                                                   std::end(kFullAccessScopes));
+    grantsFrom(ordinary, false, service, scopes);
     return true;
   }
   return grantsFrom(permissions.uses, !permissions.restricted, service, scopes);

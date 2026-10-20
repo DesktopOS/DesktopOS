@@ -24575,6 +24575,7 @@ int useNetwork();
 static int useNetworkUtilities();
 int useSockets();
 int useNameResolution();
+int useNetworkReach();
 int useTemporaryFiles();
 int useSymbolicLinks(const std::string &dataRoot);
 int benchmarkDescriptors();
@@ -25238,6 +25239,10 @@ int main(int argc, char *argv[], char *[]) {
   }
 
   if (auto result = runTest("useNameResolution", useNameResolution)) {
+    return result;
+  }
+
+  if (auto result = runTest("useNetworkReach", useNetworkReach)) {
     return result;
   }
 

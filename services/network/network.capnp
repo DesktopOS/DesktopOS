@@ -3,7 +3,8 @@
 using Rpc = import "/base/rpc/desktop.capnp";
 
 # The network service, reached by opening "network". Holding a channel is the authority to use the
-# network. See services/network.md.
+# network as far as the caller's scopes reach: `internet` and `local`, and loopback within its
+# sandbox. See services/network.md#reach.
 interface Network {
   # Addresses are always this union, never an integer, so IPv6 needs no new methods.
   struct Address {
@@ -98,7 +99,8 @@ interface Network {
 
   # Sends an ICMP or ICMPv6 echo request from the service and waits for the reply. kTimedOut if
   # none came, kNotFound if no route reaches the destination, kInvalid for a link-local IPv6
-  # destination, since an Address names no interface.
+  # destination, since an Address names no interface, kAccessDenied for one the caller may not
+  # reach.
   echo @1 (destination :Address, timeoutMilliseconds :UInt32) -> (roundTripMicroseconds :UInt64);
 
   # Device interfaces' counters since each interface was created, and protocols' since the service
@@ -130,7 +132,8 @@ interface Network {
   # machine's loopback addresses. kNotFound when the name does not exist or has no address of
   # those families, kInvalid when it cannot be a name or no family was asked for, kNotReady when
   # there are no DNS servers, kTimedOut when none answered, kUnexpected when every one that
-  # answered failed, kNoMemory when too many lookups are outstanding.
+  # answered failed, kNoMemory when too many lookups are outstanding, and kAccessDenied when a
+  # caller without the `internet` scope asks about anything but a numeric address or localhost.
   resolve @4 (name :Text, ipv4 :Bool, ipv6 :Bool)
     -> (canonicalName :Text, addresses :List(Address));
 
@@ -169,7 +172,8 @@ interface Network {
 # One socket, from Network.socket or Socket.accept. Data never passes through these calls: it moves
 # through the rings in the socket's pages. Every call answers at once; whatever has to wait (a
 # connection completing, one arriving to accept) is reported on the event and in the pages' state.
-# Failures are errno values, such as EADDRINUSE or ENOTCONN.
+# Failures are errno values, such as EADDRINUSE or ENOTCONN, and EACCES where the socket's
+# connection may not reach (services/network.md#reach).
 interface Socket {
   struct Endpoint {
     address @0 :Network.Address;

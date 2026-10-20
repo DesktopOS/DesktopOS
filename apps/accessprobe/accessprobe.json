@@ -1,1 +1,1 @@
-{ "program": "AccessProbe", "uses": ["stats", "devices", "open"] }
+{ "program": "AccessProbe", "uses": ["stats", "devices", "open", "network:internet", "network:local"] }

@@ -7,6 +7,7 @@
  *   Desktop Core Program
  **********************************************************/
 #include <algorithm>
+#include <arpa/inet.h>
 #include <base/async.h>
 #include <base/channel.h>
 #include <base/event.h>
@@ -28,11 +29,15 @@
 #include <fcntl.h>
 #include <logger.capnp.h>
 #include <logger.rpc.h>
+#include <netdb.h>
+#include <netinet/in.h>
 #include <open.rpc.h>
 #include <open/intent.h>
+#include <poll.h>
 #include <service_registry.capnp.h>
 #include <string>
 #include <sys/mman.h>
+#include <sys/socket.h>
 #include <sys/wait.h>
 #include <unistd.h>
 #include <vector>
@@ -58,6 +63,18 @@
 //                                writes a byte to it, waits for one back and reads again, exiting
 //                                with that read's answer, or kFailed if the first was refused
 
+//   AccessProbe reach <address> <port>
+//                                starts a TCP connection to an IPv4 address without waiting for it;
+//                                kAllowed unless the network service refused it
+//   AccessProbe connect <address> <port>
+//                                connects to an IPv4 address: kAllowed once connected, kMissing if
+//                                refused as by a port nothing listens on
+//   AccessProbe listen <address> listens at an IPv4 address, on a port the service chooses
+//   AccessProbe send <address> <port>
+//                                sends a datagram to an IPv4 address
+//   AccessProbe pair             listens on loopback and starts itself to connect there, exiting
+//                                with its code
+//   AccessProbe lookup <name>    looks a name up; kRefused for EAI_FAIL, which a refusal gives
 //   AccessProbe execute          tries every way a program could make or change code
 //   AccessProbe handles          takes the handles it was started with: see probeHandles
 //   AccessProbe descriptor <n> <absent>
@@ -603,6 +620,82 @@ desktop::base::Task probe(desktop::base::Executor &executor, std::string action,
 }
 } // namespace
 
+// An IPv4 address and port, false if `address` is not one.
+bool ipv4Endpoint(const char *address, const char *port, sockaddr_in &into) {
+  into = {};
+  into.sin_family = AF_INET;
+  into.sin_port = htons(static_cast<uint16_t>(atoi(port)));
+  return inet_pton(AF_INET, address, &into.sin_addr) == 1;
+}
+
+// One socket call reaching where services/network.md#reach says a program may.
+int probeNetwork(const char *action, int argc, char *argv[]) {
+  sockaddr_in endpoint{};
+  if (!strcmp(action, "lookup")) {
+    addrinfo *found = nullptr;
+    auto error = getaddrinfo(argv[2], nullptr, nullptr, &found);
+    if (found) {
+      freeaddrinfo(found);
+    }
+    return !error ? kAllowed : (error == EAI_FAIL) ? kRefused : kFailed;
+  }
+  if (!strcmp(action, "pair")) {
+    int listener = socket(AF_INET, SOCK_STREAM, 0);
+    sockaddr_in local{};
+    local.sin_family = AF_INET;
+    local.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    socklen_t length = sizeof(local);
+    if ((listener < 0) || bind(listener, reinterpret_cast<sockaddr *>(&local), sizeof(local)) ||
+        listen(listener, 1) ||
+        getsockname(listener, reinterpret_cast<sockaddr *>(&local), &length)) {
+      return exitForErrno(errno);
+    }
+    auto port = std::to_string(ntohs(local.sin_port));
+    auto code = probeLaunch(desktop::base::programPath(), false, "", false, "", "",
+                            {"connect", "127.0.0.1", port.c_str()});
+    close(listener);
+    return code;
+  }
+
+  if ((argc < 3) || !ipv4Endpoint(argv[2], (argc > 3) ? argv[3] : "0", endpoint)) {
+    return kFailed;
+  }
+  auto *address = reinterpret_cast<sockaddr *>(&endpoint);
+  if (!strcmp(action, "listen")) {
+    int listener = socket(AF_INET, SOCK_STREAM, 0);
+    if ((listener < 0) || bind(listener, address, sizeof(endpoint)) || listen(listener, 1)) {
+      return exitForErrno(errno);
+    }
+    close(listener);
+    return kAllowed;
+  }
+  if (!strcmp(action, "send")) {
+    int sender = socket(AF_INET, SOCK_DGRAM, 0);
+    if ((sender < 0) || (sendto(sender, "probe", 5, 0, address, sizeof(endpoint)) != 5)) {
+      return exitForErrno(errno);
+    }
+    close(sender);
+    return kAllowed;
+  }
+
+  int connection = socket(AF_INET, SOCK_STREAM | (!strcmp(action, "reach") ? SOCK_NONBLOCK : 0), 0);
+  if (connection < 0) {
+    return kFailed;
+  }
+  auto connected = connect(connection, address, sizeof(endpoint));
+  auto error = connected ? errno : 0;
+  close(connection);
+  if (error == EACCES) {
+    return kRefused;
+  }
+  if (!strcmp(action, "reach")) {
+    return kAllowed;
+  }
+  return !error                                               ? kAllowed
+         : ((error == ECONNREFUSED) || (error == ECONNRESET)) ? kMissing
+                                                              : kFailed;
+}
+
 int main(int argc, char *argv[], char *[]) {
   const bool named = (argc == 3) && (!strcmp(argv[1], "service") || !strcmp(argv[1], "device"));
   if ((argc == 2) && !strcmp(argv[1], "execute")) {
@@ -661,6 +754,12 @@ int main(int argc, char *argv[], char *[]) {
   if ((argc == 3) && !strcmp(argv[1], "widened")) {
     return probeWidened(argv[2]);
   }
+  if (((argc == 4) &&
+       (!strcmp(argv[1], "reach") || !strcmp(argv[1], "connect") || !strcmp(argv[1], "send"))) ||
+      ((argc == 3) && (!strcmp(argv[1], "listen") || !strcmp(argv[1], "lookup"))) ||
+      ((argc == 2) && !strcmp(argv[1], "pair"))) {
+    return probeNetwork(argv[1], argc, argv);
+  }
   if ((argc == 3) && (!strcmp(argv[1], "logger") || !strcmp(argv[1], "windows"))) {
     desktop::base::Executor executor;
     if (!executor.valid()) {
@@ -682,7 +781,8 @@ int main(int argc, char *argv[], char *[]) {
                     "<arguments> | run <program> <arguments> | read|write|remove <path> | "
                     "lists <dir> <name> | command <program> <arguments> | "
                     "open <path> <entry> <url> [<file>...] | intent <url> [<file>...] | "
-                    "widened <path>\n");
+                    "widened <path> | reach|connect|send <address> <port> | "
+                    "listen <address> | pair | lookup <name>\n");
     return kFailed;
   }
 

@@ -58,11 +58,16 @@ public:
   // A host name's IPv4 addresses, IPv6 addresses or both. kNotFound when the name does not exist
   // or has no address of those families, kInvalid when it cannot be a name, kNotReady when there
   // is no server to ask, kTimedOut when no server answered and kUnexpected when every server that
-  // answered failed.
-  base::Async<SystemCallError> resolve(std::string name, bool ipv4, bool ipv6, Found &found);
+  // answered failed. Without `mayAsk`, only what needs no server is answered, a numeric address or
+  // localhost, and anything else fails with kAccessDenied, since a question carries what it names
+  // to whoever answers for the name.
+  base::Async<SystemCallError> resolve(std::string name, bool ipv4, bool ipv6, Found &found,
+                                       bool mayAsk = true);
 
-  // The name an address's reverse record gives, with the same failures.
-  base::Async<SystemCallError> resolveAddress(ip_addr_t address, std::string &name);
+  // The name an address's reverse record gives, with the same failures; without `mayAsk`, only a
+  // loopback address's.
+  base::Async<SystemCallError> resolveAddress(ip_addr_t address, std::string &name,
+                                              bool mayAsk = true);
 
   // How many questions the cache holds answers for; for tests and counters.
   size_t cached() const { return cache_.size(); }

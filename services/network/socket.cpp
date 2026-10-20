@@ -15,7 +15,10 @@
 #include <base/system/futex.h>
 #include <errno.h>
 #include <lwip/ip.h>
+#include <lwip/netif.h>
 #include <lwip/pbuf.h>
+#include <lwip/priv/nd6_priv.h>
+#include <lwip/priv/tcp_priv.h>
 #include <lwip/tcp.h>
 #include <lwip/udp.h>
 
@@ -82,10 +85,72 @@ constexpr auto kClientPageRights = PagesetRights::kDuplicate | PagesetRights::kT
 
 // The bits the doorbell waits for on the service's end.
 constexpr uint32_t kDoorbellBits = kSocketTransmitted | kSocketConsumed | kSignalPeerClosed;
+
+// The warned_ bit for a refusal to expose a socket.
+constexpr uint8_t kWarnedExposing = 1 << 3;
+
+Address addressOf(const ip_addr_t &address) {
+  Address converted;
+  if (IP_IS_V6_VAL(address)) {
+    converted.ipv6 = true;
+    memcpy(converted.bytes.data(), ip_2_ip6(&address)->addr, 16);
+  } else {
+    memcpy(converted.bytes.data(), &ip_2_ip4(&address)->addr, 4);
+  }
+  return converted;
+}
+
+// This machine's addresses and the prefixes its interfaces are on, as they are now: each IPv4
+// address's subnet, each IPv6 address's /64, which is how lwIP keeps them, and the prefixes routers
+// advertised as on-link.
+Surroundings surroundings() {
+  Surroundings here;
+  netif *each = nullptr;
+  NETIF_FOREACH(each) {
+    if (auto address = *netif_ip4_addr(each); !ip4_addr_isany_val(address)) {
+      ip_addr_t full;
+      ip_addr_copy_from_ip4(full, address);
+      here.own.push_back(addressOf(full));
+      ip4_addr_t network;
+      ip4_addr_get_network(&network, &address, netif_ip4_netmask(each));
+      ip_addr_copy_from_ip4(full, network);
+      here.onLink.push_back({addressOf(full), static_cast<unsigned>(__builtin_popcount(
+                                                  netif_ip4_netmask(each)->addr))});
+    }
+    for (int slot = 0; slot < LWIP_IPV6_NUM_ADDRESSES; ++slot) {
+      if (ip6_addr_isinvalid(netif_ip6_addr_state(each, slot))) {
+        continue;
+      }
+      ip_addr_t full;
+      ip_addr_copy_from_ip6_packed(full, *netif_ip6_addr(each, slot));
+      here.own.push_back(addressOf(full));
+      here.onLink.push_back({addressOf(full), 64});
+    }
+  }
+  for (int slot = 0; slot < LWIP_ND6_NUM_PREFIXES; ++slot) {
+    if (prefix_list[slot].netif && prefix_list[slot].invalidation_timer) {
+      ip_addr_t full;
+      ip_addr_copy_from_ip6(full, prefix_list[slot].prefix);
+      here.onLink.push_back({addressOf(full), 64});
+    }
+  }
+  return here;
+}
+
+// Whether a pcb bound at `local` and `port` would take what arrives at `address` and `port`.
+bool boundAt(const ip_addr_t &local, uint16_t localPort, const ip_addr_t &address, uint16_t port) {
+  return (localPort == port) && (IP_IS_V6_VAL(local) == IP_IS_V6_VAL(address)) &&
+         (ip_addr_isany_val(local) || ip_addr_eq(&local, &address));
+}
 } // namespace
 
-Socket::Socket(Sockets &table, bool ipv6, bool datagram)
-    : table_(table), stack_(table.stack()), ipv6_(ipv6), datagram_(datagram) {}
+Destination destinationOf(const ip_addr_t &address) {
+  return classify(addressOf(address), surroundings());
+}
+
+Socket::Socket(Sockets &table, std::shared_ptr<const Reach> reach, bool ipv6, bool datagram)
+    : table_(table), stack_(table.stack()), reach_(std::move(reach)), ipv6_(ipv6),
+      datagram_(datagram) {}
 
 Socket::~Socket() {
   for (auto *chain : pending_) {
@@ -404,6 +469,7 @@ void Socket::transmitDatagrams() {
     if (packet) {
       pbuf_take(packet, transmit_ + offset + sizeof(record), static_cast<uint16_t>(record.length));
       err_t sent = ERR_OK;
+      auto refused = false;
       if (record.family) {
         ip_addr_t address{};
         if (record.family == 6) {
@@ -414,12 +480,21 @@ void Socket::transmitDatagrams() {
           IP_SET_TYPE_VAL(address, IPADDR_TYPE_V4);
           memcpy(&ip_2_ip4(&address)->addr, record.address, 4);
         }
-        sent = udp_sendto(udp_, packet, &address, record.port);
+        refused = !sendsTo(address, record.port);
+        if (!refused) {
+          sent = udp_sendto(udp_, packet, &address, record.port);
+        }
       } else {
-        sent = udp_send(udp_, packet);
+        // Checked again, since where an address leads changes with the interfaces.
+        refused = !sendsTo(udp_->remote_ip, udp_->remote_port);
+        if (!refused) {
+          sent = udp_send(udp_, packet);
+        }
       }
       pbuf_free(packet);
-      if (sent != ERR_OK) {
+      if (refused) {
+        header_->error.store(EACCES, std::memory_order_release);
+      } else if (sent != ERR_OK) {
         header_->error.store(errnoOf(sent), std::memory_order_release);
       }
     } else {
@@ -431,6 +506,10 @@ void Socket::transmitDatagrams() {
 
   if (tail != start) {
     header_->transmitTail.store(tail, std::memory_order_release);
+    // Datagrams to this machine are delivered now, while this socket's pcb still says which sandbox
+    // they came from: one closing after its last send would otherwise have gone by the time the
+    // receiver hears it.
+    netif_poll_all();
     stack_.poke();
     notify(kSocketSent);
   }
@@ -503,7 +582,30 @@ err_t Socket::accepted(void *state, tcp_pcb *pcb, err_t error) {
     return ERR_VAL;
   }
 
-  auto socket = listener->table_.adopt(listener->ipv6_, pcb);
+  // A connection from this machine is let in only from the listener's sandbox: the connecting
+  // pcb, the accepted one's mirror, is a socket's, or the connection is not.
+  auto destination = destinationOf(pcb->remote_ip);
+  auto allowed = false;
+  if (destination == Destination::kHost) {
+    const Socket *connector = nullptr;
+    for (auto *each = tcp_active_pcbs; each; each = each->next) {
+      if ((each != pcb) && (each->local_port == pcb->remote_port) &&
+          (each->remote_port == pcb->local_port) && ip_addr_eq(&each->local_ip, &pcb->remote_ip) &&
+          ip_addr_eq(&each->remote_ip, &pcb->local_ip)) {
+        connector = static_cast<const Socket *>(each->callback_arg);
+        break;
+      }
+    }
+    allowed = listener->besides(connector, pcb->local_port);
+  } else {
+    allowed = listener->reaches(pcb->remote_ip, destination);
+  }
+  if (!allowed) {
+    tcp_abort(pcb);
+    return ERR_ABRT;
+  }
+
+  auto socket = listener->table_.adopt(listener->reach_, listener->ipv6_, pcb);
   if (!socket) {
     tcp_abort(pcb);
     return ERR_ABRT;
@@ -527,7 +629,9 @@ void Socket::receivedDatagram(void *state, udp_pcb *, pbuf *packet, const ip_add
   auto room = size - (head - header.receiveTail.load(std::memory_order_acquire));
 
   // A datagram with nowhere to go is dropped, as UDP allows; lwIP has already counted it received.
-  if (socket->receiveShut_ || length > kMaxDatagram || need > room) {
+  // So is one from somewhere this socket may not hear from.
+  if (socket->receiveShut_ || length > kMaxDatagram || need > room ||
+      !socket->hears(*address, port)) {
     pbuf_free(packet);
     return;
   }
@@ -576,11 +680,94 @@ bool Socket::endpoint(::Socket::Endpoint::Reader from, ip_addr_t &address, uint1
   return false;
 }
 
+bool Socket::reaches(const ip_addr_t &address, Destination destination) {
+  if (network::reaches(*reach_, destination)) {
+    return true;
+  }
+  auto bit = static_cast<uint8_t>(1u << static_cast<unsigned>(destination));
+  if (!(warned_ & bit)) {
+    warned_ |= bit;
+    char text[IPADDR_STRLEN_MAX];
+    base::logWarning("%s may not reach %s: it was not given %s.", reach_->application.c_str(),
+                     ipaddr_ntoa_r(&address, text, sizeof(text)), scopeFor(destination));
+  }
+  return false;
+}
+
+bool Socket::besides(const Socket *peer, uint16_t port) {
+  if (peer && (peer->reach_->sandbox == reach_->sandbox)) {
+    return true;
+  }
+  auto bit = static_cast<uint8_t>(1u << static_cast<unsigned>(Destination::kHost));
+  if (!(warned_ & bit)) {
+    warned_ |= bit;
+    base::logWarning("%s may not reach port %u on this machine, which is another sandbox's.",
+                     reach_->application.c_str(), port);
+  }
+  return false;
+}
+
+bool Socket::exposes(const ip_addr_t &address) {
+  if (isLoopback(addressOf(address)) || reach_->local) {
+    return true;
+  }
+  if (!(warned_ & kWarnedExposing)) {
+    warned_ |= kWarnedExposing;
+    base::logWarning("%s may not take connections or datagrams from the network: it was not given "
+                     "network:local.",
+                     reach_->application.c_str());
+  }
+  return false;
+}
+
+// Every socket on this machine bound where the datagram goes must be in this sandbox; the service's
+// own pcbs are not sockets, and take only replies to what they asked.
+bool Socket::sendsTo(const ip_addr_t &address, uint16_t port) {
+  auto destination = destinationOf(address);
+  if (destination != Destination::kHost) {
+    return reaches(address, destination);
+  }
+  auto allowed = true;
+  for (auto *pcb = udp_pcbs; pcb; pcb = pcb->next) {
+    if (boundAt(pcb->local_ip, pcb->local_port, address, port) && (pcb->recv == receivedDatagram) &&
+        !besides(static_cast<Socket *>(pcb->recv_arg), port)) {
+      allowed = false;
+    }
+  }
+  return allowed;
+}
+
+// A datagram from this machine comes from a socket in this sandbox or from the service itself, and
+// one whose sender has gone is dropped, since where it came from cannot be told.
+bool Socket::hears(const ip_addr_t &address, uint16_t port) {
+  auto destination = destinationOf(address);
+  if (destination != Destination::kHost) {
+    return reaches(address, destination);
+  }
+  auto found = false;
+  auto allowed = true;
+  for (auto *pcb = udp_pcbs; pcb; pcb = pcb->next) {
+    if (boundAt(pcb->local_ip, pcb->local_port, address, port)) {
+      found = true;
+      if ((pcb->recv == receivedDatagram) && !besides(static_cast<Socket *>(pcb->recv_arg), port)) {
+        allowed = false;
+      }
+    }
+  }
+  return found && allowed;
+}
+
 base::rpc::Handled Socket::bind(BindContext context) {
   ip_addr_t address;
   uint16_t port = 0;
   if (!endpoint(context.params().getLocal(), address, port)) {
     context.fail(errorOf(EAFNOSUPPORT));
+    co_return;
+  }
+
+  // A port of lwIP's choosing is what sending from an unbound socket takes anyway.
+  if (port && !exposes(address)) {
+    context.fail(errorOf(EACCES));
     co_return;
   }
 
@@ -603,6 +790,13 @@ base::rpc::Handled Socket::connect(ConnectContext context) {
   uint16_t port = 0;
   if (!endpoint(context.params().getRemote(), address, port)) {
     context.fail(errorOf(EAFNOSUPPORT));
+    co_return;
+  }
+
+  // Datagrams to and from this machine are checked one by one, since what is bound where changes.
+  auto destination = destinationOf(address);
+  if ((destination != Destination::kHost) && !reaches(address, destination)) {
+    context.fail(errorOf(EACCES));
     co_return;
   }
 
@@ -636,6 +830,18 @@ base::rpc::Handled Socket::connect(ConnectContext context) {
     co_return;
   }
 
+  // A listener in another sandbox is as good as none. Accepting checks again, for one that took the
+  // port since.
+  if (destination == Destination::kHost) {
+    for (auto *listener = tcp_listen_pcbs.listen_pcbs; listener; listener = listener->next) {
+      if (boundAt(listener->local_ip, listener->local_port, address, port) &&
+          !besides(static_cast<const Socket *>(listener->callback_arg), port)) {
+        context.fail(errorOf(ECONNREFUSED));
+        co_return;
+      }
+    }
+  }
+
   auto started = tcp_connect(tcp_, &address, port, connected);
   if (started != ERR_OK) {
     context.fail(errorOf(errnoOf(started)));
@@ -664,7 +870,11 @@ base::rpc::Handled Socket::listen(ListenContext context) {
     co_return;
   }
 
-  // An unbound socket listens on a port of lwIP's choosing, as on other systems.
+  // An unbound socket listens on every address, at a port of lwIP's choosing, as on other systems.
+  if (!exposes(tcp_->local_port ? tcp_->local_ip : *(ipv6_ ? IP6_ADDR_ANY : IP4_ADDR_ANY))) {
+    context.fail(errorOf(EACCES));
+    co_return;
+  }
   if (!tcp_->local_port) {
     if (auto bound = tcp_bind(tcp_, ipv6_ ? IP6_ADDR_ANY : IP4_ADDR_ANY, 0); bound != ERR_OK) {
       context.fail(errorOf(errnoOf(bound)));
@@ -916,9 +1126,10 @@ void Socket::finish() {
   table_.remove(this);
 }
 
-SystemCallError Sockets::open(bool ipv6, bool datagram, Handed &handed) {
+SystemCallError Sockets::open(std::shared_ptr<const Reach> reach, bool ipv6, bool datagram,
+                              Handed &handed) {
   try {
-    auto socket = std::make_shared<Socket>(*this, ipv6, datagram);
+    auto socket = std::make_shared<Socket>(*this, std::move(reach), ipv6, datagram);
     socket->start(nullptr);
     handed = std::move(socket->handed());
     sockets_.push_back(std::move(socket));
@@ -929,9 +1140,10 @@ SystemCallError Sockets::open(bool ipv6, bool datagram, Handed &handed) {
   }
 }
 
-std::shared_ptr<Socket> Sockets::adopt(bool ipv6, tcp_pcb *accepted) {
+std::shared_ptr<Socket> Sockets::adopt(std::shared_ptr<const Reach> reach, bool ipv6,
+                                       tcp_pcb *accepted) {
   try {
-    auto socket = std::make_shared<Socket>(*this, ipv6, false);
+    auto socket = std::make_shared<Socket>(*this, std::move(reach), ipv6, false);
     socket->start(accepted);
     sockets_.push_back(socket);
     return socket;

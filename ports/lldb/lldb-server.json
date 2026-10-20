@@ -1,5 +1,5 @@
 {
   "program": "lldb-server",
   "jit": true,
-  "uses": ["network", "loader:delegate"]
+  "uses": ["network:local", "loader:delegate"]
 }

@@ -35,9 +35,12 @@ interface ServiceRegistry {
 # the Loader's own opens. `scopes` are what the caller's manifest declared for this name: `devices`
 # for a manifest saying `devices:block` and `devices:keyboard` gets `block` and `keyboard`, and a
 # service decides what each means (see library/loader.md#declared-use). The Loader's own opens carry
-# the scopes the Loader needs. The Loader supplies all four on this private channel; a caller cannot
-# choose another session's identity, another program's name or scopes it did not declare.
+# the scopes the Loader needs. `sandbox` names the sandbox the program runs in, as its private /tmp
+# is named (services/files.md#private-tmp), and is empty for a program that sees the shared /tmp,
+# the Loader's own opens among them. The Loader supplies all five on this private channel; a caller
+# cannot choose another session's identity, another program's name, scopes it did not declare or
+# another sandbox.
 interface Provider {
   connect @0 (client :UInt32 $Rpc.handle(channel), session :UInt64, application :Text,
-              service :Text, scopes :List(Text)) -> ();
+              service :Text, scopes :List(Text), sandbox :Text) -> ();
 }

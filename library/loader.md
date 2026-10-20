@@ -103,6 +103,9 @@ The Loader's own opens are not checked, and carry the scopes they need: its open
 | `devices` | `display` | setting modes, blanking and brightness, and presenting through the display's GPU |
 | `devices` | `rescan` | `rescan` |
 | `devices` | `suspend` | `prepareToStop` and `suspend` |
+| `network` | none | reaching this machine within the program's sandbox, and reading the configuration; see [Reach](../services/network.md#reach) |
+| `network` | `local` | reaching the local network, and being reached from it |
+| `network` | `internet` | reaching the internet, and looking names up |
 | `logger` | `levels` | `Logger.setLevel` and `clearLevel`; see [services/output.md](../services/output.md#changing-levels-while-running) |
 | `logger` | `read` | `Logger.read`, the kernel's log |
 | `loader` | `end` | `Loader.endPrograms` |
@@ -127,18 +130,20 @@ program has what its declaration and its launcher's **authority** both allow, as
 
 - **Authority** is what a program may open and whether it may make executable memory,
   and so what bounds what it launches in turn. A program's authority is its own
-  permissions, so a program without `network` cannot start `curl` with it.
+  permissions, so a program without `network:internet` cannot start `curl` with it.
 - **Full access** is the authority of the Loader's own starts: the initial program,
   and services, drivers included, started on demand or at boot.
   It covers every declaration, so each of them has its whole declaration. A program with
-  full access may open every service and make executable memory, but its opens carry no
-  scope, since a scope is a privilege a provider gives only where a manifest names it.
+  full access may open every service and make executable memory, and its opens carry only the
+  scopes any program has on a system without sandboxes, `kFullAccessScopes` in
+  [manifest.h](../services/loader/manifest.h): `network:internet` and `network:local`. Any other
+  scope is a privilege a provider gives only where a declaration names it.
 - **A program without a declaration** has its launcher's authority, as a program with
   one bounded only by it would: zsh started from a terminal with full access has full
   access, and a program built under `~/bin` can open a socket when its launcher could.
 - **`loader:delegate`** has a program pass on its launcher's authority rather than its
   own, for interpreters and debuggers that need a manifest of their own, `python` and
-  `lldb-server`, so the programs they start are not limited to their `network`. The scope
+  `lldb-server`, so the programs they start are not limited to their network scopes. The scope
   is a system grant, so a bundle cannot declare it, and a launcher without it narrows it
   away, with the delegation, from what it starts. Terminal instead asks for each launch of
   its program to be a [profile launch](#profile-launches), and the desktop's launcher
@@ -270,9 +275,10 @@ AccessProbe at run time. `base::spawn` takes a `SpawnRestriction`
   service sees the namespace.
 - **Services are trusted with what they open.** A service can pass on a channel it
   opened, so its declaration bounds what its callers can reach through it too.
-- **Providers are not told of a restriction.** A service sees a restricted program
+- **Providers are told little of a restriction.** A service sees a restricted program
   as the same application as an unrestricted one of the same program, with the
-  scopes its restriction kept.
+  scopes its restriction kept and the sandbox its private `/tmp` names, which the network
+  service keeps loopback within.
 
 ## Executable memory
 

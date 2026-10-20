@@ -1,9 +1,9 @@
 # Security model (proposal)
 
 This is a proposal. None of it is built except [Spawning](#spawning), [Opening](#opening),
-[file views](#file-views), [the powerbox](#the-powerbox), [terminal profiles](#terminal-profiles)
-and [services acting for clients](#services-acting-for-clients) where marked, and where it says
-**Today**.
+[file views](#file-views), [network reach](#network), [the powerbox](#the-powerbox),
+[terminal profiles](#terminal-profiles) and [services acting for clients](#services-acting-for-clients)
+where marked, and where it says **Today**.
 The pieces it builds on are described in [README.md](README.md#security) and their present limits
 in [loader.md](library/loader.md#limitations).
 
@@ -59,11 +59,12 @@ built; [Bounded launches](library/loader.md#bounded-launches) is the authoritati
 
 - **A program without a manifest inherits.** Since a child never exceeds its launcher this
   escalates nothing, and a program built under `~/bin` can open a socket when its launcher could.
-- **A manifest is a ceiling a program sets itself.** `curl` declares only `network`, so an
-  exploited `curl` reaches nothing else, whoever started it. Programs that start whatever they are
-  asked to, such as zsh and toybox, have no manifest, so that they pass their launcher's
-  authority on.
-- **Every launch is bounded**, so a program without `network` cannot start `curl` with it.
+- **A manifest is a ceiling a program sets itself.** `curl` declares only `network:internet` and
+  `network:local`, so an exploited `curl` reaches nothing else, whoever started it. Programs that
+  start whatever they are asked to, such as zsh and toybox, have no manifest, so that they pass
+  their launcher's authority on.
+- **Every launch is bounded**, so a program without `network:internet` cannot start `curl` with
+  it.
 - **The desktop [opens](#opening) programs** rather than spawning them, so nothing it starts has the
   Shell's authority. A Terminal runs its shell under a [profile](#terminal-profiles).
 - **An application's own data is the user's data.** A mail client's data directory holds the
@@ -138,19 +139,22 @@ folders in `files`.
 ### Network
 
 Internet access is a grant the user approves. Reaching the local network is a separate one, a
-`network:local` scope checked by the network service, through which every socket call already goes
-([network.md](services/network.md)):
+`network:local` scope checked by the network service, through which every socket call already goes.
+**Built**, but for approval: [Reach](services/network.md#reach) describes it, and until the
+[review sheet](#the-review-sheet) a manifest's `network:internet` is granted without asking.
 
 - **Addresses, not names.** The check applies at `connect`, `sendto` and each datagram, to the
   address, so DNS rebinding a public name to `192.168.1.1` gains nothing.
 - **What is local:** RFC 1918 ranges, link-local (`169.254.0.0/16`, `fe80::/10`), unique local
   (`fc00::/7`), shared address space (`100.64.0.0/10`), multicast and so mDNS, every on-link prefix
-  of every interface, since a printer often has a global IPv6 address, and routes through a VPN
-  interface.
+  of every interface, since a printer often has a global IPv6 address, and, once there are VPN
+  interfaces, routes through one.
 - **Loopback is narrower still.** It reaches other programs' servers and the system's, so it is
-  open only within one sandbox.
-- **Listening is local exposure.** Binding anything but loopback, and `listen`, need
-  `network:local`.
+  open only within one sandbox: the programs that share a private `/tmp`, or the shared one.
+- **Listening is local exposure.** Binding a port at any address but loopback, and listening
+  anywhere but loopback, need `network:local`.
+- **Names are questions to the internet.** A lookup carries its name to whoever answers for it,
+  so only `network:internet` asks DNS servers.
 
 Approving internet access lets an application send out anything it can read, which is why
 [file views](#file-views) start empty.
@@ -198,8 +202,9 @@ reach, whether processes inside it may [open](#opening) programs as themselves, 
 output is [quarantined](#quarantine). A terminal runs its shell under one, and everything started
 from that shell is bounded by it. **Built**, as [Sandbox profiles](library/loader.md#sandbox-profiles)
 describes: profiles with services, a file view and a private `/tmp`, kept in the settings; Terminal
-running its shell under one; and `sandbox`. Network reach, opening and quarantine follow their own
-phases.
+running its shell under one; and `sandbox`. A profile's network reach is its `uses`: the default
+`Agent` profile has `network:internet` and not the local network. Opening and quarantine follow
+their own phases.
 
 - **The default profile is full access**, and the user can choose a different default. **Built.**
 - **Confining an agent is one step:** Terminal's New Window With Profile, or
@@ -293,21 +298,19 @@ such as window buffers and pipe rings, is copied before metadata in it is checke
 ## Phases
 
 [Spawning](#spawning), [opening](#opening) through a broker with typed intents,
-[file views](#file-views) with a private `/tmp`, the [powerbox](#the-powerbox) with saved grant
-tokens, [terminal profiles](#terminal-profiles) with `sandbox`, and identity from the connection in
-the [logger, settings and compositor](#services-acting-for-clients) are built. Each remaining phase
-can be tested and committed by itself:
+[file views](#file-views) with a private `/tmp`, [network reach](#network) with `network:internet`
+and `network:local`, the [powerbox](#the-powerbox) with saved grant tokens,
+[terminal profiles](#terminal-profiles) with `sandbox`, and identity from the connection in the
+[logger, settings and compositor](#services-acting-for-clients) are built. Each remaining phase can
+be tested and committed by itself:
 
-1. `network:local` in the network service; internet as a grant.
-2. Identity by signing key or path, protected bundle directories, and executable mapping only from
+1. Identity by signing key or path, protected bundle directories, and executable mapping only from
    files that cannot be written while mapped.
-3. The policy service, the trusted path, the review sheet and the Privacy page; GPU as a grant,
-   after reviewing per-client GPU isolation.
-4. Quarantine labels and provenance; then enforcement, with the Loader starting `#!` scripts.
+2. The policy service, the trusted path, the review sheet and the Privacy page; GPU and internet as
+   grants the user approves, after reviewing per-client GPU isolation.
+3. Quarantine labels and provenance; then enforcement, with the Loader starting `#!` scripts.
 
 ## Open questions
 
-- **Does a sandboxed profile reach the internet by default?** Agents usually need it; internet
-  without the local network is the likely default.
 - **The local network is on the review sheet only when declared.** iOS asks at first use instead.
   The design does not, by its rule against prompts while running.

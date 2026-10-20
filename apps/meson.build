@@ -217,6 +217,7 @@ program_sources += {
     'testsuite/declared.cpp',
     'testsuite/launch.cpp',
     'testsuite/views.cpp',
+    'testsuite/reach.cpp',
     'testsuite/opening.cpp',
     'testsuite/devices.cpp',
     'testsuite/settingsfiles.cpp',

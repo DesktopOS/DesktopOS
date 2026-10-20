@@ -333,13 +333,14 @@ private:
   std::vector<std::unique_ptr<Interface>> interfaces_;
 };
 
-// One caller's connection.
+// One caller's connection, which reaches what the Loader said its program may. See
+// services/network.md#reach.
 class NetworkService : public rpc::Network::Service {
 public:
   NetworkService(Stack &stack, Interfaces &interfaces, Sockets &sockets, Resolver &resolver,
-                 Clock &clock)
+                 Clock &clock, std::shared_ptr<const Reach> reach)
       : stack_(stack), interfaces_(interfaces), sockets_(sockets), resolver_(resolver),
-        clock_(clock) {}
+        clock_(clock), reach_(std::move(reach)) {}
 
   base::rpc::Handled configuration(ConfigurationContext context) override {
     auto since = context.params().getSince();
@@ -379,6 +380,14 @@ public:
 
     if (!valid) {
       context.fail(SystemCallError::kInvalid);
+      co_return;
+    }
+
+    if (auto destination = destinationOf(address); !reaches(*reach_, destination)) {
+      char text[IPADDR_STRLEN_MAX];
+      base::logWarning("%s may not reach %s: it was not given %s.", reach_->application.c_str(),
+                       ipaddr_ntoa_r(&address, text, sizeof(text)), scopeFor(destination));
+      context.fail(SystemCallError::kAccessDenied);
       co_return;
     }
 
@@ -437,8 +446,11 @@ public:
   base::rpc::Handled resolve(ResolveContext context) override {
     std::string name = context.params().getName();
     Resolver::Found found;
-    auto status = co_await resolver_.resolve(std::move(name), context.params().getIpv4(),
-                                             context.params().getIpv6(), found);
+    auto status = co_await resolver_.resolve(name, context.params().getIpv4(),
+                                             context.params().getIpv6(), found, reach_->internet);
+    if (status == SystemCallError::kAccessDenied) {
+      refuseLookup(name.c_str());
+    }
     if (status != SystemCallError::kSuccess) {
       context.fail(status);
       co_return;
@@ -460,7 +472,11 @@ public:
     }
 
     std::string name;
-    auto status = co_await resolver_.resolveAddress(address, name);
+    auto status = co_await resolver_.resolveAddress(address, name, reach_->internet);
+    if (status == SystemCallError::kAccessDenied) {
+      char text[IPADDR_STRLEN_MAX];
+      refuseLookup(ipaddr_ntoa_r(&address, text, sizeof(text)));
+    }
     if (status != SystemCallError::kSuccess) {
       context.fail(status);
       co_return;
@@ -498,7 +514,7 @@ public:
   base::rpc::Handled socket(SocketContext context) override {
     Handed handed;
     auto status =
-        sockets_.open(context.params().getFamily() == ::Network::Family::IPV6,
+        sockets_.open(reach_, context.params().getFamily() == ::Network::Family::IPV6,
                       context.params().getType() == ::Network::SocketType::DATAGRAM, handed);
     if (status != SystemCallError::kSuccess) {
       context.fail(status);
@@ -522,6 +538,16 @@ public:
   bool ended = false;
 
 private:
+  // A lookup asks DNS servers, which pass the name on to whoever answers for it, so only a program
+  // that may reach the internet may ask.
+  void refuseLookup(const char *what) {
+    if (!warnedLookup_) {
+      warnedLookup_ = true;
+      base::logWarning("%s may not look up %s: it was not given network:internet.",
+                       reach_->application.c_str(), what);
+    }
+  }
+
   static void setSample(::Network::TimeSample::Builder builder, const Clock::Sample &sample) {
     builder.setServer(sample.server.text);
     setAddress(builder.initAddress(), sample.address);
@@ -680,7 +706,9 @@ private:
   Sockets &sockets_;
   Resolver &resolver_;
   Clock &clock_;
+  std::shared_ptr<const Reach> reach_;
   bool waiting_ = false;
+  bool warnedLookup_ = false;
 };
 
 // The system.time settings the clock follows: whether to synchronize, and the servers, applied
@@ -757,7 +785,18 @@ public:
       return caller->server->finished() && caller->server->idle();
     });
 
-    auto caller = std::make_unique<Caller>(stack_, interfaces_, sockets_, resolver_, clock_);
+    // The scopes the program was given, and its sandbox, which loopback stays within.
+    auto parameters = context.params();
+    auto reach = std::make_shared<Reach>();
+    reach->application = parameters.getApplication().cStr();
+    reach->sandbox = parameters.getSandbox().cStr();
+    for (auto scope : parameters.getScopes()) {
+      reach->internet = reach->internet || (scope == "internet");
+      reach->local = reach->local || (scope == "local");
+    }
+
+    auto caller = std::make_unique<Caller>(stack_, interfaces_, sockets_, resolver_, clock_,
+                                           std::move(reach));
     caller->server = std::make_unique<rpc::Network::Server>(
         stack_.executor(), context.paramHandles.client.take(), caller->service);
     caller->server->onEnded(NetworkService::disconnected, &caller->service);
@@ -770,8 +809,9 @@ public:
 
 private:
   struct Caller {
-    Caller(Stack &stack, Interfaces &interfaces, Sockets &sockets, Resolver &resolver, Clock &clock)
-        : service(stack, interfaces, sockets, resolver, clock) {}
+    Caller(Stack &stack, Interfaces &interfaces, Sockets &sockets, Resolver &resolver, Clock &clock,
+           std::shared_ptr<const Reach> reach)
+        : service(stack, interfaces, sockets, resolver, clock, std::move(reach)) {}
     NetworkService service;
     std::unique_ptr<rpc::Network::Server> server;
   };

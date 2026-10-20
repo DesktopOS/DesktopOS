@@ -184,6 +184,12 @@ inline constexpr std::string_view kProfileScope = "profile";
 // program's file view, which the Open service holds. See library/loader.md#opened-programs.
 inline constexpr std::string_view kOpenScope = "open";
 
+// The scopes full access gives, as `uses` entries: what any program may do on a system without
+// sandboxes, rather than a privilege, so that a program without a manifest started from a terminal
+// with full access reaches the network as it would elsewhere. Every other scope is given only where
+// a declaration names it. See library/loader.md#bounded-launches.
+inline constexpr std::string_view kFullAccessScopes[] = {"network:internet", "network:local"};
+
 // What a running program may open and do, fixed when it starts: its declaration's bounded by its
 // launcher's authority, or less for a restricted launch. Also what bounds the programs it launches
 // in turn. See library/loader.md#declared-use and #bounded-launches.
@@ -200,8 +206,8 @@ struct Permissions {
 
   // Full access: every service and executable memory, which `uses` and `restricted` then do not
   // narrow; `files` still does. It covers every entry, so a program with a manifest started under
-  // it has its whole declaration. Its own opens carry no scope, since a scope is a privilege a
-  // provider gives only where a manifest names it. See fullAccess.
+  // it has its whole declaration. Its own opens carry only kFullAccessScopes, since any other scope
+  // is a privilege a provider gives only where a manifest names it. See fullAccess.
   bool full = false;
 
   // What of the namespace it sees through `vfs`: all of it unless a restricted launch narrowed it.
@@ -219,7 +225,7 @@ Permissions fullAccess();
 Permissions permissionsOf(const Declaration &declaration);
 
 // grants() for permissions: as above, except that a restricted set has no implicit baseline and
-// full access grants every service, with no scopes.
+// full access grants every service, with only the scopes kFullAccessScopes gives it.
 bool allows(const Permissions &permissions, std::string_view service,
             std::vector<std::string> &scopes);
 

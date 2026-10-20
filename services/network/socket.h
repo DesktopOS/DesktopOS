@@ -7,6 +7,7 @@
  *   Desktop Network Service
  **********************************************************/
 #pragma once
+#include "reach.h"
 #include "stack.h"
 
 #include <base/channel.h>
@@ -29,6 +30,9 @@ namespace desktop::network {
 
 class Sockets;
 
+// Where an address leads from here, as the interfaces are now. See services/network.md#reach.
+Destination destinationOf(const ip_addr_t &address);
+
 // What a client is given for one socket: the far end of its channel, its pages and its end of the
 // event pair.
 struct Handed {
@@ -40,11 +44,11 @@ struct Handed {
 // One socket: an lwIP TCP or UDP pcb, the pages it shares with its client and the Socket channel it
 // serves. Bytes move between the rings and lwIP on this executor, woken by the client's doorbell
 // bits and by lwIP's callbacks. The socket stays until its client's channel has closed and its pcb
-// has been closed, which for a stream waits for the transmit ring to drain. See
-// services/network.md#sockets.
+// has been closed, which for a stream waits for the transmit ring to drain. It reaches only what
+// its client's connection may: see services/network.md#sockets and #reach.
 class Socket : public rpc::Socket::Service, public std::enable_shared_from_this<Socket> {
 public:
-  Socket(Sockets &table, bool ipv6, bool datagram);
+  Socket(Sockets &table, std::shared_ptr<const Reach> reach, bool ipv6, bool datagram);
   ~Socket() override;
   Socket(const Socket &) = delete;
   Socket &operator=(const Socket &) = delete;
@@ -56,6 +60,8 @@ public:
 
   // The client's handles, held until they are given out by Network.socket or Socket.accept.
   Handed &handed() { return handed_; }
+
+  const Reach &reach() const { return *reach_; }
 
   // The peer of an accepted connection, recorded when it arrived.
   const ip_addr_t &remoteAddress() const { return remoteAddress_; }
@@ -110,8 +116,25 @@ private:
   // The endpoint a call names, in this socket's family. False if it is not one.
   bool endpoint(::Socket::Endpoint::Reader from, ip_addr_t &address, uint16_t &port) const;
 
+  // Whether this socket may exchange packets with `address`, which is not this machine's; the
+  // first refusal of each kind is logged, naming the scope the program lacks.
+  bool reaches(const ip_addr_t &address, Destination destination);
+
+  // Whether `peer`, a socket on this machine, is in this socket's sandbox; the first refusal is
+  // logged, naming the port.
+  bool besides(const Socket *peer, uint16_t port);
+
+  // Whether this socket may be bound to, or listen at, `address`: loopback, or anywhere with
+  // network:local. The first refusal is logged.
+  bool exposes(const ip_addr_t &address);
+
+  // Whether a datagram may go to, or come from, `address` and `port`.
+  bool sendsTo(const ip_addr_t &address, uint16_t port);
+  bool hears(const ip_addr_t &address, uint16_t port);
+
   Sockets &table_;
   Stack &stack_;
+  std::shared_ptr<const Reach> reach_;
   bool ipv6_;
   bool datagram_;
 
@@ -149,6 +172,9 @@ private:
   bool clientGone_ = false;
   bool ringing_ = false;
   bool removed_ = false;
+
+  // Which refusals have been logged: one bit for each Destination, and one for exposing it.
+  uint8_t warned_ = 0;
 };
 
 // Every socket the service holds. A socket keeps itself here until it finishes.
@@ -158,11 +184,14 @@ public:
 
   Stack &stack() { return stack_; }
 
-  // Network.socket: a new socket, its client's handles in `handed`. Returns an errno-valued error.
-  SystemCallError open(bool ipv6, bool datagram, Handed &handed);
+  // Network.socket: a new socket reaching what `reach` allows, its client's handles in `handed`.
+  // Returns an errno-valued error.
+  SystemCallError open(std::shared_ptr<const Reach> reach, bool ipv6, bool datagram,
+                       Handed &handed);
 
-  // A socket for a connection a listener accepted, or null if it could not be created.
-  std::shared_ptr<Socket> adopt(bool ipv6, tcp_pcb *accepted);
+  // A socket for a connection a listener accepted, reaching what the listener does, or null if it
+  // could not be created.
+  std::shared_ptr<Socket> adopt(std::shared_ptr<const Reach> reach, bool ipv6, tcp_pcb *accepted);
 
   // Drops a finished socket, from a task of its own rather than the caller's frame, since the
   // caller may be the socket's own server loop.

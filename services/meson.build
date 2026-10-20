@@ -657,6 +657,7 @@ program_sources += {
     'network/resolver.cpp',
     'network/clock.cpp',
     'network/socket.cpp',
+    'network/reach.cpp',
   ),
 }
 program_upstream_sources += {'Network': lwip_sources}
@@ -668,6 +669,14 @@ program_schemas += {
 }
 service_programs += ['Network']
 package_manifests += files('network/network.json')
+
+network_reach_test = executable(
+  'network-reach-test',
+  files('network/reach_test.cpp', 'network/reach.cpp'),
+  native: true,
+  cpp_args: ['-std=gnu++23'] + first_party_warning_flags,
+)
+test('network reach', network_reach_test)
 
 # Which Wi-Fi network each radio joins: policy over the radios' Wireless interfaces, with known
 # networks in system.wireless. See drivers/wireless.md, The wireless service.

@@ -726,8 +726,8 @@ base::Task Resolver::askServers(std::shared_ptr<Question> question) {
   question->done.notify();
 }
 
-base::Async<SystemCallError> Resolver::resolve(std::string name, bool ipv4, bool ipv6,
-                                               Found &found) {
+base::Async<SystemCallError> Resolver::resolve(std::string name, bool ipv4, bool ipv6, Found &found,
+                                               bool mayAsk) {
   if (!ipv4 && !ipv6) {
     co_return SystemCallError::kInvalid;
   }
@@ -756,6 +756,10 @@ base::Async<SystemCallError> Resolver::resolve(std::string name, bool ipv4, bool
       found.addresses.push_back(IPADDR6_INIT_HOST(0, 0, 0, 1));
     }
     co_return SystemCallError::kSuccess;
+  }
+
+  if (!mayAsk) {
+    co_return SystemCallError::kAccessDenied;
   }
 
   // Both families are asked about at once.
@@ -796,11 +800,15 @@ base::Async<SystemCallError> Resolver::resolve(std::string name, bool ipv4, bool
   co_return found.addresses.empty() ? status : SystemCallError::kSuccess;
 }
 
-base::Async<SystemCallError> Resolver::resolveAddress(ip_addr_t address, std::string &name) {
+base::Async<SystemCallError> Resolver::resolveAddress(ip_addr_t address, std::string &name,
+                                                      bool mayAsk) {
   if ((IP_IS_V4_VAL(address) && ip4_addr_isloopback(ip_2_ip4(&address))) ||
       (IP_IS_V6_VAL(address) && ip6_addr_isloopback(ip_2_ip6(&address)))) {
     name = "localhost";
     co_return SystemCallError::kSuccess;
+  }
+  if (!mayAsk) {
+    co_return SystemCallError::kAccessDenied;
   }
 
   auto question = co_await ask(reverseName(address), kTypePtr);

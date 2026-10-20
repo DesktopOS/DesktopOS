@@ -468,6 +468,21 @@ int run() {
       std::fprintf(stderr, "Full access did not cover everything, with no scopes of its own.\n");
       ++failures;
     }
+    if (!loader::allows(full, "network", scopes) ||
+        (scopes != std::vector<std::string>{"internet", "local"})) {
+      std::fprintf(stderr, "Full access did not reach the internet and the local network.\n");
+      ++failures;
+    }
+
+    // A restriction keeps only what it names of those.
+    loader::Permissions internet = {{"network:internet"}, true, false};
+    if (!loader::narrow(full, &internet, nullptr, result, error) ||
+        !loader::allows(result, "network", scopes) ||
+        (scopes != std::vector<std::string>{"internet"})) {
+      std::fprintf(stderr, "A restriction to the internet kept something else: %s.\n",
+                   error.c_str());
+      ++failures;
+    }
     if ((loader::intersect(full, declared) != declared) ||
         (loader::intersect(declared, full) != declared) ||
         (loader::intersect(full, full) != full)) {
