@@ -2103,6 +2103,11 @@ int Sysdeps<Dup2>::operator()(int fd, int flags, int newFd) {
   return files ? files->duplicateTo(fd, newFd) : ENOSYS;
 }
 
+int Sysdeps<Flock>::operator()(int fd, int options) {
+  const auto *files = desktop::base::fileOperations();
+  return (files && files->lockDescription) ? files->lockDescription(fd, options) : ENOSYS;
+}
+
 int Sysdeps<Fcntl>::operator()(int fd, int request, va_list args, int *result) {
   const auto *files = desktop::base::fileOperations();
   if (!files) {

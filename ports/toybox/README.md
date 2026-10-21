@@ -42,6 +42,7 @@ with `EPERM` on FAT ([files.md](../../services/files.md#symbolic-links)). Hard l
 | `timeout` | Sets its child up through a callback in the child (`xpopen_setup()`), which needs a copy of the running process |
 | `cpio` | Restarts itself in a child to copy file data, which needs a copy of the running process |
 | `kill`, `killall` | `kill` reaches only the caller's own children ([attention](../../kernel/attention.md#the-c-library)), so a process ID typed at a shell names nothing it can signal |
+| `flock` | Locks a descriptor number its shell opened, and a descriptor on a file never reaches a child, so the lock would be the command's own and end with it ([whole-file locks](../../services/files.md#whole-file-locks)) |
 | `nohup` | Replaces itself with the command, and there is no `exec` |
 | `ps`, `free`, `uptime`, `top`, `mount`, `df` | First-party implementations in `apps/stats` |
 | `w` | No login-session model |

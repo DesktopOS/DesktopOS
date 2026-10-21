@@ -303,6 +303,13 @@ struct FileOperations {
   int (*lock)(int descriptor, struct flock *request, bool wait);
   int (*testLock)(int descriptor, struct flock *request);
 
+  // flock(): `operation` is LOCK_SH, LOCK_EX or LOCK_UN, with LOCK_NB not to wait. The lock covers
+  // the whole file and belongs to the open file description, so duplicates share it and closing
+  // the last of them releases it. It and the process's fcntl() locks on the file are different
+  // owners and conflict. EAGAIN when LOCK_NB finds another in the way; EINVAL for anything but a
+  // regular file. See services/files.md#whole-file-locks.
+  int (*lockDescription)(int descriptor, int operation);
+
   // FIONREAD: the bytes a read would return without waiting. ENOTTY for a descriptor that cannot
   // say.
   int (*readableBytes)(int descriptor, int *bytes);

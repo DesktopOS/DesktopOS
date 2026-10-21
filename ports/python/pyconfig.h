@@ -133,6 +133,10 @@
 #define HAVE_FCHMOD 1
 #define HAVE_FCHMODAT 1
 #define HAVE_FDOPENDIR 1
+// Whole-file locks belonging to the descriptor (services/files.md#whole-file-locks), so
+// fcntl.flock calls flock() rather than emulating it with record locks, which belong to the
+// process.
+#define HAVE_FLOCK 1
 #define HAVE_FSTATAT 1
 #define HAVE_FSTATVFS 1
 #define HAVE_FSYNC 1

@@ -52,6 +52,7 @@
 #include <string.h>
 #include <string>
 #include <string_view>
+#include <sys/file.h>
 #include <sys/un.h>
 #include <unistd.h>
 #include <utility>
@@ -139,6 +140,13 @@ struct FileDescription {
   // Whether anything was written through the mapping since the last flush, so closing an unwritten
   // descriptor sends no message.
   bool dirty = false;
+
+  // flock()'s FileLocks channel, opened by the first flock() and closed with this description, so
+  // its whole-file lock belongs to the description and its duplicates, not the process. Its own
+  // channel, so it conflicts with the process's fcntl() locks as with any other owner's. Guarded
+  // by flockLock, which is held only to open or find it.
+  std::mutex flockLock;
+  std::shared_ptr<base::rpc::Client> flockOwner;
 
   // Guards what reads, writes, seeks and length changes use and change: the position, the length,
   // the mapping, `dirty` and `modified`. Held for a copy through the mapping, so a fault there
@@ -414,6 +422,7 @@ public:
   int setStatusFlags(int descriptor, int flags);
   int lock(int descriptor, struct flock *request, bool wait);
   int testLock(int descriptor, struct flock *request);
+  int lockDescription(int descriptor, int operation);
 
   int makeWatchSet(int *descriptor);
   int watchSetControl(int set, int operation, int descriptor, const epoll_event *event);
@@ -2750,6 +2759,40 @@ int Files::lockRange(FileDescription &file, const struct flock &request, uint64_
   return 0;
 }
 
+namespace {
+// A new FileLocks channel on a file, owning nothing yet, or null if the file system would not open
+// one.
+std::unique_ptr<base::rpc::Client> openLockChannel(FileDescription &file) {
+  rpc::File::Client client(*file.transport);
+  auto request = client.openLocksRequest();
+  request.setProcess(static_cast<uint64_t>(getpid()));
+  auto opened = request.send().wait();
+  if (!opened.ok()) {
+    return nullptr;
+  }
+  return std::make_unique<base::rpc::Client>(opened.handles.locks.take(),
+                                             rpc::FileLocks::kInterfaceId);
+}
+
+// Makes a FileLocks channel hold [start, start + length) as `kind`. EAGAIN when another channel's
+// lock is in the way and `wait` is false; with `wait`, the reply comes once nothing is, which holds
+// up only this thread.
+int setLockRange(base::rpc::Client &transport, uint64_t start, uint64_t length, ::LockKind kind,
+                 bool wait) {
+  rpc::FileLocks::Client client(transport);
+  auto asked = client.setRequest();
+  asked.setStart(start);
+  asked.setLength(length);
+  asked.setKind(kind);
+  asked.setWait(wait);
+  auto answered = asked.send().wait();
+  if (!answered.ok()) {
+    return (answered.status() == SystemCallError::kNoMemory) ? ENOLCK : EIO;
+  }
+  return answered.results().getGranted() ? 0 : EAGAIN;
+}
+} // namespace
+
 int Files::lockOwner(FileDescription &file, bool open, std::shared_ptr<LockOwner> &owner) {
   std::lock_guard held(lockOwnersLock_);
   for (const auto &known : lockOwners_) {
@@ -2763,19 +2806,15 @@ int Files::lockOwner(FileDescription &file, bool open, std::shared_ptr<LockOwner
     return 0;
   }
 
-  rpc::File::Client client(*file.transport);
-  auto request = client.openLocksRequest();
-  request.setProcess(static_cast<uint64_t>(getpid()));
-  auto opened = request.send().wait();
-  if (!opened.ok()) {
+  auto transport = openLockChannel(file);
+  if (!transport) {
     return ENOLCK;
   }
 
   auto made = std::make_shared<LockOwner>();
   made->device = file.device;
   made->inode = file.inode;
-  made->transport = std::make_unique<base::rpc::Client>(opened.handles.locks.take(),
-                                                        rpc::FileLocks::kInterfaceId);
+  made->transport = std::move(transport);
   lockOwners_.push_back(made);
   owner = std::move(made);
   return 0;
@@ -2862,18 +2901,52 @@ int Files::lock(int descriptor, struct flock *request, bool wait) {
     return 0;
   }
 
-  // With `wait`, the reply comes once nothing is in the way, which holds up only this thread.
-  rpc::FileLocks::Client client(*owner->transport);
-  auto asked = client.setRequest();
-  asked.setStart(start);
-  asked.setLength(length);
-  asked.setKind(kind);
-  asked.setWait(wait);
-  auto answered = asked.send().wait();
-  if (!answered.ok()) {
-    return (answered.status() == SystemCallError::kNoMemory) ? ENOLCK : EIO;
+  return setLockRange(*owner->transport, start, length, kind, wait);
+}
+
+// flock(): the whole file, through the description's own channel. Unlike a record lock it needs no
+// particular access, and changing its kind replaces it in one step, so nothing can come between.
+int Files::lockDescription(int descriptor, int operation) {
+  auto entry = find(descriptor);
+  if (!entry) {
+    return EBADF;
   }
-  return answered.results().getGranted() ? 0 : EAGAIN;
+  if (!entry->file || !entry->file->transport) {
+    return EINVAL;
+  }
+  auto &file = *entry->file;
+
+  auto kind = ::LockKind::NONE;
+  switch (operation & ~LOCK_NB) {
+  case LOCK_SH:
+    kind = ::LockKind::SHARED;
+    break;
+  case LOCK_EX:
+    kind = ::LockKind::EXCLUSIVE;
+    break;
+  case LOCK_UN:
+    break;
+  default:
+    return EINVAL;
+  }
+
+  // Nothing to unlock through a description that has never locked.
+  std::shared_ptr<base::rpc::Client> owner;
+  {
+    std::lock_guard held(file.flockLock);
+    if (!file.flockOwner && (kind != ::LockKind::NONE)) {
+      file.flockOwner = openLockChannel(file);
+      if (!file.flockOwner) {
+        return ENOLCK;
+      }
+    }
+    owner = file.flockOwner;
+  }
+  if (!owner) {
+    return 0;
+  }
+
+  return setLockRange(*owner, 0, 0, kind, !(operation & LOCK_NB));
 }
 
 int Files::testLock(int descriptor, struct flock *request) {
@@ -4548,6 +4621,10 @@ int testFileLock(int descriptor, struct flock *request) {
   return files().testLock(descriptor, request);
 }
 
+int lockFileDescription(int descriptor, int operation) {
+  return files().lockDescription(descriptor, operation);
+}
+
 int readableBytes(int descriptor, int *bytes) {
   if (std::shared_ptr<PipeEnd> pipe; !files().pipeFor(descriptor, pipe)) {
     return pipe->pending(bytes);
@@ -4643,6 +4720,7 @@ constexpr base::FileOperations kOperations = {.open = openFile,
                                               .setStatusFlags = setFileStatusFlags,
                                               .lock = lockFile,
                                               .testLock = testFileLock,
+                                              .lockDescription = lockFileDescription,
                                               .readableBytes = readableBytes,
                                               .resolveName = resolveName,
                                               .resolveAddress = resolveAddress,

@@ -11,6 +11,7 @@
 #include <cstring>
 #include <fcntl.h>
 #include <string>
+#include <sys/file.h>
 #include <sys/stat.h>
 #include <sys/statvfs.h>
 #include <sys/uio.h>
@@ -227,6 +228,60 @@ void locksAlone(Checks &checks, const std::string &path) {
   close(descriptor);
 }
 
+// flock: a whole-file lock belongs to the open file description, so two in one process conflict,
+// duplicates share one, and the process's fcntl locks are another owner again.
+void locksDescriptions(Checks &checks, const std::string &path) {
+  auto first = open(path.c_str(), O_CREAT | O_TRUNC | O_RDWR, 0644);
+  auto second = open(path.c_str(), O_RDONLY);
+  checks.check((first >= 0) && (second >= 0), "opening the file to flock failed");
+
+  checks.check(!flock(first, LOCK_EX | LOCK_NB), "an exclusive flock was refused");
+  errno = 0;
+  checks.check((flock(second, LOCK_SH | LOCK_NB) == -1) && (errno == EWOULDBLOCK),
+               "another description's flock was not refused with EWOULDBLOCK");
+
+  auto copy = dup(first);
+  checks.check(!flock(copy, LOCK_UN), "unlocking through a duplicate failed");
+  close(copy);
+  checks.check(!flock(second, LOCK_EX | LOCK_NB),
+               "an exclusive flock through a read-only descriptor was refused");
+  checks.check(!flock(second, LOCK_SH | LOCK_NB), "changing a flock to shared was refused");
+  checks.check(!flock(first, LOCK_SH | LOCK_NB), "a second shared flock was refused");
+  errno = 0;
+  checks.check((flock(first, LOCK_EX | LOCK_NB) == -1) && (errno == EWOULDBLOCK),
+               "an exclusive flock beside a shared one was not refused");
+
+  errno = 0;
+  checks.check((setLock(first, F_SETLK, F_WRLCK, 0, 1) == -1) && (errno == EAGAIN),
+               "an fcntl lock over another description's flock was not EAGAIN");
+  checks.check(!flock(first, LOCK_UN), "unlocking the first flock failed");
+
+  // Waits for the other description's lock, which goes when it closes.
+  std::atomic<bool> granted = false;
+  auto waited = 0;
+  std::thread waiter([&] {
+    waited = flock(first, LOCK_EX);
+    granted = true;
+  });
+  usleep(100000);
+  checks.check(!granted, "a blocking flock did not wait for the other description's");
+  close(second);
+  waiter.join();
+  checks.check(!waited, "a blocking flock failed once the other description closed");
+
+  errno = 0;
+  checks.check((setLock(first, F_SETLK, F_RDLCK, 0, 0) == -1) && (errno == EAGAIN),
+               "an fcntl lock over this process's own flock was not EAGAIN");
+  checks.check(!flock(first, LOCK_UN), "unlocking the waited-for flock failed");
+  checks.check(!setLock(first, F_SETLK, F_RDLCK, 0, 0), "an fcntl lock after flock was refused");
+  checks.check(!setLock(first, F_SETLK, F_UNLCK, 0, 0), "unlocking the fcntl lock failed");
+
+  errno = 0;
+  checks.check((flock(first, LOCK_SH | LOCK_EX) == -1) && (errno == EINVAL),
+               "a meaningless flock operation was not EINVAL");
+  close(first);
+}
+
 // The child holds an exclusive lock on [0, 10) and a shared one on [20, 30) until told to go, and
 // then exits holding them.
 void locksBetweenProcesses(Checks &checks, const std::string &path) {
@@ -439,6 +494,7 @@ int sharesFiles(const std::string &root) {
   appendsConcurrently(checks, path);
   preallocates(checks, path);
   locksAlone(checks, path);
+  locksDescriptions(checks, path);
   locksBetweenProcesses(checks, path);
 
   checks.check(unlink(path.c_str()) == 0, "removing the file failed");

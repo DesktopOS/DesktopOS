@@ -822,8 +822,9 @@ Limitations:
   other's lock wait until one of them is ended.
 - A waiting `F_SETLKW` never fails with `EINTR`: it returns only once the lock is
   granted or the file system has gone.
-- `flock` and the open-file-description locks (`F_OFD_SETLK`) are not provided:
-  `flock` fails with `ENOSYS` and the `F_OFD_` commands with `EINVAL`.
+- The open-file-description record locks (`F_OFD_SETLK`) are not provided: the
+  `F_OFD_` commands fail with `EINVAL`. `flock` is; see
+  [whole-file locks](#whole-file-locks).
 - One owner may hold at most `RangeLocks::kOwnerLimit` ranges on one file; past
   that, `F_SETLK` fails with `ENOLCK`.
 
@@ -831,6 +832,31 @@ The suite's `sharesFiles` ([sharedfiles.cpp](../apps/testsuite/sharedfiles.cpp))
 these on the data volume, in `/tmp` and on the boot disk's FAT volume, with a child
 process holding the other side, and SQLite's [port](../ports/sqlite/README.md)
 depends on them.
+
+### Whole-file locks
+
+`flock` locks the whole file through a `FileLocks` channel of its own, which the
+open file description opens the first time it is asked and closes with it. So the
+lock belongs to the description, as BSD and Linux have it: `dup` shares it, closing
+the last descriptor on the description releases it, and two descriptions in one
+process conflict as two processes would.
+
+- `LOCK_SH` and `LOCK_EX` need no particular access, so a descriptor open only for
+  reading can hold an exclusive lock. Changing one kind to the other replaces it in
+  one step, with no moment unlocked.
+- `LOCK_NB` fails with `EWOULDBLOCK` when another owner's lock is in the way;
+  without it the call waits for the service's reply, as `F_SETLKW` does, and never
+  fails with `EINTR`.
+- The channel is another owner beside the process's `fcntl` channel, so a `flock`
+  and a record lock on the same file conflict, even within one process, as on BSD
+  and unlike Linux, which keeps the two kinds apart.
+- Only regular files are locked; anything else is `EINVAL`.
+- A description never reaches another process: a child is given only sockets and
+  handle descriptors above its streams ([posix_spawn](../library/base/mlibc/spawn.cpp)),
+  and a regular file as one of its streams is served to it rather than shared. So a
+  lock a child takes on what it was given is its own, and ends with it.
+
+`locksDescriptions` in the same suite checks these.
 
 ## Readiness and poll
 
