@@ -24,7 +24,7 @@
       "title": "Color scheme",
       "description": "The scheme below that Terminal windows draw in. A name no scheme has draws in Classic's colors.",
       "x-ui-keys-of": "schemes",
-      "default": "Classic"
+      "default": "Lamplight"
     },
     "scrollback": {
       "type": "integer",
