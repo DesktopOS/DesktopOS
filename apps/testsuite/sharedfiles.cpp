@@ -10,11 +10,15 @@
 #include <cstdio>
 #include <cstring>
 #include <fcntl.h>
+#include <poll.h>
+#include <signal.h>
+#include <spawn.h>
 #include <string>
 #include <sys/file.h>
 #include <sys/stat.h>
 #include <sys/statvfs.h>
 #include <sys/uio.h>
+#include <sys/wait.h>
 #include <thread>
 #include <time.h>
 #include <unistd.h>
@@ -172,6 +176,61 @@ void preallocates(Checks &checks, const std::string &path) {
 
   close(reader);
   close(descriptor);
+}
+
+// Reads `from` into `output` until it holds `text`, waiting at most kPatienceMilliseconds for each
+// piece. Whether it arrived.
+bool readUntil(int from, std::string &output, const char *text) {
+  while (output.find(text) == std::string::npos) {
+    pollfd watched{from, POLLIN, 0};
+    char buffer[256];
+    ssize_t got = 0;
+    if ((poll(&watched, 1, kPatienceMilliseconds) != 1) ||
+        ((got = read(from, buffer, sizeof(buffer))) <= 0)) {
+      return false;
+    }
+    output.append(buffer, static_cast<size_t>(got));
+  }
+  return true;
+}
+
+// `tail -f` follows a file another description appends to, printing each append once the writer's
+// close writes it back and its directory reports it. See ports/toybox/portability.c.
+void followsFile(Checks &checks, const std::string &path) {
+  auto descriptor = open(path.c_str(), O_CREAT | O_TRUNC | O_WRONLY, 0644);
+  checks.check((descriptor >= 0) && (write(descriptor, "first\n", 6) == 6) && !close(descriptor),
+               "writing the file to follow failed");
+
+  int ends[2];
+  if (!checks.check(!pipe(ends), "making a pipe for tail failed")) {
+    return;
+  }
+  posix_spawn_file_actions_t actions;
+  posix_spawn_file_actions_init(&actions);
+  posix_spawn_file_actions_adddup2(&actions, ends[1], 1);
+  const char *arguments[] = {"tail", "-f", path.c_str(), nullptr};
+  pid_t child = 0;
+  auto error = posix_spawn(&child, "/Desktop/Apps/toybox", &actions, nullptr,
+                           const_cast<char *const *>(arguments), nullptr);
+  posix_spawn_file_actions_destroy(&actions);
+  close(ends[1]);
+  if (!checks.check(!error, "starting tail -f failed")) {
+    close(ends[0]);
+    return;
+  }
+
+  std::string output;
+  checks.check(readUntil(ends[0], output, "first\n"), "tail -f did not print the file");
+  descriptor = open(path.c_str(), O_WRONLY | O_APPEND);
+  checks.check((descriptor >= 0) && (write(descriptor, "second\n", 7) == 7) && !close(descriptor),
+               "appending to the followed file failed");
+  checks.check(readUntil(ends[0], output, "second\n"), "tail -f did not print an append");
+  checks.check(output == "first\nsecond\n", "tail -f printed something else");
+
+  kill(child, SIGKILL);
+  int status = 0;
+  checks.check(waitpid(child, &status, 0) == child, "collecting tail -f failed");
+  close(ends[0]);
 }
 
 void touch(const std::string &path) { close(open(path.c_str(), O_CREAT | O_WRONLY, 0644)); }
@@ -493,6 +552,7 @@ int sharesFiles(const std::string &root) {
   sharesWithChild(checks, path);
   appendsConcurrently(checks, path);
   preallocates(checks, path);
+  followsFile(checks, path);
   locksAlone(checks, path);
   locksDescriptions(checks, path);
   locksBetweenProcesses(checks, path);

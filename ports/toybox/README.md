@@ -24,9 +24,20 @@ are not made, and device nodes and FIFOs are not created.
 
 `time` reports the processor time the C library reads from the kernel, all of it as user time
 (see `GetRusage` in [sysdeps.cpp](../../library/base/mlibc/sysdeps.cpp)). `watch` reruns its
-command as a child and signals only that child. `tail -f` is refused: nothing connects toybox's file following to
-[directory watches](../../services/files.md#watching-directories) (see
-[portability.c](portability.c)). The suite's `useZsh` runs `sed -i` and `find -delete`.
+command as a child and signals only that child. `nice` maps its niceness onto the scheduler's
+levels ([niceness](../../kernel/scheduling.md#niceness)) and starts its command as a child, which
+starts at the lowered level. `fallocate` calls `posix_fallocate`
+([files.md](../../services/files.md#writes-and-durability)).
+
+`tail -f` follows each regular file with a
+[directory watch](../../services/files.md#watching-directories) on its resolved path (see
+[portability.c](portability.c) and [watch.cpp](watch.cpp)). An append is printed once its
+directory reports it, which is when the writer closes or syncs the file, or within about five
+seconds while the writer keeps it open and unsynced. A pipe or terminal is not followed, as POSIX
+has `-f` ignore a pipe on standard input; with nothing to follow, `tail -f` ends after printing the
+tail. A file renamed away is no longer followed. `tail -F` reopens files by polling, as upstream's
+does. The suite's `sharesFiles` follows a file through an append, and `useZsh` runs `sed -i` and
+`find -delete`.
 
 Writable volumes support file and directory creation, recursive copying, renaming
 and moving within a volume, copy/remove moves between volumes and modification-time
@@ -83,11 +94,13 @@ child; both are rewritten the same way as `env`. `find -exec` (through `xrun()`)
 - `desktop.h` is force-included before upstream portability checks and defines the
   local `statfs` compatibility structure.
 - `portability.c` replaces upstream platform-specific portability code, and `xpopen_setup()`;
-  its `spawn_command()` resolves and starts every child.
+  its `spawn_command()` resolves and starts every child, and its `xnotify` functions follow files
+  for `tail -f`.
 - [toybox-port.py](../../tools/toybox-port.py) compiles `lib/xwrap.c` without its
-  `xpopen_setup()`, and `env.c`, `time.c` and `xargs.c` with their child setup replaced, from
-  rewritten copies. Each
-  replacement must find its text exactly once, so an upstream change fails the build.
+  `xpopen_setup()`, and `env.c`, `nice.c`, `time.c` and `xargs.c` with their child setup
+  replaced, from rewritten copies. Each replacement must find its text exactly once, so an
+  upstream change fails the build.
+- `watch.h` and `watch.cpp` follow paths with `vfs::PathWatch` for `tail -f`.
 - `compat.c` implements the required `statfs`, `fstatfs` and terminal-speed wrappers.
 
 Keep upstream's `-funsigned-char` and `-fno-strict-aliasing` flags. Byte comparisons

@@ -7,6 +7,7 @@
  *   toybox port
  **********************************************************/
 #include "toys.h"
+#include "watch.h"
 #include <spawn.h>
 
 // Replaces lib/portability.c, which each system needs its own version of. Upstream's is a series of
@@ -135,31 +136,77 @@ ssize_t xattr_fset(int fd, const char *name, const void *value, size_t size, int
   return -1;
 }
 
-// Upstream follows files with inotify or kqueue, which this system does not have. Directory.watch
-// reports a written file's changes to its directory, but only once its pages are collected (see
-// services/files.md), and nothing here is built on it. `tail -f` is the only caller.
+// Upstream follows files with inotify or kqueue, which this system does not have; `tail -f` is the
+// only caller. Here each regular file is followed by its path with Directory.watch, through
+// watch.cpp, so it is reported once its directory reports its name: a write once its pages are
+// written back, which closing or syncing the file does at once and the file system's writeback
+// timer does within about five seconds (services/files.md#watching-directories).
+//
+// Anything else, such as a pipe or the terminal, is not followed, as POSIX has `tail -f` ignore a
+// pipe on standard input, and with nothing left to follow `tail -f` ends once it has printed the
+// tail. A watch is placed on the file's resolved path, so a file renamed away is no longer
+// followed, unlike upstream's.
+//
+// `fds` pairs each followed path's index in the set with its descriptor, as upstream's inotify
+// branch pairs a watch descriptor with it. The xnotify is the first member of a struct holding the
+// set, so the functions below find the set from the pointer upstream passes back.
+struct followed {
+  struct xnotify not;
+  struct file_watch *watch;
+};
+
 struct xnotify *xnotify_init(int max) {
-  struct xnotify *watch = xzalloc(sizeof(struct xnotify));
+  struct followed *followed = xzalloc(sizeof(struct followed));
 
-  watch->max = max;
-  watch->paths = xmalloc(max * sizeof(char *));
-  watch->fds = xmalloc(max * 2 * sizeof(int));
+  if (!(followed->watch = file_watch_create()))
+    perror_exit("xnotify_init");
+  followed->not.max = max;
+  followed->not.paths = xmalloc(max * sizeof(char *));
+  followed->not.fds = xmalloc(max * 2 * sizeof(int));
 
-  return watch;
+  return &followed->not;
 }
 
 // Upstream names this parameter `not`, a C++ alternative token that clang-format parses as an
 // operator and mangles. Renamed here rather than excluded from formatting.
 int xnotify_add(struct xnotify *watch, int fd, char *path) {
+  struct followed *followed = (struct followed *)watch;
+  struct stat described;
+  char *resolved;
+  int index;
+
   if (watch->count == watch->max)
     error_exit("xnotify_add overflow");
-  watch->fds[2 * watch->count] = fd;
+  if (fstat(fd, &described) || !S_ISREG(described.st_mode))
+    return 0;
+  if (!(resolved = realpath(path, 0)) ||
+      ((index = file_watch_add(followed->watch, resolved)) == -1))
+    perror_exit("xnotify_add failed on %s", path);
+  free(resolved);
+
+  watch->fds[2 * watch->count] = index;
+  watch->fds[2 * watch->count + 1] = fd;
   watch->paths[watch->count++] = path;
 
   return 0;
 }
 
-int xnotify_wait(struct xnotify *watch, char **path) { error_exit("no file change notification"); }
+int xnotify_wait(struct xnotify *watch, char **path) {
+  struct followed *followed = (struct followed *)watch;
+  int index, i;
+
+  if (!watch->count)
+    xexit();
+  for (;;) {
+    index = file_watch_wait(followed->watch);
+    for (i = 0; i < watch->count; i++)
+      if (watch->fds[2 * i] == index) {
+        *path = watch->paths[i];
+
+        return watch->fds[2 * i + 1];
+      }
+  }
+}
 
 // A device number. Nothing here has one: stat() reports a kind and a size and leaves st_rdev zero,
 // since devices are reached by opening a service by name, not by number. Both halves are zero for

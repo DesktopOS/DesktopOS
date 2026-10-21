@@ -590,6 +590,7 @@ toybox_commands = run_command(
 toybox_sources = [
   files(toybox_port_root / 'portability.c'),
   files(toybox_port_root / 'compat.c'),
+  files(toybox_port_root / 'watch.cpp'),
 ]
 
 program_sources += {'toybox': toybox_sources}
