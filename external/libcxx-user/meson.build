@@ -88,11 +88,13 @@ libcxx_user_config.set('_LIBCPP_HAS_TIME_ZONE_DATABASE', 1)
 libcxx_user_config.set('_LIBCPP_HAS_LOCALIZATION', 1)
 libcxx_user_config.set('_LIBCPP_HAS_UNICODE', 1)
 
-# Wide characters are off because nothing in user space uses wchar_t streams or
-# strings. mlibc supplies the *_l entry points libc++'s wide facets call
-# (iswspace_l, wcscoll_l, wcsxfrm_l, ...), unlike the kernel's llvm-libc, so this
-# could be turned on; it is an ABI switch, so everything rebuilds when it is.
-libcxx_user_config.set('_LIBCPP_HAS_WIDE_CHARACTERS', 0)
+# On, unlike the kernel's: std::wstring, the wide streams (std::wcout and the
+# rest) and the wchar_t locale facets. Those facets call the C library's wide
+# *_l functions (iswspace_l, towupper_l, wcscoll_l, wcsxfrm_l) and the
+# conversions mbsnrtowcs, wcsnrtombs, btowc and wctob, which mlibc implements
+# and the kernel's llvm-libc does not. Wide classes and case mappings come from
+# the C locale's Unicode tables (library/text.md), and conversions are UTF-8.
+libcxx_user_config.set('_LIBCPP_HAS_WIDE_CHARACTERS', 1)
 
 libcxx_user_config.set('_LIBCPP_HAS_VENDOR_AVAILABILITY_ANNOTATIONS', 0)
 libcxx_user_config.set('_LIBCPP_INSTRUMENTED_WITH_ASAN', 0)

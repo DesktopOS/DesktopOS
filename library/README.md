@@ -120,8 +120,8 @@ rewritten where this system has no POSIX equivalent underneath
   does, with `optind` set to zero; `<sysexits.h>`; and `<nl_types.h>`, whose catalogs
   never open.
 
-libc++ is built without wide characters, so there is no `std::wstring` or wide stream:
-its wide locale facets would need a dozen `*_l` functions mlibc does not have.
+libc++ has wide characters: `std::wstring`, the wide streams and the `wchar_t` locale
+facets, over mlibc's wide classes and conversions ([text](text.md#utf-8-in-the-c-library)).
 `std::random_device` reads `/dev/urandom` ([devices](../services/files.md)). The
 configuration is [libcxx-user/meson.build](../external/libcxx-user/meson.build).
 

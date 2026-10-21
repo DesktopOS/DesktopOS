@@ -57,6 +57,14 @@ and finals, and 2 for East Asian wide and full-width characters, including emoji
 emoji. The byte classes behind `isalpha` stay ASCII. `wcwidth` is an X/Open function, declared only
 under `_XOPEN_SOURCE` (or `_GNU_SOURCE`), as in glibc.
 
+libc++'s `wchar_t` facets reach the same tables and conversions. Its `std::codecvt<wchar_t, char,
+mbstate_t>` converts UTF-8 in every locale, the classic one included, so `std::wcout` and the wide
+file streams write and read UTF-8. Its `std::ctype<wchar_t>` in the classic locale classifies and
+maps case only for ASCII, as the standard has it; a named locale such as `std::locale("C.UTF-8")`
+asks the C library about every character. A `std::wregex` takes its classes from the global locale
+when it is made, since libc++'s `assign` drops a locale imbued before it, so `\w` matches only ASCII
+letters unless `std::locale::global` has named a locale first.
+
 zsh is built with multibyte support, so its line editor and parameter expansion work on
 characters.
 

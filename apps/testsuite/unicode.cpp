@@ -23,6 +23,9 @@
 #include <fstream>
 #include <hb.h>
 #include <langinfo.h>
+#include <locale>
+#include <regex>
+#include <sstream>
 #include <string>
 #include <sys/stat.h>
 #include <unicode/putil.h>
@@ -32,7 +35,8 @@
 #include <vector>
 
 // The C library in UTF-8: the C locale's codeset, decoding and encoding, wide classes and case
-// mappings over Unicode, wcwidth(), and which locale names setlocale() accepts. The tables come
+// mappings over Unicode, wcwidth(), which locale names setlocale() accepts, and libc++'s wide
+// strings, streams and facets over them. The tables come
 // from tools/unicode-tables.py, whose own tests check them character by character on the build
 // machine; this checks they reached the library. And file names in UTF-8 on each kind of volume:
 // ill-formed names refused with EILSEQ, and others matched ignoring case beyond ASCII. See
@@ -115,6 +119,85 @@ void widths(Checks &checks) {
   checks.check(wcwidth(0xe0b0) == 1, "a private use symbol does not take one column");
   checks.check(wcwidth(0x378) == -1, "an unassigned code point has a width");
   checks.check(wcswidth(L"日本", 2) == 4, "wcswidth() did not add two wide characters");
+}
+
+// libc++'s wchar_t side, which reaches the C library's wide *_l functions and conversions.
+void wide(Checks &checks) {
+  std::wstring text = L"Été 日本";
+  checks.check(text.size() == 6 && text[0] == 0xc9 && text[4] == 0x65e5,
+               "a wide string does not hold one element per character");
+  checks.check(std::to_wstring(42) == L"42" && std::stoi(std::wstring(L"-17")) == -17,
+               "wide numbers did not convert");
+
+  std::wostringstream written;
+  written << L"π≈" << 3.25 << L' ' << 255;
+  checks.check(written.str() == L"π≈3.25 255", "a wide stream did not format");
+  std::wistringstream read(L"  12 été");
+  int number = 0;
+  std::wstring word;
+  read >> number >> word;
+  checks.check(number == 12 && word == L"été", "a wide stream did not parse");
+
+  // The classic locale's wide ctype facet knows only ASCII, as the standard has it; a named one
+  // asks the C library.
+  std::locale utf8("C.UTF-8");
+  auto &ctype = std::use_facet<std::ctype<wchar_t>>(utf8);
+  checks.check(ctype.is(std::ctype_base::alpha, 0xe9) && ctype.is(std::ctype_base::space, 0x3000),
+               "the wide ctype facet did not classify beyond ASCII");
+  checks.check(ctype.toupper(0xe9) == 0xc9 && ctype.tolower(0xc9) == 0xe9,
+               "the wide ctype facet did not change case");
+  checks.check(ctype.narrow(0xe9, '?') == '?' && ctype.widen('x') == L'x',
+               "the wide ctype facet narrowed a character that is not one byte");
+
+  using Codecvt = std::codecvt<wchar_t, char, mbstate_t>;
+  auto &codecvt = std::use_facet<Codecvt>(utf8);
+  const char bytes[] = "\xc3\xa9\xf0\x9f\x98\x80";
+  wchar_t decoded[4] = {};
+  mbstate_t state{};
+  const char *from = nullptr;
+  wchar_t *to = nullptr;
+  auto result = codecvt.in(state, bytes, bytes + 6, from, decoded, decoded + 4, to);
+  checks.check(result == Codecvt::ok && to - decoded == 2 && decoded[0] == 0xe9 &&
+                   decoded[1] == 0x1f600,
+               "the codecvt facet did not decode UTF-8");
+  char encoded[8] = {};
+  state = {};
+  const wchar_t *wideFrom = nullptr;
+  char *narrowTo = nullptr;
+  result = codecvt.out(state, decoded, decoded + 2, wideFrom, encoded, encoded + 8, narrowTo);
+  checks.check(result == Codecvt::ok && narrowTo - encoded == 6 && !memcmp(encoded, bytes, 6),
+               "the codecvt facet did not encode UTF-8");
+
+  // The classic locale's conversion, which a wide file stream uses unless imbued with another.
+  const char *path = "/tmp/unicode-wide.txt";
+  {
+    std::wofstream file(path);
+    file << L"été 😀\n";
+  }
+  std::ifstream narrow(path);
+  std::string line;
+  std::getline(narrow, line);
+  checks.check(line == "\xc3\xa9t\xc3\xa9 \xf0\x9f\x98\x80",
+               "a wide file stream did not write UTF-8");
+  std::wifstream file(path);
+  std::wstring wideLine;
+  std::getline(file, wideLine);
+  checks.check(wideLine == L"été 😀", "a wide file stream did not read UTF-8");
+  unlink(path);
+
+  auto &collate = std::use_facet<std::collate<wchar_t>>(utf8);
+  std::wstring a = L"abc", b = L"abd";
+  checks.check(collate.compare(a.data(), a.data() + 3, b.data(), b.data() + 3) < 0,
+               "the wide collate facet did not order");
+
+  // A regular expression takes its classes from the global locale when it is made: libc++'s
+  // assign() builds a new one, which drops a locale imbued before it.
+  auto previous = std::locale::global(utf8);
+  std::wregex pattern(L"\\w+$");
+  std::locale::global(previous);
+  std::wsmatch match;
+  checks.check(std::regex_search(text, match, pattern) && match.str() == L"日本",
+               "a wide regular expression did not match");
 }
 
 void names(Checks &checks) {
@@ -320,6 +403,7 @@ int useUnicodeLocale() {
   codeset(checks);
   classes(checks);
   widths(checks);
+  wide(checks);
   names(checks);
   return checks.failures;
 }
