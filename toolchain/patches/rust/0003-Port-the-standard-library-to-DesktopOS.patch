@@ -1,16 +1,17 @@
-From dddff43f2647296d0d1eb36a1636ba1d7501e1a7 Mon Sep 17 00:00:00 2001
+From 097c2db3042cd2755b552733705217719adbe126 Mon Sep 17 00:00:00 2001
 From: Andrew Harper <andrew@harper.fm>
 Date: Sat, 17 Oct 2026 09:14:06 -0400
-Subject: [PATCH 3/3] Port the standard library to DesktopOS
+Subject: [PATCH 3/4] Port the standard library to DesktopOS
 
 DesktopOS is a Unix built on mlibc, so std takes the unix paths with a
 few choices: errno through __errno_location, randomness through
 getentropy, the generic argument handling, close-on-exec by fcntl,
-current_exe from the AT_EXECFN the Loader passes, no thread names (the C
-library has none), and processes started only with posix_spawn. There
-is no fork and no exec, so DesktopOS joins tvOS and watchOS in refusing
-what posix_spawn cannot do, and CommandExt::exec, as Unsupported.
-std::os::desktopos carries MetadataExt and the raw types.
+current_exe from the AT_EXECFN the Loader passes, thread names through
+pthread_setname_np cut to the 63 bytes the C library takes, and
+processes started only with posix_spawn. There is no fork and no exec,
+so DesktopOS joins tvOS and watchOS in refusing what posix_spawn cannot
+do, and CommandExt::exec, as Unsupported. std::os::desktopos carries
+MetadataExt and the raw types.
 ---
  library/std/build.rs                     |   1 +
  library/std/src/os/desktopos/fs.rs       | 364 +++++++++++++++++++++++
@@ -24,8 +25,8 @@ std::os::desktopos carries MetadataExt and the raw types.
  library/std/src/sys/paths/unix.rs        |  13 +
  library/std/src/sys/process/unix/unix.rs |  27 +-
  library/std/src/sys/random/mod.rs        |   2 +-
- library/std/src/sys/thread/unix.rs       |   6 +
- 13 files changed, 462 insertions(+), 7 deletions(-)
+ library/std/src/sys/thread/unix.rs       |  10 +-
+ 13 files changed, 465 insertions(+), 8 deletions(-)
  create mode 100644 library/std/src/os/desktopos/fs.rs
  create mode 100644 library/std/src/os/desktopos/mod.rs
  create mode 100644 library/std/src/os/desktopos/raw.rs
@@ -679,7 +680,7 @@ index 5b0d19cc..7071dc8f 100644
          pub use getentropy::fill_bytes;
      }
 diff --git a/library/std/src/sys/thread/unix.rs b/library/std/src/sys/thread/unix.rs
-index 2dbb0314..7cebd930 100644
+index 2dbb0314..49892317 100644
 --- a/library/std/src/sys/thread/unix.rs
 +++ b/library/std/src/sys/thread/unix.rs
 @@ -162,6 +162,7 @@ pub fn available_parallelism() -> io::Result<NonZero<usize>> {
@@ -690,18 +691,36 @@ index 2dbb0314..7cebd930 100644
          ) => {
              #[allow(unused_assignments)]
              #[allow(unused_mut)]
-@@ -451,6 +452,11 @@ pub fn set_name(name: &CStr) {
-     }
- }
- 
-+#[cfg(target_os = "desktopos")]
-+pub fn set_name(_name: &CStr) {
-+    // Threads have no names: pthread_setname_np fails with ENOSYS.
-+}
-+
- #[cfg(target_os = "openbsd")]
+@@ -399,6 +400,7 @@ pub fn current_os_id() -> Option<u64> {
+     target_os = "cygwin",
+     target_vendor = "apple",
+     target_os = "netbsd",
++    target_os = "desktopos",
+ ))]
+ fn truncate_cstr<const MAX_WITH_NUL: usize>(cstr: &CStr) -> [libc::c_char; MAX_WITH_NUL] {
+     let mut result = [0; MAX_WITH_NUL];
+@@ -429,7 +431,8 @@ pub fn set_name(name: &CStr) {
+     target_os = "freebsd",
+     target_os = "dragonfly",
+     target_os = "nuttx",
+-    target_os = "cygwin"
++    target_os = "cygwin",
++    target_os = "desktopos"
+ ))]
  pub fn set_name(name: &CStr) {
      unsafe {
+@@ -439,6 +442,11 @@ pub fn set_name(name: &CStr) {
+                 const TASK_COMM_LEN: usize = 16;
+                 let name = truncate_cstr::<{ TASK_COMM_LEN }>(name);
+             }
++            target_os = "desktopos" => {
++                // DesktopOS fails a name longer than 63 bytes with ERANGE.
++                const THREAD_NAME_MAX: usize = 64;
++                let name = truncate_cstr::<{ THREAD_NAME_MAX }>(name);
++            }
+             _ => {
+                 // FreeBSD, DragonFly BSD and NuttX do not enforce length limits.
+             }
 -- 
 2.56.0
 

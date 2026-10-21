@@ -172,8 +172,8 @@ test bundles the suite's `useBundles` runs:
   built by [build-with-cargo.py](../tools/build-with-cargo.py) with `desktop-cargo`, offline,
   and depending on crates.io's libc, which reaches the SDK's. It checks the
   [standard library](../toolchain/README.md#the-standard-library)'s fundamentals: arguments,
-  the environment, files and links, threads and their locals, locks, channels, unwinding,
-  clocks, and starting itself again as a child.
+  the environment, files and links, threads with their locals and names, locks, channels,
+  unwinding, clocks, and starting itself again as a child.
 - `LibcTest`, the [libc crate's check](../toolchain/README.md#the-libc-crate), built the same
   way from `toolchain/libc-test`.
 

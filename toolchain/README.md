@@ -210,7 +210,9 @@ DesktopOS is a Unix built on mlibc, so `std` takes its Unix paths, with these ch
 - errno is `__errno_location`, randomness `getentropy`, and the processor count
   `sysconf(_SC_NPROCESSORS_ONLN)`;
 - `env::current_exe` is the `AT_EXECFN` the Loader passes, the path it found the program at;
-- threads have no names, since the C library's `pthread_setname_np` fails with `ENOSYS`;
+- `thread::Builder::name` names the thread with `pthread_setname_np`, as on Linux, cut to
+  the 63 bytes the [C library](../library/README.md#the-c-library) takes, so `ps` and crash
+  reports show it;
 - unwinding is libunwind's, which is in libbase, so nothing more is linked for it;
 - a process is only ever started anew, with `posix_spawn`: there is no `fork` and no `exec`.
   As on tvOS and watchOS, a `Command` that `posix_spawn` cannot run, one with a `pre_exec`

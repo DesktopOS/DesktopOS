@@ -9,8 +9,8 @@
 //! A program cargo builds for the DesktopOS target and links with the SDK's desktop-cc, as a port
 //! written in Rust is built, depending on crates.io's libc crate, which the SDK's desktop-cargo
 //! patches to its own copy. It checks the parts of `std` every port leans on: arguments and the
-//! environment, files and directories, threads with their locals, locks and channels, unwinding,
-//! clocks, and starting a process, which is itself run again as `RustFixture child`.
+//! environment, files and directories, threads with their locals and names, locks and channels,
+//! unwinding, clocks, and starting a process, which is itself run again as `RustFixture child`.
 //!
 //! Each check prints a line; a failure names what was wrong. It exits 0 only if every check
 //! passed, and prints `RustFixture: all checks passed` last.
@@ -207,10 +207,35 @@ fn threads() -> Check {
     if sum != 499500 {
         return Err(format!("scoped threads summed {sum}"));
     }
+
+    // Builder::name names the thread in the kernel, where pthread_getname_np reads it back. A
+    // name longer than the C library's 63 bytes is cut to them.
+    for name in ["rust-fixture-worker", &"n".repeat(70)] {
+        let seen = std::thread::Builder::new()
+            .name(name.to_string())
+            .spawn(|| {
+                let mut buffer = [0 as libc::c_char; 64];
+                // SAFETY: the buffer is as long as the length passed.
+                let result = unsafe {
+                    libc::pthread_getname_np(libc::pthread_self(), buffer.as_mut_ptr(), buffer.len())
+                };
+                // SAFETY: on success the C library wrote a terminated string into the buffer.
+                let seen = unsafe { std::ffi::CStr::from_ptr(buffer.as_ptr()) };
+                (result, seen.to_string_lossy().into_owned())
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+        let expected = &name[..name.len().min(63)];
+        if seen != (0, expected.to_string()) {
+            return Err(format!("a thread named {name:?} read back {seen:?}"));
+        }
+    }
+
     let parallelism =
         std::thread::available_parallelism().map_err(|e| format!("available_parallelism: {e}"))?;
     Ok(format!(
-        "8 threads, locals, a condvar, scoped threads; available parallelism {parallelism}"
+        "8 threads, locals, a condvar, scoped threads, names; available parallelism {parallelism}"
     ))
 }
 
