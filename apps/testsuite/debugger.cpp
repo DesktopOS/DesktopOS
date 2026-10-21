@@ -25,12 +25,12 @@
 
 // lldb-server debugging a child of the suite, driven over the GDB remote protocol on a local
 // socket, as a client on another machine drives it over TCP. The child is the suite started with
-// --debuggee; see ports/lldb/README.md.
+// --debuggee --input; see ports/lldb/README.md.
 //
 // The child is the same image as the suite, placed at the same fixed address, so the suite's own
 // addresses of DebuggeeTarget and DebuggeeResult are the child's too.
 namespace desktop {
-int debuggeeChild();
+int debuggeeChild(bool input);
 int testDebugger();
 } // namespace desktop
 
@@ -61,8 +61,13 @@ constexpr const char *kProgramCounter = "20";
 constexpr int kBreakpointKind = 4;
 #endif
 
-// What the debuggee writes on its standard output, which the server forwards in O packets.
+// What the debuggee writes on its standard output, which the server forwards in O packets, and
+// what it adds when its standard streams are a terminal, as the server's pseudoterminal is.
 constexpr const char *kGreeting = "debuggee running";
+constexpr const char *kOnTerminal = " on a terminal";
+
+// What the debugger types into the debuggee's standard input: the argument it passes the target.
+constexpr const char *kTyped = "41\n";
 
 int report(const char *what) {
   base::logError("Debugger: %s.", what);
@@ -91,6 +96,16 @@ uint64_t fromHex(const std::string &text) {
     value |= std::stoull(text.substr(index, 2), nullptr, 16) << (4 * index);
   }
   return value;
+}
+
+std::string toHexBytes(const std::string &bytes) {
+  std::string text;
+  char digits[3];
+  for (unsigned char byte : bytes) {
+    snprintf(digits, sizeof(digits), "%02x", byte);
+    text += digits;
+  }
+  return text;
 }
 
 std::string fromHexBytes(const std::string &text) {
@@ -244,7 +259,18 @@ int debug(Remote &remote) {
     return failures + report("setting a breakpoint failed", reply);
   }
 
-  reply = remote.transact("c");
+  // The debuggee waits for its input before it reaches the breakpoint. The server answers the
+  // input with OK as soon as it is written, and the stop follows.
+  if (!remote.send("c")) {
+    return failures + report("continuing was not sent");
+  }
+  reply = remote.transact("I" + toHexBytes(kTyped));
+  if (reply != "OK") {
+    return failures + report("the debuggee's input was refused", reply);
+  }
+  if (!remote.receive(reply)) {
+    reply = "(no reply)";
+  }
   if (!trapped(reply) || (reply.find("reason:breakpoint") == std::string::npos)) {
     return failures + report("the debuggee did not stop at the breakpoint", reply);
   }
@@ -255,6 +281,8 @@ int debug(Remote &remote) {
   }
   if (remote.output().find(kGreeting) == std::string::npos) {
     failures += report("the debuggee's output was not forwarded", remote.output());
+  } else if (remote.output().find(std::string(kGreeting) + kOnTerminal) == std::string::npos) {
+    failures += report("the debuggee's streams were not a terminal", remote.output());
   }
 
   // Both threads, the one blocked in a wait as well, stopped and readable.
@@ -310,8 +338,9 @@ int debug(Remote &remote) {
 } // namespace
 
 // The debuggee: prints, calls DebuggeeTarget once with a second thread waiting, and exits with
-// DebuggeeResult if the call returned what it should.
-int debuggeeChild() {
+// DebuggeeResult if the call returned what it should. With `input`, the argument is read from
+// standard input, as the suite's debugger types it, rather than given.
+int debuggeeChild(bool input) {
   std::mutex lock;
   std::condition_variable changed;
   bool finished = false;
@@ -320,9 +349,14 @@ int debuggeeChild() {
     changed.wait(held, [&] { return finished; });
   });
 
-  printf("%s\n", kGreeting);
+  bool terminal = isatty(STDIN_FILENO) && isatty(STDOUT_FILENO);
+  printf("%s%s\n", kGreeting, terminal ? kOnTerminal : "");
   fflush(stdout);
-  auto value = DebuggeeTarget(41);
+  int argument = 41;
+  if (input && (scanf("%d", &argument) != 1)) {
+    argument = 0;
+  }
+  auto value = DebuggeeTarget(argument);
 
   {
     std::lock_guard held(lock);
@@ -347,8 +381,8 @@ int startServer(pid_t &server) {
   posix_spawn_file_actions_t actions;
   posix_spawn_file_actions_init(&actions);
   posix_spawn_file_actions_adddup2(&actions, sockets[1], 3);
-  const char *arguments[] = {"lldb-server", "gdbserver", "--fd",       "3",
-                             "--",          kSuite,      "--debuggee", nullptr};
+  const char *arguments[] = {"lldb-server", "gdbserver",  "--fd",    "3",    "--",
+                             kSuite,        "--debuggee", "--input", nullptr};
   auto error =
       posix_spawn(&server, kServer, &actions, nullptr, const_cast<char **>(arguments), environ);
   posix_spawn_file_actions_destroy(&actions);

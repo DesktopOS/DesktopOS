@@ -70,8 +70,11 @@ library twice in `image list`, and cannot compile expressions either.
 
 ## What works
 
-- Launching a program stopped at its first instruction, its standard output and error
-  forwarded to the client and its standard input from it, and its exit code.
+- Launching a program stopped at its first instruction, and its exit code. The standard
+  streams the client does not redirect are on a [pseudoterminal](../../services/terminal.md#pseudoterminals),
+  as on Linux: the server reads the program's output from the master end and forwards it to the
+  client, writes what the client sends into it as typed input, and makes the program the
+  terminal's session, so the interrupt character typed with that input reaches it.
 - Software breakpoints, single steps, and continuing; every thread stops when one does, and a
   thread can be kept stopped while others run.
 - Reading and writing registers (the general registers, x87, SSE and AVX on x86_64; the
@@ -92,7 +95,7 @@ The suite's `debugger` test, in [debugger.cpp](../../apps/testsuite/debugger.cpp
 protocol to the server over a local socket it is given as `--fd 3`: the stop at start, the
 library list, a breakpoint in code the program has not run, the program counter, a second
 thread blocked in a wait listed and read, memory read and written, a single step, the program's
-output, its exit code, and a client going away.
+output from a terminal, input it reads typed into it, its exit code, and a client going away.
 
 ## What does not
 

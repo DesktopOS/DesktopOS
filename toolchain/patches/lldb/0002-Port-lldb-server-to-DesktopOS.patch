@@ -1,7 +1,7 @@
-From 5850b3a043a17fff89559200601cdac27a5e4e93 Mon Sep 17 00:00:00 2001
+From 4534df2318b826da12b8dcdcce9203fc551493d6 Mon Sep 17 00:00:00 2001
 From: Andrew Harper <andrew@harper.fm>
 Date: Sun, 18 Oct 2026 21:14:21 -0400
-Subject: [PATCH 2/2] Port lldb-server to DesktopOS
+Subject: [PATCH 2/3] Port lldb-server to DesktopOS
 
 A host layer for DesktopOS and a process plugin built on its exception
 channels, suspension and inspection calls in place of ptrace
@@ -24,9 +24,8 @@ channels, suspension and inspection calls in place of ptrace
 - The loaded libraries from the Loader's labelled reservations, and a
   stop reply says when they changed, so a client with no dynamic loader
   for the system loads them.
-- No pseudo-terminals: standard output and error come back through one
-  pipe and standard input goes through another, written by WriteStdin
-  as on Windows.
+- The streams the client does not redirect are on a pseudo-terminal, as
+  on Linux, whose session is the program.
 - A process still debugged when the server lets go of it is ended.
 - getopt resets with optind = 0, as in glibc; mlibc has no optreset.
 
@@ -37,31 +36,29 @@ gone read the end of the stream again forever instead of disconnecting.
  lldb/cmake/modules/LLDBConfig.cmake           |   2 +-
  lldb/include/lldb/Host/HostInfo.h             |   3 +
  .../lldb/Host/desktopos/HostInfoDesktopOS.h   |  27 +
- .../Host/desktopos/ProcessLauncherDesktopOS.h |  48 +
+ .../Host/desktopos/ProcessLauncherDesktopOS.h |  41 +
  lldb/source/Host/CMakeLists.txt               |  15 +-
  lldb/source/Host/common/Host.cpp              |   4 +
  lldb/source/Host/common/OptionParser.cpp      |   3 +-
- lldb/source/Host/common/ProcessLaunchInfo.cpp |   4 +
  lldb/source/Host/common/Socket.cpp            |  11 +-
  lldb/source/Host/desktopos/Host.cpp           |  93 ++
  .../Host/desktopos/HostInfoDesktopOS.cpp      |  27 +
- .../desktopos/ProcessLauncherDesktopOS.cpp    | 158 +++
+ .../desktopos/ProcessLauncherDesktopOS.cpp    | 154 ++++
  lldb/source/Initialization/CMakeLists.txt     |   2 +-
  .../SystemInitializerCommon.cpp               |   6 +-
  lldb/source/Plugins/Process/CMakeLists.txt    |   3 +
  .../Plugins/Process/DesktopOS/CMakeLists.txt  |  17 +
- .../DesktopOS/NativeProcessDesktopOS.cpp      | 921 ++++++++++++++++++
- .../DesktopOS/NativeProcessDesktopOS.h        | 181 ++++
+ .../DesktopOS/NativeProcessDesktopOS.cpp      | 869 ++++++++++++++++++
+ .../DesktopOS/NativeProcessDesktopOS.h        | 176 ++++
  .../NativeRegisterContextDesktopOS.cpp        | 122 +++
  .../NativeRegisterContextDesktopOS.h          |  78 ++
  .../NativeRegisterContextDesktopOS_arm64.cpp  | 124 +++
- .../NativeRegisterContextDesktopOS_x86_64.cpp | 216 ++++
+ .../NativeRegisterContextDesktopOS_x86_64.cpp | 216 +++++
  .../DesktopOS/NativeThreadDesktopOS.cpp       | 226 +++++
  .../Process/DesktopOS/NativeThreadDesktopOS.h | 124 +++
- .../GDBRemoteCommunicationServerLLGS.cpp      |   6 +-
  lldb/tools/lldb-server/CMakeLists.txt         |   4 +
  lldb/tools/lldb-server/lldb-gdbserver.cpp     |   4 +
- 27 files changed, 2419 insertions(+), 10 deletions(-)
+ 25 files changed, 2343 insertions(+), 8 deletions(-)
  create mode 100644 lldb/include/lldb/Host/desktopos/HostInfoDesktopOS.h
  create mode 100644 lldb/include/lldb/Host/desktopos/ProcessLauncherDesktopOS.h
  create mode 100644 lldb/source/Host/desktopos/Host.cpp
@@ -139,10 +136,10 @@ index 000000000..0fb2333cc
 +#endif
 diff --git a/lldb/include/lldb/Host/desktopos/ProcessLauncherDesktopOS.h b/lldb/include/lldb/Host/desktopos/ProcessLauncherDesktopOS.h
 new file mode 100644
-index 000000000..5784b4d28
+index 000000000..6a8ce698f
 --- /dev/null
 +++ b/lldb/include/lldb/Host/desktopos/ProcessLauncherDesktopOS.h
-@@ -0,0 +1,48 @@
+@@ -0,0 +1,41 @@
 +//===-- ProcessLauncherDesktopOS.h ------------------------------*- C++ -*-===//
 +//
 +// Part of the LLVM Project, under the Apache License v2.0 with LLVM Exceptions.
@@ -172,18 +169,11 @@ index 000000000..5784b4d28
 +  HostProcess LaunchProcess(const ProcessLaunchInfo &launch_info,
 +                            Status &error) override;
 +
-+  /// The streams a debugged launch gives the child in place of the launch
-+  /// info's file actions, as descriptors of this process, or -1 to use the
-+  /// action for that stream.
-+  struct Streams {
-+    int fds[3] = {-1, -1, -1};
-+  };
-+
 +  /// Starts the program for a debugger: its threads are held by the
 +  /// suspension placed in \a suspension until it is closed, and \a process has
 +  /// every right over it. See kernel/exceptions.md in the DesktopOS tree.
 +  static llvm::Expected<lldb::pid_t>
-+  LaunchDebugged(const ProcessLaunchInfo &launch_info, const Streams &streams,
++  LaunchDebugged(const ProcessLaunchInfo &launch_info,
 +                 desktop::ProcessHandle &process,
 +                 desktop::SuspendHandle &suspension);
 +};
@@ -263,21 +253,6 @@ index 0274fdc4a..50c5a5d86 100644
    optind = 0;
  #else
    optreset = 1;
-diff --git a/lldb/source/Host/common/ProcessLaunchInfo.cpp b/lldb/source/Host/common/ProcessLaunchInfo.cpp
-index b93990473..2de2f9dea 100644
---- a/lldb/source/Host/common/ProcessLaunchInfo.cpp
-+++ b/lldb/source/Host/common/ProcessLaunchInfo.cpp
-@@ -248,6 +248,10 @@ llvm::Error ProcessLaunchInfo::SetUpPtyRedirection() {
-                                                  m_stdio_window_size.rows))
-     return Err;
-   return llvm::Error::success();
-+#elif defined(__desktopos__)
-+  // There are no pseudo-terminals. The streams are left without actions, and
-+  // the process plugin gives the program pipes for them instead.
-+  return llvm::Error::success();
- #else
-   int open_flags = O_RDWR | O_NOCTTY | O_CLOEXEC;
-   if (llvm::Error Err = m_pty->OpenFirstAvailablePrimary(open_flags))
 diff --git a/lldb/source/Host/common/Socket.cpp b/lldb/source/Host/common/Socket.cpp
 index c0247509d..d742262b2 100644
 --- a/lldb/source/Host/common/Socket.cpp
@@ -436,10 +411,10 @@ index 000000000..76788fd3e
 +}
 diff --git a/lldb/source/Host/desktopos/ProcessLauncherDesktopOS.cpp b/lldb/source/Host/desktopos/ProcessLauncherDesktopOS.cpp
 new file mode 100644
-index 000000000..7e2f71664
+index 000000000..b67d5f8b2
 --- /dev/null
 +++ b/lldb/source/Host/desktopos/ProcessLauncherDesktopOS.cpp
-@@ -0,0 +1,158 @@
+@@ -0,0 +1,154 @@
 +//===-- ProcessLauncherDesktopOS.cpp --------------------------------------===//
 +//
 +// Part of the LLVM Project, under the Apache License v2.0 with LLVM Exceptions.
@@ -488,10 +463,9 @@ index 000000000..7e2f71664
 +  std::vector<int> m_fds;
 +};
 +
-+llvm::Expected<lldb::pid_t>
-+Launch(const ProcessLaunchInfo &launch_info,
-+       const ProcessLauncherDesktopOS::Streams &given,
-+       desktop::ProcessHandle *process, desktop::SuspendHandle *suspension) {
++llvm::Expected<lldb::pid_t> Launch(const ProcessLaunchInfo &launch_info,
++                                   desktop::ProcessHandle *process,
++                                   desktop::SuspendHandle *suspension) {
 +  std::string name = launch_info.GetExecutableFile().GetPath();
 +  if (name.empty())
 +    return llvm::createStringError("no program to launch");
@@ -551,10 +525,6 @@ index 000000000..7e2f71664
 +    else if (target > 2)
 +      above.push_back({source, target});
 +  }
-+  for (int index = 0; index < 3; ++index) {
-+    if (given.fds[index] >= 0)
-+      streams[index] = given.fds[index];
-+  }
 +
 +  std::string directory = launch_info.GetWorkingDirectory().GetPath();
 +
@@ -584,7 +554,7 @@ index 000000000..7e2f71664
 +HostProcess
 +ProcessLauncherDesktopOS::LaunchProcess(const ProcessLaunchInfo &launch_info,
 +                                        Status &error) {
-+  auto pid = Launch(launch_info, Streams(), nullptr, nullptr);
++  auto pid = Launch(launch_info, nullptr, nullptr);
 +  if (!pid) {
 +    error = Status::FromError(pid.takeError());
 +    return HostProcess();
@@ -593,10 +563,11 @@ index 000000000..7e2f71664
 +  return HostProcess(*pid);
 +}
 +
-+llvm::Expected<lldb::pid_t> ProcessLauncherDesktopOS::LaunchDebugged(
-+    const ProcessLaunchInfo &launch_info, const Streams &streams,
-+    desktop::ProcessHandle &process, desktop::SuspendHandle &suspension) {
-+  return Launch(launch_info, streams, &process, &suspension);
++llvm::Expected<lldb::pid_t>
++ProcessLauncherDesktopOS::LaunchDebugged(const ProcessLaunchInfo &launch_info,
++                                         desktop::ProcessHandle &process,
++                                         desktop::SuspendHandle &suspension) {
++  return Launch(launch_info, &process, &suspension);
 +}
 diff --git a/lldb/source/Initialization/CMakeLists.txt b/lldb/source/Initialization/CMakeLists.txt
 index 26343f93e..30f6a1340 100644
@@ -678,10 +649,10 @@ index 000000000..b36ef0446
 +  )
 diff --git a/lldb/source/Plugins/Process/DesktopOS/NativeProcessDesktopOS.cpp b/lldb/source/Plugins/Process/DesktopOS/NativeProcessDesktopOS.cpp
 new file mode 100644
-index 000000000..3e517b756
+index 000000000..f89327849
 --- /dev/null
 +++ b/lldb/source/Plugins/Process/DesktopOS/NativeProcessDesktopOS.cpp
-@@ -0,0 +1,921 @@
+@@ -0,0 +1,869 @@
 +//===-- NativeProcessDesktopOS.cpp ----------------------------------------===//
 +//
 +// Part of the LLVM Project, under the Apache License v2.0 with LLVM Exceptions.
@@ -700,6 +671,7 @@ index 000000000..3e517b756
 +#include "lldb/Host/common/NativeRegisterContext.h"
 +#include "lldb/Host/desktopos/ProcessLauncherDesktopOS.h"
 +#include "lldb/Utility/State.h"
++#include "llvm/Support/Errno.h"
 +#include "llvm/Support/MemoryBuffer.h"
 +
 +#include <base/system/channel.h>
@@ -792,52 +764,23 @@ index 000000000..3e517b756
 +                                        NativeDelegate &native_delegate) {
 +  Log *log = GetLog(POSIXLog::Process);
 +
-+  // Streams the client did not redirect are forwarded over the protocol:
-+  // standard output and error go to one pipe this process reads as the
-+  // terminal, and standard input comes from another it writes.
-+  ProcessLauncherDesktopOS::Streams streams;
-+  int terminal = -1, input = -1, output_end = -1, input_end = -1;
-+  const bool forward[3] = {
-+      launch_info.GetFileActionForFD(STDIN_FILENO) == nullptr,
-+      launch_info.GetFileActionForFD(STDOUT_FILENO) == nullptr,
-+      launch_info.GetFileActionForFD(STDERR_FILENO) == nullptr};
-+  if (forward[STDOUT_FILENO] || forward[STDERR_FILENO]) {
-+    int fds[2];
-+    if (::pipe2(fds, O_CLOEXEC))
-+      return llvm::errorCodeToError(
-+          std::error_code(errno, std::generic_category()));
-+    terminal = fds[0];
-+    output_end = fds[1];
-+    if (forward[STDOUT_FILENO])
-+      streams.fds[STDOUT_FILENO] = output_end;
-+    if (forward[STDERR_FILENO])
-+      streams.fds[STDERR_FILENO] = output_end;
-+  }
-+  if (forward[STDIN_FILENO]) {
-+    int fds[2];
-+    if (::pipe2(fds, O_CLOEXEC)) {
-+      Close(terminal);
-+      Close(output_end);
-+      return llvm::errorCodeToError(
-+          std::error_code(errno, std::generic_category()));
-+    }
-+    input_end = fds[0];
-+    input = fds[1];
-+    streams.fds[STDIN_FILENO] = input_end;
-+  }
-+
++  // Streams the client did not redirect are on a pseudo-terminal the server
++  // made for them (ProcessLaunchInfo::SetUpPtyRedirection), whose primary end
++  // this process reads the program's output from and writes its input to.
 +  desktop::ProcessHandle process;
 +  desktop::SuspendHandle suspension;
-+  auto pid = ProcessLauncherDesktopOS::LaunchDebugged(launch_info, streams,
-+                                                      process, suspension);
-+  // The child has its own ends now.
-+  Close(output_end);
-+  Close(input_end);
-+  if (!pid) {
-+    Close(terminal);
-+    Close(input);
++  auto pid = ProcessLauncherDesktopOS::LaunchDebugged(launch_info, process,
++                                                      suspension);
++  if (!pid)
 +    return pid.takeError();
-+  }
++  int terminal = launch_info.GetPTY().ReleasePrimaryFileDescriptor();
++  // The program is the terminal's session, which hears of the interrupt
++  // character typed into its input and of the hang-up when this process lets
++  // go of the terminal, as a Linux child that is its terminal's session leader
++  // does.
++  if (terminal >= 0 && ::tcsetpgrp(terminal, *pid))
++    LLDB_LOG(log, "the terminal's session was not set: {0}",
++             llvm::sys::StrError(errno));
 +  LLDB_LOG(log, "launched pid = {0}", *pid);
 +
 +  desktop::ChannelHandle exceptions;
@@ -848,15 +791,14 @@ index 000000000..3e517b756
 +    desktop::base::handleClose(suspension);
 +    desktop::base::handleClose(process);
 +    Close(terminal);
-+    Close(input);
 +    return status.ToError();
 +  }
 +
 +  // Programs run on the processor the system does.
 +  ArchSpec arch = HostInfo::GetArchitecture(HostInfo::eArchKindDefault);
-+  std::unique_ptr<NativeProcessDesktopOS> process_up(new NativeProcessDesktopOS(
-+      *pid, process, exceptions, suspension, terminal, input, native_delegate,
-+      arch, m_mainloop));
++  std::unique_ptr<NativeProcessDesktopOS> process_up(
++      new NativeProcessDesktopOS(*pid, process, exceptions, suspension,
++                                 terminal, native_delegate, arch, m_mainloop));
 +
 +  process_up->RefreshThreads();
 +  process_up->ReadInitialAuxv();
@@ -891,12 +833,11 @@ index 000000000..3e517b756
 +NativeProcessDesktopOS::NativeProcessDesktopOS(
 +    lldb::pid_t pid, desktop::ProcessHandle process,
 +    desktop::ChannelHandle exceptions, desktop::SuspendHandle stopped,
-+    int terminal_fd, int stdin_fd, NativeDelegate &delegate,
-+    const ArchSpec &arch, MainLoop &mainloop)
++    int terminal_fd, NativeDelegate &delegate, const ArchSpec &arch,
++    MainLoop &mainloop)
 +    : NativeProcessProtocol(pid, terminal_fd, delegate), m_process(process),
-+      m_exceptions(exceptions), m_stopped(stopped), m_stdin_fd(stdin_fd),
-+      m_arch(arch), m_main_loop(mainloop),
-+      m_liveness(std::make_shared<Liveness>()) {
++      m_exceptions(exceptions), m_stopped(stopped), m_arch(arch),
++      m_main_loop(mainloop), m_liveness(std::make_shared<Liveness>()) {
 +  if (m_terminal_fd >= 0)
 +    ::fcntl(m_terminal_fd, F_SETFL,
 +            ::fcntl(m_terminal_fd, F_GETFL) | O_NONBLOCK);
@@ -912,7 +853,6 @@ index 000000000..3e517b756
 +    desktop::base::processTerminate(m_process, 128 + SIGKILL);
 +  m_threads.clear();
 +  ReleaseKernelObjects();
-+  Close(m_stdin_fd);
 +  Close(m_terminal_fd);
 +}
 +
@@ -1428,28 +1368,7 @@ index 000000000..3e517b756
 +  return SetSoftwareBreakpoint(addr, size);
 +}
 +
-+// Standard input and the auxiliary vector
-+
-+size_t NativeProcessDesktopOS::WriteStdin(const void *buf, size_t len,
-+                                          Status &error) {
-+  if (m_stdin_fd < 0) {
-+    error = Status::FromErrorString("the program's input is not forwarded");
-+    return 0;
-+  }
-+  const auto *bytes = static_cast<const uint8_t *>(buf);
-+  size_t written = 0;
-+  while (written < len) {
-+    ssize_t result = ::write(m_stdin_fd, bytes + written, len - written);
-+    if (result < 0) {
-+      if (errno == EINTR)
-+        continue;
-+      error = Status::FromErrno();
-+      break;
-+    }
-+    written += result;
-+  }
-+  return written;
-+}
++// The auxiliary vector
 +
 +// The auxiliary vector is on the first thread's stack, after the arguments
 +// and environment, where the Loader put it before the thread started.
@@ -1605,10 +1524,10 @@ index 000000000..3e517b756
 +}
 diff --git a/lldb/source/Plugins/Process/DesktopOS/NativeProcessDesktopOS.h b/lldb/source/Plugins/Process/DesktopOS/NativeProcessDesktopOS.h
 new file mode 100644
-index 000000000..6b2aeef56
+index 000000000..36b6aba4a
 --- /dev/null
 +++ b/lldb/source/Plugins/Process/DesktopOS/NativeProcessDesktopOS.h
-@@ -0,0 +1,181 @@
+@@ -0,0 +1,176 @@
 +//===-- NativeProcessDesktopOS.h --------------------------------*- C++ -*-===//
 +//
 +// Part of the LLVM Project, under the Apache License v2.0 with LLVM Exceptions.
@@ -1705,8 +1624,6 @@ index 000000000..6b2aeef56
 +  llvm::ErrorOr<std::unique_ptr<llvm::MemoryBuffer>>
 +  GetAuxvData() const override;
 +
-+  size_t WriteStdin(const void *buf, size_t len, Status &error) override;
-+
 +  desktop::ProcessHandle GetProcessHandle() const { return m_process; }
 +
 +private:
@@ -1720,8 +1637,8 @@ index 000000000..6b2aeef56
 +  NativeProcessDesktopOS(lldb::pid_t pid, desktop::ProcessHandle process,
 +                         desktop::ChannelHandle exceptions,
 +                         desktop::SuspendHandle stopped, int terminal_fd,
-+                         int stdin_fd, NativeDelegate &delegate,
-+                         const ArchSpec &arch, MainLoop &mainloop);
++                         NativeDelegate &delegate, const ArchSpec &arch,
++                         MainLoop &mainloop);
 +
 +  struct Liveness;
 +
@@ -1756,9 +1673,6 @@ index 000000000..6b2aeef56
 +  // The suspension of every thread that holds the process stopped, valid
 +  // whenever the process is stopped.
 +  desktop::SuspendHandle m_stopped;
-+
-+  // The write end of the program's standard input, or -1.
-+  int m_stdin_fd;
 +
 +  ArchSpec m_arch;
 +  MainLoop &m_main_loop;
@@ -2716,25 +2630,6 @@ index 000000000..7731d6c88
 +} // namespace lldb_private
 +
 +#endif
-diff --git a/lldb/source/Plugins/Process/gdb-remote/GDBRemoteCommunicationServerLLGS.cpp b/lldb/source/Plugins/Process/gdb-remote/GDBRemoteCommunicationServerLLGS.cpp
-index 769705588..24396b01e 100644
---- a/lldb/source/Plugins/Process/gdb-remote/GDBRemoteCommunicationServerLLGS.cpp
-+++ b/lldb/source/Plugins/Process/gdb-remote/GDBRemoteCommunicationServerLLGS.cpp
-@@ -2584,10 +2584,12 @@ GDBRemoteCommunicationServerLLGS::Handle_I(StringExtractorGDBRemote &packet) {
-     // remote host
-     Status error;
- 
--#if defined(_WIN32)
-+#if defined(_WIN32) || defined(__desktopos__)
-     // On Windows the inferior's stdio is owned by NativeProcessWindows (which
-     // holds the ConPTY). Route stdin through NativeProcessProtocol::WriteStdin
--    // rather than m_stdio_communication, which is unconnected on Windows.
-+    // rather than m_stdio_communication, which is unconnected on Windows. On
-+    // DesktopOS, which has no pseudo-terminals, standard input is a pipe of its
-+    // own, apart from the one output is read from.
-     if (m_current_process->WriteStdin(tmp, read, error) != read || error.Fail())
-       return SendErrorResponse(0x15);
- #else
 diff --git a/lldb/tools/lldb-server/CMakeLists.txt b/lldb/tools/lldb-server/CMakeLists.txt
 index fd31d81a3..f2eee2d8d 100644
 --- a/lldb/tools/lldb-server/CMakeLists.txt

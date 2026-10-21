@@ -174,7 +174,7 @@ int attentionChild(const char *scenario);
 int testAttention();
 int exceptionChild(const char *mode);
 int testExceptions();
-int debuggeeChild();
+int debuggeeChild(bool input);
 int testDebugger();
 int testRpcHandleCleanup();
 int testPoll();
@@ -24976,8 +24976,8 @@ int main(int argc, char *argv[], char *[]) {
   if ((argc == 2) && !strncmp(argv[1], "--exception=", 12)) {
     return desktop::exceptionChild(argv[1] + 12);
   }
-  if ((argc == 2) && !strcmp(argv[1], "--debuggee")) {
-    return desktop::debuggeeChild();
+  if ((argc >= 2) && (argc <= 3) && !strcmp(argv[1], "--debuggee")) {
+    return desktop::debuggeeChild((argc == 3) && !strcmp(argv[2], "--input"));
   }
   printf("Running system tests from %s.\n", argv[0]);
   debugf("Started with %d argument(s).\n", argc);

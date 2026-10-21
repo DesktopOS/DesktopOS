@@ -1,7 +1,7 @@
-From 381bbc85626c9e27027509173d173be4b3909e2b Mon Sep 17 00:00:00 2001
+From 3f6c94475907b980d48939796ccdc8754074a5b0 Mon Sep 17 00:00:00 2001
 From: Andrew Harper <andrew@harper.fm>
 Date: Sun, 18 Oct 2026 21:14:20 -0400
-Subject: [PATCH 1/2] Port LLVM's support library to DesktopOS
+Subject: [PATCH 1/3] Port LLVM's support library to DesktopOS
 
 What building LLVM's libraries for DesktopOS as the host needs, for
 lldb-server:
@@ -12,15 +12,11 @@ lldb-server:
 - The program's path from AT_EXECFN, which the Loader gives every
   program, and argv[0] after it.
 - Every file system is local.
-- No std::wstring conversions when libc++ is built without wide
-  characters, as DesktopOS's is.
 ---
- llvm/cmake/config-ix.cmake             |  2 +-
- llvm/include/llvm/ADT/bit.h            |  3 ++-
- llvm/include/llvm/Support/ConvertUTF.h |  4 ++++
- llvm/lib/Support/ConvertUTFWrapper.cpp |  2 ++
- llvm/lib/Support/Unix/Path.inc         | 16 +++++++++++++---
- 5 files changed, 22 insertions(+), 5 deletions(-)
+ llvm/cmake/config-ix.cmake     |  2 +-
+ llvm/include/llvm/ADT/bit.h    |  3 ++-
+ llvm/lib/Support/Unix/Path.inc | 16 +++++++++++++---
+ 3 files changed, 16 insertions(+), 5 deletions(-)
 
 diff --git a/llvm/cmake/config-ix.cmake b/llvm/cmake/config-ix.cmake
 index aca87f154..dd7f7a2d5 100644
@@ -49,48 +45,6 @@ index 3ac23d6d4..6ace72ba6 100644
  #include <endian.h>
  #elif defined(_AIX)
  #include <sys/machine.h>
-diff --git a/llvm/include/llvm/Support/ConvertUTF.h b/llvm/include/llvm/Support/ConvertUTF.h
-index 42329b906..6836809fd 100644
---- a/llvm/include/llvm/Support/ConvertUTF.h
-+++ b/llvm/include/llvm/Support/ConvertUTF.h
-@@ -237,6 +237,9 @@ class StringRef;
- LLVM_ABI bool ConvertUTF8toWide(unsigned WideCharWidth, llvm::StringRef Source,
-                                 char *&ResultPtr, const UTF8 *&ErrorPtr);
- 
-+// A libc++ built without wide characters, as DesktopOS's is, has no
-+// std::wstring.
-+#if !defined(_LIBCPP_HAS_WIDE_CHARACTERS) || _LIBCPP_HAS_WIDE_CHARACTERS
- /**
- * Converts a UTF-8 StringRef to a std::wstring.
- * \return true on success.
-@@ -254,6 +257,7 @@ LLVM_ABI bool ConvertUTF8toWide(const char *Source, std::wstring &Result);
-  * \return true on success.
-  */
- LLVM_ABI bool convertWideToUTF8(std::wstring_view Source, std::string &Result);
-+#endif
- 
- /**
-  * Convert an Unicode code point to UTF8 sequence.
-diff --git a/llvm/lib/Support/ConvertUTFWrapper.cpp b/llvm/lib/Support/ConvertUTFWrapper.cpp
-index 6bbd7d15e..d30991bef 100644
---- a/llvm/lib/Support/ConvertUTFWrapper.cpp
-+++ b/llvm/lib/Support/ConvertUTFWrapper.cpp
-@@ -239,6 +239,7 @@ static_assert(sizeof(wchar_t) == 1 || sizeof(wchar_t) == 2 ||
-                   sizeof(wchar_t) == 4,
-               "Expected wchar_t to be 1, 2, or 4 bytes");
- 
-+#if !defined(_LIBCPP_HAS_WIDE_CHARACTERS) || _LIBCPP_HAS_WIDE_CHARACTERS
- template <typename TResult>
- static inline bool ConvertUTF8toWideInternal(llvm::StringRef Source,
-                                              TResult &Result) {
-@@ -303,6 +304,7 @@ bool convertWideToUTF8(std::wstring_view Source, std::string &Result) {
-         "Control should never reach this point; see static_assert further up");
-   }
- }
-+#endif
- 
- bool IsSingleCodeUnitUTF8Codepoint(unsigned V) { return V <= 0x7F; }
- 
 diff --git a/llvm/lib/Support/Unix/Path.inc b/llvm/lib/Support/Unix/Path.inc
 index d01967330..8056c396b 100644
 --- a/llvm/lib/Support/Unix/Path.inc
