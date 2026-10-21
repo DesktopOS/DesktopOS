@@ -434,7 +434,7 @@ private:
   bool undiscardedAll_ = false;
 
   // Blocks a discard holds marked in the map, which no allocation may take until it finishes. An
-  // allocation that finds the volume full waits for it in obtain().
+  // allocation that finds the volume full waits for it in obtain(), so space() counts them as free.
   uint64_t discarding_ = 0;
 
   // What the device has been told since mount, in blocks, for space().

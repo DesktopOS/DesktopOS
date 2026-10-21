@@ -2348,10 +2348,12 @@ base::Async<bool> DesktopFormat::space(Reader &reader, Space &into) {
 
   // The in-memory map, so blocks this transaction allocated are already counted as used and blocks
   // it freed are not yet free (the previous checkpoint still references them). It lags by at most
-  // one commit, toward reporting less free space. Less what is kept for committing, which nothing
-  // else can use.
+  // one commit, toward reporting less free space. Blocks a discard holds are free: an allocation
+  // that needs them waits for it in obtain(), and a pass after a sweep can hold most of the volume
+  // for as long as the device takes. Less what is kept for committing, which nothing else can use.
   auto kept = commitNeeds(nullptr, false);
-  into.freeBlocks = (free_ > kept) ? (free_ - kept) : 0;
+  auto free = free_ + discarding_;
+  into.freeBlocks = (free > kept) ? (free - kept) : 0;
   into.discardedBlocks = discarded_;
   co_return true;
 }

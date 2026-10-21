@@ -249,7 +249,9 @@ mounts discarded. So does the first pass after a sweep, and a pass after more th
 free map. Runs of free blocks go to the device in pieces of up to 64 MB. While the
 device works on a piece, its blocks are marked used so nothing allocates and writes
 them, and `committing_` is held so no commit writes the map with them marked.
-An allocation that finds the volume full waits for the piece rather than failing.
+An allocation that finds the volume full waits for the piece rather than failing,
+and the free space `statvfs` and `Stats.space` report counts the piece as free, as
+does the check that refuses a write growing a file by more than the volume has free.
 A failed discard stops discards on that volume until it is mounted again.
 
 `Stats.space` reports `discardedBlocks`, the blocks the device has been told about
