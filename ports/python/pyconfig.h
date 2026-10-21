@@ -137,6 +137,9 @@
 #define HAVE_FSTATVFS 1
 #define HAVE_FSYNC 1
 #define HAVE_FTRUNCATE 1
+// File.allocate, as a write reaching the range would ask; see
+// services/files.md#writes-and-durability.
+#define HAVE_POSIX_FALLOCATE 1
 #define HAVE_FUTIMENS 1
 #define HAVE_LSTAT 1
 #define HAVE_MKDIRAT 1

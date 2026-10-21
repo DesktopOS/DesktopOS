@@ -12,6 +12,7 @@
 #include <fcntl.h>
 #include <string>
 #include <sys/stat.h>
+#include <sys/statvfs.h>
 #include <sys/uio.h>
 #include <thread>
 #include <time.h>
@@ -117,6 +118,59 @@ bool appears(const std::string &path) {
     usleep(5000);
   }
   return true;
+}
+
+// posix_fallocate: the range is the file's, reading as zeroes, through every description; a range
+// inside the file changes nothing; and more than the volume has free is refused, leaving the
+// length.
+void preallocates(Checks &checks, const std::string &path) {
+  auto descriptor = open(path.c_str(), O_CREAT | O_TRUNC | O_RDWR, 0644);
+  checks.check(descriptor >= 0, "creating the file to preallocate failed");
+  auto reader = open(path.c_str(), O_RDONLY);
+
+  constexpr off_t kLength = 3 * 4096 + 100;
+  checks.check(write(descriptor, "abc", 3) == 3, "writing before preallocating failed");
+  checks.check(!posix_fallocate(descriptor, 10, kLength - 10), "preallocating failed");
+  checks.check((lengthOf(descriptor) == kLength) && (lengthOf(reader) == kLength),
+               "preallocating left the wrong length");
+
+  char contents[kLength] = {};
+  checks.check((pread(reader, contents, sizeof(contents), 0) == kLength) &&
+                   !memcmp(contents, "abc", 3) && (contents[3] == 0) &&
+                   (contents[kLength - 1] == 0),
+               "the preallocated range did not read as zeroes after what was written");
+
+  checks.check(!posix_fallocate(descriptor, 0, 100), "preallocating within the file failed");
+  checks.check(lengthOf(descriptor) == kLength, "preallocating within the file changed its length");
+  checks.check(pwrite(descriptor, "z", 1, kLength - 1) == 1, "writing into the range failed");
+
+  checks.check(posix_fallocate(reader, 0, kLength + 1) == EBADF,
+               "preallocating through a read-only descriptor was not EBADF");
+  checks.check(posix_fallocate(descriptor, 0, 0) == EINVAL, "a zero length was not EINVAL");
+  checks.check(posix_fallocate(descriptor, -1, 1) == EINVAL, "a negative offset was not EINVAL");
+
+  int ends[2] = {-1, -1};
+  if (checks.check(!pipe(ends), "making a pipe failed")) {
+    checks.check(posix_fallocate(ends[1], 0, 1) == ESPIPE, "preallocating a pipe was not ESPIPE");
+    close(ends[0]);
+    close(ends[1]);
+  }
+
+  // A file is at most what a write can reach, so on a volume with more free than that the refusal
+  // is EFBIG and says nothing about space.
+  struct statvfs volume = {};
+  if (checks.check(!fstatvfs(descriptor, &volume), "measuring the volume failed")) {
+    auto free = static_cast<uint64_t>(volume.f_bavail) * volume.f_frsize;
+    if (free + kLength + (1 << 20) < 0xffffffffull) {
+      checks.check(posix_fallocate(descriptor, kLength, static_cast<off_t>(free + (1 << 20))) ==
+                       ENOSPC,
+                   "preallocating more than the volume has free was not ENOSPC");
+      checks.check(lengthOf(descriptor) == kLength, "a refused preallocation changed the length");
+    }
+  }
+
+  close(reader);
+  close(descriptor);
 }
 
 void touch(const std::string &path) { close(open(path.c_str(), O_CREAT | O_WRONLY, 0644)); }
@@ -383,6 +437,7 @@ int sharesFiles(const std::string &root) {
   sharesLength(checks, path);
   sharesWithChild(checks, path);
   appendsConcurrently(checks, path);
+  preallocates(checks, path);
   locksAlone(checks, path);
   locksBetweenProcesses(checks, path);
 

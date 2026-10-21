@@ -44,6 +44,7 @@ sqlite_system_flags = [
   '-DHAVE_LOCALTIME_R=1',
   '-DHAVE_GMTIME_R=1',
   '-DHAVE_ISNAN=1',
+  '-DHAVE_POSIX_FALLOCATE=1',
   '-DHAVE_STDINT_H=1',
   '-DHAVE_INTTYPES_H=1',
 ]

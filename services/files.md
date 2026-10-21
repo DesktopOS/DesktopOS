@@ -503,7 +503,8 @@ the mapping becomes writable. Grants and dirty state are tracked per page. A
 refused store faults, so `write()` does not rely on it: it calls `File.allocate`,
 which grows the file, allocates the range, supplies the whole pages past the old end
 as zeroes and grants its cached pages, and maps a refusal to ENOSPC before copying
-anything. See
+anything. `posix_fallocate` makes the same call without the copy, so later writes to
+the range cannot fail for space; it never shortens a file. See
 [storage.md](storage.md#transactions-and-free-space).
 
 `pagerCollectPages` copies dirty pages into the pager's staging pageset and returns

@@ -353,6 +353,7 @@ public:
   int windowSize(int descriptor, uint16_t *columns, uint16_t *rows);
   int setWindowSize(int descriptor, uint16_t columns, uint16_t rows);
   int resize(int descriptor, const char *path, uint64_t length);
+  int allocate(int descriptor, uint64_t offset, uint64_t length);
   int remove(int directory, const char *path, bool isDirectory);
   int makeDirectory(int directory, const char *path);
   int rename(int fromDirectory, const char *from, int toDirectory, const char *to);
@@ -2981,6 +2982,38 @@ int Files::resize(int descriptor, const char *path, uint64_t length) {
   return error;
 }
 
+// posix_fallocate(): File.allocate, as a write reaching the range would ask, without the store.
+int Files::allocate(int descriptor, uint64_t offset, uint64_t length) {
+  auto entry = find(descriptor);
+  if (!entry) {
+    return EBADF;
+  }
+  if (entry->pipe) {
+    return ESPIPE;
+  }
+  if ((entry->stream >= 0) || !entry->file || !entry->file->transport || entry->file->symbolic) {
+    return ENODEV;
+  }
+
+  auto &file = *entry->file;
+  if (!file.writable) {
+    return EBADF;
+  }
+
+  // The same bound a write has.
+  auto end = offset + length;
+  if ((end < offset) || (end > 0xffffffffull)) {
+    return EFBIG;
+  }
+
+  std::lock_guard held(file.lock);
+  uint64_t size = 0;
+  if (auto error = allocateFile(file.transport.get(), offset, length, false, size)) {
+    return error;
+  }
+  return remap(file, size);
+}
+
 int Files::sync(int descriptor) {
   if (streamOf(descriptor) >= 0) {
     return 0;
@@ -4074,6 +4107,10 @@ int resizeFile(int descriptor, const char *path, uint64_t length) {
   return files().resize(descriptor, path, length);
 }
 
+int allocateFileRange(int descriptor, uint64_t offset, uint64_t length) {
+  return files().allocate(descriptor, offset, length);
+}
+
 int removePath(int directory, const char *path, bool isDirectory) {
   return files().remove(directory, path, isDirectory);
 }
@@ -4568,6 +4605,7 @@ constexpr base::FileOperations kOperations = {.open = openFile,
                                               .duplicateTo = duplicateFileTo,
                                               .statusFlags = fileStatusFlags,
                                               .resize = resizeFile,
+                                              .allocate = allocateFileRange,
                                               .remove = removePath,
                                               .makeDirectory = makeDirectoryAt,
                                               .rename = renamePath,

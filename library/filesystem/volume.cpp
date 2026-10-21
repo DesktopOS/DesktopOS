@@ -1860,6 +1860,21 @@ base::Async<SystemCallError> Volume::State::prepare(size_t index, uint64_t &offs
 
   auto before = file.size;
   auto end = offset + length;
+
+  // Growth past what the volume has free is refused before anything is allocated. Allocating it
+  // would take every free block before failing, which can leave too little to shorten the file
+  // again. Only for large growth, since desktopfs counts its free space by walking every changed
+  // file; a small range runs out at most a little way past the free space. Holes inside the old
+  // length are not counted, so this refuses only what certainly cannot fit.
+  constexpr uint64_t kCheckedGrowth = 1024 * 1024;
+  if ((end > before) && (end - std::max(offset, before) >= kCheckedGrowth)) {
+    Space space;
+    if (co_await format->space(*reader, space) && space.blockSize &&
+        ((end - std::max(offset, before)) / space.blockSize > space.freeBlocks)) {
+      co_return SystemCallError::kNoMemory;
+    }
+  }
+
   if (end > file.size) {
     if (auto status = co_await resizeLocked(index, end); status != SystemCallError::kSuccess) {
       co_return status;

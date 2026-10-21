@@ -1858,6 +1858,17 @@ int Sysdeps<Ftruncate>::operator()(int fd, size_t size) {
   return files ? files->resize(fd, nullptr, size) : ENOSYS;
 }
 
+// posix_fallocate() passes its off_t length on as a size_t, so a negative one arrives huge.
+int Sysdeps<Fallocate>::operator()(int fd, off_t offset, size_t size) {
+  if ((offset < 0) || !size || (size > static_cast<size_t>(INT64_MAX))) {
+    return EINVAL;
+  }
+  const auto *files = desktop::base::fileOperations();
+  return (files && files->allocate)
+             ? files->allocate(fd, static_cast<uint64_t>(offset), static_cast<uint64_t>(size))
+             : ENOSYS;
+}
+
 int Sysdeps<Truncate>::operator()(const char *path, off_t length) {
   if (length < 0) {
     return EINVAL;

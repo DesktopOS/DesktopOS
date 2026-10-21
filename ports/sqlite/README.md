@@ -27,8 +27,8 @@ decide:
 - **The C library's functions**: `pread`/`pwrite`, `lstat`/`readlink` for resolving
   symbolic links in database names, the reentrant time conversions and `isnan`.
   `nanosleep`, which SQLite uses by default, sleeps for the busy handler. `fsync`
-  serves for `fdatasync`, as upstream defaults. Files are not preallocated, since
-  `posix_fallocate` is not implemented.
+  serves for `fdatasync`, as upstream defaults. `posix_fallocate` preallocates a
+  database's growth when a connection sets `SQLITE_FCNTL_CHUNK_SIZE`.
 - **Features**: threads (`SQLITE_THREADSAFE=1`), FTS4 and FTS5, R*Tree, the math
   functions, column metadata, and the `dbstat`, `sqlite_dbpage` and `bytecode`
   tables, the second of which the shell's `.recover` reads. JSON is in by default.

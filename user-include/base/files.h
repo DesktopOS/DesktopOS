@@ -147,6 +147,13 @@ struct FileOperations {
   // (truncate() rather than ftruncate()).
   int (*resize)(int descriptor, const char *path, uint64_t length);
 
+  // posix_fallocate(): allocates [offset, offset + length) of a regular file open for writing, and
+  // grows the file to reach it, so writes there cannot fail for space. ENOSPC when the volume
+  // cannot hold it, which leaves the length as it was; EFBIG past what a write could reach; ESPIPE
+  // for a pipe and ENODEV for anything else that is not a regular file. See
+  // services/files.md#writes-and-durability.
+  int (*allocate)(int descriptor, uint64_t offset, uint64_t length);
+
   // Removes a name. `isDirectory` says which kind is expected, distinguishing rmdir() from
   // unlink().
   //
