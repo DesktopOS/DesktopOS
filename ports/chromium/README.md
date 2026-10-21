@@ -1,10 +1,10 @@
 # Chromium port: proposed scope and gaps
 
-Status: proposal. Upstream sources were reviewed on 2026-09-09; the OS facts below were checked
-against the tree on 2026-10-17. No Chromium, V8, Node.js or Electron build has been attempted.
-Upstream links track moving branches; the first implementation milestone must replace them with
-the selected release revisions. The milestones below describe proposed work, not supported
-functionality.
+Status: proposal, with the [build decisions](#decisions-before-the-first-build) settled on
+2026-10-21. Upstream links are to the pinned release. The OS facts below were checked against the
+tree on 2026-10-21. V8's `d8` has been cross-built for Linux on this project's Mac as a check of
+the build host and compilers; nothing has been built for DesktopOS. The milestones below describe
+proposed work, not supported functionality.
 
 Porting Chromium means adding a browser-class application platform to DesktopOS. Most of the
 work is below the web engine: Chromium's process, memory, IPC, networking and graphics
@@ -37,7 +37,7 @@ A native Ozone backend is a suitable window-system boundary. Ozone abstracts inp
 displays and rendering surfaces; it does not abstract all of Chromium's OS dependencies. Wayland
 is an alternative if running other Wayland clients is also a goal, but would add a
 server/protocol integration project. See Chromium's
-[Ozone overview](https://chromium.googlesource.com/chromium/src/+/main/docs/ozone_overview.md).
+[Ozone overview](https://chromium.googlesource.com/chromium/src/+/refs/tags/156.0.8078.47/docs/ozone_overview.md).
 The [native UI architecture](../../library/ui.md) describes the window, input, rendering and
 desktop-service foundations the system's own framework uses.
 
@@ -49,14 +49,14 @@ handles, channels, memory objects and address-space reservations rather than des
 
 | Area | Fuchsia implementation | DesktopOS counterpart |
 |---|---|---|
-| Process launch | [launch_fuchsia.cc](https://chromium.googlesource.com/chromium/src/+/main/base/process/launch_fuchsia.cc): `LaunchOptions::handles_to_transfer` hands each child its handles at creation | `Loader.launch`'s `handles`, which the child takes with `takeStartupHandle` ([handles at launch](../../library/loader.md#handles-at-launch)) |
-| Mojo transport | [channel_fuchsia.cc](https://chromium.googlesource.com/chromium/src/+/main/mojo/core/channel_fuchsia.cc) over Zircon channels | [Channels](../../common-include/base/system/channel.h), which carry bytes and typed handles |
-| Shared memory | [platform_shared_memory_region_fuchsia.cc](https://chromium.googlesource.com/chromium/src/+/main/base/memory/platform_shared_memory_region_fuchsia.cc) over VMOs | [Pagesets](../../common-include/base/system/pageset.h) |
-| Message pump | [message_pump_fuchsia.cc](https://chromium.googlesource.com/chromium/src/+/main/base/message_loop/message_pump_fuchsia.cc) over a port | Ports and the [executor](../../library/executor.md) |
-| V8 platform | [platform-fuchsia.cc](https://github.com/v8/v8/blob/main/src/base/platform/platform-fuchsia.cc) over child VMARs | Reservations; see [large reservations](../../kernel/memory/large-reservations-proposal.md) |
-| PartitionAlloc pages | [page_allocator_internals_fuchsia.h](https://chromium.googlesource.com/chromium/src/+/main/base/allocator/partition_allocator/src/partition_alloc/page_allocator_internals_fuchsia.h) | The same reservations |
+| Process launch | [launch_fuchsia.cc](https://chromium.googlesource.com/chromium/src/+/refs/tags/156.0.8078.47/base/process/launch_fuchsia.cc): `LaunchOptions::handles_to_transfer` hands each child its handles at creation | `Loader.launch`'s `handles`, which the child takes with `takeStartupHandle` ([handles at launch](../../library/loader.md#handles-at-launch)) |
+| Mojo transport | [channel_fuchsia.cc](https://chromium.googlesource.com/chromium/src/+/refs/tags/156.0.8078.47/mojo/core/channel_fuchsia.cc) over Zircon channels | [Channels](../../common-include/base/system/channel.h), which carry bytes and typed handles |
+| Shared memory | [platform_shared_memory_region_fuchsia.cc](https://chromium.googlesource.com/chromium/src/+/refs/tags/156.0.8078.47/base/memory/platform_shared_memory_region_fuchsia.cc) over VMOs | [Pagesets](../../common-include/base/system/pageset.h) |
+| Message pump | [message_pump_fuchsia.cc](https://chromium.googlesource.com/chromium/src/+/refs/tags/156.0.8078.47/base/message_loop/message_pump_fuchsia.cc) over a port | Ports and the [executor](../../library/executor.md) |
+| V8 platform | [platform-fuchsia.cc](https://github.com/v8/v8/blob/392e44423f46d75904da712fadea4c7d5d97967f/src/base/platform/platform-fuchsia.cc) over child VMARs | Reservations; see [large reservations](../../kernel/memory/large-reservations-proposal.md) |
+| PartitionAlloc pages | [page_allocator_internals_fuchsia.h](https://chromium.googlesource.com/chromium/src/+/refs/tags/156.0.8078.47/base/allocator/partition_allocator/src/partition_alloc/page_allocator_internals_fuchsia.h) | The same reservations |
 | Crash capture | Crashpad's Fuchsia backend, over exception channels | [Exception channels and crash handlers](../../kernel/exceptions.md) |
-| Sandbox | [sandbox/policy/fuchsia](https://chromium.googlesource.com/chromium/src/+/main/sandbox/policy/fuchsia/) grants each child only the services it may use | A [restricted launch](../../library/loader.md#restricted-launch), which names exactly the services a child may open within its program's [declared use](../../library/loader.md#declared-use) |
+| Sandbox | [sandbox/policy/fuchsia](https://chromium.googlesource.com/chromium/src/+/refs/tags/156.0.8078.47/sandbox/policy/fuchsia/) grants each child only the services it may use | A [restricted launch](../../library/loader.md#restricted-launch), which names exactly the services a child may open within its program's [declared use](../../library/loader.md#declared-use) |
 
 Fuchsia's window and service integration (Flatland, FIDL, its component framework) does not
 carry over; Ozone, the Compositor and Cap'n Proto services replace them. A new `target_os` with
@@ -65,45 +65,81 @@ in the Fuchsia SDK.
 
 ## Decisions before the first build
 
-These need an answer before any code builds; none is OS work.
+Settled on 2026-10-21. The checks behind them were run on the 10-core, 16 GB Apple silicon Mac
+(macOS 27.0.1, Xcode SDK 27.0) that builds the OS, in a throwaway V8 checkout.
 
-- **Release:** pin one Chromium release and its `DEPS`. The same pin fixes the V8, Skia, ICU and
-  BoringSSL revisions. The system's [Skia](../skia/README.md), [ICU](../icu/README.md) and
-  [HarfBuzz](../harfbuzz/README.md) follow Chromium m149's revisions for the native UI; Chromium
-  builds its own copies regardless.
-- **Build host:** Chromium's build documentation describes cross-building Linux, Android and
-  Fuchsia targets from a Linux host, and a macOS host only for macOS and iOS targets (not
-  re-checked against a pinned release). Plan on a Linux build machine or virtual machine with
-  roughly 150 to 200 GB free for the checkout and an output directory, or take on making the
-  build's host-side tools work on macOS. Keep GN, Ninja, depot_tools, Python, Node and the
-  resource and snapshot generators on that host; self-hosting the browser build is a separate
-  goal.
-- **Compilers:** build with the tree's clang ([toolchain](../../toolchain/README.md), LLVM 23.1
-  at the time of writing) through `clang_base_path` rather than Chromium's pinned clang, with
-  `clang_use_chrome_plugins = false`. Chromium also builds Rust code; the toolchain's Rust (see
-  [toolchain](../../toolchain/README.md)) has `desktopos` targets and a standard library. Decide
-  whether Chromium builds Rust's standard library itself, as it normally does, or uses the
-  toolchain's (`rust_sysroot_absolute`).
-- **C++ library:** Chromium links its own libc++ statically by default (`use_custom_libcxx`).
-  That gives the process two C++ libraries once Chromium calls the OS's C++ libraries
-  (libbase-cpp and Cap'n Proto clients, see [libraries](../../library/README.md)), which
-  rebuild together against one libc++. Proposed: `use_custom_libcxx = false`, building against
-  the SDK's libc++, and patching Chromium where it depends on its own libc++ revision.
+- **Release: Chromium 156.0.8078.47**, the newest stable release
+  ([Chromium Dash](https://chromiumdash.appspot.com/releases?platform=Linux), released
+  2026-10-20), at `chromium/src` commit `1d17a2e2ee147bb7d6ae2ab6abdb3a2510c17775`. Its
+  [DEPS](https://chromium.googlesource.com/chromium/src/+/refs/tags/156.0.8078.47/DEPS) fixes
+  the rest: V8 15.6.75.19 (`392e44423f46d75904da712fadea4c7d5d97967f`), Skia
+  `886e42fda11610a56dd1b22e8697e27f9d1e34f2` and BoringSSL
+  `2ea3200c3a3ec176613ab7a0b9a4ffc6db846120`. Its own toolchain pins are clang
+  `llvmorg-24-init-7747-g62397f8b` and Rust `1edd55dcfcd573872c727fa3e086369a71661ee0`, which
+  the port does not use (see compilers below). The system's [Skia](../skia/README.md),
+  [ICU](../icu/README.md) and [HarfBuzz](../harfbuzz/README.md) follow m149 for the native UI and
+  need not move; Chromium builds its own copies regardless.
+- **Checkout:** `gclient sync --no-history --shallow`, gclient's counterpart of the depth-one
+  submodules. A standalone V8 at the pin checked out that way took 4.5 GB, 1.5 GB of it
+  Chromium's prebuilt Rust toolchain and 394 MB its clang, which the port does not need and can
+  leave out with `custom_deps`. A full Chromium checkout has not been measured; Chromium's
+  [Linux instructions](https://chromium.googlesource.com/chromium/src/+/refs/tags/156.0.8078.47/docs/linux/build_instructions.md)
+  ask for at least 100 GB free for checkout and build together. gclient checkouts are not
+  submodules and their hooks write into them, so the port's checkout lives outside `external/`.
+- **Build host: the Mac.** Chromium's GN restricts the host only for Android (Linux), Apple
+  (Mac or Linux) and Fuchsia (Linux or Mac) targets (`build/config/BUILDCONFIG.gn`,
+  `build/toolchain/fuchsia/BUILD.gn`); a new `target_os` brings its own toolchain and has no
+  such check. Every host tool a desktop Chromium build runs (GN, Ninja, mksnapshot, Torque,
+  protoc, the Python generators, gperf, bison, Node) already builds or ships for the Mac, since
+  macOS Chromium is built there. A Linux machine would have to be x86-64, which the Linux
+  instructions require, so a virtual machine on this Mac would be an unsupported arm64 host.
+  Checked: V8's `d8` for `target_os="linux" target_cpu="arm64"` built from the Mac with
+  `autoninja -C out/linux-arm64 -j 10 d8` in 23 min 42 s, its snapshot generated by a Mac
+  `mksnapshot` and its Temporal support compiled from Rust; output 1.1 GB, `d8` 55 MB (34 MB
+  stripped). The one gap was packaging: Chromium's clang for Mac hosts carries no Linux
+  compiler-rt, which a DesktopOS build takes from the SDK instead. Disk is the constraint on
+  this machine, which had 12 to 31 GB free of 460 GB during the checks: enough for V8, not for
+  Chromium.
+- **Compilers: the tree's clang and Rust**, through `clang_base_path` and
+  `rust_sysroot_absolute`, with `clang_use_chrome_plugins = false`, so Rust's standard library
+  is the toolchain's prebuilt one rather than one Chromium builds. Checked with LLVM 23.1.3 and
+  Rust 1.99.0:
+  - Clang built the same `d8` in 23 min 57 s. The only incompatibility was one warning flag
+    clang 23 does not know, `-Wno-stringop-overread` (in `build/config/compiler/BUILD.gn` and
+    V8's `BUILD.gn`), fatal under `-Werror`. Chromium beyond V8 may pass more.
+  - GN links `lib/clang/<version>/lib/darwin/libclang_rt.osx.a` from `clang_base_path` into
+    every Mac host program (`//build/config/clang:compiler_builtins`), and the tree's clang has
+    no compiler-rt in its resource directory. The check borrowed Xcode's. Either
+    `tools/toolchain.py` builds the Mac builtins, or the port's `build/` patch names another.
+  - Rust built V8's crate graph for the Mac host, proc macros and build scripts included, with
+    two adjustments: `RUSTC_BOOTSTRAP=1`, since Chromium's rules pass `-Z` options
+    (`-Zallow-features`, `-Zexternal-clangrt` and others) to any rustc, and dropping
+    `profiler_builtins` from what `build/rust/std/BUILD.gn` copies out of the sysroot, since the
+    tree's standard library has no profiler runtime. Chromium proper uses many more crates and
+    may need newer nightly features than 1.99 has; that is untested.
+- **C++ library: the SDK's libc++** (`use_custom_libcxx = false`). Chromium's own libc++ would
+  give the process two C++ libraries once Chromium calls the OS's C++ libraries (libbase-cpp
+  and Cap'n Proto clients, see [libraries](../../library/README.md)). Patch Chromium where it
+  depends on its own libc++ revision. The host tools keep Chromium's libc++, which clang 23
+  built without complaint in the `d8` checks; building against the SDK's has not been tried.
 - **GN toolchain:** add a `desktopos` toolchain definition over the [SDK](../../library/sdk.md)
-  sysroot. Audit platform detection, ABI flags, atomics, unwinding, symbol visibility and
-  generated configuration. Setting `target_os` alone is not sufficient.
-- **Installation:** the sealed system volume is sized to its contents, and the partitions that
-  hold it are fixed 256 MB slots (`DEFAULT_SLOT_SIZE` in
-  [mkdiskimage.py](../../tools/mkdiskimage.py)). The aarch64 production `Desktop.img` was 57 MB
-  on 2026-10-17. A browser with its V8 snapshot, resource packs and ICU data has not been
-  measured here, but is expected to take a large share of the rest. Either the slot grows,
-  which changes the install layout, or the browser installs as a bundle on the
-  [user volume](../../services/storage.md#what-the-user-volume-adds).
+  sysroot, in Chromium's `build/` repository, which V8 shares, so `d8` and Chromium use one
+  definition. Audit platform detection, ABI flags, atomics, unwinding, symbol visibility and
+  generated configuration. Setting `target_os` alone is not sufficient; `clang_lib` in
+  `build/config/clang/BUILD.gn`, for one, asserts on an operating system it does not know.
+- **Installation: a bundle on the [user volume](../../services/storage.md#what-the-user-volume-adds)**,
+  built and staged by the ports repository (`../DesktopOS-Ports`) like its other ports, so the
+  system volume's 256 MB slots (`DEFAULT_SLOT_SIZE` in [mkdiskimage.py](../../tools/mkdiskimage.py))
+  do not limit it. The data volume a QEMU run uses is 64 MiB (`DEFAULT_SIZE` in
+  [mkdesktopfs.py](../../tools/mkdesktopfs.py)) and `--update` keeps its size, which holds `d8`
+  but not Chromium.
+- **First target: `d8`**, as [below](#intermediate-ports). It proves the GN toolchain, the
+  compilers and V8's platform layer on a checkout and build small enough for this Mac.
 
 ## Blockers
 
 What stands between the current tree and running Chromium's multi-process architecture, as
-checked on 2026-10-17.
+checked on 2026-10-21. None of them stands in the way of building `d8`.
 
 ### 1. No asynchronous signals
 
@@ -167,7 +203,7 @@ Linux's implementation.
 | Virtual memory and JIT | Demand paging, reservations, shared pagesets, copy-on-write and protection changes exist, and so do what V8 and PartitionAlloc ask of reservations: memory reserved inaccessible and opened later, discard, atomic replacement, aligned placement, costs that follow mapped memory rather than range size, and a low 4 GB nothing can map ([large reservations](../../kernel/memory/large-reservations-proposal.md)). [VM sysdeps](../../library/base/mlibc/sysdeps.cpp), [memory contracts](../../kernel/memory/memory.md). | Adapt V8 and PartitionAlloc to reserve through `vmarReserve`, and close the remaining gaps in the [large reservations proposal](../../kernel/memory/large-reservations-proposal.md). User-mode instruction-cache maintenance on aarch64 is already allowed. WebAssembly trap handling can use V8's POSIX trap handler through `sigaction`, and sampling profilers can suspend threads and read their registers; see [exceptions](../../kernel/exceptions.md). Measure the cost of a handled fault before relying on fault-driven designs. Executable memory needs the manifest's `jit` ([executable memory](../../library/loader.md#executable-memory)). |
 | Processes | The Loader launches ELF images with arguments, environment, standard streams and up to 32 further handles of the launcher's ([handles at launch](../../library/loader.md#handles-at-launch)), returning a process handle that can wait for and end the process (every right, with the process started suspended, for a debugging launch), and supervises each one's unhandled exceptions. A [restricted launch](../../library/loader.md#restricted-launch) gives a child less than its manifest. The working directory travels in `PWD`. [Launch protocol](../../services/loader/loader.capnp). | Child launch policies per process type and reliable asynchronous exit and cancellation handling. Adapt Chromium's child launch to this model, as Fuchsia's does. A Linux-style fork/exec or zygote is an alternative, not a prerequisite for a native backend. |
 | Threads and asynchronous I/O | Native threads, TLS, futexes, timers, waitable objects, event pairs and ports. libc poll/select wait on descriptor readiness events ([readiness](../../services/files.md#readiness-and-poll)), and epoll keeps them bound in a [watch set](../../services/files.md#watch-sets). [Sysdeps](../../library/base/mlibc/sysdeps.cpp), [Executor](../../library/executor.md). | Nonblocking behavior, wakeups, shutdown and cancellation. Integrate Chromium's message pumps with ports. Close the [C library gaps](#2-c-library-gaps), or adapt the callers. Existing descriptor serialization and RPC ownership need to support worker-pool use without serializing unrelated blocking I/O. |
-| IPC and shared memory | Channels transfer bytes and typed handles; pagesets support shared mappings. [Channel contract](../../common-include/base/system/channel.h). `AF_UNIX` sockets and `socketpair` are channels underneath, and `SCM_RIGHTS` passes local sockets and handle descriptors ([local sockets](../../services/local-sockets.md)). | Implement Mojo's platform transport, process bootstrap, shared-buffer operations and handle ownership. Handle queue pressure, message sizing, rights reduction and peer death. Keep Chromium's Mojo interfaces; Cap'n Proto remains the OS service protocol. Mojo's POSIX channel over local sockets is an alternative compatibility route, but it also passes shared-memory and other descriptors, which would have to become handle descriptors. [Mojo architecture](https://chromium.googlesource.com/chromium/src/+/main/mojo/README.md). |
+| IPC and shared memory | Channels transfer bytes and typed handles; pagesets support shared mappings. [Channel contract](../../common-include/base/system/channel.h). `AF_UNIX` sockets and `socketpair` are channels underneath, and `SCM_RIGHTS` passes local sockets and handle descriptors ([local sockets](../../services/local-sockets.md)). | Implement Mojo's platform transport, process bootstrap, shared-buffer operations and handle ownership. Handle queue pressure, message sizing, rights reduction and peer death. Keep Chromium's Mojo interfaces; Cap'n Proto remains the OS service protocol. Mojo's POSIX channel over local sockets is an alternative compatibility route, but it also passes shared-memory and other descriptors, which would have to become handle descriptors. [Mojo architecture](https://chromium.googlesource.com/chromium/src/+/refs/tags/156.0.8078.47/mojo/README.md). |
 | Files and profiles | Writable desktopfs, cached mappings, shared/private mmap and explicit flushes; files removed while open, byte-range locks, atomic rename between directories and directory watching. [File contracts](../../services/files.md), [durability](../../services/storage.md). | Add the metadata and path operations Chromium requires. Validate database journals, WAL/shared-memory coordination, sync ordering and crash recovery before persistent profiles. |
 | Runtime loading | ELF dependency graphs, eager relocations, TLS and constructors support startup and runtime loading. [Loader](../../library/loader.md). | Prefer a static browser build at first. A component build loads hundreds of shared libraries; validate it against the Loader contract, including late initial-exec TLS. |
 | Networking | TCP and UDP [sockets](../../services/network.md#sockets) over IPv4 and IPv6 through the lwIP-based network service, a [resolver](../../services/network.md#name-resolution) for address lookups, and TLS through [OpenSSL](../openssl/README.md), on virtio, the laptop's Ethernet and Intel Wi-Fi. [Networking](../../services/network.md), [drivers](../../drivers/README.md). | Validate against Chromium's use of nonblocking readiness, loopback, configuration and routing changes, connection lifecycle, IPv6, and TLS trust policy. Later cover proxies, network changes and network policy finer than [reach](../../services/network.md#reach). |
@@ -200,14 +236,14 @@ Several details deserve early design work:
 ## Third-party port inventory
 
 The authoritative manifest is the pinned Chromium revision's
-[DEPS](https://chromium.googlesource.com/chromium/src/+/main/DEPS). The following is a work
+[DEPS](https://chromium.googlesource.com/chromium/src/+/refs/tags/156.0.8078.47/DEPS). The following is a work
 inventory, not an exhaustive package list or a promise that every listed library is enabled in
 every release.
 
 | Component | Porting work and staging |
 |---|---|
 | Chromium base, content, Blink, Mojo and Viz | The main platform port: build flags, OS utilities, processes, scheduling, storage, IPC, rendering and sandbox backends, modeled on [Fuchsia's](#fuchsia-as-the-template). Blink remains the web engine; it is not replaced by the OS UI library. |
-| V8 and Chromium allocators | Native platform support, JIT/Wasm, memory reservation/protection, worker threads, clocks, entropy and snapshots. Audit PartitionAlloc as well as V8; the presence of mimalloc in the OS does not satisfy Chromium's allocator contracts. [V8 POSIX platform implementation](https://github.com/v8/v8/blob/main/src/base/platform/platform-posix.cc). |
+| V8 and Chromium allocators | Native platform support, JIT/Wasm, memory reservation/protection, worker threads, clocks, entropy and snapshots. Audit PartitionAlloc as well as V8; the presence of mimalloc in the OS does not satisfy Chromium's allocator contracts. [V8 POSIX platform implementation](https://github.com/v8/v8/blob/392e44423f46d75904da712fadea4c7d5d97967f/src/base/platform/platform-posix.cc). |
 | Skia, FreeType, HarfBuzz and ICU | Ports of [Skia](../skia/README.md) (raster and Graphite over Vulkan), FreeType, [HarfBuzz](../harfbuzz/README.md) and [ICU](../icu/README.md) exist, pinned to Chromium m149's revisions for the native UI. Chromium builds its pinned copies; adapt font discovery and data packaging. Fontconfig is an optional reuse choice versus a native font manager. |
 | Network and crypto dependencies | BoringSSL and selected resolver, protocol and compression dependencies such as nghttp2, zlib and Brotli, in the pinned build graph. The system's OpenSSL serves Python, OpenSSH and curl ([network](../../services/network.md)) and is not interchangeable with Chromium's BoringSSL. |
 | TCP/IP stack and certificate data | The OS stack is lwIP behind the [network service](../../services/network.md), separate from the browser's networking libraries. Validate its socket semantics, IPv6 and throughput against Chromium's needs. Plan trust-store distribution and updates; a crypto library alone supplies neither IP networking nor trust policy. |
@@ -252,7 +288,7 @@ defined; they need not wait for the complete renderer.
 
 | Milestone | Exit evidence |
 |---|---|
-| 1. Settle the build | Answer the [decisions](#decisions-before-the-first-build), pin a release, generate its dependency and feature inventory, and cross-build `d8` against the OS SDK. Record required runtime and compiler adjustments and disabled features. |
+| 1. Settle the build | With the [decisions](#decisions-before-the-first-build) made and the release pinned: generate its dependency and feature inventory, add the `desktopos` GN toolchain, and cross-build `d8` against the OS SDK. Record required runtime and compiler adjustments and disabled features. |
 | 2. Prove runtime primitives | Run V8's JavaScript, JIT and Wasm tests. Close the [C library gaps](#2-c-library-gaps). Exercise memory protection, aligned reservations, threads, timer wakeups, nonblocking streams, child exit and IPC transfer under failure. |
 | 3. Run Chromium's base and Mojo | `base_unittests` and `mojo_unittests`, with handles passed at launch. |
 | 4. Run Chromium content | Build `content_shell`, first single-process and headless, then multi-process through native Ozone. Render a local page with working input, resize and multiple processes. Demonstrate shared-buffer release and child-crash cleanup. |
