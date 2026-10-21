@@ -11128,48 +11128,56 @@ static desktop::base::Task launchBenchmark(desktop::base::Executor &executor,
 
 static int commitFile(const std::string &path);
 
-// Writes a new 32 MB file on the user volume in writes of 4 KB, 64 KB and 1 MB, and logs how long
-// each took to write, to close (which writes the file back) and to commit. See
-// services/storage.md, Write throughput.
+// Writes a new file in writes of 256 bytes, 4 KB, 64 KB and 1 MB, and logs how long each took to
+// write, to close (which writes the file back) and to commit: 32 MB, or 8,192 writes where that is
+// less. On the user volume, then on /tmp, where nothing is written back and each write costs only
+// its round trips. See services/storage.md, Write throughput.
 static int measureWrites() {
   constexpr size_t kLength = 32 * 1024 * 1024;
-  const std::string path = "/Home/measure-writes";
+  constexpr size_t kMostWrites = 8192;
   int failures = 0;
-  for (size_t chunk : {size_t(4096), size_t(65536), size_t(1024 * 1024)}) {
-    unlink(path.c_str());
-    std::vector<unsigned char> buffer(chunk, 0x5a);
-    auto start = nowMicroseconds();
-    auto descriptor = open(path.c_str(), O_CREAT | O_WRONLY | O_TRUNC, 0644);
-    if (descriptor < 0) {
-      desktop::base::logError("Measuring writes: open said errno %d.", errno);
-      return failures + 1;
-    }
-    size_t done = 0;
-    while (done < kLength) {
-      if (write(descriptor, buffer.data(), chunk) != static_cast<ssize_t>(chunk)) {
-        desktop::base::logError("Measuring writes: write said errno %d.", errno);
-        ++failures;
-        break;
+  for (const std::string path : {"/Home/measure-writes", "/tmp/measure-writes"}) {
+    auto onVolume = path.starts_with("/Home/");
+    for (size_t chunk : {size_t(256), size_t(4096), size_t(65536), size_t(1024 * 1024)}) {
+      unlink(path.c_str());
+      auto length = std::min(kLength, chunk * kMostWrites);
+      std::vector<unsigned char> buffer(chunk, 0x5a);
+      auto start = nowMicroseconds();
+      auto descriptor = open(path.c_str(), O_CREAT | O_WRONLY | O_TRUNC, 0644);
+      if (descriptor < 0) {
+        desktop::base::logError("Measuring writes: open said errno %d.", errno);
+        return failures + 1;
       }
-      done += chunk;
+      size_t done = 0;
+      while (done < length) {
+        if (write(descriptor, buffer.data(), chunk) != static_cast<ssize_t>(chunk)) {
+          desktop::base::logError("Measuring writes: write said errno %d.", errno);
+          ++failures;
+          break;
+        }
+        done += chunk;
+      }
+      auto written = nowMicroseconds();
+      failures += close(descriptor) != 0;
+      auto closed = nowMicroseconds();
+      failures += onVolume && (commitFile(path) != 0);
+      auto committed = nowMicroseconds();
+      auto rate = [&](uint64_t from, uint64_t to) {
+        return static_cast<unsigned long long>(to > from ? (done >> 10) * 1000000 / (to - from)
+                                                         : 0);
+      };
+      desktop::base::logInfo(
+          "Measuring writes: %zu KB to %s in %zu-byte writes: writing %llu ms (%llu us a write), "
+          "closing %llu ms, committing %llu ms; %llu KB/s writing, %llu KB/s overall.",
+          done >> 10, path.c_str(), chunk,
+          static_cast<unsigned long long>((written - start) / 1000),
+          static_cast<unsigned long long>((written - start) / (done / chunk)),
+          static_cast<unsigned long long>((closed - written) / 1000),
+          static_cast<unsigned long long>((committed - closed) / 1000), rate(start, written),
+          rate(start, committed));
     }
-    auto written = nowMicroseconds();
-    failures += close(descriptor) != 0;
-    auto closed = nowMicroseconds();
-    failures += commitFile(path) != 0;
-    auto committed = nowMicroseconds();
-    auto rate = [&](uint64_t from, uint64_t to) {
-      return static_cast<unsigned long long>(to > from ? (done >> 10) * 1000000 / (to - from) : 0);
-    };
-    desktop::base::logInfo("Measuring writes: %zu MB in %zu-byte writes: writing %llu ms, closing "
-                           "%llu ms, committing %llu ms; %llu KB/s writing, %llu KB/s overall.",
-                           done >> 20, chunk,
-                           static_cast<unsigned long long>((written - start) / 1000),
-                           static_cast<unsigned long long>((closed - written) / 1000),
-                           static_cast<unsigned long long>((committed - closed) / 1000),
-                           rate(start, written), rate(start, committed));
+    failures += unlink(path.c_str()) != 0;
   }
-  failures += unlink(path.c_str()) != 0;
   return failures;
 }
 

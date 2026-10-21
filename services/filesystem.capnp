@@ -299,7 +299,21 @@ interface File {
   # With `append`, `offset` is ignored and the range starts at the file's length as the file system
   # takes the request, which is O_APPEND: appends from any number of descriptions at once are given
   # ranges that do not overlap, in the order they are taken.
-  allocate @4 (offset :UInt64, length :UInt64, append :Bool) -> (size :UInt64, offset :UInt64);
+  #
+  # With `store`, the caller stores into the range next, as write() does. Growth is then held back
+  # from every description, through the published length, info and map, until `stored` confirms
+  # the range, so no reader is shown the new length before the bytes inside it are there. `held`
+  # says it was, and the caller then calls `stored` once it has stored. Without `store`, as
+  # posix_fallocate, the zeroes are what the range holds, so the length is shown and the
+  # directory's watchers are told now. See services/files.md#watching-directories.
+  allocate @4 (offset :UInt64, length :UInt64, append :Bool, store :Bool)
+      -> (size :UInt64, offset :UInt64, held :Bool);
+
+  # Confirms that a range `allocate` held for this channel is stored. The length is shown as far as
+  # every range held before it on the file is confirmed, and the directory's watchers are told when
+  # that shows more. A range this channel does not hold is ignored. Closing the channel confirms
+  # what it still holds, stored or not, so a writer that ends mid-write leaves what it stored.
+  stored @6 (offset :UInt64, length :UInt64) -> ();
 
   # Returns a new FileLocks channel on this file. The locks set through it are its own, and closing
   # it releases them, so whoever holds it owns them: the C library keeps one per file in each

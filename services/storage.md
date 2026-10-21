@@ -185,32 +185,43 @@ from every form of corruption. The host tool's `--check` validates images.
 
 ### Write throughput
 
-Writing a new file costs, per `write()`, one `File.allocate` round trip, which grows
-the file, takes its blocks and supplies the pages past the old end as zeroes,
-already granted, so the store into them does not fault to the filesystem. Growing a
-file writes nothing back unless the old end was inside a page, whose grant the
-format must then extend. The data reaches the device when the file is written back:
-on the writeback timer, `fsync`, or the last writable descriptor's `close`.
-Writeback collects up to 256 KB of a file's dirty pages at a time, and the reader
-sends that to the block device as 64 KB requests all at once, since a request
-costs about the same however much it moves; see `Reader::transfer` in
-[reader.cpp](../library/filesystem/reader.cpp).
+Writing a new file costs, per `write()`, two round trips. `File.allocate` grows the
+file, takes its blocks and supplies the pages past the old end as zeroes, already
+granted, so the store into them does not fault to the filesystem. `File.stored`
+then shows the new length to the file's other descriptions, which are not shown it
+before the bytes are there (see
+[files.md](files.md#libc-descriptors-and-concurrency)). A write within the length
+needs only the first. Growing a file writes nothing back unless the old end was
+inside a page, whose grant the format must then extend. The data reaches the device
+when the file is written back: on the writeback timer, `fsync`, or the last
+writable descriptor's `close`. Writeback collects up to 256 KB of a file's dirty
+pages at a time, and the reader sends that to the block device as 64 KB requests
+all at once, since a request costs about the same however much it moves; see
+`Reader::transfer` in [reader.cpp](../library/filesystem/reader.cpp).
 
-`tools/run.py test aarch64 --headless --command-line measure=writes` writes a 32 MB
-file to `/Home` in writes of three sizes and logs each one's rate; see
-`measureWrites` in [testsuite.cpp](../apps/testsuite/testsuite.cpp). On 2026-10-05,
-with QEMU's interpreter (TCG) on an Apple M1 Pro and a freshly built `Data.img`:
+`tools/run.py test aarch64 --headless --command-line measure=writes` writes a new
+file in writes of four sizes, 32 MB or 8,192 writes, whichever is less, to `/Home`
+and then to `/tmp`, and logs each one's time per write and rate; see
+`measureWrites` in [testsuite.cpp](../apps/testsuite/testsuite.cpp). On 2026-10-21,
+with QEMU's interpreter (TCG) on an Apple M1 Pro, over two runs, the time per write
+was:
 
-| Writes of | Writing | Closing | Overall |
-|---|---:|---:|---:|
-| 4 KB | 7.0 s | 0.11 s | 4.6 MB/s |
-| 64 KB | 0.57 s | 0.34 s | 36 MB/s |
-| 1 MB | 0.28 s | 0.33 s | 53 MB/s |
+| Writes of | `/Home` | `/tmp` |
+|---|---:|---:|
+| 256 bytes | 2.4 ms | 0.47 ms |
+| 4 KB | 0.74 ms | 0.55 ms |
+| 64 KB | 1.2–1.8 ms | 0.65 ms |
+| 1 MB | 7.5–8.1 ms | 2.0 ms |
 
-Rates vary by a fifth or so between runs. Writes of 4 KB, which toybox's `cp`
-makes, are bound by the `File.allocate` round trip. Closing is mostly the transfers
-themselves, each a round trip through the partition layer and the driver, which
-copies through its DMA pool.
+`File.stored` is about 0.22 ms of each, on both, as much as `File.allocate` is on
+`/tmp`, where nothing is written back. Runs vary by up to a fifth, and on `/Home`
+more where the writeback timer fires during the writes; a third run was a fifth to
+two thirds slower throughout, `/tmp` included, and is left out. The `Data.img` was
+not freshly built, and the 1 MB pass ran out of space at 29 MB. Writes of 4 KB, which toybox's `cp` makes, are bound by the two round
+trips. Writes of 256 bytes into one page are slower still on `/Home`, since each
+extends the grant of the page the last one ended in. Closing is mostly the
+transfers themselves, each a round trip through the partition layer and the driver,
+which copies through its DMA pool.
 
 ## Discarding free blocks
 
@@ -417,7 +428,8 @@ interpreter (TCG) on an Apple M1 Pro:
 | 8 MB in one write | 0.24 s | 0.10 s | 0.13 s | 24 MB/s |
 
 Writes of 4 KB, which toybox's `cp` makes, are bound by each write's
-`File.allocate` round trip and the directory and table reads it makes.
+`File.allocate` and `File.stored` round trips and the directory and table reads
+`File.allocate` makes. The table predates `File.stored`.
 
 ## Metadata and images
 

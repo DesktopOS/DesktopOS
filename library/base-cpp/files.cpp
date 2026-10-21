@@ -1088,10 +1088,11 @@ int changeFile(base::rpc::Client *transport, bool flushing, uint64_t length, uin
 }
 
 // Prepares a range of a file for a store through its mapping: grows the file to reach it and has
-// the volume allocate it, so a full volume fails here rather than as a fault in the store. Returns
-// an errno.
+// the volume allocate it, so a full volume fails here rather than as a fault in the store. `store`
+// says the caller stores into it next; `held` then says the file system keeps the growth from every
+// description until storedFile confirms it. Returns an errno.
 int allocateFile(base::rpc::Client *transport, uint64_t &offset, uint64_t length, bool append,
-                 uint64_t &size) {
+                 bool store, uint64_t &size, bool *held = nullptr) {
   if (!transport) {
     return EBADF;
   }
@@ -1101,6 +1102,7 @@ int allocateFile(base::rpc::Client *transport, uint64_t &offset, uint64_t length
   request.setOffset(offset);
   request.setLength(length);
   request.setAppend(append);
+  request.setStore(store);
 
   auto allocated = request.send().wait();
   if (!allocated.ok()) {
@@ -1116,7 +1118,20 @@ int allocateFile(base::rpc::Client *transport, uint64_t &offset, uint64_t length
 
   offset = allocated.results().getOffset();
   size = allocated.results().getSize();
+  if (held) {
+    *held = allocated.results().getHeld();
+  }
   return 0;
+}
+
+// Confirms that a range allocateFile held is stored, so other descriptions are shown it. A failure
+// leaves it held until the description's channel closes, which confirms it.
+void storedFile(base::rpc::Client *transport, uint64_t offset, uint64_t length) {
+  rpc::File::Client file(*transport);
+  auto request = file.storedRequest();
+  request.setOffset(offset);
+  request.setLength(length);
+  (void)request.send().wait();
 }
 
 // The parent of a normalized path (what ".." names), or the root itself. Textual, since normalize()
@@ -1980,17 +1995,23 @@ int Files::store(FileDescription &file, const void *buffer, size_t count, uint64
   // without this would ask at the first touch of each page, and a refusal there is a fault that
   // kills the process.
   uint64_t size = 0;
-  if (auto error = allocateFile(file.transport.get(), offset, count, append, size)) {
+  bool held = false;
+  if (auto error = allocateFile(file.transport.get(), offset, count, append, true, size, &held)) {
     return error;
   }
 
-  if (auto failed = remap(file, size)) {
-    return failed;
+  // A held range is confirmed even when the copy cannot be made, since nothing else would show it.
+  auto failed = remap(file, size);
+  if (!failed) {
+    memcpy(const_cast<uint8_t *>(file.at) + offset, buffer, count);
+    file.dirty = true;
   }
 
-  memcpy(const_cast<uint8_t *>(file.at) + offset, buffer, count);
-  file.dirty = true;
-  return 0;
+  // Growth is shown to other descriptions only now, so none reads the range before it is stored.
+  if (held) {
+    storedFile(file.transport.get(), offset, count);
+  }
+  return failed;
 }
 
 int Files::readAt(int descriptor, void *buffer, size_t count, int64_t offset, long *transferred) {
@@ -3081,7 +3102,7 @@ int Files::allocate(int descriptor, uint64_t offset, uint64_t length) {
 
   std::lock_guard held(file.lock);
   uint64_t size = 0;
-  if (auto error = allocateFile(file.transport.get(), offset, length, false, size)) {
+  if (auto error = allocateFile(file.transport.get(), offset, length, false, false, size)) {
     return error;
   }
   return remap(file, size);

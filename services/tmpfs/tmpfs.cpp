@@ -136,10 +136,12 @@ struct Node {
   uint64_t claimed = 0;
 
   // A file's length and modification time, published to its descriptions while a File channel to
-  // it is open, which `opened` counts.
+  // it is open, which `opened` counts. Of the length, what `shown` shows, which writes still
+  // storing hold back.
   filesystem::PublishedState state;
+  filesystem::ShownLength shown;
   unsigned opened = 0;
-  void publish() { state.publish(size, modified); }
+  void publish() { state.publish(shown.of(size), modified); }
 
   // A file's byte-range locks, made by the first File.openLocks. Each FileLocks channel keeps a
   // reference, so they last as long as one holds them.
@@ -883,15 +885,17 @@ public:
     ++file_->opened;
   }
 
-  // A name outlives its channels, so the page publishing its length goes with the last.
+  // A name outlives its channels, so the page publishing its length goes with the last. What this
+  // channel held is shown, since nothing can store into it now.
   ~FileService() {
+    confirm(0, 0);
     if (!--file_->opened) {
       file_->state.release();
     }
   }
 
   base::rpc::Handled info(InfoContext context) override {
-    context.results().setSize(file_->size);
+    context.results().setSize(file_->shown.of(file_->size));
     context.results().setModified(file_->modified);
     context.results().setReadOnly(readOnly());
     context.results().setInode(file_->inode);
@@ -911,11 +915,12 @@ public:
     }
 
     context.handles.pages = file_->pages.duplicate(rights);
-    if (!readOnly() && file_->state.make(file_->size, file_->modified)) {
+    auto shown = file_->shown.of(file_->size);
+    if (!readOnly() && file_->state.make(shown, file_->modified)) {
       context.handles.state = file_->state.share();
     }
     context.results().setOffset(0);
-    context.results().setSize(file_->size);
+    context.results().setSize(shown);
     context.results().setModified(file_->modified);
     context.results().setReadOnly(readOnly());
     context.results().setInode(file_->inode);
@@ -925,7 +930,8 @@ public:
 
   // There is nothing to write back, so this only says the file changed. A program calls it once it
   // has finished writing (libc's close and fsync both do), which makes it the moment to tell a
-  // watcher: allocate comes before the bytes are stored.
+  // watcher of stores through a mapping, which nothing here sees; write() reports through stored.
+  // Nothing tells a watcher of a store through a mapping that is never flushed.
   base::rpc::Handled flush(FlushContext context) override {
     file_->changed();
     context.reply();
@@ -938,6 +944,8 @@ public:
       co_return;
     }
 
+    // A length set outright is shown whole, whatever writes were storing into the old one.
+    file_->shown.clear();
     if (auto status = volume_.resize(*file_, context.params().getSize());
         status != SystemCallError::kSuccess) {
       context.fail(status);
@@ -970,23 +978,41 @@ public:
       co_return;
     }
 
+    // Held before the length grows, so the growth is never shown before the store fills it.
+    auto store = context.params().getStore();
+    auto held = store && file_->shown.hold(offset, offset + length, this, before);
     if (offset + length > before) {
       if (auto status = volume_.resize(*file_, offset + length);
           status != SystemCallError::kSuccess) {
+        if (held) {
+          (void)file_->shown.confirm(offset, offset + length, this, file_->size);
+        }
         context.fail(status);
         co_return;
       }
     }
 
-    // Allocation comes before a write, so it is when the write is dated.
+    // Allocation comes before a write, so it is when the write is dated. Growth for a store is
+    // reported once stored shows it.
     file_->modified = now();
     file_->publish();
-    if (file_->size != before) {
+    if (!store && (file_->size != before)) {
       file_->changed();
     }
 
     context.results().setSize(file_->size);
     context.results().setOffset(offset);
+    context.results().setHeld(held);
+    context.reply();
+    co_return;
+  }
+
+  base::rpc::Handled stored(StoredContext context) override {
+    auto offset = context.params().getOffset();
+    auto end = offset + context.params().getLength();
+    if (end > offset) {
+      confirm(offset, end);
+    }
     context.reply();
     co_return;
   }
@@ -1000,6 +1026,14 @@ public:
 
 private:
   bool readOnly() const { return volume_.readOnly() || restricted_; }
+
+  // Confirms a range this channel held, or every one with `end` zero, and shows what that reveals.
+  void confirm(uint64_t start, uint64_t end) {
+    if (file_->shown.confirm(start, end, this, file_->size)) {
+      file_->publish();
+      file_->changed();
+    }
+  }
 
   Volume &volume_;
   std::shared_ptr<Node> file_;

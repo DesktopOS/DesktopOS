@@ -266,13 +266,19 @@ looks at the name again to learn what it holds now. In
 | `Directory.remove` | `removed` |
 | `Directory.rename` | `removed` for the old name, then `added` for the new one, or `changed` when it replaced an existing name; a [move](#renaming-and-moving) reports the first to the directory it left and the second to the one it entered |
 | `Directory.setModified`, `File.setSize` | `changed` |
+| `File.allocate` without `store` that grew the file, which is `posix_fallocate` | `changed` |
+| `File.stored`, or a `File` channel closing, that showed more of the file | `changed` |
 | Writeback that collected dirty pages | `changed` |
 
-A write through a mapping is reported when its pages are collected, not when the
-write is granted, because the grant comes before the bytes are stored. Collection
-happens on `File.flush`, which libc's `fsync` and the last `close` of a written file
-reach, on `FileSystem.flush`, and on the writeback timer about five seconds after
-the first write. A truncating editor produces a `changed` for the truncation and
+A `write()` that grows a file is reported once its bytes are stored and
+[shown](#libc-descriptors-and-concurrency), by the `File.stored` that follows its copy.
+Any other write, and a store through a mapping, is reported when its pages are
+collected, not when the write is granted, which comes before the bytes are stored.
+Collection happens on `File.flush`, which libc's `fsync` and the last `close` of a
+written file reach, on `FileSystem.flush`, and on the writeback timer about five
+seconds after the first write. A report from the timer is not ordered after the
+writer's copy: a write still being copied when it fires is reported before all of
+its bytes are there. A truncating editor produces a `changed` for the truncation and
 another once its writes are collected; a reader woken by the first can see a short
 file.
 
@@ -325,7 +331,10 @@ hands out the pageset like any other file's, so programs read and write it throu
 their mappings and TmpFs never sees the bytes. There is no pager: a page is produced
 zeroed on its first touch and needs no write grant, so `File.allocate` only grows the
 file, and `File.flush` has nothing to write and only reports the file changed to
-watchers of its directory. Directory watching otherwise follows the table above.
+watchers of its directory. With nothing to collect, a write within the length and a
+store through a mapping are reported only when flushed. Directory watching otherwise
+follows the table above, and a write that grows a file is reported by `File.stored`
+as on a volume.
 Under memory pressure the pages are compressed like other anonymous memory; with no
 swap, they are never written out.
 
@@ -598,9 +607,21 @@ An `O_APPEND` write leaves choosing where it goes to the file system: `File.allo
 with `append` reserves the bytes at the file's end in one step, under the lock every
 change to the length takes, so appends from any number of descriptions, in any
 processes, land one after another and never on the same bytes. `writev` is one
-write, and so one append, whenever its vectors fit in memory together. Readers can
-see an append's bytes as zeroes between the reservation and the copy, as for any
-write.
+write, and so one append, whenever its vectors fit in memory together.
+
+A write that grows a file is not shown to other descriptions until its bytes are
+there, so a reader never finds zeroes where an append goes. `File.allocate` with
+`store` holds growth past what is shown back from the published length, `File.info`
+and `File.map`, and `write()` confirms the range with `File.stored` once it has copied
+it: a second round trip for each write that grows the file (see
+[Write throughput](storage.md#write-throughput)). The length shown stops where the
+first range still held starts, so an append is shown once every append before it is
+stored too; see `ShownLength` in [state.h](../user-include/filesystem/state.h). The
+writing description has the whole length at once. Closing a `File` channel shows what
+it held, stored or not, so a writer that ends mid-write leaves what it copied; a
+length set with `ftruncate` is shown whole. A directory listing gives the whole
+length, held or not. A write within the shown length goes straight into the shared
+pages, so a reader racing it can see part of it.
 
 A descriptor can also hold a kernel handle (`FileOperations.wrapHandle`), the
 DesktopOS form of an object descriptor such as Linux's dma-buf. It cannot be read,

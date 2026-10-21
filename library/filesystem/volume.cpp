@@ -83,8 +83,10 @@ struct Volume::State {
     uint64_t modified = 0;
 
     // The length and modification time, published to the file's descriptions while one has the
-    // file open. Every change to either publishes: see record() and reading a directory.
+    // file open. Every change to either publishes: see record() and reading a directory. What is
+    // published of the length is what `shown` shows of it, which writes still storing hold back.
     filesystem::PublishedState state;
+    filesystem::ShownLength shown;
     bool readOnly = false;
     bool executable = false;
 
@@ -310,9 +312,11 @@ struct Volume::State {
   static std::vector<File::Granted> ungranted(const File &file, uint64_t offset, uint64_t length);
 
   // File.allocate: grows the file to reach the range, allocates it and grants its cached pages.
-  // Returns kNoMemory with the length unchanged if the volume is full.
-  base::Async<SystemCallError> prepare(size_t index, uint64_t &offset, uint64_t length,
-                                       bool append);
+  // Returns kNoMemory with the length unchanged if the volume is full. With a `holder`, the File
+  // channel that stores into the range next, growth past what is shown is held for it, and
+  // `holding` says whether it was.
+  base::Async<SystemCallError> prepare(size_t index, uint64_t &offset, uint64_t length, bool append,
+                                       const void *holder, bool &holding);
 
   // Writes back dirty granted pages while retaining clean grants for later writes.
   base::Async<bool> writeBack(size_t index);
@@ -979,9 +983,6 @@ public:
   FileService(Volume::State &volume, size_t index, bool restricted)
       : volume_(volume), index_(index), restricted_(restricted) {}
 
-  // The caller's channel closed, so it can no longer map the file.
-  void end() { volume_.fileChannelEnded(index_); }
-
   size_t index() const { return index_; }
 
   base::rpc::Handled info(InfoContext context) override {
@@ -990,7 +991,7 @@ public:
     }
     auto &file = *volume_.files[index_];
 
-    context.results().setSize(file.size);
+    context.results().setSize(file.shown.of(file.size));
     context.results().setModified(file.modified);
     context.results().setReadOnly(readOnly(file));
     context.results().setInode(file.inode);
@@ -1023,12 +1024,13 @@ public:
     context.handles.pages = std::move(shared);
 
     // A read-only file's length cannot change, so there is nothing to publish.
-    if (!readOnly(file) && file.state.make(file.size, file.modified)) {
+    auto shown = file.shown.of(file.size);
+    if (!readOnly(file) && file.state.make(shown, file.modified)) {
       context.handles.state = file.state.share();
     }
 
     context.results().setOffset(0);
-    context.results().setSize(file.size);
+    context.results().setSize(shown);
     context.results().setModified(file.modified);
     context.results().setReadOnly(readOnly(file));
     context.results().setInode(file.inode);
@@ -1072,6 +1074,8 @@ public:
       co_return;
     }
 
+    // A length set outright is shown whole, whatever writes were storing into the old one.
+    file.shown.clear();
     if (auto status = co_await volume_.resize(index_, context.params().getSize());
         status != SystemCallError::kSuccess) {
       context.fail(status);
@@ -1105,22 +1109,42 @@ public:
       co_return;
     }
 
+    auto store = context.params().getStore();
     auto before = file.size;
-    auto error = co_await volume_.prepare(index_, offset, length, append);
+    auto held = false;
+    auto error =
+        co_await volume_.prepare(index_, offset, length, append, store ? this : nullptr, held);
     if (error != SystemCallError::kSuccess) {
       context.fail(error);
       co_return;
     }
 
-    // A grown file is a changed one. The bytes written next are reported when written back.
-    if (!file.stale && (file.size != before)) {
+    // A grown file is a changed one. Growth for a store is reported once File.stored shows it.
+    if (!store && !file.stale && (file.size != before)) {
       volume_.changed(file.parent, file.name, ::ChangeKind::CHANGED);
     }
 
     context.results().setSize(file.size);
     context.results().setOffset(offset);
+    context.results().setHeld(held);
     context.reply();
     co_return;
+  }
+
+  base::rpc::Handled stored(StoredContext context) override {
+    auto offset = context.params().getOffset();
+    auto end = offset + context.params().getLength();
+    if (end > offset) {
+      confirm(offset, end);
+    }
+    context.reply();
+    co_return;
+  }
+
+  // The caller's channel closed, so it can no longer map the file, or store into what it held.
+  void end() {
+    confirm(0, 0);
+    volume_.fileChannelEnded(index_);
   }
 
   // Locks are only the service's record, so a read-only file can be locked too, and an orphan or a
@@ -1151,6 +1175,17 @@ private:
   // channel's own restriction.
   bool readOnly(const Volume::State::File &file) const {
     return volume_.readOnly || file.readOnly || restricted_;
+  }
+
+  // Confirms a range this channel held, or every one with `end` zero, and shows what that reveals.
+  void confirm(uint64_t start, uint64_t end) {
+    auto &file = *volume_.files[index_];
+    if (file.shown.confirm(start, end, this, file.size)) {
+      file.state.publish(file.shown.of(file.size), file.modified);
+      if (!file.stale) {
+        volume_.changed(file.parent, file.name, ::ChangeKind::CHANGED);
+      }
+    }
   }
 
   Volume::State &volume_;
@@ -1201,7 +1236,7 @@ void Volume::State::record(File &file, const Entry &updated) {
   file.inode = updated.inode;
   file.size = updated.size;
   file.modified = updated.modified;
-  file.state.publish(file.size, file.modified);
+  file.state.publish(file.shown.of(file.size), file.modified);
 
   // No directory names an orphan, and the one it was named in may by now hold another file under
   // the same name.
@@ -1442,7 +1477,7 @@ base::Async<bool> Volume::State::refresh(Directory &directory) {
         file->size = entry.size;
         file->modified = entry.modified;
         file->readOnly = entry.readOnly;
-        file->state.publish(file->size, file->modified);
+        file->state.publish(file->shown.of(file->size), file->modified);
         break;
       }
     }
@@ -1842,7 +1877,8 @@ Volume::State::ungranted(const File &file, uint64_t offset, uint64_t length) {
 }
 
 base::Async<SystemCallError> Volume::State::prepare(size_t index, uint64_t &offset, uint64_t length,
-                                                    bool append) {
+                                                    bool append, const void *holder,
+                                                    bool &holding) {
   auto &file = *files[index];
   auto held = co_await file.writeLock.lock();
   if (!active || file.released) {
@@ -1875,8 +1911,18 @@ base::Async<SystemCallError> Volume::State::prepare(size_t index, uint64_t &offs
     }
   }
 
+  // Held before the length grows, so the growth is never shown before the store fills it.
+  holding = holder && file.shown.hold(offset, end, holder, file.size);
+  auto unhold = [&] {
+    if (holding) {
+      (void)file.shown.confirm(offset, end, holder, file.size);
+      holding = false;
+    }
+  };
+
   if (end > file.size) {
     if (auto status = co_await resizeLocked(index, end); status != SystemCallError::kSuccess) {
+      unhold();
       co_return status;
     }
   }
@@ -1896,6 +1942,7 @@ base::Async<SystemCallError> Volume::State::prepare(size_t index, uint64_t &offs
 
     // Nothing is written, so the file keeps the length it had. Blocks allocated before the one that
     // failed stay with the file and its grants, as a refused fault leaves them.
+    unhold();
     if ((file.size != before) &&
         (co_await resizeLocked(index, before) != SystemCallError::kSuccess)) {
       desktop::base::logError("Restoring a file's length after a refused write failed.");

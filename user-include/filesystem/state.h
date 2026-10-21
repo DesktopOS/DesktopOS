@@ -12,6 +12,7 @@
 #include <base/vmar.h>
 #include <new>
 #include <stdint.h>
+#include <vector>
 
 namespace desktop::filesystem {
 
@@ -54,6 +55,61 @@ struct FileState {
       }
     }
   }
+};
+
+// How much of a file's length its descriptions are shown while writes that grew it are still
+// storing. File.allocate with `store` holds the range a write fills, and File.stored confirms it
+// once the bytes are there; the length shown stops where the first range still held starts, so no
+// reader reaches a byte before it is stored. See File.allocate in services/filesystem.capnp.
+//
+// Each call takes the file's length, which the file system keeps, and returns or applies what is
+// shown of it: never more than the length, and the whole length when nothing is held.
+class ShownLength {
+public:
+  // What is shown of a file `size` long.
+  uint64_t of(uint64_t size) {
+    auto lowest = size;
+    for (const auto &held : held_) {
+      lowest = (held.start < lowest) ? held.start : lowest;
+    }
+
+    // A range held from inside what is already shown shows no less.
+    auto kept = (shown_ < size) ? shown_ : size;
+    shown_ = (lowest > kept) ? lowest : kept;
+    return shown_;
+  }
+
+  // Holds [start, end) for `owner`, the File channel storing into it, if it reaches past what is
+  // shown. Whether it was held, which the owner then confirms.
+  bool hold(uint64_t start, uint64_t end, const void *owner, uint64_t size) {
+    if (end <= of(size)) {
+      return false;
+    }
+    held_.push_back(Held{start, end, owner});
+    return true;
+  }
+
+  // Confirms a range `owner` held, or with `end` zero every range it holds. Whether more is shown.
+  bool confirm(uint64_t start, uint64_t end, const void *owner, uint64_t size) {
+    auto before = of(size);
+    std::erase_if(held_, [&](const Held &held) {
+      return (held.owner == owner) && (!end || ((held.start == start) && (held.end == end)));
+    });
+    return of(size) > before;
+  }
+
+  // Forgets every range held, for a length set outright: the whole of it is shown.
+  void clear() { held_.clear(); }
+
+private:
+  struct Held {
+    uint64_t start;
+    uint64_t end;
+    const void *owner;
+  };
+
+  uint64_t shown_ = 0;
+  std::vector<Held> held_;
 };
 
 static_assert(std::atomic<uint64_t>::is_always_lock_free,

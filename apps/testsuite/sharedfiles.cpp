@@ -4,12 +4,16 @@
  *   SPDX-License-Identifier: MIT
  **********************************************************/
 #include <atomic>
+#include <base/executor.h>
 #include <base/log.h>
+#include <base/pathwatch.h>
 #include <base/system/object.h>
 #include <cerrno>
+#include <chrono>
 #include <cstdio>
 #include <cstring>
 #include <fcntl.h>
+#include <memory>
 #include <poll.h>
 #include <signal.h>
 #include <spawn.h>
@@ -233,6 +237,73 @@ void followsFile(Checks &checks, const std::string &path) {
   close(ends[0]);
 }
 
+// Follows `path` with vfs::PathWatch on an executor of its own thread, counting its calls.
+class Follower {
+public:
+  explicit Follower(const std::string &path) : runner_([this] { executor_.run(); }) {
+    executor_.post([this, path] {
+      watch_ = std::make_unique<desktop::vfs::PathWatch>(executor_, path, [this] { ++calls; });
+    });
+  }
+
+  ~Follower() {
+    executor_.post([this] {
+      watch_.reset();
+      executor_.stop();
+    });
+    runner_.join();
+  }
+
+  // Waits up to `milliseconds` for the count to reach `wanted`. Whether it did.
+  bool reaches(unsigned wanted, int milliseconds) const {
+    for (int waited = 0; (calls < wanted) && (waited < milliseconds); waited += 10) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    return calls >= wanted;
+  }
+
+  std::atomic<unsigned> calls{0};
+
+private:
+  desktop::base::Executor executor_;
+  std::unique_ptr<desktop::vfs::PathWatch> watch_;
+  std::thread runner_;
+};
+
+// A write that grows a file is reported once its bytes are stored and shown, while its writer keeps
+// the file open, and growth by posix_fallocate at once. See services/files.md#watching-directories.
+void reportsGrowth(Checks &checks, const std::string &path) {
+  auto descriptor = open(path.c_str(), O_CREAT | O_TRUNC | O_WRONLY, 0644);
+  checks.check((descriptor >= 0) && !close(descriptor), "making the file to watch failed");
+
+  Follower follower(path);
+  checks.check(follower.reaches(1, kPatienceMilliseconds), "the watch never began");
+
+  descriptor = open(path.c_str(), O_WRONLY | O_APPEND);
+  checks.check((descriptor >= 0) && (write(descriptor, "first\n", 6) == 6),
+               "writing the watched file failed");
+  checks.check(follower.reaches(2, kPatienceMilliseconds),
+               "a write that grew a file kept open was not reported");
+
+  char shown[8] = {};
+  auto reader = open(path.c_str(), O_RDONLY);
+  checks.check((reader >= 0) && (read(reader, shown, sizeof(shown)) == 6) &&
+                   !memcmp(shown, "first\n", 6),
+               "another description was not shown a reported write");
+  close(reader);
+  close(descriptor);
+
+  // Closing may report again, as writeback does; what it reports is waited out first.
+  std::this_thread::sleep_for(std::chrono::milliseconds(500));
+  auto reported = follower.calls + 1;
+  descriptor = open(path.c_str(), O_WRONLY);
+  checks.check((descriptor >= 0) && !posix_fallocate(descriptor, 0, 0x2000),
+               "preallocating the watched file failed");
+  checks.check(follower.reaches(reported, kPatienceMilliseconds),
+               "growth by posix_fallocate was not reported");
+  close(descriptor);
+}
+
 void touch(const std::string &path) { close(open(path.c_str(), O_CREAT | O_WRONLY, 0644)); }
 
 int setLock(int descriptor, int command, short type, off_t start, off_t length) {
@@ -451,8 +522,9 @@ void sharesWithChild(Checks &checks, const std::string &path) {
 }
 
 // Appends from several descriptions at once each land on bytes of their own: every record is
-// whole and the length is all of them. One writer gathers its records with writev, which must
-// append them as one, so its records are found in runs of kGathered.
+// whole and the length is all of them, and a reader racing them sees each only once it is stored.
+// One writer gathers its records with writev, which must append them as one, so its records are
+// found in runs of kGathered.
 void appendsConcurrently(Checks &checks, const std::string &path) {
   constexpr int kWriters = 4;
   constexpr int kRecords = 64;
@@ -494,10 +566,41 @@ void appendsConcurrently(Checks &checks, const std::string &path) {
       close(descriptor);
     });
   }
+  // Reads alongside them from a description of its own, which is never shown a byte before it is
+  // stored, so finds none of the zeroes the appended range holds until then.
+  std::atomic<bool> writing = true;
+  std::atomic<bool> unstored = false;
+  std::thread reader([&] {
+    auto descriptor = open(path.c_str(), O_RDONLY);
+    if (descriptor < 0) {
+      failed.fetch_add(1);
+      return;
+    }
+    char buffer[4096];
+    for (;;) {
+      auto last = !writing.load();
+      auto got = read(descriptor, buffer, sizeof(buffer));
+      if (got < 0) {
+        failed.fetch_add(1);
+        break;
+      }
+      if (memchr(buffer, 0, static_cast<size_t>(got))) {
+        unstored = true;
+      }
+      if (!got && last) {
+        break;
+      }
+    }
+    close(descriptor);
+  });
+
   for (auto &writer : writers) {
     writer.join();
   }
+  writing = false;
+  reader.join();
   checks.check(!failed.load(), "an appending write failed");
+  checks.check(!unstored.load(), "a reader was shown an append before it was stored");
 
   auto descriptor = open(path.c_str(), O_RDONLY);
   constexpr size_t kTotal = kWriters * kRecords * kRecord;
@@ -553,6 +656,7 @@ int sharesFiles(const std::string &root) {
   appendsConcurrently(checks, path);
   preallocates(checks, path);
   followsFile(checks, path);
+  reportsGrowth(checks, path);
   locksAlone(checks, path);
   locksDescriptions(checks, path);
   locksBetweenProcesses(checks, path);
