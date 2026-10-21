@@ -21,7 +21,13 @@ import tempfile
 HEADERS = ("config", "newtoys", "flags", "globals", "tags", "help")
 
 # Upstream sources compiled from a rewritten copy, written as toybox-<stem>.c, in place of the original.
-REWRITTEN = ("lib/xwrap.c", "toys/posix/env.c", "toys/posix/time.c", "toys/posix/xargs.c")
+REWRITTEN = (
+    "lib/xwrap.c",
+    "toys/posix/env.c",
+    "toys/posix/nice.c",
+    "toys/posix/time.c",
+    "toys/posix/xargs.c",
+)
 
 
 def read(path: pathlib.Path) -> str:
@@ -367,6 +373,27 @@ TIME_CHILD = (
 )
 
 
+# nice changes its own niceness and replaces itself with the command. It starts the command as a
+# child instead, which starts at nice's lowered level (childPriority() in user-include/base/spawn.h),
+# waits, and exits with the child's status, or with upstream's 126 or 127 when the command cannot be
+# started, as env does.
+NICE_CHILD = (
+    """  xexec(toys.optargs);
+""",
+    """  pid_t pid;
+  int error = spawn_command(&pid, 0, *toys.optargs, toys.optargs, environ);
+
+  if (error) {
+    errno = error;
+    perror_msg("exec %s", *toys.optargs);
+    toys.exitval = 126+(error == ENOENT);
+    return;
+  }
+  toys.exitval = xwaitpid(pid);
+""",
+)
+
+
 def rewritten_sources(source_root: pathlib.Path, resolved: str) -> dict[str, str]:
     """The REWRITTEN files' replacements, by stem.
 
@@ -389,11 +416,15 @@ def rewritten_sources(source_root: pathlib.Path, resolved: str) -> dict[str, str
         for old, new in ENV_CHILD:
             env = replace_once(env, old, new)
 
+    nice = ""
+    if re.search(r"^CONFIG_NICE=y", resolved, re.MULTILINE):
+        nice = replace_once(read(source_root / "toys" / "posix" / "nice.c"), *NICE_CHILD)
+
     time = ""
     if re.search(r"^CONFIG_TIME=y", resolved, re.MULTILINE):
         time = replace_once(read(source_root / "toys" / "posix" / "time.c"), *TIME_CHILD)
 
-    return {"xwrap": xwrap, "env": env, "time": time, "xargs": xargs}
+    return {"xwrap": xwrap, "env": env, "nice": nice, "time": time, "xargs": xargs}
 
 
 def selected_sources(source_root: pathlib.Path, resolved: str) -> list[pathlib.Path]:

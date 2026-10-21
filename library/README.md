@@ -101,8 +101,8 @@ rewritten where this system has no POSIX equivalent underneath
   `fcntl(F_DUPFD)` with `EINVAL`, and anything else that would make a descriptor
   with `EMFILE`; descriptors already open stay open. The rest report what holds
   without a limit: `RLIMIT_CORE` is zero, since nothing writes core files,
-  `RLIMIT_NICE` and `RLIMIT_RTPRIO` are zero, since `setpriority` is not
-  implemented, `RLIMIT_STACK` is the first thread's fixed stack, and the others are
+  `RLIMIT_NICE` and `RLIMIT_RTPRIO` are zero, since no program may raise its
+  own priority ([niceness](../kernel/scheduling.md#niceness)), `RLIMIT_STACK` is the first thread's fixed stack, and the others are
   `RLIM_INFINITY`. `setrlimit` accepts any request that leaves one of those
   unchanged and refuses to lower it with `EINVAL`, since nothing would enforce
   the lower value; raising a hard limit is `EPERM` for every resource. Limits

@@ -63,6 +63,12 @@ interface Loader {
   # malformed grant, or for `open` with a restriction or `profile`. See
   # library/loader.md#opened-programs.
   #
+  # `priority` starts the program below normal, as a Unix child inherits its parent's niceness: the
+  # Loader sets the level before the program's first thread runs, and lowers a manifest's level to
+  # it. The C library asks for its own process's level when that is below normal. Starting a
+  # program at normal needs no right, so this asks for nothing a caller could not have. See
+  # kernel/scheduling.md#from-user-space.
+  #
   # `session` identifies the program to its services (Provider.connect) and to `widen`.
   launch @0 (name          :Text,
              standardOut   :UInt32 $Rpc.handle(channel),
@@ -85,7 +91,8 @@ interface Loader {
              profile     :Bool,
              open        :Bool,
              grants      :List(FileGrant),
-             grantor     :UInt64)
+             grantor     :UInt64,
+             priority    :LaunchPriority)
          -> (process    :UInt32 $Rpc.handle(process),
              suspension :UInt32 $Rpc.handle(suspend),
              session    :UInt64);
@@ -184,6 +191,13 @@ struct Restriction {
 struct FileGrant {
   path @0 :Text;
   write @1 :Bool;
+}
+
+# The levels a launch may ask to start a program at, ProcessPriority's at or below normal.
+enum LaunchPriority {
+  normal @0;
+  low @1;
+  idle @2;
 }
 
 # Which programs a stop applies to.

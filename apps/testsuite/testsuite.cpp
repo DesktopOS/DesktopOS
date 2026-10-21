@@ -133,6 +133,7 @@
 #include <string_view>
 #include <sys/ioctl.h>
 #include <sys/mman.h>
+#include <sys/resource.h>
 #include <sys/stat.h>
 #include <sys/statvfs.h>
 #include <sys/wait.h>
@@ -159,6 +160,8 @@
 #include <window/geometry.h>
 #include <window/keymap.h>
 #include <window/window.h>
+
+extern char **environ;
 
 namespace desktop {
 int testWindowPresentation();
@@ -4130,6 +4133,13 @@ static int setProcessPriority() {
          desktop::base::processSetPriority(child, desktop::ProcessPriority::kIdle, {}),
          desktop::SystemCallError::kSuccess);
   expectListed("lowered", desktop::ProcessPriority::kIdle);
+  desktop::ObjectInfo described = {};
+  if ((desktop::base::objectInfo(child, &described) != desktop::SystemCallError::kSuccess) ||
+      (described.process.priority != static_cast<uint8_t>(desktop::ProcessPriority::kIdle))) {
+    debugf("  objectInfo reported the lowered child at %u.\n",
+           static_cast<unsigned>(described.process.priority));
+    ++failures;
+  }
 
   // Raising another process back to normal needs no authority: normal is where every process
   // starts.
@@ -4182,6 +4192,127 @@ static int setProcessPriority() {
   desktop::base::handleClose(child);
   desktop::base::handleClose(space);
   return failures;
+}
+
+// Starts TestSuite with `--niceness=<mode>`, or `command` with TestSuite and that as its arguments.
+// Returns the child's ID, or zero.
+static pid_t startNicenessChild(const char *mode, const char *command = nullptr) {
+  auto argument = std::string("--niceness=") + mode;
+  std::vector<const char *> arguments;
+  if (command) {
+    arguments = {command, "-n", "15"};
+  }
+  arguments.push_back(desktop::base::programPath());
+  arguments.push_back(argument.c_str());
+  arguments.push_back(nullptr);
+
+  pid_t child = 0;
+  return posix_spawn(&child, arguments[0], nullptr, nullptr, const_cast<char **>(arguments.data()),
+                     environ)
+             ? 0
+             : child;
+}
+
+// The exit status of a child that ended, or -1.
+static int statusOf(pid_t child) {
+  int status = 0;
+  return ((waitpid(child, &status, 0) == child) && WIFEXITED(status)) ? WEXITSTATUS(status) : -1;
+}
+
+// Niceness over the scheduler's levels: what this process may set on itself and on a child, the
+// values a level reports, and a lowered process's children starting where it is. A child does the
+// lowering, so the suite never runs lowered. See kernel/scheduling.md#from-user-space.
+static int useNiceness() {
+  int failures = 0;
+  // Logged rather than printed, so a headless run's console says which check failed.
+  auto expect = [&](const char *check, bool okay) {
+    if (!okay) {
+      desktop::base::logError("Niceness: %s (errno %d).", check, errno);
+      ++failures;
+    }
+  };
+
+  errno = 0;
+  expect("this process did not report niceness 0", !getpriority(PRIO_PROCESS, 0) && !errno);
+  expect("setting this process to where it is failed", !setpriority(PRIO_PROCESS, 0, 2));
+  errno = 0;
+  expect("raising this process was not EACCES",
+         (setpriority(PRIO_PROCESS, 0, -10) == -1) && (errno == EACCES));
+  errno = 0;
+  expect("a process that is not a child was found",
+         (getpriority(PRIO_PROCESS, getppid()) == -1) && (errno == ESRCH));
+  errno = 0;
+  expect("PRIO_USER found a process", (getpriority(PRIO_USER, 0) == -1) && (errno == ESRCH));
+
+  // A child this process started can be lowered and put back, but not raised past normal.
+  if (auto child = startNicenessChild("wait")) {
+    expect("lowering a child failed", !setpriority(PRIO_PROCESS, child, 19));
+    expect("the lowered child did not report 19", getpriority(PRIO_PROCESS, child) == 19);
+    expect("restoring a child failed", !setpriority(PRIO_PGRP, child, 0));
+    errno = 0;
+    expect("raising a child was not EACCES",
+           (setpriority(PRIO_PROCESS, child, -20) == -1) && (errno == EACCES));
+    kill(child, SIGKILL);
+    int status = 0;
+    expect("collecting the waiting child failed", waitpid(child, &status, 0) == child);
+  } else {
+    expect("starting a child to lower failed", false);
+  }
+
+  // The child lowers itself and checks its own child starts there.
+  if (auto child = startNicenessChild("lower")) {
+    auto status = statusOf(child);
+    if (status) {
+      desktop::base::logError("Niceness: the child that lowered itself exited with %d.", status);
+      ++failures;
+    }
+  } else {
+    expect("starting a child to lower itself failed", false);
+  }
+
+  // toybox nice lowers itself and starts its command, which reports the idle level's value.
+  if (auto child = startNicenessChild("report", "/Desktop/Apps/nice")) {
+    auto status = statusOf(child);
+    if (status != 19 + 20) {
+      desktop::base::logError("Niceness: a command under nice -n 15 exited with %d.", status);
+      ++failures;
+    }
+  } else {
+    expect("starting nice failed", false);
+  }
+  return failures;
+}
+
+// The child's half of useNiceness. `report` exits with its niceness plus 20, so every value is a
+// status; `wait` waits to be ended; `lower` lowers itself and checks what nice and its own child
+// report.
+static int nicenessChild(const char *mode) {
+  if (!strcmp(mode, "report")) {
+    errno = 0;
+    auto value = getpriority(PRIO_PROCESS, 0);
+    return errno ? 100 : value + 20;
+  }
+  if (!strcmp(mode, "wait")) {
+    sleep(60);
+    return 1;
+  }
+  if (strcmp(mode, "lower")) {
+    return 1;
+  }
+
+  // nice(1) is within normal's range, so nothing changes; nice(9) reaches low.
+  if ((nice(1) != 0) || (nice(9) != 10) || (getpriority(PRIO_PROCESS, 0) != 10)) {
+    return 2;
+  }
+  errno = 0;
+  if ((nice(-10) != -1) || (errno != EPERM)) {
+    return 3;
+  }
+  if (!setpriority(PRIO_PROCESS, 0, 0) || (errno != EACCES)) {
+    return 4;
+  }
+  auto child = startNicenessChild("report");
+  return (child && (statusOf(child) == 10 + 20)) ? 0 : 5;
 }
 
 // Sets a thread's priority within its process. A created thread that is never started shows the
@@ -24825,6 +24956,9 @@ int main(int argc, char *argv[], char *[]) {
   if ((argc == 2) && !strncmp(argv[1], "--sqlite=", 9)) {
     return desktop::sqlite_test::sqliteChild(argv[1] + 9);
   }
+  if ((argc == 2) && !strncmp(argv[1], "--niceness=", 11)) {
+    return nicenessChild(argv[1] + 11);
+  }
   if ((argc == 2) && !strncmp(argv[1], "--shared-files=", 15)) {
     return desktop::shared_files_test::sharedFilesChild(argv[1] + 15);
   }
@@ -24999,6 +25133,10 @@ int main(int argc, char *argv[], char *[]) {
   }
 
   if (auto result = runTest("setThreadPriority", setThreadPriority)) {
+    return result;
+  }
+
+  if (auto result = runTest("useNiceness", useNiceness)) {
     return result;
   }
 

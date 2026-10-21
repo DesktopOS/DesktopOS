@@ -8,9 +8,9 @@
 # The set is what the system underneath can carry. Volumes under /Volumes can be written to now, so
 # the commands that change what is there are in -- and refuse on /Desktop, which is mounted
 # read-only. Children start with posix_spawn, so the commands that run one and wait for it are in
-# (xargs, find -exec, time, watch, tar's compressors); timeout, which sets its child up from inside
-# it, is not. The port reports an empty extended-attribute set so ordinary copies work without
-# pretending attributes are stored.
+# (xargs, find -exec, nice, time, watch, tar's compressors); timeout, which sets its child up from
+# inside it, is not. The port reports an empty extended-attribute set so ordinary copies work
+# without pretending attributes are stored.
 # ports/toybox/README.md describes the supported subset and what remains deferred.
 
 CONFIG_TOYBOX=y
@@ -72,6 +72,7 @@ CONFIG_MKDIR=y
 CONFIG_MKTEMP=y
 CONFIG_MORE=y
 CONFIG_MV=y
+CONFIG_NICE=y
 CONFIG_NL=y
 CONFIG_OD=y
 CONFIG_PASTE=y

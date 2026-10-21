@@ -316,6 +316,12 @@
 #define HAVE_SETPGID 1
 #define HAVE_UMASK 1
 
+// Niceness over the scheduler's five levels, reaching this process and the children it started;
+// see kernel/scheduling.md#from-user-space.
+#define HAVE_GETPRIORITY 1
+#define HAVE_NICE 1
+#define HAVE_SETPRIORITY 1
+
 #define HAVE_GETHOSTNAME 1
 #define HAVE_SYSCONF 1
 #define HAVE_UNAME 1

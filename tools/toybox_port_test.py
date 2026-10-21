@@ -62,9 +62,10 @@ class CommandsTest(unittest.TestCase):
             "mktemp",
             "shuf",
             "pwgen",
+            "watch",
         }
         self.assertLessEqual(expected, commands)
-        self.assertTrue({"watch", "less"}.isdisjoint(commands))
+        self.assertTrue({"timeout", "less"}.isdisjoint(commands))
 
 
 if __name__ == "__main__":

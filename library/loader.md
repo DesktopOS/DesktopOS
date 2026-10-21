@@ -73,7 +73,8 @@ makes a manifest a service's, and the keys only a service can use (`system`,
 `devices`, `class`, `presents`, `bus`, `dma`, `filesystems`, `start`, `priority`) require it.
 `priority` is the level the Loader sets the service's process to, with its own
 System handle, before its first thread starts; see
-[Priority](../kernel/scheduling.md#who-runs-above-normal). A program that
+[Priority](../kernel/scheduling.md#who-runs-above-normal). A launch asking for a lower
+level (`Loader.launch`'s `priority`) lowers it. A program that
 is both has one manifest for both. Programs that start whatever they are asked to, such
 as zsh and the toybox commands, have none, so that they pass on their launcher's
 authority.

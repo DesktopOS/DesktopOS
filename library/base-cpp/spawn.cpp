@@ -181,6 +181,18 @@ struct Given {
   std::vector<uint32_t> ids;
 };
 
+// Loader.launch's form of childPriority().
+::LaunchPriority launchPriority() {
+  switch (childPriority()) {
+  case ProcessPriority::kIdle:
+    return ::LaunchPriority::IDLE;
+  case ProcessPriority::kLow:
+    return ::LaunchPriority::LOW;
+  default:
+    return ::LaunchPriority::NORMAL;
+  }
+}
+
 // What a refused launch means to a POSIX caller. The Loader answers kNotFound both for a name it
 // cannot resolve and for an image it cannot start, and kBusy for one something has open for
 // writing, as execve's ETXTBSY.
@@ -219,6 +231,7 @@ base::Task launch(base::Executor &executor, const SpawnRequest &request, base::C
   auto message = loader.launchRequest();
   message.setName(request.name);
   message.setDebug(request.debugProcess != nullptr);
+  message.setPriority(launchPriority());
 
   auto arguments = message.initArguments(static_cast<unsigned>(request.argumentCount));
   for (unsigned index = 0; index < arguments.size(); ++index) {
@@ -333,7 +346,8 @@ int wait(uint64_t id, bool block, uint64_t *ended, int *status, uint64_t *proces
 
 int start(const SpawnRequest &request, uint64_t *id) { return spawn(request, id); }
 
-constexpr SpawnOperations kOperations = {.start = start, .wait = wait, .signal = signalChild};
+constexpr SpawnOperations kOperations = {
+    .start = start, .wait = wait, .signal = signalChild, .child = childProcess};
 
 // Installed like library/base-cpp/files.cpp's table, for the same reason: the sysdep using it is in
 // libbase, below this library.
@@ -691,6 +705,15 @@ int waitFor(uint64_t id, bool block, uint64_t *ended, int *status,
   std::lock_guard held(registryLock());
   collect(id, code, ended, status, processorMicroseconds);
   return 0;
+}
+
+ProcessPriority childPriority() {
+  ObjectInfo self{};
+  if (base::objectInfo(kCurrentProcess, &self) != SystemCallError::kSuccess) {
+    return ProcessPriority::kNormal;
+  }
+  auto level = static_cast<ProcessPriority>(self.process.priority);
+  return (level < ProcessPriority::kNormal) ? level : ProcessPriority::kNormal;
 }
 
 int childProcess(uint64_t id, ProcessHandle *child) {

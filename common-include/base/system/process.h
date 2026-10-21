@@ -154,6 +154,9 @@ struct ProcessInfo {
   // caller's current quantum, so a thread measuring its own work sees it advance without yielding;
   // the current quanta of its other running threads are not included.
   uint64_t processorMicroseconds;
+
+  // Its level, a ProcessPriority value.
+  uint8_t priority;
 };
 
 // One process, as seen from outside.

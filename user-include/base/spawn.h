@@ -8,6 +8,7 @@
  **********************************************************/
 #pragma once
 #include <base/system/handle.h>
+#include <base/system/process.h>
 #include <desktop/export.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -166,9 +167,15 @@ Export int signalChild(uint64_t id, int signal);
 // which can post to its attention object and wait for it. ESRCH for any other ID.
 Export int childProcess(uint64_t id, ProcessHandle *child);
 
+// The level a child this process starts runs at, which spawn() asks the Loader for: this process's
+// own when that is below normal, as a Unix child inherits its parent's niceness, and otherwise
+// normal, since a level above it is a service's, set from its manifest. A program that calls
+// Loader.launch itself passes it as `priority`. See kernel/scheduling.md#from-user-space.
+Export ProcessPriority childPriority();
+
 // The C library's hooks for the functions above, as a function table: posix_spawn() starts
-// through `start` (library/base/mlibc/spawn.cpp), waitpid() collects through `wait` and kill()
-// reaches a child through `signal`.
+// through `start` (library/base/mlibc/spawn.cpp), waitpid() collects through `wait`, kill()
+// reaches a child through `signal`, and setpriority() through `child`.
 //
 // As with <base/files.h>: the sysdeps are in libbase, below the RPC stack, while reaching the
 // Loader needs a Cap'n Proto client on an executor. libbase-cpp installs this before a program's
@@ -178,6 +185,7 @@ struct SpawnOperations {
   int (*wait)(uint64_t id, bool block, uint64_t *ended, int *status,
               uint64_t *processorMicroseconds);
   int (*signal)(uint64_t id, int signal);
+  int (*child)(uint64_t id, ProcessHandle *child);
 };
 
 Export void setSpawnOperations(const SpawnOperations *operations);

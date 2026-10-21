@@ -675,6 +675,10 @@ struct StartOptions {
   // launch returns, so a debugger can attach before its first instruction. See Loader.launch.
   bool suspended = false;
 
+  // A level below normal a launcher asked for, Loader.launch's `priority`, which a manifest's level
+  // above it is lowered to. None when it asked for normal, which leaves a manifest's level alone.
+  std::optional<desktop::ProcessPriority> priority;
+
   // Whether it is opened as itself, as the Open service asks: bounded only by its declaration, with
   // the file view an opened program has and `grants` added. See library/loader.md#opened-programs.
   bool opened = false;
@@ -872,10 +876,11 @@ void buildProcess(const loader::Located &image, const loader::Source &libraries,
 
   // Before any thread exists, so the program never runs at another level. Raising a process takes a
   // System right no program is given, so the Loader uses its own.
-  if (grants.priority != desktop::ProcessPriority::kNormal) {
+  auto priority = options.priority ? std::min(grants.priority, *options.priority) : grants.priority;
+  if (priority != desktop::ProcessPriority::kNormal) {
     phase("Setting the priority", [&] {
-      desktop::base::check(desktop::base::processSetPriority(
-          launched.process.handle(), grants.priority, desktop::base::systemHandle()));
+      desktop::base::check(desktop::base::processSetPriority(launched.process.handle(), priority,
+                                                             desktop::base::systemHandle()));
     });
   }
 
@@ -1803,6 +1808,19 @@ public:
     options.rings[2] = {context.paramHandles.standardErrorRing.take(),
                         context.paramHandles.standardErrorRingEvent.take()};
     options.terminal = context.params().getTerminal();
+    switch (context.params().getPriority()) {
+    case ::LaunchPriority::NORMAL:
+      break;
+    case ::LaunchPriority::LOW:
+      options.priority = desktop::ProcessPriority::kLow;
+      break;
+    case ::LaunchPriority::IDLE:
+      options.priority = desktop::ProcessPriority::kIdle;
+      break;
+    default:
+      context.fail(desktop::SystemCallError::kInvalid);
+      co_return;
+    }
 
     // The launcher's own handles, checked before anything is started so a refused launch starts
     // nothing. Every one present, since a child could not tell a missing handle from one it was not

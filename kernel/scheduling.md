@@ -133,10 +133,45 @@ Who may change a level:
   always has.
 
 No program is given `kRaisePriority`; only the kernel's all-rights System handle,
-which the Loader holds, carries it. The Loader uses it for the manifest key below. `nice` and `setpriority` fail with `ENOSYS`,
-and `getpriority` always reports 0
-([sysdeps.cpp](../library/base/mlibc/sysdeps.cpp)): mapping Unix nice values onto
-these levels is not done.
+which the Loader holds, carries it. The Loader uses it for the manifest key below.
+`objectInfo` reports a process's level (`ProcessInfo::priority`).
+
+A launch can start a program below normal: `Loader.launch`'s `priority` is `low` or
+`idle`, which the Loader sets before the program's first thread runs, lowering a
+manifest's level to it. `base::spawn` and zsh's launcher ask for their own process's
+level when it is below normal (`childPriority` in
+[spawn.h](../user-include/base/spawn.h)), so a lowered program's children start where
+it is, as a Unix child inherits its parent's niceness. That is the launcher's choice
+rather than something enforced: any program may start one at normal.
+
+### Niceness
+
+The C library's `getpriority`, `setpriority` and `nice` map Unix niceness onto the
+levels ([sysdeps.cpp](../library/base/mlibc/sysdeps.cpp)):
+
+| Niceness | Level | Reported as |
+|---|---|---:|
+| -20 to -16 | `kHigh` | -20 |
+| -15 to -6 | `kAboveNormal` | -10 |
+| -5 to 5 | `kNormal` | 0 |
+| 6 to 14 | `kLow` | 10 |
+| 15 to 19 | `kIdle` | 19 |
+
+A value means the level whose own value is nearest, ties going toward normal, and a
+level reports its own value, so `nice(1)` changes nothing and `nice(10)` returns 10.
+Unlike Unix niceness, which weights a share of the processor, each level is strictly
+above the ones below it, so a positive niceness runs only when nothing at normal can.
+
+- They reach this process, and the children it started and has not collected, as
+  `kill` does ([attention](attention.md#the-c-library)). Each process is its own
+  process group, so `PRIO_PGRP` names the same ones. Any other process ID, and
+  `PRIO_USER`, is `ESRCH`.
+- Raising this process at all, or a child above normal, needs `kRaisePriority`:
+  `setpriority` fails with `EACCES` and `nice` with `EPERM`. A child lowered by its
+  parent may be put back to normal.
+- toybox's `nice` lowers itself and starts its command, which starts at the lowered
+  level. `renice` is not built, since the process IDs it is given name processes it
+  cannot reach.
 
 ## Who runs above normal
 

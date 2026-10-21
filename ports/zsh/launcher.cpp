@@ -13,6 +13,7 @@
 #include <base/registry.h>
 #include <base/rpc/client.h>
 #include <base/rpc/server.h>
+#include <base/spawn.h>
 #include <base/system/attention.h>
 #include <base/timer.h>
 #include <desktop/types.h>
@@ -30,6 +31,19 @@
 
 namespace desktop {
 namespace {
+
+// The level a stage starts at, as base::spawn would ask for it: the shell's own when that is below
+// normal.
+::LaunchPriority launchPriority() {
+  switch (base::childPriority()) {
+  case ProcessPriority::kIdle:
+    return ::LaunchPriority::IDLE;
+  case ProcessPriority::kLow:
+    return ::LaunchPriority::LOW;
+  default:
+    return ::LaunchPriority::NORMAL;
+  }
+}
 
 size_t vectorLength(char *const values[]) {
   size_t count = 0;
@@ -259,6 +273,7 @@ public:
 
       auto request = loader.launchRequest();
       request.setName(stages_[index].path);
+      request.setPriority(launchPriority());
 
       auto argumentList =
           request.initArguments(static_cast<unsigned>(vectorLength(stages_[index].arguments)));

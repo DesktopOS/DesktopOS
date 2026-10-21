@@ -525,6 +525,7 @@ void Process::reportExitTo(AttentionRef to) {
 
 void Process::fillInfo(ObjectInfo &info) {
   info.process.parentId = parentId_;
+  info.process.priority = static_cast<uint8_t>(priority_.load(std::memory_order_relaxed));
 
   // The caller's own process includes the caller's current quantum. The current quanta of its other
   // running threads, and of any other process's, are not counted until they end.

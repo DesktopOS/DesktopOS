@@ -41,6 +41,7 @@ with `EPERM` on FAT ([files.md](../../services/files.md#symbolic-links)). Hard l
 |---|---|
 | `timeout` | Sets its child up through a callback in the child (`xpopen_setup()`), which needs a copy of the running process |
 | `cpio` | Restarts itself in a child to copy file data, which needs a copy of the running process |
+| `renice` | Changes the niceness of process IDs typed at a shell, which name processes it cannot reach ([niceness](../../kernel/scheduling.md#niceness)), as for `kill` |
 | `kill`, `killall` | `kill` reaches only the caller's own children ([attention](../../kernel/attention.md#the-c-library)), so a process ID typed at a shell names nothing it can signal |
 | `flock` | Locks a descriptor number its shell opened, and a descriptor on a file never reaches a child, so the lock would be the command's own and end with it ([whole-file locks](../../services/files.md#whole-file-locks)) |
 | `nohup` | Replaces itself with the command, and there is no `exec` |
@@ -57,9 +58,10 @@ There is no `fork`, so the port starts children with `posix_spawn`
 actions. `xargs` vforks itself, so its child setup is rewritten into a call to the same function.
 `env` with a command would replace itself with it, so it is rewritten to start the command as a
 child with the environment it built, wait for it and exit with its status. As upstream's does, it
-exits with 127 when the command is not found and 126 when it cannot be started for another reason. `time` would exec in a vforked child, and is rewritten
-the same way as `env`. `find -exec` (through `xrun()`), `xargs`, `env`, `time`, `watch` and
-`tar`'s compressors are the built commands that start children.
+exits with 127 when the command is not found and 126 when it cannot be started for another
+reason. `nice` would replace itself with its command too, and `time` would exec in a vforked
+child; both are rewritten the same way as `env`. `find -exec` (through `xrun()`), `xargs`, `env`,
+`nice`, `time`, `watch` and `tar`'s compressors are the built commands that start children.
 
 - A name without a slash that is a toybox command starts the toybox binary with that name as
   `argv[0]`, as upstream runs a builtin in its forked child. Any other name is resolved by the

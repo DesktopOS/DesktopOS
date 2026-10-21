@@ -188,11 +188,148 @@ int Sysdeps<SetPgid>::operator()(pid_t, pid_t) { return 0; }
 
 void Sysdeps<Yield>::operator()() { desktop::base::threadYield(); }
 
-int Sysdeps<GetPriority>::operator()(int which, id_t, int *value) {
+// Unix niceness over the scheduler's levels (kernel/scheduling.md#from-user-space). There are five
+// levels rather than forty values, and each is strictly above the ones below it rather than a
+// weight, so a value means the level whose own value is nearest, ties going toward normal, and a
+// level reports its own value: nice(1) changes nothing, and nice(10) makes a process run only when
+// nothing at normal can.
+namespace {
+
+struct NiceLevel {
+  int nice;
+  desktop::ProcessPriority level;
+};
+
+constexpr NiceLevel kNiceLevels[] = {
+    {-20, desktop::ProcessPriority::kHigh}, {-10, desktop::ProcessPriority::kAboveNormal},
+    {0, desktop::ProcessPriority::kNormal}, {10, desktop::ProcessPriority::kLow},
+    {19, desktop::ProcessPriority::kIdle},
+};
+
+desktop::ProcessPriority levelOfNice(int nice) {
+  nice = (nice < -20) ? -20 : ((nice > 19) ? 19 : nice);
+  auto distance = [nice](const NiceLevel &entry) {
+    return (entry.nice > nice) ? entry.nice - nice : nice - entry.nice;
+  };
+  const auto *nearest = &kNiceLevels[2];
+  for (const auto &entry : kNiceLevels) {
+    auto closer = distance(entry) < distance(*nearest);
+    auto tied = (distance(entry) == distance(*nearest)) &&
+                (((entry.nice < 0) ? -entry.nice : entry.nice) <
+                 ((nearest->nice < 0) ? -nearest->nice : nearest->nice));
+    if (closer || tied) {
+      nearest = &entry;
+    }
+  }
+  return nearest->level;
+}
+
+int niceOfLevel(uint8_t level) {
+  for (const auto &entry : kNiceLevels) {
+    if (static_cast<uint8_t>(entry.level) == level) {
+      return entry.nice;
+    }
+  }
+  return 0;
+}
+
+// The process `which` and `who` name, as a handle the caller closes unless it is kCurrentProcess:
+// this process, or a child it started and has not collected, since a process ID is not a handle
+// (see Kill below). Each process is its own process group, as getpgid reports. PRIO_USER names
+// every process of the one user, which reaches beyond those, so it finds none.
+int priorityTarget(int which, id_t who, desktop::ProcessHandle &process) {
   if ((which != PRIO_PROCESS) && (which != PRIO_PGRP) && (which != PRIO_USER)) {
     return EINVAL;
   }
-  *value = 0;
+  if (which == PRIO_USER) {
+    return ESRCH;
+  }
+
+  if (!who || (static_cast<pid_t>(who) == sysdep<GetPid>())) {
+    process = desktop::kCurrentProcess;
+    return 0;
+  }
+
+  const auto *spawn = desktop::base::spawnOperations();
+  return (spawn && spawn->child) ? spawn->child(static_cast<uint64_t>(who), &process) : ESRCH;
+}
+
+void releaseTarget(desktop::ProcessHandle process) {
+  if (process != desktop::kCurrentProcess) {
+    desktop::base::handleClose(process);
+  }
+}
+
+int levelOf(desktop::ProcessHandle process, uint8_t &level) {
+  desktop::ObjectInfo described;
+  if (failed(desktop::base::objectInfo(process, &described))) {
+    return ESRCH;
+  }
+  level = described.process.priority;
+  return 0;
+}
+
+// Raising a process above normal, or itself at all, takes a right no program is given: EACCES, as
+// an unprivileged setpriority() is refused.
+int setLevel(desktop::ProcessHandle process, desktop::ProcessPriority level) {
+  auto result = desktop::base::processSetPriority(process, level, desktop::SystemHandle());
+  switch (result) {
+  case desktop::SystemCallError::kSuccess:
+    return 0;
+  case desktop::SystemCallError::kAccessDenied:
+    return EACCES;
+  default:
+    return ESRCH;
+  }
+}
+} // namespace
+
+// mlibc's getpriority() returns what this leaves in `value` whether or not it fails, so a failure
+// leaves -1 there, which POSIX has it return.
+int Sysdeps<GetPriority>::operator()(int which, id_t who, int *value) {
+  *value = -1;
+  desktop::ProcessHandle process;
+  if (auto error = priorityTarget(which, who, process)) {
+    return error;
+  }
+
+  uint8_t level = 0;
+  auto error = levelOf(process, level);
+  releaseTarget(process);
+  if (!error) {
+    *value = niceOfLevel(level);
+  }
+  return error;
+}
+
+int Sysdeps<SetPriority>::operator()(int which, id_t who, int prio) {
+  desktop::ProcessHandle process;
+  if (auto error = priorityTarget(which, who, process)) {
+    return error;
+  }
+
+  auto error = setLevel(process, levelOfNice(prio));
+  releaseTarget(process);
+  return error;
+}
+
+// nice() is EPERM where setpriority() is EACCES, as POSIX has them.
+int Sysdeps<Nice>::operator()(int increment, int *value) {
+  uint8_t level = 0;
+  if (auto error = levelOf(desktop::kCurrentProcess, level)) {
+    return error;
+  }
+
+  // Clamped first, so a huge increment cannot overflow.
+  increment = (increment < -40) ? -40 : ((increment > 40) ? 40 : increment);
+  auto error = setLevel(desktop::kCurrentProcess, levelOfNice(niceOfLevel(level) + increment));
+  if (error) {
+    return (error == EACCES) ? EPERM : error;
+  }
+  if ((error = levelOf(desktop::kCurrentProcess, level))) {
+    return error;
+  }
+  *value = niceOfLevel(level);
   return 0;
 }
 
