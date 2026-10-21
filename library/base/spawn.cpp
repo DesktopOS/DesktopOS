@@ -19,6 +19,9 @@ const SpawnOperations *Installed = nullptr;
 
 // Added to by whichever thread collects a child, and read by getrusage() and times().
 std::atomic<uint64_t> CollectedChildren = 0;
+
+// Written by sigaction() and read by whichever thread starts, waits for or signals a child.
+std::atomic<bool> ReleaseEnded = false;
 } // namespace
 
 void setSpawnOperations(const SpawnOperations *operations) { Installed = operations; }
@@ -32,4 +35,10 @@ uint64_t collectedChildrenMicroseconds() {
 void addCollectedChildMicroseconds(uint64_t microseconds) {
   CollectedChildren.fetch_add(microseconds, std::memory_order_relaxed);
 }
+
+void setEndedChildrenReleased(bool released) {
+  ReleaseEnded.store(released, std::memory_order_relaxed);
+}
+
+bool endedChildrenReleased() { return ReleaseEnded.load(std::memory_order_relaxed); }
 } // namespace desktop::base

@@ -68,6 +68,12 @@ one object, the last named. The kernel's parent of a program is the Loader, whic
 creates every process, so the launcher names its children here instead: `posix_spawn`
 does for each child it starts.
 
+The post follows the wake of the child's waiters, since its exit code can be read only
+from then, so a launcher woken by the child's end may run on before the post arrives.
+zsh's launcher, which waits for its stages and has the shell's handler run once they
+are done, posts `kSignalChild` to its own object as each ends instead
+([launcher.cpp](../ports/zsh/launcher.cpp)).
+
 ## The C library
 
 [attention.cpp](../library/base/attention.cpp) builds `SIGINT`, `SIGTERM`,
@@ -119,10 +125,17 @@ a process is not allowed. Periods that pass before the thread looks are one alar
 process, and their signals exist to interrupt whatever runs, which nothing here
 can, so arming one fails with `ENOSYS`.
 
-`SIGCHLD` arrives for each child `posix_spawn` started, once it can be collected.
-A handler learns only that one or more ended, so it collects with
-`waitpid(-1, &status, WNOHANG)` until that finds none, as on any system that
-coalesces signals.
+`SIGCHLD` arrives for each child `posix_spawn` started, once it can be collected, and
+in zsh for each stage of a command as the command finishes. A handler learns only that
+one or more ended, so it collects with `waitpid(-1, &status, WNOHANG)` until that finds
+none, as on any system that coalesces signals.
+
+Ignoring `SIGCHLD`, or catching it with `SA_NOCLDWAIT`, leaves no child to collect, as
+POSIX has it: `waitpid` of a child waits for it to end and fails with `ECHILD`, and of
+any child waits until none is left and fails the same way. Nothing watches for ended
+children in between, so each keeps its handle until the process next starts, waits
+for or signals a child ([spawn.cpp](../library/base-cpp/spawn.cpp)). Restoring the
+default collects again, from the children that end after it.
 
 `raise` and `kill` of the calling process run the handler at once, on the
 calling thread. One the thread holds, or one with no handler, is
@@ -155,9 +168,8 @@ Limitations:
   process.
 - Threads do not inherit their creator's mask; each starts holding nothing,
   the attention thread included.
-- `SIGCHLD` comes only for children `posix_spawn` started: zsh's launcher starts
-  its own, and nothing reports a process started some other way. Ignoring
-  `SIGCHLD` does not reap children as POSIX has it; they wait to be collected.
+- `SIGCHLD` comes only for children `posix_spawn` or zsh started. A program that
+  calls `Loader.launch` itself names each child with `attentionReportExit`.
 - A handler's `siginfo_t` carries only the signal number: no sender, child or
   status.
 
@@ -178,5 +190,7 @@ interrupt; `sigwait`; the attention thread running a handler while the program
 spins; `kill` of a child, refused for any other process, with `waitpid`
 interrupted; an alarm ending a child, a caught repeating one ending `pause`
 twice, `getitimer` and disarming, a profiling timer and a `sigtimedwait` for
-`SIGUSR1` refused; and `SIGCHLD`
-for a spawned child, with `SIGKILL` refused to `sigaction`.
+`SIGUSR1` refused, by `sigwait` returning the error; `SIGCHLD`
+for a spawned child, with `SIGKILL` refused to `sigaction`; and children left
+uncollected by ignoring `SIGCHLD` and by `SA_NOCLDWAIT`, then collected again with the
+default.

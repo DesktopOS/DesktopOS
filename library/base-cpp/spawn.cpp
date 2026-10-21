@@ -168,6 +168,25 @@ std::map<uint64_t, Child> &children() {
   return started;
 }
 
+// Whether the child has ended, so that its exit code can be read.
+bool hasEnded(const Child &child) {
+  long code = 0;
+  return base::processGetExitCode(child.process.handle(), &code) == SystemCallError::kSuccess;
+}
+
+// Forgets every child that has ended, if this process leaves none to collect (see
+// endedChildrenReleased). Nothing watches for them in between, so one that has ended holds its
+// handle until the process next starts, waits for or signals a child. Called with the registry lock
+// held.
+void releaseEnded() {
+  if (!base::endedChildrenReleased()) {
+    return;
+  }
+  for (auto child = children().begin(); child != children().end();) {
+    child = hasEnded(child->second) ? children().erase(child) : std::next(child);
+  }
+}
+
 // A pipe or pseudoterminal end given to a child as one of its streams.
 struct RingHandout {
   base::Pageset pages;
@@ -555,6 +574,7 @@ int spawn(const SpawnRequest &request, uint64_t *id) {
 
   {
     std::lock_guard locked(registryLock());
+    releaseEnded();
     children().emplace(childId, Child{std::move(child)});
   }
 
@@ -598,11 +618,15 @@ void collect(uint64_t id, long code, uint64_t *ended, int *status,
 // own and waits for the first to report. Closing the port cancels the other bindings. The registry
 // is checked again after waking rather than trusting the packet's key, since a thread waiting for
 // one child by its ID may have collected it meanwhile.
+//
+// While ended children are released, each pass releases them instead, so the wait lasts until none
+// is left and then fails with ECHILD.
 int waitAny(bool block, uint64_t *ended, int *status, uint64_t *processorMicroseconds) {
   for (;;) {
     std::vector<std::pair<uint64_t, ProcessHandle>> running;
     {
       std::lock_guard held(registryLock());
+      releaseEnded();
       if (children().empty()) {
         return ECHILD;
       }
@@ -610,6 +634,10 @@ int waitAny(bool block, uint64_t *ended, int *status, uint64_t *processorMicrose
       for (const auto &[id, child] : children()) {
         long code = 0;
         if (base::processGetExitCode(child.process.handle(), &code) == SystemCallError::kSuccess) {
+          // One that ended after releaseEnded looked is released by the next pass.
+          if (base::endedChildrenReleased()) {
+            continue;
+          }
           collect(id, code, ended, status, processorMicroseconds);
           return 0;
         }
@@ -672,6 +700,7 @@ int waitFor(uint64_t id, bool block, uint64_t *ended, int *status,
   ProcessHandle handle;
   {
     std::lock_guard held(registryLock());
+    releaseEnded();
     auto found = children().find(id);
     if (found == children().end()) {
       return ECHILD;
@@ -702,7 +731,13 @@ int waitFor(uint64_t id, bool block, uint64_t *ended, int *status,
     }
   }
 
+  // ECHILD if another thread collected it meanwhile, or it was released because this process now
+  // leaves its children uncollected.
   std::lock_guard held(registryLock());
+  releaseEnded();
+  if (!children().contains(id)) {
+    return ECHILD;
+  }
   collect(id, code, ended, status, processorMicroseconds);
   return 0;
 }
@@ -718,6 +753,7 @@ ProcessPriority childPriority() {
 
 int childProcess(uint64_t id, ProcessHandle *child) {
   std::lock_guard held(registryLock());
+  releaseEnded();
   auto found = children().find(id);
   if (found == children().end()) {
     return ESRCH;
@@ -732,6 +768,7 @@ int signalChild(uint64_t id, int signal) {
   ProcessHandle handle;
   {
     std::lock_guard held(registryLock());
+    releaseEnded();
     auto found = children().find(id);
     if (found == children().end()) {
       return ESRCH;

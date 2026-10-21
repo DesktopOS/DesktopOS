@@ -7,6 +7,7 @@
  *   Desktop Base Library
  **********************************************************/
 #include <base/signal.h>
+#include <base/spawn.h>
 
 namespace desktop::base {
 namespace {
@@ -48,6 +49,12 @@ bool setSignalAction(int signal, const struct sigaction *action, struct sigactio
     if (synchronousSignal(signal) && handler && (handler != reinterpret_cast<void *>(SIG_DFL)) &&
         (handler != reinterpret_cast<void *>(SIG_IGN))) {
       startSignalDispatcher();
+    }
+
+    // A process ignoring SIGCHLD, or asking with SA_NOCLDWAIT, leaves no child to collect.
+    if (signal == SIGCHLD) {
+      setEndedChildrenReleased((handler == reinterpret_cast<void *>(SIG_IGN)) ||
+                               (action->sa_flags & SA_NOCLDWAIT));
     }
 
     // The attention signals' actions are the kernel's to take; see attention.cpp.

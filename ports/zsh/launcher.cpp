@@ -226,6 +226,9 @@ constexpr uint32_t kForwarded = kSignalInterrupt | kSignalWindowChange | kSignal
 // them, and passes each one to every stage still running instead, as a terminal gives its signals
 // to the foreground job. A stage's own action decides what follows: by default an interrupt ends
 // it with 130, the status SIGINT gives.
+//
+// It holds SIGCHLD too, and posts it to itself as each stage ends, so the shell's handler runs as
+// the pipeline finishes, where a forking shell's runs while it waits for its foreground job.
 class Pipeline {
 public:
   Pipeline(base::Executor &executor, const desktop_zsh_pipeline_stage *stages, size_t count,
@@ -388,18 +391,19 @@ private:
     }
   }
 
-  // Holds the forwarded signals and watches the shell's attention object for them until the
-  // pipeline is done. Holding is what keeps them waiting to be taken here: one with no handler
-  // would otherwise end the shell, and one with a handler would run it at the shell's next
-  // blocking call. One that arrived after the line was entered and before this began counts too:
-  // the shell had stopped reading, so it was meant for the command.
+  // Holds the forwarded signals and SIGCHLD, and watches the shell's attention object for the
+  // forwarded ones until the pipeline is done. Holding is what keeps them waiting to be taken here:
+  // one with no handler would otherwise end the shell, and one with a handler would run it at the
+  // shell's next blocking call. One that arrived after the line was entered and before this began
+  // counts too: the shell had stopped reading, so it was meant for the command.
   void watchAttention() {
-    sigset_t forwarded;
-    sigemptyset(&forwarded);
-    sigaddset(&forwarded, SIGINT);
-    sigaddset(&forwarded, SIGWINCH);
-    sigaddset(&forwarded, SIGHUP);
-    holding_ = !pthread_sigmask(SIG_BLOCK, &forwarded, &held_);
+    sigset_t kept;
+    sigemptyset(&kept);
+    sigaddset(&kept, SIGINT);
+    sigaddset(&kept, SIGWINCH);
+    sigaddset(&kept, SIGHUP);
+    sigaddset(&kept, SIGCHLD);
+    holding_ = !pthread_sigmask(SIG_BLOCK, &kept, &held_);
 
     AttentionHandle attention;
     if (!holding_ || (base::attentionOpen(&attention) != SystemCallError::kSuccess)) {
@@ -511,6 +515,12 @@ private:
     if (index && !ended_[index - 1]) {
       (void)base::processTerminate(children_[index - 1].handle(), 141);
     }
+
+    // SIGCHLD, held until the pipeline is done. Posted here rather than reported with
+    // attentionReportExit, whose post follows this wait's wake and could land at any later
+    // blocking call. zsh's handler collects with wait(), which finds no child, since zsh starts
+    // none itself.
+    (void)base::attentionPost(kCurrentProcess, kSignalChild);
 
     --running_;
     stopIfDone();

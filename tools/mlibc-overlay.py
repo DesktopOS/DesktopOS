@@ -189,6 +189,30 @@ def overlay_posix_stdlib(source: str) -> str:
     )
 
 
+def overlay_posix_signal(source: str) -> str:
+    """Return sigwait()'s error number, as POSIX has it, rather than sigwaitinfo()'s -1.
+
+    Upstream returns -1 on failure, which a caller comparing the result with an errno value reads as
+    an unknown error. errno is left as the call found it. Worth sending upstream.
+    """
+    return replace_function(
+        source,
+        "int sigwait(const sigset_t *__restrict set, int *__restrict sig)",
+        """int sigwait(const sigset_t *__restrict set, int *__restrict sig) {
+\tint saved = errno;
+\tint e = sigwaitinfo(set, nullptr);
+\tif (e < 0) {
+\t\te = errno;
+\t\terrno = saved;
+\t\treturn e;
+\t}
+\tif (sig)
+\t\t*sig = e;
+\treturn 0;
+}""",
+    )
+
+
 def overlay_netdb(source: str) -> str:
     """Ask only for IPv4 addresses in gethostbyname().
 
@@ -558,6 +582,7 @@ def main() -> None:
             "stdlib",
             "unistd",
             "posix-stdlib",
+            "posix-signal",
             "netdb",
             "pwd",
             "grp",
@@ -585,6 +610,8 @@ def main() -> None:
         source = overlay_unistd(source)
     elif args.kind == "posix-stdlib":
         source = overlay_posix_stdlib(source)
+    elif args.kind == "posix-signal":
+        source = overlay_posix_signal(source)
     elif args.kind == "netdb":
         source = overlay_netdb(source)
     elif args.kind == "pwd":

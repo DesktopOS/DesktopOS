@@ -574,12 +574,17 @@ int alarmChild() {
       expectErrno(setitimer(ITIMER_PROF, &repeating, nullptr), ENOSYS, "arming a profiling timer");
 
   // Nothing sends SIGUSR1, so waiting only for it is refused rather than endless: EINVAL, not
-  // the EAGAIN of a wait that ran out. (mlibc's sigwait returns -1 rather than the error.)
+  // the EAGAIN of a wait that ran out. sigwait returns the error rather than setting errno.
   sigset_t user;
   sigemptyset(&user);
   sigaddset(&user, SIGUSR1);
   timespec now{};
   failures += expectErrno(sigtimedwait(&user, nullptr, &now), EINVAL, "waiting only for SIGUSR1");
+  int taken = 0;
+  if (auto error = sigwait(&user, &taken); error != EINVAL) {
+    base::logError("Attention: sigwait for SIGUSR1 returned %d, not EINVAL.", error);
+    ++failures;
+  }
   if (setitimer(ITIMER_VIRTUAL, &stopped, nullptr)) {
     failures += report("disarming a processor-time timer failed");
   }
@@ -614,6 +619,56 @@ int childChild() {
   }
   return failures;
 }
+// A child that exits at once, for the scenarios that only wait for children.
+bool spawnChild(pid_t &child) {
+  const char *arguments[] = {base::programPath(), "--attention=window", nullptr};
+  return !posix_spawn(&child, arguments[0], nullptr, nullptr, const_cast<char **>(arguments),
+                      environ);
+}
+
+// Ignoring SIGCHLD, or catching it with SA_NOCLDWAIT, leaves no child to collect: waiting for one
+// lasts until it ends and fails with ECHILD, and waiting for any lasts until none is left. The
+// default collects again.
+int childReleasedChild() {
+  int failures = 0;
+  struct sigaction ignoring{};
+  ignoring.sa_handler = SIG_IGN;
+  if (sigaction(SIGCHLD, &ignoring, nullptr)) {
+    return report("ignoring SIGCHLD failed");
+  }
+
+  pid_t first = 0;
+  pid_t second = 0;
+  if (!spawnChild(first)) {
+    return report("starting a child failed");
+  }
+  int status = -1;
+  failures += expectErrno(waitpid(first, &status, 0), ECHILD, "waiting for an uncollected child");
+  if (!spawnChild(first) || !spawnChild(second)) {
+    return failures + report("starting two children failed");
+  }
+  failures += expectErrno(waitpid(-1, &status, 0), ECHILD, "waiting for any uncollected child");
+  failures += expectErrno(kill(second, 0), ESRCH, "signalling a released child");
+
+  if (!handle(SIGCHLD, SA_NOCLDWAIT) || !spawnChild(first)) {
+    return failures + report("starting a child with SA_NOCLDWAIT failed");
+  }
+  failures += expectErrno(pause(), EINTR, "pause ended by an uncollected child's end");
+  failures += expectHandled(1, "an uncollected child's end");
+  failures +=
+      expectErrno(waitpid(first, &status, WNOHANG), ECHILD, "collecting an uncollected child");
+
+  struct sigaction restoring{};
+  restoring.sa_handler = SIG_DFL;
+  if (sigaction(SIGCHLD, &restoring, nullptr) || !spawnChild(first)) {
+    return failures + report("starting a child with the default action failed");
+  }
+  if ((waitpid(first, &status, 0) != first) || !WIFEXITED(status) || WEXITSTATUS(status)) {
+    failures += report("a child was not collected once SIGCHLD had its default again");
+  }
+  return failures;
+}
+
 // Python raises KeyboardInterrupt for kill(SIGINT) in a sleep, which is a blocking call, and in a
 // loop that makes none, which only the attention thread ports/python/main.c starts can reach.
 int interruptsPython() {
@@ -724,6 +779,7 @@ int attentionChild(const char *scenario) {
       {"alarm", alarmChild},
       {"alarm-default", alarmDefaultChild},
       {"child", childChild},
+      {"child-released", childReleasedChild},
   };
   for (const auto &entry : kLibrary) {
     if (!strcmp(scenario, entry.name)) {
@@ -759,6 +815,7 @@ int testAttention() {
   failures += runTestSuiteChild("--attention=alarm", 0, {}, {});
   failures += runTestSuiteChild("--attention=alarm-default", kAlarmExitCode, {}, {});
   failures += runTestSuiteChild("--attention=child", 0, {}, {});
+  failures += runTestSuiteChild("--attention=child-released", 0, {}, {});
   failures += interruptsPython();
   return failures;
 }

@@ -76,6 +76,11 @@ launching further stages, including when it was typed after the line was entered
 command started. See
 [interrupts and window changes](../../services/terminal.md#interrupts-and-window-changes).
 
+The launcher holds `SIGCHLD` too and posts it to the shell as each stage ends, so zsh's handler
+runs once the command is done, as a forking shell's runs while it waits for the job. It finds no
+child to reap, since zsh starts none itself, and a `trap` on `CHLD` runs only for background jobs,
+which are refused.
+
 The watch ends once child results are collected, before the next prompt, and what arrived after it
 ended runs zsh's own handler then. There is no background job control or process-group model, and
 a `trap` on these signals does not run while a command does.

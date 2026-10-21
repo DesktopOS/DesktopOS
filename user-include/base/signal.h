@@ -25,7 +25,8 @@
 //   takes it and runs its handler. The interrupted call then fails with EINTR, or carries on for a
 //   handler with SA_RESTART, as POSIX has it; see kernel/attention.md#the-c-library for which calls
 //   block. SIGALRM comes from setitimer(ITIMER_REAL) and alarm() (alarm.cpp), and SIGCHLD when a
-//   child started with posix_spawn ends.
+//   child started with posix_spawn ends. Ignoring SIGCHLD, or SA_NOCLDWAIT, leaves children
+//   uncollected (base/spawn.h's endedChildrenReleased).
 // - SIGSEGV, SIGBUS, SIGILL, SIGFPE and SIGTRAP handlers run on the faulting thread for the
 //   exceptions that stand for them; see library/base/faults.cpp and kernel/exceptions.md.
 // - raise() and a kill() naming the calling process run the handler on the calling thread before

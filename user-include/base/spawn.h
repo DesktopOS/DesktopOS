@@ -158,6 +158,13 @@ Export uint64_t collectedChildrenMicroseconds();
 // libbase, beside the C library that reports it.
 Export void addCollectedChildMicroseconds(uint64_t microseconds);
 
+// Whether a child that ends is released rather than kept for waitFor() to collect: what POSIX has
+// for a process whose SIGCHLD is ignored, or caught with SA_NOCLDWAIT. setSignalAction sets it.
+// While it is set, waitFor() of a child waits for it to end and then fails with ECHILD, and of any
+// child (`id` zero) waits until none is left.
+Export void setEndedChildrenReleased(bool released);
+Export bool endedChildrenReleased();
+
 // kill() of a child spawn() started and waitFor() has not collected: SIGINT, SIGTERM, SIGHUP and
 // SIGWINCH are posted to its attention object (kernel/attention.md), SIGKILL ends it with 137, and
 // zero only checks that it is there. ESRCH for any other ID, EINVAL for any other signal.
