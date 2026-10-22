@@ -24912,6 +24912,7 @@ int useIdleSleep();
 int useWallpaper();
 int useLargeReservations();
 int measureReservations();
+int useImageProtection();
 
 static int finishSuite();
 
@@ -25295,6 +25296,11 @@ int main(int argc, char *argv[], char *[]) {
   // opening an object uses the same walk as a launch, so a failure here points at that walk rather
   // than at whatever comes next.
   if (auto result = runTest("runtime objects", desktop::testRuntimeObjects)) {
+    return result;
+  }
+
+  // After runtime objects, which counts the test plugin's opens from none.
+  if (auto result = runTest("image protection", useImageProtection)) {
     return result;
   }
 

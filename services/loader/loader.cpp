@@ -19,6 +19,7 @@
 #include <base/executor.h>
 #include <base/handle.h>
 #include <base/log.h>
+#include <base/module.h>
 #include <base/pageset.h>
 #include <base/process.h>
 #include <base/rpc/client.h>
@@ -508,6 +509,10 @@ struct Launched {
   // module table for a dynamic one. Objects opened after startup are appended.
   std::vector<desktop::base::Vmar> image;
 
+  // This end of the process's image channel, on which it is given handles to the reservations above
+  // that hold its objects; see giveImage.
+  desktop::base::Channel imageChannel;
+
   // The program's own mapping, for a program read from a volume. Kept because the graph below
   // points into it: symbol tables are read from it to bind objects opened later. Null for a program
   // from the archive, whose mapping is permanent.
@@ -765,6 +770,46 @@ struct Grants {
   bool jit = false;
 };
 
+// Gives the process handles to `count` of its image's reservations from `first`, so that its
+// mprotect reaches its own data (see kAuxImage in base/module.h and
+// library/loader.md#protecting-the-image). They read and write only, never execute, even for a
+// program with `jit`: what a reservation the Loader placed holds is code it placed, or data its
+// relocations point at.
+//
+// Without them only the process's mprotect of its image fails, so a failure is logged rather than
+// failing the launch or the open.
+void giveImage(Launched &launched, size_t first, size_t count) {
+  constexpr auto kBatch = desktop::base::kMaxImageReservations;
+  constexpr auto kRights =
+      desktop::VmarRights::kRead | desktop::VmarRights::kWrite | desktop::VmarRights::kTransfer;
+
+  try {
+    for (size_t done = 0; done < count;) {
+      auto batch = std::min(count - done, kBatch);
+
+      desktop::base::ImageReservation given[kBatch];
+      desktop::Handle handles[kBatch];
+      std::vector<desktop::base::Vmar> duplicates;
+      for (size_t index = 0; index < batch; ++index) {
+        const auto &reservation = launched.image[first + done + index];
+        duplicates.push_back(reservation.duplicate(kRights));
+        given[index] = {reservation.start(), reservation.size()};
+        handles[index] = duplicates.back().handle();
+      }
+
+      launched.imageChannel.write(given, batch * sizeof(given[0]), handles, batch);
+
+      // Moved into the process by the write.
+      for (auto &duplicate : duplicates) {
+        duplicate.release();
+      }
+      done += batch;
+    }
+  } catch (const std::exception &thrown) {
+    desktop::base::logWarning("Could not give a process its image to protect: %s.", thrown.what());
+  }
+}
+
 void buildProcess(const loader::Located &image, const loader::Source &libraries, const char *name,
                   desktop::base::Channel &serviceRegistry, desktop::base::Channel &provider,
                   desktop::base::System &system, const Grants &grants, StartOptions &options,
@@ -779,10 +824,16 @@ void buildProcess(const loader::Located &image, const loader::Source &libraries,
   // The far ends are placed in the new process's table at creation; this is the only time a handle
   // can be put into another process's table, and everything the program receives later arrives over
   // these.
-  constexpr size_t kOwnHandles = 12;
+  constexpr size_t kOwnHandles = 13;
   desktop::Handle handles[kOwnHandles + desktop::base::kMaxStartupHandles] = {
       serviceRegistry.handle()};
   size_t count = 1;
+
+  // The image channel, whose far end the process only reads; see giveImage.
+  auto imageChannel = desktop::base::Channel::create();
+  imageChannel.second.replace(desktop::ChannelRights::kRead | desktop::ChannelRights::kTransfer);
+  const size_t imageIndex = count;
+  handles[count++] = imageChannel.second.handle();
 
   size_t providerIndex = 0;
   if (provider.valid()) {
@@ -841,6 +892,7 @@ void buildProcess(const loader::Located &image, const loader::Source &libraries,
   // Moved into the new process's table, so this process no longer holds them. The move is atomic,
   // so if the call throws, the caller still holds all of them.
   serviceRegistry.release();
+  imageChannel.second.release();
   provider.release();
   system.release();
   options.standardIn.release();
@@ -858,6 +910,7 @@ void buildProcess(const loader::Located &image, const loader::Source &libraries,
 
   launched.process = std::move(created.process);
   launched.space = std::move(created.space);
+  launched.imageChannel = std::move(imageChannel.first);
 
   // Before any thread exists, so no exception the program raises escapes its supervisor, which is
   // this Loader. See LoaderService::supervise and kernel/exceptions.md.
@@ -898,6 +951,7 @@ void buildProcess(const loader::Located &image, const loader::Source &libraries,
   // reads them from its initial stack.
   loader::Bootstrap bootstrap;
   bootstrap.serviceRegistry = static_cast<uint64_t>(handles[0]);
+  bootstrap.image = static_cast<uint64_t>(handles[imageIndex]);
   if (providerIndex) {
     bootstrap.provider = static_cast<uint64_t>(handles[providerIndex]);
   }
@@ -941,6 +995,9 @@ void buildProcess(const loader::Located &image, const loader::Source &libraries,
                         layout.entryPoint, launched.debugged);
     });
 
+    // One reservation per object, so far.
+    giveImage(launched, 0, launched.image.size());
+
     launched.image.push_back(phase("Placing the module table", [&] {
       return loader::placeModules(launched.space, launched.process.handle(), objects,
                                   bootstrap.modules);
@@ -950,6 +1007,7 @@ void buildProcess(const loader::Located &image, const loader::Source &libraries,
       return loader::placeImage(launched.space, launched.process.handle(), image, layout,
                                 launched.debugged);
     }));
+    giveImage(launched, 0, 1);
   }
 
   uintptr_t stackTop = 0;
@@ -2267,6 +2325,7 @@ public:
       co_return;
     }
 
+    auto reserved = launched.image.size();
     try {
       loader::loadAdded(launched.space, launched.process.handle(), launched.objects, added,
                         launched.image, launched.debugged);
@@ -2277,6 +2336,10 @@ public:
       context.fail(desktop::base::errorOf(thrown));
       co_return;
     }
+
+    // Before the reply, so the opener's mprotect reaches them as soon as dlopen returns. loadAdded
+    // appended one reservation per object, in order, before any for TLS descriptors.
+    giveImage(launched, reserved, launched.objects.size() - added);
 
     // Kept once the graph holds the object, whose symbol tables are read from this mapping for the
     // life of the process, like the program's own.

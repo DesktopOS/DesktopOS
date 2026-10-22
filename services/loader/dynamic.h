@@ -154,9 +154,10 @@ desktop::base::Vmar placeModules(desktop::base::AddressSpaceRef space, desktop::
 // receive new indices for lazy per-thread allocation. Fixed TP-offset relocations against these
 // modules throw NotImplementedException; they cannot fit in existing threads' static blocks.
 //
-// `reservations` gets the object reservations and any descriptor-argument reservation, which the
-// caller keeps as long as the process may reach the objects. Nothing is appended if loading throws:
-// what was placed is released, the added objects are unusable, and the caller drops them.
+// `reservations` gets the object reservations, one per added object in order, and then any
+// descriptor-argument reservation, which the caller keeps as long as the process may reach the
+// objects. Nothing is appended if loading throws: what was placed is released, the added objects
+// are unusable, and the caller drops them.
 void loadAdded(desktop::base::AddressSpaceRef space, desktop::ProcessHandle payer,
                std::vector<Object> &objects, size_t added,
                std::vector<desktop::base::Vmar> &reservations, bool debugged);

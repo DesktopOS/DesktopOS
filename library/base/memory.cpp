@@ -6,9 +6,15 @@
  *   Memory
  *   Desktop Base Library
  **********************************************************/
+#include <base/handle.h>
 #include <base/memory.h>
+#include <base/module.h>
+#include <base/process.h>
+#include <base/system/channel.h>
 #include <base/system/handle.h>
 #include <base/system/vmar.h>
+#include <pthread.h>
+#include <string.h>
 
 namespace {
 using namespace desktop;
@@ -70,7 +76,117 @@ SystemCallError reserve(Reservation &reservation, VmarHandle *vmar) {
   *vmar = VmarHandle(expected);
   return SystemCallError::kSuccess;
 }
+
+// One reservation the Loader placed an object of this process in, with this process's handle to it,
+// which has only the read and write rights. See kAuxImage in <base/module.h>.
+struct ImageEntry {
+  uintptr_t start;
+  size_t size;
+  VmarHandle vmar;
+};
+
+// The reservations received so far, in pages from the heap rather than from malloc, so protecting
+// the image never depends on the allocator. Entries are only added: the Loader unloads nothing, so
+// a reservation lasts as long as the process.
+pthread_mutex_t ImageLock = PTHREAD_MUTEX_INITIALIZER;
+ImageEntry *Images = nullptr;
+size_t ImageCount = 0;
+size_t ImageCapacity = 0;
+
+constexpr size_t kPageSize = 0x1000;
+
+// Room for `more` entries beyond those held. Under ImageLock.
+bool reserveImages(size_t more) {
+  if (ImageCount + more <= ImageCapacity) {
+    return true;
+  }
+
+  auto bytes = ((ImageCount + more) * sizeof(ImageEntry) + kPageSize - 1) & ~(kPageSize - 1);
+  bytes = (bytes < 2 * ImageCapacity * sizeof(ImageEntry)) ? 2 * ImageCapacity * sizeof(ImageEntry)
+                                                           : bytes;
+  uintptr_t grown = 0;
+  if (failed(allocate(0, bytes, MemoryPermissions::kReadWrite, &grown))) {
+    return false;
+  }
+
+  if (Images) {
+    memcpy(reinterpret_cast<void *>(grown), Images, ImageCount * sizeof(ImageEntry));
+    release(reinterpret_cast<uintptr_t>(Images), ImageCapacity * sizeof(ImageEntry));
+  }
+
+  Images = reinterpret_cast<ImageEntry *>(grown);
+  ImageCapacity = bytes / sizeof(ImageEntry);
+  return true;
+}
+
+// Takes whatever the Loader has given since the last call: every object at start-up, then those
+// each dlopen placed, which it gives before answering the open. Under ImageLock.
+void receiveImages() {
+  auto channel = imageChannel();
+  if (!static_cast<uint64_t>(channel)) {
+    return;
+  }
+
+  for (;;) {
+    ImageReservation given[kMaxImageReservations];
+    HandleInfo handles[kMaxImageReservations];
+    size_t bytes = sizeof(given);
+    size_t count = kMaxImageReservations;
+    if (failed(channelRead(channel, given, &bytes, handles, &count))) {
+      return;
+    }
+
+    auto room = reserveImages(count);
+    for (size_t index = 0; index < count; ++index) {
+      VmarHandle vmar(static_cast<uint64_t>(handles[index].handle));
+
+      // Without kTransfer, which it needed to cross the channel: the image is this process's to
+      // protect, and this handle goes nowhere else.
+      auto kept = room && (index < bytes / sizeof(ImageReservation)) &&
+                  (handles[index].type == ObjectType::kVmar) &&
+                  !failed(handleReplace(vmar, VmarRights::kRead | VmarRights::kWrite, &vmar));
+      if (!kept) {
+        handleClose(vmar);
+        continue;
+      }
+
+      Images[ImageCount++] = {static_cast<uintptr_t>(given[index].start),
+                              static_cast<size_t>(given[index].size), vmar};
+    }
+  }
+}
+
+// The reservation holding all of [start, start + size), if any. Under ImageLock.
+const ImageEntry *findImage(uintptr_t start, size_t size) {
+  for (size_t index = 0; index < ImageCount; ++index) {
+    const auto &entry = Images[index];
+    if ((start >= entry.start) && (start - entry.start < entry.size) &&
+        (size <= entry.size - (start - entry.start))) {
+      return &entry;
+    }
+  }
+
+  return nullptr;
+}
 } // namespace
+
+long __desktop_imageProtect(uintptr_t start, size_t size, uint64_t protection) {
+  pthread_mutex_lock(&ImageLock);
+  auto entry = findImage(start, size);
+  if (!entry) {
+    receiveImages();
+    entry = findImage(start, size);
+  }
+  auto vmar = entry ? entry->vmar : VmarHandle();
+  pthread_mutex_unlock(&ImageLock);
+
+  if (!entry) {
+    return static_cast<long>(SystemCallError::kOutOfBounds);
+  }
+
+  return static_cast<long>(
+      vmarProtect(vmar, start, size, static_cast<MemoryPermissions>(protection)));
+}
 
 long __desktop_processVmar(void *vmar) {
   return static_cast<long>(reserve(Heap, static_cast<VmarHandle *>(vmar)));

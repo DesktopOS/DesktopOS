@@ -98,4 +98,8 @@ Export void pluginFault() { pluginFaultChild(); }
 // Data rather than a function, so that dlsym is checked against both kinds and dladdr has something
 // in a writable segment to name.
 Export int pluginValue = 7;
+
+// A page of writable data to itself, which the suite makes read-only and writable again with
+// mprotect, as a program protecting a library's data would; see apps/testsuite/imageprotection.cpp.
+alignas(4096) Export char pluginPage[4096] = {1};
 }

@@ -6,6 +6,7 @@
  *   What the process was started with
  *   Desktop Base Library
  **********************************************************/
+#include <base/module.h>
 #include <base/process.h>
 
 // The handles the loader placed on the initial stack, and their accessors.
@@ -23,6 +24,7 @@ namespace {
 
 uint64_t BootstrapValue;
 uint64_t ProviderValue;
+uint64_t ImageValue;
 uint64_t SystemValue;
 uint64_t StandardInValue;
 uint64_t StandardOutValue;
@@ -78,6 +80,7 @@ uint64_t auxiliaryValue(uintptr_t *entryStack, uintptr_t tag) {
 void recordProcessHandles(uintptr_t *entryStack) {
   BootstrapValue = auxiliaryValue(entryStack, kAuxBootstrap);
   ProviderValue = auxiliaryValue(entryStack, kAuxProvider);
+  ImageValue = auxiliaryValue(entryStack, kAuxImage);
   SystemValue = auxiliaryValue(entryStack, kAuxSystem);
   StandardInValue = auxiliaryValue(entryStack, kAuxStandardIn);
   StandardOutValue = auxiliaryValue(entryStack, kAuxStandardOut);
@@ -101,6 +104,8 @@ void recordProcessHandles(uintptr_t *entryStack) {
 ChannelHandle bootstrapChannel() { return ChannelHandle(BootstrapValue); }
 
 ChannelHandle providerChannel() { return ChannelHandle(ProviderValue); }
+
+ChannelHandle imageChannel() { return ChannelHandle(ImageValue); }
 
 SystemHandle systemHandle() { return SystemHandle(SystemValue); }
 

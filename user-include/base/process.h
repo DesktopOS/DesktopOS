@@ -76,7 +76,8 @@ inline constexpr uintptr_t kAuxStartupHandles = 0x100d;
 inline constexpr uintptr_t kAuxStartupHandleCount = 0x100e;
 
 // 0x100f and 0x1010 are the first thread's stack, kAuxStack and kAuxStackSize in
-// <base/system/process.h>, which the kernel writes too.
+// <base/system/process.h>, which the kernel writes too, and 0x1011 the image channel, kAuxImage in
+// <base/module.h>.
 
 // One entry of that table, as the Loader writes it. A taken entry's handle is zero.
 struct StartupHandleEntry {
@@ -119,6 +120,11 @@ Export ChannelHandle bootstrapChannel();
 // Separate from the bootstrap channel because they run in opposite directions: on that one this
 // process is the client, on this one the server.
 Export ChannelHandle providerChannel();
+
+// The image channel the Loader gives reservation handles on (see kAuxImage in <base/module.h>), or
+// an invalid handle for a process it did not start. Read by the base library's protect, which owns
+// what it holds; nothing else should read it.
+Export ChannelHandle imageChannel();
 
 // A handle the launcher gave this process under `id` (Loader.launch's `handles`), or an invalid
 // handle if it gave none or it has been taken already. Each is taken once, and the caller then owns

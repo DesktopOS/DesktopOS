@@ -81,6 +81,9 @@ struct Layout {
 struct Bootstrap {
   uint64_t serviceRegistry = 0;
   uint64_t provider = 0;
+
+  // The far end of the image channel (see kAuxImage in user-include/base/module.h).
+  uint64_t image = 0;
   uint64_t system = 0;
 
   // The process's standard streams, or zero if none were given, in which case it has no terminal.

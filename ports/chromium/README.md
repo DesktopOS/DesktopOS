@@ -176,10 +176,6 @@ port has to allow for:
   `EINVAL`, so Linux sandbox code that lowers `RLIMIT_AS` or `RLIMIT_DATA` fails rather than
   running unconfined.
 - A thread name is up to 63 bytes, where Linux keeps 15; a longer one fails with `ERANGE`.
-- `mprotect` reaches only memory in the C library's own reservation. A program cannot change the
-  protection of its own image, which the Loader placed in a reservation whose handle it keeps, so
-  V8 cannot make its flags read-only after initialization, and the `d8` port defaults
-  `--freeze-flags-after-init` off, as V8 does on AIX's component builds.
 
 Missing, and needed only if Linux paths are reused: fork and exec, eventfd, timerfd,
 signalfd, inotify (the native equivalent is

@@ -19,6 +19,7 @@
 // linkage, like the system calls.
 extern "C" Export long __desktop_processVmar(void *vmar);
 extern "C" Export long __desktop_stackVmar(void *vmar);
+extern "C" Export long __desktop_imageProtect(uintptr_t start, size_t size, uint64_t protection);
 
 namespace desktop::base {
 
@@ -90,5 +91,15 @@ inline SystemCallError protect(uintptr_t start, size_t size, MemoryPermissions p
   auto result = processVmar(&vmar);
 
   return result != SystemCallError::kSuccess ? result : vmarProtect(vmar, start, size, protection);
+}
+
+// Changes the protection of part of this process's image: a range within one of the reservations
+// the Loader placed the program, its libraries and what dlopen opened in. Within each segment's
+// ceiling and only for reading and writing, so writable data can be made read-only and writable
+// again, and nothing becomes executable, which is kAccessDenied; see
+// library/loader.md#protecting-the-image. kOutOfBounds if no one reservation holds the whole range.
+inline SystemCallError protectImage(uintptr_t start, size_t size, MemoryPermissions protection) {
+  return static_cast<SystemCallError>(
+      __desktop_imageProtect(start, size, static_cast<uint64_t>(protection)));
 }
 } // namespace desktop::base

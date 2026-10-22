@@ -293,7 +293,8 @@ AccessProbe at run time. `base::spawn` takes a `SpawnRestriction`
 Only the Loader places code. A process holds its own address space,
 `kCurrentAddressSpace`, without `AddressSpaceRights::kExecute`, so no reservation it
 makes, the C library's heap included, can hold executable memory: `mmap` and `mprotect`
-asking for `PROT_EXEC` fail with `EACCES`. `processWriteMemory` will not write a page
+asking for `PROT_EXEC` fail with `EACCES`, and so does `mprotect` of its own image, whatever its
+rights (see [protecting the image](#protecting-the-image)). `processWriteMemory` will not write a page
 mapped executable, the process's own or another's, and a process it creates with
 `processCreate` is no more able to execute what it is given. The Loader, which the
 kernel starts with the right, places programs' code and `dlopen`'s objects through its
@@ -316,6 +317,36 @@ authority (see [Bounded launches](#bounded-launches)), or a
 The declared-use test checks every route from AccessProbe, which has no `jit`, and from a
 bundle copy of it that declares it: `AccessProbe execute` in
 [accessprobe.cpp](../apps/accessprobe/accessprobe.cpp) lists them.
+
+### Protecting the image
+
+A program can change the protection of its own image with `mprotect`, as V8 does to make its flags
+read-only once it has parsed them. The reservations the Loader placed its objects in are the
+Loader's, so it gives the process a second handle to each, with only `kRead` and `kWrite`, on the
+image channel (`kAuxImage` in [module.h](../user-include/base/module.h)): the program's and its
+libraries' before the first thread starts, and each object an open places before `dlopen` returns
+(`giveImage` in [loader.cpp](../services/loader/loader.cpp)). The C library takes them as it needs
+them and drops their `kTransfer`: an `mprotect` of memory outside its heap goes to the reservation
+holding the whole range (`protectImage` in [memory.h](../user-include/base/memory.h)).
+
+What that allows is bounded twice, by those rights and by the protection each segment was placed
+with:
+
+- **Writable segments** can be made read-only or inaccessible and writable again, their
+  `PT_GNU_RELRO` part included, as on Linux.
+- **Read-only data and code** can be made less accessible, but never writable: `EACCES`. Code made
+  inaccessible or read-only does not become executable again.
+- **Nothing becomes executable.** `PROT_EXEC` is `EACCES`, even for a program with `jit` and for
+  code that already is: what runs from the image is what the Loader placed. A program that compiles
+  code makes its own memory for it.
+- A range neither the heap nor one of these reservations holds whole is `ENOMEM`, as is one with a
+  hole.
+
+Only the objects' reservations are given. The first thread's stack, the module table and the
+arguments of TLS descriptors are not, and `munmap` and `mmap` with `MAP_FIXED` still reach only the
+heap. A process the Loader did not start, the Loader included, has no image channel. `image
+protection` in [imageprotection.cpp](../apps/testsuite/imageprotection.cpp) checks the program's
+data and an opened object's, from the suite, which has `jit`.
 
 ### Code files
 

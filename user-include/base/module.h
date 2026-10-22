@@ -78,4 +78,24 @@ struct Modules {
 // The auxiliary vector tag for the table. Absent for statically linked programs, which have no
 // modules.
 inline constexpr uintptr_t kAuxModules = 0x1002;
+
+// The process's image channel: the end of a channel on which the Loader gives the process a handle
+// to each reservation it placed an object in, the program and its libraries at start-up and every
+// object an open places later, so that mprotect reaches the process's own image. Each handle has
+// only the read and write rights, and kTransfer to have crossed the channel, so the image's pages
+// can be made read-only or inaccessible and opened again within the protection their segments were
+// placed with, and never executable: the code in them is the Loader's to place. See
+// library/loader.md#protecting-the-image.
+//
+// A message carries up to kMaxImageReservations handles, in the order of the entries below that
+// make up its bytes, one per handle.
+inline constexpr uintptr_t kAuxImage = 0x1011;
+
+struct ImageReservation {
+  uint64_t start;
+  uint64_t size;
+};
+
+// channelWrite's limit on handles in one message.
+inline constexpr size_t kMaxImageReservations = 64;
 } // namespace desktop::base

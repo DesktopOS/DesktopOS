@@ -1535,7 +1535,19 @@ int Sysdeps<VmProtect>::operator()(void *pointer, size_t size, int prot) {
     return EINVAL;
   }
 
-  auto result = desktop::base::protect(reinterpret_cast<uintptr_t>(pointer), size, permissions);
+  // The heap, where mmap places everything, and otherwise the program's own image, as a program
+  // freezing its data after initialization expects.
+  auto start = reinterpret_cast<uintptr_t>(pointer);
+  auto result = desktop::base::protect(start, size, permissions);
+  if (result == desktop::SystemCallError::kOutOfBounds) {
+    result = desktop::base::protectImage(start, size, permissions);
+  }
+
+  // A range in neither, or with a hole, is ENOMEM, as POSIX has it for unmapped pages.
+  if ((result == desktop::SystemCallError::kOutOfBounds) ||
+      (result == desktop::SystemCallError::kNotFound)) {
+    return ENOMEM;
+  }
 
   return failed(result) ? errorOf(result) : 0;
 }
