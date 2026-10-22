@@ -93,10 +93,12 @@ uint64_t now() {
 
 // What a name holds, and so how it is read.
 enum class Content {
-  // Devices. Reading null ends at once, and reading urandom returns bytes from the kernel's
-  // generator, which getentropy also reads (kernel/random.md). Writes to either are discarded,
-  // rather than mixed into the generator, since adding to it needs a right this program lacks.
+  // Devices. Reading null ends at once, reading zero returns zero bytes, and reading urandom
+  // returns bytes from the kernel's generator, which getentropy also reads (kernel/random.md).
+  // Writes to any are discarded, rather than mixed into the generator, since adding to it needs a
+  // right this program lacks.
   kNull,
+  kZero,
   kRandom,
 
   // /etc/localtime, a link to the system zone's file, and /etc/timezone, the zone's name on a line,
@@ -278,8 +280,9 @@ public:
       count = 0;
     }
 
+    // Cap'n Proto zeroes what it initializes, which is all /dev/zero returns.
     auto data = context.results().initData(count);
-    if (count &&
+    if (count && (device_.content == Content::kRandom) &&
         (base::randomRead(data.begin(), count, kDeadlineNever) != SystemCallError::kSuccess)) {
       context.fail(SystemCallError::kUnexpected);
       co_return;
@@ -662,6 +665,7 @@ Volume::Volume(base::Executor &executor)
       deviceChannels_(executor), fileChannels_(executor) {
   auto devices = std::make_unique<Source>("dev", nullptr);
   devices->names.emplace_back("null", ::Kind::STREAM, Content::kNull);
+  devices->names.emplace_back("zero", ::Kind::STREAM, Content::kZero);
   devices->names.emplace_back("urandom", ::Kind::STREAM, Content::kRandom);
   sources_.push_back(std::move(devices));
 
@@ -714,6 +718,7 @@ base::Async<std::string> Volume::text(Name &name) {
     made = co_await mounts();
     break;
   case Content::kNull:
+  case Content::kZero:
   case Content::kRandom:
     break;
   }

@@ -17,7 +17,7 @@
 #include <vector>
 
 // /dev through the C library as a program and a shell use it: what it lists and stat() reports,
-// /dev/null and /dev/urandom read and written, and both redirected in a shell. See
+// /dev/null, /dev/zero and /dev/urandom read and written, and redirected in a shell. See
 // services/files.md#devices.
 namespace desktop::device_test {
 namespace {
@@ -52,7 +52,7 @@ void listing(Checks &checks) {
     }
     closedir(directory);
   }
-  for (const auto *name : {"null", "urandom"}) {
+  for (const auto *name : {"null", "zero", "urandom"}) {
     checks.check(std::find(characters.begin(), characters.end(), name) != characters.end(),
                  "a device is not listed as a character device");
   }
@@ -125,6 +125,15 @@ void generates(Checks &checks) {
   checks.check(filled == large.size(), "a large /dev/urandom read ended early");
   close(random);
 
+  int zero = open("/dev/zero", O_RDWR);
+  if (checks.check(zero >= 0, "opening /dev/zero failed")) {
+    std::vector<uint8_t> zeroes(100 * 1024, 0xff);
+    checks.check(read(zero, zeroes.data(), zeroes.size()) > 0, "reading /dev/zero ended");
+    checks.check(zeroes[0] == 0, "/dev/zero read something other than zeroes");
+    checks.check(write(zero, "gone", 4) == 4, "writing /dev/zero did not take everything");
+    close(zero);
+  }
+
   int written = open("/dev/urandom", O_WRONLY);
   checks.check((written >= 0) && (write(written, "seed", 4) == 4), "writing /dev/urandom failed");
   if (written >= 0) {
@@ -145,7 +154,9 @@ void shell(Checks &checks) {
   posix_spawn_file_actions_adddup2(&actions, ends[1], 1);
   const char *arguments[] = {
       "zsh", "-fc",
-      "toybox head -c 40000 /dev/urandom | toybox wc -c; echo gone > /dev/null; "
+      "toybox head -c 40000 /dev/urandom | toybox wc -c; toybox head -c 3 /dev/zero | toybox wc "
+      "-c; "
+      "echo gone > /dev/null; "
       "toybox echo gone too > /dev/null; toybox cat /dev/null | toybox wc -c",
       nullptr};
   char *environment[] = {const_cast<char *>("PATH=/Desktop/Apps"), nullptr};
@@ -169,7 +180,7 @@ void shell(Checks &checks) {
   close(ends[0]);
 
   std::erase(output, ' ');
-  if (!checks.check(output == "40000\n0\n", "the shell's devices did not behave")) {
+  if (!checks.check(output == "40000\n3\n0\n", "the shell's devices did not behave")) {
     desktop::base::logError("/dev: the shell wrote \"%s\".", output.c_str());
   }
 }

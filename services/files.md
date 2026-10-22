@@ -391,7 +391,7 @@ anything being written. Names are matched ignoring case, as on the volumes.
 
 ### Devices
 
-`/dev` is one directory, fixed when PosixFs is built, holding `null` and `urandom`. A
+`/dev` is one directory, fixed when PosixFs is built, holding `null`, `zero` and `urandom`. A
 name there is of kind `stream`, and opening it returns a
 [Stream](terminal/terminal.capnp) channel rather than a File, which `Directory.open`
 says with its `stream` result. There are no device numbers: what a device does is
@@ -401,6 +401,7 @@ device a name is.
 | Name | Reading | Writing |
 |---|---|---|
 | `null` | ends at once | discarded |
+| `zero` | zero bytes | discarded |
 | `urandom` | bytes from the kernel's generator, as `getentropy` reads it (see [random.md](../kernel/random.md)) | discarded, not mixed into the generator |
 
 The C library opens a device as a descriptor of its own. Reads and writes are messages
