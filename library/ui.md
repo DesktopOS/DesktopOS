@@ -128,7 +128,7 @@ The compositor's [GPU backend](../services/windows.md#backends) draws with Skia 
 and presents through Vulkan on the supported AMD display. Clients draw into shared images
 on the CPU, and the GPU samples them in place. Other displays use CPU composition. The
 [native GPU service](../drivers/gpu.md) also supports Venus through virtio-gpu; Vulkan on
-the UTM runtime is offscreen because QEMU on macOS cannot scan out a Vulkan image. See
+the UTM runtime is offscreen (see [the UTM runtime](../tools/utm/README.md#scanout-of-venus-memory)). See
 the [drawing library](drawing/README.md#vulkan) for context and image ownership. Scene
 and chrome drawing take a caller-owned `SkCanvas`; the CPU adapters separately
 wrap pixels and complete drawing synchronously before presentation. See

@@ -26,12 +26,10 @@ The runtime sets UTM's MoltenVK ICD, ANGLE Metal backend, framework search path 
 render-server path explicitly. Startup checks the required files, a hardware
 Vulkan 1.1 device and QEMU's Venus, blob-resource and host-memory properties
 before the VM starts. It does not require a particular UTM version.
-QEMU on macOS cannot scan out a Vulkan image, so this runtime is for offscreen
-Vulkan work: the guest still draws the screen with the CPU and 2D commands.
-`auto` and `cpu` use ordinary QEMU and the existing framebuffer drivers.
-`vulkan` runs the host probe and boots this runtime, where the test suite
-requires a working Vulkan device. GPU presentation is planned for hosts that can
-scan out blobs, such as Linux with an AMD GPU.
+This runtime is for offscreen Vulkan work: the guest still draws the screen with
+the CPU and 2D commands. `auto` and `cpu` use ordinary QEMU and the existing
+framebuffer drivers. `vulkan` runs the host probe and boots this runtime, where
+the test suite requires a working Vulkan device.
 
 The accelerated QEMU device remains compatible with the existing virtio-gpu 2D
 driver, so the CPU desktop can boot and scan out while the guest Vulkan stack is
@@ -46,3 +44,29 @@ CPU-rendered frames, not guest Vulkan drawing or GPU image scanout.
 QMP `screendump` returned a black frame on that UTM GL display, while the
 ordinary CPU QEMU path produced a nonblack frame; use the viewer to inspect the
 UTM display until GL readback is available.
+
+## Scanout of Venus memory
+
+The guest side is what keeps Venus images off the screen here. The
+[Venus ICD](../../ports/mesa/README.md#venus) advertises no external memory, and
+VirtioGpu adopts no resources, so Mesa's `VK_KHR_display` reports no display under
+Venus (see [GPU devices](../../drivers/gpu.md#gpu-devices)).
+
+The host side exists in UTM 5.0.8, read from its sources but not yet exercised by
+this tree. Its virglrenderer (utmapp/virglrenderer `451505ad`) emulates
+`VK_EXT_external_memory_dma_buf`, `VK_KHR_external_memory_fd` and
+`VK_EXT_image_drm_format_modifier`, linear only, for a host Vulkan driver that has
+`VK_EXT_external_memory_host`, which MoltenVK does. Host-visible memory, and any
+allocation the guest asks to export, is POSIX shared memory imported into the host
+driver. A `SET_SCANOUT_BLOB` naming such a blob reaches
+`virgl_renderer_create_handle_for_scanout`, which wraps that memory as a linear
+Metal texture, and UTM's QEMU (`v10.0.12-utm`) hands the texture to the SPICE GL
+display.
+
+The bundle also ships Mesa's KosmicKrisp Vulkan driver
+(`Resources/vulkan/icd.d/kosmickrisp_mesa_icd.json`). On 2026-10-22, with UTM 5.0.8
+on an M1 Pro running macOS 27, the aarch64 suite with `--graphics vulkan` passed on
+MoltenVK. With `VK_DRIVER_FILES` pointed at KosmicKrisp, the host render worker
+aborted inside Apple's AGX driver as KosmicKrisp opened the Graphite suite's first
+render pass, and the guest waited for an answer that never came. The runtime
+therefore uses MoltenVK.

@@ -1454,9 +1454,9 @@ def report(directory: str) -> None:
 def select_runtime(directory: str, arguments) -> Runtime | None:
     if arguments.graphics == "cpu":
         return None
-    # QEMU on macOS cannot scan out a Vulkan image, so the UTM machine renders offscreen only and
+    # The guest cannot yet show a Venus image on the UTM machine, so it renders offscreen only and
     # auto keeps the ordinary QEMU path. vulkan boots the UTM machine, where the test suite requires
-    # a working Vulkan device; see drivers/gpu.md.
+    # a working Vulkan device; see tools/utm/README.md.
     if arguments.graphics == "auto":
         return None
 

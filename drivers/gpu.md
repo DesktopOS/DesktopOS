@@ -138,9 +138,10 @@ On 2026-09-26, with the UTM 5.0.6 aarch64 test build, a temporary test kept the 
 submissions of about 100 ms each while making 60 small `Display.flush` calls. All 60 completed,
 with a mean of 0.85 ms and a maximum of 3.1 ms.
 
-QEMU on macOS hosts cannot scan out Venus blobs, so the UTM machine is used for offscreen
-Vulkan only and its display comes from 2D resources. `present` is for hosts that can scan out
-blobs and has not run on one.
+The UTM machine is used for offscreen Vulkan only, and its display comes from 2D resources.
+`present` is for hosts that can scan out blobs and has not run on one. UTM 5.0.8 can scan out
+some Venus blobs, but nothing in the guest makes one it can show yet; see
+[Scanout of Venus memory](../tools/utm/README.md#scanout-of-venus-memory).
 
 The compositor runs an allocation, mapping and revocation probe when this service is present,
 then composes on the CPU: VirtioGpu cannot share resources, so the compositor's
