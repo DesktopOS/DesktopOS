@@ -1561,11 +1561,27 @@ int Sysdeps<VmProtect>::operator()(void *pointer, size_t size, int prot) {
   return failed(result) ? errorOf(result) : 0;
 }
 
+namespace {
+// Linux's coarse clocks, which trade precision for a cheaper read there, read the kernel clocks
+// they stand for.
+int fineClock(int clock) {
+  switch (clock) {
+  case CLOCK_REALTIME_COARSE:
+    return CLOCK_REALTIME;
+  case CLOCK_MONOTONIC_COARSE:
+    return CLOCK_MONOTONIC;
+  default:
+    return clock;
+  }
+}
+} // namespace
+
 // The two kernel clocks, and the processor time of this process and of the calling thread, which
 // count microseconds.
 int Sysdeps<ClockGet>::operator()(int clock, time_t *secs, long *nanos) {
   uint64_t nanoseconds = 0;
 
+  clock = fineClock(clock);
   if ((clock == CLOCK_PROCESS_CPUTIME_ID) || (clock == CLOCK_THREAD_CPUTIME_ID)) {
     nanoseconds = processorMicroseconds(clock == CLOCK_THREAD_CPUTIME_ID) * 1000;
   } else if (auto result =
@@ -1582,6 +1598,7 @@ int Sysdeps<ClockGet>::operator()(int clock, time_t *secs, long *nanos) {
 // Every clock advances a microsecond at a time (<base/system/time.h>), which asyncio and Python's
 // time.get_clock_info ask about.
 int Sysdeps<ClockGetres>::operator()(int clock, time_t *secs, long *nanos) {
+  clock = fineClock(clock);
   if ((clock != CLOCK_REALTIME) && (clock != CLOCK_MONOTONIC) &&
       (clock != CLOCK_PROCESS_CPUTIME_ID) && (clock != CLOCK_THREAD_CPUTIME_ID)) {
     return EINVAL;
@@ -2276,13 +2293,14 @@ int Sysdeps<Fcntl>::operator()(int fd, int request, va_list args, int *result) {
   case F_DUPFD:
   case F_DUPFD_CLOEXEC:
     return files->duplicate(fd, va_arg(args, int), result);
+  // FD_CLOEXEC is neither kept nor reported, since no program image replaces another, but the
+  // descriptor must be open.
   case F_GETFD:
+  case F_SETFD: {
+    int flags = 0;
     *result = 0;
-    return 0;
-  case F_SETFD:
-    (void)va_arg(args, int);
-    *result = 0;
-    return 0;
+    return files->statusFlags(fd, &flags);
+  }
   case F_GETFL:
     return files->statusFlags(fd, result);
   case F_SETFL: {

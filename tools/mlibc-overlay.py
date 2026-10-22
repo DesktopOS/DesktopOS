@@ -538,6 +538,22 @@ def rename_collation(source: str, names: list[str]) -> str:
     return source
 
 
+def overlay_file_io(source: str) -> str:
+    """A failed fseek() leaves the stream's error indicator alone, as glibc and musl do, so a
+    program that tries to rewind a pipe and then reads it to the end does not see a read error.
+    POSIX sets the indicator only for errors reading or writing; fseek() reports its own through
+    its result and errno."""
+    for offset in ("seek_offset", "offset"):
+        source = replace_counted(
+            source,
+            f"\t\tif(int e = io_seek({offset}, whence, &new_offset); e) {{\n"
+            "\t\t\t__status_bits |= __MLIBC_ERROR_BIT;\n",
+            f"\t\tif(int e = io_seek({offset}, whence, &new_offset); e) {{\n",
+            1,
+        )
+    return source
+
+
 def overlay_wchar(source: str) -> str:
     """wcwidth() from the generated tables, so the C library, the Terminal and every program
     count columns from one Unicode version. -1 exactly where iswprint() is false."""
@@ -672,6 +688,7 @@ def main() -> None:
             "string",
             "posix-string",
             "wchar",
+            "file-io",
         ],
     )
     parser.add_argument("input", type=Path)
@@ -721,6 +738,8 @@ def main() -> None:
         source = rename_collation(source, ["wcscoll_l", "wcsxfrm_l"])
     elif args.kind == "wchar":
         source = overlay_wchar(source)
+    elif args.kind == "file-io":
+        source = overlay_file_io(source)
     args.output.write_text(source)
 
 

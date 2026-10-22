@@ -10,6 +10,7 @@
 #include <cerrno>
 #include <condition_variable>
 #include <cstdint>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <execinfo.h>
@@ -18,11 +19,14 @@
 #include <pthread.h>
 #include <string>
 #include <sys/resource.h>
+#include <time.h>
 #include <unistd.h>
+#include <utility>
 
 // C library calls that language runtimes and browsers depend on and nothing else in the suite
 // reaches: what each thread's stack bounds are, that ended threads' stacks and control blocks are
-// released, resource limits, fdatasync, thread names, and backtraces.
+// released, resource limits, fdatasync, thread names, backtraces, and calls whose results
+// programs probe.
 namespace desktop {
 int useStackBounds();
 int useStackRelease();
@@ -30,6 +34,7 @@ int useThreadRelease();
 int useResourceLimits();
 int useThreadNames();
 int useBacktrace();
+int useProbedCalls();
 
 namespace {
 
@@ -569,6 +574,61 @@ int useBacktrace() {
     }
     checks.check(program, "no frame was named by the program's image");
     free(lines);
+  }
+  return checks.failures;
+}
+
+// Calls whose results programs probe, as Chromium's base does: Linux's coarse clocks read the
+// clocks they stand for; F_GETFD and F_SETFD, which keep nothing, still refuse a descriptor that is
+// not open; and a failed fseek() on a pipe leaves the stream readable to its end without an error.
+int useProbedCalls() {
+  Checks checks{"Clocks and descriptor flags"};
+
+  for (auto [coarse, fine] : {std::pair{CLOCK_MONOTONIC_COARSE, CLOCK_MONOTONIC},
+                              std::pair{CLOCK_REALTIME_COARSE, CLOCK_REALTIME}}) {
+    timespec before{};
+    timespec read{};
+    timespec after{};
+    timespec resolution{};
+    checks.check((clock_gettime(fine, &before) == 0) && (clock_gettime(coarse, &read) == 0) &&
+                     (clock_gettime(fine, &after) == 0),
+                 "a coarse clock could not be read");
+    auto order = [](const timespec &a, const timespec &b) {
+      return (a.tv_sec < b.tv_sec) || ((a.tv_sec == b.tv_sec) && (a.tv_nsec <= b.tv_nsec));
+    };
+    checks.check(order(before, read) && order(read, after),
+                 "a coarse clock is not the clock it stands for");
+    checks.check(clock_getres(coarse, &resolution) == 0, "a coarse clock has no resolution");
+  }
+
+  int null = open("/dev/null", O_RDONLY);
+  checks.check((null >= 0) && (fcntl(null, F_GETFD) >= 0) &&
+                   (fcntl(null, F_SETFD, FD_CLOEXEC) == 0),
+               "F_GETFD or F_SETFD failed on an open descriptor");
+  if (null >= 0) {
+    close(null);
+  }
+  errno = 0;
+  checks.check((fcntl(99999, F_GETFD) == -1) && (errno == EBADF),
+               "F_GETFD on a descriptor that is not open did not fail with EBADF");
+  errno = 0;
+  checks.check((fcntl(99999, F_SETFD, FD_CLOEXEC) == -1) && (errno == EBADF),
+               "F_SETFD on a descriptor that is not open did not fail with EBADF");
+
+  int ends[2];
+  if (checks.check(pipe(ends) == 0, "no pipe")) {
+    checks.check(write(ends[1], "ab", 2) == 2, "writing the pipe failed");
+    close(ends[1]);
+    FILE *stream = fdopen(ends[0], "r");
+    if (checks.check(stream, "fdopen of a pipe failed")) {
+      checks.check(fseek(stream, 0, SEEK_SET) == -1, "fseek on a pipe succeeded");
+      char bytes[4] = {};
+      checks.check(fread(bytes, 1, sizeof(bytes), stream) == 2, "the pipe read short");
+      checks.check(feof(stream) && !ferror(stream), "a failed fseek left a read error behind");
+      fclose(stream);
+    } else {
+      close(ends[0]);
+    }
   }
   return checks.failures;
 }

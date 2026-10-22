@@ -1197,6 +1197,15 @@ mlibc_posix_string_overlay = custom_target(
   depend_files: mlibc_overlay_script,
 )
 
+# fseek() without setting the error indicator when it fails.
+mlibc_file_io_overlay = custom_target(
+  'mlibc-file-io-overlay',
+  input: mlibc / 'options' / 'ansi' / 'generic' / 'file-io.cpp',
+  output: 'mlibc-file-io.cpp',
+  command: [mlibc_overlay_tool, 'file-io', '@INPUT@', '@OUTPUT@'],
+  depend_files: mlibc_overlay_script,
+)
+
 mlibc_wchar_overlay = custom_target(
   'mlibc-wchar-overlay',
   input: mlibc / 'options' / 'posix' / 'generic' / 'wchar.cpp',
@@ -1319,6 +1328,8 @@ foreach group : ['libc', 'rtld', 'math', 'regex']
       sources += mlibc_string_overlay
     elif path == 'options/posix/generic/posix_string.cpp'
       sources += mlibc_posix_string_overlay
+    elif path == 'options/ansi/generic/file-io.cpp'
+      sources += mlibc_file_io_overlay
     elif path not in [
       'options/internal/gcc-extra/cxxabi.cpp',
       'options/internal/gcc/guard-abi.cpp',
