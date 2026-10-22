@@ -623,12 +623,7 @@ length set with `ftruncate` is shown whole. A directory listing gives the whole
 length, held or not. A write within the shown length goes straight into the shared
 pages, so a reader racing it can see part of it.
 
-A descriptor can also hold a kernel handle (`FileOperations.wrapHandle`), the
-DesktopOS form of an object descriptor such as Linux's dma-buf. It cannot be read,
-written or seeked; `fstat` reports an empty regular file whose inode it shares only
-with its duplicates, and `readHandle` gives back a new handle to the object with the
-rights it was wrapped with. The last close closes the handle. libgpu uses it to export
-GPU resources; see [libgpu](../library/gpu/README.md).
+A descriptor can also hold a kernel handle; see [handle descriptors](#handle-descriptors).
 
 Descriptor numbers name open file descriptions, which `open` creates and `dup`
 shares, as POSIX has it. Any thread may use any descriptor, and no lock is held
@@ -709,6 +704,25 @@ says nothing is buffered, and otherwise reads as a blocking one does. The flag i
 the process's own, shared by the descriptor's duplicates: the stream's other
 holders, such as the shell that started the program, never see it, unlike POSIX's
 flag on a terminal's open file description. Writes to a standard stream still wait.
+
+### Handle descriptors
+
+A descriptor can hold a kernel handle (`FileOperations.wrapHandle`), the DesktopOS
+form of an object descriptor such as Linux's dma-buf or memfd. It cannot be read,
+written or seeked, and `readHandle` gives back a new handle to the object with the
+rights it was wrapped with; `wrapHandle` must be given the rights the handle has. The
+last close closes the handle. `fstat` reports a regular file whose inode it shares
+only with its duplicates, empty unless the handle is a pageset, whose size it reports.
+A [local socket](local-sockets.md#what-can-be-passed) passes one as its handle, and
+`posix_spawn` gives one to a child.
+
+`mmap` of a descriptor holding a pageset maps the pageset from its start, with what
+the handle allows: a `MAP_SHARED` mapping writes the pages only if the handle has
+`kWrite`, and is refused otherwise, as a read-only file's is. So shared memory travels
+between processes as a descriptor, as a memfd does on Linux, and a holder given a
+read-only handle cannot write it. Any other handle is `ENODEV` to `mmap`. libgpu uses
+handle descriptors to export GPU resources; see [libgpu](../library/gpu/README.md).
+See `Files::pages` in [files.cpp](../library/base-cpp/files.cpp).
 
 ## Pipes
 

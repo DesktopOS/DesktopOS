@@ -2330,10 +2330,16 @@ int Files::measure(int descriptor, const char *path, bool follow, base::FileInfo
       return 0;
     }
 
-    // A handle has no bytes to measure, only an identity.
+    // A handle has no bytes to measure, only an identity, unless it is a pageset, whose size is
+    // what mmap can map.
     if (entry->handle) {
       into->kind = base::FileKind::kRegular;
       into->inode = entry->handle->inode;
+      ObjectInfo about{};
+      if ((base::objectInfo(entry->handle->held, &about) == SystemCallError::kSuccess) &&
+          (about.type == ObjectType::kPageset)) {
+        into->size = about.pageset.size;
+      }
       return 0;
     }
 
@@ -2414,6 +2420,30 @@ int Files::pages(int descriptor, PagesetHandle *pages, uint64_t *offset, uint64_
   if (entry && entry->device) {
     return ENODEV;
   }
+
+  // A handle descriptor holding a pageset maps the pageset, with what the handle allows: how
+  // shared memory travels between processes as a descriptor (services/files.md#handle-descriptors).
+  if (entry && entry->handle) {
+    ObjectInfo about{};
+    if ((base::objectInfo(entry->handle->held, &about) != SystemCallError::kSuccess) ||
+        (about.type != ObjectType::kPageset)) {
+      return ENODEV;
+    }
+    auto allowed = PagesetRights::kDuplicate | PagesetRights::kTransfer | PagesetRights::kRead |
+                   PagesetRights::kWrite | PagesetRights::kExecute;
+    auto rights = HandleRights(static_cast<uint64_t>(entry->handle->rights) &
+                               static_cast<uint64_t>(HandleRights(allowed)));
+    Handle duplicate;
+    if (base::handleDuplicate(entry->handle->held, rights, &duplicate) !=
+        SystemCallError::kSuccess) {
+      return ENOMEM;
+    }
+    *pages = PagesetHandle(static_cast<uint64_t>(duplicate));
+    *offset = 0;
+    *size = about.pageset.size;
+    return 0;
+  }
+
   if (!entry || !entry->file) {
     return EBADF;
   }

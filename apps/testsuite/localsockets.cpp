@@ -12,6 +12,7 @@
 #include <base/files.h>
 #include <base/log.h>
 #include <base/system/event.h>
+#include <base/system/pageset.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <poll.h>
@@ -19,6 +20,7 @@
 #include <string.h>
 #include <sys/epoll.h>
 #include <sys/ioctl.h>
+#include <sys/mman.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/uio.h>
@@ -475,6 +477,83 @@ int checkPassing() {
   return failures;
 }
 
+// A pageset in a handle descriptor, passed, maps on the other side: the pages are shared, a
+// read-only handle maps only for reading, and fstat reports the size. How shared memory travels
+// as a descriptor (services/files.md#handle-descriptors).
+int checkSharedPages() {
+  int failures = 0;
+  const auto *files = base::fileOperations();
+  Pair carrier(SOCK_STREAM);
+  PagesetHandle pages;
+  if (!files || !files->wrapHandle || !carrier.valid() ||
+      (base::pagesetCreate(2 * 4096, 0, &pages) != SystemCallError::kSuccess) ||
+      (base::pagesetAlloc(pages, 0, 2 * 4096) != SystemCallError::kSuccess)) {
+    return failed("a pageset to share could not be made");
+  }
+  Handle readable;
+  auto readOnly = PagesetRights::kDuplicate | PagesetRights::kTransfer | PagesetRights::kRead;
+  if (base::handleDuplicate(pages, HandleRights(readOnly), &readable) !=
+      SystemCallError::kSuccess) {
+    (void)base::handleClose(pages);
+    return failed("a read-only handle could not be made");
+  }
+
+  // What pagesetCreate gives a pageset that is not revocable: every right but kRevoke.
+  auto created = PagesetRights::kDuplicate | PagesetRights::kTransfer | PagesetRights::kObserve |
+                 PagesetRights::kRead | PagesetRights::kWrite | PagesetRights::kExecute |
+                 PagesetRights::kAlloc;
+  int writable = -1;
+  int reading = -1;
+  if (files->wrapHandle(pages, HandleRights(created), &writable) ||
+      files->wrapHandle(readable, HandleRights(readOnly), &reading)) {
+    return failed("a pageset could not be wrapped");
+  }
+
+  struct stat status{};
+  if (fstat(writable, &status) || (status.st_size != 2 * 4096)) {
+    failures += failed("fstat did not report a pageset's size");
+  }
+
+  int sending[] = {writable, reading};
+  char byte = 0;
+  int received[4] = {-1, -1, -1, -1};
+  size_t count = 0;
+  int flags = 0;
+  if ((sendDescriptors(carrier[0], sending, 2) != 1) ||
+      (receiveDescriptors(carrier[1], &byte, 1, received, count, flags) != 1) || (count != 2)) {
+    close(writable);
+    close(reading);
+    return failed("pageset descriptors did not arrive");
+  }
+
+  auto *mine =
+      static_cast<char *>(mmap(nullptr, 2 * 4096, PROT_READ | PROT_WRITE, MAP_SHARED, writable, 0));
+  auto *theirs = static_cast<char *>(
+      mmap(nullptr, 2 * 4096, PROT_READ | PROT_WRITE, MAP_SHARED, received[0], 0));
+  auto *viewed =
+      static_cast<char *>(mmap(nullptr, 2 * 4096, PROT_READ, MAP_SHARED, received[1], 0));
+  if ((mine == MAP_FAILED) || (theirs == MAP_FAILED) || (viewed == MAP_FAILED)) {
+    failures += failed("a pageset descriptor did not map");
+  } else {
+    strcpy(mine + 4096, "shared");
+    if (strcmp(theirs + 4096, "shared") || strcmp(viewed + 4096, "shared")) {
+      failures += failed("a passed pageset did not share its pages");
+    }
+  }
+  if (mmap(nullptr, 4096, PROT_READ | PROT_WRITE, MAP_SHARED, received[1], 0) != MAP_FAILED) {
+    failures += failed("a read-only pageset descriptor mapped for writing");
+  }
+  for (auto *mapping : {mine, theirs, viewed}) {
+    if (mapping != MAP_FAILED) {
+      munmap(mapping, 2 * 4096);
+    }
+  }
+  for (auto descriptor : {writable, reading, received[0], received[1]}) {
+    close(descriptor);
+  }
+  return failures;
+}
+
 sockaddr_un named(const char *path) {
   sockaddr_un address{};
   address.sun_family = AF_UNIX;
@@ -654,7 +733,7 @@ int localSocketChild() {
 int testLocalSockets() {
   return checkStream() + checkTransfer() + checkReadiness() +
          checkRecords(SOCK_SEQPACKET, "socketpair(SOCK_SEQPACKET) failed") +
-         checkRecords(SOCK_DGRAM, "socketpair(SOCK_DGRAM) failed") + checkPassing() + checkNamed() +
-         checkChild();
+         checkRecords(SOCK_DGRAM, "socketpair(SOCK_DGRAM) failed") + checkPassing() +
+         checkSharedPages() + checkNamed() + checkChild();
 }
 } // namespace desktop

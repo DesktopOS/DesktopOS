@@ -101,7 +101,7 @@ Those the control buffer has no room for are closed and `MSG_CTRUNC` is set.
 | A connected local socket | A duplicate of its channel end |
 | A listening local socket | A duplicate of the channel its connections arrive on |
 | An unconnected local socket | Nothing: the receiver gets a new unconnected socket of the same type |
-| A handle descriptor ([`wrapHandle`](files.md#libc-descriptors-and-concurrency)) | A duplicate of its handle, with its rights |
+| A handle descriptor ([`wrapHandle`](files.md#handle-descriptors)) | A duplicate of its handle, with its rights |
 
 Anything else fails with `EOPNOTSUPP` and sends nothing: files, directories, pipes,
 network sockets, devices, standard streams and watch sets. A pipe end is two handles,
@@ -191,7 +191,8 @@ The suite's `localSockets` ([localsockets.cpp](../apps/testsuite/localsockets.cp
 checks each type of `socketpair()`, a megabyte through a stream read in odd-sized
 pieces, nonblocking calls, readiness through `poll()` and an edge-triggered epoll set,
 shutting down and closing, truncated records, passing sockets and handle descriptors
-with their bytes, a control buffer too small for them, refusing a pipe, and a named
+with their bytes, a pageset passed as one and mapped on both sides, read-only where its
+handle is, a control buffer too small for them, refusing a pipe, and a named
 socket in `/tmp`: its errors, `stat()`, connecting, accepting, and removing its name.
 A child TestSuite connects to a name the suite listens on and writes through a socket
 passed to it. `useChannelReceive` in [testsuite.cpp](../apps/testsuite/testsuite.cpp)
