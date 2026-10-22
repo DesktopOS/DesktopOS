@@ -136,6 +136,8 @@ def overlay_posix_stdlib(source: str) -> str:
     resolve: an absolute target from the root, a relative one from the link's directory, with the
     rest of the queue after it. More than 40 links in one path is ELOOP, where a loop of links
     used to queue forever. Worth sending upstream.
+
+    strcoll_l and strxfrm_l are renamed for library/base/mlibc/collate.cpp; see rename_collation.
     """
     start = source.find("\t\t\tif (path[0] == '/') {")
     end = source.find("\t\treturn 0;\n\t};", start)
@@ -180,13 +182,14 @@ def overlay_posix_stdlib(source: str) -> str:
     source = source[:start] + replacement + source[end:]
 
     # A loop of links would otherwise queue its targets forever.
-    return replace_counted(
+    source = replace_counted(
         source,
         "\tauto process_segment = [&] (frg::string_view s_view) -> int {",
         "\tconstexpr int kMostLinks = 40;\n\tint followed = 0;\n"
         "\tauto process_segment = [&] (frg::string_view s_view) -> int {",
         1,
     )
+    return rename_collation(source, ["strcoll_l", "strxfrm_l"])
 
 
 def overlay_posix_signal(source: str) -> str:
@@ -416,34 +419,54 @@ def overlay_locale_defaults(source: str) -> str:
 
 
 def overlay_locale(source: str) -> str:
-    """Accept any locale name whose codeset is UTF-8 as the C locale under that name.
+    """Named locales from the system's archive, and UTF-8 only.
 
-    Every locale here is the C locale's conventions in UTF-8 (library/text.md), so `C.UTF-8`, and
-    `en_US.UTF-8` as ssh forwards it, select the same data, and setlocale() reports the name it was
-    given. A name with another codeset, or none, still goes to the locale archive, which does not
-    exist, so it fails and a legacy code page can never be selected.
+    The archive (library/locale.md#the-c-library) holds every category but LC_CTYPE and LC_COLLATE
+    for each locale the region settings offer, under names such as de_DE and en_US@h23. A UTF-8
+    name it has selects its categories, and the C locale's UTF-8 LC_CTYPE and LC_COLLATE (strcoll
+    and its kin collate in ICU for a named locale; see library/base/mlibc/collate.cpp). A UTF-8
+    name with the language C or POSIX, such as C.UTF-8, or one the archive lacks, as ssh may
+    forward, selects the C locale's conventions under that name. Any other name fails, so a legacy
+    code page can never be selected. setlocale() reports the name it was given.
 
-    Upstream's C branch also names each category before copying the C locale's over it, which
-    loses the name; the copy comes first here.
+    The archive is at /Desktop/Data/Locales rather than /usr/lib/locale. Upstream's C branch also
+    names each category before copying the C locale's over it, which loses the name; the copy
+    comes first here. And nl_langinfo() serves the era formats, which it reported missing.
     """
     helper = """
-// Whether `name` selects the C locale: C or POSIX, or language[_territory].codeset[@modifier]
-// with the UTF-8 codeset, however it is spelled.
+// Whether `name` is UTF-8: C or POSIX, or language[_territory].codeset[@modifier] with the UTF-8
+// codeset, however it is spelled.
 bool utf8LocaleName(frg::string_view name) {
 	if (name == "C" || name == "POSIX")
 		return true;
 	auto codeset = std::get<2>(parseLocaleName(name));
 	return codeset && normalizeCodeset(*codeset) == "utf8";
 }
+
+// Whether `name` names the C locale's conventions, as C.UTF-8 does.
+bool cLocaleName(frg::string_view name) {
+	auto language = std::get<0>(parseLocaleName(name));
+	return language && (*language == "C" || *language == "POSIX");
+}
 """
     source = replace_counted(
         source, "\n} // namespace\n\nnamespace mlibc {", helper + "\n} // namespace\n\nnamespace mlibc {", 1
     )
+    source = replace_counted(source, '"/usr/lib/locale/locale-archive"', '"/Desktop/Data/Locales/locale-archive"', 2)
     signature = "bool applyCategory(int category, frg::string_view name, localeinfo *info) {"
     source = replace_counted(
         source,
         signature + '\n\tif (name == "C" || name == "POSIX") {',
-        signature + "\n\tif (utf8LocaleName(name)) {",
+        signature
+        + """
+	if (!utf8LocaleName(name))
+		return false;
+	if (!cLocaleName(name) && category != LC_CTYPE && category != LC_COLLATE) {
+		openLocaleDatabase();
+		if (findLocaleArchiveRecord(category, name, info))
+			return true;
+	}
+	{""",
         1,
     )
     pattern = re.compile(
@@ -458,12 +481,61 @@ bool utf8LocaleName(frg::string_view name) {
     )
     if replaced != 12:
         raise RuntimeError(f"mlibc overlay expected 12 C categories and found {replaced}")
-    return replace_counted(
+    source = replace_counted(
         source,
-        'if (cat_name == "POSIX" || cat_name == "C") {\n\t\t\tinfo->resetCategory(mlibc_cat);',
-        "if (utf8LocaleName(cat_name)) {\n\t\t\tapplyCategory(mlibc_cat, cat_name, info);",
+        """		if (cat_name == "POSIX" || cat_name == "C") {
+			info->resetCategory(mlibc_cat);
+		} else if (!findLocaleArchiveRecord(mlibc_cat, cat_name, info)) {
+			error |= !findLocaleFileRecord(mlibc_cat, cat_name, info);
+		}
+""",
+        "\t\terror |= !applyCategory(mlibc_cat, cat_name, info);\n",
         1,
     )
+    return replace_counted(source, "case ABDAY_1 ... ALT_DIGITS:", "case ABDAY_1 ... ERA_T_FMT:", 1)
+
+
+def overlay_setlocale(source: str) -> str:
+    """With LANG unset or empty, setlocale(category, "") takes the system's locale rather than C.
+
+    The Time service publishes it from the region settings, and library/base/mlibc/time.cpp reads
+    it from the service's page; see library/locale.md#the-c-library.
+    """
+    source = replace_counted(
+        source,
+        "#include <frg/optional.hpp>\n",
+        """#include <frg/optional.hpp>
+
+namespace mlibc {
+// The system's locale's name, or C.UTF-8 while it cannot be had; library/base/mlibc/time.cpp.
+const char *systemLocale();
+}
+""",
+        1,
+    )
+    return replace_counted(
+        source,
+        '\t\t\tauto lang = getenv("LANG");\n',
+        '\t\t\tauto lang = getenv("LANG");\n'
+        "\t\t\tif (!lang || !*lang)\n"
+        "\t\t\t\tlang = const_cast<char *>(mlibc::systemLocale());\n",
+        1,
+    )
+
+
+def rename_collation(source: str, names: list[str]) -> str:
+    """Rename mlibc's collation functions __mlibc_*, hidden, for library/base/mlibc/collate.cpp,
+    which collates in ICU for a named locale and calls these for the C locale."""
+    for name in names:
+        source, count = re.subn(
+            rf"^(int|size_t) {name}\(",
+            rf'extern "C" [[gnu::visibility("hidden")]] \1 __mlibc_{name}(',
+            source,
+            flags=re.M,
+        )
+        if count != 1:
+            raise RuntimeError(f"mlibc overlay expected one definition of {name} and found {count}")
+    return source
 
 
 def overlay_wchar(source: str) -> str:
@@ -543,9 +615,9 @@ def overlay_libcxx_tzdb(source: str) -> str:
         """// The zone the Time service publishes, copied from its page under the page's sequence count, or
 // UTC while the page cannot be had.
 [[nodiscard]] static string __current_zone_system() {
-  const desktop::base::PublishedZone* __page = nullptr;
+  const desktop::base::PublishedRegion* __page = nullptr;
   const auto* __files                         = desktop::base::fileOperations();
-  if (__files && __files->systemZone && !__files->systemZone(&__page)) {
+  if (__files && __files->systemRegion && !__files->systemRegion(&__page)) {
     for (int __attempt = 0; __attempt < 1000; ++__attempt) {
       auto __sequence = __atomic_load_n(&__page->sequence, __ATOMIC_ACQUIRE);
       char __name[sizeof(__page->name)];
@@ -596,6 +668,9 @@ def main() -> None:
             "libcxx-tzdb",
             "locale-defaults",
             "locale",
+            "setlocale",
+            "string",
+            "posix-string",
             "wchar",
         ],
     )
@@ -638,6 +713,12 @@ def main() -> None:
         source = overlay_locale_defaults(source)
     elif args.kind == "locale":
         source = overlay_locale(source)
+    elif args.kind == "setlocale":
+        source = overlay_setlocale(source)
+    elif args.kind == "string":
+        source = rename_collation(source, ["strcoll", "strxfrm", "wcscoll", "wcsxfrm"])
+    elif args.kind == "posix-string":
+        source = rename_collation(source, ["wcscoll_l", "wcsxfrm_l"])
     elif args.kind == "wchar":
         source = overlay_wchar(source)
     args.output.write_text(source)

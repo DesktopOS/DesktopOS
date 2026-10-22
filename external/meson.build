@@ -939,12 +939,15 @@ mlibc_internal_conf.set10('MLIBC_STATIC_BUILD', true)
 mlibc_internal_conf.set_quoted('MLIBC_DEFAULT_LIBRARY_PATHS', '/lib')
 mlibc_internal_conf.set('MLIBC_NUM_DEFAULT_LIBRARY_PATHS', 1)
 
-# All three configure mlibc's own dynamic linker, which this system does not use: the Loader places
-# and binds every object, before startup and after, and no program links mlibc's rtld. See
+# Both configure mlibc's own dynamic linker, which this system does not use: the Loader places and
+# binds every object, before startup and after, and no program links mlibc's rtld. See
 # library/loader.md.
 mlibc_internal_conf.set10('MLIBC_MAP_DSO_SEGMENTS', false)
 mlibc_internal_conf.set10('MLIBC_MMAP_ALLOCATE_DSO', false)
-mlibc_internal_conf.set10('MLIBC_MAP_FILE_WINDOWS', false)
+
+# Files mlibc reads whole, the locale archive among them, are mapped rather than copied into each
+# process's heap, so every process shares their pages. See library/locale.md#the-c-library.
+mlibc_internal_conf.set10('MLIBC_MAP_FILE_WINDOWS', true)
 
 # The debug allocator uses a page per allocation surrounded by guard pages, far too costly for
 # general use.
@@ -1044,12 +1047,16 @@ compiler_rt_sources = files(compiler_rt_paths)
 
 mlibc_sources_tool = find_program(src_root / 'tools' / 'mlibc-sources.py')
 mlibc_overlay_tool = find_program(src_root / 'tools' / 'mlibc-overlay.py')
+# Each overlay depends on the script too, which Meson does not track as a program, so changing an
+# overlay remakes what it changes.
+mlibc_overlay_script = files(src_root / 'tools' / 'mlibc-overlay.py')
 
 mlibc_stdlib_overlay = custom_target(
   'mlibc-stdlib-overlay',
   input: mlibc / 'options' / 'ansi' / 'generic' / 'stdlib.cpp',
   output: 'mlibc-stdlib.cpp',
   command: [mlibc_overlay_tool, 'stdlib', '@INPUT@', '@OUTPUT@'],
+  depend_files: mlibc_overlay_script,
 )
 
 mlibc_unistd_overlay = custom_target(
@@ -1057,6 +1064,7 @@ mlibc_unistd_overlay = custom_target(
   input: mlibc / 'options' / 'posix' / 'generic' / 'unistd.cpp',
   output: 'mlibc-unistd.cpp',
   command: [mlibc_overlay_tool, 'unistd', '@INPUT@', '@OUTPUT@'],
+  depend_files: mlibc_overlay_script,
 )
 
 mlibc_posix_stdlib_overlay = custom_target(
@@ -1064,6 +1072,7 @@ mlibc_posix_stdlib_overlay = custom_target(
   input: mlibc / 'options' / 'posix' / 'generic' / 'posix_stdlib.cpp',
   output: 'mlibc-posix_stdlib.cpp',
   command: [mlibc_overlay_tool, 'posix-stdlib', '@INPUT@', '@OUTPUT@'],
+  depend_files: mlibc_overlay_script,
 )
 
 mlibc_posix_signal_overlay = custom_target(
@@ -1071,6 +1080,7 @@ mlibc_posix_signal_overlay = custom_target(
   input: mlibc / 'options' / 'posix' / 'generic' / 'posix_signal.cpp',
   output: 'mlibc-posix_signal.cpp',
   command: [mlibc_overlay_tool, 'posix-signal', '@INPUT@', '@OUTPUT@'],
+  depend_files: mlibc_overlay_script,
 )
 
 mlibc_netdb_overlay = custom_target(
@@ -1078,6 +1088,7 @@ mlibc_netdb_overlay = custom_target(
   input: mlibc / 'options' / 'posix' / 'generic' / 'netdb.cpp',
   output: 'mlibc-netdb.cpp',
   command: [mlibc_overlay_tool, 'netdb', '@INPUT@', '@OUTPUT@'],
+  depend_files: mlibc_overlay_script,
 )
 
 mlibc_pwd_overlay = custom_target(
@@ -1085,6 +1096,7 @@ mlibc_pwd_overlay = custom_target(
   input: mlibc / 'options' / 'posix' / 'generic' / 'pwd.cpp',
   output: 'mlibc-pwd.cpp',
   command: [mlibc_overlay_tool, 'pwd', '@INPUT@', '@OUTPUT@'],
+  depend_files: mlibc_overlay_script,
 )
 
 mlibc_grp_overlay = custom_target(
@@ -1092,6 +1104,7 @@ mlibc_grp_overlay = custom_target(
   input: mlibc / 'options' / 'posix' / 'generic' / 'grp.cpp',
   output: 'mlibc-grp.cpp',
   command: [mlibc_overlay_tool, 'grp', '@INPUT@', '@OUTPUT@'],
+  depend_files: mlibc_overlay_script,
 )
 
 mlibc_pthread_overlay = custom_target(
@@ -1099,6 +1112,7 @@ mlibc_pthread_overlay = custom_target(
   input: mlibc / 'options' / 'posix' / 'generic' / 'pthread.cpp',
   output: 'mlibc-pthread.cpp',
   command: [mlibc_overlay_tool, 'pthread', '@INPUT@', '@OUTPUT@'],
+  depend_files: mlibc_overlay_script,
 )
 
 mlibc_threads_overlay = custom_target(
@@ -1106,6 +1120,7 @@ mlibc_threads_overlay = custom_target(
   input: mlibc / 'options' / 'internal' / 'generic' / 'threads.cpp',
   output: 'mlibc-threads.cpp',
   command: [mlibc_overlay_tool, 'threads', '@INPUT@', '@OUTPUT@'],
+  depend_files: mlibc_overlay_script,
 )
 
 mlibc_spawn_overlay = custom_target(
@@ -1113,6 +1128,7 @@ mlibc_spawn_overlay = custom_target(
   input: mlibc / 'options' / 'posix' / 'generic' / 'spawn.cpp',
   output: 'mlibc-spawn.cpp',
   command: [mlibc_overlay_tool, 'spawn', '@INPUT@', '@OUTPUT@'],
+  depend_files: mlibc_overlay_script,
 )
 
 # The C locale is UTF-8, with wide classes, case mappings and widths over all of Unicode from the
@@ -1141,6 +1157,7 @@ mlibc_locale_defaults_overlay = custom_target(
   input: mlibc / 'options' / 'internal' / 'generic' / 'locale-defaults.cpp',
   output: 'mlibc-locale-defaults.cpp',
   command: [mlibc_overlay_tool, 'locale-defaults', '@INPUT@', '@OUTPUT@'],
+  depend_files: mlibc_overlay_script,
 )
 
 mlibc_locale_overlay = custom_target(
@@ -1148,6 +1165,34 @@ mlibc_locale_overlay = custom_target(
   input: mlibc / 'options' / 'internal' / 'generic' / 'locale.cpp',
   output: 'mlibc-locale.cpp',
   command: [mlibc_overlay_tool, 'locale', '@INPUT@', '@OUTPUT@'],
+  depend_files: mlibc_overlay_script,
+)
+
+# setlocale(category, "") with LANG unset takes the system's locale; see
+# library/locale.md#the-c-library.
+mlibc_setlocale_overlay = custom_target(
+  'mlibc-setlocale-overlay',
+  input: mlibc / 'options' / 'ansi' / 'generic' / 'locale.cpp',
+  output: 'mlibc-setlocale.cpp',
+  command: [mlibc_overlay_tool, 'setlocale', '@INPUT@', '@OUTPUT@'],
+  depend_files: mlibc_overlay_script,
+)
+
+# strcoll and its kin, renamed for library/base/mlibc/collate.cpp.
+mlibc_string_overlay = custom_target(
+  'mlibc-string-overlay',
+  input: mlibc / 'options' / 'ansi' / 'generic' / 'string.cpp',
+  output: 'mlibc-string.cpp',
+  command: [mlibc_overlay_tool, 'string', '@INPUT@', '@OUTPUT@'],
+  depend_files: mlibc_overlay_script,
+)
+
+mlibc_posix_string_overlay = custom_target(
+  'mlibc-posix-string-overlay',
+  input: mlibc / 'options' / 'posix' / 'generic' / 'posix_string.cpp',
+  output: 'mlibc-posix-string.cpp',
+  command: [mlibc_overlay_tool, 'posix-string', '@INPUT@', '@OUTPUT@'],
+  depend_files: mlibc_overlay_script,
 )
 
 mlibc_wchar_overlay = custom_target(
@@ -1155,6 +1200,7 @@ mlibc_wchar_overlay = custom_target(
   input: mlibc / 'options' / 'posix' / 'generic' / 'wchar.cpp',
   output: 'mlibc-wchar.cpp',
   command: [mlibc_overlay_tool, 'wchar', '@INPUT@', '@OUTPUT@'],
+  depend_files: mlibc_overlay_script,
 )
 
 # libc++'s time zone database, which upstream builds into its experimental library, so a program
@@ -1165,6 +1211,7 @@ libcxx_tzdb_overlay = custom_target(
   input: 'llvm-project/libcxx/src/experimental/tzdb.cpp',
   output: 'libcxx-tzdb.cpp',
   command: [mlibc_overlay_tool, 'libcxx-tzdb', '@INPUT@', '@OUTPUT@'],
+  depend_files: mlibc_overlay_script,
 )
 libcxx_user_sources += [libcxx_tzdb_overlay] + files(
   'llvm-project/libcxx/src/experimental/chrono_exception.cpp',
@@ -1177,6 +1224,7 @@ mlibc_rtld_main_overlay = custom_target(
   input: mlibc / 'options' / 'rtld' / 'generic' / 'main.cpp',
   output: 'mlibc-rtld-main.cpp',
   command: [mlibc_overlay_tool, 'rtld-main', '@INPUT@', '@OUTPUT@'],
+  depend_files: mlibc_overlay_script,
 )
 
 mimalloc_prim_overlay = custom_target(
@@ -1184,6 +1232,7 @@ mimalloc_prim_overlay = custom_target(
   input: mimalloc / 'include' / 'mimalloc' / 'prim.h',
   output: 'mimalloc-prim.h',
   command: [mlibc_overlay_tool, 'mimalloc-prim', '@INPUT@', '@OUTPUT@'],
+  depend_files: mlibc_overlay_script,
 )
 
 mimalloc_alloc_overlay = custom_target(
@@ -1191,6 +1240,7 @@ mimalloc_alloc_overlay = custom_target(
   input: mimalloc / 'src' / 'alloc.c',
   output: 'mimalloc-alloc.c',
   command: [mlibc_overlay_tool, 'mimalloc-alloc', '@INPUT@', '@OUTPUT@'],
+  depend_files: mlibc_overlay_script,
 )
 
 mimalloc_alloc_aligned_overlay = custom_target(
@@ -1198,6 +1248,7 @@ mimalloc_alloc_aligned_overlay = custom_target(
   input: mimalloc / 'src' / 'alloc-aligned.c',
   output: 'mimalloc-alloc-aligned.c',
   command: [mlibc_overlay_tool, 'mimalloc-alloc-aligned', '@INPUT@', '@OUTPUT@'],
+  depend_files: mlibc_overlay_script,
 )
 
 mlibc_source_groups = {}
@@ -1260,6 +1311,12 @@ foreach group : ['libc', 'rtld', 'math', 'regex']
       sources += mlibc_locale_overlay
     elif path == 'options/posix/generic/wchar.cpp'
       sources += mlibc_wchar_overlay
+    elif path == 'options/ansi/generic/locale.cpp'
+      sources += mlibc_setlocale_overlay
+    elif path == 'options/ansi/generic/string.cpp'
+      sources += mlibc_string_overlay
+    elif path == 'options/posix/generic/posix_string.cpp'
+      sources += mlibc_posix_string_overlay
     elif path not in [
       'options/internal/gcc-extra/cxxabi.cpp',
       'options/internal/gcc/guard-abi.cpp',

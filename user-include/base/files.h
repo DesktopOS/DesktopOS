@@ -7,9 +7,9 @@
  *   Desktop Base Library
  **********************************************************/
 #pragma once
+#include <base/region.h>
 #include <base/system/handle.h>
 #include <base/system/systemcall.h>
-#include <base/zone.h>
 #include <desktop/export.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -342,11 +342,11 @@ struct FileOperations {
                                           int family, const uint8_t *address, uint8_t prefixLength),
                             void *context);
 
-  // The page the Time service publishes the system's time zone in, mapped read-only for as long as
-  // the program runs, for local time when TZ is not set. Asks the service the first time and hands
-  // back the same page after that. An errno value: EAGAIN when the service could not be reached.
-  // See services/time.md.
-  int (*systemZone)(const PublishedZone **page);
+  // The page the Time service publishes the system's time zone and locale in, mapped read-only for
+  // as long as the program runs, for local time when TZ is not set and setlocale() when LANG is
+  // not. Asks the service the first time and hands back the same page after that. An errno value:
+  // EAGAIN when the service could not be reached. See services/time.md.
+  int (*systemRegion)(const PublishedRegion **page);
 
   // What poll() and epoll bind to a port for a descriptor: its readiness event, or an epoll
   // descriptor's port, observe-only, which is readable while it has packets queued. readinessOf in

@@ -3,15 +3,16 @@
  *   Copyright (C) Andrew Harper
  *   SPDX-License-Identifier: MIT
  *
- *   The system's time zone
+ *   The system's time zone and locale
  *   Desktop Time Service
  **********************************************************/
+#include <algorithm>
 #include <base/executor.h>
 #include <base/log.h>
 #include <base/memory.h>
 #include <base/process.h>
+#include <base/region.h>
 #include <base/registry.h>
-#include <base/zone.h>
 #include <cerrno>
 #include <cstring>
 #include <fcntl.h>
@@ -24,8 +25,9 @@
 #include <unistd.h>
 #include <vector>
 
-// Publishes the zone the system.time settings name in a page every program's C library reads, and
-// rewrites it whenever the setting changes. See services/time.md.
+// Publishes the zone the system.time settings name and the locale the system.region settings name
+// in a page every program's C library reads, and rewrites it whenever the settings change. See
+// services/time.md.
 namespace desktop::time {
 namespace {
 // The installed zones; see ports/tz.
@@ -34,7 +36,7 @@ constexpr char kZoneDirectory[] = "/Desktop/Data/Zoneinfo/";
 // Whether `name` can only name a file under the zone directory: letters, digits and _ + - . /,
 // not absolute and with no .. component.
 bool plausible(const std::string &name) {
-  if (name.empty() || name.size() >= sizeof(base::PublishedZone::name) || name.front() == '/' ||
+  if (name.empty() || name.size() >= sizeof(base::PublishedRegion::name) || name.front() == '/' ||
       name.find("..") != std::string::npos) {
     return false;
   }
@@ -61,7 +63,7 @@ std::vector<uint8_t> readZone(const std::string &name) {
     return data;
   }
 
-  data.resize(sizeof(base::PublishedZone::data) + 1);
+  data.resize(sizeof(base::PublishedRegion::data) + 1);
   size_t size = 0;
   for (;;) {
     auto count = read(descriptor, data.data() + size, data.size() - size);
@@ -78,7 +80,7 @@ std::vector<uint8_t> readZone(const std::string &name) {
   }
   close(descriptor);
 
-  if (size > sizeof(base::PublishedZone::data) || size < 44 || memcmp(data.data(), "TZif", 4)) {
+  if (size > sizeof(base::PublishedRegion::data) || size < 44 || memcmp(data.data(), "TZif", 4)) {
     data.clear();
   } else {
     data.resize(size);
@@ -92,26 +94,30 @@ public:
   Published() {
     // Allocated here, since a reader may not allocate pages and the page must exist before one
     // reads it.
-    pages_ = base::Pageset::create(sizeof(base::PublishedZone));
-    pages_.alloc(0, sizeof(base::PublishedZone));
-    vmar_ = base::Vmar::reserve(kCurrentAddressSpace, sizeof(base::PublishedZone));
-    zone_ = reinterpret_cast<base::PublishedZone *>(
-        vmar_.map(pages_, sizeof(base::PublishedZone), MemoryPermissions::kReadWrite,
+    pages_ = base::Pageset::create(sizeof(base::PublishedRegion));
+    pages_.alloc(0, sizeof(base::PublishedRegion));
+    vmar_ = base::Vmar::reserve(kCurrentAddressSpace, sizeof(base::PublishedRegion));
+    zone_ = reinterpret_cast<base::PublishedRegion *>(
+        vmar_.map(pages_, sizeof(base::PublishedRegion), MemoryPermissions::kReadWrite,
                   MemoryCache::kWriteBack, 0, vmar_.start()));
   }
 
   // Replaces the zone, under the sequence count.
   void publish(const std::string &name, const std::vector<uint8_t> &data) {
-    auto sequence = __atomic_load_n(&zone_->sequence, __ATOMIC_RELAXED);
-    __atomic_store_n(&zone_->sequence, sequence + 1, __ATOMIC_RELAXED);
-    __atomic_thread_fence(__ATOMIC_RELEASE);
+    rewrite([&] {
+      memset(zone_->name, 0, sizeof(zone_->name));
+      memcpy(zone_->name, name.data(), name.size());
+      memcpy(zone_->data, data.data(), data.size());
+      zone_->length = static_cast<uint32_t>(data.size());
+    });
+  }
 
-    memset(zone_->name, 0, sizeof(zone_->name));
-    memcpy(zone_->name, name.data(), name.size());
-    memcpy(zone_->data, data.data(), data.size());
-    zone_->length = static_cast<uint32_t>(data.size());
-
-    __atomic_store_n(&zone_->sequence, sequence + 2, __ATOMIC_RELEASE);
+  // Replaces the locale, under the sequence count. `name` is shorter than the field.
+  void publishLocale(const std::string &name) {
+    rewrite([&] {
+      memset(zone_->locale, 0, sizeof(zone_->locale));
+      memcpy(zone_->locale, name.data(), name.size());
+    });
   }
 
   base::Pageset share() const {
@@ -120,9 +126,17 @@ public:
   }
 
 private:
+  template <typename Writes> void rewrite(Writes writes) {
+    auto sequence = __atomic_load_n(&zone_->sequence, __ATOMIC_RELAXED);
+    __atomic_store_n(&zone_->sequence, sequence + 1, __ATOMIC_RELAXED);
+    __atomic_thread_fence(__ATOMIC_RELEASE);
+    writes();
+    __atomic_store_n(&zone_->sequence, sequence + 2, __ATOMIC_RELEASE);
+  }
+
   base::Pageset pages_;
   base::Vmar vmar_;
-  base::PublishedZone *zone_ = nullptr;
+  base::PublishedRegion *zone_ = nullptr;
 };
 
 class TimeImplementation : public rpc::Time::Service {
@@ -144,10 +158,27 @@ public:
             base::logWarning("The time settings were not applied: %s.", error.format().c_str());
           });
     }
+
+    settings::Diagnostic regionError;
+    region_ = settings::domain::open({}, "system.region", regionError);
+    if (!region_ || !regionError.message.empty()) {
+      base::logWarning("The region settings could not be read: %s.", regionError.format().c_str());
+    }
+    applyLocale();
+    if (region_) {
+      region_->subscribe("", [this](std::string_view, const settings::Value *,
+                                    const settings::Value *) { applyLocale(); });
+      regionWatcher_ = std::make_unique<settings::Watcher>(
+          executor, *region_, settings::Roots{}, "system.region",
+          [](const settings::Diagnostic &error) {
+            base::logWarning("The region settings were not applied: %s.", error.format().c_str());
+          });
+    }
   }
 
-  base::rpc::Handled zone(ZoneContext context) override {
-    context.results().setName(name_);
+  base::rpc::Handled region(RegionContext context) override {
+    context.results().setZone(name_);
+    context.results().setLocale(locale_);
     context.handles.pages = page_.share();
     context.reply();
     co_return;
@@ -176,10 +207,36 @@ private:
     base::logInfo("The time zone is %s.", name_.c_str());
   }
 
+  // Publishes the region settings' locale as the C library names it: the tag with underscores,
+  // the UTF-8 codeset, and the hour cycle, if one is chosen, as the modifier the locale archive's
+  // names carry. de-DE with a 24-hour clock is de_DE.UTF-8@h23. The settings' schema allows only
+  // tags in the archive. See library/locale.md#the-c-library.
+  void applyLocale() {
+    auto text = [this](const char *key, const char *otherwise) {
+      const auto *value = region_ ? region_->get(key) : nullptr;
+      return value && value->isString() ? value->asString() : std::string(otherwise);
+    };
+    auto wanted = text("locale", "en-US");
+    std::replace(wanted.begin(), wanted.end(), '-', '_');
+    wanted += ".UTF-8";
+    if (auto cycle = text("hourCycle", "automatic"); cycle == "h12" || cycle == "h23") {
+      wanted += "@" + cycle;
+    }
+    if (wanted == locale_ || wanted.size() >= sizeof(base::PublishedRegion::locale)) {
+      return;
+    }
+    locale_ = wanted;
+    page_.publishLocale(locale_);
+    base::logInfo("The locale is %s.", locale_.c_str());
+  }
+
   Published page_;
   std::string name_;
+  std::string locale_;
   std::unique_ptr<settings::Store> settings_;
   std::unique_ptr<settings::Watcher> watcher_;
+  std::unique_ptr<settings::Store> region_;
+  std::unique_ptr<settings::Watcher> regionWatcher_;
 };
 
 class ProviderImplementation : public rpc::Provider::Service {

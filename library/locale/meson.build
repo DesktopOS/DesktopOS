@@ -1,5 +1,6 @@
-# Regional conventions over ICU (ports/icu): liblocale.so, the system.region schema, and the tool
-# that reads both from ICU's data on the build machine. See library/locale.md.
+# Regional conventions over ICU (ports/icu): liblocale.so, the system.region schema, the C library's
+# locale archive, and the tool that makes the last two from ICU's data on the build machine. See
+# library/locale.md.
 
 locale_data = executable(
   'locale-data',
@@ -24,6 +25,16 @@ region_schema = custom_target(
   output: 'region.json',
   input: [files('region.json'), region_locales],
   command: [find_program('python3'), files('../../tools/region-schema.py'), '@INPUT0@', '@INPUT1@', '@OUTPUT@'],
+)
+
+# The C library's locales, in glibc's archive format, installed as
+# /Desktop/Data/Locales/locale-archive.
+locale_archive = custom_target(
+  'locale-archive',
+  output: 'locale-archive',
+  command: [locale_data, 'archive', '@OUTPUT@'],
+  env: {'ICU_DATA': icu_data_directory},
+  depend_files: icu_data,
 )
 
 # The generated schema, checked as settings-test checks those in the tree.

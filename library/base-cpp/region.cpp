@@ -3,7 +3,7 @@
  *   Copyright (C) Andrew Harper
  *   SPDX-License-Identifier: MIT
  *
- *   The system's time zone, for the C library
+ *   The system's time zone and locale, for the C library
  *   Desktop C++ Base Library
  **********************************************************/
 #include <base/executor.h>
@@ -19,11 +19,11 @@
 #include <time.rpc.h>
 
 // The FileOperations entry the C library calls for the page the Time service publishes the
-// system's zone in. See services/time.md.
+// system's zone and locale in. See services/time.md.
 namespace desktop::files {
 namespace {
 std::mutex mutex;
-const base::PublishedZone *mapped = nullptr;
+const base::PublishedRegion *mapped = nullptr;
 
 // The page's handle and mapping, never released: the C library may read the page until the last
 // thread is gone, so not even exit unmaps it.
@@ -33,7 +33,7 @@ struct Held {
 };
 } // namespace
 
-int systemZone(const base::PublishedZone **page) {
+int systemRegion(const base::PublishedRegion **page) {
   std::lock_guard lock(mutex);
   if (mapped) {
     *page = mapped;
@@ -51,14 +51,15 @@ int systemZone(const base::PublishedZone **page) {
       base::rpc::Client transport(executor, opened.handles.service.take(), rpc::Time::kInterfaceId);
       rpc::Time::Client time(transport);
       transport.start();
-      auto answered = co_await time.zoneRequest().send();
+      auto answered = co_await time.regionRequest().send();
       if (answered.ok() && answered.handles.pages.valid()) {
         try {
           base::Pageset found(answered.handles.pages.release());
-          if (found.size() >= sizeof(base::PublishedZone)) {
-            auto reserved = base::Vmar::reserve(kCurrentAddressSpace, sizeof(base::PublishedZone));
-            mapped = reinterpret_cast<const base::PublishedZone *>(
-                reserved.map(found, sizeof(base::PublishedZone), MemoryPermissions::kRead,
+          if (found.size() >= sizeof(base::PublishedRegion)) {
+            auto reserved =
+                base::Vmar::reserve(kCurrentAddressSpace, sizeof(base::PublishedRegion));
+            mapped = reinterpret_cast<const base::PublishedRegion *>(
+                reserved.map(found, sizeof(base::PublishedRegion), MemoryPermissions::kRead,
                              MemoryCache::kWriteBack, 0, reserved.start()));
             (void)new Held{std::move(found), std::move(reserved)};
           }

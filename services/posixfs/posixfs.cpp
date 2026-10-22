@@ -13,6 +13,7 @@
 #include <base/log.h>
 #include <base/pageset.h>
 #include <base/process.h>
+#include <base/region.h>
 #include <base/registry.h>
 #include <base/rpc/client.h>
 #include <base/rpc/server.h>
@@ -20,7 +21,6 @@
 #include <base/system/time.h>
 #include <base/vfs.h>
 #include <base/vmar.h>
-#include <base/zone.h>
 #include <coroutine>
 #include <exception>
 #include <filesystem.capnp.h>
@@ -244,7 +244,7 @@ private:
   // The page the Time service publishes the zone in, mapped once and kept.
   base::Pageset zonePages_;
   base::Vmar zoneMapping_;
-  const base::PublishedZone *zone_ = nullptr;
+  const base::PublishedRegion *zone_ = nullptr;
 
   Connection<rpc::Vfs::Client> vfs_;
   Connection<rpc::Network::Client> network_;
@@ -797,16 +797,16 @@ base::Async<std::string> Volume::zone() {
                                   rpc::Time::kInterfaceId);
       rpc::Time::Client time(transport);
       transport.start();
-      auto answered = co_await time.zoneRequest().send();
+      auto answered = co_await time.regionRequest().send();
       transport.close();
 
       if (answered.ok() && answered.handles.pages.valid()) {
         try {
           base::Pageset pages(answered.handles.pages.release());
-          if (pages.size() >= sizeof(base::PublishedZone)) {
-            auto mapping = base::Vmar::reserve(kCurrentAddressSpace, sizeof(base::PublishedZone));
-            zone_ = reinterpret_cast<const base::PublishedZone *>(
-                mapping.map(pages, sizeof(base::PublishedZone), MemoryPermissions::kRead,
+          if (pages.size() >= sizeof(base::PublishedRegion)) {
+            auto mapping = base::Vmar::reserve(kCurrentAddressSpace, sizeof(base::PublishedRegion));
+            zone_ = reinterpret_cast<const base::PublishedRegion *>(
+                mapping.map(pages, sizeof(base::PublishedRegion), MemoryPermissions::kRead,
                             MemoryCache::kWriteBack, 0, mapping.start()));
             zonePages_ = std::move(pages);
             zoneMapping_ = std::move(mapping);

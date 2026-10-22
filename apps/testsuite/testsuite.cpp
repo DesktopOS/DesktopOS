@@ -7940,7 +7940,8 @@ static int useJq() {
   };
 
   // Evaluation alone, one result to a line from a single launch: arithmetic, math and date
-  // builtins over the C library, including leap-year day numbers and times before the epoch.
+  // builtins over the C library, including leap-year day numbers and times before the epoch. jq
+  // takes the system's locale, so the date it reads is in a format of its own rather than %c.
   expect({"jq", "-nc",
           "([range(4)] | map(. * .) | add),"
           " [(81 | sqrt), (2 | exp10), (12 | significand), scalb(3; 2)],"
@@ -7948,7 +7949,7 @@ static int useJq() {
           " ([\"1900-03-01T00:00:00Z\", \"2000-03-01T00:00:00Z\", \"2100-03-01T00:00:00Z\"]"
           " | map(fromdateiso8601 | gmtime[7])),"
           " ([-1,-86400,-86401] | map(strftime(\"%Y-%m-%dT%H:%M:%SZ\"))),"
-          " (\"Thu Jan  1 00:00:00 1970\" | strptime(\"%c\") | mktime)"},
+          " (\"Thu Jan  1 00:00:00 1970\" | strptime(\"%a %b %e %H:%M:%S %Y\") | mktime)"},
          0,
          "14\n[9,100,1.5,12]\n[946771200,\"2000-01-02\"]\n[59,60,59]\n"
          "[\"1969-12-31T23:59:59Z\",\"1969-12-31T00:00:00Z\",\"1969-12-30T23:59:59Z\"]\n0\n");

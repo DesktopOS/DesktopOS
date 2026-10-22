@@ -169,9 +169,10 @@ initial_environment = testing ? [] : [
   # services/terminal.md describes and ports/zsh/termcap.c implements.
   'TERM=xterm-256color',
   'COLORTERM=truecolor',
-  # The C locale is already UTF-8 (library/text.md). Naming it tells programs that check the name
-  # rather than the codeset, and is what ssh forwards to a remote shell.
-  'LANG=C.UTF-8',
+  # LANG is left unset, so programs follow the region settings (library/locale.md#the-c-library).
+  # Every locale's LC_CTYPE is UTF-8 (library/text.md); naming it here tells programs that look for
+  # UTF-8 in the variables rather than asking for the codeset, and is what ssh forwards.
+  'LC_CTYPE=C.UTF-8',
   'PWD=/Home',
 ]
 
@@ -1909,6 +1910,10 @@ desktop_inputs += [openssl_trust_store, files('external/openssl/apps/openssl.cnf
 # ICU's data, where libicuuc.so opens it by its package name; see ports/icu/README.md.
 desktop_command += ['--entry', '/Data/ICU/' + icu_data_name, icu_data[0]]
 desktop_inputs += icu_data
+
+# The C library's locales; see library/locale.md#the-c-library.
+desktop_command += ['--entry', '/Data/Locales/locale-archive', locale_archive]
+desktop_inputs += locale_archive
 
 # The time zone database, a TZif file per zone; see ports/tz/README.md.
 desktop_command += ['--tree', '/Data/Zoneinfo', tz_zoneinfo_directory]

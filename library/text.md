@@ -43,10 +43,9 @@ Skia's text modules. The decisions come first, then what each part of the system
 
 The C locale is UTF-8 ([mlibc-overlay.py](../tools/mlibc-overlay.py)): `nl_langinfo(CODESET)` is
 `UTF-8`, `MB_CUR_MAX` is 4, and `mbrtowc` refuses overlong encodings, surrogates and stray bytes
-with `EILSEQ`. `setlocale` accepts `C`, `POSIX` and any name whose codeset is UTF-8 however it is
-spelled (`C.UTF-8`, `en_US.utf8@euro`), reports the name it was given, and selects the C locale's
-conventions for each. A name with another codeset, or none, fails. The session environment sets
-`LANG=C.UTF-8`.
+with `EILSEQ`. Every locale's `LC_CTYPE` is the C locale's, so these hold whatever locale is
+selected; which names `setlocale` accepts, and what else they select, is in
+[locales](locale.md#the-c-library).
 
 The wide classes, `towupper`/`towlower` and `wcwidth` come from the pinned ICU's character database
 through [unicode-tables.py](../tools/unicode-tables.py), at build time. The classes follow glibc's

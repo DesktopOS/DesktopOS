@@ -68,13 +68,15 @@ installed zone from the command line.
 
 The Time service ([time.cpp](time/time.cpp)) reads the setting, follows it with a
 `settings::Watcher`, and publishes the zone's TZif file in one read-only page that every program
-maps: `PublishedZone` in [base/zone.h](../user-include/base/zone.h), holding the zone's name, the
-file, and a sequence count that is odd while the service rewrites the page. A setting that names no
+maps: `PublishedRegion` in [base/region.h](../user-include/base/region.h), holding the zone's name,
+the file, the system's locale, and a sequence count that is odd while the service rewrites the page.
+The locale is the [region settings'](../library/locale.md#the-systems-locale), which the service
+follows too, under the name the C library gives it, such as `de_DE.UTF-8@h23`. A setting that names no
 installed zone publishes UTC and logs a warning. The service starts on demand, the first time a
-program asks for local time with `TZ` unset.
+program asks for local time with `TZ` unset or calls `setlocale(category, "")` with `LANG` unset.
 
-The C library asks for the page through `FileOperations.systemZone`, which
-[zone.cpp](../library/base-cpp/zone.cpp) in libbase-cpp answers with `Time.zone`
+The C library asks for the page through `FileOperations.systemRegion`, which
+[region.cpp](../library/base-cpp/region.cpp) in libbase-cpp answers with `Time.region`
 ([time.capnp](time/time.capnp)) once per program, keeping the mapping until the program ends. After
 that, each conversion reads the page's count, and copies and parses the zone again only when the
 count has moved and is even, so a change reaches every program without a message. While the page
@@ -88,8 +90,9 @@ Ported programs that look for the system's zone in the file system instead find 
 
 Asking is a call that starts the service, so a program the Time service needs in order to start --
 the Loader, Vfs and the file systems serving `/Desktop` -- must not ask for local time with `TZ`
-unset: it would wait on a service waiting on it. None does; `timegm` and `gmtime`, which
-the file systems use for their timestamps, do not ask. Nor does the Time service itself.
+unset, or for the system's locale with `LANG` unset: it would wait on a service waiting on it.
+None does; `timegm` and `gmtime`, which the file systems use for their timestamps, do not ask, and
+none calls `setlocale`. Nor does the Time service itself.
 
 ## Python and C++
 

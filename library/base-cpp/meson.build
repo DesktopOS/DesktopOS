@@ -40,7 +40,7 @@ base_cpp_library = static_library(
     'sockets.cpp',
     'vfs.cpp',
     'watchset.cpp',
-    'zone.cpp',
+    'region.cpp',
   ),
   # The interface headers include their generated .calls.h, so it must be generated first.
   sources: system_call_generated_headers + base_cpp_schema_headers,

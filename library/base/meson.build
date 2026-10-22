@@ -109,6 +109,7 @@ mimalloc_library = static_library(
 base_port_library = static_library(
   'base_port',
   files(
+    'mlibc/collate.cpp',
     'mlibc/ifaddrs.cpp',
     'mlibc/lookup.cpp',
     'mlibc/malloc.cpp',
@@ -127,9 +128,11 @@ base_port_library = static_library(
   # These use the system call interface, so its generated headers must exist first.
   sources: system_call_generated_headers,
   c_args: base_port_c_flags + first_party_warning_flags,
-  # users.cpp embeds the user and group files /etc serves.
+  # users.cpp embeds the user and group files /etc serves, and collate.cpp names ICU's functions as
+  # its version suffixes them.
   cpp_args: base_port_flags + first_party_warning_flags + [
     '--embed-dir=' + meson.project_source_root() / 'services' / 'posixfs' / 'etc',
+    '-DDESKTOP_ICU_VERSION="' + icu_version + '"',
   ],
   pic: true,
 )

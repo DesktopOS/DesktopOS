@@ -10,7 +10,7 @@
 #include "zone.h"
 
 #include <base/files.h>
-#include <base/zone.h>
+#include <base/region.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
@@ -31,7 +31,7 @@
 // options/posix/generic/time.cpp: the clocks and the calendar as mlibc has them, local time from
 // zone.h's rules, chosen as services/time.md describes, and writing and reading times with
 // timeformat.h over the locale's LC_TIME. A TZ that is set wins; otherwise local time is the
-// system's zone, which the Time service publishes.
+// system's zone, which the Time service publishes on the page that also names the system's locale.
 
 // What tzset() reports. Before it runs, UTC.
 int daylight;
@@ -131,14 +131,14 @@ void choose(const char *tz) {
 // The Time service's page, once it has been had. Asking for it is a message, so while it cannot be
 // had it is asked for again at most once a minute.
 constexpr int64_t kSystemRetrySeconds = 60;
-const desktop::base::PublishedZone *systemPage = nullptr;
+const desktop::base::PublishedRegion *systemPage = nullptr;
 int64_t systemRetry = INT64_MIN;
 
 // The page the rules were last loaded from, and its count then.
-const desktop::base::PublishedZone *chosenPage = nullptr;
+const desktop::base::PublishedRegion *chosenPage = nullptr;
 uint32_t chosenSequence = 0;
 
-const desktop::base::PublishedZone *findSystemPage() {
+const desktop::base::PublishedRegion *findSystemPage() {
   if (systemPage) {
     return systemPage;
   }
@@ -151,8 +151,8 @@ const desktop::base::PublishedZone *findSystemPage() {
   systemRetry = now.tv_sec + kSystemRetrySeconds;
 
   const auto *files = desktop::base::fileOperations();
-  const desktop::base::PublishedZone *page = nullptr;
-  if (files && files->systemZone && !files->systemZone(&page)) {
+  const desktop::base::PublishedRegion *page = nullptr;
+  if (files && files->systemRegion && !files->systemRegion(&page)) {
     systemPage = page;
   }
   return systemPage;
@@ -160,7 +160,7 @@ const desktop::base::PublishedZone *findSystemPage() {
 
 // Loads the zone on the page, unless the service was rewriting it, as the page's count says. An
 // empty zone is UTC.
-bool loadPage(const desktop::base::PublishedZone &page, uint32_t &sequence) {
+bool loadPage(const desktop::base::PublishedRegion &page, uint32_t &sequence) {
   sequence = __atomic_load_n(&page.sequence, __ATOMIC_ACQUIRE);
   auto length = __atomic_load_n(&page.length, __ATOMIC_RELAXED);
   if ((sequence & 1) || length > sizeof(page.data)) {
@@ -182,7 +182,7 @@ bool loadPage(const desktop::base::PublishedZone &page, uint32_t &sequence) {
 }
 
 // The system's zone, when TZ is not set: the Time service's, or UTC while it cannot be had.
-void chooseSystem(const desktop::base::PublishedZone *page) {
+void chooseSystem(const desktop::base::PublishedRegion *page) {
   uint32_t sequence = 0;
   bool loaded = false;
   // The service writes a few kilobytes between its counts, so a reader that catches it writing
@@ -430,6 +430,31 @@ char *strptime(const char *__restrict s, const char *__restrict format, struct t
 }
 
 int clock_getcpuclockid(pid_t, clockid_t *) { return ENOSYS; }
+
+namespace mlibc {
+// The system's locale for setlocale(category, "") when LANG is unset (the setlocale overlay in
+// tools/mlibc-overlay.py): the C library's name for the locale the region settings choose, from the
+// Time service's page, or C.UTF-8 while the page cannot be had. Valid until the next call;
+// setlocale copies it. See library/locale.md#the-c-library.
+const char *systemLocale() {
+  static char name[sizeof(desktop::base::PublishedRegion::locale)];
+  frg::unique_lock<FutexLock> guard(zoneLock);
+  bool copied = false;
+  if (const auto *page = findSystemPage()) {
+    for (unsigned attempt = 0; !copied && attempt < 1000; ++attempt) {
+      auto sequence = __atomic_load_n(&page->sequence, __ATOMIC_ACQUIRE);
+      memcpy(name, page->locale, sizeof(name));
+      __atomic_thread_fence(__ATOMIC_ACQUIRE);
+      copied = !(sequence & 1) && __atomic_load_n(&page->sequence, __ATOMIC_RELAXED) == sequence;
+    }
+  }
+  name[sizeof(name) - 1] = '\0';
+  if (!copied || !name[0]) {
+    strcpy(name, "C.UTF-8");
+  }
+  return name;
+}
+} // namespace mlibc
 
 void tzset(void) {
   frg::unique_lock<FutexLock> guard(zoneLock);
