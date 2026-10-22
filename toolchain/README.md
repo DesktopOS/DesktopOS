@@ -257,3 +257,26 @@ libc replaced by `build-toolchain/libc-src` as [the SDK describes](../library/sd
 [build-with-cargo.py](../tools/build-with-cargo.py) builds against that directory with the SDK's
 `desktop-cargo`. A changed lock file or libc makes `check --rust` ask for the toolchain to be
 built again.
+
+## bindgen
+
+`tools/toolchain.py bindgen` builds [bindgen](https://github.com/rust-lang/rust-bindgen), which
+writes Rust bindings to C and C++ headers, for ports whose build runs it: Chromium's GN build
+binds C++ headers for the Rust crates it links, V8's included. It parses headers with libclang,
+which has to know the DesktopOS targets, so both come from the compiler's build:
+
+- **libclang** is the `libclang` target of `build-toolchain/llvm`, which leaves clang and
+  everything `toolchain.json` records as they are.
+- **bindgen** is crates.io's `bindgen-cli` at `BINDGEN_VERSION` in `tools/toolchain.py`, 0.73.2,
+  the release Chromium 156 builds, compiled by the toolchain's cargo and rustc from the lock file
+  the crate ships. It loads libclang when it runs, from `LIBCLANG_PATH`.
+
+They are installed beside rustc, as `bin/bindgen` and `lib/libclang.dylib` in
+`build-toolchain/install`, the layout Chromium's `rust_bindgen_root` names, and recorded in
+`build-toolchain/install/bindgen.json`. `tools/toolchain.py check --bindgen` says when the
+compiler, Rust or the release has changed since. There is no `rustfmt`, so the ports repository's
+patch to Chromium's build leaves bindings unformatted.
+
+Nothing builds them by default, since the system's own build does not use them. On 2026-10-21, on
+a 10-core Mac with 16 GB, `tools/toolchain.py bindgen --jobs 8` took 46 seconds with the compiler
+already built, and the first run fetches bindgen-cli's crates through cargo's registry cache.

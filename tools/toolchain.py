@@ -9,6 +9,8 @@ cargo against them.
     tools/toolchain.py check --lldb       the same for the debugger's source, build-toolchain/lldb-src
     tools/toolchain.py prepare            apply the patches to both worktrees without building
     tools/toolchain.py lldb               build lldb for this machine from the debugger's source
+    tools/toolchain.py bindgen            build libclang and bindgen, for ports that bind C++ from Rust
+    tools/toolchain.py check --bindgen    exit non-zero, saying why, if they are stale
     tools/toolchain.py bin                print the directory the tools are installed in
 
 The toolchain is clang, lld and the LLVM binary tools, built from the same llvm-project revision as the runtimes
@@ -63,6 +65,7 @@ LLDB_SOURCE_STAMP = os.path.join(WORK, "lldb-source.json")
 LLDB_HOST = os.path.join(WORK, "lldb-host")
 LLDB_HOST_STAMP = os.path.join(LLDB_HOST, "lldb.json")
 INSTALL_STAMP = os.path.join(INSTALL, "toolchain.json")
+BINDGEN_STAMP = os.path.join(INSTALL, "bindgen.json")
 
 # What the worktree checks out: the three projects built, LLVM's shared CMake modules, the third-party code LLVM's
 # support library compiles in, and llvm-libc, whose shared utilities it also uses. Tests and unit tests are left out;
@@ -173,6 +176,15 @@ LLDB_HOST_DEFINITIONS = {
     "LLDB_USE_SYSTEM_DEBUGSERVER": "ON",
     "LLVM_PARALLEL_LINK_JOBS": "2",
 }
+
+# bindgen, which generates Rust bindings to C and C++ headers, for ports whose build runs it, as Chromium's does. It
+# parses headers with libclang, which must know the DesktopOS targets, so it is the compiler's build's: the `libclang`
+# target of build-toolchain/llvm, which leaves clang as it is. bindgen itself is crates.io's bindgen-cli at this
+# release, Chromium's, built with the toolchain's cargo from the lock file it ships. Both are installed beside rustc,
+# bin/bindgen and lib/libclang.dylib, where Chromium's build looks for them, and recorded in bindgen.json, apart from
+# toolchain.json, so building them changes nothing a build directory depends on.
+BINDGEN_VERSION = "0.73.2"
+BINDGEN_BUILD = os.path.join(WORK, "bindgen")
 
 # Rust. The source archive carries the crates the build needs (vendor/), so nothing is fetched while building but the
 # previous release's compiler that Rust's bootstrap builds with. See toolchain/README.md#rust.
@@ -741,6 +753,61 @@ def lldb_host_stale_reason() -> str | None:
     return None
 
 
+def bindgen_identity() -> dict[str, str]:
+    """What the installed bindgen and libclang are built from: the compiler's build, and Rust, which builds bindgen."""
+    return {
+        "bindgen": BINDGEN_VERSION,
+        "toolchain": json.dumps(read_json(INSTALL_STAMP), sort_keys=True),
+        "rust": json.dumps(read_json(RUST_INSTALL_STAMP), sort_keys=True),
+    }
+
+
+def build_bindgen(jobs: int | None) -> None:
+    """Builds libclang and bindgen and installs them beside rustc. See BINDGEN_VERSION."""
+    reason = stale_reason() or rust_stale_reason()
+    if reason:
+        raise SystemExit(
+            reason + "\nbindgen needs the compiler's build and Rust. Build them with:  tools/toolchain.py build"
+        )
+    built_from = bindgen_identity()
+    if read_json(BINDGEN_STAMP) == built_from:
+        return
+
+    command = ["ninja", "-C", BUILD]
+    if jobs:
+        command += ["-j", str(jobs)]
+    run([*command, "libclang"])
+    library = os.path.join(INSTALL, "lib", "libclang.dylib")
+    if os.path.lexists(library):
+        os.remove(library)
+    # Resolved, since the build's libclang.dylib is a link to the versioned file beside it.
+    shutil.copyfile(os.path.realpath(os.path.join(BUILD, "lib", "libclang.dylib")), library)
+
+    # bindgen loads libclang when it runs, from LIBCLANG_PATH, which Chromium's build sets to lib/.
+    command = [os.path.join(bin_directory(), "cargo"), "install", "bindgen-cli", "--version", "=" + BINDGEN_VERSION]
+    command += ["--locked", "--root", BINDGEN_BUILD, "--target-dir", os.path.join(BINDGEN_BUILD, "target")]
+    if jobs:
+        command += ["--jobs", str(jobs)]
+    environment = dict(os.environ, RUSTC=os.path.join(bin_directory(), "rustc"))
+    run(command, env=environment)
+    program = os.path.join(bin_directory(), "bindgen")
+    shutil.copyfile(os.path.join(BINDGEN_BUILD, "bin", "bindgen"), program)
+    os.chmod(program, 0o755)
+
+    write_json(BINDGEN_STAMP, built_from)
+    print("Installed bindgen and libclang in " + os.path.relpath(INSTALL, ROOT))
+
+
+def bindgen_stale_reason() -> str | None:
+    """Why the installed bindgen and libclang are not what `bindgen` would build now, or None if they are current."""
+    built = read_json(BINDGEN_STAMP)
+    if built is None or not os.path.exists(os.path.join(bin_directory(), "bindgen")):
+        return "bindgen has not been built."
+    if built != bindgen_identity():
+        return "The compiler, Rust or the bindgen release changed since bindgen was built."
+    return None
+
+
 def bin_directory() -> str:
     return os.path.join(INSTALL, "bin")
 
@@ -886,10 +953,13 @@ def main() -> int:
     check_command.add_argument(
         "--lldb", action="store_true", help="check the debugger's source, build-toolchain/lldb-src, instead"
     )
+    check_command.add_argument("--bindgen", action="store_true", help="check bindgen and libclang instead")
     commands.add_parser("prepare", help="apply the patches to both worktrees, building nothing")
     commands.add_parser("bin", help="print the directory the tools are installed in")
     lldb_command = commands.add_parser("lldb", help="build lldb for this machine from the debugger's source")
     lldb_command.add_argument("--jobs", type=int, help="compile jobs (ninja's default otherwise)")
+    bindgen_command = commands.add_parser("bindgen", help="build libclang and bindgen, installed beside rustc")
+    bindgen_command.add_argument("--jobs", type=int, help="compile jobs (ninja's default otherwise)")
     options = parser.parse_args()
 
     if options.command == "build":
@@ -908,12 +978,22 @@ def main() -> int:
         build_lldb_host(options.jobs)
         return 0
 
+    if options.command == "bindgen":
+        build_bindgen(options.jobs)
+        return 0
+
     if options.command == "prepare":
         prepare_source()
         prepare_lldb_source()
         return 0
 
     if options.command == "check":
+        if options.bindgen:
+            reason = bindgen_stale_reason()
+            if reason:
+                print(reason + "\nBuild it with:  tools/toolchain.py bindgen", file=sys.stderr)
+                return 1
+            return 0
         if options.lldb:
             reason = lldb_stale_reason()
             if reason:
