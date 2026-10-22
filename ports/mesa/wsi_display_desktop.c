@@ -76,13 +76,11 @@ static bool wsi_display_present(struct wsi_display *wsi) {
   simple_mtx_lock(&wsi->lock);
   if (!wsi->looked) {
     wsi->looked = true;
-    /* Presenting imports each image through this GPU, which needs a driver that can share
-     * resources. VirtioGpu cannot, so only a display whose GPU speaks amdgpu native context is
-     * offered. */
+    /* Presenting imports each image through this GPU: the AMD driver's for RADV, VirtioGpu's for
+     * Venus. An image drawn on another GPU fails to import, and its swapchain with it. */
     desktop_gpu_capabilities capabilities;
     wsi->gpu = desktop_gpu_open_display();
     if (wsi->gpu && (desktop_gpu_get_capabilities(wsi->gpu, &capabilities) ||
-                     (capabilities.protocol != DESKTOP_GPU_PROTOCOL_AMDGPU_NATIVE) ||
                      desktop_gpu_display_mode(wsi->gpu, &wsi->width, &wsi->height))) {
       desktop_gpu_close(wsi->gpu);
       wsi->gpu = NULL;

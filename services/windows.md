@@ -417,8 +417,8 @@ A client can draw its window on the GPU, where the compositor composes on the AM
 programs present into a window through `VK_DESKTOP_window_surface`
 ([the Mesa port's window surfaces](../ports/mesa/README.md#windows)), which is built on two
 Window calls any client can make itself. There is no CPU path for these buffers, by design:
-where the compositor composes on the CPU, or under Venus, whose driver cannot share memory,
-they are refused, and Vulkan offers the window no surface support.
+where the compositor composes on the CPU, or under Venus, whose driver does not attach memory
+to the compositor's context, they are refused, and Vulkan offers the window no surface support.
 
 `Window.connect` gives another channel to the same window. Calls on it share the window's
 configuration, buffers and one outstanding commit; only the channel `createWindow`, `dialog` or

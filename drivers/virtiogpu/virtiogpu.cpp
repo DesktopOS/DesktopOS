@@ -50,6 +50,8 @@
 // virtio-gpu-device on the virt board), as with the block and entropy drivers. It always serves
 // <drivers/display.capnp>'s CPU framebuffer. A PCI function with the complete Venus feature set
 // also serves <drivers/gpu.capnp> without changing that fallback.
+class GpuResourceService;
+
 namespace {
 
 constexpr size_t kPageSize = 0x1000;
@@ -218,6 +220,14 @@ struct BoundDevice {
 
   // What the scanout shows, for Display.showing: the framebuffer, or a blob a context presented.
   desktop::display::Showing showing;
+
+  // The blob on the scanout in place of the framebuffer, or kNoResource. A flush, a resize and
+  // unblanking show the framebuffer again, as does the blob's destruction, so the scanout never
+  // names a destroyed resource.
+  uint32_t shownBlob = kNoResource;
+
+  // Every GPU resource of every connection, which Gpu.adopt finds by a channel it is served on.
+  std::vector<GpuResourceService *> resources;
 
   // Present only when the PCI function negotiated the complete Venus transport. The aperture is
   // never mapped whole; each blob gets a bounded pageset for its allocated subrange.
@@ -781,6 +791,33 @@ desktop::base::Async<bool> showAll(Commands &commands, BoundDevice &device) {
   co_return co_await show(std::span(&commands, 1), device, std::span(&everything, 1));
 }
 
+// Points the scanout back at the framebuffer from a presented blob. The framebuffer resource holds
+// every transfer made meanwhile, so nothing is transferred: with `whole` all of it is flushed, and
+// without, the caller, a Display.flush, transfers and flushes what it changed. The caller holds
+// `device.display`.
+desktop::base::Async<bool> leaveBlob(Commands &commands, BoundDevice &device, bool whole) {
+  if (device.shownBlob == kNoResource) {
+    co_return true;
+  }
+
+  auto &scanout = commands.as<desktop::virtiogpu::SetScanout>(desktop::virtiogpu::kCmdSetScanout);
+  scanout.rect = {0, 0, device.width, device.height};
+  scanout.scanoutId = kScanoutId;
+  scanout.resourceId = device.resourceId;
+  auto okay = co_await commands.send(sizeof(scanout), sizeof(desktop::virtiogpu::Header));
+  if (okay && whole) {
+    auto &flushed =
+        commands.as<desktop::virtiogpu::ResourceFlush>(desktop::virtiogpu::kCmdResourceFlush);
+    flushed.rect = {0, 0, device.width, device.height};
+    flushed.resourceId = device.resourceId;
+    okay = co_await commands.send(sizeof(flushed), sizeof(desktop::virtiogpu::Header));
+  }
+
+  device.shownBlob = kNoResource;
+  device.showing.framebufferShown();
+  co_return okay;
+}
+
 // Points the scanout at a new resource of the given size over the existing framebuffer.
 //
 // Uses the other resource ID: created, backed and shown before the old one is destroyed, so the
@@ -814,6 +851,11 @@ desktop::base::Async<bool> reshape(Commands &commands, BoundDevice &device, uint
     if (!co_await commands.send(sizeof(scanout), sizeof(desktop::virtiogpu::Header))) {
       co_return false;
     }
+  }
+
+  if (!device.blanked && (device.shownBlob != kNoResource)) {
+    device.shownBlob = kNoResource;
+    device.showing.framebufferShown();
   }
 
   // Reported by send() but not fatal here. The screen already shows the new resource, so a failure
@@ -894,6 +936,12 @@ bool configure(BoundDevice &device) {
 // by the same framebuffer, on the scanout unless the display is blanked, and its whole contents.
 desktop::base::Async<bool> restore(BoundDevice &device) {
   Commands commands(device, kRequestExtent, true);
+
+  // The reset took any presented blob with the contexts.
+  if (device.shownBlob != kNoResource) {
+    device.shownBlob = kNoResource;
+    device.showing.framebufferShown();
+  }
 
   auto &created =
       commands.as<desktop::virtiogpu::ResourceCreate2d>(desktop::virtiogpu::kCmdResourceCreate2d);
@@ -1012,8 +1060,9 @@ struct GpuContextState {
   bool closing = false;
   bool closed = false;
 
-  // Whether its resources may be shown on the screen: made through the display's accelerator, not
-  // the gpu device.
+  // Whether the channels createBlob answers with may show their resources on the screen: the
+  // context was made through the display's accelerator, not the gpu device. A resource adopted
+  // through the accelerator may be shown whichever made it.
   bool presents = false;
 
   // The page the client reads completions from; see <gpu/progress.h>. Owned by the context service.
@@ -1065,13 +1114,61 @@ private:
   GpuContextState &context_;
 };
 
+// One blob, served on each channel it has been given on: the one createBlob answered with, and any
+// share or adopt made since. It is released when the last closes, or at once by destroy or its
+// context's closing. Each channel may present or not, as the connection it was made or adopted
+// through could; a share is like the channel it came from. Every channel names the same virtio
+// resource, which belongs to the context that made it.
 class GpuResourceService : public desktop::rpc::GpuResource::Service {
 public:
   GpuResourceService(desktop::base::Executor &executor, BoundDevice &device,
                      GpuContextState &context, uint32_t id, uint32_t flags, uint64_t blobId,
                      uint64_t size)
       : executor_(executor), device_(device), context_(context), id_(id), flags_(flags),
-        blobId_(blobId), size_(size) {}
+        blobId_(blobId), size_(size) {
+    device_.resources.push_back(this);
+  }
+
+  ~GpuResourceService() override { std::erase(device_.resources, this); }
+
+  // Serves the resource on another channel, which may present if `presents`.
+  void serve(desktop::base::Channel channel, bool presents) {
+    auto channelId = channel.id();
+    auto server =
+        std::make_unique<desktop::rpc::GpuResource::Server>(executor_, std::move(channel), *this);
+    server->onEnded(
+        [](void *opaque) {
+          auto &service = *static_cast<GpuResourceService *>(opaque);
+          if (!--service.channels_) {
+            service.scheduleClose();
+          }
+        },
+        this);
+    server->start();
+    ++channels_;
+    servers_.push_back({std::move(server), channelId, presents});
+  }
+
+  // Whether this resource is served on the channel whose object ID is `channel`, and can still be
+  // served on another.
+  bool serves(uint64_t channel) const {
+    return !closed_ && !closing_ && !context_.closing && !context_.closed &&
+           std::any_of(servers_.begin(), servers_.end(), [channel](const auto &served) {
+             return (served.channel == channel) && !served.server->finished();
+           });
+  }
+
+  desktop::base::rpc::Handled share(ShareContext context) override {
+    if (closed_ || closing_ || context_.closing) {
+      context.fail(desktop::SystemCallError::kCanceled);
+      co_return;
+    }
+    auto pair = desktop::base::Channel::create();
+    serve(std::move(pair.first), presentsFor(context.replyTarget()));
+    context.handles.resource = std::move(pair.second);
+    context.reply();
+    co_return;
+  }
 
   desktop::base::rpc::Handled info(InfoContext context) override {
     if (closed_) {
@@ -1183,7 +1280,7 @@ public:
       context.fail(desktop::SystemCallError::kCanceled);
       co_return;
     }
-    if (!context_.presents) {
+    if (!presentsFor(context.replyTarget())) {
       context.fail(desktop::SystemCallError::kAccessDenied);
       co_return;
     }
@@ -1212,12 +1309,14 @@ public:
       context.fail(desktop::SystemCallError::kNotReady);
       co_return;
     }
+    // Unfenced: the pixels are finished before present is called, and the host shows the blob
+    // before it answers. UTM's QEMU also compares a global fence's ID with only the low 32 bits of
+    // the one it signals, so a fence carrying the context in its high half would never retire.
+    // The flush is what draws the new scanout.
     InFlight counted(context_);
     Commands commands(device_);
     auto &command =
         commands.as<desktop::virtiogpu::SetScanoutBlob>(desktop::virtiogpu::kCmdSetScanoutBlob);
-    command.header.flags = desktop::virtiogpu::kFlagFence;
-    command.header.fenceId = token(sequence);
     command.header.contextId = context_.id;
     command.rect = {0, 0, width, height};
     command.scanoutId = kScanoutId;
@@ -1227,28 +1326,24 @@ public:
     command.format = context.params().getFormat();
     command.strides[0] = stride;
     command.offsets[0] = offset;
-
     auto shown = co_await commands.send(sizeof(command), sizeof(desktop::virtiogpu::Header));
     if (shown) {
-      const auto &answer = *reinterpret_cast<const desktop::virtiogpu::Header *>(commands.answer());
-      shown =
-          (answer.flags & desktop::virtiogpu::kFlagFence) && (answer.fenceId == token(sequence));
+      device_.shownBlob = id_;
+      device_.showing.imageShown(&context_);
+      auto &flushed =
+          commands.as<desktop::virtiogpu::ResourceFlush>(desktop::virtiogpu::kCmdResourceFlush);
+      flushed.rect = {0, 0, width, height};
+      flushed.resourceId = id_;
+      shown = co_await commands.send(sizeof(flushed), sizeof(desktop::virtiogpu::Header));
     }
     context_.finish(sequence);
     if (!shown) {
       context.fail(desktop::SystemCallError::kUnexpected);
       co_return;
     }
-    device_.showing.imageShown(&context_);
 
     context.results().setCompletion(token(sequence));
     context.reply();
-    co_return;
-  }
-
-  // A resource here has one channel, whose end closes it.
-  desktop::base::rpc::Handled share(ShareContext context) override {
-    context.fail(desktop::SystemCallError::kNoCall);
     co_return;
   }
 
@@ -1282,6 +1377,15 @@ public:
     {
       InFlight counted(context_);
       Commands commands(device_);
+
+      // Off the screen before the host lets it go.
+      if (device_.shownBlob == id_) {
+        auto shownLock = co_await device_.display.lock();
+        if (device_.shownBlob == id_) {
+          okay = (co_await leaveBlob(commands, device_, true)) && okay;
+        }
+      }
+
       auto &detached = commands.as<desktop::virtiogpu::ContextResource>(
           desktop::virtiogpu::kCmdContextDetachResource);
       detached.header.contextId = context_.id;
@@ -1343,6 +1447,20 @@ private:
 
   desktop::base::Task closeDetached() { (void)co_await close(); }
 
+  // Whether the channel a call arrived on may present.
+  bool presentsFor(const desktop::base::rpc::ReplyTarget &target) const {
+    return std::any_of(servers_.begin(), servers_.end(), [&target](const auto &served) {
+      return (&served.server->transport() == target.server) && served.presents;
+    });
+  }
+
+  struct Served {
+    std::unique_ptr<desktop::rpc::GpuResource::Server> server;
+    // The object ID of the end served, which Gpu.adopt finds the resource by.
+    uint64_t channel;
+    bool presents;
+  };
+
   desktop::base::Executor &executor_;
   BoundDevice &device_;
   GpuContextState &context_;
@@ -1360,6 +1478,8 @@ private:
   desktop::base::AsyncMutex lock_{executor_};
   bool closing_ = false;
   bool closed_ = false;
+  unsigned channels_ = 0;
+  std::vector<Served> servers_;
 };
 
 class GpuContextService : public desktop::rpc::GpuContext::Service {
@@ -1374,7 +1494,8 @@ public:
     state_.presents = presents;
   }
 
-  // Nothing is shared between contexts or processes here.
+  // A resource is used only by the context that made it. Sharing a channel to it lets another
+  // connection present it, but not name it in another context's commands.
   desktop::base::rpc::Handled attach(AttachContext context) override {
     context.fail(desktop::SystemCallError::kNoCall);
     co_return;
@@ -1434,13 +1555,8 @@ public:
 
     auto resource = std::make_unique<GpuResourceService>(executor_, device_, state_, id, flags,
                                                          context.params().getBlobId(), size);
-    auto server = std::make_unique<desktop::rpc::GpuResource::Server>(
-        executor_, std::move(pair.first), *resource);
-    server->onEnded(
-        [](void *opaque) { static_cast<GpuResourceService *>(opaque)->scheduleClose(); },
-        resource.get());
-    server->start();
-    resources_.push_back({std::move(resource), std::move(server)});
+    resource->serve(std::move(pair.first), state_.presents);
+    resources_.push_back(std::move(resource));
 
     context.handles.resource = std::move(pair.second);
     context.reply();
@@ -1546,7 +1662,7 @@ public:
 
     auto okay = true;
     for (auto &resource : resources_) {
-      okay = (co_await resource.service->close()) && okay;
+      okay = (co_await resource->close()) && okay;
     }
 
     Commands commands(device_);
@@ -1563,17 +1679,12 @@ public:
 private:
   desktop::base::Task closeDetached() { (void)co_await close(); }
 
-  struct ResourceEntry {
-    std::unique_ptr<GpuResourceService> service;
-    std::unique_ptr<desktop::rpc::GpuResource::Server> server;
-  };
-
   desktop::base::Executor &executor_;
   BoundDevice &device_;
   GpuContextState state_;
   desktop::base::Pageset progressPages_;
   desktop::base::Vmar progressMapping_;
-  std::vector<ResourceEntry> resources_;
+  std::vector<std::unique_ptr<GpuResourceService>> resources_;
 };
 
 // One caller's Gpu connection: through the display's accelerator, whose contexts' resources may be
@@ -1672,9 +1783,30 @@ public:
     co_return;
   }
 
-  // A resource here has one channel, whose end closes it, so there is never another to adopt.
+  // The channel given leads to one of this driver's resources if its far end is one a resource is
+  // served on. Any connection's resources are found, so a client can adopt through the display's
+  // connection what it drew through the gpu device's. The resource stays its maker's context's.
   desktop::base::rpc::Handled adopt(AdoptContext context) override {
-    context.fail(desktop::SystemCallError::kNoCall);
+    auto given = context.paramHandles.resource.take();
+    uint64_t peer = 0;
+    try {
+      peer = given.valid() ? given.peerId() : 0;
+    } catch (const std::exception &) {
+    }
+
+    auto found = std::find_if(device_.resources.begin(), device_.resources.end(),
+                              [peer](const auto *resource) { return resource->serves(peer); });
+    if (closed_ || !peer || (found == device_.resources.end())) {
+      context.fail(desktop::SystemCallError::kNotFound);
+      co_return;
+    }
+
+    // Served on the new channel before the given one closes, which would release the resource if
+    // it were its last.
+    auto pair = desktop::base::Channel::create();
+    (*found)->serve(std::move(pair.first), presents_);
+    context.handles.resource = std::move(pair.second);
+    context.reply();
     co_return;
   }
 
@@ -1801,7 +1933,9 @@ public:
       co_return;
     }
 
-    if (!co_await show(pipeline_, device_, rectangles)) {
+    // A presented blob gives way to the framebuffer, as a flip back to it would on other displays.
+    if (!co_await leaveBlob(pipeline_.front(), device_, false) ||
+        !co_await show(pipeline_, device_, rectangles)) {
       context.fail(desktop::SystemCallError::kUnexpected);
       co_return;
     }
@@ -1817,7 +1951,8 @@ public:
   }
 
   // Blanking points the scanout at no resource, which the host shows as no signal. Unblanking
-  // points it back and transfers the whole framebuffer, since flushes meanwhile sent nothing.
+  // points it back at the framebuffer, even from a blob shown before, and transfers the whole of
+  // it, since flushes meanwhile sent nothing.
   desktop::base::rpc::Handled blank(BlankContext context) override {
     auto held = co_await device_.display.lock();
     auto blanked = context.params().getBlanked();
@@ -1840,6 +1975,10 @@ public:
     }
 
     device_.blanked = blanked;
+    if (device_.shownBlob != kNoResource) {
+      device_.shownBlob = kNoResource;
+      device_.showing.framebufferShown();
+    }
     context.reply();
     co_return;
   }

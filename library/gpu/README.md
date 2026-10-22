@@ -30,10 +30,10 @@ descriptor stands for a buffer on Linux: a channel to it from `GpuResource.share
 held as a [handle descriptor](../../services/files.md#libc-descriptors-and-concurrency).
 `desktop_gpu_resource_import` opens a resource from one through any connection to the
 same driver, with `Gpu.adopt`, so the import can do what that connection's resources can;
-destroying the import closes only its channel. Drivers that cannot share resources,
-VirtioGpu among them, refuse the export. `desktop_gpu_resource_attach` opens one from such a descriptor as a resource of a
-context, with `GpuContext.attach`, so its command ID names it in that context's command
-streams; see [Sharing memory between contexts](../../drivers/gpu.md#sharing-memory-between-contexts).
+destroying the import closes only its channel. Both drivers share resources this way.
+`desktop_gpu_resource_attach` opens one from such a descriptor as a resource of a context,
+with `GpuContext.attach`, so its command ID names it in that context's command streams,
+where the driver allows it, as the AMD driver does; see [Sharing memory between contexts](../../drivers/gpu.md#sharing-memory-between-contexts).
 `desktop_gpu_resource_size` is a resource's size as its driver gives it, which is what a
 caller checks a layout against. `desktop_gpu_resource_pages` gives the
 pageset behind a mappable resource as a handle the caller owns, with its size and cache mode,

@@ -100,8 +100,8 @@ interface GpuResource {
   # `modifier` is the blob's layout as a DRM format modifier: zero, DRM_FORMAT_MOD_LINEAR, or one
   # of the GPU's presentModifiers.
   #
-  # Only a channel made through a display's accelerator can present, since the screen is the
-  # display's: one made through a gpu device answers kAccessDenied. See drivers/gpu.md.
+  # Only a channel made or adopted through a display's accelerator can present, since the screen is
+  # the display's: one made through a gpu device answers kAccessDenied. See drivers/gpu.md.
   present @3 (width :UInt32, height :UInt32, format :UInt32,
               stride :UInt32, offset :UInt32, wait :Bool, modifier :UInt64)
           -> (completion :UInt64, timeline :UInt32);

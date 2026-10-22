@@ -36,13 +36,16 @@ Building RADV needs the host's `glslangValidator` for its BVH and radix-sort sha
 command submission and completion. A submit returns once the command is queued; its sync
 values are published when the driver's progress page reports it complete, which any wait
 or sync read checks first. Waits block on the progress page in slices of at most 2 ms,
-since a sync written by the CPU changes nothing the driver reports. External memory and
-external synchronization are not advertised yet.
+since a sync written by the CPU changes nothing the driver reports. Memory allocated for
+export, as `VK_EXT_external_memory_dma_buf` and `VK_KHR_external_memory_fd` describe it, is a
+shareable blob, and exporting it gives libgpu's descriptor for it, as RADV's does; Venus
+advertises those extensions only where the host does, as UTM 5.0.8 does (see
+[the UTM runtime](../../tools/utm/README.md#scanout-of-venus-memory)). Importing memory and
+external synchronization are not advertised.
 
 On 2026-09-26, `tools/run.py test <arch> --headless --graphics vulkan` on UTM 5.0.6
 reported "Virtio-GPU Venus (Apple M1 Pro)", Vulkan 1.1, for both aarch64 and x86_64, and
-the submission completed. The compositor does not load the ICD, and no image reaches the
-screen.
+the submission completed. The compositor does not load the ICD.
 
 ## RADV
 
@@ -111,13 +114,17 @@ waits for a buffer implicitly. Then it presents the image and waits until it is 
 screen. An image is free again once another has replaced it on the screen, and an acquire
 waits for that, so the WSI asks for at least three images. `vkWaitForPresentKHR` waits for a
 present to reach the screen, which the present thread records, not only for its rendering.
-VirtioGpu cannot share resources, so under Venus
-the extension is offered but reports no display. RADV would otherwise open its device's
+Under Venus the same backend presents through VirtioGpu, whose only layout is linear. The
+swapchain's images must be exportable, which needs a host that can export Venus memory, as
+[UTM 5.0.8](../../tools/utm/README.md#scanout-of-venus-memory) can. RADV would otherwise open its device's
 primary node as the KMS master when `VK_KHR_display` is enabled; the port's device has no
 nodes, so the patch in [mesa-port.py](../../tools/mesa-port.py) skips that.
 [vkpresent](../../apps/vulkan/vkpresent.cpp) checks it: on the laptop on 2026-09-29, in the
 suite's run, it presented 120 frames at 1920x1080 in 1989 ms, 16.6 to 16.7 ms apart after
-the first, one a frame at 60 Hz.
+the first, one a frame at 60 Hz. On 2026-10-22, in the aarch64 suite's run on UTM 5.0.8
+(TCG, M1 Pro, MoltenVK), it presented 120 frames at 2560x1920 in 518 ms, 3.3 to 6.1 ms
+apart after the first: VirtioGpu's presents complete when the host has the blob, not at a
+refresh, so nothing paces them.
 
 ## Windows
 
@@ -128,7 +135,7 @@ rather than the Khronos registry, with private numbers: [mesa-port.py](../../too
 adds it to the registry Mesa generates its entry points and extension tables from, defines
 `VK_USE_PLATFORM_DESKTOP` with the header forced into everything built with it, gives the WSI
 an interface for the platform, and has RADV advertise it. Venus does not, since VirtioGpu
-cannot share memory with the compositor. The loader needs it too; see
+does not attach memory to the compositor's context. The loader needs it too; see
 [the loader port](../vulkan-loader/README.md).
 
 `vkCreateWindowSurfaceDESKTOP` takes a channel to the window, which the application gets from

@@ -26,10 +26,12 @@ The runtime sets UTM's MoltenVK ICD, ANGLE Metal backend, framework search path 
 render-server path explicitly. Startup checks the required files, a hardware
 Vulkan 1.1 device and QEMU's Venus, blob-resource and host-memory properties
 before the VM starts. It does not require a particular UTM version.
-This runtime is for offscreen Vulkan work: the guest still draws the screen with
-the CPU and 2D commands. `auto` and `cpu` use ordinary QEMU and the existing
-framebuffer drivers. `vulkan` runs the host probe and boots this runtime, where
-the test suite requires a working Vulkan device.
+The guest draws its desktop with the CPU and 2D commands here; a Vulkan program can
+also take the screen through `VK_KHR_display` (see
+[Scanout of Venus memory](#scanout-of-venus-memory)). `auto` and `cpu` use ordinary
+QEMU and the existing framebuffer drivers. `vulkan` runs the host probe and boots this
+runtime, where the test suite requires a working Vulkan device and that Vulkan
+programs present.
 
 The accelerated QEMU device remains compatible with the existing virtio-gpu 2D
 driver, so the CPU desktop can boot and scan out while the guest Vulkan stack is
@@ -47,21 +49,28 @@ UTM display until GL readback is available.
 
 ## Scanout of Venus memory
 
-The guest side is what keeps Venus images off the screen here. The
-[Venus ICD](../../ports/mesa/README.md#venus) advertises no external memory, and
-VirtioGpu adopts no resources, so Mesa's `VK_KHR_display` reports no display under
-Venus (see [GPU devices](../../drivers/gpu.md#gpu-devices)).
+A Venus program presents on this machine as one on RADV does on the laptop: Mesa's
+`VK_KHR_display` makes each swapchain image exportable, exports it through the
+[Venus ICD](../../ports/mesa/README.md#venus), adopts it through the display's accelerator
+and presents it; VirtioGpu then sends `SET_SCANOUT_BLOB` and `RESOURCE_FLUSH` (see
+[the GPU service](../../drivers/gpu.md)). It needs two things of the host, which UTM
+5.0.8 has.
 
-The host side exists in UTM 5.0.8, read from its sources but not yet exercised by
-this tree. Its virglrenderer (utmapp/virglrenderer `451505ad`) emulates
+Its virglrenderer (utmapp/virglrenderer `451505ad`) emulates
 `VK_EXT_external_memory_dma_buf`, `VK_KHR_external_memory_fd` and
 `VK_EXT_image_drm_format_modifier`, linear only, for a host Vulkan driver that has
-`VK_EXT_external_memory_host`, which MoltenVK does. Host-visible memory, and any
-allocation the guest asks to export, is POSIX shared memory imported into the host
-driver. A `SET_SCANOUT_BLOB` naming such a blob reaches
-`virgl_renderer_create_handle_for_scanout`, which wraps that memory as a linear
-Metal texture, and UTM's QEMU (`v10.0.12-utm`) hands the texture to the SPICE GL
-display.
+`VK_EXT_external_memory_host`, which MoltenVK does for its device-local memory types.
+Host-visible memory, and any allocation the guest asks to export, is POSIX shared memory
+imported into the host driver. A `SET_SCANOUT_BLOB` naming such a blob reaches
+`virgl_renderer_create_handle_for_scanout`, which wraps that memory as a linear Metal
+texture, and UTM's QEMU (`v10.0.12-utm`) hands the texture to the SPICE GL display. An
+older UTM emulates no dma-buf export, so the swapchain's images cannot be made; that case
+has not been tried.
+
+On 2026-10-22 the aarch64 suite with `--graphics vulkan` passed with `vkpresent` and
+`graphitepresent` presenting every frame. The host accepted each blob for scanout, since a
+refusal fails the present, but a headless run cannot read the screen back (see above), so
+what the frames looked like was not checked there.
 
 The bundle also ships Mesa's KosmicKrisp Vulkan driver
 (`Resources/vulkan/icd.d/kosmickrisp_mesa_icd.json`). On 2026-10-22, with UTM 5.0.8

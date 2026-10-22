@@ -6341,12 +6341,15 @@ static int runProgram(const char *program, long expected) {
 
 // Runs a program that takes the screen through VK_KHR_display and presents frames.
 //
-// Where the AMD GPU drives the display every frame must be presented, and the program exits 0;
-// anywhere else it must say there is no display to present to, and exit 2. Its output is a few
-// lines, logged either way, so the kept log of a hardware run records the frame timing. See
-// ports/mesa/README.md, Presenting.
-static int runPresenter(const char *program) {
+// Where the AMD GPU drives the display, or Venus does and `onVenus`, every frame must be presented,
+// and the program exits 0; anywhere else it must say there is no display to present to, and exit
+// 2. Its output is a few lines, logged either way, so the kept log of a hardware run records the
+// frame timing. See ports/mesa/README.md, Presenting.
+static int runPresenter(const char *program, bool onVenus) {
   auto *gpu = desktop_gpu_open(DESKTOP_GPU_PROTOCOL_AMDGPU_NATIVE);
+  if (!gpu && onVenus) {
+    gpu = desktop_gpu_open(DESKTOP_GPU_PROTOCOL_VENUS);
+  }
   auto presents = gpu != nullptr;
   desktop_gpu_close(gpu);
 
@@ -6355,17 +6358,17 @@ static int runPresenter(const char *program) {
 }
 
 // vkpresent: 120 swapchain images cleared to a new color each, through Mesa's WSI alone.
-static int useVulkanPresentation() { return runPresenter("vkpresent"); }
+static int useVulkanPresentation() { return runPresenter("vkpresent", true); }
 
 // graphitepresent: compositor-shaped frames drawn with Skia Graphite through
 // drawing::VulkanDisplay.
-static int useGraphitePresentation() { return runPresenter("graphitepresent"); }
+static int useGraphitePresentation() { return runPresenter("graphitepresent", true); }
 
 // vkwindow: 240 swapchain images cleared to a new color each, presented into a window through
 // VK_DESKTOP_window_surface, which the compositor samples where it composes on the AMD GPU. It
 // exits 2 where Vulkan cannot present into windows, as runPresenter's programs do where there is no
 // display. See services/windows.md, Buffers drawn on a GPU.
-static int useVulkanWindow() { return runPresenter("vkwindow"); }
+static int useVulkanWindow() { return runPresenter("vkwindow", false); }
 
 // Both ends of the child's streams, closed from their own task rather than inside the handler
 // requesting it, since the read that requested it is still unwinding there.

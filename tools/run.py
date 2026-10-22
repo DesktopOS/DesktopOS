@@ -13,7 +13,7 @@ build boots at log=info so that the line saying it came up is kept.
 --usb-image boots everything off one USB stick, the way a physical machine does.
 --ram-disk boots with the system and data volumes as RAM disks the EFI loader placed in memory.
 --network boots the same RAM disks over QEMU's own DHCP and TFTP server, as tools/netboot.py does a PC.
---graphics vulkan boots the UTM machine with a Venus GPU on macOS, for offscreen Vulkan."""
+--graphics vulkan boots the UTM machine with a Venus GPU on macOS."""
 
 from __future__ import annotations
 
@@ -1146,7 +1146,7 @@ def main() -> int:
         "--graphics",
         choices=("auto", "cpu", "vulkan"),
         default="auto",
-        help="cpu or auto: ordinary QEMU. vulkan: the UTM machine with a Venus GPU, for offscreen Vulkan",
+        help="cpu or auto: ordinary QEMU. vulkan: the UTM machine with a Venus GPU",
     )
     parser.add_argument(
         "--utm",
@@ -1454,9 +1454,8 @@ def report(directory: str) -> None:
 def select_runtime(directory: str, arguments) -> Runtime | None:
     if arguments.graphics == "cpu":
         return None
-    # The guest cannot yet show a Venus image on the UTM machine, so it renders offscreen only and
-    # auto keeps the ordinary QEMU path. vulkan boots the UTM machine, where the test suite requires
-    # a working Vulkan device; see tools/utm/README.md.
+    # auto keeps the ordinary QEMU path, which needs nothing installed beyond QEMU. vulkan boots the
+    # UTM machine, where the test suite requires a working Vulkan device; see tools/utm/README.md.
     if arguments.graphics == "auto":
         return None
 

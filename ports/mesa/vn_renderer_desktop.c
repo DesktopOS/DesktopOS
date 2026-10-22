@@ -17,6 +17,11 @@
 #define DESKTOP_PCI_DEVICE_ID 0x1050
 #define DESKTOP_BLOB_MEMORY_HOST3D 2
 #define DESKTOP_BLOB_MAPPABLE 1
+#define DESKTOP_BLOB_SHAREABLE 2
+
+/* The handle types memory is exported as: libgpu's descriptor stands for a dma-buf. */
+#define DESKTOP_EXPORTABLE_HANDLES                                                                 \
+  (VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT | VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT)
 
 /* The longest a wait blocks on GPU progress before rechecking. A sync can also be written by
  * the CPU, which changes nothing the driver's progress page reports, so a wait for such a value
@@ -59,6 +64,8 @@ struct desktop_bo {
   struct vn_renderer_bo base;
   desktop_gpu_resource *resource;
   bool mappable;
+  /* Made for memory the application may export, which desktop_bo_export gives a descriptor for. */
+  bool shareable;
 };
 
 struct desktop_sync {
@@ -278,7 +285,19 @@ static void *desktop_bo_map(struct vn_renderer *renderer, struct vn_renderer_bo 
   return bo->base.mmap_ptr;
 }
 
-static int desktop_bo_export(struct vn_renderer *renderer, struct vn_renderer_bo *bo) {
+/* A descriptor standing for the blob, the DesktopOS form of a dma-buf, which another connection to
+ * the driver imports, as the display's WSI does to present a swapchain image. */
+static int desktop_bo_export(struct vn_renderer *renderer, struct vn_renderer_bo *_bo) {
+  (void)renderer;
+  struct desktop_bo *bo = (struct desktop_bo *)_bo;
+  int descriptor = -1;
+  if (!bo->shareable || desktop_gpu_resource_export(bo->resource, &descriptor))
+    return -1;
+  return descriptor;
+}
+
+/* No sync files: submissions complete through the progress page, and nothing waits implicitly. */
+static int desktop_bo_export_sync_file(struct vn_renderer *renderer, struct vn_renderer_bo *bo) {
   (void)renderer;
   (void)bo;
   return -1;
@@ -297,7 +316,7 @@ static VkResult desktop_bo_create_from_device_memory(
     vn_object_id memory_id, VkMemoryPropertyFlags flags,
     VkExternalMemoryHandleTypeFlags external_handles, struct vn_renderer_bo **out_bo) {
   struct desktop_renderer *desktop = (struct desktop_renderer *)renderer;
-  if (external_handles)
+  if (external_handles & ~DESKTOP_EXPORTABLE_HANDLES)
     return VK_ERROR_INVALID_EXTERNAL_HANDLE;
   if (batch) {
     const VkResult result = desktop_submit(renderer, batch);
@@ -309,9 +328,11 @@ static VkResult desktop_bo_create_from_device_memory(
   if (!allocation_size)
     return VK_ERROR_OUT_OF_DEVICE_MEMORY;
   const bool mappable = flags & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT;
-  desktop_gpu_resource *resource =
-      desktop_gpu_resource_create(desktop->context, DESKTOP_BLOB_MEMORY_HOST3D,
-                                  mappable ? DESKTOP_BLOB_MAPPABLE : 0, memory_id, allocation_size);
+  const bool shareable = external_handles != 0;
+  desktop_gpu_resource *resource = desktop_gpu_resource_create(
+      desktop->context, DESKTOP_BLOB_MEMORY_HOST3D,
+      (mappable ? DESKTOP_BLOB_MAPPABLE : 0) | (shareable ? DESKTOP_BLOB_SHAREABLE : 0), memory_id,
+      allocation_size);
   if (!resource)
     return VK_ERROR_OUT_OF_DEVICE_MEMORY;
 
@@ -325,6 +346,7 @@ static VkResult desktop_bo_create_from_device_memory(
   bo->base.mmap_size = allocation_size;
   bo->resource = resource;
   bo->mappable = mappable;
+  bo->shareable = shareable;
   *out_bo = &bo->base;
   return VK_SUCCESS;
 }
@@ -446,7 +468,7 @@ VkResult vn_renderer_create_desktop(struct vn_instance *instance,
   desktop->base.bo_ops.create_from_dma_buf = NULL;
   desktop->base.bo_ops.destroy = desktop_bo_destroy;
   desktop->base.bo_ops.export_dma_buf = desktop_bo_export;
-  desktop->base.bo_ops.export_sync_file = desktop_bo_export;
+  desktop->base.bo_ops.export_sync_file = desktop_bo_export_sync_file;
   desktop->base.bo_ops.map = desktop_bo_map;
   desktop->base.bo_ops.flush = desktop_bo_flush;
   desktop->base.bo_ops.invalidate = desktop_bo_invalidate;

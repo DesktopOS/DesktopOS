@@ -31,14 +31,15 @@ presents through the display, as Mesa's `VK_KHR_display` does, exports what it d
 adopts it through the accelerator: `Gpu.adopt` takes a channel to any of the driver's
 resources and returns another that can do what that connection's resources can. The
 driver recognizes the channel by its far end, which `objectInfo` names (`ChannelInfo`),
-so it cannot be handed a channel to something else. VirtioGpu cannot share resources, so
-it adopts none: a Venus program presents only what it made through the accelerator, and
-Mesa's `VK_KHR_display` offers it no display.
+so it cannot be handed a channel to something else. Both drivers share and adopt their
+resources this way.
 
 The suite checks that every `gpu` device has a display's driver and firmware name, and,
 with `--graphics vulkan`, that there is one and that its resources are not presented.
-Adopting through the accelerator and presenting the result is checked only where the AMD
-driver runs, by [testAmdGpuPresentation](../apps/testsuite/amdgpu.cpp).
+[vkpresent](../apps/vulkan/vkpresent.cpp) and [graphitepresent](../apps/vulkan/graphitepresent.cpp)
+adopt what they drew through the accelerator and present it, on either driver;
+[testAmdGpuPresentation](../apps/testsuite/amdgpu.cpp) checks the AMD driver's presenting
+directly.
 
 [libgpu](../library/gpu/README.md)'s `desktop_gpu_open` opens the first GPU speaking the
 protocol its caller asks for, trying each `gpu/*` device in the order the registry lists
@@ -61,7 +62,8 @@ The memory lasts until every context holding it has let it go, so a client that 
 not free memory the compositor's submissions still read, and counts against the memory of
 the context that made it until that context releases its own resource. An attached
 resource cannot be mapped by the CPU. The AMD driver attaches its buffers; VirtioGpu
-answers `kNoCall`, since it shares nothing between contexts.
+answers `kNoCall`: another connection can present its resources, but only the context that
+made one names it in commands.
 
 ## The AMD native context
 
@@ -109,10 +111,19 @@ queues afterwards reaches the device after it. Completion is reported through th
 progress page, a read-only page laid out as [`desktop_gpu_progress`](../user-include/gpu/progress.h):
 when the host answers the fenced command, meaning host processing and GPU work on its timeline
 have finished, the driver raises that timeline's completed sequence, increments a generation
-word and wakes futex waiters on it. A failed submission marks the context lost instead. `present`
-returns after the fenced `SET_SCANOUT_BLOB` response, with timeline zero, since the blob is on the
-screen by then; the AMD driver's instead completes at a flip, on a timeline of its own. Submission
+word and wakes futex waiters on it. A failed submission marks the context lost instead. Submission
 dependencies must be completed tokens from the same context.
+
+`present` sends `SET_SCANOUT_BLOB` and then `RESOURCE_FLUSH`, unfenced, and returns with
+timeline zero once both are answered, since the blob is on the screen by then; the AMD driver's
+instead completes at a flip, on a timeline of its own. No fence is needed, since the caller
+finishes the pixels first, and UTM's QEMU retires a fence that carries no ring index only when
+the low 32 bits it signals reach the command's whole 64-bit fence ID, which a token holding its
+context in the high half never does. The framebuffer goes back on the screen at the next
+`Display.flush`, resize or unblanking, and before the shown blob is destroyed, so the scanout
+never names a freed resource. A resource is served on every channel `createBlob`, `share` and
+`adopt` gave for it, presents through those made or adopted through the accelerator, and is
+released when the last closes, at `destroy`, or when the context that made it closes.
 
 Mappable host blobs receive ranges from the host-visible aperture when `map` is called.
 The returned pageset covers only that range and enforces the cache mode returned by
@@ -138,14 +149,13 @@ On 2026-09-26, with the UTM 5.0.6 aarch64 test build, a temporary test kept the 
 submissions of about 100 ms each while making 60 small `Display.flush` calls. All 60 completed,
 with a mean of 0.85 ms and a maximum of 3.1 ms.
 
-The UTM machine is used for offscreen Vulkan only, and its display comes from 2D resources.
-`present` is for hosts that can scan out blobs and has not run on one. UTM 5.0.8 can scan out
-some Venus blobs, but nothing in the guest makes one it can show yet; see
-[Scanout of Venus memory](../tools/utm/README.md#scanout-of-venus-memory).
+On the UTM machine the screen comes from 2D resources until a Venus program presents; see
+[Scanout of Venus memory](../tools/utm/README.md#scanout-of-venus-memory) for what the host
+must offer.
 
 The compositor runs an allocation, mapping and revocation probe when this service is present,
-then composes on the CPU: VirtioGpu cannot share resources, so the compositor's
-[GPU backend](../services/windows.md#backends) runs only on the AMD driver. The optional
+then composes on the CPU: VirtioGpu does not attach resources to other contexts, so the
+compositor's [GPU backend](../services/windows.md#backends) runs only on the AMD driver. The optional
 [Mesa Venus ICD](../ports/mesa/README.md#venus) uses this service, and Skia Graphite draws
 offscreen through it; [RADV](../ports/mesa/README.md#radv) uses the AMD driver's in the same
 way. See the [drawing library](../library/drawing/README.md#vulkan).
