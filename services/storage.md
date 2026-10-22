@@ -547,7 +547,11 @@ system's is proposed in [user-volume-proposal.md](user-volume-proposal.md).
 `tools/mkdesktopfs.py --update` writes an image's live tree again with files
 added, replacing any already at the same path, and keeps its label, identity and
 size. It drops the volume's snapshots, refuses a sealed or damaged volume, and
-reads a disk image's volume at the 1 MiB offset the build writes it at. This is
+reads a disk image's volume at the 1 MiB offset the build writes it at. With
+`--grow`, a volume too small for what it holds is enlarged, to a whole number of
+64 MiB with at least a quarter of it free, and a disk image's partition with it;
+the image is written sparse, so the room costs nothing on the host until it is
+used. This is
 how a bundle or game data reaches the data volume a QEMU run uses, with the
 machine stopped:
 

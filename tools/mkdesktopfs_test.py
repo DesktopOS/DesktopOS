@@ -495,6 +495,25 @@ class UpdateTest(unittest.TestCase):
         self.assertEqual(sorted(self.flags(volume, "/Apps/Old")), ["Doom"])
         self.assertEqual(volume.file("/Home/.zshrc"), b"setopt")
 
+    def test_grow_enlarges_the_volume_and_its_partition(self) -> None:
+        large = self.source("large", bytes(range(256)) * (24 * 1024))
+        self.run_tool("--update", str(self.image), "--entry", "/Home/large", str(large), expect=1)
+
+        self.run_tool("--update", str(self.image), "--grow", "--entry", "/Home/large", str(large))
+        volume = self.volume()
+        self.assertEqual(volume.check(), [])
+        self.assertEqual(volume.file("/Home/large"), large.read_bytes())
+        self.assertEqual(volume.file("/Home/.zshrc"), b"setopt")
+        size = volume.blocks * desktopfs.BLOCK_SIZE
+        self.assertEqual(size % writer.GROWTH, 0)
+        self.assertEqual(self.image.stat().st_size, self.OFFSET + size)
+        sectors = int.from_bytes(self.image.read_bytes()[446 + 12 : 446 + 16], "little")
+        self.assertEqual(sectors * 512, size)
+
+        # A volume with room is left its size.
+        self.run_tool("--update", str(self.image), "--grow", "--entry", "/Home/small", str(self.root / "zshrc"))
+        self.assertEqual(self.volume().blocks * desktopfs.BLOCK_SIZE, size)
+
     def test_a_directory_is_not_replaced_by_a_file(self) -> None:
         self.run_tool("--update", str(self.image), "--entry", "/Home", str(self.root / "zshrc"), expect=1)
         self.assertEqual(self.volume().file("/Home/.zshrc"), b"setopt")

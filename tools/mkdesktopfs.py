@@ -71,6 +71,9 @@ from mkdisk import SECTOR, sector
 # The size of a volume that is neither sealed nor a device, unless --size gives one.
 DEFAULT_SIZE = 64 * 1024 * 1024
 
+# What --grow enlarges a volume by a whole number of.
+GROWTH = 64 * 1024 * 1024
+
 # The smallest volume: the superblock, the checkpoint slots, and room for the root directory, free map and object table.
 MINIMUM_BLOCKS = FIRST_FREE_BLOCK + 4
 
@@ -938,8 +941,14 @@ def main() -> int:
         "--update",
         metavar="IMAGE",
         help="rewrite an existing image, a bare volume or a disk this tool wrote, with the entries added. A file"
-        " already at an entry's path is replaced. The volume keeps its label, identity and size, and loses its"
-        " snapshots",
+        " already at an entry's path is replaced. The volume keeps its label, identity and size, unless --grow"
+        " enlarges it, and loses its snapshots",
+    )
+    parser.add_argument(
+        "--grow",
+        action="store_true",
+        help="with --update, enlarge a volume too small for what it holds, to a whole multiple of"
+        f" {GROWTH // (1024 * 1024)} MiB with at least a quarter of it free, and a disk's partition with it",
     )
     parser.add_argument("--check", metavar="IMAGE", help="verify an image instead of writing one")
     parser.add_argument("--list", metavar="IMAGE", help="print an image's tree instead of writing one")
@@ -1100,6 +1109,9 @@ def main() -> int:
     if options.remove and not options.update:
         sys.stderr.write("mkdesktopfs: --remove needs --update\n")
         return 1
+    if options.grow and not options.update:
+        sys.stderr.write("mkdesktopfs: --grow needs --update\n")
+        return 1
 
     # What an update starts from: the volume's live tree, and where in the file the volume is.
     existing = None
@@ -1212,6 +1224,13 @@ def main() -> int:
 
     if options.size is None:
         options.size = fitted_blocks(root, options.compress) * BLOCK_SIZE
+    grown = False
+    if options.grow:
+        needed = fitted_blocks(root, options.compress) * BLOCK_SIZE
+        if needed > options.size:
+            wanted = needed + needed // 3
+            options.size = (wanted + GROWTH - 1) // GROWTH * GROWTH
+            grown = True
     blocks = options.size // BLOCK_SIZE
 
     # Twice, for the reason Builder gives: the free map describes the volume containing it.
@@ -1222,9 +1241,15 @@ def main() -> int:
         return 1
 
     if existing:
-        # Everything before the volume, such as a disk's master boot record, is kept as it was.
+        # Everything before the volume, such as a disk's master boot record, is kept as it was, except that a grown
+        # volume's partition grows with it.
         with open(options.output, "r+b") as handle:
             handle.truncate(base)
+            if grown and base:
+                handle.seek(0)
+                handle.write(
+                    master_boot_record(base // SECTOR, options.size // SECTOR, PARTITION_TYPE_DESKTOPFS, bootable=False)
+                )
             image.write_to(handle, base)
             handle.truncate(base + options.size)
     elif device:
