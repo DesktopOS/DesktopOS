@@ -201,7 +201,7 @@ and has not been tried on Linux.
 - [Homebrew](https://brew.sh) packages:
 
   ```bash
-  brew install cmake ninja meson qemu mtools capnp glslang
+  brew install cmake ninja meson qemu mtools capnp glslang pkgconf python@3.15
   ```
 
   `brew install llvm ruff` adds the formatters the commit hook runs, and `dnsmasq` is needed only
