@@ -2,9 +2,10 @@
 
 Status: proposal, with the [build decisions](#decisions-before-the-first-build) settled on
 2026-10-21. Upstream links are to the pinned release. The OS facts below were checked against the
-tree on 2026-10-21. V8's `d8` has been cross-built for Linux on this project's Mac as a check of
-the build host and compilers; nothing has been built for DesktopOS. The milestones below describe
-proposed work, not supported functionality.
+tree on 2026-10-21. V8's `d8` builds for DesktopOS x86_64 and runs in QEMU, as the ports
+repository's [v8 port](../../../DesktopOS-Ports/v8/README.md) describes; that port carries the
+`desktopos` GN toolchain and V8's DesktopOS platform. The milestones below describe proposed work,
+not supported functionality.
 
 Porting Chromium means adding a browser-class application platform to DesktopOS. Most of the
 work is below the web engine: Chromium's process, memory, IPC, networking and graphics
@@ -14,8 +15,9 @@ the same port, adding Node.js and its main-process APIs; it is covered
 
 ## Target and approach
 
-Start with a source port for aarch64 in QEMU, followed by x86_64. Keep the shared OS contracts
-portable and run their existing tests on both architectures. Linux Chromium binaries would not be
+Start with a source port for x86_64 in QEMU; the Chromium steps build for x86_64 alone until
+that changes, and aarch64 follows. Keep the shared OS contracts portable and run their existing
+tests on both architectures. Linux Chromium binaries would not be
 compatible just because DesktopOS uses ELF and provides some POSIX APIs.
 
 Three levels of compatibility keep the scope explicit:
@@ -135,6 +137,9 @@ Settled on 2026-10-21. The checks behind them were run on the 10-core, 16 GB App
   but not Chromium.
 - **First target: `d8`**, as [below](#intermediate-ports). It proves the GN toolchain, the
   compilers and V8's platform layer on a checkout and build small enough for this Mac.
+- **Platform model: Fuchsia's.** The native backends follow
+  [Fuchsia's](#fuchsia-as-the-template) on a `desktopos` target that is otherwise POSIX
+  (`is_posix`, `V8_OS_POSIX`). V8's memory, shared memory and sampler are the first.
 
 ## Blockers
 
@@ -171,6 +176,10 @@ port has to allow for:
   `EINVAL`, so Linux sandbox code that lowers `RLIMIT_AS` or `RLIMIT_DATA` fails rather than
   running unconfined.
 - A thread name is up to 63 bytes, where Linux keeps 15; a longer one fails with `ERANGE`.
+- `mprotect` reaches only memory in the C library's own reservation. A program cannot change the
+  protection of its own image, which the Loader placed in a reservation whose handle it keeps, so
+  V8 cannot make its flags read-only after initialization, and the `d8` port defaults
+  `--freeze-flags-after-init` off, as V8 does on AIX's component builds.
 
 Missing, and needed only if Linux paths are reused: fork and exec, eventfd, timerfd,
 signalfd, inotify (the native equivalent is
@@ -288,7 +297,7 @@ defined; they need not wait for the complete renderer.
 
 | Milestone | Exit evidence |
 |---|---|
-| 1. Settle the build | With the [decisions](#decisions-before-the-first-build) made and the release pinned: generate its dependency and feature inventory, add the `desktopos` GN toolchain, and cross-build `d8` against the OS SDK. Record required runtime and compiler adjustments and disabled features. |
+| 1. Settle the build | With the [decisions](#decisions-before-the-first-build) made and the release pinned: generate its dependency and feature inventory, add the `desktopos` GN toolchain, and cross-build `d8` against the OS SDK. Record required runtime and compiler adjustments and disabled features. The toolchain and `d8` are done for x86_64; the inventory is not. |
 | 2. Prove runtime primitives | Run V8's JavaScript, JIT and Wasm tests. Close the [C library gaps](#2-c-library-gaps). Exercise memory protection, aligned reservations, threads, timer wakeups, nonblocking streams, child exit and IPC transfer under failure. |
 | 3. Run Chromium's base and Mojo | `base_unittests` and `mojo_unittests`, with handles passed at launch. |
 | 4. Run Chromium content | Build `content_shell`, first single-process and headless, then multi-process through native Ozone. Render a local page with working input, resize and multiple processes. Demonstrate shared-buffer release and child-crash cleanup. |
