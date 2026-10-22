@@ -118,7 +118,8 @@ rewritten where this system has no POSIX equivalent underneath
 - **Headers from mlibc's options this system does not build**, in
   [base/mlibc/include](base/mlibc/include): `<getopt.h>`, with `getopt_long` and
   `getopt_long_only` compiled alone from mlibc's glibc option, and resetting as glibc
-  does, with `optind` set to zero; `<sysexits.h>`; and `<nl_types.h>`, whose catalogs
+  does, with `optind` set to zero; `<sysexits.h>`; `<paths.h>`, with only the paths this
+  system has; and `<nl_types.h>`, whose catalogs
   never open.
 
 libc++ has wide characters: `std::wstring`, the wide streams and the `wchar_t` locale
