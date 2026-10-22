@@ -119,6 +119,7 @@ base_port_library = static_library(
     'mlibc/sysdeps.cpp',
     'mlibc/thread.cpp',
     'mlibc/time.cpp',
+    'mlibc/timeformat.cpp',
     'mlibc/tls.cpp',
     'mlibc/users.cpp',
     'mlibc/zone.cpp',
@@ -252,3 +253,12 @@ zone_test = executable(
   cpp_args: ['-std=gnu++23'] + first_party_warning_flags,
 )
 test('time zones', zone_test, args: [tz_zoneinfo_directory], depends: tz_zoneinfo, timeout: 120)
+
+# strftime() and strptime() over the C locale's names, and a made-up locale's, on the build machine.
+timeformat_test = executable(
+  'timeformat-test',
+  files('mlibc/timeformat.cpp', 'mlibc/zone.cpp', 'mlibc/timeformat_test.cpp'),
+  native: true,
+  cpp_args: ['-std=gnu++23'] + first_party_warning_flags,
+)
+test('time formats', timeformat_test)

@@ -1227,8 +1227,9 @@ foreach group : ['libc', 'rtld', 'math', 'regex']
     # the file is named for come from libc++abi's cxa_guard.cpp.
     #
     # lookup.cpp is replaced by library/base/mlibc/lookup.cpp, which libbase_port builds: host name
-    # lookups go to the network service's resolver. time.cpp is replaced by
-    # library/base/mlibc/time.cpp, for local time from services/time.md's zones.
+    # lookups go to the network service's resolver. Both time.cpp files are replaced by
+    # library/base/mlibc/time.cpp, for local time from services/time.md's zones and for writing and
+    # reading times with library/base/mlibc/timeformat.cpp.
     if path == 'options/internal/generic/allocator.cpp'
       sources += files(src_root / 'library' / 'base' / 'mlibc' / 'allocator.cpp')
     elif path == 'options/posix/generic/netdb.cpp'
@@ -1264,6 +1265,7 @@ foreach group : ['libc', 'rtld', 'math', 'regex']
       'options/internal/gcc/guard-abi.cpp',
       'options/posix/generic/lookup.cpp',
       'options/ansi/generic/time.cpp',
+      'options/posix/generic/time.cpp',
     ]
       sources += files(mlibc / path)
     endif

@@ -226,6 +226,7 @@ program_sources += {
     'testsuite/clock.cpp',
     'testsuite/unicode.cpp',
     'testsuite/zones.cpp',
+    'testsuite/locales.cpp',
     'testsuite/executor.cpp',
     'testsuite/suspend.cpp',
     'testsuite/openssl.cpp',

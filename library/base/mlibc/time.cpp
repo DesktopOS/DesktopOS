@@ -6,6 +6,7 @@
  *   Clocks, calendars and time zones
  *   Desktop Base Library
  **********************************************************/
+#include "timeformat.h"
 #include "zone.h"
 
 #include <base/files.h>
@@ -21,15 +22,16 @@
 #include <wchar.h>
 
 #include <frg/mutex.hpp>
+#include <langinfo.h>
 #include <mlibc/all-sysdeps.hpp>
 #include <mlibc/locale.hpp>
 #include <mlibc/lock.hpp>
-#include <mlibc/time.hpp>
 
-// mlibc's time functions, in place of its options/ansi/generic/time.cpp: the clocks and the
-// calendar as mlibc has them, and local time from zone.h's rules, chosen as services/time.md
-// describes. A TZ that is set wins; otherwise local time is the system's zone, which the Time
-// service publishes.
+// mlibc's time functions, in place of its options/ansi/generic/time.cpp and
+// options/posix/generic/time.cpp: the clocks and the calendar as mlibc has them, local time from
+// zone.h's rules, chosen as services/time.md describes, and writing and reading times with
+// timeformat.h over the locale's LC_TIME. A TZ that is set wins; otherwise local time is the
+// system's zone, which the Time service publishes.
 
 // What tzset() reports. Before it runs, UTC.
 int daylight;
@@ -37,6 +39,7 @@ long timezone;
 char *tzname[2] = {const_cast<char *>("UTC"), const_cast<char *>("UTC")};
 
 namespace zone = desktop::base::zone;
+namespace timeformat = desktop::base::timeformat;
 
 namespace {
 
@@ -225,6 +228,66 @@ void refresh() {
 
 // Seconds since the epoch of a struct tm's fields as if they were UTC, with any out of their
 // ranges carried into the next, as mktime() and timegm() take them. Every int field fits.
+// A locale's LC_TIME as timeformat.h takes it.
+timeformat::Names namesOf(mlibc::localeinfo *locale) {
+  auto item = [locale](nl_item which) { return mlibc::nl_langinfo_l(which, locale); };
+  timeformat::Names names{};
+  for (int i = 0; i < 7; ++i) {
+    names.abbreviatedDays[i] = item(ABDAY_1 + i);
+    names.days[i] = item(DAY_1 + i);
+  }
+  for (int i = 0; i < 12; ++i) {
+    names.abbreviatedMonths[i] = item(ABMON_1 + i);
+    names.months[i] = item(MON_1 + i);
+  }
+  names.am = item(AM_STR);
+  names.pm = item(PM_STR);
+  names.dateTime = item(D_T_FMT);
+  names.date = item(D_FMT);
+  names.time = item(T_FMT);
+  names.time12 = item(T_FMT_AMPM);
+  names.eraDateTime = item(ERA_D_T_FMT);
+  names.eraDate = item(ERA_D_FMT);
+  names.eraTime = item(ERA_T_FMT);
+  return names;
+}
+
+int utf8Encode(uint32_t value, char *into) {
+  if (value < 0x80) {
+    into[0] = static_cast<char>(value);
+    return 1;
+  }
+  if (value < 0x800) {
+    into[0] = static_cast<char>(0xC0 | value >> 6);
+    into[1] = static_cast<char>(0x80 | (value & 0x3F));
+    return 2;
+  }
+  if (value < 0x10000) {
+    into[0] = static_cast<char>(0xE0 | value >> 12);
+    into[1] = static_cast<char>(0x80 | (value >> 6 & 0x3F));
+    into[2] = static_cast<char>(0x80 | (value & 0x3F));
+    return 3;
+  }
+  into[0] = static_cast<char>(0xF0 | (value >> 18 & 0x07));
+  into[1] = static_cast<char>(0x80 | (value >> 12 & 0x3F));
+  into[2] = static_cast<char>(0x80 | (value >> 6 & 0x3F));
+  into[3] = static_cast<char>(0x80 | (value & 0x3F));
+  return 4;
+}
+
+uint32_t utf8Decode(const char *&text) {
+  auto first = static_cast<unsigned char>(*text++);
+  if (first < 0xC0) {
+    return first;
+  }
+  int more = first >= 0xF0 ? 3 : first >= 0xE0 ? 2 : 1;
+  uint32_t value = first & (0x3F >> more);
+  for (int i = 0; i < more && (static_cast<unsigned char>(*text) & 0xC0) == 0x80; ++i) {
+    value = value << 6 | (static_cast<unsigned char>(*text++) & 0x3F);
+  }
+  return value;
+}
+
 int64_t secondsOf(const struct tm &fields) {
   int64_t year = int64_t{fields.tm_year} + 1900 + zone::floorDivide(fields.tm_mon, 12);
   auto month = static_cast<unsigned>(zone::floorModulo(fields.tm_mon, 12)) + 1;
@@ -316,13 +379,55 @@ struct tm *localtime(const time_t *unix_gmt) {
 
 size_t strftime(char *__restrict dest, size_t max_size, const char *__restrict format,
                 const struct tm *__restrict tm) {
-  return mlibc::strftime(dest, max_size, format, tm, mlibc::getActiveLocale());
+  return timeformat::format(dest, max_size, format, *tm, namesOf(mlibc::getActiveLocale()));
 }
 
+size_t strftime_l(char *__restrict dest, size_t max_size, const char *__restrict format,
+                  const struct tm *__restrict tm, locale_t locale) {
+  return timeformat::format(dest, max_size, format, *tm,
+                            namesOf(static_cast<mlibc::localeinfo *>(locale)));
+}
+
+// strftime() between wide strings: wchar_t is a code point, so the format goes to UTF-8 and the
+// result comes back.
 size_t wcsftime(wchar_t *__restrict dest, size_t max_size, const wchar_t *__restrict format,
                 const struct tm *__restrict tm) {
-  return mlibc::strftime(dest, max_size, format, tm, mlibc::getActiveLocale());
+  size_t needed = 1;
+  for (const wchar_t *at = format; *at; ++at) {
+    needed += 4;
+  }
+  auto *narrowFormat = static_cast<char *>(malloc(needed));
+  size_t room = max_size * 4 + 1;
+  auto *narrow = static_cast<char *>(malloc(room));
+  size_t written = 0;
+  if (narrowFormat && narrow) {
+    char *out = narrowFormat;
+    for (const wchar_t *at = format; *at; ++at) {
+      out += utf8Encode(static_cast<uint32_t>(*at), out);
+    }
+    *out = '\0';
+    if (timeformat::format(narrow, room, narrowFormat, *tm, namesOf(mlibc::getActiveLocale()))) {
+      const char *in = narrow;
+      while (*in && written < max_size) {
+        dest[written++] = static_cast<wchar_t>(utf8Decode(in));
+      }
+      if (*in || written == max_size) {
+        written = 0;
+      } else {
+        dest[written] = L'\0';
+      }
+    }
+  }
+  free(narrowFormat);
+  free(narrow);
+  return written;
 }
+
+char *strptime(const char *__restrict s, const char *__restrict format, struct tm *__restrict tm) {
+  return timeformat::parse(s, format, *tm, namesOf(mlibc::getActiveLocale()));
+}
+
+int clock_getcpuclockid(pid_t, clockid_t *) { return ENOSYS; }
 
 void tzset(void) {
   frg::unique_lock<FutexLock> guard(zoneLock);

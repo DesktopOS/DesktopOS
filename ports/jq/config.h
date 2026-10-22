@@ -19,9 +19,7 @@
 #define HAVE_ALLOCA 1
 #define HAVE_ALLOCA_H 1
 #define HAVE_ISATTY 1
-// Use jq's bundled date parser: mlibc's parser aborts on several valid directives.
-// Keep its symbol private to the port rather than replacing the C library API.
-#define strptime desktop_jq_strptime
+#define HAVE_STRPTIME 1
 #define HAVE_STRFTIME 1
 #define HAVE_SETENV 1
 #define HAVE_TIMEGM 1

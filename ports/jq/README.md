@@ -48,9 +48,9 @@ jq requests an 8 MiB initial stack through `PT_GNU_STACK` to support upstream's
 deeply nested value operations. See the [Loader contract](../../library/loader.md#image-placement-and-relocation)
 for stack sizing. Calendar conversions and local time use the system C library's
 [time functions](../../services/time.md#local-time-in-the-c-library).
-jq uses its bundled `strptime` parser under a private symbol; mlibc's parser
-does not implement every directive. The bundled parser uses C-locale names and
-does not implement alternate representations (`%E`/`%O`).
+`strptime` and `strftime` are the C library's
+([times in the C library](../../library/text.md#times-in-the-c-library)); jq's bundled parser is
+not built.
 
 ## Validation
 

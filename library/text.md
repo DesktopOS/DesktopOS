@@ -68,6 +68,22 @@ letters unless `std::locale::global` has named a locale first.
 zsh is built with multibyte support, so its line editor and parameter expansion work on
 characters.
 
+## Times in the C library
+
+`strftime`, `strftime_l`, `wcsftime` and `strptime` are the system's own
+([timeformat.cpp](base/mlibc/timeformat.cpp)), over the locale's `LC_TIME` names and formats.
+They have every conversion POSIX and glibc define, including `%s`, `%u`, `%V`, `%G`, `%g`, `%P`
+and `%:z`, glibc's flags (`_`, `-`, `0`, `^`, `#`, `+`) and field widths, and the `E` and `O`
+modifiers, which read a locale's era formats where it has them. A conversion they do not know is
+copied as written, as glibc does. `strptime` matches names without regard to case, takes full names
+or abbreviations for `%a` and `%b`, reads `%z` as `Z`, `±hh`, `±hhmm` or `±hh:mm` into `tm_gmtoff`,
+passes over `%Z` without setting anything, and works out the week day, year day, month and day from
+whatever else it read, as glibc does. `wcsftime` converts its format to UTF-8 and the result back.
+
+`timeformat-test` (`meson test 'time formats'`) checks each conversion and flag on the build
+machine, with the C locale's names and a locale whose names are not ASCII; `useLocales` checks that
+the C library, `std::put_time` and toybox's `date` reach it.
+
 ## File names
 
 File names are UTF-8. `Directory.create` and `Directory.rename` refuse any other name with

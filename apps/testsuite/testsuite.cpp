@@ -24902,6 +24902,7 @@ int useSettingsFilesAtOnce();
 int useClock();
 int useTimeZones();
 int useUnicodeLocale();
+int useLocales();
 int useTextLibraries();
 int useUnicodeNames(const std::vector<std::string> &roots);
 int useExecutorQueue();
@@ -25601,6 +25602,10 @@ int main(int argc, char *argv[], char *[]) {
   }
 
   if (auto result = runTest("useUnicodeLocale", useUnicodeLocale)) {
+    return result;
+  }
+
+  if (auto result = runTest("useLocales", useLocales)) {
     return result;
   }
 
