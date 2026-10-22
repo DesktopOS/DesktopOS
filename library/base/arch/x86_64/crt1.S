@@ -20,6 +20,12 @@
 .global _start
 .type _start,@function
 _start:
+    # The process's outermost frame. Marking the return address undefined stops an unwinder here,
+    # where it finds this frame by the index of unwind tables; with no table for it at all, libunwind
+    # would search the whole program's .eh_frame for one at the end of every backtrace.
+    .cfi_startproc
+    .cfi_undefined rip
+
     # rsp is the System V initial stack the kernel laid out in Process::buildEntryStack: the
     # argument count, the argument and environment vectors, and the auxiliary vector. It is passed
     # on unchanged, since the C library reads all of it.
@@ -38,3 +44,4 @@ _start:
     # Not reached: __mlibc_entry calls exit with main's return value. There is no return address to
     # use if it did return.
     ud2
+    .cfi_endproc
