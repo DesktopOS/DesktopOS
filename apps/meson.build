@@ -234,6 +234,7 @@ program_sources += {
     'testsuite/objects.cpp',
     'testsuite/events.cpp',
     'testsuite/epoll.cpp',
+    'testsuite/eventfd.cpp',
     'testsuite/localsockets.cpp',
     'testsuite/calls.cpp',
     'testsuite/handles.cpp',

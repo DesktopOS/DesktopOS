@@ -697,8 +697,9 @@ descriptor zero, or fail with `ENXIO` without one. They are not names in the
 [device file system](#devices), which serves every process alike and so cannot know
 whose terminal is meant. See `Files::openAt` in [files.cpp](../library/base-cpp/files.cpp).
 
-`fcntl(F_SETFL)` changes only `O_NONBLOCK`, and only on sockets, pipe ends and
-standard streams; other descriptors accept and ignore it. A nonblocking standard
+`fcntl(F_SETFL)` changes only `O_NONBLOCK`, and only on sockets, pipe ends,
+[event counters](#event-counters) and standard streams; other descriptors accept and
+ignore it. A nonblocking standard
 stream's read fails with `EAGAIN` when its [readiness](#readiness-and-poll) event
 says nothing is buffered, and otherwise reads as a blocking one does. The flag is
 the process's own, shared by the descriptor's duplicates: the stream's other
@@ -723,6 +724,27 @@ between processes as a descriptor, as a memfd does on Linux, and a holder given 
 read-only handle cannot write it. Any other handle is `ENODEV` to `mmap`. libgpu uses
 handle descriptors to export GPU resources; see [libgpu](../library/gpu/README.md).
 See `Files::pages` in [files.cpp](../library/base-cpp/files.cpp).
+
+### Event counters
+
+`eventfd()` makes a descriptor over a 64-bit count in this process, as Linux's does:
+a `write` of 8 bytes adds to it and a `read` takes it whole, or one of it with
+`EFD_SEMAPHORE`, and leaves zero (or the rest). A read of zero waits, and a write
+that would take the count past `UINT64_MAX - 1` waits for a read; with `EFD_NONBLOCK`
+or `O_NONBLOCK` both fail with `EAGAIN` instead. A buffer shorter than 8 bytes, or a
+write of `UINT64_MAX`, is `EINVAL`. `EFD_CLOEXEC` changes nothing, since no program
+image replaces another.
+
+Its [readiness](#readiness-and-poll) is an event end the descriptor signals itself:
+readable while the count is above zero and writable while it is below its maximum,
+so `poll()` and epoll watch it as they watch a pipe. A counter cannot be passed to
+another process or given to a child, since nothing outside the process holds the
+count. See [counters.cpp](../library/base-cpp/counters.cpp).
+
+The suite's `eventfd` ([apps/testsuite/eventfd.cpp](../apps/testsuite/eventfd.cpp))
+checks counting, semaphores, the limits and their errors, nonblocking calls, readiness
+through `poll()` and epoll, and a blocked read and an epoll wait each woken by another
+thread's write.
 
 ## Pipes
 

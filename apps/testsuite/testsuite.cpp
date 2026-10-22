@@ -179,6 +179,7 @@ int testDebugger();
 int testRpcHandleCleanup();
 int testPoll();
 int testEpoll();
+int testEventfd();
 int testLocalSockets();
 int useStackBounds();
 int useStackRelease();
@@ -25202,6 +25203,10 @@ int main(int argc, char *argv[], char *[]) {
   }
 
   if (auto result = runTest("epoll", desktop::testEpoll)) {
+    return result;
+  }
+
+  if (auto result = runTest("eventfd", desktop::testEventfd)) {
     return result;
   }
 

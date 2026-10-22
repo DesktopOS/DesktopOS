@@ -241,6 +241,10 @@ struct FileOperations {
   // on the event, without the descriptor table lock. See services/files.md#pipes.
   int (*pipe)(int descriptors[2]);
 
+  // eventfd(): a 64-bit counter in this process, with EFD_NONBLOCK and EFD_SEMAPHORE (see
+  // services/files.md#event-counters). EINVAL for any other flag but EFD_CLOEXEC.
+  int (*counter)(unsigned int initial, int flags, int *descriptor);
+
   // New handles to a pipe end's or pseudoterminal end's pages and event, owned by the caller, for
   // giving the end to a child through Loader.launch's ring fields. EBADF for a closed descriptor
   // and EINVAL for one that is neither.

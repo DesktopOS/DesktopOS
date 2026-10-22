@@ -6,6 +6,7 @@
  *   The descriptor table
  *   Desktop C++ Base Library
  **********************************************************/
+#include "counters.h"
 #include "localsockets.h"
 #include "pipes.h"
 #include "sockets.h"
@@ -52,6 +53,7 @@
 #include <string.h>
 #include <string>
 #include <string_view>
+#include <sys/eventfd.h>
 #include <sys/file.h>
 #include <sys/un.h>
 #include <unistd.h>
@@ -273,6 +275,9 @@ struct OpenFile {
   // One end of a pseudoterminal, the same. See terminals.h.
   std::shared_ptr<TerminalEnd> terminal;
 
+  // An eventfd() counter. See counters.h.
+  std::shared_ptr<Counter> counter;
+
   std::shared_ptr<HandleDescription> handle;
 
   // A socket: a control side making calls and a data side sending and receiving. See sockets.h.
@@ -328,6 +333,7 @@ public:
   int open(const char *path, int flags, int *descriptor);
   int openMemory(const void *bytes, size_t length, int *descriptor);
   int makePipe(int descriptors[2]);
+  int makeCounter(unsigned int initial, int flags, int *descriptor);
   int ringEnd(int descriptor, PagesetHandle *pages, EventHandle *event);
   int makeTerminal(int descriptors[2]);
   int openTerminal(int flags, int *descriptor);
@@ -1536,6 +1542,25 @@ int Files::openMemory(const void *bytes, size_t length, int *descriptor) {
   return place(std::move(opened), 0, descriptor);
 }
 
+// eventfd(): a counter in this process, readable while it is above zero. EFD_CLOEXEC changes
+// nothing, since no program image replaces another. See services/files.md#event-counters.
+int Files::makeCounter(unsigned int initial, int flags, int *descriptor) {
+  if (flags & ~(EFD_CLOEXEC | EFD_NONBLOCK | EFD_SEMAPHORE)) {
+    return EINVAL;
+  }
+
+  std::shared_ptr<Counter> counter;
+  if (auto error = Counter::create(initial, (flags & EFD_SEMAPHORE) != 0, counter)) {
+    return error;
+  }
+  counter->nonblocking = (flags & EFD_NONBLOCK) != 0;
+
+  auto opened = std::make_shared<OpenFile>();
+  opened->flags = O_RDWR;
+  opened->counter = std::move(counter);
+  return place(std::move(opened), 0, descriptor);
+}
+
 // pipe(): two descriptors over one ring. Each end is placed as its own description, holding its
 // own end of the pipe's event pair, so closing the last descriptor on one end closes that end.
 //
@@ -1801,6 +1826,9 @@ int Files::read(int descriptor, void *buffer, size_t count, long *transferred) {
   if (entry->terminal) {
     return entry->terminal->read(buffer, count, transferred);
   }
+  if (entry->counter) {
+    return entry->counter->read(buffer, count, transferred);
+  }
 
   // A stream's service holds the read until input arrives, which may be never; nothing is locked
   // while it does.
@@ -1913,6 +1941,9 @@ int Files::write(int descriptor, const void *buffer, size_t count, long *transfe
   }
   if (entry->terminal) {
     return entry->terminal->write(buffer, count, transferred);
+  }
+  if (entry->counter) {
+    return entry->counter->write(buffer, count, transferred);
   }
 
   auto stream = entry->stream;
@@ -2169,8 +2200,8 @@ int Files::seek(int descriptor, int64_t offset, int whence, int64_t *position) {
   }
 
   auto entry = find(descriptor);
-  if (entry && (entry->pipe || entry->terminal || entry->handle || entry->device || entry->socket ||
-                entry->local)) {
+  if (entry && (entry->pipe || entry->terminal || entry->counter || entry->handle ||
+                entry->device || entry->socket || entry->local)) {
     return ESPIPE;
   }
   if (!entry) {
@@ -2288,6 +2319,12 @@ int Files::measure(int descriptor, const char *path, bool follow, base::FileInfo
     // it was given none and writes to the debug port.
     if (entry->stream >= 0) {
       into->kind = isTerminal(entry->stream) ? base::FileKind::kCharacter : base::FileKind::kFifo;
+      return 0;
+    }
+
+    // A counter has no length, as Linux's anonymous inode reports none.
+    if (entry->counter) {
+      into->kind = base::FileKind::kRegular;
       return 0;
     }
 
@@ -3507,7 +3544,8 @@ int Files::statusFlags(int descriptor, int *flags) {
   *flags = entry->flags | (entry->directory ? O_DIRECTORY : 0);
   if ((entry->socket && entry->socket->data()->nonblocking) ||
       (entry->local && entry->local->nonblocking) || (entry->pipe && entry->pipe->nonblocking) ||
-      (entry->terminal && entry->terminal->nonblocking)) {
+      (entry->terminal && entry->terminal->nonblocking) ||
+      (entry->counter && entry->counter->nonblocking)) {
     *flags |= O_NONBLOCK;
   }
   return 0;
@@ -3533,6 +3571,9 @@ int Files::setStatusFlags(int descriptor, int flags) {
   }
   if (entry->terminal) {
     entry->terminal->nonblocking = (flags & O_NONBLOCK) != 0;
+  }
+  if (entry->counter) {
+    entry->counter->nonblocking = (flags & O_NONBLOCK) != 0;
   }
   return 0;
 }
@@ -4087,6 +4128,8 @@ int Files::readinessEvent(int descriptor, EventHandle *event) {
       source = entry->pipe->event();
     } else if (entry->terminal) {
       source = entry->terminal->event();
+    } else if (entry->counter) {
+      source = entry->counter->event();
     } else if (entry->socket) {
       source = entry->socket->data()->event();
     } else if (!entry->file && !entry->memory && !entry->device) {
@@ -4312,6 +4355,10 @@ int readHandle(int descriptor, Handle *duplicate, HandleRights *rights) {
 }
 
 int makePipe(int descriptors[2]) { return files().makePipe(descriptors); }
+
+int makeCounter(unsigned int initial, int flags, int *descriptor) {
+  return files().makeCounter(initial, flags, descriptor);
+}
 
 int ringEndOf(int descriptor, PagesetHandle *pages, EventHandle *event) {
   return files().ringEnd(descriptor, pages, event);
@@ -4750,6 +4797,7 @@ constexpr base::FileOperations kOperations = {.open = openFile,
                                               .setTerminalSession = setTerminalSession,
                                               .space = fileSpace,
                                               .pipe = makePipe,
+                                              .counter = makeCounter,
                                               .ringEnd = ringEndOf,
                                               .terminal = makeTerminal,
                                               .openTerminal = openTerminal,

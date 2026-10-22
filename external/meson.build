@@ -898,7 +898,8 @@ mlibc_cpu = host_machine.cpu_family()
 mlibc_conf = configuration_data()
 
 # POSIX is the option group this port supports, matching what its sysdep_supported_options would
-# say, plus epoll, which the port implements on watch sets (see services/files.md#watch-sets). The
+# say, plus epoll, which the port implements on watch sets (see services/files.md#watch-sets), and
+# eventfd, a counter in the descriptor table (see services/files.md#event-counters). The
 # others are source compatibility layers for other systems; the Linux one also requires Linux kernel
 # headers, which are absent. tools/mlibc-sources.py and the include roots below must agree with
 # these.
@@ -910,7 +911,7 @@ mlibc_conf.set10('__MLIBC_BSD_PROCDESC_OPTION', false)
 mlibc_conf.set10('__MLIBC_LINUX_EPOLL_OPTION', true)
 mlibc_conf.set10('__MLIBC_LINUX_TIMERFD_OPTION', false)
 mlibc_conf.set10('__MLIBC_LINUX_SIGNALFD_OPTION', false)
-mlibc_conf.set10('__MLIBC_LINUX_EVENTFD_OPTION', false)
+mlibc_conf.set10('__MLIBC_LINUX_EVENTFD_OPTION', true)
 mlibc_conf.set10('__MLIBC_LINUX_REBOOT_OPTION', false)
 mlibc_conf.set10('__MLIBC_LINUX_WRAPPERS_OPTION', false)
 
@@ -983,6 +984,7 @@ mlibc_c_include = [
   '-I' + mlibc / 'options' / 'elf' / 'include',
   '-I' + mlibc / 'options' / 'lsb' / 'include',
   '-I' + mlibc / 'options' / 'linux-epoll' / 'include',
+  '-I' + mlibc / 'options' / 'linux-eventfd' / 'include',
   '-I' + mlibc / 'options' / 'rtld' / 'include',
   '-I' + mlibc / 'options' / 'rtld' / mlibc_cpu,
   '-I' + mlibc / 'options' / 'rtld' / 'generic',

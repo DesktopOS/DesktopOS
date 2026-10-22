@@ -877,6 +877,15 @@ int Sysdeps<EpollCreate>::operator()(int flags, int *fd) {
   return files->watchSetCreate(fd);
 }
 
+// eventfd: a counter in the descriptor table. See services/files.md#event-counters.
+int Sysdeps<EventfdCreate>::operator()(unsigned int initval, int flags, int *fd) {
+  const auto *files = desktop::base::fileOperations();
+  if (!files || !files->counter) {
+    return ENOSYS;
+  }
+  return files->counter(initval, flags, fd);
+}
+
 int Sysdeps<EpollCtl>::operator()(int epfd, int mode, int fd, struct epoll_event *ev) {
   const auto *files = desktop::base::fileOperations();
   if (!files || !files->watchSetControl) {
