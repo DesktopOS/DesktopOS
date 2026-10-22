@@ -371,7 +371,8 @@ def configured_trace(directory: str) -> str:
 
 def prepare(directory: str, mode: str, architecture: str, extra: str | None = None) -> None:
     with buildlock.locked(directory):
-        if os.path.exists(os.path.join(directory, "meson-info")):
+        # A setup that failed, such as for a missing host tool, leaves meson-info without its options, and is run again.
+        if os.path.exists(os.path.join(directory, "meson-info", "intro-buildoptions.json")):
             verify(directory, mode)
         else:
             configure(directory, mode, architecture)
