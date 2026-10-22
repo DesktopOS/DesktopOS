@@ -134,8 +134,11 @@ default answer to `DeviceProvider.suspend` is `kNotFound`, which means exactly
 that; the manager resumes the devices already suspended, logs which driver
 refused, and the call fails with `kNoCall`. The firmware framebuffer refuses,
 since waking leaves the display engine unprogrammed and FirmwareFb knows only the
-framebuffer's memory. AmdGpu lights its panel again after waking through the video
-BIOS, and refuses only where it could not learn the panel that way; see
+framebuffer's memory. VirtioGpu refuses while it runs Venus, since the reset that
+waking brings discards every context's state on the host, and the driver could not
+recreate it; only the UTM development machine has such a device. AmdGpu lights its
+panel again after waking through the video BIOS, and refuses only where it could not
+learn the panel that way; see
 [drivers/amdgpu/README.md](../drivers/amdgpu/README.md#suspend-and-resume). `force`
 suspends anyway, leaving a refusing device as it is, to test the rest on such a
 machine; the device may not work afterwards.
@@ -154,7 +157,9 @@ shows "A device did not wake". The suite's suspend tests
 ([apps/testsuite/suspend.cpp](../apps/testsuite/suspend.cpp)) fail on it, for
 their own suspend and for the power button's and idle sleep's, and expect
 `refused` to be one on the hardware device set, whose firmware framebuffer the
-suite's own suspend forces past, and zero otherwise.
+suite's own suspend forces past, and zero otherwise. Under Venus they expect the
+refusal, and the suite's own suspend checks only that, since forcing past VirtioGpu
+would leave it awake on a device QEMU resets.
 
 A machine with no firmware device (every aarch64 board) or no `\_S3_` answers
 `kNoCall` without suspending anything.

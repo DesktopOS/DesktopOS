@@ -24606,10 +24606,11 @@ static int evaluateAcpiObject() {
 #endif
 }
 
-// Whether the display is the firmware's framebuffer, which refuses to suspend, and following the
-// Power service through a suspend; see suspend.cpp.
+// Whether a display's driver refuses to suspend, as the firmware framebuffer's and a Venus GPU's
+// do, and following the Power service through a suspend; see suspend.cpp.
 namespace desktop::suspend_test {
 bool firmwareDisplay();
+bool venusGpu();
 desktop::base::Task followSuspend(desktop::rpc::Power::Client &power, bool refuses,
                                   const char *what, bool &settled, int &failures,
                                   std::function<void()> finish);
@@ -24676,7 +24677,7 @@ static int watchAcpiPowerButton() {
     return 1;
   }
 
-  auto refuses = desktop::suspend_test::firmwareDisplay();
+  auto refuses = desktop::suspend_test::firmwareDisplay() || desktop::suspend_test::venusGpu();
 
   desktop::TimerHandle timer;
   if (desktop::base::timerCreate(&timer) != desktop::SystemCallError::kSuccess) {

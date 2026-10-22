@@ -18,6 +18,7 @@
 #include <device.rpc.h>
 #include <fcntl.h>
 #include <functional>
+#include <gpu/native.h>
 #include <power.capnp.h>
 #include <power.rpc.h>
 #include <settings/registry.h>
@@ -76,6 +77,15 @@ bool firmwareDisplay() {
   return found;
 }
 
+// Whether a GPU speaks Venus, which only VirtioGpu's does on the UTM machine. Its driver refuses to
+// suspend, since resetting the device would discard every context's state on the host; see
+// drivers/gpu.md.
+bool venusGpu() {
+  auto *gpu = desktop_gpu_open(DESKTOP_GPU_PROTOCOL_VENUS);
+  desktop_gpu_close(gpu);
+  return gpu != nullptr;
+}
+
 // Follows the Power service until a suspend that starts after this sends its first watch has
 // finished: the stage back at idle after this has seen it suspending, with `resumed` and every
 // device back once the machine has slept and woken, or without if it could not sleep, which
@@ -114,7 +124,7 @@ base::Task followSuspend(rpc::Power::Client &power, bool refuses, const char *wh
           ++failures;
         }
       } else if (refuses) {
-        base::logInfo("Power: %s was refused, as the firmware's display does.", what);
+        base::logInfo("Power: %s was refused, as this machine's display does.", what);
       } else {
         base::logError("Power: %s did not sleep.", what);
         ++failures;
@@ -202,6 +212,19 @@ int useSuspend(const std::string &dataRoot) {
     return 0;
   }
 
+  // Forcing past a Venus GPU's refusal would leave its driver awake on a device QEMU resets on
+  // waking, so only the refusal is checked.
+  if (venusGpu()) {
+    if (power::suspend("the suite's suspend test", error) ||
+        (error != static_cast<long>(SystemCallError::kNoCall))) {
+      base::logError("Suspend: a machine with a Venus GPU answered %ld rather than kNoCall.",
+                     error);
+      return 1;
+    }
+    base::logInfo("Suspend: refused, since the display's GPU runs Venus.");
+    return 0;
+  }
+
   auto monotonic = microseconds(CLOCK_MONOTONIC);
   auto realtime = microseconds(CLOCK_REALTIME);
 
@@ -277,7 +300,7 @@ int useIdleSleep() {
     return 0;
   }
 
-  auto refuses = firmwareDisplay();
+  auto refuses = firmwareDisplay() || venusGpu();
 
   settings::Diagnostic error;
   auto store = settings::domain::open({}, "system.power", error);
