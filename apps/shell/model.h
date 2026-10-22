@@ -97,6 +97,10 @@ public:
   // the slider. Zero before then.
   std::function<float(std::string_view)> measure;
 
+  // Whether the clock shows 24-hour time, from system.time.twentyFourHour, rather than 12-hour time
+  // with AM or PM.
+  bool twentyFourHour = false;
+
   // The power service's last reading. False until it answers, which keeps the battery off the bar
   // on a machine without one, and before the first reading.
   bool battery = false;
@@ -296,20 +300,45 @@ public:
     }
   }
 
-  static std::string clockNow(bool full = false) {
+  // The local time as the clock shows it, or for its tooltip with the date, the seconds and the
+  // zone, in 12- or 24-hour time as twentyFourHour says. The day and a 12-hour clock's hour have no
+  // leading zero.
+  std::string clockNow(bool full = false) const {
     auto now = std::time(nullptr);
-    char text[128] = "--:--";
-    if (const auto *local = std::localtime(&now)) {
-      std::strftime(text, sizeof(text), full ? "%A, %B %d, %Y\n%H:%M:%S %Z" : "%H:%M", local);
+    const auto *local = std::localtime(&now);
+    if (!local) {
+      return "--:--";
     }
+    const char *format =
+        twentyFourHour ? (full ? "%H:%M:%S" : "%H:%M") : (full ? "%I:%M:%S %p" : "%I:%M %p");
+    char time[32];
+    std::strftime(time, sizeof(time), format, local);
+    std::string text(!twentyFourHour && time[0] == '0' ? time + 1 : time);
+    if (!full) {
+      return text;
+    }
+    char date[64];
+    char zone[32];
+    std::strftime(date, sizeof(date), "%A, %B", local);
+    std::strftime(zone, sizeof(zone), "%Z", local);
+    return std::string(date) + " " + std::to_string(local->tm_mday) + ", " +
+           std::to_string(local->tm_year + 1900) + "\n" + text + " " + zone;
+  }
 
-    return text;
+  // As wide as the clock's widest reading, so it does not move as the time changes.
+  float clockWidth() const {
+    if (!measure) {
+      return kClockWidth;
+    }
+    auto widest =
+        twentyFourHour ? measure("00:00") : std::max(measure("12:00 AM"), measure("12:00 PM"));
+    return widest > 0 ? std::ceil(widest) : kClockWidth;
   }
 
   ui::Element view() {
     auto time = ui::label("clock", clockNow());
     time.tooltip = clockNow(true);
-    time.width = 48;
+    time.width = clockWidth();
 
     std::vector<ui::Element> children;
 
@@ -474,5 +503,8 @@ public:
   // The rename dialog: the field over a row of buttons.
   static constexpr float kRenameWidth = 260;
   static constexpr float kRenameHeight = 2 * kPadding + 22 + 4 + 22;
+
+  // The clock's width before the bar has a font to measure it with.
+  static constexpr float kClockWidth = 64;
 };
 } // namespace desktop::shell

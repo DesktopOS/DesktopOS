@@ -4,7 +4,8 @@ Production boots `Shell` with the environment configured in the root Meson file.
 The top bar is one row: a button for each workspace, the launcher's icon, Quick Launch and the
 current window on the left, then a spacer, then the battery if there is one, the brightness icon if the display has a
 backlight the system sets, the volume icon once Audio answers, the Wi-Fi icon when a radio is
-present, and a local-time clock at the far right. A one-unit rule sets the workspaces apart from the
+present, and a local-time clock at the far right, in 12-hour time with AM or PM unless
+`system.time.twentyFourHour` is set ([Date and Time](../../services/time.md#the-systems-zone)). A one-unit rule sets the workspaces apart from the
 launcher, and Quick Launch from the current window. The controls the UI library has no control for,
 the workspace and application buttons and the rules, are the shell's own ([bar.h](bar.h)).
 It is dark and translucent, drawn with the HUD palette (`ui::hudColors`) as the launcher and
@@ -64,7 +65,7 @@ can still show its power state.
 Hovering over the battery, volume, brightness, Wi-Fi or clock for half a second opens a
 [tooltip](../../library/ui/README.md#tooltips) without taking keyboard focus or intercepting
 pointer input. Volume and brightness show their current percentages. The clock shows the full
-local weekday, date, year and time with seconds and timezone. The battery tooltip describes the
+local weekday, date, year and time with seconds and time zone, in the same hour cycle. The battery tooltip describes the
 first installed battery: charge and power state, AC adapter status, reported model/serial,
 remaining/full/design capacities, full capacity as a percentage of design, rate, estimated time
 to full or remaining while charging/discharging, and voltage. Missing firmware readings are

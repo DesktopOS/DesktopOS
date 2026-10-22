@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "Date and Time",
-  "description": "The time zone, and setting the clock from time servers over SNTP.",
+  "description": "The time zone, how times are shown, and setting the clock from time servers over SNTP.",
   "type": "object",
   "additionalProperties": false,
   "properties": {
@@ -11,6 +11,12 @@
       "description": "The time zone local times are shown in, by its name in the time zone database, such as America/Los_Angeles or Europe/London. A program whose TZ environment variable is set uses that instead.",
       "default": "UTC",
       "x-ui-control": "zone"
+    },
+    "twentyFourHour": {
+      "type": "boolean",
+      "title": "Use 24-hour time",
+      "description": "Whether the shell's clock shows hours from 0 to 23, as 14:05, rather than from 1 to 12 with AM or PM, as 2:05 PM.",
+      "default": false
     },
     "synchronize": {
       "type": "boolean",
