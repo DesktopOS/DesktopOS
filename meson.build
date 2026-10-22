@@ -1647,6 +1647,7 @@ system_libraries = {
   'vulkan/icd.d/virtio_icd.json': mesa_icds[1],
   'libharfbuzz.so': harfbuzz_shared_library[0],
   'libicuuc.so': icuuc_shared_library[0],
+  'libicui18n.so': icui18n_shared_library[0],
   'libskia.so': skia_shared_library[0],
   'libdrawing.so': drawing_shared_library[0],
   'libui.so': ui_shared_library[0],

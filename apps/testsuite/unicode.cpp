@@ -30,6 +30,8 @@
 #include <sys/stat.h>
 #include <unicode/putil.h>
 #include <unicode/ubrk.h>
+#include <unicode/ucol.h>
+#include <unicode/unum.h>
 #include <unicode/ustring.h>
 #include <unistd.h>
 #include <vector>
@@ -370,15 +372,38 @@ void breaking(Checks &checks) {
   ubrk_close(iterator);
   checks.check(graphemes == 2, "ICU did not find two graphemes");
 }
+
+// ICU's internationalization library with a locale's own data from the installed package: German
+// separators, and Swedish putting a with a ring after z.
+void formatting(Checks &checks) {
+  UErrorCode status = U_ZERO_ERROR;
+  auto *format = unum_open(UNUM_DECIMAL, nullptr, 0, "de_DE", nullptr, &status);
+  UChar units[32] = {};
+  auto length = unum_formatDouble(format, 1234567.5, units, 32, nullptr, &status);
+  unum_close(format);
+  char text[64] = "";
+  u_strToUTF8(text, sizeof(text), nullptr, units, length, &status);
+  if (!checks.check(U_SUCCESS(status) && !strcmp(text, "1.234.567,5"),
+                    "ICU did not format a German number")) {
+    base::logError("Unicode: a German number was \"%s\" (%s).", text, u_errorName(status));
+  }
+
+  status = U_ZERO_ERROR;
+  auto *collator = ucol_open("sv_SE", &status);
+  auto order = ucol_strcollUTF8(collator, "z", -1, "\xc3\xa5r", -1, &status);
+  ucol_close(collator);
+  checks.check(U_SUCCESS(status) && order == UCOL_LESS, "ICU did not collate in Swedish");
+}
 } // namespace
 } // namespace desktop::unicode_test
 
-// HarfBuzz, ICU and the emoji font as installed. See shaping, breaking and emoji.
+// HarfBuzz, ICU and the emoji font as installed. See shaping, breaking, formatting and emoji.
 int useTextLibraries() {
   using namespace desktop::unicode_test;
   Checks checks;
   shaping(checks);
   breaking(checks);
+  formatting(checks);
   emoji(checks);
   return checks.failures;
 }

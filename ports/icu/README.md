@@ -14,29 +14,38 @@ Its character database (`source/data/unidata/ppucd.txt`) is also where every Uni
 generates comes from; see [text](../../library/text.md) and
 [unicode-tables.py](../../tools/unicode-tables.py).
 
-## The library
+## The libraries
 
-[meson.build](meson.build) builds ICU's common library into `/Desktop/Libraries/libicuuc.so`:
-character properties, break iteration, bidirectional layout and normalization. The sources are the
-`icuuc_sources` list of Chromium's `sources.gni`, which [icu-sources.py](../../tools/icu-sources.py)
-reads, plus upstream's empty data stub, which ICU looks for before it opens a data file. The flags
-follow Chromium's `icu_config` and `icu_code`: ICU's namespace is not opened in its headers, plugins
-are off, the default converter is UTF-8 (`U_CHARSET_IS_UTF8`), and only the converters HTML needs
-are built. The library exports ICU's C and C++ API and hides the rest. The internationalization
-library (`libicui18n`: collation, formatting) is not built.
+[meson.build](meson.build) builds ICU's two libraries:
+
+- `/Desktop/Libraries/libicuuc.so`, the common library: character properties, break iteration,
+  bidirectional layout and normalization. Its sources are the `icuuc_sources` list of Chromium's
+  `sources.gni`, plus upstream's empty data stub, which ICU looks for before it opens a data file.
+- `/Desktop/Libraries/libicui18n.so`, the internationalization library: collation, and date, time,
+  number and message formatting. Its sources are `sources.gni`'s `icu18n_sources` (so spelled), and
+  it links against `libicuuc.so`.
+
+[icu-sources.py](../../tools/icu-sources.py) reads the lists. The flags follow Chromium's
+`icu_config` and `icu_code`: ICU's namespace is not opened in its headers, plugins are off, the
+default converter is UTF-8 (`U_CHARSET_IS_UTF8`), and only the converters HTML needs are built.
+Each library exports ICU's C and C++ API and hides the rest. ICU's symbols carry its major version
+(`ucol_open_78`), as upstream renames them.
 
 ## Data
 
-The data is Chromium's prebuilt `flutter_desktop/icudtl.dat`, built with the filter
-`filters/flutter_desktop.json`: break rules and the Burmese, Khmer, Lao and Thai dictionaries, NFKC
-normalization and root and English collation, without legacy converters, locale display names,
-currencies, units, transliteration or time zones. The image installs it as
-`/Desktop/Data/ICU/icudt78l.dat`, the name ICU looks for, and ICU maps it from the directory
-`ICU_DATA_DIR` names, `/Desktop/Data/ICU`, so every process shares its pages. `ICU_DATA` in the
-environment overrides the directory, as upstream allows.
+The data is Chromium's prebuilt `common/icudtl.dat`, built with the filter `filters/common.json`:
+the locales of Chrome's Accept-Languages list with their date, time, number and currency formats
+and collation tailorings, break rules and dictionaries, normalization and time zone names, without
+legacy converters. The image installs it as `/Desktop/Data/ICU/icudt78l.dat`, the name ICU looks
+for, and ICU maps it from the directory `ICU_DATA_DIR` names, `/Desktop/Data/ICU`, so every process
+shares its pages. `ICU_DATA` in the environment overrides the directory, as upstream allows. It is
+11 MB, where the break-iteration-only `flutter_desktop` package it replaced was 1.8 MB.
 
 ## Tests
 
-The build machine gets the same library for [icu_test.cpp](icu_test.cpp), run with `ICU_DATA`
-naming a copy of the data. It checks that the data opens and grapheme, word and line boundaries,
-bidirectional levels and normalization.
+The build machine gets the same libraries for [icu_test.cpp](icu_test.cpp), run with `ICU_DATA`
+naming a copy of the data. It checks that the data opens; grapheme, word and line boundaries,
+bidirectional levels and normalization; and dates, times and numbers in American, British, German,
+French, Japanese, Swiss and Indian English conventions, an hour cycle chosen by a locale keyword,
+and Swedish, case and numeric collation. `useTextLibraries` checks a German number and Swedish
+collation with the installed data.

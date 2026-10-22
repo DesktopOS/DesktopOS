@@ -17,8 +17,8 @@ Skia's text modules. The decisions come first, then what each part of the system
   must not depend on characters whose properties changed between the two.
 - **ICU** (Chromium's fork, at the revision Chromium's `DEPS` names for the pinned Skia's milestone;
   see [its port](../ports/icu/README.md)) supplies grapheme, word and line boundaries,
-  bidirectional layout, normalization and, later, collation for sorting names. Its data is filtered
-  to what those need.
+  bidirectional layout, normalization, collation, and date, time and number formatting. Its data is
+  Chromium's, with the locales of Chrome's Accept-Languages list.
 - **HarfBuzz**, at the revision Skia's `DEPS` names, shapes text with its built-in Unicode
   functions.
 - **Skia's text modules** replace the font library's own rasterization: Skia's FreeType typeface,
@@ -101,9 +101,10 @@ on disk, are decoded from code page 437 and written as ASCII only; see
 
 ## Shaping and Unicode libraries
 
-[HarfBuzz](../ports/harfbuzz/README.md) is `libharfbuzz.so` and ICU's common library is
-[`libicuuc.so`](../ports/icu/README.md), whose data ICU maps from `/Desktop/Data/ICU`. Both have
-host builds, which their tests use with the installed fonts and data.
+[HarfBuzz](../ports/harfbuzz/README.md) is `libharfbuzz.so`, and ICU's common and
+internationalization libraries are [`libicuuc.so` and `libicui18n.so`](../ports/icu/README.md),
+whose data ICU maps from `/Desktop/Data/ICU`. Both have host builds, which their tests use with the
+installed fonts and data.
 
 ## Drawing text
 

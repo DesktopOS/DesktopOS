@@ -277,6 +277,7 @@ program_libraries += {
     'libcrypto',
     'harfbuzz',
     'icuuc',
+    'icui18n',
     'sqlite3',
   ],
 }

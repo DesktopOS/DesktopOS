@@ -230,7 +230,9 @@ void refresh() {
 // ranges carried into the next, as mktime() and timegm() take them. Every int field fits.
 // A locale's LC_TIME as timeformat.h takes it.
 timeformat::Names namesOf(mlibc::localeinfo *locale) {
-  auto item = [locale](nl_item which) { return mlibc::nl_langinfo_l(which, locale); };
+  // Straight from the category: nl_langinfo() reports the era formats missing, though a locale may
+  // have them.
+  auto item = [locale](nl_item which) { return locale->time.get(which).asString().data(); };
   timeformat::Names names{};
   for (int i = 0; i < 7; ++i) {
     names.abbreviatedDays[i] = item(ABDAY_1 + i);
