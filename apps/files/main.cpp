@@ -5,6 +5,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <keyboard.capnp.h>
+#include <locale/locale.h>
 #include <settings/state.h>
 #include <string>
 #include <ui/appearance.h>
@@ -84,6 +85,14 @@ public:
         host.invalidate();
       }
     });
+    // Names sort, and sizes and times are written, as the region settings have it.
+    region_ = std::make_unique<locale::Follower>(executor_, [this] {
+      if (running_) {
+        browser_.conventions(region_->locale());
+        host.invalidate();
+      }
+    });
+    browser_.conventions(region_->locale());
     menu_.setRoot(menu());
     loadWidths();
     if (!host.start()) {
@@ -102,6 +111,8 @@ public:
     operations_.stop();
     folders_.stop();
     menu_.stop();
+    // Following the settings keeps a directory watch waiting.
+    region_.reset();
     host.stop();
     stopIfIdle();
   }
@@ -434,6 +445,7 @@ private:
   ui::Fonts fonts_;
   ui::Pictures pictures_ = ui::Pictures::installed();
   ui::files::FileSettings settings_;
+  std::unique_ptr<locale::Follower> region_;
   ui::files::Shortcuts shortcuts_;
   ui::files::FolderWatch folders_{executor_};
   ui::files::Operations operations_{executor_};

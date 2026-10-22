@@ -46,6 +46,9 @@ public:
   FileDialog(const FileDialog &) = delete;
   FileDialog &operator=(const FileDialog &) = delete;
 
+  // How the browser sorts names and writes sizes and times; see Browser::conventions.
+  void conventions(locale::Locale locale) { browser_.conventions(std::move(locale)); }
+
   // Shows the dialog for a request, replacing any shown. The owner rebuilds its declaration.
   void show(Request request);
   bool shown() const { return shown_; }

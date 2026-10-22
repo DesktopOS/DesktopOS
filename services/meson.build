@@ -286,7 +286,7 @@ program_schemas += {
   ],
 }
 program_libraries += {
-  'Open': ['applications', 'open', 'settings', 'ui', 'window', 'skia', 'drawing'],
+  'Open': ['applications', 'open', 'settings', 'ui', 'window', 'skia', 'drawing', 'locale'],
 }
 program_extra_flags += {'Open': skia_public_flags}
 service_programs += ['Open']

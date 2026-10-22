@@ -10,6 +10,7 @@
 
 #include <base/log.h>
 #include <keyboard.capnp.h>
+#include <locale/locale.h>
 #include <utility>
 
 namespace desktop::open {
@@ -29,6 +30,8 @@ Chooser::Chooser(base::Executor &executor, Look &look, ui::files::FileDialog::Re
   };
   dialog_.closed = [this] { folders_.stop(); };
   dialog_.showHidden(settings_.showHidden());
+  // The region settings as they are when the dialog opens; a dialog is not open long.
+  dialog_.conventions(locale::Locale::system());
   settings_.follow(executor, [this] {
     dialog_.showHidden(settings_.showHidden());
     host.invalidate();

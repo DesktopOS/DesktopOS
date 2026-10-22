@@ -2,6 +2,7 @@
 #include <cstdint>
 #include <desktop/export.h>
 #include <functional>
+#include <locale/locale.h>
 #include <map>
 #include <optional>
 #include <set>
@@ -63,15 +64,16 @@ inline constexpr std::string_view kSize = "size";
 inline constexpr std::string_view kModified = "modified";
 
 // Sorts entries by a column: folders before files, whichever way, and within each the column's
-// order, ignoring case for names; ties go by name. Descending turns each group's order around,
-// ties included.
-Export void sort(std::vector<Entry> &entries, const TableSort &by);
+// order. Names go by the locale's collation, with runs of digits by their value, so file2 comes
+// before file10; ties go by name. Descending turns each group's order around, ties included.
+Export void sort(std::vector<Entry> &entries, const TableSort &by, const locale::Locale &locale);
 
-// A file's size as a person reads it: "512 bytes", "1.5 KB", "12 KB", "3.4 MB", with one decimal
-// below ten of a unit, in units of 1024.
-Export std::string formatSize(uint64_t bytes);
-// A time as local date and minute, "2026-10-14 09:30", or empty for zero.
-Export std::string formatTime(uint64_t seconds);
+// A file's size as a person reads it, in the locale's numbers: "512 bytes", "1.5 KB", "12 KB",
+// "3.4 MB", with one decimal below ten of a unit, in units of 1024.
+Export std::string formatSize(uint64_t bytes, const locale::Locale &locale);
+// A time as the locale writes a short local date and time, "10/14/2026, 9:30 AM" in en-US, or
+// empty for zero.
+Export std::string formatTime(uint64_t seconds, const locale::Locale &locale);
 
 // Whether `path` is `folder` or within it, comparing names as volumes do, ignoring case.
 Export bool within(std::string_view path, std::string_view folder);
@@ -160,6 +162,10 @@ public:
 
     // Dragging a divider changed the columns' widths (columnWidths()).
     std::function<void()> resized;
+
+    // How names sort and sizes and times are written: en-US by default. An owner following the
+    // region settings gives it theirs, and conventions() gives it a change.
+    locale::Locale locale;
   };
 
   explicit Browser(Options options);
@@ -243,6 +249,9 @@ public:
 
   TableSort sorting() const { return sort_.get(); }
   void sortBy(TableSort by);
+
+  // Sorts and writes the table by another locale's conventions.
+  void conventions(locale::Locale locale);
 
 private:
   void request(std::string path, std::string select, bool visit);

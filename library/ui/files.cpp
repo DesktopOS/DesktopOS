@@ -13,16 +13,11 @@ namespace desktop::ui::files {
 namespace {
 char lower(char c) { return static_cast<char>(std::tolower(static_cast<unsigned char>(c))); }
 
-// Orders names ignoring case, then by case, so the order is total and the same every time.
-int compareNames(std::string_view left, std::string_view right) {
-  auto length = std::min(left.size(), right.size());
-  for (size_t i = 0; i < length; ++i) {
-    if (auto a = lower(left[i]), b = lower(right[i]); a != b) {
-      return a < b ? -1 : 1;
-    }
-  }
-  if (left.size() != right.size()) {
-    return left.size() < right.size() ? -1 : 1;
+// Orders names by the locale's collation, digits by value, then by their bytes where the collation
+// finds them equal, so the order is total and the same every time.
+int compareNames(std::string_view left, std::string_view right, const locale::Locale &locale) {
+  if (auto order = locale.compare(left, right, true)) {
+    return order;
   }
   return left.compare(right) < 0 ? -1 : (left == right ? 0 : 1);
 }
@@ -107,7 +102,7 @@ std::string join(std::string_view folder, std::string_view name) {
   return normalize(name, folder.empty() ? "/" : folder);
 }
 
-void sort(std::vector<Entry> &entries, const TableSort &by) {
+void sort(std::vector<Entry> &entries, const TableSort &by, const locale::Locale &locale) {
   auto column = std::string_view(by.column);
   std::stable_sort(entries.begin(), entries.end(), [&](const Entry &left, const Entry &right) {
     if (left.folder != right.folder) {
@@ -119,15 +114,15 @@ void sort(std::vector<Entry> &entries, const TableSort &by) {
     } else if (column == kModified && left.modified != right.modified) {
       order = left.modified < right.modified ? -1 : 1;
     } else {
-      order = compareNames(left.name, right.name);
+      order = compareNames(left.name, right.name, locale);
     }
     return by.descending ? order > 0 : order < 0;
   });
 }
 
-std::string formatSize(uint64_t bytes) {
+std::string formatSize(uint64_t bytes, const locale::Locale &locale) {
   if (bytes < 1024) {
-    return std::to_string(bytes) + (bytes == 1 ? " byte" : " bytes");
+    return locale.integer(static_cast<int64_t>(bytes)) + (bytes == 1 ? " byte" : " bytes");
   }
   static constexpr const char *kUnits[] = {"KB", "MB", "GB", "TB", "PB"};
   double value = static_cast<double>(bytes) / 1024;
@@ -136,28 +131,15 @@ std::string formatSize(uint64_t bytes) {
     value /= 1024;
     ++unit;
   }
-  char text[32];
   // One decimal below ten, as long as rounding does not make it ten.
-  if (value < 9.95) {
-    std::snprintf(text, sizeof(text), "%.1f %s", value, kUnits[unit]);
-  } else {
-    std::snprintf(text, sizeof(text), "%.0f %s", value, kUnits[unit]);
-  }
-  return text;
+  return locale.number(value, value < 9.95 ? 1 : 0) + " " + kUnits[unit];
 }
 
-std::string formatTime(uint64_t seconds) {
+std::string formatTime(uint64_t seconds, const locale::Locale &locale) {
   if (seconds == 0) {
     return {};
   }
-  auto time = static_cast<std::time_t>(seconds);
-  std::tm local{};
-  if (!localtime_r(&time, &local)) {
-    return {};
-  }
-  char text[32];
-  std::strftime(text, sizeof(text), "%Y-%m-%d %H:%M", &local);
-  return text;
+  return locale.dateTime(static_cast<time_t>(seconds));
 }
 
 bool within(std::string_view path, std::string_view folder) {
@@ -483,6 +465,11 @@ void Browser::sortBy(TableSort by) {
   rebuild();
 }
 
+void Browser::conventions(locale::Locale locale) {
+  options_.locale = std::move(locale);
+  rebuild();
+}
+
 // The entries to show, sorted, with each opened folder's contents beneath it, keeping the same
 // entry selected.
 void Browser::rebuild() {
@@ -499,7 +486,7 @@ void Browser::add(const std::vector<Entry> &entries, const std::string &folder, 
       kept.push_back(entry);
     }
   }
-  sort(kept, sort_.get());
+  sort(kept, sort_.get(), options_.locale);
   for (auto &entry : kept) {
     auto path = join(folder, entry.name);
     auto opened = entry.folder ? opened_.find(path) : opened_.end();
@@ -610,7 +597,7 @@ Element Browser::table(std::string key, const Lifetime &owner) {
   Table table;
   table.columns = {{std::string(kName), "Name"},
                    {std::string(kSize), "Size", fixed(80), true},
-                   {std::string(kModified), "Modified", fixed(124)}};
+                   {std::string(kModified), "Modified", fixed(150)}};
   table.count = shown_.size();
   table.row = [this](size_t index) {
     if (index >= shown_.size()) {
@@ -620,12 +607,13 @@ Element Browser::table(std::string key, const Lifetime &owner) {
     auto disclosure = !options_.outline || !item.folder ? Disclosure::None
                       : item.open                       ? Disclosure::Open
                                                         : Disclosure::Closed;
-    return TableRow{
-        item.folder ? Icon::Folder : Icon::File,
-        {item.name, item.folder ? std::string() : formatSize(item.size), formatTime(item.modified)},
-        item.depth,
-        disclosure,
-        dimmed_.contains(item.path)};
+    return TableRow{item.folder ? Icon::Folder : Icon::File,
+                    {item.name,
+                     item.folder ? std::string() : formatSize(item.size, options_.locale),
+                     formatTime(item.modified, options_.locale)},
+                    item.depth,
+                    disclosure,
+                    dimmed_.contains(item.path)};
   };
   table.selected = selected_.bind();
   table.sort = sort_.bind();

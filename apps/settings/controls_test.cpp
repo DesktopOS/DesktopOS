@@ -2309,12 +2309,21 @@ void browsing() {
             files::parent("/a") == "/" && files::leaf("/a/b") == "b" && files::leaf("/").empty() &&
             files::join("/", "x") == "/x",
         "paths are normalized as an address bar expects");
-  check(files::formatSize(1) == "1 byte" && files::formatSize(512) == "512 bytes" &&
-            files::formatSize(1536) == "1.5 KB" && files::formatSize(12 * 1024) == "12 KB" &&
-            files::formatSize(10189) == "10 KB" && files::formatSize(3 * 1024 * 1024) == "3.0 MB",
+  // The locale's conventions, from the ICU data ICU_DATA names; the test runs in UTC.
+  locale::Locale american;
+  locale::Locale german({.tag = "de-DE"});
+  check(files::formatSize(1, american) == "1 byte" &&
+            files::formatSize(512, american) == "512 bytes" &&
+            files::formatSize(1536, american) == "1.5 KB" &&
+            files::formatSize(12 * 1024, american) == "12 KB" &&
+            files::formatSize(10189, american) == "10 KB" &&
+            files::formatSize(3 * 1024 * 1024, american) == "3.0 MB",
         "sizes are written in units of 1024");
-  check(files::formatTime(0).empty() && files::formatTime(1760000000).size() == 16,
-        "times are a local date and minute");
+  check(files::formatSize(1536, german) == "1,5 KB", "sizes are written in the locale's numbers");
+  check(files::formatTime(0, american).empty() &&
+            files::formatTime(1760000000, american) == "10/9/2025, 8:53\u202fAM" &&
+            files::formatTime(1760000000, german) == "9.10.2025, 08:53",
+        "times are the locale's short local date and time");
   files::Filter pictures{"Pictures", {"png", "jpg"}};
   check(pictures.matches("A.PNG") && !pictures.matches("a.bmp") && !pictures.matches(".png") &&
             files::Filter{"All", {}}.matches("x") && pictures.label() == "Pictures (*.png, *.jpg)",
@@ -2331,18 +2340,26 @@ void browsing() {
     return result;
   };
   auto sorted = entries;
-  files::sort(sorted, {"name", false});
+  files::sort(sorted, {"name", false}, american);
   check(names(sorted) == "Alpha,zed,.hidden,alpha.txt,beta.txt,Gamma.txt,",
         "folders come first and names ignore case");
-  files::sort(sorted, {"name", true});
+  files::sort(sorted, {"name", true}, american);
   check(names(sorted) == "zed,Alpha,Gamma.txt,beta.txt,alpha.txt,.hidden,",
         "descending keeps folders first");
-  files::sort(sorted, {"size", false});
+  files::sort(sorted, {"size", false}, american);
   check(names(sorted) == "Alpha,zed,.hidden,alpha.txt,Gamma.txt,beta.txt,",
         "sizes sort files, and folders keep their names' order");
-  files::sort(sorted, {"modified", true});
+  files::sort(sorted, {"modified", true}, american);
   check(names(sorted) == "Alpha,zed,.hidden,beta.txt,alpha.txt,Gamma.txt,",
         "times sort newest first when descending");
+  std::vector<files::Entry> numbered = {{"file10", false, 1, 1},
+                                        {"\u00c9t\u00e9", false, 1, 1},
+                                        {"file2", false, 1, 1},
+                                        {"Zebra", false, 1, 1},
+                                        {"eta", false, 1, 1}};
+  files::sort(numbered, {"name", false}, american);
+  check(names(numbered) == "eta,\u00c9t\u00e9,file2,file10,Zebra,",
+        "names sort by the locale, accents beside their letters and numbers by value");
 
   // A browser lists through its owner; here the test answers each request itself.
   std::vector<std::pair<std::string, uint64_t>> asked;

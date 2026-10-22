@@ -939,10 +939,11 @@ ui_test = executable(
     '-DAPPEARANCE_SCHEMA="' + meson.project_source_root() / 'library/ui/appearance.json' + '"',
   ],
 )
-test('declarative controls', ui_test)
+# The file browser writes sizes and times through liblocale, in UTC over the installed ICU data.
+test('declarative controls', ui_test, env: {'ICU_DATA': icu_data_directory, 'TZ': 'UTC'})
 
 program_sources += {'Files': files('files/main.cpp')}
-program_libraries += {'Files': ['settings', 'ui', 'window', 'skia', 'drawing']}
+program_libraries += {'Files': ['settings', 'ui', 'window', 'skia', 'drawing', 'locale']}
 program_schemas += {'Files': ['keyboard', 'pointer']}
 program_extra_flags += {'Files': skia_public_flags}
 app_programs += ['Files']

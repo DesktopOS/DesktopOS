@@ -30,11 +30,15 @@ the folder again; a window host's intercept passes events to `Shortcuts` for the
 The table has Name, Size and Modified columns, whose dividers can be dragged to resize them (see
 [tables](README.md#tables)); `columnWidths` gives the widths and takes them back, so an owner can
 keep them, and `Options::resized` says when dragging changed them. Folders always come before files, whichever column
-the table is sorted by and whichever way; within each, names compare ignoring case (then by case, so
-the order is the same every time), and ties in size or time go by name; descending turns all of that
-around. The table starts sorted by name, A to Z, and pressing a column's header sorts by it or turns
-the order around. Sorting keeps the selected entry selected. Sizes are in units of 1024 with one
-decimal below ten (`1.5 KB`, `12 KB`), and times are the local date and minute. Opening a folder, by
+the table is sorted by and whichever way; within each, names compare by the locale's collation, with
+runs of digits by their value (`file2` before `file10`) and then by their bytes, so the order is the
+same every time, and ties in size or time go by name; descending turns all of that around. The table
+starts sorted by name, A to Z, and pressing a column's header sorts by it or turns the order around.
+Sorting keeps the selected entry selected. Sizes are in units of 1024 with one decimal below ten
+(`1.5 KB`, `12 KB`), and times are the locale's short local date and time, both in the locale's
+numbers. The locale is `Options::locale`, en-US unless the owner gives another, and
+`conventions` changes it: the Files window follows the [region settings](../locale.md), and the Open
+service gives a dialog them as they are when it opens. Opening a folder, by
 double-clicking it or pressing Enter, shows it; opening a file goes to the owner's `opened`.
 
 ### Folders within folders

@@ -60,7 +60,9 @@ enum class Length { kShort, kMedium, kLong, kFull };
 // system's (services/time.md). The written forms carry no zone; zone() is its abbreviation.
 class Export Locale {
 public:
-  explicit Locale(const Preferences &preferences = {});
+  // en-US, as Preferences' defaults have it.
+  Locale() : Locale(Preferences()) {}
+  explicit Locale(const Preferences &preferences);
 
   // The system.region settings as they are now. To follow them, see Follower.
   static Locale system();

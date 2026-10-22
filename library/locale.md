@@ -53,7 +53,9 @@ for the instant, so liblocale and the C library never disagree about an instant,
 zone data is not used. The written forms leave out the zone; `Locale::zone` is the abbreviation
 `%Z` writes.
 
-The [shell's clock](../apps/shell/README.md) is written with it.
+The [shell's clock](../apps/shell/README.md) is written with it, and the
+[file browser](ui/files.md#browsing) sorts names and writes sizes and times with it, so `libui.so`
+links it and ICU's internationalization library.
 
 ## The C library
 
