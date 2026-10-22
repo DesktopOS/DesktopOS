@@ -1,0 +1,43 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Region",
+  "description": "How dates, times and numbers are written and how text is sorted: the conventions of a locale, and changes to them. A program whose LANG or LC_ variables are set follows those instead. See library/locale.md.",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "locale": {
+      "type": "string",
+      "title": "Formats",
+      "description": "The locale whose conventions are followed, by its BCP 47 tag, such as en-US, en-GB or de-DE. The build lists every locale ICU's data has.",
+      "default": "en-US",
+      "enum": [],
+      "x-ui-enum-titles": [],
+      "x-ui-control": "dropdown"
+    },
+    "hourCycle": {
+      "type": "string",
+      "title": "Clock",
+      "description": "Whether times are shown with hours from 1 to 12 and AM or PM, from 0 to 23, or as the locale shows them.",
+      "default": "automatic",
+      "enum": ["automatic", "h12", "h23"],
+      "x-ui-enum-titles": ["As the locale has it", "12-hour", "24-hour"]
+    },
+    "firstDayOfWeek": {
+      "type": "string",
+      "title": "First day of the week",
+      "description": "The day calendars begin their weeks with.",
+      "default": "automatic",
+      "enum": ["automatic", "sunday", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday"],
+      "x-ui-enum-titles": ["As the locale has it", "Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"],
+      "x-ui-control": "dropdown"
+    },
+    "measurementSystem": {
+      "type": "string",
+      "title": "Measurement",
+      "description": "The units measurements are given in.",
+      "default": "automatic",
+      "enum": ["automatic", "metric", "us", "uk"],
+      "x-ui-enum-titles": ["As the locale has it", "Metric", "United States", "United Kingdom"]
+    }
+  }
+}

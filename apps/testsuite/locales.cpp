@@ -6,22 +6,29 @@
 // strptime() is an X/Open function.
 #define _GNU_SOURCE
 
+#include <base/async.h>
+#include <base/executor.h>
 #include <base/log.h>
+#include <base/timer.h>
 #include <cstdlib>
 #include <cstring>
 #include <ctime>
 #include <cwchar>
 #include <iomanip>
 #include <locale.h>
+#include <locale/locale.h>
+#include <settings/registry.h>
 #include <spawn.h>
 #include <sstream>
 #include <string>
 #include <sys/wait.h>
 #include <unistd.h>
 
-// Writing and reading times in the C library and the programs built on it. Every conversion and
-// flag is checked on the build machine (library/base/mlibc/timeformat_test.cpp); this checks that
-// the C library, libc++ and a ported program reach that code. See library/text.md.
+// Writing and reading times in the C library and the programs built on it, and liblocale with the
+// installed region settings. Every conversion and flag, and liblocale's formats, are checked on the
+// build machine (library/base/mlibc/timeformat_test.cpp, library/locale/locale_test.cpp); this
+// checks that the C library, libc++ and a ported program reach that code, and that liblocale reads
+// and follows system.region. See library/text.md and library/locale.md.
 namespace desktop::locale_test {
 namespace {
 struct Checks {
@@ -114,6 +121,60 @@ void dateCommand(Checks &checks) {
     base::logError("date wrote \"%s\".", output.c_str());
   }
 }
+// liblocale following system.region: the defaults, then a change made through the store as the
+// Settings window makes it, then the defaults again.
+base::Task followRegion(base::Executor &executor, Checks &checks) {
+  setenv("TZ", "UTC", 1);
+  int changes = 0;
+  locale::Follower follower(executor, [&changes] { ++changes; });
+  checks.check(follower.locale().preferences().tag == "en-US" &&
+                   follower.locale().time(kInstant) == "3:04\u202fPM",
+               "the region settings are not American by default");
+
+  settings::Diagnostic error;
+  auto store = settings::domain::open({}, "system.region", error);
+  if (!checks.check(store != nullptr, "the region settings could not be opened")) {
+    executor.stop();
+    co_return;
+  }
+  checks.check(!store->set("locale", settings::Value("xx-YY"), error),
+               "a locale the data does not have was accepted");
+
+  auto timer = base::Timer::create();
+  auto waitFor = [&](int count) -> base::Async<bool> {
+    for (int waited = 0; changes < count && waited < 300; ++waited) {
+      timer.setAfter(std::chrono::microseconds(10000));
+      (void)co_await base::Awaitable(executor, timer.handle());
+    }
+    co_return changes >= count;
+  };
+
+  checks.check(store->set("locale", settings::Value("de-DE"), error) &&
+                   store->set("hourCycle", settings::Value("h12"), error) && store->save(error),
+               "the region settings could not be changed");
+  if (checks.check(co_await waitFor(1), "a change to the region settings was not followed")) {
+    const auto &german = follower.locale();
+    checks.check(german.date(kInstant) == "21.10.2026" && german.time(kInstant) == "3:04\u202fPM",
+                 "the changed settings are not followed");
+  }
+
+  checks.check(store->reset("locale", error) && store->reset("hourCycle", error) &&
+                   store->save(error),
+               "the region settings could not be reset");
+  checks.check(co_await waitFor(2) && follower.locale().date(kInstant) == "10/21/2026",
+               "the reset region settings are not followed");
+  unsetenv("TZ");
+  executor.stop();
+}
+
+void region(Checks &checks) {
+  base::Executor executor;
+  if (!checks.check(executor.valid(), "no executor")) {
+    return;
+  }
+  executor.spawn(followRegion(executor, checks));
+  executor.run();
+}
 } // namespace
 } // namespace desktop::locale_test
 
@@ -122,5 +183,6 @@ int useLocales() {
   Checks checks;
   timeFormats(checks);
   dateCommand(checks);
+  region(checks);
   return checks.failures;
 }

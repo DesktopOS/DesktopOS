@@ -454,7 +454,7 @@ void removeTree(const std::string &root) {
         "/User/Apps/Sliders.json", "/User/System/Display.json", "/User/Apps/Example.json",
         "/System/Apps/Maps.schema.json", "/User/Apps/Maps.json", "/System/Apps/Zones.schema.json",
         "/User/Apps/Zones.json", "/zone1970.tab", "/System/Apps/Paths.schema.json",
-        "/User/Apps/Paths.json"}) {
+        "/User/Apps/Paths.json", "/System/Apps/Titled.schema.json", "/User/Apps/Titled.json"}) {
     ::unlink((root + leaf).c_str());
   }
   for (const char *leaf :
@@ -764,6 +764,49 @@ void zoneForm() {
   tree.update(form.view());
   check(field->region.get() == "US" && field->place.get() == "Eastern",
         "a zone the table does not list is still shown");
+  removeTree(root);
+}
+
+// Choices with titles: radio buttons captioned by them, and a drop-down of them that sets the
+// choice behind the title chosen.
+void titledChoicesForm() {
+  const auto root = scratchRoot();
+  auto registry = scratchRegistry(root);
+  check(writeTree(root + "/System/Apps/Titled.schema.json", R"json({
+    "type": "object", "properties": {
+      "cycle": {"type": "string", "default": "automatic", "enum": ["automatic", "h12"],
+                "x-ui-enum-titles": ["As the locale has it", "12-hour"]},
+      "place": {"type": "string", "default": "en-US", "enum": ["en-GB", "en-US", "fr-FR"],
+                "x-ui-enum-titles": ["English (United Kingdom)", "English (United States)",
+                                     "French (France)"],
+                "x-ui-control": "dropdown"}}
+  })json"),
+        "titled form fixture written");
+  std::vector<Diagnostic> diagnostics;
+  check(registry->load(diagnostics), "titled form fixture loaded");
+  Form form;
+  form.build(*registry);
+  form.select("apps.titled");
+  auto *place = form.field("apps.titled.place");
+
+  ui::Tree tree;
+  tree.update(form.view());
+  tree.layout(640, 480);
+  auto *radio = tree.find("apps.titled.cycle-h12");
+  check(radio && radio->element.label == "12-hour", "a radio button is captioned by its title");
+  auto *list = tree.find("apps.titled.place");
+  check(list && list->element.role() == ui::Role::ComboBox &&
+            place->shown.get() == "English (United States)",
+        "a drop-down shows the chosen value's title");
+
+  auto bounds = list->bounds;
+  click(tree, bounds.x + 4, bounds.y + 4);
+  tree.key(ui::Key::Down);
+  tree.key(ui::Key::Enter);
+  check(place->content.get() == "fr-FR", "choosing a title chooses the value behind it");
+  Diagnostic error;
+  check(form.apply(*registry, error) && registry->get("apps.titled.place")->asString() == "fr-FR",
+        "Apply writes the chosen value");
   removeTree(root);
 }
 
@@ -3515,6 +3558,7 @@ int tests(const char *output) {
   sliderForm();
   mapForm();
   zoneForm();
+  titledChoicesForm();
   fileForm();
   choices();
   menus();

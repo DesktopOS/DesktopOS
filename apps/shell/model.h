@@ -6,6 +6,7 @@
 #include <cmath>
 #include <cstdio>
 #include <ctime>
+#include <locale/locale.h>
 #include <string>
 #include <ui/controls.h>
 #include <vector>
@@ -97,9 +98,9 @@ public:
   // the slider. Zero before then.
   std::function<float(std::string_view)> measure;
 
-  // Whether the clock shows 24-hour time, from system.time.twentyFourHour, rather than 12-hour time
-  // with AM or PM.
-  bool twentyFourHour = false;
+  // The system.region settings' conventions, which the clock is written in, once the shell follows
+  // them.
+  const locale::Locale *locale = nullptr;
 
   // The power service's last reading. False until it answers, which keeps the battery off the bar
   // on a machine without one, and before the first reading.
@@ -301,38 +302,36 @@ public:
   }
 
   // The local time as the clock shows it, or for its tooltip with the date, the seconds and the
-  // zone, in 12- or 24-hour time as twentyFourHour says. The day and a 12-hour clock's hour have no
-  // leading zero.
+  // zone, as the system.region settings write them.
   std::string clockNow(bool full = false) const {
     auto now = std::time(nullptr);
-    const auto *local = std::localtime(&now);
-    if (!local) {
+    if (!locale) {
       return "--:--";
     }
-    const char *format =
-        twentyFourHour ? (full ? "%H:%M:%S" : "%H:%M") : (full ? "%I:%M:%S %p" : "%I:%M %p");
-    char time[32];
-    std::strftime(time, sizeof(time), format, local);
-    std::string text(!twentyFourHour && time[0] == '0' ? time + 1 : time);
     if (!full) {
-      return text;
+      return locale->time(now);
     }
-    char date[64];
-    char zone[32];
-    std::strftime(date, sizeof(date), "%A, %B", local);
-    std::strftime(zone, sizeof(zone), "%Z", local);
-    return std::string(date) + " " + std::to_string(local->tm_mday) + ", " +
-           std::to_string(local->tm_year + 1900) + "\n" + text + " " + zone;
+    return locale->date(now, locale::Length::kFull) + "\n" +
+           locale->time(now, locale::Length::kMedium) + " " + locale::Locale::zone(now);
   }
 
-  // As wide as the clock's widest reading, so it does not move as the time changes.
-  float clockWidth() const {
-    if (!measure) {
+  // As wide as the clock's widest reading, so it does not move as the time changes: the widest of
+  // the hours at :58, measured again when the settings change.
+  float clockWidth() {
+    if (!measure || !locale) {
       return kClockWidth;
     }
-    auto widest =
-        twentyFourHour ? measure("00:00") : std::max(measure("12:00 AM"), measure("12:00 PM"));
-    return widest > 0 ? std::ceil(widest) : kClockWidth;
+    auto identifier = locale->preferences().identifier();
+    if (identifier != clockMeasuredFor_ || clockWidth_ <= 0) {
+      constexpr time_t kSample = 1767574680; // 2026-01-05 00:58 UTC
+      float widest = 0;
+      for (int hour = 0; hour < 24; ++hour) {
+        widest = std::max(widest, measure(locale->time(kSample + hour * 3600)));
+      }
+      clockWidth_ = std::ceil(widest);
+      clockMeasuredFor_ = identifier;
+    }
+    return clockWidth_ > 0 ? clockWidth_ : kClockWidth;
   }
 
   ui::Element view() {
@@ -506,5 +505,9 @@ public:
 
   // The clock's width before the bar has a font to measure it with.
   static constexpr float kClockWidth = 64;
+
+private:
+  float clockWidth_ = 0;
+  std::string clockMeasuredFor_;
 };
 } // namespace desktop::shell

@@ -202,7 +202,8 @@ public:
     // Following the catalog and the settings keeps directory watches waiting.
     catalogWatcher_.reset();
     panelWatcher_.reset();
-    timeWatcher_.reset();
+    model_.locale = nullptr;
+    region_.reset();
     bar_.stop();
     timer_.close();
     noticeTimer_.close();
@@ -246,7 +247,7 @@ public:
     findInstalled();
     findSettings();
     followPanel();
-    followTime();
+    followRegion();
     rebuildApps();
     noticeTimer_ = base::Timer::create();
     executor_.spawn(clock());
@@ -1386,40 +1387,11 @@ private:
     });
   }
 
-  // Whether the clock shows 24-hour time, from system.time, followed so a change saved by the
-  // Settings window or the `Settings` command reaches the bar.
-  static constexpr const char *kTimeDomain = "system.time";
-  static constexpr const char *kTwentyFourHour = "twentyFourHour";
-
-  void followTime() {
-    settings::Diagnostic error;
-    timeSettings_ = settings::domain::open({}, kTimeDomain, error);
-    if (!timeSettings_) {
-      base::logError("Could not read the %s settings (%s); the clock shows 12-hour time.",
-                     kTimeDomain, error.format().c_str());
-      return;
-    }
-    if (!error.message.empty()) {
-      base::logError("The %s settings were not usable (%s); using their defaults.", kTimeDomain,
-                     error.format().c_str());
-    }
-    readHourCycle();
-    timeSettings_->subscribe(kTwentyFourHour, [this](std::string_view, const settings::Value *,
-                                                     const settings::Value *) {
-      readHourCycle();
-      invalidate();
-    });
-    timeWatcher_ = std::make_unique<settings::Watcher>(
-        executor_, *timeSettings_, settings::Roots{}, kTimeDomain,
-        [](const settings::Diagnostic &error) {
-          base::logError("The %s settings were not applied: %s.", kTimeDomain,
-                         error.format().c_str());
-        });
-  }
-
-  void readHourCycle() {
-    const auto *value = timeSettings_ ? timeSettings_->get(kTwentyFourHour) : nullptr;
-    model_.twentyFourHour = value && value->isBoolean() && value->asBoolean();
+  // The clock's conventions, from system.region, followed so a change saved by the Settings window
+  // or the `Settings` command reaches the bar. See library/locale.md.
+  void followRegion() {
+    region_ = std::make_unique<locale::Follower>(executor_, [this] { invalidate(); });
+    model_.locale = &region_->locale();
   }
 
   // Saves Quick Launch, which the store's subscriber then shows.
@@ -1967,9 +1939,8 @@ private:
   std::unique_ptr<settings::Watcher> panelWatcher_;
   std::vector<std::string> pinned_;
 
-  // The system.time settings, for the clock's hour cycle.
-  std::unique_ptr<settings::Store> timeSettings_;
-  std::unique_ptr<settings::Watcher> timeWatcher_;
+  // The system.region settings, followed for the clock.
+  std::unique_ptr<locale::Follower> region_;
 };
 } // namespace desktop::shell
 int main(int argc, char **argv, char **) {

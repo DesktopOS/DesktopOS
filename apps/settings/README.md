@@ -16,7 +16,8 @@ command line below reaches them. The schema chooses each control:
 |---|---|
 | anything under `"readOnly": true` | a label showing the value |
 | `"type": "boolean"` | checkbox |
-| a property with `enum` | a column of radio buttons bound to the selected value |
+| a property with `enum` | a column of radio buttons bound to the selected value, captioned by the parallel `x-ui-enum-titles` where the schema gives them |
+| a property with `enum` and `"x-ui-control": "dropdown"` | a drop-down of the same captions, for a list too long for radio buttons |
 | `"type": "string", "format": "color"` | a color picker with a swatch and hex field |
 | a bounded number or integer with `"x-ui-control": "slider"` | a horizontal slider with a value readout |
 | `"type": "object"` | a heading, and the properties below it |

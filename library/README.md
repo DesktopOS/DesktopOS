@@ -15,6 +15,7 @@ See [loader.md](loader.md) for dynamic linking and process startup, and
 | `libvirtio.so` | Virtio transports and queues | `libpci.so`, `libc++.so`, `libbase.so` |
 | `libsettings.so` | Schema-driven settings values and their JSON persistence | `libc++.so`, `libbase.so` |
 | `libapplications.so` | The application catalog: installed programs' launcher entries | Base C++ libraries |
+| `liblocale.so` | [Regional conventions](locale.md): times, dates, numbers and collation by the region settings | `libicui18n.so`, `libicuuc.so`, `libsettings.so`, base C++ libraries |
 | `libopen.so` | [Intents](../services/open.md#intents) and the Open service's interface | Base C++ libraries |
 | `libgpu.so` | [Native GPU client](gpu/README.md) | Base C++ libraries |
 | `libdrawing.so` | [Skia drawing support](drawing/README.md): text, icons, raster and Vulkan surfaces | `libskia.so`, `libc++.so`, `libbase.so` |

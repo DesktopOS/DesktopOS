@@ -278,6 +278,7 @@ program_libraries += {
     'harfbuzz',
     'icuuc',
     'icui18n',
+    'locale',
     'sqlite3',
   ],
 }
@@ -929,11 +930,12 @@ ui_test = executable(
     '../library/settings/settings.cpp',
     '../library/settings/json.cpp',
     '../library/settings/registry.cpp',
+    '../library/locale/locale.cpp',
   ),
   sources: icon_headers,
   native: true,
-  link_with: [drawing_host_library, skia_native_library],
-  cpp_args: skia_flags + font_native_flags + boost_include + icon_native_flags + first_party_warning_flags + [
+  link_with: [drawing_host_library, skia_native_library, icu_i18n_native_library],
+  cpp_args: skia_flags + font_native_flags + boost_include + icon_native_flags + first_party_warning_flags + icu_public_flags + [
     '-DAPPEARANCE_SCHEMA="' + meson.project_source_root() / 'library/ui/appearance.json' + '"',
   ],
 )
@@ -947,7 +949,7 @@ app_programs += ['Files']
 package_manifests += files('files/files.json')
 
 program_sources += {'Shell': files('shell/main.cpp')}
-program_libraries += {'Shell': ['settings', 'ui', 'window', 'skia', 'drawing', 'applications', 'open']}
+program_libraries += {'Shell': ['settings', 'ui', 'window', 'skia', 'drawing', 'applications', 'open', 'locale']}
 program_schemas += {
   'Shell': [
     'playback',

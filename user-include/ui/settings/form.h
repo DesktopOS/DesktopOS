@@ -22,7 +22,8 @@ namespace desktop::settings {
 // domain's edits.
 //
 // One control per leaf key, chosen by the schema: a boolean is a checkbox, a property with an
-// `enum` is a column of radio buttons, a string with `format: "color"` is a color picker,
+// `enum` is a column of radio buttons captioned by its `x-ui-enum-titles`, or a drop-down of them
+// with `x-ui-control: "dropdown"`, a string with `format: "color"` is a color picker,
 // bounded numbers annotated with `x-ui-control: "slider"` are horizontal sliders with a readout,
 // and anything else is a text field. Each setting has its label -- the title, range and unit the
 // schema declares -- in a column the form's labels share,
@@ -50,9 +51,10 @@ public:
     std::string type;   // the schema's type name, or "map" for a map's place in the form
     std::string domain; // the domain the key is in
     const Value *node = nullptr;
-    Map *map = nullptr;         // the map a "map" field stands for
-    std::vector<Value> choices; // non-empty when the schema declares an enum
-    size_t element = 0;         // index within an array-valued key
+    Map *map = nullptr;              // the map a "map" field stands for
+    std::vector<Value> choices;      // non-empty when the schema declares an enum
+    std::vector<std::string> titles; // the choices as shown: x-ui-enum-titles, or their spellings
+    size_t element = 0;              // index within an array-valued key
     bool array = false;
     bool readOnly = false; // shown, but never collected: the store would refuse it
 
@@ -61,6 +63,8 @@ public:
     // A slider's float binding mirrors content on declaration; gestures write back to content.
     // Keeping the stored spelling preserves values between steps until the user moves the slider.
     ui::State<float> number{0};
+    // A drop-down of choices' title, as it shows it; content is the choice.
+    ui::State<std::string> shown{std::string()};
     // A zone picker's region and place, as its drop-downs show them; content is the zone's name.
     ui::State<std::string> region{std::string()};
     ui::State<std::string> place{std::string()};
@@ -726,6 +730,14 @@ private:
     field.readOnly = readOnly;
     if (const auto *choices = node.find("enum"); choices && choices->isArray()) {
       field.choices = choices->asArray();
+      const auto *titles = node.find("x-ui-enum-titles");
+      for (size_t i = 0; i < field.choices.size(); ++i) {
+        const Value *title = titles && titles->isArray() && i < titles->asArray().size()
+                                 ? &titles->asArray()[i]
+                                 : nullptr;
+        field.titles.push_back(title && title->isString() ? title->asString()
+                                                          : text::format(field.choices[i]));
+      }
     }
   }
 
@@ -1011,11 +1023,16 @@ private:
       return;
     }
     if (!field.choices.empty()) {
+      if (const auto *kind = field.node ? field.node->find("x-ui-control") : nullptr;
+          kind && kind->isString() && kind->asString() == "dropdown") {
+        dropdownControl(field, id, into);
+        return;
+      }
       std::vector<Element> choices;
-      for (const auto &choice : field.choices) {
-        auto spelling = text::format(choice);
+      for (size_t i = 0; i < field.choices.size(); ++i) {
+        auto spelling = text::format(field.choices[i]);
         choices.push_back(radioButton(
-            id + "-" + spelling, spelling, spelling, field.content.bind(),
+            id + "-" + spelling, field.titles[i], spelling, field.content.bind(),
             {lifetime.token(), [this] { status = "Preview updated; not yet applied."; }}));
       }
       into.push_back(labelled(id + "-choices", label(id + "-name", title(field)),
@@ -1077,6 +1094,33 @@ private:
       return;
     }
     into.push_back(labelled(id + "-row", label(id + "-label", title(field)), {field_(field)}));
+  }
+
+  // An enum as a drop-down of its titles, for a list too long for radio buttons. A value the enum
+  // does not list, which the store would refuse, is shown as it is spelled.
+  void dropdownControl(Field &field, const std::string &id, std::vector<ui::Element> &into) {
+    using namespace ui;
+    auto titles = field.titles;
+    std::string current = field.content.get();
+    for (size_t i = 0; i < field.choices.size(); ++i) {
+      if (text::format(field.choices[i]) == field.content.get()) {
+        current = field.titles[i];
+      }
+    }
+    if (std::find(titles.begin(), titles.end(), current) == titles.end()) {
+      titles.push_back(current);
+    }
+    field.shown.set(current);
+    into.push_back(labelled(id + "-row", label(id + "-label", title(field)),
+                            {comboBox(id, std::move(titles), field.shown.bind(),
+                                      {lifetime.token(), [this, &field] {
+                                         for (size_t i = 0; i < field.titles.size(); ++i) {
+                                           if (field.titles[i] == field.shown.get()) {
+                                             field.content.set(text::format(field.choices[i]));
+                                           }
+                                         }
+                                         status = "Preview updated; not yet applied.";
+                                       }})}));
   }
 
   // The zones zoneTable lists, by region and sorted: America to New_York,
