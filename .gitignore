@@ -22,7 +22,7 @@ __pycache__/
 # Ruff's incremental cache
 .ruff_cache/
 
-# Virtualenv holding PyYAML for llvm-libc's hdrgen
+# The build's Python environment; see README.md#requirements
 /.venv/
 
 # The compiler, linker and binary tools, built from external/llvm-project by tools/toolchain.py
