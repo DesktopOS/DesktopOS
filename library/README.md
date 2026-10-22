@@ -115,6 +115,10 @@ rewritten where this system has no POSIX equivalent underneath
   zero (every process's), home directory `/Home` and shell zsh, and one group of the
   same name, embedded from the `/etc/passwd` and `/etc/group` files
   ([settings files](../services/files.md#settings-files)) so the two agree.
+- **Backtraces.** `<execinfo.h>`'s `backtrace` walks the caller's stack with the unwinder
+  the base library carries, by unwind tables rather than frame pointers, and
+  `backtrace_symbols` and `backtrace_symbols_fd` name each frame by its object and, through
+  `dladdr`, the exported symbol before it ([execinfo.cpp](base/mlibc/execinfo.cpp)).
 - **Headers from mlibc's options this system does not build**, in
   [base/mlibc/include](base/mlibc/include): `<getopt.h>`, with `getopt_long` and
   `getopt_long_only` compiled alone from mlibc's glibc option, and resetting as glibc

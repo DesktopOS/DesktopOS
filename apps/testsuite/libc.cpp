@@ -10,7 +10,9 @@
 #include <cerrno>
 #include <condition_variable>
 #include <cstdint>
+#include <cstdlib>
 #include <cstring>
+#include <execinfo.h>
 #include <fcntl.h>
 #include <mutex>
 #include <pthread.h>
@@ -20,13 +22,14 @@
 
 // C library calls that language runtimes and browsers depend on and nothing else in the suite
 // reaches: what each thread's stack bounds are, that ended threads' stacks and control blocks are
-// released, resource limits, fdatasync, and thread names.
+// released, resource limits, fdatasync, thread names, and backtraces.
 namespace desktop {
 int useStackBounds();
 int useStackRelease();
 int useThreadRelease();
 int useResourceLimits();
 int useThreadNames();
+int useBacktrace();
 
 namespace {
 
@@ -536,6 +539,37 @@ int useThreadNames() {
   }
 
   checks.check(!pthread_setname_np(pthread_self(), ""), "removing this thread's name failed");
+  return checks.failures;
+}
+
+namespace {
+// Not inlined, so it is a frame of its own whose caller is useBacktrace.
+[[gnu::noinline]] int traceFromHere(void **frames, int capacity) {
+  return backtrace(frames, capacity);
+}
+} // namespace
+
+int useBacktrace() {
+  Checks checks{"Backtraces"};
+
+  void *frames[64];
+  int count = traceFromHere(frames, 64);
+  checks.check(count >= 3, "backtrace found fewer than three frames");
+  checks.check(backtrace(frames, 1) == 1, "backtrace did not stop at its buffer's size");
+  checks.check(!backtrace(frames, 0), "backtrace into no room was not empty");
+
+  // The frames are named by the objects holding them: this program's image and, below main, the
+  // base library's start.
+  count = traceFromHere(frames, 64);
+  char **lines = backtrace_symbols(frames, count);
+  if (checks.check(lines, "backtrace_symbols failed")) {
+    bool program = false;
+    for (int index = 0; index < count; ++index) {
+      program = program || strstr(lines[index], "TestSuite");
+    }
+    checks.check(program, "no frame was named by the program's image");
+    free(lines);
+  }
   return checks.failures;
 }
 } // namespace desktop

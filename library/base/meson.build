@@ -110,6 +110,7 @@ base_port_library = static_library(
   'base_port',
   files(
     'mlibc/collate.cpp',
+    'mlibc/execinfo.cpp',
     'mlibc/ifaddrs.cpp',
     'mlibc/lookup.cpp',
     'mlibc/malloc.cpp',

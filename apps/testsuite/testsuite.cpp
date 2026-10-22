@@ -186,6 +186,7 @@ int useStackRelease();
 int useThreadRelease();
 int useResourceLimits();
 int useThreadNames();
+int useBacktrace();
 int localSocketChild();
 int testGraphite(bool accelerated);
 int testSharedImage();
@@ -25249,6 +25250,10 @@ int main(int argc, char *argv[], char *[]) {
   }
 
   if (auto result = runTest("useThreadNames", desktop::useThreadNames)) {
+    return result;
+  }
+
+  if (auto result = runTest("useBacktrace", desktop::useBacktrace)) {
     return result;
   }
 
