@@ -138,8 +138,8 @@ which the Loader holds, carries it. The Loader uses it for the manifest key belo
 
 A launch can start a program below normal: `Loader.launch`'s `priority` is `low` or
 `idle`, which the Loader sets before the program's first thread runs, lowering a
-manifest's level to it. `base::spawn` and zsh's launcher ask for their own process's
-level when it is below normal (`childPriority` in
+manifest's level to it. `base::spawn`, which zsh starts its commands with, asks for its
+own process's level when it is below normal (`childPriority` in
 [spawn.h](../user-include/base/spawn.h)), so a lowered program's children start where
 it is, as a Unix child inherits its parent's niceness. That is the launcher's choice
 rather than something enforced: any program may start one at normal.

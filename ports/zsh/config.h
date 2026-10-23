@@ -105,6 +105,11 @@
 #define HAVE_UNISTD_H 1
 #define HAVE_UNAME 1
 #define HAVE_UNSETENV 1
+// Children are started with posix_spawn's machinery and collected with waitpid(), which reports
+// those this shell stopped and resumed, so the job table and job control are upstream's. See
+// README.md#jobs.
+#define HAVE_WAITPID 1
+#define JOB_CONTROL 1
 #define HAVE_UNION_INIT 1
 #define HAVE_VARIABLE_LENGTH_ARRAYS 1
 #define HAVE_WCHAR_H 1

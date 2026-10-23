@@ -6853,9 +6853,9 @@ static desktop::base::Task zshLauncher(desktop::base::Executor &executor,
       // installed toybox links.
       "cd /Desktop/Settings/System || exit 11; wc -c Log.schema.json; "
       "basename /one/two/three; "
-      // Every pipeline stage is a separately launched program. Absolute names are used where zsh
-      // has a builtin of the same name, since a builtin cannot run concurrently with the Stream
-      // relay without cloning the shell.
+      // Every pipeline stage but the last is a separately launched program. Absolute names are
+      // used where zsh has a builtin of the same name, since a builtin before a pipe would have to
+      // run beside the shell, in a copy of it.
       "/Desktop/Apps/printf 'alpha\\nbeta\\n' | "
       "  /Desktop/Apps/sed 's/^/pipeline-basic:/'; "
       "/Desktop/Apps/cat | /Desktop/Apps/sed 's/^/pipeline-input:/'; "
@@ -6870,7 +6870,7 @@ static desktop::base::Task zshLauncher(desktop::base::Executor &executor,
       "/Desktop/Apps/seq 1 20000 | /Desktop/Apps/wc -l | "
       "  /Desktop/Apps/sed 's/^/pipeline-large:/'; "
       // head closes its input while yes is still writing. yes's next write raises SIGPIPE, which
-      // ends it with 141, or the runner ends it with that status first once head has.
+      // ends it with 141.
       "/Desktop/Apps/yes early | /Desktop/Apps/head -n 1 | "
       "  /Desktop/Apps/sed 's/^/pipeline-early:/'; "
       "print -- pipeline-early-status:${(j:,:)pipestatus}:$?; "
@@ -6883,11 +6883,17 @@ static desktop::base::Task zshLauncher(desktop::base::Executor &executor,
       "print -- pipeline-pipefail:${(j:,:)pipestatus}:$?; unsetopt pipefail; "
       "! /Desktop/Apps/true | /Desktop/Apps/false; "
       "print -- pipeline-not:${(j:,:)pipestatus}:$?; "
-      // Rejected before wc launches: only external stages are supported.
-      "print nope | /Desktop/Apps/wc -l; print -- pipeline-rejected:$?; "
-      // Collection also resolves every executable before the first stage starts.
+      // A builtin before a pipe runs first, in this shell, and the next stage reads what it wrote.
+      "print -l one two | /Desktop/Apps/wc -l | /Desktop/Apps/sed 's/^ "
+      "*/pipeline-builtin-first:/'; "
+      "{ print inner; /Desktop/Apps/printf 'nested\\n' | /Desktop/Apps/cat } | "
+      "  /Desktop/Apps/sed 's/^/pipeline-compound-first:/'; "
+      // A stage that is not found reports 127, as its child would have, and the rest still run.
       "/Desktop/Apps/not-there | /Desktop/Apps/true; "
       "print -- pipeline-not-found:${(j:,:)pipestatus}:$?; "
+      // The last stage runs in this shell, as upstream runs it, so it can be a builtin whose
+      // variable outlives the pipeline.
+      "/Desktop/Apps/printf 'read-last\\n' | read last; print -- pipeline-builtin-last:$last; "
       // Redirection. The shell applies it to its own descriptors, as upstream does, and the
       // launcher gives a child whatever descriptors 0, 1 and 2 have become, so builtins, compound
       // commands and external commands all redirect the same way. The test creates the directory
@@ -6969,10 +6975,18 @@ static desktop::base::Task zshLauncher(desktop::base::Executor &executor,
       "/Desktop/Apps/ls /definitely-not-present |& /Desktop/Apps/sed 's/^/stage-merged:/' "
       "  > $dir/merged; "
       "read staged < $dir/merged; print -- stage-merged-file:${staged:+seen}; "
-      // Rejected: the pipe owns the end a middle stage would redirect, and nothing is opened or
-      // launched for such a pipeline.
-      "/Desktop/Apps/cat > $dir/session | /Desktop/Apps/wc -l; "
-      "print -- stage-rejected:$?; "
+      // A middle stage's output redirected: the file wins over the pipe, as the last redirection
+      // does with MULTIOS off, and the next stage reads nothing.
+      "/Desktop/Apps/printf 'middle\\n' > $dir/session | /Desktop/Apps/wc -l | "
+      "  /Desktop/Apps/sed 's/^ */stage-middle:/'; "
+      "read middle < $dir/session; print -- stage-middle-file:$middle; "
+      // In the background, and waited for. Output to a file, so it cannot interleave with this
+      // shell's.
+      "/Desktop/Apps/printf 'background\\n' > $dir/background & wait $!; "
+      "print -- background-status:$?; read background < $dir/background; "
+      "print -- background:$background; "
+      // A builtin cannot be put in the background.
+      "eval 'print nope &'; print -- background-builtin:$?; "
       // Characters rather than bytes: the C library is UTF-8, so the length counts e acute once
       // and the case conversion reaches it. See library/text.md.
       "word=$'\\u00e9t\\u00e9'; print -- multibyte:${#word}:${(U)word}; "
@@ -7103,8 +7117,11 @@ static int useZsh() {
       "pipeline-status:1,0:0",
       "pipeline-pipefail:1,0:1",
       "pipeline-not:0,1:0",
-      "pipeline-rejected:1",
-      "pipeline-not-found:127,127:127",
+      "pipeline-builtin-first:2",
+      "pipeline-compound-first:inner",
+      "pipeline-compound-first:nested",
+      "pipeline-not-found:127,0:0",
+      "pipeline-builtin-last:read-last",
       // Redirection: what was written, and that the shell still had its own output afterward.
       "redir-file:one:two",
       "redir-restored",
@@ -7134,7 +7151,11 @@ static int useZsh() {
       "stage-here:document",
       "stage-error:seen",
       "stage-merged-file:seen",
-      "stage-rejected:1",
+      "stage-middle:0",
+      "stage-middle-file:middle",
+      "background-status:0",
+      "background:background",
+      "background-builtin:1",
       "multibyte:3:\xc3\x89T\xc3\x89",
       "sed-in-place:after",
       "find-delete:gone",
@@ -7171,7 +7192,8 @@ static int useZsh() {
 //
 // Each line is typed once the child has read everything typed before and is waiting to read more,
 // as a person types at a prompt. An interrupt is typed once the child has read everything and has
-// stopped reading for a while, as a person interrupts a command that is running.
+// stopped reading for a while, as a person interrupts a command that is running: Ctrl-C, or what
+// the step names instead, such as Ctrl-Z.
 class ScriptedTerminal {
 public:
   struct Step {
@@ -7230,7 +7252,7 @@ public:
           type(step.typed);
         } else if (step.interrupt && (quiet >= 300'000)) {
           ++interrupts_;
-          type("\3");
+          type(step.typed.empty() ? std::string_view("\3") : std::string_view(step.typed));
         }
       }
       timer.setAfter(std::chrono::microseconds(kTurn));
@@ -7382,6 +7404,17 @@ static int useZle() {
                     Step{"/Desktop/Apps/sleep 100 < /Desktop/Test/Relative.txt\r"},
                     Step{"", true},
                     Step{"echo redirected:$?\r"},
+                    // Job control: Ctrl-Z stops the command, which then waits in the job table to
+                    // be continued in the background and brought back, where Ctrl-C ends it.
+                    Step{"/Desktop/Apps/sleep 100\r"},
+                    Step{"\32", true},
+                    Step{"jobs\r"},
+                    Step{"bg\r"},
+                    Step{"fg\r"},
+                    Step{"", true},
+                    Step{"echo resumed:$?\r"},
+                    Step{"/Desktop/Apps/true &\r"},
+                    Step{"wait; echo waited:$?\r"},
                     Step{"echo $((6*7))\r"},
                     Step{"\33[A\r"},
                     // Typed once the editor has read the line and waits for more, the interrupt
@@ -7456,9 +7489,11 @@ static int useZle() {
     ++failures;
   }
 
+  // Lines of output alone, since a process ID a job announces may hold the digits too.
   size_t ran = 0;
-  for (size_t at = text.find("42"); at != std::string::npos; at = text.find("42", at + 1)) {
-    ++ran;
+  for (size_t at = text.find("\n42"); at != std::string::npos; at = text.find("\n42", at + 1)) {
+    auto end = at + 3;
+    ran += (end < text.size()) && ((text[end] == '\r') || (text[end] == '\n'));
   }
 
   // Twice: once as typed, and once as recalled by the up arrow.
@@ -7495,6 +7530,12 @@ static int useZle() {
   }
   if (!hasOutputLine("pipeline:130,130:130")) {
     debugf("  Ctrl-C did not terminate every foreground pipeline stage with status 130.\n");
+    ++failures;
+  }
+  if ((text.find("suspended  /Desktop/Apps/sleep 100") == std::string::npos) ||
+      (text.find("continued  /Desktop/Apps/sleep 100") == std::string::npos) ||
+      !hasOutputLine("resumed:130") || !hasOutputLine("waited:0")) {
+    debugf("  Ctrl-Z, jobs, bg, fg and & did not stop, list, continue and resume jobs.\n");
     ++failures;
   }
   if (!hasOutputLine("redirected:130")) {

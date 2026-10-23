@@ -3,7 +3,24 @@
 The port installs `/Desktop/Apps/zsh` from the pinned upstream source. Local build
 generation in [zsh-port.py](../../tools/zsh-port.py) replaces Autoconf and target-side
 build tools. It includes shell syntax, variables, functions, builtins, pathname
-expansion, sourced scripts, foreground commands, redirection and restricted pipelines.
+expansion, sourced scripts, redirection, pipelines, background jobs and job control.
+
+## Starting commands
+
+Nothing forks. An external command reaches the half of `execcmd_exec()` upstream runs in the
+forked child, in the shell itself: its redirections, and the pipe to the next stage, are applied to
+the shell's own descriptors with zsh's save/replace/restore logic, and at the point of exec
+[launcher.cpp](launcher.cpp) starts the program with `base::spawn`, giving it whatever descriptors 0,
+1 and 2 are then. The shell's descriptors are put back, and the child joins the job table as a
+forked child would, so everything after the launch is upstream's: waiting for the job, `$?`,
+`$pipestatus`, job control. A command that cannot be started joins the job already ended with the
+status its child would have exited with, 127, or 126 for one the Loader refuses with access
+denied, and zsh reports it as a failed exec, such as `zsh: no such file or directory: ./prog`.
+
+What `base::spawn` gives a child is described in [spawn.h](../../user-include/base/spawn.h):
+inherited streams are duplicated, pipe and pseudoterminal ends are given as they are, and other
+descriptors are served or passed. A relative command name with dot components is resolved by name
+first, since the Loader walks none.
 
 ## Redirection
 
@@ -11,40 +28,32 @@ Builtins, functions and compound commands use zsh's descriptor save/replace/rest
 logic. Descriptors 0–2 are ordinary entries, so `dup2` can redirect them. `exec > file`
 keeps the redirection in the shell and affects later children.
 
-[launcher.cpp](launcher.cpp) exports the current descriptors when launching a child.
-Inherited streams are duplicated, pipe and pseudoterminal ends are given as they are, and files
-and other descriptors are served through Stream connections. Children receive channels and rings,
-not a cloned descriptor table.
-
 Here-documents and here-strings use `openMemory` descriptors rather than upstream's
 unlinked temporary file, so they need no writable temporary directory.
 
 Differences from upstream behavior:
 
 - `MULTIOS` is off; the last redirection wins instead of spawning a tee process.
-- Closing an output descriptor gives a child a discard stream; the shell's own
-  descriptor is closed normally.
-- Process substitution, subshells and other constructs requiring `fork` are refused.
+- A descriptor 0, 1 or 2 closed with `>&-` is `/dev/null` for a child, so its writes are
+  discarded rather than failing; the shell's own descriptor is closed normally.
+- Process substitution, subshells, command substitution and other constructs requiring `fork`
+  are refused.
 
 ## Pipelines
 
-Pipelines support simple external commands, connected by
-[pipes](../../services/files.md#pipes) the shell creates and hands to the stages, so
-the bytes go from one stage to the next without passing through the shell. Stderr is
-inherited unless redirected or connected with `|&`. Parameter and pathname expansion
-happen before launch; `pipestatus`, `PIPEFAIL` and `!` reflect child results. An
-upstream producer whose consumer exits early ends with status 141: its next write raises
-`SIGPIPE`, or the launcher terminates it with that status first.
+Pipelines are upstream's: the stages are started in turn, joined by
+[pipes](../../services/files.md#pipes), so the bytes go from one external stage to the next
+without passing through the shell. Each stage's redirections apply to it as upstream applies them,
+and with `MULTIOS` off a stage redirecting the descriptor its pipe would have used loses the pipe.
+An upstream producer whose consumer exits early ends with status 141 when its next write raises
+`SIGPIPE`.
 
-The first stage can redirect input and the last output; any stage can redirect
-stderr or use `2>&1`. Conflicting pipe-end redirections are rejected. Files are
-opened before launch and served until the children finish; a redirection to a pipe
-end, and a pipe the shell itself was started with, are given to the stage as they
-are.
-
-Assignments, builtins, functions, compound commands, substitutions, background jobs,
-coprocesses and timed pipelines are rejected before any stage starts. Use an absolute
-command path when its name would otherwise resolve to a builtin.
+As upstream, the last stage runs in the shell when it is a builtin, function or compound command,
+so `cmd | read var` sets `var`. One before a pipe, which upstream forks for, runs in the shell
+first and to completion, its output held in an unlinked file in `/tmp`, which the next stage then
+reads in place of the pipe. So such a stage does not stream: the next stage starts only once it is
+done, one that never finishes never lets the next start, and what it changes in the shell, such as
+a variable, stays changed.
 
 ## Editing and completion
 
@@ -64,7 +73,7 @@ a command substitution, its one change from upstream.
 
 A completion function that runs a command for its output, through `$(...)` or `_call_program`,
 fails, since a command substitution needs a fork; `_arguments` reading a command's `--help` is
-one.
+one. One that pipes a builtin's output works, as any pipeline does (see [Pipelines](#pipelines)).
 
 [termcap.c](termcap.c) describes the supported `xterm-256color` subset. `TERM=dumb`
 keeps scripted test shells on plain input. See [terminal.md](../../services/terminal.md)
@@ -79,23 +88,30 @@ At a prompt, a window change or Ctrl-C reported by a terminal read runs zsh's `S
 [interrupts and window changes](../../services/terminal.md#interrupts-and-window-changes)).
 Ctrl-D is a raw byte handled by ZLE.
 
-## Interrupting commands
+## Jobs
 
-The shell is its terminal's session, so Ctrl-C, window changes and the window closing reach it as
-attention events. While a command runs, the launcher holds `SIGINT`, `SIGWINCH` and `SIGHUP` and
-passes each to the command's stages instead of running zsh's handlers; an interrupt also stops
-launching further stages, including when it was typed after the line was entered and before the
-command started. See
-[interrupts and window changes](../../services/terminal.md#interrupts-and-window-changes).
+The job table is upstream's, and with job control on, as it is in an interactive shell, so are
+`&`, `jobs`, `fg`, `bg`, `wait`, `kill %n`, `disown` and the notices of jobs that stop or end.
+Each child's `SIGCHLD` reaches zsh's handler, which collects it with `waitpid`. A builtin, function
+or compound command cannot be put in the background, since it would have to run beside the shell.
 
-The launcher holds `SIGCHLD` too and posts it to the shell as each stage ends, so zsh's handler
-runs once the command is done, as a forking shell's runs while it waits for the job. It finds no
-child to reap, since zsh starts none itself, and a `trap` on `CHLD` runs only for background jobs,
-which are refused.
+The shell is its terminal's session, so Ctrl-C, Ctrl-Z, window changes and the window closing reach
+it as attention events, not the job in front of the terminal (see
+[interrupts and window changes](../../services/terminal.md#interrupts-and-window-changes)). While
+zsh waits for a foreground job, its handlers pass `SIGINT`, `SIGTSTP` and `SIGWINCH` on to each of
+the job's processes, as a terminal gives them to its foreground process group; otherwise Ctrl-C is
+the shell's own and Ctrl-Z is dropped. The hang-up is the shell's, which ends it and hangs up its
+jobs as upstream's does.
 
-The watch ends once child results are collected, before the next prompt, and what arrived after it
-ended runs zsh's own handler then. There is no background job control or process-group model, and
-a `trap` on these signals does not run while a command does.
+There are no process groups: each process is its own, so zsh signals a job's processes one by one
+rather than the group. A job is stopped by the C library suspending each of its processes, which
+`SIGTSTP` asks of a child (see `signalChild` in [spawn.h](../../user-include/base/spawn.h)), and
+continued by `SIGCONT`; a program's own `SIGTSTP` handler never runs, so a full-screen program is
+stopped without restoring the terminal, and zsh puts back its own settings. A background job
+shares the terminal with the shell: nothing stops it reading the terminal, as `SIGTTIN` would.
+
+A non-interactive shell catches no `SIGINT`, as upstream, so a script that is a terminal's session
+ends at Ctrl-C and leaves the command it was running.
 
 ## Persistent state
 

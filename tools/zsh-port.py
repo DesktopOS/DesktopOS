@@ -114,14 +114,31 @@ def generate_prototypes(source_root: pathlib.Path, source: pathlib.Path, logical
     return select("E"), select("L")
 
 
+def replaced(source: str, old: str, new: str, what: str) -> str:
+    """`source` with `old`, which must be there, replaced once by `new`."""
+    if old not in source:
+        raise RuntimeError(f"zsh {what} no longer has the code this patches")
+    return source.replace(old, new, 1)
+
+
 def patched_exec(source: str) -> str:
-    desktop_pipeline = r"""
+    """Start external commands with desktop_zsh_spawn where upstream forks, and keep the shell, which
+    nothing forks, out of the code written for the child.
+
+    Everything around the launch is upstream's. A command reaches the child's half of
+    execcmd_exec() in the shell itself: its redirections, and the pipe to the next stage, are
+    applied to the shell's own descriptors, the child is spawned with them, and fixfds() puts them
+    back. The child goes into the job table as a forked one would, and execpline() waits for the job,
+    or leaves it in the background, so pipelines, `&`, Ctrl-Z, `fg`, `bg`, `jobs`, `wait` and
+    `kill %n` are upstream's own. A builtin, function or compound command before a pipe runs in the
+    shell first, its output held in a file for the next stage. What cannot be done without a copy
+    of the shell is refused: a subshell, process substitution, and a builtin, function or compound
+    command in the background. See ports/zsh/README.md.
+    """
+    desktop_spawn = r"""
 #ifdef DESKTOPOS_NATIVE_SPAWN
 /*
- * A DesktopOS pipeline is a set of independently launched external programs joined by Stream
- * services. It deliberately does not enter zsh's job/process machinery: there is no shell clone,
- * no descriptor pipe, and no process group to manufacture. Keeping the collector here means zsh
- * still owns parsing, parameter expansion and pathname generation before C++ is handed argv.
+ * Whether a word holds a command or process substitution, each of which needs a copy of the shell.
  */
 
 /**/
@@ -145,29 +162,10 @@ desktop_word_has_substitution(char *word)
     return 0;
 }
 
-/**/
-static int
-desktop_pipeline_has_substitution(LinkList args)
-{
-    LinkNode node;
-
-    for (node = firstnode(args); node; incnode(node))
-	if (desktop_word_has_substitution((char *)getdata(node)))
-	    return 1;
-    return 0;
-}
-
 /*
- * Whether every redirection here is one this shell can perform on itself.
- *
- * It can perform most of them, and does it upstream's way: open the file, movefd the original out
- * of the way, redup the new one over it, and fixfds it back when the command is done. Nothing
- * forks, so that is the shell's own descriptor table -- and the launcher hands a child whatever
- * descriptors 0, 1 and 2 have become. See ports/zsh/README.md.
- *
- * What it cannot do is process substitution, which is a second process joined by a pipe: `< <(cmd)`
- * and `> >(cmd)` arrive as their own redirection types, and a substitution inside an ordinary
- * redirection's name is the same thing one expansion later.
+ * Whether every redirection here is one this shell can perform on itself, which is all of them but
+ * process substitution: `< <(cmd)` and `> >(cmd)` arrive as their own redirection types, and a
+ * substitution inside an ordinary redirection's name is the same thing one expansion later.
  */
 
 /**/
@@ -191,269 +189,197 @@ desktop_redirection_supported(LinkList redir)
 }
 
 /*
- * Opens what a pipeline stage redirects, before any stage is launched.
- *
- * A stage cannot use addfd() the way a single command does: this runs before the first process
- * starts, so redirecting the shell's own descriptors here would redirect every stage at once and
- * leave them redirected. The files are opened and kept as descriptors of this shell's instead, and
- * the launcher serves each one to the child that asked for it.
- *
- * The pipe owns the ends it is: a stage that is not the first cannot redirect its input, and one
- * that is not the last cannot redirect its output. Everything else is refused rather than half
- * done, which is what the rest of this pipeline model does too.
+ * What execute() started, for execcmd_exec() to put into the job table once the shell's
+ * descriptors are its own again: the child's process ID, or for a command that could not be
+ * started, the status a forked child would have exited with.
+ */
+static pid_t desktop_spawned;
+static int desktop_unstarted;
+
+/*
+ * Process IDs for the commands that were never started, counting down from the largest a pid_t
+ * holds, which no process here has: kill() of one fails with ESRCH, which killjb() ignores, and no
+ * waitpid() returns one.
+ */
+static pid_t desktop_unstarted_pid = INT_MAX;
+
+/*
+ * The output of a builtin, function or compound command before a pipe, which runs here in the shell
+ * where upstream forks for it: an unlinked file in /tmp, which execpline2() gives the next stage in
+ * place of the pipe once the command is done. -1 when there is none.
+ */
+static int desktop_captured = -1;
+
+/**/
+static int
+desktop_capture_file(void)
+{
+    static unsigned serial;
+    char name[64];
+    int fd;
+
+    sprintf(name, "/tmp/zsh-%ld-%u", (long)getpid(), serial++);
+    if ((fd = open(name, O_RDWR | O_CREAT | O_EXCL | O_NOCTTY, 0600)) < 0)
+	return -1;
+    unlink(name);
+    return movefd(fd);
+}
+
+/*
+ * The parent's half of execcmd_fork(): the new process joins the job, as one in a pipeline, in the
+ * background or alone. A command that was not started joins it already ended with the status its
+ * child would have had, so that $pipestatus and PIPEFAIL see it as they would upstream;
+ * desktop_settle() finishes a job of nothing else.
  */
 
 /**/
-static int
-desktop_pipeline_open(Execcmd_params eparams, int first, int final,
-		      struct desktop_zsh_pipeline_stage *stage)
+static void
+desktop_join_job(int how, char *text)
 {
-    LinkNode node;
+    struct timeval now;
+    struct timezone dummy_tz;
+    Process pn;
 
-    if (!eparams->redir || empty(eparams->redir))
-	return 1;
+    if (!desktop_spawned && !desktop_unstarted)
+	return;
 
-    for (node = firstnode(eparams->redir); node; incnode(node)) {
-	Redir fn = (Redir)getdata(node);
-	int *slot = NULL;
-	int opened = -1;
-
-	if (fn->varid || desktop_word_has_substitution(fn->name))
-	    return 0;
-
-	if (fn->type == REDIR_MERGEOUT) {
-	    /* 2>&1, which is what |& becomes: the error follows the output, wherever that is. */
-	    if (fn->fd1 != 2 || !fn->name || strcmp(fn->name, "1"))
-		return 0;
-	    stage->pipe_error = 1;
-	    continue;
-	}
-
-	if (fn->type == REDIR_HERESTR) {
-	    if (fn->fd1 || !first)
-		return 0;
-	    opened = getherestr(fn);
-	    slot = &stage->input;
-	} else {
-	    if (xpandredir(fn, eparams->redir) || errflag)
-		return 0;
-
-	    switch (fn->fd1) {
-	    case 0:
-		if (!first || (fn->type != REDIR_READ))
-		    return 0;
-		opened = open(unmeta(fn->name), O_RDONLY | O_NOCTTY);
-		slot = &stage->input;
-		break;
-	    case 1:
-		if (!final)
-		    return 0;
-		slot = &stage->output;
-		break;
-	    case 2:
-		slot = &stage->error;
-		break;
-	    default:
-		return 0;
-	    }
-
-	    if (fn->fd1) {
-		if (IS_APPEND_REDIR(fn->type))
-		    opened = open(unmeta(fn->name),
-				  O_WRONLY | O_APPEND | O_CREAT | O_NOCTTY, 0666);
-		else if (IS_WRITE_FILE(fn->type))
-		    opened = clobber_open(fn);
-		else
-		    return 0;
-	    }
-	}
-
-	if (opened < 0) {
-	    zwarn("%e: %s", errno, fn->name);
-	    return 0;
-	}
-
-	/* Last one wins, as it does everywhere else here: MULTIOS is off. */
-	if (*slot >= 0)
-	    close(*slot);
-	*slot = opened;
+    gettimeofday(&now, &dummy_tz);
+    if (desktop_spawned) {
+	if (how & Z_ASYNC)
+	    lastpid = (zlong) desktop_spawned;
+	addproc(desktop_spawned, text, 0, &now, -1, -1);
+	pipecleanfilelist(jobtab[thisjob].filelist, 1);
+    } else {
+	addproc(desktop_unstarted_pid--, text, 0, &now, -1, -1);
+	for (pn = jobtab[thisjob].procs; pn->next; pn = pn->next)
+	    ;
+	pn->status = desktop_unstarted << 8;
     }
-
-    return 1;
+    desktop_spawned = 0;
+    desktop_unstarted = 0;
 }
+
+/*
+ * A job whose commands have all ended without anything to wait for, because none of them was
+ * started, is updated here: no SIGCHLD will arrive to do it.
+ */
 
 /**/
 static void
-desktop_pipeline_close(struct desktop_zsh_pipeline_stage *stages, int count)
+desktop_settle(int job)
 {
-    int index;
+    Process pn;
 
-    for (index = 0; index < count; index++) {
-	if (stages[index].input >= 0)
-	    close(stages[index].input);
-	if (stages[index].output >= 0)
-	    close(stages[index].output);
-	if (stages[index].error >= 0)
-	    close(stages[index].error);
-	stages[index].input = stages[index].output = stages[index].error = -1;
-    }
-}
-
-/**/
-static int
-desktop_execpline(Estate state, wordcode code, int how, int slflags)
-{
-    struct desktop_zsh_pipeline_stage stages[MAX_PIPESTATS];
-    struct estate cursor = *state;
-    int statuses[MAX_PIPESTATS];
-    int count = 0, supported = 1, failure = 1, slot;
-
-    memset(stages, 0, sizeof(stages));
-    memset(statuses, 0, sizeof(statuses));
-    for (slot = 0; slot < MAX_PIPESTATS; slot++)
-	stages[slot].input = stages[slot].output = stages[slot].error = -1;
-
-    if ((how & (Z_ASYNC | Z_DISOWN | Z_TIMED)) || (slflags & WC_SUBLIST_COPROC)) {
-	zwarn("background, timed and coprocess pipelines are not supported");
-	supported = 0;
-    }
-
-    for (;;) {
-	struct execcmd_params eparams;
-	int final = WC_PIPE_TYPE(code) == WC_PIPE_END;
-	Wordcode next = NULL;
-
-	if (!final) {
-	    next = cursor.pc + *cursor.pc;
-	    ++cursor.pc;
-	}
-	execcmd_analyse(&cursor, &eparams);
-
-	if (count == MAX_PIPESTATS) {
-	    if (supported)
-		zwarn("pipeline has more than %d stages", MAX_PIPESTATS);
-	    supported = 0;
-	} else if (supported) {
-	    char *command;
-	    char **argument;
-
-	    if (eparams.type != WC_SIMPLE || eparams.varspc) {
-		zwarn("pipeline stage %d must be an external command without assignments",
-		     count + 1);
-		supported = 0;
-	    } else if (desktop_pipeline_has_substitution(eparams.args)) {
-		zwarn("pipeline stage %d uses a command or process substitution, which is not supported",
-		     count + 1);
-		supported = 0;
-	    } else {
-		if (eparams.htok)
-		    prefork(eparams.args, 0, NULL);
-		if (!errflag && eparams.htok)
-		    globlist(eparams.args, 0);
-
-		if (errflag || !eparams.args || empty(eparams.args)) {
-		    supported = 0;
-		} else {
-		    command = (char *)peekfirst(eparams.args);
-		    if (shfunctab->getnode(shfunctab, command) ||
-			builtintab->getnode(builtintab, command)) {
-			zwarn("pipeline stage %d is a shell builtin or function; use an external path",
-			     count + 1);
-			supported = 0;
-		    } else if (!(command = findcmd(command, 1, 0))) {
-			zwarn("command not found: %s", (char *)peekfirst(eparams.args));
-			statuses[count] = 127;
-			failure = 127;
-			supported = 0;
-		    } else {
-			stages[count].arguments = makecline(eparams.args);
-			for (argument = (char **)stages[count].arguments; *argument; argument++)
-			    unmetafy(*argument, NULL);
-			unmetafy(command, NULL);
-			stages[count].path = command;
-
-			/* After the command resolves, so a stage that is not going to run
-			 * has not already made an empty file out of what it would have
-			 * written to. */
-			if (!desktop_pipeline_open(&eparams, count == 0, final,
-						  &stages[count])) {
-			    if (!errflag)
-				zwarn("pipeline stage %d has a redirection this shell cannot make in a pipeline",
-				     count + 1);
-			    supported = 0;
-			}
-		    }
-		}
-	    }
-	}
-
-	count++;
-	if (final)
-	    break;
-	cursor.pc = next;
-	code = *cursor.pc++;
-    }
-
-    state->pc = cursor.pc;
-    if (count > MAX_PIPESTATS)
-	count = MAX_PIPESTATS;
-
-    if (supported) {
-	(void)desktop_zsh_launch_pipeline(stages, count, environ, statuses);
-	failure = statuses[count - 1];
-	if (isset(PIPEFAIL)) {
-	    int index;
-	    for (index = 0; index < count; index++)
-		if (statuses[index])
-		    failure = statuses[index];
-	}
-    } else {
-	int index;
-	for (index = 0; index < count; index++)
-	    statuses[index] = failure;
-    }
-
-    desktop_pipeline_close(stages, count);
-    memcpy(pipestats, statuses, sizeof(int) * count);
-    numpipestats = count;
-    lastval = failure;
-    if ((slflags & WC_SUBLIST_NOT) && !errflag)
-	lastval = !lastval;
-    return lastval;
+    if (job < 0 || !jobtab[job].procs)
+	return;
+    for (pn = jobtab[job].procs; pn; pn = pn->next)
+	if (pn->status == SP_RUNNING)
+	    return;
+    update_job(jobtab + job);
 }
 #endif
 
 """
-    marker = "/* Execute a pipeline.                                                *\n"
-    if marker not in source:
-        raise RuntimeError("zsh exec.c no longer has the pipeline insertion point")
-    source = source.replace(marker, desktop_pipeline + marker, 1)
+    marker = "/**/\nstatic void\nexecute(LinkList args, int flags, int defpath)\n"
+    source = replaced(source, marker, desktop_spawn + marker, "exec.c")
 
-    source = source.replace(
-        "    else if (slflags & WC_SUBLIST_NOT)\n\tlast1 = 0;",
-        "    else if (slflags & WC_SUBLIST_NOT)\n\tlast1 = 0;\n\n"
+    # execpline() waits for the job its stages joined. One with nothing that could be started has
+    # nothing to wait for.
+    source = replaced(
+        source,
+        "    execpline2(state, code, how, opipe[0], ipipe[1], last1);\n    pline_level--;",
+        "    execpline2(state, code, how, opipe[0], ipipe[1], last1);\n"
         "#ifdef DESKTOPOS_NATIVE_SPAWN\n"
-        "    if (WC_PIPE_TYPE(code) == WC_PIPE_MID)\n"
-        "        return desktop_execpline(state, code, how, slflags);\n"
-        "#endif",
-        1,
+        "    desktop_settle(thisjob);\n"
+        "#endif\n"
+        "    pline_level--;",
+        "exec.c",
     )
 
-    source = source.replace(
+    # A stage run in this shell has finished by the time execcmd_exec() returns, and what it wrote
+    # is in desktop_captured, which the next stage reads in place of the pipe: the file takes the
+    # pipe's descriptor, which the job's file list closes. Kept per stage, since the command may
+    # run pipelines of its own. A stage that was refused stops the pipeline there, as a failed fork
+    # does: what was already started is waited for, and nothing more is.
+    source = replaced(
+        source,
+        "\taddfilelist(NULL, pipes[0]);\n\texeccmd_exec(state, &eparams, input, pipes[1], how, 0, pipes[0]);\n"
+        "\tzclose(pipes[1]);\n",
+        "\taddfilelist(NULL, pipes[0]);\n"
+        "#ifdef DESKTOPOS_NATIVE_SPAWN\n"
+        "\tint desktop_outer = desktop_captured;\n"
+        "\tdesktop_captured = -1;\n"
+        "#endif\n"
+        "\texeccmd_exec(state, &eparams, input, pipes[1], how, 0, pipes[0]);\n"
+        "\tzclose(pipes[1]);\n"
+        "#ifdef DESKTOPOS_NATIVE_SPAWN\n"
+        "\tif (desktop_captured >= 0) {\n"
+        "\t    lseek(desktop_captured, 0, SEEK_SET);\n"
+        "\t    redup(desktop_captured, pipes[0]);\n"
+        "\t}\n"
+        "\tdesktop_captured = desktop_outer;\n"
+        "\tif (errflag)\n"
+        "\t    return;\n"
+        "#endif\n",
+        "exec.c",
+    )
+
+    # And a builtin or function writing to a pipe runs here too, its output held for the next stage
+    # (desktop_captured), where upstream forks for it.
+    source = replaced(
+        source,
+        "\t    (((is_builtin || is_shfunc) && output) ||",
+        "\t    (((is_builtin || is_shfunc) && output\n#ifdef DESKTOPOS_NATIVE_SPAWN\n\t      && 0\n#endif\n\t     ) ||",
+        "exec.c",
+    )
+
+    # Upstream forks here, before it knows what the command is, for anything in the background or
+    # writing to a pipe. Nothing forks: it is decided below, once is_cursh says whether the command
+    # is a program to start or something this shell would have to run beside itself.
+    source = replaced(
+        source,
+        "    if ((how & Z_ASYNC) || output ||\n\t(last1 == 2 && input && EMULATION(EMULATE_SH))) {",
+        "    if (((how & Z_ASYNC) || output ||\n\t(last1 == 2 && input && EMULATION(EMULATE_SH)))\n"
+        "#ifdef DESKTOPOS_NATIVE_SPAWN\n"
+        "        && 0\n"
+        "#endif\n"
+        "        ) {",
+        "exec.c",
+    )
+
+    source = replaced(
+        source,
         "    /* This is nonzero if the command is a current shell procedure? */\n"
         "    is_cursh = (is_builtin || is_shfunc || nullexec || type >= WC_CURSH);",
         "    /* This is nonzero if the command is a current shell procedure? */\n"
         "    is_cursh = (is_builtin || is_shfunc || nullexec || type >= WC_CURSH);\n"
         "#ifdef DESKTOPOS_NATIVE_SPAWN\n"
-        "    if ((how & Z_ASYNC) || input || output || type == WC_SUBSH ||\n"
-        "        !desktop_redirection_supported(redir)) {\n"
-        '        zerr("background jobs, subshells and process substitution are not supported");\n'
+        "    if (type == WC_SUBSH || !desktop_redirection_supported(redir)) {\n"
+        '        zerr("subshells and process substitution are not supported");\n'
         "        lastval = 1;\n"
         "        return;\n"
         "    }\n"
+        "    if (is_cursh && (how & Z_ASYNC)) {\n"
+        '        zerr("a shell builtin, function or compound command cannot run in the background; "\n'
+        '             "use an external command");\n'
+        "        lastval = 1;\n"
+        "        return;\n"
+        "    }\n"
+        "    if (is_cursh && output) {\n"
+        "        int held = desktop_capture_file();\n"
+        "        if (held < 0) {\n"
+        '            zerr("cannot hold this command\'s output for the next stage: %e", errno);\n'
+        "            lastval = 1;\n"
+        "            return;\n"
+        "        }\n"
+        "        output = movefd(dup(held));\n"
+        "        desktop_captured = held;\n"
+        "    }\n"
         "#endif",
+        "exec.c",
     )
-    source = source.replace(
+    source = replaced(
+        source,
         "     (!is_cursh && (last1 != 1 || nsigtrapped || havefiles() ||\n\t\t\t    fdtable_flocks)))) {",
         "     (!is_cursh && (last1 != 1 || nsigtrapped || havefiles() ||\n"
         "\t\t\t    fdtable_flocks)\n"
@@ -461,40 +387,52 @@ desktop_execpline(Estate state, wordcode code, int how, int slflags)
         "                      && 0\n"
         "#endif\n"
         "                      ))) {",
+        "exec.c",
     )
-    # The launch upstream makes from a forked child. A command that is not found is a warning rather than zerr(), which
-    # would set errflag and abandon the rest of the list; upstream reports it from the child, which exits 127, and the
-    # shell carries on with $? at 127.
-    source = source.replace(
+    # The exec upstream makes from a forked child, made from the shell instead. A command that is
+    # not found is a warning rather than zerr(), which would set errflag and abandon the rest of the
+    # list; upstream reports it from the child, which exits 127, and the shell carries on.
+    source = replaced(
+        source,
         "    if (flags & BINF_CLEARENV)\n\tnewenvp = blank_env;\n\n"
         "    /*\n     * Note that we don't close fd's attached to process substitution",
         "    if (flags & BINF_CLEARENV)\n\tnewenvp = blank_env;\n\n"
         "#ifdef DESKTOPOS_NATIVE_SPAWN\n"
         "    {\n"
         "        char *command = findcmd(arg0, 1, defpath);\n"
+        "        int error = 0;\n"
         "        fflush(stdout);\n"
         "        fflush(stderr);\n"
         "        if (!command) {\n"
         '            zwarn("command not found: %s", arg0);\n'
-        "            lastval = 127;\n"
+        "            desktop_unstarted = 127;\n"
         "            return;\n"
         "        }\n"
         "        for (pp = argv; *pp; pp++)\n"
         "            unmetafy(*pp, NULL);\n"
-        "        lastval = desktop_zsh_launch(unmeta(command), argv,\n"
-        "                                     newenvp ? newenvp : environ);\n"
+        "        desktop_spawned = desktop_zsh_spawn(unmeta(command), argv,\n"
+        "                                            newenvp ? newenvp : environ, &error);\n"
+        "        if (desktop_spawned < 0) {\n"
+        "            desktop_spawned = 0;\n"
+        '            zwarn("%e: %s", error, arg0);\n'
+        "            desktop_unstarted = (error == EACCES) ? 126 : 127;\n"
+        "        }\n"
         "        return;\n"
         "    }\n"
         "#endif\n\n"
         "    /*\n     * Note that we don't close fd's attached to process substitution",
+        "exec.c",
     )
-    source = source.replace(
+    source = replaced(
+        source,
         "\t\t    if (forked)\n\t\t\taddflags |= ADDVAR_RESTORE;",
         "\t\t    if (forked\n#ifdef DESKTOPOS_NATIVE_SPAWN\n"
         "                        || 1\n#endif\n                    )\n"
         "\t\t\taddflags |= ADDVAR_RESTORE;",
+        "exec.c",
     )
-    source = source.replace(
+    source = replaced(
+        source,
         "\t} else {\n\t    if (!subsh) {",
         "\t} else {\n"
         "#ifdef DESKTOPOS_NATIVE_SPAWN\n"
@@ -504,10 +442,13 @@ desktop_execpline(Estate state, wordcode code, int how, int slflags)
         "                            &desktop_removelist);\n"
         "#endif\n"
         "\t    if (!subsh) {",
+        "exec.c",
     )
-    source = source.replace(
+    source = replaced(
+        source,
         '\t\tif (!forked)\n\t\t    setiparam("SHLVL", --shlvl);',
         '#ifndef DESKTOPOS_NATIVE_SPAWN\n\t\tif (!forked)\n\t\t    setiparam("SHLVL", --shlvl);\n#endif',
+        "exec.c",
     )
     # entersubsh() is called after fork, just before a process becomes the command: it resets signal handlers, gives up
     # the terminal's process group, closes saved descriptors, and clears opts[USEZLE] and zleactive, since a process
@@ -516,7 +457,8 @@ desktop_execpline(Estate state, wordcode code, int how, int slflags)
     # Nothing forks or execs here, so the interactive shell would do this to itself and never recover: the first
     # external command would clear USEZLE permanently, after which inputline() reads lines directly from the terminal.
     # The shell keeps working but loses its editor, which `echo $-` shows by dropping its Z.
-    source = source.replace(
+    source = replaced(
+        source,
         "\t\tflags |= ESUB_REVERTPGRP;\n\t    entersubsh(flags, NULL);",
         "\t\tflags |= ESUB_REVERTPGRP;\n"
         "#ifdef DESKTOPOS_NATIVE_SPAWN\n"
@@ -524,26 +466,30 @@ desktop_execpline(Estate state, wordcode code, int how, int slflags)
         "#else\n"
         "\t    entersubsh(flags, NULL);\n"
         "#endif",
+        "exec.c",
     )
 
     # closem() closes every internal descriptor, including SHTTY (`if (i == SHTTY) SHTTY = -1`). Upstream only reaches
     # this in a forked child, where that is intended. Here there is no fork, so it would close the shell's own
     # descriptors and lose the terminal on the first external command: no tcsetattr, no line editor, and prompts written
     # directly to descriptor 2 by the fallback reader. The builtin branch a few hundred lines above already guards the
-    # same call with `if (forked)`, as this does. Children inherit no descriptors here (the Loader is given the streams
-    # to pass), so the call never did anything for them.
-    source = source.replace(
+    # same call with `if (forked)`, as this does. A child is given descriptors 0, 1 and 2 and nothing else, so the call
+    # never did anything for them.
+    source = replaced(
+        source,
         "\t\tclosem(FDT_INTERNAL, 0);\n\t\tif (coprocin != -1) {",
         "#ifdef DESKTOPOS_NATIVE_SPAWN\n"
         "\t\tif (forked)\n"
         "#endif\n"
         "\t\t    closem(FDT_INTERNAL, 0);\n"
         "\t\tif (coprocin != -1) {",
+        "exec.c",
     )
     # `exec < file` in an interactive shell makes init_io() redetermine its terminal, reopening /dev/tty and
     # reconsidering SHTTY. This shell has one terminal, taken from the descriptor it was given, and gains nothing by
     # checking again.
-    source = source.replace(
+    source = replaced(
+        source,
         "\t\tif (nullexec == 1 && fn->fd1 == 0 &&\n"
         "\t\t    isset(SHINSTDIN) && interact && !zleactive)\n"
         "\t\t    init_io(NULL);",
@@ -552,6 +498,7 @@ desktop_execpline(Estate state, wordcode code, int how, int slflags)
         "\t\t    isset(SHINSTDIN) && interact && !zleactive)\n"
         "\t\t    init_io(NULL);\n"
         "#endif",
+        "exec.c",
     )
     # Here-documents and here-strings are bytes a program reads once. Upstream writes them to a temporary file, opens
     # and unlinks it, which needs a writable temporary directory. So the bytes go into their own in-memory descriptor
@@ -567,9 +514,8 @@ desktop_execpline(Estate state, wordcode code, int how, int slflags)
         "    unlink(s);\n"
         "    return fd;"
     )
-    if marker not in source:
-        raise RuntimeError("zsh exec.c no longer makes a here-document the way this expects")
-    source = source.replace(
+    source = replaced(
+        source,
         marker,
         "    if (!(fn->flags & REDIRF_FROM_HEREDOC))\n"
         "\tt[len++] = '\\n';\n"
@@ -585,19 +531,180 @@ desktop_execpline(Estate state, wordcode code, int how, int slflags)
         "    unlink(s);\n"
         "    return fd;\n"
         "#endif",
-        1,
+        "exec.c",
     )
 
-    source = source.replace(
+    source = replaced(
+        source,
         "\t\texecute(args, cflags, use_defpath);\n\t    } else",
         "\t\texecute(args, cflags, use_defpath);\n"
         "#ifdef DESKTOPOS_NATIVE_SPAWN\n"
+        "                desktop_join_job(how, text);\n"
         "                if (desktop_restorelist)\n"
         "                    restore_params(desktop_restorelist, desktop_removelist);\n"
         "#endif\n"
         "\t    } else",
+        "exec.c",
     )
     return source
+
+
+def patched_jobs(source: str) -> str:
+    """Know which job is in front of the terminal, to hand it the terminal's signals.
+
+    The shell stays its terminal's session (services/terminal.md#interrupts-and-window-changes):
+    Ctrl-C, Ctrl-Z and window changes reach the shell, and zsh passes each to the job it is waiting
+    for, as a terminal gives them to its foreground process group. There are no process groups: zsh
+    keeps one per job upstream, and here signals each of a job's processes instead (see
+    patched_signals).
+    """
+    forward = r"""
+#ifdef DESKTOPOS_NATIVE_SPAWN
+/* The job zwaitjob() waits for in front of the terminal, or -1. */
+static int desktop_foreground_job = -1;
+
+/*
+ * Whether a job is in front of the terminal, so that the terminal's signals are its own and not
+ * the shell's.
+ */
+
+/**/
+int
+desktop_has_foreground(void)
+{
+    Job jn;
+
+    if (desktop_foreground_job < 0)
+	return 0;
+    jn = jobtab + desktop_foreground_job;
+    return (jn->stat & STAT_INUSE) && !(jn->stat & (STAT_DONE | STAT_STOPPED)) &&
+	hasprocs(desktop_foreground_job);
+}
+
+/*
+ * Passes a signal from the terminal to the job in front of it. False if there is none, when the
+ * signal is the shell's own.
+ */
+
+/**/
+int
+desktop_forward_signal(int sig)
+{
+    if (!desktop_has_foreground())
+	return 0;
+    killjb(jobtab + desktop_foreground_job, sig);
+    return 1;
+}
+#endif
+
+"""
+    marker = "/*\n * Wait for a job to finish.\n"
+    source = replaced(source, marker, forward + marker, "jobs.c")
+    source = replaced(
+        source,
+        "    int q = queue_signal_level();\n    Job jn = jobtab + job;\n\n    child_block();",
+        "    int q = queue_signal_level();\n    Job jn = jobtab + job;\n"
+        "#ifdef DESKTOPOS_NATIVE_SPAWN\n"
+        "    int desktop_outer = desktop_foreground_job;\n"
+        "    if (!wait_cmd)\n"
+        "\tdesktop_foreground_job = job;\n"
+        "#endif\n\n    child_block();",
+        "jobs.c",
+    )
+    source = replaced(
+        source,
+        "\t    {\n\t\t/* builtin wait interrupted by trapped signal */\n\t\trestore_queue_signals(q);",
+        "\t    {\n\t\t/* builtin wait interrupted by trapped signal */\n"
+        "#ifdef DESKTOPOS_NATIVE_SPAWN\n"
+        "\t\tdesktop_foreground_job = desktop_outer;\n"
+        "#endif\n"
+        "\t\trestore_queue_signals(q);",
+        "jobs.c",
+    )
+    return replaced(
+        source,
+        "\tpipestats[0] = lastval;\n\tnumpipestats = 1;\n    }\n    restore_queue_signals(q);\n    unqueue_traps();",
+        "\tpipestats[0] = lastval;\n\tnumpipestats = 1;\n    }\n"
+        "#ifdef DESKTOPOS_NATIVE_SPAWN\n"
+        "    desktop_foreground_job = desktop_outer;\n"
+        "#endif\n"
+        "    restore_queue_signals(q);\n    unqueue_traps();",
+        "jobs.c",
+    )
+
+
+def patched_signals(source: str) -> str:
+    """Pass the terminal's signals to the foreground job, and signal a job's processes one by one."""
+    # Ctrl-C and Ctrl-Z go to the job zsh waits for, as the terminal would have sent them to its
+    # process group; with none, Ctrl-C is the shell's and Ctrl-Z is dropped, as zsh ignores SIGTSTP
+    # upstream. A window change is the job's and the shell's both.
+    source = replaced(
+        source,
+        "    switch (sig) {\n    case SIGCHLD:\n\twait_for_processes();\n        break;",
+        "    switch (sig) {\n"
+        "#ifdef DESKTOPOS_NATIVE_SPAWN\n"
+        "    case SIGTSTP:\n"
+        "\t(void)desktop_forward_signal(sig);\n"
+        "\tbreak;\n"
+        "#endif\n"
+        "    case SIGCHLD:\n\twait_for_processes();\n        break;",
+        "signals.c",
+    )
+    source = replaced(
+        source,
+        "    case SIGINT:\n        if (!handletrap(SIGINT)) {",
+        "    case SIGINT:\n"
+        "#ifdef DESKTOPOS_NATIVE_SPAWN\n"
+        "\tif (desktop_forward_signal(sig))\n"
+        "\t    break;\n"
+        "#endif\n"
+        "        if (!handletrap(SIGINT)) {",
+        "signals.c",
+    )
+    source = replaced(
+        source,
+        "    case SIGWINCH:\n        adjustwinsize(1);",
+        "    case SIGWINCH:\n"
+        "#ifdef DESKTOPOS_NATIVE_SPAWN\n"
+        "\t(void)desktop_forward_signal(sig);\n"
+        "#endif\n"
+        "        adjustwinsize(1);",
+        "signals.c",
+    )
+    # Waiting for a job, upstream holds SIGINT, which the terminal sent to the job and not the
+    # shell. Here the shell is what hears it, to pass on, so a wait for a job in front of the
+    # terminal lets it through.
+    source = replaced(
+        source,
+        "    if (!(wait_cmd || isset(TRAPSASYNC) ||\n\t  (sigtrapped[SIGINT] & ~ZSIG_IGNORED)))",
+        "    if (!(wait_cmd || isset(TRAPSASYNC) ||\n\t  (sigtrapped[SIGINT] & ~ZSIG_IGNORED)\n"
+        "#ifdef DESKTOPOS_NATIVE_SPAWN\n"
+        "\t  || desktop_has_foreground()\n"
+        "#endif\n"
+        "\t  ))",
+        "signals.c",
+    )
+    # killpg() of a job's group leader reaches the leader alone, each process being its own group,
+    # so a job's processes are signalled one by one, as upstream does without job control. A job
+    # continued is running again, as killjb() records upstream when it signals the group.
+    source = replaced(
+        source,
+        "    if (jobbing) {\n        if (jn->stat & STAT_SUPERJOB) {",
+        "    if (jobbing\n#ifdef DESKTOPOS_NATIVE_SPAWN\n\t&& 0\n#endif\n\t) {\n"
+        "        if (jn->stat & STAT_SUPERJOB) {",
+        "signals.c",
+    )
+    loop_end = "\t    if ((err = kill(pn->pid, sig)) == -1 && errno != ESRCH && sig != 0)\n\t\treturn -1;\n\t}\n    }\n"
+    return replaced(
+        source,
+        loop_end + "    return err;",
+        loop_end + "#ifdef DESKTOPOS_NATIVE_SPAWN\n"
+        "    if (sig == SIGCONT)\n"
+        "\tmakerunning(jn);\n"
+        "#endif\n"
+        "    return err;",
+        "signals.c",
+    )
 
 
 def patched_init(source: str) -> str:
@@ -613,7 +720,7 @@ def patched_init(source: str) -> str:
     marker = "    SHTTY = -1;\n    init_io(cmd);"
     if marker not in source:
         raise RuntimeError("zsh init.c no longer starts the way this expects")
-    return source.replace(
+    source = source.replace(
         marker,
         "#ifdef DESKTOPOS_NATIVE_SPAWN\n"
         "    opts[MULTIOS] = 0;\n"
@@ -621,6 +728,19 @@ def patched_init(source: str) -> str:
         "    fflush(stderr);\n"
         "#endif\n" + marker,
         1,
+    )
+    # A job-control shell ignores SIGTSTP, so Ctrl-Z stops its job and not the shell. Here Ctrl-Z
+    # reaches only the shell, which passes it to the job (see patched_signals), so it is caught.
+    return replaced(
+        source,
+        "\tsignal_ignore(SIGTTOU);\n\tsignal_ignore(SIGTSTP);",
+        "\tsignal_ignore(SIGTTOU);\n"
+        "#ifdef DESKTOPOS_NATIVE_SPAWN\n"
+        "\tinstall_handler(SIGTSTP);\n"
+        "#else\n"
+        "\tsignal_ignore(SIGTSTP);\n"
+        "#endif",
+        "init.c",
     )
 
 
@@ -966,6 +1086,8 @@ def main() -> None:
         )
     patched["exec"] = patched_exec((source_root / "Src/exec.c").read_text())
     patched["init"] = patched_init((source_root / "Src/init.c").read_text())
+    patched["jobs"] = patched_jobs((source_root / "Src/jobs.c").read_text())
+    patched["signals"] = patched_signals((source_root / "Src/signals.c").read_text())
     patched["zle_keymap"] = patched_zle_keymap((source_root / "Src/Zle/zle_keymap.c").read_text())
 
     for name, contents in patched.items():

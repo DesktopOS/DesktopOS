@@ -20,7 +20,6 @@ zsh_core_names = [
   'glob',
   'hist',
   'input',
-  'jobs',
   'lex',
   'linklist',
   'loop',
@@ -32,7 +31,6 @@ zsh_core_names = [
   'parse',
   'pattern',
   'prompt',
-  'signals',
   'sort',
   'string',
   'subst',
@@ -132,6 +130,8 @@ zsh_generated_outputs = [
   'desktop-hashtable.c',
   'desktop-hashnameddir.c',
   'desktop-zle_keymap.c',
+  'desktop-jobs.c',
+  'desktop-signals.c',
 ]
 zsh_module_sources = zsh_complete_names + zsh_compctl_names + zsh_completion_module_names + zsh_module_names
 foreach source : zsh_epro_names + zsh_zle_names + zsh_module_sources
@@ -170,6 +170,8 @@ zsh_generated = custom_target(
     zsh_source_root / 'Src' / 'makepro.awk',
     zsh_source_root / 'Src' / 'exec.c',
     zsh_source_root / 'Src' / 'init.c',
+    zsh_source_root / 'Src' / 'jobs.c',
+    zsh_source_root / 'Src' / 'signals.c',
     zsh_source_root / 'Src' / 'hashtable.c',
     zsh_source_root / 'Src' / 'hashnameddir.c',
     zsh_source_root / 'Src' / 'Zle' / 'zle_keymap.c',
@@ -234,6 +236,8 @@ program_upstream_sources += {
     zsh_generated[2],
     zsh_generated[3],
     zsh_generated[4],
+    zsh_generated[5],
+    zsh_generated[6],
   ],
 }
 

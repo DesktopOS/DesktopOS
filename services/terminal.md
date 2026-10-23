@@ -182,15 +182,13 @@ such as the read of its terminal, which then returns `EINTR` or goes on with `SA
 handler runs after the read has released the descriptor table, so it can call back into the C
 library; asking for the new window size is the first thing a `SIGWINCH` handler does.
 
-A shell is the session while it runs a command, so it passes the three on, as a terminal gives
-its signals to the foreground job. zsh's launcher holds `SIGINT`, `SIGWINCH` and `SIGHUP` while a
-pipeline runs, so zsh's own handlers do not run for them, and posts each to every stage still
-running ([launcher.cpp](../ports/zsh/launcher.cpp)). A stage's own action decides: a program that
-handles `SIGINT`, such as Python, keeps running, and one that does not ends with 130. An
-interrupt also stops the pipeline launching stages it has not started, including one typed after
-the line was entered and before the command started. Only the stages hear of them, not what a
-stage starts in turn unless it passes them on itself. Process groups, Ctrl-Z and background job
-control are unsupported.
+A shell is the session while it runs a command, so it passes them on, as a terminal gives its
+signals to the foreground process group. zsh passes `SIGINT`, `SIGTSTP` and `SIGWINCH` to each
+process of the job it is waiting for, and a stage's own action decides what follows: a program
+that handles `SIGINT`, such as Python, keeps running, and one that does not ends with 130. A
+request to stop suspends the job's processes whatever they handle, for `fg` or `bg` to resume (see
+[Jobs](../ports/zsh/README.md#jobs)). Only the job's processes hear of them, not what one starts
+in turn unless it passes them on itself. There are no process groups.
 
 When its window closes, the Terminal posts the hang-up to its program and gives it two seconds to
 end, enough for a shell to pass the hang-up to its command, before ending it.
