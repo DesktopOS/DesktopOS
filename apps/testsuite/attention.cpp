@@ -587,6 +587,69 @@ int killChild() {
   return failures;
 }
 
+// kill() stops and resumes a child; waitpid() reports each once to a caller that asks, SIGCHLD
+// arrives for each, and the negated ID of a child, its process group, names it too.
+int stopChild() {
+  const char *arguments[] = {base::programPath(), "--attention=default", nullptr};
+  pid_t child = 0;
+  if (posix_spawn(&child, arguments[0], nullptr, nullptr, const_cast<char **>(arguments),
+                  environ)) {
+    return report("starting a child failed");
+  }
+
+  sigset_t changed;
+  sigemptyset(&changed);
+  sigaddset(&changed, SIGCHLD);
+  sigprocmask(SIG_BLOCK, &changed, nullptr);
+  auto told = [](const char *what) {
+    sigset_t pending;
+    sigpending(&pending);
+    if (sigismember(&pending, SIGCHLD) != 1) {
+      return report(what);
+    }
+    int taken = 0;
+    sigset_t child;
+    sigemptyset(&child);
+    sigaddset(&child, SIGCHLD);
+    (void)sigwait(&child, &taken);
+    return 0;
+  };
+
+  int failures = 0;
+  int status = 0;
+  if (kill(-child, SIGTSTP)) {
+    failures += report("stopping the child through its process group failed");
+  }
+  failures += told("SIGCHLD did not arrive for a stopped child");
+  if ((waitpid(child, &status, WNOHANG) != 0) ||
+      (waitpid(child, &status, WNOHANG | WUNTRACED) != child) || !WIFSTOPPED(status) ||
+      (WSTOPSIG(status) != SIGTSTP)) {
+    failures += report("the stop was not reported once to WUNTRACED alone");
+  }
+  if (waitpid(child, &status, WNOHANG | WUNTRACED) != 0) {
+    failures += report("the stop was reported twice");
+  }
+
+  if (kill(child, SIGCONT)) {
+    failures += report("continuing the child failed");
+  }
+  failures += told("SIGCHLD did not arrive for a continued child");
+  if ((waitpid(-1, &status, WNOHANG | WCONTINUED) != child) || !WIFCONTINUED(status)) {
+    failures += report("the child was not reported as continued");
+  }
+
+  if (kill(child, SIGTERM) || (waitpid(child, &status, 0) != child) || !WIFSIGNALED(status) ||
+      (WTERMSIG(status) != SIGTERM)) {
+    failures += report("the continued child did not end with SIGTERM");
+  }
+  sigprocmask(SIG_UNBLOCK, &changed, nullptr);
+
+  char path[64];
+  readyPath(static_cast<uint64_t>(child), path, sizeof(path));
+  unlink(path);
+  return failures;
+}
+
 // An alarm with no handler ends the process with SIGALRM's status, whatever it is doing.
 int alarmDefaultChild() {
   itimerval soon{};
@@ -830,13 +893,21 @@ int attentionChild(const char *scenario) {
     int (*run)();
   };
   static constexpr Scenario kLibrary[] = {
-      {"read", readChild},     {"restart", restartChild},
-      {"sleep", sleepChild},   {"poll", pollChild},
-      {"ignore", ignoreChild}, {"held", heldChild},
-      {"mask", maskChild},     {"sigwait", sigwaitChild},
-      {"thread", threadChild}, {"kill", killChild},
-      {"alarm", alarmChild},   {"alarm-default", alarmDefaultChild},
-      {"child", childChild},   {"child-released", childReleasedChild},
+      {"read", readChild},
+      {"restart", restartChild},
+      {"sleep", sleepChild},
+      {"poll", pollChild},
+      {"ignore", ignoreChild},
+      {"held", heldChild},
+      {"mask", maskChild},
+      {"sigwait", sigwaitChild},
+      {"thread", threadChild},
+      {"kill", killChild},
+      {"stop", stopChild},
+      {"alarm", alarmChild},
+      {"alarm-default", alarmDefaultChild},
+      {"child", childChild},
+      {"child-released", childReleasedChild},
   };
   for (const auto &entry : kLibrary) {
     if (!strcmp(scenario, entry.name)) {
@@ -870,6 +941,7 @@ int testAttention() {
   failures += runTestSuiteChild("--attention=sigwait", 0, {}, watchTerminate);
   failures += runTestSuiteChild("--attention=thread", 0, {}, watchDefault);
   failures += runTestSuiteChild("--attention=kill", 0, {}, {});
+  failures += runTestSuiteChild("--attention=stop", 0, {}, {});
   failures += runTestSuiteChild("--attention=alarm", 0, {}, {});
   failures += runTestSuiteChild("--attention=alarm-default", kAlarmExitCode, {}, {});
   failures += runTestSuiteChild("--attention=child", 0, {}, {});

@@ -159,13 +159,13 @@ termios implementation.
 
 ## Interrupts and window changes
 
-With signal-key handling enabled, Ctrl-C (`0x03`) in either mode drops everything queued and the
-line being edited and echoes `^C` and a newline if echo is on. Queued input survives a window
-change.
+With signal-key handling enabled, Ctrl-C (`0x03`) and Ctrl-Z (`0x1a`) in either mode drop
+everything queued and the line being edited and echo `^C` or `^Z` and a newline if echo is on.
+Queued input survives a window change.
 
 The master's process then tells the terminal's *session*, the one process it was given for that,
 by posting to the session's [attention object](../kernel/attention.md): an interrupt (`SIGINT`) for
-Ctrl-C, a window change (`SIGWINCH`) when the master sets a different window size, and a hang-up
+Ctrl-C, a request to stop (`SIGTSTP`) for Ctrl-Z, a window change (`SIGWINCH`) when the master sets a different window size, and a hang-up
 (`SIGHUP`) when the master end goes. A master held as
 [`base::Pseudoterminal`](../user-include/base/pseudoterminal.h) is given its session with
 `setSession`, and the Terminal gives it the program it starts, so the program hears of these
@@ -176,7 +176,7 @@ discards input. A window size set from the slave end tells nobody.
 
 What the session asked for with `sigaction` decides what follows, as for any other post: by
 default an interrupt ends it as `SIGINT` does, which a shell reports as 130, and a hang-up as
-`SIGHUP` does (129), and a window change is
+`SIGHUP` does (129), and a window change and a request to stop are
 dropped; an ignored one changes nothing; and a handler runs at the program's next blocking call,
 such as the read of its terminal, which then returns `EINTR` or goes on with `SA_RESTART`. A
 handler runs after the read has released the descriptor table, so it can call back into the C

@@ -133,8 +133,8 @@ Export int spawn(const SpawnRequest &request, uint64_t *id);
 //
 // `status` is encoded the POSIX way: a child a signal ended (exitSignal in <base/system/process.h>)
 // as the signal, which WIFSIGNALED and WTERMSIG read, and any other with its exit code in the
-// second byte, which WIFEXITED and WEXITSTATUS read. Processes here are never stopped, so no other
-// form occurs.
+// second byte, which WIFEXITED and WEXITSTATUS read. A stopped child is reported only to the C
+// library's waitpid(), when it asks with WUNTRACED; see signalChild.
 //
 // `ended` receives the ID that ended, or zero if `block` was false and the child is still running
 // (WNOHANG's "no child has changed state").
@@ -167,9 +167,16 @@ Export void addCollectedChildMicroseconds(uint64_t microseconds);
 Export void setEndedChildrenReleased(bool released);
 Export bool endedChildrenReleased();
 
-// kill() of a child spawn() started and waitFor() has not collected: SIGINT, SIGTERM, SIGHUP and
-// SIGWINCH are posted to its attention object (kernel/attention.md), SIGKILL ends it with 137, and
-// zero only checks that it is there. ESRCH for any other ID, EINVAL for any other signal.
+// kill() of a child spawn() started and waitFor() has not collected: the attention signals (SIGINT,
+// SIGTERM, SIGHUP, SIGWINCH, SIGALRM, SIGCHLD and SIGTSTP's event aside) are posted to its
+// attention object (kernel/attention.md), SIGKILL ends it with 137, and zero only checks that it is
+// there.
+//
+// SIGSTOP, SIGTSTP, SIGTTIN and SIGTTOU stop it, with processSuspend, whatever handler it has, and
+// SIGCONT resumes it; this process is posted SIGCHLD for each, and waitpid() reports the stop with
+// WUNTRACED and the resumption with WCONTINUED, once each. A child's own handler for these never
+// runs, and one can only be stopped by the process that started it. EPERM if it cannot be
+// suspended. ESRCH for any other ID, EINVAL for any other signal.
 Export int signalChild(uint64_t id, int signal);
 
 // A new handle, owned by the caller, to a child spawn() started and waitFor() has not collected,
@@ -189,9 +196,11 @@ Export ProcessPriority childPriority();
 // As with <base/files.h>: the sysdeps are in libbase, below the RPC stack, while reaching the
 // Loader needs a Cap'n Proto client on an executor. libbase-cpp installs this before a program's
 // code runs; a program without it gets ENOSYS.
+//
+// `wait` takes waitpid()'s options: WNOHANG, WUNTRACED and WCONTINUED.
 struct SpawnOperations {
   int (*start)(const SpawnRequest &request, uint64_t *id);
-  int (*wait)(uint64_t id, bool block, uint64_t *ended, int *status,
+  int (*wait)(uint64_t id, int options, uint64_t *ended, int *status,
               uint64_t *processorMicroseconds);
   int (*signal)(uint64_t id, int signal);
   int (*child)(uint64_t id, ProcessHandle *child);

@@ -9880,7 +9880,7 @@ public:
 
   std::string type(std::string_view bytes) {
     std::string echo;
-    (void)desktop::terminal::Discipline::accept(mode_, line_, queue_, bytes, echo, interrupted_);
+    (void)desktop::terminal::Discipline::accept(mode_, line_, queue_, bytes, echo, signals_);
     return echo;
   }
 
@@ -9891,7 +9891,8 @@ public:
     desktop::terminal::Discipline::change(mode_, mode, line_, queue_);
     mode_ = mode;
   }
-  bool takeInterrupt() { return std::exchange(interrupted_, false); }
+  bool takeInterrupt() { return take(desktop::kSignalInterrupt); }
+  bool takeStop() { return take(desktop::kSignalStop); }
   ViewCommand viewCommand() const { return keys_.viewCommand(); }
   void resetKeys() { keys_.resetKeys(); }
 
@@ -9900,7 +9901,13 @@ private:
   desktop::base::TerminalSettings mode_;
   desktop::terminal::EditedLine line_;
   desktop::terminal::MemoryQueue queue_;
-  bool interrupted_ = false;
+  uint32_t signals_ = 0;
+
+  bool take(uint32_t signal) {
+    auto taken = (signals_ & signal) != 0;
+    signals_ &= ~signal;
+    return taken;
+  }
 };
 
 // The text a key types, as the compositor's keymap sends it with each key event, for tests that
@@ -10180,6 +10187,15 @@ static int useTerminalModes() {
   accept(::Key::LEFT_CONTROL, ::KeyAction::RELEASE, "");
   if (!input.takeInterrupt() || input.readable()) {
     debugf("  raw Ctrl-C was not intercepted while ISIG was enabled.\n");
+    ++failures;
+  }
+
+  // Ctrl-Z is the request to stop, for a job-control shell to give its foreground job.
+  accept(::Key::LEFT_CONTROL, ::KeyAction::PRESS, "");
+  accept(::Key::Z, ::KeyAction::PRESS, "");
+  accept(::Key::LEFT_CONTROL, ::KeyAction::RELEASE, "");
+  if (!input.takeStop() || input.takeInterrupt() || input.readable()) {
+    debugf("  raw Ctrl-Z was not taken as a request to stop while ISIG was enabled.\n");
     ++failures;
   }
 

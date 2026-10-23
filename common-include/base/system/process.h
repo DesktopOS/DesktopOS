@@ -377,7 +377,7 @@ SystemCall SystemCallError threadList(uint64_t process, uint64_t after,
                                       desktop::ThreadListEntry *entries, size_t *count);
 
 // Suspends every thread of a process, including threads it creates while the suspension is open;
-// see threadSuspend. Needs kInspect.
+// see threadSuspend. Needs kSuspend, or kInspect, which includes it.
 SystemCall SystemCallError processSuspend(ProcessHandle process, SuspendHandle *suspension);
 
 // A handle to the process's thread with ID `threadId` (from threadList), with `rights`. Needs

@@ -388,7 +388,7 @@ SystemCallError processSuspend(ProcessHandle value, SuspendHandle *suspension) {
   if (!process) {
     return error;
   }
-  if (!hasRights(rights, ProcessRights::kInspect)) {
+  if (!hasRights(rights, ProcessRights::kInspect) && !hasRights(rights, ProcessRights::kSuspend)) {
     return SystemCallError::kAccessDenied;
   }
 

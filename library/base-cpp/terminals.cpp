@@ -391,7 +391,7 @@ int TerminalEnd::type(const void *from, size_t count, long *transferred) {
     }
 
     std::string echoed;
-    auto interrupted = false;
+    uint32_t signals = 0;
     auto added = false;
     auto ready = false;
     size_t taken = 0;
@@ -403,7 +403,7 @@ int TerminalEnd::type(const void *from, size_t count, long *transferred) {
       auto mode = base::decodeTerminalMode(header_->mode.load(std::memory_order_relaxed));
       taken = terminal::Discipline::accept(mode, header_->line, queue,
                                            std::string_view(bytes + done, count - done), echoed,
-                                           interrupted);
+                                           signals);
       added = queue.added();
       ready = inputReady();
     }
@@ -414,8 +414,8 @@ int TerminalEnd::type(const void *from, size_t count, long *transferred) {
     }
     setting.reset();
 
-    if (interrupted) {
-      notify(kSignalInterrupt);
+    if (signals) {
+      notify(signals);
 
       // What was queued is gone, so there is room again.
       (void)base::eventSignal(event_.handle(), 0, base::kPipeRead | base::kReadinessWritable);

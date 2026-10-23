@@ -535,6 +535,10 @@ using ProcessHandle = TypedHandle<ProcessTag>;
 // Most end a process that has not chosen to catch or ignore them, so this is given where
 // kTerminate is; it adds the chance for the process to do something else first.
 //
+// kSuspend stops every thread of the process until the suspension is closed (processSuspend),
+// which is what a shell does to a job when Ctrl-Z is typed. It reads nothing and runs nothing.
+// kInspect includes it, since reading a process's threads needs them stopped.
+//
 // kCharge lets pagesetCharge make the process pay for a pageset: a service passes the memory it
 // holds for a client to that client this way. It reads nothing and runs nothing, but a process that
 // pays for more can be ended at its page limit or chosen by the out-of-memory killer, so it is
@@ -549,8 +553,10 @@ enum class ProcessRights : uint64_t {
   kCharge = 1ull << 5,
   kInspect = 1ull << 6,
   kAttention = 1ull << 7,
+  kSuspend = 1ull << 8,
 
-  kAll = kDuplicate | kTransfer | kObserve | kControl | kTerminate | kCharge | kInspect | kAttention
+  kAll = kDuplicate | kTransfer | kObserve | kControl | kTerminate | kCharge | kInspect |
+      kAttention | kSuspend
 };
 
 template <> inline constexpr bool kIsRights<ProcessRights> = true;

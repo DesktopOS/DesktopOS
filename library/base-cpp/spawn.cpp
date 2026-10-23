@@ -38,20 +38,17 @@
 #include <string.h>
 #include <string>
 #include <sys/stat.h>
+#include <sys/wait.h>
 #include <terminal.capnp.h>
 #include <terminal.rpc.h>
 #include <thread>
 #include <unistd.h>
 #include <vector>
 
-// Starting a program, for callers other than the shell.
+// Starting a program, waiting for it, and stopping and resuming it: posix_spawn, waitpid and kill
+// for children, and what zsh starts its commands with (ports/zsh/launcher.cpp).
 //
-// ports/zsh/launcher.cpp has its own implementation, tied to being a shell: multi-stage pipelines
-// joined by buffers, terminal foreground handoff, interrupts as terminations, and `2>&1` resolved
-// from zsh's descriptor table. This is the part underneath that anything else needs: start one
-// program with three streams and report when it ends.
-//
-// It makes the same translation the shell does: children receive channels and rings (see
+// Children receive channels and rings (see
 // services/loader/loader.capnp) while POSIX callers have descriptors, so a pipe or pseudoterminal
 // end passed to a child is given to it as it is, and any other descriptor is served to it as a
 // Stream from this side, which a child never takes for a terminal.
@@ -154,8 +151,17 @@ void serve(base::Channel channel, int descriptor, ProcessHandle process) {
 }
 
 // A started child not yet collected.
+//
+// Stopped, as kill(SIGTSTP) and its relatives stop one, it is held by a suspension until
+// kill(SIGCONT) closes it. Each change is reported once, to a waitpid() asking for it with
+// WUNTRACED or WCONTINUED.
 struct Child {
+  enum class Change { kNone, kStopped, kContinued };
+
   base::Process process;
+  base::Suspension stopped;
+  int stopSignal = 0;
+  Change change = Change::kNone;
 };
 
 std::mutex &registryLock() {
@@ -359,8 +365,11 @@ int childDirectory(const char *requested, std::string &directory) {
   return S_ISDIR(status.st_mode) ? 0 : ENOTDIR;
 }
 
-int wait(uint64_t id, bool block, uint64_t *ended, int *status, uint64_t *processorMicroseconds) {
-  return waitFor(id, block, ended, status, processorMicroseconds);
+int waitChanged(uint64_t id, int options, uint64_t *ended, int *status,
+                uint64_t *processorMicroseconds);
+
+int wait(uint64_t id, int options, uint64_t *ended, int *status, uint64_t *processorMicroseconds) {
+  return waitChanged(id, options, ended, status, processorMicroseconds);
 }
 
 int start(const SpawnRequest &request, uint64_t *id) { return spawn(request, id); }
@@ -589,10 +598,29 @@ int spawn(const SpawnRequest &request, uint64_t *id) {
 
 namespace {
 
+// Reports a stop or a resumption `options` asks for, as waitpid() encodes them, and forgets it.
+// False, with nothing changed, if there is none to report. Called with the registry lock held.
+bool reportChange(uint64_t id, Child &child, int options, uint64_t *ended, int *status,
+                  uint64_t *processorMicroseconds) {
+  if ((child.change == Child::Change::kStopped) && (options & WUNTRACED)) {
+    *status = (child.stopSignal << 8) | 0x7f;
+  } else if ((child.change == Child::Change::kContinued) && (options & WCONTINUED)) {
+    *status = 0xffff;
+  } else {
+    return false;
+  }
+  child.change = Child::Change::kNone;
+  *ended = id;
+  if (processorMicroseconds) {
+    *processorMicroseconds = 0;
+  }
+  return true;
+}
+
 // Forgets a child that has ended and reports it as waitpid() does: a child a signal ended (see
 // exitSignal in <base/system/process.h>) as the signal in the low seven bits, which WIFSIGNALED and
 // WTERMSIG read, and any other as its exit code in the second byte, which WIFEXITED and WEXITSTATUS
-// read. Processes here are never stopped. Called with the registry lock held.
+// read. Called with the registry lock held.
 //
 // Its processor time is read through the handle before it is closed: an ended process has left
 // processList, but its object, and the total, last as long as a handle does.
@@ -628,7 +656,8 @@ void collect(uint64_t id, long code, uint64_t *ended, int *status,
 //
 // While ended children are released, each pass releases them instead, so the wait lasts until none
 // is left and then fails with ECHILD.
-int waitAny(bool block, uint64_t *ended, int *status, uint64_t *processorMicroseconds) {
+int waitAny(int options, uint64_t *ended, int *status, uint64_t *processorMicroseconds) {
+  auto block = !(options & WNOHANG);
   for (;;) {
     std::vector<std::pair<uint64_t, ProcessHandle>> running;
     {
@@ -638,6 +667,11 @@ int waitAny(bool block, uint64_t *ended, int *status, uint64_t *processorMicrose
         return ECHILD;
       }
 
+      for (auto &[id, child] : children()) {
+        if (reportChange(id, child, options, ended, status, processorMicroseconds)) {
+          return 0;
+        }
+      }
       for (const auto &[id, child] : children()) {
         long code = 0;
         if (base::processGetExitCode(child.process.handle(), &code) == SystemCallError::kSuccess) {
@@ -700,8 +734,19 @@ int waitAny(bool block, uint64_t *ended, int *status, uint64_t *processorMicrose
 
 int waitFor(uint64_t id, bool block, uint64_t *ended, int *status,
             uint64_t *processorMicroseconds) {
+  return waitChanged(id, block ? 0 : WNOHANG, ended, status, processorMicroseconds);
+}
+
+namespace {
+
+// waitFor with waitpid()'s options: WNOHANG, and WUNTRACED and WCONTINUED for a stop or a
+// resumption. A blocking wait wakes only for a child ending, since only this process stops and
+// resumes its children.
+int waitChanged(uint64_t id, int options, uint64_t *ended, int *status,
+                uint64_t *processorMicroseconds) {
+  auto block = !(options & WNOHANG);
   if (!id) {
-    return waitAny(block, ended, status, processorMicroseconds);
+    return waitAny(options, ended, status, processorMicroseconds);
   }
 
   ProcessHandle handle;
@@ -711,6 +756,9 @@ int waitFor(uint64_t id, bool block, uint64_t *ended, int *status,
     auto found = children().find(id);
     if (found == children().end()) {
       return ECHILD;
+    }
+    if (reportChange(id, found->second, options, ended, status, processorMicroseconds)) {
+      return 0;
     }
     handle = found->second.process.handle();
   }
@@ -748,6 +796,7 @@ int waitFor(uint64_t id, bool block, uint64_t *ended, int *status,
   collect(id, code, ended, status, processorMicroseconds);
   return 0;
 }
+} // namespace
 
 ProcessPriority childPriority() {
   ObjectInfo self{};
@@ -771,6 +820,37 @@ int childProcess(uint64_t id, ProcessHandle *child) {
              : ((error == SystemCallError::kNoMemory) ? ENOMEM : EMFILE);
 }
 
+namespace {
+
+// Stops a child as SIGSTOP and its relatives do, or resumes it as SIGCONT does, and tells this
+// process with SIGCHLD, as a parent hears of either. Nothing is delivered to the child: it is
+// suspended (processSuspend) whatever handler it has, and runs again when the suspension closes.
+// Stopping one already stopped, or resuming one running, changes nothing. Called with the registry
+// lock held.
+int stopOrContinue(Child &child, int signal) {
+  if (signal == SIGCONT) {
+    if (!child.stopped.valid()) {
+      return 0;
+    }
+    child.stopped.reset();
+    child.change = Child::Change::kContinued;
+  } else {
+    if (child.stopped.valid()) {
+      return 0;
+    }
+    SuspendHandle suspension;
+    if (base::processSuspend(child.process.handle(), &suspension) != SystemCallError::kSuccess) {
+      return EPERM;
+    }
+    child.stopped = base::Suspension(suspension);
+    child.stopSignal = signal;
+    child.change = Child::Change::kStopped;
+  }
+  (void)base::attentionPost(kCurrentProcess, kSignalChild);
+  return 0;
+}
+} // namespace
+
 int signalChild(uint64_t id, int signal) {
   ProcessHandle handle;
   {
@@ -779,6 +859,16 @@ int signalChild(uint64_t id, int signal) {
     auto found = children().find(id);
     if (found == children().end()) {
       return ESRCH;
+    }
+    switch (signal) {
+    case SIGSTOP:
+    case SIGTSTP:
+    case SIGTTIN:
+    case SIGTTOU:
+    case SIGCONT:
+      return stopOrContinue(found->second, signal);
+    default:
+      break;
     }
     handle = found->second.process.handle();
   }

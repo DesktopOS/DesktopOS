@@ -23,6 +23,7 @@ namespace desktop::terminal {
 
 // The control characters, fixed: tcgetattr reports these and tcsetattr cannot change them.
 inline constexpr char kInterrupt = 0x03; // VINTR, Ctrl-C
+inline constexpr char kSuspend = 0x1a;   // VSUSP, Ctrl-Z
 inline constexpr char kEndOfFile = 0x04; // VEOF, Ctrl-D
 inline constexpr char kKill = 0x15;      // VKILL, Ctrl-U
 inline constexpr char kErase = 0x7f;     // VERASE, what Backspace sends
@@ -66,14 +67,15 @@ class Discipline {
 public:
   // Applies typed bytes under `mode`, appending to `echo` what should be shown. Returns how many
   // bytes were taken: all of them, except in raw mode when the queue fills, where the rest wait.
-  // `interrupted` is set when the interrupt character was typed with signals enabled, which drops
-  // everything queued and the line being edited.
+  // With signals enabled, the interrupt and suspend characters add kSignalInterrupt or kSignalStop
+  // to `signals`, for the caller to post to the terminal's session, and drop everything queued and
+  // the line being edited, as POSIX has it without NOFLSH.
   //
   // In canonical mode, an escape sequence complete within these bytes, and any control character
   // with no editing meaning, is dropped: a key needing a cursor, or held with Control, has nothing
   // to do to a line the terminal edits. Carriage return ends a line as newline does.
   static size_t accept(const base::TerminalSettings &mode, EditedLine &line, InputQueue &queue,
-                       std::string_view bytes, std::string &echo, bool &interrupted);
+                       std::string_view bytes, std::string &echo, uint32_t &signals);
 
   // Changes from one mode to another, carrying what was typed and not yet read into the new one:
   // input typed while a program was starting belongs to the terminal whatever mode the program

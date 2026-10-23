@@ -83,12 +83,19 @@ int errorOf(SystemCallError error) { return static_cast<int>(error); }
 
 // Signals whose default action is to do nothing. The rest default to ending the program, which is
 // what Kill does for an unhandled signal.
+// The stop signals are among them for a process raising one at itself: only the process that
+// started one can stop it (see signalChild in <base/spawn.h>), so there is nothing that could
+// resume it, which is when POSIX discards a stop too.
 bool ignoredByDefault(int signal) {
   switch (signal) {
   case SIGCHLD:
   case SIGCONT:
   case SIGURG:
   case SIGWINCH:
+  case SIGSTOP:
+  case SIGTSTP:
+  case SIGTTIN:
+  case SIGTTOU:
     return true;
   default:
     return false;
@@ -378,7 +385,7 @@ int Sysdeps<GetRusage>::operator()(int scope, struct rusage *usage) {
 // waitpid() for children started by library/base-cpp/spawn.cpp.
 //
 // By the child's own ID, or -1 for whichever child of this process ends first (xargs waits that
-// way). There are no process groups, so zero and negative group IDs cannot be answered.
+// way). Each child is its own process group, so zero and negative group IDs name no child.
 //
 // Each child is collected once; waiting again returns ECHILD rather than waiting forever for an
 // exit that already happened.
@@ -388,9 +395,9 @@ int Sysdeps<Waitpid>::operator()(pid_t pid, int *status, int flags, struct rusag
     return ECHILD;
   }
 
-  // WUNTRACED and WCONTINUED report stopped or resumed children, which cannot happen here. Refused
-  // rather than ignored, since a caller asking for them would wait for a reason that never comes.
-  if (flags & ~WNOHANG) {
+  // WUNTRACED and WCONTINUED report a child this process stopped or resumed with kill(); see
+  // signalChild in <base/spawn.h>.
+  if (flags & ~(WNOHANG | WUNTRACED | WCONTINUED)) {
     return EINVAL;
   }
 
@@ -405,7 +412,7 @@ int Sysdeps<Waitpid>::operator()(pid_t pid, int *status, int flags, struct rusag
   // Zero is waitFor's "any child".
   const uint64_t id = (pid == -1) ? 0 : static_cast<uint64_t>(pid);
   if (auto error = desktop::base::interruptible(
-          true, [&] { return spawn->wait(id, !(flags & WNOHANG), &endedId, &code, &used); })) {
+          true, [&] { return spawn->wait(id, flags, &endedId, &code, &used); })) {
     return error;
   }
 
@@ -2348,6 +2355,7 @@ int Sysdeps<Tcgetattr>::operator()(int fd, struct termios *attr) {
       (mode.canonical ? ICANON : 0) | (mode.echo ? ECHO : 0) | (mode.signals ? ISIG : 0);
   attr->c_cc[VINTR] = 3;
   attr->c_cc[VQUIT] = 28;
+  attr->c_cc[VSUSP] = 26;
   attr->c_cc[VERASE] = 127;
   attr->c_cc[VKILL] = 21;
   attr->c_cc[VEOF] = 4;
@@ -2715,9 +2723,9 @@ int unreachable(pid_t pid, int signal) {
 // raise() and abort() arrive here.
 //
 // Each process is its own process group, as getpgid reports, so zero and the negated ID of the
-// calling process name it, and the negated ID of another names that process's group, refused as
-// the process would be. -1, every process the caller may signal, is EPERM: it may signal none but
-// itself, and POSIX leaves the caller out.
+// calling process name it, and the negated ID of another names that process alone, as killpg() of
+// a child's group reaches the child. -1, every process the caller may signal, is EPERM: it may
+// signal none but itself, and POSIX leaves the caller out.
 //
 // Raised at itself, a recorded handler runs on this thread before the call returns. An attention
 // signal this thread holds is posted instead, to wait until it is released, and one with no
@@ -2735,7 +2743,7 @@ int Sysdeps<Kill>::operator()(pid_t pid, int signal) {
   }
 
   if (pid < 0) {
-    return unreachable(-pid, signal);
+    pid = -pid;
   }
 
   if (pid != self) {

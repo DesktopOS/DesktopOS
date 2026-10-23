@@ -34,6 +34,7 @@ struct Mapping {
 constexpr Mapping kMappings[] = {
     {SIGHUP, kSignalHangUp},         {SIGINT, kSignalInterrupt}, {SIGTERM, kSignalTerminate},
     {SIGWINCH, kSignalWindowChange}, {SIGALRM, kSignalAlarm},    {SIGCHLD, kSignalChild},
+    {SIGTSTP, kSignalStop},
 };
 
 // The exit code the kernel's default gives, for when this library takes the default itself.

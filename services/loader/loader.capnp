@@ -30,7 +30,7 @@ interface Loader {
   # then that Terminal's, which ends with the program's status once its window is closed.
   #
   # The process handle can wait for the process, read its exit code, post to its attention object
-  # (kernel/attention.md) and end it. With `debug` it has every right instead, so the caller can
+  # (kernel/attention.md), suspend it (processSuspend, as a shell stops a job) and end it. With `debug` it has every right instead, so the caller can
   # inspect and control the process, and `suspension` keeps the process's threads from running
   # until the caller closes it, so a debugger can attach before the first instruction. See
   # kernel/exceptions.md.

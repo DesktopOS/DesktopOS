@@ -86,27 +86,31 @@ bool Discipline::commit(EditedLine &line, InputQueue &queue, bool newline) {
 }
 
 size_t Discipline::accept(const base::TerminalSettings &mode, EditedLine &line, InputQueue &queue,
-                          std::string_view bytes, std::string &echo, bool &interrupted) {
+                          std::string_view bytes, std::string &echo, uint32_t &signals) {
+  auto signalling = [&mode](char byte) {
+    return mode.signals && ((byte == kInterrupt) || (byte == kSuspend));
+  };
+
   size_t index = 0;
   while (index < bytes.size()) {
     auto byte = bytes[index];
 
     // ISIG is only this: the event is the caller's to deliver.
-    if (mode.signals && (byte == kInterrupt)) {
+    if (signalling(byte)) {
       queue.discard();
       line.length = 0;
-      interrupted = true;
+      signals |= (byte == kInterrupt) ? kSignalInterrupt : kSignalStop;
       if (mode.echo) {
-        echo += "^C\n";
+        echo += (byte == kInterrupt) ? "^C\n" : "^Z\n";
       }
       ++index;
       continue;
     }
 
     if (!mode.canonical) {
-      // Everything up to the next interrupt character, or as much of it as fits.
+      // Everything up to the next signal character, or as much of it as fits.
       auto end = index;
-      while ((end < bytes.size()) && !(mode.signals && (bytes[end] == kInterrupt))) {
+      while ((end < bytes.size()) && !signalling(bytes[end])) {
         ++end;
       }
       auto taken = std::min(end - index, queue.room());

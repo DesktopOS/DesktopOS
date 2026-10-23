@@ -2024,16 +2024,16 @@ public:
     session->crashHandler = std::move(crashHandler);
 
     // A duplicate, since sending a handle moves it and the loader must keep its own. The caller
-    // gets what waiting for the process, reading its exit code, asking it to stop and ending it
-    // need, and for a program it asked to debug, everything: inspecting and controlling it, with
-    // the suspension that keeps it from starting until the caller is ready. See
-    // kernel/exceptions.md and kernel/attention.md.
+    // gets what waiting for the process, reading its exit code, asking it to stop, suspending it as
+    // a shell stops a job and ending it need, and for a program it asked to debug, everything:
+    // inspecting and controlling it, with the suspension that keeps it from starting until the
+    // caller is ready. See kernel/exceptions.md and kernel/attention.md.
     try {
       auto rights = options.suspended
                         ? desktop::ProcessRights::kAll
                         : (desktop::ProcessRights::kObserve | desktop::ProcessRights::kTerminate |
-                           desktop::ProcessRights::kAttention | desktop::ProcessRights::kDuplicate |
-                           desktop::ProcessRights::kTransfer);
+                           desktop::ProcessRights::kAttention | desktop::ProcessRights::kSuspend |
+                           desktop::ProcessRights::kDuplicate | desktop::ProcessRights::kTransfer);
       context.handles.process = session->launched.process.duplicate(rights);
       if (options.suspended) {
         context.handles.suspension = std::move(session->launched.suspension);

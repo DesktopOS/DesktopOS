@@ -92,6 +92,7 @@ ends, which is how a reader learns the process has gone (`kSignalPeerClosed`).
 |---|---|
 | `ProcessRights::kControl` | Creating threads, writing memory (`processWriteMemory`), thread handles that can write registers, the process and debugger stages, and resuming. Each lets the holder run code as the process. |
 | `ProcessRights::kInspect` | Reading memory (`processReadMemory`), the labeled regions (`processRegions`), thread handles that can suspend and read (`processThread`), suspending the process (`processSuspend`), and the supervisor stage, whose exceptions can be resumed only with `kControl` as well. |
+| `ProcessRights::kSuspend` | Suspending the process (`processSuspend`) and nothing else, as a shell stops a job; `Loader.launch` gives it to the launcher. |
 | `ThreadRights::kSuspend`, `kReadState`, `kWriteState` | `threadSuspend`, `threadReadState`, `threadWriteState`. |
 | `ExceptionRights::kResume` | Resuming the exception. Given only for a channel made through a handle with `kControl`; a holder forwarding an exception for inspection drops it with `handleReplace`. An exception handle has no `kDuplicate`, so one holder decides it. |
 

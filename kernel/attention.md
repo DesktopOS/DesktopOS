@@ -2,9 +2,10 @@
 
 A program asks another for attention by posting an event to its attention
 object: an interrupt (Ctrl-C at a terminal), a request to terminate, a hang-up
-(its terminal went away), a window change, an alarm or a child that ended. Every
-process has exactly one. The events are `SIGINT`, `SIGTERM`, `SIGHUP`,
-`SIGWINCH`, `SIGALRM` and `SIGCHLD` without asynchronous delivery: nothing stops a thread to run a handler, so the object holds what was
+(its terminal went away), a window change, an alarm, a child that ended or a
+request to stop (Ctrl-Z at a terminal). Every process has exactly one. The events
+are `SIGINT`, `SIGTERM`, `SIGHUP`, `SIGWINCH`, `SIGALRM`, `SIGCHLD` and `SIGTSTP`
+without asynchronous delivery: nothing stops a thread to run a handler, so the object holds what was
 posted until the process looks, and the kernel itself only ever sets bits, drops
 events or ends the process.
 
@@ -20,7 +21,7 @@ for each event:
 
 | Action | Effect of a post |
 |---|---|
-| `kDefault` | An interrupt, a request to terminate, a hang-up or an alarm ends the process at once as `SIGINT`, `SIGTERM`, `SIGHUP` or `SIGALRM` would (`signalledExitCode` in [process.h](../common-include/base/system/process.h)), which `waitpid()` reports with `WIFSIGNALED` and a shell as 130, 143, 129 or 142; a window change or a child that ended is dropped. |
+| `kDefault` | An interrupt, a request to terminate, a hang-up or an alarm ends the process at once as `SIGINT`, `SIGTERM`, `SIGHUP` or `SIGALRM` would (`signalledExitCode` in [process.h](../common-include/base/system/process.h)), which `waitpid()` reports with `WIFSIGNALED` and a shell as 130, 143, 129 or 142; a window change, a child that ended or a request to stop is dropped, as POSIX discards a stop no job-control shell could resume. |
 | `kIgnore` | Dropped. |
 | `kCatch` | The event's bit is set on the object until the process takes it. |
 
@@ -69,15 +70,13 @@ creates every process, so the launcher names its children here instead: `posix_s
 does for each child it starts.
 
 The post follows the wake of the child's waiters, since its exit code can be read only
-from then, so a launcher woken by the child's end may run on before the post arrives.
-zsh's launcher, which waits for its stages and has the shell's handler run once they
-are done, posts `kSignalChild` to its own object as each ends instead
-([launcher.cpp](../ports/zsh/launcher.cpp)).
+from then, so a launcher woken by the child's end may run on before the post arrives,
+and a handler that collects with `WNOHANG` always finds the child it was posted for.
 
 ## The C library
 
 [attention.cpp](../library/base/attention.cpp) builds `SIGINT`, `SIGTERM`,
-`SIGHUP`, `SIGWINCH`, `SIGALRM` and `SIGCHLD` on the object; [`<base/signal.h>`](../user-include/base/signal.h)
+`SIGHUP`, `SIGWINCH`, `SIGALRM`, `SIGCHLD` and `SIGTSTP` on the object; [`<base/signal.h>`](../user-include/base/signal.h)
 is the contract.
 
 `sigaction` sets the kernel's action: a handler catches the event, `SIG_IGN`
@@ -128,10 +127,10 @@ a process is not allowed. Periods that pass before the thread looks are one alar
 process, and their signals exist to interrupt whatever runs, which nothing here
 can, so arming one fails with `ENOSYS`.
 
-`SIGCHLD` arrives for each child `posix_spawn` started, once it can be collected, and
-in zsh for each stage of a command as the command finishes. A handler learns only that
-one or more ended, so it collects with `waitpid(-1, &status, WNOHANG)` until that finds
-none, as on any system that coalesces signals.
+`SIGCHLD` arrives for each child `posix_spawn` started, once it can be collected, and as
+the caller stops or resumes one. A handler learns only that one or more changed, so it
+collects with `waitpid(-1, &status, WNOHANG)` until that finds none, as on any system
+that coalesces signals.
 
 Ignoring `SIGCHLD`, or catching it with `SA_NOCLDWAIT`, leaves no child to collect, as
 POSIX has it: `waitpid` of a child waits for it to end and fails with `ECHILD`, and of
@@ -143,12 +142,19 @@ default collects again, from the children that end after it.
 `raise` and `kill` of the calling process run the handler at once, on the
 calling thread. One the thread holds, or one with no handler, is
 posted to the process's own object instead, so it waits or takes the kernel's
-default. Each process is its own process group, so `kill(0, …)` and the
-negated ID of the caller name it too. `kill` of a child `posix_spawn` started
-posts an attention signal to its object, and `SIGKILL` ends it
-([spawn.cpp](../library/base-cpp/spawn.cpp)); any other signal is `EINVAL`. Any
-other process is `EPERM` if it exists and `ESRCH` if not, since an ID is not a
-handle.
+default. A stop signal raised at the caller is discarded, as POSIX discards one
+nothing could resume. Each process is its own process group, so `kill(0, …)` and the
+negated ID of the caller name it too, and the negated ID of a child names that child.
+`kill` of a child `posix_spawn` started posts an attention signal to its object, and
+`SIGKILL` ends it ([spawn.cpp](../library/base-cpp/spawn.cpp)). `SIGSTOP`, `SIGTSTP`,
+`SIGTTIN` and `SIGTTOU` stop it, suspending its threads whatever its handlers are,
+and `SIGCONT` resumes it; `waitpid` reports each to a caller that asks with
+`WUNTRACED` or `WCONTINUED`. Any other signal is `EINVAL`. Any other process is
+`EPERM` if it exists and `ESRCH` if not, since an ID is not a handle.
+
+A request to stop (`SIGTSTP`) is posted by a terminal's Ctrl-Z, to its session, as an
+interrupt is: a job-control shell catches it and stops its foreground job. Nothing
+else posts it, and its default drops it.
 
 Nothing else sends a signal. A handler for any other signal, such as `SIGUSR1`
 or `SIGPROF`, runs only when the program raises it. `sigaction` accepts it,
