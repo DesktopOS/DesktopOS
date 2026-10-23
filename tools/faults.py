@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Resolve user faults in a captured log to functions and source lines using .dbg files.
 Recognize deliberate test faults separately. Use debug files from the same build:
-    tools/faults.py build-aarch64/run.log
+    tools/faults.py out/aarch64/test/run.log
 The report format and how libraries are located are described in library/loader.md."""
 
 from __future__ import annotations
@@ -13,7 +13,7 @@ import shutil
 import subprocess
 import sys
 
-ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+from layout import ARCHITECTURES, OUT, ROOT, build_directory
 
 # The kernel's formatter prints a null pointer as "(nullptr)" rather than 0x0.
 ADDRESS = r"(?:0x[0-9a-f]+|\(nullptr\))"
@@ -248,12 +248,22 @@ def self_test() -> int:
     return 1 if failures else 0
 
 
+def debug_directory(log: str) -> str:
+    """Where the .dbg files describing `log` are: the build of its architecture for a log tools/run.py kept in
+    out/<arch>/<mode>, and otherwise the directory holding it."""
+    directory = os.path.realpath(os.path.dirname(os.path.abspath(log)))
+    parts = os.path.relpath(directory, os.path.realpath(OUT)).split(os.sep)
+    if len(parts) == 2 and parts[0] in ARCHITECTURES:
+        return build_directory(parts[0])
+    return directory
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("log", nargs="?", help="a run.log captured by tools/run.py --headless")
     parser.add_argument(
         "--directory",
-        help="the build directory whose .dbg files to use (default: the directory holding the log)",
+        help="the build directory whose .dbg files to use (default: the build that made what the log ran)",
     )
     parser.add_argument("--all", action="store_true", help="include the faults the suite makes on purpose")
     parser.add_argument("--self-test", action="store_true", help="check the patterns against sample lines and exit")
@@ -265,7 +275,7 @@ def main() -> int:
     if not arguments.log:
         parser.error("a log is required")
 
-    files = DebugFiles(arguments.directory or os.path.dirname(os.path.abspath(arguments.log)))
+    files = DebugFiles(arguments.directory or debug_directory(arguments.log))
     tool = symbolizer()
     if not tool:
         print("llvm-symbolizer was not found; addresses are printed unresolved.", file=sys.stderr)

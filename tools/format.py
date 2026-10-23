@@ -27,8 +27,8 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 # Keep in sync with extend-exclude in ruff.toml and ExcludeHeaderFilterRegex in
 # .clang-tidy.
 VENDORED = (
-    "build-x86_64/",
-    "build-aarch64/",
+    "build/",
+    "out/",
     "binaries/",
     # The submodules. `git ls-files` does not descend into them, so --all never
     # reaches them; this entry stops an explicit path such as
@@ -67,15 +67,15 @@ CLANG_SEARCH_DIRS = (
 )
 
 CLANG_TIDY_DATABASES = (
-    ("build-x86_64", "meson setup build-x86_64 --cross-file cross/x86_64-elf.ini"),
-    ("build-aarch64", "meson setup build-aarch64 --cross-file cross/aarch64-elf.ini"),
+    ("build/x86_64", "tools/run.py test x86_64 --build-only"),
+    ("build/aarch64", "tools/run.py test aarch64 --build-only"),
 )
 
 # This source feeds a Meson custom target, so Meson omits it from the
 # compilation database. clang-tidy can infer its command from nearby x86_64
 # sources, and keeping the exception here makes that coverage explicit.
 CLANG_TIDY_EXTRA_UNITS = {
-    "kernel/arch/x86_64/asmoffsets.cpp": ("build-x86_64",),
+    "kernel/arch/x86_64/asmoffsets.cpp": ("build/x86_64",),
 }
 
 

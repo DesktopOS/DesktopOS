@@ -46,16 +46,13 @@ program_generated_headers += {'jq': [jq_generated[0], jq_generated[1], jq_genera
 app_programs += ['jq']
 
 # Upstream's interpreter/regex/manual suites run inside the guest, using the same
-# executable installed in production. Fixtures belong only to test images.
-jq_test_files = []
-if testing
-  jq_test_files = files(
-    run_command(
-      libc_python,
-      jq_port_tool,
-      jq_root,
-      '--test-files',
-      check: true,
-    ).stdout().strip().split('\n'),
-  )
-endif
+# executable installed in production. Fixtures belong only to the test media.
+jq_test_files = files(
+  run_command(
+    libc_python,
+    jq_port_tool,
+    jq_root,
+    '--test-files',
+    check: true,
+  ).stdout().strip().split('\n'),
+)

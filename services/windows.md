@@ -1365,7 +1365,7 @@ does next.
 The compositor's rules have host tests: `compositing` (the Scene), `window
 placement`, `floating windows`, `workspaces`, `window frames`, `input routing` (the Seat),
 `idle blanking`, `touchpad gestures`, `GPU pass pacing`, `brightness` and `window shortcuts`,
-run with `meson test -C build-aarch64 <name> --print-errorlogs`. The Scene's tests compare
+run with `meson test -C build/aarch64 <name> --print-errorlogs`. The Scene's tests compare
 scaled partial composition, with padded strides, against full redraws, and incremental effect
 damage against full redraws at scales 120, 180 and 240: screen-edge shadows, window fades,
 closure during an entrance, interrupted hint and focus motion, pending and visible nested

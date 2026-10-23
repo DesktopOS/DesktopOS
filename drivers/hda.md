@@ -110,7 +110,7 @@ are checked against the [HDA controller implementation](https://github.com/torva
 Native ring accounting tests run with:
 
 ```sh
-meson test -C build-x86_64 'HDA playback ring' --print-errorlogs
+meson test -C build/x86_64 'HDA playback ring' --print-errorlogs
 ```
 
 The native ring test and the full headless x86_64 HDA and aarch64 Virtio audio

@@ -4,9 +4,9 @@
     tools/deploy.py list                                       what could be written to
     tools/deploy.py write     test --disk /dev/disk4           the whole image, once
     tools/deploy.py write     test --disk /dev/disk4 --command-line "log=debug keeplog=/Volumes/Data/log.txt"
-    tools/deploy.py write     test --disk /dev/disk4 --image build-x86_64/boot-captures/example/Desktop.usb
+    tools/deploy.py write     test --disk /dev/disk4 --image out/x86_64/test/boot-captures/example/Desktop.usb
     tools/deploy.py update    test --disk /dev/disk4           the loader and kernel, in seconds
-    tools/deploy.py update    test --disk /dev/disk4 --image build-x86_64/boot-captures/example/Desktop.usb
+    tools/deploy.py update    test --disk /dev/disk4 --image out/x86_64/test/boot-captures/example/Desktop.usb
     tools/deploy.py system    test --disk /dev/disk4           the system volume and boot files, leaving /User alone
     tools/deploy.py boot-args test --disk /dev/disk4 --command-line "log=debug"
     tools/deploy.py user      test --disk /dev/disk4           give the data volume a new identity and make it /User
@@ -16,9 +16,9 @@
     tools/deploy.py log       test --disk /dev/disk4 --log-path /log.txt --previous
                                                                read its previous copy instead
 
-The build is named as tools/run.py names it, and is required: the test and production builds
+The mode is named as tools/run.py names it, and is required: the test and production media
 differ in what the machine reports while booting, and a silent default risks writing the wrong
-one.
+one. What is written comes from the mode's Desktop.usb, which the build stages in out/x86_64/<mode>.
 
 `write` is for a stick that does not hold this system yet. The other actions avoid rewriting the
 whole stick to try a new kernel: `update` copies the loader, kernel and boot archive onto the EFI
@@ -57,17 +57,14 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from desktopfs import BLOCK_SIZE, with_identity
 from gpt import GPT_RESERVED_SECTORS, SECTOR_SIZE, read_partitions
+from layout import ARCHITECTURES, MODES, output_directory
 from mkdesktopfs import Volume
-from run import ARCHITECTURES, BOOT_PARTITION_OFFSET, MODES, build_directory, prepare
+from run import BOOT_PARTITION_OFFSET, prepare
 
 # The files the EFI loader reads, which must be updated together, relative to the EFI system partition. BOOTX64.EFI and
 # Kernel share BootInfo: a stick with one from this build and one from another fails a version check at boot, which on
 # hardware without a debug port is a black screen. So `update` always copies both.
-ESP_FILES = (
-    ("EFI/BOOT/BOOTX64.EFI", "BOOTX64.EFI"),
-    ("EFI/BOOT/Kernel", os.path.join("kernel", "Kernel")),
-    ("EFI/BOOT/Boot.img", "Boot.img"),
-)
+ESP_FILES = ("EFI/BOOT/BOOTX64.EFI", "EFI/BOOT/Kernel", "EFI/BOOT/Boot.img")
 
 COMMAND_LINE_PATH = "EFI/BOOT/CommandLine.txt"
 
@@ -511,7 +508,7 @@ def main() -> int:
     parser.add_argument("--image", help="a prebuilt USB image for write or update, in place of the current build")
     parser.add_argument("--command-line", help="the kernel command line, for write, update, system or boot-args")
     parser.add_argument("--yes", action="store_true", help="do not ask before writing")
-    parser.add_argument("--no-build", action="store_true", help="use what is in the build directory as it stands")
+    parser.add_argument("--no-build", action="store_true", help="use what the last build staged")
     parser.add_argument("--log-path", help="for log, an absolute path within the stick's data volume")
     parser.add_argument("--previous", action="store_true", help="for log, read --log-path plus .previous")
     options = parser.parse_args()
@@ -543,13 +540,13 @@ def main() -> int:
         chosen(None)
         return 0
 
-    directory = build_directory(options.mode, options.architecture)
+    directory = output_directory(options.architecture, options.mode)
     if not options.no_build and not options.image:
-        prepare(directory, options.mode, options.architecture, IMAGE)
+        prepare(options.mode, options.architecture, IMAGE)
 
-    # Only actions that copy a partition read the image; a refresh goes through the stick's existing volume.
+    # Only actions that copy files read the image; the others go through the stick's existing volumes.
     image = os.path.abspath(options.image) if options.image else os.path.join(directory, IMAGE)
-    if (options.image or options.action in ("write", "system")) and not os.path.exists(image):
+    if (options.image or options.action in ("write", "update", "system")) and not os.path.exists(image):
         raise SystemExit(f"deploy: {image} is missing; build it or choose an existing image.")
 
     info = chosen(options.disk)
@@ -576,21 +573,10 @@ def main() -> int:
     if options.action == "update":
         # No confirmation: this replaces boot files on the existing EFI partition. Read sources before mounting the
         # stick, so a missing source leaves it untouched. Explicit boot arguments take precedence over a saved image.
-        sources = []
+        sources = [(esp_path, image_esp_file(image, esp_path)) for esp_path in ESP_FILES]
         arguments_from_image = bool(options.image) and options.command_line is None
-        if options.image:
-            for esp_path, _source in ESP_FILES:
-                sources.append((esp_path, image_esp_file(image, esp_path)))
-            if arguments_from_image:
-                options.command_line = image_esp_file(image, COMMAND_LINE_PATH).decode(errors="replace").strip()
-        else:
-            for esp_path, source in ESP_FILES:
-                local = os.path.join(directory, source)
-                if not os.path.exists(local):
-                    raise SystemExit(f"deploy: {local} is missing.")
-
-                with open(local, "rb") as handle:
-                    sources.append((esp_path, handle.read()))
+        if arguments_from_image:
+            options.command_line = image_esp_file(image, COMMAND_LINE_PATH).decode(errors="replace").strip()
 
         with esp(identifier) as point:
             for esp_path, content in sources:
@@ -610,7 +596,7 @@ def main() -> int:
     if options.action == "system":
         # The boot files go with the volume: the archive names the system volume by the seal of the one built with it,
         # so a new volume beside an old archive is a stick that finds no system. Read them before writing anything.
-        boot_files = [(esp_path, image_esp_file(image, esp_path)) for esp_path, _source in ESP_FILES]
+        boot_files = [(esp_path, image_esp_file(image, esp_path)) for esp_path in ESP_FILES]
         entry = partition(directory, "desktopfs", "DESKTOPOS")
         size = system_extent(partition_table(identifier), entry)
         confirm(info, f"rewrite the {entry['label']} partition and the boot files", options.yes)

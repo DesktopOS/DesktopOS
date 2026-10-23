@@ -1,6 +1,6 @@
 # The SDK
 
-`ninja sdk` in a build directory writes `sdk/`: headers, libraries, a compiler driver,
+The build of each architecture writes `out/<arch>/sdk/`: headers, libraries, a compiler driver,
 cross files and pkg-config files, so a tree outside this repository can build DesktopOS
 programs and shared libraries without being part of this tree's `meson.build`. Such
 programs are installed as application bundles (see
@@ -13,8 +13,9 @@ in either direction: a program built against one SDK is rebuilt against the next
 [tools/mksdk.py](../tools/mksdk.py) writes it, from arguments the top-level
 [meson.build](../meson.build) assembles out of the same variables in-tree programs are
 compiled and linked with (`user_flags`, `user_cxx_flags`, `user_include`, the link order
-of the program loop), so the two describe one build. It is not built by default, except
-that a test build builds its in-tree consumer (below).
+of the program loop), so the two describe one build. It is the same for both modes. A plain
+`ninja` builds it for its consumers in the tree, lldb-server and the test media's fixtures
+(below); `ninja sdk` builds it alone.
 
 ## Layout
 
@@ -26,7 +27,7 @@ that a test build builds its in-tree consumer (below).
 | `lib/` | The shared libraries a program can link (`libbase.so`, `libc++.so`, `libbase-cpp.so`, `libvulkan.so.1` and every library in `user_libraries`), `libbase-dynamic.a`, `libclang_rt.builtins.a`, `libcapnp-<schema>.a` for each interface no shared library carries, and empty `libm.a`, `libpthread.a`, `libdl.a` and `librt.a`, since `libbase.so` is all of the C library, for builds that link those unconditionally |
 | `lib/pkgconfig/` | A package per library and per interface; see below |
 | `bin/` | `desktop-cc`, `desktop-c++`, [`desktop-cargo`](#rust), and `ar`, `ranlib`, `objcopy` and `strip` wrappers naming the build's tools |
-| `share/desktop-sdk.json` | Architecture, target triple, build mode, OS commit, the build's tools and the toolchain's stamp, compile flags per language, what each link style adds to clang's, and Rust's cargo, rustc and stamp |
+| `share/desktop-sdk.json` | Architecture, target triple, OS commit, the build's tools and the toolchain's stamp, compile flags per language, what each link style adds to clang's, and Rust's cargo, rustc and stamp |
 | `share/rust/libc/` | The libc crate with DesktopOS's module, the one the toolchain's standard library was built with |
 | `share/meson-cross.ini`, `share/toolchain.cmake`, `share/cmake/` | Cross files naming the wrappers. CMake's platform file, `share/cmake/Platform/DesktopOS.cmake`, also makes the SDK the place `find_library`, `find_path` and CMake's Find modules look: `lib/`, and `include/` for headers |
 | `share/link-and-split.py` | The link step, shared with the tree |
@@ -152,8 +153,8 @@ Each `.pc` file locates the SDK through `${pcfiledir}`.
 ## Keeping it honest
 
 [apps/testsuite/sdk](../apps/testsuite/sdk/meson.build) is a Meson project built the
-way one outside the tree is, with nothing from the tree but the SDK's cross file. A
-test build builds it through [build-with-sdk.py](../tools/build-with-sdk.py), which
+way one outside the tree is, with nothing from the tree but the SDK's cross file. The
+build builds it for the test media through [build-with-sdk.py](../tools/build-with-sdk.py), which
 configures it once and cleans it whenever the SDK was exported again, since nothing in
 the project's own build tracks the base libraries the driver adds. Its products are the
 test bundles the suite's `useBundles` runs:
@@ -240,13 +241,13 @@ and installed as a bundle on the user volume. Everything in this repository, inc
 
 Third-party software, starting with Doom, is built in a separate repository,
 `DesktopOS-Ports`, checked out beside this one. Its `ports.py` takes the SDK from
-`../DesktopOS/build-<arch>-production/sdk` by default, builds each port with upstream's
+`../DesktopOS/out/<arch>/sdk` by default, builds each port with upstream's
 own build system where it can, carrying changes to upstream as `git format-patch`
 files, and stages bundles into its `out/<arch>`, each with the `Manifest.json` declaring
 what its program uses (see [bundles](loader.md#application-bundles)). Its README
 describes the commands and the recipe interface; each port's README records the OS
-commit it last built and ran against. `ports.py install` replaces a bundle in the data volume image of the OS build
-it used, through `tools/mkdesktopfs.py --update` (see
+commit it last built and ran against. `ports.py install` replaces a bundle in a data volume of the OS build
+it used, `out/<arch>/production/Data.img` unless told otherwise, through `tools/mkdesktopfs.py --update` (see
 [storage.md](../services/storage.md#adding-files-from-the-host)).
 
 `ports.py build --all --arch all` is how an OS change that breaks a port is found. The

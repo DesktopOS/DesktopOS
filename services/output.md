@@ -37,8 +37,8 @@ The Loader uses this fallback during bootstrap. The Logger explicitly selects it
 to avoid logging to itself.
 
 The Logger reads the `system.log` settings; the fallback does not. Both apply
-`DESKTOP_LOG` overrides. The default threshold is info in a test build and
-warning in a production build, in `system.log.level` and in the fallback alike.
+`DESKTOP_LOG` overrides. `system.log.level` is info in the test media and warning
+in production; the fallback's is warning in both, since one library serves both.
 `system.log` is [read only](../library/settings.md#read-only-domains): the Logger
 reads it from the boot archive, so no settings file changes it. See
 [commandline.md](../library/commandline.md) for boot-time configuration. `debugf`

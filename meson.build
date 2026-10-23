@@ -20,7 +20,7 @@ project(
 
 if not meson.is_cross_build()
   error(
-    'DesktopOS must be configured with a cross file:\n' + '    meson setup build-x86_64  --cross-file cross/x86_64-elf.ini\n' + '    meson setup build-aarch64 --cross-file cross/aarch64-elf.ini',
+    'DesktopOS must be configured with a cross file:\n' + '    meson setup build/x86_64  --cross-file cross/x86_64-elf.ini\n' + '    meson setup build/aarch64 --cross-file cross/aarch64-elf.ini',
   )
 endif
 
@@ -56,13 +56,16 @@ elif machine_arch[machine] != arch
   )
 endif
 
-# The build's purpose, which decides three things: whether DBG is defined, which program the Loader
-# starts once the system volume is mounted, and whether the test suite and its fixtures are installed.
-# Everything else is built identically, so test and production builds differ in what runs and what
-# is installed, not in what was compiled; the exceptions are fixtures built through the SDK and
-# upstream test data, which only a test image uses.
-build_mode = get_option('build_mode')
-testing = build_mode == 'test'
+# What the media are for. One build makes both modes' media from the same programs and libraries; a
+# mode decides whether the kernel defines DBG (DbgPrintf, the kernel self-tests and the checking that
+# goes with them), which program the Loader starts once the system volume is mounted, the log level,
+# and whether the test suite and its fixtures are installed. "test" boots the suite, which starts a
+# shell once it has passed; "production" is the product, and boots the shell. Each mode's media are
+# staged in out/<arch>/<mode>; see README.md#the-build-directories.
+build_modes = ['test', 'production']
+
+# Where the build puts what it makes for people and tools: out/<arch>/sdk and out/<arch>/<mode>.
+out_root = meson.project_source_root() / 'out' / arch
 
 message('Building for ' + arch + ', machine ' + machine)
 
@@ -79,12 +82,12 @@ toolchain_bin = meson.project_source_root() / 'build-toolchain' / 'install' / 'b
 
 # Checked before anything is looked up, so a missing or stale toolchain is one error naming the command that builds it.
 # find_program('ar') resolves to the cross file's entry, so what is checked is what writes the static libraries.
-# A test build also checks rustc and cargo, since it builds the SDK's Rust fixture.
+# rustc and cargo are checked too, since the SDK exports them and the test media hold its Rust fixture.
 toolchain_check = run_command(
   find_program(meson.project_source_root() / 'tools' / 'check-toolchain.py'),
   '--toolchain-bin',
   toolchain_bin,
-  testing ? ['--rust'] : [],
+  '--rust',
   meson.get_compiler('c').cmd_array()[0],
   meson.get_compiler('cpp').cmd_array()[0],
   find_program('ar').full_path(),
@@ -149,15 +152,15 @@ user_volume_identifier = 'desktopfs:' + data_volume_uuid
 #
 # Only QEMU's window uses it: the display driver reads the mode from the device, and the terminal
 # lays out for whatever size it is given, so the resolution is decided here once and changes when
-# the window is resized. The test build is given the same values so it can check that the driver
+# the window is resized. The test suite is given the same values so it can check that the driver
 # reported what was requested rather than a built-in constant.
 display_width = 2560
 display_height = 1920
 
 # Production starts the desktop shell; tests start TestSuite. The desktop shell passes this session
 # environment to applications and Terminal launches.
-initial_program = testing ? 'TestSuite' : 'Shell'
-initial_environment = testing ? [] : [
+initial_programs = {'test': 'TestSuite', 'production': 'Shell'}
+shell_environment = [
   'PATH=/Desktop/Apps',
   'HOME=/Home',
   # In memory, so temporary files never reach a disk; see services/files.md#temporary-files.
@@ -175,41 +178,50 @@ initial_environment = testing ? [] : [
   'LC_CTYPE=C.UTF-8',
   'PWD=/Home',
 ]
+initial_environments = {'test': [], 'production': shell_environment}
 
-quoted_environment = []
-foreach entry : initial_environment
-  quoted_environment += '"' + entry + '"'
-endforeach
-
-boot_configuration_data = configuration_data()
-boot_configuration_data.set('USER_VOLUME_IDENTIFIER', user_volume_identifier)
-boot_configuration_data.set('INITIAL_PROGRAM', initial_program)
-boot_configuration_data.set('INITIAL_ENVIRONMENT', '[' + ', '.join(quoted_environment) + ']')
-
-# Trace categories. A configuration key rather than a compiled-in constant, like the log level,
-# since what to measure is decided after the build.
-boot_configuration_data.set('TRACE_CATEGORIES', get_option('trace_categories'))
-
-# The system.boot settings schema, whose defaults are these values. See library/settings.md for why
-# it is read-only.
-boot_configuration = configure_file(
-  input: 'services/loader/boot.json.in',
-  output: 'Boot.json',
-  configuration: boot_configuration_data,
-)
-
-# The Logger's threshold: info for a test build, where the console is for watching a working boot,
+# The Logger's threshold: info for the test media, where the console is for watching a working boot,
 # and warning for production, where it is for problems. Only this choice belongs to the build; to
 # change it, edit the installed file and reboot. See services/output.md.
-log_configuration_data = configuration_data()
-log_configuration_data.set('LOG_LEVEL', testing ? 'info' : 'warning')
+log_levels = {'test': 'info', 'production': 'warning'}
 
-# The system.log settings schema, read-only for the same reason as system.boot.
-log_configuration = configure_file(
-  input: 'services/logger/log.json.in',
-  output: 'Log.json',
-  configuration: log_configuration_data,
-)
+# Each mode's system.boot and system.log settings schemas, whose defaults are these values. See
+# library/settings.md for why they are read-only.
+boot_configurations = {}
+log_configurations = {}
+foreach mode : build_modes
+  quoted_environment = []
+  foreach entry : initial_environments[mode]
+    quoted_environment += '"' + entry + '"'
+  endforeach
+
+  boot_configuration_data = configuration_data()
+  boot_configuration_data.set('USER_VOLUME_IDENTIFIER', user_volume_identifier)
+  boot_configuration_data.set('INITIAL_PROGRAM', initial_programs[mode])
+  boot_configuration_data.set('INITIAL_ENVIRONMENT', '[' + ', '.join(quoted_environment) + ']')
+
+  # Trace categories. A configuration key rather than a compiled-in constant, like the log level,
+  # since what to measure is decided after the build.
+  boot_configuration_data.set('TRACE_CATEGORIES', get_option('trace_categories'))
+
+  boot_configurations += {
+    mode: configure_file(
+      input: 'services/loader/boot.json.in',
+      output: mode + '-Boot.json',
+      configuration: boot_configuration_data,
+    ),
+  }
+
+  log_configuration_data = configuration_data()
+  log_configuration_data.set('LOG_LEVEL', log_levels[mode])
+  log_configurations += {
+    mode: configure_file(
+      input: 'services/logger/log.json.in',
+      output: mode + '-Log.json',
+      configuration: log_configuration_data,
+    ),
+  }
+endforeach
 
 # The shell's startup file, a plain file for the same reason: nothing in it is the build's decision.
 # It is seeded into the user volume rather than installed under /Desktop, since it is the user's to
@@ -319,7 +331,10 @@ preproc_flags = standard_flags + kernel_target_flags + arch_preproc_flags[arch] 
   '-fexceptions',
   '-D__ELF__',
   '-D__LLVM_LIBC__=1',
-] + (testing ? ['-DDBG'] : [])
+]
+
+# What the kernel's own code adds per mode; see kernel/meson.build.
+kernel_mode_flags = {'test': ['-DDBG'], 'production': []}
 
 c_flags = preproc_flags + [
   '-nostdlibinc',
@@ -603,6 +618,12 @@ app_programs = []
 service_programs = []
 capnp_schemas = {}
 package_manifests = []
+
+# What only the test media install: the suite, the programs and services it starts, and their
+# manifests. Compiled with everything else; only installing them depends on the mode.
+test_app_programs = []
+test_service_programs = []
+test_package_manifests = []
 
 # Build FreeType for native font and compositor tests as well as the target.
 # The host build uses its own C library and allocator.
@@ -964,13 +985,14 @@ loader_load_address = '0x100010000'
 # The SDK
 #
 # Headers, libraries, the compiler driver, cross files and pkg-config files for
-# building programs outside this tree, written to sdk/ by `ninja sdk` from the
-# same variables the programs above are built with. Not built by default, except
-# that test builds build its in-tree consumer below. See library/sdk.md.
+# building programs outside this tree, written to out/<arch>/sdk from the same
+# variables the programs above are built with. Its consumers below, lldb-server
+# and the test media's fixtures, are what build it by default; `ninja sdk`
+# builds it alone. See library/sdk.md.
 #############################################################
 
 mksdk_tool = find_program(src_root / 'tools' / 'mksdk.py')
-sdk_directory = meson.current_build_dir() / 'sdk'
+sdk_directory = out_root / 'sdk'
 
 # Hosted rather than -ffreestanding, so a port's main is the C library's entry point whatever its
 # signature, and the compiler may use the C library's functions as builtins. Nothing in the exported
@@ -1003,8 +1025,6 @@ sdk_command = [
   '@DEPFILE@',
   '--architecture',
   arch,
-  '--build-mode',
-  build_mode,
   '--triple',
   user_triple,
   '--tool=clang=' + meson.get_compiler('c').cmd_array()[0],
@@ -1205,112 +1225,110 @@ sdk_export = custom_target(
 )
 alias_target('sdk', sdk_export)
 
-# The SDK's in-tree consumer, built only for tests: the application bundle fixture and a program
-# using libui and Skia, built by Meson from the SDK's cross file alone. libbundlefixture.so is built
-# twice with one soname: the system's copy answers 1 and the bundle's 42, so BundleFixture's exit
-# code says which copy the Loader bound. See apps/testsuite/sdk/meson.build.
-if testing
-  sdk_fixtures = custom_target(
-    'sdk-fixtures',
-    output: [
-      'BundleFixture',
-      'libbundlefixture-system.so',
-      'libbundlefixture-bundled.so',
-      'UiFixture',
-      'PngFixture',
-      'JpegFixture',
-      'SettingsFixture',
-    ],
-    input: sdk_export,
-    depend_files: files(
-      'apps/testsuite/sdk/meson.build',
-      'apps/testsuite/sdk/system/meson.build',
-      'apps/testsuite/sdk/bundled/meson.build',
-      'apps/testsuite/sdk/bundle.cpp',
-      'apps/testsuite/sdk/bundle_library.cpp',
-      'apps/testsuite/sdk/ui.cpp',
-      'apps/testsuite/sdk/png.c',
-      'apps/testsuite/sdk/jpeg.c',
-      'apps/testsuite/sdk/settings.cpp',
-    ),
-    command: [
-      find_program(src_root / 'tools' / 'build-with-sdk.py'),
-      '--sdk',
-      sdk_directory,
-      '--stamp',
-      '@INPUT@',
-      '--source',
-      src_root / 'apps' / 'testsuite' / 'sdk',
-      '--build',
-      meson.current_build_dir() / 'sdk-fixtures',
-      'BundleFixture=@OUTPUT0@',
-      'system/libbundlefixture.so=@OUTPUT1@',
-      'bundled/libbundlefixture.so=@OUTPUT2@',
-      'UiFixture=@OUTPUT3@',
-      'PngFixture=@OUTPUT4@',
-      'JpegFixture=@OUTPUT5@',
-      'SettingsFixture=@OUTPUT6@',
-    ],
-    build_by_default: true,
-  )
+# The SDK's in-tree consumers, which only the test media hold: the application bundle fixture and a
+# program using libui and Skia, built by Meson from the SDK's cross file alone. libbundlefixture.so
+# is built twice with one soname: the system's copy answers 1 and the bundle's 42, so
+# BundleFixture's exit code says which copy the Loader bound. See apps/testsuite/sdk/meson.build.
+sdk_fixtures = custom_target(
+  'sdk-fixtures',
+  output: [
+    'BundleFixture',
+    'libbundlefixture-system.so',
+    'libbundlefixture-bundled.so',
+    'UiFixture',
+    'PngFixture',
+    'JpegFixture',
+    'SettingsFixture',
+  ],
+  input: sdk_export,
+  depend_files: files(
+    'apps/testsuite/sdk/meson.build',
+    'apps/testsuite/sdk/system/meson.build',
+    'apps/testsuite/sdk/bundled/meson.build',
+    'apps/testsuite/sdk/bundle.cpp',
+    'apps/testsuite/sdk/bundle_library.cpp',
+    'apps/testsuite/sdk/ui.cpp',
+    'apps/testsuite/sdk/png.c',
+    'apps/testsuite/sdk/jpeg.c',
+    'apps/testsuite/sdk/settings.cpp',
+  ),
+  command: [
+    find_program(src_root / 'tools' / 'build-with-sdk.py'),
+    '--sdk',
+    sdk_directory,
+    '--stamp',
+    '@INPUT@',
+    '--source',
+    src_root / 'apps' / 'testsuite' / 'sdk',
+    '--build',
+    meson.current_build_dir() / 'sdk-fixtures',
+    'BundleFixture=@OUTPUT0@',
+    'system/libbundlefixture.so=@OUTPUT1@',
+    'bundled/libbundlefixture.so=@OUTPUT2@',
+    'UiFixture=@OUTPUT3@',
+    'PngFixture=@OUTPUT4@',
+    'JpegFixture=@OUTPUT5@',
+    'SettingsFixture=@OUTPUT6@',
+  ],
+  build_by_default: true,
+)
 
-  # The Rust fixture, a cargo package built for the same target and linked by the SDK's driver.
-  rust_fixtures = custom_target(
-    'rust-fixtures',
-    output: ['RustFixture'],
-    input: sdk_export,
-    depend_files: files(
-      'apps/testsuite/sdk/rust/Cargo.toml',
-      'apps/testsuite/sdk/rust/Cargo.lock',
-      'apps/testsuite/sdk/rust/src/main.rs',
-      'tools/build-with-cargo.py',
-      toolchain_bin / '..' / 'rust.json',
-    ),
-    command: [
-      find_program(src_root / 'tools' / 'build-with-cargo.py'),
-      '--sdk',
-      sdk_directory,
-      '--stamp',
-      '@INPUT@',
-      '--manifest',
-      src_root / 'apps' / 'testsuite' / 'sdk' / 'rust' / 'Cargo.toml',
-      '--build',
-      meson.current_build_dir() / 'rust-fixtures',
-      'RustFixture=@OUTPUT0@',
-    ],
-    build_by_default: true,
-  )
+# The Rust fixture, a cargo package built for the same target and linked by the SDK's driver.
+rust_fixtures = custom_target(
+  'rust-fixtures',
+  output: ['RustFixture'],
+  input: sdk_export,
+  depend_files: files(
+    'apps/testsuite/sdk/rust/Cargo.toml',
+    'apps/testsuite/sdk/rust/Cargo.lock',
+    'apps/testsuite/sdk/rust/src/main.rs',
+    'tools/build-with-cargo.py',
+    toolchain_bin / '..' / 'rust.json',
+  ),
+  command: [
+    find_program(src_root / 'tools' / 'build-with-cargo.py'),
+    '--sdk',
+    sdk_directory,
+    '--stamp',
+    '@INPUT@',
+    '--manifest',
+    src_root / 'apps' / 'testsuite' / 'sdk' / 'rust' / 'Cargo.toml',
+    '--build',
+    meson.current_build_dir() / 'rust-fixtures',
+    'RustFixture=@OUTPUT0@',
+  ],
+  build_by_default: true,
+)
 
-  # The libc crate's DesktopOS module checked against the SDK's headers by ctest, which the suite
-  # runs. See toolchain/README.md#the-libc-crate.
-  libc_test = custom_target(
-    'libc-test',
-    output: ['LibcTest'],
-    input: sdk_export,
-    depend_files: files(
-      'toolchain/libc-test/Cargo.toml',
-      'toolchain/libc-test/Cargo.lock',
-      'toolchain/libc-test/build.rs',
-      'toolchain/libc-test/src/main.rs',
-      'tools/build-with-cargo.py',
-      toolchain_bin / '..' / 'rust.json',
-      toolchain_bin / '..' / '..' / 'libc-source.json',
-    ),
-    command: [
-      find_program(src_root / 'tools' / 'build-with-cargo.py'),
-      '--sdk',
-      sdk_directory,
-      '--stamp',
-      '@INPUT@',
-      '--manifest',
-      src_root / 'toolchain' / 'libc-test' / 'Cargo.toml',
-      '--build',
-      meson.current_build_dir() / 'libc-test',
-      'LibcTest=@OUTPUT0@',
-    ],
-    build_by_default: true,
-  )
-endif
+# The libc crate's DesktopOS module checked against the SDK's headers by ctest, which the suite
+# runs. See toolchain/README.md#the-libc-crate.
+libc_test = custom_target(
+  'libc-test',
+  output: ['LibcTest'],
+  input: sdk_export,
+  depend_files: files(
+    'toolchain/libc-test/Cargo.toml',
+    'toolchain/libc-test/Cargo.lock',
+    'toolchain/libc-test/build.rs',
+    'toolchain/libc-test/src/main.rs',
+    'tools/build-with-cargo.py',
+    toolchain_bin / '..' / 'rust.json',
+    toolchain_bin / '..' / '..' / 'libc-source.json',
+  ),
+  command: [
+    find_program(src_root / 'tools' / 'build-with-cargo.py'),
+    '--sdk',
+    sdk_directory,
+    '--stamp',
+    '@INPUT@',
+    '--manifest',
+    src_root / 'toolchain' / 'libc-test' / 'Cargo.toml',
+    '--build',
+    meson.current_build_dir() / 'libc-test',
+    'LibcTest=@OUTPUT0@',
+  ],
+  build_by_default: true,
+)
 
 # The debugger's server, cross-compiled from the toolchain's lldb worktree by LLVM's own CMake build
 # against the SDK. It is a system program rather than a port because its process plugin is built on
@@ -1658,15 +1676,13 @@ system_libraries = {
   'libopen.so': open_shared_library[0],
 }
 
-# The suite's run-time loading fixtures, which belong only to test images.
-if testing
-  system_libraries += {
-    'libtestplugin.so': test_plugin_library[0],
-    'libtestdependent.so': test_dependent_library[0],
-    'libtesttlsrejected.so': test_tls_rejected_library[0],
-    'libbundlefixture.so': sdk_fixtures[1],
-  }
-endif
+# The suite's run-time loading fixtures, which belong only to the test media.
+test_system_libraries = {
+  'libtestplugin.so': test_plugin_library[0],
+  'libtestdependent.so': test_dependent_library[0],
+  'libtesttlsrejected.so': test_tls_rejected_library[0],
+  'libbundlefixture.so': sdk_fixtures[1],
+}
 
 if mesa_radv
   system_libraries += {
@@ -1713,6 +1729,9 @@ endforeach
 # The /Desktop install the image is named for: one MBR partition holding it complete. The boot
 # archive duplicates only bootstrap dependencies. tools/mkdesktopfs.py --check validates the
 # generated image; see services/storage.md.
+#
+# What both modes install is gathered first, and what only the test media install beside it in
+# test_desktop_command; each mode's image is written further down.
 
 desktop_command = [
   mkdesktopfs_tool,
@@ -1732,18 +1751,22 @@ desktop_command = [
   '--compress',
 ]
 desktop_inputs = []
+test_desktop_command = []
+test_desktop_inputs = []
 
 foreach name : app_programs
   desktop_command += ['--entry', '/Apps/' + name, program_bin_map[name]]
   desktop_inputs += program_bin_map[name]
 endforeach
+foreach name : test_app_programs
+  test_desktop_command += ['--entry', '/Apps/' + name, program_bin_map[name]]
+  test_desktop_inputs += program_bin_map[name]
+endforeach
 
 # Built through the SDK rather than the program rules above, and run from the system install as
 # well as from bundles; see apps/testsuite/sdk.
-if testing
-  desktop_command += ['--entry', '/Apps/BundleFixture', sdk_fixtures[0]]
-  desktop_inputs += sdk_fixtures[0]
-endif
+test_desktop_command += ['--entry', '/Apps/BundleFixture', sdk_fixtures[0]]
+test_desktop_inputs += sdk_fixtures[0]
 
 # The settings schemas, the contract the GUI, CLI and automation read rather than embedding copies,
 # carrying the shipped defaults. Each entry maps a domain name to its owner's schema; the installed
@@ -1751,11 +1774,11 @@ endif
 # /Desktop/Settings/System/Display.schema.json and covers the keys under system.display. See
 # library/settings.md.
 #
-# system.boot and system.log are generated above and also placed in the boot archive at the same
-# paths, for services that read them before this volume is mounted.
+# system.boot and system.log are each mode's, generated above, so they are added with the image
+# below. They are also placed in the boot archive at the same paths, for services that read them
+# before this volume is mounted.
 settings_schemas = {
   'apps.terminal': files('services/terminal/settings.json')[0],
-  'system.boot': boot_configuration,
   'system.appearance': files('library/ui/appearance.json')[0],
   'system.audio': files('services/audio/volume.json')[0],
   'system.display': files('services/compositor/display.json')[0],
@@ -1770,7 +1793,6 @@ settings_schemas = {
   'system.time': files('services/time/settings.json')[0],
   'system.touchpad': files('services/compositor/touchpad.json')[0],
   'system.wireless': files('services/wireless/settings.json')[0],
-  'system.log': log_configuration,
 }
 
 foreach name, schema_file : settings_schemas
@@ -1782,13 +1804,11 @@ foreach name, schema_file : settings_schemas
   desktop_inputs += schema_file
 endforeach
 
-# Test images keep the network service off the uplink the simulated radio's access points bridge
+# The test media keep the network service off the uplink the simulated radio's access points bridge
 # to, as a system override; see drivers/wireless.md.
-if testing
-  test_network_settings = files('drivers/wireless/sim/network.json')[0]
-  desktop_command += ['--entry', '/Settings/System/Network.json', test_network_settings]
-  desktop_inputs += test_network_settings
-endif
+test_network_settings = files('drivers/wireless/sim/network.json')[0]
+test_desktop_command += ['--entry', '/Settings/System/Network.json', test_network_settings]
+test_desktop_inputs += test_network_settings
 
 # Python's standard library, beside the interpreter rather than under its own lib/: it is one file,
 # and /Desktop/Apps is where ports/python/main.c tells the interpreter to look. See apps/meson.build
@@ -1810,6 +1830,10 @@ endforeach
 foreach name, file : system_libraries
   desktop_command += ['--entry', '/Libraries/' + name, file]
   desktop_inputs += file
+endforeach
+foreach name, file : test_system_libraries
+  test_desktop_command += ['--entry', '/Libraries/' + name, file]
+  test_desktop_inputs += file
 endforeach
 
 # The compiled icon sets, which library/drawing opens at /Desktop/Icons. On the volume for the same
@@ -1889,23 +1913,20 @@ foreach name : service_programs
   desktop_command += ['--entry', '/Services/' + name, program_bin_map[name]]
   desktop_inputs += program_bin_map[name]
 endforeach
-
-foreach file : jq_test_files
-  desktop_command += ['--entry', '/Test/jq/' + fs.relative_to(file, src_root / 'external/jq/tests'), file]
-  desktop_inputs += file
+foreach name : test_service_programs
+  test_desktop_command += ['--entry', '/Services/' + name, program_bin_map[name]]
+  test_desktop_inputs += program_bin_map[name]
 endforeach
 
-# OpenSSL's configuration and trust store, in the OPENSSLDIR its build names; see
-# ports/openssl/README.md.
-desktop_command += [
-  '--entry',
-  '/Data/ssl/cert.pem',
-  openssl_trust_store,
-  '--entry',
-  '/Data/ssl/openssl.cnf',
-  files('external/openssl/apps/openssl.cnf')[0],
-]
-desktop_inputs += [openssl_trust_store, files('external/openssl/apps/openssl.cnf')[0]]
+foreach file : jq_test_files
+  test_desktop_command += ['--entry', '/Test/jq/' + fs.relative_to(file, src_root / 'external/jq/tests'), file]
+  test_desktop_inputs += file
+endforeach
+
+# OpenSSL's configuration, in the OPENSSLDIR its build names, beside the mode's trust store, which
+# is added with the image below; see ports/openssl/README.md.
+desktop_command += ['--entry', '/Data/ssl/openssl.cnf', files('external/openssl/apps/openssl.cnf')[0]]
+desktop_inputs += files('external/openssl/apps/openssl.cnf')
 
 # ICU's data, where libicuuc.so opens it by its package name; see ports/icu/README.md.
 desktop_command += ['--entry', '/Data/ICU/' + icu_data_name, icu_data[0]]
@@ -2065,87 +2086,40 @@ foreach manifest : package_manifests
   ]
   desktop_inputs += manifest
 endforeach
-
-# The suite's fixtures under /Desktop/Test, which belong only to test images. Sectors.txt exercises
-# multi-block reads with self-identifying data.
-if testing
-  desktop_command += ['--fixture', '/Test/Sectors.txt', '600']
-
-  # Files for the concurrent fill test in apps/testsuite, each spanning several blocks and a
-  # different number of chunks, so a fill given another file's leaf cannot read correctly by
-  # accident.
-  foreach index : range(8)
-    desktop_command += [
-      '--fixture',
-      '/Test/Concurrent/@0@.txt'.format(index),
-      '@0@'.format(330 + 130 * index),
-    ]
-  endforeach
-
-  # Two links to that fixture, one relative and one absolute, since a walk handles them
-  # differently: a relative target continues from the link's directory, and an absolute one
-  # restarts from the walk's root.
-  desktop_command += [
-    '--symlink',
-    '/Test/Relative.txt',
-    'Sectors.txt',
-    '--symlink',
-    '/Test/Absolute.txt',
-    '/Desktop/Test/Sectors.txt',
+foreach manifest : test_package_manifests
+  test_desktop_command += [
+    '--entry',
+    '/Manifests/Packages/' + fs.name(manifest),
+    manifest,
   ]
-endif
+  test_desktop_inputs += manifest
+endforeach
 
-# The seal's digest is a second output, which the boot archive carries so the namespace can tell
-# this build's system volume from another build's with the same UUID. See services/storage.md.
-desktop_command += ['--seal-output', '@OUTPUT1@']
+# The suite's fixtures under /Desktop/Test, which belong only to the test media. Sectors.txt
+# exercises multi-block reads with self-identifying data.
+test_desktop_command += ['--fixture', '/Test/Sectors.txt', '600']
 
-# Every manifest through the parser the Loader, Device Manager and Vfs read them with, as one
-# catalog per image; see services/loader/manifest_check.cpp. Both images depend on it.
-manifests_checked = custom_target(
-  'manifests.checked',
-  output: 'manifests.checked',
-  input: package_manifests + boot_service_manifests,
-  command: [manifest_check, '--stamp', '@OUTPUT@', '--installed'] + package_manifests + ['--boot'] + boot_service_manifests,
-)
+# Files for the concurrent fill test in apps/testsuite, each spanning several blocks and a different
+# number of chunks, so a fill given another file's leaf cannot read correctly by accident.
+foreach index : range(8)
+  test_desktop_command += [
+    '--fixture',
+    '/Test/Concurrent/@0@.txt'.format(index),
+    '@0@'.format(330 + 130 * index),
+  ]
+endforeach
 
-desktop_image_outputs = custom_target(
-  'Desktop.img',
-  output: ['Desktop.img', 'Desktop.seal'],
-  depend_files: mkdisk_source,
-  depends: manifests_checked,
-  input: desktop_inputs,
-  command: desktop_command,
-  build_by_default: true,
-)
-desktop_image = desktop_image_outputs[0]
-desktop_seal = desktop_image_outputs[1]
-
-boot_archive_command += [
-  '--entry',
-  '/Desktop/Settings/System/Boot.schema.json',
-  boot_configuration,
-  '--entry',
-  '/Desktop/Settings/System/Log.schema.json',
-  log_configuration,
-  '--entry',
-  '/Desktop/System/System.seal',
-  desktop_seal,
+# Two links to that fixture, one relative and one absolute, since a walk handles them differently:
+# a relative target continues from the link's directory, and an absolute one restarts from the
+# walk's root.
+test_desktop_command += [
+  '--symlink',
+  '/Test/Relative.txt',
+  'Sectors.txt',
+  '--symlink',
+  '/Test/Absolute.txt',
+  '/Desktop/Test/Sectors.txt',
 ]
-
-boot_archive = custom_target(
-  'Boot.img',
-  output: 'Boot.img',
-  input: boot_program_bins + boot_service_manifests + [
-    base_shared_library[0],
-    cxx_shared_library[0],
-    base_cpp_shared_library[0],
-    boot_configuration,
-    log_configuration,
-    desktop_seal,
-  ],
-  command: boot_archive_command,
-  build_by_default: true,
-)
 
 #############################################################
 # Boot medium
@@ -2193,29 +2167,6 @@ if machine == 'pc'
   )
 endif
 
-if machine != 'pc'
-  # The kernel, wrapped in the arm64 boot header the flat image protocol requires. The addresses are
-  # the two the linker script fixes: RAM starts at 0x40000000 and the kernel loads 1.5 MB above it,
-  # leaving the megabyte between for the header and padding. See the script for why the kernel is
-  # wrapped rather than built in this format.
-  arm64_image = custom_target(
-    'kernel8.img',
-    output: 'kernel8.img',
-    input: kernel_image,
-    build_by_default: true,
-    command: [
-      mkarm64image_tool,
-      '--kernel',
-      '@INPUT@',
-      '--output',
-      '@OUTPUT@',
-      '--ram-base',
-      '0x40000000',
-      '--load-address',
-      '0x40100000',
-    ],
-  )
-endif
 
 # The FAT boot disk: the EFI system partition on the PC, and what the Raspberry Pi firmware reads on
 # ARM. QEMU attaches this and the system and data volumes as separate disks.
@@ -2235,140 +2186,79 @@ boot_disk_command = [
   boot_volume_serial,
 ]
 
-if machine == 'pc'
-  # A GPT with one EFI system partition, as UEFI firmware expects of a boot disk: it looks for the
-  # removable-media path on a partition of that type and runs the loader there, which reads the
-  # other two files. The command line is not included: tools/run.py writes
-  # /EFI/BOOT/CommandLine.txt into the partition on every run, and the loader treats its
-  # absence as an empty command line.
-  boot_disk_inputs = [efi_loader, kernel_image, boot_archive]
-  boot_disk_command += [
-    '--scheme',
-    'gpt',
-    '--esp',
-    '--entry',
-    '/EFI/BOOT/BOOTX64.EFI',
-    '@INPUT0@',
-    '--entry',
-    '/EFI/BOOT/Kernel',
-    '@INPUT1@',
-    '--entry',
-    '/EFI/BOOT/Boot.img',
-    '@INPUT2@',
-  ]
-else
-  # What the Raspberry Pi firmware reads, on the MBR it requires: a configuration file, the kernel
-  # under the name it expects, and the ramdisk. The virt board reads none of it (it has no firmware
-  # that reads a disk, so QEMU passes the same two files directly), so nothing here exercises this
-  # path.
-  boot_disk_inputs = [arm64_image, boot_archive]
-  boot_disk_command += [
-    '--entry',
-    '/config.txt',
-    pi_configuration,
-    '--entry',
-    '/kernel8.img',
-    '@INPUT0@',
-    '--entry',
-    '/Boot.img',
-    '@INPUT1@',
-  ]
-endif
-
-# Boot.disk rather than Boot.img, which is the boot archive inside it.
-boot_disk = custom_target(
-  'Boot.disk',
-  output: 'Boot.disk',
-  input: boot_disk_inputs,
-  command: boot_disk_command,
-  depend_files: (machine == 'pc' ? [] : [pi_configuration]) + mkdisk_source,
-  build_by_default: true,
-)
-
-
-# Writable Data volume, the user volume named by system.boot.userVolume. Seed the user's .zshrc
-# in its Home directory when creating the image and, in test builds, a file for write tests and the
+# Writable Data volume, the user volume named by system.boot.userVolume. Seed the user's .zshrc in
+# its Home directory when creating the image and, in the test media, a file for write tests and the
 # bundles below.
+data_command = [
+  mkdesktopfs_tool,
+  '--output',
+  '@OUTPUT@',
+  '--label',
+  'Data',
+  '--uuid',
+  data_volume_uuid,
+  '--partition-offset',
+  '1048576',
+  '--entry',
+  '/Home/.zshrc',
+  zsh_default_zshrc,
+]
 
-# Test builds place bundles built through the SDK: BundleFixture carrying its own
+# The test media place bundles built through the SDK: BundleFixture carrying its own
 # libbundlefixture.so, BundleBare with no Libraries directory, which binds against the system's, and
-# UiFixture, which links libui and Skia, PngFixture, which uses libpng and zlib,
-# JpegFixture, which uses libjpeg and TurboJPEG, SettingsFixture, which carries a settings schema, and
-# RustFixture, which cargo builds, with LibcTest, the libc crate's check.
+# UiFixture, which links libui and Skia, PngFixture, which uses libpng and zlib, JpegFixture, which
+# uses libjpeg and TurboJPEG, SettingsFixture, which carries a settings schema, and RustFixture,
+# which cargo builds, with LibcTest, the libc crate's check.
 sdk_settings_schema = files('apps/testsuite/sdk/settings.schema.json')[0]
-data_bundle_entries = []
-data_bundle_inputs = []
-if testing
-  data_bundle_entries = [
-    '--fixture',
-    '/Fixture.txt',
-    '8',
-    '--entry',
-    '/Apps/BundleFixture/BundleFixture',
-    sdk_fixtures[0],
-    '--entry',
-    '/Apps/BundleFixture/Libraries/libbundlefixture.so',
-    sdk_fixtures[2],
-    '--entry',
-    '/Apps/BundleBare/BundleBare',
-    sdk_fixtures[0],
-    '--entry',
-    '/Apps/UiFixture/UiFixture',
-    sdk_fixtures[3],
-    '--entry',
-    '/Apps/PngFixture/PngFixture',
-    sdk_fixtures[4],
-    '--entry',
-    '/Apps/JpegFixture/JpegFixture',
-    sdk_fixtures[5],
-    '--entry',
-    '/Apps/SettingsFixture/SettingsFixture',
-    sdk_fixtures[6],
-    '--entry',
-    '/Apps/SettingsFixture/Settings.schema.json',
-    sdk_settings_schema,
-    '--entry',
-    '/Apps/RustFixture/RustFixture',
-    rust_fixtures[0],
-    '--entry',
-    '/Apps/LibcTest/LibcTest',
-    libc_test[0],
-  ]
-  data_bundle_inputs = [
-    rust_fixtures[0],
-    libc_test[0],
-    sdk_fixtures[0],
-    sdk_fixtures[2],
-    sdk_fixtures[3],
-    sdk_fixtures[4],
-    sdk_fixtures[5],
-    sdk_fixtures[6],
-    sdk_settings_schema,
-  ]
-endif
+test_data_command = [
+  '--fixture',
+  '/Fixture.txt',
+  '8',
+  '--entry',
+  '/Apps/BundleFixture/BundleFixture',
+  sdk_fixtures[0],
+  '--entry',
+  '/Apps/BundleFixture/Libraries/libbundlefixture.so',
+  sdk_fixtures[2],
+  '--entry',
+  '/Apps/BundleBare/BundleBare',
+  sdk_fixtures[0],
+  '--entry',
+  '/Apps/UiFixture/UiFixture',
+  sdk_fixtures[3],
+  '--entry',
+  '/Apps/PngFixture/PngFixture',
+  sdk_fixtures[4],
+  '--entry',
+  '/Apps/JpegFixture/JpegFixture',
+  sdk_fixtures[5],
+  '--entry',
+  '/Apps/SettingsFixture/SettingsFixture',
+  sdk_fixtures[6],
+  '--entry',
+  '/Apps/SettingsFixture/Settings.schema.json',
+  sdk_settings_schema,
+  '--entry',
+  '/Apps/RustFixture/RustFixture',
+  rust_fixtures[0],
+  '--entry',
+  '/Apps/LibcTest/LibcTest',
+  libc_test[0],
+]
+test_data_inputs = [
+  rust_fixtures[0],
+  libc_test[0],
+  sdk_fixtures[0],
+  sdk_fixtures[2],
+  sdk_fixtures[3],
+  sdk_fixtures[4],
+  sdk_fixtures[5],
+  sdk_fixtures[6],
+  sdk_settings_schema,
+]
 
-data_image = custom_target(
-  'Data.img',
-  output: 'Data.img',
-  depend_files: mkdisk_source,
-  input: [zsh_default_zshrc] + data_bundle_inputs,
-  command: [
-    mkdesktopfs_tool,
-    '--output',
-    '@OUTPUT@',
-    '--label',
-    'Data',
-    '--uuid',
-    data_volume_uuid,
-    '--partition-offset',
-    '1048576',
-    '--entry',
-    '/Home/.zshrc',
-    zsh_default_zshrc,
-  ] + data_bundle_entries,
-  build_by_default: true,
-)
-
+# The drive the suite plugs in over QMP, and a person by hand with tools/run.py --usb. The same for
+# both modes.
 usb_test_image = custom_target(
   'UsbTest.img',
   output: 'UsbTest.img',
@@ -2388,180 +2278,16 @@ usb_test_image = custom_target(
   build_by_default: true,
 )
 
-# The four media, which a plain `ninja` already builds. The name is kept for .vscode/tasks.json and
-# habit.
-alias_target('disk', boot_disk, desktop_image_outputs, data_image, usb_test_image)
-
 if machine == 'pc'
-  # One disk with everything the machine needs: the EFI system partition it boots, and the two
-  # volumes it mounts afterward. A physical PC is given one stick, and the drivers that reach it
-  # after boot (Xhci and UsbStorage) are in the boot archive, so --usb-image exercises the path a
-  # real machine takes.
-  #
-  # Not built by default, since it duplicates the other media. `ninja usb` or tools/deploy.py builds
-  # it.
-  usb_image = custom_target(
-    'Desktop.usb',
-    output: ['Desktop.usb', 'Desktop.usb.map.json'],
-    input: [efi_loader, kernel_image, boot_archive, desktop_image, data_image],
-    depend_files: mkimage_sources + mkdisk_source,
-    command: [
-      mkdiskimage_tool,
-      '--output',
-      '@OUTPUT0@',
-      '--map',
-      '@OUTPUT1@',
-      '--entry',
-      '/EFI/BOOT/BOOTX64.EFI',
-      '@INPUT0@',
-      '--entry',
-      '/EFI/BOOT/Kernel',
-      '@INPUT1@',
-      '--entry',
-      '/EFI/BOOT/Boot.img',
-      '@INPUT2@',
-      '--volume',
-      '@INPUT3@',
-      '--volume',
-      '@INPUT4@',
-    ],
-    build_by_default: false,
-  )
-
-  alias_target('usb', usb_image)
-
-  # The system and data volumes as RAM disks: each image with its trailing zeros removed, which the
-  # EFI loader places in memory whole. See kernel/boot.md.
   mkramdisk_tool = find_program(meson.project_source_root() / 'tools' / 'mkramdisk.py')
-  ram_disk_files = []
-  foreach name, image : {'Desktop': desktop_image, 'Data': data_image}
-    ram_disk_files += custom_target(
-      name + '.ramdisk',
-      output: name + '.ramdisk',
-      input: image,
-      command: [mkramdisk_tool, '--output', '@OUTPUT@', '@INPUT@'],
-      build_by_default: false,
-    )
-  endforeach
-
-  # The boot partition a network boot came from, as a third RAM disk: the files the loader fetched,
-  # so the running system can see them and tools install them. A master boot record rather than
-  # Boot.disk's GPT, whose backup table at the end of the disk would keep the trailing zeros from
-  # being trimmed. See kernel/boot.md.
-  boot_partition_image = custom_target(
-    'BootPartition.img',
-    output: 'BootPartition.img',
-    input: [efi_loader, kernel_image, boot_archive],
-    depend_files: mkdisk_source,
-    command: [
-      mkfatimage_tool,
-      '--output',
-      '@OUTPUT@',
-      '--size',
-      '50331648',
-      '--label',
-      'BOOT',
-      '--serial',
-      boot_volume_serial,
-      '--esp',
-      '--entry',
-      '/EFI/BOOT/BOOTX64.EFI',
-      '@INPUT0@',
-      '--entry',
-      '/EFI/BOOT/Kernel',
-      '@INPUT1@',
-      '--entry',
-      '/EFI/BOOT/Boot.img',
-      '@INPUT2@',
-    ],
-    build_by_default: false,
-  )
-
-  boot_partition_ram_disk = custom_target(
-    'Boot.ramdisk',
-    output: 'Boot.ramdisk',
-    input: boot_partition_image,
-    command: [mkramdisk_tool, '--output', '@OUTPUT@', '@INPUT@'],
-    build_by_default: false,
-  )
-
-  # A boot disk carrying both volumes as RAM disks, and nothing else to mount them from, so a run
-  # from it reaches its volumes through drivers/ramdisk alone. Large enough for both beside what
-  # Boot.disk holds, with room for the system volume to grow and for the command line file
-  # tools/run.py writes into the partition on every run. Not built by default; tools/run.py
-  # --ram-disk builds it.
-  ram_disk_boot_disk = custom_target(
-    'RamDisk.disk',
-    output: 'RamDisk.disk',
-    input: [efi_loader, kernel_image, boot_archive] + ram_disk_files,
-    depend_files: mkdisk_source,
-    command: [
-      mkfatimage_tool,
-      '--output',
-      '@OUTPUT@',
-      '--size',
-      '201326592',
-      '--label',
-      'BOOT',
-      '--serial',
-      boot_volume_serial,
-      '--scheme',
-      'gpt',
-      '--esp',
-      '--entry',
-      '/EFI/BOOT/BOOTX64.EFI',
-      '@INPUT0@',
-      '--entry',
-      '/EFI/BOOT/Kernel',
-      '@INPUT1@',
-      '--entry',
-      '/EFI/BOOT/Boot.img',
-      '@INPUT2@',
-      '--entry',
-      '/EFI/BOOT/RamDisk0.img',
-      '@INPUT3@',
-      '--entry',
-      '/EFI/BOOT/RamDisk1.img',
-      '@INPUT4@',
-    ],
-    build_by_default: false,
-  )
-
-  alias_target('ramdisk', ram_disk_boot_disk)
-
-  # What a network boot serves: the loader, and everything it reads, by the leaf names it asks a TFTP
-  # server for, and Install.txt, the manifest sysinstall --from reads. tools/netboot.py serves the
-  # directory to a physical PC, tools/run.py --network to QEMU's own TFTP server, and
-  # tools/publish.py over HTTP. Not built by default; `ninja netboot` refreshes it. The stamp stands
-  # for the directory, which a target cannot name as its output.
   netboot_tool = find_program(meson.project_source_root() / 'tools' / 'netboot.py')
-  netboot_directory = meson.current_build_dir() / 'Netboot'
-  netboot_stamp = custom_target(
-    'Netboot.stamp',
-    output: 'Netboot.stamp',
-    input: [efi_loader, kernel_image, boot_archive] + ram_disk_files + [boot_partition_ram_disk, desktop_seal],
-    command: [
-      netboot_tool,
-      'stage',
-      '--directory',
-      netboot_directory,
-      '--stamp',
-      '@OUTPUT@',
-      '--seal',
-      '@INPUT6@',
-      'BOOTX64.EFI=@INPUT0@',
-      'Kernel=@INPUT1@',
-      'Boot.img=@INPUT2@',
-      'RamDisk0.img=@INPUT3@',
-      'RamDisk1.img=@INPUT4@',
-      'RamDisk2.img=@INPUT5@',
-    ],
-    build_by_default: false,
-  )
-
-  alias_target('netboot', netboot_stamp)
 endif
+stage_tool = find_program(meson.project_source_root() / 'tools' / 'stage.py')
 
+# The machine QEMU runs, as files of arguments tools/run.py reads. Both modes use the same ones: each
+# names its media relative to the directory QEMU runs in, which is the mode's under out/, where
+# the system target below stages them.
+#
 # The boot medium differs most between the two machines, by necessity. The PC requires UEFI, so QEMU
 # runs the same edk2 firmware as a real machine and boots the EFI system partition on Boot.disk. The
 # virt board takes the architecture's flat image, which tools/mkarm64image.py wraps the kernel ELF
@@ -2579,10 +2305,10 @@ if machine == 'pc'
     endif
   endif
 
-  # Separate code and variables, as edk2 is packaged, so the variable store can be per build
-  # directory: the code is read-only and shared, and the copy below receives the firmware's boot
-  # entries. A fresh store has none, which is why the loader is at the removable-media path the
-  # firmware falls back to.
+  # Separate code and variables, as edk2 is packaged, so each mode can have its own variable store:
+  # the code is read-only and shared, and the copy the system target stages beside the mode's media
+  # receives the firmware's boot entries. A fresh store has none, which is why the loader is at the
+  # removable-media path the firmware falls back to.
   uefi_code = uefi_firmware / 'edk2-x86_64-code.fd'
   uefi_variables_template = uefi_firmware / 'edk2-i386-vars.fd'
   if uefi_firmware == '' or not fs.exists(uefi_code)
@@ -2590,13 +2316,6 @@ if machine == 'pc'
       'The UEFI firmware this machine boots under was not found at "' + uefi_code + '".\n' + 'Install it with:  brew install qemu\n' + 'Or name the directory holding it with -Duefi_firmware=<path>.',
     )
   endif
-
-  uefi_variables = custom_target(
-    'Uefi-vars.fd',
-    output: 'Uefi-vars.fd',
-    command: [find_program('cp'), uefi_variables_template, '@OUTPUT@'],
-    build_by_default: true,
-  )
 
   # Haswell-v2 supplies x86-64-v3. Disable optional features unavailable under TCG; enforce prevents
   # silently running without requested instructions.
@@ -2614,11 +2333,11 @@ if machine == 'pc'
 
   qemu_machine_args = [
     # The firmware. The variable store is a copy rather than the installed file, since the firmware
-    # writes to it and a build directory may not write into a package manager's prefix.
+    # writes to it and a run may not write into a package manager's prefix.
     '-drive',
     'if=pflash,unit=0,format=raw,readonly=on,file=' + uefi_code,
     '-drive',
-    'if=pflash,unit=1,format=raw,file=' + uefi_variables.full_path(),
+    'if=pflash,unit=1,format=raw,file=Uefi-vars.fd',
     # All kernel output goes to QEMU's debug console at port 0xe9 (see
     # kernel/machine/pc/debugcon.cpp). The 16550 at 0x3f8 is kept rather than removed with -serial
     # none: nothing drives it, but ACPI describes it, and an unclaimed device in the table is worth
@@ -2666,15 +2385,15 @@ if machine == 'pc'
   # blocks the guest discards stop taking space in the host's file system.
   qemu_virtio_storage_args = [
     '-drive',
-    'if=none,format=raw,id=boot0,file=' + boot_disk.full_path(),
+    'if=none,format=raw,id=boot0,file=Boot.disk',
     '-device',
     'virtio-blk-pci,drive=boot0,bootindex=0',
     '-drive',
-    'if=none,format=raw,id=desktop0,file=' + desktop_image.full_path(),
+    'if=none,format=raw,id=desktop0,file=Desktop.img',
     '-device',
     'virtio-blk-pci,drive=desktop0',
     '-drive',
-    'if=none,format=raw,id=data0,discard=unmap,file=' + data_image.full_path(),
+    'if=none,format=raw,id=data0,discard=unmap,file=Data.img',
     '-device',
     'virtio-blk-pci,drive=data0',
   ]
@@ -2686,15 +2405,15 @@ if machine == 'pc'
   # driver.
   qemu_hardware_storage_args = [
     '-drive',
-    'if=none,format=raw,id=boot0,file=' + boot_disk.full_path(),
+    'if=none,format=raw,id=boot0,file=Boot.disk',
     '-device',
     'ide-hd,drive=boot0,bus=ide.0,bootindex=0',
     '-drive',
-    'if=none,format=raw,id=desktop0,file=' + desktop_image.full_path(),
+    'if=none,format=raw,id=desktop0,file=Desktop.img',
     '-device',
     'nvme,drive=desktop0,serial=desktop0',
     '-drive',
-    'if=none,format=raw,id=data0,discard=unmap,file=' + data_image.full_path(),
+    'if=none,format=raw,id=data0,discard=unmap,file=Data.img',
     '-device',
     'ide-hd,drive=data0,bus=ide.2',
   ]
@@ -2706,7 +2425,7 @@ if machine == 'pc'
   # not anything holds it.
   qemu_usb_storage_args = [
     '-blockdev',
-    'driver=file,node-name=stickfile,filename=' + usb_image[0].full_path(),
+    'driver=file,node-name=stickfile,filename=Desktop.usb',
     '-blockdev',
     'driver=raw,node-name=stick,file=stickfile',
     '-device',
@@ -2716,7 +2435,7 @@ if machine == 'pc'
   # The RAM disk boot disk alone: the volumes are in memory, so no other drive is attached.
   qemu_ram_disk_storage_args = [
     '-drive',
-    'if=none,format=raw,id=boot0,file=' + ram_disk_boot_disk.full_path(),
+    'if=none,format=raw,id=boot0,file=RamDisk.disk',
     '-device',
     'virtio-blk-pci,drive=boot0,bootindex=0',
   ]
@@ -2727,7 +2446,7 @@ if machine == 'pc'
   # tools/netboot.py is serving to a physical PC from Netboot.
   qemu_network_storage_args = [
     '-netdev',
-    'user,id=net0,tftp=' + meson.current_build_dir() / 'Netboot-QEMU' + ',bootfile=BOOTX64.EFI',
+    'user,id=net0,tftp=Netboot-QEMU,bootfile=BOOTX64.EFI',
     '-device',
     'virtio-net-pci,netdev=net0,bootindex=0',
   ]
@@ -2748,13 +2467,6 @@ if machine == 'pc'
     'virtio-keyboard-pci',
     '-device',
     'virtio-tablet-pci',
-  ]
-  qemu_depends = [
-    boot_disk,
-    uefi_variables,
-    desktop_image,
-    data_image,
-    usb_test_image,
   ]
 else
   qemu_binary = 'qemu-system-aarch64'
@@ -2792,12 +2504,12 @@ else
     # A window, since there is a display: virtio-gpu-device below is the PC's device on this board's
     # transport. Terminal draws through the Compositor, which presents through the display driver.
     '-kernel',
-    arm64_image.full_path(),
+    'kernel8.img',
     # The boot archive, passed as a ramdisk. QEMU records its location in /chosen, which the kernel
     # reads (see devicetreeInitrd). On the PC the EFI loader reads the same bytes from the boot
     # volume instead.
     '-initrd',
-    boot_archive.full_path(),
+    'Boot.img',
     # Modern virtio, which drivers/virtio implements. QEMU's virtio-mmio defaults to force-legacy,
     # and the legacy transport has a different register interface: one page-frame-number register
     # instead of three addresses, a guest page size to write, and a queue whose three rings must be
@@ -2833,15 +2545,15 @@ else
   # once the system is up.
   qemu_virtio_storage_args = [
     '-drive',
-    'if=none,format=raw,id=boot0,file=' + boot_disk.full_path(),
+    'if=none,format=raw,id=boot0,file=Boot.disk',
     '-device',
     'virtio-blk-device,drive=boot0',
     '-drive',
-    'if=none,format=raw,id=desktop0,file=' + desktop_image.full_path(),
+    'if=none,format=raw,id=desktop0,file=Desktop.img',
     '-device',
     'virtio-blk-device,drive=desktop0',
     '-drive',
-    'if=none,format=raw,id=data0,discard=unmap,file=' + data_image.full_path(),
+    'if=none,format=raw,id=data0,discard=unmap,file=Data.img',
     '-device',
     'virtio-blk-device,drive=data0',
   ]
@@ -2860,15 +2572,15 @@ else
     '-device',
     'ich9-ahci,id=ahci',
     '-drive',
-    'if=none,format=raw,id=boot0,file=' + boot_disk.full_path(),
+    'if=none,format=raw,id=boot0,file=Boot.disk',
     '-device',
     'ide-hd,drive=boot0,bus=ahci.0',
     '-drive',
-    'if=none,format=raw,id=desktop0,file=' + desktop_image.full_path(),
+    'if=none,format=raw,id=desktop0,file=Desktop.img',
     '-device',
     'nvme,drive=desktop0,serial=desktop0,bus=port0',
     '-drive',
-    'if=none,format=raw,id=data0,discard=unmap,file=' + data_image.full_path(),
+    'if=none,format=raw,id=data0,discard=unmap,file=Data.img',
     '-device',
     'ide-hd,drive=data0,bus=ahci.2',
   ]
@@ -2884,14 +2596,6 @@ else
     '-device',
     'virtio-tablet-device',
   ]
-  qemu_depends = [
-    arm64_image,
-    boot_archive,
-    boot_disk,
-    desktop_image,
-    data_image,
-    usb_test_image,
-  ]
 endif
 
 qemu = find_program(qemu_binary, dirs: extra_bin_dirs, required: false)
@@ -2904,7 +2608,7 @@ if qemu.found()
   )
 
   # Input for the hardware device set. Its storage is qemu_hardware_storage_args above, which puts
-  # the same four images on SATA.
+  # the same three images on SATA and NVMe.
   #
   # The PC also uses a firmware framebuffer display in this set. Everything not listed in the two
   # device sets is identical, so a run in this set tests only the drivers that differ. Devices are
@@ -2944,40 +2648,29 @@ if qemu.found()
   qemu_hardware_arguments = (
     qemu_hardware_machine_args + qemu_machine_args + qemu_hardware_display_args + qemu_hardware_storage_args + qemu_hardware_network_args + qemu_hardware_input_args + qemu_tail_arguments
   )
-  qemu_common = [qemu] + qemu_common_arguments
-
-  run_target('run', command: qemu_common, depends: qemu_depends)
-  run_target(
-    'run-hardware',
-    command: [qemu] + qemu_hardware_arguments,
-    depends: qemu_depends,
-  )
-
-  # Halted at reset with a gdbstub on :1234, which the VS Code F5 configuration attaches to.
-  run_target('debug', command: qemu_common + ['-s', '-S'], depends: qemu_depends)
-
-  # The same command lines as files, since a run_target can only be run: nothing can read its
+  # Files rather than run targets, since a run_target can only be run: nothing can read its
   # arguments, so a script wanting this machine with one change (no window, a gdb stub) would have
-  # to assemble it again. tools/run.py reads these instead and runs them from this directory, as
-  # ninja does.
-  custom_target(
-    'qemu-command.txt',
-    output: 'qemu-command.txt',
-    command: [write_qemu_command_tool, '@OUTPUT@', qemu.full_path()] + qemu_common_arguments,
-    build_by_default: true,
-  )
-  custom_target(
-    'qemu-command-hardware.txt',
-    output: 'qemu-command-hardware.txt',
-    command: [write_qemu_command_tool, '@OUTPUT@', qemu.full_path()] + qemu_hardware_arguments,
-    build_by_default: true,
-  )
+  # to assemble it again. tools/run.py reads these instead and runs them from the mode's directory.
+  qemu_commands = [
+    custom_target(
+      'qemu-command.txt',
+      output: 'qemu-command.txt',
+      command: [write_qemu_command_tool, '@OUTPUT@', qemu.full_path()] + qemu_common_arguments,
+      build_by_default: true,
+    ),
+    custom_target(
+      'qemu-command-hardware.txt',
+      output: 'qemu-command-hardware.txt',
+      command: [write_qemu_command_tool, '@OUTPUT@', qemu.full_path()] + qemu_hardware_arguments,
+      build_by_default: true,
+    ),
+  ]
 
   # The hardware device set with one USB stick instead of three drives. PC only: the stick is a
   # medium the firmware boots, and the virt board has no firmware that boots anything (it is given
   # the kernel and archive directly), so it has no usb_image.
   if machine == 'pc'
-    custom_target(
+    qemu_commands += custom_target(
       'qemu-command-usb.txt',
       output: 'qemu-command-usb.txt',
       command: [write_qemu_command_tool, '@OUTPUT@', qemu.full_path()] + (
@@ -2988,7 +2681,7 @@ if qemu.found()
 
     # The virtio device set booting RAM disks instead of attaching the volumes. See tools/run.py's
     # --ram-disk.
-    custom_target(
+    qemu_commands += custom_target(
       'qemu-command-ramdisk.txt',
       output: 'qemu-command-ramdisk.txt',
       command: [write_qemu_command_tool, '@OUTPUT@', qemu.full_path()] + (
@@ -2998,7 +2691,7 @@ if qemu.found()
     )
 
     # The virtio device set booting over the network. See tools/run.py's --network.
-    custom_target(
+    qemu_commands += custom_target(
       'qemu-command-network.txt',
       output: 'qemu-command-network.txt',
       command: [write_qemu_command_tool, '@OUTPUT@', qemu.full_path()] + (
@@ -3008,7 +2701,429 @@ if qemu.found()
     )
   endif
 else
-  warning(
-    qemu_binary + ' not found: the "run", "run-hardware" and "debug" targets are unavailable.',
-  )
+  qemu_commands = []
+  warning(qemu_binary + ' not found: tools/run.py cannot boot this build.')
 endif
+
+#############################################################
+# Each mode's media
+#
+# Built here from the programs and libraries above, which both modes share, and
+# staged in out/<arch>/<mode> by tools/stage.py, under the names tools/run.py and
+# the QEMU arguments above use. Each mode's targets:
+#
+#   <mode>-system    the boot disk and the system and data volumes, which a plain
+#                    `ninja` builds for both modes
+#   <mode>-usb       Desktop.usb, the PC's single boot stick
+#   <mode>-ramdisk   RamDisk.disk, the PC's boot disk carrying both volumes
+#   <mode>-netboot   Netboot/, what a network boot serves
+#
+# The build names its own copies with the mode in front, since both modes'
+# share this directory.
+#############################################################
+
+foreach mode : build_modes
+  testing = mode == 'test'
+  mode_out = out_root / mode
+
+  mode_manifests = package_manifests + (testing ? test_package_manifests : [])
+
+  # Every manifest through the parser the Loader, Device Manager and Vfs read them with, as one
+  # catalog per image; see services/loader/manifest_check.cpp. Both images depend on it.
+  manifests_checked = custom_target(
+    mode + '-manifests.checked',
+    output: mode + '-manifests.checked',
+    input: mode_manifests + boot_service_manifests,
+    command: [manifest_check, '--stamp', '@OUTPUT@', '--installed'] + mode_manifests + ['--boot'] + boot_service_manifests,
+  )
+
+  # The mode's settings schemas and trust store, and the test media's additions. The seal's digest
+  # is a second output, which the boot archive carries so the namespace can tell this build's system
+  # volume from another build's with the same UUID. See services/storage.md.
+  mode_desktop_command = desktop_command + [
+    '--entry',
+    '/Settings/System/Boot.schema.json',
+    boot_configurations[mode],
+    '--entry',
+    '/Settings/System/Log.schema.json',
+    log_configurations[mode],
+    '--entry',
+    '/Data/ssl/cert.pem',
+    openssl_trust_stores[mode],
+  ] + (testing ? test_desktop_command : []) + ['--seal-output', '@OUTPUT1@']
+  mode_desktop_inputs = desktop_inputs + [
+    boot_configurations[mode],
+    log_configurations[mode],
+    openssl_trust_stores[mode],
+  ] + (testing ? test_desktop_inputs : [])
+
+  desktop_image_outputs = custom_target(
+    mode + '-Desktop.img',
+    output: [mode + '-Desktop.img', mode + '-Desktop.seal'],
+    depend_files: mkdisk_source,
+    depends: manifests_checked,
+    input: mode_desktop_inputs,
+    command: mode_desktop_command,
+    build_by_default: true,
+  )
+  desktop_image = desktop_image_outputs[0]
+  desktop_seal = desktop_image_outputs[1]
+
+  boot_archive = custom_target(
+    mode + '-Boot.img',
+    output: mode + '-Boot.img',
+    input: boot_program_bins + boot_service_manifests + [
+      base_shared_library[0],
+      cxx_shared_library[0],
+      base_cpp_shared_library[0],
+      boot_configurations[mode],
+      log_configurations[mode],
+      desktop_seal,
+    ],
+    command: boot_archive_command + [
+      '--entry',
+      '/Desktop/Settings/System/Boot.schema.json',
+      boot_configurations[mode],
+      '--entry',
+      '/Desktop/Settings/System/Log.schema.json',
+      log_configurations[mode],
+      '--entry',
+      '/Desktop/System/System.seal',
+      desktop_seal,
+    ],
+    build_by_default: true,
+  )
+
+  kernel_image = kernel_images[mode]
+
+  if machine == 'pc'
+    # A GPT with one EFI system partition, as UEFI firmware expects of a boot disk: it looks for the
+    # removable-media path on a partition of that type and runs the loader there, which reads the
+    # other two files. The command line is not included: tools/run.py writes
+    # /EFI/BOOT/CommandLine.txt into the partition on every run, and the loader treats its
+    # absence as an empty command line.
+    boot_disk_inputs = [efi_loader, kernel_image, boot_archive]
+    mode_boot_disk_command = boot_disk_command + [
+      '--scheme',
+      'gpt',
+      '--esp',
+      '--entry',
+      '/EFI/BOOT/BOOTX64.EFI',
+      '@INPUT0@',
+      '--entry',
+      '/EFI/BOOT/Kernel',
+      '@INPUT1@',
+      '--entry',
+      '/EFI/BOOT/Boot.img',
+      '@INPUT2@',
+    ]
+  else
+    # The kernel, wrapped in the arm64 boot header the flat image protocol requires. The addresses
+    # are the two the linker script fixes: RAM starts at 0x40000000 and the kernel loads 1.5 MB
+    # above it, leaving the megabyte between for the header and padding. See the script for why
+    # the kernel is wrapped rather than built in this format.
+    arm64_image = custom_target(
+      mode + '-kernel8.img',
+      output: mode + '-kernel8.img',
+      input: kernel_image,
+      build_by_default: true,
+      command: [
+        mkarm64image_tool,
+        '--kernel',
+        '@INPUT@',
+        '--output',
+        '@OUTPUT@',
+        '--ram-base',
+        '0x40000000',
+        '--load-address',
+        '0x40100000',
+      ],
+    )
+
+    # What the Raspberry Pi firmware reads, on the MBR it requires: a configuration file, the kernel
+    # under the name it expects, and the ramdisk. The virt board reads none of it (it has no
+    # firmware that reads a disk, so QEMU passes the same two files directly), so nothing here
+    # exercises this path.
+    boot_disk_inputs = [arm64_image, boot_archive]
+    mode_boot_disk_command = boot_disk_command + [
+      '--entry',
+      '/config.txt',
+      pi_configuration,
+      '--entry',
+      '/kernel8.img',
+      '@INPUT0@',
+      '--entry',
+      '/Boot.img',
+      '@INPUT1@',
+    ]
+  endif
+
+  # Boot.disk rather than Boot.img, which is the boot archive inside it.
+  boot_disk = custom_target(
+    mode + '-Boot.disk',
+    output: mode + '-Boot.disk',
+    input: boot_disk_inputs,
+    command: mode_boot_disk_command,
+    depend_files: (machine == 'pc' ? [] : [pi_configuration]) + mkdisk_source,
+    build_by_default: true,
+  )
+
+  data_image = custom_target(
+    mode + '-Data.img',
+    output: mode + '-Data.img',
+    depend_files: mkdisk_source,
+    input: [zsh_default_zshrc] + (testing ? test_data_inputs : []),
+    command: data_command + (testing ? test_data_command : []),
+    build_by_default: true,
+  )
+
+  # What every run of the mode uses, staged on every build so that a copy a run changed, or one
+  # removed by hand, is put back. The virt board is given its kernel and boot archive directly. The
+  # PC's firmware variable store starts as the firmware's empty one.
+  system_products = {'Boot.disk': boot_disk, 'Desktop.img': desktop_image}
+  if machine != 'pc'
+    system_products += {'kernel8.img': arm64_image, 'Boot.img': boot_archive}
+  endif
+  system_volumes = {'Data.img': data_image, 'UsbTest.img': usb_test_image}
+  system_inputs = []
+  system_command = [
+    stage_tool,
+    '--directory',
+    mode_out,
+    '--state',
+    meson.current_build_dir() / mode + '-system.json',
+    '--stamp',
+    '@OUTPUT@',
+  ]
+  foreach name, file : system_products
+    system_command += ['--product', name + '=' + file.full_path()]
+    system_inputs += file
+  endforeach
+  foreach name, file : system_volumes
+    system_command += ['--volume', name + '=' + file.full_path()]
+    system_inputs += file
+  endforeach
+  if machine == 'pc'
+    system_command += ['--volume', 'Uefi-vars.fd=' + uefi_variables_template]
+  endif
+  alias_target(
+    mode + '-system',
+    custom_target(
+      mode + '-system.stamp',
+      output: mode + '-system.stamp',
+      input: system_inputs,
+      depends: qemu_commands,
+      command: system_command,
+      build_always_stale: true,
+      build_by_default: true,
+    ),
+  )
+
+  if machine == 'pc'
+    # One disk with everything the machine needs: the EFI system partition it boots, and the two
+    # volumes it mounts afterward. A physical PC is given one stick, and the drivers that reach it
+    # after boot (Xhci and UsbStorage) are in the boot archive, so --usb-image exercises the path a
+    # real machine takes. tools/deploy.py writes it to a stick.
+    usb_image = custom_target(
+      mode + '-Desktop.usb',
+      output: [mode + '-Desktop.usb', mode + '-Desktop.usb.map.json'],
+      input: [efi_loader, kernel_image, boot_archive, desktop_image, data_image],
+      depend_files: mkimage_sources + mkdisk_source,
+      command: [
+        mkdiskimage_tool,
+        '--output',
+        '@OUTPUT0@',
+        '--map',
+        '@OUTPUT1@',
+        '--entry',
+        '/EFI/BOOT/BOOTX64.EFI',
+        '@INPUT0@',
+        '--entry',
+        '/EFI/BOOT/Kernel',
+        '@INPUT1@',
+        '--entry',
+        '/EFI/BOOT/Boot.img',
+        '@INPUT2@',
+        '--volume',
+        '@INPUT3@',
+        '--volume',
+        '@INPUT4@',
+      ],
+      build_by_default: false,
+    )
+
+    alias_target(
+      mode + '-usb',
+      custom_target(
+        mode + '-usb.stamp',
+        output: mode + '-usb.stamp',
+        input: usb_image,
+        command: [
+          stage_tool,
+          '--directory',
+          mode_out,
+          '--state',
+          meson.current_build_dir() / mode + '-usb.json',
+          '--stamp',
+          '@OUTPUT@',
+          '--product',
+          'Desktop.usb=@INPUT0@',
+          '--product',
+          'Desktop.usb.map.json=@INPUT1@',
+        ],
+        build_always_stale: true,
+        build_by_default: false,
+      ),
+    )
+
+    # The system and data volumes as RAM disks: each image with its trailing zeros removed, which
+    # the EFI loader places in memory whole. See kernel/boot.md.
+    ram_disk_files = []
+    foreach name, image : {'Desktop': desktop_image, 'Data': data_image}
+      ram_disk_files += custom_target(
+        mode + '-' + name + '.ramdisk',
+        output: mode + '-' + name + '.ramdisk',
+        input: image,
+        command: [mkramdisk_tool, '--output', '@OUTPUT@', '@INPUT@'],
+        build_by_default: false,
+      )
+    endforeach
+
+    # The boot partition a network boot came from, as a third RAM disk: the files the loader
+    # fetched, so the running system can see them and tools install them. A master boot record
+    # rather than Boot.disk's GPT, whose backup table at the end of the disk would keep the trailing
+    # zeros from being trimmed. See kernel/boot.md.
+    boot_partition_image = custom_target(
+      mode + '-BootPartition.img',
+      output: mode + '-BootPartition.img',
+      input: [efi_loader, kernel_image, boot_archive],
+      depend_files: mkdisk_source,
+      command: [
+        mkfatimage_tool,
+        '--output',
+        '@OUTPUT@',
+        '--size',
+        '50331648',
+        '--label',
+        'BOOT',
+        '--serial',
+        boot_volume_serial,
+        '--esp',
+        '--entry',
+        '/EFI/BOOT/BOOTX64.EFI',
+        '@INPUT0@',
+        '--entry',
+        '/EFI/BOOT/Kernel',
+        '@INPUT1@',
+        '--entry',
+        '/EFI/BOOT/Boot.img',
+        '@INPUT2@',
+      ],
+      build_by_default: false,
+    )
+
+    boot_partition_ram_disk = custom_target(
+      mode + '-Boot.ramdisk',
+      output: mode + '-Boot.ramdisk',
+      input: boot_partition_image,
+      command: [mkramdisk_tool, '--output', '@OUTPUT@', '@INPUT@'],
+      build_by_default: false,
+    )
+
+    # A boot disk carrying both volumes as RAM disks, and nothing else to mount them from, so a run
+    # from it reaches its volumes through drivers/ramdisk alone. Large enough for both beside what
+    # Boot.disk holds, with room for the system volume to grow and for the command line file
+    # tools/run.py writes into the partition on every run. tools/run.py --ram-disk builds it.
+    ram_disk_boot_disk = custom_target(
+      mode + '-RamDisk.disk',
+      output: mode + '-RamDisk.disk',
+      input: [efi_loader, kernel_image, boot_archive] + ram_disk_files,
+      depend_files: mkdisk_source,
+      command: [
+        mkfatimage_tool,
+        '--output',
+        '@OUTPUT@',
+        '--size',
+        '201326592',
+        '--label',
+        'BOOT',
+        '--serial',
+        boot_volume_serial,
+        '--scheme',
+        'gpt',
+        '--esp',
+        '--entry',
+        '/EFI/BOOT/BOOTX64.EFI',
+        '@INPUT0@',
+        '--entry',
+        '/EFI/BOOT/Kernel',
+        '@INPUT1@',
+        '--entry',
+        '/EFI/BOOT/Boot.img',
+        '@INPUT2@',
+        '--entry',
+        '/EFI/BOOT/RamDisk0.img',
+        '@INPUT3@',
+        '--entry',
+        '/EFI/BOOT/RamDisk1.img',
+        '@INPUT4@',
+      ],
+      build_by_default: false,
+    )
+
+    alias_target(
+      mode + '-ramdisk',
+      custom_target(
+        mode + '-ramdisk.stamp',
+        output: mode + '-ramdisk.stamp',
+        input: ram_disk_boot_disk,
+        command: [
+          stage_tool,
+          '--directory',
+          mode_out,
+          '--state',
+          meson.current_build_dir() / mode + '-ramdisk.json',
+          '--stamp',
+          '@OUTPUT@',
+          '--product',
+          'RamDisk.disk=@INPUT@',
+        ],
+        build_always_stale: true,
+        build_by_default: false,
+      ),
+    )
+
+    # What a network boot serves: the loader, and everything it reads, by the leaf names it asks a
+    # TFTP server for, and Install.txt, the manifest sysinstall --from reads. tools/netboot.py
+    # serves the directory to a physical PC, tools/run.py --network to QEMU's own TFTP server, and
+    # tools/publish.py over HTTP. Written straight into the mode's directory under out/, where a
+    # server already serving it sees each file replaced whole; the stamp stands for the directory,
+    # which a target cannot name as its output.
+    alias_target(
+      mode + '-netboot',
+      custom_target(
+        mode + '-Netboot.stamp',
+        output: mode + '-Netboot.stamp',
+        input: [efi_loader, kernel_image, boot_archive] + ram_disk_files + [boot_partition_ram_disk, desktop_seal],
+        command: [
+          netboot_tool,
+          'stage',
+          '--directory',
+          mode_out / 'Netboot',
+          '--stamp',
+          '@OUTPUT@',
+          '--seal',
+          '@INPUT6@',
+          'BOOTX64.EFI=@INPUT0@',
+          'Kernel=@INPUT1@',
+          'Boot.img=@INPUT2@',
+          'RamDisk0.img=@INPUT3@',
+          'RamDisk1.img=@INPUT4@',
+          'RamDisk2.img=@INPUT5@',
+        ],
+        build_always_stale: true,
+        build_by_default: false,
+      ),
+    )
+  endif
+endforeach

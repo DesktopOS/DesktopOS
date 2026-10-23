@@ -9,7 +9,7 @@ needs; it builds and serves as the user who ran sudo. It keeps serving across
 rebuilds: run `build test` or `build production` and restart the PC. Both commands
 wait for any other build in the directory; see tools/buildlock.py.
 Ctrl-C stops dnsmasq.
-stage is what the build runs to fill <build directory>/Netboot, including Install.txt, the manifest
+stage is what the build runs to fill out/x86_64/<mode>/Netboot, including Install.txt, the manifest
 sysinstall --from reads; tools/publish.py serves the same directory over HTTP.
 See kernel/boot.md."""
 
@@ -31,8 +31,7 @@ import threading
 import time
 
 import buildlock
-
-ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+from layout import build_directory, output_directory, target
 
 # What the EFI loader asks for when it was fetched over PXE: the leaf names of the files it reads off
 # an EFI system partition otherwise. See kernel/machine/pc/efi/loader.cpp.
@@ -165,21 +164,22 @@ def interface_network(interface: str) -> ipaddress.IPv4Interface:
     return ipaddress.IPv4Interface(f"{match.group(1)}/{prefix}")
 
 
-def build_directory(mode: str) -> str:
-    directory = os.path.join(ROOT, f"build-x86_64{'-production' if mode == 'production' else ''}")
+def netboot_directory(mode: str) -> str:
+    """The mode's Netboot directory, which the build fills."""
+    return os.path.join(output_directory("x86_64", mode), "Netboot")
+
+
+def build_netboot(mode: str, user: str | None = None) -> None:
+    directory = build_directory("x86_64")
     if not os.path.exists(os.path.join(directory, "build.ninja")):
-        raise SystemExit(f"{directory} is not configured; build it once with tools/run.py {mode} --build-only.")
-    return directory
-
-
-def build_netboot(directory: str, user: str | None = None) -> None:
-    command = ["ninja", "-C", directory, "netboot"]
+        raise SystemExit(f"{directory} is not configured; build it once with tools/run.py {mode} x86_64 --build-only.")
+    command = ["ninja", "-C", directory, target(mode, "netboot")]
     with buildlock.locked(directory):
         subprocess.run(["sudo", "-u", user, *command] if user else command, check=True)
 
 
 def build(arguments) -> int:
-    build_netboot(build_directory(arguments.mode))
+    build_netboot(arguments.mode)
     return 0
 
 
@@ -197,9 +197,8 @@ def serve(arguments) -> int:
     user = pwd.getpwnam(os.environ["SUDO_USER"])
     group = grp.getgrgid(user.pw_gid).gr_name
 
-    directory = build_directory(arguments.mode)
-    build_netboot(directory, user.pw_name)
-    files = os.path.join(directory, "Netboot")
+    build_netboot(arguments.mode, user.pw_name)
+    files = netboot_directory(arguments.mode)
 
     # Written once per session rather than per build, since the build does not know about it. Empty is the build's
     # configured log level and trace mask, as with the file on an EFI system partition.
@@ -225,7 +224,7 @@ def serve(arguments) -> int:
             "enable-tftp",
             f"tftp-root={files}",
             # Once its sockets are open, dnsmasq gives up root for this user rather than `nobody`, which cannot reach
-            # a build directory inside a checkout only its owner can enter.
+            # a directory inside a checkout only its owner can enter.
             f"user={user.pw_name}",
             f"group={group}",
             # Says which clients were answered, which is most of what there is to debug.

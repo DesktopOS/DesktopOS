@@ -670,8 +670,7 @@ command set are unsupported.
 
 Both QEMU machines have a second device set, which replaces virtio devices with
 emulations of real hardware so the drivers real machines need can be tested.
-`ninja run-hardware`, or `tools/run.py <mode> <arch> --hardware`, boots it from the
-same build. Storage uses real controllers instead of virtio-blk: the boot and data
+`tools/run.py <mode> <arch> --hardware` boots it from the same media. Storage uses real controllers instead of virtio-blk: the boot and data
 disks on SATA behind an ICH9 AHCI controller, and the system volume on an NVMe
 controller, where a laptop keeps it. On the PC, input uses the PS/2 keyboard and mouse
 on the machine's own 8042; the virtio set builds the machine with `i8042=off`, since the

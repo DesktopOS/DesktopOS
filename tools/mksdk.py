@@ -365,7 +365,6 @@ def main() -> int:
     parser.add_argument("--stamp", required=True)
     parser.add_argument("--depfile", required=True)
     parser.add_argument("--architecture", required=True)
-    parser.add_argument("--build-mode", required=True)
     parser.add_argument("--triple", required=True, help="the target clang compiles and links for")
     parser.add_argument("--tool", action="append", default=[], help="NAME=PATH of a build tool")
     parser.add_argument("--driver", required=True)
@@ -457,7 +456,6 @@ def main() -> int:
 
     description = {
         "architecture": options.architecture,
-        "buildMode": options.build_mode,
         "commit": commit(source_root),
         "triple": options.triple,
         "tools": {name: {"path": path, "resolved": os.path.realpath(path)} for name, path in sorted(tools.items())},

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Build and boot DesktopOS under QEMU.
-Test builds use build-<arch>; production uses build-<arch>-production.
-Read QEMU arguments from the build's qemu-command.txt.
+Builds in build/<arch>, stages the mode's media in out/<arch>/<mode>, and boots them there with the QEMU arguments the
+build wrote; see README.md#the-build-directories. --fresh starts from a new data volume.
 --headless captures the debug console and exits according to test results; a production
 build boots at log=info so that the line saying it came up is kept.
 --command-line sets boot arguments for this run; see library/commandline.md.
@@ -38,16 +38,12 @@ import sys
 import tempfile
 import threading
 import time
-from contextlib import nullcontext
+from contextlib import nullcontext, suppress
 
 import buildlock
 import netboot
+from layout import ARCHITECTURES, MODES, ROOT, build_directory, output_directory, sdk_directory, target
 from utm_runtime import Runtime, Unavailable
-
-ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-
-MODES = ("test", "production")
-ARCHITECTURES = ("x86_64", "aarch64")
 
 # Wait for the complete test suite or the desktop shell's first presented frame.
 SUCCESS = {
@@ -65,7 +61,7 @@ FAILURE = re.compile(
 # stack trace.
 FAILURE_DRAIN_SECONDS = 3.0
 
-# The --usb monitor port. One per build directory, since the lock lets both modes and both architectures run at once.
+# The --usb monitor port. One per mode and architecture, since each has its own media and can run at once.
 MONITOR_PORTS = {
     ("test", "x86_64"): 4444,
     ("production", "x86_64"): 4445,
@@ -301,19 +297,13 @@ def announce(port: int) -> None:
     )
 
 
-def build_directory(mode: str, architecture: str) -> str:
-    suffix = "" if mode == "test" else "-" + mode
-    return os.path.join(ROOT, "build-" + architecture + suffix)
-
-
-def configure(directory: str, mode: str, architecture: str) -> None:
+def configure(directory: str, architecture: str) -> None:
     command = [
         "meson",
         "setup",
         directory,
         "--cross-file",
         os.path.join(ROOT, "cross", architecture + "-elf.ini"),
-        "-Dbuild_mode=" + mode,
     ]
 
     # llvm-libc's header generator needs PyYAML and the RPC step needs pycapnp, neither in a system Python. The in-tree
@@ -326,39 +316,6 @@ def configure(directory: str, mode: str, architecture: str) -> None:
     subprocess.run(command, cwd=ROOT, check=True)
 
 
-def configured_mode(directory: str) -> str:
-    options = os.path.join(directory, "meson-info", "intro-buildoptions.json")
-    if not os.path.exists(options):
-        return ""
-
-    with open(options, encoding="utf-8") as source:
-        for option in json.load(source):
-            if option["name"] == "build_mode":
-                return option["value"]
-
-    return ""
-
-
-def verify(directory: str, mode: str) -> None:
-    """Refuse to run another mode's build from a directory named for this one.
-
-    A directory configured before this option existed reports nothing until a build regenerates its introspection, so an
-    empty answer is accepted.
-    """
-    existing = configured_mode(directory)
-    if existing and existing != mode:
-        raise SystemExit(
-            os.path.basename(directory)
-            + " is configured for "
-            + existing
-            + ", not "
-            + mode
-            + ". Delete it, or configure it with -Dbuild_mode="
-            + mode
-            + "."
-        )
-
-
 def configured_trace(directory: str) -> str:
     options = os.path.join(directory, "meson-info", "intro-buildoptions.json")
     with open(options, encoding="utf-8") as source:
@@ -369,26 +326,44 @@ def configured_trace(directory: str) -> str:
     return ""
 
 
-def prepare(directory: str, mode: str, architecture: str, extra: str | None = None) -> None:
+# The PC's other boot media, by the file a run boots, and the target that builds and stages each.
+MEDIUM_TARGETS = {"Desktop.usb": "usb", "RamDisk.disk": "ramdisk", "Netboot": "netboot"}
+
+
+def prepare(mode: str, architecture: str, medium: str = "Boot.disk", fresh: bool = False) -> str:
+    """Builds the mode's media, and `medium` if it is not among them, stages them in out/<arch>/<mode>, and returns
+    that directory. `fresh` stages a new data volume in place of the one earlier runs wrote to."""
+    directory = build_directory(architecture)
+    output = output_directory(architecture, mode)
     with buildlock.locked(directory):
         # A setup that failed, such as for a missing host tool, leaves meson-info without its options, and is run again.
-        if os.path.exists(os.path.join(directory, "meson-info", "intro-buildoptions.json")):
-            verify(directory, mode)
-        else:
-            configure(directory, mode, architecture)
+        if not os.path.exists(os.path.join(directory, "meson-info", "intro-buildoptions.json")):
+            configure(directory, architecture)
 
         # Clear persistent build tracing so this run's command line controls the mask.
         # See library/commandline.md.
         if configured_trace(directory):
             subprocess.run(["meson", "configure", directory, "-Dtrace_categories="], cwd=ROOT, check=True)
 
-        if mode == "test":
-            subprocess.run(["ninja", "-C", directory, "-t", "clean", "UsbTest.img"], check=True)
-        subprocess.run(["ninja", "-C", directory], check=True)
-        if extra:
-            # Not built by default, since it contains the same bytes as the media beside it.
-            subprocess.run(["ninja", "-C", directory, extra], check=True)
-        verify(directory, mode)
+        # The SDK is written beside the build rather than in it, so a removed out/ leaves the build thinking it is
+        # current until the stamp standing for it goes too.
+        if not os.path.exists(os.path.join(sdk_directory(architecture), "share", "desktop-sdk.json")):
+            with suppress(FileNotFoundError):
+                os.remove(os.path.join(directory, "sdk.stamp"))
+
+        # The suite plugs in a drive it expects to find as the build made it, and the data volume starts over when asked
+        # to. Staging copies each again.
+        removed = (["UsbTest.img"] if mode == "test" else []) + (["Data.img"] if fresh else [])
+        for name in removed:
+            with suppress(FileNotFoundError):
+                os.remove(os.path.join(output, name))
+
+        targets = [target(mode, "system")]
+        if medium in MEDIUM_TARGETS:
+            # Not built by default, since each contains the same bytes as the media beside it.
+            targets.append(target(mode, MEDIUM_TARGETS[medium]))
+        subprocess.run(["ninja", "-C", directory, *targets], check=True)
+    return output
 
 
 def set_command_line(
@@ -409,7 +384,7 @@ def set_command_line(
 
     # A network boot reads the same file from the server's directory: QEMU's own, not the Netboot directory
     # tools/netboot.py serves to a physical PC, which a line meant for this run must never reach.
-    if medium == "Netboot.stamp":
+    if medium == "Netboot":
         stage_qemu_netboot(directory, line)
         return
 
@@ -798,16 +773,18 @@ def set_memory(command: list[str], size: str) -> None:
     command[at + 1] = size
 
 
-def qemu_command(directory: str, hardware: bool, medium: str = "Boot.disk") -> list[str]:
+def qemu_command(architecture: str, hardware: bool, medium: str = "Boot.disk") -> list[str]:
+    """The machine the build describes, whose arguments name the media relative to the mode's directory, where QEMU
+    runs."""
     name = {
         "Desktop.usb": "qemu-command-usb.txt",
         "RamDisk.disk": "qemu-command-ramdisk.txt",
-        "Netboot.stamp": "qemu-command-network.txt",
+        "Netboot": "qemu-command-network.txt",
     }.get(medium, "qemu-command-hardware.txt" if hardware else "qemu-command.txt")
-    path = os.path.join(directory, name)
+    path = os.path.join(build_directory(architecture), name)
     if not os.path.exists(path):
         raise SystemExit(
-            path + " was not written: either QEMU was not found when this directory was configured, or this"
+            path + " was not written: either QEMU was not found when the build was configured, or this"
             " machine has no such device set. The single USB stick is the PC's, the virt board having no"
             " firmware that boots one."
         )
@@ -861,11 +838,11 @@ def install_drive(disk: str, boot: bool) -> list[str]:
     return ["-drive", f"if=none,format=raw,id=install0,discard=unmap,file={disk}", "-device", device]
 
 
-def installed_command(directory: str, disk: str) -> list[str]:
+def installed_command(architecture: str, disk: str) -> list[str]:
     """The second boot of --install: the build's usual machine, with the simulated radio's uplink the installed command
     line expects, and Install.disk in place of the boot disk and the system volume. The data volume stays, since the
     suite writes to it."""
-    command = add_wireless_uplink(qemu_command(directory, False))
+    command = add_wireless_uplink(qemu_command(architecture, False))
     kept = []
     at = 0
     while at < len(command):
@@ -883,7 +860,7 @@ def installed_command(directory: str, disk: str) -> list[str]:
 
 
 def claim(directory: str):
-    """Hold the build directory for one VM.
+    """Hold the mode's directory under out/ for one VM.
 
     Two QEMUs using the same raw images corrupt the data volume, and the first symptom is an unrelated boot failure. The
     lock is per directory, so both modes and both architectures can run at once.
@@ -897,7 +874,7 @@ def claim(directory: str):
         lock.close()
         raise SystemExit(
             "Another QEMU is already running against "
-            + os.path.basename(directory)
+            + os.path.relpath(directory, ROOT)
             + ". Two of them share the volume images and corrupt the data volume."
         ) from error
 
@@ -1236,6 +1213,11 @@ def main() -> int:
     )
     parser.add_argument("--build-only", action="store_true", help="build, and do not start QEMU")
     parser.add_argument(
+        "--fresh",
+        action="store_true",
+        help="start from the data volume the build made, discarding what earlier runs wrote to it",
+    )
+    parser.add_argument(
         "--trace",
         nargs="?",
         const="all",
@@ -1266,7 +1248,7 @@ def main() -> int:
         for medium, chosen in (
             ("Desktop.usb", arguments.usb_image),
             ("RamDisk.disk", arguments.ram_disk),
-            ("Netboot.stamp", arguments.network or arguments.install),
+            ("Netboot", arguments.network or arguments.install),
         )
         if chosen
     ]
@@ -1281,12 +1263,11 @@ def main() -> int:
 
     medium = media[0] if media else "Boot.disk"
 
-    directory = build_directory(arguments.mode, arguments.architecture)
-    prepare(directory, arguments.mode, arguments.architecture, None if medium == "Boot.disk" else medium)
+    directory = prepare(arguments.mode, arguments.architecture, medium, arguments.fresh)
     if arguments.build_only:
         return 0
 
-    command = qemu_command(directory, arguments.hardware, medium)
+    command = qemu_command(arguments.architecture, arguments.hardware, medium)
     if arguments.audio_device == "hda" and (not arguments.audio or arguments.architecture != "x86_64"):
         raise SystemExit("--audio-device hda requires x86_64 and --audio.")
     if arguments.audio:
@@ -1368,10 +1349,10 @@ def main() -> int:
     lock = claim(directory)
     try:
         # QEMU delivers what the guest sends to its host address on this machine's loopback.
-        if medium == "Netboot.stamp":
+        if medium == "Netboot":
             netboot.listen_for_loader("127.0.0.1")
         set_command_line(directory, arguments.architecture, command, line, medium)
-        runtime = select_runtime(directory, arguments)
+        runtime = select_runtime(build_directory(arguments.architecture), arguments)
         temporary = tempfile.TemporaryDirectory(prefix="desktop-gpu-") if runtime else nullcontext(None)
         with temporary as private:
             environment = None
@@ -1387,7 +1368,7 @@ def main() -> int:
             if arguments.install and result == 0:
                 os.replace(os.path.join(directory, "run.log"), os.path.join(directory, "install.log"))
                 print("\nThe install finished. Booting from the disk it wrote.\n", flush=True)
-                second = installed_command(directory, install_disk)
+                second = installed_command(arguments.architecture, install_disk)
                 if arguments.memory:
                     set_memory(second, arguments.memory)
                 result = run_qemu([*second, "-display", "none"], directory, arguments, environment)

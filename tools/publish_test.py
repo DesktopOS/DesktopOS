@@ -42,7 +42,7 @@ while [ $# -gt 1 ]; do cp "$1" "$target"; shift; done
 
 
 class Build:
-    """A Netboot directory as `ninja netboot` stages it: the files, then the manifest."""
+    """A Netboot directory as the build stages it: the files, then the manifest."""
 
     def __init__(self, root: Path, kernel: bytes) -> None:
         self.directory = root / "Netboot"
@@ -64,10 +64,13 @@ class PublishTest(unittest.TestCase):
     def setUp(self) -> None:
         self.root = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, self.root, ignore_errors=True)
-        # The build directory is chosen by mode; point it here.
-        patcher = mock.patch.object(netboot, "build_directory", lambda mode: str(self.root))
-        patcher.start()
-        self.addCleanup(patcher.stop)
+        # The Netboot directory is chosen by mode, and the build directory holds the lock a push takes; point both here.
+        for patcher in (
+            mock.patch.object(netboot, "netboot_directory", lambda mode: str(self.root / "Netboot")),
+            mock.patch.object(publish, "build_directory", lambda architecture: str(self.root)),
+        ):
+            patcher.start()
+            self.addCleanup(patcher.stop)
 
     def test_manifest_names_each_file_by_role(self) -> None:
         Build(self.root, b"kernel one")

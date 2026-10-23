@@ -145,9 +145,7 @@ program_archives += {
   ],
 }
 program_extra_flags += {'OpenBsdLayerTest': openbsd_include_flags}
-if testing
-  app_programs += ['OpenBsdLayerTest']
-endif
+test_app_programs += ['OpenBsdLayerTest']
 
 #############################################################
 #   The simulated radio
@@ -155,7 +153,7 @@ endif
 #   Radios on a software medium (sim/sim.c), driven by WirelessSim, which
 #   serves the station on the ethernet and wireless classes through
 #   radio.cpp, as a hardware driver would, and its test controls on the
-#   name wirelesssim. Installed only in test builds, where tools/run.py
+#   name wirelesssim. Installed only in the test media, where tools/run.py
 #   names software:wirelesssim on the boot command line.
 #############################################################
 
@@ -197,10 +195,8 @@ wireless_sim_test = executable(
   native: true,
 )
 test('simulated wireless medium', wireless_sim_test, timeout: 120)
-if testing
-  service_programs += ['WirelessSim']
-  package_manifests += files('sim/wirelesssim.json')
-endif
+test_service_programs += ['WirelessSim']
+test_package_manifests += files('sim/wirelesssim.json')
 
 #############################################################
 #   iwm

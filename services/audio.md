@@ -183,7 +183,7 @@ stops. `sound-tone 5` plays five seconds, rounded up to a complete input buffer.
 Multiple instances share the mixer. Host backend options and WAV capture are
 [documented with the device](../drivers/audio.md#trying-playback).
 
-`meson test -C build-aarch64 'audio mixing'` runs deterministic host checks for
+`meson test -C build/aarch64 'audio mixing'` runs deterministic host checks for
 signed PCM decoding, summation and saturation, gain, mono duplication,
 filter quality, packet/period boundary independence, input reuse after completion,
 incremental single-frame submissions, underruns, and finite tails at several sample

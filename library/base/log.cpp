@@ -26,13 +26,10 @@ const LogOperations *Installed = nullptr;
 // both of which outlive logging.
 const char *Tag = nullptr;
 
-// The fallback threshold, matching the Logger's default so lines are kept on the same terms either
-// way: info in test builds and warning in production, matching the installed system.log.level.
-#ifdef DBG
-LogLevel Threshold = LogLevel::kInfo;
-#else
+// The threshold without operations installed, unless DESKTOP_LOG sets one: warning, production's
+// system.log.level. One library serves both modes' media, so the test media's info is not known
+// here.
 LogLevel Threshold = LogLevel::kWarning;
-#endif
 
 // Whether DESKTOP_LOG has been read. Read on demand rather than when the tag is set because on the
 // dynamic path the tag is known before the environment (the constructor filling environ has not run

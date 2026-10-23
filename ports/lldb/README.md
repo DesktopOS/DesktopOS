@@ -24,7 +24,7 @@ The lldb is [the client](#the-client) built from the toolchain's revision, or Xc
 has been built, or whichever `--lldb` names:
 
 ```bash
-tools/lldb.py test aarch64 TestSuite
+tools/lldb.py aarch64 TestSuite
 ```
 
 In QEMU, `tools/run.py ... --forward 1234` connects port 1234 on the Mac's loopback to the
@@ -32,7 +32,7 @@ guest's, which is the default `--connect`. On a physical machine, pass its addre
 `--connect 192.168.1.20:1234`.
 
 The server names each loaded library by its path on the machine, `/Desktop/Libraries/<soname>`
-for one found by soname. `tools/lldb.py` makes `<build>/debug-root`, a tree shaped like
+for one found by soname. `tools/lldb.py` makes `build/<arch>/debug-root`, a tree shaped like
 `/Desktop` of links to the build's stripped objects and the debug files beside them, which
 their GNU debug links name, and maps `/Desktop` there with `target modules search-paths`.
 
@@ -118,7 +118,8 @@ output from a terminal, input it reads typed into it, its exit code, and a clien
 The changes to LLVM and lldb are [toolchain/patches/lldb](../../toolchain/patches/lldb), applied
 to the debugger's worktree; see [the debugger](../../toolchain/README.md#the-debugger).
 [tools/build-lldb-server.py](../../tools/build-lldb-server.py) cross-compiles `lldb-server`
-from it with LLVM's own CMake build against the build directory's SDK, in `build-<arch>/lldb`.
+from it with LLVM's own CMake build against the build's SDK, in `build/<arch>/lldb`, once for
+both modes.
 The manifest, [lldb-server.json](lldb-server.json), grants `jit`, since a breakpoint is a write
 to code (see [executable memory](../../library/loader.md#executable-memory)), and `network:local`,
 since the debugger connects to it from the local network ([reach](../../services/network.md#reach)).
@@ -131,5 +132,5 @@ most of LLVM and clang for the target: about 20 minutes with `-j8` on a 10-core 
 or the worktree is prepared again; while editing the worktree, run the script by hand:
 
 ```bash
-tools/build-lldb-server.py --sdk build-aarch64/sdk --stamp build-aarch64/sdk.stamp --build build-aarch64/lldb --output build-aarch64/lldb-server
+tools/build-lldb-server.py --sdk out/aarch64/sdk --stamp build/aarch64/sdk.stamp --build build/aarch64/lldb --output build/aarch64/lldb-server
 ```

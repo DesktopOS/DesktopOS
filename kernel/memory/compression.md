@@ -72,7 +72,7 @@ and the third restorations since boot. Use both size counts when evaluating savi
 
 ```sh
 tools/run.py test aarch64 --headless --trace=compress
-tools/trace-report.py build-aarch64/run.log
+tools/trace-report.py out/aarch64/test/run.log
 ```
 
 Compression has its own category so frequent pager events do not consume its trace

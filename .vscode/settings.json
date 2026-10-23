@@ -2,7 +2,7 @@
   // Meson writes compile_commands.json into the build directory, so clangd gets
   // the real cross-compile flags for every file. No `bear` wrapper needed.
   "clangd.arguments": [
-    "--compile-commands-dir=${workspaceFolder}/build-x86_64",
+    "--compile-commands-dir=${workspaceFolder}/build/x86_64",
     "--background-index",
     "--header-insertion=never",
     // Surfaces .clang-tidy findings inline as you type, for the open file only.
@@ -12,7 +12,7 @@
   // clangd and the C/C++ extension both provide IntelliSense and will fight
   // over it. cpptools is kept ONLY for its debug adapter (see launch.json).
   "C_Cpp.intelliSenseEngine": "disabled",
-  "mesonbuild.buildFolder": "build-x86_64",
+  "mesonbuild.buildFolder": "build/x86_64",
   "mesonbuild.configureOnOpen": false,
   // Format on save. clangd applies .clang-format, which includes the
   // `DisableFormat: true` sentinels sitting in each vendored tree -- so saving
@@ -48,8 +48,8 @@
     ".venv/": true
   },
   "search.exclude": {
-    "build-x86_64/": true,
-    "build-aarch64/": true,
+    "build/": true,
+    "out/": true,
     "external/": true,
     "symbols/": true
   }

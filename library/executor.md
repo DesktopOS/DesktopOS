@@ -201,9 +201,9 @@ calls slows the suite past the default timeout:
 
 ```sh
 tools/run.py test aarch64 --headless
-grep "RPC benchmark" build-aarch64/run.log
+grep "RPC benchmark" out/aarch64/test/run.log
 tools/run.py test aarch64 --headless --trace=app,rpc --timeout 900
-tools/trace-report.py build-aarch64/run.log
+tools/trace-report.py out/aarch64/test/run.log
 ```
 
 The client's count is exact. The service's comes from a call made before and after

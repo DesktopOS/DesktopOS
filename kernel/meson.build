@@ -188,28 +188,14 @@ kernel_upstream_asm_sources += libunwind_asm_sources
 #
 # One static_library per distinct flag set. Meson never links these; they only
 # collect objects for the ld invocation below.
+#
+# The kernel's own code is compiled once per build mode, since only the test
+# mode defines DBG (kernel_mode_flags in the top-level meson.build). The
+# upstream libraries never test DBG, so one copy serves both.
 #############################################################
 
-kernel_main = static_library(
-  'kernel_main',
-  # The generated dispatch table joins the portable sources; it is the kernel
-  # side of common-include/base/system, and belongs with the handlers in
-  # syscall/. The only architecture specific piece of the path is
-  # arch/<arch>/syscall.cpp, which the subdir above contributes.
-  kernel_cpp_sources + kernel_c_sources + [system_call_dispatch],
-  # Ordering edge only: the generated llvm-libc headers are <string.h> and
-  # friends for every translation unit here, and without this Ninja is free to
-  # start compiling before hdrgen has run. Same hazard the asmoffsets.h comment
-  # above describes, and the same fix.
-  # The generated system call headers are a second: <base/system/numbers.h> and
-  # <base/system/kernel.h> are what every handler includes.
-  sources: [libc_generated_headers, system_call_generated_headers],
-  c_args: c_flags + kernel_flags + kernel_file_prefix + kernel_local_include + kernel_include + first_party_warning_flags,
-  cpp_args: c_flags + cxx_flags + kernel_flags + kernel_file_prefix + kernel_local_include + kernel_include + first_party_warning_flags,
-)
-
-# libunwind, compiled exactly as kernel_main is but without
-# first_party_warning_flags. It is warning clean under -Wall today and is not
+# libunwind, compiled as kernel_main is but without first_party_warning_flags or
+# the mode's flags. It is warning clean under -Wall today and is not
 # code this tree can fix, so a warning from it is something to read rather than
 # something that should stop the build.
 kernel_upstream = static_library(
@@ -218,16 +204,6 @@ kernel_upstream = static_library(
   sources: [libc_generated_headers, system_call_generated_headers],
   c_args: c_flags + kernel_flags + kernel_file_prefix + kernel_local_include + kernel_include,
   cpp_args: c_flags + cxx_flags + kernel_flags + kernel_file_prefix + kernel_local_include + kernel_include,
-)
-
-#############################################################
-# Kernel heap
-#############################################################
-kernel_malloc = static_library(
-  'kernel_malloc',
-  files('runtime/slab_allocator.cpp'),
-  sources: [libc_generated_headers, system_call_generated_headers],
-  cpp_args: c_flags + cxx_flags + kernel_flags + kernel_file_prefix + kernel_local_include + kernel_include + first_party_warning_flags,
 )
 
 # Kernel libc++/libc++abi archives use upstream's C++23 dialect and runtime build
@@ -290,12 +266,6 @@ kernel_asm_include = [
   '-I' + kernel_src / 'arch' / arch / 'include',
 ]
 
-kernel_asm = static_library(
-  'kernel_asm',
-  kernel_asm_sources,
-  c_args: c_flags + kernel_flags + kernel_file_prefix + kernel_asm_include + first_party_warning_flags,
-)
-
 # libunwind's, for the reason kernel_upstream exists.
 kernel_upstream_asm = static_library(
   'kernel_upstream_asm',
@@ -318,51 +288,85 @@ kernel_upstream_asm = static_library(
 # emit at all.
 link_script = kernel_src / 'arch' / arch / 'link.ld'
 
-kernel_bin = custom_target(
-  'Kernel',
-  output: ['Kernel', 'Kernel.dbg'],
-  input: [
-    kernel_main,
-    kernel_upstream,
-    kernel_malloc,
-    kernel_runtime_port,
-    kernel_runtime,
-    kernel_libc,
-    kernel_asm,
-    kernel_upstream_asm,
-  ],
-  depend_files: [link_script],
-  build_by_default: true,
-  command: [
-    link_tool,
-    '--ld',
-    cross_tools['ld'],
-    '--objcopy',
-    cross_tools['objcopy'],
-    '--output',
-    '@OUTPUT0@',
-    '--debug-output',
-    '@OUTPUT1@',
-    '--style',
-    'kernel',
-    '--',
-    '-z',
-    'max-page-size=0x1000',
-    '-T',
-    link_script,
-    '--eh-frame-hdr',
-    '--gc-sections',
-    # Nothing extends a kernel class after the link: the kernel only loads
-    # processes, into their own address spaces, and has no loadable drivers.
-    '--lto-whole-program-visibility',
-    '--whole-archive',
-    '@INPUT@',
-    '--no-whole-archive',
-  ],
-)
+kernel_images = {}
+foreach mode : build_modes
+  kernel_main = static_library(
+    'kernel_main_' + mode,
+    # The generated dispatch table joins the portable sources; it is the kernel
+    # side of common-include/base/system, and belongs with the handlers in
+    # syscall/. The only architecture specific piece of the path is
+    # arch/<arch>/syscall.cpp, which the subdir above contributes.
+    kernel_cpp_sources + kernel_c_sources + [system_call_dispatch],
+    # Ordering edge only: the generated llvm-libc headers are <string.h> and
+    # friends for every translation unit here, and without this Ninja is free to
+    # start compiling before hdrgen has run. Same hazard the asmoffsets.h comment
+    # in the arch directory describes, and the same fix.
+    # The generated system call headers are a second: <base/system/numbers.h> and
+    # <base/system/kernel.h> are what every handler includes.
+    sources: [libc_generated_headers, system_call_generated_headers],
+    c_args: c_flags + kernel_mode_flags[mode] + kernel_flags + kernel_file_prefix + kernel_local_include + kernel_include + first_party_warning_flags,
+    cpp_args: c_flags + kernel_mode_flags[mode] + cxx_flags + kernel_flags + kernel_file_prefix + kernel_local_include + kernel_include + first_party_warning_flags,
+  )
 
-# Index 0 is the stripped image, index 1 the separated debug info. Callers that
-# want a single path must use these rather than kernel_bin, which expands to
-# both outputs.
-kernel_image = kernel_bin[0]
-kernel_symbols = kernel_bin[1]
+  # The kernel heap.
+  kernel_malloc = static_library(
+    'kernel_malloc_' + mode,
+    files('runtime/slab_allocator.cpp'),
+    sources: [libc_generated_headers, system_call_generated_headers],
+    cpp_args: c_flags + kernel_mode_flags[mode] + cxx_flags + kernel_flags + kernel_file_prefix + kernel_local_include + kernel_include + first_party_warning_flags,
+  )
+
+  kernel_asm = static_library(
+    'kernel_asm_' + mode,
+    kernel_asm_sources + kernel_offset_asm_sources[mode],
+    c_args: c_flags + kernel_mode_flags[mode] + kernel_flags + kernel_file_prefix + kernel_asm_include + first_party_warning_flags,
+  )
+
+  kernel_bin = custom_target(
+    mode + '-Kernel',
+    output: [mode + '-Kernel', mode + '-Kernel.dbg'],
+    input: [
+      kernel_main,
+      kernel_upstream,
+      kernel_malloc,
+      kernel_runtime_port,
+      kernel_runtime,
+      kernel_libc,
+      kernel_asm,
+      kernel_upstream_asm,
+    ],
+    depend_files: [link_script],
+    build_by_default: true,
+    command: [
+      link_tool,
+      '--ld',
+      cross_tools['ld'],
+      '--objcopy',
+      cross_tools['objcopy'],
+      '--output',
+      '@OUTPUT0@',
+      '--debug-output',
+      '@OUTPUT1@',
+      '--style',
+      'kernel',
+      '--',
+      '-z',
+      'max-page-size=0x1000',
+      '-T',
+      link_script,
+      '--eh-frame-hdr',
+      '--gc-sections',
+      # Nothing extends a kernel class after the link: the kernel only loads
+      # processes, into their own address spaces, and has no loadable drivers.
+      '--lto-whole-program-visibility',
+      '--whole-archive',
+      '@INPUT@',
+      '--no-whole-archive',
+    ],
+  )
+
+  # Index 0 is the stripped image, index 1 the separated debug info, which stays
+  # in the build directory for tools/faults.py and lldb.
+  kernel_images += {mode: kernel_bin[0]}
+endforeach
+

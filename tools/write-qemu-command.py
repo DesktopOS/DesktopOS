@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Write the build's QEMU arguments to a file, one unquoted argument per line.
-Consumers run them from the build directory, matching ninja run."""
+tools/run.py runs them from a mode's directory under out/, which they name the media relative to."""
 
 from __future__ import annotations
 

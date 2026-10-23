@@ -237,11 +237,9 @@ package_manifests += files(
 )
 
 # The service the suite checks the Loader's service handling against. Its manifest grants it most
-# system rights, so test builds alone install it.
-if testing
-  service_programs += ['TestService']
-  package_manifests += files('testservice/testservice.json')
-endif
+# system rights, so the test media alone install it.
+test_service_programs += ['TestService']
+test_package_manifests += files('testservice/testservice.json')
 
 # Shuts down the machine, and is the one interface for requesting it. It uses the firmware where
 # there is one and the kernel otherwise, so it is built for both architectures although the Acpi

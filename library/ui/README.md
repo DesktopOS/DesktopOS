@@ -719,7 +719,7 @@ for figures, the size the battery's picture is drawn to hold. The program gives 
 
 ## Validation
 
-`meson test -C build-aarch64 'declarative controls' --print-errorlogs` runs host
+`meson test -C build/aarch64 'declarative controls' --print-errorlogs` runs host
 checks for bindings, owner cancellation, identity, focus, hover, editing, scrolling,
 accessibility, damage and raster clipping at narrow widths and multiple scales. Recorded pictures are
 replayed after destroying their text and compared with direct

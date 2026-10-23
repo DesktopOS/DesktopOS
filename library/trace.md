@@ -6,9 +6,9 @@ reports and Chrome trace JSON.
 
 ```sh
 tools/run.py test aarch64 --headless --trace=loader,rpc
-tools/trace-report.py build-aarch64/run.log
-tools/trace-report.py build-aarch64/run.log --tree startFromNamespace
-tools/trace-report.py build-aarch64/run.log --mode compare --against /tmp/baseline.log
+tools/trace-report.py out/aarch64/test/run.log
+tools/trace-report.py out/aarch64/test/run.log --tree startFromNamespace
+tools/trace-report.py out/aarch64/test/run.log --mode compare --against /tmp/baseline.log
 ```
 
 The runner writes `trace.json` beside `run.log`. It can be opened in Perfetto.

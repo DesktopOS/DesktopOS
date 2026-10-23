@@ -9,11 +9,9 @@ symbols
 # VS Code clangd plugin
 /.cache/
 
-# Meson / Ninja out-of-tree build, one directory per mode
-/build-x86_64/
-/build-aarch64/
-/build-x86_64-production/
-/build-aarch64-production/
+# The builds, one Meson directory per architecture, and what they make; see README.md#building
+/build/
+/out/
 
 # Byte-compiled tooling in tools/
 __pycache__/

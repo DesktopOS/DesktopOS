@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Debugs a program running on DesktopOS from this machine, with lldb connected to lldb-server there.
 
-    tools/lldb.py test aarch64 TestSuite        lldb-server on localhost:1234, as run.py --forward 1234 reaches it
-    tools/lldb.py production x86_64 Settings --connect 192.168.1.20:1234
+    tools/lldb.py aarch64 TestSuite        lldb-server on localhost:1234, as run.py --forward 1234 reaches it
+    tools/lldb.py x86_64 Settings --connect 192.168.1.20:1234
 
 Start the program under the server on the DesktopOS machine first, from a Terminal there:
 
@@ -14,10 +14,10 @@ The lldb run is the one tools/toolchain.py builds from the toolchain's LLVM revi
 (`tools/toolchain.py lldb`), which knows the desktopos OS, or Xcode's until that is built.
 
 lldb is given the build's stripped objects, from a tree shaped like the system's install: its Desktop/Apps and
-Desktop/Libraries, under <build>/debug-root, hold links to each program and library the build linked, and to the debug
-file beside it, which the object's GNU debug link names. Nothing there is copied, so the tree is current as soon as
-the build is. The server names the loaded libraries by their paths on the machine, which lldb maps into the tree. See
-ports/lldb/README.md."""
+Desktop/Libraries, under build/<arch>/debug-root, hold links to each program and library the build linked, and to the
+debug file beside it, which the object's GNU debug link names. Both modes install the same ones. Nothing there is
+copied, so the tree is current as soon as the build is. The server names the loaded libraries by their paths on the
+machine, which lldb maps into the tree. See ports/lldb/README.md."""
 
 from __future__ import annotations
 
@@ -28,18 +28,12 @@ import subprocess
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from layout import ARCHITECTURES, ROOT, build_directory
+
 import toolchain
 
-ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-
-# Build outputs that are not what the system installs: the SDK's copies of the libraries, the SDK fixtures' builds,
-# and lldb-server's own CMake build.
-SKIPPED = {"sdk", "sdk-fixtures", "lldb", "debug-root", "rust-fixtures", "libc-test"}
-
-
-def build_directory(mode: str, architecture: str) -> str:
-    name = f"build-{architecture}" + ("-production" if mode == "production" else "")
-    return os.path.join(ROOT, name)
+# Build outputs that are not what the system installs: the SDK fixtures' builds and lldb-server's own CMake build.
+SKIPPED = {"sdk-fixtures", "lldb", "debug-root", "rust-fixtures", "libc-test"}
 
 
 def link(target: str, link_path: str) -> None:
@@ -94,8 +88,7 @@ def choose_lldb() -> list[str]:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("mode", choices=("test", "production"), help="which build the machine runs")
-    parser.add_argument("architecture", choices=("aarch64", "x86_64"))
+    parser.add_argument("architecture", choices=ARCHITECTURES)
     parser.add_argument("program", help="the program lldb-server started, by its name in /Desktop/Apps")
     parser.add_argument("--connect", default="localhost:1234", metavar="HOST:PORT", help="where lldb-server listens")
     parser.add_argument(
@@ -103,7 +96,7 @@ def main() -> int:
     )
     options = parser.parse_args()
 
-    build = build_directory(options.mode, options.architecture)
+    build = build_directory(options.architecture)
     if not os.path.isdir(build):
         print(f"{os.path.relpath(build, ROOT)} has not been built.", file=sys.stderr)
         return 1

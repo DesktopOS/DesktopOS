@@ -556,7 +556,7 @@ how a bundle or game data reaches the data volume a QEMU run uses, with the
 machine stopped:
 
 ```sh
-tools/mkdesktopfs.py --update build-aarch64-production/Data.img \
+tools/mkdesktopfs.py --update out/aarch64/production/Data.img \
     --tree /Apps/Doom ../DesktopOS-Ports/out/aarch64/Doom \
     --entry /Home/Doom/doom1.wad doom1.wad
 ```
@@ -565,8 +565,9 @@ tools/mkdesktopfs.py --update build-aarch64-production/Data.img \
 `--entry` one file. `--remove` takes a file or directory out first, so a bundle
 replaced with `--remove /Apps/Doom --tree /Apps/Doom ...` keeps none of its old
 copy's files; `ports.py install` in the ports repository does that (see
-[library/sdk.md](../library/sdk.md#ports)). The build regenerates `Data.img`, discarding what was added,
-only when the image's own inputs change.
+[library/sdk.md](../library/sdk.md#ports)). The build replaces that copy of `Data.img`, discarding what
+was added, only when it makes a new image, which is when the image's own inputs change (see
+[README.md](../README.md#the-build-directories)).
 
 ### A persistent user volume
 

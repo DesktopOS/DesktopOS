@@ -669,7 +669,7 @@ touches no descriptor:
 
 ```sh
 tools/run.py test aarch64 --headless
-grep "Descriptor benchmark" build-aarch64/run.log
+grep "Descriptor benchmark" out/aarch64/test/run.log
 ```
 
 Measured 2026-10-10 on test builds under QEMU TCG with 4 processors on an Apple
@@ -828,7 +828,7 @@ two threads, through `toybox cat` with a pipe on each side, and through
 
 ```sh
 tools/run.py test aarch64 --headless
-grep "Pipe benchmark" build-aarch64/run.log
+grep "Pipe benchmark" out/aarch64/test/run.log
 ```
 
 Measured 2026-10-15 on aarch64 test builds under QEMU TCG with 4 processors on an

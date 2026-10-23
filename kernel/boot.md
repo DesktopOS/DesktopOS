@@ -185,8 +185,8 @@ the server, including each file's block size, window, timeouts, gaps and
 restarts. Both tools
 below print it.
 
-`ninja netboot` fills `Netboot/` in a build directory with the loader, kernel,
-archive, and three RAM disks: the system and data volumes, and the boot
+The build's `<mode>-netboot` target fills `out/x86_64/<mode>/Netboot/` with the loader,
+kernel, archive, and three RAM disks: the system and data volumes, and the boot
 partition. The boot partition is a FAT volume labeled `BOOT` holding
 the loader, kernel and archive in `\EFI\BOOT\`, on a master boot record so that
 nothing follows the files and the trailing zeros can be trimmed. It is how the
@@ -311,8 +311,8 @@ slot and that the other system's file is still there, and runs the whole suite.
 Near its end, it installs the same build again with `--from`, from run.py's HTTP
 fixture serving the build's `Netboot/`: a manifest naming the wrong kernel is
 refused, the build is found already installed, and `--update --reinstall` writes
-the other slot. The first boot's console is kept as `install.log` in the build
-directory.
+the other slot. The first boot's console is kept as `install.log` beside `run.log`
+in `out/x86_64/test/`.
 
 ### Installing over the network
 
@@ -353,7 +353,7 @@ do not match it and writes nothing. The digests detect a transfer that went
 wrong, not a server that lies: like the seal, nothing here is signed.
 
 [`tools/publish.py`](../tools/publish.py) makes a build available, after building
-`ninja netboot`:
+its `Netboot/`:
 
 - `tools/publish.py serve test` serves that build's `Netboot/` over HTTP from the
   build machine, on port 8080 unless `--port` says otherwise, and prints the

@@ -202,9 +202,9 @@ class ArgumentTest(unittest.TestCase):
         _code, output = self.run_deploy("list")
         self.assertNotIn("say which build", output)
 
-    def test_each_build_resolves_to_its_own_directory(self) -> None:
-        self.assertTrue(deploy.build_directory("test", "x86_64").endswith("build-x86_64"))
-        self.assertTrue(deploy.build_directory("production", "x86_64").endswith("build-x86_64-production"))
+    def test_each_mode_resolves_to_its_own_directory(self) -> None:
+        self.assertTrue(deploy.output_directory("x86_64", "test").endswith("out/x86_64/test"))
+        self.assertTrue(deploy.output_directory("x86_64", "production").endswith("out/x86_64/production"))
 
     def test_the_other_architecture_is_refused(self) -> None:
         code, output = self.run_deploy("write", "test", "aarch64", "--disk", "/dev/disk99", "--no-build")
@@ -236,7 +236,7 @@ class ArgumentTest(unittest.TestCase):
             with (
                 mock.patch.object(deploy.sys, "argv", arguments),
                 mock.patch.object(deploy.sys, "platform", "darwin"),
-                mock.patch.object(deploy, "build_directory", return_value=directory),
+                mock.patch.object(deploy, "output_directory", return_value=directory),
                 mock.patch.object(deploy, "prepare") as prepare,
                 mock.patch.object(deploy, "chosen", return_value=stick()),
                 mock.patch.object(deploy, "confirm"),
@@ -257,7 +257,7 @@ class ArgumentTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             image = Path(directory) / "Desktop.usb"
             image.touch()
-            source_paths = [path for path, _source in deploy.ESP_FILES] + [deploy.COMMAND_LINE_PATH]
+            source_paths = [*deploy.ESP_FILES, deploy.COMMAND_LINE_PATH]
             contents = {path: path.encode() for path in source_paths}
             arguments = ["deploy.py", "update", "test", "x86_64", "--disk", "/dev/disk4", "--image", str(image)]
             with (
@@ -278,7 +278,7 @@ class ArgumentTest(unittest.TestCase):
             prepare.assert_not_called()
             self.assertEqual(read_file.call_args_list, [mock.call(str(image), path) for path in source_paths])
             # The command line is written as one line of text.
-            expected = [mock.call(directory, path, contents[path]) for path, _source in deploy.ESP_FILES]
+            expected = [mock.call(directory, path, contents[path]) for path in deploy.ESP_FILES]
             expected.append(mock.call(directory, deploy.COMMAND_LINE_PATH, contents[deploy.COMMAND_LINE_PATH] + b"\n"))
             self.assertEqual(put.call_args_list, expected)
 
@@ -295,10 +295,6 @@ class CommandLineTest(unittest.TestCase):
             with image.open("wb") as into:
                 into.truncate(1024 * 1024)
             (root / deploy.LAYOUT).write_text(json.dumps({"partitions": PARTITIONS}))
-            for _esp_path, source in deploy.ESP_FILES:
-                target = root / source
-                target.parent.mkdir(parents=True, exist_ok=True)
-                target.write_bytes(b"build file")
 
             point = root / "mounted"
             deploy.put(str(point), deploy.COMMAND_LINE_PATH, b"existing arguments\n")
@@ -334,7 +330,7 @@ class CommandLineTest(unittest.TestCase):
             with (
                 mock.patch.object(deploy.sys, "argv", arguments),
                 mock.patch.object(deploy.sys, "platform", "darwin"),
-                mock.patch.object(deploy, "build_directory", return_value=directory),
+                mock.patch.object(deploy, "output_directory", return_value=directory),
                 mock.patch.object(deploy, "chosen", return_value=stick()),
                 mock.patch.object(deploy, "quiesce"),
                 mock.patch.object(deploy, "partition_table", return_value=STICK_TABLE),
@@ -446,14 +442,14 @@ class RenewUserTest(unittest.TestCase):
 class EspFilesTest(unittest.TestCase):
     def test_the_loader_and_the_kernel_travel_together(self) -> None:
         """They share BootInfo, so a stick carrying one of each from different builds will not boot."""
-        paths = [image for image, _ in deploy.ESP_FILES]
+        paths = list(deploy.ESP_FILES)
         self.assertIn("EFI/BOOT/BOOTX64.EFI", paths)
         self.assertIn("EFI/BOOT/Kernel", paths)
         self.assertIn("EFI/BOOT/Boot.img", paths)
 
     def test_the_paths_are_within_the_volume(self) -> None:
         """They are joined onto a mount point, so a leading separator would escape it."""
-        for path in [image for image, _ in deploy.ESP_FILES] + [deploy.COMMAND_LINE_PATH, deploy.BOOT_LOG_PATH]:
+        for path in [*deploy.ESP_FILES, deploy.COMMAND_LINE_PATH, deploy.BOOT_LOG_PATH]:
             self.assertFalse(path.startswith("/"), path)
 
 

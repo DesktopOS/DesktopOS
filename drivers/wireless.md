@@ -512,8 +512,8 @@ access point (net80211, host AP mode)  ── bridge ──>  second virtio-net 
   command line (see [Enumeration and matching](README.md#enumeration-and-matching)),
   and serves the station through `Radio`. On the name `wirelesssim` it serves
   [WirelessSim](wireless/sim/wirelesssim.capnp), the test's controls: access points
-  to add and remove, the signal each is heard at, and group rekeys. It exists only
-  in test builds.
+  to add and remove, the signal each is heard at, and group rekeys. Only the test
+  media install it.
 - **The uplink.** An access point can bridge to an ethernet device, which it claims as
   the network service would: frames from its stations for anywhere else go out
   through it, and frames arriving on it go to the access point. Access points naming
@@ -536,7 +536,7 @@ refusing a scan, and rejoining once released; the access point stopping, reporte
 without being joined, and joined; and two access points of one network whose signals
 cross, the station moving to the second on its own and passing frames through it, and
 leaving it, which ends the access point's association. It takes about seventeen
-seconds on the development Mac (`build-aarch64/drivers/wireless/wireless-sim-test`,
+seconds on the development Mac (`build/aarch64/drivers/wireless/wireless-sim-test`,
 2026-10-06), most of it waiting for the station to notice the access point has gone.
 The suite's `useWireless` ([apps/testsuite/wireless.cpp](../apps/testsuite/wireless.cpp))
 runs the same sequence in the system through WirelessSim, `Ethernet.wireless` and the

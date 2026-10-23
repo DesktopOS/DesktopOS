@@ -88,15 +88,18 @@ openssl_crypto_version_script = openssl_configured / 'libcrypto.ld'
 openssl_ssl_version_script = openssl_configured / 'libssl.ld'
 
 # The trust store OpenSSL reads by default, OPENSSLDIR/cert.pem: Mozilla's roots as curl
-# distributes them, and in test images the suite's own CA, which signs the certificate of the HTTPS
-# fixture tools/run.py serves.
-openssl_trust_store = custom_target(
-  'cert.pem',
-  output: 'cert.pem',
-  input: files('cacert.pem') + (testing ? files('../../apps/testsuite/tls/ca.pem') : []),
-  command: ['cat', '@INPUT@'],
-  capture: true,
-)
+# distributes them, and in the test media the suite's own CA, which signs the certificate of the
+# HTTPS fixture tools/run.py serves.
+openssl_trust_stores = {
+  'production': files('cacert.pem')[0],
+  'test': custom_target(
+    'test-cert.pem',
+    output: 'test-cert.pem',
+    input: files('cacert.pem', '../../apps/testsuite/tls/ca.pem'),
+    command: ['cat', '@INPUT@'],
+    capture: true,
+  ),
+}
 
 # The command-line program, linked against the two libraries like any port's.
 program_sources += {'openssl': []}

@@ -10,8 +10,8 @@ tools/run.py production aarch64
 ```
 
 The cross file's `cpu_family` selects architecture sources and toolchain settings;
-the `machine` option selects the board. Test and production builds use separate
-directories. The headless suite exercises virtio-MMIO devices and PCI xHCI, including
+the `machine` option selects the board. One build directory makes both modes' media
+(see [README.md](../../../README.md#the-build-directories)). The headless suite exercises virtio-MMIO devices and PCI xHCI, including
 USB storage removal and reinsertion through a hub.
 
 On Apple silicon, the Meson option `qemu_hardware_acceleration=true` selects HVF and

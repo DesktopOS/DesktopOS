@@ -49,14 +49,6 @@ option(
 )
 
 option(
-  'build_mode',
-  type: 'combo',
-  choices: ['test', 'production'],
-  value: 'test',
-  description: 'What this build is for. "test" defines DBG -- DbgPrintf, the kernel self-tests and the extra checking that goes with them -- installs the test suite with its fixtures, and boots it; it starts a shell once it has passed. "production" is the product: no DBG, no test programs or fixtures, and the shell is what boots. The debug port works either way, since a panic and a log line both need it',
-)
-
-option(
   'trace_categories',
   type: 'string',
   value: '',

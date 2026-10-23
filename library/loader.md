@@ -721,7 +721,7 @@ beside the log. It skips the faults the test suite causes on purpose unless give
 and `--self-test` checks its patterns against a sample of each report form:
 
 ```sh
-tools/faults.py build-x86_64/run.log
+tools/faults.py out/x86_64/test/run.log
 ```
 
 The suite's `faults in labelled memory` test starts two children that fault: one calls a

@@ -32,7 +32,7 @@ preserves pending operation storage. See the
 ## Tests
 
 ```sh
-meson test -C build-aarch64 'Skia drawing' --print-errorlogs
+meson test -C build/aarch64 'Skia drawing' --print-errorlogs
 ```
 
 Host tests run both scenes at scales 120, 150, 180 and 240, from tiny clipped
@@ -45,8 +45,8 @@ must match direct drawing at every scale.
 The host executable writes PPM previews:
 
 ```sh
-build-aarch64/apps/drawing-test /tmp/skia.ppm
-build-aarch64/apps/drawing-test /tmp/skia-paths.ppm paths
+build/aarch64/apps/drawing-test /tmp/skia.ppm
+build/aarch64/apps/drawing-test /tmp/skia-paths.ppm paths
 ```
 
 Target tests run both scenes against controlled presentation: pause during a
@@ -64,7 +64,7 @@ tools/run.py test x86_64 --headless --hardware
 Select fractional scale with `Settings set system.display.scale 1.5` in the booted
 system, which the compositor applies when it is saved; `Settings reset
 system.display.scale` restores 2.0. Captured output
-is `build-<arch>/run.log`. Interactive QEMU resizing, pause/resume, close and Terminal
+is `out/<arch>/<mode>/run.log`. Interactive QEMU resizing, pause/resume, close and Terminal
 feel remain manual checks.
 
 ## Measurements

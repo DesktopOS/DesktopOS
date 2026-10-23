@@ -335,7 +335,7 @@ program_extra_c_flags += {
 }
 program_extra_flags += {'zsh': zsh_include_flags}
 
-# The resolution the run target requests from QEMU, so the suite can check the display driver
+# The resolution the QEMU arguments request, so the suite can check the display driver
 # reported the same. Passed in rather than repeated here, so there is one copy. The scale is not
 # included, since it is a setting and the suite reads it where the compositor does.
 program_extra_flags += {
@@ -351,12 +351,9 @@ program_generated_headers += {'zsh': [zsh_generated[zsh_generated_dependency_ind
 app_programs += ['zsh']
 
 # The suite, the program it launches to check loading from the volume, and the one it launches to
-# check what a manifest allows, are installed only in test builds. All are still compiled in
-# production, like everything else; see meson.build.
-if testing
-  app_programs += ['TestSuite', 'Hello', 'AccessProbe']
-  package_manifests += files('testsuite/testsuite.json', 'accessprobe/accessprobe.json')
-endif
+# check what a manifest allows, are installed only in the test media.
+test_app_programs += ['TestSuite', 'Hello', 'AccessProbe']
+test_package_manifests += files('testsuite/testsuite.json', 'accessprobe/accessprobe.json')
 
 #############################################################
 #   The statistics utilities
