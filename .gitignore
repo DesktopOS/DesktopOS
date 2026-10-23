@@ -9,7 +9,8 @@ symbols
 # VS Code clangd plugin
 /.cache/
 
-# The builds, one Meson directory per architecture, and what they make; see README.md#building
+# The builds, one Meson directory per architecture and the toolchain's, and what they make; see
+# README.md#the-build-directories
 /build/
 /out/
 
@@ -22,6 +23,3 @@ __pycache__/
 
 # The build's Python environment; see README.md#requirements
 /.venv/
-
-# The compiler, linker and binary tools, built from external/llvm-project by tools/toolchain.py
-/build-toolchain/

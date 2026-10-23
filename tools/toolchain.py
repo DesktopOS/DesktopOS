@@ -6,7 +6,7 @@ cargo against them.
     tools/toolchain.py build --jobs 6     the same with fewer compile jobs
     tools/toolchain.py check              exit non-zero, saying why, if the installed toolchain is stale
     tools/toolchain.py check --rust       the same for rustc and cargo
-    tools/toolchain.py check --lldb       the same for the debugger's source, build-toolchain/lldb-src
+    tools/toolchain.py check --lldb       the same for the debugger's source, build/toolchain/lldb-src
     tools/toolchain.py prepare            apply the patches to both worktrees without building
     tools/toolchain.py lldb               build lldb for this machine from the debugger's source
     tools/toolchain.py bindgen            build libclang and bindgen, for ports that bind C++ from Rust
@@ -18,24 +18,24 @@ The toolchain is clang, lld and the LLVM binary tools, built from the same llvm-
 the submodule rather than taking an installed LLVM means the compiler and the runtimes are one revision, the version
 changes only when the submodule does, and the compiler can carry the DesktopOS target. See toolchain/README.md.
 
-The patches are committed with git am in a sparse git worktree of the submodule, build-toolchain/src, so the submodule
+The patches are committed with git am in a sparse git worktree of the submodule, build/toolchain/src, so the submodule
 itself stays the upstream revision. The worktree is reset and the patches applied again only when the revision or a
 patch changes, and a file the patches leave as it was keeps its modification time, so changing one patch rebuilds only
 what includes the files it changes.
 
-The debugger is built from a second worktree, build-toolchain/lldb-src, with the compiler's patches and then
+The debugger is built from a second worktree, build/toolchain/lldb-src, with the compiler's patches and then
 toolchain/patches/lldb. The system build cross-compiles lldb-server from it against its own SDK, and `lldb` builds the
 client for this machine from it, against the LLVM and clang libraries of the compiler's build, in
-build-toolchain/lldb-host. It is apart from the compiler's worktree so the debugger's patches, which change LLVM's
+build/toolchain/lldb-host. It is apart from the compiler's worktree so the debugger's patches, which change LLVM's
 support headers for DesktopOS as a host, never touch the files the compiler is built from.
 
-The installed toolchain records what it was built from in build-toolchain/install/toolchain.json. `check` compares
+The installed toolchain records what it was built from in build/toolchain/install/toolchain.json. `check` compares
 that with the submodule, the patches and this script's configuration, which is how a Meson configure (through
 tools/check-toolchain.py) refuses a toolchain left behind by a submodule bump.
 
 Rust is built from a release's source archive, pinned by version and hash below, with toolchain/patches/rust applied,
 and linked against the LLVM libraries of the build above rather than Rust's own copy of LLVM. It is installed in the
-same directory and recorded in build-toolchain/install/rust.json, apart from toolchain.json, so building Rust or
+same directory and recorded in build/toolchain/install/rust.json, apart from toolchain.json, so building Rust or
 changing its patches leaves the C toolchain, and every build directory configured with it, current."""
 
 from __future__ import annotations
@@ -55,7 +55,7 @@ import urllib.request
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 LLVM_PROJECT = os.path.join(ROOT, "external", "llvm-project")
 PATCHES = os.path.join(ROOT, "toolchain", "patches", "llvm")
-WORK = os.path.join(ROOT, "build-toolchain")
+WORK = os.path.join(ROOT, "build", "toolchain")
 SOURCE = os.path.join(WORK, "src")
 BUILD = os.path.join(WORK, "llvm")
 INSTALL = os.path.join(WORK, "install")
@@ -179,7 +179,7 @@ LLDB_HOST_DEFINITIONS = {
 
 # bindgen, which generates Rust bindings to C and C++ headers, for ports whose build runs it, as Chromium's does. It
 # parses headers with libclang, which must know the DesktopOS targets, so it is the compiler's build's: the `libclang`
-# target of build-toolchain/llvm, which leaves clang as it is. bindgen itself is crates.io's bindgen-cli at this
+# target of build/toolchain/llvm, which leaves clang as it is. bindgen itself is crates.io's bindgen-cli at this
 # release, Chromium's, built with the toolchain's cargo from the lock file it ships. Both are installed beside rustc,
 # bin/bindgen and lib/libclang.dylib, where Chromium's build looks for them, and recorded in bindgen.json, apart from
 # toolchain.json, so building them changes nothing a build directory depends on.
@@ -200,20 +200,20 @@ RUST_SOURCE_STAMP = os.path.join(WORK, "rust-source.json")
 RUST_INSTALL_STAMP = os.path.join(INSTALL, "rust.json")
 
 # The libc crate, through which std and the crates that call the C library bind it. Its DesktopOS module is a patch
-# series, toolchain/patches/libc, applied with git am to a worktree of the submodule at build-toolchain/libc-src.
+# series, toolchain/patches/libc, applied with git am to a worktree of the submodule at build/toolchain/libc-src.
 LIBC = os.path.join(ROOT, "external", "rust-libc")
 LIBC_PATCHES = os.path.join(ROOT, "toolchain", "patches", "libc")
 LIBC_SOURCE = os.path.join(WORK, "libc-src")
 LIBC_SOURCE_STAMP = os.path.join(WORK, "libc-source.json")
 
-# The tree's own cargo packages. Their crates.io dependencies are vendored into build-toolchain/crates when the
+# The tree's own cargo packages. Their crates.io dependencies are vendored into build/toolchain/crates when the
 # toolchain is built, from each package's Cargo.lock, so building them fetches nothing.
 CARGO_PACKAGES = ["toolchain/libc-test", "apps/testsuite/sdk/rust"]
 CRATES = os.path.join(WORK, "crates")
 CRATES_STAMP = os.path.join(WORK, "crates.json")
 
 # Who commits the patches git am applies; their authors stay the patches' own. The repositories are inside this one's
-# build-toolchain, and git must not look further up for them.
+# build/toolchain, and git must not look further up for them.
 GIT_ENVIRONMENT = {
     "GIT_CEILING_DIRECTORIES": WORK,
     "GIT_COMMITTER_NAME": "toolchain.py",
@@ -284,7 +284,7 @@ def source_identity() -> dict[str, str]:
 
 
 def lldb_source_identity() -> dict[str, str]:
-    """What build-toolchain/lldb-src is prepared from: the compiler's source and the debugger's patches."""
+    """What build/toolchain/lldb-src is prepared from: the compiler's source and the debugger's patches."""
     return {
         "llvm-project": git_output("rev-parse", "HEAD"),
         "patches": digest_files(patch_files()),
@@ -314,13 +314,13 @@ def write_json(path: str, value: dict) -> None:
 
 
 def prepare_source() -> None:
-    """Make build-toolchain/src the submodule's revision with the compiler's patches committed on it, if it is not
+    """Make build/toolchain/src the submodule's revision with the compiler's patches committed on it, if it is not
     already."""
     prepare_worktree(SOURCE, SOURCE_STAMP, source_identity(), SPARSE_PATTERNS, [patch_files()])
 
 
 def prepare_lldb_source() -> None:
-    """Make build-toolchain/lldb-src the submodule's revision with the compiler's patches and then the debugger's
+    """Make build/toolchain/lldb-src the submodule's revision with the compiler's patches and then the debugger's
     committed on it, if it is not already."""
     prepare_worktree(
         LLDB_SOURCE,
@@ -412,7 +412,29 @@ def restore_file_times(worktree: str, times: dict[str, tuple[str, int]]) -> None
             os.utime(path, ns=(os.stat(path).st_atime_ns, modified))
 
 
+def configured_in(directory: str) -> str | None:
+    """Where the CMake build in `directory` was configured, which CMake records and will not build anywhere else."""
+    try:
+        with open(os.path.join(directory, "CMakeCache.txt"), encoding="utf-8") as cache:
+            for line in cache:
+                if line.startswith("CMAKE_CACHEFILE_DIR:INTERNAL="):
+                    return line.split("=", 1)[1].strip()
+    except OSError:
+        pass
+    return None
+
+
+def discard_if_moved(directory: str, made_in: str | None) -> None:
+    """Removes a build directory made under another path, such as one moved with the checkout or from where an earlier
+    layout kept it. CMake refuses one, and Rust's bootstrap and the libraries it links name their absolute paths, so it
+    is built again from nothing."""
+    if made_in and os.path.isdir(directory) and os.path.realpath(made_in) != os.path.realpath(directory):
+        print(f"{os.path.relpath(directory, ROOT)} was made in {made_in}; building it again.", flush=True)
+        shutil.rmtree(directory)
+
+
 def configure() -> None:
+    discard_if_moved(BUILD, configured_in(BUILD))
     command = ["cmake", "-G", "Ninja", "-S", os.path.join(SOURCE, "llvm"), "-B", BUILD]
     command += ["-D" + name + "=" + value for name, value in CMAKE_DEFINITIONS.items()]
     command += ["-DCMAKE_INSTALL_PREFIX=" + INSTALL]
@@ -509,7 +531,7 @@ def fetch_rust_source() -> str:
 
 
 def prepare_rust_source() -> None:
-    """Make build-toolchain/rust-src the release's source with the patches applied, if it is not already.
+    """Make build/toolchain/rust-src the release's source with the patches applied, if it is not already.
 
     The source is a git repository whose first commit is the release and whose later commits are the patches, applied
     with git am, so that a patch is changed by committing there and exporting the commits again. Extracted afresh
@@ -579,7 +601,7 @@ def libc_source_identity() -> dict[str, str]:
 
 
 def prepare_libc_source() -> None:
-    """Make build-toolchain/libc-src the submodule's revision with the patches committed on it, if it is not already.
+    """Make build/toolchain/libc-src the submodule's revision with the patches committed on it, if it is not already.
 
     A change to a patch is committed there and the commits after the revision exported again."""
     wanted = libc_source_identity()
@@ -649,7 +671,7 @@ def write_rust_config() -> None:
 
 
 def link_libc_into_rust() -> None:
-    """The standard library's workspace patches libc to library/libc, a link to build-toolchain/libc-src."""
+    """The standard library's workspace patches libc to library/libc, a link to build/toolchain/libc-src."""
     link = os.path.join(RUST_SOURCE, "library", "libc")
     target = os.path.relpath(LIBC_SOURCE, os.path.dirname(link))
     if os.path.islink(link) and os.readlink(link) == target:
@@ -671,12 +693,25 @@ def link_rust_objcopy() -> None:
     os.symlink(target, link)
 
 
+def rust_configured_in() -> str | None:
+    """The build directory the last bootstrap.toml named, which is where Rust's build was made."""
+    try:
+        with open(RUST_CONFIG, encoding="utf-8") as config:
+            for line in config:
+                if line.startswith("build-dir ="):
+                    return json.loads(line.split("=", 1)[1])
+    except OSError:
+        pass
+    return None
+
+
 def build_rust(jobs: int | None) -> None:
     built_from = rust_identity()
     if read_json(RUST_INSTALL_STAMP) == built_from:
         return
     prepare_rust_source()
     link_libc_into_rust()
+    discard_if_moved(RUST_BUILD, rust_configured_in())
     write_rust_config()
 
     command = [sys.executable, os.path.join(RUST_SOURCE, "x.py"), "install", "--config", RUST_CONFIG]
@@ -690,7 +725,7 @@ def build_rust(jobs: int | None) -> None:
 
 
 def lldb_host_identity() -> dict[str, str]:
-    """What build-toolchain/lldb-host's lldb is built from: the debugger's source and the compiler's libraries."""
+    """What build/toolchain/lldb-host's lldb is built from: the debugger's source and the compiler's libraries."""
     configuration = json.dumps(LLDB_HOST_DEFINITIONS, sort_keys=True).encode()
     return {
         "lldb-source": json.dumps(lldb_source_identity(), sort_keys=True),
@@ -700,7 +735,7 @@ def lldb_host_identity() -> dict[str, str]:
 
 
 def build_lldb_host(jobs: int | None) -> None:
-    """Builds lldb for this machine in build-toolchain/lldb-host. See LLDB_HOST_DEFINITIONS."""
+    """Builds lldb for this machine in build/toolchain/lldb-host. See LLDB_HOST_DEFINITIONS."""
     reason = stale_reason()
     if reason:
         raise SystemExit(reason + "\nlldb links the compiler's libraries. Build them with:  tools/toolchain.py build")
@@ -709,6 +744,7 @@ def build_lldb_host(jobs: int | None) -> None:
 
     # Configured again from nothing when the configuration changes, since CMake keeps what it found in its cache.
     cmake = os.path.join(LLDB_HOST, "cmake")
+    discard_if_moved(cmake, configured_in(cmake))
     configuration = built_from["configuration"]
     marker = os.path.join(cmake, "configuration")
     configured = None
@@ -741,10 +777,14 @@ def lldb_host_program() -> str:
 
 
 def lldb_host_stale_reason() -> str | None:
-    """Why build-toolchain/lldb-host's lldb is not what `lldb` would build now, or None if it is current."""
+    """Why build/toolchain/lldb-host's lldb is not what `lldb` would build now, or None if it is current."""
     built = read_json(LLDB_HOST_STAMP)
     if built is None or not os.path.exists(lldb_host_program()):
         return "lldb for this machine has not been built."
+    # It finds clang's headers, which its expression parser includes, by the absolute path it was configured with.
+    made_in = configured_in(os.path.join(LLDB_HOST, "cmake"))
+    if made_in and os.path.realpath(made_in) != os.path.realpath(os.path.join(LLDB_HOST, "cmake")):
+        return f"lldb for this machine was built in {made_in}, and the toolchain has moved since."
     wanted = lldb_host_identity()
     if built.get("lldb-source") != wanted["lldb-source"]:
         return "The debugger's source changed since lldb for this machine was built."
@@ -841,7 +881,7 @@ def crates_identity() -> dict[str, str]:
 
 
 def vendor_crates() -> None:
-    """Vendors the crates.io dependencies of CARGO_PACKAGES into build-toolchain/crates, if the locks changed."""
+    """Vendors the crates.io dependencies of CARGO_PACKAGES into build/toolchain/crates, if the locks changed."""
     wanted = crates_identity()
     if read_json(CRATES_STAMP) == wanted and os.path.isdir(CRATES):
         return
@@ -882,7 +922,7 @@ def replace_libc(vendored: str, source: str) -> None:
 
 
 def crates_stale_reason() -> str | None:
-    """Why build-toolchain/crates does not hold the crates the tree's cargo packages lock, or None if it does."""
+    """Why build/toolchain/crates does not hold the crates the tree's cargo packages lock, or None if it does."""
     if read_json(CRATES_STAMP) != crates_identity() or not os.path.isdir(CRATES):
         return "The crates the tree's cargo packages use are not vendored for their current Cargo.lock files."
     return None
@@ -912,7 +952,16 @@ def stale_reason() -> str | None:
     """Why the installed toolchain does not match what it would be built from now, or None if it does."""
     installed = read_json(INSTALL_STAMP)
     if installed is None:
-        return "No toolchain is installed in " + os.path.relpath(INSTALL, ROOT) + "."
+        reason = "No toolchain is installed in " + os.path.relpath(INSTALL, ROOT) + "."
+        if os.path.isdir(os.path.join(ROOT, "build-toolchain")):
+            reason += (
+                " build-toolchain/ is where it used to be; move it rather than building again:\n"
+                "  mkdir -p build && mv build-toolchain build/toolchain\n"
+                "  git -C external/llvm-project worktree repair\n"
+                "      $PWD/build/toolchain/src $PWD/build/toolchain/lldb-src\n"
+                "  git -C external/rust-libc worktree repair $PWD/build/toolchain/libc-src"
+            )
+        return reason
 
     wanted = identity()
     if installed.get("llvm-project") != wanted["llvm-project"]:
@@ -927,7 +976,7 @@ def stale_reason() -> str | None:
 
 
 def lldb_stale_reason() -> str | None:
-    """Why build-toolchain/lldb-src does not match the submodule and the patches, or None if it does."""
+    """Why build/toolchain/lldb-src does not match the submodule and the patches, or None if it does."""
     prepared = read_json(LLDB_SOURCE_STAMP)
     if prepared is None or not os.path.isdir(LLDB_SOURCE):
         return os.path.relpath(LLDB_SOURCE, ROOT) + " has not been prepared."
@@ -951,7 +1000,7 @@ def main() -> int:
     check_command = commands.add_parser("check", help="exit non-zero if the installed toolchain is stale")
     check_command.add_argument("--rust", action="store_true", help="check rustc and cargo instead")
     check_command.add_argument(
-        "--lldb", action="store_true", help="check the debugger's source, build-toolchain/lldb-src, instead"
+        "--lldb", action="store_true", help="check the debugger's source, build/toolchain/lldb-src, instead"
     )
     check_command.add_argument("--bindgen", action="store_true", help="check bindgen and libclang instead")
     commands.add_parser("prepare", help="apply the patches to both worktrees, building nothing")

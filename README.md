@@ -276,7 +276,7 @@ options, such as `--hardware`, `--audio`, `--usb-image` and `--fresh`.
 
 ```
 build/<arch>/          the Meson build of one architecture, for both modes
-build-toolchain/       the toolchain; see toolchain/README.md
+build/toolchain/       the toolchain; see toolchain/README.md
 out/<arch>/sdk/        the SDK, the same for both modes; see library/sdk.md
 out/<arch>/<mode>/     a mode's boot disk and volumes, and the logs of its runs
 ```

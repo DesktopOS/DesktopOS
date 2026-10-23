@@ -28,7 +28,7 @@ echo "hooks: staged files will be formatted on commit (bypass with --no-verify)"
 missing=""
 for tool in clang-format ruff meson; do
     if ! command -v "$tool" >/dev/null 2>&1; then
-        if [ "$tool" = clang-format ] && { [ -x "$root/build-toolchain/install/bin/clang-format" ] || [ -x /opt/homebrew/opt/llvm/bin/clang-format ]; }; then
+        if [ "$tool" = clang-format ] && { [ -x "$root/build/toolchain/install/bin/clang-format" ] || [ -x /opt/homebrew/opt/llvm/bin/clang-format ]; }; then
             continue    # found via the fallback search in tools/format.py
         fi
         missing="$missing $tool"

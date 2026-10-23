@@ -74,7 +74,7 @@ DELIBERATE = re.compile(r"Child\([^)]*\)")
 
 def symbolizer() -> str | None:
     # The copy beside the compiler the images were built with reads its debug data best.
-    built = os.path.join(ROOT, "build-toolchain", "install", "bin", "llvm-symbolizer")
+    built = os.path.join(ROOT, "build", "toolchain", "install", "bin", "llvm-symbolizer")
     if os.path.exists(built):
         return built
 

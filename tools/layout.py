@@ -1,6 +1,7 @@
 """Where the build keeps its work and where it puts what it makes; see README.md#the-build-directories.
 
 build/<arch>/            one Meson build per architecture, holding both modes
+build/toolchain/         the compiler, linker, debugger and Rust that tools/toolchain.py builds
 out/<arch>/sdk/          the SDK, the same for both modes
 out/<arch>/<mode>/       a mode's media, the volumes QEMU writes, and the runs' logs"""
 

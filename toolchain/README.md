@@ -12,8 +12,11 @@ tools/toolchain.py build
 
 It needs CMake and Ninja (`brew install cmake ninja`) and a host C++ compiler (Xcode's).
 The first build compiles clang and lld for both target architectures; later builds
-recompile only what changed. The result is installed in `build-toolchain/install/`, which
-the [cross files](../cross) name relative to themselves.
+recompile only what changed. The result is installed in `build/toolchain/install/`, which
+the [cross files](../cross) name relative to themselves. The installed tools find what they
+need relative to themselves, so the directory can move with the checkout; the builds beside
+`install/` cannot, and `tools/toolchain.py` builds one made elsewhere again from nothing the
+next time it needs it.
 
 ## Why it is built here
 
@@ -29,16 +32,16 @@ the [cross files](../cross) name relative to themselves.
 ## Patches
 
 [patches/llvm](patches/llvm) holds the changes to LLVM, applied in name order by
-`tools/toolchain.py` to a sparse git worktree of the submodule at `build-toolchain/src`, so
+`tools/toolchain.py` to a sparse git worktree of the submodule at `build/toolchain/src`, so
 the submodule itself stays the upstream revision. They are `git format-patch` output,
 committed there with `git am` on top of the submodule's revision. Applying them again, which
 a changed patch or a moved submodule does, keeps the modification time of every file that
 comes out the same, so only what includes a changed file rebuilds. To change a patch, edit
-`build-toolchain/src`, commit there and export the commits after the revision over the patch
+`build/toolchain/src`, commit there and export the commits after the revision over the patch
 files:
 
 ```bash
-git -C build-toolchain/src format-patch --output-directory "$PWD/toolchain/patches/llvm" $(git -C external/llvm-project rev-parse HEAD)
+git -C build/toolchain/src format-patch --output-directory "$PWD/toolchain/patches/llvm" $(git -C external/llvm-project rev-parse HEAD)
 ```
 
 Preparing the worktree again refuses to run over uncommitted changes there, but not over
@@ -52,14 +55,14 @@ commits that were never exported.
 ## Keeping it current
 
 `tools/toolchain.py build` records what it built from in
-`build-toolchain/install/toolchain.json`: the submodule revision, a hash of the patches and
+`build/toolchain/install/toolchain.json`: the submodule revision, a hash of the patches and
 one of its own configuration. Configuring a build directory runs
 [check-toolchain.py](../tools/check-toolchain.py), which refuses a toolchain that is
 missing or no longer matches, and any tool the cross file names from somewhere else. After
 moving the submodule or editing a patch, build the toolchain again and reconfigure.
 
 Changing the compiler does not rebuild a configured directory by itself, since Meson
-records the compiler when it configures: `meson setup --wipe build-<arch>` does.
+records the compiler when it configures: `meson setup --wipe build/<arch>` does.
 
 ## The target
 
@@ -91,7 +94,7 @@ nothing about a user-space environment applies to them.
 
 ## The debugger
 
-The debugger is built from a second worktree, `build-toolchain/lldb-src`, with the
+The debugger is built from a second worktree, `build/toolchain/lldb-src`, with the
 compiler's patches and then [patches/lldb](patches/lldb). `tools/toolchain.py build`
 prepares it, and `tools/toolchain.py prepare` prepares both worktrees without building
 anything. Two programs are built from it:
@@ -100,12 +103,12 @@ anything. Two programs are built from it:
   [ports/lldb](../ports/lldb/README.md) describes, and refuses to while
   `tools/toolchain.py check --lldb` says the worktree is stale.
 - **`lldb`**, for the Mac, which [tools/lldb.py](../tools/lldb.py) runs. `tools/toolchain.py
-  lldb` builds it in `build-toolchain/lldb-host`, as a standalone build of lldb alone, linked
-  with the LLVM and clang libraries `build-toolchain/llvm` built for the compiler. It needs the
+  lldb` builds it in `build/toolchain/lldb-host`, as a standalone build of lldb alone, linked
+  with the LLVM and clang libraries `build/toolchain/llvm` built for the compiler. It needs the
   compiler to be current, since those libraries and the worktree must be the same revision. It
   uses the Mac's own libedit, curses and libxml2, the last of which reads the server's library
   list, and has no Python: commands are lldb's own. It builds only the `lldb` target, so not
-  `debugserver`, which debugging DesktopOS does not need. `build-toolchain/lldb-host/lldb.json`
+  `debugserver`, which debugging DesktopOS does not need. `build/toolchain/lldb-host/lldb.json`
   records what it was built from, and `tools/lldb.py` says when that is behind the worktree or
   the compiler. On 2026-10-18, on a 10-core Mac with 16 GB, its first build took about 4
   minutes with `--jobs 8`, and it takes 182 MB.
@@ -114,14 +117,14 @@ It is a worktree of its own so that the debugger's patches, which teach LLVM's s
 library and lldb about DesktopOS, never touch a file the compiler
 is built from. For the same reason neither they nor its sparse checkout are part of what
 `toolchain.json` records, so changing them leaves the compiler, and Rust built against it,
-current. `build-toolchain/lldb-source.json` records what the worktree was prepared from.
+current. `build/toolchain/lldb-source.json` records what the worktree was prepared from.
 
 The compiler's patches end at the worktree's `refs/worktree/compiler`, and the debugger's
-follow it. To change one, commit in `build-toolchain/lldb-src` and export the commits after
+follow it. To change one, commit in `build/toolchain/lldb-src` and export the commits after
 that ref:
 
 ```bash
-git -C build-toolchain/lldb-src format-patch --output-directory "$PWD/toolchain/patches/lldb" refs/worktree/compiler
+git -C build/toolchain/lldb-src format-patch --output-directory "$PWD/toolchain/patches/lldb" refs/worktree/compiler
 ```
 
 | Patch | What it does |
@@ -133,7 +136,7 @@ git -C build-toolchain/lldb-src format-patch --output-directory "$PWD/toolchain/
 ## Rust
 
 After LLVM, `tools/toolchain.py build` builds rustc and cargo and installs them in the
-same `build-toolchain/install/`, with the standard library for the build machine and for
+same `build/toolchain/install/`, with the standard library for the build machine and for
 both DesktopOS targets under `lib/rustlib/`.
 
 - **Source.** The release's source archive, `rustc-<version>-src.tar.xz` from
@@ -143,23 +146,23 @@ both DesktopOS targets under `lib/rustlib/`.
   archive carries what the build uses and the crates it depends on (`vendor/`), so the build
   fetches nothing else but the previous release's compiler, which Rust's bootstrap builds
   with.
-- **Patches.** The archive is extracted to `build-toolchain/rust-src`, without Rust's copy of
+- **Patches.** The archive is extracted to `build/toolchain/rust-src`, without Rust's copy of
   LLVM and its test suite, as a git repository whose first commit, tagged `upstream`, is the
   release, and whose later commits are [patches/rust](patches/rust), applied with `git am`.
   `vendor/` is not tracked. It is extracted again whenever the release or a patch changes.
 - **libc.** The standard library binds the C library through [the libc crate](#the-libc-crate),
   which its workspace takes from `library/libc`, a link `tools/toolchain.py` makes to
-  `build-toolchain/libc-src`.
-- **LLVM.** rustc links the LLVM libraries of `build-toolchain/llvm` through that build's
+  `build/toolchain/libc-src`.
+- **LLVM.** rustc links the LLVM libraries of `build/toolchain/llvm` through that build's
   `llvm-config`, which `tools/toolchain.py` builds but does not install. So rustc's code
   generator is the same revision as clang's, and it knows the DesktopOS triples. rustc strips
   the build machine's programs with `rust-objcopy` from its own sysroot, which is a link to the
   toolchain's `llvm-objcopy`.
-- **Build.** One stage, from `build-toolchain/rust/bootstrap.toml`, which `tools/toolchain.py`
+- **Build.** One stage, from `build/toolchain/rust/bootstrap.toml`, which `tools/toolchain.py`
   writes: the previous release compiles the compiler that is installed, and that compiler
   builds the libraries. Cargo is the one tool.
 
-What it built from is recorded in `build-toolchain/install/rust.json`, apart from
+What it built from is recorded in `build/toolchain/install/rust.json`, apart from
 `toolchain.json`, so building Rust or changing its patches leaves build directories
 configured against the C toolchain current. It is built again when LLVM or the libc crate
 changes. `tools/toolchain.py check --rust` says whether it is current, and a test build's
@@ -169,15 +172,15 @@ configure requires it, since a test build builds the
 On 2026-10-17, on a 10-core Mac with 16 GB, with LLVM already built, `tools/toolchain.py build
 --jobs 8` built Rust in 6 minutes, and a change to the standard library or the libc crate
 rebuilt it in about 2. It downloads 253 MB, extracts 2.8 GB and builds 4.3 GB in
-`build-toolchain/rust`.
+`build/toolchain/rust`.
 
-To change a patch, commit in `build-toolchain/rust-src` and export every commit after the
+To change a patch, commit in `build/toolchain/rust-src` and export every commit after the
 release over the patch files. Preparing the source again, which a changed patch or release
 does, refuses to run over uncommitted changes there, but not over commits that were never
 exported:
 
 ```bash
-git -C build-toolchain/rust-src format-patch --output-directory "$PWD/toolchain/patches/rust" upstream
+git -C build/toolchain/rust-src format-patch --output-directory "$PWD/toolchain/patches/rust" upstream
 ```
 
 | Patch | What it does |
@@ -227,11 +230,11 @@ any Unix.
 
 The libc crate is [external/rust-libc](../external/rust-libc), at a 0.2 release, with the
 DesktopOS module as [patches/libc](patches/libc), applied with `git am` to a worktree of the
-submodule at `build-toolchain/libc-src`. Change it as Rust's patches are changed, exporting
+submodule at `build/toolchain/libc-src`. Change it as Rust's patches are changed, exporting
 every commit after the submodule's revision:
 
 ```bash
-git -C build-toolchain/libc-src format-patch --output-directory "$PWD/toolchain/patches/libc" $(git -C external/rust-libc rev-parse HEAD)
+git -C build/toolchain/libc-src format-patch --output-directory "$PWD/toolchain/patches/libc" $(git -C external/rust-libc rev-parse HEAD)
 ```
 
 `src/unix/desktopos` follows the SDK's headers, which are Linux's numbers and layouts per
@@ -252,8 +255,8 @@ reason.
 
 The tree's own cargo packages, listed in `tools/toolchain.py`, build offline. Their crates.io
 dependencies (ctest's, for the libc check, and libc itself) are vendored into
-`build-toolchain/crates` by `tools/toolchain.py build`, from each package's `Cargo.lock`, with
-libc replaced by `build-toolchain/libc-src` as [the SDK describes](../library/sdk.md#rust), and
+`build/toolchain/crates` by `tools/toolchain.py build`, from each package's `Cargo.lock`, with
+libc replaced by `build/toolchain/libc-src` as [the SDK describes](../library/sdk.md#rust), and
 [build-with-cargo.py](../tools/build-with-cargo.py) builds against that directory with the SDK's
 `desktop-cargo`. A changed lock file or libc makes `check --rust` ask for the toolchain to be
 built again.
@@ -265,15 +268,15 @@ writes Rust bindings to C and C++ headers, for ports whose build runs it: Chromi
 binds C++ headers for the Rust crates it links, V8's included. It parses headers with libclang,
 which has to know the DesktopOS targets, so both come from the compiler's build:
 
-- **libclang** is the `libclang` target of `build-toolchain/llvm`, which leaves clang and
+- **libclang** is the `libclang` target of `build/toolchain/llvm`, which leaves clang and
   everything `toolchain.json` records as they are.
 - **bindgen** is crates.io's `bindgen-cli` at `BINDGEN_VERSION` in `tools/toolchain.py`, 0.73.2,
   the release Chromium 156 builds, compiled by the toolchain's cargo and rustc from the lock file
   the crate ships. It loads libclang when it runs, from `LIBCLANG_PATH`.
 
 They are installed beside rustc, as `bin/bindgen` and `lib/libclang.dylib` in
-`build-toolchain/install`, the layout Chromium's `rust_bindgen_root` names, and recorded in
-`build-toolchain/install/bindgen.json`. `tools/toolchain.py check --bindgen` says when the
+`build/toolchain/install`, the layout Chromium's `rust_bindgen_root` names, and recorded in
+`build/toolchain/install/bindgen.json`. `tools/toolchain.py check --bindgen` says when the
 compiler, Rust or the release has changed since. There is no `rustfmt`, so the ports repository's
 patch to Chromium's build leaves bindings unformatted.
 

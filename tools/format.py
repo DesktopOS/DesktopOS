@@ -60,7 +60,7 @@ MESON_NAMES = ("meson.build", "meson.options")
 # comes from Homebrew LLVM and must be close enough to the compiler to accept the
 # flags in compile_commands.json. Apple's clang-format is a last resort.
 CLANG_SEARCH_DIRS = (
-    os.path.join(ROOT, "build-toolchain", "install", "bin"),
+    os.path.join(ROOT, "build", "toolchain", "install", "bin"),
     "/opt/homebrew/opt/llvm/bin",
     "/usr/local/opt/llvm/bin",
     "/Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin",

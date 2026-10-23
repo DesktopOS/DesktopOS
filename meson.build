@@ -78,7 +78,7 @@ extra_bin_dirs = ['/opt/homebrew/bin', '/usr/local/bin', '/usr/bin']
 # The compiler, linker and binary tools are built from external/llvm-project by tools/toolchain.py, so they and the
 # runtimes built below are one LLVM revision, and ThinLTO's bitcode never crosses a version. The cross file names the
 # compiler and archiver from the same directory. See toolchain/README.md.
-toolchain_bin = meson.project_source_root() / 'build-toolchain' / 'install' / 'bin'
+toolchain_bin = meson.project_source_root() / 'build' / 'toolchain' / 'install' / 'bin'
 
 # Checked before anything is looked up, so a missing or stale toolchain is one error naming the command that builds it.
 # find_program('ar') resolves to the cross file's entry, so what is checked is what writes the static libraries.
@@ -1048,7 +1048,7 @@ sdk_command = [
   '--rust-stamp',
   toolchain_bin / '..' / 'rust.json',
   '--rust-libc',
-  src_root / 'build-toolchain' / 'libc-src',
+  src_root / 'build' / 'toolchain' / 'libc-src',
 ]
 foreach flag : sdk_compile_flags
   sdk_command += '--compile-flag=' + flag

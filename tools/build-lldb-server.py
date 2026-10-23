@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Cross-compiles lldb-server against the SDK, with LLVM's own CMake build, from the debugger's worktree that
-tools/toolchain.py prepares (build-toolchain/lldb-src), and copies it out. See ports/lldb/README.md.
+tools/toolchain.py prepares (build/toolchain/lldb-src), and copies it out. See ports/lldb/README.md.
 
     build-lldb-server.py --sdk SDK --stamp STAMP --build DIR --output FILE
 
