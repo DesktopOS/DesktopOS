@@ -107,7 +107,10 @@ handler there, on that thread:
 
 One thread takes each event, so a handler runs once however many threads were
 waiting. While a thread runs a handler nothing more is dispatched on it, as a
-signal is held during its own handler.
+signal is held during its own handler. The handler runs with its `sa_mask` and,
+unless `SA_NODEFER`, its own signal added to the thread's mask, and the mask the
+thread had is restored when it returns, whatever the handler changed it to; what
+that releases is delivered then.
 
 `sigprocmask` (and `pthread_sigmask`, the same per-thread mask) holds signals:
 a thread holding one does not take it. While any thread holds an event the

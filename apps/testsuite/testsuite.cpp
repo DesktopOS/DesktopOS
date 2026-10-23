@@ -7380,9 +7380,13 @@ static int useZle() {
                     Step{"echo redirected:$?\r"},
                     Step{"echo $((6*7))\r"},
                     Step{"\33[A\r"},
-                    // Typed while the editor reads, the interrupt character abandons this line,
-                    // and the command after it proves the editor remains usable.
-                    Step{"echo should-not-run\3echo after-interrupt\r"},
+                    // Typed once the editor has read the line and waits for more, the interrupt
+                    // character abandons the line, and the command after it proves the editor
+                    // remains usable. Typed in one write with the line, it would be the terminal
+                    // that dropped the line, before the editor read any of it.
+                    Step{"echo should-not-run"},
+                    Step{"\3"},
+                    Step{"echo after-interrupt\r"},
                     // Delete is CSI 3 ~ from the terminal. It removes the character at the cursor
                     // rather than inserting the trailing tilde into the command.
                     Step{"echo delete:ab\33[D\33[3~\r"},

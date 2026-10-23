@@ -173,7 +173,18 @@ void run(int signal, uint32_t event) {
     (void)setSignalAction(signal, &reset, nullptr);
   }
 
+  // The handler runs with sa_mask held, and the signal itself unless SA_NODEFER, and the thread's
+  // mask is put back afterward, as a kernel restores it when a handler returns. zsh's handler
+  // relies on that: it holds every signal and, when it only queues the one it was given, returns
+  // without releasing them. Put back while Handling is still set, so what that releases is not run
+  // here, under DispatchLock, but by takeAndRun once this returns.
+  sigset_t during = action.sa_mask;
+  if (!(action.sa_flags & SA_NODEFER)) {
+    sigaddset(&during, signal);
+  }
+  sigset_t saved{};
   Handling = true;
+  (void)holdSignals(SIG_BLOCK, &during, &saved);
   if (action.sa_flags & SA_SIGINFO) {
     // Only the number: an event carries no sender, address or status.
     siginfo_t information{};
@@ -183,6 +194,7 @@ void run(int signal, uint32_t event) {
   } else {
     action.sa_handler(signal);
   }
+  (void)holdSignals(SIG_SETMASK, &saved, nullptr);
   Handling = false;
 
   // Counted once the handler has returned, under DispatchLock, so a call waiting on that lock to
@@ -194,16 +206,26 @@ void run(int signal, uint32_t event) {
 }
 
 // Takes `events` and runs their handlers. Returns the events taken.
+//
+// A handler that ran may have left waiting events released, by changing the mask, or caught, by
+// installing a handler, and its own mask is put back once it returns; whatever that leaves for this
+// thread to take is taken too, as a kernel delivers what a handler's return unblocks.
 uint32_t takeAndRun(uint32_t events) {
   uint32_t taken = 0;
   pthread_mutex_lock(&DispatchLock);
-  if (events) {
-    (void)attentionTake(events, &taken);
-  }
-  for (const auto &mapping : kMappings) {
-    if (taken & mapping.event) {
-      run(mapping.signal, mapping.event);
+  for (auto wanted = events; wanted;) {
+    uint32_t now = 0;
+    (void)attentionTake(wanted, &now);
+    if (!now) {
+      break;
     }
+    for (const auto &mapping : kMappings) {
+      if (now & mapping.event) {
+        run(mapping.signal, mapping.event);
+      }
+    }
+    taken |= now;
+    wanted = Caught.load() & ~Held;
   }
   pthread_mutex_unlock(&DispatchLock);
   return taken;

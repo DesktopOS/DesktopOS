@@ -47,8 +47,9 @@ namespace desktop::base {
 // with sigaction. False for a signal number out of range (sigaction's EINVAL).
 Export bool setSignalAction(int signal, const struct sigaction *action, struct sigaction *previous);
 
-// Runs the program's handler for `signal`. False if there is none, it is the default, or it is
-// ignored, in which case the caller continues.
+// Runs the program's handler for `signal`, with its sa_mask and the signal held as a kernel holds
+// them and the caller's mask restored afterward. False if there is none, it is the default, or it
+// is ignored, in which case the caller continues.
 Export bool deliverSignal(int signal);
 
 // Whether `signal` is one an exception stands for: SIGSEGV, SIGBUS, SIGILL, SIGFPE or SIGTRAP.

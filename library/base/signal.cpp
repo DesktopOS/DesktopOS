@@ -69,27 +69,36 @@ bool deliverSignal(int signal) {
     return false;
   }
 
-  const auto &action = Actions[signal];
+  // A copy, since the handler may install another.
+  const auto action = Actions[signal];
+
+  // SIG_DFL is a null handler and there is no default action to take; SIG_IGN ignores it
+  // explicitly.
+  if ((action.sa_flags & SA_SIGINFO) ? !action.sa_sigaction
+                                     : (!action.sa_handler || (action.sa_handler == SIG_IGN))) {
+    return false;
+  }
+
+  // Held as a kernel holds them for a handler: sa_mask, and the signal itself unless SA_NODEFER.
+  // The caller's mask comes back when the handler returns, whatever the handler made it, and what
+  // that releases is delivered then.
+  sigset_t during = action.sa_mask;
+  if (!(action.sa_flags & SA_NODEFER)) {
+    sigaddset(&during, signal);
+  }
+  sigset_t saved{};
+  (void)holdSignals(SIG_BLOCK, &during, &saved);
 
   if (action.sa_flags & SA_SIGINFO) {
-    if (!action.sa_sigaction) {
-      return false;
-    }
-
     // Only the signal number: a signal raised here has no sender, faulting address or status.
     siginfo_t information = {};
     information.si_signo = signal;
     action.sa_sigaction(signal, &information, nullptr);
-    return true;
+  } else {
+    action.sa_handler(signal);
   }
 
-  // SIG_DFL is a null handler and there is no default action to take; SIG_IGN ignores it
-  // explicitly.
-  if (!action.sa_handler || (action.sa_handler == SIG_IGN)) {
-    return false;
-  }
-
-  action.sa_handler(signal);
+  (void)holdSignals(SIG_SETMASK, &saved, nullptr);
   return true;
 }
 } // namespace desktop::base

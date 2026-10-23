@@ -448,6 +448,55 @@ int heldChild() {
   return failures + expectHandled(2, "a raised interrupt once released");
 }
 
+// What a handler sees of the mask, and leaves of it.
+std::atomic<bool> HeldItsMask = false;
+
+// Holds every signal and returns without releasing them, as zsh's handler does when it only
+// queues the signal it was given: the mask held during the handler is the kernel's to put back.
+void holdEverything(int) {
+  sigset_t during;
+  sigprocmask(SIG_SETMASK, nullptr, &during);
+  HeldItsMask = (sigismember(&during, SIGHUP) == 1) && (sigismember(&during, SIGTERM) == 1);
+  sigset_t all;
+  sigfillset(&all);
+  sigprocmask(SIG_BLOCK, &all, nullptr);
+  Handled.fetch_add(1);
+}
+
+// A handler runs with sa_mask and its own signal held, and the mask comes back afterward, whether
+// the handler ran at a blocking call or from raise().
+int maskChild() {
+  struct sigaction action{};
+  action.sa_handler = holdEverything;
+  sigemptyset(&action.sa_mask);
+  sigaddset(&action.sa_mask, SIGTERM);
+  if (sigaction(SIGHUP, &action, nullptr)) {
+    return report("installing the handler failed");
+  }
+
+  int failures = 0;
+  auto unchanged = [&failures](const char *what) {
+    sigset_t now;
+    sigprocmask(SIG_SETMASK, nullptr, &now);
+    if (sigismember(&now, SIGINT) == 1 || sigismember(&now, SIGHUP) == 1) {
+      failures += report(what);
+    }
+    if (!HeldItsMask.exchange(false)) {
+      failures += report("a handler ran without its own signal and sa_mask held");
+    }
+  };
+
+  (void)base::attentionPost(kCurrentProcess, kSignalHangUp);
+  failures += expectErrno(pause(), EINTR, "pause");
+  failures += expectHandled(1, "a hang-up at pause");
+  unchanged("a handler's mask outlived it at a blocking call");
+
+  raise(SIGHUP);
+  failures += expectHandled(2, "a raised hang-up");
+  unchanged("a handler's mask outlived it after raise");
+  return failures;
+}
+
 // sigwait() takes a held request to terminate without a handler.
 int sigwaitChild() {
   sigset_t terminate;
@@ -767,19 +816,13 @@ int attentionChild(const char *scenario) {
     int (*run)();
   };
   static constexpr Scenario kLibrary[] = {
-      {"read", readChild},
-      {"restart", restartChild},
-      {"sleep", sleepChild},
-      {"poll", pollChild},
-      {"ignore", ignoreChild},
-      {"held", heldChild},
-      {"sigwait", sigwaitChild},
-      {"thread", threadChild},
-      {"kill", killChild},
-      {"alarm", alarmChild},
-      {"alarm-default", alarmDefaultChild},
-      {"child", childChild},
-      {"child-released", childReleasedChild},
+      {"read", readChild},     {"restart", restartChild},
+      {"sleep", sleepChild},   {"poll", pollChild},
+      {"ignore", ignoreChild}, {"held", heldChild},
+      {"mask", maskChild},     {"sigwait", sigwaitChild},
+      {"thread", threadChild}, {"kill", killChild},
+      {"alarm", alarmChild},   {"alarm-default", alarmDefaultChild},
+      {"child", childChild},   {"child-released", childReleasedChild},
   };
   for (const auto &entry : kLibrary) {
     if (!strcmp(scenario, entry.name)) {
@@ -809,6 +852,7 @@ int testAttention() {
   failures += runTestSuiteChild("--attention=poll", 0, {}, watchHangUp);
   failures += runTestSuiteChild("--attention=ignore", kInterruptExitCode, {}, watchIgnored);
   failures += runTestSuiteChild("--attention=held", 0, {}, watchTerminate);
+  failures += runTestSuiteChild("--attention=mask", 0, {}, {});
   failures += runTestSuiteChild("--attention=sigwait", 0, {}, watchTerminate);
   failures += runTestSuiteChild("--attention=thread", 0, {}, watchDefault);
   failures += runTestSuiteChild("--attention=kill", 0, {}, {});
