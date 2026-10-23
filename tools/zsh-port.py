@@ -44,7 +44,8 @@ CORE = [
 ]
 
 # The line editor, a separate module (zsh/zle) loaded by name the first time the shell reads a line.
-# Its keymap receives the terminal's Delete binding; the other sources are unmodified upstream.
+# Its keymap receives the terminal's Delete, Home, End and word-motion bindings; the other sources
+# are unmodified upstream.
 # This also generates the four lists Src/Zle/zle.mdd builds with sed and the module header
 # mkmakemod.sh writes.
 ZLE = [
@@ -601,12 +602,31 @@ def patched_init(source: str) -> str:
 def patched_zle_keymap(source: str) -> str:
     marker = "    /* emacs mode: ^X sequences */"
     if marker not in source:
-        raise RuntimeError("zsh zle_keymap.c no longer has the Delete binding insertion point")
+        raise RuntimeError("zsh zle_keymap.c no longer has the key binding insertion point")
     binding = (
         "    /* The terminal sends CSI 3 ~ for Delete in raw mode. */\n"
         r'    bindkey(emap, "\33[3~", refthingy(t_deletechar), NULL);' + "\n"
         r'    bindkey(vmap, "\33[3~", refthingy(t_deletechar), NULL);' + "\n"
-        r'    bindkey(amap, "\33[3~", refthingy(t_deletechar), NULL);' + "\n\n"
+        r'    bindkey(amap, "\33[3~", refthingy(t_deletechar), NULL);' + "\n"
+        "    /* And CSI H and CSI F for Home and End, which upstream leaves to a startup file. */\n"
+        r'    bindkey(emap, "\33[H", refthingy(t_beginningofline), NULL);' + "\n"
+        r'    bindkey(emap, "\33[F", refthingy(t_endofline), NULL);' + "\n"
+        r'    bindkey(vmap, "\33[H", refthingy(t_beginningofline), NULL);' + "\n"
+        r'    bindkey(vmap, "\33[F", refthingy(t_endofline), NULL);' + "\n"
+        r'    bindkey(amap, "\33[H", refthingy(t_vibeginningofline), NULL);' + "\n"
+        r'    bindkey(amap, "\33[F", refthingy(t_viendofline), NULL);' + "\n"
+        "    /* A word left and right: Alt and an arrow, as on a Mac, or Control and one, as on a PC. */\n"
+        + "".join(
+            f'    bindkey({keymap}, "\\33[1;{modifier}{key}", refthingy({widget}), NULL);\n'
+            for keymap, left, right in (
+                ("emap", "t_backwardword", "t_forwardword"),
+                ("vmap", "t_backwardword", "t_forwardword"),
+                ("amap", "t_vibackwardword", "t_viforwardword"),
+            )
+            for modifier in ("3", "5")
+            for key, widget in (("D", left), ("C", right))
+        )
+        + "\n"
     )
     return source.replace(marker, binding + marker, 1)
 

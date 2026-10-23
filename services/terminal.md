@@ -135,7 +135,9 @@ A key sends the same bytes in every mode. What a key types is the text its event
 the compositor's keymap ([keyboard text](windows.md#keyboard-text)); Tab types a tab. Enter sends
 a carriage return and Backspace DEL (`0x7f`). Control with a key typing one ASCII character
 produces its control byte; Alt prefixes Escape. Navigation keys and F1 to F12 produce terminal
-escape sequences, the function keys xterm's. The keypad's Enter is Enter. The keyboard schema
+escape sequences, the function keys xterm's. An arrow, Home or End held with Shift, Alt or Control
+carries the modifiers as xterm's does, `ESC [ 1 ; m` and the key's letter, where `m` is one more
+than Shift (1), Alt (2) and Control (4) added together: Alt-Left is `ESC [ 1 ; 3 D`. The keypad's Enter is Enter. The keyboard schema
 carries named keys rather than device scan codes.
 
 The line discipline then works on those bytes, from the Terminal or any other master. Canonical

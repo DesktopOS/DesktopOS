@@ -8,6 +8,8 @@
  **********************************************************/
 #include "keys.h"
 
+#include <string>
+
 namespace desktop::terminal {
 namespace {
 // The character Control produces: the letter or punctuation between @ and _, with the two bits that
@@ -81,6 +83,19 @@ const char *sequenceFor(::Key key) {
   }
 }
 } // namespace
+
+// A cursor key's sequence with the modifiers held, as xterm reports them: CSI 1 ; m and the key's
+// final letter, where m is one more than Shift (1), Alt (2) and Control (4) added together. So
+// Alt-Left is CSI 1 ; 3 D and Control-Left CSI 1 ; 5 D, which line editors take as a word left.
+// Other sequences, and keys pressed alone, are sent as they are.
+std::string Keys::modified(const char *sequence) const {
+  std::string_view plain(sequence);
+  auto modifiers = (shifted() ? 1 : 0) + (alt() ? 2 : 0) + (control() ? 4 : 0);
+  if (!modifiers || (plain.size() != 3) || !plain.starts_with("\33[")) {
+    return std::string(plain);
+  }
+  return "\33[1;" + std::to_string(1 + modifiers) + plain.back();
+}
 
 std::string Keys::paste(std::string_view text, bool bracketed, size_t lineLimit) {
   // Lines as Enter would end them. A CRLF pair is one break.
@@ -171,7 +186,7 @@ std::string Keys::accept(::Key key, ::KeyAction action, std::string_view text) {
 
   std::string bytes;
   if (const auto *sequence = sequenceFor(key)) {
-    bytes = sequence;
+    bytes = modified(sequence);
   } else if (key == ::Key::ENTER) {
     bytes = "\r";
   } else if (key == ::Key::BACKSPACE) {

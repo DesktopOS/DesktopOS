@@ -48,6 +48,7 @@ public:
   void resetKeys();
 
 private:
+  std::string modified(const char *sequence) const;
   bool control() const { return leftControl_ || rightControl_; }
   bool alt() const { return leftAlt_ || rightAlt_; }
 

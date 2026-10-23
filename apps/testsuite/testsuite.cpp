@@ -7394,6 +7394,12 @@ static int useZle() {
                     // Delete is CSI 3 ~ from the terminal. It removes the character at the cursor
                     // rather than inserting the trailing tilde into the command.
                     Step{"echo delete:ab\33[D\33[3~\r"},
+                    // Home and End are CSI H and CSI F: the line is typed out of order, and only
+                    // reads as a command once both have moved the cursor.
+                    Step{"ho first\33[Hec\33[F-last\r"},
+                    // Alt-Left and Control-Right move by words, as a Mac's and a PC's do.
+                    Step{"echo one three\33[1;3Dtwo \r"},
+                    Step{"echo xb\33[H\33[1;5Ca\r"},
                     // On a nonempty line Ctrl-D remains ZLE's delete-char-or-list widget.
                     Step{"echo xy\33[D\4\r"},
                     // On an empty line the same byte tells ZLE to exit.
@@ -7497,6 +7503,14 @@ static int useZle() {
   }
   if (!hasOutputLine("delete:a")) {
     debugf("  Delete did not remove the character at ZLE's cursor.\n");
+    ++failures;
+  }
+  if (!hasOutputLine("one two three") || !hasOutputLine("axb")) {
+    debugf("  Alt and Control with an arrow did not move ZLE's cursor by words.\n");
+    ++failures;
+  }
+  if (!hasOutputLine("first-last")) {
+    debugf("  Home and End did not move ZLE's cursor to the ends of the line.\n");
     ++failures;
   }
 
@@ -10078,6 +10092,20 @@ static int useTerminalModes() {
   accept(::Key::DELETE, ::KeyAction::PRESS, "");
   accept(::Key::ESCAPE, ::KeyAction::PRESS, "");
   reads("\33[H\33[F\33[3~\33");
+
+  // With modifiers, as xterm sends them: Alt-Left and Control-Right, which line editors take as a
+  // word left and right, and Shift-Up. A modifier makes no difference to Delete.
+  accept(::Key::LEFT_ALT, ::KeyAction::PRESS, "");
+  accept(::Key::LEFT, ::KeyAction::PRESS, "");
+  accept(::Key::LEFT_ALT, ::KeyAction::RELEASE, "");
+  accept(::Key::LEFT_CONTROL, ::KeyAction::PRESS, "");
+  accept(::Key::RIGHT, ::KeyAction::PRESS, "");
+  accept(::Key::DELETE, ::KeyAction::PRESS, "");
+  accept(::Key::LEFT_CONTROL, ::KeyAction::RELEASE, "");
+  accept(::Key::LEFT_SHIFT, ::KeyAction::PRESS, "");
+  accept(::Key::UP, ::KeyAction::PRESS, "");
+  accept(::Key::LEFT_SHIFT, ::KeyAction::RELEASE, "");
+  reads("\33[1;3D\33[1;5C\33[3~\33[1;2A");
 
   // Enter is the carriage return a keyboard sends, Backspace is delete, and Control clears the two
   // bits that make a letter printable.

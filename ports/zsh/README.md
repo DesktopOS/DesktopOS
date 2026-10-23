@@ -50,8 +50,9 @@ command path when its name would otherwise resolve to a builtin.
 
 Linked-in `zsh/zle` provides history navigation, Emacs bindings, `bindkey`, `vared`
 and Vi mode. `zsh/complete` and `zsh/compctl` provide basic command, path and shell-name
-completion. The terminal's Delete sequence removes the character at the cursor in the
-default Emacs and Vi keymaps. The full `compinit` tree and supporting modules are not
+completion. The terminal's Delete sequence removes the character at the cursor, and Home and End
+move to the start and end of the line, in the default Emacs and Vi keymaps. Alt or Control with
+Left or Right moves a word back or forward. The full `compinit` tree and supporting modules are not
 installed.
 
 [termcap.c](termcap.c) describes the supported `xterm-256color` subset. `TERM=dumb`
