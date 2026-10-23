@@ -9,6 +9,7 @@
 #include "children.h"
 
 #include <algorithm>
+#include <atomic>
 #include <base/files.h>
 #include <base/log.h>
 #include <base/system/event.h>
@@ -26,6 +27,7 @@
 #include <sys/uio.h>
 #include <sys/un.h>
 #include <thread>
+#include <time.h>
 #include <unistd.h>
 #include <vector>
 
@@ -319,6 +321,72 @@ int checkReadiness() {
   if ((read(pair[1], bytes, sizeof(bytes)) != 0) || !(polled(pair[1], POLLIN) & POLLHUP) ||
       (write(pair[1], "x", 1) != -1) || (errno != EPIPE)) {
     failures += failed("a closed peer did not end the stream");
+  }
+  return failures;
+}
+
+// Whether `done` is set within five seconds.
+bool settles(const std::atomic<bool> &done) {
+  for (int tries = 0; (tries < 500) && !done.load(); ++tries) {
+    timespec pause{0, 10 * 1000 * 1000};
+    nanosleep(&pause, nullptr);
+  }
+  return done.load();
+}
+
+// Shutting a socket down wakes what already waits on it on another thread: a receive returns the
+// end of the stream, and poll() reports it readable, then hung up once both directions are shut.
+// A waiter shutdown did not wake is let go by a byte from the peer, so a failure does not hang.
+int checkShutdownWakes() {
+  int failures = 0;
+  Pair pair(SOCK_STREAM);
+  if (!pair.valid()) {
+    return failed("socketpair(SOCK_STREAM) failed");
+  }
+
+  std::atomic<bool> received{false};
+  ssize_t got = -2;
+  std::thread receiver([&] {
+    char byte;
+    got = recv(pair[0], &byte, 1, 0);
+    received = true;
+  });
+  std::atomic<bool> polledDone{false};
+  short events = 0;
+  std::thread poller([&] {
+    pollfd entry{pair[0], POLLIN, 0};
+    if (poll(&entry, 1, -1) == 1) {
+      events = entry.revents;
+    }
+    polledDone = true;
+  });
+
+  // Give both time to wait; a shutdown that comes first must leave them as ready.
+  timespec pause{0, 50 * 1000 * 1000};
+  nanosleep(&pause, nullptr);
+  if (shutdown(pair[0], SHUT_RD)) {
+    failures += failed("shutdown(SHUT_RD) failed");
+  }
+  if (!settles(received) || (got != 0)) {
+    failures += failed("shutting down reading did not end a waiting receive");
+  }
+  if (!settles(polledDone) || !(events & POLLIN)) {
+    failures += failed("shutting down reading did not wake a waiting poll()");
+  }
+  if (!received || !polledDone) {
+    (void)write(pair[1], "xx", 2);
+  }
+  receiver.join();
+  poller.join();
+
+  char bytes[8];
+  if ((recv(pair[0], bytes, sizeof(bytes), MSG_DONTWAIT) != 0) ||
+      (polled(pair[0], POLLIN | POLLOUT) & POLLHUP)) {
+    failures += failed("a socket shut down for reading was not at its end, or was hung up");
+  }
+  if (shutdown(pair[0], SHUT_WR) || !(polled(pair[0], POLLIN) & POLLHUP) ||
+      !(polled(pair[0], POLLOUT) & POLLOUT)) {
+    failures += failed("a socket shut down both ways was not hung up and writable");
   }
   return failures;
 }
@@ -731,7 +799,7 @@ int localSocketChild() {
 }
 
 int testLocalSockets() {
-  return checkStream() + checkTransfer() + checkReadiness() +
+  return checkStream() + checkTransfer() + checkReadiness() + checkShutdownWakes() +
          checkRecords(SOCK_SEQPACKET, "socketpair(SOCK_SEQPACKET) failed") +
          checkRecords(SOCK_DGRAM, "socketpair(SOCK_DGRAM) failed") + checkPassing() +
          checkSharedPages() + checkNamed() + checkChild();

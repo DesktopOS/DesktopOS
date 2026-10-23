@@ -20,9 +20,10 @@
 //
 // The two other sources are an epoll descriptor's port, which raises kSignalReady while packets
 // are queued on it and so reads as readable, and a local socket's channel, whose kSignalReady and
-// kSignalWritable say a read or a write would not wait. readinessOf and readinessSignals cover all
-// three, since an event end never raises kSignalReady or kSignalWritable and the others never raise
-// the user bits.
+// kSignalWritable say a read or a write would not wait, and whose holders set these user bits on
+// it when the socket is shut down (services/local-sockets.md). readinessOf and readinessSignals
+// cover all three, since an event end never raises kSignalReady or kSignalWritable and a port
+// never raises the user bits.
 //
 // The owner changes the bits before it answers a request that changed the state, so a caller that
 // polls after a read returns never sees the state from before that read. A service with several

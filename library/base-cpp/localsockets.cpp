@@ -332,6 +332,13 @@ int LocalSocket::attach(base::Channel connection, ChannelRights rights, std::str
   channel_ = std::move(connection);
   rights_ = rights;
   peer_ = std::move(peer);
+
+  // A socket passed here may have been shut down by another holder already.
+  uint32_t signals = 0;
+  if (base::objectSignals(channel_.handle(), &signals) == SystemCallError::kSuccess) {
+    readShut_.store(signals & kShutRead, std::memory_order_relaxed);
+    writeShut_.store(signals & kShutWrite, std::memory_order_relaxed);
+  }
   state_.store(State::kConnected, std::memory_order_release);
   return 0;
 }
@@ -456,6 +463,16 @@ int LocalSocket::accept(base::Channel &connection, ChannelRights &rights) {
   }
 }
 
+bool LocalSocket::shut(uint32_t which) const {
+  auto &flag = (which == kShutRead) ? readShut_ : writeShut_;
+  if (flag.load(std::memory_order_acquire)) {
+    return true;
+  }
+  uint32_t signals = 0;
+  return (base::objectSignals(channel().handle(), &signals) == SystemCallError::kSuccess) &&
+         (signals & which);
+}
+
 int LocalSocket::write(const void *bytes, size_t size, const Handle *handles, size_t count,
                        int flags, int64_t started) {
   auto connection = channel();
@@ -476,9 +493,12 @@ int LocalSocket::write(const void *bytes, size_t size, const Handle *handles, si
     if (!blocking(flags)) {
       return EAGAIN;
     }
-    if (auto waited = wait(kSignalWritable | kSignalPeerClosed, started,
+    if (auto waited = wait(kSignalWritable | kSignalPeerClosed | kShutWrite, started,
                            sendTimeout.load(std::memory_order_relaxed))) {
       return waited;
+    }
+    if (shut(kShutWrite)) {
+      return EPIPE;
     }
   }
 }
@@ -722,7 +742,7 @@ int LocalSocket::receiveStream(msghdr &message, int flags, socklen_t control, ss
       return EIO;
     }
 
-    if (readShut_.load(std::memory_order_acquire) || (done && !all)) {
+    if ((done && !all) || shut(kShutRead)) {
       break;
     }
     if (!blocking(flags)) {
@@ -733,7 +753,7 @@ int LocalSocket::receiveStream(msghdr &message, int flags, socklen_t control, ss
     }
 
     held.unlock();
-    auto waited = wait(kSignalReady | kSignalPeerClosed, started,
+    auto waited = wait(kSignalReady | kSignalPeerClosed | kShutRead, started,
                        receiveTimeout.load(std::memory_order_relaxed));
     held.lock();
     if (waited) {
@@ -809,7 +829,7 @@ int LocalSocket::receiveRecord(msghdr &message, int flags, socklen_t control, ss
     if (error != SystemCallError::kNotReady) {
       return EIO;
     }
-    if (readShut_.load(std::memory_order_acquire)) {
+    if (shut(kShutRead)) {
       return 0;
     }
     if (!blocking(flags)) {
@@ -817,7 +837,7 @@ int LocalSocket::receiveRecord(msghdr &message, int flags, socklen_t control, ss
     }
 
     held.unlock();
-    auto waited = wait(kSignalReady | kSignalPeerClosed, started,
+    auto waited = wait(kSignalReady | kSignalPeerClosed | kShutRead, started,
                        receiveTimeout.load(std::memory_order_relaxed));
     held.lock();
     if (waited) {
@@ -840,7 +860,7 @@ int LocalSocket::shutdown(int how) {
 
   // A stream tells its peer with a mark, which reads as the end of the stream once the bytes before
   // it are read. A record socket has no way to say it apart from an empty record, so its peer is
-  // not told.
+  // not told. The mark goes before the bit is set, since a write waits no longer once it is.
   if ((how != SHUT_RD) && !writeShut_.exchange(true, std::memory_order_acq_rel) &&
       (type_ == SOCK_STREAM)) {
     auto error = write(nullptr, 0, nullptr, 0, 0, now());
@@ -848,6 +868,21 @@ int LocalSocket::shutdown(int how) {
       return error;
     }
   }
+
+  // Recorded on the channel end too, where every holder of the socket sees it: a thread of any
+  // process waiting to receive or send on it wakes, and poll() and epoll find it ready. Without the
+  // right to (a handle passed with fewer rights), only this process knows.
+  uint32_t bits = 0;
+  if (readShut_.load(std::memory_order_acquire)) {
+    bits |= kShutRead;
+  }
+  if (writeShut_.load(std::memory_order_acquire)) {
+    bits |= kShutWrite;
+  }
+  if (bits == (kShutRead | kShutWrite)) {
+    bits |= base::kReadinessHangup;
+  }
+  (void)base::channelSignal(channel().handle(), 0, bits);
   return 0;
 }
 

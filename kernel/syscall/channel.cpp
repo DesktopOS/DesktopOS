@@ -491,4 +491,27 @@ SystemCallError channelCall(ChannelHandle channel, ChannelCallArguments *call, u
   deliver(caller, reply, size, arguments.replyBytes, arguments.replyHandles, nullptr);
   return SystemCallError::kSuccess;
 }
+SystemCallError channelSignal(ChannelHandle channel, uint32_t clear, uint32_t set) {
+  // Programs change only the bits whose meaning they agree on; the kernel owns the rest.
+  if ((clear | set) & ~kSignalUser) {
+    return SystemCallError::kInvalid;
+  }
+
+  auto slot = slotOf(channel);
+  if (!slot) {
+    return SystemCallError::kBadFile;
+  }
+
+  ChannelRights rights;
+  auto target = currentProcess()->handles().lookup<Channel>(slot, rights);
+  if (!target) {
+    return SystemCallError::kBadFile;
+  }
+  if (!hasRights(rights, ChannelRights::kSignal)) {
+    return SystemCallError::kAccessDenied;
+  }
+
+  target->changeUser(clear, set);
+  return SystemCallError::kSuccess;
+}
 } // namespace desktop::kernel::syscall

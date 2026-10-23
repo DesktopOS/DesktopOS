@@ -116,12 +116,17 @@ typedef std::shared_ptr<ChannelCore> ChannelCoreRef;
 // kSignalReady is set while messages wait to be read from this end, and packets count them.
 // kSignalWritable is set while the far end exists and its queue has room for a message of the
 // largest size (see hasRoom). kSignalPeerClosed is set when the far end is destroyed. All three
-// change under the core lock, with the queues they describe. Programs watch it through ports; the
-// one thread wait is channelCall's for its own reply (see ChannelCaller).
+// change under the core lock, with the queues they describe. The user bits are the holders' own
+// (changeUser). Programs watch it through ports; the one thread wait is channelCall's for its own
+// reply (see ChannelCaller).
 class Channel : public Object {
 public:
   // Rights a handle to a channel can carry. HandleTable::lookup reads the type from here.
   using Rights = ChannelRights;
+
+  // channelSignal: changes this end's user bits (kSignalUser), which say nothing about the queues,
+  // so the core lock is not taken.
+  void changeUser(uint32_t clear, uint32_t set) { changeSignals(clear, set); }
 
   ObjectType type() const override { return ObjectType::kChannel; }
 

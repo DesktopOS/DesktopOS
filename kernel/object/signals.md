@@ -14,7 +14,7 @@ agreement. The implementation is [object.h](../include/kernel/object.h),
 
 | Object | Signals | Packet count | Kernel thread wait |
 |---|---|---|---|
-| Channel end | `kSignalReady` while messages are queued at it; `kSignalWritable` while the far queue has room; `kSignalPeerClosed` once the far end is destroyed | messages queued | none; see [calls](#calls) |
+| Channel end | `kSignalReady` while messages are queued at it; `kSignalWritable` while the far queue has room; `kSignalPeerClosed` once the far end is destroyed; the user bits (`kSignalUser`), which its holders set with `channelSignal` | messages queued | none; see [calls](#calls) |
 | Port | `kSignalReady` while packets are unclaimed | unclaimed packets | counting |
 | Interrupt | `kSignalReady` while arrivals are unacknowledged | arrivals | counting |
 | Process | `kSignalReady` once ended | 0 | signaled |
@@ -92,6 +92,11 @@ and either end's object lock nests inside it: `send` raises the far end's
 raises it again, and `~Channel` raises the far end's `kSignalPeerClosed`. An end
 being destroyed is reached only through the raw pointer in `ChannelSide`, which
 the core lock keeps valid; see [channel.h](../include/kernel/channel.h).
+
+The user bits are the exception: `channelSignal` changes them under the end's own
+lock alone, since they describe nothing in the queues. The kernel never touches them,
+and the far end is not told. A [local socket](../../services/local-sockets.md#connections)
+records its shutdown there, so every holder of the end, in any process, sees it.
 
 A read takes the head message under the core lock and claims nothing, so an empty
 read cannot take a report from a racing write.

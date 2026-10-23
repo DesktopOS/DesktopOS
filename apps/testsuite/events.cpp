@@ -10,6 +10,7 @@
 #include <base/clock.h>
 #include <base/handle.h>
 #include <base/log.h>
+#include <base/system/channel.h>
 #include <base/system/event.h>
 #include <base/system/handle.h>
 #include <base/system/object.h>
@@ -251,6 +252,54 @@ int checkPeerClosed(EventHandle mine, EventHandle theirs, PortHandle port) {
 }
 } // namespace
 
+// A channel end's user bits, which its holders set with channelSignal: they report through a
+// binding like an event's, stay on the end they were set on, and the kernel's bits and a handle
+// without kSignal are refused. A port of its own, since closing the end sends the spent binding's
+// kCanceled packet there.
+int checkChannelBits() {
+  ChannelHandle near;
+  ChannelHandle far;
+  PortHandle port;
+  if ((base::channelCreate(&near, &far) != SystemCallError::kSuccess) ||
+      (base::portCreate(&port) != SystemCallError::kSuccess)) {
+    return report("a channel and a port could not be created");
+  }
+
+  int failures = 0;
+  failures += expect(base::objectWaitAsync(near, port, 3, kReadable, kWaitOnce),
+                     SystemCallError::kSuccess, "binding a channel end to a user bit");
+  failures += expect(base::channelSignal(near, 0, kReadable), SystemCallError::kSuccess,
+                     "setting a channel end's user bit");
+  PortPacket packet{};
+  size_t count = 1;
+  if ((base::portWait(port, &packet, &count, deadlineIn(0)) != SystemCallError::kSuccess) ||
+      (packet.key != 3) || !(packet.signal.observed & kReadable)) {
+    failures += report("a channel end's user bit did not report");
+  }
+
+  uint32_t nearBits = 0;
+  uint32_t farBits = 0;
+  (void)base::objectSignals(near, &nearBits);
+  (void)base::objectSignals(far, &farBits);
+  if (!(nearBits & kReadable) || (farBits & kSignalUser)) {
+    failures += report("a channel's user bit was not on the end it was set on alone");
+  }
+
+  failures += expect(base::channelSignal(near, 0, kSignalReady), SystemCallError::kInvalid,
+                     "setting a channel's kernel bit");
+  ChannelHandle watchOnly;
+  failures += expect(base::handleDuplicate(near, ChannelRights::kObserve, &watchOnly),
+                     SystemCallError::kSuccess, "duplicating a channel end with kObserve alone");
+  failures += expect(base::channelSignal(watchOnly, kReadable, 0), SystemCallError::kAccessDenied,
+                     "signalling a channel end without kSignal");
+
+  base::handleClose(watchOnly);
+  base::handleClose(near);
+  base::handleClose(far);
+  base::handleClose(port);
+  return failures;
+}
+
 int testEvents() {
   EventHandle mine;
   EventHandle theirs;
@@ -265,6 +314,7 @@ int testEvents() {
   int failures = checkMasks(mine, theirs, port);
   failures += checkRefusals(mine, port);
   failures += checkWakeup(mine, theirs, port);
+  failures += checkChannelBits();
 
   // Closes `theirs`.
   failures += checkPeerClosed(mine, theirs, port);

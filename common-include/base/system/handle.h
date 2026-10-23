@@ -287,7 +287,10 @@ enum class ChannelRights : uint64_t {
   kRead = 1ull << 3,
   kWrite = 1ull << 4,
 
-  kAll = kDuplicate | kTransfer | kObserve | kRead | kWrite
+  // Changing this end's user signal bits (channelSignal).
+  kSignal = 1ull << 5,
+
+  kAll = kDuplicate | kTransfer | kObserve | kRead | kWrite | kSignal
 };
 
 template <> inline constexpr bool kIsRights<ChannelRights> = true;

@@ -9,6 +9,7 @@
 #pragma once
 #include <atomic>
 #include <base/channel.h>
+#include <base/readiness.h>
 #include <base/system/handle.h>
 #include <memory>
 #include <mutex>
@@ -89,6 +90,12 @@ bool spawnedDescriptor(uint32_t id, PassedDescriptor &passed, int &descriptor);
 // A socket starts unconnected and changes state at most twice, under its lock: unconnected to
 // bound, bound to listening, or unconnected to connected. Its channel never changes once set, so
 // the sending and receiving paths read it without the lock.
+// The user bits shutdown() sets on a connected socket's channel end, which are readiness's
+// (base/readiness.h): a read would return zero at once, a write would fail with EPIPE at once, and
+// both directions shut is a hang-up, as Linux's poll() reports it.
+inline constexpr uint32_t kShutRead = base::kReadinessReadable;
+inline constexpr uint32_t kShutWrite = base::kReadinessWritable;
+
 class LocalSocket {
 public:
   explicit LocalSocket(int type) : type_(type) {}
@@ -204,7 +211,12 @@ private:
   // Whether this is one of a socketpair(), whose peer is this process.
   bool paired_ = false;
 
-  // shutdown()'s, set once each.
+  // Whether the socket is shut down for reading or writing (kShutRead or kShutWrite): by this
+  // process, or by any other holder, whose shutdown the channel end's bits record. Reads the bits
+  // only when this process has not shut it down itself, so call it where waiting is next.
+  bool shut(uint32_t which) const;
+
+  // shutdown()'s in this process, set once each, or found already set on the end by attach().
   std::atomic<bool> readShut_{false};
   std::atomic<bool> writeShut_{false};
 

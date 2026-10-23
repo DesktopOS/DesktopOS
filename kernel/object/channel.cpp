@@ -26,7 +26,8 @@ bool Channel::hasRoom(const ChannelSide &side) {
 
 // Writable from the start: the peer is created next, and nothing can name this end before it is.
 Channel::Channel(ChannelCoreRef core, unsigned index)
-    : Object(Wait::kNone, kSignalReady | kSignalWritable | kSignalPeerClosed, kSignalWritable),
+    : Object(Wait::kNone, kSignalReady | kSignalWritable | kSignalPeerClosed | kSignalUser,
+             kSignalWritable),
       core_(std::move(core)), index_(index) {
   Spinlock::Region lock(core_->lock);
   core_->sides[index_].endpoint = this;

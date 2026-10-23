@@ -141,6 +141,13 @@ SystemCall SystemCallError channelWrite(ChannelHandle channel, const void *buffe
 // and write rights.
 SystemCall SystemCallError channelCall(ChannelHandle channel, ChannelCallArguments *call,
                                        uint64_t deadline);
+
+// Clears the bits in `clear`, then sets the bits in `set`, on this end, as eventSignal does on an
+// event end (event.h). They are the user bits (kSignalUser in object.h), which the kernel never
+// changes on a channel; what each means is agreed between the end's holders, who see them through
+// objectWaitAsync and objectSignals like the kernel's own. The far end is not told. Requires
+// kSignal. Never waits. kInvalid if either names a bit outside kSignalUser.
+SystemCall SystemCallError channelSignal(ChannelHandle channel, uint32_t clear, uint32_t set);
 } // namespace desktop::base
 
 // Generated wrappers require the types declared above.

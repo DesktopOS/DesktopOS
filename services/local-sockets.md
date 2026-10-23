@@ -52,6 +52,17 @@ Records have no way to tell a mark from an empty record, so shutting one down fo
 writing only refuses this socket's later sends. `SHUT_RD` makes reads with nothing
 queued return zero rather than wait; the peer is not told.
 
+A shutdown is also recorded in the user bits of the socket's own channel end, set
+with `channelSignal` ([channel.h](../common-include/base/system/channel.h)), so it
+belongs to the socket rather than the process, as on Linux. They are readiness's
+bits (see `kShutRead` in [localsockets.h](../library/base-cpp/localsockets.h)): shut
+for reading is readable, shut for writing is writable, and both is hung up. So a
+thread already waiting to receive on the socket, in this process or another holding
+it, wakes and reads zero, a waiting send fails with `EPIPE`, and `poll()` and epoll
+report the change. A socket that arrives already shut down is shut down in its new
+process too. A send checks the bits only when it would wait, so one sent while
+another process shuts the socket down for writing can still go out.
+
 **Readiness.** `poll()` and epoll watch the channel end itself: its
 `FileOperations.readinessSource` is a duplicate with only the observe right, and
 [readiness.h](../user-include/base/readiness.h) reads `kSignalReady` as readable,
@@ -114,8 +125,10 @@ with `posix_spawn`'s `dup2` action, which sends them as startup handles instead 
 a message ([the C library](../library/README.md#the-c-library)); an unconnected socket
 cannot go that way.
 
-A passed socket shares the channel end with the sender's, but what the C library keeps
-beside it is per process: `O_NONBLOCK`, the timeouts, shutdown and the names.
+A passed socket shares the channel end with the sender's, and with it the
+[shutdown](#connections) bits, but what the C library keeps beside it is per process:
+`O_NONBLOCK`, the timeouts and the names. A socket passed through a handle without
+`kSignal` cannot set the bits, so its shutdown stays in its own process.
 
 The kernel refuses to send either end of a channel through that channel, so a socket
 cannot be passed over itself or its peer (`EINVAL`). Nothing detects longer cycles,
@@ -190,7 +203,8 @@ connections until something listened on it again, as a stale name does on Linux.
 The suite's `localSockets` ([localsockets.cpp](../apps/testsuite/localsockets.cpp))
 checks each type of `socketpair()`, a megabyte through a stream read in odd-sized
 pieces, nonblocking calls, readiness through `poll()` and an edge-triggered epoll set,
-shutting down and closing, truncated records, passing sockets and handle descriptors
+shutting down and closing, a shutdown waking a receive and a `poll()` already
+waiting on another thread, truncated records, passing sockets and handle descriptors
 with their bytes, a pageset passed as one and mapped on both sides, read-only where its
 handle is, a control buffer too small for them, refusing a pipe, and a named
 socket in `/tmp`: its errors, `stat()`, connecting, accepting, and removing its name.
