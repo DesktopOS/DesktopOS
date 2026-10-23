@@ -171,8 +171,8 @@ int spawnProbe(posix_spawn_file_actions_t &actions, std::vector<const char *> ar
 }
 
 // A local socket placed above standard error reaches the child at that number, by itself or by way
-// of another number that a later action closes, and a descriptor that cannot travel as a handle
-// fails the spawn.
+// of another number that a later action closes, a file does with its position, and a descriptor
+// that cannot travel as a handle fails the spawn.
 void placed(Checks &checks) {
   int sockets[2] = {-1, -1};
   if (!checks.expect(!socketpair(AF_UNIX, SOCK_STREAM, 0, sockets), "socketpair failed")) {
@@ -205,14 +205,32 @@ void placed(Checks &checks) {
   }
   posix_spawn_file_actions_destroy(&actions);
 
-  auto file = open(kProbe, O_RDONLY);
+  // A file arrives at the position this process had it at, which the child writes from.
+  constexpr const char *kPlacedFile = "/tmp/launch-placed";
+  auto file = open(kPlacedFile, O_RDWR | O_CREAT | O_TRUNC, 0644);
   posix_spawn_file_actions_init(&actions);
   posix_spawn_file_actions_adddup2(&actions, file, 5);
-  checks.expect(spawnProbe(actions, {"descriptor", "5", "6"}, code) != 0,
-                "a file placed above standard error was accepted");
+  char written[16] = {};
+  checks.expect((write(file, "ab", 2) == 2) &&
+                    !spawnProbe(actions, {"descriptor", "5", "6"}, code) && (code == kAllowed) &&
+                    (pread(file, written, sizeof(written), 0) == 13) &&
+                    !memcmp(written, "abdescriptor", 13),
+                "a file placed at 5 did not reach the child at this process's position");
+  posix_spawn_file_actions_destroy(&actions);
+  close(file);
+  (void)unlink(kPlacedFile);
+
+  // A pipe's end is two handles, which no descriptor carries.
+  int ends[2] = {-1, -1};
+  posix_spawn_file_actions_init(&actions);
+  checks.expect(!pipe(ends), "pipe failed");
+  posix_spawn_file_actions_adddup2(&actions, ends[0], 5);
+  checks.expect(spawnProbe(actions, {"descriptor", "5", "6"}, code) == EOPNOTSUPP,
+                "a pipe placed above standard error was accepted");
   posix_spawn_file_actions_destroy(&actions);
 
-  close(file);
+  close(ends[0]);
+  close(ends[1]);
   close(sockets[0]);
   close(sockets[1]);
 }

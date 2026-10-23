@@ -860,62 +860,9 @@ void describeRoot(rpc::Directory::Client &root, uint64_t device, FileDescription
   }
 }
 
-// Walks to a path, and maps what it names if it is a file. Returns an errno.
-int walk(rpc::Directory::Client &root, const std::string &path, uint64_t device,
-         FileDescription &into, bool &directory, bool followLast) {
-  auto opened = vfs::openPath(root, path, device, followLast);
-  if (!opened.ok()) {
-    return (opened.status == SystemCallError::kInvalid)        ? EINVAL
-           : (opened.status == SystemCallError::kTooManyLinks) ? ELOOP
-                                                               : ENOENT;
-  }
-  into.device = opened.device;
-
-  if (opened.stream.valid()) {
-    into.stream = std::move(opened.stream);
-    into.modified = opened.modified;
-    into.inode = opened.inode;
-    return 0;
-  }
-
-  if (opened.socket) {
-    into.socket = true;
-    into.modified = opened.modified;
-    into.inode = opened.inode;
-    return 0;
-  }
-
-  if (opened.symbolic) {
-    into.symbolic = true;
-    into.target = std::move(opened.target);
-    into.size = into.target.size();
-    into.modified = opened.modified;
-    into.readOnly = opened.readOnly;
-    into.inode = opened.inode;
-    return 0;
-  }
-
-  if (opened.directory.valid()) {
-    directory = true;
-
-    // One more message to get the directory's modification time. The walk cannot provide it: a
-    // directory's own attributes are in its parent's entry, and each component was opened by name
-    // rather than listed. A backend that records nothing returns zero, and one that does not answer
-    // leaves zero; neither fails the open. See Directory.info in services/filesystem.capnp.
-    base::rpc::Client transport(std::move(opened.directory), rpc::Directory::kInterfaceId);
-    rpc::Directory::Client asked(transport);
-
-    auto described = asked.infoRequest().send().wait();
-    if (described.ok()) {
-      into.modified = described.results().getModified();
-      into.readOnly = described.results().getReadOnly();
-      into.inode = described.results().getInode();
-    }
-    return 0;
-  }
-
-  auto transport =
-      std::make_unique<base::rpc::Client>(std::move(opened.file), rpc::File::kInterfaceId);
+// Maps the file a File channel is open on into `into`, whose `writable` says how. Returns an errno.
+int mapFile(base::Channel channel, FileDescription &into) {
+  auto transport = std::make_unique<base::rpc::Client>(std::move(channel), rpc::File::kInterfaceId);
   rpc::File::Client file(*transport);
   auto placed = file.mapRequest().send().wait();
 
@@ -973,6 +920,63 @@ int walk(rpc::Directory::Client &root, const std::string &path, uint64_t device,
   }
 
   return 0;
+}
+
+// Walks to a path, and maps what it names if it is a file. Returns an errno.
+int walk(rpc::Directory::Client &root, const std::string &path, uint64_t device,
+         FileDescription &into, bool &directory, bool followLast) {
+  auto opened = vfs::openPath(root, path, device, followLast);
+  if (!opened.ok()) {
+    return (opened.status == SystemCallError::kInvalid)        ? EINVAL
+           : (opened.status == SystemCallError::kTooManyLinks) ? ELOOP
+                                                               : ENOENT;
+  }
+  into.device = opened.device;
+
+  if (opened.stream.valid()) {
+    into.stream = std::move(opened.stream);
+    into.modified = opened.modified;
+    into.inode = opened.inode;
+    return 0;
+  }
+
+  if (opened.socket) {
+    into.socket = true;
+    into.modified = opened.modified;
+    into.inode = opened.inode;
+    return 0;
+  }
+
+  if (opened.symbolic) {
+    into.symbolic = true;
+    into.target = std::move(opened.target);
+    into.size = into.target.size();
+    into.modified = opened.modified;
+    into.readOnly = opened.readOnly;
+    into.inode = opened.inode;
+    return 0;
+  }
+
+  if (opened.directory.valid()) {
+    directory = true;
+
+    // One more message to get the directory's modification time. The walk cannot provide it: a
+    // directory's own attributes are in its parent's entry, and each component was opened by name
+    // rather than listed. A backend that records nothing returns zero, and one that does not answer
+    // leaves zero; neither fails the open. See Directory.info in services/filesystem.capnp.
+    base::rpc::Client transport(std::move(opened.directory), rpc::Directory::kInterfaceId);
+    rpc::Directory::Client asked(transport);
+
+    auto described = asked.infoRequest().send().wait();
+    if (described.ok()) {
+      into.modified = described.results().getModified();
+      into.readOnly = described.results().getReadOnly();
+      into.inode = described.results().getInode();
+    }
+    return 0;
+  }
+
+  return mapFile(std::move(opened.file), into);
 }
 
 // The directory a name is in, as a client: the one openParent returned, or the root for a
@@ -3905,8 +3909,9 @@ int Files::connectLocal(LocalSocket &socket, const sockaddr *address, socklen_t 
   }
 }
 
-// Local sockets and handle descriptors can be passed; each travels as one handle at most. Anything
-// else is refused rather than sent as something it is not. See services/local-sockets.md#passing.
+// Local sockets, handle descriptors and regular files can be passed; each travels as one handle at
+// most. Anything else is refused rather than sent as something it is not. See
+// services/local-sockets.md#what-can-be-passed.
 int Files::passDescriptor(int descriptor, PassedDescriptor &into) {
   auto entry = find(descriptor);
   if (!entry) {
@@ -3914,6 +3919,24 @@ int Files::passDescriptor(int descriptor, PassedDescriptor &into) {
   }
   if (entry->local) {
     return entry->local->pass(into);
+  }
+  if (entry->file && entry->file->transport) {
+    // A channel of the receiver's own, since the file system holds what a channel allocated and
+    // locked for that channel alone. The position goes as it is now, and is the receiver's own
+    // from then on.
+    auto &file = *entry->file;
+    rpc::File::Client client(*file.transport);
+    auto cloned = client.cloneRequest().send().wait();
+    if (!cloned.ok()) {
+      return (cloned.status() == SystemCallError::kNoCall) ? EOPNOTSUPP : EIO;
+    }
+    into.kind = PassedDescriptor::Kind::kFile;
+    into.handle = cloned.handles.file.release();
+    into.flags = static_cast<uint32_t>(entry->flags & (O_ACCMODE | O_APPEND));
+    into.device = file.device;
+    std::lock_guard held(file.lock);
+    into.position = file.position;
+    return 0;
   }
   if (entry->handle) {
     Handle duplicate;
@@ -3938,6 +3961,26 @@ int Files::placePassed(PassedDescriptor &&passed, int *descriptor) {
 }
 
 int Files::openPassed(PassedDescriptor &&passed, std::shared_ptr<OpenFile> &opened) {
+  if (passed.kind == PassedDescriptor::Kind::kFile) {
+    if (!passed.handle.isValid() || (passed.object != ObjectType::kChannel)) {
+      return EINVAL;
+    }
+    auto flags = static_cast<int>(passed.flags);
+    auto file = std::make_shared<FileDescription>();
+    file->writable = !(flags & O_PATH) && ((flags & O_ACCMODE) != O_RDONLY);
+    if (auto error =
+            mapFile(base::Channel(ChannelHandle(static_cast<uint64_t>(passed.release()))), *file)) {
+      return error;
+    }
+    file->position = passed.position;
+    file->device = passed.device;
+
+    opened = std::make_shared<OpenFile>();
+    opened->flags = flags;
+    opened->file = std::move(file);
+    return 0;
+  }
+
   if (passed.kind == PassedDescriptor::Kind::kHandle) {
     if (!passed.handle.isValid()) {
       return EINVAL;
@@ -3975,39 +4018,31 @@ int Files::openPassed(PassedDescriptor &&passed, std::shared_ptr<OpenFile> &open
 }
 
 void Files::adoptSpawned() {
-  uint32_t ids[base::kMaxStartupHandles];
-  auto count =
-      std::min(base::startupHandleIds(ids, base::kMaxStartupHandles), base::kMaxStartupHandles);
-  for (size_t index = 0; index < count; ++index) {
-    PassedDescriptor passed;
-    int descriptor = -1;
-    if (!spawnedDescriptor(ids[index], passed, descriptor)) {
-      continue;
-    }
+  auto channel = base::takeStartupHandle(base::kDescriptorsStartupHandle);
+  if (!channel.isValid()) {
+    return;
+  }
 
-    // What the handle is, as a received one would be described, so a socket is only ever made of
-    // a channel.
-    passed.handle = base::takeStartupHandle(ids[index]);
-    ObjectInfo described{};
-    if (!passed.handle.isValid() ||
-        (base::objectInfo(passed.handle, &described) != SystemCallError::kSuccess)) {
-      continue;
-    }
-    passed.object = described.type;
-    passed.rights = described.rights;
+  std::vector<PassedDescriptor> passed;
+  std::vector<int> at;
+  (void)readSpawned(channel, passed, at);
+  (void)base::handleClose(channel);
 
+  for (size_t index = 0; index < passed.size(); ++index) {
+    auto descriptor = at[index];
     std::shared_ptr<OpenFile> opened;
-    auto at = static_cast<size_t>(descriptor);
+    auto place = static_cast<size_t>(descriptor);
     if ((descriptor < kStandardStreams) || (descriptor >= kDescriptorLimit) ||
-        ((at < descriptors_.size()) && descriptors_[at]) || openPassed(std::move(passed), opened)) {
+        ((place < descriptors_.size()) && descriptors_[place]) ||
+        openPassed(std::move(passed[index]), opened)) {
       continue;
     }
 
-    if (descriptors_.size() <= at) {
-      descriptors_.resize(at + 1);
+    if (descriptors_.size() <= place) {
+      descriptors_.resize(place + 1);
     }
     ++opened->slots;
-    descriptors_[at] = std::move(opened);
+    descriptors_[place] = std::move(opened);
   }
 }
 

@@ -149,6 +149,7 @@ public:
   // Every descriptor on the archive is read-only, so only shared locks are taken, but a test for an
   // exclusive one still finds them.
   base::rpc::Handled openLocks(OpenLocksContext context) override;
+  base::rpc::Handled clone(CloneContext context) override;
 
 private:
   ArchiveVolume &volume_;
@@ -252,6 +253,12 @@ base::rpc::Handled ArchiveFile::map(MapContext context) {
 base::rpc::Handled ArchiveFile::openLocks(OpenLocksContext context) {
   context.handles.locks =
       base::Channel(volume_.serveLocks(file_.inode, context.params().getProcess()));
+  context.reply();
+  co_return;
+}
+
+base::rpc::Handled ArchiveFile::clone(CloneContext context) {
+  context.handles.file = base::Channel(volume_.serveFile(file_));
   context.reply();
   co_return;
 }

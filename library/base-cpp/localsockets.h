@@ -38,12 +38,22 @@ struct PassedDescriptor {
 
     // A descriptor holding a kernel handle (FileOperations.wrapHandle): the handle itself.
     kHandle = 3,
+
+    // A regular file: a new File channel on it (File.clone), with the description's access mode,
+    // O_APPEND and position beside it, which the receiver's description starts from.
+    kFile = 4,
   };
 
   Kind kind = Kind::kSocket;
 
   // A socket's SOCK_ type.
   uint8_t type = 0;
+
+  // A file's open flags (O_ACCMODE and O_APPEND), its position, and the device its walk reported,
+  // which fstat gives as st_dev.
+  uint32_t flags = 0;
+  uint64_t position = 0;
+  uint64_t device = 0;
 
   Handle handle;
   HandleRights rights;
@@ -73,16 +83,15 @@ struct PassedDescriptor {
 int passDescriptor(int descriptor, PassedDescriptor &into);
 int placePassed(PassedDescriptor &&passed, int *descriptor);
 
-// A descriptor posix_spawn places in a child above standard error travels as a startup handle
-// (<base/process.h>) under an identifier that says where it goes and what it is: from
-// kSystemStartupHandles up, with the kind in bits 28 and 29, the socket type in bits 16 to 23 and
-// the descriptor in bits 0 to 15, the rest clear. The child's descriptor table places each when it
-// is first used. Only a descriptor that travels with a handle can go this way. See
+// The descriptors posix_spawn places in a child above standard error travel together on a channel
+// the child is given as kDescriptorsStartupHandle (<base/process.h>), in messages framed as they
+// are over a local socket, whose bytes are the descriptor number each goes to. writeSpawned writes
+// `passed`, to go to `at`, and returns the channel's other end; readSpawned takes them back. Both
+// return errno values. The child's descriptor table places them when it is first used. See
 // user-include/base/spawn.h.
-uint32_t spawnedDescriptorId(const PassedDescriptor &passed, int descriptor);
-
-// The kind, type and descriptor an identifier of that form names, or false for any other.
-bool spawnedDescriptor(uint32_t id, PassedDescriptor &passed, int &descriptor);
+int writeSpawned(std::vector<PassedDescriptor> &passed, const std::vector<int> &at,
+                 Handle *channel);
+int readSpawned(Handle channel, std::vector<PassedDescriptor> &passed, std::vector<int> &at);
 
 // One AF_UNIX socket. Descriptors share it, as they share an open file description, and a thread
 // sending, receiving or waiting holds a reference, so it can outlive every descriptor.

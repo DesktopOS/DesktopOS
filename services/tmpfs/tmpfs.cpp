@@ -1024,6 +1024,12 @@ public:
     co_return;
   }
 
+  base::rpc::Handled clone(CloneContext context) override {
+    context.handles.file = base::Channel(volume_.serveFile(file_, restricted_));
+    context.reply();
+    co_return;
+  }
+
 private:
   bool readOnly() const { return volume_.readOnly() || restricted_; }
 

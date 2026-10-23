@@ -113,17 +113,25 @@ Those the control buffer has no room for are closed and `MSG_CTRUNC` is set.
 | A listening local socket | A duplicate of the channel its connections arrive on |
 | An unconnected local socket | Nothing: the receiver gets a new unconnected socket of the same type |
 | A handle descriptor ([`wrapHandle`](files.md#handle-descriptors)) | A duplicate of its handle, with its rights |
+| A regular file | A new `File` channel on it (`File.clone` in [filesystem.capnp](filesystem.capnp)), with its access mode, `O_APPEND` and position |
 
-Anything else fails with `EOPNOTSUPP` and sends nothing: files, directories, pipes,
+A passed file is a description of the receiver's own, on its own channel to the file
+system, which allows what the sender's did: a file opened for reading cannot be written
+through it. It starts at the position the sender's had when it was sent and moves on
+its own from there, where Linux's sender and receiver share one open file description
+and its offset. Its byte-range locks are its own too. Its bytes and length are the
+file's, shared with every other description, as [files](files.md#libc-descriptors-and-concurrency)
+describes.
+
+Anything else fails with `EOPNOTSUPP` and sends nothing: directories, pipes,
 network sockets, devices, standard streams and watch sets. A pipe end is two handles,
 its pages and its event (see [pipes](files.md#pipes)), where a passed descriptor
-carries at most one, and a file description's position cannot be shared between
-processes without a service of its own. A socket bound but not yet listening is refused too.
+carries at most one. A socket bound but not yet listening is refused too.
 
 The same descriptors can be given to a child at a chosen number above standard error
-with `posix_spawn`'s `dup2` action, which sends them as startup handles instead of in
-a message ([the C library](../library/README.md#the-c-library)); an unconnected socket
-cannot go that way.
+with `posix_spawn`'s `dup2` action, which sends them together, framed the same way,
+on a channel the child is given at its start
+([the C library](../library/README.md#the-c-library)).
 
 A passed socket shares the channel end with the sender's, and with it the
 [shutdown](#connections) bits, but what the C library keeps beside it is per process:
@@ -206,7 +214,8 @@ pieces, nonblocking calls, readiness through `poll()` and an edge-triggered epol
 shutting down and closing, a shutdown waking a receive and a `poll()` already
 waiting on another thread, truncated records, passing sockets and handle descriptors
 with their bytes, a pageset passed as one and mapped on both sides, read-only where its
-handle is, a control buffer too small for them, refusing a pipe, and a named
+handle is, a control buffer too small for them, refusing a pipe, files passed with
+their positions, access modes and `O_APPEND`, refusing a directory, and a named
 socket in `/tmp`: its errors, `stat()`, connecting, accepting, and removing its name.
 A child TestSuite connects to a name the suite listens on and writes through a socket
 passed to it. `useChannelReceive` in [testsuite.cpp](../apps/testsuite/testsuite.cpp)

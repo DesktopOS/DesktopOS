@@ -307,7 +307,7 @@ private:
 class FileService : public rpc::File::Service {
 public:
   FileService(Volume &volume, Name &file, const std::string &text)
-      : volume_(volume), file_(file), size_(text.size()), modified_(file.modified) {
+      : volume_(volume), file_(file), text_(text), size_(text.size()), modified_(file.modified) {
     auto length = roundUp(std::max<uint64_t>(size_, 1), kPageSize);
     pages_ = base::PagesetRef::create(length);
     pages_.alloc(0, length);
@@ -364,9 +364,17 @@ public:
     co_return;
   }
 
+  // The same text as this channel, not the name's text now, as a duplicate would read.
+  base::rpc::Handled clone(CloneContext context) override {
+    context.handles.file = base::Channel(volume_.serveFile(file_, text_));
+    context.reply();
+    co_return;
+  }
+
 private:
   Volume &volume_;
   Name &file_;
+  std::string text_;
   uint64_t size_;
   uint64_t modified_;
   base::Pageset pages_;

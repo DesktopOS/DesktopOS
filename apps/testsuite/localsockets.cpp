@@ -391,6 +391,75 @@ int checkShutdownWakes() {
   return failures;
 }
 
+// A regular file passed over a socket: the receiver's descriptor starts at the sender's position
+// and moves on its own, reaches the same bytes as the sender's, keeps O_APPEND, and is no more
+// writable than the sender's was.
+int checkPassingFiles() {
+  constexpr const char *kPath = "/tmp/localsockets-file";
+  int failures = 0;
+  Pair pair(SOCK_STREAM);
+  int file = open(kPath, O_RDWR | O_CREAT | O_TRUNC, 0644);
+  int appending = open(kPath, O_WRONLY | O_APPEND);
+  int reading = open(kPath, O_RDONLY);
+  if (!pair.valid() || (file < 0) || (appending < 0) || (reading < 0) ||
+      (write(file, "0123456789", 10) != 10) || (lseek(file, 4, SEEK_SET) != 4)) {
+    failures += failed("a file to pass could not be made");
+  }
+
+  int sending[] = {file, appending, reading};
+  char byte = 0;
+  int received[4] = {-1, -1, -1, -1};
+  size_t count = 0;
+  int flags = 0;
+  if (!failures &&
+      ((sendDescriptors(pair[0], sending, 3) != 1) ||
+       (receiveDescriptors(pair[1], &byte, 1, received, count, flags) != 1) || (count != 3))) {
+    failures += failed("files were not passed");
+  }
+
+  if (count == 3) {
+    char bytes[8] = {};
+    struct stat sent{};
+    struct stat arrived{};
+    if ((lseek(received[0], 0, SEEK_CUR) != 4) || (read(received[0], bytes, 3) != 3) ||
+        memcmp(bytes, "456", 3) || (lseek(file, 0, SEEK_CUR) != 4)) {
+      failures += failed("a passed file did not start at the sender's position and move alone");
+    }
+    if ((pwrite(received[0], "ab", 2, 10) != 2) || (pread(file, bytes, 2, 10) != 2) ||
+        memcmp(bytes, "ab", 2) || fstat(file, &sent) || fstat(received[0], &arrived) ||
+        (sent.st_ino != arrived.st_ino) || (sent.st_dev != arrived.st_dev) ||
+        (arrived.st_size != 12)) {
+      failures += failed("a passed file did not reach the sender's file");
+    }
+    if (!(fcntl(received[1], F_GETFL) & O_APPEND) || (write(received[1], "z", 1) != 1) ||
+        (pread(file, bytes, 1, 12) != 1) || (bytes[0] != 'z')) {
+      failures += failed("a file passed for appending did not append");
+    }
+    if ((write(received[2], "x", 1) != -1) ||
+        ((fcntl(received[2], F_GETFL) & O_ACCMODE) != O_RDONLY)) {
+      failures += failed("a file passed for reading could be written");
+    }
+    for (size_t index = 0; index < count; ++index) {
+      close(received[index]);
+    }
+  }
+
+  // A directory still cannot travel.
+  int directory = open("/tmp", O_RDONLY | O_DIRECTORY);
+  int refused[] = {directory};
+  errno = 0;
+  if ((directory < 0) || (sendDescriptors(pair[0], refused, 1) != -1) || (errno != EOPNOTSUPP)) {
+    failures += failed("a directory was passed");
+  }
+
+  close(directory);
+  close(file);
+  close(appending);
+  close(reading);
+  (void)unlink(kPath);
+  return failures;
+}
+
 // Records keep their boundaries; one larger than the buffer is truncated, and says so.
 int checkRecords(int type, const char *name) {
   int failures = 0;
@@ -802,6 +871,6 @@ int testLocalSockets() {
   return checkStream() + checkTransfer() + checkReadiness() + checkShutdownWakes() +
          checkRecords(SOCK_SEQPACKET, "socketpair(SOCK_SEQPACKET) failed") +
          checkRecords(SOCK_DGRAM, "socketpair(SOCK_DGRAM) failed") + checkPassing() +
-         checkSharedPages() + checkNamed() + checkChild();
+         checkSharedPages() + checkPassingFiles() + checkNamed() + checkChild();
 }
 } // namespace desktop

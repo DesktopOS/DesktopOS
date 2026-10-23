@@ -89,14 +89,17 @@ struct StartupHandleEntry {
 // message can carry beside its other handles (base::rpc::kMaxMessageHandles).
 inline constexpr size_t kMaxStartupHandles = 32;
 
-// Identifiers at and above this are the system libraries' own: the C library gives a child the
-// descriptors posix_spawn placed above standard error under them (see <base/spawn.h>). A program's
-// own identifiers are below it.
+// Identifiers at and above this are the system libraries' own. A program's own identifiers are
+// below it.
 inline constexpr uint32_t kSystemStartupHandles = 0x80000000;
 
+// The system's identifier for the descriptors posix_spawn placed above standard error: a channel
+// holding them as messages framed the way a local socket passes descriptors, which the child's
+// descriptor table reads when it is first used (see <base/spawn.h>).
+inline constexpr uint32_t kDescriptorsStartupHandle = kSystemStartupHandles;
+
 // The system's identifier for the intent an opened program is given: a channel holding one
-// message, which desktop::open::takeIntent (<open/intent.h>) reads. Bit 30 keeps it apart from
-// the identifiers posix_spawn's descriptors travel under.
+// message, which desktop::open::takeIntent (<open/intent.h>) reads.
 inline constexpr uint32_t kIntentStartupHandle = kSystemStartupHandles | 0x40000000;
 
 // The channel the process was started with, or an invalid handle if none.

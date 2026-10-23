@@ -320,6 +320,12 @@ interface File {
   # process. `process` is reported with them to whoever finds one in the way (F_GETLK's l_pid); the
   # file system takes it as given. See services/files.md#byte-range-locks.
   openLocks @5 (process :UInt64) -> (locks :UInt32 $Rpc.handle(channel));
+
+  # Returns a new File channel on the same file, which allows what this one does. It is a channel of
+  # its own: it holds none of the ranges `allocate` held for this one, and closing either leaves
+  # the other open. This is how a file descriptor is passed to another process, which then speaks
+  # to the file system itself (services/local-sockets.md#what-can-be-passed).
+  clone @7 () -> (file :UInt32 $Rpc.handle(channel));
 }
 
 enum LockKind {

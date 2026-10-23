@@ -47,6 +47,11 @@ struct PassedRecord {
   // How many of the message's handles, in order, belong to this descriptor: zero or one.
   uint8_t handles;
   uint8_t reserved;
+
+  // A file's; see PassedDescriptor.
+  uint32_t flags;
+  uint64_t position;
+  uint64_t device;
 };
 
 int64_t now() {
@@ -155,8 +160,13 @@ size_t frame(std::vector<PassedDescriptor> &passed, size_t bytes, std::vector<ui
   size_t count = 0;
   for (size_t index = 0; index < passed.size(); ++index) {
     auto &one = passed[index];
-    PassedRecord record{static_cast<uint8_t>(one.kind), one.type,
-                        static_cast<uint8_t>(one.handle.isValid() ? 1 : 0), 0};
+    PassedRecord record{static_cast<uint8_t>(one.kind),
+                        one.type,
+                        static_cast<uint8_t>(one.handle.isValid() ? 1 : 0),
+                        0,
+                        one.flags,
+                        one.position,
+                        one.device};
     memcpy(into.data() + sizeof(header) + index * sizeof(record), &record, sizeof(record));
     if (one.handle.isValid()) {
       handles[count++] = one.handle;
@@ -224,6 +234,9 @@ bool unframe(const std::vector<uint8_t> &bytes, const HandleInfo *handles, size_
     PassedDescriptor one;
     one.kind = static_cast<PassedDescriptor::Kind>(record.kind);
     one.type = record.type;
+    one.flags = record.flags;
+    one.position = record.position;
+    one.device = record.device;
     if (record.handles > 1 || (used + record.handles > count)) {
       valid = false;
       break;
@@ -249,8 +262,8 @@ bool unframe(const std::vector<uint8_t> &bytes, const HandleInfo *handles, size_
 } // namespace
 
 PassedDescriptor::PassedDescriptor(PassedDescriptor &&other) noexcept
-    : kind(other.kind), type(other.type), handle(other.release()), rights(other.rights),
-      object(other.object) {}
+    : kind(other.kind), type(other.type), flags(other.flags), position(other.position),
+      device(other.device), handle(other.release()), rights(other.rights), object(other.object) {}
 
 PassedDescriptor &PassedDescriptor::operator=(PassedDescriptor &&other) noexcept {
   if (this != &other) {
@@ -259,6 +272,9 @@ PassedDescriptor &PassedDescriptor::operator=(PassedDescriptor &&other) noexcept
     }
     kind = other.kind;
     type = other.type;
+    flags = other.flags;
+    position = other.position;
+    device = other.device;
     rights = other.rights;
     object = other.object;
     handle = other.release();
@@ -272,35 +288,75 @@ PassedDescriptor::~PassedDescriptor() {
   }
 }
 
-namespace {
-constexpr uint32_t kSpawnedReserved = 0x4f000000;
-constexpr int kSpawnedKindShift = 28;
-constexpr int kSpawnedTypeShift = 16;
-constexpr uint32_t kSpawnedDescriptorMask = 0xffff;
-} // namespace
+int writeSpawned(std::vector<PassedDescriptor> &passed, const std::vector<int> &at,
+                 Handle *channel) {
+  ChannelHandle near;
+  ChannelHandle far;
+  if (auto error = base::channelCreate(&near, &far); error != SystemCallError::kSuccess) {
+    return (error == SystemCallError::kNoMemory) ? ENOMEM : EMFILE;
+  }
+  base::Channel writer(near);
+  base::Channel reader(far);
 
-uint32_t spawnedDescriptorId(const PassedDescriptor &passed, int descriptor) {
-  return base::kSystemStartupHandles | (static_cast<uint32_t>(passed.kind) << kSpawnedKindShift) |
-         (static_cast<uint32_t>(passed.type) << kSpawnedTypeShift) |
-         (static_cast<uint32_t>(descriptor) & kSpawnedDescriptorMask);
+  // As many descriptors to a message as it can carry handles.
+  for (size_t first = 0; first < passed.size(); first += kMaxHandles) {
+    auto count = std::min(kMaxHandles, passed.size() - first);
+    std::vector<PassedDescriptor> batch;
+    for (size_t index = first; index < first + count; ++index) {
+      batch.push_back(std::move(passed[index]));
+    }
+
+    std::vector<uint8_t> bytes;
+    Handle handles[kMaxHandles];
+    auto carried = frame(batch, count * sizeof(int32_t), bytes, handles);
+    auto front = bytes.size() - count * sizeof(int32_t);
+    for (size_t index = 0; index < count; ++index) {
+      auto number = static_cast<int32_t>(at[first + index]);
+      memcpy(bytes.data() + front + index * sizeof(number), &number, sizeof(number));
+    }
+
+    if (base::channelWrite(writer.handle(), bytes.data(), bytes.size(), handles, carried) !=
+        SystemCallError::kSuccess) {
+      return ENOMEM;
+    }
+    sent(batch);
+  }
+
+  *channel = reader.release();
+  return 0;
 }
 
-bool spawnedDescriptor(uint32_t id, PassedDescriptor &passed, int &descriptor) {
-  if (!(id & base::kSystemStartupHandles) || (id & kSpawnedReserved)) {
-    return false;
-  }
+int readSpawned(Handle channel, std::vector<PassedDescriptor> &passed, std::vector<int> &at) {
+  ChannelHandle reader(static_cast<uint64_t>(channel));
+  std::vector<uint8_t> bytes(kMaxMessage);
+  HandleInfo handles[kMaxHandles];
+  for (;;) {
+    bytes.resize(kMaxMessage);
+    auto size = bytes.size();
+    size_t count = kMaxHandles;
+    auto error = base::channelRead(reader, bytes.data(), &size, handles, &count);
+    if ((error == SystemCallError::kNotReady) || (error == SystemCallError::kPeerClosed)) {
+      return 0;
+    }
+    if (error != SystemCallError::kSuccess) {
+      return EIO;
+    }
+    bytes.resize(size);
 
-  auto kind = (id >> kSpawnedKindShift) & 3;
-  if ((kind != static_cast<uint32_t>(PassedDescriptor::Kind::kSocket)) &&
-      (kind != static_cast<uint32_t>(PassedDescriptor::Kind::kListener)) &&
-      (kind != static_cast<uint32_t>(PassedDescriptor::Kind::kHandle))) {
-    return false;
+    // A message that does not say where each of its descriptors goes places none of them.
+    std::vector<PassedDescriptor> batch;
+    size_t front = 0;
+    if (!unframe(bytes, handles, count, batch, front) ||
+        ((size - front) != batch.size() * sizeof(int32_t))) {
+      continue;
+    }
+    for (size_t index = 0; index < batch.size(); ++index) {
+      int32_t number = 0;
+      memcpy(&number, bytes.data() + front + index * sizeof(number), sizeof(number));
+      passed.push_back(std::move(batch[index]));
+      at.push_back(number);
+    }
   }
-
-  passed.kind = static_cast<PassedDescriptor::Kind>(kind);
-  passed.type = static_cast<uint8_t>(id >> kSpawnedTypeShift);
-  descriptor = static_cast<int>(id & kSpawnedDescriptorMask);
-  return true;
 }
 
 int LocalSocket::pair(int type, std::shared_ptr<LocalSocket> &first,

@@ -93,11 +93,11 @@ struct SpawnRequest {
   const SpawnHandle *handles = nullptr;
   size_t handleCount = 0;
 
-  // Descriptors given to the child above standard error, each a duplicate of `from` at `to`. Only a
-  // descriptor that travels as one handle can go: a local socket that is connected or listening,
-  // or a handle descriptor, as SCM_RIGHTS passes them (services/local-sockets.md#passing). The
-  // child shares the socket's connection or the handle, and keeps its own flags. They count
-  // toward kMaxStartupHandles.
+  // Descriptors given to the child above standard error, each a duplicate of `from` at `to`, of
+  // the kinds SCM_RIGHTS passes (services/local-sockets.md#what-can-be-passed): a local socket, a
+  // handle descriptor or a regular file. The child shares the socket's connection, the handle or
+  // the file, and keeps its own flags and, for a file, its own position, starting where this
+  // process's was. They travel together as one startup handle (kDescriptorsStartupHandle).
   const SpawnDescriptor *descriptors = nullptr;
   size_t descriptorCount = 0;
 

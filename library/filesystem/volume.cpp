@@ -1161,6 +1161,15 @@ public:
     co_return;
   }
 
+  base::rpc::Handled clone(CloneContext context) override {
+    if (!available(context)) {
+      co_return;
+    }
+    context.handles.file = base::Channel(volume_.serveFile(index_, restricted_));
+    context.reply();
+    co_return;
+  }
+
 private:
   template <typename Context> bool available(Context &context) const {
     if (volume_.active) {

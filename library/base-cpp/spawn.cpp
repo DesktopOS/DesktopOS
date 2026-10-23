@@ -394,25 +394,30 @@ int spawn(const SpawnRequest &request, uint64_t *id) {
     }
   }
 
-  // Each descriptor above the streams as it would cross a local socket, under an identifier the
-  // child's descriptor table reads it back from. See localsockets.h.
+  // The descriptors above the streams as they would cross a local socket, together on one channel
+  // the child's descriptor table reads them back from. See localsockets.h.
+  std::vector<files::PassedDescriptor> passed;
+  std::vector<int> at;
   for (size_t index = 0; index < request.descriptorCount; ++index) {
     const auto &placed = request.descriptors[index];
     if ((placed.to <= 2) || (placed.to > 0xffff)) {
       return EBADF;
     }
 
-    files::PassedDescriptor passed;
-    if (auto error = files::passDescriptor(placed.from, passed)) {
+    files::PassedDescriptor one;
+    if (auto error = files::passDescriptor(placed.from, one)) {
       return error;
     }
-    if (!passed.handle.isValid()) {
-      // An unconnected socket, which a receiver would rebuild from nothing; a child has nobody to
-      // rebuild it with.
-      return EOPNOTSUPP;
+    passed.push_back(std::move(one));
+    at.push_back(placed.to);
+  }
+  if (!passed.empty()) {
+    Handle channel;
+    if (auto error = files::writeSpawned(passed, at, &channel)) {
+      return error;
     }
-    given.ids.push_back(files::spawnedDescriptorId(passed, placed.to));
-    given.handles.emplace_back(passed.release());
+    given.ids.push_back(kDescriptorsStartupHandle);
+    given.handles.emplace_back(channel);
   }
 
   const auto *files = fileOperations();
