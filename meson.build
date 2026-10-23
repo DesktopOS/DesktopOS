@@ -2481,8 +2481,7 @@ else
   qemu_binary = 'qemu-system-aarch64'
 
   # HVF on Apple silicon runs guest instructions directly. Use the host CPU and GICv2m because the
-  # hardware vGIC does not provide ITS. Keep acceleration optional: device exits can outweigh faster
-  # guest execution for this workload.
+  # hardware vGIC does not provide ITS.
   qemu_accelerated = (
     get_option('qemu_hardware_acceleration')
     and build_machine.system() == 'darwin'

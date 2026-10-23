@@ -14,10 +14,15 @@ the `machine` option selects the board. One build directory makes both modes' me
 (see [README.md](../../../README.md#the-build-directories)). The headless suite exercises virtio-MMIO devices and PCI xHCI, including
 USB storage removal and reinsertion through a hub.
 
-On Apple silicon, the Meson option `qemu_hardware_acceleration=true` selects HVF and
-`-cpu host`. This also uses GICv2m message interrupts. Acceleration changes both CPU
-execution and device-access overhead, so compare performance only with equivalent
-settings. Hardware execution is useful for detecting ordering issues hidden by TCG.
+On Apple silicon, the Meson option `qemu_hardware_acceleration` (on by default) selects
+HVF and `-cpu host`; elsewhere, or set to false, QEMU emulates the processor with TCG.
+HVF also uses GICv2m message interrupts. Acceleration changes both CPU execution and
+device-access overhead, so compare performance only with equivalent settings. Hardware
+execution is useful for detecting ordering issues hidden by TCG.
+
+`tools/run.py test aarch64 --headless` on an Apple M4 Mac mini (10 cores, 16 GB, Homebrew
+QEMU 11.1.2), measured 2026-10-23 after a warm-up build, two runs each: 107.5 s wall
+under HVF, 198 s under TCG.
 
 ## Boot and address spaces
 
