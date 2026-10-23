@@ -161,6 +161,9 @@ public:
   uint64_t getId() { return id(); }
   uint64_t getParentId() const { return parentId_; }
 
+  // When it was created, on the monotonic clock, in microseconds.
+  uint64_t getCreated() const { return created_; }
+
   void fillInfo(ObjectInfo &info) override;
 
   // Name of the image the process was built from, for diagnostics. Not unique; the ID identifies
@@ -308,6 +311,7 @@ private:
   // the process ended and posts itself.
   AttentionRef exitReport_;
   uint64_t parentId_;
+  const uint64_t created_;
   std::string imageName_;
 
   // Written under the scheduler lock; atomic because getAbsolutePriority and describe read it

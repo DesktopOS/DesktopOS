@@ -17,7 +17,8 @@ Process::Process(uint64_t id, uint64_t parentId, const std::string &name,
                  AttentionRef attention)
     : Object(Wait::kSignalled, kSignalReady, 0, 0, id), addressSpace_(std::move(addressSpace)),
       exitCode_(0), handles_(std::move(handles)), attention_(std::move(attention)),
-      parentId_(parentId), imageName_(name), priority_(Priority::kNormal), state_(State::kRunning) {
+      parentId_(parentId), created_(getMonotonicTicks()), imageName_(name),
+      priority_(Priority::kNormal), state_(State::kRunning) {
   if (!id) {
     // The system process is the kernel, which this processor is already running. It is created
     // once, and the extra reference keeps it from ever being destroyed.
@@ -173,6 +174,7 @@ void Process::describe(Process &process, desktop::ProcessListEntry &into) {
 
   into.threadCount = process.getThreadCount();
   into.processorMicroseconds = process.getProcessorMicroseconds();
+  into.createdNanoseconds = process.getCreated() * 1000;
   into.state = static_cast<desktop::ProcessListState>(process.state_);
   into.priority = static_cast<uint8_t>(process.priority_.load(std::memory_order_relaxed));
   into.system = !process.getId();
@@ -525,6 +527,7 @@ void Process::reportExitTo(AttentionRef to) {
 
 void Process::fillInfo(ObjectInfo &info) {
   info.process.parentId = parentId_;
+  info.process.createdNanoseconds = created_ * 1000;
   info.process.priority = static_cast<uint8_t>(priority_.load(std::memory_order_relaxed));
 
   // The caller's own process includes the caller's current quantum. The current quanta of its other

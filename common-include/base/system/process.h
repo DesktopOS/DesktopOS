@@ -179,6 +179,10 @@ struct ProcessInfo {
   // the current quanta of its other running threads are not included.
   uint64_t processorMicroseconds;
 
+  // When it was created, on the monotonic clock (clockGet's Clock::kMonotonic, in time.h), in
+  // nanoseconds, and still readable once it has ended.
+  uint64_t createdNanoseconds;
+
   // Its level, a ProcessPriority value.
   uint8_t priority;
 };
@@ -217,6 +221,9 @@ struct ProcessListEntry {
   // Callers can correct for it with systemProcessorInfo; otherwise a process running alone and
   // never preempted reports nothing.
   uint64_t processorMicroseconds;
+
+  // When it was created, on the monotonic clock in nanoseconds, as ProcessInfo reports it.
+  uint64_t createdNanoseconds;
 
   uint32_t threadCount;
   ProcessListState state;

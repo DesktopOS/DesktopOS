@@ -16,6 +16,8 @@
 #include <base/system/pager.h>
 #include <base/system/pageset.h>
 #include <base/system/port.h>
+#include <base/system/process.h>
+#include <base/system/time.h>
 #include <base/system/vmar.h>
 #include <stdint.h>
 #include <unistd.h>
@@ -177,6 +179,17 @@ int checkIdentity() {
       (process.id != static_cast<uint64_t>(getpid())) ||
       (process.process.parentId != static_cast<uint64_t>(getppid()))) {
     failures += report("this process was described wrongly");
+  }
+
+  // When it was created: before now on the monotonic clock, and the same in the process list.
+  uint64_t now = 0;
+  ProcessListEntry listed{};
+  size_t count = 1;
+  if ((base::clockGet(Clock::kMonotonic, &now) != SystemCallError::kSuccess) ||
+      !process.process.createdNanoseconds || (process.process.createdNanoseconds > now) ||
+      (base::processList(process.id, &listed, &count) != SystemCallError::kSuccess) ||
+      (count != 1) || (listed.createdNanoseconds != process.process.createdNanoseconds)) {
+    failures += report("this process's creation time was described wrongly");
   }
 
   if ((thread.type != ObjectType::kThread) || (thread.thread.processId != process.id) ||
