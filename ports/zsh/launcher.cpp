@@ -17,9 +17,11 @@
 #include <base/system/attention.h>
 #include <base/timer.h>
 #include <desktop/types.h>
+#include <errno.h>
 #include <loader.capnp.h>
 #include <loader.rpc.h>
 #include <memory>
+#include <optional>
 #include <pthread.h>
 #include <service_registry.capnp.h>
 #include <service_registry.rpc.h>
@@ -28,6 +30,10 @@
 #include <terminal.rpc.h>
 #include <unistd.h>
 #include <vector>
+
+// zsh's own warning, which prefixes the shell's name and the script position as its other
+// diagnostics do (Src/utils.c).
+extern "C" void zwarn(const char *format, ...);
 
 namespace desktop {
 namespace {
@@ -354,7 +360,9 @@ public:
 
       auto launched = co_await request.send();
       if (!launched.ok()) {
-        statuses_[index] = (launched.status() == SystemCallError::kAccessDenied) ? 126 : 127;
+        refusal_ = launched.status();
+        refused_ = index;
+        statuses_[index] = (refusal_ == SystemCallError::kAccessDenied) ? 126 : 127;
         abortLaunch(index + 1, 127);
         break;
       }
@@ -375,6 +383,23 @@ public:
     loaderTransport.close();
     launching_ = false;
     stopIfDone();
+  }
+
+  // The stage the Loader refused to start, and why, for the shell to report as an exec failure
+  // would be: once the pipeline is done, since the report is a write to the shell's own standard
+  // error, which may be a stream this executor is not serving.
+  std::optional<size_t> refused() const { return refused_; }
+  int refusalError() const {
+    switch (refusal_) {
+    case SystemCallError::kAccessDenied:
+      return EACCES;
+    case SystemCallError::kBusy:
+      return ETXTBSY;
+    case SystemCallError::kOutOfBounds:
+      return E2BIG;
+    default:
+      return ENOENT;
+    }
   }
 
 private:
@@ -620,7 +645,34 @@ private:
   bool launching_ = true;
   bool cleaning_ = false;
   bool interrupted_ = false;
+  std::optional<size_t> refused_;
+  SystemCallError refusal_ = SystemCallError::kSuccess;
 };
+
+// `path` with `.` and `..` taken by name, as posix_spawn takes a relative program name
+// (library/base-cpp/spawn.cpp): the Loader walks no dot components, so `./prog` reaches it as
+// `/directory/prog`.
+std::string normalized(const std::string &path) {
+  std::vector<std::string> parts;
+  for (size_t start = 0; start <= path.size();) {
+    auto end = std::min(path.find('/', start), path.size());
+    auto part = path.substr(start, end - start);
+    if (part == "..") {
+      if (!parts.empty()) {
+        parts.pop_back();
+      }
+    } else if (!part.empty() && (part != ".")) {
+      parts.push_back(std::move(part));
+    }
+    start = end + 1;
+  }
+
+  std::string result;
+  for (const auto &part : parts) {
+    result += "/" + part;
+  }
+  return result.empty() ? "/" : result;
+}
 
 int runPipeline(const desktop_zsh_pipeline_stage *stages, size_t count, char *const environment[],
                 int statuses[]) {
@@ -639,8 +691,8 @@ int runPipeline(const desktop_zsh_pipeline_stage *stages, size_t count, char *co
   paths.reserve(count);
   for (size_t index = 0; index < count; ++index) {
     std::string path(stages[index].path ? stages[index].path : "");
-    if (!path.empty() && path.front() != '/') {
-      path = std::string(current) + '/' + path;
+    if (!path.empty()) {
+      path = normalized((path.front() == '/') ? path : std::string(current) + '/' + path);
     }
     paths.push_back(std::move(path));
   }
@@ -664,6 +716,11 @@ int runPipeline(const desktop_zsh_pipeline_stage *stages, size_t count, char *co
   Pipeline pipeline(executor, normalized.data(), count, values, statuses);
   executor.spawn(pipeline.run());
   executor.run();
+
+  // As upstream reports an exec that failed: "zsh: no such file or directory: ./prog".
+  if (auto refused = pipeline.refused()) {
+    zwarn("%e: %s", pipeline.refusalError(), stages[*refused].path);
+  }
   return 0;
 }
 
