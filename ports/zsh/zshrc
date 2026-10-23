@@ -1,6 +1,6 @@
-# What a shell here starts with. Seeded into the user volume rather than installed beside the
-# binary, so that everything in $HOME is the user's to change and nothing has to be reinstalled to
-# change it.
+# What a shell here starts with, installed as /Desktop/Data/Zsh/zshrc. Nothing reads it on its own:
+# the .zshrc seeded into a new user volume sources it, so a user who wants none of it removes that
+# line, and one who wants something else adds it after.
 
 HISTFILE=${HOME}/.zsh_history
 HISTSIZE=1000
@@ -15,3 +15,9 @@ setopt INC_APPEND_HISTORY
 # Host, abbreviated working directory and prompt marker. Each color is reset at its boundary so a
 # command starts in the terminal defaults even if the prompt is interrupted or redrawn.
 PROMPT='%F{cyan}%m%f %F{green}%~%f %# '
+
+# The completion system, whose functions are installed where fpath starts. compinit checks that
+# nobody else could have changed them, then writes a dump to $HOME/.zcompdump that later shells
+# start from.
+autoload -Uz compinit
+compinit

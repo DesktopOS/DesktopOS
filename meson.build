@@ -223,10 +223,12 @@ foreach mode : build_modes
   }
 endforeach
 
-# The shell's startup file, a plain file for the same reason: nothing in it is the build's decision.
-# It is seeded into the user volume rather than installed under /Desktop, since it is the user's to
-# edit and /Desktop is read-only. See the Data section below and ports/zsh/README.md.
-zsh_default_zshrc = files('ports/zsh/zshrc')[0]
+# The shell's startup files, plain files for the same reason: nothing in them is the build's
+# decision. The system's settings are installed under /Desktop/Data, and the user's .zshrc, which
+# sources them, is seeded into the user volume, since it is the user's to edit and /Desktop is
+# read-only. See the Data section below and ports/zsh/README.md.
+zsh_system_zshrc = files('ports/zsh/zshrc')[0]
+zsh_default_zshrc = files('ports/zsh/home.zshrc')[0]
 
 # mtools formats and fills the volume image's FAT partition. Checked here so a missing tool is a
 # configuration error naming the install command, rather than a build failing partway through
@@ -1935,6 +1937,13 @@ desktop_inputs += icu_data
 # The C library's locales; see library/locale.md#the-c-library.
 desktop_command += ['--entry', '/Data/Locales/locale-archive', locale_archive]
 desktop_inputs += locale_archive
+
+# zsh's settings, which the seeded .zshrc sources, and its completion functions, the directory its
+# fpath starts with; see ports/zsh/README.md.
+desktop_command += ['--entry', '/Data/Zsh/zshrc', zsh_system_zshrc]
+desktop_inputs += zsh_system_zshrc
+desktop_command += ['--tree', '/Data/Zsh/Functions', zsh_functions_directory]
+desktop_inputs += zsh_functions
 
 # The time zone database, a TZif file per zone; see ports/tz/README.md.
 desktop_command += ['--tree', '/Data/Zoneinfo', tz_zoneinfo_directory]

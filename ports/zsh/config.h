@@ -32,6 +32,10 @@
 #define HAVE_GETPWNAM 1
 #define HAVE_GETPWUID 1
 #define HAVE_PWD_H 1
+// And its group database, which zsh/parameter's $usergroups reads.
+#define HAVE_GETGRGID 1
+#define HAVE_GETGRNAM 1
+#define HAVE_GRP_H 1
 #define HAVE_GETRUSAGE 1
 #define HAVE_GETTIMEOFDAY 1
 #define HAVE_INTTYPES_H 1

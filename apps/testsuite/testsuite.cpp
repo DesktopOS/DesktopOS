@@ -7400,6 +7400,14 @@ static int useZle() {
                     // Alt-Left and Control-Right move by words, as a Mac's and a PC's do.
                     Step{"echo one three\33[1;3Dtwo \r"},
                     Step{"echo xb\33[H\33[1;5Ca\r"},
+                    // compinit's function library: an option name is what only its _setopt
+                    // completes, and the dump it writes is what later shells start from.
+                    Step{"autoload -Uz compinit && compinit -d /tmp/zcompdump\r"},
+                    Step{"setopt pipefai\t\r"},
+                    Step{"print -- compinit:$options[pipefail]:$_comps[setopt]\r"},
+                    Step{"[[ -s /tmp/zcompdump ]] && print -- compinit-dumped\r"},
+                    // The system's settings, which a user's .zshrc sources, parse.
+                    Step{"/Desktop/Apps/zsh -n /Desktop/Data/Zsh/zshrc && print -- system-zshrc\r"},
                     // On a nonempty line Ctrl-D remains ZLE's delete-char-or-list widget.
                     Step{"echo xy\33[D\4\r"},
                     // On an empty line the same byte tells ZLE to exit.
@@ -7507,6 +7515,14 @@ static int useZle() {
   }
   if (!hasOutputLine("one two three") || !hasOutputLine("axb")) {
     debugf("  Alt and Control with an arrow did not move ZLE's cursor by words.\n");
+    ++failures;
+  }
+  if (!hasOutputLine("compinit:on:_setopt") || !hasOutputLine("compinit-dumped")) {
+    debugf("  compinit did not load, complete an option name and write its dump.\n");
+    ++failures;
+  }
+  if (!hasOutputLine("system-zshrc")) {
+    debugf("  /Desktop/Data/Zsh/zshrc is not there for a .zshrc to source, or does not parse.\n");
     ++failures;
   }
   if (!hasOutputLine("first-last")) {

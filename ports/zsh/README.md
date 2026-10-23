@@ -49,11 +49,22 @@ command path when its name would otherwise resolve to a builtin.
 ## Editing and completion
 
 Linked-in `zsh/zle` provides history navigation, Emacs bindings, `bindkey`, `vared`
-and Vi mode. `zsh/complete` and `zsh/compctl` provide basic command, path and shell-name
-completion. The terminal's Delete sequence removes the character at the cursor, and Home and End
+and Vi mode. The terminal's Delete sequence removes the character at the cursor, and Home and End
 move to the start and end of the line, in the default Emacs and Vi keymaps. Alt or Control with
-Left or Right moves a word back or forward. The full `compinit` tree and supporting modules are not
-installed.
+Left or Right moves a word back or forward.
+
+`zsh/complete` and `zsh/compctl` give a shell without `compinit` basic command, path and
+shell-name completion. The function-based completion system is installed too: upstream's
+`Completion/Base`, `Completion/Zsh` and `Completion/Unix` functions are in
+`/Desktop/Data/Zsh/Functions`, where `fpath` starts, and the modules they use, `zsh/computil`,
+`zsh/complist`, `zsh/parameter` and `zsh/zutil`, are linked in and load the first time one of
+their builtins or parameters is used. The system's [zshrc](zshrc) runs `compinit`, which keeps
+its dump in `$HOME/.zcompdump`. compdump lists the defined functions through `$functions` rather than
+a command substitution, its one change from upstream.
+
+A completion function that runs a command for its output, through `$(...)` or `_call_program`,
+fails, since a command substitution needs a fork; `_arguments` reading a command's `--help` is
+one.
 
 [termcap.c](termcap.c) describes the supported `xterm-256color` subset. `TERM=dumb`
 keeps scripted test shells on plain input. See [terminal.md](../../services/terminal.md)
@@ -88,11 +99,15 @@ a `trap` on these signals does not run while a command does.
 
 ## Persistent state
 
-`HOME=/Home` names the Home directory on the configured user volume. The image builder seeds
-[zshrc](zshrc) there as `.zshrc`; users can edit it without changing the sealed system
-install. It configures `HISTFILE`, `HISTSIZE`, `SAVEHIST` and incremental append history.
-History is written as commands are entered, subject to filesystem writeback; it is
-not a guarantee of durability after sudden power loss.
+`HOME=/Home` names the Home directory on the configured user volume. The system's settings,
+[zshrc](zshrc), are installed as `/Desktop/Data/Zsh/zshrc`, which zsh does not read on its own. The
+image builder seeds [home.zshrc](home.zshrc) into a new user volume as `.zshrc`, and it sources
+them; users edit or replace that line without changing the sealed system install. A user volume
+made before the system file existed keeps the `.zshrc` it was seeded with.
 
-Test shells use `HOME=/` and do not read that startup file. Runtime-loadable zsh
-modules are unsupported; the selected modules are linked into the binary.
+The system file configures `HISTFILE`, `HISTSIZE`, `SAVEHIST`, incremental append history, the
+prompt and `compinit`. History is written as commands are entered, subject to filesystem
+writeback; it is not a guarantee of durability after sudden power loss.
+
+Test shells use `HOME=/` and read neither startup file. The modules named above are linked
+into the binary; none are installed to be loaded at run time.

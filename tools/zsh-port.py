@@ -65,15 +65,40 @@ ZLE = [
     "textobjects",
 ]
 
-# ZLE's completion widget is only the entry point. These two linked-in modules supply the core
-# matcher/result engine and the default command-and-file completion policy it loads by name.
+# ZLE's completion widget is only the entry point. zsh/complete is the matcher and result engine,
+# and zsh/compctl the default command-and-file completion policy it loads by name. compinit's
+# function library needs the next four: zsh/computil (_arguments, _describe, _files and the tag
+# machinery), zsh/complist (menu selection and colored listings), zsh/parameter (the shell's tables
+# as associative arrays, such as $commands and $functions) and zsh/zutil (zstyle and zparseopts).
 COMPLETE = ["complete", "compcore", "compmatch", "compresult"]
 COMPCTL = ["compctl"]
-ZLE_DIRECTORY_SOURCES = ZLE + COMPLETE + COMPCTL
+COMPUTIL = ["computil"]
+COMPLIST = ["complist"]
+PARAMETER = ["parameter"]
+ZUTIL = ["zutil"]
+ZLE_DIRECTORY_SOURCES = ZLE + COMPLETE + COMPCTL + COMPUTIL + COMPLIST
+MODULE_DIRECTORY_SOURCES = PARAMETER + ZUTIL
+
+# The modules linked in after zsh/main, each with the .mdd that names its dependencies and the
+# features that load it, in the order Src/mkbltnmlst.sh registers them.
+LINKED_MODULES = [
+    ("zsh/zle", "Src/Zle/zle.mdd"),
+    ("zsh/complete", "Src/Zle/complete.mdd"),
+    ("zsh/compctl", "Src/Zle/compctl.mdd"),
+    ("zsh/complist", "Src/Zle/complist.mdd"),
+    ("zsh/computil", "Src/Zle/computil.mdd"),
+    ("zsh/parameter", "Src/Modules/parameter.mdd"),
+    ("zsh/zutil", "Src/Modules/zutil.mdd"),
+]
 
 
 def generate_prototypes(source_root: pathlib.Path, source: pathlib.Path, logical_name: str) -> tuple[str, str]:
-    subdirectory = "Src/Zle" if logical_name in ZLE_DIRECTORY_SOURCES else "Src"
+    if logical_name in ZLE_DIRECTORY_SOURCES:
+        subdirectory = "Src/Zle"
+    elif logical_name in MODULE_DIRECTORY_SOURCES:
+        subdirectory = "Src/Modules"
+    else:
+        subdirectory = "Src"
     result = subprocess.run(
         ["awk", "-f", str(source_root / "Src/makepro.awk"), str(source), subdirectory],
         check=True,
@@ -828,102 +853,108 @@ def module_header() -> str:
 """
 
 
-# What Src/mkbltnmlst.sh writes: which modules are built in, which of their features refer to modules not yet booted,
-# and each module's dependencies. `bindkey`, `vared` and `zle` load the line editor without an explicit zmodload.
-BUILTINS = """/* linked-in known module `zsh/main' */
-/* linked-in known module `zsh/zle' */
-  if (EMULATION(EMULATE_ZSH)) {
-    char *features[] = {
-      "b:bindkey",
-      "b:vared",
-      "b:zle",
-      NULL
-    };
-    autofeatures("zsh", "zsh/zle", features, 0, 1);
-  }
-  add_dep("zsh/zle", "zsh/main");
-/* linked-in known module `zsh/complete' */
-  if (EMULATION(EMULATE_ZSH)) {
-    char *features[] = {
-      "b:compadd",
-      "b:compset",
-      "c:prefix",
-      "c:suffix",
-      "c:between",
-      "c:after",
-      NULL
-    };
-    autofeatures("zsh", "zsh/complete", features, 0, 1);
-  }
-  add_dep("zsh/complete", "zsh/zle");
-/* linked-in known module `zsh/compctl' */
-  if (EMULATION(EMULATE_ZSH)) {
-    char *features[] = {
-      "b:compctl",
-      "b:compcall",
-      NULL
-    };
-    autofeatures("zsh", "zsh/compctl", features, 0, 1);
-  }
-  add_dep("zsh/compctl", "zsh/complete");
-  add_dep("zsh/compctl", "zsh/zle");
+def quoted_module(module: str) -> str:
+    """A module name as a C identifier, as Src/mkbltnmlst.sh spells it."""
+    return module.replace("Q", "Qq").replace("_", "Qu").replace("/", "Qs")
 
-/* linked-in module `zsh/main' */
-{
-    extern int setup_zshQsmain _((Module));
-    extern int boot_zshQsmain _((Module));
-    extern int features_zshQsmain _((Module,char***));
-    extern int enables_zshQsmain _((Module,int**));
-    extern int cleanup_zshQsmain _((Module));
-    extern int finish_zshQsmain _((Module));
-    register_module("zsh/main", setup_zshQsmain, features_zshQsmain,
-                    enables_zshQsmain, boot_zshQsmain, cleanup_zshQsmain,
-                    finish_zshQsmain);
-}
-/* linked-in module `zsh/zle' */
-    /* depends on `zsh/main' */
-{
-    extern int setup_zshQszle _((Module));
-    extern int boot_zshQszle _((Module));
-    extern int features_zshQszle _((Module,char***));
-    extern int enables_zshQszle _((Module,int**));
-    extern int cleanup_zshQszle _((Module));
-    extern int finish_zshQszle _((Module));
-    register_module("zsh/zle", setup_zshQszle, features_zshQszle,
-                    enables_zshQszle, boot_zshQszle, cleanup_zshQszle,
-                    finish_zshQszle);
-}
-/* linked-in module `zsh/complete' */
-    /* depends on `zsh/zle' */
-{
-    extern int setup_zshQscomplete _((Module));
-    extern int boot_zshQscomplete _((Module));
-    extern int features_zshQscomplete _((Module,char***));
-    extern int enables_zshQscomplete _((Module,int**));
-    extern int cleanup_zshQscomplete _((Module));
-    extern int finish_zshQscomplete _((Module));
-    register_module("zsh/complete", setup_zshQscomplete, features_zshQscomplete,
-                    enables_zshQscomplete, boot_zshQscomplete, cleanup_zshQscomplete,
-                    finish_zshQscomplete);
-}
-/* linked-in module `zsh/compctl' */
-    /* depends on `zsh/complete' */
-    /* depends on `zsh/zle' */
-{
-    extern int setup_zshQscompctl _((Module));
-    extern int boot_zshQscompctl _((Module));
-    extern int features_zshQscompctl _((Module,char***));
-    extern int enables_zshQscompctl _((Module,int**));
-    extern int cleanup_zshQscompctl _((Module));
-    extern int finish_zshQscompctl _((Module));
-    register_module("zsh/compctl", setup_zshQscompctl, features_zshQscompctl,
-                    enables_zshQscompctl, boot_zshQscompctl, cleanup_zshQscompctl,
-                    finish_zshQscompctl);
-}
-"""
+
+def module_description(source_root: pathlib.Path, mdd: str) -> tuple[list[str], list[str]]:
+    """The dependencies and autoloading features an .mdd file declares. A module that names no
+    dependency depends on zsh/main, as upstream's configure records it."""
+    text = (source_root / mdd).read_text()
+
+    def words(key: str) -> list[str]:
+        matched = re.search(rf'^{key}="([^"]*)"', text, re.MULTILINE)
+        return matched.group(1).split() if matched else []
+
+    return words("moddeps") or ["zsh/main"], words("autofeatures")
+
+
+def builtin_modules(source_root: pathlib.Path) -> str:
+    """What Src/mkbltnmlst.sh writes: which modules are built in, the features that load each one the
+    first time they are used (so `bindkey` loads the line editor and `zstyle` zsh/zutil without a
+    zmodload), each module's dependencies, and then the registration of each."""
+    lines = ["/* linked-in known module `zsh/main' */"]
+    for module, mdd in LINKED_MODULES:
+        dependencies, features = module_description(source_root, mdd)
+        lines.append(f"/* linked-in known module `{module}' */")
+        if features:
+            lines.append("  if (EMULATION(EMULATE_ZSH)) {")
+            lines.append("    char *features[] = {")
+            lines.extend(f'      "{feature}",' for feature in features)
+            lines.append("      NULL")
+            lines.append("    };")
+            lines.append(f'    autofeatures("zsh", "{module}", features, 0, 1);')
+            lines.append("  }")
+        lines.extend(f'  add_dep("{module}", "{dependency}");' for dependency in dependencies)
+    lines.append("")
+
+    for module, mdd in [("zsh/main", None), *LINKED_MODULES]:
+        name = quoted_module(module)
+        lines.append(f"/* linked-in module `{module}' */")
+        if mdd:
+            dependencies, _ = module_description(source_root, mdd)
+            lines.extend(f"    /* depends on `{dependency}' */" for dependency in dependencies)
+        lines.append("{")
+        for hook, arguments in (
+            ("setup", "Module"),
+            ("boot", "Module"),
+            ("features", "Module,char***"),
+            ("enables", "Module,int**"),
+            ("cleanup", "Module"),
+            ("finish", "Module"),
+        ):
+            lines.append(f"    extern int {hook}_{name} _(({arguments}));")
+        lines.append(
+            f'    register_module("{module}", setup_{name}, features_{name},\n'
+            f"                    enables_{name}, boot_{name}, cleanup_{name},\n"
+            f"                    finish_{name});"
+        )
+        lines.append("}")
+    return "\n".join(lines) + "\n"
+
+
+# The completion functions compinit finds on fpath: the core (Base), those for the shell's own
+# syntax (Zsh) and those for the commands of Unix systems (Unix), which include toybox's. The other
+# directories describe programs of other systems.
+FUNCTION_DIRECTORIES = ["Completion/Base", "Completion/Zsh", "Completion/Unix"]
+FUNCTION_FILES = ["Completion/compinit", "Completion/compaudit", "Completion/compdump", "Completion/compinstall"]
+
+
+def patched_compdump(source: str) -> str:
+    """compdump lists the completion functions already defined with a command substitution of
+    `typeset +fm`, which needs a subshell, and so a fork; the $functions table of zsh/parameter
+    holds the same names."""
+    marker = "$(typeset +fm '_*')"
+    if marker not in source:
+        raise RuntimeError("zsh compdump no longer lists functions the way this expects")
+    return source.replace(marker, "${(k)functions[(I)_*]}", 1)
+
+
+def stage_functions(source_root: pathlib.Path, directory: pathlib.Path, stamp: pathlib.Path) -> None:
+    """Copies the completion functions into one directory, as upstream's install.fns does, where
+    the image builder installs them as a tree."""
+    if directory.exists():
+        for stale in directory.iterdir():
+            stale.unlink()
+    directory.mkdir(parents=True, exist_ok=True)
+
+    sources = [source_root / name for name in FUNCTION_FILES]
+    for group in FUNCTION_DIRECTORIES:
+        sources.extend(sorted((source_root / group).glob("*/_*")))
+    for source in sources:
+        text = source.read_text()
+        if source.name == "compdump":
+            text = patched_compdump(text)
+        (directory / source.name).write_text(text)
+    stamp.write_text(f"{len(sources)} functions\n")
 
 
 def main() -> None:
+    if sys.argv[1] == "--functions":
+        stage_functions(pathlib.Path(sys.argv[2]), pathlib.Path(sys.argv[3]), pathlib.Path(sys.argv[4]))
+        return
+
     source_root = pathlib.Path(sys.argv[1])
     port_root = pathlib.Path(sys.argv[2])
     outputs = {pathlib.Path(value).name: pathlib.Path(value) for value in sys.argv[3:]}
@@ -957,8 +988,13 @@ def main() -> None:
         outputs[f"{name}.epro"].write_text(exported)
         outputs[f"{name}.pro"].write_text(local)
 
-    for name in COMPLETE + COMPCTL:
+    for name in COMPLETE + COMPCTL + COMPUTIL + COMPLIST:
         exported, local = generate_prototypes(source_root, source_root / f"Src/Zle/{name}.c", name)
+        outputs[f"{name}.epro"].write_text(exported)
+        outputs[f"{name}.pro"].write_text(local)
+
+    for name in PARAMETER + ZUTIL:
+        exported, local = generate_prototypes(source_root, source_root / f"Src/Modules/{name}.c", name)
         outputs[f"{name}.epro"].write_text(exported)
         outputs[f"{name}.pro"].write_text(local)
 
@@ -980,19 +1016,30 @@ def main() -> None:
         )
     )
 
+    for module, sources in (("zsh/computil", COMPUTIL), ("zsh/complist", COMPLIST)):
+        outputs[f"{sources[0]}.mdh"].write_text(
+            linked_module_header(module, sources, [("zsh/complete", "complete.mdh"), ("zsh/zle", "zle.mdh")], [])
+        )
+    outputs["parameter.mdh"].write_text(linked_module_header("zsh/parameter", PARAMETER, [("zsh/main", "zsh.mdh")], []))
+    outputs["zutil.mdh"].write_text(linked_module_header("zsh/zutil", ZUTIL, [("zsh/complete", "complete.mdh")], []))
+
     outputs["zsh.mdh"].write_text(module_header())
     outputs["sigcount.h"].write_text("#define SIGCOUNT 31\n")
     outputs["version.h"].write_text('#define ZSH_VERSION "5.9"\n')
     outputs["patchlevel.h"].write_text('#define ZSH_PATCHLEVEL "zsh-5.9-desktopos"\n')
     # No GLOBAL_ZSHRC: the install has no system-wide startup file, and the user's .zshrc is seeded into the user volume
     # instead. See ports/zsh/README.md.
-    outputs["zshpaths.h"].write_text('#define MODULE_DIR "/Desktop/Libraries/zsh"\n')
+    # The completion functions are installed in one directory, as upstream's install.fns does, and
+    # fpath starts with it. See ports/zsh/README.md#editing-and-completion.
+    outputs["zshpaths.h"].write_text(
+        '#define MODULE_DIR "/Desktop/Libraries/zsh"\n#define FPATH_DIR "/Desktop/Data/Zsh/Functions"\n'
+    )
     # Tells Src/init.c the editor is built in. zleentry() only calls load_module("zsh/zle") when this is defined, so
     # without it the shell builds and registers the module but never uses it.
     outputs["zshxmods.h"].write_text("#define LINKED_XMOD_zshQszle 1\n")
     outputs["zshcurses.h"].write_text("")
     outputs["zshterm.h"].write_text("")
-    outputs["bltinmods.list"].write_text(BUILTINS)
+    outputs["bltinmods.list"].write_text(builtin_modules(source_root))
 
 
 if __name__ == "__main__":

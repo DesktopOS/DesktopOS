@@ -60,8 +60,8 @@ zsh_zle_names = [
 ]
 
 # The core completion engine and its default completion frontend, which ZLE's expand-or-complete
-# widget loads the first time TAB is pressed. The programmable compinit function library and its
-# helper modules are not included in this port.
+# widget loads the first time TAB is pressed, and the modules compinit's function library uses. See
+# tools/zsh-port.py for what each is for.
 zsh_complete_names = [
   'complete',
   'compcore',
@@ -69,6 +69,8 @@ zsh_complete_names = [
   'compresult',
 ]
 zsh_compctl_names = ['compctl']
+zsh_completion_module_names = ['computil', 'complist']
+zsh_module_names = ['parameter', 'zutil']
 
 zsh_upstream_sources = []
 foreach source : zsh_core_names
@@ -83,8 +85,11 @@ foreach source : zsh_zle_names
     zsh_upstream_sources += files(zsh_source_root / 'Src' / 'Zle' / (source + '.c'))
   endif
 endforeach
-foreach source : zsh_complete_names + zsh_compctl_names
+foreach source : zsh_complete_names + zsh_compctl_names + zsh_completion_module_names
   zsh_upstream_sources += files(zsh_source_root / 'Src' / 'Zle' / (source + '.c'))
+endforeach
+foreach source : zsh_module_names
+  zsh_upstream_sources += files(zsh_source_root / 'Src' / 'Modules' / (source + '.c'))
 endforeach
 
 zsh_epro_names = [
@@ -128,10 +133,11 @@ zsh_generated_outputs = [
   'desktop-hashnameddir.c',
   'desktop-zle_keymap.c',
 ]
-foreach source : zsh_epro_names + zsh_zle_names + zsh_complete_names + zsh_compctl_names
+zsh_module_sources = zsh_complete_names + zsh_compctl_names + zsh_completion_module_names + zsh_module_names
+foreach source : zsh_epro_names + zsh_zle_names + zsh_module_sources
   zsh_generated_outputs += source + '.epro'
 endforeach
-foreach source : zsh_epro_names + zsh_zle_names + zsh_complete_names + zsh_compctl_names
+foreach source : zsh_epro_names + zsh_zle_names + zsh_module_sources
   zsh_generated_outputs += source + '.pro'
 endforeach
 zsh_generated_dependency_index = zsh_generated_outputs.length() + 1
@@ -140,6 +146,10 @@ zsh_generated_outputs += [
   'zle.mdh',
   'complete.mdh',
   'compctl.mdh',
+  'computil.mdh',
+  'complist.mdh',
+  'parameter.mdh',
+  'zutil.mdh',
   'zle_things.h',
   'zle_widget.h',
   'thingies.list',
@@ -164,6 +174,13 @@ zsh_generated = custom_target(
     zsh_source_root / 'Src' / 'hashnameddir.c',
     zsh_source_root / 'Src' / 'Zle' / 'zle_keymap.c',
     zsh_source_root / 'Src' / 'Zle' / 'iwidgets.list',
+    zsh_source_root / 'Src' / 'Zle' / 'zle.mdd',
+    zsh_source_root / 'Src' / 'Zle' / 'complete.mdd',
+    zsh_source_root / 'Src' / 'Zle' / 'compctl.mdd',
+    zsh_source_root / 'Src' / 'Zle' / 'computil.mdd',
+    zsh_source_root / 'Src' / 'Zle' / 'complist.mdd',
+    zsh_source_root / 'Src' / 'Modules' / 'parameter.mdd',
+    zsh_source_root / 'Src' / 'Modules' / 'zutil.mdd',
     zsh_port_root / 'signames.c',
     src_root / 'tools' / 'zsh-port.py',
   ) + zsh_upstream_sources,
@@ -173,6 +190,30 @@ zsh_generated = custom_target(
     src_root / 'tools' / 'zsh-port.py',
     zsh_source_root,
     zsh_port_root,
+    '@OUTPUT@',
+  ],
+)
+
+# The completion functions compinit loads, in the directory fpath starts with: upstream's
+# Completion/Base, Zsh and Unix in one directory, as its install does. Staged by tools/zsh-port.py,
+# which also changes the one line of compdump that needs a fork. See ports/zsh/README.md.
+zsh_functions_directory = meson.current_build_dir() / 'zsh-functions'
+zsh_functions = custom_target(
+  'zsh-functions',
+  output: 'zsh-functions.stamp',
+  input: files(
+    zsh_source_root / 'Completion' / 'compinit',
+    zsh_source_root / 'Completion' / 'compaudit',
+    zsh_source_root / 'Completion' / 'compdump',
+    zsh_source_root / 'Completion' / 'compinstall',
+  ),
+  depend_files: files(src_root / 'tools' / 'zsh-port.py'),
+  command: [
+    find_program('python3'),
+    src_root / 'tools' / 'zsh-port.py',
+    '--functions',
+    zsh_source_root,
+    zsh_functions_directory,
     '@OUTPUT@',
   ],
 )
