@@ -75,9 +75,11 @@ bool failed(SystemCallError error) { return error != SystemCallError::kSuccess; 
 
 int errorOf(SystemCallError error) { return static_cast<int>(error); }
 
-// The exit status of a program ended by a signal is 128 plus the signal, the shell convention and
-// the only way signals are reported here.
-constexpr int kSignalExitBase = 128;
+// Ends the process as one `signal` ended, which waitpid() reports with WIFSIGNALED (see
+// signalledExitCode in <base/system/process.h>).
+[[noreturn]] void endBySignal(int signal) {
+  desktop::base::processExit(desktop::signalledExitCode(signal));
+}
 
 // Signals whose default action is to do nothing. The rest default to ending the program, which is
 // what Kill does for an unhandled signal.
@@ -2789,8 +2791,7 @@ int Sysdeps<Kill>::operator()(pid_t pid, int signal) {
   // A program ended by writing to a pipe nobody reads has done nothing wrong: its reader finished
   // first, as `yes | head` intends. It ends quietly, as a shell treats it elsewhere.
   if (signal == SIGPIPE) {
-    sysdep<Exit>(kSignalExitBase + signal);
-    return 0;
+    endBySignal(signal);
   }
 
   // Straight to the port, as for LibcLog: abort() calls this, and an aborting program cannot trust
@@ -2807,9 +2808,9 @@ int Sysdeps<Kill>::operator()(pid_t pid, int signal) {
   // Raised as a software exception first, with the signal as its code, so a supervisor or crash
   // handler sees where the program ended with every thread's state. The process ends with the
   // usual status from here unless a handler resumes it, and then by the exit below.
-  desktop::base::exceptionRaise(static_cast<uint32_t>(signal), nullptr, kSignalExitBase + signal);
-  sysdep<Exit>(kSignalExitBase + signal);
-  return 0;
+  desktop::base::exceptionRaise(static_cast<uint32_t>(signal), nullptr,
+                                desktop::signalledExitCode(signal));
+  endBySignal(signal);
 }
 
 // Interval timers. ITIMER_REAL posts SIGALRM through the attention object when it expires (see

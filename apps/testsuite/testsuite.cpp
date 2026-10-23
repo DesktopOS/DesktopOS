@@ -8400,8 +8400,8 @@ static int usePython() {
           "except NotImplementedError:\n"
           "    print('refused')\n"
           // Ending a child, which reaches its attention object: by default a request to terminate
-          // ends it with the status a shell reports for SIGTERM, and SIGKILL with SIGKILL's. See
-          // kernel/attention.md.
+          // ends it as SIGTERM does, and SIGKILL as SIGKILL does, which subprocess reports as the
+          // negated signal. See kernel/attention.md.
           "p = subprocess.Popen(['toybox', 'sleep', '100'])\n"
           "p.terminate()\n"
           "print(p.wait())\n"
@@ -8410,7 +8410,7 @@ static int usePython() {
           "print(p.wait())\n"},
          0,
          "0 from-a-child\n1\nTrue True\nthrough-a-pipe\nTrue 300000\nchecked\nOSError\n"
-         "refused\n143\n137\n");
+         "refused\n-15\n-9\n");
 
   // Local sockets and epoll, which ports/python/pyconfig.h enables: socketpair is the C library's
   // rather than socket.py's loopback fallback, a named socket meets its peer in /tmp, a socket
@@ -18783,9 +18783,9 @@ int runTestSuiteChild(const char *argument, long expected, ChildOptions options,
 }
 } // namespace desktop
 
-// Runs a child the kernel should end for faulting.
-static int runFaultingChild(const char *argument) {
-  return desktop::runTestSuiteChild(argument, -1, {}, {});
+// Runs a child the kernel should end for faulting, as `signal` would end it.
+static int runFaultingChild(const char *argument, int signal = SIGSEGV) {
+  return desktop::runTestSuiteChild(argument, desktop::signalledExitCode(signal), {}, {});
 }
 
 // Faults the kernel's report should place in memory the Loader or the base library labelled: inside
@@ -18837,9 +18837,9 @@ static int executesNoData() {
 static int debugTrapsEndTheProcess() {
   debugf("Raising a breakpoint and a single step in ring three:\n");
 
-  auto failures = runFaultingChild("--exception=breakpoint");
+  auto failures = runFaultingChild("--exception=breakpoint", SIGTRAP);
 #if defined(__x86_64__)
-  failures += runFaultingChild("--exception=trap-flag");
+  failures += runFaultingChild("--exception=trap-flag", SIGTRAP);
 #endif
   return failures;
 }
@@ -23244,13 +23244,12 @@ static desktop::base::Async<int> boundedChild(desktop::base::Executor &executor,
   }
 
   // Ended by the limit. The small codes above are the child reporting that the limit could not be
-  // set or was already set, zero would mean it left a loop with no exit, and -1 is what the kernel
-  // ends a process over its limit with.
+  // set or was already set, zero would mean it left a loop with no exit, and SIGKILL's is what the
+  // kernel ends a process over its limit with.
   long code = 0;
   desktop::base::processGetExitCode(started, &code);
-  if (code != -1) {
-    desktop::base::logError("The bounded child ended with %ld rather than being ended at -1.",
-                            code);
+  if (code != desktop::signalledExitCode(SIGKILL)) {
+    desktop::base::logError("The bounded child ended with %ld rather than being killed.", code);
     ++failures;
   }
 
@@ -24161,7 +24160,8 @@ static desktop::base::Task usbHotplugCaller(desktop::base::Executor &executor,
   }
   long childCode = 0;
   desktop::base::processGetExitCode(childAnswer.handles.process.handle(), &childCode);
-  if (childCode != -1) {
+  // Its pages' pager failed once the device went, which ends it as SIGBUS does.
+  if (childCode != desktop::signalledExitCode(SIGBUS)) {
     desktop::base::logError("The stale USB mapping child exited with %ld.", childCode);
     ++failures;
   }

@@ -8,6 +8,7 @@
  **********************************************************/
 #pragma once
 #include <base/system/handle.h>
+#include <base/system/process.h>
 #include <base/system/systemcall.h>
 #include <base/system/thread.h>
 #include <stddef.h>
@@ -76,6 +77,30 @@ struct ExceptionReport {
 // ExceptionReport::flags for a page fault a mapping refused (the access is one it does not allow),
 // rather than one at an address nothing maps.
 inline constexpr uint32_t kExceptionMapped = 1u << 0;
+
+// The exit code an exception nobody resumed ends its process with: the signal a POSIX system raises
+// for it (signalledExitCode in process.h), as the C library reports it to a sigaction handler.
+// A software exception ends with the code exceptionRaise was given instead, so it has none here.
+constexpr long exceptionExitCode(const ExceptionReport &report) {
+  switch (report.type) {
+  case ExceptionType::kPageFault:
+    return signalledExitCode(report.pagerError ? kSignalNumberBus : kSignalNumberSegmentation);
+  case ExceptionType::kGeneral:
+    return signalledExitCode(kSignalNumberSegmentation);
+  case ExceptionType::kUndefinedInstruction:
+    return signalledExitCode(kSignalNumberIllegal);
+  case ExceptionType::kBreakpoint:
+  case ExceptionType::kSingleStep:
+    return signalledExitCode(kSignalNumberTrap);
+  case ExceptionType::kAlignment:
+    return signalledExitCode(kSignalNumberBus);
+  case ExceptionType::kArithmetic:
+    return signalledExitCode(kSignalNumberArithmetic);
+  case ExceptionType::kSoftware:
+    break;
+  }
+  return -1;
+}
 
 // Who an exception is offered to, in the order they are asked. See kernel/exceptions.md.
 enum class ExceptionStage : uint32_t {

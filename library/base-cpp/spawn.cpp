@@ -584,9 +584,10 @@ int spawn(const SpawnRequest &request, uint64_t *id) {
 
 namespace {
 
-// Forgets a child that has ended and reports it as waitpid() does: the exit code in the second
-// byte, which WIFEXITED reads as a normal exit and WEXITSTATUS as the code. Processes here are
-// never stopped or signalled. Called with the registry lock held.
+// Forgets a child that has ended and reports it as waitpid() does: a child a signal ended (see
+// exitSignal in <base/system/process.h>) as the signal in the low seven bits, which WIFSIGNALED and
+// WTERMSIG read, and any other as its exit code in the second byte, which WIFEXITED and WEXITSTATUS
+// read. Processes here are never stopped. Called with the registry lock held.
 //
 // Its processor time is read through the handle before it is closed: an ended process has left
 // processList, but its object, and the total, last as long as a handle does.
@@ -606,7 +607,8 @@ void collect(uint64_t id, long code, uint64_t *ended, int *status,
 
   children().erase(id);
   *ended = id;
-  *status = static_cast<int>((code & 0xff) << 8);
+  auto signal = exitSignal(code);
+  *status = signal ? signal : static_cast<int>((code & 0xff) << 8);
   if (processorMicroseconds) {
     *processorMicroseconds = used;
   }
@@ -780,7 +782,7 @@ int signalChild(uint64_t id, int signal) {
   // find closed, as they would a child already gone.
   auto result = SystemCallError::kSuccess;
   if (signal == SIGKILL) {
-    result = base::processTerminate(handle, 128 + SIGKILL);
+    result = base::processTerminate(handle, signalledExitCode(SIGKILL));
   } else if (auto event = base::attentionEventOf(signal)) {
     result = base::attentionPost(handle, event);
   } else if (signal) {

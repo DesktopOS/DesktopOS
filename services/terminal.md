@@ -173,7 +173,8 @@ whether or not it is reading its terminal. A master held as a descriptor is give
 discards input. A window size set from the slave end tells nobody.
 
 What the session asked for with `sigaction` decides what follows, as for any other post: by
-default an interrupt ends it with status 130 and a hang-up with 129, and a window change is
+default an interrupt ends it as `SIGINT` does, which a shell reports as 130, and a hang-up as
+`SIGHUP` does (129), and a window change is
 dropped; an ignored one changes nothing; and a handler runs at the program's next blocking call,
 such as the read of its terminal, which then returns `EINTR` or goes on with `SA_RESTART`. A
 handler runs after the read has released the descriptor table, so it can call back into the C

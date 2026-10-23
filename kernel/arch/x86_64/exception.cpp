@@ -54,7 +54,7 @@ static void terminateOrPanic(const char *what, TrapFrame *frame, ExceptionType t
                  currentProcess()->getImageName().c_str(), reinterpret_cast<void *>(frame->rip),
                  where, detail);
 
-    currentProcess()->exit(-1);
+    currentProcess()->exit(exceptionExitCode(report));
     terminateCurrentThread();
   }
 

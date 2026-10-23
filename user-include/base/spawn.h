@@ -131,8 +131,10 @@ Export int spawn(const SpawnRequest &request, uint64_t *id);
 
 // waitpid(). `block` false is WNOHANG.
 //
-// `status` is encoded the POSIX way, with the exit code in the second byte, as WIFEXITED and
-// WEXITSTATUS read it. Processes here are never stopped or signalled, so no other form occurs.
+// `status` is encoded the POSIX way: a child a signal ended (exitSignal in <base/system/process.h>)
+// as the signal, which WIFSIGNALED and WTERMSIG read, and any other with its exit code in the
+// second byte, which WIFEXITED and WEXITSTATUS read. Processes here are never stopped, so no other
+// form occurs.
 //
 // `ended` receives the ID that ended, or zero if `block` was false and the child is still running
 // (WNOHANG's "no child has changed state").

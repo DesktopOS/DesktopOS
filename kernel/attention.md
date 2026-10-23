@@ -20,7 +20,7 @@ for each event:
 
 | Action | Effect of a post |
 |---|---|
-| `kDefault` | An interrupt, a request to terminate, a hang-up or an alarm ends the process at once with 130, 143, 129 or 142, the exit code a shell reports for the signal; a window change or a child that ended is dropped. |
+| `kDefault` | An interrupt, a request to terminate, a hang-up or an alarm ends the process at once as `SIGINT`, `SIGTERM`, `SIGHUP` or `SIGALRM` would (`signalledExitCode` in [process.h](../common-include/base/system/process.h)), which `waitpid()` reports with `WIFSIGNALED` and a shell as 130, 143, 129 or 142; a window change or a child that ended is dropped. |
 | `kIgnore` | Dropped. |
 | `kCatch` | The event's bit is set on the object until the process takes it. |
 

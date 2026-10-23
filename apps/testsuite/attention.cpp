@@ -509,9 +509,9 @@ int killChild() {
   if (kill(child, SIGTERM)) {
     failures += report("killing the child failed");
   }
-  if ((waitpid(child, &status, 0) != child) || !WIFEXITED(status) ||
-      (WEXITSTATUS(status) != kTerminateExitCode)) {
-    failures += report("the child did not end with a request to terminate's status");
+  if ((waitpid(child, &status, 0) != child) || !WIFSIGNALED(status) ||
+      (WTERMSIG(status) != SIGTERM)) {
+    failures += report("the child was not reported as ended by SIGTERM");
   }
 
   // Collected, it is gone.

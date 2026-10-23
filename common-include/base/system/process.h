@@ -14,6 +14,30 @@
 
 namespace desktop {
 
+// An exit code that says a signal ended the process, which waitpid() reports with WIFSIGNALED and
+// WTERMSIG: the signal's number with this bit, which exit() cannot set, since it takes an int and
+// a negative one sign-extends through every bit above. Every way a signal ends a process ends it
+// with one: the kernel's default for an attention signal (attention.h), an exception nobody resumed
+// (exceptionExitCode in exception.h), the kernel ending a process for memory (SIGKILL), and the C
+// library's kill() of a child, raise() and abort(). Signal numbers are Linux's, which the C library
+// uses on every architecture.
+inline constexpr long kSignalledExit = 1l << 32;
+
+constexpr long signalledExitCode(int signal) { return kSignalledExit | (signal & 0x7f); }
+
+// The signal that ended a process with `code`, or zero for a process that exited.
+constexpr int exitSignal(long code) {
+  return ((code & ~0x7fl) == kSignalledExit) ? static_cast<int>(code & 0x7f) : 0;
+}
+
+// The signals the kernel itself ends processes with.
+inline constexpr int kSignalNumberKill = 9;
+inline constexpr int kSignalNumberIllegal = 4;
+inline constexpr int kSignalNumberTrap = 5;
+inline constexpr int kSignalNumberBus = 7;
+inline constexpr int kSignalNumberArithmetic = 8;
+inline constexpr int kSignalNumberSegmentation = 11;
+
 // Memory usage of one process's address space.
 //
 // Resident pages are what its tables map, counted in each address space that maps them, so shared

@@ -590,7 +590,7 @@ int alternateStackChild() {
   return 2;
 }
 
-// abort(), raised as a software exception and then ending the process with 128 + SIGABRT.
+// abort(), raised as a software exception and then ending the process as SIGABRT ends one.
 int abortChild() {
   base::logInfo("Raising software exception %d; the kernel should end this process.", SIGABRT);
   abort();
@@ -1014,25 +1014,27 @@ int testExceptions() {
   // ended, raised by software, and a fault in the serving thread.
   failures += runTestSuiteChild("--exception=resume", 0, {}, {});
   failures += runTestSuiteChild("--exception=skip", 0, {}, {});
-  failures += runTestSuiteChild("--exception=pass", -1, {}, watchRights);
-  failures += runTestSuiteChild("--exception=terminate", -1, {}, {});
+  // A fault nothing resumes ends the process as SIGSEGV would.
+  const auto segmentation = signalledExitCode(SIGSEGV);
+  failures += runTestSuiteChild("--exception=pass", segmentation, {}, watchRights);
+  failures += runTestSuiteChild("--exception=terminate", segmentation, {}, {});
   failures += runTestSuiteChild("--exception=raise", 99, {}, {});
-  failures += runTestSuiteChild("--exception=serving-fault", -1, {}, {});
+  failures += runTestSuiteChild("--exception=serving-fault", segmentation, {}, {});
 
   // From another process: suspension and inspection, a debugger attached before the child starts,
   // and a crash handler the Loader forwards to.
   failures += runTestSuiteChild("--exception=spin", 0, {.debug = true}, watchSuspended);
   failures += runTestSuiteChild("--exception=debugged", 0, {.debug = true}, watchDebugged);
-  failures += runTestSuiteChild("--exception=supervised", -1, {.debug = true, .crashHandler = true},
-                                watchCrashHandler);
+  failures += runTestSuiteChild("--exception=supervised", segmentation,
+                                {.debug = true, .crashHandler = true}, watchCrashHandler);
 
   // sigaction, built on the process stage by the C library.
   failures += runTestSuiteChild("--exception=sigsegv", 0, {}, {});
   failures += runTestSuiteChild("--exception=sigill", 0, {}, {});
-  failures += runTestSuiteChild("--exception=sigtrap", -1, {}, {});
+  failures += runTestSuiteChild("--exception=sigtrap", signalledExitCode(SIGTRAP), {}, {});
   failures += runTestSuiteChild("--exception=alternate-stack", 0, {}, {});
-  failures += runTestSuiteChild("--exception=unhandled-signal", -1, {}, {});
-  failures += runTestSuiteChild("--exception=abort", 128 + SIGABRT, {}, {});
+  failures += runTestSuiteChild("--exception=unhandled-signal", segmentation, {}, {});
+  failures += runTestSuiteChild("--exception=abort", signalledExitCode(SIGABRT), {}, {});
   return failures;
 }
 } // namespace desktop

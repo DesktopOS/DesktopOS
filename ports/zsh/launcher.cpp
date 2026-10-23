@@ -504,16 +504,18 @@ private:
     if (co_await base::Awaitable(executor_, child) == SystemCallError::kSuccess) {
       long code = 127;
       if (base::processGetExitCode(child, &code) == SystemCallError::kSuccess) {
-        statuses_[index] = static_cast<int>(code & 0xff);
+        // A stage a signal ended reports 128 plus the signal, as a shell reports one.
+        auto signal = exitSignal(code);
+        statuses_[index] = signal ? 128 + signal : static_cast<int>(code & 0xff);
       }
     }
 
-    // The stage before one that has ended is ended with 141, the status SIGPIPE gives. Its next
+    // The stage before one that has ended is ended as SIGPIPE ends one, status 141. Its next
     // write to the pipe would raise SIGPIPE and end it so itself, but it may not write again: it
     // may be ignoring SIGPIPE, or waiting on something else.
     ended_[index] = true;
     if (index && !ended_[index - 1]) {
-      (void)base::processTerminate(children_[index - 1].handle(), 141);
+      (void)base::processTerminate(children_[index - 1].handle(), signalledExitCode(SIGPIPE));
     }
 
     // SIGCHLD, held until the pipeline is done. Posted here rather than reported with

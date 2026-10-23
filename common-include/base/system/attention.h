@@ -9,6 +9,7 @@
 #pragma once
 #include <base/system/handle.h>
 #include <base/system/object.h>
+#include <base/system/process.h>
 #include <base/system/systemcall.h>
 #include <stdint.h>
 
@@ -37,12 +38,12 @@ enum class AttentionAction : uint32_t {
   kCatch = 2,
 };
 
-// The exit codes the default action ends a process with: 128 plus the number of the signal each
-// event stands for, as a shell reports a program a signal ended.
-inline constexpr long kInterruptExitCode = 128 + 2;
-inline constexpr long kHangUpExitCode = 128 + 1;
-inline constexpr long kTerminateExitCode = 128 + 15;
-inline constexpr long kAlarmExitCode = 128 + 14;
+// The exit codes the default action ends a process with: the signal each event stands for, as one
+// a signal ended (signalledExitCode in process.h).
+inline constexpr long kInterruptExitCode = signalledExitCode(2);
+inline constexpr long kHangUpExitCode = signalledExitCode(1);
+inline constexpr long kTerminateExitCode = signalledExitCode(15);
+inline constexpr long kAlarmExitCode = signalledExitCode(14);
 } // namespace desktop
 
 namespace desktop::base {

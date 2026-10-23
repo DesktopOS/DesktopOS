@@ -55,7 +55,10 @@ rewritten where this system has no POSIX equivalent underneath
   `posix_spawnp` start a child through the Loader with three streams
   ([spawn.cpp](base/mlibc/spawn.cpp), over `desktop::base::spawn` in
   [base/spawn.h](../user-include/base/spawn.h)), and `waitpid` collects it, by its ID
-  or with -1 whichever ends first; there are no process groups. A
+  or with -1 whichever ends first; there are no process groups. A child a signal
+  ended, by `kill`, a default action, a crash or `abort()`, is reported with
+  `WIFSIGNALED` (`signalledExitCode` in
+  [process.h](../common-include/base/system/process.h)). A
   `dup2` action onto descriptor 0, 1 or 2 chooses that stream. Onto a higher number
   it gives the child that descriptor, if it is one that
   [passes over a local socket](../services/local-sockets.md#what-can-be-passed) as a

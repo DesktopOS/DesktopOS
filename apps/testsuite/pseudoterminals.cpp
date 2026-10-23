@@ -363,20 +363,20 @@ void session(Checks &checks) {
     }
     return pid;
   };
-  auto ended = [](pid_t pid, int code) {
+  auto ended = [](pid_t pid, int signal) {
     int status = -1;
-    return (waitpid(pid, &status, 0) == pid) && WIFEXITED(status) && (WEXITSTATUS(status) == code);
+    return (waitpid(pid, &status, 0) == pid) && WIFSIGNALED(status) && (WTERMSIG(status) == signal);
   };
 
   int master = -1;
   if (auto pid = started(master); pid > 0) {
-    checks.check(type(master, "\3") && ended(pid, 130),
-                 "the interrupt character did not end the session with 130");
+    checks.check(type(master, "\3") && ended(pid, SIGINT),
+                 "the interrupt character did not end the session with SIGINT");
     close(master);
   }
   if (auto pid = started(master); pid > 0) {
     close(master);
-    checks.check(ended(pid, 129), "closing the master end did not end the session with 129");
+    checks.check(ended(pid, SIGHUP), "closing the master end did not end the session with SIGHUP");
   }
 }
 } // namespace

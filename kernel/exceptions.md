@@ -33,7 +33,10 @@ Not exceptions: a system call given a bad pointer returns `kFault`, and the
 policy terminations (a page limit reached at a fault, the out-of-memory killer,
 `processTerminate`, and the default action for an [attention](attention.md)
 event) end the process without asking anyone. A supervisor sees
-those as the process's exit. SError on aarch64 remains fatal to the machine.
+those as the process's exit. The kernel's own, the page limit and the
+out-of-memory killer, end it as `SIGKILL` would (`signalledExitCode` in
+[process.h](../common-include/base/system/process.h)). SError on aarch64
+remains fatal to the machine.
 
 ## Stages
 
@@ -56,9 +59,16 @@ stays stopped; `exceptionResolve` decides it (`kResume`, `kPass` or
 the table, dropping the message unread, closing the channel, or ending the
 holder's process. Resuming without changing anything runs the faulting
 instruction again, so a handler that changed a page's protection resumes the
-same access. If every stage passes, the process ends and the kernel logs the
-report [Locating a fault](../library/loader.md#locating-a-fault) describes. An
-exception that is resumed is not logged.
+same access. If every stage passes, or one decides `kTerminate`, the process
+ends and the kernel logs the report
+[Locating a fault](../library/loader.md#locating-a-fault) describes. It ends as
+the signal a POSIX system raises for the exception would end it, so
+`waitpid()` reports a crash as one: `SIGSEGV` for a page or general protection
+fault, `SIGBUS` for a page its pager failed or an alignment fault, `SIGILL`,
+`SIGTRAP` and `SIGFPE` (`exceptionExitCode` in
+[exception.h](../common-include/base/system/exception.h)). A software exception
+ends it with the code `exceptionRaise` was given. An exception that is resumed
+is not logged.
 
 The whole process ends, never just the faulting thread: what a fault leaves
 inconsistent is shared between threads. There is no resolution that ends one
@@ -192,7 +202,9 @@ thread-local block is at the same offset from every thread's pointer.
 A signal with no handler whose default ends the program, raised by `raise()`,
 `kill()` of itself or `abort()`, is raised as a software exception with the
 signal as its code first, so a crash handler sees where it happened; unhandled,
-the process then ends with 128 plus the signal.
+the process then ends as that signal ends one (`signalledExitCode` in
+[process.h](../common-include/base/system/process.h)), which `waitpid()` reports
+with `WIFSIGNALED`.
 
 A handled fault costs the exception, a switch to the dispatcher, its state calls
 and a switch back, then `threadContinue`. That suits a WebAssembly trap or an
@@ -256,5 +268,4 @@ handler deadline, and `Loader.setCrashHandler`.
 - No system crash service writes dumps; the Loader's log is the default record.
   Who may attach a debugger to a running process it did not launch is not
   decided: only the Loader holds the rights to do so.
-- An unhandled exception ends the process with -1, as `exit(-1)` would; nothing
-  distinguishes the two in the exit code.
+

@@ -244,7 +244,7 @@ bool endOverLimitProcess() {
 
   // Not waited for: it is the faulting process itself. The fault fails, the handler ends the
   // thread, and the reaper does the rest.
-  process->exit(-1);
+  process->exit(signalledExitCode(kSignalNumberKill));
   return true;
 }
 
@@ -272,7 +272,7 @@ bool killLargestProcess() {
                static_cast<unsigned long long>(victim->getId()), victim->getImageName().c_str(),
                static_cast<unsigned long long>(held));
 
-  victim->exit(-1);
+  victim->exit(signalledExitCode(kSignalNumberKill));
 
   // The faulting process itself cannot wait for its own exit. The caller rethrows and the fault
   // handler ends it.

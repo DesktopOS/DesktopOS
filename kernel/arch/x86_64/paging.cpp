@@ -882,7 +882,7 @@ extern "C" void pageFaultHandler(TrapFrame *frame) {
                  (frame->errorCode & kFaultReserved) ? " reserved" : "",
                  (frame->errorCode & kFaultFetch) ? " fetch" : "");
 
-    currentProcess()->exit(-1);
+    currentProcess()->exit(exceptionExitCode(exception));
     terminateCurrentThread();
   }
 

@@ -98,8 +98,9 @@ int main(int argc, char *argv[], char *envp[]) {
 
   uint64_t ended = 0;
   int status = 0;
-  if (desktop::base::waitFor(child, true, &ended, &status) || !WIFEXITED(status)) {
+  if (desktop::base::waitFor(child, true, &ended, &status)) {
     return 1;
   }
-  return WEXITSTATUS(status);
+  // A program a signal ended reports 128 plus the signal, as a shell does.
+  return WIFSIGNALED(status) ? 128 + WTERMSIG(status) : WEXITSTATUS(status);
 }

@@ -202,7 +202,7 @@ void terminateOrPanic(const char *what, uint64_t vector, TrapFrame *frame) {
                  currentProcess()->getImageName().c_str(), reinterpret_cast<void *>(frame->elr),
                  where, frame->errorCode);
 
-    currentProcess()->exit(-1);
+    currentProcess()->exit(exceptionExitCode(report));
     terminateCurrentThread();
   }
 
@@ -307,7 +307,7 @@ void pageFaultHandler(TrapFrame *frame) {
                  reinterpret_cast<void *>(frame->elr), where, status, level,
                  fetch ? "fetch" : (write ? "write" : "read"));
 
-    currentProcess()->exit(-1);
+    currentProcess()->exit(exceptionExitCode(exception));
     terminateCurrentThread();
   }
 
