@@ -459,14 +459,22 @@ void pendingSignals(sigset_t *set) {
 }
 
 int suspendForSignal(const sigset_t *mask) {
+  // Marked before the mask is set, since setting it runs the handler of anything it releases that
+  // was already waiting, and that handler is the one this returns for: a SIGCHLD that arrived
+  // while it was held, between one sigsuspend and the next, would otherwise be handled here and
+  // then waited for again.
+  int result = EINTR;
+  auto mark = attentionMark();
   sigset_t saved{};
   if (mask) {
     (void)holdSignals(SIG_SETMASK, mask, &saved);
   }
 
-  int result = EINTR;
-  auto mark = attentionMark();
   for (;;) {
+    if (attentionMark().handled != mark.handled) {
+      break;
+    }
+
     PortHandle port;
     if (portCreate(&port) != SystemCallError::kSuccess) {
       result = ENOMEM;

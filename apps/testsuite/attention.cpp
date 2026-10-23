@@ -494,6 +494,20 @@ int maskChild() {
   raise(SIGHUP);
   failures += expectHandled(2, "a raised hang-up");
   unchanged("a handler's mask outlived it after raise");
+
+  // sigsuspend releasing one that is already waiting returns once its handler has run, rather than
+  // waiting for another: what zsh does each time a child ends while it holds SIGCHLD.
+  sigset_t hangUp;
+  sigemptyset(&hangUp);
+  sigaddset(&hangUp, SIGHUP);
+  sigprocmask(SIG_BLOCK, &hangUp, nullptr);
+  (void)base::attentionPost(kCurrentProcess, kSignalHangUp);
+  sigset_t none;
+  sigemptyset(&none);
+  failures += expectErrno(sigsuspend(&none), EINTR, "sigsuspend releasing a waiting hang-up");
+  failures += expectHandled(3, "sigsuspend releasing a waiting hang-up");
+  (void)HeldItsMask.exchange(false);
+  sigprocmask(SIG_UNBLOCK, &hangUp, nullptr);
   return failures;
 }
 
