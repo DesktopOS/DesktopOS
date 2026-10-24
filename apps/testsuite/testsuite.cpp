@@ -9290,33 +9290,34 @@ static int useUserFonts() {
     return desktop::skia::makeFontManager(directories)->matchFamily(family)->count();
   };
 
-  // Noto Sans stands in for a user's font, under a file name of its own.
-  const auto noto = readFile("/Desktop/Fonts/NotoSans-Regular.ttf");
+  // Cousine's regular style stands in for a user's font, under a file name of its own: one style of
+  // a family the system has four of.
+  const auto font = readFile("/Desktop/Fonts/Cousine-Regular.ttf");
   constexpr const char *kCopy = "/User/Fonts/TestUserCopy.ttf";
-  if (noto.empty()) {
+  if (font.empty()) {
     debugf("  the system fonts could not be read.\n");
     return 1;
   }
 
   ::mkdir("/User/Fonts", 0755);
-  if (!writeFile(kCopy, noto)) {
+  if (!writeFile(kCopy, font)) {
     debugf("  writing a font to /User/Fonts said errno %d.\n", errno);
     (void)std::remove(kCopy);
     return 1;
   }
 
-  if (styles({"/User/Fonts"}, "Noto Sans") != 1) {
+  if (styles({"/User/Fonts"}, "Cousine") != 1) {
     debugf("  a font on the user volume was not found.\n");
     ++failures;
   }
-  const auto system = styles({"/Desktop/Fonts"}, "Noto Sans");
-  if (styles({"/User/Fonts", "/Desktop/Fonts"}, "Noto Sans") != system) {
+  const auto system = styles({"/Desktop/Fonts"}, "Cousine");
+  if (styles({"/User/Fonts", "/Desktop/Fonts"}, "Cousine") != system) {
     debugf("  a user font did not replace the system's of its family and style.\n");
     ++failures;
   }
 
   (void)std::remove(kCopy);
-  if (styles({"/User/Fonts", "/Desktop/Fonts"}, "Noto Sans") != system) {
+  if (styles({"/User/Fonts", "/Desktop/Fonts"}, "Cousine") != system) {
     debugf("  the system font did not come back when the user's was removed.\n");
     ++failures;
   }
@@ -9328,7 +9329,7 @@ static int useUserFonts() {
     debugf("  a family that is not installed did not fall back to the default.\n");
     ++failures;
   }
-  if (desktop::drawing::Text::open("../Fonts/NotoSans-Regular", false, 12)) {
+  if (desktop::drawing::Text::open("../Fonts/NotoSans", false, 12)) {
     debugf("  a path opened as a family.\n");
     ++failures;
   }

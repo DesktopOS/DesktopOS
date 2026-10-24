@@ -27,8 +27,9 @@ Skia's text modules. The decisions come first, then what each part of the system
   testing. This brings color glyphs and lets Graphite draw text from its glyph atlas. Glyphs use
   FreeType's normal hinting at whole-pixel positions. Skia types stay inside clients; service
   protocols carry UTF-8 and nothing of Skia's.
-- **Color emoji** come from a COLRv1 font, `Noto Color Emoji`. CJK, Arabic and Hebrew fonts are not installed for now,
-  though nothing in the layout path assumes left-to-right Latin.
+- **Color emoji** come from a COLRv1 font, `Noto Color Emoji`. Other scripts, among them Arabic,
+  Hebrew, the Indic scripts, Thai and CJK, come from the Noto fonts listed in
+  [fonts](../fonts/README.md), which fallback draws characters the requested font lacks with.
 - **File names** must be well-formed UTF-8: creating or renaming to anything else fails with
   `EILSEQ`. Names are stored as given, with no normalization. Comparison folds case by Unicode
   simple case folding (one character to one, so `Straße` and `STRASSE` stay distinct), with ASCII

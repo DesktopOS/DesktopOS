@@ -298,7 +298,7 @@ void namesOn(Checks &checks, const std::string &root) {
 // HarfBuzz shaping with an installed font. Shaping itself is tested on the build machine
 // (ports/harfbuzz/harfbuzz_test.cpp); this checks the library loads and works here.
 void shaping(Checks &checks) {
-  std::ifstream file("/Desktop/Fonts/NotoSans-Regular.ttf", std::ios::binary);
+  std::ifstream file("/Desktop/Fonts/NotoSans.ttf", std::ios::binary);
   std::string font((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
   if (!checks.check(!font.empty(), "Noto Sans could not be read")) {
     return;
