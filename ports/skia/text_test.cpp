@@ -20,8 +20,11 @@
 #include "modules/skshaper/utils/FactoryHelpers.h"
 #include "modules/skunicode/include/SkUnicode_icu.h"
 #include <cstdio>
+#include <cstdlib>
+#include <fstream>
 #include <skia/fonts.h>
 #include <string>
+#include <unistd.h>
 #include <vector>
 
 namespace {
@@ -64,6 +67,27 @@ float shapedWidth(SkShaper &shaper, const SkFont &font, const char *text) {
   return handler.width;
 }
 
+// The family of the typeface `manager` gives for `name`, or nothing.
+std::string family(SkFontMgr &manager, const char *name, SkFontStyle style = {}) {
+  SkString found;
+  if (auto typeface = manager.matchFamilyStyle(name, style)) {
+    typeface->getFamilyName(&found);
+  }
+  return found.c_str();
+}
+
+// The family fallback draws `character` with for a caller writing in `languages`, the last the
+// most significant.
+std::string fallback(SkFontMgr &manager, SkUnichar character,
+                     std::vector<const char *> languages = {}) {
+  SkString found;
+  if (auto typeface = manager.matchFamilyStyleCharacter(
+          "Noto Sans", {}, languages.data(), static_cast<int>(languages.size()), character)) {
+    typeface->getFamilyName(&found);
+  }
+  return found.c_str();
+}
+
 std::unique_ptr<Paragraph> layOut(sk_sp<FontCollection> collection, sk_sp<SkUnicode> unicode,
                                   const std::u16string &text, float width) {
   ParagraphStyle paragraphStyle;
@@ -94,6 +118,61 @@ int main() {
   check("and by its legacy name",
         manager->matchFamilyStyle("JetBrainsMono NFM", SkFontStyle::Normal()) != nullptr);
   check("an absent family is not found", !manager->matchFamilyStyle("No Such Family", {}));
+
+  // Noto Sans has every weight, upright and italic.
+  auto italic = manager->matchFamilyStyle("Noto Sans", SkFontStyle::Italic());
+  auto semibold = manager->matchFamilyStyle(
+      "Noto Sans", SkFontStyle(600, SkFontStyle::kNormal_Width, SkFontStyle::kUpright_Slant));
+  check("Noto Sans has an italic", italic && italic->isItalic());
+  check("and weights between regular and bold", semibold && semibold->fontStyle().weight() == 600);
+
+  // Names match whatever their case, and Families.txt's aliases give the fonts drawn to the
+  // metrics of the families pages ask for.
+  check("a family is found whatever its case", family(*manager, "noto sans") == "Noto Sans");
+  check("Arial is Arimo", family(*manager, "Arial") == "Arimo");
+  check("Times New Roman is Tinos, whatever its case",
+        family(*manager, "times new roman") == "Tinos");
+  check("Courier New is Cousine, in bold too",
+        family(*manager, "Courier New", SkFontStyle::Bold()) == "Cousine");
+  check("the generic serif family is installed", family(*manager, "serif") == "Tinos");
+
+  // A Families.txt in an earlier directory decides a name before a later one's; an alias is the
+  // first of its families that is installed.
+  char directory[] = "/tmp/skia-text-test-XXXXXX";
+  if (mkdtemp(directory)) {
+    auto file = std::string(directory) + "/Families.txt";
+    std::ofstream(file) << "# A person's own.\nalias Arial = Not Installed, Tinos\n";
+    auto overridden = desktop::skia::makeFontManager({directory, FONT_DIRECTORY});
+    check("an earlier directory's alias wins", family(*overridden, "Arial") == "Tinos");
+    check("and leaves the later one's others", family(*overridden, "Courier New") == "Cousine");
+    std::remove(file.c_str());
+    rmdir(directory);
+  }
+
+  // Fallback tries the Noto fonts for each script before the rest, so Hebrew comes from Noto Sans
+  // Hebrew, not from Arimo before it in file-name order.
+  check("Hebrew falls back to its Noto font", fallback(*manager, 0x05d0) == "Noto Sans Hebrew");
+  check("Arabic to its own", fallback(*manager, 0x0627) == "Noto Sans Arabic");
+
+  // U+76F4 is drawn differently in Japan, Korea, China, Taiwan and Hong Kong. The caller's
+  // languages choose the face, the most significant first.
+  check("Japanese text takes the Japanese face",
+        fallback(*manager, 0x76f4, {"ja"}) == "Noto Sans CJK JP");
+  check("Korean the Korean", fallback(*manager, 0x76f4, {"ko"}) == "Noto Sans CJK KR");
+  check("Simplified Chinese its own",
+        fallback(*manager, 0x76f4, {"zh-Hans"}) == "Noto Sans CJK SC");
+  check("Taiwan's Chinese the traditional face",
+        fallback(*manager, 0x76f4, {"zh-TW"}) == "Noto Sans CJK TC");
+  check("Hong Kong's its own", fallback(*manager, 0x76f4, {"zh-HK"}) == "Noto Sans CJK HK");
+  check("the last language is the most significant",
+        fallback(*manager, 0x76f4, {"ja", "zh-Hant"}) == "Noto Sans CJK TC");
+  check("ideographic punctuation follows the language too",
+        fallback(*manager, 0x3001, {"zh-Hant"}) == "Noto Sans CJK TC");
+  // A star is in the CJK collection too, but it is not written in Japanese script.
+  check("a symbol in Japanese text keeps the fallback order",
+        fallback(*manager, 0x2605, {"ja"}) == "Noto Sans Symbols 2");
+  check("the same question gets the same answer",
+        fallback(*manager, 0x76f4, {"ko"}) == "Noto Sans CJK KR");
 
   // The same directory twice: the second adds nothing the first already had.
   auto twice = desktop::skia::makeFontManager({FONT_DIRECTORY, FONT_DIRECTORY});

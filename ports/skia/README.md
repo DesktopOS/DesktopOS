@@ -67,15 +67,34 @@ compiled with default visibility. ICU's symbol renaming stays on, unlike Skia's 
 
 [fonts.cpp](fonts.cpp) exports `desktop::skia::makeFontManager`
 ([skia/fonts.h](../../user-include/skia/fonts.h)), a font manager over directories of font files
-on Skia's custom font manager. Families and styles are read from the fonts, and a family can be
-asked for by any family name its fonts carry (name IDs 1, 16 and 21). An earlier directory's family
-and style hide a later one's. A character the requested font lacks comes from the first family, in
-directory order, with a glyph for it, and from a color font first when emoji presentation is asked
-for. Skia's own custom manager offers no such fallback.
+on Skia's custom font manager:
+
+- **Families and styles** are read from the fonts, a directory's files in name order. A family can
+  be asked for by any family name its fonts carry (name IDs 1, 16 and 21), in any ASCII case. A
+  variable font's styles are its named instances. An earlier directory's family and style hide a
+  later one's.
+- **`Families.txt`** in a directory adds what fonts do not say about themselves; the system's,
+  [fonts/Families.txt](../../fonts/Families.txt), describes its lines. An alias gives a name, such
+  as Arial or `serif`, the first of its families that is installed, unless a family is installed
+  under that name. `fallback` lines order fallback, and `language` lines give the languages a
+  family's glyphs are drawn for. A directory read earlier decides an alias or a family's languages
+  first, and its `fallback` lines come ahead of a later one's.
+- **Fallback** gives a font for a character the requested one lacks: from the families named in
+  `fallback` lines in order, then the rest in the order they were read, taking color fonts first
+  when emoji presentation is asked for or is the character's default. Among the families with a
+  glyph, one drawn for the caller's most significant language, then for the process's ICU default
+  locale, comes first when the character is written in that language's script. That is how a Han
+  character takes the forms of the region the text is in. Answers are kept, up to 4096 before they
+  are dropped and found again. Skia's own custom manager offers no fallback.
+
+The SDK exports the same source as `share/skia/fonts.cpp`, with its header, for a program that
+builds its own Skia, as Chromium does, to compile against that Skia
+([SDK](../../library/sdk.md)). So fonts.cpp includes only Skia headers whose paths both have, and
+ICU and the C++ library besides.
 
 [text_test.cpp](text_test.cpp) checks the stack on the build machine with the installed fonts and
-ICU's data: family lookup, kerning through HarfBuzz, paragraph wrapping, hit testing, fallback and
-painting.
+ICU's data: family lookup, aliases, kerning through HarfBuzz, paragraph wrapping, hit testing,
+fallback by script and language, and painting.
 
 See the [drawing demo](../../apps/ui-demo/README.md) for tests, measurements,
 and limits. The [native UI document](../../library/ui.md#rendering-and-text)

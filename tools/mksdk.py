@@ -373,6 +373,7 @@ def main() -> int:
     parser.add_argument("--driver", required=True)
     parser.add_argument("--link-tool", required=True)
     parser.add_argument("--icon-tool", required=True)
+    parser.add_argument("--share", action="append", default=[], help="DEST=SRC: a source file under share/")
     parser.add_argument("--compile-flag", action="append", default=[])
     parser.add_argument("--c-flag", action="append", default=[])
     parser.add_argument("--cxx-flag", action="append", default=[])
@@ -437,6 +438,9 @@ def main() -> int:
     export.copy(options.link_tool, os.path.join("share", "link-and-split.py"))
     # The icon compiler, so a bundle can carry its own set, as the system's are made.
     export.copy(options.icon_tool, os.path.join("share", "mkicons.py"))
+    # Sources a program compiles into itself, such as the font manager for one with its own Skia.
+    for destination, source in pairs(options.share):
+        export.copy(source, os.path.join("share", destination))
     # Rust: the cargo driver, and the libc crate it patches in for crates.io's, the one the
     # toolchain's standard library for the target was built with.
     export.copy(options.cargo_driver, os.path.join("bin", "desktop-cargo"))

@@ -59,8 +59,9 @@ pictures and blobs keep what they draw with after the `Text` is gone.
 `/User/Fonts` if the user volume has it, then `/Desktop/Fonts` ([layers.h](../../user-include/base/layers.h)),
 read the first time anything asks; on the build machine, the tree's [fonts](../../fonts/README.md).
 It is [the Skia port's manager](../../ports/skia/README.md#text): families and styles come from the
-fonts themselves, by any family name they carry, and a family and style on the user volume hides
-the system's. Only `.ttf`, `.otf` and `.ttc` files are read. A file is mapped when its font is first
+fonts themselves, by any family name they carry in any case, aliases and the order and languages
+fallback goes by from each directory's `Families.txt`, and a family and style on the user volume
+hides the system's. Only `.ttf`, `.otf` and `.ttc` files are read. A file is mapped when its font is first
 drawn, so every process that draws with it shares the pages. A font added to or removed from either
 directory is seen by processes started afterwards.
 

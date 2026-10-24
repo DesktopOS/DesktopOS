@@ -1068,6 +1068,9 @@ sdk_command = [
   src_root / 'tools' / 'link-and-split.py',
   '--icon-tool',
   src_root / 'tools' / 'mkicons.py',
+  # The font manager's source, for a program that builds its own Skia; see ports/skia/README.md.
+  '--share=skia/fonts.cpp=' + src_root / 'ports' / 'skia' / 'fonts.cpp',
+  '--share=skia/include/skia/fonts.h=' + src_root / 'user-include' / 'skia' / 'fonts.h',
   # Rust: cargo and rustc from the toolchain, the cargo driver, and the libc crate the toolchain's
   # standard library was built with. See toolchain/README.md#rust.
   '--tool=cargo=' + toolchain_bin / 'cargo',
@@ -1268,6 +1271,8 @@ sdk_export = custom_target(
     'tools/desktop-cargo.py',
     'tools/link-and-split.py',
     'tools/mkicons.py',
+    'ports/skia/fonts.cpp',
+    'user-include/skia/fonts.h',
     toolchain_bin / '..' / 'rust.json',
   ),
   command: sdk_command,
@@ -1913,11 +1918,13 @@ foreach name, bundle : icon_bundles
   desktop_inputs += bundle
 endforeach
 
-# The installed fonts, which drawing's font manager reads at /Desktop/Fonts, with the license each
-# requires to travel with it and the Nerd Font README that records its icons' attribution. On the
+# The installed fonts, which drawing's font manager reads at /Desktop/Fonts, with what it knows of
+# them beyond what they say (Families.txt), the license each requires to travel with it and the
+# Nerd Font README that records its icons' attribution. On the
 # volume rather than in the boot archive, like libskia.so and libwindow.so, since nothing that runs
 # before mounting draws. fonts/README.md records each file's source and purpose.
 foreach name : font_files + [
+  'Families.txt',
   'OFL-Arimo.txt',
   'OFL-CascadiaCode.txt',
   'OFL-Cousine.txt',

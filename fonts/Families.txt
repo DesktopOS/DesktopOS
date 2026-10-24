@@ -1,0 +1,63 @@
+# What the font manager knows of these fonts beyond what they say themselves. It reads this file
+# in each font directory, /User/Fonts before /Desktop/Fonts (ports/skia/fonts.cpp), so a person's
+# own file there can add to this one or change it. Names match without regard to ASCII case. Lines:
+#
+#   alias NAME = FAMILY[, FAMILY...]
+#       A request for NAME gets the first of these families that is installed, unless a family is
+#       installed under NAME itself. The first file to give NAME decides it.
+#   fallback FAMILY
+#       Fallback, which finds a font for a character the requested one lacks, tries these families
+#       first, in the order their lines come, then every other family in file-name order.
+#   language FAMILY = TAG[, TAG...]
+#       The BCP 47 languages FAMILY's glyphs are drawn for. For a character written in a
+#       language's script, fallback takes the family drawn for the caller's language, then for the
+#       process's locale, over the order above. The first file to give FAMILY decides it.
+
+# The families pages name most, and Chromium's defaults for the generic families, as the fonts drawn
+# to the same metrics, so text set in them takes the room it was laid out in.
+alias Arial = Arimo
+alias Helvetica = Arimo
+alias Liberation Sans = Arimo
+alias Times New Roman = Tinos
+alias Times = Tinos
+alias Liberation Serif = Tinos
+alias Courier New = Cousine
+alias Courier = Cousine
+alias Liberation Mono = Cousine
+alias Latin Modern Math = Noto Sans Math
+
+# The CSS generic families, for a program that asks for one by name.
+alias sans-serif = Arimo
+alias serif = Tinos
+alias monospace = Cousine
+alias system-ui = Noto Sans
+alias math = Noto Sans Math
+alias emoji = Noto Color Emoji
+
+# The UI's font, then one font for each script it lacks, so a character missing from proportional
+# text comes from a font made to sit beside it rather than from a terminal font.
+fallback Noto Sans
+fallback Noto Sans Arabic
+fallback Noto Sans Armenian
+fallback Noto Sans Bengali
+fallback Noto Sans Devanagari
+fallback Noto Sans Ethiopic
+fallback Noto Sans Georgian
+fallback Noto Sans Hebrew
+fallback Noto Sans Tamil
+fallback Noto Sans Thai
+fallback Noto Sans Symbols 2
+fallback Noto Sans Math
+fallback Noto Sans CJK JP
+fallback Noto Sans CJK KR
+fallback Noto Sans CJK SC
+fallback Noto Sans CJK TC
+fallback Noto Sans CJK HK
+fallback Noto Color Emoji
+
+# One collection draws the Han characters each region writes differently in that region's forms.
+language Noto Sans CJK JP = ja
+language Noto Sans CJK KR = ko
+language Noto Sans CJK SC = zh-Hans
+language Noto Sans CJK TC = zh-Hant
+language Noto Sans CJK HK = zh-Hant-HK

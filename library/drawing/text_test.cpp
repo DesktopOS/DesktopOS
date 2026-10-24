@@ -79,7 +79,7 @@ int main() {
   check("text inks pixels",
         inked([&](SkCanvas &canvas) { sans->draw(canvas, "Hello", 0, 30, SK_ColorBLACK); }) > 50);
 
-  // A character Noto Sans lacks, shaped in a string and drawn alone, comes from the Nerd Font.
+  // A character Noto Sans lacks, shaped in a string and drawn alone, comes from another font.
   check("a missing character in a string falls back",
         inked([&](SkCanvas &canvas) { sans->draw(canvas, "\xee\x82\xb0", 0, 30, SK_ColorBLACK); }) >
             20);
