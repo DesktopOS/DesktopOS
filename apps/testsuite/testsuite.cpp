@@ -1852,6 +1852,84 @@ static uint64_t chargedMicroseconds(uint64_t id, uint64_t &uptime, int &failures
   return charged;
 }
 
+// A program may read the processor's free-running counter itself, as libraries such as abseil do
+// for cycle counts: the time-stamp counter on x86-64, and the virtual counter and its frequency on
+// aarch64, which the kernel opens to programs (kernel/arch/aarch64/time.cpp). A read the kernel
+// had not opened would end this process.
+static uint64_t readCycleCounter() {
+  uint64_t count;
+#if defined(__x86_64__)
+  uint32_t low, high;
+  asm volatile("rdtsc" : "=a"(low), "=d"(high));
+  count = (static_cast<uint64_t>(high) << 32) | low;
+#elif defined(__aarch64__)
+  asm volatile("isb\n"
+               "mrs %0, cntvct_el0"
+               : "=r"(count));
+#endif
+  return count;
+}
+
+static int useCycleCounter() {
+  int failures = 0;
+
+#if defined(__aarch64__)
+  uint64_t frequency;
+  asm volatile("mrs %0, cntfrq_el0" : "=r"(frequency));
+  if (!frequency) {
+    desktop::base::logError("useCycleCounter: the counter's frequency reads as zero.");
+    ++failures;
+  }
+#endif
+
+  // A millisecond's sleep is far longer than any counter's period.
+  auto before = readCycleCounter();
+  usleep(1000);
+  auto after = readCycleCounter();
+  if (after <= before) {
+    desktop::base::logError("useCycleCounter: the counter did not advance (%llu, then %llu).",
+                            static_cast<unsigned long long>(before),
+                            static_cast<unsigned long long>(after));
+    ++failures;
+  }
+
+  return failures;
+}
+
+// An atomic object too large to be lock-free, whose operations clang turns into calls to
+// __atomic_load, __atomic_store and the rest, which libbase.so supplies from compiler-rt
+// (library/compiler-rt/meson.build).
+static int useLargeAtomics() {
+  struct Large {
+    uint64_t words[4];
+    bool operator==(const Large &) const = default;
+  };
+  int failures = 0;
+  auto check = [&failures](bool held, const char *what) {
+    if (!held) {
+      ++failures;
+      desktop::base::logError("useLargeAtomics: %s.", what);
+    }
+  };
+
+  std::atomic<Large> value(Large{{1, 2, 3, 4}});
+  check(!value.is_lock_free(), "a 32-byte atomic claims to be lock-free");
+  check(value.load() == Large{{1, 2, 3, 4}}, "load did not see the initial value");
+  value.store(Large{{5, 6, 7, 8}});
+  check(value.load() == Large{{5, 6, 7, 8}}, "load did not see a store");
+  check(value.exchange(Large{{9, 9, 9, 9}}) == Large{{5, 6, 7, 8}},
+        "exchange did not return the old value");
+  Large expected{{9, 9, 9, 9}};
+  check(value.compare_exchange_strong(expected, Large{{0, 0, 0, 1}}),
+        "compare-exchange failed with the current value");
+  expected = Large{{1, 1, 1, 1}};
+  check(!value.compare_exchange_strong(expected, Large{{2, 2, 2, 2}}) &&
+            expected == Large{{0, 0, 0, 1}},
+        "compare-exchange succeeded with a stale value, or did not report the current one");
+
+  return failures;
+}
+
 static int useProcessorTime() {
   constexpr uint64_t kSpin = 200000;
   int failures = 0;
@@ -25166,6 +25244,14 @@ int main(int argc, char *argv[], char *[]) {
   }
 
   if (auto result = runTest("processor time", useProcessorTime)) {
+    return result;
+  }
+
+  if (auto result = runTest("cycle counter", useCycleCounter)) {
+    return result;
+  }
+
+  if (auto result = runTest("large atomics", useLargeAtomics)) {
     return result;
   }
 

@@ -108,11 +108,12 @@ instruction. Do not discover support by executing a possibly trapping instructio
 in the client. Implement ordered reads in small architecture helpers, with both
 compiler and architecture barriers.
 
-On aarch64, enable EL0 virtual-counter reads through CNTKCTL_EL1 on every
-processor without enabling EL0 timer programming. Use ordered CNTVCT_EL0 reads,
-matching the kernel's counter. Current startup configures EL1 timer access when
-entering from EL2 but does not explicitly configure CNTKCTL_EL1. Check firmware
-and hypervisor restrictions for supported machine profiles. See Arm's
+On aarch64, programs may already read CNTVCT_EL0 and CNTFRQ_EL0: each processor
+sets CNTKCTL_EL1 to allow EL0 virtual-counter reads and nothing else, no timer
+programming and no physical counter (`initializeProcessorTimer` in
+[time.cpp](arch/aarch64/time.cpp)), as libraries such as abseil expect. Use
+ordered CNTVCT_EL0 reads, matching the kernel's counter. Check firmware and
+hypervisor restrictions for supported machine profiles. See Arm's
 [Generic Timer guide](https://developer.arm.com/-/media/Arm%20Developer%20Community/PDF/Learn%20the%20Architecture/Generic%20Timer.pdf?revision=c710e7a7-9f52-4901-8c9d-91b19f44f9c7).
 
 On x86_64, establish user counter access on each CPU rather than relying on an

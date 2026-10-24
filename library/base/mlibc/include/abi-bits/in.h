@@ -184,6 +184,10 @@ struct group_source_req {
 #define IP_ADD_SOURCE_MEMBERSHIP 39
 #define IP_DROP_SOURCE_MEMBERSHIP 40
 
+#define IP_DEFAULT_MULTICAST_TTL 1
+#define IP_DEFAULT_MULTICAST_LOOP 1
+#define IP_MAX_MEMBERSHIPS 20
+
 #if defined(_DEFAULT_SOURCE)
 #define IP_UNICAST_IF 50
 #endif /* defined(_DEFAULT_SOURCE) */

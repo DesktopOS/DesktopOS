@@ -44,6 +44,9 @@ namespace {
 constexpr uint64_t kTimerEnable = 1 << 0;
 constexpr uint64_t kTimerMask = 1 << 1;
 
+// CNTKCTL_EL1.EL0VCTEN: programs may read CNTVCT_EL0, and with it CNTFRQ_EL0.
+constexpr uint64_t kUserVirtualCounter = 1 << 1;
+
 unsigned TimerInterrupt;
 
 // Timer interrupt count exposed for diagnostics.
@@ -227,6 +230,12 @@ void initializeProcessorTimer() {
   // Masked until a deadline is requested; enabling it with nothing to fire for would only assert
   // the line.
   asm volatile("msr cntv_ctl_el0, %0" ::"r"(kTimerMask));
+
+  // Programs may read the virtual counter and its frequency, as they may read the time-stamp
+  // counter on x86-64 and as Linux lets them; libraries such as abseil read it for cycle counts.
+  // The physical counter, the timers and the event stream stay the kernel's. The register's reset
+  // value is unknown, and under Hypervisor.framework it traps the read.
+  asm volatile("msr cntkctl_el1, %0" ::"r"(kUserVirtualCounter));
 
   enableInterrupt(TimerInterrupt, Irql::kTimer);
 }

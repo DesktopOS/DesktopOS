@@ -195,6 +195,7 @@ base_library = static_library(
   cpp_args: base_library_flags + user_cxx_flags + first_party_warning_flags,
   link_whole: [
     base_port_library,
+    compiler_rt_atomic_library,
     cxxabi_library,
     mimalloc_library,
     mlibc_libc_library,
