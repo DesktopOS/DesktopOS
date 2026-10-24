@@ -866,12 +866,14 @@ endforeach
 # against. Resolved in the top-level meson.build, which reads library/ after this file.
 python_module_libraries = {
   'zlib': ['zlib'],
+  '_zstd': ['libzstd'],
   '_ssl': ['libssl', 'libcrypto'],
   '_hashlib': ['libcrypto'],
   '_sqlite3': ['sqlite3'],
 }
 python_module_includes = {
   'zlib': zlib_include,
+  '_zstd': zstd_include,
   '_ssl': openssl_include,
   '_hashlib': openssl_include,
   '_sqlite3': sqlite_include,

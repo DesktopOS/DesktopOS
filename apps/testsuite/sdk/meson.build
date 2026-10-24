@@ -41,3 +41,32 @@ executable(
   'jpeg.c',
   dependencies: [dependency('libjpeg', version: '>=3.2'), dependency('libturbojpeg', version: '>=3.2')],
 )
+
+executable(
+  'CompressionFixture',
+  'compression.c',
+  dependencies: [
+    dependency('libzstd', version: '>=1.5'),
+    dependency('libbrotlienc', version: '>=1.1'),
+    dependency('libbrotlidec', version: '>=1.1'),
+  ],
+)
+
+executable(
+  'ImageFixture',
+  'image.cpp',
+  dependencies: [
+    dependency('libwebp', version: '>=1.6'),
+    dependency('libwebpdemux', version: '>=1.6'),
+    dependency('libwebpmux', version: '>=1.6'),
+    dependency('libavif', version: '>=1.4'),
+    dependency('dav1d', version: '>=1.5'),
+    dependency('skia'),
+  ],
+)
+
+executable(
+  'OpusFixture',
+  'opus.c',
+  dependencies: [dependency('opus', version: '>=1.6')],
+)

@@ -26,8 +26,10 @@
 #define CURL_CA_BUNDLE "/Desktop/Data/ssl/cert.pem"
 #define HAVE_SSL_SET0_WBIO 1
 
-// The system zlib, for compressed transfers.
+// The system zlib, brotli and zstd, for compressed transfers.
 #define HAVE_LIBZ 1
+#define HAVE_BROTLI 1
+#define HAVE_ZSTD 1
 
 // Name resolution on a thread per lookup, so a lookup can time out; getaddrinfo asks the network
 // service, which is safe from any thread.

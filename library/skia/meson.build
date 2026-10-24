@@ -1,7 +1,7 @@
 skia_library = static_library(
   'skia',
   skia_sources + skia_codec_sources + files('../../ports/skia/vulkan.cpp'),
-  cpp_args: user_flags + user_include + user_cxx_flags + skia_flags + skia_codec_flags + zlib_include + libpng_include + libjpeg_include + [
+  cpp_args: user_flags + user_include + user_cxx_flags + skia_flags + skia_codec_flags + zlib_include + libpng_include + libjpeg_include + libwebp_include + libavif_include + [
     '-fvisibility=hidden',
     '-DSKIA_DLL',
     '-DSKIA_IMPLEMENTATION=1',
@@ -35,13 +35,16 @@ if arch == 'x86_64'
   )
   skia_link_inputs += skia_ml3
 endif
-# The PNG and JPEG decoders call into libpng and libjpeg.
+# The PNG, JPEG, WebP and AVIF decoders call into libpng, libjpeg, libwebp and libavif.
 skia_link_libraries = [
   freetype_library,
   harfbuzz_shared_library[0],
   icuuc_shared_library[0],
   libpng_shared_library[0],
   libjpeg_shared_library[0],
+  libwebp_shared_libraries['webp'][0],
+  libwebp_shared_libraries['webpdemux'][0],
+  libavif_shared_library[0],
   cxx_shared_library[0],
   base_shared_library[0],
 ]

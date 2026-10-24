@@ -23,7 +23,7 @@ curl_flags = [
   '-I' + meson.current_source_dir(),
   '-I' + curl_root / 'lib',
   '-DHAVE_CONFIG_H',
-] + port_warning_flags + curl_include + openssl_include + zlib_include
+] + port_warning_flags + curl_include + openssl_include + zlib_include + zstd_include + brotli_include
 
 curl_library_sources = files(
   run_command(libc_python, curl_port_tool, curl_root, '--sources', 'lib', check: true).stdout().strip().split('\n'),

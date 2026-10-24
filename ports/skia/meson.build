@@ -37,9 +37,10 @@ skia_public_flags = [
   '-I' + skia_root,
   '-I' + skia_root / 'include' / 'third_party' / 'vulkan',
 ]
-# The PNG (with ICO) and JPEG decoders, over the ports of libpng and libjpeg-turbo. Upstream's
-# png_decode_libpng and jpeg_decode targets in BUILD.gn name these files, without JPEG gain maps.
-# Only the target library has them: the host build has no libpng or libjpeg-turbo.
+# The PNG (with ICO), JPEG, WebP and AVIF decoders, over the ports of libpng, libjpeg-turbo, libwebp
+# and libavif. Upstream's png_decode_libpng, jpeg_decode, webp_decode and avif targets in BUILD.gn
+# name these files, without JPEG gain maps. Only the target library has them: the host build has
+# none of those libraries.
 skia_codec_sources = files(
   '../../external/skia/src/codec/SkIcoCodec.cpp',
   '../../external/skia/src/codec/SkJpegCodec.cpp',
@@ -50,12 +51,16 @@ skia_codec_sources = files(
   '../../external/skia/src/codec/SkPngCodec.cpp',
   '../../external/skia/src/codec/SkPngCodecBase.cpp',
   '../../external/skia/src/codec/SkPngCompositeChunkReader.cpp',
+  '../../external/skia/src/codec/SkWebpCodec.cpp',
+  '../../external/skia/src/codec/SkAvifCodec.cpp',
 )
 skia_codec_flags = [
   '-DSK_CODEC_DECODES_ICO',
   '-DSK_CODEC_DECODES_JPEG',
   '-DSK_CODEC_DECODES_PNG',
   '-DSK_CODEC_DECODES_PNG_WITH_LIBPNG',
+  '-DSK_CODEC_DECODES_WEBP',
+  '-DSK_CODEC_DECODES_AVIF',
 ]
 # The text stack: FreeType typefaces, a font manager over the installed fonts (fonts.cpp), SkShaper
 # over HarfBuzz, SkUnicode over ICU and SkParagraph. See library/text.md. The public defines are what

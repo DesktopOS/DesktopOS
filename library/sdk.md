@@ -26,7 +26,7 @@ of the program loop), so the two describe one build. It is the same for both mod
 | `include/skia/include/` | Skia's public headers, found as `"include/core/..."` through the `skia` package |
 | `lib/` | The shared libraries a program can link (`libbase.so`, `libc++.so`, `libbase-cpp.so`, `libvulkan.so.1` and every library in `user_libraries`), `libbase-dynamic.a`, `libclang_rt.builtins.a`, `libcapnp-<schema>.a` for each interface no shared library carries, and empty `libm.a`, `libpthread.a`, `libdl.a` and `librt.a`, since `libbase.so` is all of the C library, for builds that link those unconditionally |
 | `lib/pkgconfig/` | A package per library and per interface; see below |
-| `bin/` | `desktop-cc`, `desktop-c++`, [`desktop-cargo`](#rust), and `ar`, `ranlib`, `objcopy` and `strip` wrappers naming the build's tools |
+| `bin/` | `desktop-cc`, `desktop-c++`, [`desktop-cargo`](#rust), [`desktop-pkg-config`](#pkg-config), and `ar`, `ranlib`, `objcopy` and `strip` wrappers naming the build's tools |
 | `share/desktop-sdk.json` | Architecture, target triple, OS commit, the build's tools and the toolchain's stamp, compile flags per language, what each link style adds to clang's, and Rust's cargo, rustc and stamp |
 | `share/rust/libc/` | The libc crate with DesktopOS's module, the one the toolchain's standard library was built with |
 | `share/meson-cross.ini`, `share/toolchain.cmake`, `share/cmake/` | Cross files naming the wrappers. CMake's platform file, `share/cmake/Platform/DesktopOS.cmake`, also makes the SDK the place `find_library`, `find_path` and CMake's Find modules look: `lib/`, and `include/` for headers |
@@ -132,17 +132,26 @@ SDK's libc and the toolchain's standard library go together.
 
 ## pkg-config
 
-Each `.pc` file locates the SDK through `${pcfiledir}`.
+Each `.pc` file locates the SDK through `${pcfiledir}`. The Meson cross file and the CMake
+toolchain file point the build machine's `pkg-config` at them; `bin/desktop-pkg-config` runs it
+over this SDK's packages alone, for builds that take a pkg-config program instead, as Chromium's GN
+build does.
 
 - **A library's package** has the name declared in `user_libraries` and requires the libraries
   its public headers use, which each library declares beside its link in
   `user_library_requires`. [libpng](../ports/libpng/README.md),
   [zlib](../ports/zlib/README.md), [libjpeg-turbo](../ports/libjpeg-turbo/README.md)'s
-  `libjpeg` and `libturbojpeg`, [curl](../ports/curl/README.md)'s `libcurl`,
+  `libjpeg` and `libturbojpeg`, [zstd](../ports/zstd/README.md)'s `libzstd`,
+  [brotli](../ports/brotli/README.md)'s `libbrotlicommon`, `libbrotlidec` and `libbrotlienc`,
+  [libwebp](../ports/libwebp/README.md)'s `libwebp`, `libsharpyuv`, `libwebpdemux` and
+  `libwebpmux`, [dav1d](../ports/dav1d/README.md)'s `dav1d`,
+  [libavif](../ports/libavif/README.md)'s `libavif`, [opus](../ports/opus/README.md)'s `opus`,
+  [curl](../ports/curl/README.md)'s `libcurl`,
   [SQLite](../ports/sqlite/README.md)'s `sqlite3` and
   [OpenSSL](../ports/openssl/README.md)'s `libcrypto` and `libssl` carry their upstream
   versions, and an `openssl` package requires both, as upstream installs it. `skia` carries Skia's public defines and include
-  directories.
+  directories, `libavif` upstream's `AVIF_DLL` and `opus` the directory of its headers, as their
+  upstream packages do.
 - **`base-cpp`** names nothing to link, since every program links `libbase-cpp.so`.
 - **`capnp-<schema>`** is each interface's package. Its headers are on the global path
   already. An interface a shared library includes is used from there, as in the tree,

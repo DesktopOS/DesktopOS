@@ -807,8 +807,8 @@ default the picture is the boot splash's scene, filling the screen, so the first
 the splash; see [the default wallpaper](../artwork/README.md#the-default-wallpaper).
 
 The Compositor reads the file when the setting names another path, or again after a read that
-failed, and keeps its bytes. It decodes them with Skia's PNG, JPEG and BMP decoders
-([the port](../ports/skia/README.md)), turns the picture upright by its EXIF orientation, and
+failed, and keeps its bytes. It decodes them with Skia's PNG, JPEG, WebP, AVIF and BMP decoders
+([the port](../ports/skia/README.md)), the first frame of an animated one, turns the picture upright by its EXIF orientation, and
 composes it over the color into one opaque image the output's size
 ([wallpaper.h](compositor/wallpaper.h)). That happens again only when the output's size or scale,
 the placement or the color changes. The Scene copies the image pixel for pixel wherever it would
@@ -819,7 +819,8 @@ slides with its workspace during a [workspace transition](#workspace-transitions
 
 A path that cannot be read, a file larger than 64 MiB, one that will not decode, or one that would
 decode to more than 2^25 pixels logs an error and shows the color. The host tests check placement
-and drawing; the suite's `useWallpaper` checks reading and the PNG and JPEG decoders.
+and drawing; the suite's `useWallpaper` checks reading and the PNG and JPEG decoders, and its
+`ImageFixture` Skia's WebP and AVIF ones.
 
 Limitations:
 

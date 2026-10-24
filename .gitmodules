@@ -97,3 +97,21 @@
 [submodule "external/rust-libc"]
 	path = external/rust-libc
 	url = https://github.com/rust-lang/libc.git
+[submodule "external/zstd"]
+	path = external/zstd
+	url = https://github.com/facebook/zstd.git
+[submodule "external/brotli"]
+	path = external/brotli
+	url = https://github.com/google/brotli.git
+[submodule "external/libwebp"]
+	path = external/libwebp
+	url = https://github.com/webmproject/libwebp.git
+[submodule "external/dav1d"]
+	path = external/dav1d
+	url = https://code.videolan.org/videolan/dav1d.git
+[submodule "external/libavif"]
+	path = external/libavif
+	url = https://github.com/AOMediaCodec/libavif.git
+[submodule "external/opus"]
+	path = external/opus
+	url = https://github.com/xiph/opus.git

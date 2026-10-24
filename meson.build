@@ -669,6 +669,12 @@ subdir('ports/icu')
 subdir('ports/skia')
 subdir('ports/vulkan-loader')
 subdir('ports/zlib')
+subdir('ports/zstd')
+subdir('ports/brotli')
+subdir('ports/libwebp')
+subdir('ports/dav1d')
+subdir('ports/libavif')
+subdir('ports/opus')
 subdir('ports/libpng')
 subdir('ports/libjpeg-turbo')
 subdir('ports/openssl')
@@ -1101,12 +1107,16 @@ sdk_command += '--header=jconfig.h=' + libjpeg_config.full_path()
 foreach header : ['jpeglib.h', 'jmorecfg.h', 'jerror.h', 'turbojpeg.h']
   sdk_command += '--header=' + header + '=' + libjpeg_root / 'src' / header
 endforeach
-foreach header : openssl_sdk_headers + curl_sdk_headers + sqlite_sdk_headers
+foreach header : openssl_sdk_headers + curl_sdk_headers + sqlite_sdk_headers + zstd_sdk_headers + brotli_sdk_headers + libwebp_sdk_headers + dav1d_sdk_headers + libavif_sdk_headers + opus_sdk_headers
   sdk_command += '--header=' + header
 endforeach
 
-# Skia's public headers, which are found as "include/core/...", so they keep that directory.
+# Skia's public headers, which are found as "include/core/...", so they keep that directory, and the
+# two skcms headers that SkColorSpace.h and SkCodec.h include.
 sdk_command += '--tree=skia/include=' + skia_root / 'include'
+foreach header : ['skcms.h', 'src/skcms_public.h']
+  sdk_command += '--header=skia/modules/skcms/' + header + '=' + skia_root / 'modules' / 'skcms' / header
+endforeach
 
 # Khronos's Vulkan headers, the version Mesa and the loader are built with, which
 # <vulkan/vulkan_desktop.h> includes. vulkan_core.h finds the video codec headers as "vk_video/...",
@@ -1176,6 +1186,21 @@ sdk_command += [
   '--package-version=openssl=' + openssl_version,
   '--package-version=libcurl=' + curl_version,
   '--package-version=sqlite3=' + sqlite_version,
+  '--package-version=libzstd=' + zstd_version,
+  '--package-version=libbrotlicommon=' + brotli_version,
+  '--package-version=libbrotlidec=' + brotli_version,
+  '--package-version=libbrotlienc=' + brotli_version,
+  '--package-version=libsharpyuv=' + libwebp_version,
+  '--package-version=libwebp=' + libwebp_version,
+  '--package-version=libwebpdemux=' + libwebp_version,
+  '--package-version=libwebpmux=' + libwebp_version,
+  '--package-version=dav1d=' + dav1d_version,
+  '--package-version=libavif=' + libavif_version,
+  '--package-version=opus=' + opus_version,
+  # As upstream's packages give them: libavif's callers define AVIF_DLL, and opus's include its
+  # headers without the directory they are installed in, as <opus.h>.
+  '--package-cflag=libavif=-DAVIF_DLL',
+  '--package-cflag=opus=-I' + opus_root / 'include',
 ]
 foreach name, library : user_libraries
   sdk_command += '--package=' + name + '=' + fs.name(library.full_path())
@@ -1241,6 +1266,9 @@ sdk_fixtures = custom_target(
     'PngFixture',
     'JpegFixture',
     'SettingsFixture',
+    'CompressionFixture',
+    'ImageFixture',
+    'OpusFixture',
   ],
   input: sdk_export,
   depend_files: files(
@@ -1253,6 +1281,9 @@ sdk_fixtures = custom_target(
     'apps/testsuite/sdk/png.c',
     'apps/testsuite/sdk/jpeg.c',
     'apps/testsuite/sdk/settings.cpp',
+    'apps/testsuite/sdk/compression.c',
+    'apps/testsuite/sdk/image.cpp',
+    'apps/testsuite/sdk/opus.c',
   ),
   command: [
     find_program(src_root / 'tools' / 'build-with-sdk.py'),
@@ -1271,6 +1302,9 @@ sdk_fixtures = custom_target(
     'PngFixture=@OUTPUT4@',
     'JpegFixture=@OUTPUT5@',
     'SettingsFixture=@OUTPUT6@',
+    'CompressionFixture=@OUTPUT7@',
+    'ImageFixture=@OUTPUT8@',
+    'OpusFixture=@OUTPUT9@',
   ],
   build_by_default: true,
 )
@@ -1652,6 +1686,17 @@ system_libraries = {
   'libpng.so': libpng_shared_library[0],
   'libjpeg.so': libjpeg_shared_library[0],
   'libturbojpeg.so': libturbojpeg_shared_library[0],
+  'libzstd.so': zstd_shared_library[0],
+  'libbrotlicommon.so': brotli_shared_libraries['brotlicommon'][0],
+  'libbrotlidec.so': brotli_shared_libraries['brotlidec'][0],
+  'libbrotlienc.so': brotli_shared_libraries['brotlienc'][0],
+  'libsharpyuv.so': libwebp_shared_libraries['sharpyuv'][0],
+  'libwebp.so': libwebp_shared_libraries['webp'][0],
+  'libwebpdemux.so': libwebp_shared_libraries['webpdemux'][0],
+  'libwebpmux.so': libwebp_shared_libraries['webpmux'][0],
+  'libdav1d.so': dav1d_shared_library[0],
+  'libavif.so': libavif_shared_library[0],
+  'libopus.so': opus_shared_library[0],
   'libcrypto.so': openssl_crypto_library[0],
   'libssl.so': openssl_ssl_library[0],
   'libcurl.so': curl_shared_library[0],
@@ -1974,8 +2019,10 @@ desktop_command += [
 # First, each component's own license file, by the name it is installed under.
 license_files = {
   'DesktopOS': 'LICENSE',
+  'brotli': 'external/brotli/LICENSE',
   'capnproto': 'external/capnproto/LICENSE',
   'curl': 'external/curl/COPYING',
+  'dav1d': 'external/dav1d/COPYING',
   'freetype/LICENSE.TXT': 'external/freetype/LICENSE.TXT',
   'freetype/FTL.TXT': 'external/freetype/docs/FTL.TXT',
   'frigg': 'external/frigg/LICENSE',
@@ -1984,9 +2031,11 @@ license_files = {
   'jq/COPYING': 'external/jq/COPYING',
   'jq/decNumber.html': 'external/jq/vendor/decNumber/ICU-license.html',
   'jq/Oniguruma': 'external/jq/vendor/oniguruma/COPYING',
+  'libavif': 'external/libavif/LICENSE',
   'libjpeg-turbo/LICENSE.md': 'external/libjpeg-turbo/LICENSE.md',
   'libjpeg-turbo/README.ijg': 'external/libjpeg-turbo/README.ijg',
   'libsmarter': 'external/libsmarter/LICENSE',
+  'libwebp': 'external/libwebp/COPYING',
   'llvm/libc++': 'external/llvm-project/libcxx/LICENSE.TXT',
   'llvm/libc++abi': 'external/llvm-project/libcxxabi/LICENSE.TXT',
   'llvm/libunwind': 'external/llvm-project/libunwind/LICENSE.TXT',
@@ -1994,6 +2043,7 @@ license_files = {
   'mimalloc': 'external/mimalloc/LICENSE',
   'mlibc': 'external/mlibc/LICENSE',
   'openssh': 'external/openssh/LICENCE',
+  'opus': 'external/opus/COPYING',
   'openssl': 'external/openssl/LICENSE.txt',
   'python/LICENSE': 'external/cpython/LICENSE',
   'python/license.rst': 'external/cpython/Doc/license.rst',
@@ -2001,6 +2051,7 @@ license_files = {
   'sqlite': 'external/sqlite/LICENSE.md',
   'vulkan-loader': 'external/vulkan-loader/LICENSE.txt',
   'vulkanmemoryallocator': 'external/vulkanmemoryallocator/LICENSE.txt',
+  'zstd': 'external/zstd/LICENSE',
   'zsh': 'external/zsh/LICENCE',
   'ca-certificates': 'ports/openssl/cacert.pem.license',
 }
@@ -2216,9 +2267,15 @@ data_command = [
 # The test media place bundles built through the SDK: BundleFixture carrying its own
 # libbundlefixture.so, BundleBare with no Libraries directory, which binds against the system's, and
 # UiFixture, which links libui and Skia, PngFixture, which uses libpng and zlib, JpegFixture, which
-# uses libjpeg and TurboJPEG, SettingsFixture, which carries a settings schema, and RustFixture,
+# uses libjpeg and TurboJPEG, SettingsFixture, which carries a settings schema, CompressionFixture,
+# which uses zstd and brotli, ImageFixture, which uses libwebp, libavif, dav1d and Skia's codecs over
+# them, with two of libavif's test images beside it, OpusFixture, which uses opus, and RustFixture,
 # which cargo builds, with LibcTest, the libc crate's check.
 sdk_settings_schema = files('apps/testsuite/sdk/settings.schema.json')[0]
+avif_test_images = files(
+  'external/libavif/tests/data/white_1x1.avif',
+  'external/libavif/tests/data/colors-animated-8bpc.avif',
+)
 test_data_command = [
   '--fixture',
   '/Fixture.txt',
@@ -2248,6 +2305,21 @@ test_data_command = [
   '/Apps/SettingsFixture/Settings.schema.json',
   sdk_settings_schema,
   '--entry',
+  '/Apps/CompressionFixture/CompressionFixture',
+  sdk_fixtures[7],
+  '--entry',
+  '/Apps/ImageFixture/ImageFixture',
+  sdk_fixtures[8],
+  '--entry',
+  '/Apps/ImageFixture/white_1x1.avif',
+  avif_test_images[0],
+  '--entry',
+  '/Apps/ImageFixture/colors-animated-8bpc.avif',
+  avif_test_images[1],
+  '--entry',
+  '/Apps/OpusFixture/OpusFixture',
+  sdk_fixtures[9],
+  '--entry',
   '/Apps/RustFixture/RustFixture',
   rust_fixtures[0],
   '--entry',
@@ -2263,8 +2335,11 @@ test_data_inputs = [
   sdk_fixtures[4],
   sdk_fixtures[5],
   sdk_fixtures[6],
+  sdk_fixtures[7],
+  sdk_fixtures[8],
+  sdk_fixtures[9],
   sdk_settings_schema,
-]
+] + avif_test_images
 
 # The drive the suite plugs in over QMP, and a person by hand with tools/run.py --usb. The same for
 # both modes.

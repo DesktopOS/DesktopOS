@@ -8618,18 +8618,26 @@ static int usePython() {
           "print(*asyncio.run(asyncio.wait_for(main(), 30)))\n"},
          0, "True\npaired\nnamed\nf passed\nEpollSelector\n[]\nTrue\nasync 42\n");
 
-  // The modules over system libraries: zlib and gzip, hashlib's OpenSSL constructors (whose type is
-  // _hashlib's HASH rather than a HACL* fallback's), and ssl's library.
+  // The modules over system libraries: zlib and gzip, compression.zstd (with a trained
+  // dictionary), hashlib's OpenSSL constructors (whose type is _hashlib's HASH rather than a HACL*
+  // fallback's), and ssl's library.
   expect({"python", "-c",
           "import gzip, hashlib, ssl, zlib\n"
+          "from compression import zstd\n"
           "data = b'compressible ' * 1000\n"
           "packed = zlib.compress(data)\n"
           "print(len(packed) < 200, zlib.decompress(packed) == data,\n"
           "      gzip.decompress(gzip.compress(data)) == data)\n"
+          "samples = [b'sample %d of a dictionary' % i for i in range(1000)]\n"
+          "trained = zstd.train_dict(samples, 4096)\n"
+          "packed = zstd.compress(data, level=19)\n"
+          "print(len(packed) < 100, zstd.decompress(packed) == data,\n"
+          "      zstd.decompress(zstd.compress(samples[7], zstd_dict=trained), zstd_dict=trained) "
+          "== samples[7])\n"
           "print(hashlib.sha256(b'abc').hexdigest()[:16], type(hashlib.sha256()).__name__,\n"
           "      hashlib.pbkdf2_hmac('sha256', b'pw', b'salt', 1).hex()[:8])\n"
           "print(' '.join(ssl.OPENSSL_VERSION.split()[:2]))\n"},
-         0, "True True True\nba7816bf8f01cfea HASH 6f4ad8c7\nOpenSSL 3.5.9\n");
+         0, "True True True\nTrue True True\nba7816bf8f01cfea HASH 6f4ad8c7\nOpenSSL 3.5.9\n");
 
   // With a network attached: a socket to the host's echo server, and HTTP and HTTPS through
   // urllib to the fixtures, the latter verified by ssl's default context against the system trust
@@ -9356,6 +9364,9 @@ static int useBundles() {
   expect({"UiFixture"}, 0, "a bundle built with the SDK against libui and Skia");
   expect({"PngFixture"}, 0, "installed libpng and zlib through the SDK");
   expect({"JpegFixture"}, 0, "installed libjpeg and TurboJPEG through the SDK");
+  expect({"CompressionFixture"}, 0, "installed zstd and brotli through the SDK");
+  expect({"ImageFixture"}, 0, "installed libwebp, libavif and dav1d, and Skia's codecs over them");
+  expect({"OpusFixture"}, 0, "installed opus through the SDK");
 
   // Rust: cargo builds RustFixture for the same target and the SDK's driver links it. It checks
   // the standard library's fundamentals itself, a line each, and exits 0 if all of them passed.

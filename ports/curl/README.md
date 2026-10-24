@@ -21,7 +21,9 @@ missing sysdep that aborts:
 
 - **TLS** is the system's [OpenSSL](../openssl/README.md), verifying against
   `/Desktop/Data/ssl/cert.pem`, the same trust store OpenSSL itself uses.
-- **Compression** is the system [zlib](../zlib/README.md) (`--compressed`, `Content-Encoding`).
+- **Compression** is the system [zlib](../zlib/README.md), [brotli](../brotli/README.md) and
+  [zstd](../zstd/README.md) (`--compressed`, `Content-Encoding` of `gzip`, `deflate`, `br` and
+  `zstd`).
 - **Name resolution** is the threaded resolver: `getaddrinfo` on a thread per lookup, which asks
   the network service's [resolver](../../services/network.md#name-resolution), so a lookup can
   time out.
@@ -33,7 +35,7 @@ missing sysdep that aborts:
 - **Protocols** are HTTP and HTTPS (HTTP/1.1, with WebSockets), FILE, FTP and FTPS, and the other
   plain-socket ones (DICT, GOPHER, IMAP, POP3, SMTP, TELNET, TFTP). LDAP, RTSP, MQTT, SMB and
   IPFS are configured out, as are Kerberos and SPNEGO, which need libraries the system lacks.
-  There is no HTTP/2 (nghttp2), HTTP/3, brotli, zstd, IDN or public suffix list.
+  There is no HTTP/2 (nghttp2), HTTP/3, IDN or public suffix list.
 - **The manual** is not built in; `curl --manual` says so. `curl --help` works.
 
 The library exports only what upstream marks `CURL_EXTERN`. The tool compiles the `curlx`

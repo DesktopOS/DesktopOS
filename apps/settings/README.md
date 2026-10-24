@@ -59,7 +59,7 @@ made elsewhere follow the same rules as the other controls. See the toolkit's
 
 The window shows every installed domain, such as `system.display`, `system.power`,
 `system.files` and the `system.appearance` colors, fonts and wallpaper, whose image Browse chooses
-from PNG, JPEG and BMP files, and can change them; the
+from PNG, JPEG, WebP, AVIF and BMP files, and can change them; the
 `system.boot` and `system.log` domains are read-only and shown as labels. Settings draws itself in the saved appearance and redraws when it changes,
 reading the domain through its registry rather than opening it a second time. Schema
 shapes no installed schema uses yet are covered by

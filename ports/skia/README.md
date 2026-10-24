@@ -16,13 +16,15 @@ paths, image filters, gradients, SkSL runtime effects, path operations, BMP/WBMP
 decoding, the bundled skcms color management implementation and the text stack described below.
 Ganesh, PDF/SVG, encoders, other codecs and Perfetto are not enabled.
 
-`libskia.so` also decodes PNG and ICO through [libpng](../libpng/README.md) and JPEG through
-[libjpeg-turbo](../libjpeg-turbo/README.md), without JPEG gain maps: upstream's
-`png_decode_libpng` and `jpeg_decode` targets, whose files [meson.build](meson.build) names,
-since `BUILD.gn` lists them inline rather than in a `.gni`. They are compiled only into the
-target library, so `SkCodec::MakeFromData` finds them there, and the host build used by tests
-decodes BMP alone. The [wallpaper](../../services/windows.md#the-desktop) is their first user,
-and the suite's `useWallpaper` checks them. The one
+`libskia.so` also decodes PNG and ICO through [libpng](../libpng/README.md), JPEG through
+[libjpeg-turbo](../libjpeg-turbo/README.md), without JPEG gain maps, WebP, still and animated,
+through [libwebp](../libwebp/README.md), and AVIF through [libavif](../libavif/README.md): upstream's
+`png_decode_libpng`, `jpeg_decode`, `webp_decode` and `avif` targets, whose files
+[meson.build](meson.build) names, since `BUILD.gn` lists them inline rather than in a `.gni`. They
+are compiled only into the target library, so `SkCodec::MakeFromData` finds them there, and the
+host build used by tests decodes BMP alone. The [wallpaper](../../services/windows.md#the-desktop)
+is their first user. The suite's `useWallpaper` checks the PNG and JPEG decoders, and its
+`ImageFixture` the WebP and AVIF ones, through the SDK. The one
 GPU dependency is AMD's Vulkan Memory Allocator (VMA), the allocator behind Skia's own
 `VulkanMemoryAllocator`, pinned in `external/vulkanmemoryallocator` at the revision
 Skia's `DEPS` names; its license is in that directory. Effect deserialization is disabled. The [drawing library](../../library/drawing/README.md) builds

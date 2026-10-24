@@ -101,20 +101,27 @@ class ExportTest(unittest.TestCase):
 
     def test_include_inside_a_tree(self) -> None:
         self.assertEqual(
-            mksdk.rewrite_include("-I/src/external/skia/include/third_party/vulkan", self.trees),
+            mksdk.rewrite_include("-I/src/external/skia/include/third_party/vulkan", self.trees, {}),
             "-I${includedir}/skia/include/third_party/vulkan",
         )
 
     def test_include_above_a_tree(self) -> None:
         # Skia's headers are found as "include/core/...", so its root names the tree's parent.
-        self.assertEqual(mksdk.rewrite_include("-I/src/external/skia", self.trees), "-I${includedir}/skia")
+        self.assertEqual(mksdk.rewrite_include("-I/src/external/skia", self.trees, {}), "-I${includedir}/skia")
 
     def test_defines_pass_through(self) -> None:
-        self.assertEqual(mksdk.rewrite_include("-DSK_GRAPHITE", self.trees), "-DSK_GRAPHITE")
+        self.assertEqual(mksdk.rewrite_include("-DSK_GRAPHITE", self.trees, {}), "-DSK_GRAPHITE")
+
+    def test_include_of_exported_headers(self) -> None:
+        # opus's headers are exported into include/opus, and its package names that directory.
+        exported = {"/src/external/opus/include": "opus"}
+        self.assertEqual(
+            mksdk.rewrite_include("-I/src/external/opus/include", self.trees, exported), "-I${includedir}/opus"
+        )
 
     def test_unexported_include_is_refused(self) -> None:
         with self.assertRaises(SystemExit):
-            mksdk.rewrite_include("-I/src/elsewhere", self.trees)
+            mksdk.rewrite_include("-I/src/elsewhere", self.trees, {})
 
     def test_library_flags(self) -> None:
         self.assertEqual(mksdk.library_flag("libui.so"), "-lui")

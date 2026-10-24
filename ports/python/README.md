@@ -48,7 +48,8 @@ hashlib fallbacks are built in as well: their HACL support objects overlap, and 
 separate objects would carry six copies. Everything else in `modules.list` is a shared
 object in `/Desktop/Apps/python315-modules`, named `<module>.<SOABI>.so` and opened by
 `Python/dynload_shlib.c` the first time something imports it. The modules wrapping a
-system library link its shared object: `zlib` links `libz.so`, `_ssl` and `_hashlib`
+system library link its shared object: `zlib` links `libz.so`, `_zstd`, behind
+`compression.zstd`, [zstd](../zstd/README.md)'s `libzstd.so`, `_ssl` and `_hashlib`
 [OpenSSL](../openssl/README.md)'s, and `_sqlite3`, under the `sqlite3` package,
 [SQLite](../sqlite/README.md)'s `libsqlite3.so`.
 

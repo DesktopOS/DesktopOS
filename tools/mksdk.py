@@ -159,11 +159,14 @@ def copy_archive(export: Export, ar: str, source: str, destination: str) -> None
     run([ar, "--format=gnu", "qcLs", target, source])
 
 
-def rewrite_include(flag: str, trees: list[tuple[str, str]]) -> str:
-    """Points an -I flag naming a directory in the tree at its exported copy under include/."""
+def rewrite_include(flag: str, trees: list[tuple[str, str]], header_directories: dict[str, str]) -> str:
+    """Points an -I flag naming a directory in the tree at its exported copy under include/: a tree,
+    or a directory headers were exported from, all of them to one directory, as opus's are."""
     if not flag.startswith("-I"):
         return flag
     path = os.path.normpath(flag[2:])
+    if path in header_directories:
+        return "-I${includedir}/" + header_directories[path] if header_directories[path] else "-I${includedir}"
     for destination, source in trees:
         if path == source or path.startswith(source + os.sep):
             return "-I${includedir}/" + os.path.normpath(os.path.join(destination, os.path.relpath(path, source)))
@@ -405,6 +408,7 @@ def main() -> int:
     for flag in options.cxx_include:
         export.merge(os.path.normpath(flag[2:]), os.path.join("include", "c++", "v1"), libcxx)
     general: set[str] = set()
+    header_directories: dict[str, str] = {}
     for flag in options.include:
         export.merge(os.path.normpath(flag[2:]), "include", general)
     for destination, source in pairs(options.header):
@@ -412,6 +416,7 @@ def main() -> int:
             raise SystemExit(f"mksdk: {destination} is already exported from an include root")
         general.add(os.path.normpath(destination))
         export.copy(source, os.path.join("include", destination))
+        header_directories.setdefault(os.path.dirname(os.path.normpath(source)), os.path.dirname(destination))
     trees = [(destination, os.path.normpath(source)) for destination, source in pairs(options.tree)]
     for destination, source in trees:
         export.tree(source, os.path.join("include", destination))
@@ -453,6 +458,15 @@ def main() -> int:
     )
     for name, tool, extra in wrappers:
         export.write(os.path.join("bin", name), f'#!/bin/sh\nexec "{tool}"{extra} "$@"\n', executable=True)
+    # The build machine's pkg-config over this SDK's packages alone, for builds that take a
+    # pkg-config program rather than a directory, as Meson's cross file and CMake's toolchain file do.
+    export.write(
+        os.path.join("bin", "desktop-pkg-config"),
+        "#!/bin/sh\n"
+        'sdk="$(cd "$(dirname "$0")/.." && pwd)"\n'
+        'PKG_CONFIG_LIBDIR="$sdk/lib/pkgconfig" PKG_CONFIG_PATH= PKG_CONFIG_SYSROOT_DIR= exec pkg-config "$@"\n',
+        executable=True,
+    )
 
     description = {
         "architecture": options.architecture,
@@ -485,7 +499,7 @@ def main() -> int:
         requires.setdefault(name, []).append(required)
     cflags: dict[str, list[str]] = {}
     for name, flag in pairs(options.package_cflag):
-        cflags.setdefault(name, []).append(rewrite_include(flag, trees))
+        cflags.setdefault(name, []).append(rewrite_include(flag, trees, header_directories))
     for name, library in pairs(options.package):
         export.write(
             os.path.join("lib", "pkgconfig", name + ".pc"),

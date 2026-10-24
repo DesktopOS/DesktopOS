@@ -63,10 +63,11 @@ shared grp
 shared resource
 
 # Sockets over the network service, and the modules linking a system library: zlib links libz.so,
-# _ssl libssl.so and libcrypto.so, _hashlib libcrypto.so, and _sqlite3 libsqlite3.so.
-# apps/meson.build names each one's libraries.
+# _zstd (behind compression.zstd) libzstd.so, _ssl libssl.so and libcrypto.so, _hashlib
+# libcrypto.so, and _sqlite3 libsqlite3.so. apps/meson.build names each one's libraries.
 shared _socket
 shared zlib
+shared _zstd
 shared _ssl
 shared _hashlib
 shared _sqlite3
