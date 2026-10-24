@@ -150,8 +150,8 @@ build does.
   [SQLite](../ports/sqlite/README.md)'s `sqlite3` and
   [OpenSSL](../ports/openssl/README.md)'s `libcrypto` and `libssl` carry their upstream
   versions, and an `openssl` package requires both, as upstream installs it. `skia` carries Skia's public defines and include
-  directories, `libavif` upstream's `AVIF_DLL` and `opus` the directory of its headers, as their
-  upstream packages do.
+  directories, `libavif` upstream's `AVIF_DLL`, and `libsharpyuv` and `opus` the directories of
+  their headers, as their upstream packages do.
 - **`base-cpp`** names nothing to link, since every program links `libbase-cpp.so`.
 - **`capnp-<schema>`** is each interface's package. Its headers are on the global path
   already. An interface a shared library includes is used from there, as in the tree,

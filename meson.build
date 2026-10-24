@@ -1197,9 +1197,11 @@ sdk_command += [
   '--package-version=dav1d=' + dav1d_version,
   '--package-version=libavif=' + libavif_version,
   '--package-version=opus=' + opus_version,
-  # As upstream's packages give them: libavif's callers define AVIF_DLL, and opus's include its
-  # headers without the directory they are installed in, as <opus.h>.
+  # As upstream's packages give them: libavif's callers define AVIF_DLL, libsharpyuv's include its
+  # headers as <sharpyuv/sharpyuv.h>, from the webp/ directory, and opus's include its headers
+  # without the directory they are installed in, as <opus.h>.
   '--package-cflag=libavif=-DAVIF_DLL',
+  '--package-cflag=libsharpyuv=-I' + libwebp_root / 'src' / 'webp',
   '--package-cflag=opus=-I' + opus_root / 'include',
 ]
 foreach name, library : user_libraries

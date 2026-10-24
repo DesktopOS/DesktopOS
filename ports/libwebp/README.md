@@ -17,7 +17,8 @@ decoder-only library, are not built.
 
 [The SDK](../../library/sdk.md) exports the headers where upstream installs them, `webp/` and
 `webp/sharpyuv/`, and the `libwebp`, `libsharpyuv`, `libwebpdemux` and `libwebpmux` pkg-config
-packages with the upstream version. [Skia](../skia/README.md) decodes WebP images, still and
+packages with the upstream version. As upstream's does, `libsharpyuv`'s adds `webp/` to the include
+path, so its headers are `<sharpyuv/sharpyuv.h>`. [Skia](../skia/README.md) decodes WebP images, still and
 animated, with it.
 
 [The SDK fixture](../../apps/testsuite/sdk/image.cpp), which `useBundles` runs, checks lossless and
