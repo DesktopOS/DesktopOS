@@ -168,6 +168,44 @@ const ImageEntry *findImage(uintptr_t start, size_t size) {
 
   return nullptr;
 }
+
+// A reservation a program lent the C library, so its address-based calls (mprotect, madvise, mmap
+// with MAP_FIXED, munmap) reach memory the program placed there itself. The library owns the handle
+// from lending to return. See library/README.md#the-c-library.
+struct LentEntry {
+  uintptr_t start;
+  size_t size;
+  VmarHandle vmar;
+};
+
+// In pages from the heap, as the image table is, so the calls that use it never depend on the
+// allocator, which reaches them itself. Few entries, so a search is a short scan.
+pthread_mutex_t LentLock = PTHREAD_MUTEX_INITIALIZER;
+LentEntry *Lent = nullptr;
+size_t LentCount = 0;
+size_t LentCapacity = 0;
+
+// Room for one more entry. Under LentLock.
+bool reserveLent() {
+  if (LentCount < LentCapacity) {
+    return true;
+  }
+
+  auto bytes = LentCapacity ? 2 * LentCapacity * sizeof(LentEntry) : kPageSize;
+  uintptr_t grown = 0;
+  if (failed(allocate(0, bytes, MemoryPermissions::kReadWrite, &grown))) {
+    return false;
+  }
+
+  if (Lent) {
+    memcpy(reinterpret_cast<void *>(grown), Lent, LentCount * sizeof(LentEntry));
+    release(reinterpret_cast<uintptr_t>(Lent), LentCapacity * sizeof(LentEntry));
+  }
+
+  Lent = reinterpret_cast<LentEntry *>(grown);
+  LentCapacity = bytes / sizeof(LentEntry);
+  return true;
+}
 } // namespace
 
 long __desktop_imageProtect(uintptr_t start, size_t size, uint64_t protection) {
@@ -186,6 +224,66 @@ long __desktop_imageProtect(uintptr_t start, size_t size, uint64_t protection) {
 
   return static_cast<long>(
       vmarProtect(vmar, start, size, static_cast<MemoryPermissions>(protection)));
+}
+
+long __desktop_reservationLend(uint64_t vmar, uintptr_t start, size_t size) {
+  if ((start % kPageSize) || !size || (start + size < start)) {
+    return static_cast<long>(SystemCallError::kInvalid);
+  }
+
+  pthread_mutex_lock(&LentLock);
+  auto result = SystemCallError::kSuccess;
+  for (size_t index = 0; index < LentCount; ++index) {
+    const auto &entry = Lent[index];
+    if ((start < entry.start + entry.size) && (entry.start < start + size)) {
+      result = SystemCallError::kExists;
+    }
+  }
+  if (result == SystemCallError::kSuccess) {
+    if (reserveLent()) {
+      Lent[LentCount++] = {start, size, VmarHandle(vmar)};
+    } else {
+      result = SystemCallError::kNoMemory;
+    }
+  }
+  pthread_mutex_unlock(&LentLock);
+  return static_cast<long>(result);
+}
+
+long __desktop_reservationReturn(uintptr_t start) {
+  pthread_mutex_lock(&LentLock);
+  auto vmar = VmarHandle();
+  auto found = false;
+  for (size_t index = 0; index < LentCount; ++index) {
+    if (Lent[index].start == start) {
+      vmar = Lent[index].vmar;
+      Lent[index] = Lent[--LentCount];
+      found = true;
+      break;
+    }
+  }
+  pthread_mutex_unlock(&LentLock);
+
+  if (!found) {
+    return static_cast<long>(SystemCallError::kNotFound);
+  }
+  return static_cast<long>(handleClose(vmar));
+}
+
+long __desktop_reservationFind(uintptr_t start, size_t size, void *vmar) {
+  pthread_mutex_lock(&LentLock);
+  auto result = SystemCallError::kOutOfBounds;
+  for (size_t index = 0; index < LentCount; ++index) {
+    const auto &entry = Lent[index];
+    if ((start >= entry.start) && (start - entry.start < entry.size) &&
+        (size <= entry.size - (start - entry.start))) {
+      *static_cast<VmarHandle *>(vmar) = entry.vmar;
+      result = SystemCallError::kSuccess;
+      break;
+    }
+  }
+  pthread_mutex_unlock(&LentLock);
+  return static_cast<long>(result);
 }
 
 long __desktop_processVmar(void *vmar) {

@@ -674,6 +674,68 @@ void lowAddresses(Checks &checks) {
   checks.check(!readable(reinterpret_cast<const void *>(kUserArenaStart - kPageSize)),
                "the page below the arena could be read");
 }
+
+// A reservation of the program's own, lent to the C library, as V8 lends its sandbox so that
+// PartitionAlloc, which commits and frees with POSIX calls, can manage memory inside it. Lent
+// through a handle without kExecute, which bounds what the library can do there.
+void lent(Checks &checks) {
+  constexpr size_t kPages = 64;
+  uintptr_t start = 0;
+  VmarHandle owner;
+  if (!checks.expect("Reserving a range to lend",
+                     base::vmarReserve(kCurrentAddressSpace, kPages * kPageSize, 0, &start, &owner),
+                     SystemCallError::kSuccess)) {
+    return;
+  }
+  auto memory = reinterpret_cast<char *>(start);
+  auto place = [&](int protection) {
+    return mmap(memory, kPages * kPageSize, protection, kAnonymous | MAP_FIXED, -1, 0);
+  };
+
+  // Not lent yet: the library has no handle to it.
+  checks.check((place(PROT_NONE) == MAP_FAILED) && (errno == ENOMEM),
+               "MAP_FIXED reached a reservation that was not lent");
+
+  Handle reduced;
+  HandleRights rights(VmarRights::kDuplicate | VmarRights::kObserve | VmarRights::kRead |
+                      VmarRights::kWrite | VmarRights::kAlloc);
+  if (!checks.expect("Duplicating the handle to lend",
+                     base::handleDuplicate(owner, rights, &reduced), SystemCallError::kSuccess)) {
+    base::handleClose(owner);
+    return;
+  }
+  checks.expect(
+      "Lending the reservation",
+      base::lendReservation(VmarHandle(static_cast<uint64_t>(reduced)), start, kPages * kPageSize),
+      SystemCallError::kSuccess);
+  checks.expect("Lending an overlapping range",
+                base::lendReservation(VmarHandle(), start + kPageSize, kPageSize),
+                SystemCallError::kExists);
+
+  // Reserved inaccessible, opened, written, discarded, as PartitionAlloc's commit and decommit.
+  checks.check(place(PROT_NONE) == memory, "MAP_FIXED in the lent reservation");
+  checks.check(!readable(memory), "inaccessible lent memory could be read");
+  checks.check(!mprotect(memory, 2 * kPageSize, PROT_READ | PROT_WRITE), "opening lent memory");
+  memory[0] = 3;
+  memory[kPageSize] = 4;
+  checks.check(!madvise(memory, kPageSize, MADV_DONTNEED), "discarding lent memory");
+  checks.check(!memory[0] && (memory[kPageSize] == 4), "a discard changed the wrong page");
+  checks.check((mprotect(memory, kPageSize, PROT_READ | PROT_EXEC) == -1) && (errno == EACCES),
+               "lent memory became executable through a handle without kExecute");
+  checks.check(place(PROT_READ | PROT_WRITE) == memory && !memory[kPageSize],
+               "MAP_FIXED did not replace lent memory with zeroed memory");
+  checks.check(!munmap(memory, kPageSize), "unmapping lent memory");
+  checks.check(!readable(memory), "unmapped lent memory could be read");
+  checks.check(writable(memory + kPageSize), "unmapping freed more than it was asked to");
+
+  // Taken back: the library's handle is gone, and the owner's still releases the reservation.
+  checks.expect("Taking the reservation back", base::returnReservation(start),
+                SystemCallError::kSuccess);
+  checks.expect("Taking it back twice", base::returnReservation(start), SystemCallError::kNotFound);
+  checks.check((mprotect(memory + kPageSize, kPageSize, PROT_NONE) == -1) && (errno == ENOMEM),
+               "mprotect reached a reservation that was taken back");
+  checks.expect("Releasing the reservation", base::handleClose(owner), SystemCallError::kSuccess);
+}
 } // namespace
 } // namespace desktop::reservations_test
 
@@ -686,6 +748,7 @@ int useLargeReservations() {
   align(checks);
   freeTables(checks);
   lowAddresses(checks);
+  lent(checks);
   return checks.failures;
 }
 

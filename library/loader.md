@@ -339,8 +339,8 @@ with:
 - **Nothing becomes executable.** `PROT_EXEC` is `EACCES`, even for a program with `jit` and for
   code that already is: what runs from the image is what the Loader placed. A program that compiles
   code makes its own memory for it.
-- A range neither the heap nor one of these reservations holds whole is `ENOMEM`, as is one with a
-  hole.
+- A range neither the heap, one of these reservations nor a reservation the program
+  [lent the library](README.md#the-c-library) holds whole is `ENOMEM`, as is one with a hole.
 
 Only the objects' reservations are given. The first thread's stack, the module table and the
 arguments of TLS descriptors are not, and `munmap` and `mmap` with `MAP_FIXED` still reach only the

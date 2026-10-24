@@ -204,6 +204,13 @@ reservations with `vmarReserve` rather than through `mmap`. This also helps in o
 
 libc's reservation stays as it is. The rest of Chromium's `mmap` calls are ordinary sizes.
 
+V8's platform reserves its own this way. PartitionAlloc still commits, discards and decommits with
+`mprotect`, `madvise` and `mmap(MAP_FIXED)`, including in the pool for ArrayBuffers that Chromium
+places inside the sandbox. V8 lends each reservation it makes to the C library
+(`lendReservation` in [memory.h](../../user-include/base/memory.h); see
+[the C library](../../library/README.md#the-c-library)), through the handle it keeps, without
+`kExecute` for the sandbox, so those calls reach the pool with exactly V8's rights there.
+
 ### 9. The low 4 GB is unmappable
 
 Closed. Nothing is ever mapped below `kUserArenaStart`

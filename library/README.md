@@ -99,6 +99,18 @@ rewritten where this system has no POSIX equivalent underneath
   being created detached; a joinable thread never joined keeps its block. The
   static Loader's blocks are mlibc's and are never freed. See
   [thread.cpp](base/mlibc/thread.cpp).
+- **Memory.** Anonymous `mmap` places memory in the C library's one reservation, the heap, and
+  `mprotect`, `madvise` and `munmap` act on it there; `mprotect` also reaches the program's own
+  image ([protecting the image](loader.md#protecting-the-image)). A program that makes a
+  reservation of its own can lend it to the library with `lendReservation`
+  ([memory.h](../user-include/base/memory.h)), giving it a handle and the range it covers. Those
+  calls, and `mmap` with `MAP_FIXED`, then act on memory in that range as on the heap, through that
+  handle alone, so its rights bound them: V8 lends its sandbox through a handle without `kExecute`,
+  which is how PartitionAlloc commits and frees the ArrayBuffer memory it keeps there. `munmap` in
+  a lent range frees the pages and leaves the reservation, which only its owner releases, after
+  taking the range back with `returnReservation`. The heap is asked first, so lending costs the
+  calls on it nothing, and an address in a lent range costs a scan of a short table before the
+  same system call the owner would make.
 - **Resource limits.** `getrlimit` answers every resource, and only
   `RLIMIT_NOFILE` is enforced: the descriptor table hands out numbers below its
   soft limit, which starts at the table's ceiling of 4096 and is also

@@ -20,6 +20,9 @@
 extern "C" Export long __desktop_processVmar(void *vmar);
 extern "C" Export long __desktop_stackVmar(void *vmar);
 extern "C" Export long __desktop_imageProtect(uintptr_t start, size_t size, uint64_t protection);
+extern "C" Export long __desktop_reservationLend(uint64_t vmar, uintptr_t start, size_t size);
+extern "C" Export long __desktop_reservationReturn(uintptr_t start);
+extern "C" Export long __desktop_reservationFind(uintptr_t start, size_t size, void *vmar);
 
 namespace desktop::base {
 
@@ -101,5 +104,31 @@ inline SystemCallError protect(uintptr_t start, size_t size, MemoryPermissions p
 inline SystemCallError protectImage(uintptr_t start, size_t size, MemoryPermissions protection) {
   return static_cast<SystemCallError>(
       __desktop_imageProtect(start, size, static_cast<uint64_t>(protection)));
+}
+
+// Lends the C library a range of a reservation the program made, so mprotect, madvise, mmap with
+// MAP_FIXED and munmap act on memory the program placed there, as they act on the heap: a library
+// written to those calls can then manage memory inside it, as PartitionAlloc does in the V8
+// sandbox. The library takes `vmar` and acts only through it, so a handle with fewer rights lends
+// less: one without kExecute can never make the range executable.
+//
+// The range must not overlap one already lent (kExists), and must be returned before the
+// reservation is released, since the library's handle keeps it alive and a call through it after
+// the range is reused would reach the wrong memory. munmap there frees the pages but never the
+// reservation. See library/README.md#the-c-library.
+inline SystemCallError lendReservation(VmarHandle vmar, uintptr_t start, size_t size) {
+  return static_cast<SystemCallError>(
+      __desktop_reservationLend(static_cast<uint64_t>(vmar), start, size));
+}
+
+// Takes back the range lent at `start`, closing the library's handle to it. kNotFound if none was.
+inline SystemCallError returnReservation(uintptr_t start) {
+  return static_cast<SystemCallError>(__desktop_reservationReturn(start));
+}
+
+// The handle to the lent range holding all of [start, start + size), which the library keeps;
+// kOutOfBounds if no one range holds it.
+inline SystemCallError lentReservation(uintptr_t start, size_t size, VmarHandle *vmar) {
+  return static_cast<SystemCallError>(__desktop_reservationFind(start, size, vmar));
 }
 } // namespace desktop::base

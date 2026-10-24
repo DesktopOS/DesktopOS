@@ -1475,6 +1475,14 @@ int Sysdeps<VmMap>::operator()(void *hint, size_t size, int prot, int flags, int
   uintptr_t start = 0;
   auto result = desktop::base::vmarAlloc(&request, &start);
 
+  // A fixed address outside the heap may be in a reservation the program lent the library.
+  desktop::VmarHandle lent;
+  if ((result == desktop::SystemCallError::kOutOfBounds) && (flags & MAP_FIXED) &&
+      !failed(desktop::base::lentReservation(requested, size, &lent))) {
+    request.vmar = lent;
+    result = desktop::base::vmarAlloc(&request, &start);
+  }
+
   // The hint is a preference unless MAP_FIXED makes it a requirement. It can only be honored within
   // this process's reservation and where nothing is mapped, so otherwise it is dropped rather than
   // failing.
@@ -1483,6 +1491,11 @@ int Sysdeps<VmMap>::operator()(void *hint, size_t size, int prot, int flags, int
     result = desktop::base::vmarAlloc(&request, &start);
   }
 
+  // A fixed address no reservation of the library's holds is ENOMEM, as POSIX has it for addresses
+  // outside the process's.
+  if (result == desktop::SystemCallError::kOutOfBounds) {
+    return ENOMEM;
+  }
   if (failed(result)) {
     return errorOf(result);
   }
@@ -1492,7 +1505,15 @@ int Sysdeps<VmMap>::operator()(void *hint, size_t size, int prot, int flags, int
 }
 
 int Sysdeps<VmUnmap>::operator()(void *pointer, size_t size) {
-  auto result = desktop::base::release(reinterpret_cast<uintptr_t>(pointer), size);
+  auto start = reinterpret_cast<uintptr_t>(pointer);
+  auto result = desktop::base::release(start, size);
+
+  // In a lent reservation, the pages are freed and the reservation stays its owner's.
+  desktop::VmarHandle lent;
+  if ((result == desktop::SystemCallError::kOutOfBounds) &&
+      !failed(desktop::base::lentReservation(start, size, &lent))) {
+    result = desktop::base::vmarFree(lent, start, size);
+  }
 
   return failed(result) ? errorOf(result) : 0;
 }
@@ -1509,7 +1530,13 @@ static int advise(void *pointer, size_t size, bool discard) {
     return 0;
   }
 
-  auto result = desktop::base::decommit(reinterpret_cast<uintptr_t>(pointer), size);
+  auto start = reinterpret_cast<uintptr_t>(pointer);
+  auto result = desktop::base::decommit(start, size);
+  desktop::VmarHandle lent;
+  if ((result == desktop::SystemCallError::kOutOfBounds) &&
+      !failed(desktop::base::lentReservation(start, size, &lent))) {
+    result = desktop::base::vmarDecommit(lent, start, size);
+  }
   if (result == desktop::SystemCallError::kNotFound) {
     return ENOMEM;
   }
@@ -1553,12 +1580,18 @@ int Sysdeps<VmProtect>::operator()(void *pointer, size_t size, int prot) {
     return EINVAL;
   }
 
-  // The heap, where mmap places everything, and otherwise the program's own image, as a program
-  // freezing its data after initialization expects.
+  // The heap, where mmap places everything, otherwise the program's own image, as a program
+  // freezing its data after initialization expects, and otherwise a reservation the program lent
+  // the library.
   auto start = reinterpret_cast<uintptr_t>(pointer);
   auto result = desktop::base::protect(start, size, permissions);
   if (result == desktop::SystemCallError::kOutOfBounds) {
     result = desktop::base::protectImage(start, size, permissions);
+  }
+  desktop::VmarHandle lent;
+  if ((result == desktop::SystemCallError::kOutOfBounds) &&
+      !failed(desktop::base::lentReservation(start, size, &lent))) {
+    result = desktop::base::vmarProtect(lent, start, size, permissions);
   }
 
   // A range in neither, or with a hole, is ENOMEM, as POSIX has it for unmapped pages.
