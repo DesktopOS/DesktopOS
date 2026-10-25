@@ -141,6 +141,12 @@ struct FileOperations {
   // open-file position, as POSIX descriptors do.
   int (*duplicate)(int descriptor, int minimum, int *copy);
   int (*duplicateTo)(int descriptor, int copy);
+
+  // A duplicate numbered past every descriptor a POSIX call can name or make, for a library that
+  // holds one behind its program's back, as spawn()'s stream relays do: open(), dup(), dup2() and
+  // fcntl() never land on it, so the program can neither reuse the number nor replace what it
+  // names. read(), write(), poll() and close() take it as any other.
+  int (*duplicateHidden)(int descriptor, int *copy);
   int (*statusFlags)(int descriptor, int *flags);
 
   // Sets a file's length. Exactly one is given; a negative `descriptor` means the path is used

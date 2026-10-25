@@ -83,6 +83,10 @@ constexpr size_t kStreamChunk = 32 * 1024;
 // sizing a table for them.
 constexpr int kDescriptorLimit = 4096;
 
+// Where hidden descriptors are numbered (Files::duplicateHidden): at the hard limit and above,
+// which no limit can be raised past, so open(), dup(), dup2() and fcntl() never reach them.
+constexpr int kHiddenDescriptors = kDescriptorLimit;
+
 bool isTerminalPath(std::string_view path) {
   return (path == "/dev/tty") || (path == "/dev/console");
 }
@@ -361,6 +365,7 @@ public:
   int fchdir(int descriptor);
   int duplicate(int descriptor, int minimum, int *copy);
   int duplicateTo(int descriptor, int copy);
+  int duplicateHidden(int descriptor, int *copy);
   int statusFlags(int descriptor, int *flags);
   int terminalMode(int descriptor, base::TerminalSettings *mode);
   int setTerminalMode(int descriptor, const base::TerminalSettings *mode);
@@ -476,12 +481,36 @@ private:
   // closed meanwhile only loses its number: what it named lives as long as this reference.
   std::shared_ptr<OpenFile> find(int descriptor) {
     std::lock_guard held(tableLock_);
-    auto index = static_cast<size_t>(descriptor);
-    if ((descriptor < 0) || (index >= descriptors_.size())) {
+    auto *entry = slot(descriptor);
+    return entry ? *entry : nullptr;
+  }
+
+  // Where a number's entry is kept, in descriptors_ or hidden_, or null for one past either. Called
+  // with the table lock held.
+  std::shared_ptr<OpenFile> *slot(int descriptor) {
+    if (descriptor < 0) {
       return nullptr;
     }
+    if (descriptor >= kHiddenDescriptors) {
+      auto index = static_cast<size_t>(descriptor - kHiddenDescriptors);
+      return (index < hidden_.size()) ? &hidden_[index] : nullptr;
+    }
+    auto index = static_cast<size_t>(descriptor);
+    return (index < descriptors_.size()) ? &descriptors_[index] : nullptr;
+  }
 
-    return descriptors_[index];
+  // Every open entry, hidden ones included. Called with the table lock held.
+  template <typename Visit> void forEachEntry(Visit &&visit) {
+    for (const auto &entry : descriptors_) {
+      if (entry) {
+        visit(entry);
+      }
+    }
+    for (const auto &entry : hidden_) {
+      if (entry) {
+        visit(entry);
+      }
+    }
   }
 
   int place(std::shared_ptr<OpenFile> opened, int minimum, int *descriptor);
@@ -580,6 +609,9 @@ private:
 
   // Null for a closed number.
   std::vector<std::shared_ptr<OpenFile>> descriptors_;
+
+  // The same for hidden descriptors, numbered from kHiddenDescriptors.
+  std::vector<std::shared_ptr<OpenFile>> hidden_;
 
   // RLIMIT_NOFILE. New numbers are below the soft limit, which never exceeds the hard one. Guarded
   // by the table lock.
@@ -2289,12 +2321,12 @@ int Files::close(int descriptor) {
   std::shared_ptr<OpenFile> closed;
   {
     std::lock_guard held(tableLock_);
-    auto index = static_cast<size_t>(descriptor);
-    if ((descriptor < 0) || (index >= descriptors_.size()) || !descriptors_[index]) {
+    auto *entry = slot(descriptor);
+    if (!entry || !*entry) {
       return EBADF;
     }
 
-    closed = std::move(descriptors_[index]);
+    closed = std::move(*entry);
     if (--closed->slots) {
       return 0;
     }
@@ -2927,10 +2959,11 @@ void Files::forgetLocks(const FileDescription &closed) {
 
   {
     std::lock_guard held(tableLock_);
-    for (const auto &entry : descriptors_) {
-      if (entry && entry->file && same(*entry->file)) {
-        return;
-      }
+    auto stillOpen = false;
+    forEachEntry(
+        [&](const auto &entry) { stillOpen = stillOpen || (entry->file && same(*entry->file)); });
+    if (stillOpen) {
+      return;
     }
   }
 
@@ -3260,11 +3293,11 @@ int Files::setTimes(int directory, const char *path, bool follow, bool updateMod
       std::vector<std::shared_ptr<OpenFile>> named;
       {
         std::lock_guard held(tableLock_);
-        for (const auto &entry : descriptors_) {
-          if (entry && (entry->path == resolved)) {
+        forEachEntry([&](const auto &entry) {
+          if (entry->path == resolved) {
             named.push_back(entry);
           }
-        }
+        });
       }
 
       for (const auto &entry : named) {
@@ -3468,6 +3501,27 @@ int Files::duplicate(int descriptor, int minimum, int *copy) {
   }
 
   return place(std::move(source), minimum, copy);
+}
+
+// A duplicate at a number no POSIX call can reach, for a library holding a descriptor behind its
+// program's back: the program can neither close it nor dup2() over it, which would otherwise leave
+// the library reading, writing and finally closing whatever the program put there.
+int Files::duplicateHidden(int descriptor, int *copy) {
+  auto source = find(descriptor);
+  if (!source) {
+    return EBADF;
+  }
+
+  std::lock_guard held(tableLock_);
+  auto index = std::find(hidden_.begin(), hidden_.end(), nullptr) - hidden_.begin();
+  if (static_cast<size_t>(index) == hidden_.size()) {
+    hidden_.emplace_back();
+  }
+
+  ++source->slots;
+  hidden_[static_cast<size_t>(index)] = std::move(source);
+  *copy = kHiddenDescriptors + static_cast<int>(index);
+  return 0;
 }
 
 // Like duplicate, onto a chosen number rather than the lowest free one: dup2(). This is how shells
@@ -4261,8 +4315,8 @@ int Files::watchSetControl(int set, int operation, int descriptor, const epoll_e
     // so the description's last close either comes before this and is seen here, or comes after
     // and finds this set among its watchers.
     std::lock_guard held(tableLock_);
-    auto index = static_cast<size_t>(descriptor);
-    if ((index >= descriptors_.size()) || (descriptors_[index] != target)) {
+    auto *entry = slot(descriptor);
+    if (!entry || (*entry != target)) {
       (void)base::handleClose(source);
       return EBADF;
     }
@@ -4445,6 +4499,9 @@ int duplicateFile(int descriptor, int minimum, int *copy) {
   return files().duplicate(descriptor, minimum, copy);
 }
 int duplicateFileTo(int descriptor, int copy) { return files().duplicateTo(descriptor, copy); }
+int duplicateFileHidden(int descriptor, int *copy) {
+  return files().duplicateHidden(descriptor, copy);
+}
 int fileStatusFlags(int descriptor, int *flags) { return files().statusFlags(descriptor, flags); }
 // The mount containing a path: the longest mount point covering it.
 //
@@ -4813,6 +4870,7 @@ constexpr base::FileOperations kOperations = {.open = openFile,
                                               .fchdir = changeDirectoryTo,
                                               .duplicate = duplicateFile,
                                               .duplicateTo = duplicateFileTo,
+                                              .duplicateHidden = duplicateFileHidden,
                                               .statusFlags = fileStatusFlags,
                                               .resize = resizeFile,
                                               .allocate = allocateFileRange,

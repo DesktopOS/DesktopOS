@@ -451,7 +451,7 @@ int spawn(const SpawnRequest &request, uint64_t *id) {
   }
 
   const auto *files = fileOperations();
-  if (!files || !files->duplicate) {
+  if (!files || !files->duplicateHidden) {
     return ENOSYS;
   }
 
@@ -577,9 +577,11 @@ int spawn(const SpawnRequest &request, uint64_t *id) {
     }
 
     // Keep a duplicate for the stream server, since the caller may close its descriptor as soon as
-    // spawn returns (subprocess does this with its child pipe ends).
+    // spawn returns (subprocess does this with its child pipe ends). A hidden one, since the caller
+    // may also reuse a number this held, as a shell's `exec 3>&1` does: with an ordinary duplicate,
+    // dup2() would replace it, and this thread would then serve and close the caller's descriptor.
     int held = -1;
-    if (int error = files->duplicate(descriptors[index], 0, &held); error || (held < 0)) {
+    if (int error = files->duplicateHidden(descriptors[index], &held); error || (held < 0)) {
       base::handleClose(watched);
       continue;
     }

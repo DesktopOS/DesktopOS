@@ -62,7 +62,9 @@ rewritten where this system has no POSIX equivalent underneath
   `dup2` action onto descriptor 0, 1 or 2 chooses that stream: a pipe or pseudoterminal
   end is given to the child itself, and anything else is served to it from this process
   ([base-cpp/spawn.cpp](base-cpp/spawn.cpp)), blocking as a stream does even when the
-  descriptor here is non-blocking. Onto a higher number
+  descriptor here is non-blocking. The thread serving it holds a duplicate numbered past the
+  descriptor limit (`duplicateHidden` in [base/files.h](../user-include/base/files.h)), so the
+  caller may close, reuse or `dup2` over its own numbers meanwhile. Onto a higher number
   it gives the child that descriptor, if it is one that
   [passes over a local socket](../services/local-sockets.md#what-can-be-passed): a
   local socket, a handle descriptor or a regular file, which starts at the position

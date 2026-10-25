@@ -235,6 +235,60 @@ void placed(Checks &checks) {
   close(sockets[1]);
 }
 
+// A file given as a child's standard output is relayed by a thread of this process holding its own
+// duplicate, which takes no number this process could reuse: the lowest free one stays free, and
+// putting something else there, as a shell's `exec 3>&1` might, leaves the child's output going
+// to the file.
+void relayed(Checks &checks) {
+  constexpr const char *kRelayedFile = "/tmp/launch-relayed";
+  auto file = open(kRelayedFile, O_RDWR | O_CREAT | O_TRUNC, 0644);
+  int ends[2] = {-1, -1};
+  if (!checks.expect((file >= 0) && !pipe(ends), "the relayed file or its pipe was not made")) {
+    return;
+  }
+
+  auto lowest = dup(0);
+  close(lowest);
+
+  // cat waits on the pipe, so its relay is still serving the file when the numbers are looked at.
+  const char *arguments[] = {"cat"};
+  const char *environment[] = {nullptr};
+  base::SpawnRequest request;
+  request.name = "/Desktop/Apps/cat";
+  request.arguments = arguments;
+  request.argumentCount = 1;
+  request.environment = environment;
+  request.input = ends[0];
+  request.output = file;
+  uint64_t child = 0;
+  if (!checks.expect(!base::spawn(request, &child), "cat could not be started")) {
+    return;
+  }
+  auto after = dup(0);
+  close(ends[0]);
+  checks.expect(after == lowest, "serving a child's output took a descriptor number");
+  checks.expect(dup2(1, lowest) == lowest, "dup2 onto the lowest free number failed");
+  close(lowest);
+  if (after != lowest) {
+    close(after);
+  }
+
+  checks.expect(write(ends[1], "relayed", 7) == 7, "the pipe to cat did not take a write");
+  close(ends[1]);
+  uint64_t ended = 0;
+  int status = 0;
+  checks.expect(!base::waitFor(child, true, &ended, &status) && WIFEXITED(status) &&
+                    !WEXITSTATUS(status),
+                "cat did not exit cleanly");
+
+  // Each of the child's writes is answered once the relay has made it, so it is in the file by now.
+  char written[16] = {};
+  checks.expect((pread(file, written, sizeof(written), 0) == 7) && !memcmp(written, "relayed", 7),
+                "the child's output did not reach the file once its number was reused");
+  close(file);
+  (void)unlink(kRelayedFile);
+}
+
 // The probe's exit code under `restriction`, or a negated errno if spawn refused it.
 int restricted(Restriction restriction, std::vector<const char *> arguments) {
   int code = -1;
@@ -332,5 +386,6 @@ int useLaunchHandles() {
   given(checks);
   refused(checks);
   placed(checks);
+  relayed(checks);
   return checks.failures;
 }
