@@ -17,6 +17,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <poll.h>
+#include <spawn.h>
 #include <stdint.h>
 #include <string.h>
 #include <sys/epoll.h>
@@ -26,6 +27,7 @@
 #include <sys/stat.h>
 #include <sys/uio.h>
 #include <sys/un.h>
+#include <sys/wait.h>
 #include <thread>
 #include <time.h>
 #include <unistd.h>
@@ -848,6 +850,63 @@ int checkChild() {
   (void)unlink(kForChild);
   return failures;
 }
+
+// One end of a non-blocking socketpair as a child's standard input and output, which this process
+// serves it (library/base-cpp/spawn.cpp), as openrsync starts its server: toybox cat finds nothing
+// at first, then echoes what is written, and ends when this end shuts down for writing.
+int checkAsStreams() {
+  Pair pair(SOCK_STREAM | SOCK_NONBLOCK);
+  if (!pair.valid()) {
+    return failed("a nonblocking socketpair for a child failed");
+  }
+
+  posix_spawn_file_actions_t actions;
+  posix_spawn_file_actions_init(&actions);
+  posix_spawn_file_actions_adddup2(&actions, pair[1], 0);
+  posix_spawn_file_actions_adddup2(&actions, pair[1], 1);
+  const char *cat[] = {"toybox", "cat", nullptr};
+  char *environment[] = {nullptr};
+  pid_t child = -1;
+  auto error = posix_spawn(&child, "/Desktop/Apps/toybox", &actions, nullptr,
+                           const_cast<char *const *>(cat), environment);
+  posix_spawn_file_actions_destroy(&actions);
+  if (error) {
+    errno = error;
+    return failed("toybox cat could not be started on a socket");
+  }
+  pair.close(1);
+
+  // Long enough for the child's first read to reach the socket while it is empty.
+  timespec pause{0, 200 * 1000 * 1000};
+  nanosleep(&pause, nullptr);
+
+  int failures = 0;
+  char echoed[16] = {};
+  size_t got = 0;
+  if ((write(pair[0], "streamed", 8) != 8) || shutdown(pair[0], SHUT_WR)) {
+    failures += failed("writing to a child's socket stream failed");
+  }
+  while (got < sizeof(echoed)) {
+    pollfd entry{pair[0], POLLIN, 0};
+    if (poll(&entry, 1, 5000) != 1) {
+      break;
+    }
+    auto moved = read(pair[0], echoed + got, sizeof(echoed) - got);
+    if (moved <= 0) {
+      break;
+    }
+    got += static_cast<size_t>(moved);
+  }
+  if ((got != 8) || memcmp(echoed, "streamed", 8)) {
+    failures += failed("a child did not echo through a nonblocking socket as its streams");
+  }
+
+  int status = 0;
+  if ((waitpid(child, &status, 0) != child) || !WIFEXITED(status) || WEXITSTATUS(status)) {
+    failures += failed("a child on a nonblocking socket did not exit cleanly");
+  }
+  return failures;
+}
 } // namespace
 
 // The child's half of checkChild: connect, take the descriptor, and write through it.
@@ -871,6 +930,6 @@ int testLocalSockets() {
   return checkStream() + checkTransfer() + checkReadiness() + checkShutdownWakes() +
          checkRecords(SOCK_SEQPACKET, "socketpair(SOCK_SEQPACKET) failed") +
          checkRecords(SOCK_DGRAM, "socketpair(SOCK_DGRAM) failed") + checkPassing() +
-         checkSharedPages() + checkPassingFiles() + checkNamed() + checkChild();
+         checkSharedPages() + checkPassingFiles() + checkNamed() + checkChild() + checkAsStreams();
 }
 } // namespace desktop

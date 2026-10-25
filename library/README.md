@@ -59,7 +59,10 @@ rewritten where this system has no POSIX equivalent underneath
   ended, by `kill`, a default action, a crash or `abort()`, is reported with
   `WIFSIGNALED` (`signalledExitCode` in
   [process.h](../common-include/base/system/process.h)). A
-  `dup2` action onto descriptor 0, 1 or 2 chooses that stream. Onto a higher number
+  `dup2` action onto descriptor 0, 1 or 2 chooses that stream: a pipe or pseudoterminal
+  end is given to the child itself, and anything else is served to it from this process
+  ([base-cpp/spawn.cpp](base-cpp/spawn.cpp)), blocking as a stream does even when the
+  descriptor here is non-blocking. Onto a higher number
   it gives the child that descriptor, if it is one that
   [passes over a local socket](../services/local-sockets.md#what-can-be-passed): a
   local socket, a handle descriptor or a regular file, which starts at the position

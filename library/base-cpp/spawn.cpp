@@ -32,6 +32,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <poll.h>
 #include <service_registry.capnp.h>
 #include <service_registry.rpc.h>
 #include <signal.h>
@@ -55,11 +56,25 @@
 namespace desktop::base {
 namespace {
 
+// Whether a read or write that failed did so only because the descriptor is non-blocking, and it
+// has since become ready for `events`. A child's stream blocks, so it would take EAGAIN passed on
+// as nothing moved for an end of file, or for a write that took nothing.
+bool waitedFor(int descriptor, short events) {
+  if ((errno != EAGAIN) && (errno != EWOULDBLOCK)) {
+    return false;
+  }
+
+  struct pollfd entry = {descriptor, events, 0};
+  return ::poll(&entry, 1, -1) > 0;
+}
+
 // Serves one of this process's descriptors to a child as a Stream.
 //
 // Uses the C library's read and write rather than the file table directly, so whatever the
 // descriptor is (a file, a device, one of this process's streams) behaves as it would for this
-// process. A pipe or pseudoterminal end is never served: the child is given the end itself.
+// process, except that a non-blocking one is waited on as a blocking one would be: a program may
+// make the end it hands a child non-blocking, as openrsync does its socket pair. A pipe or
+// pseudoterminal end is never served: the child is given the end itself.
 class DescriptorStream : public ::desktop::rpc::Stream::Service {
 public:
   explicit DescriptorStream(int descriptor) : descriptor_(descriptor) {}
@@ -68,7 +83,10 @@ public:
     auto data = context.params().getData();
     uint32_t written = 0;
     if (data.size()) {
-      auto moved = ::write(descriptor_, data.begin(), data.size());
+      ssize_t moved = 0;
+      do {
+        moved = ::write(descriptor_, data.begin(), data.size());
+      } while ((moved < 0) && waitedFor(descriptor_, POLLOUT));
       written = (moved > 0) ? static_cast<uint32_t>(moved) : 0;
     }
 
@@ -85,7 +103,10 @@ public:
     std::vector<uint8_t> buffer(count);
     long moved = 0;
     if (count) {
-      auto got = ::read(descriptor_, buffer.data(), buffer.size());
+      ssize_t got = 0;
+      do {
+        got = ::read(descriptor_, buffer.data(), buffer.size());
+      } while ((got < 0) && waitedFor(descriptor_, POLLIN));
       moved = (got > 0) ? got : 0;
     }
 
