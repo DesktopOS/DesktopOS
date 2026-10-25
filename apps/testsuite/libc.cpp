@@ -15,6 +15,7 @@
 #include <cstring>
 #include <execinfo.h>
 #include <fcntl.h>
+#include <getopt.h>
 #include <mutex>
 #include <pthread.h>
 #include <string>
@@ -25,8 +26,8 @@
 
 // C library calls that language runtimes and browsers depend on and nothing else in the suite
 // reaches: what each thread's stack bounds are, that ended threads' stacks and control blocks are
-// released, resource limits, fdatasync, thread names, backtraces, and calls whose results
-// programs probe.
+// released, resource limits, fdatasync, thread names, backtraces, calls whose results programs
+// probe, and option parsing.
 namespace desktop {
 int useStackBounds();
 int useStackRelease();
@@ -35,6 +36,7 @@ int useResourceLimits();
 int useThreadNames();
 int useBacktrace();
 int useProbedCalls();
+int useOptionParsing();
 
 namespace {
 
@@ -630,6 +632,50 @@ int useProbedCalls() {
       close(ends[0]);
     }
   }
+  return checks.failures;
+}
+
+// Short options after a word of several, or one with its argument attached, are read from their
+// own first letter, as openrsync's `-av -e ssh` needs; an unknown letter is optopt.
+int useOptionParsing() {
+  Checks checks{"Option parsing"};
+
+  // Each run starts over: optind 0 is a full reset.
+  auto parse = [](std::initializer_list<const char *> words, const char *options, bool longForm) {
+    static char storage[8][16];
+    static char *argv[9];
+    int argc = 0;
+    for (auto word : words) {
+      snprintf(storage[argc], sizeof(storage[argc]), "%s", word);
+      argv[argc] = storage[argc];
+      ++argc;
+    }
+    argv[argc] = nullptr;
+
+    static const option none[] = {{nullptr, 0, nullptr, 0}};
+    std::string seen;
+    optind = 0;
+    opterr = 0;
+    for (int found; (found = longForm ? getopt_long(argc, argv, options, none, nullptr)
+                                      : getopt(argc, argv, options)) != -1;) {
+      seen += static_cast<char>(found);
+      // optarg means something only for an option that takes an argument.
+      const char *spec = (found != '?') ? strchr(options, found) : nullptr;
+      if (found == '?') {
+        seen += static_cast<char>(optopt);
+      } else if (spec && (spec[1] == ':') && optarg) {
+        seen += std::string("=") + optarg + ";";
+      }
+    }
+    return seen + "@" + std::to_string(optind);
+  };
+
+  checks.check(parse({"rsync", "-av", "-e", "ssh", "from", "to"}, "ave:", true) == "ave=ssh;@4",
+               "an option after a word of two was misread");
+  checks.check(parse({"rsync", "-aB1024", "-v", "from"}, "aB:v", false) == "aB=1024;v@3",
+               "an option after an attached argument was misread");
+  checks.check(parse({"rsync", "-ax", "-v"}, "av", false) == "a?xv@3",
+               "an unknown letter was not optopt, or the next word was misread");
   return checks.failures;
 }
 } // namespace desktop

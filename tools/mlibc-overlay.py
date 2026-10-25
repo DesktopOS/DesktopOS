@@ -554,6 +554,39 @@ def overlay_file_io(source: str) -> str:
     return source
 
 
+def overlay_getopt(source: str) -> str:
+    """Reads each word of short options from its first letter. __optpos, the letter of the word at
+    optind to read next, goes back to 1 whenever optind moves past the word: after its last letter,
+    an argument in the same word, an absent optional argument or an unknown letter. Upstream leaves
+    it where the word ended, so `-av -e ssh` read `-e` from its third byte. An unknown letter is
+    reported in optopt, as POSIX says, rather than the word's first letter."""
+    source = replace_counted(
+        source,
+        "\t\t\t\t\t\t}\n\t\t\t\t\t\toptind++;\n\t\t\t\t\t} else {\n",
+        "\t\t\t\t\t\t}\n\t\t\t\t\t\toptind++;\n\t\t\t\t\t\t__optpos = 1;\n\t\t\t\t\t} else {\n",
+        1,
+    )
+    source = replace_counted(
+        source,
+        "\t\t\t\t\t\t} else if(arg[i]) {\n\t\t\t\t\t\t\toptind++;\n",
+        "\t\t\t\t\t\t} else if(arg[i]) {\n\t\t\t\t\t\t\toptind++;\n\t\t\t\t\t\t\t__optpos = 1;\n",
+        1,
+    )
+    return replace_counted(
+        source,
+        "\t\t\t\t\toptopt = arg[1];\n"
+        "\t\t\t\t\tif(opterr)\n"
+        '\t\t\t\t\t\tfprintf(stderr, "%s is not a valid option.\\n", arg);\n'
+        "\t\t\t\t\toptind++;\n",
+        "\t\t\t\t\toptopt = arg[i];\n"
+        "\t\t\t\t\tif(opterr)\n"
+        '\t\t\t\t\t\tfprintf(stderr, "%s is not a valid option.\\n", arg);\n'
+        "\t\t\t\t\toptind++;\n"
+        "\t\t\t\t\t__optpos = 1;\n",
+        1,
+    )
+
+
 def overlay_wchar(source: str) -> str:
     """wcwidth() from the generated tables, so the C library, the Terminal and every program
     count columns from one Unicode version. -1 exactly where iswprint() is false."""
@@ -689,6 +722,7 @@ def main() -> None:
             "posix-string",
             "wchar",
             "file-io",
+            "getopt",
         ],
     )
     parser.add_argument("input", type=Path)
@@ -740,6 +774,8 @@ def main() -> None:
         source = overlay_wchar(source)
     elif args.kind == "file-io":
         source = overlay_file_io(source)
+    elif args.kind == "getopt":
+        source = overlay_getopt(source)
     args.output.write_text(source)
 
 

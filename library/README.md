@@ -138,6 +138,11 @@ rewritten where this system has no POSIX equivalent underneath
   the base library carries, by unwind tables rather than frame pointers, and
   `backtrace_symbols` and `backtrace_symbols_fd` name each frame by its object and, through
   `dladdr`, the exported symbol before it ([execinfo.cpp](base/mlibc/execinfo.cpp)).
+- **Option parsing.** `getopt`, `getopt_long` and `getopt_long_only` share mlibc's
+  parser, which [mlibc-overlay.py](../tools/mlibc-overlay.py) corrects to read each word
+  of short options from its first letter: upstream's starts the word after a group such
+  as `-av`, or an argument in the same word, at the letter where the last one ended, so
+  `-av -e ssh` misread `-e`.
 - **Headers from mlibc's options this system does not build**, in
   [base/mlibc/include](base/mlibc/include): `<getopt.h>`, with `getopt_long` and
   `getopt_long_only` compiled alone from mlibc's glibc option, and resetting as glibc

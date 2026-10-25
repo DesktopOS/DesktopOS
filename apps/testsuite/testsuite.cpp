@@ -188,6 +188,7 @@ int useResourceLimits();
 int useThreadNames();
 int useBacktrace();
 int useProbedCalls();
+int useOptionParsing();
 int localSocketChild();
 int testGraphite(bool accelerated);
 int testSharedImage();
@@ -25466,6 +25467,10 @@ int main(int argc, char *argv[], char *[]) {
   }
 
   if (auto result = runTest("useProbedCalls", desktop::useProbedCalls)) {
+    return result;
+  }
+
+  if (auto result = runTest("useOptionParsing", desktop::useOptionParsing)) {
     return result;
   }
 

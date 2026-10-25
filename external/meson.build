@@ -1206,6 +1206,14 @@ mlibc_file_io_overlay = custom_target(
   depend_files: mlibc_overlay_script,
 )
 
+mlibc_getopt_overlay = custom_target(
+  'mlibc-getopt-overlay',
+  input: mlibc / 'options' / 'internal' / 'generic' / 'getopt.cpp',
+  output: 'mlibc-getopt.cpp',
+  command: [mlibc_overlay_tool, 'getopt', '@INPUT@', '@OUTPUT@'],
+  depend_files: mlibc_overlay_script,
+)
+
 mlibc_wchar_overlay = custom_target(
   'mlibc-wchar-overlay',
   input: mlibc / 'options' / 'posix' / 'generic' / 'wchar.cpp',
@@ -1330,6 +1338,8 @@ foreach group : ['libc', 'rtld', 'math', 'regex']
       sources += mlibc_posix_string_overlay
     elif path == 'options/ansi/generic/file-io.cpp'
       sources += mlibc_file_io_overlay
+    elif path == 'options/internal/generic/getopt.cpp'
+      sources += mlibc_getopt_overlay
     elif path not in [
       'options/internal/gcc-extra/cxxabi.cpp',
       'options/internal/gcc/guard-abi.cpp',
