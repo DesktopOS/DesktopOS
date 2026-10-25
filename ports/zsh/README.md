@@ -36,8 +36,8 @@ Differences from upstream behavior:
 - `MULTIOS` is off; the last redirection wins instead of spawning a tee process.
 - A descriptor 0, 1 or 2 closed with `>&-` is `/dev/null` for a child, so its writes are
   discarded rather than failing; the shell's own descriptor is closed normally.
-- Process substitution, subshells, command substitution and other constructs requiring `fork`
-  are refused.
+- Process substitution, subshells and other constructs requiring `fork` are refused.
+  Command substitution is not one of them; see [Command substitution](#command-substitution).
 
 ## Pipelines
 
@@ -55,6 +55,21 @@ reads in place of the pipe. So such a stage does not stream: the next stage star
 done, one that never finishes never lets the next start, and what it changes in the shell, such as
 a variable, stays changed.
 
+## Command substitution
+
+`$(...)` and backquotes run in the shell, where upstream forks a subshell for them, with the
+command's output going to an unlinked file in `/tmp` that the shell reads once the command is done,
+so `/tmp` needs room for all of it.
+
+What a subshell would keep to itself is put back once the command is done: the working directory,
+the options, descriptors 0, 1 and 2, `$pipestatus`, and parameters it declares with `typeset` or
+`local`. An `exit`, `ERR_EXIT`, `exec` of a builtin, `return`, `break` or error ends the
+substitution, with its status as `$?`, rather than the shell or the loop around it. Anything else
+it changes stays changed, unlike upstream: parameters it assigns without declaring them, functions,
+aliases, traps, the directory stack, and descriptors above 2.
+
+`$(< file)` reads the file without running anything, as upstream does.
+
 ## Editing and completion
 
 Linked-in `zsh/zle` provides history navigation, Emacs bindings, `bindkey`, `vared`
@@ -68,12 +83,10 @@ shell-name completion. The function-based completion system is installed too: up
 `/Desktop/Data/Zsh/Functions`, where `fpath` starts, and the modules they use, `zsh/computil`,
 `zsh/complist`, `zsh/parameter` and `zsh/zutil`, are linked in and load the first time one of
 their builtins or parameters is used. The system's [zshrc](zshrc) runs `compinit`, which keeps
-its dump in `$HOME/.zcompdump`. compdump lists the defined functions through `$functions` rather than
-a command substitution, its one change from upstream.
-
-A completion function that runs a command for its output, through `$(...)` or `_call_program`,
-fails, since a command substitution needs a fork; `_arguments` reading a command's `--help` is
-one. One that pipes a builtin's output works, as any pipeline does (see [Pipelines](#pipelines)).
+its dump in `$HOME/.zcompdump`. A completion function that runs a command for its output, through
+`$(...)` or `_call_program`, works as any [command substitution](#command-substitution) does,
+which is how `_pick_variant` tells GNU tools from others and `_arguments` reads a command's
+`--help`.
 
 [termcap.c](termcap.c) describes the supported `xterm-256color` subset. `TERM=dumb`
 keeps scripted test shells on plain input. See [terminal.md](../../services/terminal.md)

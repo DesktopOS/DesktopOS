@@ -131,19 +131,20 @@ def patched_exec(source: str) -> str:
     back. The child goes into the job table as a forked one would, and execpline() waits for the job,
     or leaves it in the background, so pipelines, `&`, Ctrl-Z, `fg`, `bg`, `jobs`, `wait` and
     `kill %n` are upstream's own. A builtin, function or compound command before a pipe runs in the
-    shell first, its output held in a file for the next stage. What cannot be done without a copy
-    of the shell is refused: a subshell, process substitution, and a builtin, function or compound
-    command in the background. See ports/zsh/README.md.
+    shell first, its output held in a file for the next stage, and so does a command substitution,
+    with what a subshell would keep to itself put back afterwards. What cannot be done without a
+    copy of the shell is refused: a subshell, process substitution, and a builtin, function or
+    compound command in the background. See ports/zsh/README.md.
     """
     desktop_spawn = r"""
 #ifdef DESKTOPOS_NATIVE_SPAWN
 /*
- * Whether a word holds a command or process substitution, each of which needs a copy of the shell.
+ * Whether a word holds a process substitution, which needs a copy of the shell.
  */
 
 /**/
 static int
-desktop_word_has_substitution(char *word)
+desktop_word_has_process_substitution(char *word)
 {
     char *scan;
 
@@ -151,10 +152,6 @@ desktop_word_has_substitution(char *word)
 	return 0;
 
     for (scan = word; *scan; scan++) {
-	if (*scan == Tick || *scan == Qtick)
-	    return 1;
-	if ((*scan == String || *scan == Qstring) && scan[1] == Inpar)
-	    return 1;
 	if ((*scan == Inang || *scan == OutangProc ||
 	     (scan == word && *scan == Equals)) && scan[1] == Inpar)
 	    return 1;
@@ -182,7 +179,7 @@ desktop_redirection_supported(LinkList redir)
 
 	if (fn->type == REDIR_INPIPE || fn->type == REDIR_OUTPIPE)
 	    return 0;
-	if (desktop_word_has_substitution(fn->name))
+	if (desktop_word_has_process_substitution(fn->name))
 	    return 0;
     }
     return 1;
@@ -276,6 +273,138 @@ desktop_settle(int job)
 	if (pn->status == SP_RUNNING)
 	    return;
     update_job(jobtab + job);
+}
+
+/*
+ * How many command substitutions are running, one inside another. In one, what would end a
+ * subshell ends the substitution instead: see desktop_subshell_exit().
+ */
+static int desktop_subshells;
+
+/*
+ * Ends the innermost command substitution with `status`, as an exit would end the subshell
+ * upstream runs it in: the functions it is in return, and desktop_getoutput() takes the status.
+ * Zero, doing nothing, outside one, where the caller exits the shell.
+ */
+
+/**/
+static int
+desktop_subshell_exit(int status)
+{
+    if (!desktop_subshells)
+	return 0;
+    exit_pending = 1;
+    exit_level = locallevel;
+    exit_val = status;
+    retflag = 1;
+    breaks = loops;
+    return 1;
+}
+
+/*
+ * $(...) and `...`, run here in the shell where upstream forks a subshell for them. The output goes
+ * to an unlinked file in /tmp, as a captured pipeline stage's does, and is read once the command is
+ * done. What the subshell would have kept to itself is put back afterwards: the working directory,
+ * the options, descriptors 0, 1 and 2, $pipestatus, and the parameters it declares, which are local
+ * to it. An exit, ERR_EXIT, `exec` of a builtin, `return`, `break` or error ends the substitution
+ * rather than the shell or the loop around it. Anything else it changes stays changed: parameters
+ * it assigns without declaring them, functions, aliases, traps and the directory stack.
+ */
+
+/**/
+static LinkList
+desktop_getoutput(Eprog prog, int qt)
+{
+    int held, fd, saved[3], table[3], status;
+    int obreaks = breaks, ocontflag = contflag, oretflag = retflag;
+    int onumpipestats = numpipestats, opipestats[MAX_PIPESTATS];
+    int oemulation = emulation;
+    char oopts[OPT_SIZE];
+    char *opwd, *ooldpwd;
+    LinkList retval;
+
+    cmdoutpid = 0;
+    if ((held = desktop_capture_file()) < 0) {
+	zerr("cannot hold the output of a command substitution: %e", errno);
+	return NULL;
+    }
+
+    fflush(stdout);
+    fflush(stderr);
+    for (fd = 0; fd < 3; fd++) {
+	table[fd] = fdtable[fd];
+	saved[fd] = movefd(dup(fd));
+    }
+    redup(movefd(dup(held)), 1);
+
+    opwd = ztrdup(pwd);
+    ooldpwd = ztrdup(oldpwd);
+    memcpy(oopts, opts, sizeof(oopts));
+    memcpy(opipestats, pipestats, sizeof(int) * numpipestats);
+
+    /* A subshell does no job control, so an exit in it does not stop to warn about jobs. */
+    opts[MONITOR] = 0;
+    breaks = contflag = retflag = 0;
+    desktop_subshells++;
+    zsh_subshell++;
+    startparamscope();
+    cmdpush(CS_CMDSUBST);
+    execode(prog, 1, 0, "cmdsubst");
+    cmdpop();
+    status = lastval;
+    if (exit_pending && exit_level >= locallevel) {
+	status = exit_val;
+	exit_pending = 0;
+    }
+    if (errflag & ERRFLAG_ERROR) {
+	errflag &= ~ERRFLAG_ERROR;
+	if (!status)
+	    status = 1;
+    }
+    endparamscope();
+    zsh_subshell--;
+    desktop_subshells--;
+    breaks = obreaks;
+    contflag = ocontflag;
+    retflag = oretflag;
+
+    numpipestats = onumpipestats;
+    memcpy(pipestats, opipestats, sizeof(int) * numpipestats);
+    oopts[PRIVILEGED] = opts[PRIVILEGED];
+    oopts[RESTRICTED] = opts[RESTRICTED];
+    memcpy(opts, oopts, sizeof(oopts));
+    emulation = oemulation;
+
+    if (strcmp(pwd, opwd) || (oldpwd && ooldpwd && strcmp(oldpwd, ooldpwd))) {
+	if (strcmp(pwd, opwd) && chdir(unmeta(opwd)) < 0)
+	    zwarn("cannot return to %s: %e", opwd, errno);
+	zsfree(pwd);
+	pwd = opwd;
+	zsfree(oldpwd);
+	oldpwd = ooldpwd;
+	set_pwd_env();
+    } else {
+	zsfree(opwd);
+	zsfree(ooldpwd);
+    }
+
+    fflush(stdout);
+    fflush(stderr);
+    for (fd = 0; fd < 3; fd++) {
+	if (saved[fd] >= 0)
+	    redup(saved[fd], fd);
+	else
+	    zclose(fd);
+	fdtable[fd] = table[fd];
+    }
+
+    lseek(held, 0, SEEK_SET);
+    retval = readoutput(held, qt, NULL);
+    fdtable[held] = FDT_UNUSED;
+    /* readoutput() leaves SIGCHLD held, for the wait upstream makes next, which releases it. */
+    child_unblock();
+    lastval = cmdoutval = status;
+    return retval;
 }
 #endif
 
@@ -544,6 +673,39 @@ desktop_settle(int job)
         "                    restore_params(desktop_restorelist, desktop_removelist);\n"
         "#endif\n"
         "\t    } else",
+        "exec.c",
+    )
+    # A command substitution runs here in the shell (desktop_getoutput), where upstream forks.
+    source = replaced(
+        source,
+        "    if (mpipe(pipes) < 0) {\n\terrflag |= ERRFLAG_ERROR;\n\tcmdoutpid = 0;\n\treturn NULL;\n    }\n"
+        "    child_block();\n    cmdoutval = 0;",
+        "#ifdef DESKTOPOS_NATIVE_SPAWN\n"
+        "    (void)pipes;\n"
+        "    (void)pid;\n"
+        "    return desktop_getoutput(prog, qt);\n"
+        "#endif\n"
+        "    if (mpipe(pipes) < 0) {\n\terrflag |= ERRFLAG_ERROR;\n\tcmdoutpid = 0;\n\treturn NULL;\n    }\n"
+        "    child_block();\n    cmdoutval = 0;",
+        "exec.c",
+    )
+
+    # ERR_EXIT and `exec` of a builtin end the process they run in, which for a command substitution
+    # would be a subshell upstream and is the shell itself here; they end the substitution instead.
+    source = replaced(
+        source,
+        "\t\tif (errexit) {\n\t\t    if (sigtrapped[SIGEXIT])",
+        "\t\tif (errexit\n#ifdef DESKTOPOS_NATIVE_SPAWN\n"
+        "\t\t    && !desktop_subshell_exit(lastval)\n#endif\n"
+        "\t\t    ) {\n\t\t    if (sigtrapped[SIGEXIT])",
+        "exec.c",
+    )
+    source = replaced(
+        source,
+        "\t    if (do_exec) {\n\t\tif (subsh)\n\t\t    _realexit();",
+        "\t    if (do_exec\n#ifdef DESKTOPOS_NATIVE_SPAWN\n"
+        "\t\t&& !desktop_subshell_exit(lastval)\n#endif\n"
+        "\t\t) {\n\t\tif (subsh)\n\t\t    _realexit();",
         "exec.c",
     )
     return source
@@ -1041,16 +1203,6 @@ FUNCTION_DIRECTORIES = ["Completion/Base", "Completion/Zsh", "Completion/Unix"]
 FUNCTION_FILES = ["Completion/compinit", "Completion/compaudit", "Completion/compdump", "Completion/compinstall"]
 
 
-def patched_compdump(source: str) -> str:
-    """compdump lists the completion functions already defined with a command substitution of
-    `typeset +fm`, which needs a subshell, and so a fork; the $functions table of zsh/parameter
-    holds the same names."""
-    marker = "$(typeset +fm '_*')"
-    if marker not in source:
-        raise RuntimeError("zsh compdump no longer lists functions the way this expects")
-    return source.replace(marker, "${(k)functions[(I)_*]}", 1)
-
-
 def stage_functions(source_root: pathlib.Path, directory: pathlib.Path, stamp: pathlib.Path) -> None:
     """Copies the completion functions into one directory, as upstream's install.fns does, where
     the image builder installs them as a tree."""
@@ -1063,10 +1215,7 @@ def stage_functions(source_root: pathlib.Path, directory: pathlib.Path, stamp: p
     for group in FUNCTION_DIRECTORIES:
         sources.extend(sorted((source_root / group).glob("*/_*")))
     for source in sources:
-        text = source.read_text()
-        if source.name == "compdump":
-            text = patched_compdump(text)
-        (directory / source.name).write_text(text)
+        (directory / source.name).write_text(source.read_text())
     stamp.write_text(f"{len(sources)} functions\n")
 
 

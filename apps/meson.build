@@ -197,8 +197,8 @@ zsh_generated = custom_target(
 )
 
 # The completion functions compinit loads, in the directory fpath starts with: upstream's
-# Completion/Base, Zsh and Unix in one directory, as its install does. Staged by tools/zsh-port.py,
-# which also changes the one line of compdump that needs a fork. See ports/zsh/README.md.
+# Completion/Base, Zsh and Unix in one directory, as its install does. Staged by tools/zsh-port.py.
+# See ports/zsh/README.md.
 zsh_functions_directory = meson.current_build_dir() / 'zsh-functions'
 zsh_functions = custom_target(
   'zsh-functions',

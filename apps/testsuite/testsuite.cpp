@@ -7081,6 +7081,22 @@ static desktop::base::Task zshLauncher(desktop::base::Executor &executor,
       // The one-user database names the user, and ~ finds its home, while $HOME stays what the
       // environment said.
       "userHome=~user; print -- user:$USERNAME:$userHome:$HOME; "
+      // Command substitution, run in this shell where upstream forks a subshell: the output split
+      // into words without its trailing newlines, the status of what ran, and what a subshell keeps
+      // to itself: an exit, a break, the working directory, the parameters it declares and the
+      // shell's own output.
+      "print -- subst-external:$(/Desktop/Apps/printf 'one\\ntwo\\n'); "
+      "lines=(\"${(@f)$(print -l a b)}\"); print -- subst-lines:${#lines}:${(j:,:)lines}; "
+      "print -- subst-backtick:`print tick`; "
+      "print -- subst-nested:$(print outer-$(print inner)); "
+      "out=$(/Desktop/Apps/false); print -- subst-status:$?; "
+      "out=$(print kept; exit 3); print -- subst-exit:$?:$out; "
+      "for word in a b; do out=$(break); print -- subst-loop:$word; done; "
+      "here=$PWD; out=$(cd /Desktop/Apps && typeset inner=set && print $PWD); "
+      "[[ $PWD == $here ]] && print -- subst-cwd:$out:${inner:-unset}; "
+      "out=$(exec > /dev/null; print gone); print -- subst-exec:${out:-empty}; "
+      "print -- named > $dir/$(print substituted); read named < $dir/substituted; "
+      "print -- subst-redirect:$named; "
       "print -- redir-last");
 
   auto environment = request.initEnvironment(6);
@@ -7240,6 +7256,17 @@ static int useZsh() {
       "find-delete:gone",
       "link-resolved:/Desktop/Test/Sectors.txt",
       "user:user:/Home:/",
+      "subst-external:one two",
+      "subst-lines:2:a,b",
+      "subst-backtick:tick",
+      "subst-nested:outer-inner",
+      "subst-status:1",
+      "subst-exit:3:kept",
+      "subst-loop:a",
+      "subst-loop:b",
+      "subst-cwd:/Desktop/Apps:unset",
+      "subst-exec:empty",
+      "subst-redirect:named",
       "redir-last",
   };
   for (auto fragment : expected) {
@@ -7518,6 +7545,9 @@ static int useZle() {
                     Step{"setopt pipefai\t\r"},
                     Step{"print -- compinit:$options[pipefail]:$_comps[setopt]\r"},
                     Step{"[[ -s /tmp/zcompdump ]] && print -- compinit-dumped\r"},
+                    // _cat asks `cat --version` which variant it is, through a command
+                    // substitution, before completing the file name.
+                    Step{"cat /Desktop/Test/Rel\t > /dev/null && print -- cat-completed\r"},
                     // The system's settings, which a user's .zshrc sources, parse.
                     Step{"/Desktop/Apps/zsh -n /Desktop/Data/Zsh/zshrc && print -- system-zshrc\r"},
                     // On a nonempty line Ctrl-D remains ZLE's delete-char-or-list widget.
@@ -7639,6 +7669,10 @@ static int useZle() {
   }
   if (!hasOutputLine("compinit:on:_setopt") || !hasOutputLine("compinit-dumped")) {
     debugf("  compinit did not load, complete an option name and write its dump.\n");
+    ++failures;
+  }
+  if (!hasOutputLine("cat-completed") || (text.find("fork failed") != std::string::npos)) {
+    debugf("  compinit's completion for cat did not complete a file name without forking.\n");
     ++failures;
   }
   if (!hasOutputLine("system-zshrc")) {
