@@ -114,6 +114,13 @@ rewritten where this system has no POSIX equivalent underneath
   taking the range back with `returnReservation`. The heap is asked first, so lending costs the
   calls on it nothing, and an address in a lent range costs a scan of a short table before the
   same system call the owner would make.
+- **Modes and owners.** Files have no owner or permission bits
+  ([storage.md](../services/storage.md#metadata-and-images)), so `stat` reports owner and
+  group zero and a mode saying what anyone may do: read and run, and write unless the
+  file's or its volume's read-only flag is set, for a directory as for a regular file.
+  `chmod`, `chown` and their `f` and `at` forms check that the file exists and change
+  nothing. `utimensat` and `futimens` set the modification time, to the second; the access
+  time is not stored ([sysdeps.cpp](base/mlibc/sysdeps.cpp)).
 - **Resource limits.** `getrlimit` answers every resource, and only
   `RLIMIT_NOFILE` is enforced: the descriptor table hands out numbers below its
   soft limit, which starts at the table's ceiling of 4096 and is also

@@ -8816,6 +8816,19 @@ static int usePosixAdditions() {
     ++failures;
   }
 
+  // A directory's write bits follow its volume's read-only flag, as a file's do, so a program that
+  // copies modes (rsync -p) does not make a writable directory read-only.
+  struct stat writableDirectory{};
+  struct stat sealedDirectory{};
+  if (stat("/Home", &writableDirectory) || !S_ISDIR(writableDirectory.st_mode) ||
+      !(writableDirectory.st_mode & S_IWUSR) || stat("/Desktop/Apps", &sealedDirectory) ||
+      !S_ISDIR(sealedDirectory.st_mode) || (sealedDirectory.st_mode & S_IWUSR)) {
+    desktop::base::logError("/Home's mode is %o and /Desktop/Apps's %o.",
+                            static_cast<unsigned>(writableDirectory.st_mode),
+                            static_cast<unsigned>(sealedDirectory.st_mode));
+    ++failures;
+  }
+
   // An action a child's three streams cannot express is refused rather than ignored.
   {
     posix_spawn_file_actions_t actions;
