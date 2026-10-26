@@ -8,10 +8,10 @@
     "volume": {
       "type": "number",
       "title": "Volume",
-      "description": "Master output volume, from 0 (silent) to 100 (full volume). Applies to all application streams.",
+      "description": "Master output volume, from 0 (silent) to 100 (full volume), on a scale where each step sounds like the same change. Applies to all application streams.",
       "minimum": 0,
       "maximum": 100,
-      "default": 25,
+      "default": 75,
       "x-ui-unit": "%"
     },
     "muted": {

@@ -47,6 +47,12 @@ private:
   std::vector<int32_t> coefficients_;
 };
 
+// The Q16 gain for a master volume percentage. Loudness is heard as a ratio, so the percentage is a
+// position on a decibel scale: 100 is unity, each percent below it is kMasterRange / 100 dB
+// quieter, and zero is silent.
+constexpr double kMasterRange = 50;
+uint32_t masterGain(double percent);
+
 // Accumulate all sources before applying master gain and saturating, so stream order does not
 // affect clipping.
 void render(std::span<Source *> sources, std::span<uint8_t> stereo, uint32_t masterGain = 65536);

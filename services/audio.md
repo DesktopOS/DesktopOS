@@ -100,8 +100,8 @@ is no limiter, channel routing, recording, or output selection API.
 
 ## Master volume
 
-`masterVolume(since)` reports the service-owned linear percentage, from zero
-(silent) through 100 (unity), whether output is muted, and their generation.
+`masterVolume(since)` reports the service-owned percentage, from zero (silent)
+through 100 (unity), whether output is muted, and their generation.
 Generations start at one and advance when either value changes; zero reads
 immediately. A matching generation waits for a change, with one outstanding
 wait per connection; a second wait returns `kNotReady`. Immediate reads can run
@@ -113,6 +113,11 @@ queued input, and leaves already submitted device output unchanged. Finite value
 are clamped to 0–100; NaN and infinity return `kInvalid`. Per-stream
 `volume(gain)` remains independent of master volume.
 
+The percentage is a position on a decibel scale, because loudness is heard as a
+ratio: 100 is unity and each percent below it is half a decibel quieter, so every
+step of 10 is the same 5 dB change, down to −50 dB at 1%. Zero is silent.
+[`masterGain`](audio/mixer.cpp) makes the mapping.
+
 Mute is separate from the percentage: muted output mixes at zero gain and keeps
 the percentage, so unmuting restores the level that was playing. Muted and
 silent output still consume input. `setMasterMuted(muted)` mutes or unmutes;
@@ -121,8 +126,8 @@ through RPC unmutes, even when the percentage does not change. Mute changes have
 the same playback, generation, and persistence behavior as volume changes.
 
 The service reads and follows `system.audio.volume` and `system.audio.muted`,
-declared by its [settings schema](audio/volume.json), with defaults of 25 and
-unmuted. A changed RPC value updates the setting in memory and rearms a
+declared by its [settings schema](audio/volume.json), with defaults of 75
+(−12.5 dB) and unmuted. A changed RPC value updates the setting in memory and rearms a
 one-second timer; the service writes the user file after that delay without
 another change. Settings load and save failures are logged; playback and RPC
 controls remain available with the current values (100 and unmuted when settings

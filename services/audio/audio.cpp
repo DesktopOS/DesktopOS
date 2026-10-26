@@ -693,7 +693,7 @@ base::Task Audio::pump() {
       sources[count++] = stream.source.get();
     }
     render(std::span(sources).first(count), {pcm_ + offset, size_t{frames} * 4},
-           muted ? 0 : static_cast<uint32_t>(std::lround(volume * 65536.0 / 100.0)));
+           muted ? 0 : masterGain(volume));
     std::atomic_thread_fence(std::memory_order_release);
     auto submit = output_->submitRequest();
     submit.setBuffer(lease.getBuffer());

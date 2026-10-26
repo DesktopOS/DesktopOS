@@ -21,9 +21,10 @@ interface Audio {
   drain @5 () -> ();
   # Cancels unread input and drains, revokes the input pool. Already mixed output may still play.
   stop @6 () -> ();
-  # Master output volume, a linear percentage from 0 to 100 (unity), and whether output is muted,
-  # independent of streams and available without a device or configured stream. Muting silences
-  # output and keeps the percentage. Generations start at 1, count changes to either, and 0 reads
+  # Master output volume, a percentage on a decibel scale from 0 (silent) to 100 (unity; see
+  # services/audio.md#master-volume), and whether output is muted, independent of streams and
+  # available without a device or configured stream. Muting silences output and keeps the
+  # percentage. Generations start at 1, count changes to either, and 0 reads
   # now. A matching generation waits for a change. One outstanding wait per connection; a second
   # returns kNotReady. Disconnection cancels the wait.
   masterVolume @7 (since :UInt32) -> (percent :Float64, muted :Bool, generation :UInt32);

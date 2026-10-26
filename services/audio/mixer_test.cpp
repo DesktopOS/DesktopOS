@@ -11,6 +11,7 @@
 #include <vector>
 
 namespace {
+using desktop::audio::masterGain;
 using desktop::audio::render;
 using desktop::audio::Source;
 void require(bool okay, const char *message) {
@@ -239,6 +240,15 @@ int main(int argc, char **argv) {
   a.enqueue({left.data(), 2, 14});
   render(std::span(sources).first(1), output, 0);
   require(output == std::array<uint8_t, 16>{} && a.empty(), "master mute still consumes input");
+  require(masterGain(0) == 0 && masterGain(-1) == 0 && masterGain(100) == 65536 &&
+              masterGain(150) == 65536,
+          "master volume ends are silence and unity");
+  // Each step of 10 is the same ratio, 5 dB, wherever it is on the scale.
+  for (double percent = 20; percent <= 100; percent += 10) {
+    auto ratio = double(masterGain(percent)) / masterGain(percent - 10);
+    require(std::abs(20 * std::log10(ratio) - 5) < 0.05,
+            "master volume steps are even in decibels");
+  }
 
   auto ramp = pcm({-12000, 0, 12000, 24000});
   Source mono(24000, 1, 48000);
