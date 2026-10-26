@@ -2655,68 +2655,119 @@ int tests(const char *output) {
     check(tree.semantics("password")->value == "**", "a secret field masks each character once");
   }
   {
+    // An item whose icon opens a menu, as Wi-Fi's does: the icon is on the bar only once the item
+    // is shown, and the menu shows its entries' marks, details and disabled rows.
     shell::Model model;
-    auto &wifi = model.wireless;
-    ui::Tree tree;
-    tree.update(model.view());
-    check(!tree.find("wireless"), "a machine without radios has no Wi-Fi icon");
-    wifi.radios.push_back({"radio0", "Home", "", true, false, false,
-                           shell::WirelessModel::State::Joined, -45, 36, 585000000});
-    wifi.reconcile();
+    shell::Item item("bar.wireless");
+    bar::State state;
+    state.icon.picture = bar::Picture::Wireless;
+    state.icon.value = 1;
+    state.name = "Wi-Fi";
+    state.tooltip = "Connected to Home";
+    state.popup = bar::Popup::Menus;
+    auto connected = bar::Entry::action("home", "Home", true, bar::Mark::Radio, "WPA2, -45 dBm");
+    connected.stays = true;
+    state.menus = {{"networks",
+                    {bar::Entry::action("toggle", "Turn Wi-Fi Off"), bar::Entry::separator("gap"),
+                     connected, bar::Entry::action("future", "Future", false),
+                     bar::Entry::opening("saved", "Saved Networks\u2026", "saved/list")}},
+                   {"saved/list", {bar::Entry::note("empty", "No saved networks")}}};
+    check(!item.receive(state), "an item's first report shows no notice");
     bool opened = false;
-    wifi.open = [&] { opened = true; };
-    tree.update(model.view());
+    auto barView = [&] {
+      std::vector<ui::Element> icons;
+      if (item.shown()) {
+        icons.push_back(shell::itemIcon(item, {model.lifetime.token(), [&] { opened = true; }}));
+      }
+      return model.view(std::move(icons));
+    };
+    ui::Tree tree;
+    tree.update(barView());
+    check(!tree.find("bar.wireless"), "an item that is not shown has no icon");
+    state.shown = true;
+    item.receive(state);
+    tree.update(barView());
     tree.layout(1280, 28, 3);
-    auto icon = tree.find("wireless");
+    auto icon = tree.find("bar.wireless");
     check(icon && click(tree, icon->bounds.x + 2, icon->bounds.y + 2) && opened,
-          "Wi-Fi icon opens the picker");
-    check(icon->element.tooltip.find("Home") != std::string::npos &&
-              icon->element.tooltip.find("585 Mb/s") != std::string::npos,
-          "Wi-Fi tooltip describes the joined network and link rate");
-    using Security = shell::WirelessModel::Security;
-    wifi.networks = {
-        {"Home", Security::Wpa2, -45}, {"Future", Security::Wpa3, -50}, {"", Security::Open, -60}};
-    wifi.scanned = true;
-    tree.update(wifi.menuView());
-    tree.layout(420, 360);
-    check(tree.semantics("network-0")->checked == ui::CheckState::On &&
-              !tree.find("network-1")->element.enabled && !tree.find("network-2")->element.enabled,
-          "picker marks the connection and disables unsupported and unnamed networks");
-    wifi.off = true;
-    tree.update(wifi.menuView());
-    check(!tree.find("network-0")->element.enabled && !tree.find("rescan")->element.enabled,
-          "Wi-Fi off disables scan and connect");
-    wifi.off = false;
-    wifi.joining = {"Home", Security::Wpa2};
-    wifi.password.set("short");
-    check(!wifi.validJoin(), "a short WPA2 password cannot submit");
-    wifi.password.set("long enough");
-    check(wifi.validJoin(), "a WPA2 password can submit");
-    wifi.password.set(std::string(64, 'z'));
-    check(!wifi.validJoin(), "64 bytes must be a hexadecimal key");
-    wifi.password.set(std::string(64, 'a'));
-    check(wifi.validJoin(), "64 hexadecimal digits can submit");
-    wifi.manual = true;
-    wifi.ssid.set("Hidden");
-    wifi.unprotected.set(true);
-    wifi.password.set("");
-    bool submitted = false;
-    wifi.submit = [&] { submitted = true; };
-    tree.update(wifi.joinView());
-    tree.layout(420, shell::WirelessModel::joinHeight(true), 8);
-    tree.key(ui::Key::Tab);
-    check(tree.key(ui::Key::Enter) && submitted,
-          "Enter submits an open hidden network without a key");
-    check(tree.semantics("password")->secret && !tree.find("password")->element.enabled,
-          "password field is masked and disabled for an open network");
+          "an item's icon opens its popup");
+    check(icon && icon->element.tooltip == "Connected to Home", "an item's tooltip is its own");
+
+    std::vector<std::string> chosen;
+    auto menu =
+        shell::menuView(item.state.menus.front(), model.lifetime.token(),
+                        [&](const bar::Entry &entry) { chosen.push_back(entry.identifier); }, {});
+    auto measure = [](std::string_view text) { return 8.0f * static_cast<float>(text.size()); };
+    auto [width, height] = shell::menuSize(item.state.menus.front(), menu, measure);
+    tree.update(std::move(menu));
+    tree.layout(width, height);
+    check(tree.semantics("home")->checked == ui::CheckState::On &&
+              !tree.find("future")->element.enabled && tree.find("toggle")->element.enabled,
+          "a menu marks its entries and disables those the item disabled");
+    auto home = tree.find("home")->bounds;
+    check(click(tree, home.x + 4, home.y + 4) && chosen == std::vector<std::string>{"home"},
+          "choosing an entry names it");
+    check(tree.find("saved_list") == nullptr && tree.find("saved") != nullptr,
+          "a slash in what an item names cannot make a path");
+    item.state.menus.front().rows = 16;
+    std::tie(width, height) = shell::menuSize(
+        item.state.menus.front(),
+        shell::menuView(item.state.menus.front(), model.lifetime.token(), {}, {}), measure);
+    check(height == std::min(shell::kMenuHeight,
+                             2 * ui::MenuMetrics::kInset + 16 * ui::MenuMetrics::kRow),
+          "a menu that grows opens with the room it asks for, up to the most a menu takes");
+  }
+  {
+    // A dialog an item gave, as Wi-Fi's Other Network: a name, a check box that disables the
+    // password, and the password, which must be 8 to 64 bytes.
+    ui::Lifetime owner;
+    shell::FormState form;
+    auto password = bar::Field::textField("password", "Password", 8, 64, true);
+    password.unless = "open";
+    form.reset("bar.wireless", {"other",
+                                "Connect to Wi-Fi",
+                                {bar::Field::textField("name", "Network name", 1, 32),
+                                 bar::Field::checkBox("open", "Open network", false), password},
+                                "Connect",
+                                "Connecting\u2026",
+                                {}});
+    unsigned submitted = 0;
+    auto view = [&] {
+      return shell::formView(form, owner.token(), [&] { ++submitted; }, [] {}, [] {});
+    };
+    auto measure = [](std::string_view text) { return 8.0f * static_cast<float>(text.size()); };
+    auto height = shell::formHeight(view(), measure);
+    ui::Tree tree;
+    tree.measure(measure);
+    tree.update(view());
+    tree.layout(shell::kFormWidth, height, shell::kPadding);
     auto buttons = tree.find("buttons")->bounds;
-    check(buttons.y + buttons.height <= shell::WirelessModel::joinHeight(true) - 8,
-          "connection dialog fits its controls");
-    check(shell::WirelessModel::name(std::string("a\0b", 3)) == "a\\x00b",
-          "binary network names are escaped for display");
-    wifi.known = {{"Home", Security::Wpa2}};
-    check(wifi.remembered({"Home", Security::Wpa2}) && !wifi.remembered({"Home", Security::Open}),
-          "an open network cannot use a protected network's saved identity");
+    check(buttons.y + buttons.height <= height - shell::kPadding + 1,
+          "a dialog is as tall as its fields and buttons");
+    check(tree.semantics("password")->secret, "a secret field is masked");
+    check(!form.valid(), "a required field that is empty keeps the dialog from submitting");
+    form.texts.at("name")->set("Hidden");
+    form.texts.at("password")->set("short");
+    check(!form.valid(), "a field shorter than it needs keeps the dialog from submitting");
+    form.texts.at("password")->set("long enough");
+    check(form.valid(), "fields within their lengths can submit");
+    form.checks.at("open")->set(true);
+    form.texts.at("password")->set("");
+    tree.update(view());
+    check(form.valid() && !tree.find("password")->element.enabled,
+          "a check box disables the field that depends on it");
+    auto values = form.values();
+    check(values.size() == 3 && values[2].text.empty() && !values[1].isText && values[1].check,
+          "a submission gives each field's value, and nothing in a disabled one");
+    tree.key(ui::Key::Tab);
+    check(tree.key(ui::Key::Enter) && submitted == 1, "Enter in the dialog submits it");
+    form.busy = true;
+    tree.update(view());
+    check(!form.valid() && !tree.find("name")->element.enabled &&
+              tree.find("status")->element.label == "Connecting\u2026",
+          "a dialog being answered says so and takes no input");
+    form.clear();
+    check(form.texts.at("name")->get().empty(), "closing a dialog empties its fields");
   }
   {
     ui::State<std::string> value("");
@@ -2773,82 +2824,48 @@ int tests(const char *output) {
     check(tree.find("power") == nullptr, "the power menu is the launcher's now");
     check(tree.find("gap")->bounds.width > 0, "the spacer takes the width left over");
 
-    // A machine with no battery draws none.
-    check(tree.find("battery") == nullptr, "no battery means no battery icon");
-
-    model.battery = true;
-    model.backlight = true;
-    model.audio = true;
-    model.reading.percent = 62;
-    tree.update(model.view());
+    // Items at the right, in the order system.panel.items gives, then by name, before the clock.
+    std::vector<std::unique_ptr<shell::Item>> items;
+    for (const char *service : {"bar.volume", "bar.battery", "bar.another", "bar.brightness"}) {
+      auto item = std::make_unique<shell::Item>(service);
+      bar::State state;
+      state.shown = true;
+      state.name = service;
+      state.tooltip = std::string(service) + " tooltip";
+      state.icon.picture = bar::Picture::Volume;
+      state.popup =
+          std::string_view(service) == "bar.battery" ? bar::Popup::None : bar::Popup::Level;
+      item->receive(std::move(state));
+      items.push_back(std::move(item));
+    }
+    auto ordered = shell::ordered(items, {"bar.battery", "bar.brightness", "bar.volume"});
+    check(ordered.size() == 4 && ordered[0]->service == "bar.battery" &&
+              ordered[1]->service == "bar.brightness" && ordered[2]->service == "bar.volume" &&
+              ordered[3]->service == "bar.another",
+          "items are in the order the setting gives, then by name");
+    std::vector<ui::Element> icons;
+    for (auto *item : ordered) {
+      icons.push_back(shell::itemIcon(*item, {model.lifetime.token(), [] {}}));
+    }
+    tree.update(model.view(std::move(icons)));
     tree.layout(kBarWidth, 28, 3);
-    check(tree.find("battery") != nullptr, "a battery is drawn when there is one");
-    for (const auto *id : {"battery", "brightness", "volume", "clock"}) {
+    for (const auto *id : {"bar.battery", "bar.brightness", "bar.volume", "clock"}) {
       auto *node = tree.find(id);
       check(!node->element.tooltip.empty() &&
                 tree.tooltipAt(node->bounds.x + 2, node->bounds.y + 2) == node,
             "status tooltips include passive icons and labels in hit testing");
     }
-    auto brightness = tree.find("brightness")->bounds;
+    check(tree.find("bar.battery")->bounds.x < tree.find("bar.brightness")->bounds.x &&
+              tree.find("bar.brightness")->bounds.x < tree.find("bar.volume")->bounds.x &&
+              tree.find("bar.another")->bounds.x < tree.find("clock")->bounds.x,
+          "the right-hand group runs through the items in order, then the clock");
+    auto brightness = tree.find("bar.brightness")->bounds;
     tree.press(brightness.x + 2, brightness.y + 2);
     check(!tree.tooltipAt(brightness.x + 2, brightness.y + 2),
           "a held control suppresses tooltip hit testing");
     tree.cancel();
-    model.volume.set(42);
-    tree.update(model.view());
-    check(tree.find("volume")->element.tooltip == "Volume: 42%",
-          "volume tooltip follows the service reading");
-    model.reading.lastFull = 40000;
-    model.reading.designCapacity = 50000;
-    model.reading.rate = 10000;
-    model.reading.seconds = 7200;
-    model.reading.discharging = true;
-    auto details = model.batteryTooltip();
-    check(details.find("80% of design") != std::string::npos &&
-              details.find("Rate: 10.00 W") != std::string::npos &&
-              details.find("remaining: 2 h 00 min") != std::string::npos,
-          "battery tooltip reports capacity, rate and an estimated remaining time");
-    model.reading.milliwattHours = false;
-    model.reading.rate = 1000;
-    model.reading.voltage = 12000;
-    check(model.batteryTooltip().find("Rate: 12.00 W") != std::string::npos,
-          "battery current is converted to watts with the reported voltage");
-    model.reading.voltage = 0;
-    check(model.batteryTooltip().find("Rate: 1000 mA") != std::string::npos,
-          "battery current retains its units when voltage is unknown");
-    model.reading.rate = 0;
-    model.reading.seconds = 0;
-    check(model.batteryTooltip().find("Rate: unknown") != std::string::npos &&
-              model.batteryTooltip().find("Estimated time") == std::string::npos,
-          "an unknown rate does not claim an estimated remaining time");
-    check(tree.find("battery")->bounds.x < tree.find("brightness")->bounds.x &&
-              tree.find("brightness")->bounds.x < tree.find("volume")->bounds.x &&
-              tree.find("volume")->bounds.x < tree.find("clock")->bounds.x,
-          "the right-hand group runs from battery through brightness, volume, and clock");
-
-    // And a reading the firmware would not give is drawn as no reading rather than as empty.
-    model.reading.percent = 255;
-    tree.update(model.view());
-    check(model.charge() < 0, "255 percent is no reading, not an empty battery");
-
-    // The adapter's state decides the plug independently of charge level; charging shows the bolt.
-    model.reading.percent = 90;
-    model.mains = true;
-    tree.update(model.view());
-    check(tree.semantics("battery")->value == "90%, plugged in",
-          "a battery short of full on mains power shows the plug");
-    check(model.batteryName() == "Battery: 90%, plugged in",
-          "the battery label reports mains power below full charge");
-    model.reading.percent = 100;
-    check(model.supply() == ui::Supply::Mains, "a full battery on mains power shows the plug");
-    model.mains = false;
-    check(model.supply() == ui::Supply::Battery,
-          "a full battery without mains shows its percentage");
-    model.reading.percent = 90;
-    check(model.supply() == ui::Supply::Battery, "a battery without mains shows its percentage");
-    model.mains = true;
-    model.reading.charging = true;
-    check(model.supply() == ui::Supply::Charging, "a charging battery shows the bolt");
+    check(!tree.find("bar.battery")->element.action.valid(),
+          "an item that is a reading has an icon nothing presses");
   }
   {
     // A button for each workspace before the launcher, and the current window after it. Pressing
@@ -2897,27 +2914,49 @@ int tests(const char *output) {
     check(tree.find("current") == nullptr, "no current window means no button for one");
   }
   {
-    shell::Model model;
-    model.audio = true;
-    bool opened = false;
-    model.volumeMenu = [&] { opened = true; };
+    // A level's slider, as volume's, with Mute below it. While the Shell's own changes are being
+    // sent, what the item reports does not move the controls.
+    ui::Lifetime owner;
+    shell::Item item("bar.volume");
+    bar::State state;
+    state.shown = true;
+    state.popup = bar::Popup::Level;
+    state.level = {"Volume", 50, 0, 100, 1, 10, "%", {{"mute", "Mute", false, true}}};
+    item.receive(state);
+    int moves = 0;
+    std::vector<std::string> toggled;
+    auto measure = [](std::string_view text) { return 8.0f * static_cast<float>(text.size()); };
+    auto [width, height] = shell::levelSize(item.state.level, measure);
+    check(width >= 8 * 4 + 22 + 2 * shell::kPadding && height == shell::kLevelHeight + 22,
+          "a level's surface fits its value and each toggle");
     ui::Tree tree;
-    tree.update(model.view());
-    tree.layout(1280, 28, 3);
-    auto icon = tree.find("volume");
-    check(icon && click(tree, icon->bounds.x + 2, icon->bounds.y + 2) && opened,
-          "volume icon opens its control");
-    int changes = 0;
-    model.volume.set(50);
-    model.volumeChanged = [&] { ++changes; };
-    tree.update(model.volumeView());
-    tree.layout(shell::Model::kLevelWidth, shell::Model::kLevelHeight, 8);
+    tree.measure(measure);
+    tree.update(shell::levelView(
+        item, owner.token(), [&] { ++moves; },
+        [&](const std::string &toggle) { toggled.push_back(toggle); }, measure));
+    tree.layout(width, height, shell::kPadding);
+    check(tree.find("value")->element.label == "50%", "a level writes its value with its unit");
     tree.key(ui::Key::Tab);
-    check(ui::names(tree.focus(), "level"), "volume slider takes focus");
+    check(ui::names(tree.focus(), "level"), "the slider takes focus first");
     tree.key(ui::Key::Up);
     tree.key(ui::Key::PageUp);
-    check(model.volume.get() == 61 && changes == 2,
-          "volume slider sends percentage changes with shared keyboard steps");
+    check(item.level.get() == 61 && moves == 2, "the slider moves by the level's step and page");
+    auto mute = tree.find("mute")->bounds;
+    check(click(tree, mute.x + 4, mute.y + 4) && toggled == std::vector<std::string>{"mute"} &&
+              item.toggle("mute").get(),
+          "a toggle changes and names itself");
+    item.sending = true;
+    item.touched.insert("mute");
+    state.level.value = 30;
+    state.level.toggles.front().on = false;
+    item.receive(state);
+    check(item.level.get() == 61 && item.toggle("mute").get(),
+          "a report heard while changes are sent leaves the controls alone");
+    item.sending = false;
+    item.touched.clear();
+    state.announced = 1;
+    check(item.receive(state) && item.level.get() == 30 && !item.toggle("mute").get(),
+          "after sending, a report moves the controls, and an announcement shows the notice");
   }
   {
     ui::Lifetime owner;

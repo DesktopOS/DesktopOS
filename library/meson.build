@@ -38,6 +38,7 @@ subdir('applications')
 # names these in program_libraries.
 subdir('window')
 subdir('open')
+subdir('bar')
 # The Vulkan drivers' window-system code presents into windows through libwindow.so.
 subdir('mesa')
 subdir('harfbuzz')

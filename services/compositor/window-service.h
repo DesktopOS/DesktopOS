@@ -84,10 +84,6 @@ class WindowService : public desktop::rpc::Window::Service {
       return ::InputKind::PASTE;
     case desktop::compositor::Input::kLauncher:
       return ::InputKind::LAUNCHER;
-    case desktop::compositor::Input::kBrightnessKey:
-      return ::InputKind::BRIGHTNESS_KEY;
-    case desktop::compositor::Input::kVolumeKey:
-      return ::InputKind::VOLUME_KEY;
     case desktop::compositor::Input::kMenu:
       return ::InputKind::MENU;
     case desktop::compositor::Input::kSettings:

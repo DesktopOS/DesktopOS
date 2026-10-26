@@ -2,15 +2,14 @@
 
 Production boots `Shell` with the environment configured in the root Meson file.
 The top bar is one row: a button for each workspace, the launcher's icon, Quick Launch and the
-current window on the left, then a spacer, then the battery if there is one, the brightness icon if the display has a
-backlight the system sets, the volume icon once Audio answers, the Wi-Fi icon when a radio is
-present, and a local-time clock at the far right, written as the
-[region settings](../../library/locale.md#the-region-settings) have it. A one-unit rule sets the workspaces apart from the
+current window on the left, then a spacer, then the icons of the [bar items](#bar-items) services
+publish, such as the battery, brightness, volume and Wi-Fi, and a local-time clock at the far right,
+written as the [region settings](../../library/locale.md#the-region-settings) have it. A one-unit rule sets the workspaces apart from the
 launcher, and Quick Launch from the current window. The controls the UI library has no control for,
 the workspace and application buttons and the rules, are the shell's own ([bar.h](bar.h)).
 It is dark and translucent, drawn with the HUD palette (`ui::hudColors`) as the launcher and
-notifications are, and so are the menus, sliders and tooltips it opens; the Rename and Wi-Fi
-dialogs keep the classic palette, since the compositor frames them as windows. See
+notifications are, and so are the menus, sliders and tooltips it opens; the Rename dialog and the
+items' dialogs keep the classic palette, since the compositor frames them as windows. See
 [HUD surfaces](../../library/ui/style.md#hud-surfaces).
 Nothing is positioned manually, which gives the icons hit testing; a row divides
 leftover width among zero-width children, and the spacer is the only one.
@@ -57,21 +56,13 @@ output constrains their height.
 The machine's power button suspends it without involving the shell; see
 [the buttons](../../services/power.md#the-buttons).
 
-The battery is shown only when present, with its percentage in the middle. While
-it charges, a bolt takes the percentage's place. On mains power without charging,
-a plug takes its place regardless of charge level. A battery whose last full charge
-the firmware does not report is drawn without a fill or percentage; the bolt or plug
-can still show its power state.
+The battery is a [bar item](#bar-items) of the [Power service's](../../services/power.md#the-battery-on-the-bar).
 
-Hovering over the battery, volume, brightness, Wi-Fi or clock for half a second opens a
+Hovering over an item's icon or the clock for half a second opens a
 [tooltip](../../library/ui/README.md#tooltips) without taking keyboard focus or intercepting
-pointer input. Volume and brightness show their current percentages. The clock shows the full
+pointer input. An item's tooltip is its own. The clock shows the full
 local date, time with seconds and time zone in the same conventions. The clock is as wide as the
-widest hour it can show, measured again when the settings change. The battery tooltip describes the
-first installed battery: charge and power state, AC adapter status, reported model/serial,
-remaining/full/design capacities, full capacity as a percentage of design, rate, estimated time
-to full or remaining while charging/discharging, and voltage. Missing firmware readings are
-omitted or marked unknown; current-based rates stay in mA when voltage is unavailable.
+widest hour it can show, measured again when the settings change.
 Service updates refresh visible tooltips. Leaving, clicking, scrolling or typing dismisses
 them, and opening a menu, slider or dialog suppresses them.
 
@@ -126,105 +117,55 @@ launcher entries, as the window's frame does. Pressing it asks the window for it
 pressing it again while the menu is open closes it, as Super+M does. A window with no menu ignores
 the request.
 
-## Brightness
+## Bar items
 
-The brightness icon, a sun, is on the bar only when the compositor answers
-`Compositor.brightness`, which it does for a display with a backlight; only the AMD
-driver's panel has one. Pressing it opens an anchored popup centered below it: the brightness
-as a percentage over a vertical slider from 0 to 100. The slider has focus as it opens,
-so the arrow keys move it a step and Page Up and Down move it ten, the step the
-brightness keys take; the pointer drags it or moves it to a press beside the thumb, and
-the wheel moves it a step. It closes when it loses focus.
+Every icon between the spacer and the clock is a [bar item](../../library/bar/README.md): a service
+publishes it under a service name starting `bar.`, and the shell draws what it reports. The shell
+declares `bar.*`, opens each such name the system's manifests declare once it has started, and
+follows it; an item is on the bar while its service says it is shown, and leaves it when its
+service closes the connection. The items are in the order the `system.panel.items` setting lists
+their names ([panel.json](panel.json)), then by name; the shell follows the setting.
 
-The compositor owns the brightness
-([Brightness](../../services/windows.md#brightness)). Each move of the slider is sent
-with `Compositor.setBrightness`, which shows it at once and saves it. The shell follows
-`Compositor.brightness`, so a brightness key or the Settings app moves the slider as
-soon as the compositor applies the change. While its own moves are still being sent the
-shell ignores what it hears, since those answers are behind the slider; a change the
-compositor makes after the last move is answered after that move's reply, so it still
-reaches the slider.
+| Item | Service | Pressing it |
+|---|---|---|
+| `bar.battery` | [Power](../../services/power.md#the-battery-on-the-bar) | does nothing |
+| `bar.brightness` | [Compositor](../../services/windows.md#brightness) | opens a slider |
+| `bar.volume` | [Audio](../../services/audio.md#the-volume-on-the-bar) | opens a slider with Mute below it |
+| `bar.wireless` | [Wireless](../../drivers/wireless.md#the-bar-item) | opens a menu of networks |
+
+An item's menu and slider are anchored popups centered below its icon, which close when they lose
+focus. A slider has focus as it opens, so the arrow keys move it a step and Page Up and Down a page;
+the pointer drags it or moves it to a press beside the thumb, and the wheel moves it a step. The
+shell sends each move, one at a time and the latest once the last is answered, and ignores what it
+hears from the item while its own moves are being sent, since those answers are behind the slider;
+it reads the item again once sending stops. An item's dialog is the panel's, which the compositor
+centers over the screen and frames, with its fields, a line saying what is happening or why the
+last submission failed, its submitting button, the default, and Cancel. Closing a dialog empties
+its fields, a secret one's included, and closing it after submitting leaves the item to finish what
+it started. [items.h](items.h) draws them; its views are tested on the build machine.
 
 ## Notifications
 
-A brightness, volume or mute key shows the level it left in a passive
-[HUD surface](../../services/windows.md#hud-surfaces) at the right under the bar: the key's
-picture, a meter and the percentage, in the HUD's colors ([notice.h](notice.h)). Muted output
-shows a crossed-out speaker, an empty meter and "Muted". It stays for
-1.5 seconds after the last such key, and a key held down keeps it up, following the level as the
-service reports it. The compositor sends the keys to the panel as
-[panel events](../../services/windows.md#panel-events) once it has applied them, so a slider or
-Settings changing the level shows nothing. A brightness key on a display without a backlight the
-system sets, or a volume key before Audio answers, shows nothing either. Nothing tests this
+An item that announces, as the brightness and volume do for their keys, shows its notice in a
+passive [HUD surface](../../services/windows.md#hud-surfaces) at the right under the bar: the
+item's picture, a meter and its text, in the HUD's colors ([notice.h](notice.h)). It stays for
+1.5 seconds after the last announcement, so a key held down keeps it up, following the level as the
+item reports it. A slider or Settings changing the level announces nothing. Nothing tests this
 automatically; it was checked on the screen under QEMU with the volume keys.
 
-## Volume
-
-The speaker icon opens a volume overlay with the same percentage, slider, focus,
-and input behavior as brightness, and a Mute check box below the slider. It
-appears once the audio service answers, including on machines without an output
-device. While output is muted the icon is a crossed-out speaker and the slider
-keeps the level unmuting restores. The shell sends each move through
-`Audio.setMasterVolume`, which unmutes, and each click of Mute through
-`Audio.setMasterMuted`, and follows `Audio.masterVolume` so changes through
-Settings and the keys reach the overlay. Pointer moves and clicks are coalesced
-while a request is in flight; an immediate read after sending reconciles the
-overlay with the service.
-
-The [audio service](../../services/audio.md#master-volume) owns master volume and
-mute, applies them to all streams, and saves `system.audio.volume` and
-`system.audio.muted` after the changes settle.
+## Testing
 
 `Shell --smoke` opens the panel, paints the bar, opens the launcher with "s" typed in it,
 paints it, and exits. The test suite runs it: the bar's layout, the workspace and current window
-buttons and the icon's hit testing are checked on the build machine, the launcher's model by `shell launcher`, and the HUD surface
-protocol by the suite's `useHud`, and this covers them together.
+buttons, the items' views and the icon's hit testing are checked on the build machine, the
+launcher's model by `shell launcher`, and the HUD surface protocol by the suite's `useHud`, and this
+covers them together.
 
-## Wi-Fi
-
-The shell uses [WirelessNetworks](../../services/wireless/wirelessnetworks.capnp)
-from the [wireless service](../../drivers/wireless.md#the-wireless-service). The service
-owns radio policy and saved credentials. The icon is gray while disconnected, has
-dots while connecting, and a slash while Wi-Fi or the hardware kill switch is off.
-Its tooltip names the connection or failure and, while connected, the signal in
-dBm, channel and link rate. Signal and rate are snapshots: status changes refresh
-them, and opening the picker asks for a fresh reading. This indicates the radio's
-association; the network service can still prefer a wired route.
-
-Pressing the icon opens a scrolling menu below it and scans. The service lists
-networks by strongest signal; each row shows its security and signal, marks the
-connected network, and identifies saved networks. While connected, a scan reads
-what the radio has heard without leaving the network. WPA3-only, WEP and 802.1X
-networks are shown but disabled, as are unnamed hidden networks. If several radios
-are present, the menu selects one; it initially selects the first managed radio.
-Radios left to other programs and radios held off by a hardware switch show their
-status and disable scanning and joining.
-
-Choosing an open network connects immediately. Choosing a new WPA2 network opens
-a connection dialog with a masked password field. Connect, the default button,
-is enabled for 8–63 bytes or a 64-digit hexadecimal key. Other Network… opens a
-dialog with a name, an Open network option, and a Hidden network option selected
-initially. Manually entered names are limited to 32 printable ASCII bytes by the
-field; scanned and saved SSIDs preserve their original bytes and escape non-ASCII
-bytes for display. Password fields accept paste and disable copy and cut. Closing
-the dialog clears its draft password and editing history. Closing after submission
-leaves the service's join request running. A failed join displays the service's
-failure and permits another password; the service remembers successful joins only.
-
-Saved Networks… lists remembered networks, including ones outside the current
-scan, with Connect and Forget actions. Connect uses `WirelessNetworks.joinKnown`,
-so the shell reads no stored key and preserves the service's hidden-network flag.
-Forget removes the entry and leaves it on radios using it. Disconnect leaves the
-selected radio and pauses automatic joining until another connection request or
-service restart. Turn Wi-Fi Off/On applies to every managed radio and is saved by
-the service; the laptop's wireless key reaches the same state and updates the shell.
-
-`Shell --smoke-wireless` waits for a radio, paints the picker after scanning, opens
-the Other Network dialog, paints it and exits with the service watch outstanding.
-The test suite runs it with the simulated radio. Host control tests cover the
-picker's enabled states, connection validation and masked text geometry; the window
-tests check password clipboard behavior. See [wireless testing](../../drivers/wireless.md#testing-under-qemu)
-for service and radio coverage.
+`Shell --smoke-item <service> [entry]` opens the item's popup once it is on the bar and stops once
+it is drawn, or with an entry of its menu, chooses that entry once it is enabled and stops once the
+dialog it opens is drawn. The test suite runs `Shell --smoke-item bar.wireless other-network` with
+the simulated radio, which waits for a scan to enable Other Network; see
+[wireless testing](../../drivers/wireless.md#testing-under-qemu) for service and radio coverage.
 
 ## Terminal launches
 

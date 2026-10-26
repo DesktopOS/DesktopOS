@@ -5,9 +5,9 @@ Wi-Fi on the laptop's Intel Wireless-AC 9260 uses OpenBSD's 802.11 stack over
 [iwm driver](#the-iwm-driver) and a [simulated radio](#testing-under-qemu).
 A radio presents its data path through the [`ethernet` class](ethernet.md), so the
 network service never learns about 802.11. The
-[wireless service](#the-wireless-service) owns joining and saved networks;
-[the desktop shell](../apps/shell/README.md#wi-fi) provides its status indicator,
-network picker and connection controls. [Laptop validation](#laptop-validation)
+[wireless service](#the-wireless-service) owns joining and saved networks, and
+publishes [the bar item](#the-bar-item), its status indicator, network picker and
+connection dialogs. [Laptop validation](#laptop-validation)
 records hardware results and remaining limitations.
 
 ## The hardware
@@ -378,8 +378,8 @@ ethernet device's name, or an empty name for the first radio the service manages
 rate and aggregation of a joined one, and the known networks, runs `scan [NAME]`,
 `join NAME [PASSPHRASE] [--hidden]`, `leave` and `forget NAME` on the first radio, and
 `on` and `off` for every radio. A passphrase given on the command line stays in
-the shell's history. The desktop shell's [Wi-Fi controls](../apps/shell/README.md#wi-fi)
-use the same service without passing credentials through a command line.
+the shell's history. [The bar item](#the-bar-item) uses the same policy without
+passing credentials through a command line.
 
 **Testing.** The native `wireless network choice` Meson test
 ([policy_test.cpp](../services/wireless/policy_test.cpp)) checks the choice and the
@@ -396,6 +396,47 @@ heard without its name and found by it; a wrong passphrase neither joined nor
 remembered; forgetting the network a radio is on; and leaving.
 `useWireless` sets its radio's `enabled` to false for its own run, since it drives
 `Wireless` directly.
+
+### The bar item
+
+The service publishes the [bar item](../library/bar/README.md) `bar.wireless` while
+there is a radio. Its icon is gray while disconnected, has dots while connecting,
+and a slash while Wi-Fi or the hardware kill switch is off. Its tooltip names the
+connection or failure and, while connected, the signal in dBm, channel and link
+rate. Signal and rate are snapshots: status changes refresh them, and opening the
+menu takes a fresh reading. This indicates the radio's association; the network
+service can still prefer a wired route.
+
+Pressing the icon opens a scrolling menu below it and scans. Networks are listed
+by strongest signal; each row shows its security and signal, marks the connected
+network, and identifies saved networks. While connected, a scan reads what the
+radio has heard without leaving the network. WPA3-only, WEP and 802.1X networks
+are shown but disabled, as are unnamed hidden networks. If several radios are
+present, the menu selects one, initially the first managed radio. Radios left to
+other programs and radios held off by a hardware switch show their status and
+disable scanning and joining. The menu stays open while what is chosen runs, and
+every row but Turn Wi-Fi Off/On is disabled until it finishes.
+
+Choosing an open network joins it at once, and a saved one with its saved security,
+key and hidden flag. Choosing a new WPA2 network opens a dialog with a masked
+password field, which needs 8 to 64 bytes; the service refuses 64 that are not a
+hexadecimal key. Other Network… opens a dialog with a name of up to 32 bytes, an
+Open network check box, which disables the password, and a Hidden network check
+box, checked to begin with. A failed join keeps the dialog open saying why, with
+what was typed but the password, and the service remembers successful joins only.
+
+Saved Networks… shows the remembered networks, including ones outside the current
+scan, with Connect and Forget for each. Forget removes the entry and leaves it on
+radios using it. Disconnect leaves the selected radio and pauses automatic joining
+until another join or service restart. Turn Wi-Fi Off/On applies to every managed
+radio and is saved; the laptop's wireless key reaches the same state.
+
+[item.h](../services/wireless/item.h) describes what the item shows, and the
+native `bar wireless` Meson test ([item_test.cpp](../services/wireless/item_test.cpp))
+checks the icon, the rows' enabled states, the dialogs and how names are escaped.
+The suite's `useShell` opens the item's menu with the simulated radio, chooses
+Other Network once a scan enables it, and waits for the dialog to be drawn
+([apps/shell/README.md](../apps/shell/README.md#testing)).
 
 ### Secrets
 

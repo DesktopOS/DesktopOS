@@ -24,6 +24,7 @@
 #include "workspace-file.h"
 #include "workspaces.h"
 #include <applications/catalog.h>
+#include <bar/publisher.h>
 #include <sys/stat.h>
 
 #include <acpi.capnp.h>
@@ -883,6 +884,10 @@ public:
   // Answers `context` with the brightness once its generation differs from the one asked about.
   void brightness(desktop::rpc::Compositor::BrightnessContext context);
 
+  // Called whenever brightness() changes: the level, or the display saying whether it has a
+  // backlight.
+  void onBrightened(std::function<void()> brightened) { brightened_ = std::move(brightened); }
+
   // Fails Compositor.setBrightness as Compositor.brightness would, or returns false to go ahead.
   bool refuseBrightness(desktop::rpc::Compositor::SetBrightnessContext &context);
 
@@ -1216,6 +1221,7 @@ private:
 
   std::function<void(bool)> brightnessKey_;
   std::function<void(VolumeKey)> volumeKey_;
+  std::function<void()> brightened_;
 
   // Whether the display has a backlight, which is unknown until it answers the probe.
   enum class Backlight { kUnknown, kPresent, kAbsent };
@@ -2164,7 +2170,6 @@ void Screen::key(uint16_t code, uint8_t action) {
   if (up || (code == static_cast<uint16_t>(::Key::BRIGHTNESS_DOWN))) {
     if ((action != static_cast<uint8_t>(::KeyAction::RELEASE)) && brightnessKey_) {
       brightnessKey_(up);
-      tellPanel(desktop::compositor::Input::kBrightnessKey);
     }
     return;
   }
@@ -2173,7 +2178,6 @@ void Screen::key(uint16_t code, uint8_t action) {
   if (up || (code == static_cast<uint16_t>(::Key::VOLUME_DOWN))) {
     if ((action != static_cast<uint8_t>(::KeyAction::RELEASE)) && volumeKey_) {
       volumeKey_(up ? VolumeKey::kUp : VolumeKey::kDown);
-      tellPanel(desktop::compositor::Input::kVolumeKey);
     }
     return;
   }
@@ -2182,7 +2186,6 @@ void Screen::key(uint16_t code, uint8_t action) {
   if (code == static_cast<uint16_t>(::Key::VOLUME_MUTE)) {
     if ((action == static_cast<uint8_t>(::KeyAction::PRESS)) && volumeKey_) {
       volumeKey_(VolumeKey::kMute);
-      tellPanel(desktop::compositor::Input::kVolumeKey);
     }
     return;
   }
@@ -3922,6 +3925,9 @@ void Screen::answerBrightness() {
   if (backlight_ == Backlight::kUnknown) {
     return;
   }
+  if (brightened_) {
+    brightened_();
+  }
   std::erase_if(brightnessWaits_, [this](BrightnessWait &wait) {
     if (backlight_ == Backlight::kAbsent) {
       wait.context.fail(desktop::SystemCallError::kNoCall);
@@ -4228,14 +4234,66 @@ private:
   bool desktop_;
 };
 
+// The bar's brightness (library/bar/README.md): the sun, shown while the display has a backlight
+// the compositor sets, which opens a slider. A brightness key announces it, so the bar shows the
+// level the key left. See services/windows.md#brightness.
+class BrightnessItem : public desktop::bar::Actions {
+public:
+  BrightnessItem(desktop::base::Executor &executor, Screen &screen, DisplaySettings &settings)
+      : screen_(screen), settings_(settings), publisher_(executor, *this) {
+    screen_.onBrightened([this] { show(); });
+  }
+
+  void connect(desktop::base::Channel client) { publisher_.connect(std::move(client)); }
+
+  // The slider moved, which changes the brightness as Compositor.setBrightness does.
+  void setLevel(double percent) override {
+    if (screen_.brightness()) {
+      screen_.brighten(percent);
+      settings_.keep(percent);
+    }
+  }
+
+  void announce() {
+    if (screen_.brightness()) {
+      publisher_.announce();
+    }
+  }
+
+private:
+  void show() {
+    desktop::bar::State state;
+    if (auto percent = screen_.brightness()) {
+      auto shown = std::to_string(std::lround(*percent)) + "%";
+      state.shown = true;
+      state.name = "Brightness";
+      state.icon.picture = desktop::bar::Picture::Brightness;
+      state.tooltip = "Brightness: " + shown;
+      state.popup = desktop::bar::Popup::Level;
+      state.level = {"Brightness", *percent, 0, 100, 1, 10, "%", {}};
+      state.notice = {static_cast<float>(*percent / 100), shown};
+    }
+    publisher_.publish(std::move(state));
+  }
+
+  Screen &screen_;
+  DisplaySettings &settings_;
+  desktop::bar::Publisher publisher_;
+};
+
 class ProviderImplementation : public desktop::rpc::Provider::Service {
 public:
   ProviderImplementation(desktop::base::Executor &executor, Screen &screen,
-                         DisplaySettings &settings)
-      : executor_(executor), screen_(screen), settings_(settings) {}
+                         DisplaySettings &settings, BrightnessItem &brightness)
+      : executor_(executor), screen_(screen), settings_(settings), brightness_(brightness) {}
 
   desktop::base::rpc::Handled connect(ConnectContext context) override {
     reap();
+    if (context.params().getService() == "bar.brightness") {
+      brightness_.connect(context.paramHandles.client.take());
+      context.reply();
+      co_return;
+    }
 
     auto parameters = context.params();
     auto scopes = parameters.getScopes();
@@ -4276,6 +4334,7 @@ private:
   desktop::base::Executor &executor_;
   Screen &screen_;
   DisplaySettings &settings_;
+  BrightnessItem &brightness_;
   std::vector<Caller> callers_;
 };
 
@@ -4796,7 +4855,8 @@ int main(int, char *argv[], char *[]) {
   desktop::base::logInfo("%s is composing a %ux%u logical screen at a scale of %u/120.", argv[0],
                          screen.layout().width(), screen.layout().height(), screen.scale());
 
-  ProviderImplementation answering(executor, screen, displaySettings);
+  BrightnessItem brightnessItem(executor, screen, displaySettings);
+  ProviderImplementation answering(executor, screen, displaySettings, brightnessItem);
   desktop::rpc::Provider::Server server(executor, desktop::base::Channel(provider), answering);
   server.start();
   screen.keepWorkspaces();
@@ -4846,7 +4906,8 @@ int main(int, char *argv[], char *[]) {
 
   // Brightness keys, from the keyboard or, on some laptops, the firmware, step the brightness.
   // See services/windows.md.
-  auto stepBrightness = [&screen, &displaySettings](bool up) {
+  // Each announces the level, at a limit too, so the bar shows what the key did.
+  auto stepBrightness = [&screen, &displaySettings, &brightnessItem](bool up) {
     auto current = screen.brightness();
     if (!current) {
       return;
@@ -4856,6 +4917,7 @@ int main(int, char *argv[], char *[]) {
       screen.brighten(next);
       displaySettings.keep(next);
     }
+    brightnessItem.announce();
   };
   screen.onBrightnessKey(stepBrightness);
   VolumeKeys volumeKeys(executor);

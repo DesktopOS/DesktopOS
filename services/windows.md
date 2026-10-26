@@ -1102,8 +1102,7 @@ The Compositor owns the display's brightness, a percentage from 0, the dimmest t
 at, to 100. It is the only program that sets the backlight, through `Display.setBrightness` (see
 [display.capnp](../drivers/display.capnp)), and saves key and RPC changes to
 `system.display.brightness`, 100 by default. Other programs read, follow and set it through
-`Compositor.brightness` and `Compositor.setBrightness` in [window.capnp](compositor/window.capnp);
-the shell's slider is one ([apps/shell/README.md](../apps/shell/README.md#brightness)).
+`Compositor.brightness` and `Compositor.setBrightness` in [window.capnp](compositor/window.capnp).
 
 At startup the Compositor applies the saved brightness and asks the display for its own, which says
 whether it has a backlight. A display without one answers `kNoCall`, as does `Compositor.brightness`
@@ -1129,6 +1128,11 @@ the Compositor takes both:
   them as video notifications (see [acpi.md](acpi/acpi.md#brightness-keys)). These count as input
   and light a blank screen.
 
+The Compositor publishes the [bar item](../library/bar/README.md) `bar.brightness` while the
+display has a backlight it sets: a sun whose tooltip gives the percentage, and which opens a slider
+that changes the brightness as `Compositor.setBrightness` does. Each brightness key announces the
+item, at a limit too, so the bar shows the level it left; nothing else does.
+
 ### Volume keys
 
 The Compositor keeps `volumeUp`, `volumeDown` and `volumeMute` from windows. It
@@ -1136,8 +1140,8 @@ sends each press or repeat of the volume keys to `Audio.stepMasterVolume`, which
 also unmutes, and each press of the mute key to `Audio.toggleMasterMuted`; the
 mute key's repeats and every release do nothing. Like brightness keys, the press
 that lights an idle-blanked screen only wakes it. Volume, mute and their saved
-settings belong to the [audio service](audio.md#master-volume); the shell slider
-and Mute check box follow the same service values. The keys work without a
+settings belong to the [audio service](audio.md#master-volume), and so does
+[the volume on the bar](audio.md#the-volume-on-the-bar), which the keys' calls announce. The keys work without a
 configured stream or an output device.
 
 The Compositor opens audio on the first of these keys and sends steps and toggles
@@ -1152,14 +1156,10 @@ Consumer Control reports are not supported.
 
 ### Panel events
 
-Three of the compositor's keys are the panel's to answer, so they reach the panel's input queue
-as events of their own rather than as keys: `launcher` for Super+Space, which opens or closes the
-[launcher](../apps/shell/launcher.md), and `brightnessKey` and `volumeKey` for each press or
-repeat of a brightness or volume key and each press of the mute key, after the compositor has
-applied it, so the panel can show a notification that only the keys cause. The level and mute
-arrive through `Compositor.brightness` or `Audio.masterVolume`, which the panel already follows. Super+Space answers only its press, as
-Super+Enter does ([shortcuts.h](compositor/shortcuts.h), tested on the build machine). Without a
-panel they go nowhere; during [keyboard capture](#keyboard-capture) Super+Space reaches the
+Super+Space is the panel's to answer, so it reaches the panel's input queue as an event of its own
+rather than as a key: `launcher`, which opens or closes the
+[launcher](../apps/shell/launcher.md). It answers only its press, as Super+Enter does ([shortcuts.h](compositor/shortcuts.h), tested on the build machine). Without a
+panel it goes nowhere; during [keyboard capture](#keyboard-capture) Super+Space reaches the
 captured window, as other shortcuts do.
 
 ### Cursors

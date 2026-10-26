@@ -96,7 +96,7 @@ program_sources += {
 # does not link the window library.
 program_libraries += {
   'Terminal': ['window', 'skia', 'drawing', 'settings', 'ui'],
-  'Compositor': ['window', 'skia', 'drawing', 'settings', 'ui', 'gpu', 'applications'],
+  'Compositor': ['window', 'skia', 'drawing', 'settings', 'ui', 'gpu', 'applications', 'bar'],
   # A format program contains only the format; reading, caching and paging come from the library.
   # ArchiveFs is absent since an archive is already in memory.
   'FatFs': ['filesystem'],
@@ -146,6 +146,7 @@ program_schemas += {
   # acpi and power for firmware/0, which reports some laptops' brightness keys.
   'Compositor': [
     'window',
+    'baritem',
     'playback',
     'display',
     'acpi',
@@ -257,10 +258,23 @@ program_schemas += {
     'device',
     'service_registry',
     'logger',
+    'baritem',
   ],
 }
-program_libraries += {'Power': ['settings']}
+program_libraries += {'Power': ['settings', 'bar']}
 service_programs += ['Power']
+
+power_item_test = executable(
+  'power-item-test',
+  files('power/item_test.cpp'),
+  native: true,
+  cpp_args: [
+    '-std=gnu++23',
+    '-I' + src_root / 'common-include',
+    '-I' + src_root / 'user-include',
+  ] + first_party_warning_flags,
+)
+test('bar battery', power_item_test)
 
 # Both schemas are compiled on every architecture even though the service below is not. Interfaces
 # have no architecture: Power describes batteries on both machines using the types the Acpi service
@@ -591,9 +605,11 @@ test('window shortcuts', shortcuts_test)
 
 # Application playback owns one device connection and mixes shared input pools.
 capnp_schemas += {'playback': 'services/audio/playback.capnp'}
-program_libraries += {'Audio': ['settings']}
+program_libraries += {'Audio': ['settings', 'bar']}
 program_sources += {'Audio': files('audio/audio.cpp', 'audio/mixer.cpp')}
-program_schemas += {'Audio': ['playback', 'audio', 'device', 'service_registry', 'logger']}
+program_schemas += {
+  'Audio': ['playback', 'audio', 'device', 'service_registry', 'logger', 'baritem'],
+}
 service_programs += ['Audio']
 package_manifests += files('audio/audio.json')
 
@@ -680,13 +696,14 @@ test('network reach', network_reach_test)
 capnp_schemas += {'wirelessnetworks': 'services/wireless/wirelessnetworks.capnp'}
 program_sources += {'Wireless': files('wireless/wireless.cpp', 'wireless/policy.cpp')}
 # libcrypto for PBKDF2, which turns a passphrase into the key a radio joins with.
-program_libraries += {'Wireless': ['settings', 'libcrypto']}
+program_libraries += {'Wireless': ['settings', 'libcrypto', 'bar']}
 program_extra_flags += {'Wireless': openssl_include}
 # acpi, with the power and gpio schemas it imports, for firmware/0, which reports some laptops'
 # wireless key.
 program_schemas += {
   'Wireless': [
     'wirelessnetworks',
+    'baritem',
     'wireless',
     'ethernet',
     'device',
@@ -707,6 +724,14 @@ wireless_policy_test = executable(
   cpp_args: ['-std=gnu++23'] + first_party_warning_flags,
 )
 test('wireless network choice', wireless_policy_test)
+
+wireless_item_test = executable(
+  'wireless-item-test',
+  files('wireless/item_test.cpp'),
+  native: true,
+  cpp_args: ['-std=gnu++23', '-I' + src_root / 'user-include'] + first_party_warning_flags,
+)
+test('bar wireless', wireless_item_test)
 
 mixer_test = executable(
   'mixer-test',

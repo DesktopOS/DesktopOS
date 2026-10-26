@@ -45,10 +45,8 @@ enum class Input {
   // Keyboard capture began or ended; see Seat::setKeyboardCapture.
   kKeyboardCaptureChanged,
 
-  // Sent to the panel only: Super+Space, and a brightness or volume key the compositor applied.
+  // Sent to the panel only: Super+Space.
   kLauncher,
-  kBrightnessKey,
-  kVolumeKey,
 
   // The window's menu was asked for, by its caption icon or Super+M; and Super+, asking for its
   // application's settings. See services/windows.md, Window menus.

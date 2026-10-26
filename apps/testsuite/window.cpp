@@ -687,15 +687,26 @@ base::Task libraryTests(Harness &test, bool &watchFinished) {
   // Deliver the dismissal marker through the real Window channel, after popup cleanup could
   // already have happened, then verify both release-activated buttons and press-opened combos.
   shell::Model model;
-  model.backlight = model.audio = true;
   model.workspaces = {{1, "Main"}};
   model.shownWorkspace = 1;
   unsigned opened = 0;
-  model.launcher = model.brightnessMenu = model.volumeMenu =
-      model.workspaceMenu = [&] { ++opened; };
+  model.launcher = model.workspaceMenu = [&] { ++opened; };
+  // Two items whose icons open sliders, as brightness and volume do.
+  std::vector<ui::Element> items;
+  std::vector<std::unique_ptr<shell::Item>> published;
+  for (const char *service : {"brightness", "volume"}) {
+    auto item = std::make_unique<shell::Item>(service);
+    bar::State state;
+    state.shown = true;
+    state.icon.picture = bar::Picture::Brightness;
+    state.popup = bar::Popup::Level;
+    item->receive(std::move(state));
+    items.push_back(shell::itemIcon(*item, {model.lifetime.token(), [&] { ++opened; }}));
+    published.push_back(std::move(item));
+  }
   ui::Tree tree;
   ui::Input input;
-  tree.update(model.view());
+  tree.update(model.view(std::move(items)));
   tree.layout(800, 28, 3);
   auto click = [&](const ui::Id &target, bool dismissed,
                    const ui::Id &trigger) -> base::Async<bool> {

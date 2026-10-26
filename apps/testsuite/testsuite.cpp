@@ -13559,12 +13559,14 @@ static desktop::base::Task watchConfiguration(desktop::rpc::Window::Client &clie
 // watches, popup/dialog transport, and closing with those watches outstanding.
 static desktop::base::Async<bool> shellSmoke(desktop::base::Executor &executor,
                                              desktop::rpc::Loader::Client &loader,
-                                             const char *mode) {
+                                             std::vector<const char *> mode) {
   auto request = loader.launchRequest();
   request.setName("Shell");
-  auto arguments = request.initArguments(2);
+  auto arguments = request.initArguments(static_cast<unsigned>(mode.size() + 1));
   arguments.set(0, "Shell");
-  arguments.set(1, mode);
+  for (unsigned index = 0; index < mode.size(); ++index) {
+    arguments.set(index + 1, mode[index]);
+  }
 
   auto launched = co_await request.send();
   if (!launched.ok()) {
@@ -13614,11 +13616,12 @@ static int useShell() {
 
   executor.spawn([](desktop::base::Executor &executor, desktop::rpc::Loader::Client &loader,
                     int &failures) -> desktop::base::Task {
-    if (!co_await shellSmoke(executor, loader, "--smoke")) {
+    if (!co_await shellSmoke(executor, loader, {"--smoke"})) {
       ++failures;
     }
+    // The Wi-Fi item's menu, once a scan lets Other Network be chosen, and the dialog it opens.
     if (desktop::base::commandLineOption("wirelesstest") &&
-        !co_await shellSmoke(executor, loader, "--smoke-wireless")) {
+        !co_await shellSmoke(executor, loader, {"--smoke-item", "bar.wireless", "other-network"})) {
       ++failures;
     }
     executor.stop();

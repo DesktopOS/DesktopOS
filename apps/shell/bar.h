@@ -23,7 +23,7 @@
 // bar's icons are in the HUD palette: nothing at rest, `latched` under the pointer and the
 // selection while held. A secondary press opens the menu the declaration gave it. See
 // apps/shell/README.md.
-namespace desktop::shell::bar {
+namespace desktop::shell::controls {
 
 // Text cut at a code point boundary, with an ellipsis, to fit `width`.
 inline std::string fitted(const ui::Painter &p, std::string text, float width) {
@@ -223,4 +223,4 @@ inline ui::Element divider(std::string key) {
   return element;
 }
 
-} // namespace desktop::shell::bar
+} // namespace desktop::shell::controls

@@ -1,6 +1,6 @@
 {
   "program": "Compositor",
-  "services": ["windows"],
+  "services": ["windows", "bar.brightness"],
   "uses": [
     "audio",
     "devices:display",

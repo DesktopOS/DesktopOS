@@ -1749,6 +1749,7 @@ system_libraries = {
   'libsettings.so': settings_shared_library[0],
   'libapplications.so': applications_shared_library[0],
   'libopen.so': open_shared_library[0],
+  'libbar.so': bar_shared_library[0],
 }
 
 # The suite's run-time loading fixtures, which belong only to the test media.

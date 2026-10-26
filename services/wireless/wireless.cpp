@@ -6,11 +6,13 @@
  *   Wireless service
  *   Desktop Wireless Service
  **********************************************************/
+#include "item.h"
 #include "policy.h"
 
 #include <acpi.capnp.h>
 #include <acpi.rpc.h>
 #include <algorithm>
+#include <bar/publisher.h>
 #include <base/channel.h>
 #include <base/executor.h>
 #include <base/log.h>
@@ -21,6 +23,7 @@
 #include <base/timer.h>
 #include <base/waiters.h>
 #include <coroutine>
+#include <cstdlib>
 #include <cstring>
 #include <ctime>
 #include <device.capnp.h>
@@ -29,6 +32,7 @@
 #include <ethernet.rpc.h>
 #include <memory>
 #include <openssl/evp.h>
+#include <optional>
 #include <service_registry.capnp.h>
 #include <service_registry.rpc.h>
 #include <set>
@@ -452,6 +456,21 @@ public:
       ++generation_;
     }
     changes_.notify();
+  }
+
+  // Forgets a known network, and leaves it on every radio joined to it. False when it is not
+  // known.
+  base::Async<bool> forget(Ssid ssid) {
+    if (!settings_.forget(ssid)) {
+      co_return false;
+    }
+    for (auto *station : radios()) {
+      if (station->managed() && station->status().state != ::Wireless::State::IDLE &&
+          station->status().ssid == ssid) {
+        (void)co_await station->leaveNow(false);
+      }
+    }
+    co_return true;
   }
 
   // Radios in the order they were found, which is the order status lists them.
@@ -1000,6 +1019,367 @@ base::Async<SystemCallError> Station::leaveNow(bool pause) {
   co_return left.ok() ? SystemCallError::kSuccess : left.status();
 }
 
+// What a scan heard, one entry per network name, through its strongest access point, and one per
+// access point that hides its name, strongest first.
+struct Group {
+  Station::Access strongest;
+  uint16_t count = 0;
+};
+
+std::vector<Group> grouped(const std::vector<Station::Access> &accesses) {
+  std::vector<Group> groups;
+  for (const auto &access : accesses) {
+    auto found = access.ssid.empty()
+                     ? groups.end()
+                     : std::find_if(groups.begin(), groups.end(), [&](const auto &group) {
+                         return group.strongest.ssid == access.ssid;
+                       });
+    if (found == groups.end()) {
+      groups.push_back({access, 1});
+      continue;
+    }
+    ++found->count;
+    if (access.signal > found->strongest.signal) {
+      found->strongest = access;
+    }
+  }
+  std::stable_sort(groups.begin(), groups.end(), [](const auto &one, const auto &other) {
+    return one.strongest.signal > other.strongest.signal;
+  });
+  return groups;
+}
+
+// The pairwise master key for a WPA2 passphrase: PBKDF2-SHA1 of it with the network name, 4096
+// rounds, or the key itself given as 64 hexadecimal digits.
+bool keyOf(const std::string &passphrase, const Ssid &ssid, std::array<uint8_t, 32> &pmk) {
+  if (passphrase.size() == 64) {
+    return parseKey(passphrase, pmk);
+  }
+  if (passphrase.size() < 8 || passphrase.size() > 63 ||
+      std::any_of(passphrase.begin(), passphrase.end(),
+                  [](char c) { return c < 0x20 || c > 0x7e; })) {
+    return false;
+  }
+  return PKCS5_PBKDF2_HMAC_SHA1(passphrase.data(), static_cast<int>(passphrase.size()), ssid.data(),
+                                static_cast<int>(ssid.size()), 4096, static_cast<int>(pmk.size()),
+                                pmk.data()) == 1;
+}
+
+// What the bar says for why a radio is not joined.
+std::string failureText(::Wireless::Failure failure, uint16_t reason) {
+  switch (failure) {
+  case ::Wireless::Failure::NONE:
+    return {};
+  case ::Wireless::Failure::NOT_FOUND:
+    return "Network not found";
+  case ::Wireless::Failure::REJECTED:
+    return "Access point refused the connection (" + std::to_string(reason) + ")";
+  case ::Wireless::Failure::NO_ANSWER:
+    return "Access point stopped answering";
+  case ::Wireless::Failure::WRONG_KEY:
+    return "Incorrect password";
+  case ::Wireless::Failure::DEAUTHENTICATED:
+    return "Access point disconnected Wi-Fi (" + std::to_string(reason) + ")";
+  case ::Wireless::Failure::LOST:
+    return "Lost the access point";
+  }
+  return "Could not connect";
+}
+
+// What the bar says for a command the service refused.
+std::string refusalText(SystemCallError error) {
+  return error == SystemCallError::kNotReady   ? "Wi-Fi is unavailable"
+         : error == SystemCallError::kNotFound ? "Radio or saved network not found"
+         : error == SystemCallError::kInvalid  ? "Check the network name and password"
+                                               : "Could not change Wi-Fi";
+}
+
+// The bar's Wi-Fi (item.h): follows the radios and known networks, scans when the menu opens, and
+// does what is chosen with the selected radio. See drivers/wireless.md#the-bar-item.
+class WirelessItem : public bar::Actions {
+public:
+  explicit WirelessItem(Manager &manager)
+      : manager_(manager), publisher_(manager.executor(), *this) {}
+
+  void connect(base::Channel client) {
+    publisher_.connect(std::move(client));
+    if (!following_) {
+      following_ = true;
+      manager_.executor().spawn(follow());
+    }
+  }
+
+  void opened() override { manager_.executor().spawn(scan()); }
+
+  base::Async<bar::Form> activate(std::string entry) override {
+    auto &picker = picker_;
+    auto numbered = [&](std::string_view prefix, size_t count) -> std::optional<size_t> {
+      if (!entry.starts_with(prefix)) {
+        return std::nullopt;
+      }
+      auto index = std::strtoul(entry.c_str() + prefix.size(), nullptr, 10);
+      return index < count ? std::optional<size_t>(index) : std::nullopt;
+    };
+    if (entry == "toggle-wifi") {
+      begin();
+      if (!manager_.setOff(!picker.off)) {
+        picker.message = "Could not change Wi-Fi";
+      }
+      end();
+      if (picker.available()) {
+        manager_.executor().spawn(scan());
+      }
+    } else if (entry == "rescan") {
+      manager_.executor().spawn(scan());
+    } else if (entry.starts_with("radio-")) {
+      picker.selected = entry.substr(6);
+      picker.networks.clear();
+      picker.scanned = false;
+      manager_.executor().spawn(scan());
+    } else if (auto index = numbered("network-", picker.networks.size())) {
+      auto network = picker.networks[*index];
+      if (picker.remembered(network)) {
+        co_await joinKnown(network.ssid);
+      } else if (network.security == Picker::kOpen) {
+        co_await join(network, {});
+      } else {
+        picker.joining = std::move(network);
+        co_return picker.joinForm();
+      }
+    } else if (auto index = numbered("saved-", picker.known.size())) {
+      co_await joinKnown(picker.known[*index].ssid);
+    } else if (auto index = numbered("forget-", picker.known.size())) {
+      begin();
+      if (!co_await manager_.forget(picker.known[*index].ssid)) {
+        picker.message = "Saved network not found";
+      }
+      end();
+    } else if (entry == "other-network") {
+      co_return picker.otherForm();
+    } else if (entry == "disconnect") {
+      begin();
+      if (auto *station = manager_.find(picker.selected)) {
+        auto status = co_await station->leaveNow(true);
+        if (status != SystemCallError::kSuccess) {
+          picker.message = refusalText(status);
+        }
+      }
+      end();
+    }
+    co_return bar::Form{};
+  }
+
+  // A dialog's Connect: the network it names, joined with the password, unless it is open. A
+  // failure keeps the dialog open saying why, with what was typed but the password.
+  base::Async<bar::Form> submit(std::string form, std::vector<bar::Value> values) override {
+    auto text = [&](std::string_view identifier) {
+      const auto *value = bar::valueOf(values, identifier);
+      return value ? value->text : std::string();
+    };
+    auto checked = [&](std::string_view identifier) {
+      const auto *value = bar::valueOf(values, identifier);
+      return value && value->check;
+    };
+    auto password = text("password");
+    for (auto &value : values) {
+      std::fill(value.text.begin(), value.text.end(), '\0');
+    }
+    bar::Form answer;
+    if (form == Picker::kJoin) {
+      std::string failure = "Wi-Fi is busy";
+      if (!picker_.busy) {
+        failure = Picker::validKey(password) ? co_await join(picker_.joining, password)
+                                             : refusalText(SystemCallError::kInvalid);
+      }
+      if (!failure.empty()) {
+        answer = picker_.joinForm(failure);
+      }
+    } else if (form == Picker::kOther) {
+      auto name = text("network-name");
+      auto open = checked("open-network");
+      auto hidden = checked("hidden-network");
+      Picker::Network network{Ssid(name.begin(), name.end()), open ? Picker::kOpen : Picker::kWpa2,
+                              0, hidden};
+      std::string failure = "Wi-Fi is busy";
+      if (!picker_.busy) {
+        auto valid = !name.empty() && name.size() <= 32 && (open || Picker::validKey(password));
+        failure = valid ? co_await join(network, open ? std::string() : password)
+                        : refusalText(SystemCallError::kInvalid);
+      }
+      if (!failure.empty()) {
+        answer = picker_.otherForm(name, open, hidden, failure);
+      }
+    }
+    std::fill(password.begin(), password.end(), '\0');
+    co_return answer;
+  }
+
+private:
+  // Shows what the service reports, keeping the scan unless the radio it heard changed or cannot
+  // be used.
+  void read() {
+    auto &picker = picker_;
+    auto previous = picker.selected;
+    picker.off = manager_.off();
+    picker.radios.clear();
+    for (auto *station : manager_.radios()) {
+      Picker::Radio radio;
+      radio.name = station->name();
+      radio.managed = station->managed();
+      radio.paused = station->paused();
+      if (radio.managed) {
+        const auto &status = station->status();
+        radio.ssid = status.ssid;
+        radio.off = status.radioOff;
+        radio.state = status.state == ::Wireless::State::JOINED    ? Picker::State::Joined
+                      : status.state == ::Wireless::State::JOINING ? Picker::State::Joining
+                                                                   : Picker::State::Idle;
+        radio.failure = failureText(status.failure, status.reason);
+        radio.signal = status.signal;
+        radio.channel = status.channel.number;
+        radio.bitsPerSecond = status.bitsPerSecond;
+      }
+      picker.radios.push_back(std::move(radio));
+    }
+    picker.reconcile();
+    picker.known.clear();
+    for (const auto &network : manager_.settings().networks()) {
+      picker.known.push_back(
+          {network.ssid, static_cast<uint8_t>(network.security), 0, network.hidden});
+    }
+    if (previous != picker.selected || !picker.available()) {
+      picker.networks.clear();
+      picker.scanned = false;
+    }
+    publisher_.publish(picker.state());
+  }
+
+  base::Task follow() {
+    for (;;) {
+      auto seen = manager_.generation();
+      read();
+      while (seen == manager_.generation()) {
+        co_await manager_.changes();
+      }
+    }
+  }
+
+  // Measures each managed radio's signal and rate afresh, which status changes leave alone, then
+  // lists what the selected radio hears.
+  base::Task scan() {
+    auto &picker = picker_;
+    if (picker.scanning || picker.busy) {
+      co_return;
+    }
+    picker.scanning = true;
+    picker.message.clear();
+    publisher_.publish(picker.state());
+    // By name, since a radio withdrawn while another measures leaves the list.
+    std::vector<std::string> names;
+    for (auto *station : manager_.radios()) {
+      names.push_back(station->name());
+    }
+    for (const auto &name : names) {
+      for (auto *station : manager_.radios()) {
+        if (station->name() == name && station->managed()) {
+          co_await station->measure();
+          break;
+        }
+      }
+    }
+    read();
+    if (picker.available()) {
+      auto radio = picker.selected;
+      Station::Scanned heard{SystemCallError::kNotFound, {}};
+      if (auto *station = manager_.find(radio)) {
+        heard = co_await station->listen({});
+      }
+      if (radio == picker.selected && picker.available()) {
+        picker.networks.clear();
+        picker.scanned = heard.status == SystemCallError::kSuccess;
+        if (picker.scanned) {
+          for (const auto &group : grouped(heard.accesses)) {
+            const auto &access = group.strongest;
+            picker.networks.push_back({access.ssid, access.security, access.signal, false});
+          }
+        } else {
+          picker.message = "Could not scan for networks";
+        }
+      }
+    }
+    picker.scanning = false;
+    publisher_.publish(picker.state());
+  }
+
+  // A command holds the picker busy, which disables the rest, and what it leaves to say is the
+  // message.
+  void begin() {
+    picker_.busy = true;
+    picker_.message.clear();
+    publisher_.publish(picker_.state());
+  }
+
+  void end() {
+    picker_.busy = false;
+    read();
+  }
+
+  // Joins with the selected radio; what failed, or empty once joined.
+  base::Async<std::string> join(Picker::Network network, std::string passphrase) {
+    begin();
+    KnownNetwork joining;
+    joining.ssid = network.ssid;
+    joining.hidden = network.hidden;
+    joining.security =
+        network.security == Picker::kOpen ? Security::kOpen : Security::kWpa2Personal;
+    auto valid =
+        !joining.ssid.empty() && joining.ssid.size() <= 32 &&
+        (joining.security == Security::kOpen ? passphrase.empty()
+                                             : keyOf(passphrase, joining.ssid, joining.pmk));
+    std::fill(passphrase.begin(), passphrase.end(), '\0');
+    std::string failure;
+    auto *station = manager_.find(picker_.selected);
+    if (!valid) {
+      failure = refusalText(SystemCallError::kInvalid);
+    } else if (!station) {
+      failure = refusalText(SystemCallError::kNotFound);
+    } else {
+      auto joined = co_await station->joinNow(std::move(joining));
+      failure = joined.status != SystemCallError::kSuccess
+                    ? refusalText(joined.status)
+                    : failureText(joined.failure, joined.reason);
+    }
+    picker_.message = failure;
+    end();
+    co_return failure;
+  }
+
+  base::Async<std::string> joinKnown(Ssid ssid) {
+    begin();
+    auto known = manager_.settings().networks();
+    auto found = std::find_if(known.begin(), known.end(),
+                              [&](const auto &network) { return network.ssid == ssid; });
+    auto *station = manager_.find(picker_.selected);
+    std::string failure;
+    if (!station || found == known.end()) {
+      failure = refusalText(SystemCallError::kNotFound);
+    } else {
+      auto joined = co_await station->joinNow(*found);
+      failure = joined.status != SystemCallError::kSuccess
+                    ? refusalText(joined.status)
+                    : failureText(joined.failure, joined.reason);
+    }
+    picker_.message = failure;
+    end();
+    co_return failure;
+  }
+
+  Manager &manager_;
+  Picker picker_;
+  bar::Publisher publisher_;
+  bool following_ = false;
+};
+
 // One caller's connection.
 class NetworksService : public rpc::WirelessNetworks::Service {
 public:
@@ -1116,31 +1496,7 @@ public:
       co_return;
     }
 
-    // One entry per network name, through its strongest access point, and one per access point
-    // that hides its name.
-    struct Group {
-      Station::Access strongest;
-      uint16_t count = 0;
-    };
-    std::vector<Group> groups;
-    for (const auto &access : scanned.accesses) {
-      auto found = access.ssid.empty()
-                       ? groups.end()
-                       : std::find_if(groups.begin(), groups.end(), [&](const auto &group) {
-                           return group.strongest.ssid == access.ssid;
-                         });
-      if (found == groups.end()) {
-        groups.push_back({access, 1});
-        continue;
-      }
-      ++found->count;
-      if (access.signal > found->strongest.signal) {
-        found->strongest = access;
-      }
-    }
-    std::stable_sort(groups.begin(), groups.end(), [](const auto &one, const auto &other) {
-      return one.strongest.signal > other.strongest.signal;
-    });
+    auto groups = grouped(scanned.accesses);
 
     auto known = manager_.settings().networks();
     auto networks = context.results().initNetworks(static_cast<unsigned>(groups.size()));
@@ -1236,16 +1592,9 @@ public:
   }
 
   base::rpc::Handled forget(ForgetContext context) override {
-    auto ssid = ssidOf(context.params().getSsid());
-    if (!manager_.settings().forget(ssid)) {
+    if (!co_await manager_.forget(ssidOf(context.params().getSsid()))) {
       context.fail(SystemCallError::kNotFound);
       co_return;
-    }
-    for (auto *station : manager_.radios()) {
-      if (station->managed() && station->status().state != ::Wireless::State::IDLE &&
-          station->status().ssid == ssid) {
-        (void)co_await station->leaveNow(false);
-      }
     }
     context.reply();
   }
@@ -1267,30 +1616,19 @@ public:
   bool ended = false;
 
 private:
-  // The pairwise master key for a WPA2 passphrase: PBKDF2-SHA1 of it with the network name, 4096
-  // rounds, or the key itself given as 64 hexadecimal digits.
-  static bool keyOf(const std::string &passphrase, const Ssid &ssid, std::array<uint8_t, 32> &pmk) {
-    if (passphrase.size() == 64) {
-      return parseKey(passphrase, pmk);
-    }
-    if (passphrase.size() < 8 || passphrase.size() > 63 ||
-        std::any_of(passphrase.begin(), passphrase.end(),
-                    [](char c) { return c < 0x20 || c > 0x7e; })) {
-      return false;
-    }
-    return PKCS5_PBKDF2_HMAC_SHA1(passphrase.data(), static_cast<int>(passphrase.size()),
-                                  ssid.data(), static_cast<int>(ssid.size()), 4096,
-                                  static_cast<int>(pmk.size()), pmk.data()) == 1;
-  }
-
   Manager &manager_;
   bool waiting_ = false;
 };
 class ProviderImplementation : public rpc::Provider::Service {
 public:
-  explicit ProviderImplementation(Manager &manager) : manager_(manager) {}
+  ProviderImplementation(Manager &manager, WirelessItem &item) : manager_(manager), item_(item) {}
 
   base::rpc::Handled connect(ConnectContext context) override {
+    if (context.params().getService() == "bar.wireless") {
+      item_.connect(context.paramHandles.client.take());
+      context.reply();
+      co_return;
+    }
     // Callers that have gone, with no call still being answered.
     std::erase_if(callers_, [](const auto &caller) {
       return caller->server->finished() && caller->server->idle();
@@ -1315,6 +1653,7 @@ private:
   };
 
   Manager &manager_;
+  WirelessItem &item_;
   std::vector<std::unique_ptr<Caller>> callers_;
 };
 } // namespace
@@ -1337,7 +1676,8 @@ int main(int, char *[], char *[]) {
 
   try {
     wireless_service::Manager manager(executor);
-    wireless_service::ProviderImplementation provided(manager);
+    wireless_service::WirelessItem item(manager);
+    wireless_service::ProviderImplementation provided(manager, item);
     rpc::Provider::Server server(executor, desktop::base::Channel(provider), provided);
     server.start();
     executor.spawn(manager.follow());

@@ -6,9 +6,11 @@
  *   Power
  *   Desktop Core Program
  **********************************************************/
+#include "item.h"
 #include <acpi.capnp.h>
 #include <acpi.rpc.h>
 #include <algorithm>
+#include <bar/publisher.h>
 #include <base/async.h>
 #include <base/channel.h>
 #include <base/executor.h>
@@ -244,6 +246,16 @@ public:
 
     watching_ = true;
     executor_.spawn(poll());
+  }
+
+  // Serves the bar's battery, which follows the batteries from its first connection, after this
+  // service has answered it, for the reason watch() gives. See item.h.
+  void connectBattery(base::Channel client) {
+    battery_.connect(std::move(client));
+    if (!batteryFollowed_) {
+      batteryFollowed_ = true;
+      executor_.spawn(followBattery());
+    }
   }
 
   // How a suspend ended: kSuccess once the machine has woken, or why it did not sleep.
@@ -555,6 +567,56 @@ private:
 
     // Counted again from when the attempt ended, whether or not the machine slept.
     co_return after;
+  }
+
+  // Shows the first installed battery on the bar, read again after every event, which the polls for
+  // firmware that never notifies are among. Nothing on a machine without firmware to ask.
+  base::Task followBattery() {
+    watching();
+    uint64_t seen = EventCount;
+    while (co_await showBattery()) {
+      co_await UntilEvent(seen);
+      seen = EventCount;
+    }
+  }
+
+  base::Async<bool> showBattery() {
+    auto *firmware = co_await reachFirmware();
+    if (!firmware) {
+      co_return false;
+    }
+    auto adapter = co_await firmware->acAdapterRequest().send();
+    auto present = adapter.ok() && adapter.results().getPresent();
+    auto online = adapter.ok() && adapter.results().getOnline();
+    auto batteries = co_await firmware->batteriesRequest().send();
+    std::optional<Battery> first;
+    if (batteries.ok()) {
+      for (auto reading : batteries.results().getBatteries()) {
+        if (!reading.getInstalled()) {
+          continue;
+        }
+        first = Battery{
+            .path = reading.getPath().cStr(),
+            .model = reading.getModel().cStr(),
+            .serial = reading.getSerial().cStr(),
+            .remaining = reading.getRemaining(),
+            .lastFull = reading.getLastFull(),
+            .designCapacity = reading.getDesignCapacity(),
+            .rate = reading.getRate(),
+            .seconds = reading.getSeconds(),
+            .voltage = reading.getVoltage(),
+            .percent = reading.getPercent(),
+            .installed = true,
+            .milliwattHours = reading.getMilliwattHours(),
+            .discharging = reading.getDischarging(),
+            .charging = reading.getCharging(),
+            .critical = reading.getCritical(),
+        };
+        break;
+      }
+    }
+    battery_.publish(batteryItem(first ? &*first : nullptr, online, present));
+    co_return true;
   }
 
   // Periodically reports a battery change so watchers re-read firmware that never notifies.
@@ -896,6 +958,11 @@ private:
   bool firmwareReached_ = false;
   std::unique_ptr<base::rpc::Client> firmwareTransport_;
   std::unique_ptr<rpc::Acpi::Client> firmwareClient_;
+
+  // The bar's battery, which only reads.
+  bar::Actions batteryActions_;
+  bar::Publisher battery_{executor_, batteryActions_};
+  bool batteryFollowed_ = false;
 };
 
 // One Power connection with the session identity the Loader attached when it opened the channel.
@@ -936,6 +1003,12 @@ public:
       : executor_(executor), service_(service) {}
 
   base::rpc::Handled connect(ConnectContext context) override {
+    if (context.params().getService() == "bar.battery") {
+      service_.connectBattery(context.paramHandles.client.take());
+      context.reply();
+      service_.following();
+      co_return;
+    }
     callers_.push_back(std::make_unique<Caller>(executor_, context.paramHandles.client.take(),
                                                 service_, context.params().getSession()));
 

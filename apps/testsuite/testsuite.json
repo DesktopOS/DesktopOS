@@ -17,6 +17,7 @@
     "logger:read",
     "volumes",
     "filesystem.desktopfs",
+    "bar.*",
     "devices:audio-output",
     "devices:block",
     "devices:bus",

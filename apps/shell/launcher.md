@@ -3,7 +3,7 @@
 The launcher is how a person starts programs and stops the machine. It runs in the
 [Shell](README.md) process and opens with Super+Space or the launcher's icon at the left of the bar,
 as a dark, translucent [HUD surface](../../services/windows.md#hud-surfaces) centered below the bar.
-The same surface and colors show the [volume and brightness notifications](README.md#notifications).
+The same surface and colors show the [bar items' notifications](README.md#notifications).
 
 ## Behavior
 
@@ -184,8 +184,8 @@ the CPU too. What is behind is not blurred; that would be a GPU-only effect, and
 unmeasured. Their colors are `colors.hud` in `system.appearance`
 ([style.md](../../library/ui/style.md#hud-surfaces)), which `ui::hudColors` turns into a palette.
 
-Super+Space and the brightness, volume and mute keys reach the Shell as
-[panel events](../../services/windows.md#panel-events), and floating a window is Super+F.
+Super+Space reaches the Shell as a [panel event](../../services/windows.md#panel-events), and
+floating a window is Super+F.
 
 ## Testing
 

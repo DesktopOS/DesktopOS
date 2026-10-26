@@ -1,0 +1,91 @@
+# Bar items
+
+An item on the desktop bar is an icon with a tooltip, and what pressing it shows: a menu, a
+slider, or nothing. The service that owns what an item shows publishes it, and the
+[Shell](../../apps/shell/README.md#bar-items) draws it at the right of the bar, before the clock. The
+Shell knows nothing of batteries or networks; it draws what each item reports and passes on what the
+person does with it.
+
+| Item | Published by | Pressing it opens |
+|---|---|---|
+| `bar.battery` | [Power](../../services/power.md#the-battery-on-the-bar) | nothing; its tooltip describes the battery |
+| `bar.brightness` | [Compositor](../../services/windows.md#brightness) | a slider |
+| `bar.volume` | [Audio](../../services/audio.md#the-volume-on-the-bar) | a slider and Mute |
+| `bar.wireless` | [Wireless](../../drivers/wireless.md#the-bar-item) | a menu of networks, and dialogs to join them |
+
+## The protocol
+
+A service serves the [BarItem](baritem.capnp) interface under a service name starting `bar.`,
+declared in its manifest's `services` beside its own names. The Shell declares `bar.*`, finds every
+such name in the system's manifests (`Catalog::barItems` in
+[catalog.h](../../user-include/applications/catalog.h)), opens each once it has started, and follows
+its `state`. Opening a name starts its service, if it was not running, as opening any service does.
+
+The Shell is the client and the service the server, so the Shell finds items rather than items
+finding the Shell: a service needs no way to reach the desktop, and when its connection closes, as
+when it stops, its item leaves the bar. Nothing reopens it.
+
+An item's state is what the bar shows of it:
+
+- **The icon**: one of the pictures the bar draws in its own colors (`Picture`), with a value for
+  those that show one, a battery's charge or whether Wi-Fi is connected; or a picture of a compiled
+  icon set in `/Desktop/Icons`.
+- **The name and tooltip**: the name names the icon for accessibility rather than being drawn; the
+  tooltip is shown as the bar's own icons' are.
+- **What pressing it does**: nothing, as for a reading; `activate` with no entry; open its first
+  menu; or open its level's slider.
+- **A notice**: a meter and a line of text, which the bar shows under itself for a moment, with the
+  item's icon, whenever the item announces. The keys that change a level announce, so the bar shows
+  what they did; see [Notifications](../../apps/shell/README.md#notifications).
+- **Whether it is shown**: an item can be absent, as the battery is on a machine without one.
+
+A menu's entries are actions, separators, or entries that open another of the item's menus in its
+place. An entry can be disabled, carry a check or radio mark, and have detail text at its right.
+Choosing an action calls `activate`, which can answer with a **form**: a dialog the Shell shows for
+the item, with notes, text fields and check boxes. A text field can be secret, and can require a
+length; a field can be disabled while a check box is on. Submitting calls `submit`, and while it is
+answered the dialog says what the form's `busy` says; the answer closes the dialog or replaces it,
+as with the reason a password was refused.
+
+A **level** is a value set with a vertical slider, with its value and unit above it, and check boxes
+(**toggles**) below it, as Mute is below the volume.
+
+Everything an item shows comes from its state, so a menu stays current while it is open: the Wi-Fi
+menu shows a scan's networks as they arrive. The Shell tells an item when it opens its popup
+(`opened`), for an item that refreshes then.
+
+### What the Shell does for every item
+
+The Shell gives every item the same behavior, so a service only describes its item:
+
+- It draws the icons in the order the `system.panel.items` setting lists their names, and the rest
+  after them in order of name.
+- Pressing an icon again closes what it opened; pressing another switches to it.
+- A level's slider sends one change at a time, and the latest value once the last is answered.
+  While its own changes are being sent the Shell shows the slider's value rather than what it hears,
+  since those answers are behind it; once sending stops it reads the state again.
+- Toggles, menu choices and submissions are sent as they happen.
+- A dialog's text is dropped when it closes, a secret field's included, and a secret field's value
+  is cleared from the Shell's copy once sent.
+
+## Publishing an item
+
+[`<bar/publisher.h>`](../../user-include/bar/publisher.h) is a service's side. The service
+describes its item with the plain values of [`<bar/item.h>`](../../user-include/bar/item.h), which
+need no encoding and so can be tested on the build machine, hands each `Provider.connect` for its
+`bar.` name to a `Publisher`, and calls `publish` whenever what it shows changes; the publisher
+answers the watching Shell only when the state differs. It implements `bar::Actions` for what the
+item does when it is used. The publisher refuses calls the current state does not offer, a disabled
+entry or a level the item does not have, before they reach the service. `announce` asks for the
+notice.
+
+libbar.so carries the schema's code, so a program naming `bar` in `program_libraries` links no
+second copy.
+
+## Limitations
+
+- Only system services can publish items: a bundle can provide no service, and the manifest parser
+  refuses a bundle's use of a `bar.` name, since an item can act with its service's authority.
+- Pressing is the only interaction. There is no secondary press, drag or scrolling on an item.
+- An item has one icon. A service with two things to show serves two names.
+- Each item's state is shared by all its connections, so it assumes one desktop, as the Shell is.

@@ -1,0 +1,187 @@
+/**********************************************************
+ *   Desktop Operating System
+ *   Copyright (C) Andrew Harper
+ *   SPDX-License-Identifier: MIT
+ *
+ *   Publishing a bar item
+ *   Desktop Bar Library
+ **********************************************************/
+#include <algorithm>
+#include <bar/publisher.h>
+#include <bar/wire.h>
+#include <baritem.rpc.h>
+#include <cmath>
+
+namespace desktop::bar {
+
+Actions::~Actions() = default;
+
+void Actions::opened() {}
+
+base::Async<Form> Actions::activate(std::string) { co_return Form{}; }
+
+void Actions::setLevel(double) {}
+
+void Actions::setToggle(std::string, bool) {}
+
+base::Async<Form> Actions::submit(std::string, std::vector<Value>) { co_return Form{}; }
+
+namespace {
+
+// Whether the state offers `entry` to activate: an enabled action among its menus' entries, or with
+// an empty entry, an icon that acts when pressed.
+bool offers(const State &state, const std::string &entry) {
+  if (entry.empty()) {
+    return state.popup == Popup::Action;
+  }
+  if (state.popup != Popup::Menus) {
+    return false;
+  }
+  return std::ranges::any_of(state.menus, [&](const Menu &menu) {
+    return std::ranges::any_of(menu.entries, [&](const Entry &each) {
+      return each.kind == Entry::Kind::Action && each.enabled && each.identifier == entry;
+    });
+  });
+}
+
+} // namespace
+
+// One caller's connection, which is normally the Shell's.
+struct Publisher::Connection : public rpc::BarItem::Service {
+  explicit Connection(Publisher &publisher) : publisher(publisher) {}
+
+  base::rpc::Handled state(StateContext context) override {
+    auto since = context.params().getSince();
+    if (since == publisher.generation_ && !ended) {
+      if (waiting) {
+        context.fail(SystemCallError::kNotReady);
+        co_return;
+      }
+      waiting = true;
+      while (!ended && since == publisher.generation_) {
+        co_await publisher.changes_;
+      }
+      waiting = false;
+    }
+    if (ended) {
+      context.fail(SystemCallError::kCanceled);
+      co_return;
+    }
+    write(publisher.state_, context.results().initState());
+    context.results().setGeneration(publisher.generation_);
+    context.reply();
+  }
+
+  base::rpc::Handled opened(OpenedContext context) override {
+    publisher.actions_.opened();
+    context.reply();
+    co_return;
+  }
+
+  base::rpc::Handled activate(ActivateContext context) override {
+    std::string entry = context.params().getEntry().cStr();
+    if (!offers(publisher.state_, entry)) {
+      context.fail(SystemCallError::kNotFound);
+      co_return;
+    }
+    auto form = co_await publisher.actions_.activate(std::move(entry));
+    write(form, context.results().initForm());
+    context.reply();
+  }
+
+  base::rpc::Handled setLevel(SetLevelContext context) override {
+    const auto &state = publisher.state_;
+    auto value = context.params().getValue();
+    if (state.popup != Popup::Level) {
+      context.fail(SystemCallError::kNotFound);
+      co_return;
+    }
+    if (!std::isfinite(value)) {
+      context.fail(SystemCallError::kInvalid);
+      co_return;
+    }
+    publisher.actions_.setLevel(std::clamp(value, state.level.minimum, state.level.maximum));
+    context.reply();
+  }
+
+  base::rpc::Handled setToggle(SetToggleContext context) override {
+    const auto &state = publisher.state_;
+    std::string toggle = context.params().getToggle().cStr();
+    auto offered = state.popup == Popup::Level &&
+                   std::ranges::any_of(state.level.toggles, [&](const Toggle &each) {
+                     return each.enabled && each.identifier == toggle;
+                   });
+    if (!offered) {
+      context.fail(SystemCallError::kNotFound);
+      co_return;
+    }
+    publisher.actions_.setToggle(std::move(toggle), context.params().getOn());
+    context.reply();
+  }
+
+  base::rpc::Handled submit(SubmitContext context) override {
+    auto form = co_await publisher.actions_.submit(context.params().getForm().cStr(),
+                                                   read(context.params().getValues()));
+    write(form, context.results().initForm());
+    context.reply();
+  }
+
+  static void disconnected(void *state) {
+    auto &connection = *static_cast<Connection *>(state);
+    connection.ended = true;
+    connection.publisher.changes_.notify();
+  }
+
+  Publisher &publisher;
+  bool ended = false;
+  bool waiting = false;
+
+  // Destroyed before the service it calls into.
+  std::unique_ptr<rpc::BarItem::Server> server;
+};
+
+Publisher::Publisher(base::Executor &executor, Actions &actions)
+    : executor_(executor), actions_(actions), changes_(executor) {}
+
+Publisher::~Publisher() = default;
+
+void Publisher::connect(base::Channel client) {
+  reap();
+  auto connection = std::make_unique<Connection>(*this);
+  connection->server =
+      std::make_unique<rpc::BarItem::Server>(executor_, std::move(client), *connection);
+  connection->server->onEnded(Connection::disconnected, connection.get());
+  connection->server->start();
+  connections_.push_back(std::move(connection));
+}
+
+void Publisher::publish(State state) {
+  state.announced = state_.announced;
+  if (state == state_) {
+    return;
+  }
+  state_ = std::move(state);
+  changed();
+}
+
+void Publisher::announce() {
+  ++state_.announced;
+  changed();
+}
+
+void Publisher::changed() {
+  // Zero reads the current state, so the generation never takes it.
+  if (++generation_ == 0) {
+    generation_ = 1;
+  }
+  changes_.notify();
+}
+
+// Connections that have gone, with no call still being answered.
+void Publisher::reap() {
+  std::erase_if(connections_, [](const std::unique_ptr<Connection> &connection) {
+    return connection->server->finished() && connection->server->idle();
+  });
+}
+
+} // namespace desktop::bar

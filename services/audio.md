@@ -139,6 +139,21 @@ behavior as `setMasterVolume`; an unmuted step at the limit leaves the generatio
 and save timer alone. The Compositor uses these calls for
 [keyboard volume controls](windows.md#volume-keys).
 
+### The volume on the bar
+
+The service publishes the [bar item](../library/bar/README.md) `bar.volume` from its
+start, whether or not there is an output device: a speaker, crossed out while
+muted, whose tooltip gives the percentage and says when output is muted. Pressing
+it opens a slider for the percentage with a Mute check box below it. The slider
+changes the volume as `setMasterVolume` does, unmuting, and Mute as
+`setMasterMuted` does. While output is muted the slider keeps the level unmuting
+restores.
+
+`stepMasterVolume` and `toggleMasterMuted`, the keys' calls, announce the item, so
+the bar shows the level they left under itself for a moment: the percentage, or
+"Muted" with an empty meter. Nothing else does, so the slider and Settings show no
+notice.
+
 ## Drain, cancellation, and errors
 
 `drain` waits for all input accepted before the call and the resampler's remaining

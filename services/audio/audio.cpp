@@ -11,6 +11,7 @@
 #include <atomic>
 #include <audio.capnp.h>
 #include <audio.rpc.h>
+#include <bar/publisher.h>
 #include <base/channel.h>
 #include <base/executor.h>
 #include <base/log.h>
@@ -65,10 +66,18 @@ private:
 };
 
 class Stream;
-class Audio : public rpc::Provider::Service {
+// The service, which also serves the bar's volume (library/bar/README.md): the speaker, its
+// tooltip, and a slider with Mute below it.
+class Audio : public rpc::Provider::Service, public bar::Actions {
 public:
   Audio(base::Executor &executor, base::Channel registry);
   base::rpc::Handled connect(ConnectContext context) override;
+  // The bar's slider and Mute, which change the volume as setMasterVolume and setMasterMuted do.
+  void setLevel(double percent) override;
+  void setToggle(std::string toggle, bool on) override;
+  // Shows on the bar what the keys left: stepMasterVolume and toggleMasterMuted are theirs.
+  void announce() { volumeItem_.announce(); }
+  void showVolume();
   base::Async<SystemCallError> prepare();
   base::Task pump();
   size_t streamCount() const;
@@ -109,6 +118,7 @@ private:
   bool saving_ = false;
   // Destroy the watcher before its store.
   std::unique_ptr<settings::Watcher> settingsWatcher_;
+  bar::Publisher volumeItem_{executor, *this};
 };
 
 class Stream : public rpc::Audio::Service {
@@ -337,6 +347,7 @@ public:
     auto next =
         context.params().getUp() ? std::floor(steps + kSlack) + 1 : std::ceil(steps - kSlack) - 1;
     audio.adjustVolume(std::clamp(next * kStep, 0.0, 100.0));
+    audio.announce();
     context.reply();
     co_return;
   }
@@ -352,6 +363,7 @@ public:
   base::rpc::Handled toggleMasterMuted(ToggleMasterMutedContext context) override {
     audio.setMuted(!audio.muted);
     audio.keep("muted", settings::Value(audio.muted));
+    audio.announce();
     context.reply();
     co_return;
   }
@@ -428,6 +440,7 @@ Audio::Audio(base::Executor &executor, base::Channel registry)
           base::logWarning("The audio settings were not applied: %s.", error.format().c_str());
         });
   }
+  showVolume();
 }
 void Audio::setVolume(double percent) {
   if (volume == percent) {
@@ -460,6 +473,28 @@ void Audio::advance() {
   }
   for (auto &caller : callers_) {
     caller->stream->volumeChanged.notify();
+  }
+  showVolume();
+}
+void Audio::showVolume() {
+  // Shown once the service runs, whether or not there is an output device. Muting keeps the
+  // volume, which the slider goes on showing and unmuting restores.
+  auto percent = std::to_string(std::lround(volume)) + "%";
+  bar::State state;
+  state.shown = true;
+  state.name = "Volume";
+  state.icon.picture = muted ? bar::Picture::VolumeMuted : bar::Picture::Volume;
+  state.tooltip = "Volume: " + percent + (muted ? " (muted)" : "");
+  state.popup = bar::Popup::Level;
+  state.level = {"Volume", volume, 0, 100, 1, 10, "%", {{"mute", "Mute", muted, true}}};
+  state.notice = {muted ? 0.0f : static_cast<float>(volume / 100), muted ? "Muted" : percent};
+  volumeItem_.publish(std::move(state));
+}
+void Audio::setLevel(double percent) { adjustVolume(percent); }
+void Audio::setToggle(std::string, bool on) {
+  if (on != muted) {
+    setMuted(on);
+    keep("muted", settings::Value(on));
   }
 }
 void Audio::keep(const char *key, settings::Value value) {
@@ -506,6 +541,11 @@ size_t Audio::streamCount() const {
 }
 base::rpc::Handled Audio::connect(ConnectContext context) {
   base::Channel client = context.paramHandles.client.take();
+  if (context.params().getService() == "bar.volume") {
+    volumeItem_.connect(std::move(client));
+    context.reply();
+    co_return;
+  }
   // Callers that have gone, with no call still being answered.
   std::erase_if(callers_, [](const auto &caller) {
     return caller->server->finished() && caller->server->idle();

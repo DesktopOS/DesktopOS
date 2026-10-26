@@ -87,21 +87,15 @@ enum InputKind {
   # See apps/shell/launcher.md.
   launcher @16;
 
-  # Sent to the panel only. A brightness, volume or mute key was pressed, and the compositor has
-  # applied it; the new level or mute arrives through Compositor.brightness or Audio.masterVolume,
-  # which the panel follows. For showing a notification that only the keys cause.
-  brightnessKey @17;
-  volumeKey @18;
-
   # This window's menu was asked for: its caption icon was pressed, or Super+M while it or its
   # popup had focus. The window opens its menu with Window.menu, or closes the one it has open.
   # `dismissedPopup` says the press that sent it took focus from this window's popup, which closed
   # it, so the menu stays closed rather than opening again. See services/windows.md, Window menus.
-  menu @19;
+  menu @17;
 
   # Super+, was pressed while this window or its popup had focus: show this application's
   # settings. A standard request like copy and paste, ordered with other input.
-  settings @20;
+  settings @18;
 }
 
 # One input event.

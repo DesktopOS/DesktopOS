@@ -73,10 +73,6 @@ const char *nameOf(Input kind) {
     return "paste";
   case Input::kLauncher:
     return "launcher";
-  case Input::kBrightnessKey:
-    return "brightnessKey";
-  case Input::kVolumeKey:
-    return "volumeKey";
   case Input::kMenu:
     return "menu";
   case Input::kSettings:

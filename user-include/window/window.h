@@ -87,11 +87,6 @@ enum class Input {
   // Sent to the panel only. Super+Space was pressed: open or close the launcher.
   kLauncher,
 
-  // Sent to the panel only. A brightness, volume or mute key was pressed and applied; the level or
-  // mute arrives through Compositor.brightness or Audio.masterVolume.
-  kBrightnessKey,
-  kVolumeKey,
-
   // This window's menu was asked for: its caption icon was pressed, or Super+M. Open it with
   // openMenu, or close the one open. With `dismissedPopup`, the press closed the menu, which
   // stays closed. See services/windows.md, Window menus.

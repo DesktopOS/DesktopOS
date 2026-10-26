@@ -841,8 +841,10 @@ bool checkBundleDeclaration(const Declaration &declaration, std::string_view bun
       continue;
     }
 
+    // A bar item acts with its service's authority, which reaches further than the bundle's own.
     if (use.wildcard || (use.name == "devices") || (use.name == "volumes") ||
         use.name.starts_with("driver.") || use.name.starts_with("filesystem.") ||
+        use.name.starts_with("bar.") ||
         (((use.name == "loader") || (use.name == "open")) && use.scoped)) {
       error = "use \"" + entry + "\" is granted only by the system's manifests";
       return false;

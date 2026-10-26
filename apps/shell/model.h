@@ -1,10 +1,8 @@
 #pragma once
 #include "bar.h"
-#include "wireless.h"
+#include "items.h"
 #include <algorithm>
-#include <base/power.h>
 #include <cmath>
-#include <cstdio>
 #include <ctime>
 #include <locale/locale.h>
 #include <string>
@@ -13,24 +11,15 @@
 
 namespace desktop::shell {
 
-// What the bar and the surfaces it opens are made of: the workspace buttons and their menu with its
-// rename dialog, Quick Launch, the current window, the brightness and volume sliders, and Wi-Fi.
-// The launcher is apart; see launcher.md.
-//
-// The views share the state they are drawn from: the battery the bar draws is the reading the shell
-// last asked for, and the sliders show the values their services own.
+// What the bar and the surfaces it opens are made of, apart from the items services publish
+// (items.h): the workspace buttons and their menu with its rename dialog, Quick Launch, the current
+// window and the clock. The launcher is apart; see launcher.md.
 class Model {
 public:
   ui::Lifetime lifetime;
-  WirelessModel wireless;
 
   std::function<void()> launcher;
   std::function<void()> dismiss;
-  std::function<void()> brightnessMenu;
-  std::function<void()> brightened;
-  std::function<void()> volumeMenu;
-  std::function<void()> volumeChanged;
-  std::function<void()> mutedChanged;
   std::function<void()> workspaceMenu;
   std::function<void(uint32_t)> showWorkspace;
   std::function<void()> newWorkspace;
@@ -83,133 +72,12 @@ public:
   };
   std::vector<Pinned> quickLaunch;
 
-  // Whether the display has a backlight the system sets, which puts the brightness icon on the bar,
-  // and the brightness as a percentage, which the slider shows and changes.
-  bool backlight = false;
-  ui::State<float> brightness{100};
-
-  // Available once the audio service answers, even without a connected output device. Muting
-  // keeps the volume, which the slider goes on showing.
-  bool audio = false;
-  ui::State<float> volume{100};
-  ui::State<bool> muted{false};
-
-  // How wide text is, once the bar has been drawn with a font, which centres the percentage over
-  // the slider. Zero before then.
+  // How wide text is, once the bar has been drawn with a font. Zero before then.
   std::function<float(std::string_view)> measure;
 
   // The system.region settings' conventions, which the clock is written in, once the shell follows
   // them.
   const locale::Locale *locale = nullptr;
-
-  // The power service's last reading. False until it answers, which keeps the battery off the bar
-  // on a machine without one, and before the first reading.
-  bool battery = false;
-  power::Battery reading;
-
-  // Whether the machine is running from an AC adapter, which the service reports apart from any
-  // battery.
-  bool mains = false;
-  bool acPresent = false;
-
-  // The battery charge as a fraction, or negative when the firmware reports no reading. A percent
-  // of 255 is not empty; see services/power/power.capnp.
-  float charge() const {
-    return (reading.percent > 100) ? -1.0f : (static_cast<float>(reading.percent) / 100.0f);
-  }
-
-  // What the battery icon shows in its middle. Charging takes priority; otherwise an online AC
-  // adapter shows the plug regardless of the battery's charge level.
-  ui::Supply supply() const {
-    if (reading.charging) {
-      return ui::Supply::Charging;
-    }
-
-    return mains ? ui::Supply::Mains : ui::Supply::Battery;
-  }
-
-  // The battery icon's label. Not drawn, but it names the element.
-  std::string batteryName() const {
-    if (reading.percent > 100) {
-      return "Battery: no reading";
-    }
-
-    auto name = "Battery: " + std::to_string(reading.percent) + "%";
-    switch (supply()) {
-    case ui::Supply::Charging:
-      return name + ", charging";
-    case ui::Supply::Mains:
-      return name + ", plugged in";
-    case ui::Supply::Battery:
-      break;
-    }
-
-    return name;
-  }
-
-  std::string batteryTooltip() const {
-    std::string text = batteryName();
-    if (reading.percent > 100) {
-      if (reading.charging) {
-        text += ", charging";
-      } else if (mains) {
-        text += ", plugged in";
-      }
-    }
-    if (!reading.charging && reading.discharging) {
-      text += ", discharging";
-    } else if (!reading.charging && !mains) {
-      text += ", idle";
-    }
-    if (reading.critical) {
-      text += " (critical)";
-    }
-    text += "\nAC adapter: ";
-    text += !acPresent ? "unavailable" : mains ? "online" : "offline";
-    if (!reading.model.empty()) {
-      text += "\nModel: " + reading.model;
-    }
-    if (!reading.serial.empty()) {
-      text += "\nSerial: " + reading.serial;
-    }
-    const char *unit = reading.milliwattHours ? " mWh" : " mAh";
-    if (reading.lastFull) {
-      text += "\nCharge: " + std::to_string(reading.remaining) + " / " +
-              std::to_string(reading.lastFull) + unit;
-    }
-    if (reading.designCapacity) {
-      text += "\nDesign capacity: " + std::to_string(reading.designCapacity) + unit;
-      if (reading.lastFull) {
-        text += " (full charge " +
-                std::to_string(uint64_t(reading.lastFull) * 100 / reading.designCapacity) +
-                "% of design)";
-      }
-    }
-    char value[96];
-    if (reading.rate) {
-      if (reading.milliwattHours || reading.voltage) {
-        double watts = reading.milliwattHours ? reading.rate / 1000.0
-                                              : double(reading.rate) * reading.voltage / 1000000.0;
-        std::snprintf(value, sizeof(value), "\nRate: %.2f W", watts);
-        text += value;
-      } else {
-        text += "\nRate: " + std::to_string(reading.rate) + " mA";
-      }
-    } else {
-      text += "\nRate: unknown";
-    }
-    if (reading.seconds && (reading.charging || reading.discharging)) {
-      std::snprintf(value, sizeof(value), "\nEstimated time %s: %u h %02u min",
-                    reading.charging ? "to full" : "remaining", reading.seconds / 3600,
-                    (reading.seconds / 60) % 60);
-      text += value;
-    }
-    if (reading.voltage) {
-      std::snprintf(value, sizeof(value), "\nVoltage: %.2f V", reading.voltage / 1000.0);
-      text += value;
-    }
-    return text;
-  }
 
   // An action that calls `action` if it is set when it runs.
   ui::Action call(std::function<void()> &action) {
@@ -237,8 +105,8 @@ public:
           ui::menuItem("right", "Move Right", at(movePinned, index + 1),
                        index + 1 < quickLaunch.size()),
           ui::separator("moving"), ui::menuItem("unpin", "Unpin from Quick Launch", at(unpin))};
-      auto button = bar::application("quick-" + std::to_string(index), pinned.name, pinned.icon,
-                                     false, at(launchPinned), std::move(menu));
+      auto button = controls::application("quick-" + std::to_string(index), pinned.name,
+                                          pinned.icon, false, at(launchPinned), std::move(menu));
       button.tooltip = pinned.name;
       children.push_back(std::move(button));
     }
@@ -277,19 +145,19 @@ public:
     for (size_t index = 0; index < workspaces.size(); ++index) {
       const auto &workspace = workspaces[index];
       auto shown = workspace.identifier == shownWorkspace;
-      auto button = bar::workspace("workspace-" + std::to_string(workspace.identifier),
-                                   workspace.name, shown, workspace.windows == 0,
-                                   {lifetime.token(),
-                                    [this, identifier = workspace.identifier] {
-                                      if (identifier == shownWorkspace) {
-                                        if (workspaceMenu) {
-                                          workspaceMenu();
-                                        }
-                                      } else if (showWorkspace) {
-                                        showWorkspace(identifier);
-                                      }
-                                    }},
-                                   workspaceActions(workspace.identifier));
+      auto button = controls::workspace("workspace-" + std::to_string(workspace.identifier),
+                                        workspace.name, shown, workspace.windows == 0,
+                                        {lifetime.token(),
+                                         [this, identifier = workspace.identifier] {
+                                           if (identifier == shownWorkspace) {
+                                             if (workspaceMenu) {
+                                               workspaceMenu();
+                                             }
+                                           } else if (showWorkspace) {
+                                             showWorkspace(identifier);
+                                           }
+                                         }},
+                                        workspaceActions(workspace.identifier));
       button.tooltip = workspace.name + "\n" +
                        (workspace.windows == 0   ? std::string("No windows")
                         : workspace.windows == 1 ? std::string("1 window")
@@ -334,7 +202,9 @@ public:
     return clockWidth_ > 0 ? clockWidth_ : kClockWidth;
   }
 
-  ui::Element view() {
+  // The bar: the workspaces, the launcher, Quick Launch and the current window at the left, and
+  // `items`, the icons of the items services publish, then the clock at the right.
+  ui::Element view(std::vector<ui::Element> items = {}) {
     auto time = ui::label("clock", clockNow());
     time.tooltip = clockNow(true);
     time.width = clockWidth();
@@ -344,7 +214,7 @@ public:
     // The workspaces first, then the launcher.
     if (!workspaces.empty()) {
       workspaceButtons(children);
-      children.push_back(bar::divider("workspaces-end"));
+      children.push_back(controls::divider("workspaces-end"));
     }
     // The launcher's icon, which Super+Space also answers; see apps/shell/launcher.md.
     auto opener = ui::icon("launcher", ui::Icon::Launcher, "Launcher", {lifetime.token(), [this] {
@@ -359,13 +229,13 @@ public:
     // The current window's icon and title, which opens its menu below the bar, as Super+M opens it
     // below the window's icon.
     if (current.window) {
-      children.push_back(bar::divider("current-start"));
+      children.push_back(controls::divider("current-start"));
       auto pinning =
           current.pinned
               ? ui::menuItem("unpin", "Unpin from Quick Launch", call(unpinCurrent))
               : ui::menuItem("pin", "Pin to Quick Launch", call(pinCurrent), current.pinnable);
-      auto named = bar::application("current", current.title, current.icon, true, call(currentMenu),
-                                    {std::move(pinning)});
+      auto named = controls::application("current", current.title, current.icon, true,
+                                         call(currentMenu), {std::move(pinning)});
       named.tooltip =
           (current.title.empty() ? current.application : current.title) + "\nMenu (Super+M)";
       children.push_back(std::move(named));
@@ -375,76 +245,12 @@ public:
     // zero-width children and this is the only one.
     children.push_back(ui::spacer("gap"));
 
-    // Absent rather than empty on a machine with no battery.
-    if (battery) {
-      auto level = ui::icon("battery", ui::Icon::Battery, batteryName(), {}, charge(), supply());
-      level.tooltip = batteryTooltip();
-      children.push_back(std::move(level));
+    for (auto &item : items) {
+      children.push_back(std::move(item));
     }
-
-    // Absent on a display whose backlight the system cannot set.
-    if (backlight) {
-      auto icon =
-          ui::icon("brightness", ui::Icon::Brightness, "Brightness", {lifetime.token(), [this] {
-                                                                        if (brightnessMenu) {
-                                                                          brightnessMenu();
-                                                                        }
-                                                                      }});
-      icon.tooltip = "Brightness: " + std::to_string(std::lround(brightness.get())) + "%";
-      children.push_back(std::move(icon));
-    }
-
-    if (audio) {
-      auto icon = ui::icon("volume", muted.get() ? ui::Icon::VolumeMuted : ui::Icon::Volume,
-                           "Volume", {lifetime.token(), [this] {
-                                        if (volumeMenu) {
-                                          volumeMenu();
-                                        }
-                                      }});
-      icon.tooltip = "Volume: " + std::to_string(std::lround(volume.get())) + "%" +
-                     (muted.get() ? " (muted)" : "");
-      children.push_back(std::move(icon));
-    }
-
-    if (!wireless.radios.empty()) {
-      children.push_back(wireless.icon());
-    }
-
     children.push_back(std::move(time));
 
     return ui::row("bar", std::move(children));
-  }
-
-  // The surface the brightness icon opens: the percentage over a slider from 0 to 100, which the
-  // arrow keys move a step and Page Up and Down ten, the step the brightness keys take.
-  ui::Element brightnessView() {
-    return levelView("brightness", "Brightness", brightness, brightened);
-  }
-
-  // Master volume uses the same percentage and keyboard steps as brightness, with a Mute check box
-  // centred below the slider.
-  ui::Element volumeView() {
-    auto view = levelView("volume", "Volume", volume, volumeChanged);
-    auto mute = ui::checkbox("mute", "Mute", muted.bind(), {lifetime.token(), mutedChanged});
-    // No gaps beside the spacers, so the check box needs no more width than volumeWidth gives it.
-    view.children.push_back(ui::row(
-        "muting", {ui::spacer("before"), std::move(mute), ui::spacer("after")}, {.gap = 0}));
-    return view;
-  }
-
-  ui::Element levelView(const char *id, const char *name, ui::State<float> &value,
-                        const std::function<void()> &changed) {
-    auto percent = std::to_string(std::lround(value.get())) + "%";
-    auto width = measure ? std::ceil(measure(percent)) : 0.0f;
-    auto shown = ui::label("percent", std::move(percent));
-    shown.width = width;
-    auto slider = ui::slider("level", name, value.bind(), 0, 100, 1, 10,
-                             {lifetime.token(), changed}, ui::Orientation::Vertical);
-    slider.height = kSliderHeight;
-    // Spacers either side centre the percentage once it has a width.
-    return ui::column(
-        id, {ui::row("reading", {ui::spacer("before"), std::move(shown), ui::spacer("after")}),
-             std::move(slider)});
   }
 
   // The menu the shown workspace's button opens: what its context menu offers, on the one shown.
@@ -475,24 +281,9 @@ public:
   }
 
   // Each surface's preferred size in logical units. The framework measures heights and divides
-  // widths, but does not decide how large a window holding a column should be. Non-menu surfaces
-  // use kPadding on every side: 22-unit buttons and the slider surfaces' 18-unit label, 4
-  // apart. A dialog's title is in the caption the compositor draws around it.
-  static constexpr float kPadding = 8;
-
-  // The slider surfaces: wide enough for "100%" between the gaps either side, and a 131-unit
-  // slider, whose thumb travels 120 units, below the 18-unit percentage.
-  static constexpr float kSliderHeight = 131;
-  static constexpr float kLevelWidth = 60;
-  static constexpr float kLevelHeight = 2 * kPadding + 18 + 4 + kSliderHeight;
-
-  // The volume surface adds the 18-unit Mute check box below the slider, which can be wider than
-  // the percentage: its 22 units of box and gap before the label.
-  static constexpr float kVolumeHeight = kLevelHeight + 4 + 18;
-  float volumeWidth() const {
-    return std::max(kLevelWidth, (measure ? std::ceil(measure("Mute")) : 0.0f) + 22 + 2 * kPadding);
-  }
-
+  // widths, but does not decide how large a window holding a column should be. A dialog's title is
+  // in the caption the compositor draws around it.
+  //
   // Menu rows share a selection gutter; a separator sets New Workspace apart from the actions on
   // the one shown.
   static constexpr float kWorkspacesWidth = 180;

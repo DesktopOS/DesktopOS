@@ -686,6 +686,7 @@ int run() {
     expectBundle(R"({"program":"Doom","uses":["network.*"]})", false, "system");
     expectBundle(R"({"program":"Doom","uses":["driver.nvme"]})", false, "system");
     expectBundle(R"({"program":"Doom","uses":["filesystem.fat"]})", false, "system");
+    expectBundle(R"({"program":"Doom","uses":["bar.wireless"]})", false, "system");
     expectBundle(R"({"program":"Doom","uses":["loader:end"]})", false, "system");
     expectBundle(R"({"program":"Doom","application":{"launch":[{"name":"Doom"}]}})", true, "");
     expectBundle(R"({"program":"Doom","uses":["open"]})", true, "");

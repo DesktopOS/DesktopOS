@@ -620,10 +620,6 @@ Input kindOf(::InputKind kind) {
     return Input::kPaste;
   case ::InputKind::LAUNCHER:
     return Input::kLauncher;
-  case ::InputKind::BRIGHTNESS_KEY:
-    return Input::kBrightnessKey;
-  case ::InputKind::VOLUME_KEY:
-    return Input::kVolumeKey;
   case ::InputKind::MENU:
     return Input::kMenu;
   case ::InputKind::SETTINGS:

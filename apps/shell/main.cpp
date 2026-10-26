@@ -1,7 +1,8 @@
 #include "model.h"
-#include "notice.h"
 #include <algorithm>
 #include <applications/catalog.h>
+#include <bar/wire.h>
+#include <baritem.rpc.h>
 #include <base/log.h>
 #include <base/process.h>
 #include <base/registry.h>
@@ -18,8 +19,6 @@
 #include <open.rpc.h>
 #include <open/intent.h>
 #include <optional>
-#include <playback.rpc.h>
-#include <power.capnp.h>
 #include <power.rpc.h>
 #include <service_registry.rpc.h>
 #include <settings/registry.h>
@@ -34,15 +33,13 @@
 #include <vector>
 #include <window.rpc.h>
 #include <window/window.h>
-#include <wirelessnetworks.capnp.h>
-#include <wirelessnetworks.rpc.h>
 
 namespace desktop::shell {
 namespace launcher = ui::launcher;
 
-// What a surface the bar opens holds: the brightness and volume sliders, workspace controls, or
-// Wi-Fi controls. The launcher is apart from these; see apps/shell/launcher.md.
-enum class Surface { Brightness, Volume, Workspaces, Rename, Wireless, Saved, Join };
+// What a surface the bar opens holds: workspace controls, or an item's menu, slider or dialog. The
+// launcher is apart from these; see apps/shell/launcher.md.
+enum class Surface { Workspaces, Rename, Menu, Level, Form };
 
 class Application {
   struct Work {
@@ -56,8 +53,11 @@ class Application {
   };
 
 public:
-  Application(base::Executor &executor, bool smoke, bool wirelessSmoke)
-      : executor_(executor), smoke_(smoke), wirelessSmoke_(wirelessSmoke),
+  // `smokeItem` names an item whose popup a smoke run opens, and `smokeEntry` an entry of its menu
+  // that it then chooses; see apps/shell/README.md#bar-items.
+  Application(base::Executor &executor, bool smoke, std::string smokeItem, std::string smokeEntry)
+      : executor_(executor), smoke_(smoke), smokeItem_(std::move(smokeItem)),
+        smokeEntry_(std::move(smokeEntry)),
         bar_(executor, [this] { return view(); }, fonts_, pictures_, barColors_, barOptions()) {
     // Buttons and menus are as wide as their labels, measured with the faces the windows draw with.
     model_.measure = [this](std::string_view value) {
@@ -65,11 +65,6 @@ public:
       return current ? current->measure(value) : 0.0f;
     };
     model_.launcher = [this] { toggleLauncher(); };
-    model_.brightnessMenu = [this] { openSurface(Surface::Brightness); };
-    model_.brightened = [this] { brightened(); };
-    model_.volumeMenu = [this] { openSurface(Surface::Volume); };
-    model_.volumeChanged = [this] { volumeChanged(); };
-    model_.mutedChanged = [this] { mutedChanged(); };
     model_.dismiss = [this] { closeSurface(); };
     model_.workspaceMenu = [this] { openSurface(Surface::Workspaces); };
     model_.showWorkspace = [this](uint32_t identifier) {
@@ -143,60 +138,10 @@ public:
       std::erase(pinned_, model_.current.application);
       savePinned();
     };
-    auto &wifi = model_.wireless;
-    wifi.open = [this] {
-      openSurface(Surface::Wireless);
-      executor_.spawn(scanWireless());
-    };
-    wifi.dismiss = [this] { closeSurface(); };
-    wifi.toggle = [this] { beginWireless(WirelessAction::Toggle); };
-    wifi.scan = [this] { executor_.spawn(scanWireless()); };
-    wifi.leave = [this] { beginWireless(WirelessAction::Leave); };
-    wifi.saved = [this] { openSurface(Surface::Saved); };
-    wifi.other = [this] { joinDialog({}, true); };
-    wifi.selectRadio = [this](std::string name) {
-      model_.wireless.selected = std::move(name);
-      model_.wireless.networks.clear();
-      model_.wireless.scanned = false;
-      executor_.spawn(scanWireless());
-    };
-    wifi.choose = [this](WirelessModel::Network network) {
-      if (model_.wireless.remembered(network)) {
-        beginWireless(WirelessAction::JoinKnown, std::move(network));
-      } else if (network.security == WirelessModel::Security::Open) {
-        beginWireless(WirelessAction::Join, std::move(network));
-      } else {
-        joinDialog(std::move(network), false);
-      }
-    };
-    wifi.forget = [this](std::string ssid) {
-      WirelessModel::Network network;
-      network.ssid = std::move(ssid);
-      beginWireless(WirelessAction::Forget, std::move(network));
-    };
-    wifi.submit = [this] {
-      auto &wifi = model_.wireless;
-      if (!wifi.validJoin()) {
-        return;
-      }
-      auto network = wifi.joining;
-      if (wifi.manual) {
-        network.ssid = wifi.ssid.get();
-        network.security =
-            wifi.unprotected.get() ? WirelessModel::Security::Open : WirelessModel::Security::Wpa2;
-        network.hidden = wifi.hidden.get();
-      }
-      beginWireless(WirelessAction::Join, network,
-                    network.security == WirelessModel::Security::Open ? "" : wifi.password.get());
-      wifi.password.set("");
-      invalidateWireless();
-    };
   }
   void stop() {
     running_ = false;
     model_.lifetime.cancel();
-    model_.wireless.lifetime.cancel();
-    model_.wireless.password.set("");
     closeSurface();
     closeLauncher();
     // Following the catalog and the settings keeps directory watches waiting.
@@ -211,15 +156,9 @@ public:
     if (compositorTransport_) {
       compositorTransport_->stop();
     }
-    if (audioTransport_) {
-      audioTransport_->stop();
+    for (auto &[service, connection] : connections_) {
+      connection.transport->stop();
     }
-    if (wirelessTransport_) {
-      wirelessTransport_->stop();
-    }
-
-    // Otherwise the coroutine parked in Power.watch is never answered -- that call does not return
-    // until there has been an event -- and the Work it holds keeps the executor running for ever.
     if (powerTransport_) {
       powerTransport_->stop();
     }
@@ -251,9 +190,8 @@ public:
     rebuildApps();
     noticeTimer_ = base::Timer::create();
     executor_.spawn(clock());
-    executor_.spawn(power());
-    executor_.spawn(followVolume());
-    executor_.spawn(followWireless());
+    executor_.spawn(followCompositor());
+    followItems();
   }
 
 private:
@@ -265,14 +203,10 @@ private:
     options.padding = kBarPadding;
     options.footer = kRule;
     options.tooltips = true;
-    // The compositor's events for the panel: Super+Space, and the brightness and volume keys.
+    // The compositor's event for the panel: Super+Space.
     options.intercept = [this](const window::Event &event) {
       if (event.kind == window::Input::kLauncher) {
         toggleLauncher();
-        return true;
-      }
-      if (event.kind == window::Input::kBrightnessKey || event.kind == window::Input::kVolumeKey) {
-        notify(event.kind == window::Input::kBrightnessKey ? Notice::kBrightness : Notice::kVolume);
         return true;
       }
       return false;
@@ -322,7 +256,7 @@ private:
         invalidate();
         return;
       }
-      startWirelessSmoke();
+      startItemSmoke();
     };
     options.ended = [this](ui::WindowHost::End end) {
       if (end == ui::WindowHost::End::Failed) {
@@ -412,8 +346,8 @@ private:
       invalidate();
     }
   }
-  // The power service, opened once and kept. Absent on a machine without one, meaning no battery
-  // reading, and nothing the menu asks for can be done.
+  // The power service, opened once and kept for the launcher's Power menu. Absent on a machine
+  // without one, when nothing the menu asks for can be done.
   base::Async<rpc::Power::Client *> reachPower() {
     if (powerReached_) {
       co_return powerClient_.get();
@@ -437,103 +371,21 @@ private:
     co_return powerClient_.get();
   }
 
-  // Reads the power state and redraws the bar. Called at startup and whenever the service reports a
-  // change; the notification says only that something changed, so this rereads everything.
-  base::Async<bool> readPower() {
-    auto *power = co_await reachPower();
-    if (!power) {
-      co_return false;
-    }
-
-    auto answered = co_await power->statusRequest().send();
-    if (!answered.ok()) {
-      co_return false;
-    }
-
-    auto listed = answered.results().getBatteries();
-    model_.battery = false;
-    model_.mains = answered.results().getAcOnline();
-    model_.acPresent = answered.results().getAcPresent();
-
-    // The first installed battery. A machine with two would want a reading per battery, and a bar
-    // with room for one icon is not the place to decide how.
-    for (auto reading : listed) {
-      if (!reading.getInstalled()) {
-        continue;
-      }
-
-      model_.battery = true;
-      model_.reading = {};
-      model_.reading.path = reading.getPath().cStr();
-      model_.reading.model = reading.getModel().cStr();
-      model_.reading.serial = reading.getSerial().cStr();
-      model_.reading.installed = true;
-      model_.reading.remaining = reading.getRemaining();
-      model_.reading.lastFull = reading.getLastFull();
-      model_.reading.designCapacity = reading.getDesignCapacity();
-      model_.reading.milliwattHours = reading.getMilliwattHours();
-      model_.reading.rate = reading.getRate();
-      model_.reading.seconds = reading.getSeconds();
-      model_.reading.voltage = reading.getVoltage();
-      model_.reading.critical = reading.getCritical();
-      model_.reading.percent = reading.getPercent();
-      model_.reading.charging = reading.getCharging();
-      model_.reading.discharging = reading.getDischarging();
-      break;
-    }
-
-    co_return true;
-  }
-
-  base::Task power() {
+  // Follows the compositor's workspaces and current window once it answers.
+  base::Task followCompositor() {
     Work held(*this);
-    if (co_await readPower()) {
-      invalidate();
-    }
-
     if (co_await reachCompositor()) {
-      executor_.spawn(followBrightness());
       executor_.spawn(followWorkspaces());
       executor_.spawn(followCurrent());
     }
-
-    auto *power = co_await reachPower();
-    uint64_t seen = 0;
-    while (running_ && power) {
-      auto request = power->watchRequest();
-      request.setSeen(seen);
-
-      auto answered = co_await request.send();
-      if (!running_) {
-        co_return;
-      }
-
-      if (!answered.ok()) {
-        base::logError("Watching the power state failed with %ld.",
-                       static_cast<long>(answered.status()));
-        co_return;
-      }
-
-      seen = answered.results().getCount();
-      switch (answered.results().getEvent()) {
-      case ::Power::Event::BATTERY_CHANGED:
-        if (co_await readPower()) {
-          invalidate();
-        }
-        break;
-
-      default:
-        break;
-      }
-    }
   }
 
-  // The compositor, which owns the brightness, opened once. The window library keeps its own
-  // connection to itself.
+  // The compositor, for the workspaces and the current window, opened once. The window library
+  // keeps its own connection to itself.
   base::Async<bool> reachCompositor() {
     auto opened = co_await base::openService(executor_, "windows");
     if (!opened.ok()) {
-      base::logError("Could not reach the compositor for the brightness (%ld).",
+      base::logError("Could not reach the compositor for the workspaces (%ld).",
                      static_cast<long>(opened.status()));
       co_return false;
     }
@@ -544,455 +396,6 @@ private:
     compositorClient_ = std::make_unique<rpc::Compositor::Client>(*compositorTransport_);
     compositorTransport_->start();
     co_return true;
-  }
-
-  // Follows the compositor's brightness, which puts the icon on the bar and moves the slider when
-  // a brightness key or the Settings app changes it. Ends on a display without a backlight, as on
-  // QEMU, which keeps the icon off the bar.
-  base::Task followBrightness() {
-    Work held(*this);
-    uint32_t generation = 0;
-    while (running_) {
-      auto request = compositorClient_->brightnessRequest();
-      request.setSince(generation);
-      auto answered = co_await request.send();
-      if (!running_) {
-        co_return;
-      }
-      if (!answered.ok()) {
-        if (answered.status() != SystemCallError::kNoCall) {
-          base::logError("Following the brightness failed with %ld.",
-                         static_cast<long>(answered.status()));
-        }
-        if (std::exchange(model_.backlight, false)) {
-          invalidate();
-        }
-        co_return;
-      }
-      generation = answered.results().getGeneration();
-
-      // While the slider's own moves are being sent, the compositor is answering ones the slider
-      // has already passed. A change it makes after the last of them is answered after that one's
-      // reply, when sending has stopped, so it is not lost.
-      if (sendingBrightness_) {
-        continue;
-      }
-      model_.brightness.set(static_cast<float>(answered.results().getPercent()));
-      model_.backlight = true;
-      invalidate();
-    }
-  }
-
-  // The slider moved. The compositor shows it at once and saves it.
-  void brightened() {
-    if (!compositorClient_) {
-      return;
-    }
-    invalidate();
-    unsentBrightness_ = model_.brightness.get();
-    if (!sendingBrightness_) {
-      sendingBrightness_ = true;
-      executor_.spawn(sendBrightness());
-    }
-  }
-
-  // Sends the latest brightness until none is waiting, one call at a time.
-  base::Task sendBrightness() {
-    Work held(*this);
-    while (running_ && unsentBrightness_) {
-      auto request = compositorClient_->setBrightnessRequest();
-      request.setPercent(*unsentBrightness_);
-      unsentBrightness_.reset();
-      auto answered = co_await request.send();
-      if (!answered.ok()) {
-        base::logError("Setting the brightness failed with %ld.",
-                       static_cast<long>(answered.status()));
-        unsentBrightness_.reset();
-        break;
-      }
-    }
-    sendingBrightness_ = false;
-  }
-
-  base::Task followVolume() {
-    Work held(*this);
-    auto opened = co_await base::openService(executor_, "audio");
-    if (!opened.ok() || !running_) {
-      co_return;
-    }
-    auto audioChannel = opened.handles.service.take();
-    audioTransport_ = std::make_unique<base::rpc::Client>(executor_, std::move(audioChannel),
-                                                          rpc::Audio::kInterfaceId);
-    audioClient_ = std::make_unique<rpc::Audio::Client>(*audioTransport_);
-    audioTransport_->start();
-    uint32_t generation = 0;
-    while (running_) {
-      auto request = audioClient_->masterVolumeRequest();
-      request.setSince(generation);
-      auto answered = co_await request.send();
-      if (!running_) {
-        co_return;
-      }
-      if (!answered.ok()) {
-        base::logError("Following the volume failed with %ld.",
-                       static_cast<long>(answered.status()));
-        model_.audio = false;
-        invalidate();
-        co_return;
-      }
-      generation = answered.results().getGeneration();
-      if (!sendingVolume_) {
-        showVolume(answered.results().getPercent(), answered.results().getMuted());
-      }
-    }
-  }
-
-  void showVolume(double percent, bool muted) {
-    model_.volume.set(static_cast<float>(percent));
-    model_.muted.set(muted);
-    model_.audio = true;
-    invalidate();
-  }
-
-  // Moving the slider unmutes, as the service does, so the check box clears at once and a mute
-  // still waiting to be sent is superseded.
-  void volumeChanged() {
-    if (!audioClient_) {
-      return;
-    }
-    unsentVolume_ = model_.volume.get();
-    unsentMuted_.reset();
-    model_.muted.set(false);
-    sendVolume();
-  }
-
-  void mutedChanged() {
-    if (!audioClient_) {
-      return;
-    }
-    unsentMuted_ = model_.muted.get();
-    sendVolume();
-  }
-
-  void sendVolume() {
-    invalidate();
-    if (!sendingVolume_) {
-      sendingVolume_ = true;
-      executor_.spawn(sendVolumeChanges());
-    }
-  }
-
-  // Coalesce pointer moves and mute clicks while a call is in flight, then reconcile with the
-  // service's values. A pending volume goes first: a mute still pending was chosen after it.
-  base::Task sendVolumeChanges() {
-    Work held(*this);
-    while (running_ && (unsentVolume_ || unsentMuted_)) {
-      SystemCallError status;
-      if (unsentVolume_) {
-        auto request = audioClient_->setMasterVolumeRequest();
-        request.setPercent(*unsentVolume_);
-        unsentVolume_.reset();
-        status = (co_await request.send()).status();
-      } else {
-        auto request = audioClient_->setMasterMutedRequest();
-        request.setMuted(*unsentMuted_);
-        unsentMuted_.reset();
-        status = (co_await request.send()).status();
-      }
-      if (status != SystemCallError::kSuccess) {
-        base::logError("Setting the volume failed with %ld.", static_cast<long>(status));
-        unsentVolume_.reset();
-        unsentMuted_.reset();
-        break;
-      }
-    }
-    sendingVolume_ = false;
-    if (running_) {
-      // since=0 reads immediately even when the long-poll watch is parked on this connection.
-      auto answered = co_await audioClient_->masterVolumeRequest().send();
-      if (running_ && !sendingVolume_ && answered.ok()) {
-        showVolume(answered.results().getPercent(), answered.results().getMuted());
-      }
-    }
-  }
-
-  static WirelessModel::Security securityOf(::Wireless::Security security) {
-    switch (security) {
-    case ::Wireless::Security::OPEN:
-      return WirelessModel::Security::Open;
-    case ::Wireless::Security::WPA2_PERSONAL:
-      return WirelessModel::Security::Wpa2;
-    case ::Wireless::Security::WEP:
-      return WirelessModel::Security::Wep;
-    case ::Wireless::Security::WPA3_PERSONAL:
-      return WirelessModel::Security::Wpa3;
-    case ::Wireless::Security::ENTERPRISE:
-      return WirelessModel::Security::Enterprise;
-    }
-    return WirelessModel::Security::Enterprise;
-  }
-  static std::string ssidOf(capnp::Data::Reader bytes) {
-    if (bytes.size() == 0) {
-      return {};
-    }
-    return std::string(reinterpret_cast<const char *>(bytes.begin()), bytes.size());
-  }
-  static capnp::Data::Reader dataOf(const std::string &bytes) {
-    return capnp::Data::Reader(reinterpret_cast<const uint8_t *>(bytes.data()), bytes.size());
-  }
-  static std::string failureText(::Wireless::Failure failure, uint16_t reason) {
-    switch (failure) {
-    case ::Wireless::Failure::NONE:
-      return {};
-    case ::Wireless::Failure::NOT_FOUND:
-      return "Network not found";
-    case ::Wireless::Failure::REJECTED:
-      return "Access point refused the connection (" + std::to_string(reason) + ")";
-    case ::Wireless::Failure::NO_ANSWER:
-      return "Access point stopped answering";
-    case ::Wireless::Failure::WRONG_KEY:
-      return "Incorrect password";
-    case ::Wireless::Failure::DEAUTHENTICATED:
-      return "Access point disconnected Wi-Fi (" + std::to_string(reason) + ")";
-    case ::Wireless::Failure::LOST:
-      return "Lost the access point";
-    }
-    return "Could not connect";
-  }
-  void invalidateWireless() { invalidate(); }
-  void showWireless(::WirelessNetworks::StatusResults::Reader status) {
-    auto &wifi = model_.wireless;
-    auto previous = wifi.selected;
-    wifi.off = status.getOff();
-    wifi.radios.clear();
-    for (auto entry : status.getRadios()) {
-      WirelessModel::Radio radio;
-      radio.name = entry.getName().cStr();
-      radio.managed = entry.getManaged();
-      radio.paused = entry.getPaused();
-      radio.off = entry.getRadioOff();
-      radio.ssid = ssidOf(entry.getSsid());
-      switch (entry.getState()) {
-      case ::Wireless::State::IDLE:
-        radio.state = WirelessModel::State::Idle;
-        break;
-      case ::Wireless::State::JOINING:
-        radio.state = WirelessModel::State::Joining;
-        break;
-      case ::Wireless::State::JOINED:
-        radio.state = WirelessModel::State::Joined;
-        break;
-      }
-      radio.failure = failureText(entry.getFailure(), entry.getReason());
-      radio.signal = entry.getSignal();
-      radio.channel = entry.getChannel().getNumber();
-      radio.bitsPerSecond = entry.getBitsPerSecond();
-      wifi.radios.push_back(std::move(radio));
-    }
-    wifi.reconcile();
-    wifi.known.clear();
-    for (auto entry : status.getKnown()) {
-      wifi.known.push_back(
-          {ssidOf(entry.getSsid()), securityOf(entry.getSecurity()), 0, entry.getHidden()});
-    }
-    if (previous != wifi.selected || !wifi.available()) {
-      wifi.networks.clear();
-      wifi.scanned = false;
-    }
-    invalidateWireless();
-    startWirelessSmoke();
-  }
-  void startWirelessSmoke() {
-    if (wirelessSmoke_ && presented_ && !wirelessSmokeStarted_ && !model_.wireless.radios.empty()) {
-      wirelessSmokeStarted_ = true;
-      model_.wireless.open();
-    }
-  }
-  base::Async<bool> readWireless() {
-    if (!wirelessClient_ || !running_) {
-      co_return false;
-    }
-    auto response = co_await wirelessClient_->statusRequest().send();
-    if (!response.ok() || !running_) {
-      co_return false;
-    }
-    showWireless(response.results());
-    co_return true;
-  }
-  base::Task followWireless() {
-    Work held(*this);
-    auto opened = co_await base::openService(executor_, "wireless");
-    if (!opened.ok() || !running_) {
-      co_return;
-    }
-    auto wirelessChannel = opened.handles.service.take();
-    wirelessTransport_ = std::make_unique<base::rpc::Client>(executor_, std::move(wirelessChannel),
-                                                             rpc::WirelessNetworks::kInterfaceId);
-    wirelessClient_ = std::make_unique<rpc::WirelessNetworks::Client>(*wirelessTransport_);
-    wirelessTransport_->start();
-    uint64_t generation = 0;
-    while (running_) {
-      auto request = wirelessClient_->statusRequest();
-      request.setSince(generation);
-      auto response = co_await request.send();
-      if (!running_) {
-        co_return;
-      }
-      if (!response.ok()) {
-        model_.wireless.radios.clear();
-        model_.wireless.message = "Wi-Fi service unavailable";
-        invalidateWireless();
-        co_return;
-      }
-      generation = response.results().getGeneration();
-      showWireless(response.results());
-    }
-  }
-  base::Task scanWireless() {
-    Work held(*this);
-    auto &wifi = model_.wireless;
-    if (!wirelessClient_ || wifi.scanning || wifi.busy) {
-      co_return;
-    }
-    wifi.scanning = true;
-    wifi.message.clear();
-    invalidateWireless();
-    auto read = co_await readWireless();
-    if (read && running_ && wifi.available()) {
-      auto radio = wifi.selected;
-      auto request = wirelessClient_->scanRequest();
-      request.setRadio(radio.c_str());
-      auto response = co_await request.send();
-      if (!running_) {
-        co_return;
-      }
-      if (radio == wifi.selected && wifi.available()) {
-        wifi.networks.clear();
-        wifi.scanned = response.ok();
-        if (response.ok()) {
-          for (auto entry : response.results().getNetworks()) {
-            wifi.networks.push_back({ssidOf(entry.getSsid()), securityOf(entry.getSecurity()),
-                                     entry.getSignal(), false});
-          }
-        } else {
-          wifi.message = "Could not scan for networks";
-        }
-      }
-    }
-    if (running_ && !read) {
-      wifi.message = "Wi-Fi service unavailable";
-    }
-    wifi.scanning = false;
-    invalidateWireless();
-  }
-  void joinDialog(WirelessModel::Network network, bool manual) {
-    auto &wifi = model_.wireless;
-    if (wifi.busy) {
-      return;
-    }
-    wifi.joining = std::move(network);
-    wifi.manual = manual;
-    wifi.ssid.set("");
-    wifi.password.set("");
-    wifi.unprotected.set(false);
-    wifi.hidden.set(manual);
-    wifi.message.clear();
-    openSurface(Surface::Join);
-  }
-  enum class WirelessAction { Toggle, Leave, Forget, JoinKnown, Join };
-  void beginWireless(WirelessAction action, WirelessModel::Network network = {},
-                     std::string password = {}) {
-    if (!wirelessClient_ || model_.wireless.busy) {
-      return;
-    }
-    model_.wireless.busy = true;
-    model_.wireless.message.clear();
-    invalidateWireless();
-    executor_.spawn(changeWireless(action, std::move(network), std::move(password),
-                                   model_.wireless.selected, !model_.wireless.off,
-                                   surfaceRevision_));
-  }
-  base::Task changeWireless(WirelessAction action, WirelessModel::Network network,
-                            std::string password, std::string radio, bool off, uint64_t revision) {
-    Work held(*this);
-    SystemCallError error = SystemCallError::kSuccess;
-    std::string failure;
-    switch (action) {
-    case WirelessAction::Toggle: {
-      auto request = wirelessClient_->setOffRequest();
-      request.setOff(off);
-      error = (co_await request.send()).status();
-      break;
-    }
-    case WirelessAction::Leave: {
-      auto request = wirelessClient_->leaveRequest();
-      request.setRadio(radio.c_str());
-      error = (co_await request.send()).status();
-      break;
-    }
-    case WirelessAction::Forget: {
-      auto request = wirelessClient_->forgetRequest();
-      request.setSsid(dataOf(network.ssid));
-      error = (co_await request.send()).status();
-      break;
-    }
-    case WirelessAction::JoinKnown: {
-      auto request = wirelessClient_->joinKnownRequest();
-      request.setRadio(radio.c_str());
-      request.setSsid(dataOf(network.ssid));
-      auto response = co_await request.send();
-      error = response.status();
-      if (response.ok()) {
-        failure = failureText(response.results().getFailure(), response.results().getReason());
-      }
-      break;
-    }
-    case WirelessAction::Join: {
-      auto request = wirelessClient_->joinRequest();
-      request.setRadio(radio.c_str());
-      request.setSsid(dataOf(network.ssid));
-      request.setSecurity(network.security == WirelessModel::Security::Open
-                              ? ::Wireless::Security::OPEN
-                              : ::Wireless::Security::WPA2_PERSONAL);
-      request.setPassphrase(password.c_str());
-      request.setHidden(network.hidden);
-      std::fill(password.begin(), password.end(), '\0');
-      auto response = co_await request.send();
-      error = response.status();
-      if (response.ok()) {
-        failure = failureText(response.results().getFailure(), response.results().getReason());
-      }
-      break;
-    }
-    }
-    if (!running_) {
-      co_return;
-    }
-    auto &wifi = model_.wireless;
-    if (error != SystemCallError::kSuccess) {
-      failure = error == SystemCallError::kNotReady   ? "Wi-Fi is unavailable"
-                : error == SystemCallError::kNotFound ? "Radio or saved network not found"
-                : error == SystemCallError::kInvalid  ? "Check the network name and password"
-                                                      : "Could not change Wi-Fi";
-    }
-    wifi.message = std::move(failure);
-    (void)co_await readWireless();
-    if (!running_) {
-      co_return;
-    }
-    wifi.busy = false;
-    invalidateWireless();
-    auto joining = shown_ == Surface::Join && surfaceRevision_ == revision;
-    if (action == WirelessAction::Join && wifi.message.empty() && joining) {
-      closeSurface();
-    } else if (auto *dialog = bar_.popup("join");
-               dialog && joining && dialog->tree().focus().empty()) {
-      dialog->tree().key(ui::Key::Tab);
-      invalidate();
-    }
-    if (action == WirelessAction::Toggle && wifi.available() && shown_ == Surface::Wireless) {
-      executor_.spawn(scanWireless());
-    }
   }
 
   // Follows the compositor's workspaces, which puts the shown one's name on the bar and keeps the
@@ -1187,19 +590,14 @@ private:
     invalidate();
   }
 
-  // The notification a brightness or volume key shows: the level, at the right under the bar, until
-  // kNoticeTime after the last such key. Only the keys show one; see apps/shell/launcher.md.
-  enum class Notice { kBrightness, kVolume };
+  // The notification an item's announcement shows, as a key's change of a level does: its notice,
+  // at the right under the bar, until kNoticeTime after the last announcement. See
+  // apps/shell/README.md#notifications.
   static constexpr auto kNoticeTime = std::chrono::milliseconds(1500);
   static constexpr float kNoticeWidth = 240;
 
-  void notify(Notice kind) {
-    // A key for a level the shell cannot show, as on a display without a backlight.
-    if ((kind == Notice::kBrightness && !model_.backlight) ||
-        (kind == Notice::kVolume && !model_.audio)) {
-      return;
-    }
-    notice_ = kind;
+  void notify(const std::string &service) {
+    notice_ = service;
     noticeUntil_ = std::chrono::steady_clock::now() + kNoticeTime;
     if (!noticing_) {
       noticing_ = true;
@@ -1226,29 +624,396 @@ private:
     noticing_ = false;
   }
 
-  // Muted output shows an empty meter and says so in place of the percentage.
-  ui::Popup noticePopup(Notice kind) {
-    auto brightness = kind == Notice::kBrightness;
-    auto muted = !brightness && model_.muted.get();
-    auto percent = brightness ? model_.brightness.get() : muted ? 0.0f : model_.volume.get();
-    auto text = muted ? std::string("Muted") : std::to_string(std::lround(percent)) + "%";
-    auto shown = ui::label("percent", text);
-    shown.width = model_.measure
-                      ? std::ceil(std::max(model_.measure("100%"), model_.measure("Muted")))
-                      : 40.0f;
-    auto glyph = brightness ? ui::Icon::Brightness
-                 : muted    ? ui::Icon::VolumeMuted
-                            : ui::Icon::Volume;
-    auto content = ui::row("notice",
-                           {ui::icon("glyph", glyph, brightness ? "Brightness" : "Volume"),
-                            notice::meter("meter", percent), std::move(shown)},
-                           {.gap = 10});
-    auto popup = ui::hud("notice", std::move(content), kNoticeWidth, 22 + 2 * Model::kPadding,
-                         ui::HudPlace::Notification);
-    popup.title = brightness ? "Brightness" : "Volume";
-    popup.padding = Model::kPadding;
+  ui::Popup noticePopup(const Item &item) {
+    auto popup = ui::hud("notice", noticeView(item, model_.measure), kNoticeWidth,
+                         22 + 2 * kPadding, ui::HudPlace::Notification);
+    popup.title = item.state.name;
+    popup.padding = kPadding;
     popup.interactive = false;
     return popup;
+  }
+
+  // The items services publish on the bar: every `bar.` name the system's manifests declare,
+  // each followed from its own connection. See library/bar/README.md.
+  struct Connection {
+    std::unique_ptr<base::rpc::Client> transport;
+    std::unique_ptr<rpc::BarItem::Client> client;
+  };
+
+  void followItems() {
+    for (const auto &service : catalog_.barItems()) {
+      items_.push_back(std::make_unique<Item>(service));
+      executor_.spawn(followItem(*items_.back()));
+    }
+  }
+
+  Item *itemOf(std::string_view service) {
+    for (auto &item : items_) {
+      if (item->service == service) {
+        return item.get();
+      }
+    }
+    return nullptr;
+  }
+
+  rpc::BarItem::Client *clientOf(const Item &item) {
+    auto found = connections_.find(item.service);
+    return found == connections_.end() ? nullptr : found->second.client.get();
+  }
+
+  // Follows an item until its service closes the connection, which takes it off the bar.
+  base::Task followItem(Item &item) {
+    Work held(*this);
+    auto opened = co_await base::openService(executor_, item.service.c_str());
+    if (!running_) {
+      co_return;
+    }
+    if (!opened.ok()) {
+      base::logError("Could not open the bar item %s (%ld).", item.service.c_str(),
+                     static_cast<long>(opened.status()));
+      co_return;
+    }
+    auto &connection = connections_[item.service];
+    connection.transport = std::make_unique<base::rpc::Client>(
+        executor_, opened.handles.service.take(), rpc::BarItem::kInterfaceId);
+    connection.client = std::make_unique<rpc::BarItem::Client>(*connection.transport);
+    connection.transport->start();
+    uint64_t generation = 0;
+    while (running_) {
+      auto request = connection.client->stateRequest();
+      request.setSince(generation);
+      auto answered = co_await request.send();
+      if (!running_) {
+        co_return;
+      }
+      if (!answered.ok()) {
+        base::logError("Following the bar item %s failed with %ld.", item.service.c_str(),
+                       static_cast<long>(answered.status()));
+        item.state.shown = false;
+        closeItemSurface(item);
+        invalidate();
+        co_return;
+      }
+      generation = answered.results().getGeneration();
+      receive(item, bar::read(answered.results().getState()));
+    }
+  }
+
+  // Shows what an item reported: its icon, the popup open for it, and its notice if it announced.
+  // A popup the item no longer offers closes.
+  void receive(Item &item, bar::State state) {
+    if (item.receive(std::move(state))) {
+      notify(item.service);
+    }
+    const auto &now = item.state;
+    if (shownItem_ == item.service && shown_) {
+      auto offered = now.shown && ((shown_ == Surface::Menu && now.menu(shownMenu_)) ||
+                                   (shown_ == Surface::Level && now.popup == bar::Popup::Level));
+      if (!offered && shown_ != Surface::Form) {
+        closeSurface();
+      }
+    }
+    if (notice_ == item.service && !now.shown) {
+      notice_.reset();
+    }
+    invalidate();
+    startItemSmoke();
+  }
+
+  void closeItemSurface(const Item &item) {
+    if (shown_ && (shownItem_ == item.service || form_.service == item.service)) {
+      closeSurface();
+    }
+  }
+
+  // The icon was pressed: its first menu or its slider opens, or the item acts.
+  void pressItem(Item &item) {
+    const auto &state = item.state;
+    switch (state.popup) {
+    case bar::Popup::None:
+      return;
+    case bar::Popup::Action:
+      closeSurface();
+      executor_.spawn(activateItem(item, {}));
+      return;
+    case bar::Popup::Menus:
+      if (state.menus.empty()) {
+        return;
+      }
+      shownItem_ = item.service;
+      shownMenu_ = state.menus.front().identifier;
+      openSurface(Surface::Menu);
+      break;
+    case bar::Popup::Level:
+      shownItem_ = item.service;
+      openSurface(Surface::Level);
+      break;
+    }
+    executor_.spawn(itemOpened(item));
+  }
+
+  base::Task itemOpened(Item &item) {
+    Work held(*this);
+    if (auto *client = clientOf(item)) {
+      auto answered = co_await client->openedRequest().send();
+      if (running_ && !answered.ok()) {
+        base::logError("Telling the bar item %s it opened failed with %ld.", item.service.c_str(),
+                       static_cast<long>(answered.status()));
+      }
+    }
+  }
+
+  // An entry of the item's menu was chosen: one opening another menu shows it in place, and an
+  // action is sent, the menu closing first unless the entry stays.
+  void chooseEntry(Item &item, const bar::Entry &entry) {
+    if (entry.kind == bar::Entry::Kind::Menu) {
+      shownMenu_ = entry.menu;
+      openSurface(Surface::Menu);
+      return;
+    }
+    if (!entry.stays) {
+      closeSurface();
+    }
+    executor_.spawn(activateItem(item, entry.identifier));
+  }
+
+  base::Task activateItem(Item &item, std::string entry) {
+    Work held(*this);
+    auto *client = clientOf(item);
+    if (!client) {
+      co_return;
+    }
+    auto request = client->activateRequest();
+    request.setEntry(entry.c_str());
+    auto answered = co_await request.send();
+    if (!running_) {
+      co_return;
+    }
+    if (!answered.ok()) {
+      base::logError("The bar item %s could not do %s (%ld).", item.service.c_str(),
+                     entry.empty() ? "what its icon does" : entry.c_str(),
+                     static_cast<long>(answered.status()));
+      status_ = "Could not do that";
+      invalidate();
+      co_return;
+    }
+    auto form = bar::read(answered.results().getForm());
+    if (!form.empty()) {
+      showForm(item, std::move(form));
+    }
+  }
+
+  // Shows an item's dialog in place of any surface.
+  void showForm(Item &item, bar::Form form) {
+    closeSurface();
+    form_.reset(item.service, std::move(form));
+    shownItem_.clear();
+    openSurface(Surface::Form);
+  }
+
+  void submitForm() {
+    auto *item = itemOf(form_.service);
+    if (!item || !form_.valid()) {
+      return;
+    }
+    auto values = form_.values();
+    form_.busy = true;
+    invalidate();
+    executor_.spawn(submitItem(*item, form_.form.identifier, std::move(values), surfaceRevision_));
+  }
+
+  // Sends a submission. The answer closes the dialog or replaces it, if it is still the one
+  // submitted; closing it meanwhile leaves the item to finish.
+  base::Task submitItem(Item &item, std::string identifier, std::vector<bar::Value> values,
+                        uint64_t revision) {
+    Work held(*this);
+    auto *client = clientOf(item);
+    if (!client) {
+      co_return;
+    }
+    auto request = client->submitRequest();
+    request.setForm(identifier.c_str());
+    bar::write(values, request.initValues(static_cast<unsigned>(values.size())));
+    for (auto &value : values) {
+      std::ranges::fill(value.text, '\0');
+    }
+    auto answered = co_await request.send();
+    if (!running_ || shown_ != Surface::Form || surfaceRevision_ != revision) {
+      co_return;
+    }
+    if (!answered.ok()) {
+      base::logError("The bar item %s refused a submission (%ld).", item.service.c_str(),
+                     static_cast<long>(answered.status()));
+      form_.busy = false;
+      form_.form.message = "Could not do that";
+      invalidate();
+      co_return;
+    }
+    auto next = bar::read(answered.results().getForm());
+    if (next.empty()) {
+      closeSurface();
+      co_return;
+    }
+    // In place, keeping the dialog open, with focus on its first field again, since a disabled
+    // field lost it while the submission was answered.
+    form_.reset(item.service, std::move(next));
+    invalidate();
+    if (auto *dialog = bar_.popup(formId()); dialog && dialog->tree().focus().empty()) {
+      dialog->tree().key(ui::Key::Tab);
+    }
+  }
+
+  std::string formId() const { return "form:" + form_.service + ":" + form_.form.identifier; }
+
+  // The slider moved, or a toggle changed: the change is sent, after any being sent.
+  void levelMoved(Item &item) {
+    item.unsentLevel = item.level.get();
+    sendChanges(item);
+  }
+
+  void toggled(Item &item, const std::string &toggle) {
+    auto on = item.toggle(toggle).get();
+    std::erase_if(item.unsentToggles, [&](const auto &each) { return each.first == toggle; });
+    item.unsentToggles.emplace_back(toggle, on);
+    item.touched.insert(toggle);
+    sendChanges(item);
+  }
+
+  void sendChanges(Item &item) {
+    invalidate();
+    if (!item.sending) {
+      item.sending = true;
+      executor_.spawn(sendItemChanges(item));
+    }
+  }
+
+  // One call at a time, the latest level first, since a toggle still waiting was chosen after it;
+  // then the state is read again, since what was heard meanwhile is behind the controls.
+  base::Task sendItemChanges(Item &item) {
+    Work held(*this);
+    auto *client = clientOf(item);
+    while (running_ && client && (item.unsentLevel || !item.unsentToggles.empty())) {
+      SystemCallError status;
+      if (item.unsentLevel) {
+        auto request = client->setLevelRequest();
+        request.setValue(*item.unsentLevel);
+        item.unsentLevel.reset();
+        status = (co_await request.send()).status();
+      } else {
+        auto [toggle, on] = item.unsentToggles.front();
+        item.unsentToggles.erase(item.unsentToggles.begin());
+        auto request = client->setToggleRequest();
+        request.setToggle(toggle.c_str());
+        request.setOn(on);
+        status = (co_await request.send()).status();
+      }
+      if (status != SystemCallError::kSuccess) {
+        base::logError("Changing the bar item %s failed with %ld.", item.service.c_str(),
+                       static_cast<long>(status));
+        item.unsentLevel.reset();
+        item.unsentToggles.clear();
+        break;
+      }
+    }
+    item.sending = false;
+    item.touched.clear();
+    if (running_ && client) {
+      // Since 0 reads now, even while the follower's call waits on this connection.
+      auto answered = co_await client->stateRequest().send();
+      if (running_ && !item.sending && answered.ok()) {
+        receive(item, bar::read(answered.results().getState()));
+      }
+    }
+  }
+
+  // The order system.panel.items gives the items in.
+  static constexpr const char *kItemOrder = "items";
+
+  void readOrder() {
+    order_.clear();
+    const auto *value = panel_ ? panel_->get(kItemOrder) : nullptr;
+    if (value && value->isArray()) {
+      for (const auto &each : value->asArray()) {
+        if (each.isString()) {
+          order_.push_back(each.asString());
+        }
+      }
+    }
+  }
+
+  // The picture of an icon set an item names, or null for the generic one. Only a set's file in
+  // /Desktop/Icons, named without a directory.
+  std::shared_ptr<const drawing::Icon> itemPicture(const bar::Icon &icon) {
+    if (icon.set.empty() || icon.set.find('/') != std::string::npos || icon.set.starts_with(".")) {
+      return nullptr;
+    }
+    auto key = icon.set + '/' + icon.name;
+    auto found = itemPictures_.find(key);
+    if (found == itemPictures_.end()) {
+      std::shared_ptr<const drawing::Icon> picture;
+      auto path = "/Desktop/Icons/" + icon.set;
+      struct stat about{};
+      if (::stat(path.c_str(), &about) == 0) {
+        if (auto set = drawing::Icons::openPath(path)) {
+          if (auto each = set->find(icon.name)) {
+            picture = std::make_shared<const drawing::Icon>(std::move(*each));
+          }
+        }
+      }
+      found = itemPictures_.emplace(std::move(key), std::move(picture)).first;
+    }
+    return found->second;
+  }
+
+  // The icons of the items on the bar, in order.
+  std::vector<ui::Element> itemIcons() {
+    std::vector<ui::Element> icons;
+    for (auto *item : ordered(items_, order_)) {
+      if (!item->shown()) {
+        continue;
+      }
+      icons.push_back(itemIcon(*item, {model_.lifetime.token(), [this, item] { pressItem(*item); }},
+                               itemPicture(item->state.icon)));
+    }
+    return icons;
+  }
+
+  // A smoke run naming an item opens its popup once it is on the bar and the bar is drawn, then
+  // chooses the entry it names once that is enabled, and stops once what that shows is drawn.
+  void startItemSmoke() {
+    if (smokeItem_.empty() || !presented_ || smokeOpened_) {
+      return;
+    }
+    auto *item = itemOf(smokeItem_);
+    if (item && item->shown()) {
+      smokeOpened_ = true;
+      pressItem(*item);
+    }
+  }
+
+  void itemDrawn(Surface kind) {
+    if (smokeItem_.empty()) {
+      return;
+    }
+    auto *item = itemOf(smokeItem_);
+    if (kind == Surface::Form || smokeEntry_.empty()) {
+      base::logInfo("The bar item %s's %s is drawn.", smokeItem_.c_str(),
+                    kind == Surface::Form ? "dialog" : "popup");
+      stop();
+      return;
+    }
+    if (smokeChosen_ || !item || kind != Surface::Menu) {
+      return;
+    }
+    if (const auto *menu = item->state.menu(shownMenu_)) {
+      for (const auto &entry : menu->entries) {
+        if (entry.identifier == smokeEntry_ && entry.enabled) {
+          smokeChosen_ = true;
+          chooseEntry(*item, entry);
+          return;
+        }
+      }
+    }
   }
 
   // The launcher: a tree of menus and actions, searched as it is typed in, shown as a HUD surface
@@ -1324,8 +1089,9 @@ private:
     return found ? std::make_shared<const drawing::Icon>(std::move(*found)) : nullptr;
   }
 
-  // Quick Launch, from system.panel, followed so a change saved by the Settings window or the
-  // `Settings` command reaches the bar. See apps/shell/README.md#quick-launch.
+  // Quick Launch and the items' order, from system.panel, followed so a change saved by the
+  // Settings window or the `Settings` command reaches the bar. See
+  // apps/shell/README.md#quick-launch.
   static constexpr const char *kPanelDomain = "system.panel";
   static constexpr const char *kQuickLaunch = "quickLaunch";
 
@@ -1342,10 +1108,16 @@ private:
                      error.format().c_str());
     }
     readPinned();
+    readOrder();
     panel_->subscribe(kQuickLaunch,
                       [this](std::string_view, const settings::Value *, const settings::Value *) {
                         readPinned();
                         resolvePinned();
+                        invalidate();
+                      });
+    panel_->subscribe(kItemOrder,
+                      [this](std::string_view, const settings::Value *, const settings::Value *) {
+                        readOrder();
                         invalidate();
                       });
     panelWatcher_ = std::make_unique<settings::Watcher>(
@@ -1625,11 +1397,11 @@ private:
 
   ui::Popup launcherPopup() {
     auto content = launcher_.content();
-    auto popup = ui::hud("launcher", std::move(content), launcher_.width(),
-                         launcher_.height(Model::kPadding), ui::HudPlace::Launcher,
-                         {model_.lifetime.token(), [this] { closeLauncher(); }});
+    auto popup =
+        ui::hud("launcher", std::move(content), launcher_.width(), launcher_.height(kPadding),
+                ui::HudPlace::Launcher, {model_.lifetime.token(), [this] { closeLauncher(); }});
     popup.title = "Launcher";
-    popup.padding = Model::kPadding;
+    popup.padding = kPadding;
     popup.focus = true;
     popup.intercept = [this](const window::Event &event) { return launcher_.key(event); };
     popup.failed = {model_.lifetime.token(), [this] {
@@ -1648,8 +1420,8 @@ private:
   // Shows a surface, in place of any other: the bar's view declares it as a popup for as long as it
   // is shown.
   void openSurface(Surface kind) {
-    if (shown_ == Surface::Join) {
-      model_.wireless.password.set("");
+    if (shown_ == Surface::Form && kind != Surface::Form) {
+      form_.clear();
     }
     shown_ = kind;
     ++surfaceRevision_;
@@ -1660,20 +1432,23 @@ private:
     if (!shown_) {
       return;
     }
-    if (shown_ == Surface::Join) {
-      model_.wireless.password.set("");
+    if (shown_ == Surface::Form) {
+      form_.clear();
     }
     shown_.reset();
+    shownItem_.clear();
     invalidate();
   }
 
   // The bar, with the surface showing declared on the element it hangs from. Closing the surface
-  // releases its window and tree, which takes the field history with it, including a password's
-  // undo snapshots.
+  // releases its window and tree, which takes the field history with it, including a secret
+  // field's undo snapshots.
   ui::Element view() {
-    auto bar = model_.view();
+    auto bar = model_.view(itemIcons());
     if (notice_) {
-      bar.popups.push_back(noticePopup(*notice_));
+      if (const auto *item = itemOf(*notice_)) {
+        bar.popups.push_back(noticePopup(*item));
+      }
     }
     // Declared on the launcher's icon, so a click there that dismisses it does not open it again.
     if (launcherOpen_) {
@@ -1686,7 +1461,11 @@ private:
     if (!shown_) {
       return bar;
     }
-    auto [anchor, popup] = surface(*shown_);
+    auto shown = surface(*shown_);
+    if (!shown) {
+      return bar;
+    }
+    auto &[anchor, popup] = *shown;
     auto attach = [&](auto &&self, ui::Element &element) -> bool {
       if (element.key == anchor) {
         element.popups.push_back(std::move(popup));
@@ -1703,100 +1482,110 @@ private:
     return bar;
   }
 
-  // A surface's popup, and the element it is declared on.
-  std::pair<ui::Id, ui::Popup> surface(Surface kind) {
+  // A surface's popup, and the element it is declared on, or nothing for an item's surface whose
+  // item has gone.
+  std::optional<std::pair<ui::Id, ui::Popup>> surface(Surface kind) {
     float width = 0;
     float height = 0;
-    const char *title = "";
+    std::string title;
+    std::string id;
+    ui::Id anchor = "bar";
     ui::Element content;
+    auto *item = itemOf(kind == Surface::Form ? form_.service : shownItem_);
     switch (kind) {
-    case Surface::Brightness:
-      width = Model::kLevelWidth;
-      height = Model::kLevelHeight;
-      title = "Brightness";
-      content = model_.brightnessView();
-      break;
-    case Surface::Volume:
-      width = model_.volumeWidth();
-      height = Model::kVolumeHeight;
-      title = "Volume";
-      content = model_.volumeView();
-      break;
     case Surface::Workspaces:
-      width = Model::kWorkspacesWidth;
+      content = model_.workspacesView();
+      width = std::max(Model::kWorkspacesWidth, ui::menuWidth(content, model_.measure));
       height = Model::kWorkspacesHeight;
       title = "Workspaces";
-      content = model_.workspacesView();
+      id = "workspace-menu";
+      anchor = "workspace-" + std::to_string(model_.shownWorkspace);
       break;
     case Surface::Rename:
       width = Model::kRenameWidth;
       height = Model::kRenameHeight;
       title = "Rename Workspace";
+      id = "rename";
       content = model_.renameView();
       break;
-    case Surface::Wireless:
-      width = WirelessModel::kWidth;
-      height = 360;
-      title = "Wi-Fi";
-      content = model_.wireless.menuView();
-      break;
-    case Surface::Saved:
-      width = WirelessModel::kWidth;
-      content = model_.wireless.savedView();
-      height = std::min(360.0f, ui::menuHeight(content));
-      title = "Saved Networks";
-      break;
-    case Surface::Join:
-      width = WirelessModel::kWidth;
-      height = WirelessModel::joinHeight(model_.wireless.manual);
-      title = "Connect to Wi-Fi";
-      content = model_.wireless.joinView();
+    case Surface::Menu: {
+      const auto *menu = item ? item->state.menu(shownMenu_) : nullptr;
+      if (!menu) {
+        return std::nullopt;
+      }
+      content = menuView(*menu, model_.lifetime.token(),
+                         [this, item](const bar::Entry &entry) { chooseEntry(*item, entry); },
+                         {model_.lifetime.token(), [this] { closeSurface(); }});
+      std::tie(width, height) = menuSize(*menu, content, model_.measure);
+      title = item->state.name;
+      id = item->service + ":" + menu->identifier;
+      anchor = item->service;
       break;
     }
-    if (kind == Surface::Workspaces) {
-      width = std::max(width, ui::menuWidth(content, model_.measure));
+    case Surface::Level:
+      if (!item) {
+        return std::nullopt;
+      }
+      content = levelView(
+          *item, model_.lifetime.token(), [this, item] { levelMoved(*item); },
+          [this, item](const std::string &toggle) { toggled(*item, toggle); }, model_.measure);
+      std::tie(width, height) = levelSize(item->state.level, model_.measure);
+      title = item->state.name;
+      id = item->service + ":level";
+      anchor = item->service;
+      break;
+    case Surface::Form:
+      if (!item) {
+        return std::nullopt;
+      }
+      content = formView(
+          form_, model_.lifetime.token(), [this] { submitForm(); }, [this] { closeSurface(); },
+          [this] { invalidate(); });
+      width = kFormWidth;
+      height = formHeight(content, model_.measure);
+      title = form_.form.title;
+      id = formId();
+      break;
     }
 
     // Closing a surface some other way leaves the bar's state saying it is shown, unless this
-    // forgets it. A newer surface has replaced it if the kind no longer matches.
-    ui::Action dismissed{model_.lifetime.token(), [this, kind] {
-                           if (shown_ == kind) {
+    // forgets it. A newer surface has replaced it if the revision no longer matches.
+    ui::Action dismissed{model_.lifetime.token(), [this, revision = surfaceRevision_] {
+                           if (surfaceRevision_ == revision) {
                              closeSurface();
                            }
                          }};
 
     // The dialogs are the panel's, which the compositor centers over the screen and frames; the
     // menus and sliders hang from the bar below the icon that opened them. A dialog's close button
-    // is Cancel, as Escape is in the Wi-Fi one.
-    auto dialog = kind == Surface::Rename || kind == Surface::Join;
-    auto popup = dialog ? ui::dialog(surfaceId(kind), title, std::move(content), width, height,
-                                     std::move(dismissed))
-                        : ui::popup(surfaceId(kind), std::move(content), width, height,
-                                    std::move(dismissed));
+    // is Cancel, as Escape is in an item's.
+    auto dialog = kind == Surface::Rename || kind == Surface::Form;
+    auto popup =
+        dialog ? ui::dialog(id, title, std::move(content), width, height, std::move(dismissed))
+               : ui::popup(id, std::move(content), width, height, std::move(dismissed));
     popup.title = title;
-    popup.padding = Model::kPadding;
+    popup.padding = kPadding;
     if (dialog) {
       popup.colors = std::make_shared<const ui::Colors>(appearance_.current().colors);
     }
     popup.belowWindow = true;
     popup.align = kind == Surface::Workspaces ? ui::PopupAlign::Start : ui::PopupAlign::Center;
-    popup.escape = kind == Surface::Join;
+    popup.escape = kind == Surface::Form;
 
-    // Sliders and the dialog's first field take the keys at once, so arrows adjust a level and
+    // Sliders and a dialog's first field take the keys at once, so arrows adjust a level and
     // typing edits without a click first.
-    popup.focus = kind == Surface::Brightness || kind == Surface::Volume ||
-                  kind == Surface::Rename || kind == Surface::Join;
+    popup.focus = kind == Surface::Level || dialog;
     popup.failed = {model_.lifetime.token(), [this, kind, title] {
                       if (shown_ == kind) {
                         shown_.reset();
                       }
-                      status_ = std::string("Could not open the ") + title;
+                      status_ = "Could not open the " + title;
                     }};
 
     // An overlay draws its own edge, since overlays have no compositor frame; otherwise a slider
     // would be an unbounded patch of the panel's color. Menus draw theirs, and the dialogs have
     // frames.
-    if (kind == Surface::Brightness || kind == Surface::Volume) {
+    if (kind == Surface::Level) {
       popup.decorate = [this](SkCanvas &canvas, ui::Faces &, const window::Configuration &) {
         auto size = canvas.getBaseLayerSize();
         SkPaint outline;
@@ -1807,51 +1596,10 @@ private:
             outline);
       };
     }
-    if (smoke_ || wirelessSmoke_) {
-      popup.presented = [this, kind] { surfaceDrawn(kind); };
+    if (!smokeItem_.empty()) {
+      popup.presented = [this, kind] { itemDrawn(kind); };
     }
-    std::string anchor = dialog ? "bar"
-                         : kind == Surface::Workspaces
-                             ? "workspace-" + std::to_string(model_.shownWorkspace)
-                         : kind == Surface::Volume                             ? "volume"
-                         : kind == Surface::Wireless || kind == Surface::Saved ? "wireless"
-                                                                               : "brightness";
-    return {std::move(anchor), std::move(popup)};
-  }
-
-  static const char *surfaceId(Surface kind) {
-    switch (kind) {
-    case Surface::Brightness:
-      return "brightness-level";
-    case Surface::Volume:
-      return "volume-level";
-    case Surface::Workspaces:
-      return "workspace-menu";
-    case Surface::Rename:
-      return "rename";
-    case Surface::Wireless:
-      return "wireless-menu";
-    case Surface::Saved:
-      return "saved-networks";
-    case Surface::Join:
-      return "join";
-    }
-    return "surface";
-  }
-
-  // A smoke run checks only that the surfaces it opens are drawn.
-  void surfaceDrawn(Surface kind) {
-    if (kind == Surface::Wireless && !model_.wireless.scanning) {
-      if (!model_.wireless.scanned) {
-        fail("The Wi-Fi picker could not scan");
-      } else {
-        base::logInfo("The Wi-Fi picker is drawn after scanning.");
-        joinDialog({}, true);
-      }
-    } else if (kind == Surface::Join) {
-      base::logInfo("The Wi-Fi connection dialog is drawn.");
-      stop();
-    }
+    return std::pair{std::move(anchor), std::move(popup)};
   }
 
   // A saved change to the appearance: a new family reopens the font, a new size resizes the face at
@@ -1871,7 +1619,9 @@ private:
 
   base::Executor &executor_;
   bool smoke_, running_ = true, presented_ = false;
-  bool wirelessSmoke_ = false, wirelessSmokeStarted_ = false;
+  // The item a smoke run opens and the entry it chooses, and how far it has gone.
+  std::string smokeItem_, smokeEntry_;
+  bool smokeOpened_ = false, smokeChosen_ = false;
   bool clockPointed_ = false;
   unsigned work_ = 0;
   base::Timer timer_;
@@ -1879,20 +1629,16 @@ private:
   bool powerReached_ = false;
   std::unique_ptr<base::rpc::Client> powerTransport_;
   std::unique_ptr<rpc::Power::Client> powerClient_;
-  // The compositor, for the brightness, and the slider's latest value while it is being sent.
   std::unique_ptr<base::rpc::Client> compositorTransport_;
   std::unique_ptr<rpc::Compositor::Client> compositorClient_;
-  std::optional<double> unsentBrightness_;
-  bool sendingBrightness_ = false;
 
-  std::unique_ptr<base::rpc::Client> audioTransport_;
-  std::unique_ptr<rpc::Audio::Client> audioClient_;
-  std::optional<double> unsentVolume_;
-  std::optional<bool> unsentMuted_;
-  bool sendingVolume_ = false;
-
-  std::unique_ptr<base::rpc::Client> wirelessTransport_;
-  std::unique_ptr<rpc::WirelessNetworks::Client> wirelessClient_;
+  // The bar items, in the order the catalog lists them, each never removed while the Shell runs,
+  // since tasks hold them; their connections, by service; the order system.panel.items gives them;
+  // and the pictures of icon sets they name.
+  std::vector<std::unique_ptr<Item>> items_;
+  std::map<std::string, Connection> connections_;
+  std::vector<std::string> order_;
+  std::map<std::string, std::shared_ptr<const drawing::Icon>> itemPictures_;
 
   // What the bar and its surfaces draw, declared before them so it outlives them.
   ui::AppearanceSettings appearance_;
@@ -1911,8 +1657,14 @@ private:
   std::optional<Surface> shown_;
   uint64_t surfaceRevision_ = 0;
 
-  // The notification showing, if any, until when, and whether a task is waiting to hide it.
-  std::optional<Notice> notice_;
+  // The item whose menu or slider is shown, and which of its menus; and the dialog an item gave.
+  std::string shownItem_;
+  std::string shownMenu_;
+  FormState form_;
+
+  // The item whose notification is showing, if any, until when, and whether a task is waiting to
+  // hide it.
+  std::optional<std::string> notice_;
   std::chrono::steady_clock::time_point noticeUntil_;
   bool noticing_ = false;
   base::Timer noticeTimer_;
@@ -1948,8 +1700,12 @@ int main(int argc, char **argv, char **) {
   if (!executor.valid()) {
     return 1;
   }
-  desktop::shell::Application app(executor, argc == 2 && std::string_view(argv[1]) == "--smoke",
-                                  argc == 2 && std::string_view(argv[1]) == "--smoke-wireless");
+  // --smoke, or --smoke-item with an item's service and optionally an entry of its menu; see
+  // apps/shell/README.md.
+  auto smoke = argc == 2 && std::string_view(argv[1]) == "--smoke";
+  auto item = argc >= 3 && std::string_view(argv[1]) == "--smoke-item";
+  desktop::shell::Application app(executor, smoke, item ? argv[2] : "",
+                                  item && argc >= 4 ? argv[3] : "");
   executor.spawn(app.start());
   executor.run();
   app.close();

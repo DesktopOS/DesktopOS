@@ -994,20 +994,16 @@ program_extra_flags += {'Files': skia_public_flags}
 app_programs += ['Files']
 package_manifests += files('files/files.json')
 
+# The items services publish on the bar, whose interface services implement and libbar.so carries;
+# see library/bar/README.md. Registered here since library/ is read after the schemas are generated.
+capnp_schemas += {'baritem': 'library/bar/baritem.capnp'}
+
 program_sources += {'Shell': files('shell/main.cpp')}
-program_libraries += {'Shell': ['settings', 'ui', 'window', 'skia', 'drawing', 'applications', 'open', 'locale']}
+program_libraries += {
+  'Shell': ['settings', 'ui', 'window', 'skia', 'drawing', 'applications', 'open', 'locale', 'bar'],
+}
 program_schemas += {
-  'Shell': [
-    'playback',
-    'open',
-    'service_registry',
-    'keyboard',
-    'pointer',
-    'power',
-    'window',
-    'wireless',
-    'wirelessnetworks',
-  ],
+  'Shell': ['baritem', 'open', 'service_registry', 'keyboard', 'pointer', 'power', 'window'],
 }
 program_extra_flags += {'Shell': skia_public_flags}
 app_programs += ['Shell']

@@ -1,6 +1,6 @@
 {
   "program": "Audio",
-  "services": ["audio"],
+  "services": ["audio", "bar.volume"],
   "uses": ["devices:audio-output"],
   "priority": "high"
 }

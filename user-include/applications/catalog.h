@@ -96,6 +96,11 @@ public:
   // The bundle directories the last read found.
   const std::vector<std::string> &bundles() const { return bundles_; }
 
+  // The services the system's manifests declare that serve bar items, named with the prefix
+  // "bar.", in order of name. Only the system's: a bundle provides no services. See
+  // library/bar/README.md.
+  const std::vector<std::string> &barItems() const { return barItems_; }
+
   const Roots &roots() const { return roots_; }
 
   // Where an entry's icon is.
@@ -111,6 +116,7 @@ private:
   bool systemRead_ = false;
   std::vector<Entry> system_;
   std::vector<std::string> systemProblems_;
+  std::vector<std::string> barItems_;
   std::vector<Entry> entries_;
   std::vector<std::string> problems_;
   std::vector<std::string> bundles_;

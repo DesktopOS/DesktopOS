@@ -3,7 +3,7 @@
  *   Copyright (C) Andrew Harper
  *   SPDX-License-Identifier: MIT
  *
- *   Volume and brightness notifications
+ *   Bar item notifications
  *   Desktop Shell
  **********************************************************/
 #pragma once
@@ -13,9 +13,9 @@
 #include <ui/control.h>
 #include <ui/controls.h>
 
-// What a brightness or volume key shows: the level it left, as a meter beside the key's picture and
-// the percentage, in a passive HUD surface at the right under the bar. Only the keys show it; a
-// slider or Settings changing the level does not. See apps/shell/launcher.md.
+// What a bar item's announcement shows, as a brightness or volume key's does: a meter beside the
+// item's picture and its text, in a passive HUD surface at the right under the bar. See
+// apps/shell/README.md#notifications.
 namespace desktop::shell::notice {
 
 // A track the width it is given, filled in proportion to a percentage: the rule color for the

@@ -82,6 +82,10 @@ int run() {
         R"({"program":"Terminal","application":{"launch":[{"name":"terminal"},
              {"name":"Top","arguments":["--hold","top"]}]}})");
   write(roots.manifests + "/network.json", R"({"program":"Network","services":["network"]})");
+  write(roots.manifests + "/wireless.json",
+        R"({"program":"Wireless","services":["wireless","bar.wireless"]})");
+  write(roots.manifests + "/power.json",
+        R"({"program":"Power","services":["power","bar.battery","barometer"]})");
   write(roots.manifests + "/absent.json",
         R"({"program":"Absent","application":{"launch":[{"name":"Absent"}]}})");
   write(roots.manifests + "/notes.txt", "not a manifest");
@@ -105,6 +109,8 @@ int run() {
   }
   expect(hasProblem(catalog, "does not hold Absent"),
          "A manifest naming a program the system does not hold is reported.");
+  expect(catalog.barItems() == std::vector<std::string>{"bar.battery", "bar.wireless"},
+         "The services serving bar items are listed in order of name.");
   expect(!catalog.read(), "Reading again with nothing changed reports no change.");
   if (const auto *settings = catalog.forProgram("settings")) {
     expect(catalog.iconOf(*settings) == IconSource{roots.icons, "settings"},

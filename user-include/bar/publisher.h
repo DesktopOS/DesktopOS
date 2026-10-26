@@ -1,0 +1,85 @@
+/**********************************************************
+ *   Desktop Operating System
+ *   Copyright (C) Andrew Harper
+ *   SPDX-License-Identifier: MIT
+ *
+ *   Publishing a bar item
+ *   Desktop Bar Library
+ **********************************************************/
+#pragma once
+#include <bar/item.h>
+#include <base/async.h>
+#include <base/channel.h>
+#include <base/executor.h>
+#include <base/waiters.h>
+#include <desktop/export.h>
+#include <memory>
+#include <string>
+#include <vector>
+
+// A service's side of the BarItem interface: it publishes what its item shows, and the publisher
+// serves that to the Shell and passes on what the person does with it. See library/bar/README.md.
+namespace desktop::bar {
+
+// What an item does when it is used. Each call is made only for something the state last published
+// offers: an entry it has, the icon of an item whose popup is Popup::Action, the level of one whose
+// popup is Popup::Level, or one of that level's toggles. The rest are refused before they arrive
+// here, so an item implements only the calls its state offers.
+class Export Actions {
+public:
+  virtual ~Actions();
+
+  // The Shell opened the item's popup.
+  virtual void opened();
+
+  // An entry was chosen, or with an empty entry, the icon pressed. A form for the Shell to show, or
+  // an empty one.
+  virtual base::Async<Form> activate(std::string entry);
+
+  virtual void setLevel(double value);
+  virtual void setToggle(std::string toggle, bool on);
+
+  // A form the item gave was submitted. An empty form closes the dialog; another is shown in its
+  // place, as one saying why the submission failed. A secret field's value is in `values`, which
+  // the item should clear once it has used it.
+  virtual base::Async<Form> submit(std::string form, std::vector<Value> values);
+};
+
+// Serves one item's state to every connection a Provider.connect hands over for its name, and
+// passes their calls to its Actions. Runs on one executor, which must be the thread that publishes.
+class Export Publisher {
+public:
+  Publisher(base::Executor &executor, Actions &actions);
+  ~Publisher();
+
+  Publisher(const Publisher &) = delete;
+  Publisher &operator=(const Publisher &) = delete;
+
+  // Serves a caller's channel.
+  void connect(base::Channel client);
+
+  // What the item shows from now on. Callers following it are answered if it changed. Its
+  // `announced` is the publisher's own; see announce.
+  void publish(State state);
+
+  // Asks the Shell to show the item's notice, which says what a key just did to it, as the state
+  // now describes it.
+  void announce();
+
+  const State &state() const { return state_; }
+
+  struct Connection;
+
+private:
+  void changed();
+  void reap();
+
+  base::Executor &executor_;
+  Actions &actions_;
+  State state_;
+  uint64_t generation_ = 1;
+  base::Waiters changes_;
+  std::vector<std::unique_ptr<Connection>> connections_;
+};
+
+} // namespace desktop::bar

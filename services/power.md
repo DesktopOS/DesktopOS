@@ -256,7 +256,26 @@ the Loader's at boot: the manifest's `"start": "boot"` starts the service then, 
 the lid is acted on whether or not anything has opened it. Not before that
 connection is accepted: contacting other services before then deadlocks with the
 Loader, which is waiting in `connect` for this service. The batteries are polled
-for watchers from the first `watch`.
+every 30 seconds for watchers from the first `watch` or the first connection to the
+bar's battery.
+
+### The battery on the bar
+
+The service publishes the [bar item](../library/bar/README.md) `bar.battery`: the
+first installed battery, read again after each of the service's events and poll.
+It is absent on a machine without firmware to ask, and on one without an installed
+battery. The icon is filled to the charge, with the percentage in its middle; while
+the battery charges a bolt takes the percentage's place, and on mains power without
+charging, a plug, whatever the charge. A battery whose last full charge the firmware
+does not report is drawn without a fill or percentage; the bolt or plug can still
+show its power state.
+
+Its tooltip gives the charge and power state, the AC adapter's status, the reported
+model and serial, the remaining, full and design capacities, the full capacity as a
+percentage of the design's, the rate, the estimated time to full or remaining while
+charging or discharging, and the voltage. Missing readings are left out or said to
+be unknown; a rate in mA stays in mA when the voltage is unknown. Pressing the icon
+does nothing. [item.h](power/item.h) describes it, so the build machine tests it.
 
 ### Measuring power draw
 

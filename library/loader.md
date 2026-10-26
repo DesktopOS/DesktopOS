@@ -458,7 +458,8 @@ relocatable, so the same directory runs as `/User/Apps/Doom/Doom` or
   [Declared use](#declared-use)): `{"program": "Doom", "uses": ["windows", "audio"]}`.
   `program` must be the bundle's name, and nothing but `program`, `uses`, `jit`, `files` and
   `application` may appear. A bundle may not use what only the system's manifests grant: `devices` with
-  any scope but `gpu`, `volumes`, a wildcard, a `driver.` or `filesystem.` service, a scope of
+  any scope but `gpu`, `volumes`, a wildcard, a `driver.`, `filesystem.` or `bar.` service (a
+  [bar item](bar/README.md) acts with its service's authority), a scope of
   `loader` or `open`, or `"files": "all"`. The manifest is not authenticated, so it limits honest programs rather
   than confining hostile ones; what makes it a boundary is that the system-only
   services stay out of reach. A manifest that does not parse or breaks these rules

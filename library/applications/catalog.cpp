@@ -20,6 +20,9 @@
 namespace desktop::applications {
 namespace {
 
+// What the names of the services that serve bar items start with; see library/bar/README.md.
+constexpr std::string_view kBarPrefix = "bar.";
+
 // The name of a bundle's manifest, as the Loader reads it.
 constexpr std::string_view kBundleManifest = "Manifest.json";
 
@@ -174,6 +177,12 @@ bool Catalog::read() {
         continue;
       }
 
+      for (const auto &service : declaration.services) {
+        if (service.starts_with(kBarPrefix)) {
+          barItems_.push_back(service);
+        }
+      }
+
       if (application.launch.empty()) {
         continue;
       }
@@ -186,6 +195,7 @@ bool Catalog::read() {
       }
       addEntries(application, declaration.program, program, {}, system_);
     }
+    std::ranges::sort(barItems_);
   }
 
   std::vector<Entry> entries;
