@@ -49,9 +49,9 @@ unsupported annotations use a text field. Enum and read-only declarations take
 precedence. These annotations select the UI; they do not constrain values written
 through the settings registry.
 
-Mouse and touchpad pointer speeds use steps of 0.05; display brightness uses steps
-of one percent. Dragging, arrow keys and the wheel update the preview and readout;
-Apply saves it. Values loaded between steps retain their exact stored spelling
+Mouse and touchpad pointer speeds and touchpad tap sensitivity use steps of
+0.05; display brightness uses steps of one percent. Dragging, arrow keys and the
+wheel update the preview and readout; Apply saves it. Values loaded between steps retain their exact stored spelling
 until the slider is moved. Number gestures write seven significant decimal digits,
 with exact schema bounds at the endpoints. Defaults, domain switching and changes
 made elsewhere follow the same rules as the other controls. See the toolkit's

@@ -22,6 +22,17 @@
       "description": "A quick tap clicks without pressing the touchpad down: one finger for the left button, two for the right, three for the middle.",
       "default": true
     },
+    "tapSensitivity": {
+      "type": "number",
+      "title": "Tap sensitivity",
+      "description": "How readily a touch counts as a tap. Higher accepts longer, less steady touches, so fewer taps are missed but a brush while typing clicks more often; lower is the reverse. At 1.0 a tap lasts at most 180 ms and moves at most 1.5 mm, and both scale with this. Two fingers also move this far before they start scrolling.",
+      "minimum": 0.5,
+      "maximum": 2.0,
+      "default": 1.0,
+      "x-ui-unit": "x",
+      "x-ui-control": "slider",
+      "x-ui-step": 0.05
+    },
     "naturalScrolling": {
       "type": "boolean",
       "title": "Natural scrolling",

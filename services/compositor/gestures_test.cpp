@@ -272,6 +272,45 @@ void testTwoFingerTap() {
   assert(run.total.buttons[0].first == 2);
 }
 
+// Real fingers resting for a two-finger tap wander by a fraction of a millimeter, landing and
+// lifting a frame apart. That neither scrolls nor stops the tap.
+void testUnsteadyTwoFingerTap() {
+  Run run;
+  run.feed({finger(1, 40, 30)});
+  run.feed({finger(1, 40.1, 30), finger(2, 60, 30)});
+  run.feed({finger(1, 40.2, 30.3), finger(2, 60.1, 30.4)});
+  run.feed({finger(1, 40.1, 30.5), finger(2, 60.3, 30.2)});
+  run.feed({finger(1, 40.1, 30.5, false), finger(2, 60.3, 30.2)});
+  run.feed({finger(2, 60.3, 30.2, false)});
+
+  assert(!run.total.scrollVertical && !run.total.scrollHorizontal);
+  assert(run.total.buttons.size() == 2);
+  assert((run.total.buttons[0] == std::make_pair<uint16_t, uint8_t>(2, 1)));
+  assert((run.total.buttons[1] == std::make_pair<uint16_t, uint8_t>(2, 0)));
+}
+
+// Tap sensitivity scales how long a tap may last and how far it may move.
+void testTapSensitivity() {
+  auto tap = [](double sensitivity, int frames, double travel) {
+    Run run({.tapSensitivity = sensitivity});
+    run.feed({finger(1, 50, 30)});
+    for (int i = 1; i < frames; ++i) {
+      run.feed({finger(1, 50 + travel * i / (frames - 1), 30)});
+    }
+    run.feed({finger(1, 50 + travel, 30, false)});
+    return run.total.buttons.size() == 2;
+  };
+
+  // 30 frames is 213 ms, longer than the 180 ms a tap lasts at 1.0.
+  assert(tap(1.0, 3, 1.0));
+  assert(!tap(1.0, 30, 0));
+  assert(tap(1.5, 30, 0));
+  assert(!tap(0.5, 20, 0));
+  assert(!tap(1.0, 3, 2.0));
+  assert(tap(2.0, 3, 2.0));
+  assert(!tap(0.5, 3, 1.0));
+}
+
 // A touch held too long, or one that moved, is not a tap.
 void testNotTaps() {
   Run held;
@@ -315,14 +354,25 @@ void testScroll() {
   assert(std::abs(wheel.total.scrollVertical + 378) <= 6);
 }
 
-// Scrolling is reported every frame the fingers move, not held back until a whole detent: a
-// movement of a fifth of a millimeter scrolls about eight 120ths.
+// Scrolling waits until the fingers have moved farther than a tap may, then scrolls that distance
+// at once.
+void testScrollStart() {
+  Run run;
+  run.feed({finger(1, 40, 10), finger(2, 60, 10)});
+  run.feed({finger(1, 40, 11.2), finger(2, 60, 11.2)});
+  assert(!run.total.scrollVertical);
+  run.feed({finger(1, 40, 12), finger(2, 60, 12)});
+  assert(std::abs(run.total.scrollVertical - 80) <= 6);
+}
+
+// Once scrolling, it is reported every frame the fingers move, not held back until a whole detent:
+// a movement of a fifth of a millimeter scrolls about eight 120ths.
 void testSmoothScroll() {
   Run run;
   run.feed({finger(1, 40, 10), finger(2, 60, 10)});
-  run.feed({finger(1, 40, 10), finger(2, 60, 10)});
+  run.feed({finger(1, 40, 12), finger(2, 60, 12)});
   auto before = run.total.scrollVertical;
-  run.feed({finger(1, 40, 10.2), finger(2, 60, 10.2)});
+  run.feed({finger(1, 40, 12.2), finger(2, 60, 12.2)});
   assert(run.total.scrollVertical - before >= 7);
 }
 
@@ -490,8 +540,11 @@ int main() {
   testAcceleration();
   testTap();
   testTwoFingerTap();
+  testUnsteadyTwoFingerTap();
+  testTapSensitivity();
   testNotTaps();
   testScroll();
+  testScrollStart();
   testSmoothScroll();
   testScrollLiftsOneByOne();
   testCoasting();

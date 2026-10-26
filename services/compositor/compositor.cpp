@@ -321,6 +321,7 @@ public:
   struct Touchpad {
     double speed = 1.0;
     bool tapToClick = true;
+    double tapSensitivity = 1.0;
     bool naturalScrolling = true;
   };
 
@@ -393,6 +394,7 @@ private:
     touchpad_ = {};
     number(touchpadStore_.get(), "speed", touchpad_.speed);
     flag(touchpadStore_.get(), "tapToClick", touchpad_.tapToClick);
+    number(touchpadStore_.get(), "tapSensitivity", touchpad_.tapSensitivity);
     flag(touchpadStore_.get(), "naturalScrolling", touchpad_.naturalScrolling);
   }
 
@@ -4460,6 +4462,7 @@ desktop::base::Task readTouchpad(std::string name, desktop::rpc::Touchpad::Clien
     gesture.scale = screen.scale() / 120.0;
     gesture.speed = chosen.speed;
     gesture.tapToClick = chosen.tapToClick;
+    gesture.tapSensitivity = chosen.tapSensitivity;
     gesture.naturalScrolling = chosen.naturalScrolling;
     return gesture;
   };

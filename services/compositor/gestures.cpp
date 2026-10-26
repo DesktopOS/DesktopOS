@@ -44,8 +44,9 @@ constexpr double kDetentMillimeters = 3.0;
 constexpr double kThumbZone = 8.0;
 constexpr double kThumbTravel = 2.0;
 
-// A tap: every finger down and up within this time, moving no more than this far.
-constexpr uint64_t kTapTime = 180 * 1000;
+// A tap: every finger down and up within this time, moving no more than this far, each scaled by
+// the tap sensitivity setting.
+constexpr double kTapTime = 180 * 1000;
 constexpr double kTapTravel = 1.5;
 
 // Every finger must travel this far horizontally, at least twice its vertical travel, with the
@@ -72,6 +73,7 @@ Gestures::Gestures(const TouchSurface &surface, const GestureSettings &settings)
 
 double Gestures::millimetersX(int32_t x) const { return x * millimetersPerUnitX_; }
 double Gestures::millimetersY(int32_t y) const { return y * millimetersPerUnitY_; }
+double Gestures::tapTravel() const { return kTapTravel * settings_.tapSensitivity; }
 
 uint16_t Gestures::buttonFor(unsigned fingers) const {
   // On a clickpad the surface is the only button, so the number of fingers on it says which button
@@ -152,6 +154,8 @@ GestureOutput Gestures::frame(const TouchFrame &frame) {
       farthest_ = 0;
       clicked_ = false;
       scrolled_ = false;
+      pendingScrollX_ = 0;
+      pendingScrollY_ = 0;
       swiping_ = false;
       swiped_ = false;
       scrollHistory_.clear();
@@ -218,11 +222,24 @@ GestureOutput Gestures::frame(const TouchFrame &frame) {
       }
       dx /= static_cast<double>(moved.size());
       dy /= static_cast<double>(moved.size());
-      scrolled_ = true;
-      scrollHistory_.push_back({frame.time, dx, dy});
-      std::erase_if(scrollHistory_,
-                    [&](const Sample &sample) { return frame.time - sample.time > kFlickWindow; });
-      scroll(dx, dy, output);
+      if (!scrolled_) {
+        // Fingers resting for a two-finger tap are never quite still, and a scroll would end the
+        // tap, so scrolling waits until they have moved farther than a tap may.
+        pendingScrollX_ += dx;
+        pendingScrollY_ += dy;
+        if (std::hypot(pendingScrollX_, pendingScrollY_) > tapTravel()) {
+          scrolled_ = true;
+          dx = pendingScrollX_;
+          dy = pendingScrollY_;
+        }
+      }
+      if (scrolled_) {
+        scrollHistory_.push_back({frame.time, dx, dy});
+        std::erase_if(scrollHistory_, [&](const Sample &sample) {
+          return frame.time - sample.time > kFlickWindow;
+        });
+        scroll(dx, dy, output);
+      }
     }
   }
 
@@ -270,7 +287,8 @@ GestureOutput Gestures::frame(const TouchFrame &frame) {
 void Gestures::endTouch(uint64_t time, GestureOutput &output) {
   touching_ = false;
   if (!settings_.tapToClick || clicked_ || scrolled_ || swiped_ || buttonDown_ || !mostFingers_ ||
-      (time - touchStart_ > kTapTime) || (farthest_ > kTapTravel)) {
+      (static_cast<double>(time - touchStart_) > kTapTime * settings_.tapSensitivity) ||
+      (farthest_ > tapTravel())) {
     return;
   }
 

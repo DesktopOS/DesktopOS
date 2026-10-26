@@ -76,6 +76,11 @@ struct GestureSettings {
   // Whether a quick touch without movement clicks.
   bool tapToClick = true;
 
+  // A multiplier on how long and how far a touch may last and move and still be a tap,
+  // system.touchpad.tapSensitivity. Two fingers start scrolling only once they move farther than a
+  // tap may, so this also sets how far they travel before scrolling begins.
+  double tapSensitivity = 1.0;
+
   // Whether scrolled content follows the fingers, as on a touchscreen, rather than moving the way a
   // wheel turned the same direction would.
   bool naturalScrolling = true;
@@ -119,6 +124,7 @@ private:
   void move(double dx, double dy, uint64_t time, GestureOutput &output);
   void scroll(double dx, double dy, GestureOutput &output);
   void endTouch(uint64_t time, GestureOutput &output);
+  double tapTravel() const;
   uint16_t buttonFor(unsigned fingers) const;
 
   TouchSurface surface_;
@@ -143,6 +149,11 @@ private:
   double farthest_ = 0;
   bool clicked_ = false;
   bool scrolled_ = false;
+
+  // Two fingers' movement before it has gone far enough to be a scroll rather than a tap's
+  // unsteadiness. Scrolling starts with all of it, so none is lost.
+  double pendingScrollX_ = 0;
+  double pendingScrollY_ = 0;
 
   // Once three fingers start a swipe, fewer fingers do not resume pointing or scrolling until
   // they all lift. A swipe produces at most one workspace step during that touch.

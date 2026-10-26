@@ -999,7 +999,9 @@ It is tested on the build machine. What it does:
   millimeter while slow, rising with speed to sixteen, times the speed setting and the screen's
   scale.
 - Two fingers scroll, a wheel detent every 3 mm in either direction, reported each frame as the
-  fraction of a detent the fingers moved. With natural scrolling the content follows the fingers;
+  fraction of a detent the fingers moved. Scrolling starts once they have moved farther than a tap
+  may, so the unsteadiness of a two-finger tap does not scroll or cancel it; the distance before
+  that is then scrolled too. With natural scrolling the content follows the fingers;
   without it they turn the wheel. Fingers that leave the surface still moving at 40 mm/s or more keep it
   scrolling, slowing over about a third of a second, until it stops or a finger lands.
 - Three fingers swipe horizontally between [workspaces](#workspaces): left shows the next and
@@ -1013,7 +1015,8 @@ It is tested on the build machine. What it does:
   middle click with three. The release is the button that was pressed. While the button is held,
   the finger that moves drags.
 - With tap to click, a tap, every finger up within 180 ms having moved at most 1.5 mm, clicks the
-  same way: one finger left, two right, three middle.
+  same way: one finger left, two right, three middle. The tap sensitivity setting multiplies both
+  limits.
 - A contact the device marks as not a finger is ignored until it lifts. On a clickpad, a contact
   that lands in the bottom 8 mm is a resting thumb until it travels 2 mm, so it neither turns
   pointing into scrolling nor a left click into a right one.
@@ -1036,6 +1039,7 @@ is `system.touchpad`. A pointing stick reports as a mouse, so it follows `system
 | `system.mouse.naturalScrolling` | false | Reverses the wheel |
 | `system.touchpad.speed` | 1.0 | Multiplies the touchpad's motion, after acceleration |
 | `system.touchpad.tapToClick` | true | Taps click |
+| `system.touchpad.tapSensitivity` | 1.0 | Multiplies how long and how far a tap may last and move, from 0.5 to 2.0 |
 | `system.touchpad.naturalScrolling` | true | Two-finger scrolling moves content with the fingers |
 
 Mouse speed leaves absolute pointers alone, and the fraction of a pixel it leaves is carried into
