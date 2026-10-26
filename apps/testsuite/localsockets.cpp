@@ -40,6 +40,7 @@
 namespace desktop {
 int testLocalSockets();
 int localSocketChild();
+int socketStreamsChild();
 
 namespace {
 // Where the named tests listen, and where the child connects.
@@ -851,9 +852,10 @@ int checkChild() {
   return failures;
 }
 
-// One end of a non-blocking socketpair as a child's standard input and output, which this process
-// serves it (library/base-cpp/spawn.cpp), as openrsync starts its server: toybox cat finds nothing
-// at first, then echoes what is written, and ends when this end shuts down for writing.
+// One end of a non-blocking socketpair as a child's standard input and output, which the child is
+// given as a blocking socket of its own (library/base-cpp/spawn.cpp), as openrsync starts its
+// server: toybox cat finds nothing at first, then echoes what is written, and ends when this end
+// shuts down for writing.
 int checkAsStreams() {
   Pair pair(SOCK_STREAM | SOCK_NONBLOCK);
   if (!pair.valid()) {
@@ -907,7 +909,70 @@ int checkAsStreams() {
   }
   return failures;
 }
+
+// A socket given as a child's standard input and output is the socket in the child, which polls it
+// as this process would: empty until this process writes, readable after (socketStreamsChild).
+int checkStreamReadiness() {
+  Pair pair(SOCK_STREAM);
+  if (!pair.valid()) {
+    return failed("a socketpair for a child's streams failed");
+  }
+
+  posix_spawn_file_actions_t actions;
+  posix_spawn_file_actions_init(&actions);
+  posix_spawn_file_actions_adddup2(&actions, pair[1], 0);
+  posix_spawn_file_actions_adddup2(&actions, pair[1], 1);
+  const char *arguments[] = {"TestSuite", "--socket-streams-child", nullptr};
+  char *environment[] = {nullptr};
+  pid_t child = -1;
+  auto error = posix_spawn(&child, "/Desktop/Apps/TestSuite", &actions, nullptr,
+                           const_cast<char *const *>(arguments), environment);
+  posix_spawn_file_actions_destroy(&actions);
+  if (error) {
+    errno = error;
+    return failed("a child could not be started with a socket as its streams");
+  }
+  pair.close(1);
+
+  // The child writes once it has found its input empty, and reads once this has written.
+  int failures = 0;
+  char report[8] = {};
+  if ((read(pair[0], report, sizeof(report)) != 5) || memcmp(report, "empty", 5) ||
+      (write(pair[0], "x", 1) != 1)) {
+    failures += failed("a child did not find its socket input empty before it was written");
+  }
+
+  int status = 0;
+  if ((waitpid(child, &status, 0) != child) || !WIFEXITED(status) || WEXITSTATUS(status)) {
+    errno = WIFEXITED(status) ? WEXITSTATUS(status) : 0;
+    failures += failed("a child polling its socket input failed (errno is its exit code)");
+  }
+  return failures;
+}
 } // namespace
+
+// The child's half of checkStreamReadiness.
+int socketStreamsChild() {
+  struct stat status{};
+  if (fstat(0, &status) || !S_ISSOCK(status.st_mode)) {
+    return 1;
+  }
+
+  pollfd entry{0, POLLIN, 0};
+  if (poll(&entry, 1, 0) != 0) {
+    return 2;
+  }
+  if (write(1, "empty", 5) != 5) {
+    return 3;
+  }
+
+  entry = {0, POLLIN, 0};
+  char byte = 0;
+  if ((poll(&entry, 1, 5000) != 1) || !(entry.revents & POLLIN)) {
+    return 4;
+  }
+  return ((read(0, &byte, 1) == 1) && (byte == 'x')) ? 0 : 5;
+}
 
 // The child's half of checkChild: connect, take the descriptor, and write through it.
 int localSocketChild() {
@@ -930,6 +995,7 @@ int testLocalSockets() {
   return checkStream() + checkTransfer() + checkReadiness() + checkShutdownWakes() +
          checkRecords(SOCK_SEQPACKET, "socketpair(SOCK_SEQPACKET) failed") +
          checkRecords(SOCK_DGRAM, "socketpair(SOCK_DGRAM) failed") + checkPassing() +
-         checkSharedPages() + checkPassingFiles() + checkNamed() + checkChild() + checkAsStreams();
+         checkSharedPages() + checkPassingFiles() + checkNamed() + checkChild() + checkAsStreams() +
+         checkStreamReadiness();
 }
 } // namespace desktop

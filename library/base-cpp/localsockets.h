@@ -83,12 +83,17 @@ struct PassedDescriptor {
 int passDescriptor(int descriptor, PassedDescriptor &into);
 int placePassed(PassedDescriptor &&passed, int *descriptor);
 
-// The descriptors posix_spawn places in a child above standard error travel together on a channel
-// the child is given as kDescriptorsStartupHandle (<base/process.h>), in messages framed as they
-// are over a local socket, whose bytes are the descriptor number each goes to. writeSpawned writes
-// `passed`, to go to `at`, and returns the channel's other end; readSpawned takes them back. Both
-// return errno values. The child's descriptor table places them when it is first used. See
-// user-include/base/spawn.h.
+// passDescriptor for a local socket alone, EOPNOTSUPP for any other descriptor: what spawn gives a
+// child as itself when it is one of the child's standard streams. A file is served there instead,
+// so that the child's writes move the position this process and its other children share.
+int passSocket(int descriptor, PassedDescriptor &into);
+
+// The descriptors posix_spawn places in a child above standard error, and any local socket it gives
+// as a standard stream, travel together on a channel the child is given as
+// kDescriptorsStartupHandle (<base/process.h>), in messages framed as they are over a local socket,
+// whose bytes are the descriptor number each goes to. writeSpawned writes `passed`, to go to `at`,
+// and returns the channel's other end; readSpawned takes them back. Both return errno values. The
+// child's descriptor table places them when it is first used. See user-include/base/spawn.h.
 int writeSpawned(std::vector<PassedDescriptor> &passed, const std::vector<int> &at,
                  Handle *channel);
 int readSpawned(Handle channel, std::vector<PassedDescriptor> &passed, std::vector<int> &at);

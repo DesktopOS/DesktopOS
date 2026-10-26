@@ -131,7 +131,11 @@ carries at most one. A socket bound but not yet listening is refused too.
 The same descriptors can be given to a child at a chosen number above standard error
 with `posix_spawn`'s `dup2` action, which sends them together, framed the same way,
 on a channel the child is given at its start
-([the C library](../library/README.md#the-c-library)).
+([the C library](../library/README.md#the-c-library)). A local socket given as a
+child's standard input, output or error travels on that channel too, so the child
+reads, writes and polls the socket itself; a file or device there is still relayed
+by a thread in the parent, which keeps its position shared with the parent
+(`base::spawn` in [spawn.h](../user-include/base/spawn.h)).
 
 A passed socket shares the channel end with the sender's, and with it the
 [shutdown](#connections) bits, but what the C library keeps beside it is per process:

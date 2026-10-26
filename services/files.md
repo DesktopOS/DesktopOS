@@ -784,7 +784,9 @@ library makes that descriptor 0, 1 or 2 on the pipe. A
 ring, so bytes pass from a program to its child, or from one pipeline stage to the
 next, with one copy on each side and no message. `spawn`, `posix_spawn` and the
 [zsh port](../ports/zsh/README.md#pipelines)'s pipelines give pipe ends this way, and
-nothing relays them; other descriptors are still served to children as Streams.
+nothing relays them. A [local socket](local-sockets.md#what-can-be-passed) given as a
+standard stream reaches the child as the socket itself; other descriptors are still
+served to children as Streams.
 
 - Writers take a futex lock in the header to add bytes, and readers another to take
   them, so a reader and a writer never wait for each other's copy. Only the copy is

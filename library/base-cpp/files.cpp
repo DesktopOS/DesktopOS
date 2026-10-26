@@ -428,11 +428,15 @@ public:
   int passDescriptor(int descriptor, PassedDescriptor &into);
   int placePassed(PassedDescriptor &&passed, int *descriptor);
 
+  // passDescriptor for a local socket alone, EOPNOTSUPP for any other descriptor.
+  int passSocket(int descriptor, PassedDescriptor &into);
+
   // A passed descriptor's open file description, not yet placed.
   int openPassed(PassedDescriptor &&passed, std::shared_ptr<OpenFile> &opened);
 
-  // Places the descriptors posix_spawn gave this process above standard error, each at its own
-  // number. See spawnedDescriptorId in localsockets.h.
+  // Places the descriptors posix_spawn gave this process, each at its own number: those above
+  // standard error, and local sockets given as standard streams. See writeSpawned in
+  // localsockets.h.
   void adoptSpawned();
   int setStatusFlags(int descriptor, int flags);
   int lock(int descriptor, struct flock *request, bool wait);
@@ -4011,6 +4015,14 @@ int Files::passDescriptor(int descriptor, PassedDescriptor &into) {
   return EOPNOTSUPP;
 }
 
+int Files::passSocket(int descriptor, PassedDescriptor &into) {
+  auto entry = find(descriptor);
+  if (!entry) {
+    return EBADF;
+  }
+  return entry->local ? entry->local->pass(into) : EOPNOTSUPP;
+}
+
 int Files::placePassed(PassedDescriptor &&passed, int *descriptor) {
   std::shared_ptr<OpenFile> opened;
   if (auto error = openPassed(std::move(passed), opened)) {
@@ -4087,12 +4099,16 @@ void Files::adoptSpawned() {
   (void)readSpawned(channel, passed, at);
   (void)base::handleClose(channel);
 
+  // One at 0, 1 or 2 is a local socket given as that stream, for which spawn sends no channel, and
+  // replaces the stream's entry. Any other replaces nothing.
   for (size_t index = 0; index < passed.size(); ++index) {
     auto descriptor = at[index];
     std::shared_ptr<OpenFile> opened;
     auto place = static_cast<size_t>(descriptor);
-    if ((descriptor < kStandardStreams) || (descriptor >= kDescriptorLimit) ||
-        ((place < descriptors_.size()) && descriptors_[place]) ||
+    auto standard = (descriptor >= 0) && (descriptor < kStandardStreams);
+    if ((descriptor < 0) || (descriptor >= kDescriptorLimit) ||
+        (standard && (descriptors_[place]->stream < 0)) ||
+        (!standard && (place < descriptors_.size()) && descriptors_[place]) ||
         openPassed(std::move(passed[index]), opened)) {
       continue;
     }
@@ -4845,6 +4861,10 @@ int readableBytes(int descriptor, int *bytes) {
 
 int passDescriptor(int descriptor, PassedDescriptor &into) {
   return files().passDescriptor(descriptor, into);
+}
+
+int passSocket(int descriptor, PassedDescriptor &into) {
+  return files().passSocket(descriptor, into);
 }
 
 int placePassed(PassedDescriptor &&passed, int *descriptor) {

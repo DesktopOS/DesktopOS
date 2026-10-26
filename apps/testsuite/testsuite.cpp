@@ -190,6 +190,7 @@ int useBacktrace();
 int useProbedCalls();
 int useOptionParsing();
 int localSocketChild();
+int socketStreamsChild();
 int testGraphite(bool accelerated);
 int testSharedImage();
 int testGpuDevices(bool accelerated);
@@ -25247,6 +25248,9 @@ int main(int argc, char *argv[], char *[]) {
   }
   if ((argc == 2) && !strcmp(argv[1], "--local-socket-child")) {
     return desktop::localSocketChild();
+  }
+  if ((argc == 2) && !strcmp(argv[1], "--socket-streams-child")) {
+    return desktop::socketStreamsChild();
   }
   if ((argc == 2) && !strcmp(argv[1], "--nonblocking-stream")) {
     return nonblockingStreamChild();

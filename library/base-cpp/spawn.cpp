@@ -49,10 +49,10 @@
 // Starting a program, waiting for it, and stopping and resuming it: posix_spawn, waitpid and kill
 // for children, and what zsh starts its commands with (ports/zsh/launcher.cpp).
 //
-// Children receive channels and rings (see
-// services/loader/loader.capnp) while POSIX callers have descriptors, so a pipe or pseudoterminal
-// end passed to a child is given to it as it is, and any other descriptor is served to it as a
-// Stream from this side, which a child never takes for a terminal.
+// Children receive channels and rings (see services/loader/loader.capnp) while POSIX callers have
+// descriptors, so a pipe or pseudoterminal end or a local socket passed to a child is given to it
+// as it is, and any other descriptor is served to it as a Stream from this side, which a child
+// never takes for a terminal.
 namespace desktop::base {
 namespace {
 
@@ -73,8 +73,8 @@ bool waitedFor(int descriptor, short events) {
 // Uses the C library's read and write rather than the file table directly, so whatever the
 // descriptor is (a file, a device, one of this process's streams) behaves as it would for this
 // process, except that a non-blocking one is waited on as a blocking one would be: a program may
-// make the end it hands a child non-blocking, as openrsync does its socket pair. A pipe or
-// pseudoterminal end is never served: the child is given the end itself.
+// make what it hands a child non-blocking, such as a network socket. A pipe or pseudoterminal end
+// or a local socket is never served: the child is given the end or socket itself.
 class DescriptorStream : public ::desktop::rpc::Stream::Service {
 public:
   explicit DescriptorStream(int descriptor) : descriptor_(descriptor) {}
@@ -424,8 +424,9 @@ int spawn(const SpawnRequest &request, uint64_t *id) {
     }
   }
 
-  // The descriptors above the streams as they would cross a local socket, together on one channel
-  // the child's descriptor table reads them back from. See localsockets.h.
+  // The descriptors above the streams as they would cross a local socket, sent below with any
+  // stream that is a local socket, together on one channel the child's descriptor table reads them
+  // back from. See localsockets.h.
   std::vector<files::PassedDescriptor> passed;
   std::vector<int> at;
   for (size_t index = 0; index < request.descriptorCount; ++index) {
@@ -440,14 +441,6 @@ int spawn(const SpawnRequest &request, uint64_t *id) {
     }
     passed.push_back(std::move(one));
     at.push_back(placed.to);
-  }
-  if (!passed.empty()) {
-    Handle channel;
-    if (auto error = files::writeSpawned(passed, at, &channel)) {
-      return error;
-    }
-    given.ids.push_back(kDescriptorsStartupHandle);
-    given.handles.emplace_back(channel);
   }
 
   const auto *files = fileOperations();
@@ -515,10 +508,10 @@ int spawn(const SpawnRequest &request, uint64_t *id) {
     }
   }
 
-  // For each stream that is one of our descriptors, the end itself if it is a pipe or
-  // pseudoterminal end, which the child then shares with whoever else holds it. Otherwise a channel
-  // pair: the far end goes to the child in the launch, and this end is served once the child
-  // exists.
+  // For each stream that is one of our descriptors, the end or socket itself if it is a pipe or
+  // pseudoterminal end or a local socket, which the child then shares with whoever else holds it,
+  // and polls as it is. Otherwise a channel pair: the far end goes to the child in the launch, and
+  // this end is served once the child exists.
   RingHandout rings[3];
   base::Channel served[3];
   for (int index = 0; index < 3; ++index) {
@@ -533,9 +526,25 @@ int spawn(const SpawnRequest &request, uint64_t *id) {
       continue;
     }
 
+    files::PassedDescriptor socket;
+    if (!files::passSocket(descriptors[index], socket)) {
+      passed.push_back(std::move(socket));
+      at.push_back(index);
+      continue;
+    }
+
     auto pair = base::Channel::create();
     served[index] = std::move(pair.first);
     handouts[index] = std::move(pair.second);
+  }
+
+  if (!passed.empty()) {
+    Handle channel;
+    if (auto error = files::writeSpawned(passed, at, &channel)) {
+      return error;
+    }
+    given.ids.push_back(kDescriptorsStartupHandle);
+    given.handles.emplace_back(channel);
   }
 
   base::Executor executor;
