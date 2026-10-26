@@ -131,6 +131,10 @@ operating systems to choose an implementation from, are patched in the ports rep
 `desktop-cargo` refuses to run when Rust has been rebuilt since the SDK was exported, since the
 SDK's libc and the toolchain's standard library go together.
 
+The toolchain also has rustc's own libraries and the standard library's source, for builds that
+compile the standard library themselves or drive the compiler, such as Chromium's; see
+[For Chromium](../toolchain/README.md#for-chromium).
+
 ## pkg-config
 
 Each `.pc` file locates the SDK through `${pcfiledir}`. The Meson cross file and the CMake

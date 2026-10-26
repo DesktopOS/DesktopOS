@@ -137,7 +137,9 @@ git -C build/toolchain/lldb-src format-patch --output-directory "$PWD/toolchain/
 
 After LLVM, `tools/toolchain.py build` builds rustc and cargo and installs them in the
 same `build/toolchain/install/`, with the standard library for the build machine and for
-both DesktopOS targets under `lib/rustlib/`.
+both DesktopOS targets under `lib/rustlib/`. It also installs rustc's own libraries and the
+standard library's source, for builds that drive the compiler or compile the standard
+library themselves, as [Chromium's](#for-chromium) does.
 
 - **Source.** The release's source archive, `rustc-<version>-src.tar.xz` from
   static.rust-lang.org, pinned by version and SHA-256 in `tools/toolchain.py`. It is not a
@@ -158,9 +160,9 @@ both DesktopOS targets under `lib/rustlib/`.
   generator is the same revision as clang's, and it knows the DesktopOS triples. rustc strips
   the build machine's programs with `rust-objcopy` from its own sysroot, which is a link to the
   toolchain's `llvm-objcopy`.
-- **Build.** One stage, from `build/toolchain/rust/bootstrap.toml`, which `tools/toolchain.py`
-  writes: the previous release compiles the compiler that is installed, and that compiler
-  builds the libraries. Cargo is the one tool.
+- **Build.** Two stages, from `build/toolchain/rust/bootstrap.toml`, which `tools/toolchain.py`
+  writes, as Rust's own releases are built: the previous release compiles a compiler, which
+  compiles the compiler that is installed. Cargo and `rustc-dev` are the tools.
 
 What it built from is recorded in `build/toolchain/install/rust.json`, apart from
 `toolchain.json`, so building Rust or changing its patches leaves build directories
@@ -169,10 +171,11 @@ changes. `tools/toolchain.py check --rust` says whether it is current, and a tes
 configure requires it, since a test build builds the
 [SDK's Rust fixture](../library/sdk.md#keeping-it-honest) and the libc crate's check.
 
-On 2026-10-17, on a 10-core Mac with 16 GB, with LLVM already built, `tools/toolchain.py build
---jobs 8` built Rust in 6 minutes, and a change to the standard library or the libc crate
-rebuilt it in about 2. It downloads 253 MB, extracts 2.8 GB and builds 4.3 GB in
-`build/toolchain/rust`.
+On 2026-10-25, on a 10-core M4 Mac mini with 16 GB, with LLVM already built,
+`tools/toolchain.py build --jobs 8` built both of Rust's stages in 9.5 minutes. It downloads
+253 MB, extracts 2.8 GB and builds 6.4 GB in `build/toolchain/rust`. Installed,
+`lib/rustlib/aarch64-apple-darwin`, which holds `rustc-dev` and the build machine's standard
+library, is 750 MB.
 
 To change a patch, commit in `build/toolchain/rust-src` and export every commit after the
 release over the patch files. Preparing the source again, which a changed patch or release
@@ -189,6 +192,23 @@ git -C build/toolchain/rust-src format-patch --output-directory "$PWD/toolchain/
 | [0002](patches/rust/0002-Take-libc-from-the-DesktopOS-worktree.patch) | Patches the standard library's libc to `library/libc`, the crate with DesktopOS's module. |
 | [0003](patches/rust/0003-Port-the-standard-library-to-DesktopOS.patch) | Ports the standard library. See [The standard library](#the-standard-library). |
 | [0004](patches/rust/0004-Link-DesktopOS-programs-as-position-independent-exec.patch) | Links programs as position-independent executables. |
+
+### For Chromium
+
+Two parts of the installation are there for builds like Chromium's, which compile the standard
+library from source and run a program of their own as a compiler:
+
+- **`rustc-dev`**, the compiler's libraries (`rustc_driver`, `rustc_middle` and the rest) under
+  `lib/rustlib/<host>/lib`, which a program that drives rustc links, as Crubit's
+  `cc_bindings_from_rs` does. Such a program uses rustc's unstable internals, so it builds only
+  with the same compiler, and with `RUSTC_BOOTSTRAP=1`. A compiler reads only the crates a
+  compiler of its own version wrote, and `rustc-dev` is what the first stage compiled, so the
+  installed compiler is the second stage, which the first stage compiled too.
+- **The standard library's source**, `lib/rustlib/src/rust/library`: the `library` workspace with
+  the patches applied, its vendored crates in `library/vendor`, and the libc crate with
+  DesktopOS's module in place of the link to it. It is where Rust's `rust-src` component puts
+  the same files, which `tools/toolchain.py` copies itself, since that component vendors the
+  crates again and takes libunwind from Rust's copy of LLVM, which is not extracted.
 
 ### The Rust targets
 

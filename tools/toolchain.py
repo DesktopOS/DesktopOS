@@ -226,14 +226,23 @@ RUST_TARGETS = ["x86_64-unknown-desktopos", "aarch64-unknown-desktopos"]
 # Left out of the extracted source: Rust's copy of LLVM, since rustc links the LLVM built above, and the test suite.
 RUST_SOURCE_EXCLUDES = ["src/llvm-project", "tests"]
 
+# The standard library's source, installed as lib/rustlib/src/rust/library, where builds that compile the standard
+# library themselves look for it, as Chromium's does: the workspace, its vendored crates, and the libc crate with
+# DesktopOS's module in place of the link to it. Rust's own rust-src component would vendor the crates again, and
+# carries libunwind from Rust's copy of LLVM, which is not extracted. These are left out of it, as rust-src leaves
+# them out.
+RUST_LIBRARY_SOURCE = os.path.join(INSTALL, "lib", "rustlib", "src", "rust", "library")
+RUST_LIBRARY_SOURCE_EXCLUDES = ["backtrace/crates"]
+
 # Left out of the extracted source's git repository, which exists to apply and export the patches: the vendored crates
 # are most of its size, and a crate is changed by a [patch] in the workspace that uses it, not in place, since cargo
 # checks vendored crates against their recorded checksums.
 RUST_UNTRACKED = ["/vendor/", "/library/libc"]
 
-# The bootstrap configuration, apart from the paths it names. One stage: the compiler the previous release builds is
-# the one installed, and it builds the standard libraries. Cargo is the one tool. The desktopos targets have no
-# standard library yet, only core and alloc.
+# The bootstrap configuration, apart from the paths it names. Two stages, as Rust's own releases are built: the
+# previous release builds a compiler, which builds the compiler that is installed. Its libraries are rustc-dev, which
+# programs that drive the compiler link, Crubit's among them; the compiler that reads them must be the one that wrote
+# them, so they come from the stage the installed compiler was built by. Cargo is the other tool.
 RUST_SETTINGS = {
     "build": {
         "description": "DesktopOS",
@@ -241,10 +250,10 @@ RUST_SETTINGS = {
         "locked-deps": True,
         "vendor": True,
         "extended": True,
-        "tools": ["cargo"],
+        "tools": ["cargo", "rustc-dev"],
         "docs": False,
-        "build-stage": 1,
-        "install-stage": 1,
+        "build-stage": 2,
+        "install-stage": 2,
         "optimized-compiler-builtins": False,
         "profiler": False,
         "sanitizers": False,
@@ -491,7 +500,7 @@ def rust_source_identity() -> dict[str, str]:
 def rust_identity() -> dict[str, str]:
     """Everything installed Rust depends on: its source, the libc crate its standard library binds the C library
     through, its configuration, and the LLVM it links."""
-    configuration = json.dumps(RUST_SETTINGS, sort_keys=True).encode()
+    configuration = json.dumps([RUST_SETTINGS, RUST_LIBRARY_SOURCE_EXCLUDES], sort_keys=True).encode()
     llvm = json.dumps(read_json(INSTALL_STAMP), sort_keys=True).encode()
     libc = json.dumps(libc_source_identity(), sort_keys=True).encode()
     return {
@@ -693,6 +702,20 @@ def link_rust_objcopy() -> None:
     os.symlink(target, link)
 
 
+def install_rust_library_source() -> None:
+    """Copies the standard library's source to RUST_LIBRARY_SOURCE. See there."""
+    source = os.path.join(RUST_SOURCE, "library")
+    excluded = {os.path.join(source, path) for path in RUST_LIBRARY_SOURCE_EXCLUDES}
+
+    def ignored(directory: str, names: list[str]) -> set[str]:
+        return {name for name in names if name == ".git" or os.path.join(directory, name) in excluded}
+
+    if os.path.exists(RUST_LIBRARY_SOURCE):
+        shutil.rmtree(RUST_LIBRARY_SOURCE)
+    # The link to the libc crate is followed, so the copy holds the crate itself.
+    shutil.copytree(source, RUST_LIBRARY_SOURCE, symlinks=False, ignore=ignored)
+
+
 def rust_configured_in() -> str | None:
     """The build directory the last bootstrap.toml named, which is where Rust's build was made."""
     try:
@@ -719,6 +742,7 @@ def build_rust(jobs: int | None) -> None:
         command += ["--jobs", str(jobs)]
     run(command, cwd=RUST_SOURCE)
     link_rust_objcopy()
+    install_rust_library_source()
 
     write_json(RUST_INSTALL_STAMP, built_from)
     print("Installed rustc and cargo in " + os.path.relpath(bin_directory(), ROOT))
