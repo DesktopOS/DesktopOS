@@ -99,6 +99,13 @@ void exercise(Checks &checks, const std::string &root) {
                "stat through the link did not reach its target");
   checks.check(readAll(at("link")) == "linked", "reading through the link read something else");
 
+  // There are no hard links: link() is refused rather than aborting the program.
+  auto source = at("target.txt");
+  auto hard = at("hard");
+  checks.check(fails(link(source.c_str(), hard.c_str()), EPERM) &&
+                   fails(linkat(AT_FDCWD, source.c_str(), AT_FDCWD, hard.c_str(), 0), EPERM),
+               "link or linkat did not fail with EPERM");
+
   errno = 0;
   checks.check((open(at("link").c_str(), O_RDONLY | O_NOFOLLOW) < 0) && (errno == ELOOP),
                "O_NOFOLLOW at a link did not fail with ELOOP");

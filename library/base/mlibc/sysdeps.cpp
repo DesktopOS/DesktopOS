@@ -2064,6 +2064,23 @@ int Sysdeps<Symlinkat>::operator()(const char *target, int directory, const char
   return files ? files->makeLink(target, directory, path) : ENOSYS;
 }
 
+// No file system has hard links, so link() is refused as Linux refuses it on a file system without
+// them. Programs that make one, such as OpenSSH backing up known_hosts, report the error and go on.
+int Sysdeps<Link>::operator()(const char *old_path, const char *new_path) {
+  (void)old_path;
+  (void)new_path;
+  return EPERM;
+}
+
+int Sysdeps<Linkat>::operator()(int olddirfd, const char *old_path, int newdirfd,
+                                const char *new_path, int flags) {
+  (void)olddirfd;
+  (void)old_path;
+  (void)newdirfd;
+  (void)new_path;
+  return (flags & ~(AT_EMPTY_PATH | AT_SYMLINK_FOLLOW)) ? EINVAL : EPERM;
+}
+
 int Sysdeps<Access>::operator()(const char *path, int mode) {
   const auto *files = desktop::base::fileOperations();
   return files ? files->access(path, mode) : ENOSYS;

@@ -17865,12 +17865,12 @@ static int useStandardFilesystem() {
             fs::equivalent(root / "link", root / "a.txt", ec) && !ec,
         "create_symlink", ec);
 
-  // The missing operation: ENOSYS from the missing Link sysdep, which has no RPC to call.
+  // The missing operation: no file system has hard links, so link() refuses with EPERM.
   ec.clear();
   fs::create_hard_link(root / "a.txt", root / "hard", ec);
-  if (ec != std::errc::function_not_supported) {
+  if (ec != std::errc::operation_not_permitted) {
     desktop::base::logError("std::filesystem::create_hard_link answered \"%s\" (%d) rather than "
-                            "ENOSYS; the sysdep may now exist.",
+                            "EPERM; hard links may now exist.",
                             ec.message().c_str(), ec.value());
     ++failures;
   }

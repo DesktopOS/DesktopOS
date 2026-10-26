@@ -188,6 +188,9 @@ Where links can be made:
 | FAT | None; `createLink` answers `kNoCall`, which `symlink()` reports as `EPERM` |
 | Namespace, PosixFs, boot archive | Read-only; `/User`, `/Home` and `/usr` are links the namespace makes, and `/etc/localtime` one PosixFs makes |
 
+There are no hard links: `link()` and `linkat()` fail with `EPERM` on every file system
+([sysdeps.cpp](../library/base/mlibc/sysdeps.cpp)).
+
 The [path walker](../library/base-cpp/vfs.cpp) follows links on the client, at most
 16 in one walk. An absolute target is walked from the walking process's root, so
 it means the same thing in any directory. A relative target's `.` and `..` are
