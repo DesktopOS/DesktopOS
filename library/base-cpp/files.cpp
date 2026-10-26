@@ -147,6 +147,10 @@ struct FileDescription {
   // descriptor sends no message.
   bool dirty = false;
 
+  // Whether the pages were lent for writing, to a MAP_SHARED mapping. What is stored through one is
+  // not seen here, so every flush from then on asks the file system.
+  bool lentWritable = false;
+
   // flock()'s FileLocks channel, opened by the first flock() and closed with this description, so
   // its whole-file lock belongs to the description and its duplicates, not the process. Its own
   // channel, so it conflicts with the process's fcntl() locks as with any other owner's. Guarded
@@ -2533,6 +2537,7 @@ int Files::pages(int descriptor, PagesetHandle *pages, uint64_t *offset, uint64_
                   PagesetRights::kExecute;
     if (file.writable) {
       rights = rights | PagesetRights::kWrite;
+      file.lentWritable = true;
     }
 
     auto shared = file.pages.duplicate(rights);
@@ -3138,7 +3143,7 @@ int Files::flush(FileDescription &file) {
   }
 
   std::lock_guard held(file.lock);
-  if (!file.dirty) {
+  if (!file.dirty && !file.lentWritable) {
     return 0;
   }
 
