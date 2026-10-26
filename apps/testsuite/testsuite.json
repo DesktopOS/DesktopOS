@@ -13,6 +13,7 @@
     "wireless",
     "wirelesssim",
     "open:command",
+    "policy:manage",
     "loader:open",
     "logger:levels",
     "logger:read",

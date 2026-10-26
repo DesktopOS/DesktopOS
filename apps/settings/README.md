@@ -8,7 +8,7 @@ every system domain -- each `system.*` schema in `/Desktop/Settings/System` --
 and builds one control per leaf key using the
 [native controls](../../library/ui/README.md). A drop-down list at the top names
 each domain, and the window shows the settings of the one chosen there; choosing
-another shows its settings instead. Applications' domains are not shown: an
+another shows its settings instead. After the domains, it names the [Privacy](#privacy) page. Applications' domains are not shown: an
 application presents its own settings in a window of its own, though the
 command line below reaches them. The schema chooses each control:
 
@@ -124,6 +124,24 @@ A map being edited keeps its entries when its domain changes elsewhere, with its
 controls refreshed as any others are; one nobody is editing is read again whole,
 so an entry another program adds appears. A map inside a map's entry is not
 edited in the window.
+
+## Privacy
+
+The last entry in the drop-down is the Privacy page rather than a domain: what each application may
+do, as the [Policy service](../../services/policy.md#the-privacy-page) keeps it
+([privacy.cpp](privacy.cpp)). `Settings --domain privacy`, or a `settings:privacy` intent, opens on
+it. Each application is listed by name, with its program's path for an installed bundle:
+
+- what it was approved on its review sheet, each with Revoke, which declines it;
+- what it was not allowed;
+- the files chosen for it in a file dialog, each with Forget;
+- Ask Again, for one with answers, which forgets them so that its review sheet asks again the next
+  time it is opened.
+
+Each acts at once, rather than on Apply, which the page does not show, and the status line says what
+was done. What is taken away applies from the application's next start. The page reads the list
+again each time it is chosen and after each change, so what changed while another page was shown
+appears then. Settings holds `policy:manage` for it, which no bundle may declare.
 
 ## Application settings windows
 

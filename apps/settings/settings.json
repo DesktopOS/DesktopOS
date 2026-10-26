@@ -1,6 +1,6 @@
 {
   "program": "Settings",
-  "uses": ["windows", "open"],
+  "uses": ["windows", "open", "policy:manage"],
   "files": "all",
   "application": {
     "launch": [

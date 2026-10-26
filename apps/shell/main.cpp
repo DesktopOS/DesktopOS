@@ -1310,21 +1310,25 @@ private:
     return menu;
   }
 
-  // The system's settings domains, each opening the Settings window on itself.
+  // The system's settings domains and then the Privacy page, each opening the Settings window on
+  // itself.
   launcher::Item settingsMenu() {
     launcher::Item menu;
     menu.kind = launcher::Item::Kind::kMenu;
     menu.name = "Settings";
     menu.identity = "settings";
     menu.keywords = {"preferences", "control panel"};
+    auto page = [this](std::string title, std::string name, std::vector<std::string> keywords) {
+      return action(std::move(title), "settings/" + name, std::move(keywords), false, [this, name] {
+        status_.clear();
+        executor_.spawn(open(
+            {.path = catalog_.roots().system + "/Settings", .url = open::kSettingsScheme + name}));
+      });
+    };
     for (const auto &domain : settingsDomains_) {
-      menu.children.push_back(
-          action(domain.title, "settings/" + domain.name, {}, false, [this, name = domain.name] {
-            status_.clear();
-            executor_.spawn(open({.path = catalog_.roots().system + "/Settings",
-                                  .url = open::kSettingsScheme + name}));
-          }));
+      menu.children.push_back(page(domain.title, domain.name, {}));
     }
+    menu.children.push_back(page("Privacy", "privacy", {"permissions", "revoke"}));
     return menu;
   }
 

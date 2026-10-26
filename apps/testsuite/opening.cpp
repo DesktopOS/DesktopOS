@@ -15,6 +15,7 @@
 #include <loader.capnp.h>
 #include <loader.rpc.h>
 #include <open.rpc.h>
+#include <policy.rpc.h>
 #include <spawn.h>
 #include <string>
 #include <sys/stat.h>
@@ -164,6 +165,62 @@ bool answer(const std::string &program, const std::string &declared, bool open, 
                                R"(], "declined": [)" + declined + "]}}}");
 }
 
+// The Privacy page's calls, with OpenProbe's answers approving both what it declares: what is kept
+// is listed, and what is taken away is gone from its next opening. See services/policy.md.
+void privacy(Checks &checks, const std::string &program, const std::string &declared) {
+  auto opened = base::openService("policy");
+  if (!opened.ok()) {
+    checks.expect(static_cast<int>(opened.status()), 0, "opening the Policy service");
+    return;
+  }
+  base::rpc::Client transport(opened.handles.service.take(), rpc::Policy::kInterfaceId);
+  rpc::Policy::Client policy(transport);
+
+  // How many items are listed as approved, each with the words that describe it, or -1 for an
+  // application not listed.
+  auto approvedOf = [&] {
+    int approved = -1;
+    auto listed = policy.listRequest().send().wait();
+    if (listed.ok()) {
+      for (auto kept : listed.results().getApplications()) {
+        if (std::string(kept.getApplication().cStr()) == program) {
+          approved = 0;
+          for (auto item : kept.getApproved()) {
+            approved += (item.getText().size() != 0) ? 1 : 0;
+          }
+        }
+      }
+    }
+    return approved;
+  };
+  auto revoke = [&] {
+    auto request = policy.revokeRequest();
+    request.setProgram(program.c_str());
+    auto item = request.initItem();
+    item.setKind(::Item::Kind::USE);
+    item.setName("open");
+    return static_cast<int>(request.send().wait().status());
+  };
+  auto forget = [&] {
+    auto request = policy.forgetAnswersRequest();
+    request.setProgram(program.c_str());
+    return static_cast<int>(request.send().wait().status());
+  };
+
+  checks.expect(approvedOf(), 2, "what the Privacy page lists as approved, with its words");
+  checks.expect(revoke(), 0, "revoking a service approved");
+  checks.expect(application(program, "Open", kNoTerminal), kRefused,
+                "a service revoked on the Privacy page");
+  checks.expect(approvedOf(), 1, "what is listed once one is revoked");
+  checks.expect(revoke(), static_cast<int>(SystemCallError::kNotFound),
+                "revoking what is no longer approved");
+  checks.expect(forget(), 0, "forgetting an application's answers");
+  checks.expect(approvedOf(), -1, "an application whose answers are forgotten");
+  checks.expect(forget(), static_cast<int>(SystemCallError::kNotFound),
+                "forgetting answers there are none of");
+  checks.expect(answer(program, declared, true, true), true, "approving what OpenProbe declares");
+}
+
 // AccessProbe run as a command line, which the suite's open:command allows.
 void commands(Checks &checks, const std::string &outside) {
   checks.expect(command({"AccessProbe", "read", kProbe}), kAllowed, "the system volume");
@@ -273,6 +330,7 @@ void bundled(Checks &checks, const std::string &root, const std::string &outside
   checks.expect(application(program, "Declared", kNoTerminal), kMissing,
                 "a folder an opened bundle was declined");
   checks.expect(answer(program, declared, true, true), true, "approving what OpenProbe declares");
+  privacy(checks, program, declared);
 
   // The same bundle anywhere but /User/Apps runs as a command line does: its manifest still bounds
   // what it uses, but it sees what a terminal would and is given no data directory.

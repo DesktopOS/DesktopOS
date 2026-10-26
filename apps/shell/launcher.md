@@ -18,8 +18,9 @@ The launcher shows a list of menus, **Apps**, **Workspaces**, **Settings** and *
   Arrangement. The menu is absent until the compositor answers.
 - **Settings** lists the system's [settings domains](../settings/README.md) by their schemas'
   titles, in alphabetical order, and choosing one opens a Settings window showing it, with the
-  [intent](../../services/open.md#intents) `settings:system.display`. The domains are read once, when the Shell starts, since
-  their schemas are on the sealed system volume. The Settings application stays in **Apps** as
+  [intent](../../services/open.md#intents) `settings:system.display`. The
+  [Privacy](../settings/README.md#privacy) page follows them. The domains are read once, when the
+  Shell starts, since their schemas are on the sealed system volume. The Settings application stays in **Apps** as
   well, opening on the first domain.
 - **Power** lists Sleep, Shut Down and Restart, which call the
   [Power service](../../services/power.md).

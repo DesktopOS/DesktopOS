@@ -2,6 +2,7 @@
 #include <algorithm>
 #include <cmath>
 #include <fstream>
+#include <functional>
 #include <map>
 #include <memory>
 #include <settings/path.h>
@@ -19,7 +20,7 @@ namespace desktop::settings {
 //
 // With more than one domain, a drop-down list at the top chooses one, and the form shows that
 // domain's settings. Edits in a domain are kept while another is shown, and Apply writes every
-// domain's edits.
+// domain's edits. The drop-down also lists the window's own pages (Page), after the domains.
 //
 // One control per leaf key, chosen by the schema: a boolean is a checkbox, a property with an
 // `enum` is a column of radio buttons captioned by its `x-ui-enum-titles`, or a drop-down of them
@@ -99,6 +100,21 @@ public:
     ui::State<std::string> name{std::string()};     // the name of one to add
   };
 
+  // A page of the window's own in place of a domain's settings, such as the Settings window's
+  // Privacy page. The drop-down lists pages after the domains. A page acts as it is used, so the
+  // footer shows only its own status line with one, not Apply, Restore defaults or the form's
+  // status.
+  struct Page {
+    std::string name;    // as select names it, such as "privacy"
+    std::string heading; // as the drop-down shows it
+    std::function<ui::Element()> view;
+    // Runs each time the page is chosen, as by select or the drop-down, to bring it up to date.
+    std::function<void()> shown;
+    // What the footer's status line says, or nothing.
+    std::function<std::string()> status;
+  };
+  std::vector<Page> pages;
+
   ui::Lifetime lifetime;
   bool busy = false;
   std::string status = "Preview preferences; changes stay in this window.";
@@ -137,14 +153,14 @@ public:
       addObject(store->schema().document(), name, store->schema().readOnly({}));
       groups_.back().count = fields_.size() - groups_.back().first;
     }
-    // Keep showing the same domain across a rebuild, or the first if it has gone.
-    if (!shownGroup() && !groups_.empty()) {
+    // Keep showing the same domain or page across a rebuild, or the first if it has gone.
+    if (!shownGroup() && !shownPage() && !groups_.empty()) {
       shown_.set(groups_.front().heading);
     }
     load(registry);
   }
 
-  // Shows a domain's settings, by its name; a name with no group leaves the form as it is.
+  // Shows a domain's settings or a page, by its name; a name with neither leaves the form as it is.
   void select(std::string_view name) {
     for (const auto &group : groups_) {
       if (group.name == name) {
@@ -152,10 +168,20 @@ public:
         return;
       }
     }
+    for (const auto &page : pages) {
+      if (page.name == name) {
+        shown_.set(page.heading);
+        chosen();
+        return;
+      }
+    }
   }
 
-  // The name of the domain shown, or empty when there are none.
+  // The name of the domain or page shown, or empty when there are none.
   std::string selected() const {
+    if (const auto *page = shownPage()) {
+      return page->name;
+    }
     const auto *group = shownGroup();
     return group ? group->name : std::string();
   }
@@ -381,14 +407,25 @@ public:
     std::vector<Element> body;
     if (groups_.empty()) {
       header.push_back(label("empty", "No settings schemas are installed."));
-    } else if (groups_.size() > 1) {
+    } else if (groups_.size() + pages.size() > 1) {
       std::vector<std::string> headings;
       for (const auto &group : groups_) {
         headings.push_back(group.heading);
       }
-      header.push_back(grid("domain-grid",
-                            {labelled("domain-row", label("domain-label", "Settings for"),
-                                      {comboBox("domain", std::move(headings), shown_.bind())})}));
+      for (const auto &page : pages) {
+        headings.push_back(page.heading);
+      }
+      header.push_back(
+          grid("domain-grid", {labelled("domain-row", label("domain-label", "Settings for"),
+                                        {comboBox("domain", std::move(headings), shown_.bind(),
+                                                  {lifetime.token(), [this] { chosen(); }})})}));
+    }
+    if (const auto *page = shownPage()) {
+      auto shown = scroll("page", {page->view()});
+      shown.height = fill();
+      header.push_back(std::move(shown));
+      header.push_back(column("footer", {label("status", page->status ? page->status() : "")}));
+      return column("window", std::move(header), {.gap = 8});
     }
     if (const auto *shown = shownGroup()) {
       const auto &group = *shown;
@@ -450,6 +487,23 @@ private:
       }
     }
     return nullptr;
+  }
+
+  // The page the drop-down names, or null.
+  const Page *shownPage() const {
+    for (const auto &page : pages) {
+      if (page.heading == shown_.get()) {
+        return &page;
+      }
+    }
+    return nullptr;
+  }
+
+  // A domain or page was chosen: a page is brought up to date.
+  void chosen() {
+    if (const auto *page = shownPage(); page && page->shown) {
+      page->shown();
+    }
   }
 
   // What Apply writes to one domain: entries put back, entries removed, and values set.

@@ -118,7 +118,8 @@ The Loader's own opens are not checked, and carry the scopes they need: its open
 | `windows` | `desktop` | the panel, overlays, `closeAll`, `setBrightness` and changing workspaces; see [window.capnp](../services/compositor/window.capnp) |
 | `windows` | `trusted` | the trusted window; see [The trusted path](../services/windows.md#the-trusted-path) |
 | `open` | `command` | running command lines through the Open service; see [services/open.md](../services/open.md) |
-| `policy` | `open` | asking what an installed application may have, which may show its review sheet; see [services/policy.md](../services/policy.md) |
+| `policy` | `open` | asking what an installed application may have, which may show its review sheet, and keeping the files chosen for one in a file dialog; see [services/policy.md](../services/policy.md) |
+| `policy` | `manage` | listing what applications were approved and given, and taking it back, as the Settings window's Privacy page does |
 
 The device scopes are enforced by the Device Manager, which holds each caller's
 scopes beside its connection; see

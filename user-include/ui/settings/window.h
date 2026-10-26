@@ -36,9 +36,11 @@ public:
     std::string name = "Settings";
     // Presents one frame, applies the form and stops, for a test that the window works at all.
     bool smoke = false;
-    // The domain shown first, such as "system.display"; empty, or a name with no schema, shows the
-    // first.
+    // The domain or page shown first, such as "system.display"; empty, or a name with neither,
+    // shows the first.
     std::string domain;
+    // Pages of the window's own, after the domains (Form::Page).
+    std::vector<Form::Page> pages;
   };
 
   FormWindow(base::Executor &executor, Registry registry, Options options)
@@ -47,6 +49,7 @@ public:
             executor, [this] { return view(); }, fonts_, pictures_, appearance_.colors,
             hostOptions()),
         dialog_(executor, host), smoke_(options_.smoke) {
+    form.pages = std::move(options_.pages);
     form.save = [this] {
       if (!running_ || form.busy) {
         return;

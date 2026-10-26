@@ -211,6 +211,11 @@ Settings has a Privacy page listing every application's approved grants and save
 each of which can be revoked. A revocation applies from the application's next start; ending
 capabilities already open needs revocable Vfs channels, and can follow.
 
+**Built**: the [Privacy page](apps/settings/README.md#privacy) lists what the
+[Policy service](services/policy.md#the-privacy-page) keeps, and revokes an approval, forgets a
+file, or forgets an application's answers so that its review sheet asks again. It only takes away,
+so it needs no trusted path; anything given is given on a review sheet or in a file dialog.
+
 ## Terminal profiles
 
 A sandbox profile is a named authority: file subtrees with their rights, service facets, network
@@ -327,13 +332,13 @@ such as window buffers and pipe rings, is copied before metadata in it is checke
 [file views](#file-views) with a private `/tmp`, [network reach](#network) with `network:internet`
 and `network:local`, the [review sheet](#the-review-sheet) on the
 [trusted path](#policy-and-the-trusted-path), the [powerbox](#the-powerbox) with saved grant tokens,
-[terminal profiles](#terminal-profiles) with `sandbox`, identity from the connection in the
+[revocation](#revocation) on the Privacy page, [terminal profiles](#terminal-profiles) with
+`sandbox`, identity from the connection in the
 [logger, settings and compositor](#services-acting-for-clients), [identity](#identity) for
 applications only, and code files no one can write while they run are built. Each remaining phase
 can be tested and committed by itself:
 
-1. The Privacy page, with saved powerbox grants kept by the Policy service; then the AMD driver's
-   reset and per-client limits, before untrusted bundles are given the GPU.
+1. The AMD driver's reset and per-client limits, before untrusted bundles are given the GPU.
 2. Quarantine labels and provenance; then enforcement, with the Loader starting `#!` scripts.
 3. An installer service that alone writes `/User/Apps`, and bundles identified by signing key.
 

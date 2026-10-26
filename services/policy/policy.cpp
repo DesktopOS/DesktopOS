@@ -24,7 +24,9 @@
 #include <ctime>
 #include <filesystem/name.h>
 #include <filesystem/view.h>
+#include <map>
 #include <memory>
+#include <optional>
 #include <policy.rpc.h>
 #include <service_registry.rpc.h>
 #include <settings/state.h>
@@ -38,8 +40,10 @@ namespace desktop::policy {
 namespace {
 
 // The scope of `policy` that lets a caller ask what an application may have, which only the Open
-// service holds.
+// service holds, and the one that lets it list and take back what is kept, which only Settings
+// holds for its Privacy page.
 constexpr const char *kOpenScope = "open";
+constexpr const char *kManageScope = "manage";
 
 // Where the answers are kept, which no file view lets be written (kProtected in
 // services/vfs/vfs.cpp).
@@ -141,6 +145,55 @@ void fill(::Approval::Builder approval, const std::vector<Item> &approved) {
   }
 }
 
+// Items as the interface spells them, with what each allows in the review sheet's words.
+void fillItems(capnp::List<::Item>::Builder list, const std::vector<Item> &items) {
+  for (unsigned index = 0; index < list.size(); ++index) {
+    const auto &item = items[index];
+    auto entry = list[index];
+    switch (item.kind) {
+    case Item::Kind::kUse:
+      entry.setKind(::Item::Kind::USE);
+      break;
+    case Item::Kind::kJit:
+      entry.setKind(::Item::Kind::JIT);
+      break;
+    case Item::Kind::kFolder:
+      entry.setKind(::Item::Kind::FOLDER);
+      break;
+    case Item::Kind::kEverything:
+      entry.setKind(::Item::Kind::EVERYTHING);
+      break;
+    }
+    entry.setName(item.name.c_str());
+    entry.setWrite(item.write);
+    entry.setText(meaningOf(item).text.c_str());
+  }
+}
+
+// An item as a request spells it, or nothing for a kind this does not know.
+std::optional<Item> itemOf(::Item::Reader item) {
+  Item read;
+  switch (item.getKind()) {
+  case ::Item::Kind::USE:
+    read.kind = Item::Kind::kUse;
+    break;
+  case ::Item::Kind::JIT:
+    read.kind = Item::Kind::kJit;
+    break;
+  case ::Item::Kind::FOLDER:
+    read.kind = Item::Kind::kFolder;
+    break;
+  case ::Item::Kind::EVERYTHING:
+    read.kind = Item::Kind::kEverything;
+    break;
+  default:
+    return std::nullopt;
+  }
+  read.name = item.getName().cStr();
+  read.write = item.getWrite();
+  return read;
+}
+
 // Keeps the answers and the files given to programs, and shows one sheet at a time, for every
 // caller.
 class Keeper {
@@ -201,6 +254,36 @@ public:
     }
     keepGrants();
     return true;
+  }
+
+  // Everything kept, by application, ordered by name: answers from `approvals`, which this reads,
+  // and the files given.
+  struct Kept {
+    const Review *review = nullptr;
+    std::vector<const Grant *> files;
+  };
+  std::map<std::string, Kept> list(Approvals &approvals) {
+    approvals = load();
+    std::map<std::string, Kept> kept;
+    for (const auto &[application, review] : approvals.all()) {
+      kept[application].review = &review;
+    }
+    for (const auto &grant : grants().all()) {
+      kept[grant.application].files.push_back(&grant);
+    }
+    return kept;
+  }
+
+  // Declines what was approved for `program`; false if it was not.
+  bool revoke(const std::string &program, const Item &item) {
+    auto approvals = load();
+    return approvals.revoke(program, item) && keepAnswers(approvals);
+  }
+
+  // Forgets every answer for `program`; false if there were none.
+  bool forgetAnswers(const std::string &program) {
+    auto approvals = load();
+    return approvals.forget(program) && keepAnswers(approvals);
   }
 
 private:
@@ -267,12 +350,7 @@ private:
         ((*answers)[index] ? yes : no).push_back(unanswered[index]);
       }
       approvals.answer(asked.program, yes, no);
-      settings::Diagnostic error;
-      if (!settings::state::write(settings::state::file(kProgram, kApprovalsFile), approvals.save(),
-                                  error)) {
-        base::logWarning("What was approved for %s could not be kept: %s.", asked.program.c_str(),
-                         error.format().c_str());
-      }
+      keepAnswers(approvals);
     }
 
     approved = approvals.approved(asked.program, asked.items);
@@ -284,6 +362,18 @@ private:
       co_return SystemCallError::kAccessDenied;
     }
     co_return SystemCallError::kSuccess;
+  }
+
+  // Keeps `approvals` as the answers, or logs why they could not be.
+  bool keepAnswers(const Approvals &approvals) {
+    settings::Diagnostic error;
+    if (!settings::state::write(settings::state::file(kProgram, kApprovalsFile), approvals.save(),
+                                error)) {
+      base::logWarning("What was approved for applications could not be kept: %s.",
+                       error.format().c_str());
+      return false;
+    }
+    return true;
   }
 
   // The answers as they are kept now. Read for every review, so what another program with the whole
@@ -346,8 +436,9 @@ private:
 // One caller's connection, which knows what it may ask from the scopes the Loader gave it.
 class Connection final : public rpc::Policy::Service {
 public:
-  Connection(Keeper &keeper, std::string application, bool mayOpen)
-      : keeper_(keeper), application_(std::move(application)), mayOpen_(mayOpen) {}
+  Connection(Keeper &keeper, std::string application, bool mayOpen, bool mayManage)
+      : keeper_(keeper), application_(std::move(application)), mayOpen_(mayOpen),
+        mayManage_(mayManage) {}
 
   base::rpc::Handled review(ReviewContext context) override {
     if (!mayOpen(context)) {
@@ -398,11 +489,69 @@ public:
   }
 
   base::rpc::Handled forgetFile(ForgetFileContext context) override {
-    if (!mayOpen(context)) {
+    if (!mayOpen_ && !mayManage(context)) {
       co_return;
     }
     if (!keeper_.forgetFile(context.params().getApplication().cStr(),
                             context.params().getToken().cStr())) {
+      context.fail(SystemCallError::kNotFound);
+      co_return;
+    }
+    context.reply();
+    co_return;
+  }
+
+  base::rpc::Handled list(ListContext context) override {
+    if (!mayManage(context)) {
+      co_return;
+    }
+    Approvals approvals;
+    auto kept = keeper_.list(approvals);
+    auto applications = context.results().initApplications(static_cast<unsigned>(kept.size()));
+    unsigned index = 0;
+    for (const auto &[application, held] : kept) {
+      auto entry = applications[index++];
+      entry.setApplication(application.c_str());
+      if (held.review) {
+        fillItems(entry.initApproved(static_cast<unsigned>(held.review->approved.size())),
+                  held.review->approved);
+        fillItems(entry.initDeclined(static_cast<unsigned>(held.review->declined.size())),
+                  held.review->declined);
+      }
+      auto files = entry.initFiles(static_cast<unsigned>(held.files.size()));
+      for (unsigned file = 0; file < files.size(); ++file) {
+        files[file].setPath(held.files[file]->path.c_str());
+        files[file].setWrite(held.files[file]->write);
+        files[file].setToken(held.files[file]->token.c_str());
+        files[file].setUsed(held.files[file]->used);
+      }
+    }
+    context.reply();
+    co_return;
+  }
+
+  base::rpc::Handled revoke(RevokeContext context) override {
+    if (!mayManage(context)) {
+      co_return;
+    }
+    auto item = itemOf(context.params().getItem());
+    if (!item) {
+      context.fail(SystemCallError::kInvalid);
+      co_return;
+    }
+    if (!keeper_.revoke(context.params().getProgram().cStr(), *item)) {
+      context.fail(SystemCallError::kNotFound);
+      co_return;
+    }
+    context.reply();
+    co_return;
+  }
+
+  base::rpc::Handled forgetAnswers(ForgetAnswersContext context) override {
+    if (!mayManage(context)) {
+      co_return;
+    }
+    if (!keeper_.forgetAnswers(context.params().getProgram().cStr())) {
       context.fail(SystemCallError::kNotFound);
       co_return;
     }
@@ -421,9 +570,20 @@ private:
     return mayOpen_;
   }
 
+  // Whether the caller was given policy:manage, failing the call if not.
+  template <typename Context> bool mayManage(Context &context) {
+    if (!mayManage_) {
+      base::logWarning("%s asked for what the Privacy page asks without policy:manage.",
+                       application_.c_str());
+      context.fail(SystemCallError::kAccessDenied);
+    }
+    return mayManage_;
+  }
+
   Keeper &keeper_;
   const std::string application_;
   const bool mayOpen_;
+  const bool mayManage_;
 };
 
 class ProviderImplementation : public rpc::Provider::Service {
@@ -436,14 +596,15 @@ public:
       return caller.server->finished() && caller.server->idle();
     });
 
-    auto mayOpen = false;
+    auto mayOpen = false, mayManage = false;
     for (auto scope : context.params().getScopes()) {
       mayOpen = mayOpen || (std::string_view(scope.cStr()) == kOpenScope);
+      mayManage = mayManage || (std::string_view(scope.cStr()) == kManageScope);
     }
 
     Caller caller;
-    caller.connection =
-        std::make_unique<Connection>(keeper_, context.params().getApplication().cStr(), mayOpen);
+    caller.connection = std::make_unique<Connection>(
+        keeper_, context.params().getApplication().cStr(), mayOpen, mayManage);
     caller.server = std::make_unique<rpc::Policy::Server>(
         executor_, context.paramHandles.client.take(), *caller.connection);
     caller.server->start();

@@ -7,7 +7,8 @@ its interface, and [policy.cpp](policy/policy.cpp) the service. It identifies a 
 connection the Loader made, and its scopes decide what the caller may ask: `policy:open`, which only
 the [Open service](open.md) declares, lets it ask what an application may have and keep, give again
 and forget the files a person chose for one in a file dialog, as
-[saved grants](open.md#saved-grants) describes. No bundle can reach
+[saved grants](open.md#saved-grants) describes; `policy:manage`, which only Settings declares, lets
+it list and take back what is kept, for [the Privacy page](#the-privacy-page). No bundle can reach
 it, so it is not attack surface for one.
 
 ## The review sheet
@@ -62,6 +63,21 @@ whole namespace is followed; the test suite answers sheets this way in `useOpeni
 whether a bundle is opened by entry, bare name or path. The sheet itself needs a person, so it is
 checked by hand.
 
+## The Privacy page
+
+The Settings window's [Privacy page](../apps/settings/README.md#privacy) shows what `Policy.list`
+answers: each application the service keeps anything for, by name, with what it was approved and
+declined, each in the review sheet's words, and the files given to it. Three calls change it, and
+each only takes away, so none needs the trusted path:
+
+- `revoke` declines an item that was approved. A sheet does not ask about it again; Ask Again does.
+- `forgetFile` forgets a file given, so its token gives nothing again.
+- `forgetAnswers` forgets every answer an application was given, so its review sheet asks again the
+  next time it is opened.
+
+What is taken away applies from the application's next start, since a running program keeps the
+permissions and view it started with. The test suite checks the calls in `useOpening`.
+
 ## Limitations
 
 - **Full access can still write the answers.** The file is protected from file views, not from a
@@ -70,4 +86,3 @@ checked by hand.
 - **Programs started in a Terminal.** An opened program that opens no windows runs in a Terminal,
   which starts it as a command line, so the approval bounds what it uses and whether it compiles
   code, but it sees what the Terminal's profile sees rather than its opened view.
-- **Nothing lists or revokes answers yet**, until the Privacy page.

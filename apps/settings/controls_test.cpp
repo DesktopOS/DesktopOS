@@ -1811,6 +1811,45 @@ void colorPainting(const char *output) {
   }
 }
 
+// A page of the window's own follows the domains in the drop-down, and shows in place of settings,
+// without Apply.
+void pages() {
+  const auto root = scratchRoot();
+  auto registry = scratchRegistry(root);
+  Form form;
+  int shown = 0;
+  form.pages.push_back({.name = "privacy",
+                        .heading = "Privacy",
+                        .view = [] { return ui::label("page-text", "A page"); },
+                        .shown = [&shown] { ++shown; }});
+  form.build(*registry);
+
+  ui::Tree tree;
+  tree.update(form.view());
+  tree.layout(400, 600);
+  const auto *picker = tree.find("domain");
+  check(picker && tree.semantics(picker->id)->options.size() == 4 &&
+            tree.semantics(picker->id)->options.back() == "Privacy" &&
+            form.selected() == "system.boot",
+        "the drop-down lists a page after the domains, and the form opens on the first domain");
+
+  form.select("privacy");
+  tree.update(form.view());
+  check(form.selected() == "privacy" && shown == 1 && tree.find("page-text") &&
+            !tree.find("apply") && !tree.find("system.boot.traceCategories"),
+        "selecting a page brings it up to date and shows it without Apply or settings");
+
+  form.select("apps.example");
+  tree.update(form.view());
+  tree.key(ui::Key::Tab);
+  check(ui::names(tree.focus(), "domain") && tree.key(ui::Key::Down) &&
+            form.selected() == "privacy" && shown == 2,
+        "choosing the page in the drop-down brings it up to date again");
+  form.build(*registry);
+  check(form.selected() == "privacy", "a rebuild keeps the page shown");
+  removeTree(root);
+}
+
 void fixedFooter() {
   const auto root = scratchRoot();
   auto registry = scratchRegistry(root);
@@ -3621,6 +3660,7 @@ int tests(const char *output) {
   popupLists();
   colorPicker();
   controls();
+  pages();
   fixedFooter();
   lengths();
   cursors();

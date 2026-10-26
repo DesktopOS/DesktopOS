@@ -34,7 +34,64 @@ interface Policy {
   redeemFile @2 (application :Text, token :Text) -> (path :Text, write :Bool);
 
   # Forgets the file `token` names for `application`, so it gives nothing again, as the program
-  # asks through Open.forget. What a running program sees is left as it is. Errors as for
+  # asks through Open.forget or a person does on the Privacy page. What a running program sees is
+  # left as it is. kAccessDenied without `policy:open` or `policy:manage`; kNotFound as for
   # redeemFile.
   forgetFile @3 (application :Text, token :Text) -> ();
+
+  # The calls below are the Privacy page's in Settings, the one holder of `policy:manage`, and fail
+  # with kAccessDenied without it. They only take away: anything given is given on a review sheet
+  # or in a file dialog. What they take away applies from the application's next start.
+
+  # Every application anything is kept for: its answers and the files given to it, ordered by
+  # name.
+  list @4 () -> (applications :List(Kept));
+
+  # Declines what was approved for `program`, so its next start does without it. kNotFound if it
+  # was not approved.
+  revoke @5 (program :Text, item :Item) -> ();
+
+  # Forgets every answer for `program`, so its review sheet asks again the next time it is opened.
+  # kNotFound if none are kept.
+  forgetAnswers @6 (program :Text) -> ();
+}
+
+# One thing a review sheet asks about: a `uses` entry, `jit`, a folder of `files`, or everything,
+# for an application with no manifest.
+struct Item {
+  kind @0 :Kind;
+  enum Kind {
+    use @0;
+    jit @1;
+    folder @2;
+    everything @3;
+  }
+
+  # The `uses` entry or the folder's path; empty for the others.
+  name @1 :Text;
+
+  # Whether a folder is changed as well as read.
+  write @2 :Bool;
+
+  # What it allows, in the words the review sheet uses. Ignored in a request.
+  text @3 :Text;
+}
+
+# What is kept for one application, as the Loader names it: an installed bundle's program by its
+# path, a system program by its name.
+struct Kept {
+  application @0 :Text;
+  approved @1 :List(Item);
+  declined @2 :List(Item);
+  files @3 :List(KeptFile);
+}
+
+# A file given to an application in a file dialog, under the token it redeems it with.
+struct KeptFile {
+  path @0 :Text;
+  write @1 :Bool;
+  token @2 :Text;
+
+  # When it was last given, in seconds since the epoch.
+  used @3 :Int64;
 }

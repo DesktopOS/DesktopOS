@@ -85,9 +85,10 @@ Each file given is kept, with the program it was given to and a token, by the
 `/User/State/Policy/Grants.json`, which no file view lets be written (see
 [file views](files.md#file-views)). `choose` answers with the token, and the program keeps it, as in
 a list of recent files. In a later run, `Open.redeem` with the token gives the program the file
-again, and `Open.forget` forgets it. A token is honored only for the program it was given to, as
-the Loader names it to its services, and gives nothing to any other. A file given again keeps its
-first token, and becomes writable if it is given to write. A program keeps at most
+again, and `Open.forget` forgets it, as a person can on the Settings window's
+[Privacy page](../apps/settings/README.md#privacy). A token is honored only for the program it was
+given to, as the Loader names it to its services, and gives nothing to any other. A file given again
+keeps its first token, and becomes writable if it is given to write. A program keeps at most
 `Grants::kPerApplication` (256) grants, past which the one given longest ago goes.
 [grants.h](policy/grants.h) holds the rules, which the `policy grants` host test checks.
 
@@ -111,4 +112,3 @@ runs under the name, so it is given the file it chose and an empty token, and re
   a window of its own. That gains it nothing it could not already reach, but the dialog is drawn in
   the program's window rather than on the [trusted path](windows.md#the-trusted-path), so a person
   cannot tell them apart.
-- **Nothing lists or revokes grants** but the program itself, until the Privacy page.

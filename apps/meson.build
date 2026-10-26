@@ -359,6 +359,7 @@ program_schemas += {
     'window',
     'stats',
     'power',
+    'policy',
   ] + (host_machine.cpu_family() == 'x86_64' ? ['acpi', 'gpio'] : []),
   'zsh': ['loader', 'service_registry', 'vfs', 'filesystem', 'terminal', 'logger'],
 }
@@ -941,9 +942,9 @@ program_generated_headers += {
   'TestSuite': program_generated_headers.get('TestSuite', []) + icon_headers + [sqlite_generated[1]],
 }
 
-program_sources += {'Settings': files('settings/main.cpp')}
+program_sources += {'Settings': files('settings/main.cpp', 'settings/privacy.cpp')}
 program_libraries += {'Settings': ['settings', 'ui', 'window', 'skia', 'drawing', 'open']}
-program_schemas += {'Settings': ['keyboard', 'pointer']}
+program_schemas += {'Settings': ['keyboard', 'pointer', 'policy', 'loader', 'service_registry']}
 program_extra_flags += {'Settings': skia_public_flags}
 app_programs += ['Settings', 'Terminal']
 package_manifests += files('settings/settings.json')

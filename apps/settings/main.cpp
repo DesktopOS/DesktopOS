@@ -1,3 +1,4 @@
+#include "privacy.h"
 #include <ui/settings/text.h>
 #include <ui/settings/window.h>
 
@@ -179,8 +180,12 @@ int run(int argc, char **argv) {
   if (!executor.valid()) {
     return 1;
   }
-  FormWindow application(executor, std::move(registry),
-                         {.name = "Settings", .smoke = smoke, .domain = std::move(domain)});
+  // The Privacy page follows the domains; settings:privacy opens on it.
+  PrivacyPage privacy(executor);
+  FormWindow application(
+      executor, std::move(registry),
+      {.name = "Settings", .smoke = smoke, .domain = std::move(domain), .pages = {privacy.page()}});
+  privacy.attach(application.host);
   executor.spawn(application.start());
   executor.run();
   application.stop();
