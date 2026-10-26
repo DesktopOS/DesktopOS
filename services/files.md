@@ -576,6 +576,26 @@ Read-only mounts refuse mutation operations and return pageset handles without
 write rights. Format-level read-only state, such as a sealed desktopfs volume,
 cannot be widened by a caller's mount request.
 
+### Modification times
+
+A file's modification time is when the volume last heard of a write to it, to the
+second, chosen to cost no more requests than writing already makes
+([volume.cpp](../library/filesystem/volume.cpp)):
+
+- `File.allocate` for a store, which every `write()` makes, dates the file, as does a
+  write fault and a length change.
+- A store to a page already granted asks nothing. One to a page granted since before
+  the last writeback is dated by the writeback that collects it, up to a flush interval
+  late. Stores between a dated write and the next writeback keep that write's time, so
+  repeated stores through a mapping do not each move it.
+- The volume dates a file at most once a second, so a stream of small writes costs the
+  format one update a second rather than one per write.
+- `Directory.setModified`, which `utimensat` reaches, writes an open file back before
+  setting the time, so stores made before it cannot move the time afterward.
+
+tmpfs dates every `File.allocate`, but its pages have no pager, so a store through a
+mapping there leaves the time as it was.
+
 ## libc descriptors and concurrency
 
 `libbase` declares `FileOperations`; `libbase-cpp` installs the implementation.

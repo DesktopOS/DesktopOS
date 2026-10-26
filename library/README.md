@@ -121,7 +121,8 @@ rewritten where this system has no POSIX equivalent underneath
   group zero and a mode saying what anyone may do: read and run, and write unless the
   file's or its volume's read-only flag is set, for a directory as for a regular file.
   `chmod`, `chown` and their `f` and `at` forms check that the file exists and change
-  nothing. `utimensat` and `futimens` set the modification time, to the second; the access
+  nothing. `utimensat` and `futimens` set the modification time, to the second, and writes
+  move it as [files.md](../services/files.md#modification-times) describes; the access
   time is not stored ([sysdeps.cpp](base/mlibc/sysdeps.cpp)).
 - **Resource limits.** `getrlimit` answers every resource, and only
   `RLIMIT_NOFILE` is enforced: the descriptor table hands out numbers below its

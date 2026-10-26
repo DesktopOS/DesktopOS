@@ -20427,6 +20427,54 @@ static int usePosixWrites() {
     close(directoryDescriptor);
   }
 
+  // Rewriting bytes in place dates the file, whether or not the earlier write has reached the
+  // volume: the second write here finds its page granted already, and neither changes the length.
+  // So does a store through a mapping to a page granted before the last writeback, which the
+  // volume never hears of until the next one collects it.
+  auto rewriting = open(path.c_str(), O_RDWR);
+  if (rewriting < 0) {
+    debugf("  reopening to rewrite said errno %d.\n", errno);
+    ++failures;
+  } else {
+    auto later = [&](time_t than, const char *how) {
+      if (fstat(rewriting, &timed) || (timed.st_mtime <= than) ||
+          (timed.st_mtime > time(nullptr))) {
+        debugf("  %s left the modification time at %lld.\n", how,
+               static_cast<long long>(timed.st_mtime));
+        ++failures;
+      }
+    };
+
+    // Times are whole seconds, so a change shows only once the second has passed.
+    failures += pwrite(rewriting, written.data(), 100, 0) != 100;
+    failures += fstat(rewriting, &timed) != 0;
+    auto first = timed.st_mtime;
+    while (time(nullptr) <= first) {
+      usleep(50000);
+    }
+    failures += pwrite(rewriting, written.data(), 100, 0) != 100;
+    later(first, "a write into data not yet written back");
+
+    auto *mapped = static_cast<unsigned char *>(
+        mmap(nullptr, kLength, PROT_READ | PROT_WRITE, MAP_SHARED, rewriting, 0));
+    if (mapped == MAP_FAILED) {
+      debugf("  mapping to rewrite said errno %d.\n", errno);
+      ++failures;
+    } else {
+      // The fault on the second page is granted over the third as well when it is cached, and
+      // the writeback collecting only the second leaves the third granted, so the store to it asks
+      // nothing. Dated either way.
+      mapped[0x1000] = written[0x1000];
+      failures += fsync(rewriting) != 0;
+      failures += futimens(rewriting, explicitTimes) != 0;
+      mapped[kLength - 1] = written[kLength - 1];
+      failures += fsync(rewriting) != 0;
+      later(beforeNow - 1, "a store through a mapping");
+      munmap(mapped, kLength);
+    }
+    close(rewriting);
+  }
+
   // The final namespace link is either followed to the writable Home directory or, with
   // AT_SYMLINK_NOFOLLOW, refused as immutable namespace metadata.
   struct timespec linkTimes[2] = {{0, UTIME_NOW}, {kExplicitTime + 2, 0}};

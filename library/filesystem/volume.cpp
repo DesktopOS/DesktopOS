@@ -82,6 +82,17 @@ struct Volume::State {
     // record of its own; the entry holds it.
     uint64_t modified = 0;
 
+    // When the volume last dated a write to the file, in now()'s seconds, so further writes within
+    // that second ask the format nothing (see date()). Zero once Directory.setModified sets a time,
+    // so the next write dates the file again.
+    uint64_t datedAt = 0;
+
+    // Whether the stores since the last writeback are dated. A write, a write fault or a length
+    // change dates them; a store to a page granted before the last writeback asks nothing, and
+    // the writeback collecting it dates the file instead. Directory.setModified writes the file
+    // back before setting a time and clears this, so only stores after it move the time.
+    bool dated = false;
+
     // The length and modification time, published to the file's descriptions while one has the
     // file open. Every change to either publishes: see record() and reading a directory. What is
     // published of the length is what `shown` shows of it, which writes still storing hold back.
@@ -308,13 +319,18 @@ struct Volume::State {
 
   base::Async<bool> allocateUngranted(size_t index, uint64_t offset, uint64_t length);
 
+  // Sets a file's modification time to now for a write, unless the volume did within the same
+  // second. A failure leaves the time as it was rather than failing the write. The caller holds the
+  // file's write lock.
+  base::Async<bool> date(File &file);
+
   // The parts of a run that no grant covers.
   static std::vector<File::Granted> ungranted(const File &file, uint64_t offset, uint64_t length);
 
   // File.allocate: grows the file to reach the range, allocates it and grants its cached pages.
   // Returns kNoMemory with the length unchanged if the volume is full. With a `holder`, the File
-  // channel that stores into the range next, growth past what is shown is held for it, and
-  // `holding` says whether it was.
+  // channel that stores into the range next, growth past what is shown is held for it, `holding`
+  // says whether it was, and the file is dated for the store.
   base::Async<SystemCallError> prepare(size_t index, uint64_t &offset, uint64_t length, bool append,
                                        const void *holder, bool &holding);
 
@@ -725,6 +741,16 @@ public:
       co_return;
     }
 
+    // An open file's stores so far are written back first, so a later writeback collecting them
+    // cannot date the file past the time set here. See File::dated.
+    for (size_t index = 0; index < volume_.files.size(); ++index) {
+      const auto &file = *volume_.files[index];
+      if (!file.stale && (file.parent == directory_.inode) &&
+          filesystem::sameName(file.name, name)) {
+        (void)co_await volume_.writeBack(index);
+      }
+    }
+
     const auto *found = findEntry(directory_.entries, name.c_str(), false);
     if (!found) {
       found = findEntry(directory_.entries, name.c_str(), true);
@@ -762,6 +788,8 @@ public:
       if (!file->stale && (file->parent == directory_.inode) &&
           filesystem::sameName(file->name, name)) {
         volume_.record(*file, updated);
+        file->dated = false;
+        file->datedAt = 0;
       }
     }
     if (updated.directory()) {
@@ -1245,6 +1273,7 @@ void Volume::State::record(File &file, const Entry &updated) {
   file.inode = updated.inode;
   file.size = updated.size;
   file.modified = updated.modified;
+  file.dated = true;
   file.state.publish(file.shown.of(file.size), file.modified);
 
   // No directory names an orphan, and the one it was named in may by now hold another file under
@@ -1806,6 +1835,9 @@ base::Task Volume::State::permit(size_t index, uint64_t offset, uint64_t length)
                             static_cast<unsigned long long>(offset));
   }
 
+  // A fault is a store, dated even when the run was allocated already and the format had nothing to
+  // do. After the writer is let go, since a format may write a record to date it.
+  (void)co_await date(file);
   co_return;
 }
 
@@ -1815,15 +1847,17 @@ base::Async<bool> Volume::State::allocateUngranted(size_t index, uint64_t offset
     auto missing = ungranted(file, offset, length);
 
     auto allocated = true;
+    auto time = now();
     for (const auto &run : missing) {
       Entry updated;
-      if (!co_await format->allocate(*reader, placeOf(file), run.offset, run.length, now(),
+      if (!co_await format->allocate(*reader, placeOf(file), run.offset, run.length, time,
                                      updated)) {
         allocated = false;
         break;
       }
 
       record(file, updated);
+      file.datedAt = time;
 
       // Recorded before the kernel is told, so a flush racing the new writer finds it. Collecting
       // a clean page only costs checking its slot.
@@ -1883,6 +1917,24 @@ Volume::State::ungranted(const File &file, uint64_t offset, uint64_t length) {
   }
 
   return missing;
+}
+
+base::Async<bool> Volume::State::date(File &file) {
+  auto time = now();
+  if (!time || (time == file.datedAt)) {
+    file.dated = true;
+    co_return true;
+  }
+
+  Entry updated;
+  if (!co_await format->setModified(*reader, placeOf(file), time, updated)) {
+    co_return false;
+  }
+
+  record(file, updated);
+  file.datedAt = time;
+  startFlushing();
+  co_return true;
 }
 
 base::Async<SystemCallError> Volume::State::prepare(size_t index, uint64_t &offset, uint64_t length,
@@ -1983,6 +2035,12 @@ base::Async<SystemCallError> Volume::State::prepare(size_t index, uint64_t &offs
     desktop::base::logError("Allowing a write of %llu bytes at %llu failed.",
                             static_cast<unsigned long long>(to - from),
                             static_cast<unsigned long long>(from));
+  }
+
+  // A write is dated here, whether or not it needed space, since stores into granted pages never
+  // ask. Only a store, which is what a holder means: posix_fallocate changes no bytes.
+  if (holder) {
+    (void)co_await date(file);
   }
 
   co_return SystemCallError::kSuccess;
@@ -2199,6 +2257,13 @@ base::Async<bool> Volume::State::writeBackLocked(size_t index) {
                         runs.end());
     desktop::base::logError("Writing a file back to its volume failed.");
   }
+
+  // Stores to pages still granted from before the last writeback never asked, so unless something
+  // dated the file since, they are dated now, at most a flush interval late.
+  if (wrote && !file.dated) {
+    (void)co_await date(file);
+  }
+  file.dated = false;
 
   // Reported now rather than when the write was granted, which is before the data is written. The
   // collected data is in the cache every reader maps, so a woken watcher reads it.
