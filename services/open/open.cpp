@@ -7,7 +7,6 @@
  *   Desktop Open Service
  **********************************************************/
 #include "chooser.h"
-#include "grants.h"
 #include <algorithm>
 
 #include <applications/catalog.h>
@@ -19,7 +18,6 @@
 #include <base/registry.h>
 #include <base/rpc/client.h>
 #include <base/rpc/server.h>
-#include <ctime>
 #include <filesystem/name.h>
 #include <filesystem/view.h>
 #include <loader.rpc.h>
@@ -29,7 +27,6 @@
 #include <optional>
 #include <policy.rpc.h>
 #include <service_registry.rpc.h>
-#include <settings/state.h>
 #include <string>
 #include <unistd.h>
 #include <vector>
@@ -43,28 +40,6 @@ namespace {
 // The scope of `open` that lets a caller run command lines, which only the desktop's launcher
 // holds.
 constexpr const char *kCommandScope = "command";
-
-// Where the files given to programs are kept, which no file view lets be written (kProtected in
-// services/vfs/vfs.cpp).
-constexpr const char *kProgram = "Open";
-constexpr const char *kGrantsFile = "Grants.json";
-
-int64_t now() { return static_cast<int64_t>(std::time(nullptr)); }
-
-// A token no one can guess: 128 random bits in hexadecimal.
-std::string newToken() {
-  uint8_t bytes[16] = {};
-  if (getentropy(bytes, sizeof(bytes)) != 0) {
-    return {};
-  }
-  std::string token;
-  for (auto byte : bytes) {
-    constexpr const char *kDigits = "0123456789abcdef";
-    token += kDigits[byte >> 4];
-    token += kDigits[byte & 15];
-  }
-  return token;
-}
 
 // Where bundles are installed, each an application of its own. See
 // library/loader.md#installed-bundles.
@@ -122,47 +97,36 @@ public:
     co_return widened.status();
   }
 
-  // The files given to programs, read from where they are kept the first time they are needed.
-  Grants &grants() {
-    if (!grantsRead_) {
-      grantsRead_ = true;
-      settings::Value value;
-      settings::Diagnostic error;
-      auto missing = false;
-      if (settings::state::read(settings::state::file(kProgram, kGrantsFile), value, missing,
-                                error) &&
-          !grants_.load(value)) {
-        base::logWarning("The files given to programs could not be read, so none are kept.");
-      } else if (!missing && !error.message.empty()) {
-        base::logWarning("The files given to programs could not be read: %s.",
-                         error.format().c_str());
-      }
+  // A connection to the Policy service, which keeps what a person approved applications to do and
+  // the files given to them; null, with `status` set, if it could not be reached.
+  struct PolicyConnection {
+    PolicyConnection(base::Executor &executor, base::Channel channel)
+        : transport(executor, std::move(channel), rpc::Policy::kInterfaceId), policy(transport) {
+      transport.start();
     }
-    return grants_;
-  }
+    ~PolicyConnection() { transport.stop(); }
 
-  // Keeps what grants() holds, which a later run of each program redeems.
-  void keep() {
-    settings::Diagnostic error;
-    if (!settings::state::write(settings::state::file(kProgram, kGrantsFile), grants_.save(),
-                                error)) {
-      base::logWarning("The files given to programs could not be kept: %s.",
-                       error.format().c_str());
+    base::rpc::Client transport;
+    rpc::Policy::Client policy;
+  };
+  base::Async<std::unique_ptr<PolicyConnection>> policy(SystemCallError &status) {
+    auto opened = co_await base::openService(executor_, "policy");
+    status = opened.status();
+    if (!opened.ok()) {
+      co_return nullptr;
     }
+    co_return std::make_unique<PolicyConnection>(executor_, opened.handles.service.take());
   }
 
   // What the installed application whose program is at `program` may have of what it declares,
   // which the Policy service answers, asking the person on the trusted path if it has not yet.
   base::Async<SystemCallError> review(const std::string &program, Approval &approval) {
-    auto opened = co_await base::openService(executor_, "policy");
-    if (!opened.ok()) {
-      co_return opened.status();
+    auto status = SystemCallError::kSuccess;
+    auto connection = co_await policy(status);
+    if (!connection) {
+      co_return status;
     }
-    base::rpc::Client transport(executor_, opened.handles.service.take(),
-                                rpc::Policy::kInterfaceId);
-    rpc::Policy::Client policy(transport);
-    transport.start();
-    auto request = policy.reviewRequest();
+    auto request = connection->policy.reviewRequest();
     request.setProgram(program.c_str());
     auto reviewed = co_await request.send();
     if (reviewed.ok()) {
@@ -175,7 +139,6 @@ public:
         approval.files.push_back({folder.getPath().cStr(), folder.getWrite()});
       }
     }
-    transport.stop();
     co_return reviewed.status();
   }
 
@@ -306,8 +269,6 @@ private:
   base::Executor &executor_;
   applications::Catalog catalog_;
   Look look_;
-  Grants grants_;
-  bool grantsRead_ = false;
 };
 
 // Whether an intent is within the bounds one may carry, with paths a view could hold.
@@ -451,37 +412,46 @@ public:
       co_return;
     }
 
-    // Kept for a later run of an application, under the token the program holds. A program that
-    // is not one is given the file and no token.
-    if (!keptFor(application_)) {
-      context.results().setPath(chosen->c_str());
-      context.reply();
+    // Kept by the Policy service for a later run, under the token the program holds; a program
+    // nothing is kept for is given the file and no token.
+    auto status = SystemCallError::kSuccess;
+    auto connection = co_await broker_.policy(status);
+    if (!connection) {
+      context.fail(status);
       co_return;
     }
-    auto token = newToken();
-    if (token.empty()) {
-      context.fail(SystemCallError::kUnexpected);
+    auto keep = connection->policy.keepFileRequest();
+    keep.setApplication(application_.c_str());
+    keep.setPath(chosen->c_str());
+    keep.setWrite(save);
+    auto kept = co_await keep.send();
+    if (!kept.ok()) {
+      context.fail(kept.status());
       co_return;
     }
-    const auto &grant = broker_.grants().add(application_, *chosen, save, token, now());
-    context.results().setPath(grant.path.c_str());
-    context.results().setToken(grant.token.c_str());
-    broker_.keep();
+    context.results().setPath(chosen->c_str());
+    context.results().setToken(kept.results().getToken());
     context.reply();
     co_return;
   }
 
   base::rpc::Handled redeem(RedeemContext context) override {
-    std::string token = context.params().getToken().cStr();
-    const auto *grant =
-        keptFor(application_) ? broker_.grants().use(application_, token, now()) : nullptr;
-    if (!grant) {
-      context.fail(SystemCallError::kNotFound);
+    auto status = SystemCallError::kSuccess;
+    auto connection = co_await broker_.policy(status);
+    if (!connection) {
+      context.fail(status);
       co_return;
     }
-    auto path = grant->path;
-    auto write = grant->write;
-    broker_.keep();
+    auto request = connection->policy.redeemFileRequest();
+    request.setApplication(application_.c_str());
+    request.setToken(context.params().getToken());
+    auto redeemed = co_await request.send();
+    if (!redeemed.ok()) {
+      context.fail(redeemed.status());
+      co_return;
+    }
+    std::string path = redeemed.results().getPath().cStr();
+    auto write = redeemed.results().getWrite();
 
     if (auto status = co_await broker_.widen(session_, path, write);
         status != SystemCallError::kSuccess) {
@@ -495,12 +465,20 @@ public:
   }
 
   base::rpc::Handled forget(ForgetContext context) override {
-    if (!keptFor(application_) ||
-        !broker_.grants().forget(application_, context.params().getToken().cStr())) {
-      context.fail(SystemCallError::kNotFound);
+    auto status = SystemCallError::kSuccess;
+    auto connection = co_await broker_.policy(status);
+    if (!connection) {
+      context.fail(status);
       co_return;
     }
-    broker_.keep();
+    auto request = connection->policy.forgetFileRequest();
+    request.setApplication(application_.c_str());
+    request.setToken(context.params().getToken());
+    auto forgotten = co_await request.send();
+    if (!forgotten.ok()) {
+      context.fail(forgotten.status());
+      co_return;
+    }
     context.reply();
     co_return;
   }

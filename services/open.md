@@ -80,15 +80,16 @@ as in the dialog.
 
 ### Saved grants
 
-Each file given is kept, with the program it was given to and a token, in
-`/User/State/Open/Grants.json`, which no file view lets be written (see
+Each file given is kept, with the program it was given to and a token, by the
+[Policy service](policy.md), which keeps what a person allowed each application, in
+`/User/State/Policy/Grants.json`, which no file view lets be written (see
 [file views](files.md#file-views)). `choose` answers with the token, and the program keeps it, as in
 a list of recent files. In a later run, `Open.redeem` with the token gives the program the file
 again, and `Open.forget` forgets it. A token is honored only for the program it was given to, as
 the Loader names it to its services, and gives nothing to any other. A file given again keeps its
 first token, and becomes writable if it is given to write. A program keeps at most
 `Grants::kPerApplication` (256) grants, past which the one given longest ago goes.
-[grants.h](open/grants.h) holds the rules, which the `open grants` host test checks.
+[grants.h](policy/grants.h) holds the rules, which the `policy grants` host test checks.
 
 Grants are kept only for applications: the system's programs and what is inside a bundle
 [installed](../library/loader.md#installed-bundles) in `/User/Apps`, which nothing confined can

@@ -11,7 +11,7 @@
 #include <settings/json.h>
 #include <string>
 
-namespace desktop::open {
+namespace desktop::policy {
 namespace {
 
 int failures = 0;
@@ -96,6 +96,6 @@ int run() {
   return failures;
 }
 } // namespace
-} // namespace desktop::open
+} // namespace desktop::policy
 
-int main() { return desktop::open::run(); }
+int main() { return desktop::policy::run(); }

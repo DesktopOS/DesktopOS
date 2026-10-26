@@ -19,4 +19,22 @@ interface Policy {
   # read; kCanceled when the person chose not to open it, which records nothing; kNoCall when no
   # sheet could be shown.
   review @0 (program :Text) -> (approval :Loader.Approval);
+
+  # Keeps a file the person chose for `application` in a file dialog, named as the Loader names it
+  # to its services, and answers the token that gives it to that program again in a later run. A
+  # file already kept for it keeps its first token, and becomes writable if `write` is set. The
+  # token is empty for a program nothing is kept for: one outside the system and the installed
+  # bundles (services/open.md#saved-grants).
+  #
+  # kAccessDenied without `policy:open`; kInvalid for a path a file view could not hold.
+  keepFile @1 (application :Text, path :Text, write :Bool) -> (token :Text);
+
+  # The file `token` names for `application`, as keepFile kept it. kAccessDenied without
+  # `policy:open`; kNotFound for a token never kept for that program, or since forgotten.
+  redeemFile @2 (application :Text, token :Text) -> (path :Text, write :Bool);
+
+  # Forgets the file `token` names for `application`, so it gives nothing again, as the program
+  # asks through Open.forget. What a running program sees is left as it is. Errors as for
+  # redeemFile.
+  forgetFile @3 (application :Text, token :Text) -> ();
 }

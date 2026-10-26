@@ -8,6 +8,7 @@
  **********************************************************/
 #include "../loader/manifest.h"
 #include "approvals.h"
+#include "grants.h"
 #include "sheet.h"
 
 #include <algorithm>
@@ -20,6 +21,7 @@
 #include <base/rpc/server.h>
 #include <cerrno>
 #include <cstdio>
+#include <ctime>
 #include <filesystem/name.h>
 #include <filesystem/view.h>
 #include <memory>
@@ -27,10 +29,11 @@
 #include <service_registry.rpc.h>
 #include <settings/state.h>
 #include <string>
+#include <unistd.h>
 #include <vector>
 
-// Keeps what a person approved each application to do, and asks them on the trusted path: the
-// policy service of security.md. See services/policy.md.
+// Keeps what a person approved each application to do and the files they chose for it, and asks
+// them on the trusted path: the policy service of security.md. See services/policy.md.
 namespace desktop::policy {
 namespace {
 
@@ -42,6 +45,24 @@ constexpr const char *kOpenScope = "open";
 // services/vfs/vfs.cpp).
 constexpr const char *kProgram = "Policy";
 constexpr const char *kApprovalsFile = "Approvals.json";
+constexpr const char *kGrantsFile = "Grants.json";
+
+int64_t now() { return static_cast<int64_t>(std::time(nullptr)); }
+
+// A token no one can guess: 128 random bits in hexadecimal.
+std::string newToken() {
+  uint8_t bytes[16] = {};
+  if (getentropy(bytes, sizeof(bytes)) != 0) {
+    return {};
+  }
+  std::string token;
+  for (auto byte : bytes) {
+    constexpr const char *kDigits = "0123456789abcdef";
+    token += kDigits[byte >> 4];
+    token += kDigits[byte & 15];
+  }
+  return token;
+}
 
 // The bundle directory of an installed bundle's program, such as /User/Apps/Doom for
 // /User/Apps/Doom/Doom, or empty for any other path.
@@ -120,7 +141,8 @@ void fill(::Approval::Builder approval, const std::vector<Item> &approved) {
   }
 }
 
-// Keeps the answers and shows one sheet at a time, for every caller.
+// Keeps the answers and the files given to programs, and shows one sheet at a time, for every
+// caller.
 class Keeper {
 public:
   explicit Keeper(base::Executor &executor) : executor_(executor), turn_(executor) {}
@@ -143,6 +165,42 @@ public:
     busy_ = false;
     turn_.notify();
     co_return status;
+  }
+
+  // Keeps `path` for `application`, setting `token` to what gives it again, or leaving it empty for
+  // a program nothing is kept for.
+  SystemCallError keepFile(const std::string &application, const std::string &path, bool write,
+                           std::string &token) {
+    if (!filesystem::view::checkPath(path)) {
+      return SystemCallError::kInvalid;
+    }
+    if (!keptFor(application)) {
+      return SystemCallError::kSuccess;
+    }
+    auto made = newToken();
+    if (made.empty()) {
+      return SystemCallError::kUnexpected;
+    }
+    token = grants().add(application, path, write, std::move(made), now()).token;
+    keepGrants();
+    return SystemCallError::kSuccess;
+  }
+
+  // The grant `token` names for `application`, marked as given now, or null.
+  const Grant *redeemFile(const std::string &application, const std::string &token) {
+    const auto *grant = keptFor(application) ? grants().use(application, token, now()) : nullptr;
+    if (grant) {
+      keepGrants();
+    }
+    return grant;
+  }
+
+  bool forgetFile(const std::string &application, const std::string &token) {
+    if (!grants().forget(application, token)) {
+      return false;
+    }
+    keepGrants();
+    return true;
   }
 
 private:
@@ -247,10 +305,42 @@ private:
     return approvals;
   }
 
+  // The files given to programs, read the first time they are needed. This service alone writes
+  // them, so they are not read again.
+  Grants &grants() {
+    if (!grantsRead_) {
+      grantsRead_ = true;
+      settings::Value value;
+      settings::Diagnostic error;
+      auto missing = false;
+      if (settings::state::read(settings::state::file(kProgram, kGrantsFile), value, missing,
+                                error) &&
+          !grants_.load(value)) {
+        base::logWarning("The files given to programs could not be read, so none are kept.");
+      } else if (!missing && !error.message.empty()) {
+        base::logWarning("The files given to programs could not be read: %s.",
+                         error.format().c_str());
+      }
+    }
+    return grants_;
+  }
+
+  // Keeps what grants() holds, which a later run of each program redeems.
+  void keepGrants() {
+    settings::Diagnostic error;
+    if (!settings::state::write(settings::state::file(kProgram, kGrantsFile), grants_.save(),
+                                error)) {
+      base::logWarning("The files given to programs could not be kept: %s.",
+                       error.format().c_str());
+    }
+  }
+
   base::Executor &executor_;
   Look look_;
   base::Waiters turn_;
   bool busy_ = false;
+  Grants grants_;
+  bool grantsRead_ = false;
 };
 
 // One caller's connection, which knows what it may ask from the scopes the Loader gave it.
@@ -260,10 +350,7 @@ public:
       : keeper_(keeper), application_(std::move(application)), mayOpen_(mayOpen) {}
 
   base::rpc::Handled review(ReviewContext context) override {
-    if (!mayOpen_) {
-      base::logWarning("%s asked to review an application without policy:open.",
-                       application_.c_str());
-      context.fail(SystemCallError::kAccessDenied);
+    if (!mayOpen(context)) {
       co_return;
     }
     std::vector<Item> approved;
@@ -277,7 +364,63 @@ public:
     co_return;
   }
 
+  base::rpc::Handled keepFile(KeepFileContext context) override {
+    if (!mayOpen(context)) {
+      co_return;
+    }
+    auto params = context.params();
+    std::string token;
+    auto status = keeper_.keepFile(params.getApplication().cStr(), params.getPath().cStr(),
+                                   params.getWrite(), token);
+    if (status != SystemCallError::kSuccess) {
+      context.fail(status);
+      co_return;
+    }
+    context.results().setToken(token.c_str());
+    context.reply();
+    co_return;
+  }
+
+  base::rpc::Handled redeemFile(RedeemFileContext context) override {
+    if (!mayOpen(context)) {
+      co_return;
+    }
+    const auto *grant = keeper_.redeemFile(context.params().getApplication().cStr(),
+                                           context.params().getToken().cStr());
+    if (!grant) {
+      context.fail(SystemCallError::kNotFound);
+      co_return;
+    }
+    context.results().setPath(grant->path.c_str());
+    context.results().setWrite(grant->write);
+    context.reply();
+    co_return;
+  }
+
+  base::rpc::Handled forgetFile(ForgetFileContext context) override {
+    if (!mayOpen(context)) {
+      co_return;
+    }
+    if (!keeper_.forgetFile(context.params().getApplication().cStr(),
+                            context.params().getToken().cStr())) {
+      context.fail(SystemCallError::kNotFound);
+      co_return;
+    }
+    context.reply();
+    co_return;
+  }
+
 private:
+  // Whether the caller was given policy:open, failing the call if not.
+  template <typename Context> bool mayOpen(Context &context) {
+    if (!mayOpen_) {
+      base::logWarning("%s asked for what the Open service asks without policy:open.",
+                       application_.c_str());
+      context.fail(SystemCallError::kAccessDenied);
+    }
+    return mayOpen_;
+  }
+
   Keeper &keeper_;
   const std::string application_;
   const bool mayOpen_;

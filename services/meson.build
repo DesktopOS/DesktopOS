@@ -283,7 +283,7 @@ capnp_schemas += {'power': 'services/power/power.capnp'}
 
 # Opens programs as themselves and gives them the files a person chooses for them; see open.md. Its
 # file dialogs are the UI library's, drawn in a dialog of the caller's window.
-program_sources += {'Open': files('open/open.cpp', 'open/chooser.cpp', 'open/grants.cpp')}
+program_sources += {'Open': files('open/open.cpp', 'open/chooser.cpp')}
 program_schemas += {
   'Open': [
     'open',
@@ -305,13 +305,14 @@ service_programs += ['Open']
 package_manifests += files('open/open.json')
 capnp_schemas += {'open': 'services/open/open.capnp'}
 
-# Keeps what a person approved applications to do, and asks them on the trusted path; see
-# policy.md. It reads bundles' manifests with the Loader's parser, compiled again here, and draws its
-# review sheets with the UI library in the compositor's trusted window.
+# Keeps what a person approved applications to do and the files they chose for them, and asks them
+# on the trusted path; see policy.md. It reads bundles' manifests with the Loader's parser, compiled
+# again here, and draws its review sheets with the UI library in the compositor's trusted window.
 program_sources += {
   'Policy': files(
     'policy/policy.cpp',
     'policy/approvals.cpp',
+    'policy/grants.cpp',
     'policy/sheet.cpp',
     'loader/manifest.cpp',
     'loader/json.cpp',
@@ -432,13 +433,13 @@ log_filter_test = executable(
 )
 test('log filtering', log_filter_test)
 
-# The files the Open service keeps for programs, tested the same way, with the settings library's
+# The files the Policy service keeps for programs, tested the same way, with the settings library's
 # JSON, which the service saves them in.
 grants_test = executable(
   'grants-test',
   files(
-    'open/grants_test.cpp',
-    'open/grants.cpp',
+    'policy/grants_test.cpp',
+    'policy/grants.cpp',
     '../library/settings/value.cpp',
     '../library/settings/path.cpp',
     '../library/settings/json.cpp',
@@ -450,7 +451,7 @@ grants_test = executable(
     '-I' + meson.project_source_root() / 'user-include',
   ] + boost_include + first_party_warning_flags,
 )
-test('open grants', grants_test)
+test('policy grants', grants_test)
 
 # What a person approved for applications, kept by the Policy service, tested the same way.
 approvals_test = executable(

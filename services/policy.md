@@ -1,11 +1,13 @@
 # Policy
 
-The Policy service keeps what a person has approved each application to do, and asks them on the
-[trusted path](windows.md#the-trusted-path): the policy service of
+The Policy service keeps what a person has approved each application to do and the files they chose
+for it, and asks them on the [trusted path](windows.md#the-trusted-path): the policy service of
 [security.md](../security.md#policy-and-the-trusted-path). [policy.capnp](policy/policy.capnp) is
 its interface, and [policy.cpp](policy/policy.cpp) the service. It identifies a caller by the
 connection the Loader made, and its scopes decide what the caller may ask: `policy:open`, which only
-the [Open service](open.md) declares, lets it ask what an application may have. No bundle can reach
+the [Open service](open.md) declares, lets it ask what an application may have and keep, give again
+and forget the files a person chose for one in a file dialog, as
+[saved grants](open.md#saved-grants) describes. No bundle can reach
 it, so it is not attack surface for one.
 
 ## The review sheet

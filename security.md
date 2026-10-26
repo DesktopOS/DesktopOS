@@ -250,8 +250,9 @@ file view can write, and shows the review sheet in the compositor's
 [trusted window](services/windows.md#the-trusted-path), which only a holder of `windows:trusted` may
 make and no bundle may declare. It is drawn above everything over a shade across the screen, every
 other window is modal to it, and input reaches it only after half a second, and only keys and
-buttons pressed while it was there. Saved powerbox grants are still the Open service's and profiles
-are still settings, and a full-access program can still write any of them.
+buttons pressed while it was there. It keeps saved powerbox grants too, which the Open service asks
+it to keep and give again. Profiles are still settings, and a full-access program can still write
+any of them.
 
 ## Quarantine
 

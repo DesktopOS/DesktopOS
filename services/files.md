@@ -125,8 +125,8 @@ launches in turn; a program without one sees what its launcher sees. The rules a
 - A few paths on the user volume are read-only in every view whatever it grants, so a confined
   program cannot plant code that an unconfined one later runs: the settings (which hold what
   sandbox profiles allow), the bundles in `/User/Apps`, the files zsh, ssh and git read at startup
-  in the home directory, and `/User/State/Open`, where the Open service keeps the files it has given
-  programs; `kProtected` in [vfs.cpp](vfs/vfs.cpp) lists them. Nothing at or below one is writable,
+  in the home directory, and `/User/State/Policy`, where the [Policy service](policy.md) keeps what a
+  person approved applications to do and the files given to them; `kProtected` in [vfs.cpp](vfs/vfs.cpp) lists them. Nothing at or below one is writable,
   however a grant names it. A grant of the whole home directory therefore makes the home directory
   itself read-only, since protected names are in it, and leaves what is below it writable.
 - A view can grow while its program runs: the Loader adds files a person chose for it

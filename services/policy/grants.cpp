@@ -4,7 +4,7 @@
  *   SPDX-License-Identifier: MIT
  *
  *   Files given to programs
- *   Desktop Open Service
+ *   Desktop Policy Service
  **********************************************************/
 #include "grants.h"
 
@@ -12,7 +12,7 @@
 #include <filesystem/view.h>
 #include <utility>
 
-namespace desktop::open {
+namespace desktop::policy {
 namespace {
 
 // Where bundles are installed. See library/loader.md#installed-bundles.
@@ -117,4 +117,4 @@ bool Grants::forget(std::string_view application, std::string_view token) {
            return (grant.application == application) && (grant.token == token);
          }) != 0;
 }
-} // namespace desktop::open
+} // namespace desktop::policy

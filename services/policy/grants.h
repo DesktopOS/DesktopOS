@@ -4,7 +4,7 @@
  *   SPDX-License-Identifier: MIT
  *
  *   Files given to programs
- *   Desktop Open Service
+ *   Desktop Policy Service
  **********************************************************/
 #pragma once
 #include <cstddef>
@@ -17,7 +17,7 @@
 // The files a person has chosen for programs in a file dialog, each under a token the program keeps
 // to be given the file again in a later run. Kept apart from reading and writing the file they are
 // saved in, so the rules are tested on the build machine. See services/open.md#saved-grants.
-namespace desktop::open {
+namespace desktop::policy {
 
 struct Grant {
   // The program it was given to, as the Loader names it to its services: its name for one under
@@ -67,4 +67,4 @@ public:
 private:
   std::vector<Grant> grants_;
 };
-} // namespace desktop::open
+} // namespace desktop::policy
