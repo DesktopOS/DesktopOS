@@ -65,6 +65,35 @@ resource cannot be mapped by the CPU. The AMD driver attaches its buffers; Virti
 answers `kNoCall`: another connection can present its resources, but only the context that
 made one names it in commands.
 
+## Client isolation
+
+What a client holding a `gpu` device can reach was reviewed by reading both drivers on 2026-10-26,
+for [security.md](../security.md#gpu); nothing below was tested by an attack.
+
+- **Memory.** In the AMD driver's own logic no client reaches memory it was not given. Clients
+  submit only to the graphics and compute engines; each context runs in its own VMID, which the
+  driver writes into the ring and the client cannot choose; mappings must lie inside the client's
+  own buffers, and it controls only their access and memory-type bits; new memory is zeroed; sharing
+  goes only through channels a client holds. This rests on the command processor's firmware keeping
+  privileged registers from user command buffers, as Linux's amdgpu also assumes. VirtioGpu names no
+  virtio identifier to its clients, but Venus streams reach the host unparsed, so isolation between
+  contexts is the host's virglrenderer's.
+- **Availability.** Any client can take the GPU from every other. There is no reset, so a hung or
+  faulting command buffer stops it until the machine restarts (see the AMD driver's
+  [limitations](amdgpu/README.md#limitations)), and a lost context never releases its VMID or memory.
+  Contexts are limited per device, fourteen in all, not per client, so one client can hold every
+  VMID and the compositor's next context is refused. Memory quotas are per context, page tables and
+  mappings are not counted, and memory another context has attached leaves its owner's quota once the
+  owner releases it.
+- **Hardening.** The per-VMID GDS, GWS and OA ranges and shader memory bases are programmed for VMID
+  0 only, which amdgpu sets for every VMID; a rejected packet marks lost every context with work on
+  that ring, not only the one at fault; and an attached resource is writable by whoever holds it.
+
+So `devices:gpu` stays a grant a person approves with a caution, and before untrusted bundles are
+given the GPU the AMD driver needs a reset that blames one context, a limit on contexts per client
+with a VMID kept for the compositor, memory charged to its client including what it attached and
+its page tables, and the other VMIDs' GDS, GWS and OA ranges zeroed.
+
 ## The AMD native context
 
 The AMD driver speaks the protocol Mesa's `amdgpu_virtio` layer sends

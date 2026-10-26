@@ -305,6 +305,37 @@ service_programs += ['Open']
 package_manifests += files('open/open.json')
 capnp_schemas += {'open': 'services/open/open.capnp'}
 
+# Keeps what a person approved applications to do, and asks them on the trusted path; see
+# policy.md. It reads bundles' manifests with the Loader's parser, compiled again here, and draws its
+# review sheets with the UI library in the compositor's trusted window.
+program_sources += {
+  'Policy': files(
+    'policy/policy.cpp',
+    'policy/approvals.cpp',
+    'policy/sheet.cpp',
+    'loader/manifest.cpp',
+    'loader/json.cpp',
+  ),
+}
+program_schemas += {
+  'Policy': [
+    'policy',
+    'loader',
+    'window',
+    'keyboard',
+    'pointer',
+    'vfs',
+    'filesystem',
+    'service_registry',
+    'logger',
+  ],
+}
+program_libraries += {'Policy': ['settings', 'ui', 'window', 'skia', 'drawing']}
+program_extra_flags += {'Policy': skia_public_flags + boost_include}
+service_programs += ['Policy']
+package_manifests += files('policy/policy.json')
+capnp_schemas += {'policy': 'services/policy/policy.capnp'}
+
 # Publishes the system's time zone for every program's C library; see time.md.
 program_sources += {'Time': files('time/time.cpp')}
 program_schemas += {'Time': ['time', 'vfs', 'filesystem', 'service_registry', 'logger']}
@@ -420,6 +451,28 @@ grants_test = executable(
   ] + boost_include + first_party_warning_flags,
 )
 test('open grants', grants_test)
+
+# What a person approved for applications, kept by the Policy service, tested the same way.
+approvals_test = executable(
+  'approvals-test',
+  files(
+    'policy/approvals_test.cpp',
+    'policy/approvals.cpp',
+    '../library/settings/value.cpp',
+    '../library/settings/path.cpp',
+    '../library/settings/json.cpp',
+  ),
+  native: true,
+  sources: system_call_generated_headers,
+  cpp_args: [
+    '-std=gnu++23',
+    '-I' + meson.project_source_root() / 'common-include',
+    '-I' + generated_include,
+    '-I' + meson.project_source_root() / 'user-include',
+    '-I' + meson.current_source_dir() / 'loader',
+  ] + boost_include + first_party_warning_flags,
+)
+test('policy approvals', approvals_test)
 
 # Mount point naming, policy tested the same way.
 naming_test = executable(

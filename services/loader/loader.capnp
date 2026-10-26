@@ -63,6 +63,11 @@ interface Loader {
   # malformed grant, or for `open` with a restriction or `profile`. See
   # library/loader.md#opened-programs.
   #
+  # `approval`, when given with `open`, is what a person approved of the program's declaration on
+  # its review sheet: the program has only the `uses` entries, `jit` and folders of its declaration
+  # that it names, as the Open service opens an installed bundle. kInvalid without `open`. See
+  # security.md#the-review-sheet.
+  #
   # `priority` starts the program below normal, as a Unix child inherits its parent's niceness: the
   # Loader sets the level before the program's first thread runs, and lowers a manifest's level to
   # it. The C library asks for its own process's level when that is below normal. Starting a
@@ -92,7 +97,8 @@ interface Loader {
              open        :Bool,
              grants      :List(FileGrant),
              grantor     :UInt64,
-             priority    :LaunchPriority)
+             priority    :LaunchPriority,
+             approval    :Approval)
          -> (process    :UInt32 $Rpc.handle(process),
              suspension :UInt32 $Rpc.handle(suspend),
              session    :UInt64);
@@ -184,6 +190,22 @@ struct Restriction {
   # given the same name by launchers seeing the same /tmp share it. See
   # services/files.md#private-tmp.
   temporary @4 :Text;
+}
+
+# What a person approved of an application's declaration, which narrows it when it is opened. See
+# Loader.launch.
+struct Approval {
+  # Whether the launch carries one; without, the declaration is whole.
+  given @0 :Bool;
+
+  # The `uses` entries approved, as the manifest writes them.
+  uses @1 :List(Text);
+
+  # Whether it may compile code, if it declares `jit`.
+  jit @2 :Bool;
+
+  # The folders of its `files` approved, each to write or only to read.
+  files @3 :List(FileGrant);
 }
 
 # One subtree of a file view: an absolute path, without `.` or `..`, and whether what is below it

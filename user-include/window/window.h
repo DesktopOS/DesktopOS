@@ -214,9 +214,9 @@ public:
   Window &operator=(const Window &) = delete;
 
   // Opens a window of one of the kinds in services/compositor/window.capnp: a tiled application
-  // window, the single undecorated desktop panel, or an overlay the client positions. An overlay
-  // starts one logical unit wide at the top left and is placed with setGeometry, which only
-  // overlays may call.
+  // window, the single undecorated desktop panel, an overlay the client positions, or the trusted
+  // window the compositor centers. An overlay starts one logical unit wide at the top left and is
+  // placed with setGeometry, which only overlays may call.
   //
   // kFullscreen asks for a tiled window to open fullscreen. The person can take it out and put it
   // back with Super+Enter, and where they left its application's last window outweighs the request.

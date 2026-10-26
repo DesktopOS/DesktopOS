@@ -80,7 +80,9 @@ as zsh and the toybox commands, have none, so that they pass on their launcher's
 authority.
 
 `application` describes the program to people and the desktop: its launcher entries
-([launcher.md](../apps/shell/launcher.md#application-entries)). The Loader, Device Manager
+([launcher.md](../apps/shell/launcher.md#application-entries)), and in `reasons`, why it needs
+what it declares, keyed by a `uses` entry, `jit` or a folder of `files`, which its
+[review sheet](../services/policy.md#the-review-sheet) shows. The Loader, Device Manager
 and Vfs accept the key without reading inside it, so nothing in it can fail a launch or the
 installed catalog; `parseApplication` in [manifest.h](../services/loader/manifest.h) is its
 parser, for the [application catalog](../user-include/applications/catalog.h).
@@ -116,6 +118,7 @@ The Loader's own opens are not checked, and carry the scopes they need: its open
 | `windows` | `desktop` | the panel, overlays, `closeAll`, `setBrightness` and changing workspaces; see [window.capnp](../services/compositor/window.capnp) |
 | `windows` | `trusted` | the trusted window; see [The trusted path](../services/windows.md#the-trusted-path) |
 | `open` | `command` | running command lines through the Open service; see [services/open.md](../services/open.md) |
+| `policy` | `open` | asking what an installed application may have, which may show its review sheet; see [services/policy.md](../services/policy.md) |
 
 The device scopes are enforced by the Device Manager, which holds each caller's
 scopes beside its connection; see
@@ -218,6 +221,11 @@ the desktop starts programs. `open` in `Loader.launch` asks for it, and only a c
   path: Doom declares `{"/Home/Doom": "write"}`. `"files": "all"` gives it the whole namespace
   instead, as the Files and Settings applications declare; only a system manifest may. `openedView`
   in [manifest.h](../services/loader/manifest.h) computes the view.
+- **Approval.** An installed bundle is opened with what a person approved of its declaration on its
+  [review sheet](../services/policy.md#the-review-sheet), the launch's `approval`: its declaration
+  is narrowed to the `uses` entries, `jit` and folders approved before anything else is computed
+  (`approved` in [manifest.h](../services/loader/manifest.h)). One that opens no windows runs in a
+  Terminal started under what was approved, which bounds the Terminal's profile launch of it.
 - **Given files.** The launch's `grants`, the files of an [intent](../services/open.md#intents),
   are added to that view, each replacing a grant of the same path. Each must be within what the
   session `grantor`, the program that asked for the opening, sees; otherwise the launch fails with
@@ -461,7 +469,7 @@ relocatable, so the same directory runs as `/User/Apps/Doom/Doom` or
   `application` may appear. A bundle may not use what only the system's manifests grant: `devices` with
   any scope but `gpu`, `volumes`, a wildcard, a `driver.`, `filesystem.` or `bar.` service (a
   [bar item](bar/README.md) acts with its service's authority), a scope of
-  `loader` or `open`, `windows:trusted`, or `"files": "all"`. The manifest is not authenticated, so it limits honest programs rather
+  `loader`, `open` or `policy`, `windows:trusted`, or `"files": "all"`. The manifest is not authenticated, so it limits honest programs rather
   than confining hostile ones; what makes it a boundary is that the system-only
   services stay out of reach. A manifest that does not parse or breaks these rules
   fails the launch, with the reason in the log, rather than running the program with

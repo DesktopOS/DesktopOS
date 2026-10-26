@@ -145,6 +145,25 @@ std::string read(const std::string &path) {
   return std::string(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
 }
 
+// What the Policy service keeps of what a person approved applications to do. The suite writes it,
+// as only a program seeing the whole namespace may, so opening an installed bundle asks no one: the
+// review sheet itself needs a person. See services/policy.md.
+const std::string kApprovals = "/User/State/Policy/Approvals.json";
+
+// Answers OpenProbe's review sheet: its use of `open`, and its folder `declared`, each approved or
+// declined.
+bool answer(const std::string &program, const std::string &declared, bool open, bool folder) {
+  (void)mkdir("/User/State/Policy", 0700);
+  auto use = R"({"uses": "open"})";
+  auto folderItem = R"({"folder": ")" + declared + R"(", "write": true})";
+  auto approved =
+      std::string(open ? use : "") + ((open && folder) ? ", " : "") + (folder ? folderItem : "");
+  auto declined =
+      std::string(open ? "" : use) + ((!open && !folder) ? ", " : "") + (folder ? "" : folderItem);
+  return write(kApprovals, R"({"applications": {")" + program + R"(": {"approved": [)" + approved +
+                               R"(], "declined": [)" + declined + "]}}}");
+}
+
 // AccessProbe run as a command line, which the suite's open:command allows.
 void commands(Checks &checks, const std::string &outside) {
   checks.expect(command({"AccessProbe", "read", kProbe}), kAllowed, "the system volume");
@@ -188,6 +207,7 @@ void bundled(Checks &checks, const std::string &root, const std::string &outside
   const auto declared = root + "/opening-declared";
   const auto given = root + "/opening-given";
   auto madeApps = !mkdir(apps.c_str(), 0755);
+  auto kept = read(kApprovals);
   auto remove = [&] {
     (void)unlink(manifest.c_str());
     (void)unlink(program.c_str());
@@ -207,13 +227,14 @@ void bundled(Checks &checks, const std::string &root, const std::string &outside
                       {"name": "Outside", "arguments": ["read", "%s"]},
                       {"name": "Declared", "arguments": ["write", "%s/file"]},
                       {"name": "Bundle", "arguments": ["read", "%s"]},
-                      {"name": "Command", "arguments": ["command", "AccessProbe", "read", "%s"]}
+                      {"name": "Command", "arguments": ["command", "AccessProbe", "read", "%s"]},
+                      {"name": "Open", "arguments": ["service", "open"]}
                     ]}})",
                 declared.c_str(), given.c_str(), outside.c_str(), declared.c_str(),
                 manifest.c_str(), kProbe);
   if (image.empty() || mkdir(bundle.c_str(), 0755) || !write(program, image) ||
       chmod(program.c_str(), 0755) || !write(manifest, text) || mkdir(declared.c_str(), 0755) ||
-      !write(given, "given")) {
+      !write(given, "given") || !answer(program, declared, true, true)) {
     desktop::base::logError("Opening: the bundle could not be written (errno %d).", errno);
     ++checks.failures;
     remove();
@@ -236,6 +257,22 @@ void bundled(Checks &checks, const std::string &root, const std::string &outside
                 -static_cast<int>(SystemCallError::kNotFound), "an entry the bundle does not have");
   checks.expect(application(root + "/OpenProbe", "", kNoTerminal),
                 -static_cast<int>(SystemCallError::kNotFound), "a program that is not installed");
+  checks.expect(application(program, "Open", kNoTerminal), kAllowed,
+                "a service an opened bundle was approved");
+  checks.expect(command({"OpenProbe", "service", "open"}), kAllowed,
+                "a service a bundle opened by its bare name was approved");
+
+  // What the person declined on its review sheet, it does not have, however it is opened.
+  checks.expect(answer(program, declared, false, false), true, "declining what OpenProbe declares");
+  checks.expect(application(program, "Open", kNoTerminal), kRefused,
+                "a service an opened bundle was declined");
+  checks.expect(command({"OpenProbe", "service", "open"}), kRefused,
+                "a service a bundle opened by its bare name was declined");
+  checks.expect(command({program, "service", "open"}), kRefused,
+                "a service a bundle opened by its path was declined");
+  checks.expect(application(program, "Declared", kNoTerminal), kMissing,
+                "a folder an opened bundle was declined");
+  checks.expect(answer(program, declared, true, true), true, "approving what OpenProbe declares");
 
   // The same bundle anywhere but /User/Apps runs as a command line does: its manifest still bounds
   // what it uses, but it sees what a terminal would and is given no data directory.
@@ -271,6 +308,11 @@ void bundled(Checks &checks, const std::string &root, const std::string &outside
       kAllowed, "an intent with a file its caller sees");
 
   remove();
+  if (kept.empty()) {
+    (void)unlink(kApprovals.c_str());
+  } else {
+    (void)write(kApprovals, kept);
+  }
   if (madeApps) {
     (void)rmdir(apps.c_str());
   }

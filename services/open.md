@@ -20,6 +20,11 @@ the program does not have, is `kNotFound`, so a caller can start only what is in
 the arguments its own manifest gives it. A program that opens no windows runs in a Terminal of its
 own, unless it is given an intent, which a Terminal could not pass on.
 
+An installed bundle, opened this way or by a command line that names it, first goes through the
+[Policy service](policy.md#the-review-sheet), which shows its review sheet the first time and
+answers with what the person approved; the opening carries that to the Loader. Declining the sheet
+fails the call with `kCanceled`.
+
 `Open.command` runs a command line as a person typing it would: the first argument names the
 program, as a bare name or an absolute path, and the rest are passed without expansion. Arguments
 are a way to drive a program, so only a caller given `open:command` may: the Shell, for the
@@ -102,7 +107,7 @@ runs under the name, so it is given the file it chose and an empty token, and re
 - **Saving through a temporary file.** A program given one file cannot write a temporary file beside
   it and rename it over the chosen one; it must write the file itself.
 - **The powerbox can be imitated.** A program can draw something that looks like the file dialog in
-  a window of its own. That gains it nothing it could not already reach, but the
-  [trusted path](../security.md#policy-and-the-trusted-path) that would let a person tell them apart
-  is still to come, as is synthesized input being kept from the service's dialog.
+  a window of its own. That gains it nothing it could not already reach, but the dialog is drawn in
+  the program's window rather than on the [trusted path](windows.md#the-trusted-path), so a person
+  cannot tell them apart.
 - **Nothing lists or revokes grants** but the program itself, until the Privacy page.

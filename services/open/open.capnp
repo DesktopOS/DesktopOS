@@ -15,8 +15,12 @@ interface Open {
   # files must be ones the caller sees, since they are added to what the program sees. The process
   # handle can wait for it and read its exit code.
   #
+  # A bundle installed in /User/Apps is opened with what the person approved of its declaration,
+  # which the Policy service asks on its review sheet the first time (services/policy.md).
+  #
   # kNotFound for a path no installed application has, or an entry it does not have; kAccessDenied
-  # for a file the caller does not see; kInvalid for an intent past the bounds below.
+  # for a file the caller does not see; kInvalid for an intent past the bounds below; kCanceled
+  # when the person declined to open it on its review sheet.
   application @0 (path :Text, entry :Text, intent :Intent)
       -> (process :UInt32 $Rpc.handle(process));
 
@@ -24,11 +28,12 @@ interface Open {
   # as a bare name or an absolute path, and what it is given, without expansion. With `terminal`, a
   # program that opens no windows runs in a Terminal of its own, as the launcher's Run row asks;
   # without, its output goes to the log. The program is opened as itself, as `application` opens
-  # one, with no intent. The process handle can wait for it and read its exit code.
+  # one, with no intent, and a name that starts an installed bundle is reviewed as it is there. The
+  # process handle can wait for it and read its exit code.
   #
   # kAccessDenied unless the caller was given `open:command`, which only the system's manifests can
   # give: arguments are a way to drive a program, so only the desktop passes them. kNotFound for a
-  # program that cannot be started.
+  # program that cannot be started; kCanceled as for `application`.
   command @1 (arguments :List(Text), terminal :Bool) -> (process :UInt32 $Rpc.handle(process));
 
   # Shows a file dialog in `dialog`, a dialog of one of the caller's windows that the caller made

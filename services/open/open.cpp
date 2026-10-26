@@ -20,11 +20,14 @@
 #include <base/rpc/client.h>
 #include <base/rpc/server.h>
 #include <ctime>
+#include <filesystem/name.h>
 #include <filesystem/view.h>
 #include <loader.rpc.h>
 #include <memory>
 #include <open.rpc.h>
 #include <open/intent.h>
+#include <optional>
+#include <policy.rpc.h>
 #include <service_registry.rpc.h>
 #include <settings/state.h>
 #include <string>
@@ -63,6 +66,18 @@ std::string newToken() {
   return token;
 }
 
+// Where bundles are installed, each an application of its own. See
+// library/loader.md#installed-bundles.
+constexpr std::string_view kInstalledBundles = "/User/Apps";
+
+// What a person approved of an installed application's declaration, which its opening carries. See
+// Loader.launch's `approval`.
+struct Approval {
+  std::vector<std::string> uses;
+  bool jit = false;
+  std::vector<IntentFile> files;
+};
+
 // What a launch through the Loader asks for, beyond the program and its arguments.
 struct Opening {
   std::string name;
@@ -74,6 +89,9 @@ struct Opening {
 
   // Whether a program that opens no windows runs in a Terminal of its own.
   bool terminal = true;
+
+  // For an installed application, what the person approved of what it declares.
+  std::optional<Approval> approval;
 };
 
 // Opens programs through the Loader, for every caller.
@@ -133,6 +151,69 @@ public:
     }
   }
 
+  // What the installed application whose program is at `program` may have of what it declares,
+  // which the Policy service answers, asking the person on the trusted path if it has not yet.
+  base::Async<SystemCallError> review(const std::string &program, Approval &approval) {
+    auto opened = co_await base::openService(executor_, "policy");
+    if (!opened.ok()) {
+      co_return opened.status();
+    }
+    base::rpc::Client transport(executor_, opened.handles.service.take(),
+                                rpc::Policy::kInterfaceId);
+    rpc::Policy::Client policy(transport);
+    transport.start();
+    auto request = policy.reviewRequest();
+    request.setProgram(program.c_str());
+    auto reviewed = co_await request.send();
+    if (reviewed.ok()) {
+      auto approved = reviewed.results().getApproval();
+      for (auto use : approved.getUses()) {
+        approval.uses.emplace_back(use.cStr());
+      }
+      approval.jit = approved.getJit();
+      for (auto folder : approved.getFiles()) {
+        approval.files.push_back({folder.getPath().cStr(), folder.getWrite()});
+      }
+    }
+    transport.stop();
+    co_return reviewed.status();
+  }
+
+  // The installed bundle's program that the command name `name` starts, or empty for one that is
+  // not: a bare name starts /User/Apps/<name>/<name> before a system program of that name, as the
+  // Loader resolves it, and an absolute path is one where it names a bundle's program directly in
+  // /User/Apps. The catalog's spelling is used where it lists the bundle, so the application is
+  // named the same however it is typed.
+  std::string installedProgram(const std::string &name) {
+    namespace view = filesystem::view;
+    std::string path;
+    if (!name.starts_with('/')) {
+      if (name.empty() || (name.find('/') != std::string::npos) || (name == ".") ||
+          (name == "..")) {
+        return {};
+      }
+      path = std::string(kInstalledBundles) + "/" + name + "/" + name;
+      if (access(path.c_str(), F_OK) != 0) {
+        return {};
+      }
+    } else {
+      auto parts = view::components(name);
+      if (!view::checkPath(name) || !view::holds(kInstalledBundles, name) ||
+          (parts.size() != view::components(kInstalledBundles).size() + 2) ||
+          !filesystem::sameName(parts[parts.size() - 1], parts[parts.size() - 2])) {
+        return {};
+      }
+      path = name;
+    }
+    catalog_.read();
+    for (const auto &entry : catalog_.entries()) {
+      if (filesystem::sameName(entry.path, path)) {
+        return entry.path;
+      }
+    }
+    return path;
+  }
+
   // The installed application `path` names, with the entry `entry` names, or null. The catalog is
   // read again each time, so a bundle installed since is found; the system's manifests are read
   // once, since the system volume is sealed.
@@ -167,6 +248,20 @@ public:
       arguments.set(index, opening.arguments[index].c_str());
     }
     request.setOpen(true);
+    if (opening.approval) {
+      auto approval = request.initApproval();
+      approval.setGiven(true);
+      auto uses = approval.initUses(static_cast<unsigned>(opening.approval->uses.size()));
+      for (unsigned index = 0; index < uses.size(); ++index) {
+        uses.set(index, opening.approval->uses[index].c_str());
+      }
+      approval.setJit(opening.approval->jit);
+      auto folders = approval.initFiles(static_cast<unsigned>(opening.approval->files.size()));
+      for (unsigned index = 0; index < folders.size(); ++index) {
+        folders[index].setPath(opening.approval->files[index].path.c_str());
+        folders[index].setWrite(opening.approval->files[index].write);
+      }
+    }
 
     // A program that opens no windows runs in a Terminal, as a person starting it expects, unless
     // it has an intent to take, which a Terminal could not pass on.
@@ -262,6 +357,10 @@ public:
       opening.arguments.insert(opening.arguments.end(), entry->arguments.begin(),
                                entry->arguments.end());
     }
+    if (auto status = co_await approve(opening); status != SystemCallError::kSuccess) {
+      context.fail(status);
+      co_return;
+    }
 
     auto status = SystemCallError::kSuccess;
     auto process = co_await broker_.open(std::move(opening), status);
@@ -290,6 +389,10 @@ public:
     }
     opening.name = opening.arguments.front();
     opening.terminal = context.params().getTerminal();
+    if (auto status = co_await approve(opening); status != SystemCallError::kSuccess) {
+      context.fail(status);
+      co_return;
+    }
 
     auto status = SystemCallError::kSuccess;
     auto process = co_await broker_.open(std::move(opening), status);
@@ -411,6 +514,29 @@ public:
   }
 
 private:
+  // For an opening of an installed application, what the person approved of it, asking first if
+  // they have not answered everything it declares; the opening then starts exactly the program
+  // reviewed. kSuccess for anything else, which has nothing kept for it to approve. See
+  // services/policy.md.
+  base::Async<SystemCallError> approve(Opening &opening) {
+    auto program = broker_.installedProgram(opening.name);
+    if (program.empty()) {
+      co_return SystemCallError::kSuccess;
+    }
+    Approval approval;
+    if (auto status = co_await broker_.review(program, approval);
+        status != SystemCallError::kSuccess) {
+      if (status != SystemCallError::kCanceled) {
+        base::logWarning("%s could not be opened, as what it may do was not approved: %ld.",
+                         program.c_str(), static_cast<long>(status));
+      }
+      co_return status;
+    }
+    opening.name = std::move(program);
+    opening.approval = std::move(approval);
+    co_return SystemCallError::kSuccess;
+  }
+
   // Replies with what waiting for the process and reading its exit code need, and no more.
   template <typename Context> static void reply(Context &context, const base::Process &process) {
     try {

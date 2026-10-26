@@ -137,7 +137,17 @@ struct LaunchEntry {
 // nothing here can fail a launch or the installed catalog; parseApplication is for the desktop's
 // readers.
 struct Application {
+  // Bounds on `reasons`, which a bundle's manifest gives.
+  static constexpr size_t kMaximumReasons = 32;
+  static constexpr size_t kMaximumReasonKey = 256;
+  static constexpr size_t kMaximumReason = 200;
+
   std::vector<LaunchEntry> launch;
+
+  // Why the program needs what it declares, which its review sheet shows beside each: keyed by a
+  // `uses` entry as written, `jit`, or a folder's path in `files`. See
+  // security.md#the-review-sheet.
+  std::vector<std::pair<std::string, std::string>> reasons;
 
   bool operator==(const Application &) const = default;
 };
@@ -272,6 +282,22 @@ inline constexpr std::string_view kInstalledBundles = "/User/Apps";
 // one anywhere else is opened as a full-access terminal would run it.
 bool installedBundle(std::string_view bundle);
 
+// What a person approved of an installed application's declaration on its review sheet, which an
+// opened launch of it carries: `uses` entries, whether it may compile code, and folders of its
+// `files`, each written or only read. See security.md#the-review-sheet.
+struct Approval {
+  std::vector<std::string> uses;
+  bool jit = false;
+  std::vector<filesystem::FileGrant> files;
+
+  bool operator==(const Approval &) const = default;
+};
+
+// `declaration` narrowed to what `approval` approves: the `uses` entries it names, `jit` if it
+// approves it, and the folders it names, only read where it approves only reading. The rest of the
+// declaration is left as it is.
+Declaration approved(Declaration declaration, const Approval &approval);
+
 // The file view a program opened as itself starts with: the whole namespace for a program without a
 // declaration, which has its launcher's authority and so the Open service's, for one declaring
 // `"files": "all"`, and for one in a bundle that is not installed, which whatever can write it
@@ -286,9 +312,9 @@ filesystem::FileView openedView(const Declaration *declaration, std::string_view
 // bundle directory named `bundle`. A bundle declares what it uses, whether it compiles code (`jit`)
 // and what it sees when opened (`files`) and nothing else, names itself, and may not use what only
 // a system manifest can grant: device access other than `devices:gpu`, the partition layer, a
-// wildcard, a driver or file system's service, a bar item, a scope of the Loader or of Open, the
-// trusted window, or the whole namespace when opened. False, with `error` set, if it breaks any of
-// those rules. See library/loader.md#application-bundles.
+// wildcard, a driver or file system's service, a bar item, a scope of the Loader, Open or Policy,
+// the trusted window, or the whole namespace when opened. False, with `error` set, if it breaks any
+// of those rules. See library/loader.md#application-bundles.
 bool checkBundleDeclaration(const Declaration &declaration, std::string_view bundle,
                             std::string &error);
 } // namespace desktop::loader

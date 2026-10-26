@@ -92,11 +92,13 @@ constexpr const char *kSharedTarget = "/Desktop/Data/Posix/usr";
 // Paths below where /User leads that no file view lets be written, whatever its grants say, since a
 // program confined to a view could otherwise plant code that an unconfined one later runs: the
 // settings, which hold what sandbox profiles allow, the bundles, what zsh, ssh and git read at
-// startup, and the files the Open service has given programs, which it keeps in its state. See
+// startup, the files the Open service has given programs, which it keeps in its state, and what the
+// Policy service keeps of what a person approved applications to do. See
 // services/files.md#file-views.
 constexpr std::string_view kProtected[] = {
-    "/Settings",     "/Apps",          "/Home/.zshrc", "/Home/.zshenv",    "/Home/.zprofile",
-    "/Home/.zlogin", "/Home/.zlogout", "/Home/.ssh",   "/Home/.gitconfig", "/State/Open",
+    "/Settings",        "/Apps",         "/Home/.zshrc",   "/Home/.zshenv",
+    "/Home/.zprofile",  "/Home/.zlogin", "/Home/.zlogout", "/Home/.ssh",
+    "/Home/.gitconfig", "/State/Open",   "/State/Policy",
 };
 
 // Device zero means "inherit the current mount" in Directory replies, so real devices start at one.

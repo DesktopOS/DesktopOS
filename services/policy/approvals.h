@@ -1,0 +1,91 @@
+/**********************************************************
+ *   Desktop Operating System
+ *   Copyright (C) Andrew Harper
+ *   SPDX-License-Identifier: MIT
+ *
+ *   What a person approved for applications
+ *   Desktop Policy Service
+ **********************************************************/
+#pragma once
+#include <filesystem/view.h>
+#include <map>
+#include <settings/value.h>
+#include <string>
+#include <string_view>
+#include <vector>
+
+namespace desktop::loader {
+struct Declaration;
+} // namespace desktop::loader
+
+// What a person answered on each application's review sheet, kept apart from the sheet and from the
+// file it is saved in, so the rules are tested on the build machine. See services/policy.md.
+namespace desktop::policy {
+
+// One thing an application's manifest declares that a person approves or declines: a `uses` entry,
+// `jit`, or a folder its `files` names; or, for one with no manifest, which has whatever opened it
+// has, everything.
+struct Item {
+  enum class Kind : uint8_t { kUse, kJit, kFolder, kEverything };
+  Kind kind = Kind::kUse;
+
+  // The `uses` entry, or the folder's path; empty for the others.
+  std::string name;
+
+  // Whether a folder is written rather than only read.
+  bool write = false;
+
+  bool operator==(const Item &) const = default;
+};
+
+// What `declaration` asks a person for: its `uses` entries but the baseline's, which every program
+// has, then `jit`, then its folders, each in the order declared.
+std::vector<Item> itemsOf(const loader::Declaration &declaration);
+
+// The answers kept for one application.
+struct Review {
+  std::vector<Item> approved;
+  std::vector<Item> declined;
+
+  bool operator==(const Review &) const = default;
+};
+
+// What a person approved, by application. An application is named as the Loader names it: an
+// installed bundle's program by its path, such as /User/Apps/Doom/Doom.
+class Approvals {
+public:
+  // Replaces what is held with the answers in `value`, as save() writes them, leaving out any item
+  // that is malformed. False if `value` is not that shape at all.
+  bool load(const settings::Value &value);
+  settings::Value save() const;
+
+  // The answers kept for `application`, or null if it was never reviewed.
+  const Review *find(std::string_view application) const;
+
+  // What of `declared` has no answer for `application`: everything for one never reviewed, and for
+  // one reviewed, what its manifest declares since, which includes a folder now written that was
+  // only read when it was answered.
+  std::vector<Item> unanswered(std::string_view application,
+                               const std::vector<Item> &declared) const;
+
+  // What of `declared` is approved for `application`.
+  std::vector<Item> approved(std::string_view application, const std::vector<Item> &declared) const;
+
+  // Records answers for `application`, each replacing an earlier answer to the same item.
+  void answer(const std::string &application, const std::vector<Item> &approved,
+              const std::vector<Item> &declined);
+
+  // Declines an item approved for `application`, as the Privacy page revokes it. False if it was
+  // not approved.
+  bool revoke(std::string_view application, const Item &item);
+
+  // Forgets every answer for `application`, so its next opening asks again. False if there were
+  // none.
+  bool forget(std::string_view application);
+
+  const std::map<std::string, Review, std::less<>> &all() const { return reviews_; }
+
+private:
+  std::map<std::string, Review, std::less<>> reviews_;
+};
+} // namespace desktop::policy

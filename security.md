@@ -2,7 +2,8 @@
 
 This is a proposal. None of it is built except [Spawning](#spawning), [Opening](#opening),
 [Identity](#identity), [file views](#file-views), [network reach](#network),
-[the powerbox](#the-powerbox), [terminal profiles](#terminal-profiles) and
+[the review sheet](#the-review-sheet), [the powerbox](#the-powerbox),
+[terminal profiles](#terminal-profiles), [the trusted path](#policy-and-the-trusted-path) and
 [services acting for clients](#services-acting-for-clients) where marked, and where it says
 **Today**.
 The pieces it builds on are described in [README.md](README.md#security) and their present limits
@@ -88,9 +89,9 @@ follows the rule, but it has to be visible: an application's information panel s
 with and why.
 
 **Built**, except the information panel: the [Open service](services/open.md) is the broker, and
-[Opened programs](library/loader.md#opened-programs) describes what an opened program has. Until
-the [policy service](#policy-and-the-trusted-path), its identity's grants are what its manifest
-declares. Intents carry a URL, files and a document type; nothing yet chooses a program for a file.
+[Opened programs](library/loader.md#opened-programs) describes what an opened program has. An
+installed bundle's grants are what its manifest declares and the person approved on its
+[review sheet](#the-review-sheet); a system program's are its manifest's. Intents carry a URL, files and a document type; nothing yet chooses a program for a file.
 Command lines, the launcher's Run row, still pass arguments, and only the desktop may run them.
 
 ## Identity
@@ -141,16 +142,15 @@ capability per session. This is built, private `/tmp` included:
 
 An application opened from the desktop sees its data directory and its powerbox grants. One that
 needs a whole library, such as a music player, a photo manager, an IDE or a backup tool, declares a
-folder (`Music`, or all of `Home`), which appears on its review sheet. **Built** but for the review
-sheet: an opened program also sees the system volume and settings to read, and a manifest declares
-folders in `files`.
+folder (`Music`, or all of `Home`), which appears on its review sheet. **Built**: an opened program
+also sees the system volume and settings to read, and a manifest declares folders in `files`.
 
 ### Network
 
 Internet access is a grant the user approves. Reaching the local network is a separate one, a
 `network:local` scope checked by the network service, through which every socket call already goes.
-**Built**, but for approval: [Reach](services/network.md#reach) describes it, and until the
-[review sheet](#the-review-sheet) a manifest's `network:internet` is granted without asking.
+**Built**: [Reach](services/network.md#reach) describes it, and an installed bundle's
+`network:internet` and `network:local` are on its [review sheet](#the-review-sheet).
 
 - **Addresses, not names.** The check applies at `connect`, `sendto` and each datagram, to the
   address, so DNS rebinding a public name to `192.168.1.1` gains nothing.
@@ -170,11 +170,14 @@ Approving internet access lets an application send out anything it can read, whi
 
 ### GPU
 
-GPU access is a grant the user approves. **Today** `devices:gpu` is the one device scope a bundle
-may declare, and is granted without asking. With no IOMMU, a client submitting command buffers is
-only as contained as the driver's per-client GPU address spaces, so those need review before
-untrusted bundles are given the GPU at all; approval keeps a hostile application from reaching the
-driver unasked, but the user cannot judge the driver's isolation for it.
+GPU access is a grant the user approves: `devices:gpu`, the one device scope a bundle may declare,
+is on its [review sheet](#the-review-sheet). With no IOMMU, a client submitting command buffers is
+only as contained as the driver's per-client GPU address spaces. A review of the drivers
+([client isolation](drivers/gpu.md#client-isolation)) found no way for one client to reach
+another's memory, but any client can stop the GPU until the machine restarts or take every context,
+and approval cannot help with that, since the user cannot judge the driver's isolation. So the sheet
+says so beside it, and untrusted bundles should not be given the GPU until the AMD driver resets a
+hung context and limits each client.
 
 ## Consent
 
@@ -185,6 +188,10 @@ declares, internet, GPU and local network among them, each with its reason from 
 each able to be switched off, under one button. Nothing is asked again. An update that declares
 more shows a sheet of only what is new. The system image's applications have their grants in the
 system manifests and show no sheet.
+
+**Built**: the [Policy service](services/policy.md#the-review-sheet) shows it on the trusted path
+when the Open service opens an installed bundle, by entry or by command line, and keeps the answers.
+A bundle with no manifest would have everything its opener has, so its sheet asks for exactly that.
 
 ### The powerbox
 
@@ -238,10 +245,13 @@ draw over, capture, or send synthesized input to, with a short delay before it a
 SSH session cannot approve anything. This is what replaces an administrator password; the lock
 screen is the one place the user authenticates.
 
-**Built** for the surface: the compositor's [trusted window](services/windows.md#the-trusted-path),
-which only a holder of `windows:trusted` may make and no bundle may declare. It is drawn above
-everything over a shade across the screen, every other window is modal to it, and input reaches it
-only after half a second, and only keys and buttons pressed while it was there.
+**Built** for approved grants: the [Policy service](services/policy.md) keeps them, in a file no
+file view can write, and shows the review sheet in the compositor's
+[trusted window](services/windows.md#the-trusted-path), which only a holder of `windows:trusted` may
+make and no bundle may declare. It is drawn above everything over a shade across the screen, every
+other window is modal to it, and input reaches it only after half a second, and only keys and
+buttons pressed while it was there. Saved powerbox grants are still the Open service's and profiles
+are still settings, and a full-access program can still write any of them.
 
 ## Quarantine
 
@@ -314,14 +324,15 @@ such as window buffers and pipe rings, is copied before metadata in it is checke
 
 [Spawning](#spawning), [opening](#opening) through a broker with typed intents,
 [file views](#file-views) with a private `/tmp`, [network reach](#network) with `network:internet`
-and `network:local`, the [powerbox](#the-powerbox) with saved grant tokens,
+and `network:local`, the [review sheet](#the-review-sheet) on the
+[trusted path](#policy-and-the-trusted-path), the [powerbox](#the-powerbox) with saved grant tokens,
 [terminal profiles](#terminal-profiles) with `sandbox`, identity from the connection in the
 [logger, settings and compositor](#services-acting-for-clients), [identity](#identity) for
 applications only, and code files no one can write while they run are built. Each remaining phase
 can be tested and committed by itself:
 
-1. The policy service, the review sheet and the Privacy page; GPU and internet as grants the user
-   approves, after reviewing per-client GPU isolation. The trusted path's surface is built.
+1. The Privacy page, with saved powerbox grants kept by the Policy service; then the AMD driver's
+   reset and per-client limits, before untrusted bundles are given the GPU.
 2. Quarantine labels and provenance; then enforcement, with the Loader starting `#!` scripts.
 3. An installer service that alone writes `/User/Apps`, and bundles identified by signing key.
 

@@ -692,6 +692,7 @@ int run() {
     expectBundle(R"({"program":"Doom","uses":["open"]})", true, "");
     expectBundle(R"({"program":"Doom","uses":["open:command"]})", false, "system");
     expectBundle(R"({"program":"Doom","uses":["windows:trusted"]})", false, "system");
+    expectBundle(R"({"program":"Doom","uses":["policy:open"]})", false, "system");
     expectBundle(R"({"program":"Doom","files":{"/Home/Doom":"write"}})", true, "");
     expectBundle(R"({"program":"Doom","files":"all"})", false, "system");
   }
@@ -781,6 +782,33 @@ int run() {
                "seeing everything was narrowed by widening");
   }
 
+  // An approval narrows an application's declaration to what a person approved of it: uses it
+  // names, jit, and folders, read only where only reading was approved.
+  {
+    loader::Declaration declared;
+    declared.program = "Doom";
+    declared.uses = {"windows", "network:internet", "devices:gpu"};
+    declared.jit = true;
+    declared.files = {{"/Home/Doom", true}, {"/Music", false}, {"/Pictures", true}};
+    loader::Approval approval{{"windows", "devices:gpu", "audio"},
+                              false,
+                              {{"/Home/Doom", false}, {"/Pictures", true}, {"/Videos", true}}};
+    auto narrowed = loader::approved(declared, approval);
+    auto expected = declared;
+    expected.uses = {"windows", "devices:gpu"};
+    expected.jit = false;
+    expected.files = {{"/Home/Doom", false}, {"/Pictures", true}};
+    if (narrowed != expected) {
+      std::fprintf(stderr, "An approval did not narrow a declaration to what it approves.\n");
+      ++failures;
+    }
+    if (loader::approved(declared, {}).uses.size() || loader::approved(declared, {}).jit ||
+        loader::approved(declared, {}).files.size()) {
+      std::fprintf(stderr, "An empty approval left something of a declaration.\n");
+      ++failures;
+    }
+  }
+
   // The application section: parseManifest knows the key and reads nothing inside it, so a mistake
   // there leaves the declaration valid; parseApplication is strict.
   {
@@ -857,6 +885,22 @@ int run() {
       many += (index ? "," : "") + std::string(R"({"name":")") + std::to_string(index) + R"("})";
     }
     expectApplicationRefused(R"({"application":{"launch":[)" + many + "]}}", "more than");
+
+    // Reasons, for the review sheet, keyed by what they explain.
+    if (!loader::parseApplication(
+            R"({"application":{"reasons":{"network:internet":"Downloads levels","jit":"Runs mods"}}})",
+            application, applicationError) ||
+        !application.launch.empty() ||
+        (application.reasons !=
+         std::vector<std::pair<std::string, std::string>>{{"network:internet", "Downloads levels"},
+                                                          {"jit", "Runs mods"}})) {
+      std::fprintf(stderr, "Reasons were read wrongly: %s.\n", applicationError.c_str());
+      ++failures;
+    }
+    expectApplicationRefused(R"({"application":{"reasons":{}}})", "at most");
+    expectApplicationRefused(R"({"application":{"reasons":{"jit":""}}})", "empty");
+    expectApplicationRefused(R"({"application":{"reasons":{"":"Why"}}})", "key is empty");
+    expectApplicationRefused(R"({"application":{"reasons":{"jit":"A\nB"}}})", "control");
   }
 
   std::vector<loader::Declaration> declarations;

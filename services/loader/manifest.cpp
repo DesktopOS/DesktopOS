@@ -637,6 +637,24 @@ Permissions fullAccess() {
   return all;
 }
 
+Declaration approved(Declaration declaration, const Approval &approval) {
+  std::erase_if(declaration.uses, [&](const std::string &entry) {
+    return std::ranges::find(approval.uses, entry) == approval.uses.end();
+  });
+  declaration.jit = declaration.jit && approval.jit;
+  std::erase_if(declaration.files, [&](filesystem::FileGrant &folder) {
+    auto found = std::ranges::find_if(approval.files, [&](const filesystem::FileGrant &approved) {
+      return approved.path == folder.path;
+    });
+    if (found == approval.files.end()) {
+      return true;
+    }
+    folder.write = folder.write && found->write;
+    return false;
+  });
+  return declaration;
+}
+
 Permissions permissionsOf(const Declaration &declaration) {
   return {declaration.uses, false, declaration.jit};
 }
@@ -846,7 +864,8 @@ bool checkBundleDeclaration(const Declaration &declaration, std::string_view bun
     if (use.wildcard || (use.name == "devices") || (use.name == "volumes") ||
         use.name.starts_with("driver.") || use.name.starts_with("filesystem.") ||
         use.name.starts_with("bar.") ||
-        (((use.name == "loader") || (use.name == "open")) && use.scoped) ||
+        (((use.name == "loader") || (use.name == "open") || (use.name == "policy")) &&
+         use.scoped) ||
         ((use.name == "windows") && use.scoped && (use.scope == "trusted"))) {
       error = "use \"" + entry + "\" is granted only by the system's manifests";
       return false;
@@ -1008,7 +1027,7 @@ bool parseApplication(std::string_view text, Application &application, std::stri
   }
 
   for (const auto &member : *members) {
-    if (member.key() != "launch") {
+    if ((member.key() != "launch") && (member.key() != "reasons")) {
       error = "unknown application key \"" + std::string(member.key()) + "\"";
       return false;
     }
@@ -1016,9 +1035,38 @@ bool parseApplication(std::string_view text, Application &application, std::stri
 
   // A section that declares nothing is probably incomplete, as an empty "services" is.
   auto launch = members->if_contains("launch");
-  if (!launch) {
+  auto reasons = members->if_contains("reasons");
+  if (!launch && !reasons) {
     error = "\"application\" declares nothing";
     return false;
+  }
+
+  if (reasons) {
+    auto given = reasons->if_object();
+    if (!given || given->empty() || (given->size() > Application::kMaximumReasons)) {
+      error = "\"reasons\" is an object of at most " +
+              std::to_string(Application::kMaximumReasons) + " reasons";
+      return false;
+    }
+    for (const auto &reason : *given) {
+      std::string key(reason.key());
+      std::string text;
+      if (key.empty() || (key.size() > Application::kMaximumReasonKey)) {
+        error = "a reason's key is empty or longer than " +
+                std::to_string(Application::kMaximumReasonKey) + " bytes";
+        application = Application();
+        return false;
+      }
+      if (!checkText(reason.value(), Application::kMaximumReason, false, "a reason", text, error)) {
+        application = Application();
+        return false;
+      }
+      application.reasons.emplace_back(std::move(key), std::move(text));
+    }
+  }
+
+  if (!launch) {
+    return true;
   }
 
   if (!launch->is_array() || launch->get_array().empty()) {

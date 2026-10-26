@@ -689,6 +689,23 @@ struct StartOptions {
   bool opened = false;
   std::vector<desktop::filesystem::FileGrant> grants;
 
+  // For an opened installed application, what a person approved of its declaration, which narrows
+  // it. See security.md#the-review-sheet.
+  std::optional<loader::Approval> approval;
+
+  // The authority the program is started under, which bounds its profile launches, when that is
+  // not its launcher's: for a Terminal an approved application runs in, what was approved.
+  std::optional<loader::Permissions> startedUnder;
+
+  // The declaration a program started this way has: `declaration` narrowed by the approval, if
+  // there is one.
+  std::optional<loader::Declaration> approve(std::optional<loader::Declaration> declaration) const {
+    if (declaration && approval) {
+      declaration = loader::approved(std::move(*declaration), *approval);
+    }
+    return declaration;
+  }
+
   bool any() const {
     return standardIn.valid() || standardOut.valid() || standardError.valid() || rings[0].valid() ||
            rings[1].valid() || rings[2].valid();
@@ -703,13 +720,18 @@ struct StartOptions {
            (declared.full || !loader::allows(declared, "windows", scopes));
   }
 
-  // How the Terminal that a program needing one runs in is started: under the same launcher.
-  StartOptions forTerminal() const {
+  // How the Terminal that a program `declared` as it is runs in is started: under the same
+  // launcher. The Terminal starts the program with a profile launch, so for an approved application
+  // it is started under what was approved, which then bounds the program as its approval would.
+  StartOptions forTerminal(const loader::Permissions &declared) const {
     StartOptions wrapper;
     wrapper.ceiling = ceiling;
     wrapper.launcher = launcher;
     wrapper.refusal = refusal;
     wrapper.opened = opened;
+    if (approval) {
+      wrapper.startedUnder = declared;
+    }
     return wrapper;
   }
 
@@ -1309,10 +1331,11 @@ public:
 
     // The declared spelling, whichever one the caller used. A program without a declaration has
     // its launcher's authority.
-    const auto *declaration = catalogDeclaration(name);
+    const auto *catalogued = catalogDeclaration(name);
+    auto declaration = options.approve(catalogued ? std::optional(*catalogued) : std::nullopt);
     auto declared = loader::fullAccess();
     if (declaration) {
-      name = declaration->program.c_str();
+      name = catalogued->program.c_str();
       declared = loader::permissionsOf(*declaration);
     }
 
@@ -1320,11 +1343,11 @@ public:
     if (!options.permissionsFor(name, declared, bounds)) {
       return nullptr;
     }
-    options.openAs(declaration, name, {}, bounds);
+    options.openAs(declaration ? &*declaration : nullptr, name, {}, bounds);
     grants.jit = bounds.permissions.jit;
 
     if (!service && options.needTerminal(declared)) {
-      return startBoot(kTerminalProgram.data(), false, {}, options.forTerminal(),
+      return startBoot(kTerminalProgram.data(), false, {}, options.forTerminal(declared),
                        terminalArguments(name, arguments), std::move(environment));
     }
 
@@ -1383,7 +1406,7 @@ public:
       session->permissions = std::move(bounds.permissions);
       session->authority = std::move(bounds.authority);
       session->launcher = options.launcher;
-      session->startedUnder = options.ceiling;
+      session->startedUnder = options.startedUnder ? options.startedUnder : options.ceiling;
 
       // Before the graph is resolved, since the graph points into these mappings: the program's own
       // for the executable, and the source's for each library.
@@ -1766,6 +1789,7 @@ public:
         co_return nullptr;
       }
     }
+    declaration = options.approve(std::move(declaration));
     if (declaration) {
       declared = loader::permissionsOf(*declaration);
     }
@@ -1780,7 +1804,8 @@ public:
 
     // Started again inside a Terminal, which launches it by the path just found.
     if (!asService && options.needTerminal(declared)) {
-      co_return co_await startNamed(std::string(kTerminalProgram), false, {}, options.forTerminal(),
+      co_return co_await startNamed(std::string(kTerminalProgram), false, {},
+                                    options.forTerminal(declared),
                                     terminalArguments(path, arguments), std::move(environment));
     }
 
@@ -1989,7 +2014,19 @@ public:
       options.opened = true;
       options.ceiling.reset();
       environment = initialEnvironment_;
-    } else if (!options.grants.empty()) {
+
+      if (auto approval = context.params().getApproval(); approval.getGiven()) {
+        loader::Approval approved;
+        for (auto use : approval.getUses()) {
+          approved.uses.emplace_back(use.cStr());
+        }
+        approved.jit = approval.getJit();
+        for (auto folder : approval.getFiles()) {
+          approved.files.push_back({folder.getPath().cStr(), folder.getWrite()});
+        }
+        options.approval = std::move(approved);
+      }
+    } else if (!options.grants.empty() || context.params().getApproval().getGiven()) {
       context.fail(desktop::SystemCallError::kInvalid);
       co_return;
     }
