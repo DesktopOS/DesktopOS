@@ -194,6 +194,10 @@ void elsewhere(Checks &checks, const std::string &root, const std::string &image
                 "making an overlay without windows:desktop");
   checks.expect(run(loose, {"launch", "--uses", "windows:desktop", "windows", "workspace"}),
                 kAllowed, "changing workspaces with windows:desktop");
+  checks.expect(run(loose, {"launch", "--uses", "windows:desktop", "windows", "trusted"}), kRefused,
+                "making a trusted window with windows:desktop alone");
+  checks.expect(run(loose, {"launch", "--uses", "windows:trusted", "windows", "trusted"}), kAllowed,
+                "making a trusted window with windows:trusted");
   checks.expect(run(loose, {"windows", "clipboard"}), kAllowed,
                 "reading the clipboard while a window of its own has focus");
   checks.expect(clipboardBehind(loose), kRefused,

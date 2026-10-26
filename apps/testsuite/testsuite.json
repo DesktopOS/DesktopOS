@@ -4,6 +4,7 @@
   "uses": [
     "testservice",
     "windows:desktop",
+    "windows:trusted",
     "audio",
     "power",
     "stats",

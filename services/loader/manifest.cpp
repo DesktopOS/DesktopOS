@@ -842,10 +842,12 @@ bool checkBundleDeclaration(const Declaration &declaration, std::string_view bun
     }
 
     // A bar item acts with its service's authority, which reaches further than the bundle's own.
+    // The trusted window is how the system asks a person what a bundle may do.
     if (use.wildcard || (use.name == "devices") || (use.name == "volumes") ||
         use.name.starts_with("driver.") || use.name.starts_with("filesystem.") ||
         use.name.starts_with("bar.") ||
-        (((use.name == "loader") || (use.name == "open")) && use.scoped)) {
+        (((use.name == "loader") || (use.name == "open")) && use.scoped) ||
+        ((use.name == "windows") && use.scoped && (use.scope == "trusted"))) {
       error = "use \"" + entry + "\" is granted only by the system's manifests";
       return false;
     }

@@ -14292,6 +14292,85 @@ static int useHud() {
   return failures;
 }
 
+// The trusted window: one at a time, centered at the size it asks for, keeping focus and keyboard
+// capture from every other window while it is open, and giving focus back when it closes. Who may
+// make one is checked by useDeclaredUse; the delay before input reaches it, on the build machine.
+static int useTrusted() {
+  debugf("Opening a trusted window:\n");
+  using desktop::window::Input;
+  using desktop::window::Role;
+  using desktop::window::Window;
+  desktop::base::Executor executor;
+  Window tiled(executor), trusted(executor), second(executor), latecomer(executor);
+  int failures = 0;
+  executor.spawn([](desktop::base::Executor &executor, Window &tiled, Window &trusted,
+                    Window &second, Window &latecomer, int &failures) -> desktop::base::Task {
+    auto check = [&](bool held, const char *what) {
+      if (!held) {
+        desktop::base::logError("Trusted window: %s", what);
+        ++failures;
+      }
+    };
+    std::vector<desktop::window::Event> events;
+    auto waitFor = [&](Window &window, Input kind) -> desktop::base::Async<bool> {
+      while (co_await window.input(events)) {
+        if (std::ranges::any_of(events, [kind](const auto &event) { return event.kind == kind; })) {
+          co_return true;
+        }
+      }
+      co_return false;
+    };
+
+    if (!co_await tiled.open("Trusted neighbour")) {
+      check(false, "the neighbour did not open");
+      executor.stop();
+      co_return;
+    }
+    check(co_await waitFor(tiled, Input::kFocused), "the neighbour starts focused");
+    if (!co_await trusted.open("Trusted", Role::kTrusted)) {
+      check(false, "the suite could not open a trusted window");
+      executor.stop();
+      co_return;
+    }
+    check(co_await waitFor(trusted, Input::kFocused), "the trusted window takes focus");
+    check(co_await waitFor(tiled, Input::kUnfocused), "the neighbour yields focus to it");
+    check(!co_await second.open("Second trusted", Role::kTrusted),
+          "a second trusted window is refused");
+
+    uint32_t width = 0, height = 0;
+    check(co_await trusted.setSize(400, 300, &width, &height) && width == 400 && height == 300,
+          "a trusted window takes a new size");
+    check(co_await trusted.reconfigured() && trusted.configuration().width == 400,
+          "the new size is configured");
+    check(!co_await trusted.setGeometry(0, 0, 10, 10),
+          "a trusted window is not placed by its client");
+
+    check(!co_await tiled.setKeyboardCapture(true),
+          "a window behind the trusted window cannot capture the keyboard");
+    if (co_await latecomer.open("Trusted latecomer")) {
+      check(!co_await latecomer.setKeyboardCapture(true),
+            "a window opened while the trusted window is open does not take focus");
+      latecomer.close();
+    } else {
+      check(false, "a window could not open behind the trusted window");
+    }
+
+    trusted.close();
+    check(co_await waitFor(tiled, Input::kFocused), "closing the trusted window gives focus back");
+    tiled.close();
+    executor.stop();
+  }(executor, tiled, trusted, second, latecomer, failures));
+  executor.run();
+  for (auto *window : {&latecomer, &second, &trusted, &tiled}) {
+    window->stop();
+  }
+  executor.drain();
+  for (auto *window : {&latecomer, &second, &trusted, &tiled}) {
+    window->close();
+  }
+  return failures;
+}
+
 // A window's menu: placed below its caption icon, resized and placed again, replacing the window's
 // other popup, and refused to an overlay and an unfocused window. The keys and the icon that ask
 // for it are the compositor's and are tested on the build machine.
@@ -25990,6 +26069,9 @@ int main(int argc, char *argv[], char *[]) {
     return result;
   }
   if (auto result = runTest("useHud", useHud)) {
+    return result;
+  }
+  if (auto result = runTest("useTrusted", useTrusted)) {
     return result;
   }
   if (auto result = runTest("useMenus", useMenus)) {

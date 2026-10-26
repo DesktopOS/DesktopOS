@@ -19,6 +19,7 @@
 #include "scene.h"
 #include "seat.h"
 #include "shortcuts.h"
+#include "trusted.h"
 #include "wallpaper.h"
 #include "window-service.h"
 #include "workspace-file.h"
@@ -669,6 +670,15 @@ public:
   // Handles Window.setSize on a menu, as resizeHud does on a HUD surface.
   bool resizeMenu(uint32_t window, uint32_t &width, uint32_t &height);
 
+  // Whether a trusted window is open, which keeps another from opening. See WindowRole.trusted.
+  bool trustedOpen() const { return trusted_ != 0; }
+
+  // A trusted window's area for a content size, in logical units, centered on the output.
+  Rectangle trustedArea(uint32_t width, uint32_t height) const;
+
+  // Handles Window.setSize on the trusted window, as resizeHud does on a HUD surface.
+  bool resizeTrusted(uint32_t window, uint32_t &width, uint32_t &height);
+
   // Whether a window is a HUD surface, which no workspace or fullscreen window hides.
   bool isHud(uint32_t window) {
     const auto *entry = entryFor(window);
@@ -988,6 +998,10 @@ private:
   // Delivers each event to the window the seat addressed. Events for a departed window are dropped.
   void deliver(std::vector<Delivery> &deliveries);
 
+  // Whether a key or button event for the trusted window reaches it; see TrustedInput. Every other
+  // event does.
+  bool passTrusted(const desktop::compositor::Event &event);
+
   // Chooses the cursor the pointer shows and updates the scene when it changes. Frames choose their
   // own chrome cursor and the client under the pointer chooses its content cursor. Called after
   // anything that can change either: a pointer report, a layout, or a window choosing a cursor or
@@ -1037,6 +1051,14 @@ private:
     bool hud = false;
     Hud hudRequest;
     uint32_t returnFocus = 0;
+
+    // The trusted window (WindowRole.trusted), the content size it asks for, in logical units, and
+    // which of its keys and buttons reach it. It gives focus back as an interactive HUD surface
+    // does. See services/windows.md, The trusted path.
+    bool trusted = false;
+    uint32_t trustedWidth = kDialogStartWidth;
+    uint32_t trustedHeight = kDialogStartHeight;
+    desktop::compositor::TrustedInput trustedInput;
 
     // A window's menu (Window.menu): a popup of its owner's, and the content size it asks for, in
     // logical units.
@@ -1160,6 +1182,7 @@ private:
   std::vector<Entry> windows_;
   std::vector<Overlay> overlays_;
   uint32_t panel_ = 0;
+  uint32_t trusted_ = 0;
   uint32_t nextWindow_ = 1;
   bool presenting_ = false;
 
@@ -1425,15 +1448,17 @@ desktop::ChannelHandle Screen::createWindow(std::string title, ::WindowRole role
                                             ::Presentation presentation, const Hud *hud,
                                             bool menu) {
   auto panel = role == ::WindowRole::PANEL;
-  auto overlay = role == ::WindowRole::OVERLAY;
+  auto trusted = role == ::WindowRole::TRUSTED;
+  // A trusted window is outside the layout as an overlay is, with no dialogs, popups or capture.
+  auto overlay = role == ::WindowRole::OVERLAY || trusted;
 
-  if (panel && panel_) {
+  if ((panel && panel_) || (trusted && trusted_)) {
     return {};
   }
 
   // Bounded so a client cannot fill the screen with overlays. A menu and its dialog at once is the
   // most anything needs, and the limit is generous.
-  if (overlay && (overlays_.size() >= kMaximumOverlays)) {
+  if (overlay && !trusted && (overlays_.size() >= kMaximumOverlays)) {
     return {};
   }
 
@@ -1448,7 +1473,7 @@ desktop::ChannelHandle Screen::createWindow(std::string title, ::WindowRole role
 
   auto identifier = nextWindow_++;
   WindowService::Reposition placer;
-  if (overlay && !popupOwner && !hud) {
+  if (overlay && !popupOwner && !hud && !trusted) {
     placer = [this, identifier](int32_t &x, int32_t &y, uint32_t &width, uint32_t &height) {
       return reposition(identifier, x, y, width, height);
     };
@@ -1482,6 +1507,11 @@ desktop::ChannelHandle Screen::createWindow(std::string title, ::WindowRole role
   if (menu) {
     resize = [this, identifier](uint32_t &width, uint32_t &height) {
       return resizeMenu(identifier, width, height);
+    };
+  }
+  if (trusted) {
+    resize = [this, identifier](uint32_t &width, uint32_t &height) {
+      return resizeTrusted(identifier, width, height);
     };
   }
   if (!overlay && !panel) {
@@ -1539,6 +1569,11 @@ desktop::ChannelHandle Screen::createWindow(std::string title, ::WindowRole role
     windows_.back().hudRequest = *hud;
     windows_.back().returnFocus = tooltip ? 0 : previousFocus;
   }
+  if (trusted) {
+    windows_.back().trusted = true;
+    windows_.back().returnFocus = previousFocus;
+    trusted_ = identifier;
+  }
   if (popupOwner) {
     auto &entry = windows_.back();
     entry.popupOwner = popupOwner;
@@ -1566,6 +1601,8 @@ desktop::ChannelHandle Screen::createWindow(std::string title, ::WindowRole role
                                     over.y + (over.height - height) / 2, width, height});
   } else if (panel) {
     panel_ = identifier;
+  } else if (trusted) {
+    overlays_.push_back(Overlay{identifier, trustedArea(kDialogStartWidth, kDialogStartHeight)});
   } else if (overlay) {
     // Outside the layout, so it takes no space from other windows. Owned popups start at their
     // granted placement. Independent overlays start small at the top left until setGeometry.
@@ -1659,6 +1696,27 @@ Rectangle Screen::hudArea(const Hud &hud) const {
   auto top =
       (panel_ && !workspaces_.shown().fullScreen()) ? std::min(kPanelHeight, output.height) : 0u;
   return desktop::compositor::hudArea(output, top, hud.place, hud.width, hud.height);
+}
+
+Rectangle Screen::trustedArea(uint32_t width, uint32_t height) const {
+  Rectangle output{0, 0, desktop::compositor::logicalFor(scene_.output().width, scale_),
+                   desktop::compositor::logicalFor(scene_.output().height, scale_)};
+  return desktop::compositor::trustedArea(output, width, height);
+}
+
+bool Screen::resizeTrusted(uint32_t window, uint32_t &width, uint32_t &height) {
+  auto *entry = entryFor(window);
+  if (!entry || !entry->trusted) {
+    return false;
+  }
+  entry->trustedWidth = width;
+  entry->trustedHeight = height;
+  auto area = trustedArea(width, height);
+  width = area.width;
+  height = area.height;
+  arrange();
+  wake();
+  return true;
 }
 
 desktop::ChannelHandle Screen::openHud(std::string application, Payer payer, uint32_t &width,
@@ -1812,7 +1870,7 @@ void Screen::reap() {
     }
     // An interactive HUD surface closing with focus gives it back to the window that had it, if
     // that is still open and shown. Checked before erasing, but it may close in this same sweep.
-    if (entry->hud && seat_.focus() == identifier && entry->returnFocus &&
+    if ((entry->hud || entry->trusted) && seat_.focus() == identifier && entry->returnFocus &&
         entry->returnFocus != identifier) {
       auto *returning = entryFor(entry->returnFocus);
       if (returning && !returning->server->finished() && visible(entry->returnFocus)) {
@@ -1821,6 +1879,9 @@ void Screen::reap() {
     }
     if (panel_ == identifier) {
       panel_ = 0;
+    }
+    if (trusted_ == identifier) {
+      trusted_ = 0;
     }
 
     std::erase_if(overlays_,
@@ -1998,6 +2059,9 @@ void Screen::deliver(std::vector<Delivery> &deliveries) {
   auto focusing = false;
   for (const auto &delivery : deliveries) {
     focusing = focusing || delivery.event.kind == desktop::compositor::Input::kFocused;
+    if (delivery.window == trusted_ && !passTrusted(delivery.event)) {
+      continue;
+    }
     if (auto *service = windowFor(delivery.window)) {
       service->post(delivery.event);
       if (delivery.event.kind == desktop::compositor::Input::kUnfocused) {
@@ -2016,6 +2080,21 @@ void Screen::deliver(std::vector<Delivery> &deliveries) {
   if (focusing) {
     noticeCurrent();
   }
+}
+
+bool Screen::passTrusted(const desktop::compositor::Event &event) {
+  auto *entry = entryFor(trusted_);
+  if (!entry) {
+    return true;
+  }
+  using desktop::compositor::Input;
+  if (event.kind == Input::kKey) {
+    return entry->trustedInput.passKey(event.code, event.action, monotonicNow());
+  }
+  if (event.kind == Input::kButton) {
+    return entry->trustedInput.passButton(event.code, event.action, monotonicNow());
+  }
+  return true;
 }
 
 void Screen::pointer(uint8_t motion, int32_t x, int32_t y, uint16_t button, uint8_t action,
@@ -2712,6 +2791,10 @@ void Screen::restoreWorkspaces(const desktop::settings::Value &saved) {
 }
 
 uint32_t Screen::dialogOf(uint32_t window) {
+  // Every other window is modal to the trusted window while it is open.
+  if (trusted_ && window != trusted_) {
+    return trusted_;
+  }
   uint32_t found = 0;
   for (auto over = window; over;) {
     uint32_t next = 0;
@@ -2747,7 +2830,7 @@ bool Screen::visible(uint32_t window) {
   if (!entry || entry->withdrawn) {
     return false;
   }
-  if (entry->hud) {
+  if (entry->hud || entry->trusted) {
     return true;
   }
   if (workspaces_.holding(window) && !workspaces_.visible(window)) {
@@ -2759,7 +2842,7 @@ bool Screen::visible(uint32_t window) {
 
 void Screen::focus(uint32_t window) {
   if (auto fullscreen = workspaces_.shown().fullScreen();
-      fullscreen && !belongsTo(window, fullscreen) && !isHud(window)) {
+      fullscreen && !belongsTo(window, fullscreen) && !isHud(window) && !trusted_) {
     workspaces_.shown().fullScreen(0);
     arrange(window);
     wake();
@@ -2889,6 +2972,10 @@ void Screen::arrange(uint32_t successor) {
       overlay.area = hudArea(entry->hudRequest);
       continue;
     }
+    if (const auto *entry = entryFor(overlay.window); entry && entry->trusted) {
+      overlay.area = trustedArea(entry->trustedWidth, entry->trustedHeight);
+      continue;
+    }
     overlay.area = hold(static_cast<int32_t>(overlay.area.x), static_cast<int32_t>(overlay.area.y),
                         overlay.area.width, overlay.area.height);
   }
@@ -2966,6 +3053,7 @@ void Screen::arrange(uint32_t successor) {
     }
 
     auto surface = fullscreen                               ? Scene::Surface::kFlat
+                   : entry.trusted                          ? Scene::Surface::kTrusted
                    : identifier == panel_                   ? Scene::Surface::kPanel
                    : overlayFor(identifier)                 ? Scene::Surface::kPopup
                    : entry.parent && entryFor(entry.parent) ? Scene::Surface::kDialog
@@ -3025,6 +3113,11 @@ void Screen::arrange(uint32_t successor) {
     if (isHud(overlay.window)) {
       toTop(overlay.window);
     }
+  }
+  // The trusted window goes above everything, so nothing else can be drawn over it or take a press
+  // meant for it.
+  if (trusted_) {
+    toTop(trusted_);
   }
 
   // The seat is updated last, since which window is under the pointer depends on where the windows
@@ -3488,6 +3581,12 @@ desktop::base::Task Screen::present() {
       pass.pixels += uint64_t{rectangle.width} * rectangle.height;
     }
     auto drew = !rectangles.empty();
+
+    // The trusted window takes input only once it has been on the screen a while, counted from the
+    // pass that first drew it.
+    if (auto *entry = entryFor(trusted_); entry && drew && entry->service->drawn()) {
+      entry->trustedInput.shown(composited);
+    }
 
     // A pass carries the commits whose damage it took. One on the GPU that left damage for later
     // took none of it.
@@ -3990,17 +4089,29 @@ desktop::base::Task Screen::sendBrightness() {
 class CompositorService : public desktop::rpc::Compositor::Service {
 public:
   CompositorService(Screen &screen, DisplaySettings &settings, std::string application,
-                    bool desktop)
+                    bool desktop, bool trusted)
       : screen_(screen), settings_(settings), application_(std::move(application)),
-        desktop_(desktop) {}
+        desktop_(desktop), trusted_(trusted) {}
 
   desktop::base::rpc::Handled createWindow(CreateWindowContext context) override {
     screen_.reap();
 
     // The panel and an overlay placed by its client are drawn where no other window can cover them,
-    // and are the desktop's.
-    if ((context.params().getRole() != ::WindowRole::TILED) &&
-        !allowed(context, "make a panel or overlay")) {
+    // and are the desktop's. The trusted window is the Policy service's alone, and one at a time.
+    if (context.params().getRole() == ::WindowRole::TRUSTED) {
+      if (!trusted_) {
+        desktop::base::logWarning("%s may not make a trusted window: it was not given "
+                                  "windows:trusted.",
+                                  application_.c_str());
+        context.fail(desktop::SystemCallError::kAccessDenied);
+        co_return;
+      }
+      if (screen_.trustedOpen()) {
+        context.fail(desktop::SystemCallError::kBusy);
+        co_return;
+      }
+    } else if ((context.params().getRole() != ::WindowRole::TILED) &&
+               !allowed(context, "make a panel or overlay")) {
       co_return;
     }
 
@@ -4229,9 +4340,10 @@ private:
   DisplaySettings &settings_;
 
   // The program this connection is for, as the Loader named it, and whether its manifest gave it
-  // `windows:desktop`. See Provider.connect.
+  // `windows:desktop` and `windows:trusted`. See Provider.connect.
   std::string application_;
   bool desktop_;
+  bool trusted_;
 };
 
 // The bar's brightness (library/bar/README.md): the sun, shown while the display has a backlight
@@ -4299,10 +4411,12 @@ public:
     auto scopes = parameters.getScopes();
     auto desktop =
         std::any_of(scopes.begin(), scopes.end(), [](auto scope) { return scope == "desktop"; });
+    auto trusted =
+        std::any_of(scopes.begin(), scopes.end(), [](auto scope) { return scope == "trusted"; });
 
     Caller caller;
     caller.service = std::make_unique<CompositorService>(
-        screen_, settings_, parameters.getApplication().cStr(), desktop);
+        screen_, settings_, parameters.getApplication().cStr(), desktop, trusted);
     caller.server = std::make_unique<desktop::rpc::Compositor::Server>(
         executor_, context.paramHandles.client.take(), *caller.service);
     caller.server->start();

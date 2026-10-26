@@ -93,6 +93,8 @@ namespace {
     return ::WindowRole::PANEL;
   case Role::kOverlay:
     return ::WindowRole::OVERLAY;
+  case Role::kTrusted:
+    return ::WindowRole::TRUSTED;
   case Role::kTiled:
     break;
   }

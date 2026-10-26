@@ -1202,7 +1202,7 @@ where a picture is drawn and its transparency; the suite checks the refusals.
 
 ## Window roles
 
-`createWindow` takes one of three roles, decided when the window is made and never
+`createWindow` takes one of four roles, decided when the window is made and never
 afterwards: where a window is placed and whether it is in the tiled layout are not
 things a client changes under its own drawing. Floating is not a role: a person moves a
 tiled window between the tree and the [floating layer](#floating-windows), and its client
@@ -1218,6 +1218,9 @@ is client input even along its top edge. A second request for one is refused.
 **overlay** is an undecorated surface outside the layout. A client creates an
 independently positioned one with `createWindow`, or an owner-anchored one with
 [`Window.popup`](#anchored-popups); the panel also opens [HUD surfaces](#hud-surfaces). A dialog is a framed window owned by another window; see [Dialogs](#dialogs).
+
+**trusted** is the system's own surface for asking a person something, above and modal to
+everything else; see [The trusted path](#the-trusted-path).
 
 An overlay is outside the layout, so it takes room from nothing and moves nothing
 -- a tiled window beside one is configured as though it were not there. It is
@@ -1357,6 +1360,36 @@ notifications. Only the panel may open one; any other window gets `kNoCall`.
 
 They count against the overlay limit. The suite's `useHud` checks who may open one, placement,
 resizing, focus taken and given back, passive focus and closing with the panel.
+
+## The trusted path
+
+A trusted window is the surface on which the system asks a person something only they may answer,
+as the [review sheet](../security.md#the-review-sheet) asks whether an application may do what it
+declares: the [trusted path](../security.md#policy-and-the-trusted-path). `createWindow` makes one
+with the `trusted` role, which only a program given `windows:trusted` may ask for, and only one is
+open at a time; a second is `kBusy`.
+
+- **Placed by the compositor.** It is undecorated, so its client draws its own border and title,
+  and centered on the output at the size `setSize` asks for, shrunk to fit (`trustedArea` in
+  [popup.h](compositor/popup.h)). `setGeometry` is `kNoCall`. It is in no workspace, a fullscreen
+  window does not hide it, and it has no dialogs, popups or capture.
+- **Above everything.** It is drawn and pointed at above every other window, HUD surfaces included,
+  over a shade across the whole output. The shade is drawn with or without effects; no client's
+  window can draw outside itself, so a program can imitate the sheet but not what surrounds it.
+- **Modal to everything.** While it is open, every other window is modal to it, as to a
+  [dialog](#dialogs): a press anywhere else focuses it and reaches no one, a window opened meanwhile
+  does not take focus, and pointer and keyboard capture end and cannot start. The compositor's
+  shortcuts still work, so Super+Q closes it, which its client takes as a refusal.
+- **Input waits.** A program can make one open under the pointer or while a person is typing, by
+  asking for something that needs one, and have a click or key meant for itself answer it. So no key
+  or button reaches it until it has been on screen for half a second, counted from the pass that
+  first drew it, and a key's repeats and release, or a button's release, reach it only if its press
+  did ([trusted.h](compositor/trusted.h), tested on the build machine).
+- **Focus goes back** when it closes to the window that had it, as an interactive HUD surface's
+  does.
+
+There is no screen capture or synthesized input, which the trusted path would also have to keep from
+it. The suite's `useTrusted` checks the refusals, placement, modality and focus.
 
 ## Limits
 

@@ -286,9 +286,9 @@ filesystem::FileView openedView(const Declaration *declaration, std::string_view
 // bundle directory named `bundle`. A bundle declares what it uses, whether it compiles code (`jit`)
 // and what it sees when opened (`files`) and nothing else, names itself, and may not use what only
 // a system manifest can grant: device access other than `devices:gpu`, the partition layer, a
-// wildcard, a driver or file system's service, a scope of the Loader or of Open, or the whole
-// namespace when opened. False, with `error` set, if it breaks any of those rules. See
-// library/loader.md#application-bundles.
+// wildcard, a driver or file system's service, a bar item, a scope of the Loader or of Open, the
+// trusted window, or the whole namespace when opened. False, with `error` set, if it breaks any of
+// those rules. See library/loader.md#application-bundles.
 bool checkBundleDeclaration(const Declaration &declaration, std::string_view bundle,
                             std::string &error);
 } // namespace desktop::loader

@@ -54,7 +54,9 @@ class Scene {
 public:
   // Only surfaces above the tiled desktop cast shadows. All windows except the panel fade in
   // with their first visible buffer and out when forgotten. Geometry and input stay immediate.
-  enum class Surface { kFlat, kFloating, kPopup, kDialog, kPanel };
+  // A trusted window shades the whole output beneath it, with or without effects, since that shade
+  // is what no client's window can draw; see services/windows.md, The trusted path.
+  enum class Surface { kFlat, kFloating, kPopup, kDialog, kPanel, kTrusted };
 
   // Effects are enabled only by the GPU backend. Turning them off finishes transitions and
   // redraws the screen without shadows, dimming, attention or drop confirmation; no animation
@@ -267,7 +269,7 @@ private:
 
     bool castsShadow() const {
       return surface == Surface::kFloating || surface == Surface::kPopup ||
-             surface == Surface::kDialog;
+             surface == Surface::kDialog || surface == Surface::kTrusted;
     }
     bool decorated() const { return frame != where; }
     bool outdated() const { return fittedWidth != where.width || fittedHeight != where.height; }

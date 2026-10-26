@@ -55,4 +55,12 @@ inline Rectangle hudArea(Rectangle output, uint32_t top, HudPlace place, uint32_
   y = std::min<uint64_t>(y, output.height - height);
   return {static_cast<uint32_t>(x), static_cast<uint32_t>(y), width, height};
 }
+
+// A trusted window's area in logical output coordinates, for content `width` by `height`: centered
+// on the output, panel or not, and shrunk to fit it.
+inline Rectangle trustedArea(Rectangle output, uint32_t width, uint32_t height) {
+  width = std::min(width, output.width);
+  height = std::min(height, output.height);
+  return {(output.width - width) / 2, (output.height - height) / 2, width, height};
+}
 } // namespace desktop::compositor

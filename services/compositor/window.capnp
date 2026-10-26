@@ -169,6 +169,15 @@ enum WindowRole {
   # Outside the layout, so it takes no space and moves nothing. It is drawn last and hit-tested
   # first, and its position is set with setGeometry rather than chosen by the compositor.
   overlay @2;
+
+  # The trusted path: an undecorated surface on which the system asks the person something only
+  # they may answer, as whether an application may do what it declares. The compositor centers it
+  # at the size setSize asks for and draws it above every other window, HUD surfaces included, over
+  # a shade across the whole screen, which no other window could draw. While it is open it has
+  # keyboard focus, every other window is modal to it, and pointer and keyboard capture end. A key
+  # or button reaches it only once it has been on screen for half a second, and then only if its
+  # press did. One at a time. See services/windows.md, The trusted path.
+  trusted @3;
 }
 
 # How a tiled window asks to open. A person can still move it anywhere else afterward.
@@ -243,8 +252,9 @@ struct WorkspaceInfo {
 #
 # A program's manifest gives it `windows` to make windows, and `windows:desktop` for what only the
 # desktop does to the whole session: making the panel or an overlay with createWindow, closeAll,
-# setBrightness and changing workspaces. Without it those fail with kAccessDenied. Who a caller is
-# comes from its connection (Provider.connect), never from a message.
+# setBrightness and changing workspaces. Without it those fail with kAccessDenied. `windows:trusted`
+# is what makes a trusted window, which only the Policy service is given. Who a caller is comes from
+# its connection (Provider.connect), never from a message.
 interface Compositor {
   # Creates a window: one program's rectangle of the screen. It exists from this call and becomes
   # visible at its first commit; there is no map call, since an empty window has nothing to show.
@@ -254,7 +264,8 @@ interface Compositor {
   # never sees that frame.
   #
   # `role` selects the kind of window. kAccessDenied for the panel or an overlay without
-  # `windows:desktop`, and kNoMemory for a second panel, or an overlay past the limit.
+  # `windows:desktop`, or a trusted window without `windows:trusted`; kNoMemory for a second panel,
+  # or an overlay past the limit; and kBusy for a second trusted window.
   #
   # `payer` is the process the window's buffers are charged to, normally the caller itself, by a
   # handle with kCharge (kAccessDenied without one), and kTransfer, which sending it takes. The compositor makes the buffers and passes
@@ -446,9 +457,10 @@ interface Window {
   # it is floated.
   #
   # A HUD surface or a menu takes the size at once instead, placed again where Window.hud's
-  # placement or Window.menu's rule puts it, which a configure reports.
+  # placement or Window.menu's rule puts it, which a configure reports, and a trusted window takes
+  # it centered on the screen.
   #
-  # kNoCall for the panel and other overlays, which have no frame, and kInvalid for a zero size.
+  # kNoCall for the panel and the other overlays, which have no frame, and kInvalid for a zero size.
   setSize @8 (width :UInt32, height :UInt32) -> (width :UInt32, height :UInt32);
 
   # Requests exclusive relative pointer input. See services/windows.md for eligibility,

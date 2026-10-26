@@ -603,6 +603,18 @@ shortcuts_test = executable(
 )
 test('window shortcuts', shortcuts_test)
 
+# The trusted path: which keys and buttons reach a trusted window, with the clock passed in.
+trusted_test = executable(
+  'trusted-test',
+  files('compositor/trusted_test.cpp'),
+  native: true,
+  cpp_args: [
+    '-std=gnu++23',
+    '-I' + meson.current_source_dir() / 'compositor',
+  ] + first_party_warning_flags,
+)
+test('trusted path input', trusted_test)
+
 # Application playback owns one device connection and mixes shared input pools.
 capnp_schemas += {'playback': 'services/audio/playback.capnp'}
 program_libraries += {'Audio': ['settings', 'bar']}

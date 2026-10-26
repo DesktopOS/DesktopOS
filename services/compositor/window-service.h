@@ -234,6 +234,9 @@ public:
     }
   }
 
+  // Whether the scene has a buffer of this window's to draw.
+  bool drawn() const { return showing_ != 0; }
+
   // Whether a commit is waiting for a pass to carry it.
   bool waiting() const {
     return std::ranges::any_of(

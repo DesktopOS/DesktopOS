@@ -30,6 +30,9 @@ constexpr SkVector kCursorShadowOffset = {0.5f, 1.5f};
 constexpr float kCursorShadowSigma = 1.25f;
 constexpr SkColor kCursorShadowColor = 0x73000000;
 
+// The shade a trusted window casts across the whole output, which no client's window can draw.
+constexpr SkColor kTrustedShade = 0x80000000;
+
 float progress(uint64_t now, std::optional<uint64_t> &start, uint64_t duration) {
   if (!start) {
     start = now;
@@ -205,6 +208,9 @@ Rectangle Scene::shadowBounds(const Rectangle &area) const {
 }
 
 Rectangle Scene::footprint(const Window &window) const {
+  if (window.surface == Surface::kTrusted && !window.frame.empty()) {
+    return {0, 0, output_.width, output_.height};
+  }
   return effects_ && window.castsShadow() ? shadowBounds(window.frame) : window.frame;
 }
 
@@ -271,7 +277,8 @@ Scene::Window *Scene::find(uint32_t window) {
 
 void Scene::place(uint32_t window, const Rectangle &frame, const Rectangle &content,
                   Surface surface, uint32_t parent, bool stationary) {
-  stationary |= surface == Surface::kPanel || surface == Surface::kPopup;
+  stationary |=
+      surface == Surface::kPanel || surface == Surface::kPopup || surface == Surface::kTrusted;
   auto *existing = find(window);
   if (existing == nullptr) {
     windows_.push_back(Window{window, frame, content, {}, {}});
@@ -349,7 +356,8 @@ void Scene::decorate(uint32_t window, const Chrome &chrome, uint64_t now) {
 
 void Scene::emphasize(uint32_t window, uint64_t now) {
   if (auto *existing = find(window);
-      effects_ && existing && existing->shown() && existing->surface == Surface::kDialog) {
+      effects_ && existing && existing->shown() &&
+      (existing->surface == Surface::kDialog || existing->surface == Surface::kTrusted)) {
     existing->attention.set(1);
     existing->attention.to(0, now, kAttentionDuration);
     damage(existing->frame);
@@ -972,6 +980,11 @@ void Scene::drawWindows(SkCanvas &canvas, const Rectangle &what, std::optional<b
 
 void Scene::drawWindow(SkCanvas &canvas, const Window &window, const Rectangle &what) {
   auto area = window.frame;
+  if (window.surface == Surface::kTrusted) {
+    SkPaint shade;
+    shade.setColor(kTrustedShade);
+    canvas.drawRect(drawing::rectangle(what), shade);
+  }
   if (effects_ && window.castsShadow()) {
     auto shadow = shadowBounds(area).meet(what);
     if (!shadow.empty()) {

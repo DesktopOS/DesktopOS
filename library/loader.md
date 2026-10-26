@@ -114,6 +114,7 @@ The Loader's own opens are not checked, and carry the scopes they need: its open
 | `loader` | `profile` | asking a launch to be bounded by the authority it was started with; see [Profile launches](#profile-launches) |
 | `loader` | `open` | opening programs as themselves and widening a running program's file view; see [Opened programs](#opened-programs) |
 | `windows` | `desktop` | the panel, overlays, `closeAll`, `setBrightness` and changing workspaces; see [window.capnp](../services/compositor/window.capnp) |
+| `windows` | `trusted` | the trusted window; see [The trusted path](../services/windows.md#the-trusted-path) |
 | `open` | `command` | running command lines through the Open service; see [services/open.md](../services/open.md) |
 
 The device scopes are enforced by the Device Manager, which holds each caller's
@@ -460,7 +461,7 @@ relocatable, so the same directory runs as `/User/Apps/Doom/Doom` or
   `application` may appear. A bundle may not use what only the system's manifests grant: `devices` with
   any scope but `gpu`, `volumes`, a wildcard, a `driver.`, `filesystem.` or `bar.` service (a
   [bar item](bar/README.md) acts with its service's authority), a scope of
-  `loader` or `open`, or `"files": "all"`. The manifest is not authenticated, so it limits honest programs rather
+  `loader` or `open`, `windows:trusted`, or `"files": "all"`. The manifest is not authenticated, so it limits honest programs rather
   than confining hostile ones; what makes it a boundary is that the system-only
   services stay out of reach. A manifest that does not parse or breaks these rules
   fails the launch, with the reason in the log, rather than running the program with

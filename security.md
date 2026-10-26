@@ -238,6 +238,11 @@ draw over, capture, or send synthesized input to, with a short delay before it a
 SSH session cannot approve anything. This is what replaces an administrator password; the lock
 screen is the one place the user authenticates.
 
+**Built** for the surface: the compositor's [trusted window](services/windows.md#the-trusted-path),
+which only a holder of `windows:trusted` may make and no bundle may declare. It is drawn above
+everything over a shade across the screen, every other window is modal to it, and input reaches it
+only after half a second, and only keys and buttons pressed while it was there.
+
 ## Quarantine
 
 A sandbox's write grant is trust in its output: a coding agent that writes `.git/hooks/pre-commit`,
@@ -315,8 +320,8 @@ and `network:local`, the [powerbox](#the-powerbox) with saved grant tokens,
 applications only, and code files no one can write while they run are built. Each remaining phase
 can be tested and committed by itself:
 
-1. The policy service, the trusted path, the review sheet and the Privacy page; GPU and internet as
-   grants the user approves, after reviewing per-client GPU isolation.
+1. The policy service, the review sheet and the Privacy page; GPU and internet as grants the user
+   approves, after reviewing per-client GPU isolation. The trusted path's surface is built.
 2. Quarantine labels and provenance; then enforcement, with the Loader starting `#!` scripts.
 3. An installer service that alone writes `/User/Apps`, and bundles identified by signing key.
 

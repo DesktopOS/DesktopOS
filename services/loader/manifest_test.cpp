@@ -691,6 +691,7 @@ int run() {
     expectBundle(R"({"program":"Doom","application":{"launch":[{"name":"Doom"}]}})", true, "");
     expectBundle(R"({"program":"Doom","uses":["open"]})", true, "");
     expectBundle(R"({"program":"Doom","uses":["open:command"]})", false, "system");
+    expectBundle(R"({"program":"Doom","uses":["windows:trusted"]})", false, "system");
     expectBundle(R"({"program":"Doom","files":{"/Home/Doom":"write"}})", true, "");
     expectBundle(R"({"program":"Doom","files":"all"})", false, "system");
   }
