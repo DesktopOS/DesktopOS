@@ -6,6 +6,7 @@
  *   Object signals
  *   Desktop Test Suite
  **********************************************************/
+#include <atomic>
 #include <base/clock.h>
 #include <base/log.h>
 #include <base/system/channel.h>
@@ -14,6 +15,7 @@
 #include <base/system/port.h>
 #include <base/system/timer.h>
 #include <stdint.h>
+#include <thread>
 
 // What objectWaitAsync's masks and options mean across object types: a channel's readable,
 // writable and peer-closed signals, level, edge and one-shot bindings, and what is refused. Event
@@ -120,7 +122,7 @@ int checkChannelLevel(ChannelHandle reading, ChannelHandle writing, PortHandle p
   }
 
   failures += expect(base::objectWaitCancel(reading, port, 1), SystemCallError::kSuccess,
-                     "cancelling the level binding");
+                     "canceling the level binding");
   return failures;
 }
 
@@ -161,7 +163,7 @@ int checkChannelEdge(ChannelHandle reading, ChannelHandle writing, PortHandle po
 
   (void)readByte(reading);
   failures += expect(base::objectWaitCancel(reading, port, 2), SystemCallError::kSuccess,
-                     "cancelling the edge binding");
+                     "canceling the edge binding");
   return failures;
 }
 
@@ -207,6 +209,101 @@ int checkPeerClosed(PortHandle port) {
 
   base::handleClose(reading);
   drain(port);
+  return failures;
+}
+
+// Another thread closing a handle while objectWaitAsync binds through it. The call either fails
+// with kBadFile or succeeds and is canceled by the close, and a failed call delivers nothing for
+// its key, since callers such as the executor free what the key names when told the call failed.
+// The channel end is ready throughout, so a level binding reports the moment its object registers
+// it.
+int checkCloseWhileBinding() {
+  // Enough for closes to land at every point in the call many times over.
+  constexpr uintptr_t kAttempts = 4000;
+
+  PortHandle port;
+  ChannelHandle reading;
+  ChannelHandle writing;
+  if ((base::portCreate(&port) != SystemCallError::kSuccess) ||
+      (base::channelCreate(&reading, &writing) != SystemCallError::kSuccess)) {
+    return report("a port and channel for the closing race could not be made");
+  }
+
+  int failures =
+      expect(writeByte(writing, 'h'), SystemCallError::kSuccess, "writing before the closing race");
+
+  // The duplicate being bound, until the closer has closed it.
+  std::atomic<uint64_t> published{0};
+  std::atomic<bool> finished{false};
+  std::thread closer([&] {
+    // Waits a different time before each close, so closes land before, inside and after the call.
+    // Closing at once lands inside it almost every time, before the handle records the binding.
+    uint32_t round = 0;
+    while (!finished.load(std::memory_order_acquire)) {
+      if (auto value = published.load(std::memory_order_acquire)) {
+        for (uint32_t spin = (round++ % 64) * 32; spin && !finished.load(std::memory_order_relaxed);
+             --spin) {
+        }
+        base::handleClose(Handle(value));
+        published.store(0, std::memory_order_release);
+      }
+    }
+  });
+
+  int strays = 0;
+  int uncanceled = 0;
+  for (uintptr_t key = 1; key <= kAttempts; ++key) {
+    ChannelHandle duplicate;
+    if (base::handleDuplicate(reading, kSameRights, &duplicate) != SystemCallError::kSuccess) {
+      failures += report("the end for the closing race could not be duplicated");
+      break;
+    }
+
+    published.store(static_cast<uint64_t>(duplicate), std::memory_order_release);
+    auto bound = base::objectWaitAsync(duplicate, port, key, kSignalReady, 0);
+    while (published.load(std::memory_order_acquire)) {
+    }
+
+    // Both calls have returned, and each queues what it sends before returning.
+    int packets = 0;
+    bool canceled = false;
+    PortPacket packet{};
+    while (take(port, packet, 0) == SystemCallError::kSuccess) {
+      if (packet.key != key) {
+        failures += report("a packet arrived for an earlier attempt in the closing race");
+      }
+      ++packets;
+      canceled = packet.status == static_cast<int32_t>(SystemCallError::kCanceled);
+    }
+
+    if (bound == SystemCallError::kBadFile) {
+      strays += packets ? 1 : 0;
+    } else if (bound == SystemCallError::kSuccess) {
+      uncanceled += canceled ? 0 : 1;
+    } else {
+      failures += expect(bound, SystemCallError::kSuccess, "binding during the closing race");
+      break;
+    }
+  }
+
+  finished.store(true, std::memory_order_release);
+  closer.join();
+
+  if (strays) {
+    base::logError("Signals: %d of %zu bindings failed against a close and still delivered.",
+                   strays, static_cast<size_t>(kAttempts));
+    ++failures;
+  }
+  if (uncanceled) {
+    base::logError("Signals: %d of %zu bindings succeeded against a close and were not canceled.",
+                   uncanceled, static_cast<size_t>(kAttempts));
+    ++failures;
+  }
+
+  base::handleClose(reading);
+  base::handleClose(writing);
+  drain(port);
+  base::handleClose(port);
   return failures;
 }
 
@@ -340,7 +437,7 @@ int checkTimerModes() {
     failures += report("a level binding on a signalled timer did not keep reporting");
   }
   failures += expect(base::objectWaitCancel(timer, level, 6), SystemCallError::kAlready,
-                     "cancelling a level binding with a packet queued");
+                     "canceling a level binding with a packet queued");
   drain(level);
 
   base::handleClose(timer);
@@ -365,12 +462,12 @@ int checkRefusals(ChannelHandle reading, PortHandle port) {
                      SystemCallError::kInvalid, "binding with an unknown option");
 
   // Bits the object cannot raise are ignored beside one it can. The channel is empty, so the
-  // binding has not reported when it is cancelled.
+  // binding has not reported when it is canceled.
   failures +=
       expect(base::objectWaitAsync(reading, port, 8, kSignalReady | kSignalPressureWarning, 0),
              SystemCallError::kSuccess, "binding a channel with a wider mask");
   failures += expect(base::objectWaitCancel(reading, port, 8), SystemCallError::kSuccess,
-                     "cancelling the wider binding");
+                     "canceling the wider binding");
 
   uint32_t value = 0;
   failures += expect(base::objectSignals(kCurrentThread, &value), SystemCallError::kInvalid,
@@ -391,6 +488,7 @@ int testSignals() {
   int failures = checkChannelLevel(reading, writing, port);
   failures += checkChannelEdge(reading, writing, port);
   failures += checkPeerClosed(port);
+  failures += checkCloseWhileBinding();
   failures += checkWritable(port);
   failures += checkTimerModes();
   failures += checkRefusals(reading, port);

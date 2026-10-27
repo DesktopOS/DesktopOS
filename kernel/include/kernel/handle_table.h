@@ -132,12 +132,11 @@ public:
   }
 
   // Records a binding against the handle it was made through, so closing the handle releases it.
-  // False if the handle no longer refers to anything; the caller must then cancel the binding
-  // itself.
+  // False if the handle no longer refers to anything, recording nothing.
   bool bind(handle value, Observer &observer);
 
   // Removes the binding `value` made on `port` with `key`, or returns null if there is none. The
-  // caller cancels it, since cancelling takes the watched object's lock, which must not be taken
+  // caller cancels it, since canceling takes the watched object's lock, which must not be taken
   // inside this table's lock.
   ObserverRef unbind(handle value, const Port *port, uintptr_t key);
 
@@ -161,7 +160,7 @@ public:
 
   // Gives the entry `value` names the rights `rights` and a new generation, and stores its new
   // value in `replaced`, so the old value refers to nothing. Bindings made through the old value
-  // are cancelled, since they were checked against rights the entry may no longer have.
+  // are canceled, since they were checked against rights the entry may no longer have.
   //
   // In place, so it allocates nothing and cannot run out of memory between giving up the old handle
   // and installing the new.

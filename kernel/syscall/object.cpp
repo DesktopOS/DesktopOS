@@ -61,8 +61,8 @@ SystemCallError objectWaitAsync(Handle object, PortHandle port, uintptr_t key, u
     return SystemCallError::kAccessDenied;
   }
 
-  // The last step that can fail. Everything after is a splice, so an existing binding can always
-  // report.
+  // The binding's storage, packet included, so nothing after this allocates and an existing binding
+  // can always report.
   ObserverRef observer(new Observer(source, target, key, signals, options));
 
   // Charged to the process making the binding, which otherwise could make them without bound.
@@ -70,19 +70,21 @@ SystemCallError objectWaitAsync(Handle object, PortHandle port, uintptr_t key, u
     return SystemCallError::kNoMemory;
   }
 
-  // Registered with the source before the handle, so a binding is never on a handle without being
-  // on its source. The opposite order would leave a window where closing the handle found nothing
-  // to cancel and the source kept the binding.
-  source->observe(*observer);
-
+  // Recorded against the handle before it is registered with the source, so it cannot report until
+  // the call is sure to succeed: the caller releases what it keeps for the key when told the call
+  // failed, and a packet then would arrive for a key that means nothing.
+  //
   // Look up the slot again rather than assuming it: nothing held the table above, so another thread
-  // may have closed the handle, and a binding recorded against a reused slot would be cancelled by
-  // whoever closes the new handle.
+  // may have closed the handle, and a binding recorded against a reused slot would be canceled by
+  // whoever closes the new handle. Failing here, the binding was never registered and is dropped.
   if (!handles.bind(slot, *observer)) {
-    observer->cancel(SystemCallError::kCanceled);
     return SystemCallError::kBadFile;
   }
 
+  // Closing the handle from here cancels the binding and sends its last packet, so the call has
+  // succeeded even if that happens before the binding is registered; observe then registers
+  // nothing, rather than leaving the source a binding no handle can cancel.
+  source->observe(*observer);
   return SystemCallError::kSuccess;
 }
 

@@ -59,6 +59,13 @@ have queued. `claim()` is the flag that makes a second report while a packet is
 queued a no-op, so a binding never has more than one packet in flight however
 often its object changes.
 
+`objectWaitAsync` records a binding on its handle before registering it with
+its object, so a call that fails because another thread closed the handle has
+reported nothing, and the caller can release what it kept for the key. A close
+that comes between the two cancels the binding as usual; `Object::observe` then
+finds it released (`Observer::canceled`, set under the object's lock) and
+registers nothing.
+
 Every change to an object's signals ends in `notifyLocked(before)`, under the
 object's lock, which offers each binding what it is owed:
 

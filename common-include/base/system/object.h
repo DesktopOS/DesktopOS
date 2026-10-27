@@ -87,7 +87,7 @@ constexpr uint32_t userSignal(unsigned index) { return 1u << (16 + index); }
 //
 // The binding ends with its first packet, as a wait for one event would. A level binding on a
 // signal nothing clears (an ended process, a closed peer) would otherwise report after every
-// packet until cancelled.
+// packet until canceled.
 inline constexpr uint32_t kWaitOnce = 1u << 0;
 
 // The binding reports when one of its signals goes from clear to set after it was made, rather than
@@ -147,6 +147,10 @@ namespace desktop::base {
 //
 // Closing or transferring the watched handle, or ending its process, cancels the binding
 // and produces a final kCanceled packet so the caller can release state associated with key.
+//
+// A call that fails delivers nothing for the key, so the caller can release that state at once.
+// One racing another thread's close of the handle either fails with kBadFile or succeeds and is
+// then canceled as above.
 SystemCall SystemCallError objectWaitAsync(Handle object, PortHandle port, uintptr_t key,
                                            uint32_t signals, uint32_t options);
 

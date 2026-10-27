@@ -42,7 +42,7 @@ typedef boost::intrusive::slist_base_hook<boost::intrusive::tag<QueueTag>> Queue
 // The bindings made through one handle, held by its table entry. A binding belongs to the handle,
 // not the process, because it holds the object it watches: if it outlived a closed handle, a
 // channel end's peer would never learn the other side had gone. Closing the handle cancels the
-// binding, and cancelling (not destruction, which waits on a final packet that may never be read)
+// binding, and canceling (not destruction, which waits on a final packet that may never be read)
 // releases the source.
 typedef boost::intrusive::slist_base_hook<boost::intrusive::tag<HandleTag>> HandleHook;
 
@@ -139,9 +139,10 @@ public:
   uint32_t observed;
   uint64_t count;
 
-  // Set when the binding is released, so a concurrent rearm does not re-register it with a source
-  // it was removed from. Atomic because rearm reads it before taking any lock.
-  std::atomic<bool> cancelled;
+  // Set when the binding is released, under the source's lock, so neither a concurrent rearm nor an
+  // observe that comes after the release registers it with a source it was removed from. Atomic
+  // because rearm reads it before taking any lock.
+  std::atomic<bool> canceled;
 
   // A reference to the watched object, or null once released. A reference rather than a pointer
   // because callers go on to take the object's lock, and the object must stay alive until then.

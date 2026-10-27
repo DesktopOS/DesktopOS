@@ -535,6 +535,13 @@ void Object::observe(Observer &observer) {
   {
     Spinlock::Region lock(lock_);
 
+    // Released before it was registered, as when the handle it was made through closes while
+    // objectWaitAsync is still binding. Releasing sets this under this lock, so a binding listed
+    // here is always one its release will find; one listed after would stay forever.
+    if (observer.canceled.load(std::memory_order_relaxed)) {
+      return;
+    }
+
     // A level binding already ready reports now rather than at the next change. Otherwise a binding
     // to something that will not change again (a process that already exited, a channel with
     // unread messages) would never report. An edge binding reports only rises after it was made.

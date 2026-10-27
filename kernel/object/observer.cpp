@@ -16,7 +16,7 @@ namespace desktop::kernel {
 
 Observer::Observer(ObjectRef object, PortRef port, uintptr_t key, uint32_t mask, uint32_t options)
     : object(std::move(object)), port(std::move(port)), key(key), mask(mask), options(options),
-      status(SystemCallError::kSuccess), trigger(0), observed(0), count(0), cancelled(false),
+      status(SystemCallError::kSuccess), trigger(0), observed(0), count(0), canceled(false),
       refCount_(0), queued_(false) {}
 
 Observer::~Observer() = default;
@@ -59,9 +59,9 @@ void Observer::rearm() {
     return;
   }
 
-  // Checked before reading the source: cancelling releases the source, and this flag is the only
+  // Checked before reading the source: canceling releases the source, and this flag is the only
   // state readable without the source's lock.
-  if (cancelled.load(std::memory_order_acquire)) {
+  if (canceled.load(std::memory_order_acquire)) {
     return;
   }
 
@@ -79,7 +79,7 @@ void Observer::rearm() {
 
     // Already removed from its source: the binding was released concurrently. Nothing left to
     // offer.
-    if (cancelled.load(std::memory_order_relaxed) || !ObserverHook::is_linked()) {
+    if (canceled.load(std::memory_order_relaxed) || !ObserverHook::is_linked()) {
       return;
     }
 
@@ -111,7 +111,7 @@ void Observer::detachFromSource() {
   }
 
   Spinlock::Region lock(watched->lock_);
-  cancelled.store(true, std::memory_order_release);
+  canceled.store(true, std::memory_order_release);
 
   if (ObserverHook::is_linked()) {
     watched->observers_.erase(Observers::s_iterator_to(*this));

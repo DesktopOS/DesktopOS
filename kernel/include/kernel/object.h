@@ -143,7 +143,7 @@ public:
   static int waitMultiple(int number, ObjectRef objects[], int64_t timeout = -1);
 
   // Registers a watcher of the signals (which does not consume them), firing it immediately if a
-  // level watcher's signals are already set.
+  // level watcher's signals are already set. Does nothing for a watcher already released.
   //
   // Public, unlike signalling, because objectWaitAsync calls it on objects of unknown type, after
   // checking the watcher's mask against supportedSignals.
