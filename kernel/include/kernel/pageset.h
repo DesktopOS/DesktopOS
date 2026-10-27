@@ -271,6 +271,12 @@ public:
   // A write may need a separate pager grant; readers can use the page while it waits.
   PagesetFault fault(size_t offset, bool write, bool allowPager = true);
 
+  // The page at `offset` for a mapping to show before anything touches it, as Vmar::mapAhead does:
+  // fault() for a read without the pager, except that a compressed page, or one being compressed,
+  // is left as it is and reported kAbsent. Restoring it would undo the sweep for a page nobody
+  // asked for, and every fault in front of it would do so again.
+  PagesetFault faultAhead(size_t offset);
+
   // Whether pages arrive read-only in a writable mapping so the first write goes to the pager. True
   // only for pager-backed pagesets; zero-filled pages have nowhere to report writes, and fixed
   // memory is not tracked.
@@ -531,8 +537,8 @@ private:
   //
   // kCompressed stores its CompressedHandle above the tag, which has more room than the 36 bits a
   // page table entry can spare. kCompressing stores the frame, which still holds the page: the
-  // compressor has write-protected it through the reverse map and is reading it. A write to a page
-  // in this state cancels the compression rather than waiting, so nothing here blocks.
+  // compressor has unmapped it through the reverse map and is reading it. Any access to a page in
+  // this state cancels the compression rather than waiting, so nothing here blocks.
   static constexpr physaddr_t kCompressed = 0x9;
   static constexpr physaddr_t kCompressing = 0xb;
   static constexpr unsigned kHandleShift = 4;

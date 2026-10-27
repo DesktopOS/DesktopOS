@@ -324,6 +324,17 @@ Vmar::FaultAnswer Vmar::fault(uintptr_t page, bool write, bool fetch, bool allow
     owned = false;
   }
 
+  // The pageset holds a different frame at this offset from the one the entry shows: the page was
+  // dropped and produced again, and the sweep that dropped it has not yet unmapped the old frame
+  // here. Enabling a write through the entry would send stores to a frame that unmap is about to
+  // take away and free, so the entry is replaced with the pageset's page instead.
+  if (present && !owned && (pte->physicalAddress() != physical)) {
+    if (unmapUserPageIf(space_->root(), address, pte->physicalAddress())) {
+      space_->removePages({1, 0});
+    }
+    present = false;
+  }
+
   try {
     if (present && !owned) {
       // Same page as before, now with write permission. Not remapCopiedUserPage, which would mark
@@ -531,7 +542,8 @@ void Vmar::mapAhead(const Mapping &record, uintptr_t from, uintptr_t limit) {
       continue;
     }
 
-    auto backing = record.pageset->fault(record.base + at, false, false);
+    // Stops at a compressed page too: a fault in front of one is no reason to expand it.
+    auto backing = record.pageset->faultAhead(record.base + at);
     if (backing.kind != PagesetFault::Kind::kReady) {
       return;
     }

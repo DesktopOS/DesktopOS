@@ -1224,6 +1224,232 @@ static int purgesVolatileUnderPressure() {
   return failures;
 }
 
+// Stores into an anonymous pageset survive the sweep compressing it while they are made.
+//
+// Writer threads each own a word on every page of a hot run, and check before each store that their
+// previous one is still there, while a simulated shortage holds free memory where the sweep
+// compresses: below its low-water mark and above half of it. A compression that leaves the page's
+// old frame mapped anywhere loses whatever is stored through that mapping when the frame is
+// unmapped and freed, and a writer then reads an older value. Every process's first stack is such a
+// pageset, so a lost store there sends a service back to a stale frame of its own stack.
+//
+// The pageset's other pages are written once and left, so the sweep compresses them and they stay
+// compressed. Reading them back at the end, with nothing else in the process running, restores
+// each one still compressed, and this process's compressed pageset pages fall by one for each, so
+// the test cannot pass for want of a sweep. Run in a child of its own so that the suite gives the
+// shortage back however it ends. Returns the number of failed checks.
+static int compressionStoresChild() {
+  constexpr size_t kPageSize = 0x1000;
+  constexpr size_t kHotPages = 16;
+  constexpr size_t kColdPages = 32;
+  constexpr size_t kWriters = 3;
+  // makeFilledPageset writes the pattern into each page's first byte, so its first word reads it.
+  constexpr char kPattern = 0x11;
+  constexpr uint64_t kFilled = 0x11;
+
+  // The sweep runs every 250 ms, and a store is lost on the first sweep that reaches the pageset if
+  // it is lost at all, so about four sweeps past that one are enough. The bound only matters if no
+  // sweep ever does.
+  constexpr int kTicks = 200;
+  constexpr int kTicksOnceReached = 20;
+  constexpr long kTick = 50 * 1000 * 1000;
+
+  int failures = 0;
+
+  desktop::ProcessMemoryInfo held = {};
+  desktop::SystemMemoryInfo before = {};
+  if ((desktop::base::processMemoryInfo(desktop::kCurrentProcess, &held) !=
+       desktop::SystemCallError::kSuccess) ||
+      (desktop::base::systemMemoryInfo(&before) != desktop::SystemCallError::kSuccess)) {
+    desktop::base::logError("Reading memory information failed.");
+    return 1;
+  }
+
+  desktop::PagesetHandle pages;
+  desktop::VmarHandle vmar;
+  uintptr_t at = 0;
+  if (auto built = makeFilledPageset(kHotPages + kColdPages, kPattern, &pages, &vmar, &at);
+      built != desktop::SystemCallError::kSuccess) {
+    desktop::base::logError("Building the pageset failed with %ld.", static_cast<long>(built));
+    return 1;
+  }
+
+  std::atomic<bool> stop = false;
+  std::atomic<uint64_t> lost = 0;
+  std::array<std::thread, kWriters> writers;
+  for (size_t writer = 0; writer < kWriters; ++writer) {
+    writers[writer] = std::thread([&, writer] {
+      // A cache line apart, so the writers do not share one.
+      auto *words = reinterpret_cast<volatile uint64_t *>(at);
+      auto word = [&](size_t page) { return &words[page * (kPageSize / 8) + writer * 8]; };
+
+      uint64_t stored[kHotPages];
+      for (size_t page = 0; page < kHotPages; ++page) {
+        stored[page] = *word(page);
+      }
+
+      while (!stop.load(std::memory_order_relaxed)) {
+        for (size_t page = 0; page < kHotPages; ++page) {
+          auto seen = *word(page);
+          if ((seen != stored[page]) && !lost.fetch_add(1)) {
+            desktop::base::logError("Writer %zu read %llx from page %zu, having stored %llx there.",
+                                    writer, static_cast<unsigned long long>(seen), page,
+                                    static_cast<unsigned long long>(stored[page]));
+          }
+
+          stored[page] = seen + 1;
+          *word(page) = stored[page];
+        }
+      }
+    });
+  }
+
+  // The low-water mark is a sixteenth of what was free when the sweep started, which is most of
+  // memory, so six tenths of a sixteenth of all of it is inside the band whatever was free then.
+  // Recomputed every tick, since compression frees pages and would lift the machine out of it.
+  auto target = before.totalPages * 6 / (16 * 10);
+  int ticks = 0;
+  int reached = -1;
+  for (; (ticks < kTicks) && !lost.load(); ++ticks) {
+    desktop::SystemMemoryInfo now = {};
+    desktop::ProcessMemoryInfo mine = {};
+    uint64_t previous = 0;
+    if ((desktop::base::systemMemoryInfo(&now) != desktop::SystemCallError::kSuccess) ||
+        (desktop::base::systemSimulateShortage((now.freePages > target) ? now.freePages - target
+                                                                        : 0,
+                                               &previous) != desktop::SystemCallError::kSuccess) ||
+        (desktop::base::processMemoryInfo(desktop::kCurrentProcess, &mine) !=
+         desktop::SystemCallError::kSuccess)) {
+      ++failures;
+      break;
+    }
+
+    // Only when to stop: this process's other pagesets count here too. Whether the sweep reached
+    // this one is read back at the end.
+    if ((reached < 0) &&
+        (mine.pagesetCompressedPages >= held.pagesetCompressedPages + kColdPages)) {
+      reached = ticks;
+    }
+    if ((reached >= 0) && (ticks - reached >= kTicksOnceReached)) {
+      break;
+    }
+
+    timespec pause = {0, kTick};
+    nanosleep(&pause, nullptr);
+  }
+
+  // Given back here as well as by the suite, so the writers stop on a machine no longer pretending.
+  uint64_t pretended = 0;
+  failures +=
+      desktop::base::systemSimulateShortage(0, &pretended) != desktop::SystemCallError::kSuccess;
+  stop = true;
+  for (auto &thread : writers) {
+    thread.join();
+  }
+
+  // Every cold page the sweep compressed is restored by the read, and nothing else in the process
+  // runs to restore its own. Half of them is a margin for anything that does.
+  desktop::ProcessMemoryInfo compressed = {};
+  desktop::ProcessMemoryInfo restored = {};
+  failures += desktop::base::processMemoryInfo(desktop::kCurrentProcess, &compressed) !=
+              desktop::SystemCallError::kSuccess;
+  size_t changed = 0;
+  for (size_t page = kHotPages; page < kHotPages + kColdPages; ++page) {
+    changed += reinterpret_cast<volatile uint64_t *>(at)[page * (kPageSize / 8)] != kFilled;
+  }
+  failures += desktop::base::processMemoryInfo(desktop::kCurrentProcess, &restored) !=
+              desktop::SystemCallError::kSuccess;
+  auto expanded = (compressed.pagesetCompressedPages > restored.pagesetCompressedPages)
+                      ? compressed.pagesetCompressedPages - restored.pagesetCompressedPages
+                      : 0;
+
+  if (changed) {
+    desktop::base::logError("%zu untouched page(s) read back changed.", changed);
+    ++failures;
+  }
+
+  if (expanded < kColdPages / 2) {
+    desktop::base::logError("Only %llu of %zu untouched page(s) were compressed after %d tick(s).",
+                            static_cast<unsigned long long>(expanded), kColdPages, ticks);
+    ++failures;
+  }
+
+  if (auto count = lost.load()) {
+    desktop::base::logError("%llu store(s) were lost.", static_cast<unsigned long long>(count));
+    ++failures;
+  }
+
+  desktop::SystemMemoryInfo after = {};
+  desktop::base::systemMemoryInfo(&after);
+  desktop::base::logInfo(
+      "Stored through compression for %d tick(s); reading the %zu untouched page(s) back expanded "
+      "%llu, %llu page(s) decompressed, %llu store(s) lost.",
+      ticks, kColdPages, static_cast<unsigned long long>(expanded),
+      static_cast<unsigned long long>(after.decompressions - before.decompressions),
+      static_cast<unsigned long long>(lost.load()));
+
+  failures += desktop::base::vmarFree(vmar, at, (kHotPages + kColdPages) * kPageSize) !=
+              desktop::SystemCallError::kSuccess;
+  failures += desktop::base::handleClose(vmar) != desktop::SystemCallError::kSuccess;
+  failures += desktop::base::handleClose(pages) != desktop::SystemCallError::kSuccess;
+  return failures;
+}
+
+// Runs compressionStoresChild and gives the shortage back however it ended.
+static int keepsStoresThroughCompression() {
+  constexpr int kSettleAttempts = 200;
+  constexpr long kSettlePause = 50 * 1000 * 1000;
+
+  debugf("Storing through memory being compressed:\n");
+  int failures = 0;
+
+  const char *arguments[] = {"TestSuite", "--compression-stores"};
+  desktop::base::SpawnRequest request;
+  request.name = "TestSuite";
+  request.arguments = arguments;
+  request.argumentCount = 2;
+  uint64_t id = 0;
+  uint64_t ended = 0;
+  int status = -1;
+  if (auto error = desktop::base::spawn(request, &id)) {
+    debugf("  starting the child failed with %d.\n", error);
+    return 1;
+  }
+  if (desktop::base::waitFor(id, true, &ended, &status) || (ended != id)) {
+    debugf("  waiting for the child failed.\n");
+    ++failures;
+  } else if (!WIFEXITED(status) || WEXITSTATUS(status)) {
+    debugf("  the child ended with status %x.\n", status);
+    ++failures;
+  }
+
+  // A child that died would leave every later test running against a kernel that believes it is
+  // short of memory.
+  uint64_t pretended = 0;
+  failures +=
+      desktop::base::systemSimulateShortage(0, &pretended) != desktop::SystemCallError::kSuccess;
+
+  // The tests after this one start from a normal level, which the level's looser exit threshold can
+  // hold off for a sweep or two after the shortage is given back.
+  auto settled = false;
+  for (int attempt = 0; (attempt < kSettleAttempts) && !settled; ++attempt) {
+    desktop::SystemMemoryInfo now = {};
+    settled = (desktop::base::systemMemoryInfo(&now) == desktop::SystemCallError::kSuccess) &&
+              (now.pressure == desktop::MemoryPressure::kNormal);
+    if (!settled) {
+      timespec pause = {0, kSettlePause};
+      nanosleep(&pause, nullptr);
+    }
+  }
+
+  if (!settled) {
+    debugf("  pressure stayed above normal after the shortage was given back.\n");
+    ++failures;
+  }
+
+  return failures;
+}
+
 // A persistent edge binding on the pressure levels gets one packet per change and none while the
 // level stays put.
 //
@@ -25340,6 +25566,9 @@ int main(int argc, char *argv[], char *[]) {
   if ((argc == 2) && !strcmp(argv[1], "--concurrent-fills")) {
     return concurrentFillsChild();
   }
+  if ((argc == 2) && !strcmp(argv[1], "--compression-stores")) {
+    return compressionStoresChild();
+  }
   if ((argc == 2) && !strcmp(argv[1], "--opened-object-fault")) {
     return openedObjectFaultChild();
   }
@@ -26328,10 +26557,14 @@ int main(int argc, char *argv[], char *[]) {
     }
   }
 
-  // Last, since these drop the file cache and end a process, and nothing after them should have to
-  // allow for either. Neither takes memory from anything else: one simulates a shortage and the
-  // other limits a process of its own.
+  // Last, since these drop the file cache, compress every process's memory and end a process, and
+  // nothing after them should have to allow for any of that. None takes memory from anything else:
+  // the first three simulate a shortage, and endsAProcessOverItsLimit limits a process of its own.
   if (auto result = runTest("purgesVolatileUnderPressure", purgesVolatileUnderPressure)) {
+    return result;
+  }
+
+  if (auto result = runTest("keepsStoresThroughCompression", keepsStoresThroughCompression)) {
     return result;
   }
 

@@ -137,9 +137,11 @@ private:
   // of `span` and at most kMapAhead pages.
   //
   // A fault that asked a pager for a run gets the whole run back, and without this the program
-  // would take fifteen more traps to reach it. Nothing is produced here: the pageset is asked
+  // would take fifteen more traps to reach it. The pager is not asked here: the pageset is asked
   // without waiting, so the first missing page ends the run, and that is what the next fault asks
-  // the pager for.
+  // the pager for. A compressed page ends it too, rather than being expanded for a fault in front
+  // of it (see Pageset::faultAhead). A zero-filled pageset's claimed pages are produced, as a fault
+  // on them would be.
   void mapAhead(const Vmar::Mapping &record, uintptr_t from, uintptr_t limit);
 
   // Compresses up to `wanted` pages of this reservation's own memory and returns how many frames

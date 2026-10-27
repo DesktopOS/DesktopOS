@@ -694,6 +694,23 @@ void Pageset::finish(FinishedRequests &finished, SystemCallError error) {
   }
 }
 
+PagesetFault Pageset::faultAhead(size_t offset) {
+  // Only a zero-filled pageset compresses, so every other kind, and the cases fault() refuses
+  // before looking at a slot, are fault()'s read without the pager.
+  if ((source_ != Source::kZero) || revoked() || (offset >= size_)) {
+    return fault(offset, false, false);
+  }
+
+  auto index = offset / kPageSize;
+  Spinlock::Region lock(pagesLock_);
+  auto slot = slots_.get(index);
+  if (!present(slot) && ((tagOf(slot) == kCompressed) || (tagOf(slot) == kCompressing))) {
+    return {PagesetFault::Kind::kAbsent};
+  }
+
+  return produce(index, false);
+}
+
 PagesetFault Pageset::fault(size_t offset, bool write, bool allowPager) {
   if (revoked()) {
     return {PagesetFault::Kind::kFailed, 0, nullptr, SystemCallError::kCanceled};
@@ -862,14 +879,11 @@ PagesetFault Pageset::produce(size_t index, bool write) {
   // Restore compressed or compressing pages first, so the checks below only see the original
   // states.
   //
-  // A read of a compressing page is the exception: its frame still holds the data, so a reader can
-  // map it read-only (the false below). A later write faults and cancels the compression.
+  // A compressing page is restored for a read as well as a write. Its compressor has unmapped it
+  // everywhere and frees its frame once the page is stored, so the frame may be mapped again only
+  // by cancelling the compression, which is what writing it back does.
   auto slot = slots_.get(index);
   if (!present(slot) && ((tagOf(slot) == kCompressed) || (tagOf(slot) == kCompressing))) {
-    if (!write && (tagOf(slot) == kCompressing)) {
-      return {PagesetFault::Kind::kReady, frameOf(slot), nullptr, SystemCallError::kSuccess, false};
-    }
-
     restore(index);
     slot = slots_.get(index);
   }
@@ -1053,10 +1067,13 @@ size_t Pageset::compressSome(size_t wanted) {
       writeSlot(index, frame | kCompressing);
     }
 
-    // Write-protect every mapping. A write to a present, writable page does not fault, so without
-    // this the compressor could race a writer on another processor and store a torn page.
-    // Afterwards a write faults into produce(), which cancels the compression.
-    writeProtect(index * kPageSize, frame);
+    // Unmap the page everywhere before reading it, so that from here on every access faults into
+    // produce(), which writes the frame back and so cancels the compression. A write to a present,
+    // writable page does not fault, so a page left mapped could be stored torn. A page left mapped
+    // read-only is no better: once the slot holds a handle, a write fault restores the page into a
+    // new frame, and every mapping still showing the old one would read it stale, or lose stores
+    // made through it, until the frame was unmapped and freed.
+    revoke(index * kPageSize, frame);
 
     physaddr_t handle = 0;
     {
@@ -1078,8 +1095,8 @@ size_t Pageset::compressSome(size_t wanted) {
       }
 
       if (!handle) {
-        // The page did not compress well enough, or the store could not grow. Restore the slot; a
-        // later sweep will try again.
+        // The page did not compress well enough, or the store could not grow. Restore the slot;
+        // the next access maps it again, and a later sweep will try again.
         writeSlot(index, frame);
         continue;
       }
@@ -1087,9 +1104,8 @@ size_t Pageset::compressSome(size_t wanted) {
       writeSlot(index, (handle << kHandleShift) | kCompressed);
     }
 
-    // Empty the slot before unmapping, as in reclaimSome: a fault in between expands the page into
-    // a new frame, which the revoke below will not match.
-    revoke(index * kPageSize, frame);
+    // Nothing maps the frame: the revoke above removed every mapping, and a fault since then would
+    // have cancelled the compression rather than mapped the frame again.
     freePage(frame);
     ++freed;
   }

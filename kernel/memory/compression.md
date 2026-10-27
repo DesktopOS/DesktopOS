@@ -42,13 +42,27 @@ An anonymous pageset can be mapped by several address spaces. Its compression
 cannot hold the pages lock while acquiring their region locks:
 
 1. Mark the slot `kCompressing`, retaining its frame.
-2. Write-protect existing mappings through the reverse map.
+2. Unmap the page from every mapping through the reverse map.
 3. Attempt compression.
 4. Install the handle only if the slot is still compressing; otherwise discard it.
+5. Free the frame.
 
-A concurrent write fault cancels compression and restores the resident slot. Reads
-can continue using the frame without write permission. The compressor must confirm
-that the slot is unchanged before committing its result.
+Any fault on a compressing page, a read as much as a write, cancels compression and
+restores the resident slot, so a mapping shows the frame again only if the
+compression is abandoned, and nothing maps the frame when step 5 frees it. Leaving
+mappings in place read-only would not do: once step 4 installs the handle, a write
+fault restores the page into a new frame, and every mapping still showing the old
+one would read it stale, or lose the stores made through it, until it was unmapped.
+`Vmar::fault` also refuses to re-enable writes through an entry showing a frame
+other than the one the pageset holds, and maps the pageset's page in its place.
+
+Every process's first stack is an anonymous pageset the Loader builds, so this
+protocol covers the stack every service's executor runs on.
+
+A fault in a pageset mapping also maps the pages after it (`Vmar::mapAhead`), but
+stops at a compressed or compressing page instead of restoring it
+(`Pageset::faultAhead`), so touching one page does not undo the sweep's work on the
+pages beyond it.
 
 ## Restoration and selection
 
@@ -80,12 +94,14 @@ capacity. Compare timings only under equivalent workloads and QEMU settings.
 
 `compressSelfTest` runs from `initializeMemory` on every boot and covers the entry
 encoding, the codec and store accounting, including that the store returns every
-page it took. The sweep itself is not tested: nothing checks that the reclaim thread
-selects and compresses a live process's anonymous memory or pagesets under real
-pressure. A test would have to hold free memory between `LowWater` and the
-`LowWater / 2` floor below which `compressPages` does not run, and any change in how
-much memory the rest of the system uses moves it out of that band, so such tests are
-intermittent.
+page it took. `keepsStoresThroughCompression` in the test suite drives the sweep
+itself. It holds a simulated shortage (`systemSimulateShortage`) between `LowWater`
+and the `LowWater / 2` floor below which `compressPages` does not run, adjusting it
+as compression frees memory, while threads store into an anonymous pageset and check
+that none of their stores is lost, and it reads the pageset's untouched pages back to
+confirm the sweep compressed them. Only the pageset protocol is checked directly;
+private pages are covered only in that every process survives the sweep compressing
+its memory while the test runs.
 
 The store does not compact partially occupied pages, and a page is released only
 when its last block is freed. There is no boot option to disable compression and no
