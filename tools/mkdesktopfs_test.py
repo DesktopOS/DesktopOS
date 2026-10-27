@@ -358,21 +358,40 @@ class CheckerTest(ImageTest):
         faults = writer.Volume(bytes(image)).check()
         self.assertTrue(any("the free map calls it free" in fault for fault in faults), faults)
 
-    def test_a_checkpoint_that_miscounts_is_caught(self) -> None:
-        image = bytearray(self.sound_image())
-        volume = writer.Volume(bytes(image))
+    def recounted(self, data: bytes, change: int) -> bytes:
+        """The image with its newest checkpoint's count of used blocks changed and its checksum made to match."""
+        image = bytearray(data)
+        volume = writer.Volume(data)
         at = (volume.checkpoint_first + (volume.generation % volume.checkpoint_count)) * desktopfs.BLOCK_SIZE
 
-        image[at + 24 : at + 32] = (volume.blocks_used + 1).to_bytes(8, "little")
+        image[at + 24 : at + 32] = (volume.blocks_used + change).to_bytes(8, "little")
         block = bytearray(image[at : at + desktopfs.BLOCK_SIZE])
         block[desktopfs.CHECKPOINT_CHECKSUM_OFFSET : desktopfs.CHECKPOINT_CHECKSUM_OFFSET + 8] = bytes(8)
         digest = desktopfs.checksum(bytes(block))
         image[at + desktopfs.CHECKPOINT_CHECKSUM_OFFSET : at + desktopfs.CHECKPOINT_CHECKSUM_OFFSET + 8] = (
             digest.to_bytes(8, "little")
         )
+        return bytes(image)
 
-        faults = writer.Volume(bytes(image)).check()
+    def test_a_checkpoint_that_miscounts_is_caught(self) -> None:
+        faults = writer.Volume(self.recounted(self.sound_image(), 1)).check()
         self.assertTrue(any("blocks are used" in fault for fault in faults), faults)
+
+    def test_blocks_nothing_reaches_wait_for_a_sweep(self) -> None:
+        # What a volume stopped while a removed file was still open leaves behind: the file's pointer tree marked
+        # used, counted, and reached by nothing (services/storage.md#removed-open-files). That is wasted space until
+        # a sweep, not damage.
+        root = writer.Entry(desktopfs.TYPE_DIRECTORY)
+        writer.place(root, "/Apps/one", self.file(b"first"))
+        blocks = self.SIZE // desktopfs.BLOCK_SIZE
+        _, occupancy = writer.build(blocks, root, "T", writer.uuidlib.UUID(int=1), 0, None)
+        spare = blocks - 1
+        occupancy[spare // 8] |= 1 << (spare % 8)
+        image, _ = writer.build(blocks, root, "T", writer.uuidlib.UUID(int=1), 0, occupancy)
+
+        volume = writer.Volume(self.recounted(bytes(image), 1))
+        self.assertEqual(volume.check(), [])
+        self.assertTrue(any("1 more are reached by nothing" in note for note in volume.notes), volume.notes)
 
     def test_a_damaged_checkpoint_is_not_believed(self) -> None:
         image = bytearray(self.sound_image())

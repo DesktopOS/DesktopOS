@@ -819,6 +819,7 @@ class Volume:
             if computed != self.sealed:
                 self.complain("the volume does not match the digest it was sealed with")
         expected = (self.blocks + 7) // 8
+        claimed: set[int] | None = None
         if len(recorded) != expected:
             self.complain(f"the free map is {len(recorded)} bytes and the volume needs {expected}")
         else:
@@ -827,13 +828,12 @@ class Volume:
             for block in sorted(seen - claimed)[:8]:
                 self.complain(f"block {block} is referred to and the free map calls it free")
 
-            # Allocated but unreachable blocks waste space. With snapshots, reclamation
-            # is deferred until the mark-and-sweep performed by forget.
+            # Allocated but unreachable blocks waste space until a sweep takes them back. With snapshots, reclamation
+            # is deferred until the mark-and-sweep performed by forget. Without one, a volume stopped while a file it
+            # had removed was still open keeps that file's pointer tree marked used and reached by nothing
+            # (services/storage.md#removed-open-files).
             spare = sorted(claimed - seen)
-            if spare and not self.snapshots():
-                for block in spare[:8]:
-                    self.complain(f"block {block} is marked in use and nothing refers to it")
-            elif spare:
+            if spare:
                 # Reported separately from `retained` above, since one combined number could not distinguish a volume
                 # keeping a root from one with pending frees.
                 self.notes.append(
@@ -841,9 +841,10 @@ class Volume:
                     f"more are reached by nothing and wait for a sweep"
                 )
 
+        # The checkpoint counts what the free map marks used, which includes what waits for a sweep.
         if self.blocks_used != len(seen):
             message = f"the checkpoint says {self.blocks_used} blocks are used and {len(seen)} are reachable"
-            if self.snapshots():
+            if self.snapshots() or (claimed is not None and self.blocks_used == len(claimed)):
                 self.notes.append(message)
             else:
                 self.complain(message)
