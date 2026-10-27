@@ -2997,11 +2997,15 @@ foreach mode : build_modes
 
   # What every run of the mode uses, staged on every build so that a copy a run changed, or one
   # removed by hand, is put back. The virt board is given its kernel and boot archive directly. The
-  # PC's firmware variable store starts as the firmware's empty one.
+  # PC's firmware variable store starts as the firmware's empty one. The machines' QEMU arguments go
+  # with the media, so that tools/run.py --no-build can boot a copy of the mode's directory alone.
   system_products = {'Boot.disk': boot_disk, 'Desktop.img': desktop_image}
   if machine != 'pc'
     system_products += {'kernel8.img': arm64_image, 'Boot.img': boot_archive}
   endif
+  foreach command : qemu_commands
+    system_products += {command.full_path().split('/')[-1]: command}
+  endforeach
   system_volumes = {'Data.img': data_image, 'UsbTest.img': usb_test_image}
   system_inputs = []
   system_command = [
@@ -3030,7 +3034,6 @@ foreach mode : build_modes
       mode + '-system.stamp',
       output: mode + '-system.stamp',
       input: system_inputs,
-      depends: qemu_commands,
       command: system_command,
       build_always_stale: true,
       build_by_default: true,

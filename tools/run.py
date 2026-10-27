@@ -13,7 +13,8 @@ build boots at log=info so that the line saying it came up is kept.
 --usb-image boots everything off one USB stick, the way a physical machine does.
 --ram-disk boots with the system and data volumes as RAM disks the EFI loader placed in memory.
 --network boots the same RAM disks over QEMU's own DHCP and TFTP server, as tools/netboot.py does a PC.
---graphics vulkan boots the UTM machine with a Venus GPU on macOS."""
+--graphics vulkan boots the UTM machine with a Venus GPU on macOS.
+--no-build boots what out/<arch>/<mode> already holds, with nothing built and no build/ needed."""
 
 from __future__ import annotations
 
@@ -773,24 +774,34 @@ def set_memory(command: list[str], size: str) -> None:
     command[at + 1] = size
 
 
-def qemu_command(architecture: str, hardware: bool, medium: str = "Boot.disk") -> list[str]:
-    """The machine the build describes, whose arguments name the media relative to the mode's directory, where QEMU
-    runs."""
+def qemu_command(directory: str, hardware: bool, medium: str = "Boot.disk") -> list[str]:
+    """The machine the build describes, staged in the mode's directory with the media its arguments name relative to
+    it, since QEMU runs there."""
     name = {
         "Desktop.usb": "qemu-command-usb.txt",
         "RamDisk.disk": "qemu-command-ramdisk.txt",
         "Netboot": "qemu-command-network.txt",
     }.get(medium, "qemu-command-hardware.txt" if hardware else "qemu-command.txt")
-    path = os.path.join(build_directory(architecture), name)
+    path = os.path.join(directory, name)
     if not os.path.exists(path):
         raise SystemExit(
-            path + " was not written: either QEMU was not found when the build was configured, or this"
+            path + " was not staged: either QEMU was not found when the build was configured, or this"
             " machine has no such device set. The single USB stick is the PC's, the virt board having no"
             " firmware that boots one."
         )
 
     with open(path, encoding="utf-8") as source:
-        return source.read().splitlines()
+        command = source.read().splitlines()
+
+    # The build names QEMU by the path it found it at, which a copy of the directory on another machine may not share.
+    if not os.path.exists(command[0]):
+        found = shutil.which(os.path.basename(command[0]))
+        if not found:
+            raise SystemExit(
+                command[0] + " is not on this machine, and " + os.path.basename(command[0]) + " is not on PATH."
+            )
+        command[0] = found
+    return command
 
 
 # The disk tools/run.py --install installs onto, shaped as the laptop's SSD is for an install: an EFI system partition
@@ -838,11 +849,11 @@ def install_drive(disk: str, boot: bool) -> list[str]:
     return ["-drive", f"if=none,format=raw,id=install0,discard=unmap,file={disk}", "-device", device]
 
 
-def installed_command(architecture: str, disk: str) -> list[str]:
+def installed_command(directory: str, disk: str) -> list[str]:
     """The second boot of --install: the build's usual machine, with the simulated radio's uplink the installed command
     line expects, and Install.disk in place of the boot disk and the system volume. The data volume stays, since the
     suite writes to it."""
-    command = add_wireless_uplink(qemu_command(architecture, False))
+    command = add_wireless_uplink(qemu_command(directory, False))
     kept = []
     at = 0
     while at < len(command):
@@ -1213,6 +1224,13 @@ def main() -> int:
     )
     parser.add_argument("--build-only", action="store_true", help="build, and do not start QEMU")
     parser.add_argument(
+        "--no-build",
+        action="store_true",
+        help="boot what out/<arch>/<mode> already holds, without configuring or building and without build/,"
+        " as on a machine the out directory was copied to. Its volumes are as earlier runs left them, so"
+        " a test run there may find UsbTest.img changed",
+    )
+    parser.add_argument(
         "--fresh",
         action="store_true",
         help="start from the data volume the build made, discarding what earlier runs wrote to it",
@@ -1263,11 +1281,18 @@ def main() -> int:
 
     medium = media[0] if media else "Boot.disk"
 
-    directory = prepare(arguments.mode, arguments.architecture, medium, arguments.fresh)
+    if arguments.no_build:
+        if arguments.build_only or arguments.fresh:
+            raise SystemExit("--build-only and --fresh need the build, which --no-build leaves alone.")
+        directory = output_directory(arguments.architecture, arguments.mode)
+        if not os.path.exists(os.path.join(directory, medium)):
+            raise SystemExit(os.path.join(directory, medium) + " is not there for --no-build to boot.")
+    else:
+        directory = prepare(arguments.mode, arguments.architecture, medium, arguments.fresh)
     if arguments.build_only:
         return 0
 
-    command = qemu_command(arguments.architecture, arguments.hardware, medium)
+    command = qemu_command(directory, arguments.hardware, medium)
     if arguments.audio_device == "hda" and (not arguments.audio or arguments.architecture != "x86_64"):
         raise SystemExit("--audio-device hda requires x86_64 and --audio.")
     if arguments.audio:
@@ -1368,7 +1393,7 @@ def main() -> int:
             if arguments.install and result == 0:
                 os.replace(os.path.join(directory, "run.log"), os.path.join(directory, "install.log"))
                 print("\nThe install finished. Booting from the disk it wrote.\n", flush=True)
-                second = installed_command(arguments.architecture, install_disk)
+                second = installed_command(directory, install_disk)
                 if arguments.memory:
                     set_memory(second, arguments.memory)
                 result = run_qemu([*second, "-display", "none"], directory, arguments, environment)

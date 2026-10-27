@@ -287,7 +287,10 @@ defines `DBG` in the test mode, in the program the Loader starts (the test suite
 in the log level, and in whether the suite and its fixtures are installed. Everything a mode
 installs, and its own kernel, are built under names starting with the mode (`test-Kernel`,
 `production-Desktop.img`), and staged without it in `out/<arch>/<mode>`, which is where
-`tools/run.py` boots them and keeps `run.log`.
+`tools/run.py` boots them and keeps `run.log`. The QEMU arguments for each of the machine's device
+sets (`qemu-command*.txt`) are staged beside them, so the directory boots on its own:
+`tools/run.py --no-build` boots it as it is, without configuring or building, on a machine with a
+copy of the repository that has `out/` and QEMU but no `build/`.
 
 A plain `ninja -C build/<arch>` builds and stages both modes; `test-system` and
 `production-system` are one mode's boot disk and volumes. The PC's other boot media are
