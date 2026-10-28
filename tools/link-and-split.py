@@ -29,7 +29,9 @@ def link_and_split(ld: str, objcopy: str, output: str, debug_output: str, style:
 
     # The Loader binds every symbol before a program runs, so the PLT's slots need not stay
     # writable afterward: -z now puts .got.plt inside PT_GNU_RELRO, which the Loader protects
-    # read-only. Both ld.lld and the SDK's clang driver take it in this form.
+    # read-only. The tree runs ld.lld directly, which the desktopos driver's own default does not
+    # reach; the SDK runs the driver, which takes the option in the same form and is given it
+    # twice, harmlessly.
     if style != "kernel":
         ld_args = ["-z", "now", *ld_args]
 

@@ -166,8 +166,10 @@ Shell. The memory figures above already include it.
 - **Restarting does not move shared files.** A service a failed guess crashes is started again with
   the same files at the same bases while anything else holds them, as on Windows. Only its own
   memory moves.
-- **Full RELRO.** The tree and the SDK link every image with `-z now`
-  ([link-and-split.py](../tools/link-and-split.py)), so `.got.plt` is in `PT_GNU_RELRO` and read-only
+- **Full RELRO.** Every image is linked with `-z now`, by the tree's links and the SDK's
+  ([link-and-split.py](../tools/link-and-split.py)) and by the desktopos clang driver for ports that
+  call it themselves ([the target](../toolchain/README.md#the-target)), so `.got.plt` is in
+  `PT_GNU_RELRO` and read-only
   once the program starts.
 
 ## Testing
@@ -185,9 +187,6 @@ kernel's bounded search against a walk of the holes.
 
 ## Limitations
 
-- **Ports with toolchain definitions of their own**, such as Chromium's GN build, call clang directly
-  and are not linked with `-z now`. The desktopos driver could default to it, which waits for the
-  next toolchain change, since editing a toolchain patch rebuilds most of LLVM.
 - **The first launch of a graph** still resolves every symbol, as each launch used to.
 - **The Loader and the kernel** are not randomized.
 

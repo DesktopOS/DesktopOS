@@ -1,0 +1,38 @@
+From 4f5a0f749ae2242e917d6f2eda940019d461825c Mon Sep 17 00:00:00 2001
+From: Andrew Harper <andrew@harper.fm>
+Date: Wed, 28 Oct 2026 07:47:02 -0400
+Subject: [PATCH 3/3] Link DesktopOS images with -z now
+
+The DesktopOS Loader binds every symbol eagerly before a program's first
+instruction, so lazy binding never happens and the PLT's slots need not
+stay writable. Pass -z now for every program and shared object the
+driver links, so lld puts .got.plt inside PT_GNU_RELRO and the Loader
+protects it read-only with the rest. Builds that link through the
+driver themselves, such as Chromium's, then get full RELRO as the
+system's own images do.
+---
+ clang/lib/Driver/ToolChains/DesktopOS.cpp | 8 ++++++++
+ 1 file changed, 8 insertions(+)
+
+diff --git a/clang/lib/Driver/ToolChains/DesktopOS.cpp b/clang/lib/Driver/ToolChains/DesktopOS.cpp
+index 54495dd73..23f2f0136 100644
+--- a/clang/lib/Driver/ToolChains/DesktopOS.cpp
++++ b/clang/lib/Driver/ToolChains/DesktopOS.cpp
+@@ -56,6 +56,14 @@ void tools::desktopos::Linker::ConstructJob(Compilation &C,
+   CmdArgs.push_back("-z");
+   CmdArgs.push_back("max-page-size=0x1000");
+ 
++  // The loader binds every symbol before a program runs, so nothing need stay
++  // writable for lazy binding: -z now puts .got.plt inside PT_GNU_RELRO,
++  // which is read-only once the program starts.
++  if (!IsRelocatable) {
++    CmdArgs.push_back("-z");
++    CmdArgs.push_back("now");
++  }
++
+   if (IsShared) {
+     CmdArgs.push_back("-shared");
+   } else if (!IsRelocatable) {
+-- 
+2.54.0 (Apple Git-157)
+

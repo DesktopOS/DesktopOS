@@ -51,6 +51,7 @@ commits that were never exported.
 |---|---|
 | [0001](patches/llvm/0001-Add-the-DesktopOS-target.patch) | Adds the `desktopos` OS to LLVM's triples, the predefined macros `__desktopos__`, `__unix__`, `__unix` and (in GNU modes) `unix`, and a clang driver for it. See [The target](#the-target). |
 | [0002](patches/llvm/0002-Make-DesktopOS-programs-position-independent-by-defa.patch) | Makes the driver compile and link programs as position-independent executables by default, and place a `-no-pie` program above 4 GB. |
+| [0003](patches/llvm/0003-Link-DesktopOS-images-with-z-now.patch) | Makes the driver link every program and shared object with `-z now`. See [address randomization](../library/address-randomization.md#security). |
 
 ## Keeping it current
 
@@ -72,8 +73,9 @@ records the compiler when it configures: `meson setup --wipe build/<arch>` does.
   language modes, `unix`) and, with `-pthread`, `_REENTRANT`;
 - searches a sysroot's `include/c++/v1` (libc++), then its own headers, then the sysroot's
   `include/`, and links against the sysroot's `lib/`;
-- links with ld.lld, 4 KiB pages, an `.eh_frame_hdr`, and no program interpreter: a program
-  is a position-independent executable, and gets the startup archive
+- links with ld.lld, 4 KiB pages, an `.eh_frame_hdr`, `-z now`, which puts `.got.plt` inside
+  `PT_GNU_RELRO` since the Loader binds everything before a program runs, and no program
+  interpreter: a program is a position-independent executable, and gets the startup archive
   `libbase-dynamic.a`, then `libbase-cpp`, `libc++`, `libbase` and compiler-rt's builtins,
   the libraries a shared library records only if it uses them;
 - with `-no-pie`, places a program at `0x100010000`, above the low 4 GB every process keeps
