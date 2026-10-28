@@ -119,6 +119,7 @@ base_port_library = static_library(
     'mlibc/pty.cpp',
     'mlibc/spawn.cpp',
     'mlibc/sysdeps.cpp',
+    'mlibc/temporary.cpp',
     'mlibc/thread.cpp',
     'mlibc/time.cpp',
     'mlibc/timeformat.cpp',

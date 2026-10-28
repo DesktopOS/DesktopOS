@@ -103,7 +103,12 @@ rewritten where this system has no POSIX equivalent underneath
   both stopped and been released, by `pthread_join` or `pthread_detach` or by
   being created detached; a joinable thread never joined keeps its block. The
   static Loader's blocks are mlibc's and are never freed. See
-  [thread.cpp](base/mlibc/thread.cpp).
+  [thread.cpp](base/mlibc/thread.cpp). At thread exit each key's value is cleared before its
+  destructor is called, as POSIX has it, so a value the destructor sets is seen by the keys after
+  it and handed to it again on the next pass.
+- **Temporary names.** `mkstemp`, `mkostemps`, `tmpfile` and `mkdtemp` replace a template's six
+  X's with random letters and digits from `getentropy`, trying up to 100 names before failing with
+  `EEXIST` ([temporary.cpp](base/mlibc/temporary.cpp)).
 - **Memory.** Anonymous `mmap` places memory in the C library's one reservation, the heap, and
   `mprotect`, `madvise` and `munmap` act on it there; `mprotect` also reaches the program's own
   image ([protecting the image](loader.md#protecting-the-image)). A program that makes a

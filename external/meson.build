@@ -1077,6 +1077,14 @@ mlibc_posix_stdlib_overlay = custom_target(
   depend_files: mlibc_overlay_script,
 )
 
+mlibc_internal_stdlib_overlay = custom_target(
+  'mlibc-internal-stdlib-overlay',
+  input: mlibc / 'options' / 'internal' / 'generic' / 'stdlib.cpp',
+  output: 'mlibc-internal-stdlib.cpp',
+  command: [mlibc_overlay_tool, 'internal-stdlib', '@INPUT@', '@OUTPUT@'],
+  depend_files: mlibc_overlay_script,
+)
+
 mlibc_posix_signal_overlay = custom_target(
   'mlibc-posix-signal-overlay',
   input: mlibc / 'options' / 'posix' / 'generic' / 'posix_signal.cpp',
@@ -1206,6 +1214,14 @@ mlibc_file_io_overlay = custom_target(
   depend_files: mlibc_overlay_script,
 )
 
+mlibc_posix_file_io_overlay = custom_target(
+  'mlibc-posix-file-io-overlay',
+  input: mlibc / 'options' / 'posix' / 'generic' / 'posix-file-io.cpp',
+  output: 'mlibc-posix-file-io.cpp',
+  command: [mlibc_overlay_tool, 'posix-file-io', '@INPUT@', '@OUTPUT@'],
+  depend_files: mlibc_overlay_script,
+)
+
 mlibc_getopt_overlay = custom_target(
   'mlibc-getopt-overlay',
   input: mlibc / 'options' / 'internal' / 'generic' / 'getopt.cpp',
@@ -1310,6 +1326,8 @@ foreach group : ['libc', 'rtld', 'math', 'regex']
       sources += mlibc_unistd_overlay
     elif path == 'options/posix/generic/posix_stdlib.cpp'
       sources += mlibc_posix_stdlib_overlay
+    elif path == 'options/internal/generic/stdlib.cpp'
+      sources += mlibc_internal_stdlib_overlay
     elif path == 'options/posix/generic/posix_signal.cpp'
       sources += mlibc_posix_signal_overlay
     elif path == 'options/posix/generic/pwd.cpp'
@@ -1338,6 +1356,8 @@ foreach group : ['libc', 'rtld', 'math', 'regex']
       sources += mlibc_posix_string_overlay
     elif path == 'options/ansi/generic/file-io.cpp'
       sources += mlibc_file_io_overlay
+    elif path == 'options/posix/generic/posix-file-io.cpp'
+      sources += mlibc_posix_file_io_overlay
     elif path == 'options/internal/generic/getopt.cpp'
       sources += mlibc_getopt_overlay
     elif path not in [

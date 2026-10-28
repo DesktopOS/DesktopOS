@@ -138,6 +138,9 @@ def overlay_posix_stdlib(source: str) -> str:
     used to queue forever. Worth sending upstream.
 
     strcoll_l and strxfrm_l are renamed for library/base/mlibc/collate.cpp; see rename_collation.
+
+    mkdtemp() gives each try a random name, as overlay_internal_stdlib does for mkostemps(), and
+    fails with EINVAL rather than stopping the program for a template shorter than its six X's.
     """
     start = source.find("\t\t\tif (path[0] == '/') {")
     end = source.find("\t\treturn 0;\n\t};", start)
@@ -189,7 +192,57 @@ def overlay_posix_stdlib(source: str) -> str:
         "\tauto process_segment = [&] (frg::string_view s_view) -> int {",
         1,
     )
+    source = replace_counted(source, "\t__ensure(n >= 6);\n\tif(n < 6) {", "\tif(n < 6) {", 1)
+    source = replace_counted(
+        source,
+        "\t// TODO: Do an exponential search.\n"
+        "\tfor(size_t i = 0; i < 999999; i++) {\n"
+        '\t\t__ensure(sprintf(pattern + (n - 6), "%06zu", i) == 6);\n'
+        "\t\tif(int e = mlibc::sysdep_or_enosys<Mkdir>(pattern, S_IRWXU); !e) {",
+        "\tfor(int attempt = 0; attempt < kTemporaryAttempts; attempt++) {\n"
+        "\t\tif(int e = __desktop_temporaryName(pattern + (n - 6)); e) {\n"
+        "\t\t\terrno = e;\n"
+        "\t\t\treturn nullptr;\n"
+        "\t\t}\n"
+        "\t\tif(int e = mlibc::sysdep_or_enosys<Mkdir>(pattern, S_IRWXU); !e) {",
+        1,
+    )
+    source = replace_counted(
+        source,
+        "char *mkdtemp(char *pattern) {",
+        TEMPORARY_DECLARATIONS + "\nchar *mkdtemp(char *pattern) {",
+        1,
+    )
     return rename_collation(source, ["strcoll_l", "strxfrm_l"])
+
+
+# library/base/mlibc/temporary.cpp's, and how many random names a template is given before EEXIST.
+TEMPORARY_DECLARATIONS = """extern "C" int __desktop_temporaryName(char *letters);
+static constexpr int kTemporaryAttempts = 100;
+"""
+
+
+def overlay_internal_stdlib(source: str) -> str:
+    """Give each try of mkostemps(), which mkstemp() and tmpfile() call, a random name.
+
+    Upstream counts up from 000000, so making the nth file in a directory takes n tries: Mojo's
+    test of passing 512 files spent most of its time making them. Each try takes six random
+    characters from __desktop_temporaryName (library/base/mlibc/temporary.cpp) instead, and after
+    kTemporaryAttempts names that exist the call fails with EEXIST.
+    """
+    source = replace_counted(
+        source,
+        "\t// TODO: Do an exponential search.\n"
+        "\tfor(size_t i = 0; i < 999999; i++) {\n"
+        "\t\tchar sfx = pattern[n - suffixlen];\n"
+        '\t\t__ensure(sprintf(pattern + (n - (6 + suffixlen)), "%06zu", i) == 6);\n'
+        "\t\tpattern[n - suffixlen] = sfx;\n",
+        "\tfor(int attempt = 0; attempt < kTemporaryAttempts; attempt++) {\n"
+        "\t\tif(int e = __desktop_temporaryName(pattern + (n - (6 + suffixlen))); e)\n"
+        "\t\t\treturn e;\n",
+        1,
+    )
+    return replace_counted(source, "namespace mlibc {\n", TEMPORARY_DECLARATIONS + "\nnamespace mlibc {\n", 1)
 
 
 def overlay_posix_signal(source: str) -> str:
@@ -305,12 +358,24 @@ def overlay_pthread(source: str) -> str:
 
 
 def overlay_threads(source: str) -> str:
-    """Release control blocks, which upstream never does, and report a failed creation.
+    """Release control blocks, which upstream never does, report a failed creation, and let a key's
+    destructor give its key a new value.
 
     pthread_join and pthread_detach hand the block to __desktop_releaseThread, which frees it once
     the thread has also stopped; see library/base/mlibc/thread.cpp. thread_create frees the block
     when the stack or the thread cannot be made, and returns Clone's error rather than ignoring it.
+
+    At thread exit, POSIX clears a key's value before calling its destructor, so a value the
+    destructor sets stays for the next pass. Upstream clears it after the call, discarding it.
+    Chromium's thread-local storage keeps its own key set to a marker that way while the
+    destructors of keys after it run. Worth sending upstream.
     """
+    source = replace_counted(
+        source,
+        "\t\t\t\tif (dtor) {\n\t\t\t\t\tdtor(v);\n\t\t\t\t\t(*self->localKeys)[i].value = nullptr;\n\t\t\t\t}\n",
+        "\t\t\t\tif (dtor) {\n\t\t\t\t\t(*self->localKeys)[i].value = nullptr;\n\t\t\t\t\tdtor(v);\n\t\t\t\t}\n",
+        1,
+    )
     source = replace_counted(
         source,
         'extern "C" Tcb *__rtld_allocateTcb();\n',
@@ -554,6 +619,17 @@ def overlay_file_io(source: str) -> str:
     return source
 
 
+def overlay_posix_file_io(source: str) -> str:
+    """fdopen() fails with EBADF for a descriptor that is not open, as glibc's and musl's do, rather
+    than returning a stream that fails on first use."""
+    return replace_counted(
+        source,
+        "FILE *fdopen(int fd, const char *mode) {\n",
+        "FILE *fdopen(int fd, const char *mode) {\n\tif (fcntl(fd, F_GETFD) < 0)\n\t\treturn nullptr;\n\n",
+        1,
+    )
+
+
 def overlay_getopt(source: str) -> str:
     """Reads each word of short options from its first letter. __optpos, the letter of the word at
     optind to read next, goes back to 1 whenever optind moves past the word: after its last letter,
@@ -703,6 +779,7 @@ def main() -> None:
             "stdlib",
             "unistd",
             "posix-stdlib",
+            "internal-stdlib",
             "posix-signal",
             "netdb",
             "pwd",
@@ -722,6 +799,7 @@ def main() -> None:
             "posix-string",
             "wchar",
             "file-io",
+            "posix-file-io",
             "getopt",
         ],
     )
@@ -736,6 +814,8 @@ def main() -> None:
         source = overlay_unistd(source)
     elif args.kind == "posix-stdlib":
         source = overlay_posix_stdlib(source)
+    elif args.kind == "internal-stdlib":
+        source = overlay_internal_stdlib(source)
     elif args.kind == "posix-signal":
         source = overlay_posix_signal(source)
     elif args.kind == "netdb":
@@ -774,6 +854,8 @@ def main() -> None:
         source = overlay_wchar(source)
     elif args.kind == "file-io":
         source = overlay_file_io(source)
+    elif args.kind == "posix-file-io":
+        source = overlay_posix_file_io(source)
     elif args.kind == "getopt":
         source = overlay_getopt(source)
     args.output.write_text(source)

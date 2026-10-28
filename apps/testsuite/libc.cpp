@@ -27,7 +27,7 @@
 // C library calls that language runtimes and browsers depend on and nothing else in the suite
 // reaches: what each thread's stack bounds are, that ended threads' stacks and control blocks are
 // released, resource limits, fdatasync, thread names, backtraces, calls whose results programs
-// probe, and option parsing.
+// probe, option parsing, thread-specific values at thread exit, and temporary names.
 namespace desktop {
 int useStackBounds();
 int useStackRelease();
@@ -37,6 +37,8 @@ int useThreadNames();
 int useBacktrace();
 int useProbedCalls();
 int useOptionParsing();
+int useKeyDestructors();
+int useTemporaryNames();
 
 namespace {
 
@@ -617,6 +619,10 @@ int useProbedCalls() {
   checks.check((fcntl(99999, F_SETFD, FD_CLOEXEC) == -1) && (errno == EBADF),
                "F_SETFD on a descriptor that is not open did not fail with EBADF");
 
+  errno = 0;
+  checks.check(!fdopen(99999, "r") && (errno == EBADF),
+               "fdopen of a descriptor that is not open did not fail with EBADF");
+
   int ends[2];
   if (checks.check(pipe(ends) == 0, "no pipe")) {
     checks.check(write(ends[1], "ab", 2) == 2, "writing the pipe failed");
@@ -676,6 +682,92 @@ int useOptionParsing() {
                "an option after an attached argument was misread");
   checks.check(parse({"rsync", "-ax", "-v"}, "av", false) == "a?xv@3",
                "an unknown letter was not optopt, or the next word was misread");
+  return checks.failures;
+}
+
+namespace {
+pthread_key_t first;
+pthread_key_t second;
+int firstCalls = 0;
+bool firstClearedBeforeCall = false;
+bool firstValueSeenBySecond = false;
+
+void firstDestructor(void *value) {
+  firstClearedBeforeCall = !pthread_getspecific(first);
+  // A value set here stays for the next pass, which calls this again.
+  if (++firstCalls == 1) {
+    pthread_setspecific(first, value);
+  }
+}
+
+void secondDestructor(void *) { firstValueSeenBySecond = pthread_getspecific(first) != nullptr; }
+
+void *setBoth(void *) {
+  static int value;
+  pthread_setspecific(first, &value);
+  pthread_setspecific(second, &value);
+  return nullptr;
+}
+} // namespace
+
+// At thread exit a key's value is cleared before its destructor is called, and a value the
+// destructor sets stays, so the keys after it see it and the next pass calls it again. Chromium's
+// thread-local storage marks itself destroyed that way.
+int useKeyDestructors() {
+  Checks checks{"Key destructors"};
+  if (!checks.check((pthread_key_create(&first, firstDestructor) == 0) &&
+                        (pthread_key_create(&second, secondDestructor) == 0),
+                    "no keys")) {
+    return checks.failures;
+  }
+  pthread_t thread;
+  if (checks.check(pthread_create(&thread, nullptr, setBoth, nullptr) == 0, "no thread")) {
+    pthread_join(thread, nullptr);
+    checks.check(firstClearedBeforeCall, "a key's value was not cleared before its destructor ran");
+    checks.check(firstValueSeenBySecond, "a value a destructor set was not kept");
+    checks.check(firstCalls == 2, "a destructor that set its value was not called again");
+  }
+  pthread_key_delete(first);
+  pthread_key_delete(second);
+  return checks.failures;
+}
+
+// mkstemp and mkdtemp give each name random letters, so names made one after another in a
+// directory take one try each and do not follow each other, and refuse a template without its six
+// X's.
+int useTemporaryNames() {
+  Checks checks{"Temporary names"};
+  char directory[] = "/tmp/names-XXXXXX";
+  if (!checks.check(mkdtemp(directory) != nullptr, "mkdtemp failed")) {
+    return checks.failures;
+  }
+  checks.check(strcmp(directory + 11, "000000") != 0, "mkdtemp counted rather than chose");
+
+  constexpr int kNames = 64;
+  std::string names[kNames];
+  for (auto &name : names) {
+    std::string pattern = std::string(directory) + "/file-XXXXXX.txt";
+    int file = mkstemps(pattern.data(), 4);
+    if (!checks.check(file >= 0, "mkstemps failed")) {
+      break;
+    }
+    close(file);
+    name = pattern;
+  }
+  for (int i = 0; i < kNames; ++i) {
+    checks.check(names[i].ends_with(".txt"), "mkstemps lost the suffix");
+    for (int j = 0; j < i; ++j) {
+      checks.check(names[i] != names[j], "mkstemps gave a name twice");
+    }
+    unlink(names[i].c_str());
+  }
+  checks.check(rmdir(directory) == 0, "the directory could not be removed");
+
+  char tooShort[] = "XXXXX";
+  errno = 0;
+  checks.check(!mkdtemp(tooShort) && (errno == EINVAL), "mkdtemp took a short template");
+  errno = 0;
+  checks.check((mkstemp(tooShort) == -1) && (errno == EINVAL), "mkstemp took a short template");
   return checks.failures;
 }
 } // namespace desktop
