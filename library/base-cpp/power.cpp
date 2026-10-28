@@ -105,14 +105,20 @@ base::Task suspendFrom(base::Executor &executor, rpc::Power::Client &power, cons
   executor.stop();
 }
 
-// The channel, opened once and kept. Opened by an explicit call rather than a static constructor,
-// as in the statistics client.
+// The channel, opened when first needed and kept while the service runs. Opened by an explicit call
+// rather than a static constructor, as in the statistics client.
 class Connection {
 public:
   rpc::Power::Client *client() {
-    if (reached_) {
+    if (reached_ && !(transport_ && base::connectionLost(*transport_))) {
       return power_.get();
     }
+
+    // Opened again once the power service has ended, which starts it again (see
+    // library/loader.md#when-a-service-ends), but not after an open failed. The old client's
+    // reader ends when the executor next runs, which the open below does.
+    power_.reset();
+    transport_.reset();
     reached_ = true;
 
     if (!base::bootstrapChannel().isValid() || !executor_.valid()) {

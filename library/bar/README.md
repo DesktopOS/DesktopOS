@@ -22,8 +22,10 @@ such name in the system's manifests (`Catalog::barItems` in
 its `state`. Opening a name starts its service, if it was not running, as opening any service does.
 
 The Shell is the client and the service the server, so the Shell finds items rather than items
-finding the Shell: a service needs no way to reach the desktop, and when its connection closes, as
-when it stops, its item leaves the bar. Nothing reopens it.
+finding the Shell: a service needs no way to reach the desktop. When its connection closes because
+the service ended, the Shell opens the name again, which starts it again
+([When a service ends](../loader.md#when-a-service-ends)); the item leaves the bar if that open
+fails, or if the service ended before it ever answered.
 
 An item's state is what the bar shows of it:
 

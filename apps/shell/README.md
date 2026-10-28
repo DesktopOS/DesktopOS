@@ -122,8 +122,9 @@ the request.
 Every icon between the spacer and the clock is a [bar item](../../library/bar/README.md): a service
 publishes it under a service name starting `bar.`, and the shell draws what it reports. The shell
 declares `bar.*`, opens each such name the system's manifests declare once it has started, and
-follows it; an item is on the bar while its service says it is shown, and leaves it when its
-service closes the connection. The items are in the order the `system.panel.items` setting lists
+follows it; an item is on the bar while its service says it is shown. A service that ends is
+opened again, which starts it again, and its item leaves the bar only if it cannot be. The items
+are in the order the `system.panel.items` setting lists
 their names ([panel.json](panel.json)), then by name; the shell follows the setting.
 
 | Item | Service | Pressing it |

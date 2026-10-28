@@ -156,19 +156,28 @@ int interfaceAddresses(void (*found)(void *context, const char *name, bool up, b
 // the same name. See region.cpp.
 int systemRegion(const base::PublishedRegion **page);
 
-// The process's connection to the network service, opened on first use under its own lock.
+// The process's connection to the network service, opened on first use under its own lock, and
+// opened again once the service has ended, which starts it again (see
+// library/loader.md#when-a-service-ends). Sockets already open have channels of their own and end
+// with the service.
 class NetworkConnection {
 public:
   int open(int family, int type, int protocol, std::shared_ptr<SocketControl> &opened);
 
 private:
-  bool reach();
+  // A client and the transport it calls through. Shared, so a call on one thread keeps the one it
+  // started with while another thread replaces it.
+  struct Connected {
+    std::unique_ptr<base::rpc::Client> transport;
+    std::unique_ptr<rpc::Network::Client> client;
+  };
 
-  // Guards reaching the service, held for the call that does. Once reached, the client below is
-  // used without it.
+  std::shared_ptr<Connected> reach();
+
+  // Guards reaching the service, held for the call that does. A call holds its own reference to
+  // the connection and makes it without the lock.
   std::mutex lock_;
   bool reached_ = false;
-  std::unique_ptr<base::rpc::Client> transport_;
-  std::unique_ptr<rpc::Network::Client> client_;
+  std::shared_ptr<Connected> connected_;
 };
 } // namespace desktop::files

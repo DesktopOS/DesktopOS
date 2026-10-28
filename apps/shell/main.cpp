@@ -157,10 +157,10 @@ public:
       compositorTransport_->stop();
     }
     for (auto &[service, connection] : connections_) {
-      connection.transport->stop();
+      connection->transport.stop();
     }
-    if (powerTransport_) {
-      powerTransport_->stop();
+    if (power_) {
+      power_->transport.stop();
     }
     stopIfIdle();
   }
@@ -346,13 +346,28 @@ private:
       invalidate();
     }
   }
-  // The power service, opened once and kept for the launcher's Power menu. Absent on a machine
-  // without one, when nothing the menu asks for can be done.
-  base::Async<rpc::Power::Client *> reachPower() {
-    if (powerReached_) {
-      co_return powerClient_.get();
+  // The power service, kept for the launcher's Power menu. Absent on a machine without one, when
+  // nothing the menu asks for can be done.
+  //
+  // Opened again once the service has ended, which starts it again (see
+  // library/loader.md#when-a-service-ends), but not after an open failed. Shared, as the bar items'
+  // connections are, so a call still waiting keeps the connection it was made on.
+  struct PowerConnection {
+    PowerConnection(base::Executor &executor, base::Channel channel)
+        : transport(executor, std::move(channel), rpc::Power::kInterfaceId), power(transport) {
+      transport.start();
     }
 
+    base::rpc::Client transport;
+    rpc::Power::Client power;
+  };
+
+  base::Async<std::shared_ptr<PowerConnection>> reachPower() {
+    if (powerReached_ && !(power_ && base::connectionLost(power_->transport))) {
+      co_return power_;
+    }
+
+    power_.reset();
     powerReached_ = true;
 
     auto opened = co_await base::openService(executor_, "power");
@@ -363,12 +378,8 @@ private:
       co_return nullptr;
     }
 
-    auto powerChannel = opened.handles.service.take();
-    powerTransport_ = std::make_unique<base::rpc::Client>(executor_, std::move(powerChannel),
-                                                          rpc::Power::kInterfaceId);
-    powerClient_ = std::make_unique<rpc::Power::Client>(*powerTransport_);
-    powerTransport_->start();
-    co_return powerClient_.get();
+    power_ = std::make_shared<PowerConnection>(executor_, opened.handles.service.take());
+    co_return power_;
   }
 
   // Follows the compositor's workspaces and current window once it answers.
@@ -531,8 +542,8 @@ private:
     Work held(*this);
     closeSurface();
 
-    auto *power = co_await reachPower();
-    if (!power) {
+    auto connection = co_await reachPower();
+    if (!connection) {
       status_ = "No power service";
       invalidate();
       co_return;
@@ -541,11 +552,11 @@ private:
     // Returns only on failure, so the code after this is the failure path. See services/power.md.
     long error = 0;
     if (restarting) {
-      auto request = power->restartRequest();
+      auto request = connection->power.restartRequest();
       request.setReason("requested from the desktop");
       error = static_cast<long>((co_await request.send()).status());
     } else {
-      auto request = power->shutdownRequest();
+      auto request = connection->power.shutdownRequest();
       request.setReason("requested from the desktop");
       error = static_cast<long>((co_await request.send()).status());
     }
@@ -563,14 +574,14 @@ private:
     Work held(*this);
     closeSurface();
 
-    auto *power = co_await reachPower();
-    if (!power) {
+    auto connection = co_await reachPower();
+    if (!connection) {
       status_ = "No power service";
       invalidate();
       co_return;
     }
 
-    auto request = power->suspendRequest();
+    auto request = connection->power.suspendRequest();
     request.setReason("requested from the desktop");
     auto answered = co_await request.send();
     auto error = answered.status();
@@ -635,9 +646,17 @@ private:
 
   // The items services publish on the bar: every `bar.` name the system's manifests declare,
   // each followed from its own connection. See library/bar/README.md.
+  //
+  // Shared, so a call keeps the connection it was made on while followItem replaces it after the
+  // service ended: a call still waiting when its client is destroyed would resume into it.
   struct Connection {
-    std::unique_ptr<base::rpc::Client> transport;
-    std::unique_ptr<rpc::BarItem::Client> client;
+    Connection(base::Executor &executor, base::Channel channel)
+        : transport(executor, std::move(channel), rpc::BarItem::kInterfaceId), client(transport) {
+      transport.start();
+    }
+
+    base::rpc::Client transport;
+    rpc::BarItem::Client client;
   };
 
   void followItems() {
@@ -656,47 +675,61 @@ private:
     return nullptr;
   }
 
-  rpc::BarItem::Client *clientOf(const Item &item) {
+  std::shared_ptr<Connection> connectionOf(const Item &item) {
     auto found = connections_.find(item.service);
-    return found == connections_.end() ? nullptr : found->second.client.get();
+    return found == connections_.end() ? nullptr : found->second;
   }
 
-  // Follows an item until its service closes the connection, which takes it off the bar.
+  // Follows an item while its service runs. A service that ends after answering is opened again,
+  // which starts it again (see library/loader.md#when-a-service-ends); one that cannot be opened,
+  // ends before it answers, or fails a call while it runs, is taken off the bar.
   base::Task followItem(Item &item) {
     Work held(*this);
-    auto opened = co_await base::openService(executor_, item.service.c_str());
-    if (!running_) {
-      co_return;
-    }
-    if (!opened.ok()) {
-      base::logError("Could not open the bar item %s (%ld).", item.service.c_str(),
-                     static_cast<long>(opened.status()));
-      co_return;
-    }
-    auto &connection = connections_[item.service];
-    connection.transport = std::make_unique<base::rpc::Client>(
-        executor_, opened.handles.service.take(), rpc::BarItem::kInterfaceId);
-    connection.client = std::make_unique<rpc::BarItem::Client>(*connection.transport);
-    connection.transport->start();
-    uint64_t generation = 0;
     while (running_) {
-      auto request = connection.client->stateRequest();
-      request.setSince(generation);
-      auto answered = co_await request.send();
+      auto opened = co_await base::openService(executor_, item.service.c_str());
       if (!running_) {
         co_return;
       }
-      if (!answered.ok()) {
-        base::logError("Following the bar item %s failed with %ld.", item.service.c_str(),
-                       static_cast<long>(answered.status()));
-        item.state.shown = false;
-        closeItemSurface(item);
-        invalidate();
+      if (!opened.ok()) {
+        base::logError("Could not open the bar item %s (%ld).", item.service.c_str(),
+                       static_cast<long>(opened.status()));
+        hideItem(item);
         co_return;
       }
-      generation = answered.results().getGeneration();
-      receive(item, bar::read(answered.results().getState()));
+
+      // Replacing any connection whose service ended, which calls still waiting on it keep.
+      auto connection = std::make_shared<Connection>(executor_, opened.handles.service.take());
+      connections_[item.service] = connection;
+      uint64_t generation = 0;
+      while (running_) {
+        auto request = connection->client.stateRequest();
+        request.setSince(generation);
+        auto answered = co_await request.send();
+        if (!running_) {
+          co_return;
+        }
+        if (!answered.ok()) {
+          if (generation && base::connectionLost(connection->transport)) {
+            base::logInfo("The service behind the bar item %s ended; opening it again.",
+                          item.service.c_str());
+            break;
+          }
+
+          base::logError("Following the bar item %s failed with %ld.", item.service.c_str(),
+                         static_cast<long>(answered.status()));
+          hideItem(item);
+          co_return;
+        }
+        generation = answered.results().getGeneration();
+        receive(item, bar::read(answered.results().getState()));
+      }
     }
+  }
+
+  void hideItem(Item &item) {
+    item.state.shown = false;
+    closeItemSurface(item);
+    invalidate();
   }
 
   // Shows what an item reported: its icon, the popup open for it, and its notice if it announced.
@@ -754,8 +787,8 @@ private:
 
   base::Task itemOpened(Item &item) {
     Work held(*this);
-    if (auto *client = clientOf(item)) {
-      auto answered = co_await client->openedRequest().send();
+    if (auto connection = connectionOf(item)) {
+      auto answered = co_await connection->client.openedRequest().send();
       if (running_ && !answered.ok()) {
         base::logError("Telling the bar item %s it opened failed with %ld.", item.service.c_str(),
                        static_cast<long>(answered.status()));
@@ -779,11 +812,11 @@ private:
 
   base::Task activateItem(Item &item, std::string entry) {
     Work held(*this);
-    auto *client = clientOf(item);
-    if (!client) {
+    auto connection = connectionOf(item);
+    if (!connection) {
       co_return;
     }
-    auto request = client->activateRequest();
+    auto request = connection->client.activateRequest();
     request.setEntry(entry.c_str());
     auto answered = co_await request.send();
     if (!running_) {
@@ -827,11 +860,11 @@ private:
   base::Task submitItem(Item &item, std::string identifier, std::vector<bar::Value> values,
                         uint64_t revision) {
     Work held(*this);
-    auto *client = clientOf(item);
-    if (!client) {
+    auto connection = connectionOf(item);
+    if (!connection) {
       co_return;
     }
-    auto request = client->submitRequest();
+    auto request = connection->client.submitRequest();
     request.setForm(identifier.c_str());
     bar::write(values, request.initValues(static_cast<unsigned>(values.size())));
     for (auto &value : values) {
@@ -891,18 +924,18 @@ private:
   // then the state is read again, since what was heard meanwhile is behind the controls.
   base::Task sendItemChanges(Item &item) {
     Work held(*this);
-    auto *client = clientOf(item);
-    while (running_ && client && (item.unsentLevel || !item.unsentToggles.empty())) {
+    auto connection = connectionOf(item);
+    while (running_ && connection && (item.unsentLevel || !item.unsentToggles.empty())) {
       SystemCallError status;
       if (item.unsentLevel) {
-        auto request = client->setLevelRequest();
+        auto request = connection->client.setLevelRequest();
         request.setValue(*item.unsentLevel);
         item.unsentLevel.reset();
         status = (co_await request.send()).status();
       } else {
         auto [toggle, on] = item.unsentToggles.front();
         item.unsentToggles.erase(item.unsentToggles.begin());
-        auto request = client->setToggleRequest();
+        auto request = connection->client.setToggleRequest();
         request.setToggle(toggle.c_str());
         request.setOn(on);
         status = (co_await request.send()).status();
@@ -917,9 +950,9 @@ private:
     }
     item.sending = false;
     item.touched.clear();
-    if (running_ && client) {
+    if (running_ && connection) {
       // Since 0 reads now, even while the follower's call waits on this connection.
-      auto answered = co_await client->stateRequest().send();
+      auto answered = co_await connection->client.stateRequest().send();
       if (running_ && !item.sending && answered.ok()) {
         receive(item, bar::read(answered.results().getState()));
       }
@@ -1631,8 +1664,7 @@ private:
   base::Timer timer_;
 
   bool powerReached_ = false;
-  std::unique_ptr<base::rpc::Client> powerTransport_;
-  std::unique_ptr<rpc::Power::Client> powerClient_;
+  std::shared_ptr<PowerConnection> power_;
   std::unique_ptr<base::rpc::Client> compositorTransport_;
   std::unique_ptr<rpc::Compositor::Client> compositorClient_;
 
@@ -1640,7 +1672,7 @@ private:
   // since tasks hold them; their connections, by service; the order system.panel.items gives them;
   // and the pictures of icon sets they name.
   std::vector<std::unique_ptr<Item>> items_;
-  std::map<std::string, Connection> connections_;
+  std::map<std::string, std::shared_ptr<Connection>> connections_;
   std::vector<std::string> order_;
   std::map<std::string, std::shared_ptr<const drawing::Icon>> itemPictures_;
 

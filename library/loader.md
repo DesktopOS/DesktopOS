@@ -338,6 +338,16 @@ level. A boot service waits a second before its first restart, doubling for each
 in the window, so one that fails as it starts is given up on in about fifteen seconds rather
 than restarted in a tight loop.
 
+**Clients open a service again.** A program keeping one connection to a service for its life
+checks `connectionLost` ([registry.h](../user-include/base/registry.h)) before using it and
+opens the service again if its far end has closed, which starts it again; an open that fails
+is not retried. The base libraries do this for the Logger (a line it cannot take goes to the
+kernel's debug port), the network service, Stats and Power, and so do the Shell's bar items
+and Power menu, the Compositor's volume keys and the Stats service's network counters. A
+connection that calls may still be waiting on is shared with those calls, so replacing it does
+not destroy a client a call will resume into (see `Client` in
+[client.h](../user-include/base/rpc/client.h)).
+
 **Starts are one at a time for each program.** Callers that open a service together while it
 is not running share the instance the first of them starts. An open that reaches an instance
 just as it ends, before the reaper has noticed, waits for the reaper and is tried once more,
@@ -345,10 +355,9 @@ against whatever the end decided.
 
 ### Limitations
 
-- **Clients do not reconnect.** A service started again is a new process, and every
-  connection to the old one is closed. The base libraries reach the Logger, the network, Stats
-  and Power once and keep those connections, so a program that held one when its service ended
-  stays without it, and its log lines are dropped after it loses the Logger.
+- **What a service held for its clients is lost.** A service started again is a new process,
+  and every connection to the old one is closed with whatever it carried: sockets, audio streams,
+  files open on a volume a file system served, a bar item's open menu.
 - **Drivers are not bound again.** A driver is a service the Device Manager opens, and
   started again it is given none of the devices its last instance drove. See
   [drivers/README.md](../drivers/README.md).

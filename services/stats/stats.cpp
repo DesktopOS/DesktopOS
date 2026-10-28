@@ -455,13 +455,13 @@ public:
   }
 
   base::rpc::Handled network(NetworkContext context) override {
-    auto *network = co_await reachNetwork();
+    auto network = co_await reachNetwork();
     if (!network) {
       context.fail(SystemCallError::kNotFound);
       co_return;
     }
 
-    auto answer = co_await network->countersRequest().send();
+    auto answer = co_await network->client.countersRequest().send();
     if (!answer.ok()) {
       context.fail(answer.status());
       co_return;
@@ -495,11 +495,24 @@ public:
   }
 
 private:
-  // The network service connection, opened and kept like the namespace connection.
-  base::Async<rpc::Network::Client *> reachNetwork() {
-    if (networkReached_) {
-      co_return networkClient_.get();
+  // The network service connection, kept like the namespace connection but opened again once the
+  // network service has ended, which starts it again (see library/loader.md#when-a-service-ends).
+  // Shared, so a caller's call still waiting keeps the connection it was made on.
+  struct NetworkConnection {
+    NetworkConnection(base::Executor &executor, base::Channel channel)
+        : transport(executor, std::move(channel), rpc::Network::kInterfaceId), client(transport) {
+      transport.start();
     }
+
+    base::rpc::Client transport;
+    rpc::Network::Client client;
+  };
+
+  base::Async<std::shared_ptr<NetworkConnection>> reachNetwork() {
+    if (networkReached_ && !(network_ && base::connectionLost(network_->transport))) {
+      co_return network_;
+    }
+    network_.reset();
     networkReached_ = true;
 
     auto request = registry_.openRequest();
@@ -512,11 +525,8 @@ private:
       co_return nullptr;
     }
 
-    networkTransport_ = std::make_unique<base::rpc::Client>(
-        executor_, opened.handles.service.take(), rpc::Network::kInterfaceId);
-    networkClient_ = std::make_unique<rpc::Network::Client>(*networkTransport_);
-    networkTransport_->start();
-    co_return networkClient_.get();
+    network_ = std::make_shared<NetworkConnection>(executor_, opened.handles.service.take());
+    co_return network_;
   }
 
   // The Device Manager connection, opened and kept like the namespace connection.
@@ -582,8 +592,7 @@ private:
   std::unique_ptr<rpc::DeviceRegistry::Client> devicesClient_;
 
   bool networkReached_ = false;
-  std::unique_ptr<base::rpc::Client> networkTransport_;
-  std::unique_ptr<rpc::Network::Client> networkClient_;
+  std::shared_ptr<NetworkConnection> network_;
 };
 
 class ProviderImplementation : public rpc::Provider::Service {

@@ -12594,16 +12594,26 @@ static std::vector<uint64_t> runningTestServices() {
 
 // A service that fails is started again by its next open, as a new process. The open is made at
 // once, so it can reach the old instance before the Loader has noticed it ended, which must not
-// refuse it. See library/loader.md#when-a-service-ends.
+// refuse it. A second connection that made no call reads as lost, which is how a program keeping
+// one knows to open the service again. See library/loader.md#when-a-service-ends.
 static int restartFailedService() {
   debugf("Opening a service again after it failed:\n");
 
   int failures = 0;
   desktop::base::Channel channel;
-  if (auto status = openService("testservice", channel);
-      status != desktop::SystemCallError::kSuccess) {
-    debugf("  opening \"testservice\" failed with %ld.\n", static_cast<long>(status));
-    return 1;
+  desktop::base::Channel watched;
+  for (auto *opening : {&channel, &watched}) {
+    if (auto status = openService("testservice", *opening);
+        status != desktop::SystemCallError::kSuccess) {
+      debugf("  opening \"testservice\" failed with %ld.\n", static_cast<long>(status));
+      return 1;
+    }
+  }
+
+  desktop::base::rpc::Client kept(std::move(watched), desktop::rpc::TestService::kInterfaceId);
+  if (desktop::base::connectionLost(kept)) {
+    debugf("  a connection to a running service read as lost.\n");
+    ++failures;
   }
 
   auto before = runningTestServices();
@@ -12644,6 +12654,11 @@ static int restartFailedService() {
                        });
   if (failed == desktop::SystemCallError::kSuccess) {
     debugf("  it answered the call that ends it.\n");
+    ++failures;
+  }
+
+  if (!desktop::base::connectionLost(kept)) {
+    debugf("  a connection to the service that ended did not read as lost.\n");
     ++failures;
   }
 

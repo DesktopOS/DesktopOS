@@ -1000,11 +1000,14 @@ int SocketControl::setOption(int level, int name, const void *value, socklen_t l
   return error;
 }
 
-bool NetworkConnection::reach() {
+std::shared_ptr<NetworkConnection::Connected> NetworkConnection::reach() {
   std::lock_guard held(lock_);
-  if (reached_) {
-    return client_ != nullptr;
+  if (reached_ && !(connected_ && base::connectionLost(*connected_->transport))) {
+    return connected_;
   }
+
+  // Opened again once the service has ended, but not after an open failed.
+  connected_.reset();
   reached_ = true;
 
   base::Channel found;
@@ -1016,12 +1019,15 @@ bool NetworkConnection::reach() {
     return;
   }();
   if (!found.valid()) {
-    return false;
+    return nullptr;
   }
 
-  transport_ = std::make_unique<base::rpc::Client>(std::move(found), rpc::Network::kInterfaceId);
-  client_ = std::make_unique<rpc::Network::Client>(*transport_);
-  return true;
+  auto connected = std::make_shared<Connected>();
+  connected->transport =
+      std::make_unique<base::rpc::Client>(std::move(found), rpc::Network::kInterfaceId);
+  connected->client = std::make_unique<rpc::Network::Client>(*connected->transport);
+  connected_ = std::move(connected);
+  return connected_;
 }
 
 int NetworkConnection::open(int family, int type, int protocol,
@@ -1038,19 +1044,20 @@ int NetworkConnection::open(int family, int type, int protocol,
     return EPROTONOSUPPORT;
   }
 
-  if (!reach()) {
+  auto network = reach();
+  if (!network) {
     return ENETDOWN;
   }
 
   int error = EIO;
   [&] {
-    auto request = client_->socketRequest();
+    auto request = network->client->socketRequest();
     request.setFamily(family == AF_INET6 ? ::Network::Family::IPV6 : ::Network::Family::IPV4);
     request.setType(kind == SOCK_STREAM ? ::Network::SocketType::STREAM
                                         : ::Network::SocketType::DATAGRAM);
     auto response = request.send().wait();
     if (!response.ok()) {
-      error = errnoOf(response.status(), *transport_);
+      error = errnoOf(response.status(), *network->transport);
       return;
     }
 

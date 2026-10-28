@@ -414,7 +414,7 @@ base::Task readSpaceFrom(base::Executor &executor, rpc::Stats::Client &stats, st
   executor.stop();
 }
 
-// The channel, opened once and kept.
+// The channel, opened when first needed and kept while the service runs.
 //
 // Opened by an explicit call rather than a static constructor, which would connect to the
 // statistics service in every program linking this library (all of them). See library/README.md on
@@ -422,9 +422,15 @@ base::Task readSpaceFrom(base::Executor &executor, rpc::Stats::Client &stats, st
 class Connection {
 public:
   rpc::Stats::Client *client() {
-    if (reached_) {
+    if (reached_ && !(transport_ && base::connectionLost(*transport_))) {
       return stats_.get();
     }
+
+    // Opened again once the statistics service has ended, which starts it again (see
+    // library/loader.md#when-a-service-ends), but not after an open failed. The old client's
+    // reader ends when the executor next runs, which the open below does.
+    stats_.reset();
+    transport_.reset();
     reached_ = true;
 
     if (!base::bootstrapChannel().isValid() || !executor_.valid()) {

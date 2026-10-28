@@ -32,4 +32,13 @@ Export Async<::desktop::rpc::ServiceRegistry::OpenResponse> openService(Executor
 
 // openService on this thread, with a blocking client, for a caller with no executor.
 Export::desktop::rpc::ServiceRegistry::OpenResponse openService(const char *name);
+
+// Whether the far end of a connection a program keeps to a service has closed, as it does when the
+// service ends. A program keeping one connection for its life asks this before using it, and opens
+// the service again if so: the Loader starts a service that ended when it is next opened, unless it
+// has given up on it, and then the open fails. See library/loader.md#when-a-service-ends.
+//
+// Read from the channel rather than waiting for the client to notice, since a blocking client has
+// no reader and an executor's reader notices only when its executor next runs.
+Export bool connectionLost(const rpc::Client &transport);
 } // namespace desktop::base

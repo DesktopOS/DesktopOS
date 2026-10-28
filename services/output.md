@@ -34,7 +34,10 @@ the Loader's own lines keep the tag they ask for.
 `libbase` declares the logging operations table, and `libbase-cpp` installs the RPC
 client. If the client is unavailable, logging writes directly to `debugWrite`.
 The Loader uses this fallback during bootstrap. The Logger explicitly selects it
-to avoid logging to itself.
+to avoid logging to itself. A program whose Logger ended opens it again with its next
+line, which starts it again
+([When a service ends](../library/loader.md#when-a-service-ends)), and a line the
+Logger cannot take goes to the debug port.
 
 The Logger reads the `system.log` settings; the fallback does not. Both apply
 `DESKTOP_LOG` overrides. `system.log.level` is info in the test media and warning
@@ -92,7 +95,9 @@ checks one, and then reads its slot in that page before each line (`Published` i
 Changes last until the next boot; `log=` and `system.log` remain what a boot
 starts with. Two kinds of program do not follow them: the Loader, which logs to
 the debug port with the threshold its environment gave it, and a program the
-Logger could not give the page to, which keeps the level it was first told.
+Logger could not give the page to, which keeps the level it was first told. A
+Logger started again publishes a new page, which a program running before it does
+not map: it keeps the level it last read from the old one.
 
 ### The cost of a dropped line
 

@@ -29,7 +29,8 @@
 //
 // Unlike files, falling back is not a failure: a program that cannot reach the Logger still logs to
 // the kernel's debug port. So anything below may give up, losing only the routing, and a program
-// for which the port is right can say so with logToDebugPort.
+// for which the port is right can say so with logToDebugPort. A Logger that ended is opened again,
+// which starts it again; see library/loader.md#when-a-service-ends.
 namespace desktop::log {
 namespace {
 
@@ -46,10 +47,15 @@ namespace {
 class Logging {
 public:
   bool reach() {
-    if (reached_) {
+    if (reached_ && !(transport_ && base::connectionLost(*transport_))) {
       return client_ != nullptr;
     }
 
+    // Opened again once the Logger has ended, but not after an open failed: a Logger that could not
+    // be opened once is not asked on every line. The old client's reader ends when the executor
+    // next runs, which the open below does.
+    client_.reset();
+    transport_.reset();
     reached_ = true;
 
     if (!base::bootstrapChannel().isValid() || !executor_.valid()) {
@@ -73,7 +79,12 @@ public:
 
   void write(base::LogLevel level, const char *tag, const char *message, size_t length) {
     std::lock_guard lock(mutex_);
-    if (sending_ || !reach()) {
+    if (sending_) {
+      return;
+    }
+
+    if (!reach()) {
+      base::logToPort(level, tag, message, length);
       return;
     }
 
@@ -89,8 +100,11 @@ public:
 
     // One-way, so the result only says whether the message was written or kept for a full channel;
     // past the outbox's limits for kept messages this line is dropped. That is the trade $oneWay
-    // makes.
-    request.send();
+    // makes. A line the Logger can no longer take, having ended since the check above, goes to the
+    // port.
+    if (request.send() == SystemCallError::kPeerClosed) {
+      base::logToPort(level, tag, message, length);
+    }
 
     sending_ = false;
   }

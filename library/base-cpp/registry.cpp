@@ -10,6 +10,7 @@
 #include <base/registry.h>
 #include <base/rpc/client.h>
 #include <base/rpc/message.h>
+#include <base/system/object.h>
 #include <capnp/message.h>
 #include <exception>
 #include <service_registry.capnp.h>
@@ -88,5 +89,15 @@ Async<::desktop::rpc::ServiceRegistry::OpenResponse> openService(Executor &execu
   auto request = registry.openRequest();
   request.setName(name);
   return request.send().wait();
+}
+
+bool connectionLost(const rpc::Client &transport) {
+  if (transport.finished()) {
+    return true;
+  }
+
+  uint32_t signals = 0;
+  return (objectSignals(transport.channel(), &signals) == SystemCallError::kSuccess) &&
+         (signals & kSignalPeerClosed);
 }
 } // namespace desktop::base

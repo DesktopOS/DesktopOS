@@ -434,6 +434,13 @@ public:
 
 private:
   desktop::base::Task send() {
+    // Opened again if the service ended since the last key, which starts it again (see
+    // library/loader.md#when-a-service-ends), rather than failing this key to find out.
+    if (client_ && desktop::base::connectionLost(*transport_)) {
+      client_.reset();
+      transport_.reset();
+    }
+
     if (!client_) {
       auto opened = co_await desktop::base::openService(executor_, "audio");
       if (!opened.ok()) {
