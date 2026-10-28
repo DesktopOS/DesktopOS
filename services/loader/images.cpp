@@ -56,7 +56,7 @@ std::shared_ptr<Image> ImageRegistry::enter(desktop::base::PagesetRef pages, siz
     return nullptr;
   }
 
-  auto image = std::make_shared<Image>(*this, info.id, offset, base, span);
+  auto image = std::make_shared<Image>(*this, info.id, offset, base, span, sealed);
   taken_[base] = base + span;
   images_[key] = image;
   if (sealed) {
@@ -66,7 +66,40 @@ std::shared_ptr<Image> ImageRegistry::enter(desktop::base::PagesetRef pages, siz
   return image;
 }
 
+std::shared_ptr<Graph> ImageRegistry::findGraph(const std::vector<const Image *> &images) {
+  auto found = graphs_.find(images);
+  if (found == graphs_.end()) {
+    return nullptr;
+  }
+
+  auto graph = found->second.lock();
+  if (!graph) {
+    graphs_.erase(found);
+  }
+  return graph;
+}
+
+void ImageRegistry::addGraph(const std::shared_ptr<Graph> &graph) {
+  std::vector<const Image *> key;
+  auto sealed = true;
+  for (const auto &image : graph->images) {
+    key.push_back(image.get());
+    sealed = sealed && image->sealed;
+  }
+
+  std::erase_if(graphs_, [](const auto &entry) { return entry.second.expired(); });
+  graphs_[key] = graph;
+  if (sealed) {
+    keptGraphs_.push_back(graph);
+  }
+}
+
 size_t ImageRegistry::trim() {
+  // Graphs first, since each keeps its images.
+  std::erase_if(keptGraphs_,
+                [](const std::shared_ptr<Graph> &graph) { return graph.use_count() == 1; });
+  std::erase_if(graphs_, [](const auto &entry) { return entry.second.expired(); });
+
   auto before = kept_.size();
   std::erase_if(kept_, [](const std::shared_ptr<Image> &image) { return image.use_count() == 1; });
   return before - kept_.size();

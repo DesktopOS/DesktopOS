@@ -106,7 +106,7 @@ agree to pay. The Loader charges each process it builds for the pagesets it make
 writable segments, segment tail pages, the module table, TLS descriptor arguments and the
 initial stack. A file's reference copy, the writable segments every process placing the file
 at its base shares, is charged to the first of them, and moves with the rule below
-([shared relocated copies](../../library/address-randomization-proposal.md#shared-relocated-copies)). The compositor charges each raster window buffer to the process
+([shared relocated copies](../../library/address-randomization.md#shared-relocated-copies)). The compositor charges each raster window buffer to the process
 `Compositor.createWindow` names (see [windows.md](../../services/windows.md)). GPU window
 buffers, tmpfs files, socket buffers, audio pools and Device Manager DMA pools stay
 charged to the service that makes them: none of those services holds a handle to the

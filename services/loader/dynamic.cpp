@@ -670,6 +670,11 @@ struct Span {
   bool building = false;
   const uint8_t *reference = nullptr;
   std::vector<bool> differs;
+
+  // Which object in the placement's order this is a segment of, and for a graph built before, its
+  // differing pages as that build made them, in place of `pageset`.
+  size_t object = 0;
+  desktop::base::PagesetRef cached;
 };
 
 // Everything placed so far, and the local address to write to reach a given target address.
@@ -779,8 +784,11 @@ struct Placement {
 // breakpoint is a write to code, which the kernel makes only to a span the process could be given a
 // copy of (kernel/exceptions.md#memory-and-regions). They still show the shared pages until one is
 // written, and a fault maps the pages after it read-only, as in a pageset span.
+//
+// `index` is the object's place in the graph. `cached` is what a graph built before differs from
+// the object's reference copies in, or null.
 void placeObject(desktop::base::VmarRef vmar, desktop::ProcessHandle payer, const Object &object,
-                 Placement &placement) {
+                 size_t index, const std::vector<Graph::Segment> *cached, Placement &placement) {
   // Which writable segment comes next, counting in program header order, as Image::segments does.
   size_t writable = 0;
 
@@ -827,11 +835,18 @@ void placeObject(desktop::base::VmarRef vmar, desktop::ProcessHandle payer, cons
       span.image = object.image.get();
       span.segment = writable++;
       span.fileLimit = alignUp(address + phdr.p_filesz);
+      span.object = index;
 
       if (object.image->relocated) {
         const auto &reference = object.image->segments[span.segment];
         span.reference = reinterpret_cast<const uint8_t *>(reference.view.start());
-        span.differs.assign((span.fileLimit - start) / kPageSize, false);
+        if (cached) {
+          const auto &segment = (*cached)[span.segment];
+          span.differs = segment.differs;
+          span.cached = segment.pages;
+        } else {
+          span.differs.assign((span.fileLimit - start) / kPageSize, false);
+        }
         placement.spans.push_back(std::move(span));
         continue;
       }
@@ -1114,6 +1129,7 @@ void handOver(Placement &placement) {
     }
 
     desktop::base::PagesetRef reference = span.image->segments[span.segment].pages;
+    desktop::base::PagesetRef mine = span.pageset.valid() ? span.pageset : span.cached;
     for (size_t page = 0; page < pages;) {
       auto own = span.differs[page];
       auto end = page + 1;
@@ -1122,22 +1138,46 @@ void handOver(Placement &placement) {
       }
 
       mapAt(span.vmar, span.start + page * kPageSize, (end - page) * kPageSize,
-            desktop::MemoryPermissions::kRead,
-            own ? desktop::base::PagesetRef(span.pageset) : reference, page * kPageSize,
+            desktop::MemoryPermissions::kRead, own ? mine : reference, page * kPageSize,
             desktop::kVmarImage);
       page = end;
     }
 
     // An allocation over read-only pageset mappings makes them copy-on-write, and fills the rest
-    // with zero-filled memory.
+    // with zero-filled memory. The differing pages stay with the span, which the caller may keep
+    // for later launches of the same graph; nothing writes them now.
     span.vmar.alloc(span.limit - span.start, span.permissions, span.start);
-    span.pageset.reset();
   }
 
   // Complete only once every segment is, so a failure partway leaves the copy to be built again.
   for (auto &span : placement.spans) {
     if (span.building) {
       span.image->relocated = true;
+    }
+  }
+}
+
+// Makes read-only the ranges the linker needed writable only for relocation, in the objects from
+// `first` on, whose reservations are `reservations` from its start. A RELRO header need not be
+// page-aligned, but protection is, so the pages it touches are protected; the linker places
+// anything that must stay writable on the following page.
+//
+// Done after every mapping, since a RELRO range may span adjacent mappings. A process being built
+// has no thread yet, so nothing can observe the interval between mapping and protection.
+void protectRelocated(const std::vector<Object> &objects,
+                      const std::vector<desktop::base::Vmar> &reservations, size_t first) {
+  for (size_t i = first; i < objects.size(); ++i) {
+    const auto &object = objects[i];
+
+    for (size_t j = 0; j < object.phdrCount; ++j) {
+      const auto &phdr = object.phdrs[j];
+      if ((phdr.p_type != PT_GNU_RELRO) || !phdr.p_memsz) {
+        continue;
+      }
+
+      auto start = alignDown(object.base + phdr.p_vaddr);
+      auto limit = alignUp(object.base + phdr.p_vaddr + phdr.p_memsz);
+      reservations[i - first].protect(start, limit - start, desktop::MemoryPermissions::kRead);
     }
   }
 }
@@ -1172,8 +1212,8 @@ desktop::base::Vmar reserveObject(desktop::base::AddressSpaceRef space, ImageReg
 
 void loadGraph(desktop::base::AddressSpaceRef space, desktop::ProcessHandle payer,
                ImageRegistry &images, std::vector<Object> &objects,
-               std::vector<desktop::base::Vmar> &reservations, uintptr_t &entryPoint,
-               bool debugged) {
+               std::vector<desktop::base::Vmar> &reservations, std::shared_ptr<Graph> &graph,
+               uintptr_t &entryPoint, bool debugged) {
   DESKTOP_TRACE_SCOPE(desktop::TraceCategory::kLoader, "loadGraph");
   Placement placement;
   placement.privateCode = debugged;
@@ -1270,11 +1310,30 @@ void loadGraph(desktop::base::AddressSpaceRef space, desktop::ProcessHandle paye
     }
   }
 
+  // A graph whose every object is at its file's base binds the same way at each launch, so the one
+  // built before, if there is one, is mapped as it was. Only an object opened as a second copy of a
+  // file is placed elsewhere, which no graph at startup has, so this is every graph in practice.
+  std::vector<const Image *> files;
+  for (const auto &object : objects) {
+    files.push_back(object.image.get());
+  }
+  auto cacheable = std::find(files.begin(), files.end(), nullptr) == files.end();
+  graph = cacheable ? images.findGraph(files) : nullptr;
+
   desktop::base::traceBegin(desktop::TraceCategory::kLoader, "placeObjects");
   for (size_t i = 0; i < objects.size(); ++i) {
-    placeObject(reservations[i], payer, objects[i], placement);
+    placeObject(reservations[i], payer, objects[i], i, graph ? &graph->objects[i] : nullptr,
+                placement);
   }
   desktop::base::traceEnd(desktop::TraceCategory::kLoader, "placeObjects");
+
+  if (graph) {
+    handOver(placement);
+    protectRelocated(objects, reservations, 0);
+    desktop::base::logDebug("Placed %llu objects as before.",
+                            static_cast<unsigned long long>(objects.size()));
+    return;
+  }
 
   DESKTOP_TRACE_SCOPE(desktop::TraceCategory::kLoader, "relocateObjects");
 
@@ -1305,26 +1364,24 @@ void loadGraph(desktop::base::AddressSpaceRef space, desktop::ProcessHandle paye
 
   // Only now mapped into the process, so it never sees an unbound page.
   handOver(placement);
+  protectRelocated(objects, reservations, 0);
 
-  // Ranges the linker needed writable only for relocation become read-only once every object is in
-  // place. A RELRO header need not be page-aligned, but protection is, so the pages it touches are
-  // protected; the linker places anything that must stay writable on the following page.
-  //
-  // Done after all mappings above since a RELRO range may span adjacent mappings. The process has
-  // no thread yet, so nothing can observe the interval between mapping and protection.
-  for (size_t i = 0; i < objects.size(); ++i) {
-    const auto &object = objects[i];
-
-    for (size_t j = 0; j < object.phdrCount; ++j) {
-      const auto &phdr = object.phdrs[j];
-      if ((phdr.p_type != PT_GNU_RELRO) || !phdr.p_memsz) {
-        continue;
-      }
-
-      auto start = alignDown(object.base + phdr.p_vaddr);
-      auto limit = alignUp(object.base + phdr.p_vaddr + phdr.p_memsz);
-      reservations[i].protect(start, limit - start, desktop::MemoryPermissions::kRead);
+  // Remembered for the next launch of the same graph, with the pages this one made its own.
+  if (cacheable) {
+    graph = std::make_shared<Graph>();
+    graph->objects.resize(objects.size());
+    for (const auto &object : objects) {
+      graph->images.push_back(object.image);
+      graph->objects[graph->images.size() - 1].resize(object.image->segments.size());
     }
+    for (auto &span : placement.spans) {
+      if (span.image) {
+        auto &segment = graph->objects[span.object][span.segment];
+        segment.differs = std::move(span.differs);
+        segment.pages = std::move(span.pageset);
+      }
+    }
+    images.addGraph(graph);
   }
 
   desktop::base::logDebug(
@@ -1380,7 +1437,7 @@ void loadAdded(desktop::base::AddressSpaceRef space, desktop::ProcessHandle paye
   placement.privateCode = debugged;
   placement.payer = payer;
   for (size_t i = added; i < objects.size(); ++i) {
-    placeObject(placed[i - added], payer, objects[i], placement);
+    placeObject(placed[i - added], payer, objects[i], i, nullptr, placement);
   }
 
   if (descriptors) {
@@ -1439,22 +1496,9 @@ void loadAdded(desktop::base::AddressSpaceRef space, desktop::ProcessHandle paye
 
   handOver(placement);
 
-  // As in loadGraph, after every mapping, since a RELRO range may span two. Unlike loadGraph,
-  // threads are running, but none can reach an object whose address it has not been given.
-  for (size_t i = added; i < objects.size(); ++i) {
-    const auto &object = objects[i];
-
-    for (size_t j = 0; j < object.phdrCount; ++j) {
-      const auto &phdr = object.phdrs[j];
-      if ((phdr.p_type != PT_GNU_RELRO) || !phdr.p_memsz) {
-        continue;
-      }
-
-      auto start = alignDown(object.base + phdr.p_vaddr);
-      auto limit = alignUp(object.base + phdr.p_vaddr + phdr.p_memsz);
-      placed[i - added].protect(start, limit - start, desktop::MemoryPermissions::kRead);
-    }
-  }
+  // As in loadGraph. Unlike loadGraph, threads are running, but none can reach an object whose
+  // address it has not been given.
+  protectRelocated(objects, placed, added);
 
   desktop::base::logDebug("Placed %llu further objects and applied %llu relocations.",
                           static_cast<unsigned long long>(objects.size() - added),

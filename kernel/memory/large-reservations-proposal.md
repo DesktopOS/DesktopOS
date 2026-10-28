@@ -346,6 +346,5 @@ Each phase is testable on its own with `tools/run.py test aarch64 --headless` an
    decommit and after a release.
 3. **Scale:** done, and measured under [measuring](#measuring).
 4. **With V8 running:** measure region-lock contention, a lazy `MADV_FREE`, large pages, and
-   randomized placement, which the gap-augmented tree makes cheap. Randomized placement is
-   proposed in [address-randomization-proposal.md](../../library/address-randomization-proposal.md);
-   see also the entropy point in the [Chromium proposal](../../../DesktopOS-Ports/chromium/README.md).
+   whether V8's own randomized hints sit well with the kernel's randomized placement, described
+   in [address-randomization.md](../../library/address-randomization.md).

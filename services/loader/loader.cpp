@@ -567,6 +567,10 @@ struct Launched {
   // startup are placed and bound against these, which is what makes dlopen possible.
   std::vector<loader::Object> objects;
 
+  // The graph the objects the process started with were placed as, which the Loader keeps for
+  // later launches of the same graph while any process holds it; see loadGraph.
+  std::shared_ptr<loader::Graph> graph;
+
   // Outstanding opens from openObject, keyed by each object's base address. Nothing is unloaded
   // while the process lives, so this only decides which closeObject calls are valid.
   std::map<uint64_t, size_t> opened;
@@ -1071,7 +1075,7 @@ void buildProcess(const loader::Located &image, const loader::Source &libraries,
 
     phase("Loading the object graph", [&] {
       loader::loadGraph(launched.space, launched.process.handle(), images, objects, launched.image,
-                        layout.entryPoint, launched.debugged);
+                        launched.graph, layout.entryPoint, launched.debugged);
     });
 
     // One reservation per object, so far.
@@ -3606,7 +3610,7 @@ private:
 
   // The base each program and library file is placed at in every process, from windows chosen at
   // random unless the boot option aslr=0 asks for the same layout every time. See
-  // library/address-randomization-proposal.md.
+  // library/address-randomization.md.
   loader::ImageRegistry images_{desktop::base::commandLineOption("aslr") != "0"};
   CatalogState catalogState_ = CatalogState::kBootstrap;
   std::vector<desktop::base::Channel> activationWaiters_;

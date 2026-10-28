@@ -26,7 +26,7 @@
 // random point in each process and stays below the half of the arena kept for images, and each
 // program and library file is at the same address in every process that loads it, in that half,
 // sharing one relocated copy of its writable segments. See
-// library/address-randomization-proposal.md.
+// library/address-randomization.md.
 
 // The suite's definition of a name the test plugin also refers to, exported (program_exports in
 // apps/meson.build) so the plugin binds to it here, and in no program without one. Default

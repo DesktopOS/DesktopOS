@@ -91,7 +91,7 @@ inline constexpr uintptr_t kUserArenaStart = 0x100010000;
 // The upper half of user space, which the kernel's automatic placement leaves alone while the lower
 // half has room. Reservations made at a named address go anywhere in the arena, and the Loader
 // places programs and libraries here, so an object a process opens later finds its addresses free.
-// See library/address-randomization-proposal.md.
+// See library/address-randomization.md.
 inline constexpr uintptr_t kUserImageStart = 0x400000000000;
 inline constexpr uintptr_t kUserImageLimit = 0x800000000000;
 } // namespace desktop

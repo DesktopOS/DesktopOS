@@ -21,13 +21,14 @@ namespace desktop::loader {
 class ImageRegistry;
 
 // One file the Loader has given a base, which every process that loads the file places it at for as
-// long as this lasts. See library/address-randomization-proposal.md.
+// long as this lasts. See library/address-randomization.md.
 //
 // Shared by the objects placed from the file, so it lasts as long as a process holds one, and
 // longer for a sealed file, which the registry keeps.
 struct Image {
-  Image(ImageRegistry &registry, uint64_t file, size_t offset, uintptr_t base, size_t span)
-      : registry(registry), file(file), offset(offset), base(base), span(span) {}
+  Image(ImageRegistry &registry, uint64_t file, size_t offset, uintptr_t base, size_t span,
+        bool sealed)
+      : registry(registry), file(file), offset(offset), base(base), span(span), sealed(sealed) {}
   ~Image();
 
   Image(const Image &) = delete;
@@ -43,6 +44,9 @@ struct Image {
   // Where every process places it, and the size of its reservation.
   uintptr_t base;
   size_t span;
+
+  // Whether the file can never change, so the registry keeps the image after its last process.
+  bool sealed;
 
   // One of the file's writable segments relocated at this base: its reference copy, which every
   // process maps copy-on-write in place of a copy of its own. Only the pages holding file content
@@ -64,6 +68,23 @@ struct Image {
   // completing them leaves them to the next.
   std::vector<Segment> segments;
   bool relocated = false;
+};
+
+// A program's graph as the Loader built it once: its objects' files in initialization order, and
+// what each object's writable segments differ from their files' reference copies in. The same
+// files at the same bases bind the same way every time, so a later launch of the graph maps these
+// rather than binding anything. See library/address-randomization.md#the-graph-cache.
+struct Graph {
+  // One writable segment's pages that differ, as Span::differs has them, and those pages, which
+  // nothing writes once the graph is made. Empty when it differs in none.
+  struct Segment {
+    std::vector<bool> differs;
+    desktop::base::Pageset pages;
+  };
+
+  // Each object's image, which this keeps, and its segments in Image::segments order.
+  std::vector<std::shared_ptr<Image>> images;
+  std::vector<std::vector<Segment>> objects;
 };
 
 // The files the Loader has given bases, and the windows of the address space it gives them from.
@@ -88,8 +109,16 @@ public:
   std::shared_ptr<Image> enter(desktop::base::PagesetRef pages, size_t offset, size_t span,
                                bool sealed);
 
-  // Lets go of the sealed images no process holds, with their reference copies, under memory
-  // pressure. Returns how many went. A file placed again gets a new base.
+  // The graph made of these images in this order, if the Loader has built it and still has it.
+  std::shared_ptr<Graph> findGraph(const std::vector<const Image *> &images);
+
+  // Remembers a graph for later launches of the same one: kept while a process holds it, and
+  // after for a graph of sealed files only.
+  void addGraph(const std::shared_ptr<Graph> &graph);
+
+  // Lets go of the sealed graphs and images no process holds, with their reference copies and
+  // differing pages, under memory pressure. Returns how many images went. A file placed again gets
+  // a new base.
   size_t trim();
 
 private:
@@ -130,5 +159,10 @@ private:
   // Every image that exists, by file, and the sealed ones kept whether or not a process holds them.
   std::map<std::pair<uint64_t, size_t>, std::weak_ptr<Image>> images_;
   std::vector<std::shared_ptr<Image>> kept_;
+
+  // Every graph that exists, by its images, and the sealed ones kept whether or not a process holds
+  // them. A graph keeps its images, so while one can be locked its key names those images.
+  std::map<std::vector<const Image *>, std::weak_ptr<Graph>> graphs_;
+  std::vector<std::shared_ptr<Graph>> keptGraphs_;
 };
 } // namespace desktop::loader

@@ -147,14 +147,17 @@ bool extendGraph(const Source &libraries, const std::string &name, bool global,
 // interpreter for startup binding.
 //
 // Each object that is not fixed goes at the base `images` keeps for its file, the same in every
-// process, or wherever there is room if that cannot be had; see Object::image.
+// process, or wherever there is room if that cannot be had; see Object::image. A graph whose every
+// object is at its file's base is remembered there too, and a later launch of the same graph maps
+// what this one made rather than binding anything; `graph` receives it, for the caller to keep
+// while the process runs, or null for a graph with an object placed elsewhere.
 //
 // reservations retains allocated VMARs for the caller; entryPoint receives the biased entry.
 // On exception, the caller releases reservations already accumulated.
 void loadGraph(desktop::base::AddressSpaceRef space, desktop::ProcessHandle payer,
                ImageRegistry &images, std::vector<Object> &objects,
-               std::vector<desktop::base::Vmar> &reservations, uintptr_t &entryPoint,
-               bool debugged);
+               std::vector<desktop::base::Vmar> &reservations, std::shared_ptr<Graph> &graph,
+               uintptr_t &entryPoint, bool debugged);
 
 // Places loaded-object metadata in a separate reservation and returns ownership.
 // The initial stack points to it; runtime startup and later thread creation use

@@ -623,7 +623,7 @@ segments. Read-only segments share source pages. Writable segments are copy-on-w
 static image's over the file's pages, and a dynamic object's over its file's reference copy,
 the writable segments relocated once at the file's base and shared by every process that
 places the file there, with pages the process binds differently its own from the start (see
-[shared relocated copies](address-randomization-proposal.md#shared-relocated-copies)). An
+[shared relocated copies](address-randomization.md#shared-relocated-copies)). An
 object placed away from its file's base has private copies instead. In a process launched
 for a debugger, read-only segments are copy-on-write too, objects opened later included, so a
 debugger can write breakpoints into code (see
@@ -666,7 +666,7 @@ Programs are position-independent executables: `ET_DYN`, told apart from a libra
 way; nothing may need or open it. Each program and library file goes at a base the Loader
 keeps for that file and uses in every process that loads it: a random page in a window of
 the address space's upper half that is itself placed at random
-([address randomization](address-randomization-proposal.md)). An object whose base a process
+([address randomization](address-randomization.md)). An object whose base a process
 has already reserved, which only a reservation the program made itself or the same file
 opened as a second object can do, is placed wherever the kernel finds room and relocated for
 that process alone. What a process reserves without naming an address, its stacks and heap
