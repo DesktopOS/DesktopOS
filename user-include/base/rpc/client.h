@@ -188,8 +188,8 @@ public:
 private:
   Task reader(std::shared_ptr<bool> alive);
 
-  // The outbox's report of a kept call the channel refused, which completes that call with the
-  // refusal.
+  // The outbox's report of a kept call that will never be written, which completes that call with
+  // the reason.
   static void failed(void *client, const MessageHeader &header, SystemCallError status);
 
   // Never zero, which kOneWay uses.

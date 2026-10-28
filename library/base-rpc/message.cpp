@@ -415,27 +415,32 @@ namespace {
 // Writes what the outbox kept, in order, waiting for room whenever the channel is full. Ends when
 // nothing is left, when the outbox is gone, or when the channel closes.
 Task writeKept(std::shared_ptr<Outbox::State> state) {
+  // Why room cannot be waited for, once a wait could not be made: the handle was closed, or the
+  // binding was refused, as it is with kNoMemory when the kernel is short of memory or this process
+  // is at its kernel memory limit. Nothing kept can be written then, so everything left is refused
+  // with this status and reported like any other refusal, since dropping it would leave its callers
+  // waiting for an answer that never comes. That includes what a failure handler sends in answer.
+  // The next message kept starts a new writer, which tries waiting again.
+  auto unwaitable = SystemCallError::kSuccess;
+
   while (state->alive && !state->kept.empty()) {
     auto &next = state->kept.front();
-    auto status = channelWrite(state->channel, next.words.data(), next.bytes, next.handles.data(),
-                               next.handles.size());
+    auto status = unwaitable;
+    if (status == SystemCallError::kSuccess) {
+      status = channelWrite(state->channel, next.words.data(), next.bytes, next.handles.data(),
+                            next.handles.size());
 
-    if (status == SystemCallError::kNotReady) {
-      // Room for the largest message, so the head fits when this resumes unless something else
-      // wrote first. The peer closing ends the wait too, and the write after it says so.
-      auto woken =
-          co_await Awaitable(state->executor, state->channel, kSignalWritable | kSignalPeerClosed);
-      if (!state->alive) {
-        co_return;
+      if (status == SystemCallError::kNotReady) {
+        // Room for the largest message, so the head fits when this resumes unless something else
+        // wrote first. The peer closing ends the wait too, and the write after it says so.
+        unwaitable = co_await Awaitable(state->executor, state->channel,
+                                        kSignalWritable | kSignalPeerClosed);
+        if (!state->alive) {
+          co_return;
+        }
+
+        continue;
       }
-
-      // The handle was closed or cannot be watched, so nothing kept can be written.
-      if (woken != SystemCallError::kSuccess) {
-        state->discard();
-        break;
-      }
-
-      continue;
     }
 
     // Written, its handles with it; or refused for good, and its handles are still this process's.

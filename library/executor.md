@@ -108,7 +108,13 @@ arrive in the order sent. A writer coroutine waits for the channel's
 call's `sent()` is true, its handles belong to the outbox, and the caller waits
 for the reply as usual. A kept message the channel later refuses for another
 reason closes its handles and fails the call it carried; one discarded because the
-peer closed is reported by the reader finding the channel closed.
+peer closed is reported by the reader finding the channel closed. If the writer
+cannot wait for room, because the binding is refused (`kNoMemory` when the kernel
+is short of memory or the process is at its
+[kernel memory limit](../kernel/memory/memory.md#kernel-memory-charges)), every
+message kept fails the same way, with that status, rather than waiting for a wake
+that will never come. The next message kept starts a new writer, which tries
+waiting again.
 
 Calls and replies are kept without limit, since each already has a caller waiting
 on it. A one-way message is kept only up to the channel's own limits (256 messages

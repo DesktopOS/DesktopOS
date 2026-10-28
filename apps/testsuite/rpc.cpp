@@ -684,6 +684,79 @@ void keptHandlesClosed(Checks &checks) {
   checks.check(base::handleClose(supplied) == SystemCallError::kBadFile,
                "a kept call that was never written leaked its handle");
 }
+
+base::rpc::MessageHeader keptCall(uint32_t txid) {
+  base::rpc::MessageHeader header = {};
+  header.magic = base::rpc::kMagic;
+  header.txid = txid;
+  header.interfaceId = rpc::TestService::kInterfaceId;
+  header.ordinal = static_cast<uint16_t>(rpc::TestService::Method::kKeep);
+  header.kind = base::rpc::MessageKind::kCall;
+  header.flags = base::rpc::MessageFlags::kNone;
+  return header;
+}
+
+// What an outbox reported. The first report sends one more message through the same outbox, as a
+// server answers a reply that failed with an error reply.
+struct Reported {
+  base::rpc::Outbox *outbox = nullptr;
+  uint32_t txids[2] = {};
+  SystemCallError statuses[2] = {};
+  int count = 0;
+};
+
+void recordFailure(void *state, const base::rpc::MessageHeader &header, SystemCallError status) {
+  auto &reported = *static_cast<Reported *>(state);
+  if (reported.count < 2) {
+    reported.txids[reported.count] = header.txid;
+    reported.statuses[reported.count] = status;
+  }
+
+  if (++reported.count == 1) {
+    (void)reported.outbox->send(keptCall(header.txid + 1), base::rpc::Outbox::Limit::kNone);
+  }
+}
+
+// A message kept for a full channel is reported as failed, with its handles closed, when its writer
+// cannot wait for room, rather than dropped where its caller would wait forever. So is a message
+// sent from the report. A handle without kObserve stands in for a binding the kernel refuses, as it
+// does with kNoMemory when memory is short.
+void unwaitableKept(Checks &checks) {
+  base::Executor executor;
+  auto pair = base::Channel::create();
+  auto writing = pair.first.duplicate(ChannelRights::kWrite);
+  checks.check(fill(writing.handle()) > 0, "the channel could not be filled");
+
+  base::rpc::Outbox outbox(executor, writing.handle());
+  Reported reported;
+  reported.outbox = &outbox;
+  outbox.onFailure(&recordFailure, &reported);
+
+  auto original = base::Pageset::create(0x1000);
+  auto copy = original.duplicate();
+  auto supplied = copy.handle();
+  Handle handles[] = {supplied};
+  base::rpc::Builder builder;
+  builder.initRoot<::TestService::KeepParams>();
+  auto status = outbox.send(keptCall(1), builder, handles, 1, base::rpc::Outbox::Limit::kNone);
+  if (!checks.check(status == SystemCallError::kSuccess,
+                    "a message for a full channel was not kept")) {
+    return;
+  }
+  copy.release();
+
+  executor.drain();
+
+  checks.check(reported.count == 2, "an unwaitable outbox did not report each message once");
+  checks.check((reported.txids[0] == 1) && (reported.txids[1] == 2),
+               "an unwaitable outbox reported the wrong messages");
+  checks.check((reported.statuses[0] == SystemCallError::kAccessDenied) &&
+                   (reported.statuses[1] == SystemCallError::kAccessDenied),
+               "an unwaitable outbox did not report why it could not wait");
+  checks.check(outbox.empty(), "an unwaitable outbox still held messages");
+  checks.check(base::handleClose(supplied) == SystemCallError::kBadFile,
+               "a message an unwaitable outbox refused leaked its handle");
+}
 } // namespace
 
 int testRpcHandleCleanup() {
@@ -700,6 +773,7 @@ int testRpcHandleCleanup() {
   callsWaitForRoom(checks);
   stalledCaller(checks);
   keptHandlesClosed(checks);
+  unwaitableKept(checks);
   carriedLists(checks);
   return checks.failures;
 }

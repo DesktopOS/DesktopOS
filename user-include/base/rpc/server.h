@@ -152,8 +152,8 @@ private:
 
   Task serve(std::shared_ptr<Shared> shared);
 
-  // The outbox's report of a kept reply the channel refused, which answers the call with the
-  // refusal instead.
+  // The outbox's report of a kept reply that will never be written, which answers the call with
+  // the reason instead.
   static void failed(void *server, const MessageHeader &header, SystemCallError status);
 
   Executor &executor_;

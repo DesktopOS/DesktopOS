@@ -172,8 +172,10 @@ public:
   // `while (!outbox.empty()) co_await outbox.drained();`.
   Waiters &drained();
 
-  // Called for a kept message the channel refused for a reason other than room, after its handles
-  // were closed. Not called for messages discarded because the channel closed.
+  // Called for a kept message that will never be written, after its handles were closed: the
+  // channel refused it for a reason other than room, or it needed room and waiting for room failed
+  // (with kNoMemory, for one), which refuses everything kept with that status. Not called for
+  // messages discarded because the peer closed, which the reader learns on its own.
   using Failed = void (*)(void *state, const MessageHeader &header, SystemCallError status);
   void onFailure(Failed failed, void *state);
 
