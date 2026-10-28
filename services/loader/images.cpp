@@ -66,6 +66,12 @@ std::shared_ptr<Image> ImageRegistry::enter(desktop::base::PagesetRef pages, siz
   return image;
 }
 
+size_t ImageRegistry::trim() {
+  auto before = kept_.size();
+  std::erase_if(kept_, [](const std::shared_ptr<Image> &image) { return image.use_count() == 1; });
+  return before - kept_.size();
+}
+
 bool ImageRegistry::free(uintptr_t start, size_t size) const {
   auto low = start - kGuard;
   auto high = start + size + kGuard;

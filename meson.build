@@ -637,6 +637,11 @@ static_programs = []
 # PyAPI_DATA.
 exporting_programs = []
 
+# Single symbols a program exports, by name, for an object it opens to bind against in place of the
+# object's own: --export-dynamic-symbol for each, without exporting everything else. Each needs
+# default visibility in the source, since a hidden symbol cannot be exported.
+program_exports = {}
+
 app_programs = []
 service_programs = []
 capnp_schemas = {}
@@ -1547,6 +1552,9 @@ foreach name, sources : program_sources
   if exporting_programs.contains(name)
     visibility_arguments += '--export-dynamic'
   endif
+  foreach symbol : program_exports.get(name, [])
+    visibility_arguments += '--export-dynamic-symbol=' + symbol
+  endforeach
 
   target = custom_target(
     name,

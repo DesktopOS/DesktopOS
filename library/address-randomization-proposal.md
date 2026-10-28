@@ -1,7 +1,7 @@
 # Proposal: randomized placement with shared relocated images
 
-Status: phases 1 to 3 are built: `-z now`, the kernel's per-process placement, and a base for each
-file kept across processes. Every process still relocates its own copy of each writable segment.
+Status: phases 1 to 4 are built: `-z now`, the kernel's per-process placement, a base for each file
+kept across processes, and reference copies shared between them. The graph cache is not.
 
 Give each program and library file a random base when the Loader first places it, and keep that
 base in every process that loads the file, as Windows does with its images. Since the base is the

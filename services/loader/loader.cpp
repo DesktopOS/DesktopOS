@@ -1253,6 +1253,28 @@ public:
   //
   // Wrapped in a try block, since an exception escaping a Task calls std::terminate, and this runs
   // a file system, a driver stack and an ELF loader.
+  // Lets go of sealed files' images that no process holds, with their reference copies, each time
+  // memory comes under pressure. Waits for the pressure to pass before watching again, since the
+  // level stays set while it lasts and one release is all there is to give.
+  desktop::base::Task trimUnderPressure() {
+    desktop::PressureHandle pressure;
+    if (desktop::base::systemPressureObject(&pressure) != SystemCallError::kSuccess) {
+      desktop::base::logWarning("The memory pressure object could not be had, so unused images "
+                                "are kept however short memory is.");
+      co_return;
+    }
+    desktop::base::OwnedHandle held(pressure);
+
+    for (;;) {
+      co_await desktop::base::Awaitable(
+          executor_, pressure, desktop::kSignalPressureWarning | desktop::kSignalPressureCritical);
+      if (auto dropped = images_.trim()) {
+        desktop::base::logInfo("Memory is short: let go of %zu unused images.", dropped);
+      }
+      co_await desktop::base::Awaitable(executor_, pressure, desktop::kSignalPressureNormal);
+    }
+  }
+
   desktop::base::Task bootstrap(std::string initialProgram,
                                 std::vector<std::string> initialEnvironment) {
     initialEnvironment_ = initialEnvironment;
@@ -3691,6 +3713,7 @@ int run() {
 
   executor.spawn(service.bootstrap(std::move(configuration.initialProgram),
                                    std::move(configuration.environment)));
+  executor.spawn(service.trimUnderPressure());
 
   // Never returns. The loader outlives everything it starts, since a program can ask it for
   // something at any time.

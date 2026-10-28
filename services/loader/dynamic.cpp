@@ -619,11 +619,26 @@ bool extendGraph(const Source &libraries, const std::string &name, bool global,
 
 namespace {
 
+// A wrapper around VmarRef::map, whose address argument comes last so callers can omit it;
+// everything here specifies an address.
+void mapAt(desktop::base::VmarRef vmar, uintptr_t address, size_t size,
+           desktop::MemoryPermissions permissions, desktop::base::PagesetRef pageset, size_t offset,
+           uint32_t options = 0) {
+  vmar.map(pageset, size, permissions, desktop::MemoryCache::kWriteBack, offset, address, options);
+}
+
 // A writable range of the process being built, and this process's view of the same pages.
 //
 // Relocations are written through the local view. The pages are a separate pageset, mapped here to
 // be filled and mapped into the target once complete, so patching them is ordinary local memory
 // access rather than reaching into another process.
+//
+// An object at its file's base starts from the image's reference copy instead, once there is one
+// (Image::segments): `reference` is where this process reads it, a relocation whose value is
+// already there writes nothing, and a page holding a value this process computes differently is
+// copied into `pageset` first, so only those pages are the process's own. The object that places a
+// file first fills `pageset` as a private segment would, and hands it to the image as its reference
+// copy.
 //
 // Move-only, since it owns two handles and lives in a vector. If placing or relocating a graph
 // fails partway, each span going out of scope releases its pageset and scratch reservation.
@@ -638,9 +653,23 @@ struct Span {
   desktop::base::VmarRef vmar;
 
   // The pages, and the local reservation used to fill them. Both are released as each span is
-  // handed over.
+  // handed over. For a span reading a reference copy, only the pages it differs in, made when the
+  // first is needed.
   desktop::base::Pageset pageset;
   desktop::base::Vmar scratchVmar;
+
+  // For an object at its file's base: the image, which of its writable segments this is, and the
+  // end of the pages holding file content, which are all a reference copy holds and all a
+  // relocation may write.
+  Image *image = nullptr;
+  size_t segment = 0;
+  uintptr_t fileLimit = 0;
+
+  // Whether this span becomes the image's reference copy, or else where this process reads that
+  // copy and which of its pages are this process's own.
+  bool building = false;
+  const uint8_t *reference = nullptr;
+  std::vector<bool> differs;
 };
 
 // Everything placed so far, and the local address to write to reach a given target address.
@@ -650,27 +679,91 @@ struct Placement {
   bool privateCode = false;
   // Space for immutable (module, offset) arguments used by dynamic TLS descriptors.
   uintptr_t descriptorNext = 0;
+  // The process being built, which pays for every page made for it here.
+  desktop::ProcessHandle payer;
 
-  void *write(uintptr_t address, size_t size) const {
-    for (const auto &span : spans) {
+  // The span holding [address, address + size), or null.
+  Span *spanAt(uintptr_t address, size_t size) {
+    for (auto &span : spans) {
       // Test the lower bound before the subtraction in the third test; an address past the end
       // would wrap it to a huge value that every size fits in.
-      if ((address >= span.start) && (address < span.limit) && (size <= span.limit - address)) {
-        return reinterpret_cast<void *>(span.scratch + (address - span.start));
+      auto end = span.image ? span.fileLimit : span.limit;
+      if ((address >= span.start) && (address < end) && (size <= end - address)) {
+        return &span;
       }
     }
 
     return nullptr;
   }
-};
 
-// A wrapper around VmarRef::map, whose address argument comes last so callers can omit it;
-// everything here specifies an address.
-void mapAt(desktop::base::VmarRef vmar, uintptr_t address, size_t size,
-           desktop::MemoryPermissions permissions, desktop::base::PagesetRef pageset, size_t offset,
-           uint32_t options = 0) {
-  vmar.map(pageset, size, permissions, desktop::MemoryCache::kWriteBack, offset, address, options);
-}
+  // Makes the pages of `span` that [offset, offset + size) touches this process's own, copied from
+  // the reference copy.
+  void own(Span &span, size_t offset, size_t size) {
+    if (!span.pageset.valid()) {
+      auto extent = span.fileLimit - span.start;
+      span.pageset = desktop::base::Pageset::create(extent);
+      span.pageset.charge(payer);
+      span.scratchVmar = desktop::base::Vmar::reserve(desktop::kCurrentAddressSpace, extent);
+      span.scratch = span.scratchVmar.start();
+      mapAt(span.scratchVmar, span.scratch, extent, desktop::MemoryPermissions::kReadWrite,
+            span.pageset, 0);
+    }
+
+    for (auto page = offset / kPageSize; page <= (offset + size - 1) / kPageSize; ++page) {
+      if (!span.differs[page]) {
+        span.pageset.alloc(page * kPageSize, kPageSize);
+        memcpy(reinterpret_cast<void *>(span.scratch + page * kPageSize),
+               span.reference + page * kPageSize, kPageSize);
+        span.differs[page] = true;
+      }
+    }
+  }
+
+  // Where to write [address, address + size) directly, for memory that is this process's alone:
+  // a private segment, a reference copy being built, or TLS descriptor arguments. Null otherwise.
+  void *write(uintptr_t address, size_t size) {
+    auto span = spanAt(address, size);
+    if (!span || span->reference) {
+      return nullptr;
+    }
+    return reinterpret_cast<void *>(span->scratch + (address - span->start));
+  }
+
+  // Stores what a relocation computed. False if no writable segment holds it.
+  bool store(uintptr_t address, const void *bytes, size_t size) {
+    auto span = spanAt(address, size);
+    if (!span) {
+      return false;
+    }
+
+    auto offset = address - span->start;
+    if (span->reference) {
+      // The same as the reference copy, or as this process's copy of the page, which began as it.
+      if (!memcmp(span->reference + offset, bytes, size)) {
+        return true;
+      }
+      own(*span, offset, size);
+    }
+
+    memcpy(reinterpret_cast<void *>(span->scratch + offset), bytes, size);
+    return true;
+  }
+
+  // The bytes at [address, address + size) as relocated so far, for a copy relocation's source, or
+  // null if no writable segment holds them.
+  const void *read(uintptr_t address, size_t size) {
+    auto span = spanAt(address, size);
+    if (!span) {
+      return nullptr;
+    }
+
+    auto offset = address - span->start;
+    if (span->reference) {
+      own(*span, offset, size);
+    }
+    return reinterpret_cast<const void *>(span->scratch + offset);
+  }
+};
 
 // Places one object's segments.
 //
@@ -679,14 +772,18 @@ void mapAt(desktop::base::VmarRef vmar, uintptr_t address, size_t size,
 // objects has relocations outside a writable segment. They are image mappings (kVmarImage), so
 // nothing can write the file they show while the process runs; see library/loader.md#code-files.
 // Writable segments get their own pagesets, filled here with the file's bytes and left mapped so
-// relocation can patch them.
+// relocation can patch them, unless the object is at its file's base, when they start from the
+// image's reference copy or become it (see Span).
 //
 // In a process started for a debugger, read-only segments are copy-on-write instead: a debugger's
 // breakpoint is a write to code, which the kernel makes only to a span the process could be given a
 // copy of (kernel/exceptions.md#memory-and-regions). They still show the shared pages until one is
-// written, but without the mapping ahead a pageset span gets, so each page costs a fault.
+// written, and a fault maps the pages after it read-only, as in a pageset span.
 void placeObject(desktop::base::VmarRef vmar, desktop::ProcessHandle payer, const Object &object,
                  Placement &placement) {
+  // Which writable segment comes next, counting in program header order, as Image::segments does.
+  size_t writable = 0;
+
   for (size_t i = 0; i < object.phdrCount; ++i) {
     const auto &phdr = object.phdrs[i];
     if (phdr.p_type != PT_LOAD) {
@@ -726,6 +823,29 @@ void placeObject(desktop::base::VmarRef vmar, desktop::ProcessHandle payer, cons
                                              : desktop::MemoryPermissions::kReadWrite;
     span.vmar = vmar;
 
+    if (object.image) {
+      span.image = object.image.get();
+      span.segment = writable++;
+      span.fileLimit = alignUp(address + phdr.p_filesz);
+
+      if (object.image->relocated) {
+        const auto &reference = object.image->segments[span.segment];
+        span.reference = reinterpret_cast<const uint8_t *>(reference.view.start());
+        span.differs.assign((span.fileLimit - start) / kPageSize, false);
+        placement.spans.push_back(std::move(span));
+        continue;
+      }
+
+      // The reference copy holds only the pages with file content, so a process's zero-filled
+      // pages are its own from the start rather than shared zeroes it would copy when written.
+      span.building = true;
+      extent = span.fileLimit - start;
+      if (!extent) {
+        placement.spans.push_back(std::move(span));
+        continue;
+      }
+    }
+
     span.pageset = desktop::base::Pageset::create(extent);
     span.pageset.charge(payer);
     span.pageset.alloc(0, extent);
@@ -751,29 +871,34 @@ void placeObject(desktop::base::VmarRef vmar, desktop::ProcessHandle payer, cons
 constexpr const char *kTlsDescriptorResolver = "__desktop_tlsdesc_static";
 
 // Applies one object's relocations, writing through the placement rather than into the process.
+//
+// An object whose image already has a reference copy skips its relative relocations, whose values
+// depend only on the base and are in the copy already.
 void relocateObject(const Scope &scope, const Object &object, Placement &placement, size_t &applied,
                     size_t &unresolved) {
+  auto reused = object.image && object.image->relocated;
+
   auto apply = [&](const Elf64_Rela &entry, bool knownRelative) {
     auto type = ELF64_R_TYPE(entry.r_info);
     auto address = object.base + entry.r_offset;
 
     // Every relocation these objects carry targets a writable segment. One that does not cannot be
     // loaded this way, and is reported rather than patching something about to be mapped read-only.
-    auto at = [&](size_t size) {
-      auto target = placement.write(address, size);
-      if (!target) {
+    auto put = [&](const void *bytes, size_t size) {
+      if (!placement.store(address, bytes, size)) {
         desktop::base::logError("%s has a relocation at %llx outside any writable segment.",
                                 object.name.c_str(),
                                 static_cast<unsigned long long>(entry.r_offset));
         throw desktop::InvalidFormatException();
       }
-
-      return target;
     };
+    auto put64 = [&](uint64_t value) { put(&value, sizeof(value)); };
 
     if (knownRelative || (type == kRelocationRelative)) {
-      *reinterpret_cast<uint64_t *>(at(sizeof(uint64_t))) = object.base + entry.r_addend;
-      ++applied;
+      if (!reused) {
+        put64(object.base + entry.r_addend);
+        ++applied;
+      }
       return;
     }
 
@@ -814,11 +939,9 @@ void relocateObject(const Scope &scope, const Object &object, Placement &placeme
         throw desktop::NotFoundException();
       }
 
-      auto target = at(symbol->st_size);
-
-      auto source = placement.write(definer->base + symbol->st_value, symbol->st_size);
+      auto source = placement.read(definer->base + symbol->st_value, symbol->st_size);
       if (!source) {
-        source = const_cast<void *>(definer->at(symbol->st_value));
+        source = definer->at(symbol->st_value);
       }
 
       if (!source) {
@@ -827,7 +950,10 @@ void relocateObject(const Scope &scope, const Object &object, Placement &placeme
         throw desktop::InvalidFormatException();
       }
 
-      memcpy(target, source, symbol->st_size);
+      // Copied out first, since storing can make a page of the source's segment this process's own.
+      auto bytes = static_cast<const uint8_t *>(source);
+      std::vector<uint8_t> copied(bytes, bytes + symbol->st_size);
+      put(copied.data(), copied.size());
       ++applied;
       return;
     }
@@ -844,7 +970,7 @@ void relocateObject(const Scope &scope, const Object &object, Placement &placeme
     // Startup modules have a fixed TP offset. Later modules use an immutable (module, offset)
     // argument in a separate read-only mapping; the resolver allocates this thread's block lazily.
     if (type == kRelocationTlsDescriptor) {
-      auto descriptor = reinterpret_cast<uint64_t *>(at(2 * sizeof(uint64_t)));
+      uint64_t descriptor[2];
 
       const Object *resolverDefiner = nullptr;
       auto owner = symbol ? definer : &object;
@@ -871,20 +997,21 @@ void relocateObject(const Scope &scope, const Object &object, Placement &placeme
       } else {
         descriptor[1] = static_cast<uint64_t>(threadOffset());
       }
+      put(descriptor, sizeof(descriptor));
       ++applied;
       return;
     }
 
-    auto value = reinterpret_cast<uint64_t *>(at(sizeof(uint64_t)));
+    uint64_t value = 0;
 
     switch (type) {
     case kRelocationAbsolute:
-      *value = (symbol ? definer->base + symbol->st_value : 0) + entry.r_addend;
+      value = (symbol ? definer->base + symbol->st_value : 0) + entry.r_addend;
       break;
 
     case kRelocationGlobalData:
     case kRelocationJumpSlot:
-      *value = symbol ? definer->base + symbol->st_value : 0;
+      value = symbol ? definer->base + symbol->st_value : 0;
       break;
 
     // The thread-local module of the symbol. mlibc treats this as an opaque SharedObject * it never
@@ -893,13 +1020,13 @@ void relocateObject(const Scope &scope, const Object &object, Placement &placeme
     case kRelocationTlsModule:
       // Writing the unused slot instead would resolve every unnamed thread-local access against a
       // null block.
-      *value = static_cast<uint64_t>(symbol ? definer->tlsIndex : object.tlsIndex);
+      value = static_cast<uint64_t>(symbol ? definer->tlsIndex : object.tlsIndex);
       break;
 
     // The offset within that block. A thread-local symbol's value is already an offset within its
     // object's segment, so placement does not affect it.
     case kRelocationTlsOffset:
-      *value = (symbol ? symbol->st_value : 0) + entry.r_addend;
+      value = (symbol ? symbol->st_value : 0) + entry.r_addend;
       break;
 
     // The same offset the descriptor above provides, for an object linked knowing its block is in
@@ -910,7 +1037,7 @@ void relocateObject(const Scope &scope, const Object &object, Placement &placeme
                                   object.name.c_str());
         throw desktop::NotImplementedException();
       }
-      *value = static_cast<uint64_t>(threadOffset());
+      value = static_cast<uint64_t>(threadOffset());
       break;
 
     default:
@@ -919,12 +1046,13 @@ void relocateObject(const Scope &scope, const Object &object, Placement &placeme
       throw desktop::InvalidFormatException();
     }
 
+    put64(value);
     ++applied;
   };
 
   // The leading DT_RELACOUNT entries are relative, and are most of the table; handling them here
-  // keeps symbol lookup off most of the work.
-  for (size_t i = 0; i < object.relocationCount; ++i) {
+  // keeps symbol lookup off most of the work, and skipping them all of it.
+  for (size_t i = reused ? object.relativeCount : 0; i < object.relocationCount; ++i) {
     apply(object.relocations[i], i < object.relativeCount);
   }
 
@@ -938,6 +1066,80 @@ void relocateObject(const Scope &scope, const Object &object, Placement &placeme
 // library/loader.md.
 void label(const desktop::base::Vmar &reservation, const Object &object) {
   reservation.label(object.name.c_str(), object.name.size(), object.base);
+}
+
+// Maps every span into the process, which until now has seen none of its writable segments, and
+// drops this process's write access to each as it goes.
+//
+// A private span is mapped as it is. A span that built its image's reference copy gives the image
+// its pages first, and is then mapped like any span reading a reference copy: its file pages run by
+// run from the copy or from this process's own copies of them, both read-only and as images, so
+// nothing can map them writable, and then the whole segment made copy-on-write, its zero-filled
+// part included.
+void handOver(Placement &placement) {
+  for (auto &span : placement.spans) {
+    if (!span.image) {
+      mapAt(span.vmar, span.start, span.limit - span.start, span.permissions, span.pageset, 0);
+
+      // Released here rather than at the end of the scope, so write access is dropped as each span
+      // is handed over. reset() rather than close(): if the handover threw, that failure is already
+      // being reported, and a second one from releasing the mapping would replace it.
+      span.scratchVmar.reset();
+      span.pageset.reset();
+      continue;
+    }
+
+    // Before anything maps these pages as an image, which no writable mapping may coexist with.
+    span.scratchVmar.reset();
+
+    auto pages = (span.fileLimit - span.start) / kPageSize;
+    if (span.building) {
+      auto &segments = span.image->segments;
+      if (segments.size() <= span.segment) {
+        segments.resize(span.segment + 1);
+      }
+
+      auto &segment = segments[span.segment];
+      segment.start = span.start;
+      segment.fileLimit = span.fileLimit;
+      segment.pages = std::move(span.pageset);
+      segment.view.reset();
+      if (pages) {
+        segment.view =
+            desktop::base::Vmar::reserve(desktop::kCurrentAddressSpace, pages * kPageSize);
+        mapAt(segment.view, segment.view.start(), pages * kPageSize,
+              desktop::MemoryPermissions::kRead, segment.pages, 0);
+      }
+      span.differs.assign(pages, false);
+    }
+
+    desktop::base::PagesetRef reference = span.image->segments[span.segment].pages;
+    for (size_t page = 0; page < pages;) {
+      auto own = span.differs[page];
+      auto end = page + 1;
+      while ((end < pages) && (span.differs[end] == own)) {
+        ++end;
+      }
+
+      mapAt(span.vmar, span.start + page * kPageSize, (end - page) * kPageSize,
+            desktop::MemoryPermissions::kRead,
+            own ? desktop::base::PagesetRef(span.pageset) : reference, page * kPageSize,
+            desktop::kVmarImage);
+      page = end;
+    }
+
+    // An allocation over read-only pageset mappings makes them copy-on-write, and fills the rest
+    // with zero-filled memory.
+    span.vmar.alloc(span.limit - span.start, span.permissions, span.start);
+    span.pageset.reset();
+  }
+
+  // Complete only once every segment is, so a failure partway leaves the copy to be built again.
+  for (auto &span : placement.spans) {
+    if (span.building) {
+      span.image->relocated = true;
+    }
+  }
 }
 
 // The reservation for an object that is not fixed: at its file's base if the process has those
@@ -975,6 +1177,7 @@ void loadGraph(desktop::base::AddressSpaceRef space, desktop::ProcessHandle paye
   DESKTOP_TRACE_SCOPE(desktop::TraceCategory::kLoader, "loadGraph");
   Placement placement;
   placement.privateCode = debugged;
+  placement.payer = payer;
 
   // Place the executable's TLS block first: local-exec references already encode its ABI offset and
   // cannot be relocated. Architecture helpers define offsets relative to the thread pointer. TLS
@@ -1101,18 +1304,7 @@ void loadGraph(desktop::base::AddressSpaceRef space, desktop::ProcessHandle paye
   }
 
   // Only now mapped into the process, so it never sees an unbound page.
-  //
-  // Each scratch mapping is released as its span is handed over, so this process loses write access
-  // to a program it has finished building.
-  for (auto &span : placement.spans) {
-    mapAt(span.vmar, span.start, span.limit - span.start, span.permissions, span.pageset, 0);
-
-    // Released here rather than at the end of the scope, so write access is dropped as each span is
-    // handed over. reset() rather than close(): if the handover threw, that failure is already
-    // being reported, and a second one from releasing the mapping would replace it.
-    span.scratchVmar.reset();
-    span.pageset.reset();
-  }
+  handOver(placement);
 
   // Ranges the linker needed writable only for relocation become read-only once every object is in
   // place. A RELRO header need not be page-aligned, but protection is, so the pages it touches are
@@ -1186,6 +1378,7 @@ void loadAdded(desktop::base::AddressSpaceRef space, desktop::ProcessHandle paye
 
   Placement placement;
   placement.privateCode = debugged;
+  placement.payer = payer;
   for (size_t i = added; i < objects.size(); ++i) {
     placeObject(placed[i - added], payer, objects[i], placement);
   }
@@ -1244,11 +1437,7 @@ void loadAdded(desktop::base::AddressSpaceRef space, desktop::ProcessHandle paye
     throw desktop::UnresolvedSymbolException();
   }
 
-  for (auto &span : placement.spans) {
-    mapAt(span.vmar, span.start, span.limit - span.start, span.permissions, span.pageset, 0);
-    span.scratchVmar.reset();
-    span.pageset.reset();
-  }
+  handOver(placement);
 
   // As in loadGraph, after every mapping, since a RELRO range may span two. Unlike loadGraph,
   // threads are running, but none can reach an object whose address it has not been given.

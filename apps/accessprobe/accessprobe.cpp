@@ -26,6 +26,7 @@
 #include <device.capnp.h>
 #include <device.rpc.h>
 #include <dirent.h>
+#include <dlfcn.h>
 #include <fcntl.h>
 #include <logger.capnp.h>
 #include <logger.rpc.h>
@@ -77,6 +78,9 @@
 //                                with its code
 //   AccessProbe lookup <name>    looks a name up; kRefused for EAI_FAIL, which a refusal gives
 //   AccessProbe execute          tries every way a program could make or change code
+//   AccessProbe placement        opens the test plugin and checks that its reference to a name
+//                                only TestSuite defines is null here, though TestSuite may have
+//                                made the relocated copy of the plugin's data this process shares
 //   AccessProbe handles          takes the handles it was started with: see probeHandles
 //   AccessProbe descriptor <n> <absent>
 //                                writes kDescriptorMessage to descriptor <n>, which posix_spawn
@@ -699,10 +703,30 @@ int probeNetwork(const char *action, int argc, char *argv[]) {
                                                               : kFailed;
 }
 
+// See `AccessProbe placement` above and apps/testsuite/placement.cpp.
+int probePlacement() {
+  auto plugin = dlopen("libtestplugin.so", RTLD_NOW);
+  auto bound =
+      plugin ? reinterpret_cast<const int *(*)()>(dlsym(plugin, "placementBound")) : nullptr;
+  if (!bound) {
+    fprintf(stderr, "AccessProbe placement: the test plugin did not open.\n");
+    return kFailed;
+  }
+  if (auto found = bound()) {
+    fprintf(stderr, "AccessProbe placement: the plugin's reference is %p, not null.\n",
+            static_cast<const void *>(found));
+    return kFailed;
+  }
+  return kAllowed;
+}
+
 int main(int argc, char *argv[], char *[]) {
   const bool named = (argc == 3) && (!strcmp(argv[1], "service") || !strcmp(argv[1], "device"));
   if ((argc == 2) && !strcmp(argv[1], "execute")) {
     return probeExecute();
+  }
+  if ((argc == 2) && !strcmp(argv[1], "placement")) {
+    return probePlacement();
   }
   if ((argc == 2) && !strcmp(argv[1], "handles")) {
     return probeHandles();

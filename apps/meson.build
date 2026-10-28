@@ -241,6 +241,10 @@ program_upstream_sources += {
   ],
 }
 
+# The definition the test plugin's reference binds to in the suite and in no other program; see
+# apps/testsuite/placement.cpp.
+program_exports += {'TestSuite': ['placementDefinition']}
+
 program_sources += {
   # frame.cpp belongs to the Compositor and is compiled here too: the suite requests a window and
   # checks it received the screen minus exactly the frame this draws.

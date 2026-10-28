@@ -436,7 +436,8 @@ straight from the files, and a write to a file would change every process runnin
 can write a program or library while something runs it, as Linux's `ETXTBSY` has it: the Loader
 makes each of those mappings an image mapping (`kVmarImage`), and the kernel never lets a pageset be
 shown by one and mapped writable at once ([memory.md](../kernel/memory/memory.md#images)). Its
-writable segments are copies, made as it places them.
+writable segments are relocated copies the Loader makes, and holds as images too, so nothing can
+write those either while a process shows them.
 
 - **While a program runs**, opening it or a library it uses for writing fails with `ETXTBSY`, the
   C library mapping a writable descriptor's file writable when it opens it, and so does shortening
@@ -618,12 +619,16 @@ before building either.
 ## Image placement and relocation
 
 [image.cpp](../services/loader/image.cpp) validates ELF images and places loadable
-segments. Read-only segments share source pages; writable segments use private
-backing or copy-on-write mappings. In a process launched for a debugger, read-only
-segments are copy-on-write too, objects opened later included, so a debugger can
-write breakpoints into code (see [memory](../kernel/exceptions.md#memory-and-regions)).
-They show the same pages until one is written, but a copy-on-write span is not mapped
-ahead as a shared one is, so each page of code costs the process a fault. The Loader builds a System V entry stack with
+segments. Read-only segments share source pages. Writable segments are copy-on-write: a
+static image's over the file's pages, and a dynamic object's over its file's reference copy,
+the writable segments relocated once at the file's base and shared by every process that
+places the file there, with pages the process binds differently its own from the start (see
+[shared relocated copies](address-randomization-proposal.md#shared-relocated-copies)). An
+object placed away from its file's base has private copies instead. In a process launched
+for a debugger, read-only segments are copy-on-write too, objects opened later included, so a
+debugger can write breakpoints into code (see
+[memory](../kernel/exceptions.md#memory-and-regions)). They show the same pages until one is
+written. The Loader builds a System V entry stack with
 arguments, environment and auxiliary entries, including bootstrap handles and
 `AT_HWCAP`/`AT_HWCAP2`, which the kernel gave the Loader in Linux's encoding so
 `getauxval` answers as ports expect; on aarch64 they are the only way a program

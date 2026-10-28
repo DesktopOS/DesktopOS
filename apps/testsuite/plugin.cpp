@@ -102,4 +102,11 @@ Export int pluginValue = 7;
 // A page of writable data to itself, which the suite makes read-only and writable again with
 // mprotect, as a program protecting a library's data would; see apps/testsuite/imageprotection.cpp.
 alignas(4096) Export char pluginPage[4096] = {1};
+
+// Defined by the test suite, which exports it, and by nothing else, so the reference below binds to
+// the suite's definition in the suite and to nothing in any other program, whichever process placed
+// this object first and so made the relocated copy the others share. See
+// apps/testsuite/placement.cpp.
+[[gnu::weak]] extern int placementDefinition;
+Export const int *placementBound() { return &placementDefinition; }
 }

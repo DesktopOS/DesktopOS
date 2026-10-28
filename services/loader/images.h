@@ -8,6 +8,7 @@
  **********************************************************/
 #pragma once
 #include <base/pageset.h>
+#include <base/vmar.h>
 #include <map>
 #include <memory>
 #include <stddef.h>
@@ -42,6 +43,27 @@ struct Image {
   // Where every process places it, and the size of its reservation.
   uintptr_t base;
   size_t span;
+
+  // One of the file's writable segments relocated at this base: its reference copy, which every
+  // process maps copy-on-write in place of a copy of its own. Only the pages holding file content
+  // are here; the rest of the segment is zero-filled memory each process has to itself.
+  struct Segment {
+    // The segment's first page and the end of the pages holding file content.
+    uintptr_t start = 0;
+    uintptr_t fileLimit = 0;
+
+    // Those pages, which nothing writes once the segment is complete, and the Loader's read-only
+    // view of them, which later placements compare their own values with. Both empty for a
+    // segment with no file content.
+    desktop::base::Pageset pages;
+    desktop::base::Vmar view;
+  };
+
+  // The file's writable segments in program header order, relocated as the first process to place
+  // the file at this base bound them, and whether they are complete. A placement that fails before
+  // completing them leaves them to the next.
+  std::vector<Segment> segments;
+  bool relocated = false;
 };
 
 // The files the Loader has given bases, and the windows of the address space it gives them from.
@@ -65,6 +87,10 @@ public:
   // the caller to place the object for its process alone.
   std::shared_ptr<Image> enter(desktop::base::PagesetRef pages, size_t offset, size_t span,
                                bool sealed);
+
+  // Lets go of the sealed images no process holds, with their reference copies, under memory
+  // pressure. Returns how many went. A file placed again gets a new base.
+  size_t trim();
 
 private:
   friend struct Image;

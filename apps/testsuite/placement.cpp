@@ -7,22 +7,67 @@
 
 #include <base/commandline.h>
 #include <base/log.h>
+#include <base/spawn.h>
 #include <base/system/process.h>
 #include <base/system/vmar.h>
+#include <cerrno>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <desktop/export.h>
 #include <dlfcn.h>
 #include <string>
+#include <sys/mman.h>
+#include <sys/wait.h>
 #include <vector>
 
 // Where processes are placed: what the kernel places without being given an address starts at a
 // random point in each process and stays below the half of the arena kept for images, and each
-// program and library file is at the same address in every process that loads it, in that half.
-// See library/address-randomization-proposal.md.
+// program and library file is at the same address in every process that loads it, in that half,
+// sharing one relocated copy of its writable segments. See
+// library/address-randomization-proposal.md.
+
+// The suite's definition of a name the test plugin also refers to, exported (program_exports in
+// apps/meson.build) so the plugin binds to it here, and in no program without one. Default
+// visibility, since a hidden symbol cannot be exported.
+extern "C" Export int placementDefinition = 2;
+
+// Pointers, so relocated and in the suite's RELRO, which a child makes writable and writes. The
+// suite's copy must not change.
+extern "C" [[gnu::used]] const char *const PlacementTable[] = {"first", "second"};
+
 namespace desktop::placement_test {
 namespace {
+
+// The table's first entry as memory holds it, which the compiler would otherwise take from the
+// initializer.
+const char *tableEntry() { return *const_cast<const char *const volatile *>(&PlacementTable[0]); }
+
+// What AccessProbe exits with when what it checked held; see apps/accessprobe/accessprobe.cpp.
+constexpr int kProbeAllowed = 0;
+
+// Runs AccessProbe with one argument and returns its exit code, or -1 if it could not be run.
+int runProbe(const char *argument) {
+  constexpr const char *kProbe = "/Desktop/Apps/AccessProbe";
+  const char *arguments[] = {kProbe, argument};
+  const char *environment[] = {nullptr};
+
+  base::SpawnRequest request;
+  request.name = kProbe;
+  request.arguments = arguments;
+  request.argumentCount = 2;
+  request.environment = environment;
+
+  uint64_t child = 0;
+  uint64_t ended = 0;
+  int status = 0;
+  if (base::spawn(request, &child) || base::waitFor(child, true, &ended, &status) ||
+      !WIFEXITED(status)) {
+    return -1;
+  }
+  return WEXITSTATUS(status);
+}
 
 std::vector<RegionEntry> regionsOf(ProcessHandle process) {
   std::vector<RegionEntry> regions;
@@ -158,18 +203,60 @@ int usePlacement() {
            static_cast<unsigned long long>(plugin->start));
   failures += runTestSuiteChild(argument, 0, {}, {});
 
+  // The plugin's relocated data was made here, where its reference binds to the suite's own
+  // placementDefinition. Another copy of the suite shares it as it is; AccessProbe, which defines
+  // no such name, must have the page holding the reference to itself, with null in it.
+  failures += runTestSuiteChild("--placement=interposed", 0, {}, {});
+  if (auto code = runProbe("placement"); code != kProbeAllowed) {
+    base::logError("Placement: AccessProbe placement exited with %d.", code);
+    ++failures;
+  }
+
+  // A child writing the suite's RELRO, which it shares with the suite until it writes, takes a
+  // copy.
+  auto before = tableEntry();
+  failures += runTestSuiteChild("--placement=write-relro", 0, {}, {});
+  if ((tableEntry() != before) || strcmp(tableEntry(), "first")) {
+    base::logError("Placement: a child's write to its RELRO reached the suite's.");
+    ++failures;
+  }
+
   return failures;
 }
 
 // The child half. `exit` has nothing to do, since everything to check was placed before it ran;
 // `collide:<address>` holds the page at the address before opening the test plugin, whose base it
-// is, and checks the plugin works where it was placed instead.
+// is, and checks the plugin works where it was placed instead; `interposed` checks the plugin's
+// reference binds to this program's definition; `write-relro` makes the page of PlacementTable
+// writable and writes it.
 int placementChild(const char *mode) {
   using namespace desktop;
   using namespace desktop::placement_test;
 
   if (!strcmp(mode, "exit")) {
     return 0;
+  }
+
+  if (!strcmp(mode, "interposed")) {
+    auto plugin = dlopen("libtestplugin.so", RTLD_NOW);
+    auto bound =
+        plugin ? reinterpret_cast<const int *(*)()>(dlsym(plugin, "placementBound")) : nullptr;
+    if (!bound || (bound() != &placementDefinition)) {
+      base::logError("Placement: the plugin's reference is not to this program's definition.");
+      return 2;
+    }
+    return 0;
+  }
+
+  if (!strcmp(mode, "write-relro")) {
+    constexpr uintptr_t kPageSize = 0x1000;
+    auto page = reinterpret_cast<uintptr_t>(&PlacementTable[0]) & ~(kPageSize - 1);
+    if (mprotect(reinterpret_cast<void *>(page), kPageSize, PROT_READ | PROT_WRITE)) {
+      base::logError("Placement: the RELRO page could not be made writable (errno %d).", errno);
+      return 2;
+    }
+    *const_cast<const char *volatile *>(&PlacementTable[0]) = "written";
+    return strcmp(tableEntry(), "written") ? 3 : 0;
   }
 
   if (!strncmp(mode, "collide:", 8)) {
