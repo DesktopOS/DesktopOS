@@ -66,6 +66,7 @@
 #include <block.rpc.h>
 #include <capnp/message.h>
 #include <capnp/serialize.h>
+#include <cctype>
 #include <chrono>
 #include <cmath>
 #include <condition_variable>
@@ -23982,7 +23983,66 @@ static int endsAProcessOverItsLimit() {
 // look at when a run approaches it.
 static std::vector<std::pair<const char *, uint64_t>> testDurations;
 
+// A test's name as tests= spells it: letters and digits only, in lower case. The command line
+// separates its words with spaces, which many names contain, so "channel-calls" and "channelcalls"
+// both name "channel calls".
+static std::string testKey(std::string_view name) {
+  std::string key;
+  for (auto character : name) {
+    if (isalnum(static_cast<unsigned char>(character))) {
+      key += static_cast<char>(tolower(static_cast<unsigned char>(character)));
+    }
+  }
+  return key;
+}
+
+// The tests tests= names, comma-separated, each with whether one of that name has run. Empty when
+// the option is absent or empty, which runs every test. See apps/testsuite/README.md.
+struct RequestedTest {
+  std::string name;
+  std::string key;
+  bool ran = false;
+};
+
+static std::vector<RequestedTest> &requestedTests() {
+  static auto requested = [] {
+    std::vector<RequestedTest> names;
+    auto option = bootOption("tests", "");
+    for (size_t start = 0; start < option.size();) {
+      auto end = std::min(option.find(',', start), option.size());
+      if (auto name = option.substr(start, end - start); !testKey(name).empty()) {
+        names.push_back({name, testKey(name)});
+      }
+      start = end + 1;
+    }
+    return names;
+  }();
+  return requested;
+}
+
+// Whether to run the test of this name, marking the request it matches as having run.
+static bool requested(const char *name) {
+  auto &requests = requestedTests();
+  if (requests.empty()) {
+    return true;
+  }
+
+  auto key = testKey(name);
+  bool found = false;
+  for (auto &request : requests) {
+    if (request.key == key) {
+      request.ran = true;
+      found = true;
+    }
+  }
+  return found;
+}
+
 static int runTest(const char *name, int (*test)()) {
+  if (!requested(name)) {
+    return 0;
+  }
+
   auto start = nowMicroseconds();
   auto result = test();
   auto took = nowMicroseconds() - start;
@@ -26598,6 +26658,21 @@ static int finishSuite() {
 
   reportTestDurations();
 
+  // A misspelled name, or a test this machine or mode skips, would otherwise pass having run
+  // nothing.
+  int unmatched = 0;
+  for (auto &request : requestedTests()) {
+    if (!request.ran) {
+      desktop::base::logError("tests= named %s, which matched no test that ran.",
+                              request.name.c_str());
+      ++unmatched;
+    }
+  }
+  if (unmatched) {
+    printf("Tests failed: tests= named %d test(s) that did not run.\n", unmatched);
+    return 1;
+  }
+
   auto ending = endingRequested();
 
   // Logged before the success line, so the harness sets its expectation before that line can match.
@@ -26607,8 +26682,11 @@ static int finishSuite() {
     desktop::base::logInfo("POWER-STOP requested");
   }
 
-  desktop::base::logInfo("All system tests passed.");
-  printf("All system tests passed.\n");
+  // tools/run.py matches either line.
+  auto *passed =
+      requestedTests().empty() ? "All system tests passed." : "All selected system tests passed.";
+  desktop::base::logInfo("%s", passed);
+  printf("%s\n", passed);
 
   if (ending != "none") {
     // Does not return when it works, which the harness checks.

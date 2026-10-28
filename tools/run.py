@@ -5,6 +5,7 @@ build wrote; see README.md#the-build-directories. --fresh starts from a new data
 --headless captures the debug console and exits according to test results; a production
 build boots at log=info so that the line saying it came up is kept.
 --command-line sets boot arguments for this run; see library/commandline.md.
+--tests runs only the named suites of the test build; see apps/testsuite/README.md.
 --hardware uses SATA disks, PS/2 or USB input, and a UEFI framebuffer display on x86_64.
 --relative-pointer replaces a tablet with a relative mouse for pointer-capturing games.
 --audio attaches sound; see drivers/audio.md for playback and host backends.
@@ -46,16 +47,17 @@ import netboot
 from layout import ARCHITECTURES, MODES, ROOT, build_directory, output_directory, sdk_directory, target
 from utm_runtime import Runtime, Unavailable
 
-# Wait for the complete test suite or the desktop shell's first presented frame.
+# Wait for the test suite, whole or as --tests chose it, or the desktop shell's first presented frame.
 SUCCESS = {
-    "test": re.compile(r"All system tests passed\."),
+    "test": re.compile(r"All (?:selected )?system tests passed\."),
     "production": re.compile(r"Desktop shell is ready\."),
 }
 
-# Signs of failure in either build: a suite that failed, a program the loader could not start, a panic, or a CPU that
-# cannot run the target instruction set.
+# Signs of failure in either build: a suite that failed, a --tests name that matched no suite that ran, a program the
+# loader could not start, a panic, or a CPU that cannot run the target instruction set.
 FAILURE = re.compile(
-    r"failed with \d+ failed check|could not be started|KERNEL PANIC:|has encountered a problem|CPU requires x86-64-v3"
+    r"failed with \d+ failed check|matched no test that ran|could not be started|KERNEL PANIC:"
+    r"|has encountered a problem|CPU requires x86-64-v3"
 )
 
 # How long to keep reading after a failure matches. A panic prints its reason first, then processor snapshots and a
@@ -1243,7 +1245,17 @@ def main() -> int:
         help="trace this run: boot with these categories (default: all) on the command line, then"
         " write trace.json and print a report of where the time went. See library/trace.md.",
     )
+    parser.add_argument(
+        "--tests",
+        metavar="NAMES",
+        help="run only these of the test suite's tests, comma-separated, by the names runTest gives"
+        " them; case, spaces and punctuation are ignored. A name that matches no test that ran"
+        " fails the run. See apps/testsuite/README.md.",
+    )
     arguments = parser.parse_args()
+
+    if arguments.tests is not None and arguments.mode != "test":
+        raise SystemExit("--tests chooses tests of the test build, and the production build runs none.")
 
     if arguments.usb and arguments.headless:
         raise SystemExit(
@@ -1335,6 +1347,11 @@ def main() -> int:
     if arguments.trace:
         line = (line + " trace=" + arguments.trace).strip()
     line = (line + " graphics=" + arguments.graphics).strip()
+
+    # One word however the names are spelled: the suite ignores what is not a letter or digit, so a space becomes a
+    # hyphen rather than ending the option.
+    if arguments.tests:
+        line = (line + " tests=" + re.sub(r"\s+", "-", arguments.tests.strip())).strip()
 
     # How the suite ends, read only by the suite. Passed on every run so a value left from an earlier run cannot decide
     # this one, the same rule the whole command line follows.

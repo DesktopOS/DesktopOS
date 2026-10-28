@@ -14,6 +14,26 @@ A headless run fails if the suite has not finished within `--timeout` seconds (3
 default). A passing suite logs how long its tests took in total and which were slowest,
 which is where to look when a run approaches that limit.
 
+## Running some tests
+
+`--tests` runs only the tests it names, by the name each is given to `runTest`, and
+skips the rest:
+
+```sh
+python3 tools/run.py test aarch64 --headless --tests "useExecutorQueue,channel calls"
+```
+
+It becomes the boot option `tests=`, which the suite reads (see
+[commandline.md](../../library/commandline.md)). Names are compared with case ignored and
+everything but letters and digits dropped, since the boot command line ends a word at a
+space; `run.py` turns spaces into hyphens. A pass ends with `All selected system tests
+passed.`, and a name that matched no test that ran fails the run, so a misspelling or a
+test this machine skips cannot pass having run nothing. The machine still boots in full
+and the run still ends through the Power service.
+
+A test that relies on state an earlier one left can fail when it runs alone. Use this to
+iterate. A change is validated by a whole run.
+
 ## Coverage boundaries
 
 The RPC tests own the serialization checks: `useRpc` verifies the scalar, text,

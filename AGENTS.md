@@ -25,6 +25,7 @@
 ## Testing
 - When debugging something that only reproduces on real hardware, minimize round trips by batching every useful change and piece of instrumentation into each build, and skip extensive QEMU testing in between. Don't commit temporary debug code or logging. Once the issue is resolved, commit the fix and anything with lasting debugging value, and discard the rest.
 - `tools/run.py test aarch64 --headless` is how to validate a change: it builds the test media, boots them with no window, prints the debug console, and exits non-zero if a suite fails or the kernel panics.
+- While iterating, `--tests <names>` runs only the named suites (`apps/testsuite/README.md#running-some-tests`). Finish with a whole run before committing.
 - Test on aarch64. On Apple silicon it runs under HVF in about half the time x86_64 takes (`kernel/arch/aarch64/README.md`). Run `x86_64` as well only when the change is likely to behave differently between the architectures: code under `kernel/arch` or conditional on the architecture, assembly, page tables, interrupts, timers, barriers and atomics, boot, a driver or device only one architecture has, and the toolchain or runtimes.
 - A change that leaves the build's contents alone, such as documentation, needs no test run.
 - Without `--headless` the same command opens a window and never exits, so only a person can run it.
