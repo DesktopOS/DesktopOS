@@ -1,7 +1,7 @@
 # Proposal: randomized placement with shared relocated images
 
-Status: proposed. Nothing here is built. A process's addresses are the same at every launch and on
-every boot.
+Status: proposed. Only phase 1, `-z now`, is built. A process's addresses are the same at every
+launch and on every boot.
 
 Give each program and library file a random base when the Loader first places it, and keep that
 base in every process that loads the file, as Windows does with its images. Since the base is the
@@ -29,9 +29,9 @@ that file again.
   file's bytes and `relocateObject` applies every relocation, before the first thread starts. Every
   page holding file content is written, so it is committed at launch. The pages past the file
   content (`.bss`) are produced on first touch.
-- **RELRO is partial.** Nothing is linked with `-z now`, so lld puts `.got.plt` in the writable
-  segment after `PT_GNU_RELRO`. A program can overwrite its PLT slots for its whole life, although
-  the Loader binds them all before it starts.
+- **RELRO is whole for the tree and the SDK.** They link every image with `-z now`, so `.got.plt`
+  is inside `PT_GNU_RELRO`. Ports with toolchain definitions of their own, such as Chromium's GN
+  build, do not, and lld puts their `.got.plt` in the writable segment after it.
 
 ### What each process copies
 
@@ -210,12 +210,12 @@ channel.
 
 ### Build changes
 
-- **`-z now` for every object.** It would be best as the desktopos driver's default, so that the
-  SDK and the ports get it too. `.got.plt` then lies inside `PT_GNU_RELRO`, so it is read-only once
-  the program starts and shared with the rest of the reference copy. The Loader already binds
-  eagerly, so nothing else changes. This is worth doing first, with or without randomization:
-  once an exploit has learned an address, a writable table of function pointers at a known offset
-  from the code is what it overwrites.
+- **`-z now` for every object**, done for the tree and the SDK in
+  [link-and-split.py](../tools/link-and-split.py). `.got.plt` then lies inside `PT_GNU_RELRO`, so it
+  is read-only once the program starts and shared with the rest of the reference copy. The Loader
+  already binds eagerly, so nothing else changes. Ports that call clang themselves, such as
+  Chromium's GN build, would get it from the desktopos driver defaulting to it, which waits for the
+  next toolchain change, since editing a toolchain patch rebuilds most of LLVM.
 - **`-z pack-relative-relocs`**, optionally, with `DT_RELR` support in the Loader. A relative
   relocation then takes about a bit rather than 24 bytes, so Chromium's 25 MiB of relocation entries
   would shrink to a small fraction. With reference copies, relative relocations are applied once per

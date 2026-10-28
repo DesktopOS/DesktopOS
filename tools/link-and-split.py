@@ -27,6 +27,12 @@ def link_and_split(ld: str, objcopy: str, output: str, debug_output: str, style:
         if directory:
             os.makedirs(directory, exist_ok=True)
 
+    # The Loader binds every symbol before a program runs, so the PLT's slots need not stay
+    # writable afterward: -z now puts .got.plt inside PT_GNU_RELRO, which the Loader protects
+    # read-only. Both ld.lld and the SDK's clang driver take it in this form.
+    if style != "kernel":
+        ld_args = ["-z", "now", *ld_args]
+
     run([ld, *ld_args, "-o", output])
 
     # objcopy embeds only the basename of the path given to --add-gnu-debuglink;

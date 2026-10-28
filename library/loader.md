@@ -667,7 +667,11 @@ itself, which the kernel places, since the C library's static startup assumes a 
 bias of zero. Relocations
 are patched through writable staging mappings in the Loader. Binding is eager;
 there is no `PT_INTERP` interpreter in the child. `PT_GNU_RELRO` ranges are protected
-read-only after relocation and before the first thread starts.
+read-only after relocation and before the first thread starts. The tree and the SDK link
+every image with `-z now` ([link-and-split.py](../tools/link-and-split.py)), so the PLT's
+slots in `.got.plt` are inside that range rather than writable for the program's life. Ports
+built with their own toolchain definitions, such as Chromium's GN build, call clang directly
+and do not get it.
 
 Architecture-specific relocation constants and TLS layout are in
 `services/loader/arch/<arch>/machine.h`. Supported classes include relative,
