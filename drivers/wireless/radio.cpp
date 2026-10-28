@@ -29,10 +29,6 @@ constexpr size_t kInboxLimit = 256;
 // The most networks a scan reports.
 constexpr size_t kScanCapacity = 64;
 
-// A Wakeable's wakeups carry its address with the low bit set; a finished layer call's packet
-// carries its coroutine's address, which is at least two-byte aligned, as objects are.
-constexpr uintptr_t kWakeableTag = 1;
-
 // Sends a packet from a layer thread. The port holds a bounded number of packets; it is drained
 // on every loop of the executor, so a full one is retried.
 void sendPacket(PortHandle port, uintptr_t key) {
@@ -320,16 +316,12 @@ void dispatch(const PortPacket &packet) {
   if (packet.type != PortPacket::Type::kUser || packet.key == 0) {
     return;
   }
-  if (packet.key & kWakeableTag) {
-    reinterpret_cast<Wakeable *>(packet.key & ~kWakeableTag)->service();
-  } else {
-    std::coroutine_handle<>::from_address(reinterpret_cast<void *>(packet.key)).resume();
-  }
+  reinterpret_cast<Wakeable *>(packet.key)->service();
 }
 
 void Wakeable::wake() {
   if (!pending_.exchange(true)) {
-    sendPacket(port_, reinterpret_cast<uintptr_t>(this) | kWakeableTag);
+    sendPacket(port_, reinterpret_cast<uintptr_t>(this));
   }
 }
 
@@ -350,32 +342,39 @@ std::vector<std::vector<uint8_t>> FrameInbox::take() {
   return std::exchange(frames_, {});
 }
 
-void LayerCall::await_suspend(std::coroutine_handle<> waiter) {
-  waiter_ = waiter;
+bool LayerCall::await_suspend(std::coroutine_handle<> waiter) {
   if (where_ == kOwnThread) {
-    std::thread([this] {
+    std::thread([this, done = done_.sender()] {
       bsd_host_lock();
       work_();
       bsd_host_unlock();
-      sendPacket(port_, reinterpret_cast<uintptr_t>(waiter_.address()));
+      done(true);
     }).detach();
-    return;
+    return done_.await_suspend(waiter);
   }
+
+  // Set before deferring, since the control thread may take it at once.
+  sender_ = done_.sender();
   bsd_host_lock();
   auto error = bsd_wlan_defer(run, this);
   bsd_host_unlock();
   if (error != 0) {
-    // Nothing will run it, so resume with nothing done; the work's own result stays at its
-    // initial value, which callers treat as not having happened.
+    // Nothing will run it, so dropping the sender resumes the caller with nothing done; the work's
+    // own result stays at its initial value, which callers treat as not having happened.
     base::logError("Could not hand work to the wireless layer: %d.", error);
-    sendPacket(port_, reinterpret_cast<uintptr_t>(waiter.address()));
+    sender_.reset();
   }
+  return done_.await_suspend(waiter);
 }
 
+// Takes the sender before the work, since the caller may resume, and this go away, as soon as it is
+// called.
 void LayerCall::run(void *self) {
   auto &call = *static_cast<LayerCall *>(self);
+  auto done = std::move(*call.sender_);
+  call.sender_.reset();
   call.work_();
-  sendPacket(call.port_, reinterpret_cast<uintptr_t>(call.waiter_.address()));
+  done(true);
 }
 
 void Radio::deliver(void *self, mbuf *m) {

@@ -7,6 +7,7 @@
  *   Desktop ACPI Service
  **********************************************************/
 #pragma once
+#include <base/delivery.h>
 #include <base/interrupt.h>
 #include <base/system/systemcall.h>
 #include <cstddef>
@@ -210,12 +211,11 @@ void waitForDeferredWork();
 void recordInterruptHandler(uint32_t number, uint32_t (*handler)(void *), void *context);
 bool forgetInterruptHandler(uint32_t (*handler)(void *));
 
-// Runs `run(state)` on the ACPI thread, then sends a kUser packet carrying `key` to `port`.
+// Runs `run(state)` on the ACPI thread, then delivers through `done`.
 //
-// This keeps the interpreter off the executor. An RPC handler suspends with its coroutine handle as
-// the key, and the stray handler resumes it when the packet arrives, so the call runs on a thread
-// that may block and the reply is written on the executor like every other reply.
-void submitCall(PortHandle port, uintptr_t key, void (*run)(void *), void *state);
+// This keeps the interpreter off the executor. An RPC handler awaits the delivery, so the call runs
+// on a thread that may block and the reply is written on the executor like every other reply.
+void submitCall(base::Delivery<bool>::Sender done, void (*run)(void *), void *state);
 
 // Starts the command thread, the worker threads and, if ACPICA requested an interrupt, the thread
 // that waits on it. Called once the service is idle, ending single-threaded bring-up.

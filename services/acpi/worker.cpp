@@ -38,13 +38,12 @@ pthread_cond_t QueueChanged = PTHREAD_COND_INITIALIZER;
 pthread_cond_t QueueIdle = PTHREAD_COND_INITIALIZER;
 bool Running;
 
-// Work an RPC handler submitted, and where to report completion. The work lives in the caller's
+// Work an RPC handler submitted, and how to report completion. The work lives in the caller's
 // suspended coroutine frame, so nothing here owns it.
 struct Call {
   void (*run)(void *);
   void *state;
-  PortHandle port;
-  uintptr_t key;
+  base::Delivery<bool>::Sender done;
 };
 
 std::deque<Call> Calls;
@@ -94,8 +93,6 @@ void finishWork() {
 // objects in sequence sees them happen in sequence.
 void *runCalls(void *) {
   for (;;) {
-    Call call = {};
-
     pthread_mutex_lock(&CallLock);
     while (Calls.empty() && Running) {
       pthread_cond_wait(&CallQueued, &CallLock);
@@ -107,20 +104,13 @@ void *runCalls(void *) {
       return nullptr;
     }
 
-    call = Calls.front();
+    auto call = std::move(Calls.front());
     Calls.pop_front();
     pthread_mutex_unlock(&CallLock);
 
+    // The caller resumes on the executor thread, where all this service's RPC happens.
     call.run(call.state);
-
-    // The executor's port. The packet key is the suspended coroutine, which the stray handler in
-    // main.cpp resumes, so execution after the await continues on the executor thread, where all
-    // this service's RPC happens.
-    PortPacket packet = {
-        .key = call.key, .type = PortPacket::Type::kUser, .status = 0, .signal = {}};
-    if (base::portSend(call.port, &packet) != SystemCallError::kSuccess) {
-      base::logError("Could not notify an ACPI caller of completion; it remains waiting.");
-    }
+    call.done(true);
   }
 }
 
@@ -168,9 +158,9 @@ void *serviceInterrupts(void *context) {
 }
 } // namespace
 
-void submitCall(PortHandle port, uintptr_t key, void (*run)(void *), void *state) {
+void submitCall(base::Delivery<bool>::Sender done, void (*run)(void *), void *state) {
   pthread_mutex_lock(&CallLock);
-  Calls.push_back({.run = run, .state = state, .port = port, .key = key});
+  Calls.push_back({.run = run, .state = state, .done = std::move(done)});
   pthread_cond_signal(&CallQueued);
   pthread_mutex_unlock(&CallLock);
 }

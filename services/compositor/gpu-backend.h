@@ -10,9 +10,12 @@
 #include "ages.h"
 #include "buffers.h"
 #include "scene.h"
+#include <base/delivery.h>
+#include <base/executor.h>
 #include <coroutine>
 #include <deque>
 #include <memory>
+#include <optional>
 #include <pthread.h>
 #include <string>
 #include <vector>
@@ -76,9 +79,9 @@ public:
   // set on recording/submission failure, which requires the usual CPU fallback.
   sk_sp<SkImage> snapshotWorkspace(Scene &scene, const Rectangle &area, bool &failed);
 
-  // Starts the thread that waits for presents, which resumes the executor through `port` with
-  // kUser packets whose key is the waiting coroutine. See shown().
-  bool start(desktop::PortHandle port);
+  // Starts the thread that waits for presents, which resumes the coroutine awaiting shown() on
+  // `executor`.
+  bool start(desktop::base::Executor &executor);
 
   // The next swapchain image's canvas, with what that image missed damaged in `scene`, or null if
   // none was acquired: with `busy` set when every image is shown or queued, and so one comes free
@@ -94,12 +97,14 @@ public:
   // ID on the screen. Resumes with zero once presents will not reach it: after close(), or when a
   // present failed, which failed() then says. One coroutine awaits this at a time.
   struct Shown {
+    explicit Shown(GpuBackend &backend) : backend(backend), woken(*backend.executor_) {}
     GpuBackend &backend;
+    desktop::base::Delivery<bool> woken;
     bool await_ready() const;
-    bool await_suspend(std::coroutine_handle<> handle) const;
-    uint64_t await_resume() const;
+    bool await_suspend(std::coroutine_handle<> handle);
+    uint64_t await_resume();
   };
-  Shown shown() { return Shown{*this}; }
+  Shown shown() { return Shown(*this); }
 
   // Whether a present failed, which ends presenting.
   bool failed() const;
@@ -134,7 +139,7 @@ private:
 
   // The waiting thread's state, guarded by lock_. The thread waits for the presents in waiting_ in
   // order, raising shown_ and noting when in shownAt_; the executor has been told of everything up
-  // to delivered_. parked_ is the coroutine awaiting shown(), resumed through port_.
+  // to delivered_. parked_ wakes the coroutine awaiting shown() on executor_.
   static void *wait(void *backend);
   void stopWaiting();
   mutable pthread_mutex_t lock_ = PTHREAD_MUTEX_INITIALIZER;
@@ -147,8 +152,8 @@ private:
   uint64_t shown_ = 0;
   uint64_t shownAt_ = 0;
   mutable uint64_t delivered_ = 0;
-  mutable std::coroutine_handle<> parked_;
-  desktop::PortHandle port_;
+  mutable std::optional<desktop::base::Delivery<bool>::Sender> parked_;
+  desktop::base::Executor *executor_ = nullptr;
 
   // Resumes the parked coroutine, with lock_ held.
   void wakeParked() const;

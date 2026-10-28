@@ -12,6 +12,7 @@
 
 #include <atomic>
 #include <base/channel.h>
+#include <base/delivery.h>
 #include <base/executor.h>
 #include <base/waiters.h>
 #include <coroutine>
@@ -19,6 +20,7 @@
 #include <functional>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -40,8 +42,8 @@ namespace desktop::wireless {
 // layer gives.
 void logFromLayer(int level, const char *text);
 
-// The handler for packets an executor's port receives outside any binding: the wakeups of
-// Wakeables and finished LayerCalls. Pass it to Executor::run.
+// The handler for packets an executor's port receives outside any binding, which are the wakeups of
+// Wakeables. Pass it to Executor::run.
 void dispatch(const PortPacket &packet);
 
 // Something a layer thread hands work to. The thread queues the work under the object's own lock
@@ -93,18 +95,20 @@ public:
   enum Where { kControlThread, kOwnThread };
 
   LayerCall(base::Executor &executor, std::function<void()> work, Where where = kControlThread)
-      : port_(executor.port()), work_(std::move(work)), where_(where) {}
+      : done_(executor), work_(std::move(work)), where_(where) {}
   bool await_ready() const noexcept { return false; }
-  void await_suspend(std::coroutine_handle<> waiter);
-  void await_resume() const noexcept {}
+  bool await_suspend(std::coroutine_handle<> waiter);
+  void await_resume() { (void)done_.await_resume(); }
 
 private:
   static void run(void *self);
 
-  PortHandle port_;
+  base::Delivery<bool> done_;
   std::function<void()> work_;
   Where where_;
-  std::coroutine_handle<> waiter_;
+
+  // The control thread's way back, taken by run.
+  std::optional<base::Delivery<bool>::Sender> sender_;
 };
 
 class Radio : public ethernet::Device, public Wakeable {

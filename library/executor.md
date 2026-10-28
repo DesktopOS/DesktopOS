@@ -23,9 +23,10 @@ than at whatever crash its resumption would cause later. A `Task` or `Handled`
 frame destroys itself as it finishes, and destroying a frame overwrites its
 link's mark, which `ready` checks for. That works until the freed memory is
 reused, since a new frame there looks like the old one. An `Async` kept after
-finishing is caught by `done()`. Only wakes through `ready` are checked: a stray
-callback that resumes a handle from a packet's key, as the ACPI service, the
-compositor, the Logger's keeper and the wireless drivers do, skips the checks.
+finishing is caught by `done()`. Only wakes through `ready` are checked, so a
+coroutine another thread wakes is handed back with a `Delivery` or `post` (see
+[other threads](#other-threads)), not resumed from a packet's key by a `stray`
+handler.
 `useExecutorQueue` in the test suite readies a destroyed `Task` and a finished
 `Async`, each in a child, and expects both children to end with `SIGABRT`.
 
@@ -45,7 +46,11 @@ A [`Delivery`](../user-include/base/delivery.h) carries one value from another t
 coroutine: the coroutine awaits it, and the other thread calls a `Sender` with the value, which
 posts the coroutine's resumption. The await gives nothing once every copy of the sender is gone
 without delivering, so a worker that fails cannot leave the coroutine waiting forever. A
-coroutine destroyed while it waits is not resumed. With a window host's
+coroutine destroyed while it waits is not resumed. A sender reaches the executor itself, so
+every copy must be gone before the executor is. The ACPI service's command and interrupt
+threads, the Logger's keeper, the compositor's present thread and the wireless layer's threads
+each hand a waiting coroutine back this way, with a `Delivery<bool>` whose value only marks that
+it was delivered. With a window host's
 [`perform`](ui/README.md#window-host), work done on another thread is drawn when it finishes.
 Nothing here starts threads; there is no worker pool. `useExecutorThreads` in the test suite posts
 from two threads, stops a waiting run from another, and delivers a worker's result.

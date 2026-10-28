@@ -254,8 +254,8 @@ sk_sp<SkImage> GpuBackend::snapshotWorkspace(Scene &scene, const Rectangle &area
   return failed ? nullptr : image;
 }
 
-bool GpuBackend::start(desktop::PortHandle port) {
-  port_ = port;
+bool GpuBackend::start(desktop::base::Executor &executor) {
+  executor_ = &executor;
   started_ = pthread_create(&thread_, nullptr, &GpuBackend::wait, this) == 0;
   return started_;
 }
@@ -338,20 +338,11 @@ void *GpuBackend::wait(void *argument) {
 }
 
 void GpuBackend::wakeParked() const {
-  if (!parked_) {
-    return;
+  if (parked_) {
+    auto parked = std::move(*parked_);
+    parked_.reset();
+    parked(true);
   }
-
-  // The coroutine is resumed on the executor's thread by the stray packet handler in main().
-  desktop::PortPacket packet = {.key = reinterpret_cast<uintptr_t>(parked_.address()),
-                                .type = desktop::PortPacket::Type::kUser,
-                                .status = 0,
-                                .signal = {}};
-  if (desktop::base::portSend(port_, &packet) != desktop::SystemCallError::kSuccess) {
-    desktop::base::logError("Could not tell the compositor a present was shown.");
-    return;
-  }
-  parked_ = {};
 }
 
 bool GpuBackend::Shown::await_ready() const {
@@ -361,17 +352,20 @@ bool GpuBackend::Shown::await_ready() const {
   return ready;
 }
 
-bool GpuBackend::Shown::await_suspend(std::coroutine_handle<> handle) const {
+bool GpuBackend::Shown::await_suspend(std::coroutine_handle<> handle) {
   pthread_mutex_lock(&backend.lock_);
   auto ready = (backend.shown_ > backend.delivered_) || backend.failed_ || !backend.display_;
   if (!ready) {
-    backend.parked_ = handle;
+    backend.parked_ = woken.sender();
   }
   pthread_mutex_unlock(&backend.lock_);
-  return !ready;
+
+  // A present the thread saw after the lock was released has already woken this.
+  return !ready && woken.await_suspend(handle);
 }
 
-uint64_t GpuBackend::Shown::await_resume() const {
+uint64_t GpuBackend::Shown::await_resume() {
+  (void)woken.await_resume();
   pthread_mutex_lock(&backend.lock_);
   uint64_t result = 0;
   if (backend.display_ && !backend.failed_) {

@@ -3364,7 +3364,7 @@ void Screen::chooseBackend() {
     desktop::base::logInfo("Composing on the CPU: %s.", why.c_str());
     return;
   }
-  if (!gpu_->start(executor_.port())) {
+  if (!gpu_->start(executor_)) {
     desktop::base::logInfo("Composing on the CPU: no thread could wait for presents.");
     gpu_->close();
     return;
@@ -5053,13 +5053,7 @@ int main(int, char *argv[], char *[]) {
         }));
   }
 
-  // Every non-binding packet is the GPU backend resuming the coroutine awaiting its presents, keyed
-  // by that coroutine; see GpuBackend::shown.
-  executor.run([](const desktop::PortPacket &packet) {
-    if (packet.type == desktop::PortPacket::Type::kUser) {
-      std::coroutine_handle<>::from_address(reinterpret_cast<void *>(packet.key)).resume();
-    }
-  });
+  executor.run();
 
   desktop::base::logError("Executor returned unexpectedly.");
   return 1;

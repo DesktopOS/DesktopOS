@@ -21,6 +21,9 @@ namespace desktop::base {
 // the value, once, which resumes the coroutine on the executor's thread through Executor::post. The
 // await gives the value, or nothing once every Sender is gone without delivering one. Awaited by
 // one coroutine, once. See library/executor.md, Other threads.
+//
+// A Sender reaches the executor itself, not only its port: delivering posts to it, and so does
+// dropping the last copy without delivering. Every copy must be gone before the executor is.
 template <typename T> class Delivery {
   struct State {
     Executor &executor;

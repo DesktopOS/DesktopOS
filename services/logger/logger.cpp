@@ -462,7 +462,7 @@ int main(int, char *argv[], char *[]) {
   }
 
   // Idle, with no thread, unless the Loader asks it to keep the log.
-  desktop::logger::Keeper keeper(executor.port());
+  desktop::logger::Keeper keeper(executor);
   Logs service(keeper);
   Self = &service;
   desktop::base::setLogOperations(&kOwnOperations);
@@ -490,7 +490,6 @@ int main(int, char *argv[], char *[]) {
   desktop::rpc::Provider::Server server(executor, desktop::base::Channel(provider), provided);
   server.start();
 
-  // The only packets not belonging to a binding are the keeper's answers.
-  executor.run(desktop::logger::Keeper::resume);
+  executor.run();
   return 0;
 }

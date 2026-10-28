@@ -51,29 +51,20 @@ void note(base::LogLevel level, const char *format, ...) {
 }
 } // namespace
 
-void Keeper::resume(const PortPacket &packet) {
-  if (packet.type != PortPacket::Type::kUser) {
-    return;
-  }
-
-  std::coroutine_handle<>::from_address(reinterpret_cast<void *>(packet.key)).resume();
-}
-
-void Keeper::submit(uintptr_t key, std::string path, bool open) {
+void Keeper::submit(base::Delivery<bool>::Sender done, std::string path, bool open) {
   pthread_mutex_lock(&lock_);
-  waiting_.push_back({key, std::move(path), open});
+  waiting_.push_back({std::move(done), std::move(path), open});
   pthread_mutex_unlock(&lock_);
 
   // Only keep starts the thread, and only the executor's thread submits, so this needs no lock.
   if (open && !started_.load(std::memory_order_relaxed)) {
     if (pthread_create(&thread_, nullptr, run, this) != 0) {
       note(base::LogLevel::kError, "Could not start the thread that keeps the log.");
+
+      // Dropping the request's sender resumes its caller with nothing done.
       pthread_mutex_lock(&lock_);
       waiting_.clear();
       pthread_mutex_unlock(&lock_);
-
-      PortPacket packet = {.key = key, .type = PortPacket::Type::kUser, .status = 0, .signal = {}};
-      base::portSend(port_, &packet);
       return;
     }
 
@@ -113,11 +104,7 @@ void Keeper::loop() {
     }
 
     for (const auto &request : answering) {
-      PortPacket packet = {
-          .key = request.key, .type = PortPacket::Type::kUser, .status = 0, .signal = {}};
-      if (base::portSend(port_, &packet) != SystemCallError::kSuccess) {
-        note(base::LogLevel::kError, "Could not answer a caller waiting for the log; it waits on.");
-      }
+      request.done(true);
     }
 
     if (answering.empty()) {

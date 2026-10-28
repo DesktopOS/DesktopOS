@@ -69,7 +69,7 @@ A pass acquires one of the swapchain's three images without waiting and damages 
 image missed since it was last drawn. It composites the Scene into the image with Graphite,
 then queues the image to be shown and returns. If every image is shown or queued, the pass
 draws nothing and its damage waits. `GpuBackend`'s own thread waits for each present to
-reach the screen and resumes the executor with a port packet. The commits a pass carried
+reach the screen and wakes the coroutine awaiting it through a `Delivery`. The commits a pass carried
 are answered then, so a buffer replaced in the pass is no longer sampled by the time its
 client may reuse it. A pass that draws nothing answers its commits with the newest queued
 present, which may still sample a buffer they replaced, or at once if none is queued. A

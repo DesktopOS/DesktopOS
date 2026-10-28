@@ -137,9 +137,9 @@ volume stops keeping for the rest of the boot.
 The file is written on a thread of its own in the Logger,
 [keeper.cpp](logger/keeper.cpp), never on the executor's. Every program's first
 line waits for the executor's answer, including the file system's, so an executor
-waiting on a write could wait on a program waiting on it. The thread answers a
-waiting request by sending a packet keyed by the suspended coroutine to the
-executor's port, as the [ACPI service's](acpi/acpi.md) worker does.
+waiting on a write could wait on a program waiting on it. The thread answers each
+waiting request through a [`Delivery`](../library/executor.md#other-threads), which
+resumes the caller on the executor, as the [ACPI service's](acpi/acpi.md) worker does.
 
 `logSync` in [log.h](../user-include/base/log.h) returns after the Logger attempts to
 store the caller's earlier lines. It is one `Logger.sync` on the caller's channel:

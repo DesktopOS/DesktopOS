@@ -174,10 +174,11 @@ seen, with a count so a slow caller learns it missed some. The service acts on
 none of these events itself; it only reports them.
 
 No call runs on the executor. Each is passed to a command thread that owns the
-interpreter, and the caller resumes on the executor when it finishes: the
-coroutine handle is the key of a `portSend` to the executor's own port, and the
-`stray` handler converts it back. Control methods may sleep or wait on an
-Embedded Controller, which an RPC loop must not do.
+interpreter, which hands the caller back through a
+[`Delivery`](../../library/executor.md#other-threads) when it finishes, so the
+caller resumes on the executor. `watch` waits the same way for the interrupt
+thread. Control methods may sleep or wait on an Embedded Controller, which an RPC
+loop must not do.
 
 `suspend` replies once the machine has woken; see [Suspending](#suspending).
 

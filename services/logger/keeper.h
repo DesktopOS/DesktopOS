@@ -8,6 +8,7 @@
  **********************************************************/
 #pragma once
 #include <atomic>
+#include <base/delivery.h>
 #include <base/executor.h>
 #include <coroutine>
 #include <cstdint>
@@ -25,26 +26,27 @@ namespace desktop::logger {
 // waits for the executor to answer it, and that includes the file system this writes through, so
 // an executor waiting on a write could wait on a program waiting on it.
 //
-// Requests are awaited from the executor. The thread answers each by sending a kUser packet keyed
-// by the suspended coroutine to the executor's port; the executor's stray handler passes it to
-// resume.
+// Requests are awaited from the executor, and the thread answers each through a Delivery, which
+// resumes its caller there.
 class Keeper {
 public:
-  explicit Keeper(PortHandle port) : port_(port) {}
+  explicit Keeper(base::Executor &executor) : executor_(executor) {}
 
   // Awaited by an RPC handler; resumes it once the request is done.
   class Request {
   public:
     Request(Keeper &keeper, std::string path, bool open)
-        : keeper_(keeper), path_(std::move(path)), open_(open) {}
+        : keeper_(keeper), done_(keeper.executor_), path_(std::move(path)), open_(open) {}
     bool await_ready() const { return false; }
-    void await_suspend(std::coroutine_handle<> handle) {
-      keeper_.submit(reinterpret_cast<uintptr_t>(handle.address()), std::move(path_), open_);
+    bool await_suspend(std::coroutine_handle<> handle) {
+      keeper_.submit(done_.sender(), std::move(path_), open_);
+      return done_.await_suspend(handle);
     }
-    void await_resume() const {}
+    void await_resume() { (void)done_.await_resume(); }
 
   private:
     Keeper &keeper_;
+    base::Delivery<bool> done_;
     std::string path_;
     bool open_;
   };
@@ -59,17 +61,14 @@ public:
   // Whether keep was called, so sync can answer at once on a boot that keeps nothing.
   bool keeping() const { return started_.load(std::memory_order_acquire); }
 
-  // Resumes the coroutine a completion packet names.
-  static void resume(const PortPacket &packet);
-
 private:
   struct Waiting {
-    uintptr_t key;
+    base::Delivery<bool>::Sender done;
     std::string path;
     bool open;
   };
 
-  void submit(uintptr_t key, std::string path, bool open);
+  void submit(base::Delivery<bool>::Sender done, std::string path, bool open);
   static void *run(void *self);
   void loop();
 
@@ -78,7 +77,7 @@ private:
   void drain();
   bool append(const char *text, size_t length);
 
-  PortHandle port_;
+  base::Executor &executor_;
   std::atomic<bool> started_{false};
   pthread_t thread_{};
 

@@ -12,6 +12,7 @@
 #include <acpi.rpc.h>
 #include <atomic>
 #include <base/channel.h>
+#include <base/delivery.h>
 #include <base/error.h>
 #include <base/executor.h>
 #include <base/handle.h>
@@ -38,38 +39,27 @@ namespace {
 
 constexpr size_t kPageSize = 4096;
 
-// Runs work on the ACPI thread and resumes the caller when it finishes.
-//
-// The coroutine handle is the packet key, so no lookup is needed: the stray handler below converts
-// the key back into the handle. The handle is valid exactly while the coroutine is suspended, which
-// is exactly while the work runs.
+// Runs work on the ACPI thread and resumes the caller on the executor when it finishes. The work's
+// state is in the caller's frame, which stays suspended while the work runs.
 class OnAcpiThread {
 public:
-  OnAcpiThread(desktop::PortHandle port, void (*run)(void *), void *state)
-      : port_(port), run_(run), state_(state) {}
+  OnAcpiThread(desktop::base::Executor &executor, void (*run)(void *), void *state)
+      : done_(executor), run_(run), state_(state) {}
 
   bool await_ready() const { return false; }
 
-  void await_suspend(std::coroutine_handle<> handle) const {
-    desktop::acpi::submitCall(port_, reinterpret_cast<uintptr_t>(handle.address()), run_, state_);
+  bool await_suspend(std::coroutine_handle<> handle) {
+    desktop::acpi::submitCall(done_.sender(), run_, state_);
+    return done_.await_suspend(handle);
   }
 
-  void await_resume() const {}
+  void await_resume() { (void)done_.await_resume(); }
 
 private:
-  desktop::PortHandle port_;
+  desktop::base::Delivery<bool> done_;
   void (*run_)(void *);
   void *state_;
 };
-
-// Every non-binding packet the executor receives is a completed OnAcpiThread call.
-void resumeCaller(const desktop::PortPacket &packet) {
-  if (packet.type != desktop::PortPacket::Type::kUser) {
-    return;
-  }
-
-  std::coroutine_handle<>::from_address(reinterpret_cast<void *>(packet.key)).resume();
-}
 
 // Limits on what evaluate returns. The firmware chooses the lengths and a message must fit in a
 // channel, so a larger value is refused rather than truncated, since a partial buffer read as
@@ -142,10 +132,9 @@ bool failed(const char *what, ACPI_STATUS status) {
 std::atomic<uint64_t> EventCount;
 std::atomic<::Event> LastEvent{::Event::NONE};
 
-// Coroutines waiting in watch(), and the executor port used to wake them.
-std::vector<std::coroutine_handle<>> Watchers;
+// How to wake each coroutine waiting in watch().
+std::vector<desktop::base::Delivery<bool>::Sender> Watchers;
 pthread_mutex_t WatcherLock = PTHREAD_MUTEX_INITIALIZER;
-desktop::PortHandle ExecutorPort;
 
 // Wakes everything parked in watch(). Called from the interrupt thread.
 void reportEventToWatchers() {
@@ -154,25 +143,19 @@ void reportEventToWatchers() {
   Watchers.clear();
   pthread_mutex_unlock(&WatcherLock);
 
-  for (auto handle : waiting) {
-    desktop::PortPacket packet = {.key = reinterpret_cast<uintptr_t>(handle.address()),
-                                  .type = desktop::PortPacket::Type::kUser,
-                                  .status = 0,
-                                  .signal = {}};
-    if (desktop::base::portSend(ExecutorPort, &packet) != desktop::SystemCallError::kSuccess) {
-      desktop::base::logError("Could not wake an ACPI watcher; it remains waiting.");
-    }
+  for (auto &watcher : waiting) {
+    watcher(true);
   }
 }
 
 // Waits until the event count passes what the caller has already seen.
 class UntilEvent {
 public:
-  explicit UntilEvent(uint64_t seen) : seen_(seen) {}
+  UntilEvent(desktop::base::Executor &executor, uint64_t seen) : woken_(executor), seen_(seen) {}
 
   bool await_ready() const { return EventCount.load(std::memory_order_acquire) > seen_; }
 
-  bool await_suspend(std::coroutine_handle<> handle) const {
+  bool await_suspend(std::coroutine_handle<> handle) {
     pthread_mutex_lock(&WatcherLock);
 
     // Checked again under the lock: an event between await_ready and here would otherwise leave a
@@ -183,27 +166,28 @@ public:
       return false;
     }
 
-    Watchers.push_back(handle);
+    Watchers.push_back(woken_.sender());
     pthread_mutex_unlock(&WatcherLock);
 
-    return true;
+    return woken_.await_suspend(handle);
   }
 
-  void await_resume() const {}
+  void await_resume() { (void)woken_.await_resume(); }
 
 private:
+  desktop::base::Delivery<bool> woken_;
   uint64_t seen_;
 };
 
 // Firmware operations callers can request. One instance per caller.
 class Firmware : public desktop::rpc::Acpi::Service {
 public:
-  explicit Firmware(desktop::PortHandle port) : port_(port) {}
+  explicit Firmware(desktop::base::Executor &executor) : executor_(executor) {}
 
   desktop::base::rpc::Handled evaluate(EvaluateContext context) override {
     Evaluation work = {.path = context.params().getPath().cStr()};
 
-    co_await OnAcpiThread(port_, runEvaluate, &work);
+    co_await OnAcpiThread(executor_, runEvaluate, &work);
 
     if (ACPI_FAILURE(work.status)) {
       desktop::base::logDebug("%s does not evaluate: %s", work.path.c_str(),
@@ -232,7 +216,7 @@ public:
     desktop::base::logInfo("Turning the machine off.");
 
     Sleep work = {.state = ACPI_STATE_S5};
-    co_await OnAcpiThread(port_, runSleep, &work);
+    co_await OnAcpiThread(executor_, runSleep, &work);
 
     // Only reached on failure; a successful power-off does not return.
     desktop::base::logError("Power-off failed: %s", AcpiFormatException(work.status));
@@ -243,7 +227,7 @@ public:
     desktop::base::logInfo("Restarting the machine.");
 
     Sleep work = {.state = 0};
-    co_await OnAcpiThread(port_, runReset, &work);
+    co_await OnAcpiThread(executor_, runReset, &work);
 
     desktop::base::logError("Restart failed: %s", AcpiFormatException(work.status));
     co_return;
@@ -253,7 +237,7 @@ public:
     desktop::base::logInfo("Suspending the machine.");
 
     Suspend work;
-    co_await OnAcpiThread(port_, runSuspend, &work);
+    co_await OnAcpiThread(executor_, runSuspend, &work);
     if (work.error != desktop::SystemCallError::kSuccess) {
       desktop::base::logError("Suspending failed with %ld.", static_cast<long>(work.error));
       context.fail(work.error);
@@ -270,7 +254,7 @@ public:
 
   desktop::base::rpc::Handled batteries(BatteriesContext context) override {
     Power work;
-    co_await OnAcpiThread(port_, runBatteries, &work);
+    co_await OnAcpiThread(executor_, runBatteries, &work);
 
     // Encoded here rather than on the reading thread, as in evaluate: the message belongs to this
     // executor.
@@ -302,7 +286,7 @@ public:
 
   desktop::base::rpc::Handled acAdapter(AcAdapterContext context) override {
     Power work;
-    co_await OnAcpiThread(port_, runAcAdapter, &work);
+    co_await OnAcpiThread(executor_, runAcAdapter, &work);
 
     context.results().setPresent(work.acPresent);
     context.results().setOnline(work.acOnline);
@@ -312,7 +296,7 @@ public:
 
   desktop::base::rpc::Handled lid(LidContext context) override {
     Lid work;
-    co_await OnAcpiThread(port_, runLid, &work);
+    co_await OnAcpiThread(executor_, runLid, &work);
 
     context.results().setPresent(work.present);
     context.results().setOpen(work.open);
@@ -322,7 +306,7 @@ public:
 
   desktop::base::rpc::Handled wirelessButton(WirelessButtonContext context) override {
     WirelessButton work;
-    co_await OnAcpiThread(port_, runWirelessButton, &work);
+    co_await OnAcpiThread(executor_, runWirelessButton, &work);
 
     context.results().setPresent(work.present);
     context.results().setPresses(work.presses);
@@ -332,7 +316,7 @@ public:
 
   desktop::base::rpc::Handled i2cDevices(I2cDevicesContext context) override {
     Connections work = {.controller = context.params().getController().cStr()};
-    co_await OnAcpiThread(port_, runI2cDevices, &work);
+    co_await OnAcpiThread(executor_, runI2cDevices, &work);
 
     auto listed = context.results().initDevices(static_cast<unsigned>(work.devices.size()));
     for (unsigned index = 0; index < work.devices.size(); ++index) {
@@ -373,7 +357,7 @@ public:
 
     work.revision = context.params().getRevision();
     work.function = context.params().getFunction();
-    co_await OnAcpiThread(port_, runDeviceSpecific, &work);
+    co_await OnAcpiThread(executor_, runDeviceSpecific, &work);
 
     if (ACPI_FAILURE(work.status)) {
       desktop::base::logDebug("%s._DSM does not evaluate: %s", work.path.c_str(),
@@ -403,7 +387,7 @@ public:
       co_return;
     }
 
-    co_await OnAcpiThread(port_, runTable, &work);
+    co_await OnAcpiThread(executor_, runTable, &work);
     if (work.bytes.empty()) {
       context.fail(desktop::SystemCallError::kNotFound);
       co_return;
@@ -426,7 +410,7 @@ public:
   }
 
   desktop::base::rpc::Handled watch(WatchContext context) override {
-    co_await UntilEvent(context.params().getSeen());
+    co_await UntilEvent(executor_, context.params().getSeen());
 
     // The event before the count, reversing the interrupt thread's write order: reading the count
     // last could pick up a count for an event not yet read.
@@ -618,7 +602,7 @@ private:
     work.present = desktop::acpi::readWirelessButton(work.presses);
   }
 
-  desktop::PortHandle port_;
+  desktop::base::Executor &executor_;
 };
 
 // Callers reach the interface above by opening `firmware/0` through the DeviceRegistry, as for
@@ -629,7 +613,7 @@ public:
   explicit Callers(desktop::base::Executor &executor) : executor_(executor) {}
 
   desktop::base::rpc::Handled connect(ConnectContext context) override {
-    auto firmware = std::make_unique<Firmware>(executor_.port());
+    auto firmware = std::make_unique<Firmware>(executor_);
     auto server = std::make_unique<desktop::rpc::Acpi::Server>(
         executor_, context.paramHandles.client.take(), *firmware);
     server->start();
@@ -996,12 +980,11 @@ int main(int, char *[], char *[]) {
   desktop::base::grantIoPorts(desktop::base::systemHandle(), 0, 0x10000);
 
   desktop::base::Executor executor;
-  ExecutorPort = executor.port();
   AcpiBus service(executor);
   ProviderImplementation answering(executor, service);
   desktop::rpc::Provider::Server server(executor, desktop::base::Channel(provider), answering);
   server.start();
-  executor.run(resumeCaller);
+  executor.run();
 
   return 0;
 }

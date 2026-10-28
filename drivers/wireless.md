@@ -217,7 +217,8 @@ hardware and hands `Radio` the interface. Two kinds of thread meet in it:
 - **Out of the executor.** Transmitted frames are copied into mbufs and sent with
   the kernel lock taken briefly. Scanning, joining and leaving can sleep in net80211,
   so they run on the layer's control thread (`LayerCall`, over `bsd_wlan_defer`),
-  which resumes the waiting coroutine with a port packet; the executor never waits on
+  which hands the waiting coroutine back through a
+  [`Delivery`](../library/executor.md#other-threads); the executor never waits on
   net80211.
 
 [bsd/wlan.h](wireless/bsd/wlan.h) is what `Radio` calls, implemented in C over
