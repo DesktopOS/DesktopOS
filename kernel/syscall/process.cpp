@@ -378,6 +378,42 @@ SystemCallError processSetPriority(ProcessHandle process, ProcessPriority priori
   return SystemCallError::kSuccess;
 }
 
+SystemCallError processSetEssential(ProcessHandle process, bool essential, SystemHandle system) {
+  auto &caller = *currentProcess();
+
+  ProcessRights rights;
+  auto target = resolve(caller, process, rights);
+  if (!target) {
+    return SystemCallError::kBadFile;
+  }
+
+  // Clearing the mark is less than ending the process, so it takes the right to end it, as lowering
+  // a priority does.
+  if (!hasRights(rights, ProcessRights::kTerminate)) {
+    return SystemCallError::kAccessDenied;
+  }
+
+  // Every launcher holds its child with every right and every process holds itself so, so a process
+  // handle cannot be what keeps a process from being ended for memory.
+  if (essential) {
+    if (!system.isValid()) {
+      return SystemCallError::kAccessDenied;
+    }
+
+    SystemRights systemRights;
+    if (!caller.handles().lookup<System>(slotOf(system), systemRights)) {
+      return SystemCallError::kBadFile;
+    }
+
+    if (!hasRights(systemRights, SystemRights::kMarkEssential)) {
+      return SystemCallError::kAccessDenied;
+    }
+  }
+
+  target->setEssential(essential);
+  return SystemCallError::kSuccess;
+}
+
 SystemCallError processSetAddressSpaceRights(ProcessHandle process, AddressSpaceRights rights) {
   if ((rights & ~AddressSpaceRights::kAll) != AddressSpaceRights::kNone) {
     return SystemCallError::kInvalid;

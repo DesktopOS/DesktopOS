@@ -10,5 +10,6 @@
     "devices:pointer",
     "devices:touchpad"
   ],
-  "priority": "above-normal"
+  "priority": "above-normal",
+  "essential": true
 }

@@ -85,6 +85,11 @@ struct Declaration {
   // whose work does not wait for a caller, such as acquiring network addresses.
   bool startAtBoot = false;
 
+  // Whether the machine cannot run on without this service. When one ends, other than by the
+  // Loader ending it, the Loader restarts the machine instead of the service; the out-of-memory
+  // sweep never ends one. The rest are started again. See library/loader.md#when-a-service-ends.
+  bool essential = false;
+
   // The priority the Loader gives the service's process before its first thread runs, with the
   // Loader's own System handle: no program holds the right to raise one. See "Priority" in
   // kernel/scheduling.md.

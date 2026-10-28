@@ -50,6 +50,14 @@ void processLargestSelfTest() {
 
   large->state_ = Process::State::kRunning;
 
+  // So is an essential one, whatever it holds: the machine cannot run on without it.
+  large->setEssential(true);
+  if (Process::largest().get() != small.get()) {
+    panic("Victim selection did not pass over an essential process");
+  }
+
+  large->setEssential(false);
+
   // Compressed memory counts as the space it occupies. Enough compressed data to put the small
   // process ahead of the large one must change the answer, or compression would hide a process from
   // the killer.
@@ -80,7 +88,8 @@ void processLargestSelfTest() {
   smallSpace.account()->kernelBytes_ = 0;
   largeSpace.private_ = 0;
 
-  DbgPrintf("Victim selection ranks by what ending a process returns and passes over one exiting");
+  DbgPrintf("Victim selection ranks by what ending a process returns and passes over one exiting "
+            "or essential");
 }
 
 } // namespace desktop::kernel

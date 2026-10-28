@@ -239,6 +239,28 @@ int run() {
     }
   }
 
+  // A service the machine cannot run on without. Not essential is the default.
+  {
+    loader::Declaration declared;
+    std::string essentialError;
+    if (!loader::parseManifest(R"({"program":"Program","services":["service"],"essential":true})",
+                               declared, essentialError) ||
+        !declared.essential) {
+      std::fprintf(stderr, "An essential manifest was not preserved: %s.\n",
+                   essentialError.c_str());
+      ++failures;
+    }
+
+    declared = {};
+    if (!loader::parseManifest(R"({"program":"Program","services":["service"]})", declared,
+                               essentialError) ||
+        declared.essential) {
+      std::fprintf(stderr, "A manifest that did not say so was essential: %s.\n",
+                   essentialError.c_str());
+      ++failures;
+    }
+  }
+
   {
     constexpr std::pair<const char *, desktop::ProcessPriority> kPriorities[] = {
         {"idle", desktop::ProcessPriority::kIdle},
@@ -280,6 +302,8 @@ int run() {
       expectRefused(R"({"program":"Program","services":["service"],"start":true})", "demand");
   failures +=
       expectRefused(R"({"program":"Program","services":["service"],"start":"later"})", "demand");
+  failures += expectRefused(R"({"program":"Program","services":["service"],"essential":1})",
+                            "true or false");
 
   // The names the Device Manager's and the namespace's wildcard grants reach.
   failures += expectRefused(
@@ -313,6 +337,7 @@ int run() {
   failures += expectRefused(R"({"program":"Program","devices":["dt:x"],"class":"c"})", "services");
   failures += expectRefused(R"({"program":"Program","filesystems":["fat"]})", "services");
   failures += expectRefused(R"({"program":"Program","priority":"high"})", "services");
+  failures += expectRefused(R"({"program":"Program","essential":true})", "services");
 
   // Whether a program compiles code, for an application as for a service.
   failures += expectRefused(R"({"program":"Program","jit":1})", "true or false");

@@ -4504,6 +4504,105 @@ static int setProcessPriority() {
   return failures;
 }
 
+// Marks an empty child of the suite's own essential, which the suite has no authority to do, and
+// clears the mark, which needs only the right to end it. The Loader is essential from the start,
+// and so is a service whose manifest says it is.
+static int setProcessEssential() {
+  int failures = 0;
+  auto expect = [&](const char *check, desktop::SystemCallError actual,
+                    desktop::SystemCallError expected) {
+    if (actual != expected) {
+      debugf("  %s returned %ld, expected %ld.\n", check, static_cast<long>(actual),
+             static_cast<long>(expected));
+      ++failures;
+    }
+  };
+
+  constexpr char kName[] = "EssentialTest";
+  desktop::ProcessHandle child;
+  desktop::AddressSpaceHandle space;
+  if (desktop::base::processCreate(kName, sizeof(kName) - 1, nullptr, 0, &child, &space) !=
+      desktop::SystemCallError::kSuccess) {
+    debugf("  processCreate failed.\n");
+    return 1;
+  }
+
+  auto id = idOf(child);
+  auto expectListed = [&](const char *when, bool essential) {
+    desktop::ProcessListEntry entry = {};
+    if (!listedProcess(id, entry) || (entry.essential != essential)) {
+      debugf("  %s, the child was listed as%s essential.\n", when, entry.essential ? "" : " not");
+      ++failures;
+    }
+  };
+
+  expectListed("at first", false);
+
+  expect("marking the child without authority", desktop::base::processSetEssential(child, true, {}),
+         desktop::SystemCallError::kAccessDenied);
+  expect("marking the child through a handle that is not a System handle",
+         desktop::base::processSetEssential(child, true,
+                                            desktop::SystemHandle(static_cast<uint64_t>(space))),
+         desktop::SystemCallError::kBadFile);
+  expect("marking this process without authority",
+         desktop::base::processSetEssential(desktop::kCurrentProcess, true, {}),
+         desktop::SystemCallError::kAccessDenied);
+  expectListed("after the refused marks", false);
+
+  expect("clearing the child's mark", desktop::base::processSetEssential(child, false, {}),
+         desktop::SystemCallError::kSuccess);
+
+  desktop::ProcessHandle observer;
+  if (desktop::base::handleDuplicate(child, desktop::ProcessRights::kObserve, &observer) ==
+      desktop::SystemCallError::kSuccess) {
+    expect("clearing through a handle without kTerminate",
+           desktop::base::processSetEssential(observer, false, {}),
+           desktop::SystemCallError::kAccessDenied);
+    desktop::base::handleClose(observer);
+  } else {
+    ++failures;
+  }
+
+  desktop::base::handleClose(child);
+  desktop::base::handleClose(space);
+
+  // The kernel starts the Loader essential, since nothing supervises it, and the Loader marks a
+  // service whose manifest says so, as the namespace's does.
+  bool loader = false;
+  bool namespaces = false;
+  for (uint64_t after = 0;;) {
+    desktop::ProcessListEntry batch[16];
+    size_t count = 16;
+    if ((desktop::base::processList(after, batch, &count) != desktop::SystemCallError::kSuccess) ||
+        !count) {
+      break;
+    }
+
+    for (size_t index = 0; index < count; ++index) {
+      std::string_view name(batch[index].name, batch[index].nameLength);
+      if (name == "Loader") {
+        loader = batch[index].essential;
+      } else if ((name == "Vfs") && (batch[index].state == desktop::ProcessListState::kRunning)) {
+        namespaces = batch[index].essential;
+      }
+    }
+    // processList starts at `after` itself.
+    after = batch[count - 1].id + 1;
+  }
+
+  if (!loader) {
+    debugf("  The Loader is not listed as essential.\n");
+    ++failures;
+  }
+
+  if (!namespaces) {
+    debugf("  Vfs is not listed as essential.\n");
+    ++failures;
+  }
+
+  return failures;
+}
+
 // Starts TestSuite with `--niceness=<mode>`, or `command` with TestSuite and that as its arguments.
 // Returns the child's ID, or zero.
 static pid_t startNicenessChild(const char *mode, const char *command = nullptr) {
@@ -12462,6 +12561,113 @@ static int useServices() {
 
   if (status == desktop::SystemCallError::kSuccess) {
     debugf("  it should not have succeeded.\n");
+    ++failures;
+  }
+
+  return failures;
+}
+
+// The IDs of the TestService processes still running.
+static std::vector<uint64_t> runningTestServices() {
+  std::vector<uint64_t> running;
+  for (uint64_t after = 0;;) {
+    desktop::ProcessListEntry batch[16];
+    size_t count = 16;
+    if ((desktop::base::processList(after, batch, &count) != desktop::SystemCallError::kSuccess) ||
+        !count) {
+      break;
+    }
+
+    for (size_t index = 0; index < count; ++index) {
+      if ((std::string_view(batch[index].name, batch[index].nameLength) == "TestService") &&
+          (batch[index].state == desktop::ProcessListState::kRunning)) {
+        running.push_back(batch[index].id);
+      }
+    }
+
+    // processList starts at `after` itself.
+    after = batch[count - 1].id + 1;
+  }
+
+  return running;
+}
+
+// A service that fails is started again by its next open, as a new process. The open is made at
+// once, so it can reach the old instance before the Loader has noticed it ended, which must not
+// refuse it. See library/loader.md#when-a-service-ends.
+static int restartFailedService() {
+  debugf("Opening a service again after it failed:\n");
+
+  int failures = 0;
+  desktop::base::Channel channel;
+  if (auto status = openService("testservice", channel);
+      status != desktop::SystemCallError::kSuccess) {
+    debugf("  opening \"testservice\" failed with %ld.\n", static_cast<long>(status));
+    return 1;
+  }
+
+  auto before = runningTestServices();
+  if (before.size() != 1) {
+    debugf("  %zu TestService processes were running, expected one.\n", before.size());
+    return 1;
+  }
+
+  // Calls `call` on the service at the far end of `channel`, returning its status.
+  auto callOn = [](desktop::base::Channel &channel, auto call) {
+    auto status = desktop::SystemCallError::kSuccess;
+    desktop::base::Executor executor;
+    if (!executor.valid()) {
+      return desktop::SystemCallError::kNoMemory;
+    }
+
+    desktop::base::rpc::Client transport(executor, std::move(channel),
+                                         desktop::rpc::TestService::kInterfaceId);
+    desktop::rpc::TestService::Client testService(transport);
+    transport.start();
+    executor.spawn([](desktop::base::Executor &executor,
+                      desktop::rpc::TestService::Client &testService, auto call,
+                      desktop::SystemCallError &status) -> desktop::base::Task {
+      status = co_await call(testService);
+      executor.stop();
+    }(executor, testService, call, status));
+    executor.run();
+    transport.close();
+    return status;
+  };
+
+  auto failed = callOn(channel,
+                       [](desktop::rpc::TestService::Client &testService)
+                           -> desktop::base::Async<desktop::SystemCallError> {
+                         auto request = testService.failRequest();
+                         request.setCode(3);
+                         co_return (co_await request.send()).status();
+                       });
+  if (failed == desktop::SystemCallError::kSuccess) {
+    debugf("  it answered the call that ends it.\n");
+    ++failures;
+  }
+
+  desktop::base::Channel again;
+  if (auto status = openService("testservice", again);
+      status != desktop::SystemCallError::kSuccess) {
+    debugf("  opening it again failed with %ld.\n", static_cast<long>(status));
+    return failures + 1;
+  }
+
+  auto after = runningTestServices();
+  if ((after.size() != 1) || (after.front() == before.front())) {
+    debugf("  afterward %zu TestService processes were running, where process %llu had been.\n",
+           after.size(), static_cast<unsigned long long>(before.front()));
+    ++failures;
+  }
+
+  auto answered = callOn(again,
+                         [](desktop::rpc::TestService::Client &testService)
+                             -> desktop::base::Async<desktop::SystemCallError> {
+                           co_return (co_await testService.systemCallsRequest().send()).status();
+                         });
+  if (answered != desktop::SystemCallError::kSuccess) {
+    debugf("  the new instance did not answer: %ld.\n", static_cast<long>(answered));
     ++failures;
   }
 
@@ -25832,6 +26038,10 @@ int main(int argc, char *argv[], char *[]) {
     return result;
   }
 
+  if (auto result = runTest("setProcessEssential", setProcessEssential)) {
+    return result;
+  }
+
   if (auto result = runTest("setThreadPriority", setThreadPriority)) {
     return result;
   }
@@ -26040,6 +26250,10 @@ int main(int argc, char *argv[], char *[]) {
   }
 
   if (auto result = runTest("useServices", useServices)) {
+    return result;
+  }
+
+  if (auto result = runTest("restartFailedService", restartFailedService)) {
     return result;
   }
 

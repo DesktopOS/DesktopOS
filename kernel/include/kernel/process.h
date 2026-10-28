@@ -185,6 +185,14 @@ public:
   // thread created concurrently either starts at the new level or is moved with the rest.
   void setPriority(Priority priority);
 
+  // Whether the out-of-memory sweep passes over it. See processSetEssential.
+  bool isEssential() const { return essential_.load(std::memory_order_relaxed); }
+  void setEssential(bool essential) { essential_.store(essential, std::memory_order_relaxed); }
+
+  // Makes this the process the kernel starts: essential, and the machine restarts when it ends,
+  // since nothing supervises it. See loadInitialProcess.
+  void makeInitial();
+
   // Allows this process to access `count` I/O ports starting at `base`. Fails only when the process
   // already holds kMaxIoPortRanges ranges; overlapping and repeated grants are accepted and each
   // uses a slot. Grants last for the life of the process and cannot be revoked.
@@ -318,6 +326,12 @@ private:
   // without it.
   std::atomic<Priority> priority_;
   State state_;
+
+  // Read by the out-of-memory sweep under LiveLock, and written without it.
+  std::atomic<bool> essential_ = false;
+
+  // Set once, before its first thread runs.
+  bool initial_ = false;
 
   // Intrusive for the same reason as the live list: the reaper removes threads here, and it is
   // where memory from an out-of-memory kill is returned, so it must never need memory itself.

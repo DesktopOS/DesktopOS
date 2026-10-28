@@ -34,10 +34,17 @@ private, page-table and [charged pageset](#pageset-charges) pages, plus the stor
 its compressed pages occupy (its own and its pagesets') and its
 [kernel memory charge](#kernel-memory-charges). The faulting thread waits for victim
 teardown with a bounded timeout unless it selected itself. A failure after these
-attempts propagates to the fault handler. There is no importance-based victim
-policy. The ranking is tested by
+attempts propagates to the fault handler. The ranking is tested by
 [largest_test.cpp](../process/largest_test.cpp) rather than from user space, which
 would require exhausting memory.
+
+**Essential processes are never chosen**, whatever they hold: the Loader, which the
+kernel starts essential, and the services whose manifests say `essential`, which the
+Loader marks with `processSetEssential` before their first thread. Ending one would
+restart the machine rather than make room (see
+[When a service ends](../../library/loader.md#when-a-service-ends)). Otherwise the
+ranking is by size alone, so a restartable service can still be chosen over a smaller
+app.
 
 A fault taken by a process that is already exiting does not trigger a kill. The
 process will not use the recovered memory, and `Process::largest()` skips it, so a

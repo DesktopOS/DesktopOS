@@ -70,7 +70,8 @@ An application's manifest declares `program`, `uses`, `jit` if it compiles code 
 launcher, `application`, and is
 installed in `/Desktop/Manifests/Packages` beside the services'; `services` is what
 makes a manifest a service's, and the keys only a service can use (`system`,
-`devices`, `class`, `presents`, `bus`, `dma`, `filesystems`, `start`, `priority`) require it.
+`devices`, `class`, `presents`, `bus`, `dma`, `filesystems`, `start`, `priority`, `essential`)
+require it; `essential` is described in [When a service ends](#when-a-service-ends).
 `priority` is the level the Loader sets the service's process to, with its own
 System handle, before its first thread starts; see
 [Priority](../kernel/scheduling.md#who-runs-above-normal). A launch asking for a lower
@@ -297,6 +298,67 @@ AccessProbe at run time. `base::spawn` takes a `SpawnRestriction`
   as the same application as an unrestricted one of the same program, with the
   scopes its restriction kept and the sandbox its private `/tmp` names, which the network
   service keeps loopback within.
+
+## When a service ends
+
+A service starts when something first opens one of its names, or once drivers have been
+offered their devices for one whose manifest says `"start": "boot"`. When its process ends,
+the reaper in [loader.cpp](../services/loader/loader.cpp) decides what that means
+(`serviceEnded`):
+
+| How it ended | What follows |
+|---|---|
+| The Loader ended it, through `Loader.endPrograms` | Nothing. The next open starts it again. |
+| Its manifest says `"essential": true` | The machine restarts. |
+| Exit code zero | Nothing. The next open starts it again. |
+| Anything else: a nonzero code, an exception nothing handled, the out-of-memory sweep | A failure. A boot service is started again after a delay; any other is started again by its next open. |
+
+**Essential services are the ones the machine cannot run on without**: DesktopFs, Volumes and
+Vfs, since every installed program's code is paged in through them and every process keeps
+the namespace connection it first reached; the Device Manager, which holds every device binding;
+and the Compositor. The out-of-memory sweep never ends one: the Loader marks each with
+`processSetEssential` before its first thread, and the sweep passes over marked processes (see
+[memory.md](../kernel/memory/memory.md)). When one ends anyway, the Loader logs which and how,
+stops starting it, and asks Power to restart the machine, whose ordered sequence ends the
+apps, flushes the volumes and prepares the devices first (see
+[power.md](../services/power.md#the-sequence)). If Power cannot be reached or reports
+failure, or the machine is still running 30 seconds later, the Loader restarts it with
+`systemPower`, flushing nothing. If a stop was already under way, it is left to finish, so a
+machine shutting down still powers off. Nothing else is started again once a restart has
+begun.
+
+**The Loader itself is essential**, and the kernel restarts the machine when it ends, since
+nothing supervises it (see `processSetEssential` in
+[process.h](../common-include/base/system/process.h)).
+
+**A failing service is given up on.** Five failures within a minute
+([failures.h](../services/loader/failures.h)) and the Loader stops starting it until the
+machine restarts: opens of its names fail with kUnexpected, and the log says so at error
+level. A boot service waits a second before its first restart, doubling for each failure since
+in the window, so one that fails as it starts is given up on in about fifteen seconds rather
+than restarted in a tight loop.
+
+**Starts are one at a time for each program.** Callers that open a service together while it
+is not running share the instance the first of them starts. An open that reaches an instance
+just as it ends, before the reaper has noticed, waits for the reaper and is tried once more,
+against whatever the end decided.
+
+### Limitations
+
+- **Clients do not reconnect.** A service started again is a new process, and every
+  connection to the old one is closed. The base libraries reach the Logger, the network, Stats
+  and Power once and keep those connections, so a program that held one when its service ended
+  stays without it, and its log lines are dropped after it loses the Logger.
+- **Drivers are not bound again.** A driver is a service the Device Manager opens, and
+  started again it is given none of the devices its last instance drove. See
+  [drivers/README.md](../drivers/README.md).
+- **The system disk's driver is not essential** but the machine cannot run on without it
+  either: losing it fails every page read from the system volume.
+- **An essential service that fails as the machine starts restarts it over and over.** Nothing
+  counts restarts across boots.
+- **Restarting without Power is untested on a PC.** `systemPower` there is the kernel's reset
+  sequence, which the Acpi service's FADT reset otherwise always comes before; see
+  [power.md](../services/power.md#powering-off).
 
 ## Executable memory
 

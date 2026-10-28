@@ -446,9 +446,14 @@ enum class SystemRights : uint64_t {
   // processSetPriority.
   kRaisePriority = 1ull << 12,
 
+  // Marking a process essential, which the out-of-memory sweep never ends. No manifest `system`
+  // name grants it: the Loader uses its own for a service's `essential` key. See
+  // processSetEssential.
+  kMarkEssential = 1ull << 13,
+
   kAll = kDuplicate | kTransfer | kObserve | kCreatePhysicalPageset | kCreateInterrupt |
       kCreateDevice | kGrantIoPorts | kSeedRandom | kPowerOff | kReadLog | kProcessorPower |
-      kSetClock | kRaisePriority
+      kSetClock | kRaisePriority | kMarkEssential
 };
 
 template <> inline constexpr bool kIsRights<SystemRights> = true;

@@ -126,7 +126,7 @@ capnp_schemas += {
 # Channel logging uses the logger schema. Loader and Logger send their own
 # diagnostics directly to the debug port to avoid a service dependency cycle.
 program_schemas += {
-  'Loader': ['loader', 'service_registry', 'vfs', 'filesystem', 'device', 'logger'],
+  'Loader': ['loader', 'service_registry', 'vfs', 'filesystem', 'device', 'logger', 'power'],
   'TestService': ['testservice', 'service_registry', 'logger'],
   'Logger': ['logger', 'service_registry'],
   # vfs and filesystem are needed to open a file, which the Terminal does for its cell font, at startup
@@ -401,6 +401,15 @@ manifest_test = executable(
   ] + boost_include + first_party_warning_flags,
 )
 test('service manifests', manifest_test)
+
+# When the Loader gives up on a service that keeps failing, and how long it waits between restarts.
+failures_test = executable(
+  'failures-test',
+  files('loader/failures_test.cpp'),
+  native: true,
+  cpp_args: ['-std=gnu++23'] + first_party_warning_flags,
+)
+test('service failures', failures_test)
 
 # The same parser run over every manifest the build installs; the top-level meson.build makes the
 # images depend on it, so a mistake fails the build rather than the boot.

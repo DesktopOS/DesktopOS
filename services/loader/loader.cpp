@@ -7,12 +7,14 @@
  *   Desktop Loader
  **********************************************************/
 #include "dynamic.h"
+#include "failures.h"
 #include "image.h"
 #include "manifest.h"
 
 #include <algorithm>
 #include <base/async.h>
 #include <base/channel.h>
+#include <base/clock.h>
 #include <base/commandline.h>
 #include <base/error.h>
 #include <base/event.h>
@@ -47,6 +49,7 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <power.rpc.h>
 #include <service_registry.rpc.h>
 #include <settings/archived.h>
 #include <stdio.h>
@@ -94,6 +97,15 @@ constexpr const char *kDeviceService = "devices";
 // stops during either leaves a record when the target volume is already mounted. See
 // services/output.md.
 constexpr const char *kLoggerService = "logger";
+
+// What stops the machine in order: asked to restart it when an essential service ends. See
+// LoaderService::restartMachine.
+constexpr const char *kPowerService = "power";
+
+// How long the ordered restart may take before the Loader restarts the machine itself. Power's
+// sequence waits five seconds for apps and then flushes every volume; one of its steps that never
+// answers would otherwise leave the machine running without the service it cannot run without.
+constexpr auto kOrderedRestartDeadline = std::chrono::seconds(30);
 
 // What runs a command-line program in a window of its own; see StartOptions::terminal.
 constexpr std::string_view kTerminalProgram = "Terminal";
@@ -608,6 +620,14 @@ struct Session {
   // neither can be destroyed until it notices its channel close.
   bool ended = false;
 
+  // Whether its manifest says the machine cannot run on without it, in which case its ending
+  // restarts the machine. See LoaderService::serviceEnded.
+  bool essential = false;
+
+  // Set when the Loader itself chose to end it, through endPrograms, so its end is neither a
+  // failure nor a reason to restart anything.
+  bool stopped = false;
+
   // Where the process's unhandled exceptions go instead of being logged here: a channel its
   // launcher gave launch, or one it gave setCrashHandler. See Loader.launch.
   desktop::base::Channel crashHandler;
@@ -783,13 +803,17 @@ std::vector<std::string> terminalArguments(std::string program,
   return wrapped;
 }
 
-// What a manifest grants at launch: for a service, System rights and a priority the Loader sets
-// with its own System handle, which a program started by name never gets; and for any program,
-// whether it may make executable memory (`jit`).
+// What a manifest grants at launch: for a service, System rights, a priority and the essential mark
+// the Loader sets with its own System handle, which a program started by name never gets; and for
+// any program, whether it may make executable memory (`jit`).
 struct Grants {
   desktop::SystemRights system = desktop::SystemRights::kNone;
   desktop::ProcessPriority priority = desktop::ProcessPriority::kNormal;
   bool jit = false;
+
+  // A service's `essential` key, which the Loader marks with its own System handle so the
+  // out-of-memory sweep passes the process over. See library/loader.md#when-a-service-ends.
+  bool essential = false;
 };
 
 // Gives the process handles to `count` of its image's reservations from `first`, so that its
@@ -956,6 +980,14 @@ void buildProcess(const loader::Located &image, const loader::Source &libraries,
     phase("Setting the priority", [&] {
       desktop::base::check(desktop::base::processSetPriority(launched.process.handle(), priority,
                                                              desktop::base::systemHandle()));
+    });
+  }
+
+  // Likewise, so the out-of-memory sweep never has a moment to choose it.
+  if (grants.essential) {
+    phase("Marking the process essential", [&] {
+      desktop::base::check(desktop::base::processSetEssential(launched.process.handle(), true,
+                                                              desktop::base::systemHandle()));
     });
   }
 
@@ -1407,6 +1439,7 @@ public:
       session->authority = std::move(bounds.authority);
       session->launcher = options.launcher;
       session->startedUnder = options.startedUnder ? options.startedUnder : options.ceiling;
+      session->essential = grants.essential;
 
       // Before the graph is resolved, since the graph points into these mappings: the program's own
       // for the executable, and the source's for each library.
@@ -1571,68 +1604,134 @@ public:
     // replace.
     auto program = declaration->program;
     Grants grants{declaration->system, declaration->priority};
+    grants.essential = declaration->essential;
 
-    // Started on demand: that is the point of declaring services rather than registering them,
-    // since nothing has to run first for the name to resolve.
-    auto instance = running(program);
+    // An open that reaches an instance as it ends is tried once more, against whatever that end
+    // decides: another instance, or none for a service given up on or one that is restarting the
+    // machine.
+    auto &state = programState(program);
+    for (auto attempt = 0;; ++attempt) {
+      // Started on demand: that is the point of declaring services rather than registering them,
+      // since nothing has to run first for the name to resolve.
+      //
+      // One start at a time for each program, so callers arriving together while it is not running
+      // share the instance the first of them starts rather than each starting one. Only starts of
+      // the same program wait for each other, since starting one can need another: every start
+      // from the system volume opens the namespace.
+      Session *instance = nullptr;
+      {
+        auto held = co_await state.starting.lock();
+        if (state.withdrawn) {
+          desktop::base::logDebug("%s is not started again until the machine restarts.",
+                                  program.c_str());
+          status = SystemCallError::kUnexpected;
+          co_return desktop::base::Channel();
+        }
 
-    // A service cannot open itself. The returned channel would lead to the caller's own server,
-    // whose loop cannot run a reply while the caller is waiting here.
-    if (instance && requester && (instance->id == requester)) {
-      desktop::base::logDebug("%s asked for %s, which it provides itself.", program.c_str(),
-                              name.c_str());
-      co_return desktop::base::Channel();
-    }
+        instance = running(program);
 
-    if (!instance) {
-      desktop::base::logInfo("Starting %s to provide %s.", program.c_str(), name.c_str());
+        // A service cannot open itself. The returned channel would lead to the caller's own
+        // server, whose loop cannot run a reply while the caller is waiting here.
+        if (instance && requester && (instance->id == requester)) {
+          desktop::base::logDebug("%s asked for %s, which it provides itself.", program.c_str(),
+                                  name.c_str());
+          co_return desktop::base::Channel();
+        }
 
-      instance = co_await startNamed(program, true, grants);
-      if (!instance) {
+        if (!instance) {
+          desktop::base::logInfo("Starting %s to provide %s.", program.c_str(), name.c_str());
+
+          instance = co_await startNamed(program, true, grants);
+          if (!instance) {
+            co_return desktop::base::Channel();
+          }
+        }
+      }
+
+      auto instanceId = instance->id;
+      auto pair = desktop::base::Channel::create();
+
+      // The service is handed the caller's end and replies once it has taken it. Awaiting the
+      // reply means a successful open is one the service accepted, not just a message written to a
+      // channel.
+      //
+      // The wait is safe even if the process has not started yet, since the channel queues
+      // messages, and a process that dies without answering closes its end, which fails this call.
+      auto request = instance->provided->connectRequest();
+      request.handles.client = std::move(pair.second);
+      request.setSession(requester);
+      request.setService(name);
+      if (const auto *asking = sessionById(requester)) {
+        request.setApplication(asking->application);
+        request.setSandbox(asking->permissions.files.temporary);
+      }
+
+      auto scopeList = request.initScopes(static_cast<unsigned>(scopes.size()));
+      for (unsigned at = 0; at < scopes.size(); ++at) {
+        scopeList.set(at, scopes[at].c_str());
+      }
+
+      auto response = co_await request.send();
+      if (!response.ok()) {
+        if ((attempt == 0) && co_await endedMeanwhile(instanceId)) {
+          desktop::base::logDebug("%s ended before it answered an open of %s.", program.c_str(),
+                                  name.c_str());
+          continue;
+        }
+
+        desktop::base::logWarning("%s refused a connection: %ld.", program.c_str(),
+                                  static_cast<long>(response.status()));
+
+        status = response.status();
         co_return desktop::base::Channel();
       }
+
+      // The first accepted namespace connection is the boundary between bootstrap and the
+      // installed system. The caller does not receive a usable namespace until the Loader has
+      // validated and adopted the catalog mounted there; concurrent callers wait for that one
+      // decision.
+      if (name == kNamespaceService) {
+        auto *accepted = sessionById(instanceId);
+        if (!accepted || !co_await activateIfNeeded(*accepted)) {
+          status = SystemCallError::kBadFormat;
+          co_return desktop::base::Channel();
+        }
+      }
+
+      status = SystemCallError::kSuccess;
+      co_return std::move(pair.first);
     }
+  }
 
-    auto pair = desktop::base::Channel::create();
+  // Whether a session's process has ended, after waiting briefly for its reaper to record the end,
+  // which decides whether the program may be started again. False for a process still running,
+  // which refused an open of its own accord.
+  desktop::base::Async<bool> endedMeanwhile(uint64_t id) {
+    // Polled rather than waited on, as endPrograms does: the reaper already waits on the process,
+    // and has nothing to do once the process has ended but record it.
+    constexpr auto kSlice = std::chrono::milliseconds(25);
+    constexpr int kSlices = 80;
 
-    // The service is handed the caller's end and replies once it has taken it. Awaiting the reply
-    // means a successful open is one the service accepted, not just a message written to a channel.
-    //
-    // The wait is safe even if the process has not started yet, since the channel queues messages,
-    // and a process that dies without answering closes its end, which fails this call.
-    auto request = instance->provided->connectRequest();
-    request.handles.client = std::move(pair.second);
-    request.setSession(requester);
-    request.setService(name);
-    if (const auto *asking = sessionById(requester)) {
-      request.setApplication(asking->application);
-      request.setSandbox(asking->permissions.files.temporary);
+    auto timer = desktop::base::TimerRef::create();
+    for (auto waited = 0;; ++waited) {
+      auto *session = sessionById(id);
+      if (!session || session->ended) {
+        co_return true;
+      }
+
+      long code = 0;
+      if (desktop::base::processGetExitCode(session->launched.process.handle(), &code) !=
+          SystemCallError::kSuccess) {
+        co_return false;
+      }
+
+      if (waited == kSlices) {
+        co_return true;
+      }
+
+      timer.setAfter(kSlice);
+      co_await desktop::base::Awaitable(executor_, timer.handle());
     }
-
-    auto scopeList = request.initScopes(static_cast<unsigned>(scopes.size()));
-    for (unsigned at = 0; at < scopes.size(); ++at) {
-      scopeList.set(at, scopes[at].c_str());
-    }
-
-    auto response = co_await request.send();
-    if (!response.ok()) {
-      desktop::base::logWarning("%s refused a connection: %ld.", program.c_str(),
-                                static_cast<long>(response.status()));
-
-      status = response.status();
-      co_return desktop::base::Channel();
-    }
-
-    // The first accepted namespace connection is the boundary between bootstrap and the installed
-    // system. The caller does not receive a usable namespace until the Loader has validated and
-    // adopted the catalog mounted there; concurrent callers wait for that one decision.
-    if ((name == kNamespaceService) && !co_await activateIfNeeded(*instance)) {
-      status = SystemCallError::kBadFormat;
-      co_return desktop::base::Channel();
-    }
-
-    status = SystemCallError::kSuccess;
-    co_return std::move(pair.first);
   }
 
   // Starts a program from the namespace: the normal path once the system volume is mounted. The
@@ -2206,6 +2305,9 @@ public:
         continue;
       }
 
+      // Marked now rather than when it ends, since it may exit of its own accord during the grace
+      // period, and either way its end is this request's doing.
+      session->stopped = true;
       targets.push_back(session->id);
       if (session->id != initiator) {
         graceTargets.push_back(session->id);
@@ -2948,6 +3050,17 @@ private:
     return nullptr;
   }
 
+  // The declaration whose program is `program`, or null.
+  const loader::Declaration *declarationOfProgram(const std::string &program) const {
+    for (const auto &declaration : declarations_) {
+      if (declaration.program == program) {
+        return &declaration;
+      }
+    }
+
+    return nullptr;
+  }
+
   // The session with the given identifier, or null if it has been collected. See Session::id.
   Session *sessionById(uint64_t id) {
     for (const auto &session : sessions_) {
@@ -3207,6 +3320,157 @@ private:
     //
     // Marked first, so the next open does not hand a caller to an ended process.
     session->ended = true;
+
+    serviceEnded(*session, code);
+  }
+
+  // How a program ended, for the log.
+  static std::string describeEnd(long code) {
+    char text[48];
+    if (auto signal = desktop::exitSignal(code)) {
+      snprintf(text, sizeof(text), "was ended by signal %d", signal);
+    } else {
+      snprintf(text, sizeof(text), "exited with code %ld", code);
+    }
+    return text;
+  }
+
+  // Decides what a service's end means once its process has ended. The Loader ending it, or a
+  // service exiting with code zero, means nothing: it is started again when next opened. An
+  // essential service restarts the machine. Anything else is a failure: a boot service is started
+  // again after a delay, any other by its next open, until it fails too often. See
+  // library/loader.md#when-a-service-ends.
+  void serviceEnded(Session &session, long code) {
+    if (!session.provided || session.stopped) {
+      return;
+    }
+
+    auto &state = programState(session.name);
+    if (session.essential) {
+      state.withdrawn = true;
+      executor_.spawn(restartMachine(session.name, code));
+      return;
+    }
+
+    // Nothing is started again while the machine restarts. A service failing then is likely to be
+    // failing because of what ended.
+    if (restarting_ || !code) {
+      return;
+    }
+
+    auto now = desktop::base::MonotonicClock::now().time_since_epoch();
+    if (!state.failures.record(now)) {
+      state.withdrawn = true;
+      desktop::base::logError(
+          "%s %s, failing %zu times within %lld seconds; it is not started "
+          "again until the machine restarts.",
+          session.name.c_str(), describeEnd(code).c_str(), Failures::kLimit,
+          static_cast<long long>(
+              std::chrono::duration_cast<std::chrono::seconds>(Failures::kWindow).count()));
+      return;
+    }
+
+    const auto *declaration = declarationOfProgram(session.name);
+    if (!declaration || !declaration->startAtBoot) {
+      desktop::base::logWarning("%s %s; it is started again when next opened.",
+                                session.name.c_str(), describeEnd(code).c_str());
+      return;
+    }
+
+    auto delay = state.failures.delay();
+    desktop::base::logWarning(
+        "%s %s; starting it again in %lld ms.", session.name.c_str(), describeEnd(code).c_str(),
+        static_cast<long long>(
+            std::chrono::duration_cast<std::chrono::milliseconds>(delay).count()));
+    executor_.spawn(startServiceAfter(declaration->services.front(), delay));
+  }
+
+  // Starts a boot service again once `delay` has passed, unless something opened it meanwhile.
+  desktop::base::Task startServiceAfter(std::string name, std::chrono::nanoseconds delay) {
+    auto timer = desktop::base::TimerRef::create();
+    timer.setAfter(delay);
+    co_await desktop::base::Awaitable(executor_, timer.handle());
+
+    if (restarting_) {
+      co_return;
+    }
+
+    auto status = SystemCallError::kSuccess;
+    auto opened = co_await connectTo(name, status);
+    if (!opened.valid()) {
+      desktop::base::logWarning("%s could not be started again: %ld.", name.c_str(),
+                                static_cast<long>(status));
+    }
+  }
+
+  // Restarts the machine because an essential service ended. Power's ordered sequence ends the
+  // apps, flushes the volumes and prepares the devices first; the Loader restarts the machine
+  // itself if Power cannot be reached or reports failure, or has not restarted it within
+  // kOrderedRestartDeadline. See library/loader.md#when-a-service-ends.
+  desktop::base::Task restartMachine(std::string program, long code) {
+    if (restarting_) {
+      co_return;
+    }
+    restarting_ = true;
+
+    desktop::base::logError("%s, which the machine cannot run without, %s. Restarting the machine.",
+                            program.c_str(), describeEnd(code).c_str());
+
+    executor_.spawn(restartAfter(kOrderedRestartDeadline));
+
+    auto status = SystemCallError::kSuccess;
+    auto service = co_await connectTo(kPowerService, status);
+    if (!service.valid()) {
+      desktop::base::logError("Power could not be reached to restart in order (%ld); restarting "
+                              "now.",
+                              static_cast<long>(status));
+      resetMachine();
+      co_return;
+    }
+
+    desktop::base::rpc::Client transport(executor_, std::move(service),
+                                         desktop::rpc::Power::kInterfaceId);
+    desktop::rpc::Power::Client power(transport);
+    transport.start();
+
+    // Replies only on failure, since on success the machine restarts first.
+    auto reason = program + " ended";
+    auto request = power.restartRequest();
+    request.setReason(reason.c_str());
+    auto reply = co_await request.send();
+    transport.stop();
+
+    // A stop already under way finishes as it began, so a machine shutting down still powers off.
+    // The deadline restarts it if that stop leaves it running.
+    if (reply.status() == SystemCallError::kNotReady) {
+      desktop::base::logInfo("A stop was already under way; leaving the machine to it.");
+      co_return;
+    }
+
+    desktop::base::logError("Power did not restart the machine (%ld); restarting now.",
+                            static_cast<long>(reply.status()));
+    resetMachine();
+  }
+
+  // The ordered restart's deadline.
+  desktop::base::Task restartAfter(std::chrono::nanoseconds deadline) {
+    auto timer = desktop::base::TimerRef::create();
+    timer.setAfter(deadline);
+    co_await desktop::base::Awaitable(executor_, timer.handle());
+
+    desktop::base::logError(
+        "The machine did not restart in order within %lld seconds; restarting "
+        "now.",
+        static_cast<long long>(std::chrono::duration_cast<std::chrono::seconds>(deadline).count()));
+    resetMachine();
+  }
+
+  // Restarts the machine with what the kernel can do itself, flushing nothing. Returns only if that
+  // failed.
+  void resetMachine() {
+    auto status = desktop::base::systemPower(desktop::base::systemHandle(),
+                                             desktop::SystemPowerAction::kReset);
+    desktop::base::logError("The machine could not be restarted: %ld.", static_cast<long>(status));
   }
 
   // Collects finished sessions and connections. A session needs both conditions, since the process
@@ -3253,10 +3517,33 @@ private:
     std::unique_ptr<desktop::rpc::ServiceRegistry::Server> server;
   };
 
+  // What the Loader keeps about a program the manifests declare as a service, across its
+  // instances. Kept for the life of the Loader, one per program, so a reference to one stays valid.
+  struct ProgramState {
+    explicit ProgramState(desktop::base::Executor &executor) : starting(executor) {}
+
+    // Held while deciding whether to start an instance and starting it; see connectTo.
+    desktop::base::AsyncMutex starting;
+
+    Failures failures;
+
+    // Not started again until the machine restarts: it failed too often, or it was essential and
+    // is restarting the machine.
+    bool withdrawn = false;
+  };
+
+  ProgramState &programState(const std::string &program) {
+    return programs_.try_emplace(program, executor_).first->second;
+  }
+
   desktop::base::Executor &executor_;
   const Archive &archive_;
   std::vector<loader::Declaration> declarations_;
   std::vector<std::unique_ptr<Session>> sessions_;
+  std::map<std::string, ProgramState> programs_;
+
+  // Set once an essential service has ended, after which nothing is started again.
+  bool restarting_ = false;
 
   // Never reused, so a connection's ID refers either to the session it was opened from or to
   // nothing.

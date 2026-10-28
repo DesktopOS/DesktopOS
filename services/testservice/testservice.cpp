@@ -231,6 +231,12 @@ public:
     co_return;
   }
 
+  desktop::base::rpc::Handled fail(FailContext context) override {
+    desktop::base::logInfo("Ending with code %lld, as asked.",
+                           static_cast<long long>(context.params().getCode()));
+    desktop::base::processExit(context.params().getCode());
+  }
+
 private:
   // The POST code port, which every PC has and reading which has no effect.
   static constexpr uint32_t kPostPort = 0x80;

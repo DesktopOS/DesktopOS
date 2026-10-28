@@ -76,4 +76,8 @@ interface TestService {
   # is `given` in the same order, and `types` the ObjectType of each, zero for an absent one.
   carry @10 (given :List(UInt32) $Rpc.handle(any))
       -> (types :List(UInt32), returned :List(UInt32) $Rpc.handle(any));
+
+  # Ends the service with exit `code`, for checking what the Loader does when a service ends (see
+  # library/loader.md#when-a-service-ends). Never answered.
+  fail @11 (code :Int64) -> ();
 }

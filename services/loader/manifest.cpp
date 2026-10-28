@@ -26,7 +26,7 @@ bool isKnownKey(std::string_view key) {
   return (key == "program") || (key == "services") || (key == "system") || (key == "devices") ||
          (key == "class") || (key == "bus") || (key == "filesystems") || (key == "dma") ||
          (key == "start") || (key == "uses") || (key == "priority") || (key == "presents") ||
-         (key == "jit") || (key == "files") || (key == "application");
+         (key == "jit") || (key == "files") || (key == "application") || (key == "essential");
 }
 
 // The manifest's names for the priorities a service may be given.
@@ -461,6 +461,17 @@ bool parseManifest(std::string_view text, Declaration &declaration, std::string 
     declaration.startAtBoot = start->get_string() == "boot";
   }
 
+  auto essential = object->if_contains("essential");
+  if (essential) {
+    if (!essential->is_bool()) {
+      error = "\"essential\" says whether the machine restarts when this ends, which is true or "
+              "false";
+      return false;
+    }
+
+    declaration.essential = essential->get_bool();
+  }
+
   auto priority = object->if_contains("priority");
   if (priority) {
     if (!priority->is_string() || !processPriority(std::string_view(priority->get_string().data(),
@@ -508,7 +519,7 @@ bool parseManifest(std::string_view text, Declaration &declaration, std::string 
   // An application is started by name, with no system rights and nothing routed to it.
   if (declaration.services.empty()) {
     for (const char *key : {"system", "devices", "class", "presents", "bus", "filesystems", "dma",
-                            "start", "priority"}) {
+                            "start", "priority", "essential"}) {
       if (object->contains(key)) {
         error = "\"" + std::string(key) + "\" belongs to a program that declares services";
         return false;

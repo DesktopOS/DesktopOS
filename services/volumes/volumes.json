@@ -1,5 +1,6 @@
 {
   "program": "Volumes",
   "services": ["volumes"],
-  "uses": ["devices:block"]
+  "uses": ["devices:block"],
+  "essential": true
 }

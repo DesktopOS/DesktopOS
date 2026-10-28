@@ -2,5 +2,6 @@
   "program": "DesktopFs",
   "services": ["filesystem.desktopfs"],
   "uses": ["volumes"],
-  "filesystems": ["desktopfs"]
+  "filesystems": ["desktopfs"],
+  "essential": true
 }

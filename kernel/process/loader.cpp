@@ -187,6 +187,10 @@ ThreadRef loadInitialProcess(const std::string &name, const void *image,
 
   auto process = Process::create(name);
 
+  // Essential, and supervised by the kernel rather than by a Loader, since it is the Loader. See
+  // Process::makeInitial.
+  process->makeInitial();
+
   // The kernel creates the system authority once, for the one process it starts. Every later
   // process is built by this Loader and only receives a duplicate it chooses to pass through
   // processCreate.

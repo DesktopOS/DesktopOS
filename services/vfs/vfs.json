@@ -1,5 +1,6 @@
 {
   "program": "Vfs",
   "services": ["vfs"],
-  "uses": ["volumes", "filesystem.*"]
+  "uses": ["volumes", "filesystem.*"],
+  "essential": true
 }

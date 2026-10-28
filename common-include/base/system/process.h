@@ -234,6 +234,9 @@ struct ProcessListEntry {
   // Whether this is the kernel: ID zero, not a process anything can act on.
   bool system;
 
+  // Whether it is essential: the out-of-memory sweep never ends it. See processSetEssential.
+  bool essential;
+
   // The image name, not NUL-terminated; see nameLength.
   uint8_t nameLength;
   char name[kMaxProcessNameLength];
@@ -339,6 +342,23 @@ SystemCall SystemCallError processSetLimit(ProcessHandle process, ProcessLimit l
 // own.
 SystemCall SystemCallError processSetPriority(ProcessHandle process, ProcessPriority priority,
                                               SystemHandle system);
+
+// Marks a process essential, or clears the mark. The out-of-memory sweep never ends an essential
+// process; it ends the largest of the rest, and if there is none, the allocation fails. The mark
+// changes nothing else here: ending an essential process restarts the machine because its
+// supervisor, the Loader, does so (see library/loader.md#when-a-service-ends). The one exception is
+// the Loader itself, which the kernel starts essential and which has no supervisor: the kernel
+// restarts the machine when it ends.
+//
+// Requires kTerminate. Marking also needs SystemRights::kMarkEssential on `system`, since a process
+// the sweep passes over can hold memory nothing takes back; clearing does not, being less than
+// ending it. An invalid `system` or one without the right is kAccessDenied when marking, and a
+// handle that is not a System handle kBadFile.
+//
+// Programs are not given the right: the Loader applies a service's manifest `essential` key with
+// its own.
+SystemCall SystemCallError processSetEssential(ProcessHandle process, bool essential,
+                                               SystemHandle system);
 
 // Sets the rights a process's kCurrentAddressSpace resolves with, which are every right but
 // kExecute when it is created. Granting kExecute is what lets a program make memory executable,

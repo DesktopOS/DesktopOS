@@ -2,5 +2,6 @@
   "program": "DeviceManager",
   "services": ["devices"],
   "uses": ["driver.*"],
-  "system": ["physical-memory", "devices", "interrupts"]
+  "system": ["physical-memory", "devices", "interrupts"],
+  "essential": true
 }

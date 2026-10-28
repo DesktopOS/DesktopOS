@@ -28,6 +28,12 @@ the machine does. If an app remains after the Loader's bounded termination
 settle, Power logs the failure and continues to the flush; that case has no
 guarantee that the app has stopped writing.
 
+**The Loader asks for a restart when an essential service ends**, such as the
+Compositor or the file system the system volume is on, with the service named in the
+reason. Steps that need the service that ended fail, are logged, and the sequence
+continues; the Loader restarts the machine itself if this one has not within 30 seconds.
+See [When a service ends](../library/loader.md#when-a-service-ends).
+
 `Compositor.closeAll` sends an advisory close to every window. The Shell exits
 when its panel receives that event, as other windowed apps do. The command-line
 `shutdown` utility finishes its output before requesting the stop and sets

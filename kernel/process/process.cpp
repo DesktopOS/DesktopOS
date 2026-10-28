@@ -8,6 +8,8 @@
  **********************************************************/
 #include "process_int.h"
 
+#include <kernel/power.h>
+
 namespace desktop::kernel {
 
 static Process *SystemProcess;
@@ -90,8 +92,10 @@ ProcessRef Process::largest() {
 
   Spinlock::Region lock(LiveLock);
   for (auto &process : Live) {
-    // Already exiting, so its memory is already being returned.
-    if (process.state_ != State::kRunning) {
+    // Already exiting, so its memory is already being returned. An essential process is never
+    // ended for memory: the machine cannot run on without it, so ending it would restart the
+    // machine rather than make room. See processSetEssential.
+    if ((process.state_ != State::kRunning) || process.isEssential()) {
       continue;
     }
 
@@ -178,6 +182,7 @@ void Process::describe(Process &process, desktop::ProcessListEntry &into) {
   into.state = static_cast<desktop::ProcessListState>(process.state_);
   into.priority = static_cast<uint8_t>(process.priority_.load(std::memory_order_relaxed));
   into.system = !process.getId();
+  into.essential = process.isEssential();
 
   // Truncated rather than refused. The name is diagnostic and processCreate enforces the same
   // bound, so this only shortens names the kernel created.
@@ -395,6 +400,11 @@ std::vector<ThreadRef> Process::threads() {
   return snapshot;
 }
 
+void Process::makeInitial() {
+  initial_ = true;
+  setEssential(true);
+}
+
 void Process::exit(long code) {
   // The kernel cannot be stopped. Only the system process has ID zero, and its threads (the idle
   // threads and the reaper) never return to ring three, so they could never be terminated.
@@ -509,6 +519,18 @@ void Process::teardown() {
   if (report) {
     long ignored = 0;
     (void)report->post(kSignalChild, ignored);
+  }
+
+  // The Loader supervises every other process and restarts the machine when an essential one ends,
+  // but nothing supervises the Loader. Without it no program can start or open a service, so the
+  // machine is restarted here, on the reaper, with what the board provides. Nothing is flushed:
+  // the sequence that would flush volumes runs in services the Loader reached.
+  if (initial_) {
+    reportPrintf("%s (process %llu), which the machine cannot run without, ended with code %#lx; "
+                 "restarting the machine",
+                 imageName_.c_str(), static_cast<unsigned long long>(getId()), exitCode_);
+    machineReset();
+    panic("The machine could not be restarted after the Loader ended");
   }
 }
 
