@@ -1,7 +1,7 @@
 # Proposal: randomized placement with shared relocated images
 
-Status: phases 1 and 2 are built: `-z now`, and the kernel's per-process placement. Programs and
-libraries are still at the same addresses at every launch and on every boot.
+Status: phases 1 to 3 are built: `-z now`, the kernel's per-process placement, and a base for each
+file kept across processes. Every process still relocates its own copy of each writable segment.
 
 Give each program and library file a random base when the Loader first places it, and keep that
 base in every process that loads the file, as Windows does with its images. Since the base is the
@@ -18,10 +18,8 @@ that file again.
 
 ## Today
 
-- **Placement of images is deterministic.** `loadGraph` in
-  [dynamic.cpp](../services/loader/dynamic.cpp) reserves a program and then its libraries without
-  naming addresses, so they land in the order the kernel's automatic placement gives them, from the
-  random point it starts each process at (phase 2). The Loader is an `ET_EXEC` at its link address
+- **Each file has one base while the Loader keeps it** (phase 3, [images.h](../services/loader/images.h)).
+  The Loader is an `ET_EXEC` at its link address
   ([loader.md](loader.md#image-placement-and-relocation)).
 - **Read-only segments are shared, and writable ones are copied for each process.** Each object's
   writable segments are a new pageset charged to the process. `placeObject` fills it with the

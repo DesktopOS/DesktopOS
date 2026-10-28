@@ -286,6 +286,7 @@ bool readObject(const Located &image, const char *name, Object &object) {
   object.name = name;
   object.payload = payload;
   object.pages = image.pages;
+  object.sealed = image.sealed;
 
   if (payload.size < sizeof(Elf64_Ehdr)) {
     desktop::base::logError("%s is too small to be an object.", name);
@@ -938,11 +939,39 @@ void relocateObject(const Scope &scope, const Object &object, Placement &placeme
 void label(const desktop::base::Vmar &reservation, const Object &object) {
   reservation.label(object.name.c_str(), object.name.size(), object.base);
 }
+
+// The reservation for an object that is not fixed: at its file's base if the process has those
+// addresses free, which records the image in the object, and otherwise wherever there is room.
+desktop::base::Vmar reserveObject(desktop::base::AddressSpaceRef space, ImageRegistry &images,
+                                  Object &object) {
+  auto size = alignUp(object.span);
+  object.image = images.enter(object.pages, object.payload.offset, size, object.sealed);
+  if (object.image) {
+    auto start = object.image->base;
+    desktop::VmarHandle handle;
+    auto status = desktop::base::vmarReserve(space, size, 0, &start, &handle);
+    if (status == desktop::SystemCallError::kSuccess) {
+      return desktop::base::Vmar(desktop::base::VmarRef(handle, start, size));
+    }
+
+    // Taken in this process, which can only be by something it reserved itself, or by the same file
+    // opened as another object.
+    if (status != desktop::SystemCallError::kExists) {
+      desktop::base::check(status);
+    }
+    desktop::base::logInfo("%s's addresses are taken in this process, so it is placed elsewhere.",
+                           object.name.c_str());
+    object.image.reset();
+  }
+
+  return desktop::base::Vmar::reserve(space, size);
+}
 } // namespace
 
 void loadGraph(desktop::base::AddressSpaceRef space, desktop::ProcessHandle payer,
-               std::vector<Object> &objects, std::vector<desktop::base::Vmar> &reservations,
-               uintptr_t &entryPoint, bool debugged) {
+               ImageRegistry &images, std::vector<Object> &objects,
+               std::vector<desktop::base::Vmar> &reservations, uintptr_t &entryPoint,
+               bool debugged) {
   DESKTOP_TRACE_SCOPE(desktop::TraceCategory::kLoader, "loadGraph");
   Placement placement;
   placement.privateCode = debugged;
@@ -997,8 +1026,7 @@ void loadGraph(desktop::base::AddressSpaceRef space, desktop::ProcessHandle paye
   auto reserve = [&](size_t index) {
     auto &object = objects[index];
 
-    // A fixed executable goes at its link address; anything else wherever there is room, which a
-    // zero start requests from vmarReserve.
+    // A fixed executable goes at its link address; anything else at its file's base.
     uintptr_t start = 0;
     if (object.fixed) {
       for (size_t i = 0; i < object.phdrCount; ++i) {
@@ -1011,7 +1039,9 @@ void loadGraph(desktop::base::AddressSpaceRef space, desktop::ProcessHandle paye
 
     // In both cases the reservation holds those addresses for the life of the process.
     auto reservation =
-        desktop::base::Vmar::reserve(space, alignUp(object.span) - alignDown(start), start);
+        object.fixed
+            ? desktop::base::Vmar::reserve(space, alignUp(object.span) - alignDown(start), start)
+            : reserveObject(space, images, object);
 
     start = reservation.start();
     object.base = object.fixed ? 0 : start;
@@ -1024,8 +1054,7 @@ void loadGraph(desktop::base::AddressSpaceRef space, desktop::ProcessHandle paye
     }
   };
 
-  // Reserve the executable first, so a fixed one's address is free when it is claimed, and a placed
-  // one is lowest in the arena.
+  // Reserve the executable first, so a fixed one's address is free when it is claimed.
   for (size_t i = 0; i < objects.size(); ++i) {
     if (objects[i].executable) {
       reserve(i);
@@ -1113,7 +1142,7 @@ void loadGraph(desktop::base::AddressSpaceRef space, desktop::ProcessHandle paye
 }
 
 void loadAdded(desktop::base::AddressSpaceRef space, desktop::ProcessHandle payer,
-               std::vector<Object> &objects, size_t added,
+               ImageRegistry &images, std::vector<Object> &objects, size_t added,
                std::vector<desktop::base::Vmar> &reservations, bool debugged) {
   DESKTOP_TRACE_SCOPE(desktop::TraceCategory::kLoader, "loadAdded");
   if (added >= objects.size()) {
@@ -1147,8 +1176,9 @@ void loadAdded(desktop::base::AddressSpaceRef space, desktop::ProcessHandle paye
   for (size_t i = added; i < objects.size(); ++i) {
     auto &object = objects[i];
 
-    // Anywhere with room. extendGraph rejects executables, so nothing requests a specific address.
-    auto reservation = desktop::base::Vmar::reserve(space, alignUp(object.span));
+    // At its file's base, or anywhere with room. extendGraph rejects executables, so nothing is
+    // fixed.
+    auto reservation = reserveObject(space, images, object);
     object.base = reservation.start();
     label(reservation, object);
     placed[i - added] = std::move(reservation);

@@ -43,6 +43,11 @@ using Payload = desktop::BootArchive::File;
 struct Located {
   Payload payload;
   desktop::base::PagesetRef pages;
+
+  // Whether the file can never change: the boot archive's, and the sealed system volume's under
+  // /Desktop. The Loader keeps such a file's base after the last process using it ends; see
+  // ImageRegistry::enter.
+  bool sealed = false;
 };
 
 // Where the loader finds images by name.

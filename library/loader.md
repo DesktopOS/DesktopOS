@@ -657,11 +657,15 @@ size apart.
 `DT_NEEDED` graph and applies relocations before the process starts.
 
 Programs are position-independent executables: `ET_DYN`, told apart from a library by
-`DF_1_PIE`. The Loader reserves the program's span before its libraries', in the lowest
-hole of the arena that fits, and relocates it as it does a library; nothing may need or
-open it. Every object therefore lands at the same address at each launch;
-[address-randomization-proposal.md](address-randomization-proposal.md) proposes randomizing
-that while sharing relocated pages between processes. An
+`DF_1_PIE`. The Loader places the program as it does a library, and relocates it the same
+way; nothing may need or open it. Each program and library file goes at a base the Loader
+keeps for that file and uses in every process that loads it: a random page in a window of
+the address space's upper half that is itself placed at random
+([address randomization](address-randomization-proposal.md)). An object whose base a process
+has already reserved, which only a reservation the program made itself or the same file
+opened as a second object can do, is placed wherever the kernel finds room and relocated for
+that process alone. What a process reserves without naming an address, its stacks and heap
+among them, the kernel places from a random point of each process's own. An
 `ET_EXEC` program still loads at its link address. The only one built is the Loader
 itself, which the kernel places, since the C library's static startup assumes a load
 bias of zero. Relocations
@@ -745,7 +749,8 @@ such as CPython's importer, open them.
 Objects are identified by the name they were requested under; files are not compared.
 Opening the same soname, or the same path, again answers with the object already placed.
 The same file opened once by soname and once by path becomes two objects, placed twice
-with separate data. Refer to each file consistently to avoid this.
+with separate data, the second away from the file's base. Refer to each file consistently
+to avoid this.
 
 `RTLD_GLOBAL` and `RTLD_LOCAL` are honored: a locally opened object is visible through
 its own handle and its dependencies, but not through `RTLD_DEFAULT`. An object binds

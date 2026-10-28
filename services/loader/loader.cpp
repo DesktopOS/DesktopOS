@@ -283,6 +283,26 @@ bool readBootConfiguration(const Archive &archive, BootConfiguration &into) {
   return true;
 }
 
+// Whether a namespace path names a file on the sealed system volume, which can never change: under
+// /Desktop, with no . or .. component that could lead out of it. A file the Loader cannot be sure
+// of counts as one that can change, whose image goes with the last process using it.
+bool sealedPath(std::string_view path) {
+  constexpr std::string_view kSealed = "/Desktop/";
+  if (!path.starts_with(kSealed)) {
+    return false;
+  }
+
+  for (size_t at = 1; at <= path.size();) {
+    auto end = std::min(path.find('/', at), path.size());
+    auto component = path.substr(at, end - at);
+    if ((component == ".") || (component == "..")) {
+      return false;
+    }
+    at = end + 1;
+  }
+  return true;
+}
+
 // Image source backed by one mapping of the boot archive. Graph objects share its
 // pageset; file lookup uses the archive's entry table.
 class ArchiveSource : public loader::Source {
@@ -296,6 +316,7 @@ public:
     }
 
     into.pages = archive_.pageset;
+    into.sealed = true;
     return true;
   }
 
@@ -341,6 +362,7 @@ public:
 
     into.payload = file_.payload;
     into.pages = file_.pages;
+    into.sealed = sealedPath(path_);
     return true;
   }
 
@@ -364,6 +386,7 @@ public:
       if (desktop::filesystem::sameName(file->name, name)) {
         into.payload = file->payload;
         into.pages = file->pages;
+        into.sealed = sealedPath(where_);
         return true;
       }
     }
@@ -857,7 +880,8 @@ void giveImage(Launched &launched, size_t first, size_t count) {
   }
 }
 
-void buildProcess(const loader::Located &image, const loader::Source &libraries, const char *name,
+void buildProcess(const loader::Located &image, const loader::Source &libraries,
+                  loader::ImageRegistry &images, const char *name,
                   desktop::base::Channel &serviceRegistry, desktop::base::Channel &provider,
                   desktop::base::System &system, const Grants &grants, StartOptions &options,
                   const std::vector<std::string> &arguments,
@@ -1046,7 +1070,7 @@ void buildProcess(const loader::Located &image, const loader::Source &libraries,
     }
 
     phase("Loading the object graph", [&] {
-      loader::loadGraph(launched.space, launched.process.handle(), objects, launched.image,
+      loader::loadGraph(launched.space, launched.process.handle(), images, objects, launched.image,
                         layout.entryPoint, launched.debugged);
     });
 
@@ -1449,8 +1473,8 @@ public:
       session->launched.path = std::move(path);
 
       desktop::base::traceBegin(kTrace, "buildProcess");
-      buildProcess(image, *libraries, name, registry.second, provided.second, system, grants,
-                   options, arguments, environment, session->launched);
+      buildProcess(image, *libraries, images_, name, registry.second, provided.second, system,
+                   grants, options, arguments, environment, session->launched);
       desktop::base::traceEnd(kTrace, "buildProcess");
 
       // The program can now make registry requests. Starting the server after the process is fine,
@@ -1920,7 +1944,7 @@ public:
       co_await makeDataDirectory(root, loader::dataDirectory(name));
     }
 
-    loader::Located image{program->payload, program->pages};
+    loader::Located image{program->payload, program->pages, sealedPath(path)};
     desktop::base::traceBegin(kTrace, "startWith");
     auto *session = startWith(name.c_str(), path, asService, grants, std::move(bounds), image,
                               std::move(libraries), std::move(program), std::move(options),
@@ -2472,7 +2496,7 @@ public:
 
     auto reserved = launched.image.size();
     try {
-      loader::loadAdded(launched.space, launched.process.handle(), launched.objects, added,
+      loader::loadAdded(launched.space, launched.process.handle(), images_, launched.objects, added,
                         launched.image, launched.debugged);
     } catch (const std::exception &thrown) {
       launched.objects.resize(before);
@@ -3557,6 +3581,11 @@ private:
 
   // Keyed by the path they were walked from. See librariesAt.
   std::map<std::string, std::shared_ptr<const loader::Source>> librarySources_;
+
+  // The base each program and library file is placed at in every process, from windows chosen at
+  // random unless the boot option aslr=0 asks for the same layout every time. See
+  // library/address-randomization-proposal.md.
+  loader::ImageRegistry images_{desktop::base::commandLineOption("aslr") != "0"};
   CatalogState catalogState_ = CatalogState::kBootstrap;
   std::vector<desktop::base::Channel> activationWaiters_;
 

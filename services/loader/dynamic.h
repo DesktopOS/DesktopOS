@@ -8,6 +8,7 @@
  **********************************************************/
 #pragma once
 #include "image.h"
+#include "images.h"
 
 #include <elf.h>
 #include <string>
@@ -35,6 +36,14 @@ struct Object {
   // one.
   Payload payload;
   desktop::base::PagesetRef pages;
+
+  // Whether the file can never change; see Located.
+  bool sealed = false;
+
+  // The base every process places this file at, while the Loader keeps it; null for an object
+  // placed for its process alone, because it is fixed, no window had room, or the process had
+  // already reserved those addresses.
+  std::shared_ptr<Image> image;
 
   // The load address and address span. A fixed object (ET_EXEC) loads at its link address with a
   // bias of zero; anything else (ET_DYN) is placed and its bias is wherever that was.
@@ -136,11 +145,16 @@ bool extendGraph(const Source &libraries, const std::string &name, bool global,
 // `debugged`, so a debugger can write breakpoints into them; writable segments use private
 // pagesets filled here. Relocations must target writable staging segments, so the child needs no
 // interpreter for startup binding.
+//
+// Each object that is not fixed goes at the base `images` keeps for its file, the same in every
+// process, or wherever there is room if that cannot be had; see Object::image.
+//
 // reservations retains allocated VMARs for the caller; entryPoint receives the biased entry.
 // On exception, the caller releases reservations already accumulated.
 void loadGraph(desktop::base::AddressSpaceRef space, desktop::ProcessHandle payer,
-               std::vector<Object> &objects, std::vector<desktop::base::Vmar> &reservations,
-               uintptr_t &entryPoint, bool debugged);
+               ImageRegistry &images, std::vector<Object> &objects,
+               std::vector<desktop::base::Vmar> &reservations, uintptr_t &entryPoint,
+               bool debugged);
 
 // Places loaded-object metadata in a separate reservation and returns ownership.
 // The initial stack points to it; runtime startup and later thread creation use
@@ -150,7 +164,9 @@ desktop::base::Vmar placeModules(desktop::base::AddressSpaceRef space, desktop::
 
 // Places and relocates the objects from `added` onward into a running process.
 //
-// The same placement and binding as loadGraph, resolving against all of `objects`. TLS modules
+// The same placement and binding as loadGraph, resolving against all of `objects`. An object whose
+// file's base the process has already reserved, for another object or itself, is placed elsewhere
+// for this process alone. TLS modules
 // receive new indices for lazy per-thread allocation. Fixed TP-offset relocations against these
 // modules throw NotImplementedException; they cannot fit in existing threads' static blocks.
 //
@@ -159,6 +175,6 @@ desktop::base::Vmar placeModules(desktop::base::AddressSpaceRef space, desktop::
 // objects. Nothing is appended if loading throws: what was placed is released, the added objects
 // are unusable, and the caller drops them.
 void loadAdded(desktop::base::AddressSpaceRef space, desktop::ProcessHandle payer,
-               std::vector<Object> &objects, size_t added,
+               ImageRegistry &images, std::vector<Object> &objects, size_t added,
                std::vector<desktop::base::Vmar> &reservations, bool debugged);
 } // namespace desktop::loader

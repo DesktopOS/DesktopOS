@@ -14,6 +14,7 @@ program_sources += {
     'loader/loader.cpp',
     'loader/image.cpp',
     'loader/dynamic.cpp',
+    'loader/images.cpp',
     'loader/manifest.cpp',
     'loader/json.cpp',
   ) + boot_archive_source,
