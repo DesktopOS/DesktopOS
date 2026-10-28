@@ -38,8 +38,8 @@ namespace {
 // finds nothing to do is cheaper than getting that wrong.
 constexpr uint64_t kSweepInterval = 250000;
 
-// The low-water mark is 1/16 of the machine's memory at boot, a few thousand pages on the boards we
-// run: enough for the sweep to act before allocations fail, but low enough that a machine with
+// The low-water mark is 1/16 of the memory free when the sweep starts, about 128 MB of a 2 GB QEMU
+// guest: enough for the sweep to act before allocations fail, but low enough that a machine with
 // spare memory never pays for a large cache.
 constexpr uint64_t kLowWaterFraction = 16;
 

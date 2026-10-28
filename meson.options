@@ -16,8 +16,8 @@ option(
 option(
   'qemu_memory',
   type: 'string',
-  value: '1024',
-  description: 'RAM (in MB) given to QEMU by the "run" and "debug" targets',
+  value: '2048',
+  description: 'RAM (in MB) of the machine the QEMU commands describe, which tools/run.py boots unless given --memory',
 )
 
 option(
