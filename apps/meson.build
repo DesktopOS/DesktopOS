@@ -285,6 +285,7 @@ program_sources += {
     'testsuite/handles.cpp',
     'testsuite/reservations.cpp',
     'testsuite/imageprotection.cpp',
+    'testsuite/placement.cpp',
     'testsuite/signals.cpp',
     'testsuite/debugger.cpp',
     'testsuite/exceptions.cpp',

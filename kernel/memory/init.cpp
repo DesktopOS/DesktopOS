@@ -393,6 +393,7 @@ void initializeMemory() {
   // against its own snapshot rather than an empty pool.
   poolSelfTest();
   heapSelfTest();
+  rangeAllocatorSelfTest();
 
   // Last, because they rely on the heap and allocator tested above: a pageset is an object, a
   // contiguous one holds an allocator block, and the slot table describing its pages is made of

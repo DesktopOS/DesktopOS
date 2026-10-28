@@ -142,6 +142,9 @@ private:
   // the pager for. A compressed page ends it too, rather than being expanded for a fault in front
   // of it (see Pageset::faultAhead). A zero-filled pageset's claimed pages are produced, as a fault
   // on them would be.
+  //
+  // In a copy-on-write span, only pages with no entry at all are mapped, and read-only, as a read
+  // fault maps them: an entry there may be the reservation's own copy.
   void mapAhead(const Vmar::Mapping &record, uintptr_t from, uintptr_t limit);
 
   // Compresses up to `wanted` pages of this reservation's own memory and returns how many frames

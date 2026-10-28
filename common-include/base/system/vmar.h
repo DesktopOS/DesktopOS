@@ -87,6 +87,13 @@ inline constexpr size_t kVmarLabelLength = 64;
 // 64 KB after it, so such a value plus a structure offset or array index faults too. A V8 platform
 // reports this as the zero segment's size. See kernel/memory/large-reservations-proposal.md.
 inline constexpr uintptr_t kUserArenaStart = 0x100010000;
+
+// The upper half of user space, which the kernel's automatic placement leaves alone while the lower
+// half has room. Reservations made at a named address go anywhere in the arena, and the Loader
+// places programs and libraries here, so an object a process opens later finds its addresses free.
+// See library/address-randomization-proposal.md.
+inline constexpr uintptr_t kUserImageStart = 0x400000000000;
+inline constexpr uintptr_t kUserImageLimit = 0x800000000000;
 } // namespace desktop
 
 namespace desktop::base {
@@ -98,9 +105,14 @@ namespace desktop::base {
 // Automatic placements leave a page gap between reservations. Closing the last VMAR handle
 // releases its mappings and returns the range to the address space.
 //
+// Automatic placement starts at a random page chosen for each address space when it is created
+// (the same page for every process with the boot option aslr=0): it takes the lowest address with
+// room at or above that page and below kUserImageStart, then the lowest below kUserImageStart, and
+// only then the lowest anywhere.
+//
 // `alignment` is zero for a page, or a power of two no smaller than a page that the start must be
-// a multiple of: automatic placement chooses the lowest such address with room, and a requested
-// start that is not one is kInvalid.
+// a multiple of: automatic placement chooses such an address, and a requested start that is not
+// one is kInvalid.
 SystemCall SystemCallError vmarReserve(AddressSpaceHandle addressSpace, size_t size,
                                        size_t alignment, uintptr_t *start, VmarHandle *vmar);
 

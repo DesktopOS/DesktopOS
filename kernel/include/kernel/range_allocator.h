@@ -216,7 +216,23 @@ public:
   // one faults instead of reaching the next. The gap is part of choosing an address, not part of
   // the span, so allocateAt (where the caller chose the address) adds none.
   uintptr_t allocate(size_t size, size_t gap, size_t alignment, const Payload &payload) {
-    auto address = findFree(size, gap, alignment);
+    return allocate(size, gap, alignment, payload, start_, limit_);
+  }
+
+  // As above, but preferring [from, ceiling): the lowest free range at or after `from` that ends by
+  // `ceiling`, then the lowest that ends by `ceiling`, and only then the lowest anywhere. This is
+  // how an address space places reservations from a random cursor while keeping clear of the part
+  // of its arena it leaves for placement at an address.
+  uintptr_t allocate(size_t size, size_t gap, size_t alignment, const Payload &payload,
+                     uintptr_t from, uintptr_t ceiling) {
+    auto address = findFree(size, gap, alignment, from, ceiling);
+    if (!address && (from > start_)) {
+      address = findFree(size, gap, alignment, start_, ceiling);
+    }
+    if (!address && (ceiling < limit_)) {
+      address = findFree(size, gap, alignment, start_, limit_);
+    }
+
     if (address) {
       Pool pool(*this, 1);
       insert(Span{address, address + size, payload}, pool);
@@ -231,12 +247,20 @@ public:
   // address zero, which depends on where it lands. The payload must be right before inserting,
   // since it decides whether the span merges with its neighbour.
   uintptr_t findFree(size_t size, size_t gap, size_t alignment) const {
+    return findFree(size, gap, alignment, start_, limit_);
+  }
+
+  // The lowest free range that starts at or after `floor` and ends by `ceiling`, or zero.
+  uintptr_t findFree(size_t size, size_t gap, size_t alignment, uintptr_t floor,
+                     uintptr_t ceiling) const {
     assert(alignment && !(alignment & (alignment - 1)));
-    if (!size) {
+    floor = std::max(floor, start_);
+    ceiling = std::min(ceiling, limit_);
+    if (!size || (floor >= ceiling)) {
       return 0;
     }
 
-    Search search{size, gap, alignment};
+    Search search{size, gap, alignment, floor, ceiling};
     uintptr_t found = 0;
     if (root_) {
       if (search.within(*this, root_, start_, found)) {
@@ -395,16 +419,21 @@ private:
     Node *spare_ = nullptr;
   };
 
-  // Finding the lowest hole that fits, descending only into subtrees whose holes could.
+  // Finding the lowest hole that fits within [floor, ceiling), descending only into subtrees whose
+  // holes could.
   struct Search {
     size_t size;
     size_t gap;
     size_t alignment;
+    uintptr_t floor;
+    uintptr_t ceiling;
 
-    // Whether [candidate, candidate + size) fits below `end`, where candidate is the first multiple
-    // of the alignment at or after `cursor`. Arranged so nothing wraps, since the bounds can be
-    // near the top of the address space.
+    // Whether [candidate, candidate + size) fits below `end` and the ceiling, where candidate is
+    // the first multiple of the alignment at or after both `cursor` and the floor. Arranged so
+    // nothing wraps, since the bounds can be near the top of the address space.
     bool fits(uintptr_t cursor, uintptr_t end, uintptr_t &candidate) const {
+      cursor = std::max(cursor, floor);
+      end = std::min(end, ceiling);
       if (cursor >= end) {
         return false;
       }
@@ -423,6 +452,12 @@ private:
     // the end of the range, leaving no room after it.
     bool within(const RangeAllocator &owner, const Node *node, uintptr_t cursor,
                 uintptr_t &found) const {
+      // Every hole here ends by the subtree's last limit and starts at or after the cursor, so a
+      // subtree wholly below the floor or above the ceiling has none to offer.
+      if ((node->highest <= floor) || (cursor >= ceiling)) {
+        return false;
+      }
+
       // A hole between two spans must hold the gap and the size; the one before the subtree
       // already starts after its gap.
       auto leading = (node->lowest > cursor) && (node->lowest - cursor >= size);

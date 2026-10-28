@@ -118,15 +118,19 @@ public:
   // Sets the arena, once. The kernel's own loader narrows it around an image placed outside the
   // reservation system; processes built through processCreate get the whole lower half above
   // kUserArenaStart, since a user-mode loader places everything as reservations.
+  //
+  // Also chooses where automatic placement starts: a random page in the lower half of the part of
+  // the arena below kUserImageStart, or the arena's start with the boot option aslr=0.
   void setArena(uintptr_t start, uintptr_t limit);
 
   // Places a reservation in the arena and returns the object that owns it, or zero (creating
   // nothing) if there is no room.
   //
-  // A requested address of zero lets the arena choose. Any other address is required, as when a
-  // loader places an image at the address the image specifies, and is refused if unavailable rather
-  // than moved. `alignment` is zero for a page, or a power of two no smaller than one, which the
-  // address must be a multiple of.
+  // A requested address of zero lets the arena choose: the lowest hole at or above the cursor
+  // setArena chose and below kUserImageStart, then the lowest below kUserImageStart, then the
+  // lowest anywhere. Any other address is required, as when a loader places an image at the address
+  // it chose, and is refused if unavailable rather than moved. `alignment` is zero for a page, or a
+  // power of two no smaller than one, which the address must be a multiple of.
   uintptr_t reserve(uintptr_t requestedStart, size_t size, size_t alignment, VmarRef &vmar);
 
   // Allocate, map, protect and decommit within a reservation, and release part of one. These live
@@ -290,6 +294,11 @@ private:
   // ~Vmar takes this lock first, so a reservation found here cannot be destroyed until the finder
   // is done.
   RangeAllocator<Vmar *, SpanCharge> regions_;
+
+  // Where automatic placement starts, and the end of the part of the arena it keeps to while that
+  // has room. Set with the arena.
+  uintptr_t cursor_ = 0;
+  uintptr_t automaticLimit_ = 0;
 
   // Separate from Object::lock_, which Object::waitMultiple takes on arbitrary objects; ordering
   // page faults against it would order this against every object.

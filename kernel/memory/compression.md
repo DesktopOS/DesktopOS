@@ -62,7 +62,9 @@ protocol covers the stack every service's executor runs on.
 A fault in a pageset mapping also maps the pages after it (`Vmar::mapAhead`), but
 stops at a compressed or compressing page instead of restoring it
 (`Pageset::faultAhead`), so touching one page does not undo the sweep's work on the
-pages beyond it.
+pages beyond it. A fault in a copy-on-write span maps ahead too, read-only, but skips
+any page with an entry of its own, since a compressed entry there is the span's private
+copy rather than the pageset's page.
 
 ## Restoration and selection
 

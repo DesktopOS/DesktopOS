@@ -25902,6 +25902,8 @@ int useWallpaper();
 int useLargeReservations();
 int measureReservations();
 int useImageProtection();
+int usePlacement();
+int placementChild(const char *mode);
 
 static int finishSuite();
 
@@ -25950,6 +25952,9 @@ int main(int argc, char *argv[], char *[]) {
   }
   if ((argc == 2) && !strcmp(argv[1], "--stack-overflow")) {
     return stackOverflowChild();
+  }
+  if ((argc == 2) && !strncmp(argv[1], "--placement=", 12)) {
+    return placementChild(argv[1] + 12);
   }
   if ((argc == 2) && !strncmp(argv[1], "--execute=", 10)) {
     return executeMemoryChild(argv[1] + 10);
@@ -26327,6 +26332,10 @@ int main(int argc, char *argv[], char *[]) {
 
   // After runtime objects, which counts the test plugin's opens from none.
   if (auto result = runTest("image protection", useImageProtection)) {
+    return result;
+  }
+
+  if (auto result = runTest("placement", usePlacement)) {
     return result;
   }
 

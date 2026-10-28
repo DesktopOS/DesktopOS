@@ -10,14 +10,19 @@
 
 #include <cstdio>
 #include <cstring>
+#include <kernel/commandline.h>
 #include <kernel/compress.h>
 #include <kernel/pager.h>
+#include <kernel/random.h>
 #include <kernel/trace.h>
 #include <kernel/vmar.h>
 #include <new>
 #include <utility>
 
 namespace desktop::kernel {
+
+// The image half ends where user space does, so automatic placement's fallback is all of it.
+static_assert(kUserImageLimit == kUserAddressLimit);
 
 static AddressSpace *SystemAddressSpace;
 
@@ -624,8 +629,9 @@ uintptr_t AddressSpace::reserve(uintptr_t requestedStart, size_t size, size_t al
       address = requestedStart;
     } else {
       // Leave an untouched page after each reservation, so running off the end faults instead of
-      // reaching the next one.
-      address = regions_.allocate(rounded, kPageSize, alignment, reservation.get());
+      // reaching the next one. From the cursor and below the image half first; see setArena.
+      address = regions_.allocate(rounded, kPageSize, alignment, reservation.get(), cursor_,
+                                  automaticLimit_);
     }
 
     if (address) {
@@ -706,6 +712,20 @@ void AddressSpace::setArena(uintptr_t start, uintptr_t limit) {
     throw InvalidParameterException();
   }
 
+  // Automatic placement keeps below the image half while it has room, and starts from a random page
+  // in the lower half of that part, so at least half of it lies above the cursor and a large
+  // reservation still fits there. One cursor rather than a random choice per reservation keeps a
+  // process's memory together, so it needs no more page tables than packed placement would.
+  auto automaticLimit =
+      (limit > kUserImageStart) && (start < kUserImageStart) ? kUserImageStart : limit;
+  auto cursor = start;
+  auto choices = (automaticLimit - start) / 2 / kPageSize;
+  if (choices && commandLineNumber("aslr", 1)) {
+    uint64_t value;
+    randomRead(&value, sizeof(value));
+    cursor = start + (value % choices) * kPageSize;
+  }
+
   Spinlock::Region lock(regionLock_);
 
   if (regions_.limit()) {
@@ -713,6 +733,8 @@ void AddressSpace::setArena(uintptr_t start, uintptr_t limit) {
   }
 
   regions_.reset(start, limit);
+  cursor_ = cursor;
+  automaticLimit_ = automaticLimit;
 }
 
 bool AddressSpace::touch(const void *address, size_t size, bool write) {

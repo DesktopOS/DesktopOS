@@ -363,9 +363,9 @@ Vmar::FaultAnswer Vmar::fault(uintptr_t page, bool write, bool fetch, bool allow
   }
 
   // A pageset mapping shows whatever the pageset has, so map the following pages now to save a
-  // fault each. Copy-on-write spans are excluded: past the first write they mix private and pageset
-  // pages.
-  if (record.kind == Kind::kPageset) {
+  // fault each. A copy-on-write span does too, read-only, where a page has no entry yet: past the
+  // first write it mixes private and pageset pages, and a private one always has an entry.
+  if (record.kind != Kind::kAnonymous) {
     mapAhead(record, page + kPageSize, mapping->limit);
   }
 
@@ -535,10 +535,17 @@ void Vmar::mapAhead(const Mapping &record, uintptr_t from, uintptr_t limit) {
     end = limit;
   }
 
+  auto copyOnWrite = record.kind == Kind::kCopyOnWrite;
   for (auto at = from; at < end; at += kPageSize) {
     auto address = reinterpret_cast<void *>(at);
     auto pte = findUserPte(space_->root(), address);
     if (pte && pte->present()) {
+      continue;
+    }
+
+    // In a copy-on-write span, any entry at all may be this reservation's own page: a copy that was
+    // compressed, or one kept behind kNoAccess. Only an empty entry still shows the pageset.
+    if (copyOnWrite && pte && !pte->invalid()) {
       continue;
     }
 
@@ -549,8 +556,10 @@ void Vmar::mapAhead(const Mapping &record, uintptr_t from, uintptr_t limit) {
     }
 
     // Read-only on the same terms as in fault(): a page mapped ahead must not get a right the
-    // faulting page would not have.
-    auto permissions = backing.writable ? record.permissions : readOnly(record.permissions);
+    // faulting page would not have. An unwritten copy-on-write page is always read-only, so its
+    // first write takes the copy.
+    auto permissions =
+        (backing.writable && !copyOnWrite) ? record.permissions : readOnly(record.permissions);
 
     try {
       // Never owned by this address space: mapAhead only maps pages the pageset already has.

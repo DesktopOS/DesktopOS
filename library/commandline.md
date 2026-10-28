@@ -8,6 +8,7 @@ the log and trace settings to child environments.
 |---|---|---|
 | `log=info,Vfs=debug` | `DESKTOP_LOG` | Default level and comma-separated `tag=level` overrides |
 | `trace=loader,rpc` | `DESKTOP_TRACE` | Comma-separated trace categories, or `all` |
+| `aslr=0` | none | Place every process the same way at each launch: the kernel's automatic placement starts at the bottom of the arena rather than at a random page; see [address randomization](address-randomization-proposal.md) |
 | `smp=1` | none | How many processors to start. Absent starts every one the firmware describes |
 | `idledepth=0` | none | The deepest idle state a processor may use, counting from 0; see [kernel/idle.md](../kernel/idle.md#choosing-a-state) |
 | `pstates=0` | none | Processors keep the frequency firmware left them at, with no performance states given to the kernel; see [kernel/performance.md](../kernel/performance.md#who-decides-what) |

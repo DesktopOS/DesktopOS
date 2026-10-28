@@ -18,6 +18,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <string>
+#include <sys/auxv.h>
 #include <sys/socket.h>
 #include <sys/wait.h>
 #include <thread>
@@ -27,8 +28,9 @@
 // socket, as a client on another machine drives it over TCP. The child is the suite started with
 // --debuggee --input; see ports/lldb/README.md.
 //
-// The child is the same image as the suite, placed at the same fixed address, so the suite's own
-// addresses of DebuggeeTarget and DebuggeeResult are the child's too.
+// The child is the same image as the suite, so its addresses of DebuggeeTarget and DebuggeeResult
+// are the suite's moved by however far apart the two images' entry points are; the child's is in
+// the auxiliary vector the server reports.
 namespace desktop {
 int debuggeeChild(bool input);
 int testDebugger();
@@ -218,6 +220,34 @@ private:
   std::string output_;
 };
 
+// The bytes of a qXfer reply's binary data, after its 'l' or 'm', with the protocol's escapes
+// undone:
+// '}' followed by a byte XORed with 0x20.
+std::string unescaped(const std::string &reply) {
+  std::string bytes;
+  for (size_t index = 1; index < reply.size(); ++index) {
+    if ((reply[index] == '}') && (index + 1 < reply.size())) {
+      bytes += static_cast<char>(reply[++index] ^ 0x20);
+    } else {
+      bytes += reply[index];
+    }
+  }
+  return bytes;
+}
+
+// The entry point in an auxiliary vector, or zero.
+uintptr_t entryIn(const std::string &vector) {
+  constexpr uint64_t kEntry = 9;
+  for (size_t at = 0; at + 2 * sizeof(uint64_t) <= vector.size(); at += 2 * sizeof(uint64_t)) {
+    uint64_t pair[2];
+    memcpy(pair, vector.data() + at, sizeof(pair));
+    if (pair[0] == kEntry) {
+      return pair[1];
+    }
+  }
+  return 0;
+}
+
 // A stop reply for a SIGTRAP: T05, the signal in hex.
 bool trapped(const std::string &reply) { return reply.rfind("T05", 0) == 0; }
 
@@ -250,7 +280,15 @@ int debug(Remote &remote) {
     failures += report("the library list did not name libbase.so", libraries);
   }
 
-  auto target = reinterpret_cast<uintptr_t>(&DebuggeeTarget);
+  // Where the child's image is relative to the suite's, which only the child's entry point says.
+  auto vector = remote.transact("qXfer:auxv:read::0,ffff");
+  auto entry = vector.empty() ? 0 : entryIn(unescaped(vector));
+  if (!entry) {
+    return failures + report("the auxiliary vector gave no entry point", vector);
+  }
+  auto moved = entry - getauxval(AT_ENTRY);
+
+  auto target = reinterpret_cast<uintptr_t>(&DebuggeeTarget) + moved;
   char breakpoint[64];
   snprintf(breakpoint, sizeof(breakpoint), "Z0,%lx,%d", static_cast<unsigned long>(target),
            kBreakpointKind);
@@ -300,7 +338,7 @@ int debug(Remote &remote) {
   }
 
   // Its memory, read and then written.
-  auto result = reinterpret_cast<uintptr_t>(&DebuggeeResult);
+  auto result = reinterpret_cast<uintptr_t>(&DebuggeeResult) + moved;
   char access[64];
   snprintf(access, sizeof(access), "m%lx,4", static_cast<unsigned long>(result));
   reply = remote.transact(access);
