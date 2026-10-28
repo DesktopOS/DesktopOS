@@ -405,8 +405,8 @@ def report(trace: Trace, top: int, root: str | None, depth: int) -> str:
         problems.append(f"{trace.unfinished_async} calls never came back")
     out.append("  gaps       " + (", ".join(problems) if problems else "none"))
     out.append("")
-    out.append("  Times are the guest's own microseconds under QEMU's interpreter, so they are")
-    out.append("  weighted by emulated instruction count. Use them to compare, not as absolutes.")
+    out.append("  Times are the guest's own microseconds under QEMU, emulated or accelerated, so")
+    out.append("  they depend on its settings. Use them to compare, not as absolutes.")
 
     rows = summarise_spans(trace)
     if rows:
