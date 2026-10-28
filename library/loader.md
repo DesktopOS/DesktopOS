@@ -657,8 +657,11 @@ size apart.
 `DT_NEEDED` graph and applies relocations before the process starts.
 
 Programs are position-independent executables: `ET_DYN`, told apart from a library by
-`DF_1_PIE`. The Loader reserves the program's span before its libraries', wherever the
-arena has room, and relocates it as it does a library; nothing may need or open it. An
+`DF_1_PIE`. The Loader reserves the program's span before its libraries', in the lowest
+hole of the arena that fits, and relocates it as it does a library; nothing may need or
+open it. Every object therefore lands at the same address at each launch;
+[address-randomization-proposal.md](address-randomization-proposal.md) proposes randomizing
+that while sharing relocated pages between processes. An
 `ET_EXEC` program still loads at its link address. The only one built is the Loader
 itself, which the kernel places, since the C library's static startup assumes a load
 bias of zero. Relocations
