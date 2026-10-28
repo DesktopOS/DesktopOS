@@ -26675,11 +26675,13 @@ static int finishSuite() {
 
   auto ending = endingRequested();
 
-  // Logged before the success line, so the harness sets its expectation before that line can match.
-  // A run that ends in a stop is over when the machine is gone, not when the suite passes, and only
-  // the harness can see that.
+  // Printed before the success line, so the harness sets its expectation before that line can
+  // match. A run that ends in a stop is over when the machine is gone, not when the suite passes,
+  // and only the harness can see that. Printed rather than logged: the Logger's lines reach the
+  // console later than the program's own output, so a logged marker arrived after the printed
+  // success line, and the harness took the run as over without the stop.
   if (ending != "none") {
-    desktop::base::logInfo("POWER-STOP requested");
+    printf("POWER-STOP requested\n");
   }
 
   // tools/run.py matches either line.
