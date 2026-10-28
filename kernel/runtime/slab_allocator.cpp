@@ -24,6 +24,8 @@ constexpr size_t kSmallAllocationLimit = size_t{16} * 1024;
 constexpr size_t kMinimumAlignment = 16;
 constexpr uintptr_t kAllocatedMagic = 0x4b48454150414c4c;
 constexpr uintptr_t kFreeMagic = 0x4b48454150465245;
+
+// Slab::state of a slab being retired, from which no allocation can be taken.
 constexpr uint64_t kRetiring = uint64_t{1} << 63;
 
 #ifdef DBG
@@ -54,6 +56,10 @@ struct alignas(kMinimumAlignment) Slab {
   uintptr_t magic;
   Slab *next;
   FreeEntry *freeList;
+
+  // Allocations taken from the slab and not yet given back, or kRetiring. Each one keeps the slab
+  // mapped: whoever holds one may touch the slab until releaseSlabAllocation gives it back, and not
+  // after.
   uint64_t state;
   uint32_t classIndex;
   uint32_t capacity;
@@ -289,19 +295,37 @@ void removeMagazineEntries(Slab *slab) {
   }
 }
 
-bool retireSlab(Slab *slab) {
-  auto &heapClass = Classes[slab->classIndex];
-  auto previous = lockClass(heapClass);
-  if (heapClass.slabCount <= 1) {
-    unlockClass(heapClass, previous);
-    return false;
+// Gives back an allocation's hold on its slab, once the allocation is on a free list or in a
+// magazine, so that the slab cannot be freed with the allocation in neither. Giving back the last
+// hold retires the slab, unless it is its class's only one.
+//
+// The last hold goes from one straight to kRetiring rather than through zero. At zero, another
+// thread could take an allocation from the slab, give it back and retire the slab itself, so the
+// slab may be gone as soon as a hold is given back.
+void releaseSlabAllocation(Slab *slab, size_t classIndex) {
+  auto state = __atomic_load_n(&slab->state, __ATOMIC_RELAXED);
+  while (state > 1) {
+    if (__atomic_compare_exchange_n(&slab->state, &state, state - 1, true, __ATOMIC_RELEASE,
+                                    __ATOMIC_RELAXED)) {
+      return;
+    }
   }
 
-  uint64_t empty = 0;
-  if (!__atomic_compare_exchange_n(&slab->state, &empty, kRetiring, false, __ATOMIC_ACQ_REL,
-                                   __ATOMIC_RELAXED)) {
-    unlockClass(heapClass, previous);
-    return false;
+  // Decided under the class lock, which retiring needs. The count can still rise meanwhile, since
+  // taking an allocation from a magazine does not hold it.
+  auto &heapClass = Classes[classIndex];
+  auto previous = lockClass(heapClass);
+  for (;;) {
+    if ((state == 1) && (heapClass.slabCount > 1)) {
+      if (__atomic_compare_exchange_n(&slab->state, &state, kRetiring, true, __ATOMIC_ACQ_REL,
+                                      __ATOMIC_RELAXED)) {
+        break;
+      }
+    } else if (__atomic_compare_exchange_n(&slab->state, &state, state - 1, true, __ATOMIC_RELEASE,
+                                           __ATOMIC_RELAXED)) {
+      unlockClass(heapClass, previous);
+      return;
+    }
   }
 
   Slab **link = &heapClass.slabs;
@@ -318,7 +342,6 @@ bool retireSlab(Slab *slab) {
   removeMagazineEntries(slab);
   slab->magic = kFreeMagic;
   freePool(slab, KernelUse::kHeap);
-  return true;
 }
 
 Slab *createSlabWithPressure(size_t classIndex) {
@@ -409,7 +432,6 @@ void freeSmall(void *pointer, AllocationHeader *header) {
 #endif
   header->magic = kFreeMagic;
 
-  uint64_t remaining;
   if (PageMagazinesEnabled) {
     auto processor = currentPcb();
     Spinlock::Region lock(processor->heapMagazineLock);
@@ -418,21 +440,20 @@ void freeSmall(void *pointer, AllocationHeader *header) {
       drainMagazineLocked(classIndex, magazine, kHeapMagazineBatch);
     }
     magazine.entries[magazine.count++] = pointer;
-    remaining = __atomic_sub_fetch(&slab->state, 1, __ATOMIC_RELEASE);
   } else {
     auto &heapClass = Classes[classIndex];
     auto previous = lockClass(heapClass);
     auto entry = static_cast<FreeEntry *>(pointer);
     entry->next = slab->freeList;
     slab->freeList = entry;
-    remaining = __atomic_sub_fetch(&slab->state, 1, __ATOMIC_RELEASE);
     unlockClass(heapClass, previous);
   }
 
   __atomic_add_fetch(&Classes[classIndex].frees, 1, __ATOMIC_RELAXED);
-  if (!remaining) {
-    retireSlab(slab);
-  }
+
+  // Last, since the slab may be gone once it returns, and outside this processor's magazine lock,
+  // since retiring takes every magazine's.
+  releaseSlabAllocation(slab, classIndex);
 }
 
 } // namespace
