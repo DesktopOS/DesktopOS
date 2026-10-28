@@ -241,6 +241,12 @@ public:
   base::rpc::Handled rekey(RekeyContext context) override;
   base::rpc::Handled setKillSwitch(SetKillSwitchContext context) override;
 
+  base::rpc::Handled fail(FailContext context) override {
+    base::logInfo("Ending with code %lld, as asked.",
+                  static_cast<long long>(context.params().getCode()));
+    base::processExit(context.params().getCode());
+  }
+
 private:
   Simulator &simulator_;
 };

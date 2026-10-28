@@ -4875,7 +4875,12 @@ desktop::base::Task watchShowing(desktop::rpc::Display::Client &display, Screen 
 
 // Follows the display's mode. A long-pending call rather than a poll: the request carries the
 // generation the screen is laid out for, and the reply arrives when the device moves to another.
-desktop::base::Task watchDisplay(desktop::rpc::Display::Client &display, Screen &screen,
+//
+// A display whose driver ended leaves nothing to show the desktop on, and the device the Device
+// Manager binds again is a new one this process does not have. The Compositor is essential, so
+// ending here restarts the machine. See library/loader.md#when-a-service-ends.
+desktop::base::Task watchDisplay(desktop::base::rpc::Client &transport,
+                                 desktop::rpc::Display::Client &display, Screen &screen,
                                  uint32_t generation) {
   for (;;) {
     auto request = display.watchRequest();
@@ -4883,6 +4888,12 @@ desktop::base::Task watchDisplay(desktop::rpc::Display::Client &display, Screen 
 
     auto changed = co_await request.send();
     if (!changed.ok()) {
+      if (desktop::base::connectionLost(transport)) {
+        desktop::base::logError("The display's driver ended, and the desktop cannot be shown "
+                                "without it.");
+        desktop::base::processExit(1);
+      }
+
       desktop::base::logError("Watching the display failed with %ld.",
                               static_cast<long>(changed.status()));
       co_return;
@@ -4983,7 +4994,7 @@ int main(int, char *argv[], char *[]) {
   screen.keepWorkspaces();
   screen.followApplications();
 
-  executor.spawn(watchDisplay(display, screen, screen.generation()));
+  executor.spawn(watchDisplay(displayTransport, display, screen, screen.generation()));
   executor.spawn(watchShowing(display, screen));
 
   // Counted from startup, as if the boot were input. Plugged in until the firmware says otherwise,

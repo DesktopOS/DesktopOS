@@ -30,4 +30,9 @@ interface WirelessSim {
   # Sets the station's radio kill switch, as a laptop's hardware switch: on stops the radio and
   # keeps it from starting, and off lets it start again, rejoining what it was asked to join.
   setKillSwitch @4 (on :Bool) -> ();
+
+  # Ends the driver's program with exit `code`, as a driver that failed, for checking that the
+  # Device Manager offers its device again (see drivers/README.md#when-a-driver-ends). Never
+  # answered.
+  fail @5 (code :Int64) -> ();
 }

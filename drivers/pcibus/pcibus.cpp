@@ -260,9 +260,10 @@ class PciBus : public desktop::rpc::DriverProvider::Service {
 public:
   explicit PciBus(desktop::base::Executor &executor) : executor_(executor), callers_(*this) {}
 
-  // Powers down a published function no driver took: saves its header and moves it to D3hot. Only
-  // functions of classes that are peripherals with nothing else depending on them, and only through
-  // the power management capability. Anything else answers kNotFound and is left as it is.
+  // Powers down a published function no driver took, or whose driver ended: saves its header and
+  // moves it to D3hot. Only functions of classes that are peripherals with nothing else depending
+  // on them, and only through the power management capability. Anything else answers kNotFound and
+  // is left as it is.
   //
   // Bridges, host and system functions, storage, displays and the platform's own controllers (an
   // ISA bridge reaches the embedded controller, an SMBus controller and a security processor may

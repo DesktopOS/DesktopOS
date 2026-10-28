@@ -85,6 +85,8 @@
 #include <fcntl.h>
 #include <terminal.capnp.h>
 #include <terminal.rpc.h>
+#include <wirelesssim.capnp.h>
+#include <wirelesssim.rpc.h>
 #ifdef __x86_64__
 #include <acpi.capnp.h>
 #include <acpi.rpc.h>
@@ -12567,8 +12569,8 @@ static int useServices() {
   return failures;
 }
 
-// The IDs of the TestService processes still running.
-static std::vector<uint64_t> runningTestServices() {
+// The IDs of the running processes built from `image`.
+static std::vector<uint64_t> runningProcesses(std::string_view image) {
   std::vector<uint64_t> running;
   for (uint64_t after = 0;;) {
     desktop::ProcessListEntry batch[16];
@@ -12579,7 +12581,7 @@ static std::vector<uint64_t> runningTestServices() {
     }
 
     for (size_t index = 0; index < count; ++index) {
-      if ((std::string_view(batch[index].name, batch[index].nameLength) == "TestService") &&
+      if ((std::string_view(batch[index].name, batch[index].nameLength) == image) &&
           (batch[index].state == desktop::ProcessListState::kRunning)) {
         running.push_back(batch[index].id);
       }
@@ -12616,7 +12618,7 @@ static int restartFailedService() {
     ++failures;
   }
 
-  auto before = runningTestServices();
+  auto before = runningProcesses("TestService");
   if (before.size() != 1) {
     debugf("  %zu TestService processes were running, expected one.\n", before.size());
     return 1;
@@ -12669,7 +12671,7 @@ static int restartFailedService() {
     return failures + 1;
   }
 
-  auto after = runningTestServices();
+  auto after = runningProcesses("TestService");
   if ((after.size() != 1) || (after.front() == before.front())) {
     debugf("  afterward %zu TestService processes were running, where process %llu had been.\n",
            after.size(), static_cast<unsigned long long>(before.front()));
@@ -12683,6 +12685,98 @@ static int restartFailedService() {
                          });
   if (answered != desktop::SystemCallError::kSuccess) {
     debugf("  the new instance did not answer: %ld.\n", static_cast<long>(answered));
+    ++failures;
+  }
+
+  return failures;
+}
+
+// A driver that fails has its device offered again: the Device Manager withdraws the device and
+// opens the driver's name, which starts it again, and the device comes back under a new name. The
+// simulated radio's driver is ended through its control service, so this runs only where a test run
+// named that device. See drivers/README.md#when-a-driver-ends.
+static int rebindFailedDriver() {
+  if (!desktop::base::commandLineOption("wirelesstest")) {
+    return 0;
+  }
+
+  debugf("Binding a device again after its driver failed:\n");
+
+  desktop::base::Channel devicesChannel;
+  if (auto status = openService("devices", devicesChannel);
+      status != desktop::SystemCallError::kSuccess) {
+    debugf("  opening \"devices\" failed with %ld.\n", static_cast<long>(status));
+    return 1;
+  }
+
+  desktop::base::rpc::Client devicesTransport(std::move(devicesChannel),
+                                              desktop::rpc::DeviceRegistry::kInterfaceId);
+  desktop::rpc::DeviceRegistry::Client devices(devicesTransport);
+
+  // The simulated radio's name, or empty while it has none.
+  auto radio = [&devices]() -> std::string {
+    auto request = devices.describeRequest();
+    request.setClass("ethernet");
+    auto described = request.send().wait();
+    if (described.ok()) {
+      for (auto device : described.results().getDevices()) {
+        if (std::string_view(device.getDriver().cStr()) == "driver.wirelesssim") {
+          return device.getName().cStr();
+        }
+      }
+    }
+    return {};
+  };
+
+  int failures = 0;
+  auto before = radio();
+  auto drivers = runningProcesses("WirelessSim");
+  if (before.empty() || (drivers.size() != 1)) {
+    debugf("  the simulated radio was %s, with %zu driver process(es).\n",
+           before.empty() ? "not bound" : before.c_str(), drivers.size());
+    return 1;
+  }
+
+  desktop::base::Channel controlChannel;
+  if (auto status = openService("wirelesssim", controlChannel);
+      status != desktop::SystemCallError::kSuccess) {
+    debugf("  opening \"wirelesssim\" failed with %ld.\n", static_cast<long>(status));
+    return 1;
+  }
+
+  {
+    desktop::base::rpc::Client transport(std::move(controlChannel),
+                                         desktop::rpc::WirelessSim::kInterfaceId);
+    desktop::rpc::WirelessSim::Client control(transport);
+    auto request = control.failRequest();
+    request.setCode(3);
+    if (request.send().wait().ok()) {
+      debugf("  the driver answered the call that ends it.\n");
+      ++failures;
+    }
+  }
+
+  // Polled, since the device leaves and comes back in two steps a watch could see as one.
+  auto deadline = desktop::base::deadlineAfter(std::chrono::seconds(10));
+  std::string after;
+  while (desktop::base::MonotonicClock::now() < deadline) {
+    after = radio();
+    if (!after.empty() && (after != before)) {
+      break;
+    }
+    usleep(50000);
+  }
+
+  if (after.empty() || (after == before)) {
+    debugf("  the radio, %s before, was %s afterward.\n", before.c_str(),
+           after.empty() ? "not bound" : after.c_str());
+    ++failures;
+  }
+
+  auto replaced = runningProcesses("WirelessSim");
+  if ((replaced.size() != 1) || (replaced.front() == drivers.front())) {
+    debugf("  afterward %zu WirelessSim processes were running, where process %llu had been.\n",
+           replaced.size(), static_cast<unsigned long long>(drivers.front()));
     ++failures;
   }
 
@@ -26866,6 +26960,12 @@ int main(int argc, char *argv[], char *[]) {
   }
 
   if (auto result = runTest("endsAProcessOverItsLimit", endsAProcessOverItsLimit)) {
+    return result;
+  }
+
+  // Late, since the simulated radio comes back as another device with another interface, which
+  // reorders the network service's interfaces for any test after it.
+  if (auto result = runTest("rebindFailedDriver", rebindFailedDriver)) {
     return result;
   }
 

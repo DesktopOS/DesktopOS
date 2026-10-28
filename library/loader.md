@@ -316,7 +316,8 @@ the reaper in [loader.cpp](../services/loader/loader.cpp) decides what that mean
 **Essential services are the ones the machine cannot run on without**: DesktopFs, Volumes and
 Vfs, since every installed program's code is paged in through them and every process keeps
 the namespace connection it first reached; the Device Manager, which holds every device binding;
-and the Compositor. The out-of-memory sweep never ends one: the Loader marks each with
+the Compositor; and on a PC the Acpi service, whose firmware device other services open once by
+name. The out-of-memory sweep never ends one: the Loader marks each with
 `processSetEssential` before its first thread, and the sweep passes over marked processes (see
 [memory.md](../kernel/memory/memory.md)). When one ends anyway, the Loader logs which and how,
 stops starting it, and asks Power to restart the machine, whose ordered sequence ends the
@@ -358,11 +359,10 @@ against whatever the end decided.
 - **What a service held for its clients is lost.** A service started again is a new process,
   and every connection to the old one is closed with whatever it carried: sockets, audio streams,
   files open on a volume a file system served, a bar item's open menu.
-- **Drivers are not bound again.** A driver is a service the Device Manager opens, and
-  started again it is given none of the devices its last instance drove. See
-  [drivers/README.md](../drivers/README.md).
-- **The system disk's driver is not essential** but the machine cannot run on without it
-  either: losing it fails every page read from the system volume.
+- **A driver started again gets its devices under new names.** The Device Manager offers
+  them again ([When a driver ends](../drivers/README.md#when-a-driver-ends)), and a service
+  that opened a device by name rather than following its class keeps the closed connection.
+  Losing the system volume's disk or the display restarts the machine instead.
 - **An essential service that fails as the machine starts restarts it over and over.** Nothing
   counts restarts across boots.
 - **Restarting without Power is untested on a PC.** `systemPower` there is the kernel's reset

@@ -124,8 +124,8 @@ depth first so the buses behind each bridge are contiguous. Bridges firmware num
 are never renumbered. The aarch64 hardware set puts its NVMe system disk behind a
 PCIe root port to test numbering and opening.
 
-There is no PCI rescan, legacy USB- or IDE-controller support or automatic driver
-restart/rebind policy. Beyond [suspend and resume](#suspend-and-resume), power
+There is no PCI rescan or legacy USB- or IDE-controller support. A driver whose
+program ends has its devices offered again; see [When a driver ends](#when-a-driver-ends). Beyond [suspend and resume](#suspend-and-resume), power
 management is limited to powering down functions with no driver (see
 [Devices with no driver](#devices-with-no-driver)) and what individual drivers
 describe, such as NVMe's autonomous power states and the disks' standby when the
@@ -388,9 +388,10 @@ pageset is gone, since the device may still be writing them; the kernel never
 compresses, moves, discards or reclaims them. A driver unmaps memory only once the
 device has stopped using it.
 
-That lifetime is the device handle's, not the device's: a driver that ends while its
-device is still mastering frees the memory the device may still write. Stopping a
-device's bus mastering when its driver ends is not implemented.
+That lifetime is the device handle's, not the device's, so the Device Manager keeps a
+duplicate of every handle it gives a driver. A driver that ends while its device is
+still mastering leaves the memory in place until another driver has taken the device;
+see [When a driver ends](#when-a-driver-ends).
 
 Ordinary caller pagesets are never given to devices. Block transfers copy through
 driver-owned DMA memory and can return partial transfers according to buffer
@@ -574,6 +575,46 @@ separately.
 The headless suite tests a USB disk at boot and removal/reinsertion through an
 external hub. For manual attachment, `tools/run.py <mode> <arch> --usb` prints a
 loopback QEMU monitor port and the relevant `device_add`/`device_del` commands.
+
+## When a driver ends
+
+A driver is a service the Device Manager opens, so when its program ends the Loader
+counts a failure as for any service
+([When a service ends](../library/loader.md#when-a-service-ends)). The Device Manager
+notices the connection it opened to the driver close (`watchDriver` in
+[devicemanager.cpp](../services/devicemanager/devicemanager.cpp)) and, for each device
+the driver took:
+
+- withdraws it, as a removed device is withdrawn, so callers' connections to it have
+  already closed with the driver, and watchers see it go;
+- removes what it published, if the driver was a bus, asking each child's driver to
+  detach, and so on down;
+- asks its bus to power it down, which PciBus does only for peripherals with power
+  management (see `PciBus::idle` in [pcibus.cpp](pcibus/pcibus.cpp));
+- keeps the duplicate of the device handle the driver was given, so the memory
+  allocated for the device stays in place however the driver left the device;
+- offers it again in a binding pass, which opens the driver's name and so starts it
+  again, unless the Loader has given up on it.
+
+The device comes back under a new name, since class names are not reused, and watchers
+see that as one device leaving and another arriving. Once a driver has taken it again,
+which starts it afresh, the kept handle is released; a device no driver takes again
+keeps its memory until the machine restarts.
+
+Some devices cannot go away without the machine going too:
+
+- **The system volume's disk.** Volumes withdraws the volumes on a disk that leaves,
+  and the namespace ends when the system volume is among them, which restarts the
+  machine because Vfs is essential. The same happens when the disk is unplugged.
+- **The display.** The Compositor ends when its display's driver does, since the
+  device bound again is one it does not have, and the Compositor is essential.
+- **The firmware device.** The Acpi service is essential: Power, the Compositor,
+  Wireless and the Device Manager open `firmware/0` by name and would not find it again.
+
+Other services find a rebound device as they find a hot-plugged one: the Compositor's
+input and Network by watching their classes, Audio by listing outputs when it next
+starts playing. The suite's `rebindFailedDriver` ends the simulated radio's driver and
+checks its device is bound again by a new process.
 
 ## PS/2
 

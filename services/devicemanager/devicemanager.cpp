@@ -115,9 +115,14 @@ struct Driver {
 
   // Created the first time a device is offered to this driver and kept: one channel serves every
   // device it takes, and reopening the name would start a second connection to a program already
-  // running.
+  // running. Dropped when the program ends, so the next offer opens the name again, which starts it
+  // again. See Manager::driverEnded.
   std::unique_ptr<desktop::base::rpc::Client> transport;
   std::unique_ptr<desktop::rpc::DriverProvider::Client> provider;
+
+  // How many times the name was opened, so a watcher of an earlier connection knows it was
+  // replaced.
+  uint64_t opened = 0;
 
   bool mayPresent(std::string_view presented) const {
     return std::find(presents.begin(), presents.end(), presented) != presents.end();
@@ -175,6 +180,12 @@ struct Pending {
   bool idleAsked = false;
   bool idled = false;
 
+  // The kernel's records of the device as drivers that ended drove it, each holding the memory
+  // allocated for the device: a driver that ends leaves its device doing whatever it was, which can
+  // include writing that memory. Released once another driver has taken the device, which resets
+  // it, or once it is removed. Shared, since the binding pass works on a copy of this entry.
+  std::vector<std::shared_ptr<desktop::base::Device>> retired;
+
   bool wasOffered(size_t driver) const {
     for (auto which : tried) {
       if (which == driver) {
@@ -211,6 +222,15 @@ struct Bound {
   // The channel callers reach the device through, owned by its client.
   std::unique_ptr<desktop::base::rpc::Client> transport;
   std::unique_ptr<desktop::rpc::DeviceProvider::Client> connect;
+
+  // A duplicate of the kernel's record of the device that its driver was given, which keeps the
+  // memory allocated for the device in place if the driver ends without stopping the device. See
+  // Pending::retired.
+  desktop::base::Device access;
+
+  // For a bus, whether it has reported publishing everything, shared with its DeviceChannel. A bus
+  // that ends before it does would otherwise leave every later binding pass waiting for it.
+  std::shared_ptr<bool> enumerated;
 };
 } // namespace
 
@@ -229,6 +249,9 @@ public:
 
   desktop::base::rpc::Handled publish(PublishContext context) override;
   desktop::base::rpc::Handled enumerated(EnumeratedContext context) override;
+
+  // Set once a bus reports it has published everything; see Bound::enumerated.
+  const std::shared_ptr<bool> &enumeratedFlag() const { return enumerated_; }
   desktop::base::rpc::Handled region(RegionContext context) override;
   desktop::base::rpc::Handled remove(RemoveContext context) override;
 
@@ -250,6 +273,7 @@ private:
   Pending device_;
   bool bus_;
   uint64_t publisher_;
+  std::shared_ptr<bool> enumerated_ = std::make_shared<bool>(false);
 };
 
 // The manager's end of one driver's connection about one device.
@@ -610,6 +634,7 @@ public:
               driver.provider =
                   std::make_unique<desktop::rpc::DriverProvider::Client>(*driver.transport);
               driver.transport->start();
+              executor_.spawn(watchDriver(which, ++driver.opened));
             }
 
             // Everything the driver will receive is prepared before contacting it. A device whose
@@ -618,6 +643,7 @@ public:
             desktop::base::Pageset registers;
             desktop::base::Interrupt line;
             desktop::base::Device kernelDevice;
+            desktop::base::Device access;
             desktop::base::Pageset dma;
             desktop::base::Channel manager;
             desktop::base::Channel childTransport;
@@ -650,6 +676,7 @@ public:
               }
 
               kernelDevice = createDevice(device);
+              access = kernelDevice.duplicate(desktop::DeviceRights::kObserve);
 
               if (driver.dmaSize) {
                 // Below 4 GB, because a device limited to 32-bit addressing cannot use a pool
@@ -681,6 +708,7 @@ public:
             // PCI function, reaches the others. Only a declared bus may publish on it, which the
             // channel enforces.
             manager = openDeviceChannel(device, driver.bus);
+            auto enumerated = conversations_.back()->device->enumeratedFlag();
 
             auto request = driver.provider->bindRequest();
             auto description = request.initDevice();
@@ -759,6 +787,14 @@ public:
                 busFinished();
               }
 
+              // A driver that ended while this was offered never answered it, so the offer does not
+              // count: its program started again is offered the device too. See driverEnded.
+              if ((response.status() == desktop::SystemCallError::kPeerClosed) ||
+                  (response.status() == desktop::SystemCallError::kCanceled)) {
+                std::erase(queue_[at].tried, which);
+                continue;
+              }
+
               // Declining is normal, not a failure: every virtio-mmio transport on the virt board
               // has the same compatible string, and most slots are empty.
               if (response.status() != desktop::SystemCallError::kNotFound) {
@@ -773,6 +809,10 @@ public:
             bound->deviceId = device.id;
             bound->deviceClass = driver.deviceClass;
             bound->driver = driver.service;
+            bound->access = std::move(access);
+            if (driver.bus) {
+              bound->enumerated = std::move(enumerated);
+            }
             bound->name =
                 driver.deviceClass + "/" + std::to_string(nextClassIndex_[driver.deviceClass]++);
             bound->transport = std::make_unique<desktop::base::rpc::Client>(
@@ -816,6 +856,10 @@ public:
             bound_.push_back(std::move(bound));
             queue_[at].taken = true;
             queue_[at].line.reset();
+
+            // A driver that takes the device starts it afresh, so what an ended driver left it
+            // doing has stopped.
+            queue_[at].retired.clear();
             taken = true;
             ++count;
 
@@ -979,13 +1023,25 @@ public:
       co_return;
     }
 
-    if (queue_[pendingIndex].removed) {
-      context.reply();
-      co_return;
+    (void)co_await removeDevice(id);
+    context.reply();
+    co_return;
+  }
+
+  // Takes a device out of the directory because it is gone: its bus removed it, or the bus's own
+  // driver ended. Its driver is asked to detach, and what the device published goes with it.
+  desktop::base::Async<bool> removeDevice(uint64_t id) {
+    auto pending = std::find_if(queue_.begin(), queue_.end(),
+                                [&](const auto &candidate) { return candidate.id == id; });
+    if ((pending == queue_.end()) || pending->removed) {
+      co_return false;
     }
 
-    queue_[pendingIndex].removed = true;
-    queue_[pendingIndex].line.reset();
+    pending->removed = true;
+    pending->line.reset();
+    pending->retired.clear();
+    pending->childTransport.reset();
+
     Bound *bound = nullptr;
     for (auto &candidate : bound_) {
       if ((candidate->deviceId == id) && candidate->active) {
@@ -1001,9 +1057,108 @@ public:
       membershipChanged();
     }
 
-    queue_[pendingIndex].childTransport.reset();
-    context.reply();
-    co_return;
+    (void)co_await removePublishedBy(id);
+    co_return true;
+  }
+
+  // Removes every device a bus published while bound to device `id`, for a bus that is gone.
+  // Returns how many.
+  desktop::base::Async<size_t> removePublishedBy(uint64_t id) {
+    std::vector<uint64_t> children;
+    for (const auto &candidate : queue_) {
+      auto bus = publishedBy_.find(candidate.publisher);
+      if (candidate.publisher && (bus != publishedBy_.end()) && (bus->second == id) &&
+          !candidate.removed) {
+        children.push_back(candidate.id);
+      }
+    }
+
+    for (auto child : children) {
+      (void)co_await removeDevice(child);
+    }
+    co_return children.size();
+  }
+
+  // Waits for a driver's program to end, which closes the connection this manager opened to it.
+  // `opened` names the connection, so one replaced since is left alone.
+  desktop::base::Task watchDriver(size_t which, uint64_t opened) {
+    auto status = co_await desktop::base::Awaitable(executor_, drivers_[which].transport->channel(),
+                                                    desktop::kSignalPeerClosed);
+    if ((status != desktop::SystemCallError::kSuccess) || (drivers_[which].opened != opened)) {
+      co_return;
+    }
+
+    (void)co_await driverEnded(which);
+    if (bootComplete_) {
+      (void)co_await bindPass(false);
+      if (rescanned_) {
+        (void)co_await idleUnbound();
+      }
+    }
+  }
+
+  // A driver's program ended, so every device it took is withdrawn and offered again, which opens
+  // the driver's name again and so starts it again unless the Loader has given up on it. Each
+  // device is asked of its bus to be powered down meanwhile, which stops a device that can be
+  // stopped, and the kernel's record of it is kept, which keeps its memory in place for a device
+  // that cannot. Everything a bus published goes. See drivers/README.md#when-a-driver-ends.
+  desktop::base::Async<bool> driverEnded(size_t which) {
+    auto held = co_await bindingLock_.lock();
+    auto &driver = drivers_[which];
+    driver.provider.reset();
+    driver.transport.reset();
+
+    std::vector<uint64_t> devices;
+    for (auto &bound : bound_) {
+      if (!bound->active || (bound->driver != driver.service)) {
+        continue;
+      }
+
+      bound->accepting = false;
+      bound->active = false;
+      bound->connect.reset();
+      bound->transport.reset();
+      if (bound->enumerated && !*bound->enumerated) {
+        *bound->enumerated = true;
+        busFinished();
+      }
+
+      auto pending = std::find_if(queue_.begin(), queue_.end(), [&](const auto &candidate) {
+        return candidate.id == bound->deviceId;
+      });
+      if (pending != queue_.end()) {
+        pending->taken = false;
+        pending->idleAsked = true;
+        std::erase(pending->tried, which);
+        pending->retired.push_back(
+            std::make_shared<desktop::base::Device>(std::move(bound->access)));
+      }
+      devices.push_back(bound->deviceId);
+    }
+
+    desktop::base::logWarning("%s ended; offering its %zu device(s) again.",
+                              drivers_[which].service.c_str(), devices.size());
+    if (!devices.empty()) {
+      membershipChanged();
+    }
+
+    // Indexed by identity, since the awaits below can publish into the queue and the bound list.
+    for (auto id : devices) {
+      (void)co_await removePublishedBy(id);
+
+      auto pending = std::find_if(queue_.begin(), queue_.end(),
+                                  [&](const auto &candidate) { return candidate.id == id; });
+      if ((pending != queue_.end()) && !pending->removed) {
+        auto device = *pending;
+        auto idled = co_await askBus(device, true);
+        for (auto &candidate : queue_) {
+          if (candidate.id == id) {
+            candidate.idled = idled;
+          }
+        }
+      }
+    }
+    co_return true;
   }
 
   // A bus reporting that it has published everything, which releases a pass waiting for it.
@@ -1449,8 +1604,10 @@ private:
       }
     }
 
+    // Detached, so the driver has stopped the device and the memory it was given may go.
     device.connect.reset();
     device.transport.reset();
+    device.access = {};
     co_return true;
   }
 
@@ -1577,7 +1734,10 @@ desktop::base::rpc::Handled DeviceChannel::enumerated(EnumeratedContext context)
   }
 
   desktop::base::logDebug("%s has published everything on it.", device_.name.c_str());
-  manager_.busFinished();
+  if (!*enumerated_) {
+    *enumerated_ = true;
+    manager_.busFinished();
+  }
   context.reply();
   co_return;
 }

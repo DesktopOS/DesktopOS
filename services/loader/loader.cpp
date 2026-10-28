@@ -29,6 +29,7 @@
 #include <base/suspend.h>
 #include <base/system.h>
 #include <base/system/exception.h>
+#include <base/system/object.h>
 #include <base/system/system.h>
 #include <base/system/trace.h>
 #include <base/thread.h>
@@ -1719,9 +1720,14 @@ public:
         co_return true;
       }
 
-      long code = 0;
-      if (desktop::base::processGetExitCode(session->launched.process.handle(), &code) !=
-          SystemCallError::kSuccess) {
+      // The provider channel closes as the ending process's handles are released, a moment before
+      // the process reads as ended, so a closed one already means it is ending.
+      uint32_t signals = 0;
+      auto closed = session->transport->finished() ||
+                    ((desktop::base::objectSignals(session->transport->channel(), &signals) ==
+                      SystemCallError::kSuccess) &&
+                     (signals & desktop::kSignalPeerClosed));
+      if (!closed) {
         co_return false;
       }
 
