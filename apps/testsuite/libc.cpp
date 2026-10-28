@@ -16,9 +16,11 @@
 #include <execinfo.h>
 #include <fcntl.h>
 #include <getopt.h>
+#include <locale.h>
 #include <mutex>
 #include <pthread.h>
 #include <string>
+#include <strings.h>
 #include <sys/resource.h>
 #include <time.h>
 #include <unistd.h>
@@ -27,7 +29,8 @@
 // C library calls that language runtimes and browsers depend on and nothing else in the suite
 // reaches: what each thread's stack bounds are, that ended threads' stacks and control blocks are
 // released, resource limits, fdatasync, thread names, backtraces, calls whose results programs
-// probe, option parsing, thread-specific values at thread exit, and temporary names.
+// probe, option parsing, thread-specific values at thread exit, temporary names, and comparing
+// strings ignoring case.
 namespace desktop {
 int useStackBounds();
 int useStackRelease();
@@ -39,6 +42,7 @@ int useProbedCalls();
 int useOptionParsing();
 int useKeyDestructors();
 int useTemporaryNames();
+int useCaseComparison();
 
 namespace {
 
@@ -768,6 +772,27 @@ int useTemporaryNames() {
   checks.check(!mkdtemp(tooShort) && (errno == EINVAL), "mkdtemp took a short template");
   errno = 0;
   checks.check((mkstemp(tooShort) == -1) && (errno == EINVAL), "mkstemp took a short template");
+  return checks.failures;
+}
+
+// A byte that is not a whole character in the locale, as every byte above 0x7f is in UTF-8, is its
+// own lower and upper case, so comparing strings ignoring case orders it by its value as strcmp
+// does, and two such bytes are not the end of the strings.
+int useCaseComparison() {
+  Checks checks{"Case comparison"};
+  checks.check(strncasecmp("SS", "\xc3\x9f", 2) < 0, "\"SS\" did not sort before a UTF-8 \"ß\"");
+  checks.check(strcasecmp("\xc3\xa9", "\xc3\xbc") < 0, "UTF-8 \"é\" and \"ü\" compared equal");
+  checks.check(strcasecmp("ABC\xc3\xa9", "abc\xc3\xa9") == 0, "case was not ignored before UTF-8");
+
+  locale_t locale = newlocale(LC_ALL_MASK, "C", nullptr);
+  if (checks.check(locale != nullptr, "no C locale")) {
+    checks.check((tolower_l(0xc3, locale) == 0xc3) && (toupper_l(0xc3, locale) == 0xc3) &&
+                     (tolower_l('A', locale) == 'a') && (toupper_l('a', locale) == 'A'),
+                 "tolower_l or toupper_l changed a byte that is not a letter");
+    checks.check(strcasecmp_l("\xc3\xa9", "\xc3\xbc", locale) < 0,
+                 "strcasecmp_l compared UTF-8 \"é\" and \"ü\" equal");
+    freelocale(locale);
+  }
   return checks.failures;
 }
 } // namespace desktop

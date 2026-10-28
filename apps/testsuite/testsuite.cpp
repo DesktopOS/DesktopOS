@@ -194,6 +194,7 @@ int useProbedCalls();
 int useOptionParsing();
 int useKeyDestructors();
 int useTemporaryNames();
+int useCaseComparison();
 int localSocketChild();
 int socketStreamsChild();
 int testGraphite(bool accelerated);
@@ -26279,6 +26280,10 @@ int main(int argc, char *argv[], char *[]) {
   }
 
   if (auto result = runTest("useTemporaryNames", desktop::useTemporaryNames)) {
+    return result;
+  }
+
+  if (auto result = runTest("useCaseComparison", desktop::useCaseComparison)) {
     return result;
   }
 

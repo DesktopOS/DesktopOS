@@ -109,6 +109,9 @@ rewritten where this system has no POSIX equivalent underneath
 - **Temporary names.** `mkstemp`, `mkostemps`, `tmpfile` and `mkdtemp` replace a template's six
   X's with random letters and digits from `getentropy`, trying up to 100 names before failing with
   `EEXIST` ([temporary.cpp](base/mlibc/temporary.cpp)).
+- **Case.** `tolower_l` and `toupper_l` map a byte through the locale's tables, as `tolower` and
+  `toupper` do, so a byte that is not a whole character, as any above 0x7f is in UTF-8, is its own
+  case, and `strcasecmp`, `strncasecmp` and `strcasecmp_l` order it by its value.
 - **Memory.** Anonymous `mmap` places memory in the C library's one reservation, the heap, and
   `mprotect`, `madvise` and `munmap` act on it there; `mprotect` also reaches the program's own
   image ([protecting the image](loader.md#protecting-the-image)). A program that makes a

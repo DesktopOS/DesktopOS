@@ -1222,6 +1222,22 @@ mlibc_posix_file_io_overlay = custom_target(
   depend_files: mlibc_overlay_script,
 )
 
+mlibc_internal_ctype_overlay = custom_target(
+  'mlibc-internal-ctype-overlay',
+  input: mlibc / 'options' / 'internal' / 'generic' / 'ctype.cpp',
+  output: 'mlibc-internal-ctype.cpp',
+  command: [mlibc_overlay_tool, 'internal-ctype', '@INPUT@', '@OUTPUT@'],
+  depend_files: mlibc_overlay_script,
+)
+
+mlibc_posix_ctype_overlay = custom_target(
+  'mlibc-posix-ctype-overlay',
+  input: mlibc / 'options' / 'posix' / 'generic' / 'posix_ctype.cpp',
+  output: 'mlibc-posix-ctype.cpp',
+  command: [mlibc_overlay_tool, 'posix-ctype', '@INPUT@', '@OUTPUT@'],
+  depend_files: mlibc_overlay_script,
+)
+
 mlibc_getopt_overlay = custom_target(
   'mlibc-getopt-overlay',
   input: mlibc / 'options' / 'internal' / 'generic' / 'getopt.cpp',
@@ -1358,6 +1374,10 @@ foreach group : ['libc', 'rtld', 'math', 'regex']
       sources += mlibc_file_io_overlay
     elif path == 'options/posix/generic/posix-file-io.cpp'
       sources += mlibc_posix_file_io_overlay
+    elif path == 'options/internal/generic/ctype.cpp'
+      sources += mlibc_internal_ctype_overlay
+    elif path == 'options/posix/generic/posix_ctype.cpp'
+      sources += mlibc_posix_ctype_overlay
     elif path == 'options/internal/generic/getopt.cpp'
       sources += mlibc_getopt_overlay
     elif path not in [

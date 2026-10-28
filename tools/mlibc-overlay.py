@@ -630,6 +630,25 @@ def overlay_posix_file_io(source: str) -> str:
     )
 
 
+def overlay_case_conversion(source: str, locale_type: str, locale: str, names: list[str]) -> str:
+    """tolower_l() and toupper_l() map a byte through the locale's table, as tolower() and toupper()
+    do, so a byte that is not a whole character, as every byte above 0x7f is in a UTF-8 locale,
+    comes back unchanged. Upstream decodes the byte as a character and returns 0 when it is not one,
+    so strncasecmp() and strcasecmp_l(), which compare through these, took two such bytes for the
+    end of both strings, and "ß" sorted before "S". Worth sending upstream."""
+    tables = {"tolower_l": "map_tolower", "toupper_l": "map_toupper"}
+    for name in names:
+        table = tables[name]
+        source = replace_function(
+            source,
+            f"int {name}(int nc, {locale_type}loc)",
+            f"""int {name}(int nc, {locale_type}loc) {{
+\treturn nc >= -128 && nc < 256 ? {locale}->ctype.{table}()[nc + 128] : nc;
+}}""",
+        )
+    return source
+
+
 def overlay_getopt(source: str) -> str:
     """Reads each word of short options from its first letter. __optpos, the letter of the word at
     optind to read next, goes back to 1 whenever optind moves past the word: after its last letter,
@@ -800,6 +819,8 @@ def main() -> None:
             "wchar",
             "file-io",
             "posix-file-io",
+            "internal-ctype",
+            "posix-ctype",
             "getopt",
         ],
     )
@@ -854,6 +875,15 @@ def main() -> None:
         source = overlay_wchar(source)
     elif args.kind == "file-io":
         source = overlay_file_io(source)
+    elif args.kind == "internal-ctype":
+        source = replace_counted(
+            source, "#include <mlibc/ctype.hpp>\n", "#include <mlibc/ctype.hpp>\n#include <mlibc/locale.hpp>\n", 1
+        )
+        source = overlay_case_conversion(source, "localeinfo *", "loc", ["tolower_l"])
+    elif args.kind == "posix-ctype":
+        source = overlay_case_conversion(
+            source, "locale_t ", "static_cast<mlibc::localeinfo *>(loc)", ["tolower_l", "toupper_l"]
+        )
     elif args.kind == "posix-file-io":
         source = overlay_posix_file_io(source)
     elif args.kind == "getopt":
