@@ -25519,6 +25519,7 @@ int useTextLibraries();
 int useUnicodeNames(const std::vector<std::string> &roots);
 int useExecutorQueue();
 int useExecutorThreads();
+int executorChild(const char *mode);
 int useOpenSsl();
 int useSuspend(const std::string &dataRoot);
 int useIdleSleep();
@@ -25595,6 +25596,9 @@ int main(int argc, char *argv[], char *[]) {
   }
   if ((argc == 2) && !strncmp(argv[1], "--exception=", 12)) {
     return desktop::exceptionChild(argv[1] + 12);
+  }
+  if ((argc == 2) && !strncmp(argv[1], "--executor=", 11)) {
+    return executorChild(argv[1] + 11);
   }
   if ((argc >= 2) && (argc <= 3) && !strcmp(argv[1], "--debuggee")) {
     return desktop::debuggeeChild((argc == 3) && !strcmp(argv[2], "--input"));

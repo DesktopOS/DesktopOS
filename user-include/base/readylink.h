@@ -20,17 +20,29 @@ namespace desktop::base {
 // pointers, at the same offset for any promise aligned to 16 bytes or less, and on this being the
 // promise's first base. A mark checked on every ready catches a promise that breaks either, or a
 // coroutine type that does not derive from this, before the queue is corrupted.
+//
+// Destroying the frame overwrites the mark, so readying a coroutine whose frame is gone fails in
+// Executor::ready, where the stray wake happens, rather than when the executor resumes through
+// whatever the freed memory holds. That lasts until the memory is reused: a new frame there carries
+// the mark again and cannot be told from the old one.
 class ReadyLink {
 public:
   ReadyLink() = default;
   ReadyLink(const ReadyLink &) = delete;
   ReadyLink &operator=(const ReadyLink &) = delete;
 
-  // A frame destroyed while queued leaves the queue, so it is never resumed.
-  ~ReadyLink() { unlink(); }
+  // A frame destroyed while queued leaves the queue, so it is never resumed. The store is volatile
+  // because nothing reads the frame again before it is freed, so the compiler would drop it.
+  ~ReadyLink() {
+    unlink();
+    static_cast<volatile uint64_t &>(mark_) = kDestroyed;
+  }
 
 private:
   static constexpr uint64_t kMark = 0x6b6e696c79646165;
+
+  // "deadlink" in a memory dump.
+  static constexpr uint64_t kDestroyed = 0x6b6e696c64616564;
 
   bool queued() const { return next_ != nullptr; }
 

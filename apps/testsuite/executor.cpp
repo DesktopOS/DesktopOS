@@ -6,19 +6,23 @@
  *   Executor queueing and other threads
  *   Desktop Test Suite
  **********************************************************/
+#include "children.h"
 #include <atomic>
 #include <base/async.h>
 #include <base/delivery.h>
 #include <base/executor.h>
 #include <base/log.h>
+#include <base/system/process.h>
+#include <signal.h>
+#include <string.h>
 #include <string>
 #include <thread>
 #include <vector>
 
-// Readying only queues, however many are queued, and a frame destroyed while queued is not
-// resumed. Work posted to an executor from other threads runs on its thread in order, stop from
-// another thread wakes a run waiting on its port, and a Delivery hands a worker thread's result to
-// a coroutine. See library/executor.md.
+// Readying only queues, however many are queued, a frame destroyed while queued is not resumed, and
+// readying a coroutine that has finished ends the program in ready. Work posted to an executor from
+// other threads runs on its thread in order, stop from another thread wakes a run waiting on its
+// port, and a Delivery hands a worker thread's result to a coroutine. See library/executor.md.
 namespace desktop::executor_test {
 namespace {
 struct Checks {
@@ -78,6 +82,58 @@ void queueing(Checks &checks) {
   }
   executor.drain();
   checks.check(!resumed, "a frame destroyed while queued is not resumed");
+}
+
+// Finishes the first time it runs, destroying its frame.
+base::Task finishing() { co_return; }
+
+// Gives the test its coroutine's handle without suspending.
+struct Recorded {
+  std::coroutine_handle<> &into;
+  bool await_ready() const noexcept { return false; }
+  bool await_suspend(std::coroutine_handle<> handle) noexcept {
+    into = handle;
+    return false;
+  }
+  void await_resume() const noexcept {}
+};
+
+// Readies a Task whose frame destroyed itself as it finished. Logged first, so nothing allocated
+// after the frame is freed can take its memory.
+void readyDestroyed() {
+  base::Executor executor;
+  base::logInfo("Raising software exception %d; the kernel should end this process.", SIGABRT);
+  auto task = finishing();
+  auto handle = task.handle;
+  executor.spawn(task);
+  executor.drain();
+  executor.ready(handle);
+
+  // Reached only if ready let it through: this resumes through the freed frame.
+  executor.drain();
+}
+
+// Readies an Async that finished and is still held, so its frame is intact.
+void readyFinished() {
+  base::Executor executor;
+  base::logInfo("Raising software exception %d; the kernel should end this process.", SIGABRT);
+  std::coroutine_handle<> handle;
+  auto finish = [&]() -> base::Async<int> {
+    co_await Recorded{handle};
+    co_return 0;
+  };
+  auto frame = finish();
+  executor.ready(handle);
+
+  // Reached only if ready let it through: this resumes a coroutine past its end.
+  executor.drain();
+}
+
+// Each must end in ready with SIGABRT. Without the check, the drain after it resumes a coroutine
+// that has finished, which typically faults instead.
+void readyingFinished(Checks &checks) {
+  checks.failures += runTestSuiteChild("--executor=destroyed", signalledExitCode(SIGABRT), {}, {}) +
+                     runTestSuiteChild("--executor=finished", signalledExitCode(SIGABRT), {}, {});
 }
 
 void posting(Checks &checks) {
@@ -182,7 +238,20 @@ int useExecutorQueue() {
   using namespace desktop::executor_test;
   Checks checks;
   queueing(checks);
+  readyingFinished(checks);
   return checks.failures;
+}
+
+int executorChild(const char *mode) {
+  using namespace desktop::executor_test;
+  if (!strcmp(mode, "destroyed")) {
+    readyDestroyed();
+  } else if (!strcmp(mode, "finished")) {
+    readyFinished();
+  } else {
+    desktop::base::logError("No executor child is called %s.", mode);
+  }
+  return 1;
 }
 
 int useExecutorThreads() {

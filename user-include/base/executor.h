@@ -100,8 +100,9 @@ public:
 
   // Queues a continuation to be resumed by this executor's thread, never inside this call. The
   // queue runs through the coroutines' frames (see ReadyLink), so it has no bound and allocates
-  // nothing. Readying a coroutine that is already queued, or one whose promise is not a ReadyLink,
-  // ends the program.
+  // nothing. Readying a coroutine that is already queued, has finished, or whose promise is not a
+  // ReadyLink ends the program here, as does readying one whose frame is gone until its memory is
+  // reused.
   void ready(std::coroutine_handle<> handle);
 
   // Queues a task's first step.

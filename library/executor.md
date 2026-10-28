@@ -18,6 +18,17 @@ that is already queued ends the program, since the second resumption would run i
 past whatever it waits on next. A frame destroyed while queued leaves the queue,
 and an executor destroyed with coroutines queued lets them go unresumed.
 
+Readying a coroutine that has finished also ends the program, in `ready` rather
+than at whatever crash its resumption would cause later. A `Task` or `Handled`
+frame destroys itself as it finishes, and destroying a frame overwrites its
+link's mark, which `ready` checks for. That works until the freed memory is
+reused, since a new frame there looks like the old one. An `Async` kept after
+finishing is caught by `done()`. Only wakes through `ready` are checked: a stray
+callback that resumes a handle from a packet's key, as the ACPI service, the
+compositor, the Logger's keeper and the wireless drivers do, skips the checks.
+`useExecutorQueue` in the test suite readies a destroyed `Task` and a finished
+`Async`, each in a child, and expects both children to end with `SIGABRT`.
+
 ## Other threads
 
 `post` queues a function from any thread, under a lock, and wakes the executor's wait with a

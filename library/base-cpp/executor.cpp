@@ -39,11 +39,23 @@ void Executor::ready(std::coroutine_handle<> handle) {
     return;
   }
 
-  // Undefined for a promise that is not a ReadyLink, which the mark is there to catch; see
-  // <base/readylink.h>.
+  // Undefined for a promise that is not a ReadyLink or a frame that is gone, which the mark is
+  // there to catch; see <base/readylink.h>.
   auto &link = std::coroutine_handle<ReadyLink>::from_address(handle.address()).promise();
+  if (link.mark_ == ReadyLink::kDestroyed) {
+    logFatal("A coroutine was readied after its frame was destroyed.");
+    abort();
+  }
   if (link.mark_ != ReadyLink::kMark) {
-    logFatal("A coroutine was readied whose promise is not a ReadyLink.");
+    logFatal("A coroutine was readied whose promise is not a ReadyLink, or whose frame was freed "
+             "and reused.");
+    abort();
+  }
+
+  // Finished but kept, as an Async is until its owner destroys it. Resuming it would call through
+  // the resume pointer the compiler clears as a coroutine finishes.
+  if (handle.done()) {
+    logFatal("A coroutine was readied after it finished.");
     abort();
   }
 
