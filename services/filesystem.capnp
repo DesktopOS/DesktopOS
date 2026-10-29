@@ -76,8 +76,9 @@ interface FileSystem {
 
   # Drops a snapshot and reclaims whatever no live root still uses.
   #
-  # Deliberately the expensive operation: what remains in use is what any root can reach, so this
-  # walks all of them. kNotFound if the volume has no snapshot by that name.
+  # Where a snapshot's cost is paid: desktopfs walks the blocks the volume stopped using while it
+  # was held, so this costs in proportion to what changed since. kNotFound if the volume has no
+  # snapshot by that name.
   forget @4 (source :Text, name :Text) -> ();
 
   # Probes a source and reports its format and volume identity. VFS asks registered

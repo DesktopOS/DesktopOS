@@ -251,7 +251,7 @@ class SealTest(ImageTest):
         image = self.sealed_image()
         volume = writer.Volume(image)
 
-        recorded = volume.read(volume.header(desktopfs.OBJECT_FREE_MAP))
+        recorded = volume.read(volume.map)
         computed = desktopfs.seal(image, volume.blocks, lambda block: recorded[block // 8] & (1 << (block % 8)))
         self.assertEqual(computed, volume.sealed)
 
@@ -377,10 +377,9 @@ class CheckerTest(ImageTest):
         faults = writer.Volume(self.recounted(self.sound_image(), 1)).check()
         self.assertTrue(any("blocks are used" in fault for fault in faults), faults)
 
-    def test_blocks_nothing_reaches_wait_for_a_sweep(self) -> None:
-        # What a volume stopped while a removed file was still open leaves behind: the file's pointer tree marked
-        # used, counted, and reached by nothing (services/storage.md#removed-open-files). That is wasted space until
-        # a sweep, not damage.
+    def test_blocks_nothing_reaches_are_noted_and_not_faults(self) -> None:
+        # What a volume stopped part way through a commit can leave behind: a block marked used, counted, and reached by
+        # nothing (services/storage.md#removed-open-files). That is wasted space, not damage.
         root = writer.Entry(desktopfs.TYPE_DIRECTORY)
         writer.place(root, "/Apps/one", self.file(b"first"))
         blocks = self.SIZE // desktopfs.BLOCK_SIZE
@@ -418,6 +417,69 @@ class CheckerTest(ImageTest):
     def test_something_that_is_not_a_volume_is_refused(self) -> None:
         with self.assertRaises(SystemExit):
             writer.Volume(bytes(self.SIZE))
+
+    def checkpointed(self, data: bytes, change) -> bytes:
+        """The image with `change(image, checkpoint)` applied, where `checkpoint` is the offset of the newest
+        checkpoint, and that checkpoint's checksum made to match."""
+        image = bytearray(data)
+        volume = writer.Volume(data)
+        at = (volume.checkpoint_first + (volume.generation % volume.checkpoint_count)) * desktopfs.BLOCK_SIZE
+        change(image, at)
+
+        block = bytearray(image[at : at + desktopfs.BLOCK_SIZE])
+        block[desktopfs.CHECKPOINT_CHECKSUM_OFFSET : desktopfs.CHECKPOINT_CHECKSUM_OFFSET + 8] = bytes(8)
+        digest = desktopfs.checksum(bytes(block))
+        image[at + desktopfs.CHECKPOINT_CHECKSUM_OFFSET : at + desktopfs.CHECKPOINT_CHECKSUM_OFFSET + 8] = (
+            digest.to_bytes(8, "little")
+        )
+        return bytes(image)
+
+    def test_every_block_is_born_in_the_first_generation(self) -> None:
+        volume = writer.Volume(self.sound_image())
+        headers = [volume.table, volume.map] + [volume.header(obj) for _, obj, _, _ in volume.entries(2)]
+        self.assertEqual({desktopfs.OBJECT_HEADER.unpack(header)[9] for header in headers}, {1})
+
+    def test_a_block_born_after_its_checkpoint_is_caught(self) -> None:
+        # The object table is one block on a volume this small, so its root is its data block, and a later birth there
+        # is in no node a checksum covers but the checkpoint's.
+        def later(image: bytearray, at: int) -> None:
+            birth = at + desktopfs.CHECKPOINT_TABLE_OFFSET + desktopfs.OBJECT_HEADER_SIZE - 8
+            image[birth : birth + 8] = (7).to_bytes(8, "little")
+
+        faults = writer.Volume(self.checkpointed(self.sound_image(), later)).check()
+        self.assertTrue(any("born in generation 7, after the checkpoint" in fault for fault in faults), faults)
+
+    def test_a_dead_list_naming_a_block_in_use_is_caught(self) -> None:
+        # A dead list of one entry, in a block the free map is made to mark, naming a block of the live volume, which
+        # forgetting a snapshot would then free under it. With no snapshot, nothing should be listed at all.
+        data = self.sound_image()
+        volume = writer.Volume(data)
+        listed = volume.walk(volume.header(volume.entries(2)[1][1]))[0]
+        holder = volume.blocks - 1
+
+        list_block = bytearray(desktopfs.BLOCK_SIZE)
+        desktopfs.FREED.pack_into(list_block, 0, listed, 1)
+
+        recorded = bytearray(volume.read(volume.map).ljust(desktopfs.BLOCK_SIZE, b"\0"))
+        recorded[holder // 8] |= 1 << (holder % 8)
+        (_, _, _, _, _, _, _, map_block, _, _) = desktopfs.OBJECT_HEADER.unpack(volume.map)
+
+        image = bytearray(data)
+        image[holder * desktopfs.BLOCK_SIZE : (holder + 1) * desktopfs.BLOCK_SIZE] = list_block
+        image[map_block * desktopfs.BLOCK_SIZE : (map_block + 1) * desktopfs.BLOCK_SIZE] = recorded
+
+        def listing(image: bytearray, at: int) -> None:
+            mapped = at + desktopfs.CHECKPOINT_MAP_OFFSET
+            image[mapped + 48 : mapped + 56] = desktopfs.checksum(bytes(recorded)).to_bytes(8, "little")
+            image[at + 24 : at + 32] = (volume.blocks_used + 1).to_bytes(8, "little")
+            dead = at + desktopfs.CHECKPOINT_DEAD_OFFSET
+            image[dead : dead + desktopfs.OBJECT_HEADER_SIZE] = desktopfs.OBJECT_HEADER.pack(
+                desktopfs.TYPE_FILE, 0, 0, desktopfs.FREED.size, 0, 0, 0, holder, desktopfs.checksum(list_block), 1
+            )
+
+        faults = writer.Volume(self.checkpointed(bytes(image), listing)).check()
+        self.assertTrue(any("is on a dead list and in use" in fault for fault in faults), faults)
+        self.assertTrue(any("after the snapshot before it (0)" in fault for fault in faults), faults)
 
 
 class UpdateTest(unittest.TestCase):

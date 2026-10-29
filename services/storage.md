@@ -14,11 +14,10 @@ writer [mkdesktopfs.py](../tools/mkdesktopfs.py) define the on-disk layout.
 | Location | Contents |
 |---|---|
 | Block 0 | Superblock: geometry, label, UUID and optional seal |
-| Blocks 1–4 | Rotating checkpoints with generation, checksum and object-table header |
-| Object 0 | Reserved |
-| Object 1 | Free-space bitmap |
+| Blocks 1–4 | Rotating checkpoints: generation, checksum, and the headers of the object table, free-space bitmap, snapshot table and the live volume's dead list |
+| Objects 0 and 1 | Never allocated |
 | Object 2 | Root directory |
-| Remaining objects | Files, directories, symlinks and internal metadata |
+| Remaining objects | Files, directories and symlinks |
 
 The superblock records the format version, `kVersion` in
 [desktopfs.h](desktopfs/desktopfs.h). A volume written in any other version is
@@ -26,10 +25,14 @@ refused when probed, with an error naming both versions. Nothing converts betwee
 versions, including a persistent data volume: changing the format means
 reformatting it.
 
-A pointer contains a block number and its xxHash64 checksum. A pointer block holds
-256 pointers. An object has a 64-byte header and a radix tree; the checkpoint stores
-the object table's own header inline. Object n's header is at byte offset n × 64
-within that table.
+A pointer contains a block number, its xxHash64 checksum and its *birth*: the
+generation the next commit had when the block was taken, so no checkpoint older than
+its birth can name it (see [Snapshots](#snapshots)). With eight reserved bytes a
+pointer is 32 bytes, and a pointer block holds 128 of them. An object has a 64-byte
+header and a radix tree. Object n's header is at byte offset n × 64 within the object
+table, whose own header, like those of the volume's other structures, is in the
+checkpoint. Those structures are therefore in no object table, so no snapshot keeps
+them.
 
 The table is a dense array indexed by object number. A commit rewrites only the
 table blocks holding a slot it changes (see [What a commit writes](#what-a-commit-writes)),
@@ -41,7 +44,7 @@ reused by the transaction that freed it, and reused numbers mean an inode identi
 a file only while that file exists.
 
 With zero pointer-node levels, the root names one data block. Each additional level
-multiplies capacity by 256: 4 KB, 1 MB, 256 MB, 64 GB and 16 TB. Zero block
+multiplies capacity by 128: 4 KB, 512 KB, 64 MB, 8 GB, 1 TB and 128 TB. Zero block
 pointers represent holes. A hole has a length and reads as zeroes; it is distinct
 from a zero-length extent at end of file.
 
@@ -188,12 +191,13 @@ from every form of corruption. The host tool's `--check` validates images.
 ### What a commit writes
 
 A commit writes the nodes above what changed, the object table blocks holding a slot
-that changed, and the free map blocks whose bits changed, each into a new block, and
-frees the blocks they replace. It neither reads nor writes the rest of any tree.
+that changed, the end of the live volume's dead list, and the free map blocks whose
+bits changed, each into a new block, and frees the blocks they replace. It neither
+reads nor writes the rest of any tree.
 
 So that it need not read them, every tree a commit may rewrite is held in memory down
 to the pointers above its data: an object's while its block list is loaded, which any
-change to its blocks loads, and the object table's and free map's from mount. For an
+change to its blocks loads, and the volume's own structures' from mount. For an
 object, the commit rewrites the node above each block whose pointer changed and the
 nodes above those up to the root; where the tree got shorter, the nodes its new end
 falls in, whose slots past the end it clears; and where it got deeper, new nodes above
@@ -204,8 +208,10 @@ sparse above its data. See `DesktopFormat::plan` in
 
 The object table is a tree like any other, whose data blocks hold 64 slots each. A
 commit reads back each table block holding a slot it publishes, writes it to a new
-block with those slots replaced, and rewrites the nodes above it. The free map's slot
-is always one of them, since the map's root changes with every commit.
+block with those slots replaced, and rewrites the nodes above it. With a snapshot
+held, it adds what it and the changes it publishes stopped using that the snapshot
+may hold to the end of the live volume's dead list, reading back the block the list
+ends part way into.
 
 The free map describes its own blocks, so writing it changes it. A commit rewrites the
 map blocks with a bit changed since the last commit wrote the map, those with a bit it
@@ -219,7 +225,7 @@ adds none. Rounds only add, so the pass ends, at worst with the whole map, which
 what a commit keeps space for. See `DesktopFormat::publishMap`.
 
 With `log=info,DesktopFs=debug`, each commit logs its generation, how many objects it
-published, and how many blocks of trees, table and map it wrote.
+published, and how many blocks of trees, table, dead list and map it wrote.
 
 ### Write throughput
 
@@ -271,9 +277,10 @@ blocks are free. See `DesktopFormat::discardFree` in
 [desktopformat.cpp](desktopfs/desktopformat.cpp).
 
 A block is discarded only once allocation could hand it out: after the commit
-that stops the previous checkpoint from naming it, or after a sweep. That is the
-point at which the block could be overwritten anyway, so a discard loses nothing
-that a durable checkpoint or a snapshot reaches. A discarded block reads as
+that stops the previous checkpoint from naming it, which for a block a snapshot
+held is the commit that forgets the snapshot. That is the point at which the block
+could be overwritten anyway, so a discard loses nothing that a durable checkpoint
+or a snapshot reaches. A discarded block reads as
 unspecified contents, and desktopfs never reads a free one. If a bug made it read
 one, the pointer's checksum would catch it, but nothing would recover the data.
 
@@ -282,9 +289,8 @@ The pass runs on the writeback timer after its commit (`flusher` in
 megabyte of blocks has been freed since the last pass, so a volume that changes a
 little at a time does not send a discard for every block a commit replaces. The
 first pass after mount covers every free block, since nothing records what earlier
-mounts discarded. So does the first pass after a sweep, and a pass after more than
-65536 blocks were freed, since past that the list of freed blocks gives way to the
-free map. Runs of free blocks go to the device in pieces of up to 64 MB. While the
+mounts discarded. So does a pass after more than 65536 blocks were freed, since past
+that the list of freed blocks gives way to the free map. Runs of free blocks go to the device in pieces of up to 64 MB. While the
 device works on a piece, its blocks are marked used so nothing allocates and writes
 them, and `committing_` is held so no commit writes the map with them marked.
 An allocation that finds the volume full waits for the piece rather than failing,
@@ -304,34 +310,50 @@ A snapshot retains an object-table header with a name, generation and timestamp.
 ([filesystem.capnp](filesystem.capnp)). A retained root cannot be mounted, read-only
 or as a writable clone.
 
-While snapshots exist, overwritten blocks may still belong to a retained root.
-The allocator conservatively retains them until a mark-and-sweep walk determines
-which blocks current and snapshot roots reach. Blocks allocated since the newest
-snapshot was taken are the exception: no snapshot can reach them, so they are freed
-at commit as with no snapshot held. The format records which blocks those are in
-memory only, so after a mount every block allocated before it waits for a sweep. Allocation commits and then sweeps
-before reporting full. Committing first matters: the sweep marks what committed
-roots reach, so it must also preserve every block allocated since the last two
-commits began, including while it yielded, and blocks deferred by the current
-transaction.
+A snapshot is a checkpoint, so it holds only blocks born no later than its
+generation. When the volume stops using a block, it reuses it once the next commit is
+written if the block was born after the newest snapshot, as with no snapshot held.
+Otherwise a snapshot may hold the block, and it goes on the live volume's *dead
+list*, which that commit extends. Births are on the volume, so this holds for blocks
+written in earlier mounts too. See `DesktopFormat::give` in
+[desktopformat.cpp](desktopfs/desktopformat.cpp).
 
-A reachable block marked free is corruption. An unreachable block marked used is
-wasted space and can be expected before snapshot reclamation. The host checker
-separates blocks that only a kept root reaches from blocks that nothing reaches; the
-first is what a snapshot retains, the second is what a sweep has yet to take back.
-Retained snapshots increase storage and write costs, so performance comparisons need
-equivalent volume state.
+Each snapshot has a dead list too. Taking a snapshot gives it the live volume's list,
+which records what the volume stopped using since the snapshot before that the one
+before may hold, and starts the volume on an empty one. So the list a snapshot or the
+live volume owns holds blocks it does not reach, born no later than the snapshot
+before it. Forgetting a snapshot walks the list of what follows it, the next snapshot
+or the live volume: the blocks born after the snapshot before the forgotten one were
+held by the forgotten one alone, and are freed by the commit that drops it; the rest
+may be in the snapshot before, so they stay on that list, with the forgotten
+snapshot's own list added. Forgetting therefore costs in proportion to what the
+volume stopped using while the snapshot was held, not to the size of the volume.
 
-Because `give` returns nothing older than the newest snapshot while one is held, a
-volume that keeps one across a whole workload reclaims none of what it held when
-the snapshot was taken (or, after a remount, when it was mounted) until that
-snapshot is forgotten or the allocator runs out and sweeps. What the workload itself
-writes and then removes or overwrites is reclaimed as usual.
+A birth is the generation the next commit had when the block was taken, which can be
+earlier than the commit that first names it. A block taken while a snapshot's own
+commit wrote looks as if that snapshot might hold it, so freeing it waits for the
+snapshot to be forgotten. Erring that way only delays reuse; a birth later than the
+truth could let a block a snapshot holds be reused.
 
-`df` reports the free map's available blocks, less what is kept back for commits.
-It does not promise that the same number of bytes can be written: a new file's
-trees need space, deferred frees wait for commit, and snapshots can retain deleted
-contents.
+A dead list needs room to grow, and forgetting a snapshot writes the list it merges
+before the two it replaces are freed. Every entry is a block in use, so together the
+lists hold no more than one block of entries for every 256 in use. While a snapshot
+is held, allocation for data keeps twice that free, and removals and forgetting may
+use it, so neither fails on a full volume. A snapshot is refused if the volume does
+not have that room when it is taken. See `DesktopFormat::deadSpace`.
+
+A reachable block marked free is corruption, as is a block on a dead list that the
+live volume still uses or that is on two lists. A block marked used that nothing
+reaches or lists is wasted space, which nothing reclaims. The host checker reports
+blocks that only a kept root reaches, those that wait on a dead list with no kept root
+reaching them, as above, and those that nothing accounts for. Retained snapshots
+increase storage and write costs, so performance comparisons need equivalent volume
+state.
+
+`df` reports the free map's available blocks, less what is kept back for commits
+and, with a snapshot held, for dead lists. It does not promise that the same number
+of bytes can be written: a new file's trees need space, deferred frees wait for
+commit, and snapshots can retain deleted contents.
 
 ## Removed open files
 
@@ -344,15 +366,15 @@ mount to find them, and they differ in what a volume stopped with one keeps.
 block list, removes the record, and marks the object with no await in between, so a
 commit takes either both or neither. The object then stays changed until released,
 and every commit that takes it publishes its slot cleared and clears its data blocks,
-and the blocks its unsettled replacements stand in for, in the map it writes, as for
-an object still being created; in memory they stay in use. A commit already writing
-when the file became an orphan publishes it under its old name, as the directory it
-writes still has the record. A volume stopped with an orphan therefore has no trace
-of the object or its data, but its pointer tree's nodes stay marked used and reached
-from nothing, which a sweep takes back. The sweep keeps an orphan's tree and data,
-since no committed root reaches them while the library still uses them. `release`
-frees the object as `remove` does. See `DesktopFormat::orphan` in
-[desktopformat.cpp](desktopfs/desktopformat.cpp).
+its tree, and the blocks its unsettled replacements stand in for, in the map it
+writes, as for an object still being created; in memory they stay in use. The
+exception is a block born no later than the newest snapshot, which the snapshot may
+hold, so it stays marked. A commit already writing when the file became an orphan
+publishes it under its old name, as the directory it writes still has the record. A
+volume stopped with an orphan therefore has no trace of the object, and its blocks
+are free, except those a snapshot may hold: they stay marked used and on no dead
+list, so nothing reclaims them. `release` frees the object as `remove` does. See
+`DesktopFormat::orphan` in [desktopformat.cpp](desktopfs/desktopformat.cpp).
 
 **FAT.** `orphan` deletes the records at once and keeps the cluster chain allocated,
 with the file's first cluster, length and time in memory. Its inode is a number with

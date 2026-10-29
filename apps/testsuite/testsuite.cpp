@@ -20850,7 +20850,7 @@ static desktop::base::Task snapshotCaller(desktop::base::Executor &executor,
   }
 
   // What is written after the snapshot cannot be in it, so removing it frees its space at the next
-  // commit rather than at the next sweep, with the root still held.
+  // commit rather than when the snapshot is forgotten, with the root still held.
   {
     constexpr size_t kLength = 256 * 1024;
     auto root = onTestData("");
@@ -20892,7 +20892,7 @@ static desktop::base::Task snapshotCaller(desktop::base::Executor &executor,
     }
   }
 
-  // Forgetting it is what sweeps, and the volume has to still be readable afterwards.
+  // Forgetting it walks its dead list, and the volume has to still be readable afterwards.
   auto dropped = fileSystem.forgetRequest();
   dropped.setSource(source.c_str());
   dropped.setName(kKept);
@@ -20919,6 +20919,71 @@ static desktop::base::Task snapshotCaller(desktop::base::Executor &executor,
          static_cast<long>(declined.status()));
   if (declined.ok()) {
     ++failures;
+  }
+
+  // Forgetting a snapshot frees what only it held, which the dead lists find. A file written
+  // between two snapshots and removed after both is held by the newer one alone: forgetting that
+  // frees it whatever happens to the older one, and forgetting the older one first frees none of
+  // it.
+  auto keep = [&](const char *name) -> desktop::base::Async<bool> {
+    auto request = fileSystem.snapshotRequest();
+    request.setSource(source.c_str());
+    request.setName(name);
+    co_return (co_await request.send()).ok();
+  };
+
+  auto forget = [&](const char *name) -> desktop::base::Async<bool> {
+    auto request = fileSystem.forgetRequest();
+    request.setSource(source.c_str());
+    request.setName(name);
+    co_return (co_await request.send()).ok();
+  };
+
+  for (auto newerFirst : {true, false}) {
+    constexpr size_t kLength = 1024 * 1024;
+    auto root = onTestData("");
+    auto path = onTestData("/HeldBySnapshots.bin");
+    auto probe = onTestData("/HeldBySnapshots.probe");
+    auto contents = std::string(kLength, 'h');
+
+    auto ok = co_await keep("older");
+    auto descriptor = open(path.c_str(), O_CREAT | O_WRONLY | O_TRUNC, 0644);
+    ok = ok && (descriptor >= 0) &&
+         (write(descriptor, contents.data(), kLength) == static_cast<ssize_t>(kLength)) &&
+         !fsync(descriptor);
+    if (descriptor >= 0) {
+      close(descriptor);
+    }
+    ok = ok && co_await keep("newer");
+
+    // The removal is committed through another file, since an fsync on the volume starts a commit.
+    auto written = freeBytes(root);
+    ok = ok && !unlink(path.c_str());
+    auto committing = open(probe.c_str(), O_CREAT | O_WRONLY | O_TRUNC, 0644);
+    ok = ok && (committing >= 0) && (write(committing, "x", 1) == 1) && !fsync(committing);
+    if (committing >= 0) {
+      close(committing);
+    }
+    unlink(probe.c_str());
+    auto removed = freeBytes(root);
+
+    ok = ok && co_await forget(newerFirst ? "newer" : "older");
+    auto first = freeBytes(root);
+    ok = ok && co_await forget(newerFirst ? "older" : "newer");
+    auto second = freeBytes(root);
+
+    auto gave = [written](uint64_t now) {
+      return static_cast<long long>(now) - static_cast<long long>(written);
+    };
+    debugf("  forgetting the %s of two snapshots, a file removed while both held it gave back %lld "
+           "bytes, then %lld, then %lld.\n",
+           newerFirst ? "newer" : "older", gave(removed), gave(first), gave(second));
+
+    auto freed = [written](uint64_t now) { return now >= written + kLength / 2; };
+    if (!ok || freed(removed) || (freed(first) != newerFirst) || !freed(second)) {
+      debugf("  the snapshots did not hold the file, or forgetting them did not free it.\n");
+      ++failures;
+    }
   }
 
   // One snapshot is deliberately left behind. The loop at the top forgets it, so the next run
@@ -22059,13 +22124,16 @@ static int overwritesOnAFullVolume() {
   const std::string directory = onTestData("/full");
   const std::string target = directory + "/target";
   const std::string filler = directory + "/filler";
+  const std::string topping = directory + "/topping";
   constexpr size_t kLength = 800 * 1024;
 
-  // With nothing kept, freed blocks are released by the next commit. With a snapshot, by a sweep.
+  // With nothing kept, freed blocks are released by the next commit. With a snapshot, so are those
+  // written after it; what it holds waits on a dead list until it is forgotten.
   auto failures = resetSnapshots(nullptr);
 
   unlink(target.c_str());
   unlink(filler.c_str());
+  unlink(topping.c_str());
   unlink((directory + "/overflow").c_str());
   rmdir(directory.c_str());
   if (mkdir(directory.c_str(), 0755)) {
@@ -22080,7 +22148,7 @@ static int overwritesOnAFullVolume() {
   // the fill must stop short of it. Filling the volume is most of this test's time, so both
   // passes share the filler.
   auto free = freeBytes(directory);
-  auto trees = 2 * free / 255;
+  auto trees = 2 * free / 127;
   if (free <= kLength / 2 + trees) {
     debugf("  only %llu bytes are free.\n", static_cast<unsigned long long>(free));
     ++failures;
@@ -22090,6 +22158,18 @@ static int overwritesOnAFullVolume() {
   }
   failures += commitFile(filler) != 0;
 
+  // Once the filler is committed, the room kept for its next tree is free again, which on a large
+  // volume can be more than half the target. A second file takes up what is left over that, with a
+  // tree too small to matter.
+  auto left = freeBytes(directory);
+  if (left > kLength / 2 + 2 * left / 127 + kLength / 8) {
+    if (auto error = fillFile(topping, static_cast<size_t>(left - kLength / 2 - 2 * left / 127))) {
+      debugf("  topping up the volume said errno %d.\n", error);
+      ++failures;
+    }
+    failures += commitFile(topping) != 0;
+  }
+
   failures += overwriteOnAFullVolume(directory, target, kLength, "with no snapshot");
 
   // The snapshot holds the filler, which stays anyway, but not the target, whose overwrites must
@@ -22098,10 +22178,28 @@ static int overwritesOnAFullVolume() {
   failures += unlink(target.c_str()) != 0;
   failures += commitFile(filler) != 0;
   failures += resetSnapshots("full-volume");
+
+  // A snapshot keeps room back for the dead lists to grow into (see services/storage.md), so the
+  // target may no longer fit. The filler is shrunk by the difference, which frees space only while
+  // no snapshot holds it, and the snapshot taken again.
+  if (auto room = freeBytes(directory); room < kLength + kLength / 4) {
+    struct stat filled = {};
+    failures += resetSnapshots(nullptr);
+    if (stat(filler.c_str(), &filled) ||
+        truncate(filler.c_str(),
+                 filled.st_size - static_cast<off_t>(kLength + kLength / 4 - room))) {
+      debugf("  shrinking the filler said errno %d.\n", errno);
+      ++failures;
+    }
+    failures += commitFile(filler) != 0;
+    failures += resetSnapshots("full-volume");
+  }
+
   failures += writeTarget(target, kLength, "with a snapshot");
   failures += overwriteOnAFullVolume(directory, target, kLength, "with a snapshot");
 
   failures += unlink(filler.c_str()) != 0;
+  unlink(topping.c_str());
   failures += unlink(target.c_str()) != 0;
   failures += rmdir(directory.c_str()) != 0;
 

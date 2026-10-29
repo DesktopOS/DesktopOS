@@ -128,8 +128,9 @@ private:
     desktopfs::Pointer root;
   };
 
-  // One of the volume's own trees, the object table or the free map: everything but the contents
-  // of its data blocks, so a commit can rewrite those that changed and the paths to them.
+  // One of the volume's own trees, which the checkpoint names: the object table, the free map, the
+  // snapshot table and the live volume's dead list. Everything but the contents of its data blocks,
+  // so a commit can rewrite those that changed and the paths to them.
   struct Structure {
     desktopfs::ObjectHeader header;
     std::vector<desktopfs::Pointer> blocks;
@@ -139,7 +140,7 @@ private:
   // One object: its header, and where its data blocks are.
   //
   // The block list is loaded only when the object is about to change, since readers use the leaf
-  // cache below, and a file that is only read should not cost 16 bytes per block of memory.
+  // cache below, and a file that is only read should not cost 24 bytes per block of memory.
   struct Object {
     desktopfs::ObjectHeader header;
     std::vector<desktopfs::Pointer> blocks;
@@ -166,8 +167,7 @@ private:
 
     // A file whose record orphan() removed while the library still uses it. Kept loaded and
     // changed (`dirty`) until release(), and published by every commit that takes it as a cleared
-    // slot with its data blocks free, so a volume stopped meanwhile has no trace of it but its
-    // tree's nodes, which no root reaches and a sweep takes back. See services/storage.md.
+    // slot with its blocks free, but for those a snapshot may hold. See services/storage.md.
     bool orphaned = false;
 
     // Tells this object from a later one given the same number, which a commit in progress must not
@@ -200,11 +200,6 @@ private:
   // sector's contents.
   base::Async<bool> readBlock(Reader &reader, const desktopfs::Pointer &pointer, uint8_t *into);
 
-  // The pointer to data block `index` of an object, walking its tree. A pointer to block zero is a
-  // hole.
-  base::Async<bool> pointerAt(Reader &reader, const desktopfs::ObjectHeader &header, uint64_t index,
-                              desktopfs::Pointer &into);
-
   // Reads every node of a tree over `count` data blocks, and the data pointers below them.
   base::Async<bool> readTree(Reader &reader, const desktopfs::ObjectHeader &header, uint64_t count,
                              Tree &tree, std::vector<desktopfs::Pointer> &data);
@@ -236,7 +231,7 @@ private:
   // unsettled replacement stands in for. A hole past the block list.
   static desktopfs::Pointer publishedAt(const Object &object, uint64_t index);
 
-  // An object's header from the table on the volume, which mount reads the free map's from.
+  // An object's header from the table on the volume.
   base::Async<bool> headerAt(Reader &reader, Inode number, desktopfs::ObjectHeader &into);
 
   // All of an object's bytes, loading its block list. Only for objects known to be small
@@ -317,19 +312,26 @@ private:
   // takes a block.
   uint64_t takeData(const Object *changing, bool freeing);
 
-  // takeData, committing first when nothing is left. A commit is what makes the blocks this
-  // transaction freed reusable, and with a snapshot held it is followed by a sweep, which is the
-  // only way blocks older than the snapshot are freed then. Zero if the volume is full even so.
+  // takeData, committing first when nothing is left, since a commit is what makes the blocks this
+  // transaction freed reusable. Zero if the volume is full even so.
   base::Async<uint64_t> obtain(Reader &reader, const Object *changing, bool freeing);
 
   // The blocks a commit could allocate if it ran now and `changing` had one more block. A commit
   // rewrites only the paths to what changed, but a bound has to allow for everything having
-  // changed: a whole tree for each changed object, and the whole object table and free map with
-  // their trees. Kept back by takeData.
+  // changed: a whole tree for each changed object, the whole object table and free map with their
+  // trees, and with a snapshot held, the end of the dead list. Kept back by takeData.
   uint64_t commitNeeds(const Object *changing, bool freeing) const;
 
   // The part of commitNeeds that does not depend on which objects changed.
   uint64_t commitBase(bool freeing) const;
+
+  // What a commit that replaces up to `replaced` blocks of its own may add to the dead list, with a
+  // snapshot held.
+  uint64_t deadNeeds(uint64_t replaced) const;
+
+  // The most that the dead lists can still grow by, or need while a snapshot is forgotten. With a
+  // snapshot held, allocation for data leaves it free.
+  uint64_t deadSpace() const;
 
   // Discards the free blocks in [first, end), a piece at a time. False if the device failed one.
   base::Async<bool> discardWithin(Reader &reader, uint64_t first, uint64_t end);
@@ -370,9 +372,17 @@ private:
     // pendingFree_ for the next commit, since this checkpoint may still name them.
     std::vector<uint64_t> freed;
 
-    // Blocks this commit stops using itself: the nodes and table and map blocks it replaces. Like
-    // `freed`, clear in the map it writes and reusable once it has finished.
+    // Blocks this commit stops using itself that no snapshot holds: the nodes and table blocks it
+    // replaces that were born after the newest snapshot, and the blocks of the volume's own
+    // structures it replaces. Like `freed`, clear in the map it writes and reusable once it has
+    // finished.
     std::vector<uint64_t> stopped;
+
+    // What this commit adds to the live volume's dead list: what was freed since the last commit
+    // that a snapshot may hold, the first `captured`, and the nodes and table blocks it replaces
+    // itself that a snapshot may hold.
+    std::vector<desktopfs::Freed> dead;
+    size_t captured = 0;
 
     // Changed objects no name reached when the commit started, published as cleared slots.
     struct Unnamed {
@@ -381,19 +391,21 @@ private:
     };
     std::vector<Unnamed> unnamed;
 
-    // The object table and free map as written, installed once the checkpoint naming them is: each
-    // one's header, and the change to its blocks and tree.
+    // The object table, free map and dead list as written, installed once the checkpoint naming
+    // them is: each one's header, and the change to its blocks and tree.
     desktopfs::ObjectHeader tableHeader;
     Edit tableEdit;
     desktopfs::ObjectHeader mapHeader;
     Edit mapEdit;
+    desktopfs::ObjectHeader deadHeader;
+    Edit deadEdit;
 
     // The map blocks this commit rewrote, each with how many blocks it marks used, and those in
     // which the map it wrote has bits clear that stay set in memory; see mapCleared_.
     std::vector<std::pair<uint64_t, uint32_t>> mapUsed;
     std::vector<uint64_t> mapCleared;
 
-    // How many blocks it wrote of trees, the table and the map, for the log.
+    // How many blocks it wrote of trees, the table, the dead list and the map, for the log.
     uint64_t written = 0;
   };
 
@@ -410,15 +422,19 @@ private:
   base::Async<bool> publishMap(Reader &reader, Transaction &transaction,
                                const std::vector<uint64_t> &held);
 
-  // Frees a block the commit in progress stopped using, as give() does for every other change.
-  void stopUsing(Transaction &transaction, uint64_t block) const;
+  // Adds a transaction's dead blocks to the end of the live volume's dead list.
+  base::Async<bool> publishDead(Reader &reader, Transaction &transaction);
 
-  // Frees a block once the commit replacing it has been written. With a snapshot held, only one
-  // taken since the newest snapshot; the sweep frees the rest.
-  void give(uint64_t block);
+  // Frees a node or table block the commit in progress stopped using, as give() does for every
+  // other change.
+  void retire(Transaction &transaction, const desktopfs::Pointer &pointer) const;
 
-  // Whether a snapshot may reach a block, which give() must then leave to the sweep.
-  bool mayBeKept(uint64_t block) const;
+  // Frees a block the checkpoint names once the commit replacing it has been written, or, if a
+  // snapshot may hold it, adds it to the live volume's dead list with that commit.
+  void give(const desktopfs::Pointer &pointer);
+
+  // The birth a block taken now has: the generation the next commit will have.
+  uint64_t born() const { return checkpoint_.generation + 1; }
 
   // Allocates `count` blocks without writing them, so a commit can mark in the map it writes the
   // blocks it is about to write. Takes nothing if it cannot take them all.
@@ -452,30 +468,25 @@ private:
   // memory, so nothing awaits between the caller's change to the records that named it and this.
   void forgetObject(Inode number, Object &object);
 
-  // Every node of a tree on the volume, for the sweep, which walks roots the session never loaded.
-  base::Async<bool> collectNodes(Reader &reader, const desktopfs::ObjectHeader &header,
-                                 std::vector<uint64_t> &into);
-
-  // Every snapshot on the volume, from the table the checkpoint names.
+  // Every snapshot on the volume, from the snapshot table, oldest first.
   base::Async<bool> readSnapshots(Reader &reader, std::vector<desktopfs::Snapshot> &into);
 
-  // Writes the snapshot table back, as taking or dropping a snapshot requires.
-  base::Async<bool> writeSnapshots(Reader &reader, const std::vector<desktopfs::Snapshot> &from);
+  // Writes a structure afresh into new blocks, for the snapshot table and the dead lists, which
+  // change only when a snapshot is taken or forgotten. Installs nothing: the caller does, with no
+  // await, and frees what it replaces. Needs committing_, since it takes blocks with takeData;
+  // `freeing` is takeData's.
+  base::Async<bool> writeStructure(Reader &reader, const std::vector<uint8_t> &bytes, bool freeing,
+                                   Structure &into);
+
+  // The entries of a dead list, and the list itself, which forgetting a snapshot replaces.
+  base::Async<bool> readDead(Reader &reader, const desktopfs::ObjectHeader &header, Structure &list,
+                             std::vector<desktopfs::Freed> &into);
+
+  // Frees a structure's blocks, none of which a snapshot holds.
+  void giveStructure(const Structure &structure);
 
   // Reads every block in use and checks it against the seal.
   base::Async<bool> verifySeal(Reader &reader);
-
-  // Marks every block reachable from a live root and updates the free map to match.
-  //
-  // This replaces incremental accounting once a snapshot exists for blocks allocated before it,
-  // since one of those this transaction stopped using may belong to a snapshot and only a full walk
-  // can tell. Reference counts are the alternative, and have been the hardest part of btrfs to get
-  // right; this is O(volume size) and runs when a snapshot is dropped, or when the volume is full
-  // while one is held.
-  //
-  // Only with committing_ held, and best straight after a commit: the roots are the committed ones,
-  // so whatever this transaction allocated is kept only through taken_.
-  base::Async<bool> sweep(Reader &reader);
 
   // A byte range of what an object's tree holds, which differs from a range of the file when the
   // file is compressed.
@@ -484,10 +495,6 @@ private:
 
   // The table at the start of a compressed object, read once and kept.
   base::Async<bool> readChunks(Reader &reader, Inode number, Object &object);
-
-  // Everything one root reaches: the object table, every object in it, and their trees.
-  base::Async<bool> markFrom(Reader &reader, const desktopfs::ObjectHeader &table,
-                             std::vector<uint8_t> &marks);
 
   // Reads the object table once and records every cleared slot, so numbers freed by earlier mounts
   // can be reused. Done up front rather than on demand, since the table is one run of blocks and
@@ -527,10 +534,12 @@ private:
   // reason.
   std::vector<std::pair<Inode, std::unique_ptr<Object>>> objects_;
 
-  // The object table and the free map as the newest checkpoint has them. The table's header is
-  // checkpoint_.table; the map's is object 1's slot in it.
+  // The volume's own structures as the newest checkpoint has them, apart from an installed snapshot
+  // table or dead list the next commit will publish. The table's header is checkpoint_.table.
   Structure table_;
   Structure map_;
+  Structure snapshots_;
+  Structure dead_;
 
   // The whole free-space map and the next allocation position. One bit per block: 2 KB for a 64
   // MB volume, so holding it costs less than reading a page of it.
@@ -553,8 +562,8 @@ private:
 
   // Blocks freed since the last discard pass, which it tells the device about; see discardFree().
   // untake() adds each block that becomes allocatable. `undiscardedAll_` stands for every free
-  // block instead: at mount, since nothing records what earlier mounts discarded, after a sweep,
-  // which frees what it finds without untake(), and when the list grows past its bound.
+  // block instead: at mount, since nothing records what earlier mounts discarded, and when the list
+  // grows past its bound.
   bool discards_ = false;
   std::vector<uint64_t> undiscarded_;
   bool undiscardedAll_ = false;
@@ -566,8 +575,8 @@ private:
   // What the device has been told since mount, in blocks, for space().
   uint64_t discarded_ = 0;
 
-  // Held by every commit, and by snapshot operations, which commit and sweep. Made at probe, since
-  // the executor comes with the reader.
+  // Held by every commit, and by snapshot operations, which commit and rewrite the snapshot table
+  // and dead lists. Made at probe, since the executor comes with the reader.
   std::optional<base::AsyncMutex> committing_;
 
   // Held by create, remove, orphan and rename, each of which reads directory records and writes
@@ -578,18 +587,16 @@ private:
   // It is held across a commit an allocation makes, which never takes it.
   std::optional<base::AsyncMutex> naming_;
 
-  // Every block take() returned since the last commit started, and those from the commit before.
-  //
-  // A sweep marks what committed roots reach, which is none of these until a commit includes them,
-  // so it marks these as well. Two generations, since a block taken just before a commit started
-  // may not be installed in its object until after that commit wrote the object's tree.
-  std::vector<uint64_t> taken_;
-  std::vector<uint64_t> takenBefore_;
+  // Blocks this transaction stopped using that no snapshot holds, still marked in the map until the
+  // commit that stops the previous checkpoint referencing them. One freed while a commit is writing
+  // waits for the commit after it, since the checkpoint being written may still name it. Their
+  // births are kept, since a snapshot taken straight after that commit may hold them after all.
+  std::vector<desktopfs::Freed> pendingFree_;
 
-  // Blocks this transaction stopped using, still marked in the map until the commit that stops the
-  // previous checkpoint referencing them. One freed while a commit is writing waits for the commit
-  // after it, since the checkpoint being written may still name it.
-  std::vector<uint64_t> pendingFree_;
+  // Blocks this transaction stopped using that a snapshot may hold, which the next commit adds to
+  // the live volume's dead list. Like pendingFree_, one freed while a commit writes waits for the
+  // commit after it.
+  std::vector<desktopfs::Freed> deadPending_;
 
   // Whether there is anything to commit, and the next object number.
   //
@@ -606,15 +613,8 @@ private:
   // front is what a trim at commit can remove.
   std::vector<Inode> freeObjects_;
 
-  // The number of snapshots on the volume. While any exist, a block this transaction stopped using
-  // may belong to one, and only the sweep can tell, unless it is in takenSinceSnapshot_.
-  size_t snapshots_ = 0;
-
-  // One bit per block, set by take() and cleared when a snapshot is taken: blocks allocated since
-  // the newest snapshot, or since mount, which no snapshot can reach, so give() frees them as it
-  // would with none held. In memory only, so blocks taken before mount are kept until a sweep. The
-  // same size as freeMap_.
-  std::vector<uint8_t> takenSinceSnapshot_;
+  // The newest snapshot's generation, zero with none. A block born after it is in no snapshot.
+  uint64_t newest_ = 0;
 
   // The last leaf walked to and its object. One entry, since sequential reading asks about one leaf
   // per megabyte and anything else walks the tree.

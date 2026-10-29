@@ -2538,9 +2538,6 @@ base::Async<bool> Volume::forgetSnapshot(const std::string &name) {
     co_return false;
   }
 
-  // The cached directories describe the tree whose accounting the sweep rebuilds. Their contents do
-  // not move, but a listing read during the sweep would come from blocks the sweep is deciding
-  // about, so it runs with nothing outstanding.
   co_return co_await state_->format->forgetSnapshot(*state_->reader, name);
 }
 

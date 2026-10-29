@@ -64,9 +64,11 @@ constexpr size_t kCheckGeneration = 0;
 constexpr size_t kCheckChecksum = 8;
 constexpr size_t kCheckNextObject = 16;
 constexpr size_t kCheckBlocksUsed = 24;
-constexpr size_t kCheckTable = 32;
-constexpr size_t kCheckSnapshots = 96;
-constexpr size_t kCheckTime = 104;
+constexpr size_t kCheckTime = 32;
+constexpr size_t kCheckTable = 64;
+constexpr size_t kCheckMap = 128;
+constexpr size_t kCheckSnapshots = 192;
+constexpr size_t kCheckDead = 256;
 
 constexpr size_t kHeaderType = 0;
 constexpr size_t kHeaderFlags = 2;
@@ -74,15 +76,27 @@ constexpr size_t kHeaderLevels = 4;
 constexpr size_t kHeaderSize = 8;
 constexpr size_t kHeaderModified = 16;
 constexpr size_t kHeaderCreated = 24;
-constexpr size_t kHeaderRootBlock = 32;
-constexpr size_t kHeaderRootHash = 40;
-constexpr size_t kHeaderStored = 48;
+constexpr size_t kHeaderStored = 32;
+
+// The root pointer, without the reserved eight bytes a node's pointers have.
+constexpr size_t kHeaderRootBlock = 40;
+constexpr size_t kHeaderRootHash = 48;
+constexpr size_t kHeaderRootBirth = 56;
+static_assert(kHeaderRootBirth + 8 == kObjectHeaderSize);
+
+constexpr size_t kPointerBlock = 0;
+constexpr size_t kPointerHash = 8;
+constexpr size_t kPointerBirth = 16;
+
+constexpr size_t kFreedBlock = 0;
+constexpr size_t kFreedBirth = 8;
 
 constexpr size_t kSnapshotGeneration = 0;
 constexpr size_t kSnapshotTime = 8;
-constexpr size_t kSnapshotTable = 16;
-constexpr size_t kSnapshotNameLength = 80;
-constexpr size_t kSnapshotName = 88;
+constexpr size_t kSnapshotNameLength = 16;
+constexpr size_t kSnapshotTable = 64;
+constexpr size_t kSnapshotDead = 128;
+constexpr size_t kSnapshotName = 192;
 static_assert(kSnapshotName + kMaximumSnapshotName <= kSnapshotRecordSize);
 
 constexpr size_t kRecordObject = 0;
@@ -381,9 +395,10 @@ bool readObjectHeader(const uint8_t *at, ObjectHeader &into) {
   into.size = read64(at + kHeaderSize);
   into.modified = read64(at + kHeaderModified);
   into.created = read64(at + kHeaderCreated);
+  into.stored = read64(at + kHeaderStored);
   into.root.block = read64(at + kHeaderRootBlock);
   into.root.hash = read64(at + kHeaderRootHash);
-  into.stored = read64(at + kHeaderStored);
+  into.root.birth = read64(at + kHeaderRootBirth);
 
   if ((into.type != kTypeFile) && (into.type != kTypeDirectory) && (into.type != kTypeSymlink)) {
     return false;
@@ -391,6 +406,19 @@ bool readObjectHeader(const uint8_t *at, ObjectHeader &into) {
 
   return levelsHold(into.levels, into.blocks());
 }
+
+namespace {
+
+// The header of one of the volume's own structures, which may be cleared for one it does not have
+// yet, such as the dead list of a volume that has never kept a snapshot.
+bool readStructure(const uint8_t *at, ObjectHeader &into) {
+  if (readObjectHeader(at, into)) {
+    return true;
+  }
+
+  return (into.type == kTypeNone) && !into.levels && !into.size && !into.root.block;
+}
+} // namespace
 
 bool readCheckpoint(const uint8_t *block, Checkpoint &into) {
   into.generation = read64(block + kCheckGeneration);
@@ -406,10 +434,12 @@ bool readCheckpoint(const uint8_t *block, Checkpoint &into) {
 
   into.nextObject = read64(block + kCheckNextObject);
   into.blocksUsed = read64(block + kCheckBlocksUsed);
-  into.snapshotTable = read64(block + kCheckSnapshots);
   into.time = read64(block + kCheckTime);
 
-  return readObjectHeader(block + kCheckTable, into.table);
+  return readObjectHeader(block + kCheckTable, into.table) &&
+         readObjectHeader(block + kCheckMap, into.map) &&
+         readStructure(block + kCheckSnapshots, into.snapshots) &&
+         readStructure(block + kCheckDead, into.dead);
 }
 
 namespace {
@@ -440,9 +470,10 @@ void writeObjectHeader(uint8_t *at, const ObjectHeader &from) {
   write64(at + kHeaderSize, from.size);
   write64(at + kHeaderModified, from.modified);
   write64(at + kHeaderCreated, from.created);
+  write64(at + kHeaderStored, from.stored);
   write64(at + kHeaderRootBlock, from.root.block);
   write64(at + kHeaderRootHash, from.root.hash);
-  write64(at + kHeaderStored, from.stored);
+  write64(at + kHeaderRootBirth, from.root.birth);
 }
 
 void writeCheckpoint(uint8_t *block, const Checkpoint &from) {
@@ -450,9 +481,11 @@ void writeCheckpoint(uint8_t *block, const Checkpoint &from) {
   write64(block + kCheckGeneration, from.generation);
   write64(block + kCheckNextObject, from.nextObject);
   write64(block + kCheckBlocksUsed, from.blocksUsed);
-  writeObjectHeader(block + kCheckTable, from.table);
-  write64(block + kCheckSnapshots, from.snapshotTable);
   write64(block + kCheckTime, from.time);
+  writeObjectHeader(block + kCheckTable, from.table);
+  writeObjectHeader(block + kCheckMap, from.map);
+  writeObjectHeader(block + kCheckSnapshots, from.snapshots);
+  writeObjectHeader(block + kCheckDead, from.dead);
 
   // Over the block with the checksum field zeroed, as it already is.
   write64(block + kCheckChecksum, checksum(block, kBlockSize));
@@ -471,7 +504,8 @@ bool readSnapshot(const uint8_t *at, Snapshot &into) {
 
   into.time = read64(at + kSnapshotTime);
   into.name.assign(reinterpret_cast<const char *>(at + kSnapshotName), length);
-  return readObjectHeader(at + kSnapshotTable, into.table);
+  return readObjectHeader(at + kSnapshotTable, into.table) &&
+         readStructure(at + kSnapshotDead, into.dead);
 }
 
 void writeSnapshot(uint8_t *at, const Snapshot &from) {
@@ -479,6 +513,7 @@ void writeSnapshot(uint8_t *at, const Snapshot &from) {
   write64(at + kSnapshotGeneration, from.generation);
   write64(at + kSnapshotTime, from.time);
   writeObjectHeader(at + kSnapshotTable, from.table);
+  writeObjectHeader(at + kSnapshotDead, from.dead);
   write16(at + kSnapshotNameLength, static_cast<uint16_t>(from.name.size()));
   memcpy(at + kSnapshotName, from.name.data(),
          from.name.size() < kMaximumSnapshotName ? from.name.size() : kMaximumSnapshotName);
@@ -486,13 +521,26 @@ void writeSnapshot(uint8_t *at, const Snapshot &from) {
 
 Pointer readPointer(const uint8_t *block, uint32_t slot) {
   const auto *at = block + static_cast<size_t>(slot) * kPointerSize;
-  return {read64(at), read64(at + 8)};
+  return {read64(at + kPointerBlock), read64(at + kPointerHash), read64(at + kPointerBirth)};
 }
 
 void writePointer(uint8_t *block, uint32_t slot, const Pointer &from) {
   auto *at = block + static_cast<size_t>(slot) * kPointerSize;
-  write64(at, from.block);
-  write64(at + 8, from.hash);
+  memset(at, 0, kPointerSize);
+  write64(at + kPointerBlock, from.block);
+  write64(at + kPointerHash, from.hash);
+  write64(at + kPointerBirth, from.birth);
+}
+
+Freed readFreed(const uint8_t *block, uint32_t slot) {
+  const auto *at = block + static_cast<size_t>(slot) * kFreedSize;
+  return {read64(at + kFreedBlock), read64(at + kFreedBirth)};
+}
+
+void writeFreed(uint8_t *block, uint32_t slot, const Freed &from) {
+  auto *at = block + static_cast<size_t>(slot) * kFreedSize;
+  write64(at + kFreedBlock, from.block);
+  write64(at + kFreedBirth, from.birth);
 }
 
 bool readRecord(const uint8_t *block, size_t &offset, Record &into) {

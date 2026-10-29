@@ -445,7 +445,7 @@ public:
   // support this (the default refuses).
   //
   // The cost comes later: a block a later write stops using may still belong to the snapshot, so
-  // space cannot be freed transaction by transaction; see `forgetSnapshot` and services/storage.md.
+  // it stays in use until the snapshot is forgotten; see `forgetSnapshot` and services/storage.md.
   virtual base::Async<bool> snapshot(Reader &reader, const std::string &name, uint64_t when) {
     (void)reader, (void)name, (void)when;
     co_return false;
@@ -459,8 +459,8 @@ public:
 
   // Deletes a snapshot and frees whatever nothing else uses.
   //
-  // This is the expensive operation, by design: finding what still uses a block means walking every
-  // live root. It is why taking and keeping snapshots is cheap.
+  // The cost of keeping the snapshot is paid here: desktopfs walks the list of blocks the volume
+  // stopped using while it was held, so this costs in proportion to what changed since.
   virtual base::Async<bool> forgetSnapshot(Reader &reader, const std::string &name) {
     (void)reader, (void)name;
     co_return false;

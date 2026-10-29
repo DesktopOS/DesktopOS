@@ -9,16 +9,18 @@ import hashlib
 import struct
 
 MAGIC = b"DTOPFS\0\0"
-VERSION = 1
+VERSION = 2
 
 BLOCK_SIZE = 4096
 
-# A pointer is a block number and the hash of its contents, which makes the tree a Merkle tree. A node block holds
-# exactly this many pointers with no header: a header would make the fanout 255, turning each tree-walk index step from
-# a shift into a division.
-POINTER_SIZE = 16
+# A pointer is a block number, the hash of its contents, which makes the tree a Merkle tree, and its birth: the
+# generation the next commit had when the block was taken, which no older checkpoint can name. Eight bytes written as
+# zero keep the fanout a power of two. A node block holds exactly this many pointers with no header: a header would make
+# the fanout 127, turning each tree-walk index step from a shift into a division.
+POINTER_SIZE = 32
 FANOUT = BLOCK_SIZE // POINTER_SIZE
-POINTER = struct.Struct("<QQ")
+POINTER = struct.Struct("<QQQ8s")
+assert POINTER.size == POINTER_SIZE
 
 # Block 0 is the superblock, written once. The checkpoint slots follow, one block each, so writing one cannot damage the
 # one it replaces.
@@ -28,9 +30,9 @@ CHECKPOINT_COUNT = 4
 FIRST_FREE_BLOCK = CHECKPOINT_FIRST + CHECKPOINT_COUNT
 
 # Object 0 is never allocated: DirectoryEntry.inode must be nonzero, since zero inodes make programs such as zsh
-# misidentify directories (zsh concluded it was in $HOME everywhere).
+# misidentify directories (zsh concluded it was in $HOME everywhere). Nor is object 1, so the root has the number 2
+# that Unix gives a root directory.
 OBJECT_NONE = 0
-OBJECT_FREE_MAP = 1
 OBJECT_ROOT = 2
 FIRST_OBJECT = 3
 
@@ -54,8 +56,9 @@ CHUNK_SIZE = 16 * BLOCK_SIZE
 CHUNK_COUNT = struct.Struct("<I")
 CHUNK_LENGTH = struct.Struct("<I")
 
-# type, flags, levels, size, modified, created, root block, root checksum, stored, reserved
-OBJECT_HEADER = struct.Struct("<HHIQQQQQQ8s")
+# type, flags, levels, size, modified, created, stored, and the root pointer without its reserved bytes: block,
+# checksum and birth
+OBJECT_HEADER = struct.Struct("<HHIQQQQQQQ")
 OBJECT_HEADER_SIZE = 64
 assert OBJECT_HEADER.size == OBJECT_HEADER_SIZE
 OBJECTS_PER_BLOCK = BLOCK_SIZE // OBJECT_HEADER_SIZE
@@ -69,12 +72,15 @@ DIGEST_SIZE = 32
 SUPERBLOCK_DIGEST_OFFSET = 120
 assert SUPERBLOCK.size == SUPERBLOCK_DIGEST_OFFSET + DIGEST_SIZE
 
-# generation, checksum, nextObject, blocksUsed, then the object table's own 64-byte header, then the
-# snapshot table's object number and the time it was written.
-CHECKPOINT = struct.Struct("<QQQQ")
+# generation, checksum, nextObject, blocksUsed and time, then the headers of the volume's own structures: the object
+# table, the free map, the snapshot table and the live volume's dead list. A structure the volume does not have yet has
+# a header of zeros.
+CHECKPOINT = struct.Struct("<QQQQQ")
 CHECKPOINT_CHECKSUM_OFFSET = 8
-CHECKPOINT_TABLE_OFFSET = CHECKPOINT.size
-CHECKPOINT_TAIL = struct.Struct("<QQ")
+CHECKPOINT_TABLE_OFFSET = 64
+CHECKPOINT_MAP_OFFSET = 128
+CHECKPOINT_SNAPSHOTS_OFFSET = 192
+CHECKPOINT_DEAD_OFFSET = 256
 
 # object, recordLength, nameLength, type, flags. A recordLength of zero ends the block, and an object of zero is a
 # removed record whose space may be reused.
@@ -84,15 +90,18 @@ assert DIRECTORY_RECORD.size == DIRECTORY_RECORD_SIZE
 
 LABEL_SIZE = 64
 
-# One snapshot: a kept root and its name. generation, time, the object table's 64-byte header, then the name's length
-# and the name.
-SNAPSHOT_RECORD_SIZE = 256
+# One snapshot: a kept root, its dead list and its name. generation, time and the name's length, then the object
+# table's header, the dead list's header and the name.
+SNAPSHOT_RECORD_SIZE = 512
 MAXIMUM_SNAPSHOT_NAME = 168
-SNAPSHOT_HEAD = struct.Struct("<QQ")
-SNAPSHOT_TABLE_OFFSET = 16
-SNAPSHOT_NAME_LENGTH_OFFSET = 80
-SNAPSHOT_NAME_OFFSET = 88
+SNAPSHOT_HEAD = struct.Struct("<QQH")
+SNAPSHOT_TABLE_OFFSET = 64
+SNAPSHOT_DEAD_OFFSET = 128
+SNAPSHOT_NAME_OFFSET = 192
 assert SNAPSHOT_NAME_OFFSET + MAXIMUM_SNAPSHOT_NAME <= SNAPSHOT_RECORD_SIZE
+
+# One dead list entry: a block the volume stopped using while a snapshot may still hold it, and its birth.
+FREED = struct.Struct("<QQ")
 
 MASK = (1 << 64) - 1
 

@@ -23,18 +23,19 @@
 namespace desktop::filesystem::desktopfs {
 
 constexpr char kMagic[8] = {'D', 'T', 'O', 'P', 'F', 'S', '\0', '\0'};
-constexpr uint32_t kVersion = 1;
+constexpr uint32_t kVersion = 2;
 
 // Equal to a page, since the cache is page-granular and a mismatched block size would make every
 // fill straddle blocks.
 constexpr uint32_t kBlockSize = 4096;
 
-// A pointer is a block number and the hash of its contents. A node block holds exactly this many
-// pointers with no header: a header would make the fanout 255, turning each tree-walk index step
-// from a shift into a division.
-constexpr uint32_t kPointerSize = 16;
+// A pointer is a block number, the hash of its contents and the generation it was born in, then
+// eight bytes written as zero that keep the fanout a power of two. A node block holds exactly this
+// many pointers with no header: a header would make the fanout 127, turning each tree-walk index
+// step from a shift into a division.
+constexpr uint32_t kPointerSize = 32;
 constexpr uint32_t kFanout = kBlockSize / kPointerSize;
-constexpr unsigned kFanoutShift = 8;
+constexpr unsigned kFanoutShift = 7;
 static_assert(kFanout == (1u << kFanoutShift));
 
 constexpr uint64_t kSuperblockBlock = 0;
@@ -42,13 +43,12 @@ constexpr uint64_t kCheckpointFirst = 1;
 constexpr uint32_t kCheckpointCount = 4;
 
 // Object zero is never allocated: DirectoryEntry.inode must be nonzero, since zero inodes make
-// programs such as zsh misidentify directories (zsh concluded it was in $HOME everywhere).
+// programs such as zsh misidentify directories (zsh concluded it was in $HOME everywhere). Nor is
+// object one, so the root has the number 2 that Unix gives a root directory.
 constexpr uint64_t kObjectNone = 0;
-constexpr uint64_t kObjectFreeMap = 1;
 constexpr uint64_t kObjectRoot = 2;
 
-// The lowest number a file, directory or symlink may have. The three below it describe the volume
-// rather than live in it, so they are never allocated or freed.
+// The lowest number a file, directory or symlink may have.
 constexpr uint64_t kFirstObject = 3;
 
 constexpr uint16_t kTypeNone = 0;
@@ -70,16 +70,20 @@ constexpr uint64_t kChunkSize = 16 * kBlockSize;
 
 constexpr size_t kObjectHeaderSize = 64;
 
-// One snapshot: a kept root and its name. Fixed width rather than packed like a directory record,
-// since there are few and an indexable table lets a sweep walk it without decoding.
-constexpr size_t kSnapshotRecordSize = 256;
+// One snapshot: a kept root, its dead list and its name. Fixed width rather than packed like a
+// directory record, since there are few and nothing gains from packing them.
+constexpr size_t kSnapshotRecordSize = 512;
 constexpr size_t kMaximumSnapshotName = 168;
+
+// One dead list entry: a block and the generation it was born in.
+constexpr size_t kFreedSize = 16;
+
 constexpr size_t kDirectoryRecordSize = 16;
 constexpr size_t kLabelSize = 64;
 constexpr size_t kMaximumNameLength = 255;
 
 // The maximum tree depth, which stops a corrupt header from sending a walk through arbitrary block
-// contents. Four levels reach 16 TB.
+// contents. Five levels reach 128 TB.
 constexpr uint32_t kMaximumLevels = 5;
 
 // The size of the volume's cryptographic digest in bytes.
@@ -114,10 +118,24 @@ private:
 // Sealing uses a different hash over different data.
 uint64_t checksum(const uint8_t *data, size_t length);
 
-// One pointer: the block, and the hash of its contents. Block zero is a hole.
+// One pointer: the block, the hash of its contents, and its birth, the generation the next commit
+// had when the block was taken. No checkpoint older than its birth can name it. Block zero is a
+// hole.
+//
+// A snapshot is a checkpoint, so a block born after the newest snapshot is in none, and the volume
+// can reuse it as soon as it stops using it; one born no later may be held by a snapshot, and goes
+// on a dead list instead. See services/storage.md.
 struct Pointer {
   uint64_t block = 0;
   uint64_t hash = 0;
+  uint64_t birth = 0;
+};
+
+// A dead list entry: a block the volume stopped using while a snapshot may still hold it, and its
+// birth, which says which snapshots those can be.
+struct Freed {
+  uint64_t block = 0;
+  uint64_t birth = 0;
 };
 
 // One object table entry.
@@ -167,15 +185,21 @@ struct Superblock {
   bool sealed() const;
 };
 
-// One checkpoint slot. The object table's own header is stored here rather than in the table, which
-// is where the recursion stops.
+// One checkpoint slot. The headers of the volume's own structures are stored here rather than in
+// the object table, which is where the recursion stops. A snapshot keeps an object table and what
+// it reaches, so the free map, the snapshot table and the dead lists are in none.
 struct Checkpoint {
   uint64_t generation = 0;
   uint64_t nextObject = 0;
   uint64_t blocksUsed = 0;
-  uint64_t snapshotTable = 0;
   uint64_t time = 0;
   ObjectHeader table;
+  ObjectHeader map;
+  ObjectHeader snapshots;
+
+  // The live volume's dead list: blocks it stopped using since the newest snapshot that were born
+  // no later than it, which that snapshot may hold.
+  ObjectHeader dead;
 };
 
 // One snapshot. A generation of zero is an unused slot.
@@ -183,6 +207,11 @@ struct Snapshot {
   uint64_t generation = 0;
   uint64_t time = 0;
   ObjectHeader table;
+
+  // Blocks the volume stopped using between the snapshot before this one and this one that were
+  // born no later than the one before, which it may hold. The volume's dead list as it was when
+  // this snapshot was taken, and what forgetting the one before added to it.
+  ObjectHeader dead;
   std::string name;
 };
 
@@ -212,6 +241,10 @@ Pointer readPointer(const uint8_t *block, uint32_t slot);
 
 // Writes a pointer into a slot of a node block.
 void writePointer(uint8_t *block, uint32_t slot, const Pointer &from);
+
+// Reads and writes a dead list entry at a slot of one of the list's blocks.
+Freed readFreed(const uint8_t *block, uint32_t slot);
+void writeFreed(uint8_t *block, uint32_t slot, const Freed &from);
 
 // Reads one snapshot record. False for an unused or implausible slot.
 bool readSnapshot(const uint8_t *at, Snapshot &into);

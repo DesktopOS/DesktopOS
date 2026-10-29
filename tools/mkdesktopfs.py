@@ -26,9 +26,11 @@ from desktopfs import (
     CHECKPOINT,
     CHECKPOINT_CHECKSUM_OFFSET,
     CHECKPOINT_COUNT,
+    CHECKPOINT_DEAD_OFFSET,
     CHECKPOINT_FIRST,
+    CHECKPOINT_MAP_OFFSET,
+    CHECKPOINT_SNAPSHOTS_OFFSET,
     CHECKPOINT_TABLE_OFFSET,
-    CHECKPOINT_TAIL,
     CHUNK_COUNT,
     CHUNK_LENGTH,
     CHUNK_SIZE,
@@ -40,15 +42,15 @@ from desktopfs import (
     FIRST_OBJECT,
     FLAG_COMPRESSED,
     FLAG_EXECUTABLE,
+    FREED,
     LABEL_SIZE,
     MAGIC,
-    OBJECT_FREE_MAP,
     OBJECT_HEADER,
     OBJECT_HEADER_SIZE,
     OBJECT_ROOT,
     POINTER,
+    SNAPSHOT_DEAD_OFFSET,
     SNAPSHOT_HEAD,
-    SNAPSHOT_NAME_LENGTH_OFFSET,
     SNAPSHOT_NAME_OFFSET,
     SNAPSHOT_RECORD_SIZE,
     SNAPSHOT_TABLE_OFFSET,
@@ -85,6 +87,12 @@ DEFAULT_PARTITION_OFFSET = 1024 * 1024
 # 2000-01-01 UTC, for the reason tools/mkfatimage.py gives: a fixed instant, so copying in a rebuilt binary does not
 # change the surrounding bytes.
 FIXED_TIMESTAMP = 946684800
+
+# The generation of the one checkpoint a volume is written with, which is every block's birth.
+GENERATION = 1
+
+# A pointer: block, checksum and birth.
+Pointer = tuple[int, int, int]
 
 
 class Entry:
@@ -249,10 +257,10 @@ class SparseImage:
 class Builder:
     """Lays a tree out in blocks.
 
-    Run twice. The free map is an object on the volume, so its contents depend on where everything was placed, including
-    the map itself. No sizes depend on the map's contents, so a second pass over the same tree with the first pass's map
-    allocates every block at the same number and writes the correct bytes. The fixed point is reached in one step, which
-    the second pass asserts.
+    Run twice. The free map is on the volume it describes, so its contents depend on where everything was placed,
+    including the map itself. No sizes depend on the map's contents, so a second pass over the same tree with the first
+    pass's map allocates every block at the same number and writes the correct bytes. The fixed point is reached in one
+    step, which the second pass asserts.
 
     An unbounded builder allocates past `blocks` rather than refusing, so fitted_blocks can learn what a layout uses.
     It writes no blocks, so what it returns is not a volume.
@@ -285,23 +293,23 @@ class Builder:
         self.cursor += count
         return first
 
-    def write(self, block: int, data: bytes) -> tuple[int, int]:
+    def write(self, block: int, data: bytes) -> Pointer:
         assert len(data) <= BLOCK_SIZE
         if not self.bounded:
             # Counting blocks, which no block's contents change.
-            return block, 0
+            return block, 0, GENERATION
         padded = data + bytes(BLOCK_SIZE - len(data))
         self.image.put(block, padded)
-        return block, checksum(padded)
+        return block, checksum(padded), GENERATION
 
-    def put(self, data: bytes) -> tuple[int, int]:
+    def put(self, data: bytes) -> Pointer:
         return self.write(self.allocate(1), data)
 
-    def store(self, data: bytes) -> tuple[int, tuple[int, int]]:
+    def store(self, data: bytes) -> tuple[int, Pointer]:
         """Writes an object's bytes and builds its pointer tree. Returns the depth and the root."""
         count = (len(data) + BLOCK_SIZE - 1) // BLOCK_SIZE
         if count == 0:
-            return 0, (0, 0)
+            return 0, (0, 0, 0)
 
         first = self.allocate(count)
         pointers = [
@@ -314,8 +322,8 @@ class Builder:
             for start in range(0, len(pointers), FANOUT):
                 group = pointers[start : start + FANOUT]
                 node = bytearray(BLOCK_SIZE)
-                for slot, (block, digest) in enumerate(group):
-                    POINTER.pack_into(node, slot * POINTER.size, block, digest)
+                for slot, (block, digest, birth) in enumerate(group):
+                    POINTER.pack_into(node, slot * POINTER.size, block, digest, birth, bytes(8))
                 above.append(self.put(bytes(node)))
             pointers = above
             levels += 1
@@ -430,22 +438,13 @@ def build(
 
     headers: dict[int, bytes] = {}
 
-    def header(entry: Entry, levels: int, root_pointer: tuple[int, int], size: int, stored: int = 0) -> bytes:
+    def header(kind: int, flags: int, levels: int, root: Pointer, size: int, stored: int = 0) -> bytes:
+        return OBJECT_HEADER.pack(kind, flags, levels, size, when, when, stored, *root)
+
+    def entry_header(entry: Entry, levels: int, root: Pointer, size: int, stored: int = 0) -> bytes:
         flags = FLAG_EXECUTABLE if entry.executable else 0
         flags |= FLAG_COMPRESSED if stored else 0
-
-        return OBJECT_HEADER.pack(
-            entry.kind,
-            flags,
-            levels,
-            size,
-            when,
-            when,
-            root_pointer[0],
-            root_pointer[1],
-            stored,
-            bytes(8),
-        )
+        return header(entry.kind, flags, levels, root, size, stored)
 
     # Files and symlinks first, so their bytes are contiguous and in input order; then directories, whose records need
     # every object number settled.
@@ -460,22 +459,21 @@ def build(
 
             if stream is None:
                 levels, pointer = builder.store(entry.data)
-                headers[entry.object] = header(entry, levels, pointer, len(entry.data))
+                headers[entry.object] = entry_header(entry, levels, pointer, len(entry.data))
             else:
                 levels, pointer = builder.store(stream)
-                headers[entry.object] = header(entry, levels, pointer, len(entry.data), len(stream))
+                headers[entry.object] = entry_header(entry, levels, pointer, len(entry.data), len(stream))
 
     for entry in objects:
         if entry.kind == TYPE_DIRECTORY:
             data = directory_bytes(entry, sorted(entry.children))
             levels, pointer = builder.store(data)
-            headers[entry.object] = header(entry, levels, pointer, len(data))
+            headers[entry.object] = entry_header(entry, levels, pointer, len(data))
 
     # The free map, whose contents come from the previous pass and whose size never depends on them.
     map_data = builder.free_map()
     map_levels, map_pointer = builder.store(map_data)
-    map_entry = Entry(TYPE_FILE)
-    headers[OBJECT_FREE_MAP] = header(map_entry, map_levels, map_pointer, len(map_data))
+    map_header = header(TYPE_FILE, 0, map_levels, map_pointer, len(map_data))
 
     highest = max(headers)
     table = bytearray((highest + 1) * OBJECT_HEADER_SIZE)
@@ -483,18 +481,7 @@ def build(
         table[number * OBJECT_HEADER_SIZE : (number + 1) * OBJECT_HEADER_SIZE] = encoded
 
     table_levels, table_pointer = builder.store(bytes(table))
-    table_header = OBJECT_HEADER.pack(
-        TYPE_FILE,
-        0,
-        table_levels,
-        len(table),
-        when,
-        when,
-        table_pointer[0],
-        table_pointer[1],
-        0,
-        bytes(8),
-    )
+    table_header = header(TYPE_FILE, 0, table_levels, table_pointer, len(table))
 
     superblock = bytearray(BLOCK_SIZE)
     SUPERBLOCK.pack_into(
@@ -515,16 +502,17 @@ def build(
     superblock[SUPERBLOCK_CHECKSUM_OFFSET : SUPERBLOCK_CHECKSUM_OFFSET + 8] = digest.to_bytes(8, "little")
     builder.image.put(0, superblock)
 
+    # The volume has no snapshots, so the snapshot table's and dead list's headers stay zero.
     checkpoint = bytearray(BLOCK_SIZE)
-    CHECKPOINT.pack_into(checkpoint, 0, 1, 0, highest + 1, sum(builder.used))
+    CHECKPOINT.pack_into(checkpoint, 0, GENERATION, 0, highest + 1, sum(builder.used), when)
     checkpoint[CHECKPOINT_TABLE_OFFSET : CHECKPOINT_TABLE_OFFSET + OBJECT_HEADER_SIZE] = table_header
-    CHECKPOINT_TAIL.pack_into(checkpoint, CHECKPOINT_TABLE_OFFSET + OBJECT_HEADER_SIZE, 0, when)
+    checkpoint[CHECKPOINT_MAP_OFFSET : CHECKPOINT_MAP_OFFSET + OBJECT_HEADER_SIZE] = map_header
     digest = checksum(bytes(checkpoint))
     checkpoint[CHECKPOINT_CHECKSUM_OFFSET : CHECKPOINT_CHECKSUM_OFFSET + 8] = digest.to_bytes(8, "little")
 
     # Generation one goes in slot one (`generation mod CHECKPOINT_COUNT`). The other three stay zero, meaning never
     # written.
-    slot = CHECKPOINT_FIRST + (1 % CHECKPOINT_COUNT)
+    slot = CHECKPOINT_FIRST + (GENERATION % CHECKPOINT_COUNT)
     builder.image.put(slot, checkpoint)
 
     # The seal, last, since it covers everything above. Written into the superblock, whose checksum is then recomputed;
@@ -599,7 +587,9 @@ class Volume:
         self.checkpoint_first = first
         self.checkpoint_count = count
 
-        self.generation, self.table, self.next_object, self.blocks_used, self.snapshot_table = self.newest()
+        self.checkpoint = self.newest()
+        self.generation, self.next_object, self.blocks_used = self.checkpoint[:3]
+        self.table, self.map, self.snapshot_table, self.dead = self.checkpoint[3:]
         self.table_data = self.read(self.table)
 
     def complain(self, what: str) -> None:
@@ -612,12 +602,13 @@ class Volume:
             raise SystemExit(f"mkdesktopfs: block {number} is outside the volume")
         return self.image[number * BLOCK_SIZE : (number + 1) * BLOCK_SIZE]
 
-    def newest(self) -> tuple[int, bytes, int, int, int]:
-        """The highest generation whose checksum validates, which is what a mount uses."""
+    def newest(self) -> tuple[int, int, int, bytes, bytes, bytes, bytes]:
+        """The highest generation whose checksum validates, which is what a mount uses: its generation, next object
+        and blocks used, and the headers of the object table, free map, snapshot table and dead list."""
         best = None
         for slot in range(self.checkpoint_count):
             data = self.block(self.checkpoint_first + slot)
-            generation, digest, next_object, used = CHECKPOINT.unpack_from(data, 0)
+            generation, digest, next_object, used, _ = CHECKPOINT.unpack_from(data, 0)
             if generation == 0:
                 continue
 
@@ -630,19 +621,30 @@ class Volume:
                 )
                 continue
 
-            table = data[CHECKPOINT_TABLE_OFFSET : CHECKPOINT_TABLE_OFFSET + OBJECT_HEADER_SIZE]
-            (snapshots, _) = CHECKPOINT_TAIL.unpack_from(data, CHECKPOINT_TABLE_OFFSET + OBJECT_HEADER_SIZE)
             if best is None or generation > best[0]:
-                best = (generation, table, next_object, used, snapshots)
+                headers = (
+                    data[offset : offset + OBJECT_HEADER_SIZE]
+                    for offset in (
+                        CHECKPOINT_TABLE_OFFSET,
+                        CHECKPOINT_MAP_OFFSET,
+                        CHECKPOINT_SNAPSHOTS_OFFSET,
+                        CHECKPOINT_DEAD_OFFSET,
+                    )
+                )
+                best = (generation, next_object, used, *headers)
 
         if best is None:
             raise SystemExit("mkdesktopfs: no checkpoint on this volume is readable")
 
         return best
 
-    def walk(self, header: bytes, seen: set[int] | None = None) -> list[int]:
-        """Every data block of an object, in order, checking every pointer on the way down."""
-        (_, flags, levels, size, _, _, block, digest, stored, _) = OBJECT_HEADER.unpack(header)
+    def walk(self, header: bytes, seen: set[int] | None = None, generation: int | None = None) -> list[int]:
+        """Every data block of an object, in order, checking every pointer on the way down.
+
+        No pointer may be born after the node above it, since a commit that changes a block rewrites every node above
+        it, nor the root after `generation`, the checkpoint naming it, which defaults to the newest.
+        """
+        (_, flags, levels, size, _, _, stored, block, digest, birth) = OBJECT_HEADER.unpack(header)
 
         # What the tree holds, which for a compressed object is the stream, not the file.
         held = stored if flags & FLAG_COMPRESSED else size
@@ -650,23 +652,34 @@ class Volume:
         if count == 0:
             return []
 
-        pointers = [(block, digest)]
+        limit = self.generation if generation is None else generation
+        if block and birth > limit:
+            self.complain(f"block {block} was born in generation {birth}, after the checkpoint naming it ({limit})")
+
+        pointers = [(block, digest, birth)]
         for _ in range(levels):
-            below: list[tuple[int, int]] = []
-            for node_block, node_digest in pointers:
+            below: list[tuple[int, int, int]] = []
+            for node_block, node_digest, node_birth in pointers:
                 if node_block == 0:
-                    below.extend([(0, 0)] * FANOUT)
+                    below.extend([(0, 0, 0)] * FANOUT)
                     continue
                 data = self.block(node_block)
                 if checksum(data) != node_digest:
                     self.complain(f"node block {node_block} does not match its pointer")
                 if seen is not None:
                     seen.add(node_block)
-                below.extend(POINTER.unpack_from(data, slot * POINTER.size) for slot in range(FANOUT))
+                for slot in range(FANOUT):
+                    child, child_digest, child_birth, _ = POINTER.unpack_from(data, slot * POINTER.size)
+                    if child and child_birth > node_birth:
+                        self.complain(
+                            f"block {child} was born in generation {child_birth}, after the node above it "
+                            f"({node_birth})"
+                        )
+                    below.append((child, child_digest, child_birth))
             pointers = below
 
         pointers = pointers[:count]
-        for data_block, data_digest in pointers:
+        for data_block, data_digest, _ in pointers:
             if data_block == 0:
                 continue
             if checksum(self.block(data_block)) != data_digest:
@@ -676,9 +689,11 @@ class Volume:
 
         return [pointer[0] for pointer in pointers]
 
-    def read(self, header: bytes, seen: set[int] | None = None) -> bytes:
-        (_, flags, _, size, _, _, _, _, stored, _) = OBJECT_HEADER.unpack(header)
-        data = b"".join(self.block(number) if number else bytes(BLOCK_SIZE) for number in self.walk(header, seen))
+    def read(self, header: bytes, seen: set[int] | None = None, generation: int | None = None) -> bytes:
+        (_, flags, _, size, _, _, stored, _, _, _) = OBJECT_HEADER.unpack(header)
+        data = b"".join(
+            self.block(number) if number else bytes(BLOCK_SIZE) for number in self.walk(header, seen, generation)
+        )
 
         # Compressed objects are not decompressed here: the checker verifies block placement, and interpreting contents
         # is the running system's job.
@@ -712,30 +727,33 @@ class Volume:
 
         return found
 
-    def snapshots(self) -> list[tuple[str, int, bytes]]:
-        """The volume's snapshots: a name, a generation, and the root it refers to."""
-        if not self.snapshot_table:
-            return []
-
-        data = self.read(self.header(self.snapshot_table))
+    def snapshots(self) -> list[tuple[str, int, bytes, bytes]]:
+        """The volume's snapshots, oldest first: a name, a generation, the root it refers to, and its dead list."""
+        data = self.read(self.snapshot_table)
         found = []
 
         for at in range(0, len(data) - SNAPSHOT_RECORD_SIZE + 1, SNAPSHOT_RECORD_SIZE):
             record = data[at : at + SNAPSHOT_RECORD_SIZE]
-            generation, _ = SNAPSHOT_HEAD.unpack_from(record, 0)
+            generation, _, length = SNAPSHOT_HEAD.unpack_from(record, 0)
             if not generation:
                 continue
 
-            length = int.from_bytes(record[SNAPSHOT_NAME_LENGTH_OFFSET : SNAPSHOT_NAME_LENGTH_OFFSET + 2], "little")
             name = record[SNAPSHOT_NAME_OFFSET : SNAPSHOT_NAME_OFFSET + length]
             table = record[SNAPSHOT_TABLE_OFFSET : SNAPSHOT_TABLE_OFFSET + OBJECT_HEADER_SIZE]
-            found.append((name.decode(errors="replace"), generation, table))
+            dead = record[SNAPSHOT_DEAD_OFFSET : SNAPSHOT_DEAD_OFFSET + OBJECT_HEADER_SIZE]
+            found.append((name.decode(errors="replace"), generation, table, dead))
 
-        return found
+        return sorted(found, key=lambda snapshot: snapshot[1])
 
-    def reachable(self, table: bytes, seen: set[int]) -> None:
-        """Everything one root reaches: its object table, every object in it, and their trees."""
-        table_data = self.read(table, seen)
+    def dead_list(self, header: bytes, seen: set[int]) -> list[tuple[int, int]]:
+        """A dead list's entries, each a block and its birth."""
+        data = self.read(header, seen)
+        entries = [FREED.unpack_from(data, at) for at in range(0, len(data) - FREED.size + 1, FREED.size)]
+        return [(block, birth) for block, birth in entries if block]
+
+    def reachable(self, table: bytes, seen: set[int], generation: int) -> None:
+        """Everything one kept root reaches: its object table, every object in it, and their trees."""
+        table_data = self.read(table, seen, generation)
 
         for number in range(len(table_data) // OBJECT_HEADER_SIZE):
             at = number * OBJECT_HEADER_SIZE
@@ -744,21 +762,15 @@ class Volume:
             if kind == TYPE_NONE:
                 continue
 
-            self.walk(header, seen)
+            self.walk(header, seen, generation)
 
     def check(self) -> list[str]:
-        """Validate reachable objects and compare their blocks with the allocation bitmap."""
+        """Validate what the newest checkpoint and the snapshots reach, the dead lists, and the allocation bitmap."""
         seen: set[int] = set(range(FIRST_FREE_BLOCK))
         self.walk(self.table, seen)
 
-        if self.snapshot_table:
-            self.walk(self.header(self.snapshot_table), seen)
-
-        # Every object reachable by name, so unreachable ones can be found below. The three lowest numbers belong to the
-        # volume rather than to a directory.
-        named: set[int] = {OBJECT_FREE_MAP, OBJECT_ROOT}
-        if self.snapshot_table:
-            named.add(self.snapshot_table)
+        # Every object reachable by name, so unreachable ones can be found below.
+        named: set[int] = {OBJECT_ROOT}
 
         def descend(number: int, path: str, depth: int) -> None:
             if depth > 64:
@@ -790,7 +802,6 @@ class Volume:
                     self.walk(self.header(obj), seen)
 
         descend(OBJECT_ROOT, "", 0)
-        self.walk(self.header(OBJECT_FREE_MAP), seen)
 
         # An object with a type that no name reaches. Its blocks stay allocated and its number stays off the free list,
         # so it keeps the object table at its length forever. This is what an interrupted write leaves.
@@ -800,16 +811,42 @@ class Volume:
             if (kind != TYPE_NONE) and (number not in named):
                 self.complain(f"object {number} is type {kind} and no name reaches it")
 
-        # Blocks reachable only from a kept root, counted separately from those the newest checkpoint reaches. Both are
-        # marked used but differ: one is what snapshots hold, the rest is unreachable and awaiting a sweep.
-        current = set(seen)
-        for name, generation, table in self.snapshots():
-            del name, generation
-            self.reachable(table, seen)
+        # The volume's own structures, which the checkpoint names and no snapshot holds.
+        structures: set[int] = set()
+        self.walk(self.map, structures)
+        snapshots = self.snapshots()
+        self.walk(self.snapshot_table, structures)
 
-        retained = seen - current
+        # What the snapshots hold beyond what the volume does. A snapshot's root is the checkpoint it kept, so nothing
+        # in it can be born after that.
+        kept: set[int] = set()
+        for _, generation, table, _ in snapshots:
+            self.reachable(table, kept, generation)
 
-        recorded = self.read(self.header(OBJECT_FREE_MAP))
+        # Each dead list holds blocks the volume stopped using between the snapshot before its owner and its owner, or
+        # since the newest for the live volume's own list, that were born no later than that snapshot before. A block
+        # born later would be in no snapshot and should have been freed; one listed twice, or still in use, would be
+        # freed twice or under the volume.
+        listed: set[int] = set()
+        previous = 0
+        owners = [(f'the snapshot "{name}"', generation, dead) for name, generation, _, dead in snapshots]
+        owners.append(("the volume", None, self.dead))
+        for owner, generation, dead in owners:
+            for block, birth in self.dead_list(dead, structures):
+                if birth > previous:
+                    self.complain(
+                        f"{owner}'s dead list holds block {block}, born in generation {birth}, after the snapshot "
+                        f"before it ({previous})"
+                    )
+                if block in listed:
+                    self.complain(f"block {block} is on more than one dead list")
+                if block in seen or block in structures:
+                    self.complain(f"block {block} is on a dead list and in use")
+                listed.add(block)
+            if generation is not None:
+                previous = generation
+
+        recorded = self.read(self.map, set())
 
         # Check the volume digest. It detects changed content but is not authenticated:
         # someone who can replace the image can also replace its digest.
@@ -819,35 +856,35 @@ class Volume:
             if computed != self.sealed:
                 self.complain("the volume does not match the digest it was sealed with")
         expected = (self.blocks + 7) // 8
-        claimed: set[int] | None = None
+        used = seen | structures | kept | listed
         if len(recorded) != expected:
             self.complain(f"the free map is {len(recorded)} bytes and the volume needs {expected}")
-        else:
-            claimed = {block for block in range(self.blocks) if recorded[block // 8] & (1 << (block % 8))}
-            # Reachable blocks marked free could be reallocated over live data.
-            for block in sorted(seen - claimed)[:8]:
-                self.complain(f"block {block} is referred to and the free map calls it free")
+            return self.faults
 
-            # Allocated but unreachable blocks waste space until a sweep takes them back. With snapshots, reclamation
-            # is deferred until the mark-and-sweep performed by forget. Without one, a volume stopped while a file it
-            # had removed was still open keeps that file's pointer tree marked used and reached by nothing
-            # (services/storage.md#removed-open-files).
-            spare = sorted(claimed - seen)
-            if spare:
-                # Reported separately from `retained` above, since one combined number could not distinguish a volume
-                # keeping a root from one with pending frees.
-                self.notes.append(
-                    f"{len(retained)} block(s) are reached only by a kept root, and {len(spare)} "
-                    f"more are reached by nothing and wait for a sweep"
-                )
+        claimed = {block for block in range(self.blocks) if recorded[block // 8] & (1 << (block % 8))}
 
-        # The checkpoint counts what the free map marks used, which includes what waits for a sweep.
-        if self.blocks_used != len(seen):
-            message = f"the checkpoint says {self.blocks_used} blocks are used and {len(seen)} are reachable"
-            if self.snapshots() or (claimed is not None and self.blocks_used == len(claimed)):
-                self.notes.append(message)
-            else:
-                self.complain(message)
+        # Blocks in use marked free could be reallocated over live data.
+        for block in sorted(used - claimed)[:8]:
+            self.complain(f"block {block} is referred to and the free map calls it free")
+
+        # Allocated blocks nothing accounts for are wasted space, which nothing reclaims: what a volume stopped while a
+        # commit wrote can leave, or one stopped while a file it had removed was still open and a snapshot held part
+        # of it (services/storage.md#removed-open-files). Blocks a dead list holds that no snapshot reaches are counted
+        # too: a block's birth is the generation the next commit had when it was taken, so one taken while the
+        # snapshot's own commit wrote looks as if it might be in it.
+        spare = sorted(claimed - used)
+        waiting = listed - kept
+        if spare or waiting:
+            self.notes.append(
+                f"{len(kept - seen)} block(s) are reached only by a kept root, {len(waiting)} wait on a dead list "
+                f"that no kept root reaches, and {len(spare)} more are reached by nothing"
+            )
+
+        # The checkpoint counts what the free map marks used.
+        if self.blocks_used != len(claimed):
+            self.complain(
+                f"the checkpoint says {self.blocks_used} blocks are used and the free map marks {len(claimed)}"
+            )
 
         return self.faults
 
@@ -893,9 +930,13 @@ class Volume:
         print(f"{self.label or '(no label)'}  {self.uuid}  {self.blocks} blocks of {BLOCK_SIZE}")
         print(f"generation {self.generation}, {self.blocks_used} blocks used, {self.next_object - 1} objects")
 
-        for name, generation, table in self.snapshots():
+        for name, generation, table, dead in self.snapshots():
             (_, _, _, size, _, _, _, _, _, _) = OBJECT_HEADER.unpack(table)
-            print(f'  kept as "{name}" at generation {generation}, {size // OBJECT_HEADER_SIZE} objects')
+            (_, _, _, entries, _, _, _, _, _, _) = OBJECT_HEADER.unpack(dead)
+            print(
+                f'  kept as "{name}" at generation {generation}, {size // OBJECT_HEADER_SIZE} objects, '
+                f"{entries // FREED.size} on its dead list"
+            )
 
         def descend(number: int, indent: str) -> None:
             for name, obj, kind, flags in self.entries(number):
