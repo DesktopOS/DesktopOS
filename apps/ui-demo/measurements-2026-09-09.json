@@ -21,7 +21,7 @@
     "page_bytes": 4096
   },
   "skia_revision": "9bb16a741cdbcbde46a0d4caf8ac73f4d07a89e2",
-  "port_commit": "1c07cbc7",
+  "port_commit": "4fd805fb",
   "notes": [
     "Runs initiated by this task were serial; the host was not otherwise isolated.",
     "Host raster and FreeType sources built at -O3. Target Skia is SK_RELEASE with -O3 and ThinLTO.",

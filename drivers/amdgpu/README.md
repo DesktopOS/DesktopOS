@@ -113,7 +113,7 @@ Manager; the rest follow, so the screen does not wait for them. On binding it:
     vertical sync. The driver logs whether the flip was pending after the write, when
     it completed (polled every millisecond) and when its interrupt (client DCE, source
     `HUBP0_FLIP_INTERRUPT`) reached the pump, which acknowledges it at the pipe. The
-    result does not stop bring-up. On the laptop with commit `698b5e7f`, the flip was
+    result does not stop bring-up. On the laptop with commit `10a0f36b`, the flip was
     pending after the write and completed 5.1 ms later, and its interrupt arrived with
     it. It then starts the graphics engines in `gfx_v9_0_hw_init`'s
     order ([gfx.cpp](gfx.cpp)), calling `logSync` before each step:
@@ -281,7 +281,7 @@ Manager; the rest follow, so the screen does not wait for them. On binding it:
     the CPU surface, and a blob, or
     everything of a context's, leaves the screen before its memory is freed. A flip whose
     interrupt has not come after 100 ms completes once `FLIP_CONTROL` says it is done, with
-    a warning. See [display.cpp](display.cpp). On the laptop with commit `d8e15c18`, six
+    a warning. See [display.cpp](display.cpp). On the laptop with commit `23d78cd5`, six
     presents of two blobs in turn completed 16.6 ms apart, one a frame, each by its
     interrupt.
 
@@ -566,7 +566,7 @@ binding: 34,455 reads and writes, with no events dropped. To make it, the machin
 booted with `modprobe.blacklist=amdgpu`, and the driver was then bound with the
 `amdgpu` trace events enabled, so it started from the state firmware left.
 
-The same day this driver ran on that machine (commit `1e9657ff`, test build,
+The same day this driver ran on that machine (commit `e5a572d2`, test build,
 `keeplog=1`) and read the registers below. Each matches the first value amdgpu read in
 the trace, except `RLC_CNTL`, which amdgpu first read only after loading firmware
 through the PSP; a dash marks a register it did not read before writing.
@@ -596,19 +596,19 @@ a 256 MB window, BAR 2 holds the doorbells (2 MB), and BAR 5 the registers
 In the trace amdgpu sent the SMU 34 messages, every one answered OK. Its first
 queries returned firmware `041e5d00` (4.30.93), driver interface 6, and a graphics
 clock range of 200 to 1200 MHz; each answer came within about 150 polls of the
-response register. This driver's queries (commit `2ea2f90f`) returned the same four
+response register. This driver's queries (commit `3ac8cfad`) returned the same four
 values on the same machine.
 
 The firmware files' versions match those amdgpu reported in debugfs: ASD `210000ed`,
 SDMA `a9`, CE `50`, PFP `c3`, ME `a7`, MEC and MEC2 `1d8`, and RLC `6f`. On the same
-machine this driver (commit `56c6bdd7`) read the same versions from the installed
+machine this driver (commit `82e0b3fa`) read the same versions from the installed
 files, chose `picasso_rlc.bin` for PCI revision `d2`, and mapped the carve-out, whose
 probe write read back.
 
-On the same machine this driver (commit `08a55e00`) had the PSP load all twelve
-images, still without programming either memory hub. With commit `e79a0d47` it then
+On the same machine this driver (commit `aafa5bc3`) had the PSP load all twelve
+images, still without programming either memory hub. With commit `a7864243` it then
 set up the MMHUB, started SDMA, and had it write a value and fill 64 KB of the
-carve-out, every dword correct and both guards intact. With commit `023bbd37` SDMA raised three
+carve-out, every dword correct and both guards intact. With commit `f8fb2e89` SDMA raised three
 traps through the IH's ring and MSI-X: three interrupts, three entries, nothing from
 any other source. From submitting each fence and trap to the pump taking the entry
 took 53, 55 and 55 us (test build, `keeplog=1`, 2026-09-27); that span includes
@@ -644,14 +644,14 @@ amdgpu started the graphics engines before SDMA, the reverse of this driver. Its
 management had already sent the SMU `SetGfxCGPG(1)` (trace line 955). It found the RLC
 running (`RLC_CNTL` 1) once the PSP had loaded it, with graphics power gating enabled
 (`RLC_PG_CNTL` 1) and the RLC controlling it (`PWR_MISC_CNTL_STATUS` 5). Without that
-message, this driver (commit `4560ac37`) read 0 and 4 there, and after its RLC restart,
+message, this driver (commit `4ef8abf7`) read 0 and 4 there, and after its RLC restart,
 which set the PWR bit itself, the CP stopped 0x98 dwords into the clear state, with its
 CE parsing packets and `GRBM_STATUS` reporting `RSMU_RQ_PENDING`. Sending the message
-(commit `fe8949b4`) brought both registers to amdgpu's values but left the stall: the
+(commit `ec8ec8ee`) brought both registers to amdgpu's values but left the stall: the
 PFP had parsed no packet, its instruction pointer stuck at `38` with a register read
 pending (`CP_STALLED_STAT2` `PFP_RCIU_READ_PENDING`), while the MECs were halted with
 every pipe in reset. amdgpu unhalts the MECs right after the graphics ring's first
-commit (trace line 10601), before its ring test. Doing the same (commit `898fc6d9`), the
+commit (trace line 10601), before its ring test. Doing the same (commit `78cd8862`), the
 ring test passed and the ring wrote three fences, each raising an end-of-pipe interrupt,
 61, 61 and 59 us after submission (test build, `keeplog=1`, 2026-09-27); with SDMA's
 three traps, six interrupts carried six entries, none from another source. It stopped the RLC, gave it a 904-dword
@@ -667,7 +667,7 @@ amdgpu's kernel interface queue is on the second MEC's second pipe (`GRBM_GFX_CN
 the doorbell range 0 to `450`, and activated it by programming its registers directly;
 its compute rings were then mapped through it with packets, which the register trace
 does not show. This driver instead programs an ordinary compute queue on the first MEC
-directly, with no queue mapping it, and on that machine (commit `932da044`) the queue
+directly, with no queue mapping it, and on that machine (commit `17911c07`) the queue
 ran from its first doorbell: before it, `RCC_DOORBELL_APER_EN` read 0 as firmware left
 it; after, the queue was active with doorbell control `40000018` and PQ control
 `c030890b`. Its three end-of-pipe interrupts arrived 159, 57 and 84 us after submission
@@ -680,50 +680,50 @@ amdgpu enabled VMIDs 1 to 15 on the GFXHUB with `VM_CONTEXT1_CNTL` `007ffe87`: d
 defaults to no retry; when the default was introduced (commit `d5cc02d97ab1`), Raven was
 excluded as having "issues with noretry". Firmware leaves `VM_L2_PROTECTION_FAULT_CNTL`
 `3ffffffc`, every fault redirected to the default page and none fatal, which amdgpu writes
-back unchanged. With retry off (`007ffe07`, commit `72c1dad6`), this driver's VMID 1 queue
+back unchanged. With retry off (`007ffe07`, commit `eaf58d96`), this driver's VMID 1 queue
 wrote three fences through its page tables, taking 41, 38 and 37 us (test build,
 `keeplog=1`, 2026-09-28). Its write to the unmapped page raised one no-retry fault from
 the UTCL2 (client `1b`) naming VMID 1 and the right address, with fault status
 `00140b5c`: a write by client 5, the CPC. The fence never reached the default page and
 the queue stopped. Its read pointer rested past the faulting packet (`400`, write
 pointer `500`), with `CP_CPC_STATUS` `a0000041` reporting MEC1 busy. With retry allowed
-as amdgpu allows it (`007ffe87`, commit `69f12328`), the same write raised the same single
+as amdgpu allows it (`007ffe87`, commit `3a319f10`), the same write raised the same single
 fault, still marked no-retry, so the CPC does not ask the hub to retry. The queue stalled
 the same way, and neither mapping a page there nor flushing VMID 1 brought it back. Nothing
 in amdgpu recovers a compute queue in place: a queue that stops is reset, through the
 kernel interface queue's `UNMAP_QUEUES` with `RESET_QUEUES` in `gfx_v9_0_reset_kcq`.
 Its pipe reset through `CP_MEC_CNTL` is enabled only on GC 9.4.3 and later with newer MEC
-firmware. Neither register path worked here (commit `183e8254`): after a `RESET_WAVES`
+firmware. Neither register path worked here (commit `6f267fa1`): after a `RESET_WAVES`
 dequeue request and then a pipe reset, the HQD was still active. `CPC_UTCL1_STATUS` read
 `00000f01`, a fault latched by the CPC's translation cache (`FAULT_DETECTED`, UTCL1 ID
 `f`), which amdgpu only ever reads for a register dump. A kernel interface queue on the
-second MEC (commit `e12b7e5c`) fetched the six-dword `UNMAP_QUEUES` and never finished it.
+second MEC (commit `9a30e9be`) fetched the six-dword `UNMAP_QUEUES` and never finished it.
 Meanwhile the first compute queue, on the faulted queue's pipe, stopped taking packets.
 `CP_MEC1_INSTR_PNTR` read `42d` in every run, so the first MEC's firmware is stalled on
 the faulting write, and neither the MEC nor anything asking it to act can recover. On
 Raven, amdgpu's recovery then falls back to a mode2 reset
 (`soc15_asic_reset_method` for MP1 10.0), the SMU's `DeviceDriverReset` (`0x1e`) with mode
 2. The kernel interface queue's first fence, a `RELEASE_MEM`, was fetched but never
-completed (commit `b4476c1b`); amdgpu fences that queue with `WRITE_DATA`, which worked.
+completed (commit `d2a9a3f3`); amdgpu fences that queue with `WRITE_DATA`, which worked.
 
-With commit `9b75e127`, the frame buffer heap started at 9 MB, the minimum firmware
+With commit `f617ab48`, the frame buffer heap started at 9 MB, the minimum firmware
 keeps, so the scanout's viewport was smaller than that. The context took VMID 1 and four
 pages of tables from the heap, and the queue's three fences through heap memory
 arrived in 43, 38 and 38 us (test build, `keeplog=1`, 2026-09-28). Its fence to a
 system page mapped MTYPE NC and snooped raised its interrupt with no fault, and the
 queue went idle, but the driver's write-back mapping of the page did not read the
-fence value. With commit `79c1b5c0` the same happened with the processor's lines
+fence value. With commit `bb212172` the same happened with the processor's lines
 flushed before and after, and the value was nowhere on the page. A page mapped MTYPE UC
 and snooped, as amdgpu's GART maps its own memory, received its fence at offset 0. So
 a `RELEASE_MEM` value written to NC system memory stays in the GPU's L2: the release's
 own writeback of the L2 happens before it writes the value. amdgpu's fences are in UC
 memory for this reason, and clients' NC memory reaches the processor at the writeback
-of the fence that follows their work. With commit `ebabafc4`, both NC fences read back
+of the fence that follows their work. With commit `161304b0`, both NC fences read back
 once the queue had written a following fence to heap memory, and the UC fence read back
 at its interrupt; each interrupt arrived 38 us after submission, and no fault was
 latched.
 
-With commit `e444bf95`, the graphics ring and the compute queue each ran an indirect
+With commit `97148f09`, the graphics ring and the compute queue each ran an indirect
 buffer in VMID 1 whose value landed, and the progress page reported both (55 and 98 us
 from submission). After the target address was remapped to another page, the graphics
 ring's next buffer, run after the ring's own VM flush, still wrote to the old page. That
@@ -733,12 +733,12 @@ acknowledgement read just after a request can still be the previous invalidation
 which is why amdgpu's own register flush reads the request back before polling. The
 laptop's CP firmware (ME `a7`, PFP `c3`, MEC `1d8`, each feature version 54) is new
 enough for the single write-and-wait `WAIT_REG_MEM` amdgpu uses instead, but with it
-(commit `c932ed91`) the result was the same. With commit `3e9d5849` the target's entry
+(commit `0b2d2a9d`) the result was the same. With commit `0e80d229` the target's entry
 pointed at the new page and every engine acknowledged, yet the value went to the old
 page after both a flush from the ring and the driver's own register flush. Each
 invalidation engine invalidates only within an address range; firmware leaves engine
 0's at zero on both hubs, and amdgpu sets every engine's to all pages
-(`gfxhub_v1_0_program_invalidation`). With the ranges set (commit `e923046c`), all six
+(`gfxhub_v1_0_program_invalidation`). With the ranges set (commit `e07a83e9`), all six
 rounds passed: each value landed in the page its address mapped to, the compute queue
 skipped its flush in round 5, and each round completed 46-98 us after submission.
 
@@ -779,7 +779,7 @@ The driver answers the same except where it differs on purpose or cannot yet fin
   graphics and compute rings and zero for the rest. amdgpu derives a limit for each ring
   from its size (`c0` for graphics, `7d` for compute on this laptop).
 
-On 2026-09-28 the TestSuite's amdgpu test ran on the laptop against a build of `0791ee36`
+On 2026-09-28 the TestSuite's amdgpu test ran on the laptop against a build of `254b2593`
 and passed. Its answers differed from the Linux capture only as listed above. Buffers were
 created and mapped in VRAM and GTT, a graphics submission and a compute submission that
 depends on it both landed with their user fences, and an indirect buffer outside every
@@ -845,7 +845,7 @@ HUBP 3, each fetching a 960-pixel half, and changed a pipe's layout only inside 
 master update lock. Between linear and tiled, the request size changed only in
 `SWATH_HEIGHT` (1 row to 8). This driver writes `DCHUBP_REQ_SIZE_CONFIG` 0x055d0303 for
 tiled surfaces where firmware left 0x055d0300, with firmware's delivery deadlines. Over the
-suite's tiled presents on 2026-09-30 (commit `2100e11c`), `HUBP_UNDERFLOW_STATUS` was never
+suite's tiled presents on 2026-09-30 (commit `e28c1cc9`), `HUBP_UNDERFLOW_STATUS` was never
 set. Those deadlines were computed for a linear surface fetched a row at a time, so if the
 top rows of a tiled frame ever underflow, the next step is the display mode library's
 values for this mode.
