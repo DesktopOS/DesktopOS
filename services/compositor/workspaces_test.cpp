@@ -172,6 +172,39 @@ int main() {
     check("forgetting a window removes it", workspaces.forget(3) == 0 && !workspaces.holding(3));
   }
 
+  // A window dragged onto the panel goes to the workspace whose target is under the pointer, but
+  // not to its own, nor to one that has gone.
+  {
+    Workspaces workspaces;
+    workspaces.resize(1000, 800);
+    workspaces.shown().layout.add(1);
+    workspaces.create();
+    workspaces.create();
+    auto own = workspaces.all()[0].identifier;
+    auto second = workspaces.all()[1].identifier;
+    auto third = workspaces.all()[2].identifier;
+    std::vector<desktop::compositor::WorkspaceTarget> targets{
+        {own, {0, 0, 50, 29}}, {second, {50, 0, 60, 29}}, {third, {110, 0, 40, 29}}};
+
+    check("a target is found under the pointer",
+          workspaces.targetAt(targets, 1, 80, 10) == &targets[1]);
+    check("along its edges too", workspaces.targetAt(targets, 1, 50, 0) == &targets[1] &&
+                                     workspaces.targetAt(targets, 1, 109, 28) == &targets[1]);
+    check("and the next beside it", workspaces.targetAt(targets, 1, 110, 10) == &targets[2]);
+    check("the workspace holding the window is no target",
+          !workspaces.targetAt(targets, 1, 10, 10));
+    check("nor is anywhere past the targets", !workspaces.targetAt(targets, 1, 150, 10) &&
+                                                  !workspaces.targetAt(targets, 1, 80, 29) &&
+                                                  !workspaces.targetAt(targets, 1, -1, 10));
+    check("a window no workspace holds goes nowhere", !workspaces.targetAt(targets, 9, 80, 10));
+
+    workspaces.erase(1);
+    check("a deleted workspace's target is passed over", !workspaces.targetAt(targets, 1, 80, 10));
+    targets.insert(targets.begin(), {second, {0, 0, 200, 29}});
+    check("as is any naming it, for the next holding the point",
+          workspaces.targetAt(targets, 1, 120, 10) == &targets[3]);
+  }
+
   // Deleting a workspace gives its windows to the one before, and shows that one if it was shown.
   {
     Workspaces workspaces;

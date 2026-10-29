@@ -85,6 +85,14 @@ Arrangement forgets where applications' windows go back to in it
 with a default name and shows it. The menu below the button is an
 [anchored popup](../../services/windows.md#anchored-popups) and closes when it loses focus.
 
+A window dragged by its caption or tab and dropped on another workspace's button is sent to that
+workspace, as Super+Shift and its number sends it, while the workspace shown stays shown; the
+compositor tints and outlines the button's target in the selection color while the window is over
+it. Each button's target reaches the top and bottom of the panel, neighbors meet halfway between
+their buttons, and the first reaches the bar's left edge, so a window pushed against the top of the
+screen finds one. The shell gives the compositor these targets whenever a layout of the bar has
+moved them ([windows.md](../../services/windows.md#workspaces)).
+
 Rename… opens a dialog of the panel with the workspace's name in a field that has focus,
 and Rename, the default button, so Enter renames; it is disabled while the field is empty.
 Cancel and the close button leave the name alone. The shell asks the compositor for each
@@ -158,7 +166,8 @@ automatically; it was checked on the screen under QEMU with the volume keys.
 
 `Shell --smoke` opens the panel, paints the bar, opens the launcher with "s" typed in it,
 paints it, and exits. The test suite runs it: the bar's layout, the workspace and current window
-buttons, the items' views and the icon's hit testing are checked on the build machine, the
+buttons, the workspaces' drop targets, the items' views and the icon's hit testing are checked on
+the build machine, the
 launcher's model by `shell launcher`, and the HUD surface protocol by the suite's `useHud`, and this
 covers them together.
 

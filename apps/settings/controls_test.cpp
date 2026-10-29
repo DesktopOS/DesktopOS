@@ -2948,6 +2948,25 @@ int tests(const char *output) {
     }
     check(other && other->element.tooltip == "Other\nNo windows\nSuper+2",
           "a workspace's tooltip says how many windows it holds and its key");
+
+    // Where a dragged window can be dropped to send it to a workspace: the whole height of the
+    // panel along each button, from the bar's left edge, the two meeting between their buttons.
+    auto targets = model.workspaceTargets(tree, 29);
+    main = tree.find("workspace-1");
+    other = tree.find("workspace-2");
+    if (targets.size() != 2 || !main || !other) {
+      check(false, "each workspace's button is a target");
+    } else {
+      auto meeting = (main->bounds.x + main->bounds.width + other->bounds.x) / 2;
+      check(targets[0].workspace == 1 && targets[1].workspace == 2, "the targets name workspaces");
+      check(targets[0].area.x == 0 && targets[0].area.y == 0 && targets[0].area.height == 29 &&
+                targets[1].area.height == 29,
+            "the targets reach the bar's left edge and run the panel's height");
+      check(targets[0].area.x + targets[0].area.width == meeting && targets[1].area.x == meeting,
+            "neighboring targets meet between their buttons");
+      check(targets[1].area.x + targets[1].area.width == other->bounds.x + other->bounds.width,
+            "the last target ends with its button");
+    }
     model.current = {};
     tree.update(model.view());
     check(tree.find("current") == nullptr, "no current window means no button for one");

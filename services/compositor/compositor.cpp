@@ -834,6 +834,12 @@ public:
   // in logical units, at its preferred size or half the area's.
   Rectangle floatAround(uint32_t window, int32_t x, int32_t y);
 
+  // Where a window dragged to a point of the output, in logical units, would be sent: the panel's
+  // target for another workspace under the point, with `shown` set to it in output pixels. Null
+  // while the panel is hidden, and for a window that is not sent, as the panel's dialogs are not.
+  const desktop::compositor::WorkspaceTarget *targetAt(uint32_t window, int32_t x, int32_t y,
+                                                       Rectangle &shown);
+
   // Takes a window out of the tree into the floating layer at `area`, or back, joining the stack
   // under its middle. Either way it is shown, raised and focused.
   void toFloating(uint32_t window, const Rectangle &area);
@@ -1193,6 +1199,9 @@ private:
   uint32_t nextWindow_ = 1;
   bool presenting_ = false;
 
+  // Where the panel shows each workspace, as it last said; see Window.setWorkspaceTargets.
+  std::vector<desktop::compositor::WorkspaceTarget> targets_;
+
   // The last kPassesKept passes, oldest first.
   std::deque<Pass> passes_;
   uint64_t nextPass_ = 1;
@@ -1546,6 +1555,9 @@ desktop::ChannelHandle Screen::createWindow(std::string title, ::WindowRole role
                         bool interactive, int32_t &x, int32_t &y, desktop::SystemCallError &error) {
       return openHud(application, payer, width, height, placement, interactive, x, y, error);
     });
+    service->setTargets([this](std::vector<desktop::compositor::WorkspaceTarget> targets) {
+      targets_ = std::move(targets);
+    });
   }
   if (!overlay) {
     service->setMenu([this, identifier, application, payer](uint32_t &width, uint32_t &height,
@@ -1886,6 +1898,7 @@ void Screen::reap() {
     }
     if (panel_ == identifier) {
       panel_ = 0;
+      targets_.clear();
     }
     if (trusted_ == identifier) {
       trusted_ = 0;
@@ -2163,12 +2176,15 @@ void Screen::pointer(uint8_t motion, int32_t x, int32_t y, uint16_t button, uint
   // A window dragged by its caption or tab. The Layout says where it would land, shown until the
   // release, which puts it there and focuses it. A floating window moves with the pointer, and
   // lands in the tree only on a stack's caption, so moving one across the stacks does not tile it.
+  // Over the panel, a workspace's target is where it would go instead, sent there on the release.
   if (gesture.moving || gesture.dropped) {
     auto reserved = panel_ ? static_cast<int32_t>(kPanelHeight) : 0;
     auto x = logicalPoint(gesture.x, scale_);
     auto y = logicalPoint(gesture.y, scale_) - reserved;
     auto drop = layout().dropAt(gesture.window, x, y);
     auto floating = this->floating().holds(gesture.window);
+    Rectangle sending;
+    const auto *target = targetAt(gesture.window, x, y + reserved, sending);
 
     Rectangle hint;
     if (floating) {
@@ -2187,9 +2203,14 @@ void Screen::pointer(uint8_t motion, int32_t x, int32_t y, uint16_t button, uint
     }
 
     if (!gesture.dropped) {
-      auto target = hint.empty() ? Rectangle{} : onScreen(hint);
-      if (target != scene_.hint()) {
-        scene_.hint(target, onGpu() && !target.empty() ? monotonicNow() : 0);
+      auto shown = target ? sending : hint.empty() ? Rectangle{} : onScreen(hint);
+      if (shown != scene_.hint()) {
+        scene_.hint(shown, onGpu() && !shown.empty() ? monotonicNow() : 0);
+      }
+    } else if (target) {
+      scene_.hint({}, 0);
+      if (sendWindow(gesture.window, workspaces_.find(target->workspace), false) && onGpu()) {
+        scene_.confirmDrop(sending, monotonicNow());
       }
     } else {
       scene_.hint({}, 0);
@@ -2938,6 +2959,29 @@ Rectangle Screen::floatAround(uint32_t window, int32_t x, int32_t y) {
   auto left = std::max(0, x - static_cast<int32_t>(width / 2));
   auto top = std::max(0, y - caption / 2);
   return {static_cast<uint32_t>(left), static_cast<uint32_t>(top), width, height};
+}
+
+const desktop::compositor::WorkspaceTarget *Screen::targetAt(uint32_t window, int32_t x, int32_t y,
+                                                             Rectangle &shown) {
+  if (!panel_ || workspaces_.shown().fullScreen() || y >= static_cast<int32_t>(kPanelHeight) ||
+      rootOf(window) == panel_) {
+    return nullptr;
+  }
+  const auto *target = workspaces_.targetAt(targets_, rootOf(window), x, y);
+  if (target == nullptr) {
+    return nullptr;
+  }
+
+  // Held inside the panel, and converted by its edges, so the target lines up with what the panel
+  // drew there whatever the scale.
+  using desktop::compositor::pixelsFor;
+  auto area = target->area.meet(
+      {0, 0, desktop::compositor::logicalFor(scene_.output().width, scale_), kPanelHeight});
+  auto left = pixelsFor(area.x, scale_);
+  auto top = pixelsFor(area.y, scale_);
+  shown = {left, top, pixelsFor(area.right(), scale_) - left,
+           pixelsFor(area.bottom(), scale_) - top};
+  return target;
 }
 
 void Screen::toFloating(uint32_t window, const Rectangle &area) {

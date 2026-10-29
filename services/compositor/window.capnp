@@ -248,6 +248,17 @@ struct WorkspaceInfo {
   windows @2 :UInt32;
 }
 
+# Where the panel shows a workspace: a rectangle of its content, in logical units. See
+# Window.setWorkspaceTargets.
+struct WorkspaceTarget {
+  # The workspace's identifier, as Compositor.workspaces lists it.
+  workspace @0 :UInt32;
+  x @1 :UInt32;
+  y @2 :UInt32;
+  width @3 :UInt32;
+  height @4 :UInt32;
+}
+
 # Owns the display and decides what is on screen. See services/windows.md.
 #
 # A program's manifest gives it `windows` to make windows, and `windows:desktop` for what only the
@@ -575,4 +586,14 @@ interface Window {
   # Window menus.
   menu @19 (width :UInt32, height :UInt32)
       -> (window :UInt32 $Rpc.handle(channel), x :Int32, y :Int32, width :UInt32, height :UInt32);
+
+  # Says where the panel shows each workspace, replacing what it said before, so a window dragged
+  # by its caption or tab and dropped on one is sent to that workspace, as Super+Shift and the
+  # workspace's number sends it. While the pointer is over one, the target is shown as the place
+  # the window would go. A target naming no workspace, or the one the window is in, is passed over,
+  # and one reaching outside the panel is clipped to it. See services/windows.md, Workspaces.
+  #
+  # kNoCall for any window but the panel, and kInvalid for more than
+  # window::kMaximumWorkspaceTargets (32).
+  setWorkspaceTargets @20 (targets :List(WorkspaceTarget)) -> ();
 }

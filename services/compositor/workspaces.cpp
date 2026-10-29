@@ -247,6 +247,22 @@ bool Workspaces::send(uint32_t window, size_t position, uint32_t &successor) {
   return true;
 }
 
+const WorkspaceTarget *Workspaces::targetAt(std::span<const WorkspaceTarget> targets,
+                                            uint32_t window, int32_t x, int32_t y) const {
+  const auto *from = holding(window);
+  if (from == nullptr || x < 0 || y < 0) {
+    return nullptr;
+  }
+  Rectangle point{static_cast<uint32_t>(x), static_cast<uint32_t>(y), 1, 1};
+  for (const auto &target : targets) {
+    if (target.area.holds(point) && target.workspace != from->identifier &&
+        find(target.workspace) < workspaces_.size()) {
+      return &target;
+    }
+  }
+  return nullptr;
+}
+
 Workspaces::Opened Workspaces::open(uint32_t window, std::string_view application, uint32_t beside,
                                     const Rectangle &floating, Request request) {
   if (request == Request::kFloating) {

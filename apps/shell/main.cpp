@@ -9,6 +9,7 @@
 #include <base/rpc/client.h>
 #include <base/timer.h>
 #include <chrono>
+#include <cmath>
 #include <cstdio>
 #include <ctime>
 #include <dirent.h>
@@ -241,6 +242,7 @@ private:
       }
     };
     options.presented = [this] {
+      reportTargets();
       if (presented_) {
         return;
       }
@@ -469,6 +471,38 @@ private:
       markPinned();
       invalidate();
     }
+  }
+
+  // Tells the compositor where the workspace buttons are, so a window dragged onto one goes to that
+  // workspace, whenever a new layout of the bar has moved them. One call at a time, and then the
+  // latest, as a slider's moves are sent.
+  void reportTargets() {
+    auto height = static_cast<float>(bar_.window().configuration().height);
+    std::vector<window::WorkspaceTarget> targets;
+    for (const auto &[workspace, area] : model_.workspaceTargets(bar_.tree(), height)) {
+      auto left = static_cast<uint32_t>(std::lround(std::max(0.0f, area.x)));
+      auto right = static_cast<uint32_t>(std::lround(std::max(0.0f, area.x + area.width)));
+      targets.push_back({workspace, {left, 0, right - left, static_cast<uint32_t>(height)}});
+    }
+    if (targets == targetsWanted_) {
+      return;
+    }
+    targetsWanted_ = std::move(targets);
+    if (!sendingTargets_) {
+      executor_.spawn(sendTargets());
+    }
+  }
+  base::Task sendTargets() {
+    Work held(*this);
+    sendingTargets_ = true;
+    while (running_ && targetsSent_ != targetsWanted_) {
+      auto sending = targetsWanted_;
+      if (!co_await bar_.window().setWorkspaceTargets(sending)) {
+        break;
+      }
+      targetsSent_ = std::move(sending);
+    }
+    sendingTargets_ = false;
   }
 
   // Asks the compositor for the current window's menu, hanging below the button that shows it.
@@ -1536,7 +1570,7 @@ private:
       height = Model::kWorkspacesHeight;
       title = "Workspaces";
       id = "workspace-menu";
-      anchor = "workspace-" + std::to_string(model_.shownWorkspace);
+      anchor = Model::workspaceKey(model_.shownWorkspace);
       break;
     case Surface::Rename:
       width = Model::kRenameWidth;
@@ -1662,6 +1696,11 @@ private:
   bool clockPointed_ = false;
   unsigned work_ = 0;
   base::Timer timer_;
+
+  // The workspace targets the bar's layout calls for and those the compositor last accepted, and
+  // whether a call is telling it.
+  std::vector<window::WorkspaceTarget> targetsWanted_, targetsSent_;
+  bool sendingTargets_ = false;
 
   bool powerReached_ = false;
   std::shared_ptr<PowerConnection> power_;

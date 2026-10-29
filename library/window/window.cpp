@@ -389,6 +389,30 @@ base::Async<bool> Window::openHud(Window &hud, uint32_t width, uint32_t height,
   co_return co_await hud.attach(made.handles.window.take());
 }
 
+base::Async<bool> Window::setWorkspaceTargets(std::span<const WorkspaceTarget> targets) {
+  if (!state_ || targets.size() > kMaximumWorkspaceTargets) {
+    co_return false;
+  }
+  auto request = state_->window.setWorkspaceTargetsRequest();
+  auto list = request.initTargets(static_cast<unsigned>(targets.size()));
+  for (unsigned index = 0; index < targets.size(); ++index) {
+    const auto &target = targets[index];
+    auto entry = list[index];
+    entry.setWorkspace(target.workspace);
+    entry.setX(target.area.x);
+    entry.setY(target.area.y);
+    entry.setWidth(target.area.width);
+    entry.setHeight(target.area.height);
+  }
+  auto answer = co_await request.send();
+  if (!answer.ok()) {
+    base::logWarning("The compositor refused the workspace targets with %ld.",
+                     static_cast<long>(answer.status()));
+    co_return false;
+  }
+  co_return true;
+}
+
 base::Async<bool> Window::openMenu(Window &menu, uint32_t width, uint32_t height,
                                    PopupArea *granted) {
   if (!state_ || menu.state_ || menu.acquiring_) {

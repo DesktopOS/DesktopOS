@@ -15596,6 +15596,17 @@ static int useCurrentWindow() {
             "a new title was not reported.");
     }
 
+    // Only the panel says where it shows the workspaces, one target for each there can be.
+    using desktop::window::WorkspaceTarget;
+    std::vector<WorkspaceTarget> targets{{1, {0, 0, 60, 29}}, {2, {60, 0, 60, 29}}};
+    check(co_await panel.setWorkspaceTargets(targets),
+          "the panel's workspace targets were refused.");
+    check(!co_await owner.setWorkspaceTargets(targets),
+          "a tiled window's workspace targets were accepted.");
+    std::vector<WorkspaceTarget> excess(desktop::window::kMaximumWorkspaceTargets + 1);
+    check(!co_await panel.setWorkspaceTargets(excess),
+          "more workspace targets than workspaces were accepted.");
+
     // Asked for from the panel, the menu hangs below it rather than below the caption, so above
     // the window's content, and moves with the left edge the panel gives.
     PopupArea at;

@@ -554,7 +554,9 @@ screen the window would take is shown in the selection color, translucent, over 
 windows: over a stack's caption, the whole stack, which the window would join as a
 tab; within a quarter of the stack's width or height of an edge, the half on that
 side, where it would make a new stack; anywhere else, the window floating there (see
-below). On release it goes there, shown and focused. A drop over nothing, onto the
+below). Over the panel, it is the place the panel shows another workspace, which the window
+would be sent to (see [Workspaces](#workspaces)). On release it goes there, shown and focused,
+unless it went to another workspace. A drop over nothing, onto the
 caption of the stack it is already a tab of, or onto an edge of a stack it has alone
 leaves it where it was. `Layout::dropAt` decides, tested on the build machine.
 
@@ -694,6 +696,19 @@ one becomes the last tab of the stack focused in that workspace, or of its large
 a floating one floats where it was. It becomes the window that workspace focuses when shown.
 Where it left, focus goes to the tab its stack now shows, or as if the workspace had just been
 shown. The panel's dialogs are not sent.
+
+Dragging a window's caption or tab onto the panel sends it too, where the panel shows a
+workspace. The panel says where with `Window.setWorkspaceTargets`: a rectangle of its own for
+each workspace, by identifier. While the pointer is over one naming a workspace other than the
+window's, the target is shown in the selection color as any drop is, and released there, the
+window is sent as Super+Shift with that workspace's number sends it; the workspace shown stays
+shown. A target naming the window's own workspace or one that has gone is passed over, and so is
+the whole panel while a fullscreen window hides it. The shell's workspace buttons are its targets
+([apps/shell/README.md](../apps/shell/README.md#workspaces)). `Workspaces::targetAt` decides,
+tested on the build machine; the suite's `useCurrentWindow` checks that only the panel may say
+where its targets are. Dragging a Terminal onto the shell's second workspace button was checked on
+the screen under QEMU on aarch64 on 2026-10-28, composing on the CPU; the eased target and the
+drop confirmation of [GPU composition](#gpu-desktop-effects) have not been seen.
 
 Deleting a workspace gives its windows to the one before it, or after it for the first, in the
 same way, and shows that one if the deleted one was shown; the window focused stays shown.

@@ -112,6 +112,11 @@ public:
     }
   }
 
+  // The key of a workspace's button on the bar.
+  static std::string workspaceKey(uint32_t identifier) {
+    return "workspace-" + std::to_string(identifier);
+  }
+
   // A workspace's name, or empty for one the compositor has not listed.
   std::string nameOf(uint32_t identifier) const {
     for (const auto &workspace : workspaces) {
@@ -145,8 +150,8 @@ public:
     for (size_t index = 0; index < workspaces.size(); ++index) {
       const auto &workspace = workspaces[index];
       auto shown = workspace.identifier == shownWorkspace;
-      auto button = controls::workspace("workspace-" + std::to_string(workspace.identifier),
-                                        workspace.name, shown, workspace.windows == 0,
+      auto button = controls::workspace(workspaceKey(workspace.identifier), workspace.name, shown,
+                                        workspace.windows == 0,
                                         {lifetime.token(),
                                          [this, identifier = workspace.identifier] {
                                            if (identifier == shownWorkspace) {
@@ -167,6 +172,36 @@ public:
       }
       children.push_back(std::move(button));
     }
+  }
+
+  // Where a window dragged by its caption can be dropped to send it to a workspace, in the bar's
+  // logical units: each workspace's button on a bar laid out in `tree`, from its top to `height`,
+  // the whole panel's. Neighbors meet halfway across the gap between them and the first reaches the
+  // bar's left edge, so the pointer finds one anywhere along the strip, pressed against the top of
+  // the screen included. The compositor tells which window is dragged and where it may go; see
+  // services/windows.md#workspaces.
+  struct Target {
+    uint32_t workspace = 0;
+    ui::Rect area;
+  };
+  std::vector<Target> workspaceTargets(const ui::Tree &tree, float height) const {
+    std::vector<Target> targets;
+    for (const auto &workspace : workspaces) {
+      if (const auto *button = tree.find(workspaceKey(workspace.identifier))) {
+        targets.push_back({workspace.identifier, button->bounds});
+      }
+    }
+    float left = 0;
+    for (size_t index = 0; index < targets.size(); ++index) {
+      auto &area = targets[index].area;
+      auto right = area.x + area.width;
+      if (index + 1 < targets.size()) {
+        right = (right + targets[index + 1].area.x) / 2;
+      }
+      area = {left, 0, right - left, height};
+      left = right;
+    }
+    return targets;
   }
 
   // The local time as the clock shows it, or for its tooltip with the date, the seconds and the

@@ -198,6 +198,18 @@ struct PopupArea {
   uint32_t width = 0, height = 0;
 };
 
+// Where the panel shows a workspace, by the identifier Compositor.workspaces gives it, as a
+// rectangle of the panel's logical content coordinates. See Window::setWorkspaceTargets.
+struct WorkspaceTarget {
+  uint32_t workspace = 0;
+  Rectangle area;
+
+  bool operator==(const WorkspaceTarget &) const = default;
+};
+
+// As many workspace targets as there can be workspaces.
+inline constexpr size_t kMaximumWorkspaceTargets = 32;
+
 // Owned by one executor thread. Only one acquisition/lease/commit may be active at a
 // time; input and configuration watches may run concurrently. See services/windows.md.
 class Export Window {
@@ -274,6 +286,12 @@ public:
   // is not the panel or the compositor refused. See services/windows.md, HUD surfaces.
   base::Async<bool> openHud(Window &hud, uint32_t width, uint32_t height, HudPlacement placement,
                             bool interactive, PopupArea *granted = nullptr);
+
+  // Says where this window, which must be the panel, shows each workspace, replacing what it said
+  // before: a window dragged by its caption or tab and dropped on one is sent to that workspace.
+  // Empty says there are none. False if this window is not the panel, or for more than
+  // kMaximumWorkspaceTargets. See services/windows.md, Workspaces.
+  base::Async<bool> setWorkspaceTargets(std::span<const WorkspaceTarget> targets);
 
   // Asks for this window's content size in logical units while it floats, and returns what the
   // granted width and height. A floating window or dialog takes it at once, which arrives

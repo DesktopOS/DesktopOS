@@ -4,6 +4,7 @@
 #include "include/core/SkImage.h"
 #include "scene.h"
 #include "seat.h"
+#include "workspaces.h"
 #include <algorithm>
 #include <base/event.h>
 #include <base/executor.h>
@@ -136,9 +137,16 @@ public:
   using Menu = std::function<desktop::ChannelHandle(uint32_t &, uint32_t &, int32_t &, int32_t &,
                                                     desktop::SystemCallError &)>;
 
+  // Says where the panel shows each workspace, in its content's logical units. See
+  // Window.setWorkspaceTargets.
+  using Targets = std::function<void(std::vector<WorkspaceTarget>)>;
+
   // The longest cursor name a client may send: longer than any name in the set, and short enough
   // that storing one per window costs nothing.
   static constexpr size_t kMaximumCursorName = 64;
+
+  // A target for each workspace there can be.
+  static_assert(desktop::window::kMaximumWorkspaceTargets == Workspaces::kMaximumCount);
 
   // `executor` waits for commits' ready fences. `buffers` makes this window's buffers and chooses
   // which image of each the Scene draws. Both must outlive the service. `clipboard`, when supplied,
@@ -172,8 +180,10 @@ public:
   uint32_t identifier() const { return identifier_; }
   const std::string &title() const { return title_; }
 
-  // Lets this window open HUD surfaces; only the panel's service is given this.
+  // Lets this window open HUD surfaces and say where it shows the workspaces; only the panel's
+  // service is given these.
   void setHud(Hud hud) { hud_ = std::move(hud); }
+  void setTargets(Targets targets) { targets_ = std::move(targets); }
 
   // Lets this window open its menu; every window but an overlay is given this.
   void setMenu(Menu menu) { menu_ = std::move(menu); }
@@ -485,6 +495,27 @@ public:
     context.results().setY(y);
     context.results().setWidth(width);
     context.results().setHeight(height);
+    context.reply();
+    co_return;
+  }
+
+  desktop::base::rpc::Handled setWorkspaceTargets(SetWorkspaceTargetsContext context) override {
+    if (!targets_) {
+      context.fail(desktop::SystemCallError::kNoCall);
+      co_return;
+    }
+    auto list = context.params().getTargets();
+    if (list.size() > desktop::window::kMaximumWorkspaceTargets) {
+      context.fail(desktop::SystemCallError::kInvalid);
+      co_return;
+    }
+    std::vector<WorkspaceTarget> targets;
+    targets.reserve(list.size());
+    for (auto target : list) {
+      targets.push_back({target.getWorkspace(),
+                         {target.getX(), target.getY(), target.getWidth(), target.getHeight()}});
+    }
+    targets_(std::move(targets));
     context.reply();
     co_return;
   }
@@ -1035,6 +1066,7 @@ private:
   Connect connect_;
   Popup popup_;
   Hud hud_;
+  Targets targets_;
   Menu menu_;
   std::vector<window::ClipboardItem> *clipboard_;
   std::function<bool()> clipboardGate_;

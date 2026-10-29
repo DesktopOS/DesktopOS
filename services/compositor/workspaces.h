@@ -15,6 +15,7 @@
 #include <map>
 #include <optional>
 #include <settings/value.h>
+#include <span>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -91,6 +92,16 @@ struct Workspace {
   Rectangle areaOf(uint32_t window) const {
     return layout.holds(window) ? layout.areaOf(window) : floating.areaOf(window);
   }
+};
+
+// Where the panel shows a workspace, by its identifier, as a rectangle of the panel in logical
+// units: dropping a window dragged by its caption or tab there sends it to that workspace. See
+// Window.setWorkspaceTargets.
+struct WorkspaceTarget {
+  uint32_t workspace = 0;
+  Rectangle area;
+
+  bool operator==(const WorkspaceTarget &) const = default;
 };
 
 // The workspaces, in the order a person arranged them, and which one is shown. Each window with a
@@ -184,6 +195,12 @@ public:
   //
   // `successor` is set to the window its old stack now shows, or zero, as Layout::remove returns.
   bool send(uint32_t window, size_t position, uint32_t &successor);
+
+  // Where a window dragged to a point of the panel, in its logical units, would be sent: the first
+  // target holding the point that names a workspace other than the one holding the window. Null
+  // for none, as for a window no workspace holds.
+  const WorkspaceTarget *targetAt(std::span<const WorkspaceTarget> targets, uint32_t window,
+                                  int32_t x, int32_t y) const;
 
   // Places a new window with a frame in the workspace shown, for an application named as the Loader
   // names it. A window whose application has none open in that workspace goes back where that
