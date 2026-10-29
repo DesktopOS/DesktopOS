@@ -43,6 +43,7 @@ import time
 from contextlib import nullcontext, suppress
 
 import buildlock
+import gpt
 import netboot
 from layout import ARCHITECTURES, MODES, ROOT, build_directory, output_directory, sdk_directory, target
 from utm_runtime import Runtime, Unavailable
@@ -874,6 +875,43 @@ def installed_command(directory: str, disk: str) -> list[str]:
     return kept[:at] + install_drive(disk, True) + kept[at:]
 
 
+# The disk the suite formats with mkdesktopfs, made again for every test run, and the unique GUID of its one partition,
+# which tools/gpt.py derives from "partition:formattest", so no other disk has it. The suite is given the GUID and
+# formats nothing else. The partition starts with an ext2 superblock's magic number, as one of another system's might,
+# which mkdesktopfs formats only with --force. See services/storage.md#formatting-a-partition.
+FORMAT_DISK = "Format.disk"
+FORMAT_DISK_SIZE = 64 * 1024 * 1024
+FORMAT_PARTITION = str(gpt.stable_guid("partition", "formattest"))
+EXT2_MAGIC_OFFSET = 1080
+
+
+def make_format_disk(directory: str) -> str:
+    """A fresh Format.disk: a GUID partition table and one partition, empty but for another file system's signature."""
+    disk = os.path.join(directory, FORMAT_DISK)
+    sectors = FORMAT_DISK_SIZE // gpt.SECTOR_SIZE
+    first = 1024 * 1024 // gpt.SECTOR_SIZE
+    partition = gpt.Partition(first, sectors - 2 * first, gpt.GPT_TYPE_DATA, "Format Test", "formattest")
+    with open(disk, "wb") as handle:
+        handle.truncate(FORMAT_DISK_SIZE)
+        for lba, data in gpt.guid_partition_table(sectors, [partition], "formattest"):
+            handle.seek(lba * gpt.SECTOR_SIZE)
+            handle.write(data)
+        handle.seek(first * gpt.SECTOR_SIZE + EXT2_MAGIC_OFFSET)
+        handle.write(b"\x53\xef")
+    return disk
+
+
+def format_drive(command: list[str], disk: str) -> list[str]:
+    """Format.disk as the same kind of device as the data volume, on the next port of its bus if it is on one. Nothing
+    for a machine with no data volume, such as a network boot."""
+    for index in range(len(command) - 1):
+        if command[index] == "-device" and "drive=data0" in command[index + 1]:
+            device = command[index + 1].replace("drive=data0", "drive=format0")
+            device = re.sub(r"bus=(\w+)\.(\d+)", lambda found: f"bus={found[1]}.{int(found[2]) + 1}", device)
+            return ["-drive", f"if=none,format=raw,id=format0,discard=unmap,file={disk}", "-device", device]
+    return []
+
+
 def claim(directory: str):
     """Hold the mode's directory under out/ for one VM.
 
@@ -1374,6 +1412,9 @@ def main() -> int:
             command = add_wireless_uplink(command)
             line = (line + f" software=wirelesssim wirelesstest={WIRELESS_UPLINK_ADDRESS}").strip()
         line = (line + " power=" + (arguments.power if arguments.headless else "none")).strip()
+        if drive := format_drive(command, make_format_disk(directory)):
+            command = command[: command.index("-m")] + drive + command[command.index("-m") :]
+            line = (line + " formattest=" + FORMAT_PARTITION).strip()
     if arguments.install:
         line = (line + " installtest=write").strip()
 

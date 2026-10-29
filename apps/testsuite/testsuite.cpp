@@ -16869,8 +16869,21 @@ static desktop::base::Task volumeRegistryCaller(desktop::base::Executor &executo
   }
 
   // The build gives both machines three disks with one partition each, so finding none means a
-  // table was not read or was misread.
-  if (!names.size()) {
+  // table was not read or was misread. The one examined is the first of those: not the partition
+  // tools/run.py attaches for useFormatting, which holds nothing the build made and may come first.
+  auto scratch = desktop::base::commandLineOption("formattest");
+  std::string first;
+  for (auto name : names) {
+    auto describeRequest = volumes.describeRequest();
+    describeRequest.setName(name);
+    auto place = co_await describeRequest.send();
+    auto unique = place.ok() ? std::string(place.results().getDescription().getUniqueGuid().cStr())
+                             : std::string();
+    if (first.empty() && (!scratch || (unique != *scratch))) {
+      first = name.cStr();
+    }
+  }
+  if (first.empty()) {
     debugf("  the volume image the build makes has a partition, and nothing found it.\n");
     ++failures;
     executor.stop();
@@ -16878,11 +16891,11 @@ static desktop::base::Task volumeRegistryCaller(desktop::base::Executor &executo
   }
 
   auto openRequest = volumes.openRequest();
-  openRequest.setName(names[0]);
+  openRequest.setName(first.c_str());
 
   auto opened = co_await openRequest.send();
   if (!opened.ok()) {
-    debugf("  opening %s failed with %ld.\n", names[0].cStr(), static_cast<long>(opened.status()));
+    debugf("  opening %s failed with %ld.\n", first.c_str(), static_cast<long>(opened.status()));
     ++failures;
     executor.stop();
     co_return;
@@ -16895,7 +16908,7 @@ static desktop::base::Task volumeRegistryCaller(desktop::base::Executor &executo
 
   auto described = co_await volume.infoRequest().send();
   if (!described.ok()) {
-    debugf("  asking %s about itself failed with %ld.\n", names[0].cStr(),
+    debugf("  asking %s about itself failed with %ld.\n", first.c_str(),
            static_cast<long>(described.status()));
     ++failures;
     transport.close();
@@ -16904,8 +16917,8 @@ static desktop::base::Task volumeRegistryCaller(desktop::base::Executor &executo
   }
 
   auto blocks = described.results().getBlockCount();
-  printf("  %s: %llu blocks of %u bytes.\n", names[0].cStr(),
-         static_cast<unsigned long long>(blocks), described.results().getBlockSize());
+  printf("  %s: %llu blocks of %u bytes.\n", first.c_str(), static_cast<unsigned long long>(blocks),
+         described.results().getBlockSize());
 
   constexpr size_t kBufferSize = 0x1000;
   LentBuffer buffer;
@@ -16921,7 +16934,7 @@ static desktop::base::Task volumeRegistryCaller(desktop::base::Executor &executo
   // the build put on the volume: the FAT boot sector mtools wrote for tools/mkfatimage.py, or the
   // desktopfs superblock from tools/mkdesktopfs.py.
   //
-  // Either is accepted because which volume becomes volume/0 depends on the order this machine's
+  // Either is accepted because which volume comes first depends on the order this machine's
   // transports report devices in, which differs between machines (fileSystemCaller finds the system
   // volume by identity for the same reason). The master boot record that would be there instead has
   // neither a plausible sector size nor the desktopfs magic.
@@ -16960,7 +16973,7 @@ static desktop::base::Task volumeRegistryCaller(desktop::base::Executor &executo
   refused.setOffset(0);
 
   auto declined = co_await refused.send();
-  debugf("  reading one block past the end of %s said %ld.\n", names[0].cStr(),
+  debugf("  reading one block past the end of %s said %ld.\n", first.c_str(),
          static_cast<long>(declined.status()));
   if (declined.ok()) {
     debugf("  a volume must not answer for a block outside itself.\n");
@@ -17049,10 +17062,10 @@ static desktop::base::Task volumeRegistryCaller(desktop::base::Executor &executo
 
   // Ids are one connection's: another channel to the same volume cannot name this one's buffer.
   auto otherRequest = volumes.openRequest();
-  otherRequest.setName(names[0]);
+  otherRequest.setName(first.c_str());
   auto other = co_await otherRequest.send();
   if (!other.ok()) {
-    debugf("  opening %s a second time failed with %ld.\n", names[0].cStr(),
+    debugf("  opening %s a second time failed with %ld.\n", first.c_str(),
            static_cast<long>(other.status()));
     ++failures;
   } else {
@@ -24967,6 +24980,104 @@ static void logOutput(const char *program, const std::string &output) {
   }
 }
 
+// mkdesktopfs on the partition tools/run.py attaches for it, which formattest= names by its unique
+// GUID, and which starts with an ext2 superblock's magic number. --list shows that, and it is
+// refused without --force.
+// Formatted, the volume is mounted under its label, holds nothing and takes a file. Formatting it
+// again needs --force, since it holds a volume, and leaves nothing of the file. The volume
+// replaced has committed since it was made, so a checkpoint slot left from it would have a later
+// generation than the new volume's, and be the one a mount chose.
+static int useFormatting() {
+  auto partition = desktop::base::commandLineOption("formattest");
+  if (!partition) {
+    debugf("  no formattest= partition, so nothing is formatted.\n");
+    return 0;
+  }
+
+  constexpr const char *kProgram = "/Desktop/Apps/mkdesktopfs";
+  constexpr const char *kLabel = "FORMATTEST";
+  constexpr const char *kMount = "/Volumes/FORMATTEST";
+  constexpr const char *kUuid = "f0e1d2c3-b4a5-4697-8879-6a5b4c3d2e1f";
+  int failures = 0;
+  long code = 0;
+  auto expect = [&](bool okay, const char *what) {
+    if (!okay) {
+      desktop::base::logError("Formatting: %s", what);
+      ++failures;
+    }
+    return okay;
+  };
+
+  auto listed = runToybox({kProgram, "--list"}, code, failures);
+  logOutput("mkdesktopfs --list", listed);
+  expect((code == 0) && (listed.find(*partition + "  - [an ext2") != std::string::npos),
+         "--list did not show what the partition holds.");
+
+  auto refused = runToybox({kProgram, "--label", kLabel, *partition}, code, failures);
+  logOutput("mkdesktopfs", refused);
+  expect((code != 0) && (refused.find("ext2") != std::string::npos),
+         "a partition holding another file system was not refused.");
+
+  auto dry =
+      runToybox({kProgram, "--force", "--dry-run", "--label", kLabel, *partition}, code, failures);
+  logOutput("mkdesktopfs --dry-run", dry);
+  expect((code == 0) && (dry.find("Nothing was written") != std::string::npos),
+         "a dry run did not say it wrote nothing.");
+
+  auto formatted = runToybox({kProgram, "--force", "--label", kLabel, "--uuid", kUuid, *partition},
+                             code, failures);
+  logOutput("mkdesktopfs", formatted);
+  if (!expect((code == 0) &&
+                  (formatted.find(std::string("mounted at ") + kMount) != std::string::npos),
+              "the partition was not formatted and mounted.")) {
+    return failures;
+  }
+
+  std::error_code error;
+  expect(std::filesystem::is_empty(kMount, error) && !error, "a new volume is not empty.");
+
+  struct statvfs space = {};
+  expect(!statvfs(kMount, &space) && (space.f_blocks * space.f_frsize > 48 * 1024 * 1024) &&
+             (space.f_blocks * space.f_frsize <= 64 * 1024 * 1024) && space.f_bavail,
+         "the volume is not the size of its partition, or has no free space.");
+
+  // A file, written back so the volume commits a second generation.
+  auto file = std::string(kMount) + "/Written.txt";
+  static constexpr char kContents[] = "written on a volume mkdesktopfs made\n";
+  auto descriptor = open(file.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0644);
+  expect((descriptor >= 0) &&
+             (write(descriptor, kContents, sizeof(kContents)) == sizeof(kContents)) &&
+             !fsync(descriptor),
+         "writing a file to the new volume failed.");
+  if (descriptor >= 0) {
+    close(descriptor);
+  }
+  char read[sizeof(kContents)] = {};
+  descriptor = open(file.c_str(), O_RDONLY);
+  expect((descriptor >= 0) && (::read(descriptor, read, sizeof(read)) == sizeof(read)) &&
+             !memcmp(read, kContents, sizeof(kContents)),
+         "the file did not read back as written.");
+  if (descriptor >= 0) {
+    close(descriptor);
+  }
+
+  auto again = runToybox({kProgram, "--label", kLabel, *partition}, code, failures);
+  logOutput("mkdesktopfs", again);
+  expect((code != 0) && (again.find("holds a desktopfs volume") != std::string::npos) &&
+             std::filesystem::exists(file, error),
+         "a partition holding a mounted volume was not refused, or lost its file.");
+
+  auto reformatted =
+      runToybox({kProgram, "--force", "--label", kLabel, "--uuid", kUuid, std::string(kMount)},
+                code, failures);
+  logOutput("mkdesktopfs", reformatted);
+  expect((code == 0) && (reformatted.find("replacing what it holds") != std::string::npos),
+         "formatting the volume by its mount point failed.");
+  expect(!std::filesystem::exists(file, error) && std::filesystem::is_empty(kMount, error),
+         "the file survived formatting.");
+  return failures;
+}
+
 // The first boot of tools/run.py --install: a network boot with a blank disk attached, which
 // installs this build onto it and ends. The installed command line asks the second boot, from
 // that disk alone, to check where it came from; see useInstalledSystem.
@@ -26887,6 +26998,10 @@ int main(int argc, char *argv[], char *[]) {
   }
 
   if (auto result = runTest("useVolumeClaim", useVolumeClaim)) {
+    return result;
+  }
+
+  if (auto result = runTest("useFormatting", useFormatting)) {
     return result;
   }
 

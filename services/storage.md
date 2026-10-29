@@ -517,6 +517,71 @@ from a single stick; it gives the sealed system volume a partition larger than
 itself, so [tools/deploy.py](../tools/deploy.py) can write a later build's into it.
 See [kernel/boot.md](../kernel/boot.md).
 
+## Formatting a partition
+
+`mkdesktopfs` formats a partition as an empty desktopfs volume from the running
+system, as `tools/mkdesktopfs.py --output` does from another:
+
+```sh
+mkdesktopfs --list
+mkdesktopfs --label Data volume/5
+```
+
+The partition is named as `--list` shows it, such as `volume/5`, by a GPT
+partition's unique GUID, or by the mount point of the volume it holds. `--label`
+names the mount point, and is at most 64 bytes of UTF-8; with none the volume is
+mounted as `Untitled`. `--uuid` gives the volume's identity, which `user=` names,
+and by default it is a new random one, printed as `desktopfs:…`. `--dry-run` says
+what would be formatted and writes nothing. `mkdesktopfs --help` lists the options.
+The partition table is not changed, so the partition keeps its type and name. See
+[mkdesktopfs.cpp](../apps/disks/mkdesktopfs.cpp).
+
+It refuses the running system volume, and, without `--force`, a partition that:
+
+- holds a mounted volume, `/User`'s included;
+- is an EFI system, BIOS boot or Microsoft reserved partition;
+- or begins with the signature of a file system another system uses, such as
+  ext4, Btrfs, XFS, Linux swap, LUKS, NTFS or APFS (`kSignatures` in the source),
+  or a FAT or desktopfs volume nothing mounted.
+
+Recognizing signatures is a guard against naming the wrong partition on a disk
+shared with another system, not proof that a partition is empty: one holding
+something it does not recognize is formatted without asking. `--list` shows what
+it recognizes on each partition nothing has mounted.
+
+The volume is `EmptyVolume` in [desktopfs.h](desktopfs/desktopfs.h): what
+`tools/mkdesktopfs.py` writes for a volume with no entries, which
+[emptyvolume_test.py](../tools/emptyvolume_test.py) checks byte for byte on the
+build machine, and checks with that tool's reader. It is the superblock, all four
+checkpoint slots, the root directory's block, the free map and its tree, and the
+object table: eight blocks for a 64 MB volume, and for a larger one, 32 KB more of
+map for every gigabyte. Slots the first checkpoint does not use are written as zeros, since a
+stale checkpoint with a higher generation would be the one a mount chose. Nothing
+after those blocks is written: the map marks it free, and nothing reads a free
+block.
+
+Formatting claims the partition through `VolumeRegistry.claim`, which withdraws
+any mount of it, then:
+
+1. Discards the whole partition, on a device that
+   [discards](../drivers/README.md#discarding-blocks), so an SSD stops keeping what
+   it held.
+2. Writes every block of the volume but the superblock, and flushes.
+3. Writes the superblock, and flushes, so a superblock naming the new volume is
+   on the device only once what it describes is. An interrupted format leaves
+   nothing a mount accepts, or, over a desktopfs volume of the same size whose
+   block 0 was not discarded, the new empty volume under the old one's label and
+   identity. Pointer checksums refuse a checkpoint whose blocks were not all
+   written.
+4. Closes the claim, waits for the VFS to mount the partition, and checks the
+   mount's identity is the one written.
+
+`useFormatting` in [testsuite.cpp](../apps/testsuite/testsuite.cpp) formats the
+partition of `Format.disk`, a blank disk `tools/run.py` attaches to a test run's
+machine beside its data volume and names to the suite as `formattest=` with its
+unique GUID. The suite formats no other, and a run without one, such as a network
+boot, skips the test.
+
 ## The system and user volumes
 
 The VFS mounts every recognized volume under `/Volumes`, writable as far as its
@@ -642,13 +707,14 @@ identity of its own, named with `user=`:
   the stick's command line with `deploy.py` keeps its `user=`.
 - **A partition of a disk**, such as one beside Linux on the internal SSD. Create
   an empty partition of any type with the partitioning tool of your choice, then
-  format it from a checkout of this tree, which needs only Python 3:
+  [format it](#formatting-a-partition) from this system with `mkdesktopfs`, or
+  from Linux with a checkout of this tree, which needs only Python 3:
 
   ```sh
   sudo python3 tools/mkdesktopfs.py --output /dev/nvme0n1p5 --label Data --uuid random
   ```
 
-  This writes only what an empty volume uses and prints the identity, such as
+  Either writes only what an empty volume uses and prints the identity, such as
   `desktopfs:1b4e28ba-2fa1-11d2-883f-0016d3cca427`. Volumes reads partition
   tables on disks with 512- to 4096-byte blocks, behind NVMe, SATA through AHCI,
   USB storage or virtio. A system on the internal disk is
@@ -697,7 +763,7 @@ namespace identities are monotonic within a boot.
 `VolumeRegistry.describe` reports where a partition is: its disk, scheme, first
 block and length, and for a GPT its type GUID, unique GUID (Linux's `PARTUUID`)
 and name. `VolumeRegistry.claim` hands out the only working channel to a partition
-for rewriting it whole: channels opened earlier fail with `kCanceled`, the
+for rewriting it whole, as `sysinstall` and `mkdesktopfs` do: channels opened earlier fail with `kCanceled`, the
 partition leaves the membership, and the VFS withdraws its mount as it would a
 removed disk's. When that channel closes, the partition returns under a new name,
 so the VFS probes what was written rather than trusting what it cached. See

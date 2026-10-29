@@ -456,6 +456,17 @@ program_extra_flags += {'sysinstall': curl_include + openssl_include}
 app_programs += ['sysinstall']
 package_manifests += files('install/sysinstall.json')
 
+# Formats a partition as an empty desktopfs volume, laid out by the same file the DesktopFs
+# service reads volumes with; see services/storage.md#formatting-a-partition.
+program_sources += {
+  'mkdesktopfs': files('disks/mkdesktopfs.cpp', 'disks/partitions.cpp') + desktopfs_layout_source,
+}
+program_schemas += {
+  'mkdesktopfs': ['volume', 'block', 'vfs', 'filesystem', 'service_registry', 'terminal', 'logger'],
+}
+app_programs += ['mkdesktopfs']
+package_manifests += files('disks/mkdesktopfs.json')
+
 # Reads the live kernel log ring through Logger, which holds the read-log right.
 program_sources += {'logview': files('logview/logview.cpp')}
 program_schemas += {'logview': ['logger', 'service_registry', 'terminal']}
