@@ -373,7 +373,9 @@ private:
         "answer", {ui::spacer("gap"),
                    ui::defaultButton("open", "Open", {lifetime_.token(), [this] { openChosen(); }}),
                    ui::button("keep", "Cancel", cancel)}));
-    auto height = 120 + 22 * static_cast<float>(choosing_->handlers.size());
+    // The question, a row for each application, the check box and the buttons, with a line to spare
+    // for a name long enough to wrap the question.
+    auto height = 100 + 22 * static_cast<float>(choosing_->handlers.size());
     auto dialog = ui::dialog("open-with", "Open With", ui::column("choices", std::move(rows)), 380,
                              height, cancel);
     dialog.focus = true;
