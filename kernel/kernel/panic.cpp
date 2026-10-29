@@ -35,11 +35,13 @@ void panic(const char *message, TrapFrame *frame) {
   panicWrite(message);
   panicWrite("\n\n");
 
-#ifdef DBG
+  // In every build: the faulting instruction is what places the panic in the kernel's code, and a
+  // production kernel has no unwinder to say more.
   if (frame) {
     dumpTrapFrame(frame);
   }
 
+#ifdef DBG
   unw_cursor_t cursor;
   unw_context_t uc;
   unw_word_t ip;

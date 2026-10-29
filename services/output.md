@@ -64,9 +64,12 @@ may occur while a lock is held.
 
 The first CPU entering panic claims the display and prints the reason before
 requesting that other CPUs stop. Concurrent or recursive panics halt without
-clearing it again. Debug builds then dump the trap frame and attempt a stack trace
-of at most 16 frames; production builds skip unwinding. A blocked CPU-stop request
-or unwinder can prevent these later diagnostics from completing.
+clearing it again. Every build then dumps the trap frame, when the panic came from a
+trap: its instruction pointer, which `llvm-symbolizer` places with
+`build/<arch>/kernel/<mode>-Kernel.dbg`, and its stack pointer, among others. Debug
+builds then attempt a stack trace of at most 16 frames; production builds skip
+unwinding. A blocked CPU-stop request or unwinder can prevent these later diagnostics
+from completing.
 
 ### Changing levels while running
 
