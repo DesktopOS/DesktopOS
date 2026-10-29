@@ -36,6 +36,7 @@
 #include <keyboard.rpc.h>
 #include <loader.rpc.h>
 #include <memory>
+#include <open.rpc.h>
 #include <open/intent.h>
 #include <settings/registry.h>
 #include <settings/sandbox.h>
@@ -130,6 +131,13 @@ public:
         (void)co_await paste();
         continue;
       }
+      // Not waited for, since opening may wait for a person to answer a review sheet.
+      if (event.kind == desktop::window::Input::kPlumb) {
+        if (!plumbing_ || plumbing_->await_ready()) {
+          plumbing_.reset(new desktop::base::Async<bool>(plumb()));
+        }
+        continue;
+      }
       if (event.kind != desktop::window::Input::kKey) {
         continue;
       }
@@ -150,6 +158,10 @@ public:
     drain();
     co_return co_await present(terminal_.takeReading());
   }
+
+  // The program this terminal runs, as its services know it, whose files a selection plumbed from
+  // here names.
+  void setProgram(uint64_t session) { program_ = session; }
 
   // The window menu's Copy and Paste, which work as Super+C and Super+V do.
   void copyFromMenu() { executor_.spawn(menuCommand(false)); }
@@ -229,6 +241,35 @@ private:
 
   // Puts the selected text on the clipboard. Cut does the same, since the screen is the program's
   // output and nothing can be taken out of it. See services/terminal.md#copy-and-paste.
+  // Sends the selection to the Open service to be opened, as Super+O asks: a path is taken from the
+  // directory the program last named, and must be one the program sees. See
+  // services/terminal.md#opening-files.
+  desktop::base::Async<bool> plumb() {
+    auto text = screen_.selection();
+    if (text.empty() || (text.size() > desktop::open::kMaximumPlumb)) {
+      co_return false;
+    }
+    auto opened = co_await desktop::base::openService(executor_, "open");
+    if (!opened.ok() || stopped_) {
+      co_return false;
+    }
+    desktop::base::rpc::Client transport(executor_, opened.handles.service.take(),
+                                         desktop::rpc::Open::kInterfaceId);
+    desktop::rpc::Open::Client broker(transport);
+    transport.start();
+    auto request = broker.plumbRequest();
+    request.setText(text.c_str());
+    request.setFolder(screen_.directory().c_str());
+    request.setProgram(program_);
+    auto answer = co_await request.send();
+    transport.stop();
+    if (!answer.ok()) {
+      desktop::base::logInfo("The selection was not opened: %ld.",
+                             static_cast<long>(answer.status()));
+    }
+    co_return answer.ok();
+  }
+
   desktop::base::Async<bool> copy() {
     auto text = screen_.selection();
     if (text.empty()) {
@@ -422,6 +463,8 @@ private:
   bool stopped_ = false;
   desktop::base::Timer repeatTimer_ = desktop::base::Timer::create();
   std::unique_ptr<desktop::base::Async<bool>> repeat_;
+  std::unique_ptr<desktop::base::Async<bool>> plumbing_;
+  uint64_t program_ = 0;
 };
 
 // Follows the window's configuration while the terminal runs.
@@ -616,6 +659,7 @@ desktop::base::Task runChild(desktop::base::Executor &executor,
     co_return;
   }
   child = launched.handles.process.take();
+  session.setProgram(launched.results().getSession());
   if (stopping) {
     (void)base::processTerminate(child.handle(), 0);
     co_return;
@@ -774,9 +818,30 @@ int main(int argc, char *argv[], char *envp[]) {
   // A file the Terminal was opened with, which the Open service chose it for as text, is edited.
   // See services/terminal.md#opening-files.
   std::string editing;
+  uint32_t line = 0, column = 0;
   if (arguments.empty()) {
     if (auto intent = desktop::open::takeIntent(); intent && !intent->files.empty()) {
       editing = intent->files.front().path;
+      line = intent->files.front().line;
+      column = intent->files.front().column;
+    }
+  }
+  // Where the file is to be edited from, for an editor that can be told: `lineArgument` with
+  // {line} and {column} filled in, before the file.
+  std::string startAt;
+  if (const auto *written = (settings && line) ? settings->get("lineArgument") : nullptr;
+      written && written->isString()) {
+    for (std::string_view rest = written->asString(); !rest.empty();) {
+      if (rest.starts_with("{line}")) {
+        startAt += std::to_string(line);
+        rest.remove_prefix(6);
+      } else if (rest.starts_with("{column}")) {
+        startAt += std::to_string(column ? column : 1);
+        rest.remove_prefix(8);
+      } else {
+        startAt.push_back(rest.front());
+        rest.remove_prefix(1);
+      }
     }
   }
   std::string configured = editing.empty() ? "/Desktop/Apps/zsh" : "/Desktop/Apps/vi";
@@ -808,6 +873,9 @@ int main(int argc, char *argv[], char *envp[]) {
   if (arguments.empty()) {
     arguments = {told.c_str()};
     if (!editing.empty()) {
+      if (!startAt.empty()) {
+        arguments.push_back(startAt.c_str());
+      }
       arguments.push_back(editing.c_str());
     }
   }

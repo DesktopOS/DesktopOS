@@ -513,6 +513,7 @@ The suite's `hideTabs` checks both the hidden and the shown rate.
 | Super+F | Float the focused window, or put a floating one back in the tree, as its frame's float button does |
 | Super+Space | Open or close the launcher; see [Panel events](#panel-events) |
 | Super+M | Ask the focused window for its menu, as its caption icon does; see [Window menus](#window-menus) |
+| Super+O | Ask the focused window to open what is selected in it; see [plumbing](open.md#plumbing) |
 | Super+, | Ask the focused window for its application's settings |
 | Super+Q, Super+W | Ask the focused window to close, as its frame's close button does |
 

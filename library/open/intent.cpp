@@ -41,7 +41,8 @@ std::optional<Intent> takeIntent() {
     intent.url = given.getUrl().cStr();
     intent.type = given.getType().cStr();
     for (auto file : given.getFiles()) {
-      intent.files.push_back({file.getPath().cStr(), file.getWrite()});
+      intent.files.push_back(
+          {file.getPath().cStr(), file.getWrite(), file.getLine(), file.getColumn()});
     }
     return intent;
   } catch (const std::exception &thrown) {
@@ -60,6 +61,8 @@ base::Channel sendIntent(const Intent &intent) {
   for (unsigned index = 0; index < intent.files.size(); ++index) {
     files[index].setPath(intent.files[index].path.c_str());
     files[index].setWrite(intent.files[index].write);
+    files[index].setLine(intent.files[index].line);
+    files[index].setColumn(intent.files[index].column);
   }
 
   try {

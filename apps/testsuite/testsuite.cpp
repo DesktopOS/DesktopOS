@@ -10890,9 +10890,11 @@ public:
   void resetBackground() override { background_ = kDefaultBackground; }
   void setBold(bool bold) override { bold_ = bold; }
   void setTitle(std::string_view title) override { titles.emplace_back(title); }
+  void setDirectory(std::string_view path) override { directories.emplace_back(path); }
   void setBracketedPaste(bool enabled) override { bracketedPaste = enabled; }
 
   std::vector<std::string> titles;
+  std::vector<std::string> directories;
   bool bracketedPaste = false;
 
   std::u32string row(unsigned row) const {
@@ -11042,6 +11044,15 @@ static int useTerminalEscapes() {
   expectTitle("OSC 2 with split UTF-8 and ST", 2, "remote \xc3\xa9");
   write("\33]2;\7");
   expectTitle("empty title", 3, "");
+
+  // OSC 7 names the working directory, decoded, which plumbing takes relative paths from.
+  write("\33]7;file://machine/User/Home/my%20notes%25\33\\");
+  write("\33]7;file://machine\7\33]7;file://machine/a%2\7\33]7;file://machine/a%00b\7");
+  write("\33]7;http://machine/elsewhere\7");
+  if (surface.directories != std::vector<std::string>{"/User/Home/my notes%"}) {
+    debugf("  OSC 7 did not give the decoded directory, or gave a malformed one.\n");
+    ++failures;
+  }
   write("\33]1;icon\7\33P2;DCS\33\\\33]02;invalid\7\33]2\7");
   write("\33]2;cancel\30\33]0;cancel\32\33]2;bad\nname\7\33]2;bad\177name\7");
   const char nulTitle[] = "\33]2;bad\0name\7";

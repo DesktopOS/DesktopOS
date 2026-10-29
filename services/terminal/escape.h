@@ -66,6 +66,11 @@ public:
   // A completed OSC 0 or 2 names the window. Empty clears it; the bytes are UTF-8 as received.
   virtual void setTitle(std::string_view title) = 0;
 
+  // A completed OSC 7 names the program's working directory, as a shell tells it after each
+  // command: `file://host/path`, decoded here to an absolute path. Plumbing takes relative paths
+  // from it. See services/terminal.md#opening-files.
+  virtual void setDirectory(std::string_view path) = 0;
+
   // DEC private mode 2004, which asks for pasted text to be marked so the program can tell it from
   // typing. The screen keeps it for the terminal's paste; see services/terminal.md#copy-and-paste.
   virtual void setBracketedPaste(bool enabled) = 0;
@@ -87,7 +92,8 @@ private:
   // Text, the byte after an escape, control sequence parameters, and the payload of a control
   // string (OSC, DCS, APC, PM or SOS) with the escape that may begin its terminator. An
   // unrecognized sequence is consumed through its final byte and dropped, since half a sequence on
-  // screen is worse than none. Only OSC 0 and 2 are dispatched; other control strings are dropped.
+  // screen is worse than none. Only OSC 0, 2 and 7 are dispatched; other control strings are
+  // dropped.
   enum class State { kText, kEscape, kParameters, kString, kStringEscape };
 
   // Both halves of an RGB foreground/background pair, plus ordinary attributes around them.

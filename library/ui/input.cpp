@@ -30,6 +30,14 @@ bool Input::accept(Tree &tree, const window::Event &event, const Id &popupTrigge
     }
     return true;
   }
+  // A secret field's text is never sent anywhere.
+  if (event.kind == window::Input::kPlumb) {
+    if (auto target = tree.textTarget(); target && !target->secret) {
+      auto selected = target->selected();
+      plumb_ = selected.empty() ? target->state.value : selected;
+    }
+    return false;
+  }
   if (event.kind == window::Input::kCopy || event.kind == window::Input::kCut ||
       event.kind == window::Input::kPaste) {
     auto target = tree.textTarget();

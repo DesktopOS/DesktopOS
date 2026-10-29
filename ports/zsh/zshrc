@@ -21,3 +21,9 @@ PROMPT='%F{cyan}%m%f %F{green}%~%f %# '
 # start from.
 autoload -Uz compinit
 compinit
+
+# Tells the terminal the working directory before each prompt, as OSC 7 does, so a path selected in
+# it opens from where it was printed (services/terminal.md#opening-files). A percent sign is written
+# as %25, so the terminal can decode the rest as it is.
+_desktop_directory() { print -rn -- $'\e]7;file://'"${HOST}${PWD//\%/%25}"$'\e\\' }
+precmd_functions+=(_desktop_directory)

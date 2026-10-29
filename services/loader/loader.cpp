@@ -621,9 +621,10 @@ struct Session {
   // program given `loader:delegate`. See library/loader.md#bounded-launches.
   loader::Permissions authority;
 
-  // The application that launched it, named when an open is refused; empty for the Loader's own
-  // starts.
+  // The application that launched it, named when an open is refused, and its session; empty and
+  // zero for the Loader's own starts.
   std::string launcher;
+  uint64_t launcherSession = 0;
 
   // The authority it was started under, its launcher's, which bounds a profile launch of its; none
   // for full access. See library/loader.md#profile-launches.
@@ -713,8 +714,10 @@ struct StartOptions {
   std::optional<loader::Permissions> restriction;
   std::optional<loader::Permissions> ceiling;
 
-  // The application that asked for the launch, for the log; empty for the Loader's own starts.
+  // The application that asked for the launch, for the log, and its session; empty and zero for the
+  // Loader's own starts.
   std::string launcher;
+  uint64_t launcherSession = 0;
 
   // Set to kAccessDenied when the start fails because the restriction asked for more than the
   // program may have, for a launch to report. Null when nobody asks.
@@ -775,6 +778,7 @@ struct StartOptions {
     StartOptions wrapper;
     wrapper.ceiling = ceiling;
     wrapper.launcher = launcher;
+    wrapper.launcherSession = launcherSession;
     wrapper.refusal = refusal;
     wrapper.opened = opened;
     if (approval) {
@@ -1489,6 +1493,7 @@ public:
       session->permissions = std::move(bounds.permissions);
       session->authority = std::move(bounds.authority);
       session->launcher = options.launcher;
+      session->launcherSession = options.launcherSession;
       session->startedUnder = options.startedUnder ? options.startedUnder : options.ceiling;
       session->essential = grants.essential;
 
@@ -2125,6 +2130,7 @@ public:
       options.ceiling = starter->authority;
     }
     options.launcher = starter->application;
+    options.launcherSession = starter->id;
 
     // A profile launch is bounded by where the launcher was started instead, for a launcher given
     // loader:profile. One without it, such as a Terminal started by a program that lacks the scope
@@ -2156,7 +2162,8 @@ public:
       }
 
       if (!options.grants.empty()) {
-        const auto *grantor = sessionById(context.params().getGrantor());
+        const auto *grantor =
+            grantorFor(context.params().getGrantor(), context.params().getAsker());
         if (!grantor || !desktop::filesystem::view::within({false, options.grants, {}},
                                                            grantor->permissions.files)) {
           desktop::base::logWarning("%s was not opened with files %s does not see.",
@@ -2198,7 +2205,7 @@ public:
         context.fail(desktop::SystemCallError::kInvalid);
         co_return;
       }
-      const auto *grantor = sessionById(granting);
+      const auto *grantor = grantorFor(granting, context.params().getAsker());
       if (!grantor || !desktop::filesystem::view::within(options.restriction->files,
                                                          grantor->permissions.files)) {
         desktop::base::logWarning("%s was not started to read files %s does not see.",
@@ -2268,6 +2275,17 @@ public:
     std::vector<std::string> scopes;
     return loader::allows(session.permissions, kLoaderService, scopes) &&
            (std::find(scopes.begin(), scopes.end(), scope) != scopes.end());
+  }
+
+  // The session `grantor` names, if it may grant files for `asker`: the same session or one it
+  // launched, as a Terminal passes on what its shell sees. Any session when `asker` is zero, which
+  // only a caller given loader:open names. Null otherwise.
+  const Session *grantorFor(uint64_t grantor, uint64_t asker) {
+    const auto *found = sessionById(grantor);
+    if (!found || (asker && (grantor != asker) && (found->launcherSession != asker))) {
+      return nullptr;
+    }
+    return found;
   }
 
   // Adds files to a running program's view, for a caller given loader:open. The namespace is told

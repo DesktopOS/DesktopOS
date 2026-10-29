@@ -68,6 +68,10 @@ interface Loader {
   # The view must then be within what `grantor` sees, or the launch fails with kAccessDenied; a
   # grantor without a restricted view is kInvalid. See services/open.md#the-sniffer.
   #
+  # `asker`, when not zero, is the program that asked the caller for the launch, which `grantor`
+  # must be or must have launched, or the launch fails with kAccessDenied: a Terminal passes on the
+  # files its shell sees, which the Terminal itself may not. See services/open.md#plumbing.
+  #
   # `approval`, when given with `open`, is what a person approved of the program's declaration on
   # its review sheet: the program has only the `uses` entries, `jit` and folders of its declaration
   # that it names, as the Open service opens an installed bundle. kInvalid without `open`. See
@@ -103,7 +107,8 @@ interface Loader {
              grants      :List(FileGrant),
              grantor     :UInt64,
              priority    :LaunchPriority,
-             approval    :Approval)
+             approval    :Approval,
+             asker       :UInt64)
          -> (process    :UInt32 $Rpc.handle(process),
              suspension :UInt32 $Rpc.handle(suspend),
              session    :UInt64);

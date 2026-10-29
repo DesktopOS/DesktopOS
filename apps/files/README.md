@@ -29,7 +29,9 @@ when no application opens it. **Open With…** in the context menu lists the app
 selected, and **Always use it for this type of file** keeps the one chosen as the person's choice
 for that type in `system.opening` (see
 [choosing an application](../../services/open.md#choosing-an-application)). **Open** on a folder
-shows it.
+shows it. Super+O in the address bar [plumbs](../../services/open.md#plumbing) its text, or what is
+selected in it, a relative path taken from the folder shown, and the status line says when nothing
+opens it.
 
 `Files --smoke` lists its starting folder, presents a frame and exits, failing if the folder could
 not be listed; the target window tests run it through the Loader.

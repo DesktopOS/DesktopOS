@@ -19,6 +19,12 @@
       "minLength": 1,
       "default": "/Desktop/Apps/vi"
     },
+    "lineArgument": {
+      "type": "string",
+      "title": "Editor's line argument",
+      "description": "What the editor is given before the file when it is opened at a line, as a path:line is, with {line} and {column} standing for where: +{line} for most editors. Empty gives nothing, as for vi, which cannot be told a line.",
+      "default": ""
+    },
     "profile": {
       "type": "string",
       "title": "Sandbox profile",

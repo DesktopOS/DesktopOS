@@ -36,6 +36,7 @@
 #include <service_registry.rpc.h>
 #include <settings/opening.h>
 #include <string>
+#include <ui/files/browser.h>
 #include <unistd.h>
 #include <vector>
 
@@ -77,14 +78,19 @@ struct Opening {
   std::vector<std::string> arguments;
   Intent intent;
 
-  // The session whose files the intent's are, which must see them.
+  // The session whose files the intent's are, which must see them, and the program that asked,
+  // which must be it or have launched it; zero when the grantor asked itself.
   uint64_t grantor = 0;
+  uint64_t asker = 0;
 
   // Whether a program that opens no windows runs in a Terminal of its own.
   bool terminal = true;
 
   // For an installed application, what the person approved of what it declares.
   std::optional<Approval> approval;
+
+  // Whether a refusal of the files is tried again, given only to read, and so is not logged.
+  bool retried = false;
 };
 
 // Opens programs through the Loader, for every caller.
@@ -210,14 +216,52 @@ public:
     return registry_.empty() ? nullptr : &types_;
   }
 
+  // What the helper found: a type for each file, and the first pattern the text matched, with its
+  // groups.
+  struct Examined {
+    std::vector<std::string> types;
+    int rule = -1;
+    std::vector<std::string> captures;
+  };
+
   // The types of `paths`, as Sniffer reads them for the program `session`, seeing only those
-  // files: each a type of the registry. kNotFound for a file that is not there and kAccessDenied
-  // for one the program does not see; kTimedOut, kPeerClosed or kBadFormat when the helper did not
-  // answer in time, ended without answering or answered with something else. See
+  // files: each a type of the registry. `asker`, when not zero, is the program that asked, which
+  // `session` must be or must have launched. kNotFound for a file that is not there and
+  // kAccessDenied for one the program does not see; kTimedOut, kPeerClosed or kBadFormat when the
+  // helper did not answer in time, ended without answering or answered with something else. See
   // services/open.md#the-sniffer.
-  base::Async<SystemCallError> identify(uint64_t session, const std::vector<std::string> &paths,
+  base::Async<SystemCallError> identify(uint64_t session, uint64_t asker,
+                                        const std::vector<std::string> &paths,
                                         std::vector<std::string> &found) {
-    found.clear();
+    Examined examined;
+    auto status = co_await examine(session, asker, paths, nullptr, {}, examined);
+    found = std::move(examined.types);
+    if ((status == SystemCallError::kSuccess) &&
+        std::ranges::any_of(found, [](const std::string &type) { return type.empty(); })) {
+      co_return SystemCallError::kNotFound;
+    }
+    co_return status;
+  }
+
+  // The first of `patterns` that matches all of `text`, and what its groups matched, as Sniffer
+  // finds it seeing no file at all; -1 for none. Fails as identify does when the helper does.
+  base::Async<SystemCallError> match(const std::string &text,
+                                     const std::vector<std::string> &patterns, int &rule,
+                                     std::vector<std::string> &captures) {
+    Examined examined;
+    auto status = co_await examine(0, 0, {}, &text, patterns, examined);
+    rule = examined.rule;
+    captures = std::move(examined.captures);
+    co_return status;
+  }
+
+  // Starts Sniffer to read `paths` for `session` and to match `text` against `patterns`, and checks
+  // what it answers.
+  base::Async<SystemCallError> examine(uint64_t session, uint64_t asker,
+                                       const std::vector<std::string> &paths,
+                                       const std::string *text,
+                                       const std::vector<std::string> &patterns, Examined &found) {
+    found = Examined();
     const auto *registry = types();
     if (!registry) {
       co_return SystemCallError::kNotFound;
@@ -230,13 +274,20 @@ public:
     for (unsigned index = 0; index < files.size(); ++index) {
       files.set(index, paths[index].c_str());
     }
+    if (text) {
+      examination.setText(text->c_str());
+      auto list = examination.initPatterns(static_cast<unsigned>(patterns.size()));
+      for (unsigned index = 0; index < list.size(); ++index) {
+        list.set(index, patterns[index].c_str());
+      }
+    }
     base::ChannelPair pair;
     try {
       pair = base::Channel::create();
       auto flat = capnp::messageToFlatArray(builder);
       pair.first.write(flat.begin(), flat.size() * sizeof(capnp::word));
     } catch (const std::exception &) {
-      // Paths too long to fit in one message, with the registry, between them.
+      // Paths or patterns too long to fit in one message, with the registry, between them.
       co_return SystemCallError::kInvalid;
     }
 
@@ -251,7 +302,7 @@ public:
     auto request = loader.launchRequest();
     request.setName(kSnifferProgram);
     request.initArguments(1).set(0, "Sniffer");
-    // Nothing but the files, to read; not even the log.
+    // Nothing but the files, to read, and for text no file at all; not even the log.
     auto restriction = request.initRestriction();
     restriction.initUses(1).set(0, "vfs");
     restriction.setView(true);
@@ -260,7 +311,10 @@ public:
       view[index].setPath(paths[index].c_str());
       view[index].setWrite(false);
     }
-    request.setGrantor(session);
+    if (!paths.empty()) {
+      request.setGrantor(session);
+      request.setAsker(asker);
+    }
     request.initHandleIds(1).set(0, kExaminationStartupHandle);
     request.handles.handles.emplace_back(
         base::OwnedHandle(Handle(static_cast<uint64_t>(pair.second.release()))));
@@ -306,10 +360,12 @@ public:
     }
 
     // What the helper says is checked as anything from outside the service is: one type of the
-    // registry, or nothing, for each file.
+    // registry, or nothing, for each file, and a pattern that was asked about, with no more groups
+    // than a text could have.
     try {
       capnp::FlatArrayMessageReader reader(kj::arrayPtr(words.data(), size / sizeof(capnp::word)));
-      auto answered = reader.getRoot<::Findings>().getTypes();
+      auto findings = reader.getRoot<::Findings>();
+      auto answered = findings.getTypes();
       if (answered.size() != paths.size()) {
         co_return SystemCallError::kBadFormat;
       }
@@ -318,15 +374,54 @@ public:
         if (!named.empty() && !registry->find(named)) {
           co_return SystemCallError::kBadFormat;
         }
-        found.emplace_back(named);
+        found.types.emplace_back(named);
+      }
+      if (text) {
+        found.rule = findings.getRule();
+        if ((found.rule < -1) || (found.rule >= static_cast<int>(patterns.size()))) {
+          co_return SystemCallError::kBadFormat;
+        }
+        for (auto capture : findings.getCaptures()) {
+          if (capture.size() > text->size()) {
+            co_return SystemCallError::kBadFormat;
+          }
+          found.captures.emplace_back(capture.cStr());
+        }
       }
     } catch (const std::exception &) {
       co_return SystemCallError::kBadFormat;
     }
-    if (std::ranges::any_of(found, [](const std::string &type) { return type.empty(); })) {
-      co_return SystemCallError::kNotFound;
-    }
     co_return SystemCallError::kSuccess;
+  }
+
+  // The installed applications that open URLs of `scheme`, first the one the person chose for it,
+  // then the system's before bundles, then by name. See services/open.md#plumbing.
+  std::vector<Ranked> rankScheme(const std::string &scheme) {
+    std::vector<Ranked> ranked;
+    catalog_.read();
+    for (const auto &handler : catalog_.handlers()) {
+      if (std::ranges::contains(handler.schemes, scheme)) {
+        ranked.push_back({&handler, false});
+      }
+    }
+    std::ranges::stable_sort(ranked, [](const Ranked &left, const Ranked &right) {
+      return left.handler->bundle.empty() && !right.handler->bundle.empty();
+    });
+    settings::opening::Choices choices;
+    std::string error;
+    if (!settings::opening::read(choices, error)) {
+      base::logWarning("Opening as the system would choose, since %s.", error.c_str());
+    }
+    if (const auto *chosen = choices.find(settings::opening::kSchemes, scheme)) {
+      auto found = std::ranges::find_if(ranked, [&](const Ranked &candidate) {
+        return candidate.handler->application() == *chosen;
+      });
+      if (found != ranked.end()) {
+        found->chosen = true;
+        std::rotate(ranked.begin(), found, found + 1);
+      }
+    }
+    return ranked;
   }
 
   // The installed applications that open files of every one of `types`, first the one the person
@@ -454,6 +549,7 @@ public:
         grants[index].setWrite(opening.intent.files[index].write);
       }
       request.setGrantor(opening.grantor);
+      request.setAsker(opening.asker);
 
       auto intent = sendIntent(opening.intent);
       if (!intent.valid()) {
@@ -473,7 +569,7 @@ public:
       // A name that runs nothing is usually a mistyped command, which the caller reports.
       if (status == SystemCallError::kNotFound) {
         base::logInfo("%s names nothing to open.", opening.name.c_str());
-      } else {
+      } else if (!opening.retried || (status != SystemCallError::kAccessDenied)) {
         base::logWarning("%s could not be opened: %ld.", opening.name.c_str(),
                          static_cast<long>(status));
       }
@@ -534,7 +630,8 @@ public:
     opening.intent.url = given.getUrl().cStr();
     opening.intent.type = given.getType().cStr();
     for (auto file : given.getFiles()) {
-      opening.intent.files.push_back({file.getPath().cStr(), file.getWrite()});
+      opening.intent.files.push_back(
+          {file.getPath().cStr(), file.getWrite(), file.getLine(), file.getColumn()});
     }
     if (!checkIntent(opening.intent)) {
       context.fail(SystemCallError::kInvalid);
@@ -609,7 +706,8 @@ public:
     std::vector<std::string> paths;
     for (auto file : context.params().getFiles()) {
       paths.emplace_back(file.getPath().cStr());
-      opening.intent.files.push_back({paths.back(), file.getWrite()});
+      opening.intent.files.push_back(
+          {paths.back(), file.getWrite(), file.getLine(), file.getColumn()});
     }
     std::string wanted = context.params().getApplication().cStr();
     std::vector<std::string> types;
@@ -649,6 +747,161 @@ public:
       co_return;
     }
     context.results().setApplication(chosen.c_str());
+    reply(context, process);
+    co_return;
+  }
+
+  // Plumbing: the first rule whose pattern matches the text makes a URL or a file of it, which the
+  // application chosen for it opens. The text is matched by the helper, and the file's type found
+  // by it, as for any file. See services/open.md#plumbing.
+  base::rpc::Handled plumb(PlumbContext context) override {
+    std::string_view given(context.params().getText().cStr());
+    auto space = [](char character) {
+      return (character == ' ') || (character == '\t') || (character == '\n') ||
+             (character == '\r');
+    };
+    while (!given.empty() && space(given.front())) {
+      given.remove_prefix(1);
+    }
+    while (!given.empty() && space(given.back())) {
+      given.remove_suffix(1);
+    }
+    std::string text(given);
+    std::string folder = context.params().getFolder().cStr();
+    auto program = context.params().getProgram();
+    if (text.empty() || (text.size() > kMaximumPlumb) ||
+        std::ranges::any_of(text,
+                            [](char character) {
+                              auto byte = static_cast<unsigned char>(character);
+                              return (byte < 0x20) || (byte == 0x7f);
+                            }) ||
+        (!folder.empty() && !filesystem::view::checkPath(folder))) {
+      context.fail(SystemCallError::kInvalid);
+      co_return;
+    }
+
+    std::vector<settings::opening::Rule> rules;
+    std::vector<std::string> problems;
+    std::string error;
+    if (!settings::opening::rules(rules, problems, error)) {
+      base::logWarning("Nothing is plumbed, since %s.", error.c_str());
+    }
+    for (const auto &problem : problems) {
+      base::logWarning("Plumbing leaves out a rule: %s.", problem.c_str());
+    }
+    std::vector<std::string> patterns;
+    for (const auto &rule : rules) {
+      patterns.push_back(rule.pattern);
+    }
+    auto matched = -1;
+    std::vector<std::string> captures;
+    if (!patterns.empty()) {
+      if (auto status = co_await broker_.match(text, patterns, matched, captures);
+          status != SystemCallError::kSuccess) {
+        base::logWarning("The plumbing rules could not be matched: %ld.",
+                         static_cast<long>(status));
+        context.fail(status);
+        co_return;
+      }
+    }
+    if (matched < 0) {
+      context.fail(SystemCallError::kNotFound);
+      co_return;
+    }
+    const auto &rule = rules[static_cast<size_t>(matched)];
+
+    Opening opening;
+    std::string chosen;
+    auto results = context.results();
+    if (!rule.url.empty()) {
+      auto url = settings::opening::expand(rule.url, captures);
+      auto colon = url.find(':');
+      std::string scheme;
+      for (auto character : url.substr(0, (colon == std::string::npos) ? 0 : colon)) {
+        scheme.push_back(((character >= 'A') && (character <= 'Z'))
+                             ? static_cast<char>(character + ('a' - 'A'))
+                             : character);
+      }
+      auto ranked = applications::isScheme(scheme) && (url.size() <= Intent::kMaximumUrl)
+                        ? broker_.rankScheme(scheme)
+                        : std::vector<Ranked>{};
+      if (ranked.empty()) {
+        base::logInfo("%s plumbed %s by the rule %s, which nothing installed opens.",
+                      application_.c_str(), url.c_str(), rule.name.c_str());
+        context.fail(SystemCallError::kNotFound);
+        co_return;
+      }
+      chosen = ranked.front().handler->application();
+      opening.name = ranked.front().handler->path;
+      opening.arguments.push_back(ranked.front().handler->program);
+      opening.intent.url = url;
+      results.setUrl(url.c_str());
+    } else {
+      auto file = settings::opening::expand(rule.file, captures);
+      if (!file.starts_with('/')) {
+        if (folder.empty()) {
+          context.fail(SystemCallError::kNotFound);
+          co_return;
+        }
+        file = folder + "/" + file;
+      }
+      file = ui::files::normalize(file);
+      auto number = [&](const std::string &written) {
+        auto expanded = settings::opening::expand(written, captures);
+        uint32_t value = 0;
+        for (auto character : expanded) {
+          if ((character < '0') || (character > '9') || (value > 100'000'000)) {
+            return uint32_t(0);
+          }
+          value = value * 10 + static_cast<uint32_t>(character - '0');
+        }
+        return value;
+      };
+
+      // The file is the program's, when the caller names one it launched.
+      std::vector<std::string> types;
+      if (auto status = co_await typesOf({file}, types, program);
+          status != SystemCallError::kSuccess) {
+        context.fail(status);
+        co_return;
+      }
+      auto ranked = broker_.rank(types);
+      if (ranked.empty()) {
+        base::logInfo("%s plumbed %s, which no installed application opens.", application_.c_str(),
+                      file.c_str());
+        context.fail(SystemCallError::kNotFound);
+        co_return;
+      }
+      chosen = ranked.front().handler->application();
+      opening.name = ranked.front().handler->path;
+      opening.arguments.push_back(ranked.front().handler->program);
+      opening.grantor = program ? program : session_;
+      opening.asker = program ? session_ : 0;
+      opening.intent.type = types.front();
+      opening.intent.files.push_back({file, true, number(rule.line), number(rule.column)});
+      results.setFile(file.c_str());
+    }
+
+    if (auto status = co_await approve(opening); status != SystemCallError::kSuccess) {
+      context.fail(status);
+      co_return;
+    }
+    // A file is given to write where its owner may write it, and to read where it may only read it,
+    // which the Loader alone knows: a refusal of the first is a file seen only to read.
+    auto status = SystemCallError::kSuccess;
+    auto retry = opening;
+    opening.retried = !opening.intent.files.empty();
+    auto process = co_await broker_.open(std::move(opening), status);
+    if (!process.valid() && (status == SystemCallError::kAccessDenied) &&
+        !retry.intent.files.empty()) {
+      retry.intent.files.front().write = false;
+      process = co_await broker_.open(std::move(retry), status);
+    }
+    if (!process.valid()) {
+      context.fail(status);
+      co_return;
+    }
+    results.setApplication(chosen.c_str());
     reply(context, process);
     co_return;
   }
@@ -815,14 +1068,16 @@ private:
   // The types of `paths`, files this caller names, as the helper reads them, or by their names
   // alone when the helper failed, as an unmarked file's would be. kInvalid for no paths, too many
   // or one a view could not hold; kNotFound and kAccessDenied as the helper finds.
+  // `grantor` is the program whose files they are, this caller or one it launched.
   base::Async<SystemCallError> typesOf(const std::vector<std::string> &paths,
-                                       std::vector<std::string> &types) {
+                                       std::vector<std::string> &types, uint64_t grantor = 0) {
     if (paths.empty() || (paths.size() > Intent::kMaximumFiles) ||
         !std::ranges::all_of(
             paths, [](const std::string &path) { return filesystem::view::checkPath(path); })) {
       co_return SystemCallError::kInvalid;
     }
-    auto status = co_await broker_.identify(session_, paths, types);
+    auto status = co_await broker_.identify(grantor ? grantor : session_, grantor ? session_ : 0,
+                                            paths, types);
     if ((status == SystemCallError::kSuccess) || (status == SystemCallError::kNotFound) ||
         (status == SystemCallError::kAccessDenied) || (status == SystemCallError::kInvalid)) {
       co_return status;

@@ -10,6 +10,7 @@
 #include <base/rpc/client.h>
 #include <cerrno>
 #include <cstdio>
+#include <exception>
 #include <fstream>
 #include <iterator>
 #include <loader.capnp.h>
@@ -457,6 +458,68 @@ int files(const std::vector<std::string> &files, const std::string &application 
   return exitOf(answer.handles.process.take());
 }
 
+// What Open.plumb answered: its status, the application it opened, and that application's exit
+// code.
+struct Plumbed {
+  SystemCallError status = SystemCallError::kSuccess;
+  std::string application;
+  int exit = kFailed;
+};
+
+Plumbed plumb(const std::string &text, const std::string &folder = {}, uint64_t program = 0) {
+  Plumbed plumbed;
+  auto opened = base::openService("open");
+  if (!opened.ok()) {
+    plumbed.status = opened.status();
+    return plumbed;
+  }
+  base::rpc::Client transport(opened.handles.service.take(), rpc::Open::kInterfaceId);
+  rpc::Open::Client broker(transport);
+  auto request = broker.plumbRequest();
+  request.setText(text.c_str());
+  request.setFolder(folder.c_str());
+  request.setProgram(program);
+  auto answer = request.send().wait();
+  plumbed.status = answer.status();
+  if (answer.ok()) {
+    plumbed.application = answer.results().getApplication().cStr();
+    plumbed.exit = exitOf(answer.handles.process.take());
+  }
+  return plumbed;
+}
+
+// A program the suite launches to stand for a Terminal's shell: sleep, seeing only `view`, to
+// read. Its session, or zero, with the process in `child`.
+uint64_t sleeper(const std::vector<std::string> &view, base::Process &child) {
+  auto opened = base::openService("loader");
+  if (!opened.ok()) {
+    return 0;
+  }
+  base::rpc::Client transport(opened.handles.service.take(), rpc::Loader::kInterfaceId);
+  rpc::Loader::Client loader(transport);
+  auto request = loader.launchRequest();
+  request.setName("/Desktop/Apps/sleep");
+  auto arguments = request.initArguments(2);
+  arguments.set(0, "sleep");
+  arguments.set(1, "20");
+  auto restriction = request.initRestriction();
+  auto uses = restriction.initUses(3);
+  uses.set(0, "logger");
+  uses.set(1, "vfs");
+  uses.set(2, "time");
+  restriction.setView(true);
+  auto files = restriction.initFiles(static_cast<unsigned>(view.size()));
+  for (unsigned index = 0; index < files.size(); ++index) {
+    files[index].setPath(view[index].c_str());
+  }
+  auto launched = request.send().wait();
+  if (!launched.ok()) {
+    return 0;
+  }
+  child = launched.handles.process.take();
+  return launched.results().getSession();
+}
+
 // Opening files by type: the service finds each file's type with a helper that sees only the files,
 // and opens them with the application the person chose for the type, or the one that opens it most
 // particularly. TypeProbe, a bundle of AccessProbe opening FLAC sound and text, records the intent
@@ -489,7 +552,7 @@ void handled(Checks &checks, const std::string &root) {
   if (image.empty() || mkdir(bundle.c_str(), 0755) || !write(program, image) ||
       chmod(program.c_str(), 0755) ||
       !write(manifest, R"({"program": "TypeProbe", "application": {"opens":
-                            {"types": ["audio/flac", "text/plain"]}}})") ||
+                            {"types": ["audio/flac", "text/plain"], "schemes": ["probe"]}}})") ||
       !write(kApprovals,
              R"({"applications": {")" + program + R"(": {"approved": [], "declined": []}}})") ||
       !write(sound, std::string("fLaC\0\0\0\x22", 8)) || !write(misnamed, "plain words") ||
@@ -522,7 +585,7 @@ void handled(Checks &checks, const std::string &root) {
                 "the type of a file that is not there");
 
   checks.expect(files({sound}), kAllowed, "opening a file with the application that opens it");
-  checks.expect(read(record) == "audio/flac\n" + sound + "\n", true,
+  checks.expect(read(record) == "\naudio/flac\n" + sound + " 0:0\n", true,
                 "the intent an application is opened for a file with");
   checks.expect(files({sound}, "Terminal"), -static_cast<int>(SystemCallError::kNotFound),
                 "opening a file with an application that does not open it");
@@ -536,7 +599,7 @@ void handled(Checks &checks, const std::string &root) {
                     chosen.handlers[0].second,
                 true, "the application chosen for a type comes first");
   checks.expect(files({text}), kAllowed, "opening a file with the application chosen for it");
-  checks.expect(read(record) == "text/plain\n" + text + "\n", true,
+  checks.expect(read(record) == "\ntext/plain\n" + text + " 0:0\n", true,
                 "the application chosen for a type opened its file");
   if (keptChoices.empty()) {
     (void)unlink(choices.c_str());
@@ -548,6 +611,60 @@ void handled(Checks &checks, const std::string &root) {
   }
   if (!hadSettings) {
     (void)rmdir("/User/Settings");
+  }
+
+  // Plumbing: the first of the system's rules that matches all of the text makes a URL or a file of
+  // it, which the application chosen for its scheme or type opens, at the line it names.
+  auto url = plumb("probe:hello");
+  checks.expect(url.status == SystemCallError::kSuccess && url.application == program &&
+                    url.exit == kAllowed && read(record) == "probe:hello\n\n",
+                true, "plumbing a URL to the application opening its scheme");
+  auto line = plumb("opening-sound:12:3", root);
+  checks.expect(line.status == SystemCallError::kSuccess && line.exit == kAllowed &&
+                    read(record) == "\naudio/flac\n" + sound + " write 12:3\n",
+                true, "plumbing a relative path:line:column, given to write");
+  auto path = plumb("  " + sound + "\n");
+  checks.expect(path.status == SystemCallError::kSuccess &&
+                    read(record) == "\naudio/flac\n" + sound + " write 0:0\n",
+                true, "plumbing an absolute path with space around it");
+  checks.expect(static_cast<int>(plumb("opening-sound:12").status),
+                static_cast<int>(SystemCallError::kNotFound),
+                "plumbing a relative path with no folder");
+  checks.expect(static_cast<int>(plumb("word").status),
+                static_cast<int>(SystemCallError::kNotFound), "plumbing text no rule matches");
+  checks.expect(static_cast<int>(plumb("nothing:here", root).status),
+                static_cast<int>(SystemCallError::kNotFound),
+                "plumbing a URL nothing installed opens");
+  for (const auto &invalid : {std::string(), std::string("a\tb"), std::string(2000, 'a')}) {
+    checks.expect(static_cast<int>(plumb(invalid).status),
+                  static_cast<int>(SystemCallError::kInvalid),
+                  "plumbing empty, control-holding or overlong text");
+  }
+
+  // A file the text names must be one the program the caller names sees, a program the caller
+  // launched, as a Terminal names its shell; one the program sees only to read is given to read.
+  base::Process blind;
+  base::Process seeing;
+  auto blindSession = sleeper({"/Desktop"}, blind);
+  auto seeingSession = sleeper({"/Desktop", sound}, seeing);
+  checks.expect(blindSession && seeingSession, true, "starting programs to plumb for");
+  checks.expect(static_cast<int>(plumb(sound, {}, blindSession).status),
+                static_cast<int>(SystemCallError::kAccessDenied),
+                "plumbing a file the program named does not see");
+  auto seen = plumb(sound, {}, seeingSession);
+  checks.expect(seen.status == SystemCallError::kSuccess &&
+                    read(record) == "\naudio/flac\n" + sound + " 0:0\n",
+                true, "plumbing a file the program named sees only to read");
+  checks.expect(static_cast<int>(plumb(sound, {}, 0x7fffffffffffull).status),
+                static_cast<int>(SystemCallError::kAccessDenied),
+                "plumbing for a program the caller did not launch");
+  for (auto *child : {&blind, &seeing}) {
+    if (child->valid()) {
+      try {
+        child->terminate(0);
+      } catch (const std::exception &) {
+      }
+    }
   }
 
   // The helper reads only what its caller sees.

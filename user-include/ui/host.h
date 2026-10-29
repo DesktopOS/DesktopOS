@@ -67,6 +67,12 @@ public:
 
     // Hears the host become idle after stopping.
     std::function<void()> idle;
+
+    // The folder a relative path sent from this window's text fields with Super+O is taken from,
+    // Open.plumb's `folder`, or empty for none; and hears how the Open service answered, for the
+    // owner to say what happened. See services/open.md#plumbing.
+    std::function<std::string()> plumbFolder;
+    std::function<void(SystemCallError)> plumbed;
   };
 
   // `fonts`, `pictures` and `colors` are the owner's and must outlive the host. A change to any of
@@ -155,6 +161,8 @@ private:
   base::Task resizePopup(Session &session);
   base::Task forward();
   base::Task clipboard();
+  base::Task plumb(std::string text);
+  void plumbIfAsked();
   base::Async<bool> renderOverlay();
   base::Task input();
   base::Task render();

@@ -9,6 +9,7 @@
 #pragma once
 #include <base/channel.h>
 #include <cstddef>
+#include <cstdint>
 #include <desktop/export.h>
 #include <optional>
 #include <string>
@@ -25,6 +26,10 @@ struct IntentFile {
 
   // Whether the program may change what is there.
   bool write = false;
+
+  // Where in the file to start, counted from 1, or 0 for nowhere in particular.
+  uint32_t line = 0;
+  uint32_t column = 0;
 
   bool operator==(const IntentFile &) const = default;
 };
@@ -51,6 +56,9 @@ Export std::optional<Intent> takeIntent();
 // A channel end holding `intent` as one message, to give a program as kIntentStartupHandle, or an
 // invalid channel if it could not be written.
 Export base::Channel sendIntent(const Intent &intent);
+
+// The most text Open.plumb takes, which is a word, a path or a URL a person selected.
+inline constexpr size_t kMaximumPlumb = 1024;
 
 // The URL scheme the Settings application is opened with to show a domain: settings:<domain>.
 inline constexpr const char *kSettingsScheme = "settings:";

@@ -107,6 +107,10 @@ public:
   void resetBackground() override;
   void setBold(bool bold) override;
   void setTitle(std::string_view title) override;
+  void setDirectory(std::string_view path) override { directory_ = path; }
+
+  // The program's working directory, as it last told it with OSC 7, or empty.
+  const std::string &directory() const { return directory_; }
   void setBracketedPaste(bool enabled) override { bracketedPaste_ = enabled; }
 
   // Whether the program has asked for pasted text to be marked; see Input::paste.
@@ -306,6 +310,7 @@ private:
   desktop::window::Window *window_ = nullptr;
   // Latest completed title, coalesced until flush sends it. Empty is a pending clear.
   std::optional<std::string> title_;
+  std::string directory_;
   std::vector<uint32_t> image_;
   sk_sp<SkSurface> surface_;
   uint8_t *pixels_ = nullptr;

@@ -95,6 +95,10 @@ enum class Input {
 
   // Super+, asked for this application's settings, a standard request like copy and paste.
   kSettings,
+
+  // Super+O asked for what is selected to be opened, with Open.plumb. See
+  // services/open.md#plumbing.
+  kPlumb,
 };
 
 // Pointer positions are in this window's logical units; relative motion is in device counts.

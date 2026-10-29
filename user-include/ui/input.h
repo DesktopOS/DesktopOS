@@ -1,5 +1,8 @@
 #pragma once
+#include <optional>
+#include <string>
 #include <ui/controls.h>
+#include <utility>
 #include <window/window.h>
 
 namespace desktop::ui {
@@ -16,6 +19,11 @@ public:
   bool clipboardPending() const { return clipboard_.has_value(); }
   base::Async<bool> clipboard(Tree &tree, window::Window &window);
 
+  // What Super+O asked to be opened: the focused text field's selection, or all of it when nothing
+  // is selected, which the owner sends to Open.plumb. Taken once. See services/open.md#plumbing.
+  bool plumbPending() const { return plumb_.has_value(); }
+  std::string takePlumb() { return std::exchange(plumb_, std::nullopt).value_or(std::string()); }
+
 private:
   enum class Clipboard { Copy, Cut, Paste };
   struct ClipboardRequest {
@@ -24,6 +32,7 @@ private:
   };
   std::optional<ClipboardRequest> clipboard_;
   uint64_t clipboardGeneration_ = 0;
+  std::optional<std::string> plumb_;
   uint64_t clickTime_ = 0;
   int32_t clickX_ = 0, clickY_ = 0;
   unsigned clicks_ = 0;

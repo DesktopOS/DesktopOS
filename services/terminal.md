@@ -27,6 +27,7 @@ kept in `/User/State/Terminal/Settings.json`.
 |---|---|
 | `program` | What runs when the Terminal is given no program, zsh by default. Read at start. |
 | `editor` | What runs on a file the Terminal is [opened with](#opening-files), vi by default. Read at start. |
+| `lineArgument` | What the editor is given before the file to start at a line, with `{line}` and `{column}` filled in: `+{line}` for most editors. Empty by default, since vi cannot be told one. Read at start. |
 | `profile` | The [sandbox profile](../library/loader.md#sandbox-profiles) the program runs under, Full access by default; `Terminal --profile <name>` names another for one window. A profile that cannot be read runs nothing. Read at start. |
 | `scheme` | The color scheme in `schemes` the window draws in, `Lamplight` by default. |
 | `schemes` | Color schemes by name: default text and background and the sixteen ANSI colors. |
@@ -61,10 +62,18 @@ The font is the system's `fonts.monospace` appearance setting; see
 The Terminal declares that it opens text, `text/plain`, so the [Open service](open.md#handlers)
 opens it for any text file no application declares more particularly, as the Files window does
 when one is double-clicked. Opened with a file and given no program, it runs its `editor` setting
-on the file's path, under its sandbox profile as it runs any program, and ends when the editor
-does. Only the first file of the intent is edited. The file is in the Terminal's view, as an opened
-program's given files are; the editor sees it under Full access, but under a profile whose view
-leaves it out it does not.
+on the file's path, after `lineArgument` when the intent names a line, under its sandbox profile as
+it runs any program, and ends when the editor does. Only the first file of the intent is edited.
+The file is in the Terminal's view, as an opened program's given files are; the editor sees it
+under Full access, but under a profile whose view leaves it out it does not.
+
+Super+O sends the selection to the Open service to be [plumbed](open.md#plumbing), so a path a
+compiler printed, `src/main.cpp:42`, opens in whatever opens C++ source, at that line where the
+application can start at one. A relative path is taken from the program's working directory, which
+the program names with OSC 7 (`ESC ] 7 ; file://host/path ST`, the path with `%XX` for any byte),
+as the system's zsh startup file does before each prompt; nothing else tells the Terminal one. The
+Terminal names its program as whose files the text names, so a file is opened if the program sees
+it, whether or not the Terminal does. With nothing selected, Super+O does nothing.
 
 ## Menu
 
@@ -259,7 +268,9 @@ end at ST (`ESC \`) or BEL. OSC 0 and 2 set the terminal's UTF-8 window title th
 [`Window.setTitle`](compositor/window.capnp); an empty title clears it. Only a
 completed string changes the title. Updates queued before presentation coalesce to
 the latest title, and title-only output needs no content commit. Titles containing
-control bytes are ignored. Other control strings, including shell integration such
+control bytes are ignored. OSC 7 names the program's working directory, which
+[plumbing](#opening-files) takes relative paths from; one that is not a `file://`
+URL decoding to an absolute path without NULs is ignored. Other control strings, including shell integration such
 as iTerm2's OSC 1337 and FinalTerm's OSC 133, are consumed and ignored.
 CAN or SUB cancels a string; an escape followed by anything other than ST starts
 that sequence instead. A string longer than 4096 bytes, including the OSC selector

@@ -650,6 +650,8 @@ Input kindOf(::InputKind kind) {
     return Input::kMenu;
   case ::InputKind::SETTINGS:
     return Input::kSettings;
+  case ::InputKind::PLUMB:
+    return Input::kPlumb;
   }
 
   return Input::kMotion;

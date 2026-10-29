@@ -1,9 +1,12 @@
 #include <algorithm>
 #include <base/log.h>
+#include <base/registry.h>
+#include <base/rpc/client.h>
 #include <base/trace.h>
 #include <cmath>
 #include <drawing/raster.h>
 #include <keyboard.capnp.h>
+#include <open.rpc.h>
 #include <ui/control.h>
 #include <ui/host.h>
 #include <unordered_set>
@@ -179,6 +182,47 @@ base::Task WindowHost::clipboard() {
   Work held(*this);
   if (co_await input_.clipboard(tree_, window_)) {
     invalidate();
+  }
+}
+
+void WindowHost::plumbIfAsked() {
+  if (input_.plumbPending()) {
+    ++work_;
+    executor_.spawn(plumb(input_.takePlumb()));
+  }
+}
+
+// Sends a text field's text to the Open service to be opened, as Super+O asks. A program that does
+// not declare `open` is refused the service, which the Loader logs.
+base::Task WindowHost::plumb(std::string text) {
+  Work held(*this);
+  if (text.empty()) {
+    co_return;
+  }
+  auto opened = co_await base::openService(executor_, "open");
+  if (!running_) {
+    co_return;
+  }
+  auto status = opened.status();
+  if (opened.ok()) {
+    base::rpc::Client transport(executor_, opened.handles.service.take(), rpc::Open::kInterfaceId);
+    rpc::Open::Client broker(transport);
+    transport.start();
+    auto request = broker.plumbRequest();
+    request.setText(text.c_str());
+    if (options_.plumbFolder) {
+      request.setFolder(options_.plumbFolder().c_str());
+    }
+    auto answer = co_await request.send();
+    transport.stop();
+    status = answer.status();
+  }
+  if (status != SystemCallError::kSuccess) {
+    base::logInfo("%s's text was not opened: %ld.", options_.name.c_str(),
+                  static_cast<long>(status));
+  }
+  if (running_ && options_.plumbed) {
+    options_.plumbed(status);
   }
 }
 
@@ -568,6 +612,7 @@ base::Task WindowHost::input() {
           co_return;
         }
       }
+      plumbIfAsked();
       if (options_.handled) {
         options_.handled(event, changed);
       }
@@ -891,6 +936,7 @@ void WindowHost::overlayInput(bool changed) {
     ++work_;
     executor_.spawn(clipboard());
   }
+  plumbIfAsked();
 }
 
 // A popup showing its parent's overlay passes its input to the parent's tree, in the tree's
@@ -918,7 +964,7 @@ base::Task WindowHost::forward() {
       }
       bool changed = false;
       if (event.kind == window::Input::kCut || event.kind == window::Input::kCopy ||
-          event.kind == window::Input::kPaste) {
+          event.kind == window::Input::kPaste || event.kind == window::Input::kPlumb) {
         changed = owner.input_.accept(owner.tree_, event);
       } else {
         event.x += placed_.x;

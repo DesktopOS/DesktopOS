@@ -405,16 +405,18 @@ int probeFiles(std::vector<const char *> files) {
   return exitOfOpened(answer);
 }
 
-// Opened with no arguments, as the Open service opens an application for files: records the
-// intent's type and files in `opened` in its data directory, one to a line, and reads each file.
+// Opened with no arguments, as the Open service opens an application for files or a URL: records
+// the intent's URL, type and files in `opened` in its data directory, one to a line, each file
+// with where in it to start, and reads each file.
 int probeOpened(const char *name) {
   auto intent = desktop::open::takeIntent();
-  if (!intent || intent->files.empty()) {
+  if (!intent || (intent->files.empty() && intent->url.empty())) {
     return kFailed;
   }
-  std::string record = intent->type + "\n";
+  std::string record = intent->url + "\n" + intent->type + "\n";
   for (const auto &file : intent->files) {
-    record += file.path + (file.write ? " write" : "") + "\n";
+    record += file.path + (file.write ? " write" : "") + " " + std::to_string(file.line) + ":" +
+              std::to_string(file.column) + "\n";
     if (auto read = probeFile("read", file.path.c_str())) {
       return read;
     }

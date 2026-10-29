@@ -23,6 +23,10 @@ enum class Command {
   kCut,
   kPaste,
 
+  // Ask the focused window to open what is selected in it, on its input queue like the editing
+  // requests. See services/open.md#plumbing.
+  kPlumb,
+
   // Ask the focused window to close, as its frame's close button does.
   kClose,
 

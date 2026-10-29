@@ -1,7 +1,8 @@
 # Opening programs
 
 The Open service opens programs as themselves, for the desktop and for any program that declares
-`open`: an application by name, or the application that opens a file. It is the broker
+`open`: an application by name, the application that opens a file, or what text a person selected
+names. It is the broker
 [security.md](../security.md#opening) describes: what it starts has what its own declaration gives
 it, not the authority of whoever asked, and is given a typed intent rather than an argument vector.
 [open.capnp](open/open.capnp) is its interface, and [open.cpp](open/open.cpp) the service.
@@ -33,8 +34,8 @@ the program's process, which can wait for it and read its exit code.
 
 ## Intents
 
-An intent is what an opened program is given to act on: a URL, files, and the kind of document
-they are, each optional. The Open service gives one to the program as a startup handle,
+An intent is what an opened program is given to act on: a URL, files, each with where in it to
+start, and the kind of document they are, each optional. The Open service gives one to the program as a startup handle,
 `base::kIntentStartupHandle`, a channel holding one message, and the program takes it with
 `open::takeIntent` ([intent.h](../user-include/open/intent.h)); `libopen.so` holds both, and the
 interface's code. One carries at most `Intent::kMaximumUrl` bytes of URL and
@@ -49,9 +50,9 @@ launcher's Settings menu opens it.
 
 `useOpening` in [opening.cpp](../apps/testsuite/opening.cpp) runs AccessProbe as a command line and
 installs it as bundles with launch entries and with `opens`, to check what opened programs see,
-intents, files' types and the applications chosen for them, widening a running program's view, and
-the refusals, the powerbox's and the sniffer's included. Choosing a file needs a person, so the
-dialogs themselves are checked by hand.
+intents, files' types and the applications chosen for them, plumbing, widening a running program's
+view, and the refusals, the powerbox's and the sniffer's included. Choosing a file and pressing
+Super+O need a person, so the dialogs and the key are checked by hand.
 
 ## File types
 
@@ -96,7 +97,7 @@ An application declares what it opens in its manifest's `application` section, b
 `types` are media types, each a type of the registry or a family such as `image/*`, and the
 application opens files of those types and of every type that conforms to one: the Terminal, which
 declares text, opens HTML and C++ source too. `schemes` names URL schemes, in lower case and without
-the colon. The [application catalog](../apps/shell/launcher.md#application-catalog) lists every
+the colon, which [plumbing](#plumbing) opens URLs by: Settings declares `settings`. The [application catalog](../apps/shell/launcher.md#application-catalog) lists every
 installed program that declares either as a handler (`Catalog::handlers`), a bundle's replacing a
 system program's of its name as its entries do, and one may declare `opens` without launch entries.
 `parseApplication` checks the names; the build refuses a system manifest naming a type the registry
@@ -133,21 +134,69 @@ the caller sees; Files gives a file to write when it may write it.
 
 ### The sniffer
 
-The service never reads a file's contents itself. For each request it starts Sniffer
-([sniffer.cpp](open/sniffer.cpp)), a helper without a manifest, through a
-[restricted launch](../library/loader.md#restricted-launch) that keeps only `vfs` and whose view is
-the files asked about, to read: it cannot open the log, start a program or see any other file. The
+The service never reads a file's contents itself, nor runs a pattern over text a caller sent. For
+each request it starts Sniffer ([sniffer.cpp](open/sniffer.cpp)), a helper without a manifest,
+through a [restricted launch](../library/loader.md#restricted-launch) that keeps only `vfs` and whose
+view is the files asked about, to read, or nothing for text: it cannot open the log, start a program
+or see any other file. The
 service passes it the registry's text and the paths on a startup channel, and it answers there with
 a type for each, read from the file's first 4 KiB as `Types::identify` does; a folder is a folder,
 and a device or anything else that is not a plain file is data, unread. The launch names the caller
 as its `grantor`, and the Loader refuses it with `kAccessDenied` unless that view is within what the
 caller sees, so the helper cannot be used to learn anything about a file the caller could not read.
 
-The answer is checked as any message is: one type of the registry, or none for a file that is not
-there, for each file. A helper that has not answered within five seconds is ended. One that fails
+For text, the helper is given the plumbing rules' patterns and answers with the first that matches
+and what its groups matched. The answer is checked as any message is: one type of the registry, or
+none for a file that is not there, for each file, and a pattern it was given, with groups no longer
+than the text. A helper that has not answered within five seconds is ended. One that fails
 or answers with anything else leaves the files known by their extensions alone, as an unmarked
 file's would be, since a file that crashes it gains nothing a name could not. One helper serves one
 request, so what a file does to it reaches no other file.
+
+## Plumbing
+
+Plumbing routes text the way handlers route files. Super+O sends what is selected in the focused
+window to `Open.plumb`: in a text field of a window the [window host](../library/ui/README.md#window-host)
+draws, the selection, or all of the field when nothing in it is selected, but never a secret
+field's; in the Terminal, [its selection](terminal.md#opening-files). The program must declare
+`open`.
+
+The rules are data, the `rules` map of `system.opening` ([opening.json](open/opening.json)), each a
+pattern, an ECMAScript regular expression that must match all of the text, and what it makes of the
+text: a URL, or a file with a line and column, each written as a template in which `$1` to `$9`
+stand for what the pattern's groups matched, `$0` for all of it and `$$` for a dollar sign. The
+first rule, in the order the settings' layers give them, the system's first, whose pattern matches
+decides. The system's are:
+
+| Rule | Matches | Makes |
+|---|---|---|
+| `path-line` | `path:line` or `path:line:column`, as compilers report errors | the file, at that line and column |
+| `issue` | `owner/repository#number` | the URL of that GitHub issue |
+| `url` | a scheme, a colon and what follows | that URL |
+| `path` | a word holding a slash or a dot | that file |
+
+A person adds rules in their own layer, replaces one of the system's by naming theirs the same, and
+removes one with `null`; an issue number alone, `#123`, needs a rule naming a person's own
+repository. A rule starts no command: what it makes is opened as any URL or file is, by the
+application chosen for it, so a rule decides what is opened, never what runs.
+
+The text, trimmed of the space around it, is at most `kMaximumPlumb` (1 KiB) without control
+characters, else `kInvalid`. The [sniffer](#the-sniffer) matches it, seeing no file.
+
+- **A URL** goes to the application the person chose for its scheme in `system.opening.schemes`,
+  if it declares the scheme, or else to one that declares it, the system's before bundles, then by
+  name. The application is given an intent of the URL.
+- **A file**, when relative, is in the caller's `folder`, and without one is not found. Its type is
+  found by the sniffer as any file's is, and it is opened as `Open.files` opens one, with the line
+  and column in its intent. It is given to write, and to read only where whoever's file it is may
+  only read it, which the Loader decides: a refusal to write is tried again to read.
+
+Whose files they are is the caller's, or with `program` a program the caller launched: the Terminal
+names its shell, which may see files the Terminal does not. The Loader checks both that the program
+sees the file and, by the launches' `asker`, that the caller launched it (see
+[loader.capnp](loader/loader.capnp)), so a caller can name only its own programs. `Open.plumb`
+answers with the process, the application, and the URL or file opened; `kNotFound` when no rule
+matches, the file is not there or nothing installed opens it.
 
 ## The powerbox
 
@@ -202,8 +251,12 @@ runs under the name, so it is given the file it chose and an empty token, and re
   an application that opens them all.
 - **A helper per request.** Each type lookup starts a process, so nothing finds the type of every
   file a folder lists, and Files shows none.
-- **URLs are not opened by scheme yet.** Manifests declare `schemes`, but nothing routes a URL by
-  them.
+- **No application opens web URLs.** Nothing installed declares `http` or `https`, so the `issue`
+  rule's URLs, and any web address plumbed, open nothing; the Chromium port does not take an intent.
+- **Plumbing says little.** Text that opens nothing is noted in the log, and Files' status line says
+  so for its own fields; a Terminal shows nothing.
+- **Plumbing takes a selection.** Nothing finds the word under the pointer or the caret, as Plan 9's
+  plumber does, so the Terminal needs text selected first.
 - **Identity is a path.** An installed bundle is identified by where it is, so moving or
   reinstalling it elsewhere leaves its grants behind. A program that is not opened, such as a
   script's interpreter, keeps its grants under the interpreter's name.

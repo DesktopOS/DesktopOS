@@ -79,6 +79,22 @@ interface Open {
   # the rest as for handlers and application.
   files @6 (files :List(IntentFile), application :Text)
       -> (process :UInt32 $Rpc.handle(process), application :Text);
+
+  # Routes text a person selected, as Super+O sends it: the first of the person's plumbing rules
+  # whose pattern matches all of `text` makes a URL or a file from it, and the application chosen
+  # for the URL's scheme or the file's type opens it (services/open.md#plumbing). A relative file is
+  # taken from `folder`, an absolute path, when the caller gives one. `program`, when not zero, is
+  # the session of a program the caller launched, such as a Terminal's shell, whose files the text
+  # names: a file must be one it sees rather than one the caller does. Answers with the process,
+  # the application, and the URL or file it was given.
+  #
+  # kInvalid for text that is empty, longer than kMaximumPlumb bytes (user-include/open/intent.h)
+  # or holds a control character
+  # once the space around it is trimmed, or a folder that is not an absolute path; kNotFound when no
+  # rule matches, the file is not there, or nothing installed opens it; kAccessDenied for a file
+  # the program does not see, or a `program` the caller did not launch.
+  plumb @7 (text :Text, folder :Text, program :UInt64)
+      -> (process :UInt32 $Rpc.handle(process), application :Text, url :Text, file :Text);
 }
 
 # An installed application that opens files of a type, as its manifest's `opens` declares.
@@ -115,6 +131,11 @@ struct IntentFile {
 
   # Whether the program may change it.
   write @1 :Bool;
+
+  # Where in it to start, counted from 1, or 0 for nowhere in particular, as a plumbed path:line
+  # names one.
+  line @2 :UInt32;
+  column @3 :UInt32;
 }
 
 enum DialogMode {
@@ -137,10 +158,20 @@ struct Examination {
 
   # The files whose types are wanted, absolute paths it sees.
   files @1 :List(Text);
+
+  # Text to match against `patterns`, ECMAScript regular expressions each of which must match all
+  # of it: the person's plumbing rules', in order.
+  text @2 :Text;
+  patterns @3 :List(Text);
 }
 
 # What Sniffer answers on the same channel.
 struct Findings {
   # One for each of Examination's files: its type, or empty for a file that is not there.
   types @0 :List(Text);
+
+  # The index of the first pattern that matches the text, or -1 for none, and what its groups
+  # matched, the whole text first, each empty for a group that took no part.
+  rule @1 :Int32 = -1;
+  captures @2 :List(Text);
 }

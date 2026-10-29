@@ -17,15 +17,17 @@
 #include <exception>
 #include <fcntl.h>
 #include <open.capnp.h>
+#include <regex>
 #include <string>
 #include <sys/stat.h>
 #include <unistd.h>
 #include <vector>
 
-// Reads the first bytes of the files the Open service asks about and answers with their types, so
-// that the service never parses what a file holds. The service starts it restricted to the files
-// themselves, with no other service, and ends it if it does not answer. See
-// services/open.md#the-sniffer.
+// Reads the first bytes of the files the Open service asks about and answers with their types, and
+// matches text a person plumbs against the plumbing rules' patterns, so that the service never
+// parses what a file holds or runs a pattern over what a caller sent. The service starts it
+// restricted to the files themselves, or to nothing for text, with no other service, and ends it if
+// it does not answer. See services/open.md#the-sniffer.
 namespace desktop::open {
 namespace {
 
@@ -61,6 +63,26 @@ std::string typeOf(const applications::Types &types, const std::string &path) {
   return types.identify({head.data(), filled}, path);
 }
 
+// The first of `patterns` that matches all of `text`, and its groups, or -1. A pattern that does
+// not compile, or that takes too long to match, matches nothing.
+int match(const std::string &text, const capnp::List<capnp::Text>::Reader &patterns,
+          std::vector<std::string> &captures) {
+  for (unsigned index = 0; index < patterns.size(); ++index) {
+    try {
+      std::regex pattern(patterns[index].cStr(), std::regex::ECMAScript);
+      std::smatch found;
+      if (std::regex_match(text, found, pattern)) {
+        for (const auto &group : found) {
+          captures.push_back(group.matched ? group.str() : std::string());
+        }
+        return static_cast<int>(index);
+      }
+    } catch (const std::regex_error &) {
+    }
+  }
+  return -1;
+}
+
 int run() {
   base::Channel channel(
       ChannelHandle(static_cast<uint64_t>(base::takeStartupHandle(kExaminationStartupHandle))));
@@ -85,10 +107,19 @@ int run() {
   }
 
   capnp::MallocMessageBuilder builder;
+  auto findings = builder.initRoot<::Findings>();
   auto files = examination.getFiles();
-  auto found = builder.initRoot<::Findings>().initTypes(files.size());
+  auto found = findings.initTypes(files.size());
   for (unsigned index = 0; index < files.size(); ++index) {
     found.set(index, typeOf(types, files[index].cStr()).c_str());
+  }
+  if (examination.hasText()) {
+    std::vector<std::string> captures;
+    findings.setRule(match(examination.getText().cStr(), examination.getPatterns(), captures));
+    auto list = findings.initCaptures(static_cast<unsigned>(captures.size()));
+    for (unsigned index = 0; index < list.size(); ++index) {
+      list.set(index, captures[index].c_str());
+    }
   }
   auto flat = capnp::messageToFlatArray(builder);
   channel.write(flat.begin(), flat.size() * sizeof(capnp::word));

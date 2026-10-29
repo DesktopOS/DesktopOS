@@ -510,6 +510,9 @@ spaces, and rejects unsupported bytes or an over-limit resulting value atomicall
 An empty paste preserves selection. Edit completions check the same binding,
 value, selection and focused field, and are discarded after input reset or window
 focus loss. Cut and paste are separate undo steps.
+Super+O asks for the focused field's selection, or all of its text when nothing is
+selected, to be [plumbed](../../services/open.md#plumbing): `Input` keeps it until
+`takePlumb`, and a secret field gives nothing.
 
 Whatever reads the window's input calls `Input::clipboard` whenever `clipboardPending()` is
 true after an event, as the [window host](#window-host) does; its result reports whether
@@ -560,7 +563,8 @@ focus into it.
 The host reads the window's input into the tree through an `Input`, first passing each event to
 a `TooltipPopup` when `Options::tooltips` is set, and shows the tree's overlay and declared
 popups in [popups](#popups) of its own. After an event that changed the tree, it calls the view function again and updates the tree. It
-services clipboard requests, sets the cursor the tree asks for, and repeats a held scroll arrow
+services clipboard requests, sends what Super+O asked for to `Open.plumb` with
+`Options::plumbFolder` and tells `Options::plumbed` the answer, sets the cursor the tree asks for, and repeats a held scroll arrow
 or channel on the scroll bar's schedule. A changed configuration drops a held press and
 rebuilds. Each frame measures text with the faces sized for the window's scale, lays the tree
 out at the window's size less `Options::footer`, finds what changed with a

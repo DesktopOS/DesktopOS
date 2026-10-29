@@ -93,6 +93,8 @@ with and why.
 installed bundle's grants are what its manifest declares and the person approved on its
 [review sheet](#the-review-sheet); a system program's are its manifest's. Intents carry a URL, files and a document type, and the Open service chooses the application for
 files by their [type](services/open.md#handlers), reading them only in a restricted helper.
+[Plumbing](services/open.md#plumbing) routes selected text the same way, by rules that are data:
+a rule makes a URL or a file, which is opened as any is, and never names a command.
 Command lines, the launcher's Run row, still pass arguments, and only the desktop may run them.
 
 ## Identity

@@ -9,6 +9,7 @@
         "keywords": ["preferences", "control panel", "appearance", "display"],
         "icon": "settings"
       }
-    ]
+    ],
+    "opens": { "schemes": ["settings"] }
   }
 }

@@ -263,7 +263,10 @@ within what the launcher sees; `jit` needs the
 manifest's `jit`. A launcher given `loader:open` may also name a `grantor`, the program
 it reads files for, and the view must then be within what that program sees too, or the
 launch fails with `kAccessDenied`: the Open service starts its
-[sniffer](../services/open.md#the-sniffer) this way. A restriction asking for more fails the launch with `kAccessDenied`,
+[sniffer](../services/open.md#the-sniffer) this way. Its `asker`, here and for an opened
+launch's grants, is the program that asked the launcher, which the grantor must be or must
+have launched, as a Terminal names its shell when it [plumbs](../services/open.md#plumbing)
+what the shell printed. A restriction asking for more fails the launch with `kAccessDenied`,
 logging which entry, rather than running the program with something else. One that
 is malformed (an empty name or scope, a misplaced `*`, a repeated entry or grant, a
 grant whose path is not absolute or holds `.` or `..`) fails with `kInvalid`.

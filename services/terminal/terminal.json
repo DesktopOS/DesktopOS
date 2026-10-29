@@ -1,6 +1,6 @@
 {
   "program": "Terminal",
-  "uses": ["windows", "loader:profile"],
+  "uses": ["windows", "loader:profile", "open"],
   "application": {
     "launch": [
       {

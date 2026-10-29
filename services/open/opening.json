@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "Opening",
-  "description": "The applications chosen to open files of a type or URLs of a scheme. An application is named as the system knows it: a system program by its name, such as Terminal, and an installed bundle by its program's path, such as /User/Apps/Doom/Doom. A choice counts only while that application is installed and opens what it was chosen for; otherwise the one the system would choose opens it.",
+  "description": "The applications chosen to open files of a type or URLs of a scheme, and the rules that make a URL or a file of text a person sends to be opened. An application is named as the system knows it: a system program by its name, such as Terminal, and an installed bundle by its program's path, such as /User/Apps/Doom/Doom. A choice counts only while that application is installed and opens what it was chosen for; otherwise the one the system would choose opens it.",
   "type": "object",
   "additionalProperties": false,
   "properties": {
@@ -10,14 +10,87 @@
       "title": "File types",
       "description": "The application chosen for each type of file, by its media type, such as text/plain. A choice covers the narrower types too, such as text/html for text/plain, except one with a choice of its own or an application that opens that type in particular.",
       "default": {},
-      "additionalProperties": { "type": "string", "minLength": 1 }
+      "additionalProperties": {
+        "type": "string",
+        "minLength": 1
+      }
     },
     "schemes": {
       "type": "object",
       "title": "URLs",
       "description": "The application chosen for URLs of each scheme, such as https, written without the colon.",
       "default": {},
-      "additionalProperties": { "type": "string", "minLength": 1 }
+      "additionalProperties": {
+        "type": "string",
+        "minLength": 1
+      }
+    },
+    "rules": {
+      "type": "object",
+      "title": "Plumbing rules",
+      "description": "What text a person selects and sends to be opened, with Super+O, becomes. Each rule's pattern, an ECMAScript regular expression, must match all of the text, and the first rule whose pattern does makes a URL or a file of it, which the application chosen for the URL's scheme or the file's type opens; a relative file is in the folder the text came from. In url, file, line and column, $1 to $9 stand for what the pattern's groups matched, $0 for all of it and $$ for a dollar sign. Rules are tried in order, the system's first; a rule named as one of the system's replaces it, and null removes one. A rule starts no command.",
+      "default": {
+        "path-line": {
+          "pattern": "([^\\s:]+):([0-9]+)(?::([0-9]+))?:?",
+          "file": "$1",
+          "line": "$2",
+          "column": "$3"
+        },
+        "issue": {
+          "pattern": "([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)#([0-9]+)",
+          "url": "https://github.com/$1/issues/$2"
+        },
+        "url": {
+          "pattern": "[A-Za-z][A-Za-z0-9+.-]*:[^\\s]+",
+          "url": "$0"
+        },
+        "path": {
+          "pattern": "[^\\s:#]*[/.][^\\s:]*",
+          "file": "$0"
+        }
+      },
+      "additionalProperties": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "pattern"
+        ],
+        "properties": {
+          "pattern": {
+            "type": "string",
+            "title": "Pattern",
+            "description": "An ECMAScript regular expression that must match all of the text.",
+            "minLength": 1,
+            "maxLength": 512
+          },
+          "url": {
+            "type": "string",
+            "title": "URL",
+            "description": "The URL the rule makes, opened by the application chosen for its scheme.",
+            "minLength": 1,
+            "maxLength": 4096
+          },
+          "file": {
+            "type": "string",
+            "title": "File",
+            "description": "The file the rule makes, opened by the application chosen for its type.",
+            "minLength": 1,
+            "maxLength": 4096
+          },
+          "line": {
+            "type": "string",
+            "title": "Line",
+            "description": "The line of the file to start at, a number.",
+            "maxLength": 64
+          },
+          "column": {
+            "type": "string",
+            "title": "Column",
+            "description": "The column of that line, a number.",
+            "maxLength": 64
+          }
+        }
+      }
     }
   }
 }

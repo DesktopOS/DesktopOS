@@ -149,6 +149,16 @@ private:
       stop();
     };
     options.idle = [this] { stopIfIdle(); };
+    // A relative path sent from the address bar with Super+O is in the folder shown.
+    options.plumbFolder = [this] { return browser_.folder(); };
+    options.plumbed = [this](SystemCallError status) {
+      if (status == SystemCallError::kNotFound) {
+        browser_.report("Nothing opens that.");
+      } else if ((status != SystemCallError::kSuccess) && (status != SystemCallError::kCanceled)) {
+        browser_.report("Could not open that.");
+      }
+      host.invalidate();
+    };
     // A smoke test ends once the first folder has been listed and drawn, failing if it could not
     // be.
     options.presented = [this] {

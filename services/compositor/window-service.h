@@ -83,6 +83,8 @@ class WindowService : public desktop::rpc::Window::Service {
       return ::InputKind::CUT;
     case desktop::compositor::Input::kPaste:
       return ::InputKind::PASTE;
+    case desktop::compositor::Input::kPlumb:
+      return ::InputKind::PLUMB;
     case desktop::compositor::Input::kLauncher:
       return ::InputKind::LAUNCHER;
     case desktop::compositor::Input::kMenu:
