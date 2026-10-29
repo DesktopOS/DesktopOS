@@ -31,11 +31,12 @@ A pointer contains a block number and its xxHash64 checksum. A pointer block hol
 the object table's own header inline. Object n's header is at byte offset n × 64
 within that table.
 
-The table is a dense array indexed by object number, and every commit writes all of
-it. Its cost is therefore the highest number in use, not the number of live objects,
-so removal frees the number as well as the blocks: `create` takes the lowest free
-number, and commit drops any run of free numbers off the end of the table. Mount
-reads the table once to find the numbers earlier mounts left free. A number may be
+The table is a dense array indexed by object number. A commit rewrites only the
+table blocks holding a slot it changes (see [What a commit writes](#what-a-commit-writes)),
+but mount reads the whole table to find the numbers earlier mounts left free, so its
+cost is the highest number in use, not the number of live objects. Removal therefore
+frees the number as well as the blocks: `create` takes the lowest free number, and
+commit drops any run of free numbers off the end of the table. A number may be
 reused by the transaction that freed it, and reused numbers mean an inode identifies
 a file only while that file exists.
 
@@ -66,12 +67,13 @@ usable until a new checkpoint and its dependencies are durable.
 
 **A block freed by a transaction must not be reused by that transaction.** The old
 checkpoint may still reference it. Replaced blocks are withheld from allocation
-until commit completes. The free map's fixed size lets commit reserve its own
-metadata blocks before serialization without recursive allocation.
+until commit completes.
 
-A commit therefore needs free blocks of its own: a new tree for each changed
-object, plus the object table and free map. Allocation for data and directories
-leaves that many free, so a commit cannot fail for want of space. A commit that
+A commit therefore needs free blocks of its own. It writes only what changed and the
+nodes above it, but what it may need is bounded by everything having changed: a new
+tree for each changed object, plus the whole object table and free map. Allocation
+for data and directories leaves that many free, so a commit cannot fail for want of
+space. A commit that
 could would leave everything the transaction freed withheld for good. When nothing
 else is left and the transaction has withheld blocks, allocation commits and tries
 again. That is what lets a file be overwritten on a volume with less free space
@@ -182,6 +184,42 @@ Mount reads the checkpoint slots and selects the highest generation with a valid
 checksum. Torn checkpoint writes can fall back to the preceding committed state.
 Pointer checksums detect damaged referenced blocks; they do not provide recovery
 from every form of corruption. The host tool's `--check` validates images.
+
+### What a commit writes
+
+A commit writes the nodes above what changed, the object table blocks holding a slot
+that changed, and the free map blocks whose bits changed, each into a new block, and
+frees the blocks they replace. It neither reads nor writes the rest of any tree.
+
+So that it need not read them, every tree a commit may rewrite is held in memory down
+to the pointers above its data: an object's while its block list is loaded, which any
+change to its blocks loads, and the object table's and free map's from mount. For an
+object, the commit rewrites the node above each block whose pointer changed and the
+nodes above those up to the root; where the tree got shorter, the nodes its new end
+falls in, whose slots past the end it clears; and where it got deeper, new nodes above
+the old root. It frees what those replace and every node past the new end. A node
+left holding nothing but holes becomes a hole, which reads as zeroes, so a tree can be
+sparse above its data. See `DesktopFormat::plan` in
+[desktopformat.cpp](desktopfs/desktopformat.cpp).
+
+The object table is a tree like any other, whose data blocks hold 64 slots each. A
+commit reads back each table block holding a slot it publishes, writes it to a new
+block with those slots replaced, and rewrites the nodes above it. The free map's slot
+is always one of them, since the map's root changes with every commit.
+
+The free map describes its own blocks, so writing it changes it. A commit rewrites the
+map blocks with a bit changed since the last commit wrote the map, those with a bit it
+clears, and those in which the last commit's map has a bit clear that is still set in
+memory, such as an unsettled replacement's, which may have settled since. The blocks
+it takes for those and the nodes above them are bits in the map too, as are the blocks
+they replace, and the map blocks holding those bits have to be rewritten as well. So it
+decides in one pass that nothing interrupts: it reserves and marks blocks for the map
+blocks found so far, adds the map blocks that this changed, and repeats until a round
+adds none. Rounds only add, so the pass ends, at worst with the whole map, which is
+what a commit keeps space for. See `DesktopFormat::publishMap`.
+
+With `log=info,DesktopFs=debug`, each commit logs its generation, how many objects it
+published, and how many blocks of trees, table and map it wrote.
 
 ### Write throughput
 

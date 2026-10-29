@@ -86,6 +86,56 @@ public:
   base::Async<bool> forgetSnapshot(Reader &reader, const std::string &name) override;
 
 private:
+  // The node pointers of a published tree, by level, kept in memory for whatever a commit rewrites:
+  // an object being changed, the object table and the free map. A commit then rewrites only the
+  // path to each block that changed, without reading the tree back, and a removal frees a tree
+  // without walking it. See services/storage.md.
+  struct Tree {
+    // The data blocks the tree covers.
+    uint64_t count = 0;
+
+    // [0] points at the nodes just above the data, and the last level holds the root alone. Empty
+    // for a tree of one data block or none, whose root is a data pointer.
+    std::vector<std::vector<desktopfs::Pointer>> levels;
+  };
+
+  // A change to a tree, planned before a commit's first await and written during it: the nodes it
+  // rewrites, each with what it will hold, and the nodes past a new end, which it drops.
+  struct Edit {
+    struct Node {
+      // One for a node pointing at data blocks.
+      uint32_t level = 0;
+      uint64_t index = 0;
+      std::vector<desktopfs::Pointer> slots;
+
+      // The node it replaces, a hole if there was none.
+      desktopfs::Pointer was;
+    };
+
+    uint64_t count = 0;
+    uint32_t levels = 0;
+
+    // In order of level and then index, so each node's rewritten children precede it.
+    std::vector<Node> nodes;
+    std::vector<desktopfs::Pointer> dropped;
+
+    // Data pointers written during the commit, in order of index, which go into the nodes above
+    // them in place of the ones planned. For the volume's own trees, whose data a commit writes.
+    std::vector<std::pair<uint64_t, desktopfs::Pointer>> data;
+
+    // Set by writeEdit: each node's new pointer, a hole for one left holding nothing, and the root.
+    std::vector<desktopfs::Pointer> written;
+    desktopfs::Pointer root;
+  };
+
+  // One of the volume's own trees, the object table or the free map: everything but the contents
+  // of its data blocks, so a commit can rewrite those that changed and the paths to them.
+  struct Structure {
+    desktopfs::ObjectHeader header;
+    std::vector<desktopfs::Pointer> blocks;
+    Tree tree;
+  };
+
   // One object: its header, and where its data blocks are.
   //
   // The block list is loaded only when the object is about to change, since readers use the leaf
@@ -94,6 +144,12 @@ private:
     desktopfs::ObjectHeader header;
     std::vector<desktopfs::Pointer> blocks;
     bool loaded = false;
+
+    // While loaded, the tree as last published. A commit in progress takes it (see Publication).
+    Tree tree;
+
+    // Indices whose pointer as the next commit publishes it may differ from the one in `tree`.
+    std::unordered_set<uint64_t> changed;
 
     // Changed since the commit that last took it. A commit clears this when it starts, not when it
     // finishes, so a change made while it is writing stays marked for the next one.
@@ -149,10 +205,43 @@ private:
   base::Async<bool> pointerAt(Reader &reader, const desktopfs::ObjectHeader &header, uint64_t index,
                               desktopfs::Pointer &into);
 
+  // Reads every node of a tree over `count` data blocks, and the data pointers below them.
+  base::Async<bool> readTree(Reader &reader, const desktopfs::ObjectHeader &header, uint64_t count,
+                             Tree &tree, std::vector<desktopfs::Pointer> &data);
+
+  // The contents of data blocks, in order, with holes read as zeroes.
+  base::Async<bool> readData(Reader &reader, const std::vector<desktopfs::Pointer> &data,
+                             std::vector<uint8_t> &into);
+
+  // Plans the change that makes `tree` cover `count` data blocks with the blocks at `changed`
+  // (in order) as `published` gives them. Rewrites the nodes above each one, the nodes a shorter
+  // tree's new end falls in, and the nodes a deeper tree puts over its old root. Nothing awaits, so
+  // a commit can plan before its first await.
+  template <typename Published>
+  static Edit plan(const Tree &tree, uint64_t count, const std::vector<uint64_t> &changed,
+                   Published published);
+
+  // Writes a planned edit's nodes into `into`, in order, a block each, except those left holding
+  // nothing, which become holes. `used` is how many of `into` it wrote.
+  base::Async<bool> writeEdit(Reader &reader, Edit &edit, const std::vector<uint64_t> &into,
+                              size_t &used);
+
+  // Makes a tree in memory what a written edit made it on the volume.
+  static void apply(Tree &tree, const Edit &edit);
+
+  // Frees every node of a tree.
+  void giveTree(const Tree &tree);
+
+  // The pointer a commit would publish for an object's block at `index`: the block, or the one an
+  // unsettled replacement stands in for. A hole past the block list.
+  static desktopfs::Pointer publishedAt(const Object &object, uint64_t index);
+
+  // An object's header from the table on the volume, which mount reads the free map's from.
+  base::Async<bool> headerAt(Reader &reader, Inode number, desktopfs::ObjectHeader &into);
+
   // All of an object's bytes, loading its block list. Only for objects known to be small
   // (directories, symlink targets); file contents belong to the page cache.
-  base::Async<bool> readBytes(Reader &reader, Inode number, Object &object,
-                              std::vector<uint8_t> &into);
+  base::Async<bool> readBytes(Reader &reader, Object &object, std::vector<uint8_t> &into);
 
   // The leaf node covering `index`, and its pointers. Cached because a run of a file is served from
   // one leaf, and the next request is usually for the next run of the same file.
@@ -163,7 +252,7 @@ private:
   base::Async<Object *> objectAt(Reader &reader, Inode number);
 
   // Loads an object's block list, which changing it requires.
-  base::Async<bool> load(Reader &reader, Inode number, Object &object);
+  base::Async<bool> load(Reader &reader, Object &object);
 
   // A directory's decoded records, from this session's copy, so an uncommitted change reads as it
   // will be committed.
@@ -199,6 +288,12 @@ private:
   base::Async<bool> make(Reader &reader, Inode directory, const std::string &name, uint16_t type,
                          const std::string &target, uint64_t modified, Entry &into);
 
+  // Whether the in-memory map has a block in use, and changing it. mark and unmark record the map
+  // block they changed for the next commit to rewrite.
+  bool used(uint64_t block) const { return (freeMap_[block / 8] & (1u << (block % 8))) != 0; }
+  void mark(uint64_t block);
+  void unmark(uint64_t block);
+
   // Allocates and marks one unused block. Zero when the volume is full.
   //
   // Blocks this transaction freed are excluded: the previous checkpoint still references them, so
@@ -209,8 +304,10 @@ private:
   // commit needs.
   uint64_t take();
 
-  // Returns a block take() handed out that nothing references yet, as when a write using it failed.
-  void untake(uint64_t block);
+  // Returns a block take() handed out that nothing references yet, as when a write using it failed,
+  // or one a commit has just stopped referring to. `committed` is for the second, which the map
+  // the commit wrote already has clear, so the next commit need not rewrite that part of the map.
+  void untake(uint64_t block, bool committed = false);
 
   // A block for data or a directory, the change to `changing`, leaving enough free for the commit
   // that publishes it. Zero if that would not leave enough.
@@ -225,9 +322,10 @@ private:
   // only way blocks older than the snapshot are freed then. Zero if the volume is full even so.
   base::Async<uint64_t> obtain(Reader &reader, const Object *changing, bool freeing);
 
-  // The blocks a commit could allocate if it ran now and `changing` had one more block: a tree for
-  // each changed object, and the object table and free map with their trees. Kept back by
-  // takeData.
+  // The blocks a commit could allocate if it ran now and `changing` had one more block. A commit
+  // rewrites only the paths to what changed, but a bound has to allow for everything having
+  // changed: a whole tree for each changed object, and the whole object table and free map with
+  // their trees. Kept back by takeData.
   uint64_t commitNeeds(const Object *changing, bool freeing) const;
 
   // The part of commitNeeds that does not depend on which objects changed.
@@ -242,18 +340,22 @@ private:
     Inode number = 0;
     uint64_t identity = 0;
     desktopfs::ObjectHeader header;
-    std::vector<desktopfs::Pointer> blocks;
+
+    // Whether its tree changes. An object changed with its block list unloaded, which only
+    // setModified does, keeps the tree its header names.
+    bool edited = false;
+
+    // The tree it had, taken from the object for as long as the commit writes, and the change to
+    // it. Whoever removes the object meanwhile leaves the tree to the commit, which frees the one
+    // it published, or on failure the one it had.
+    Tree tree;
+    Edit edit;
+
+    // The indices taken from Object::changed, which go back to it if the commit fails.
+    std::vector<uint64_t> changed;
 
     // Blocks the object held that the publication does not name: the unsettled replacements.
     std::vector<uint64_t> unnamed;
-
-    // Whether the tree is built again. An object changed with its block list unloaded, which only
-    // setModified does, keeps the tree its header names.
-    bool rebuilt = false;
-
-    // The tree built over `blocks`, and the one it replaces.
-    std::vector<uint64_t> nodes;
-    std::vector<uint64_t> replaced;
   };
 
   // Everything one commit publishes and frees, taken before its first await. Changes made while it
@@ -268,8 +370,8 @@ private:
     // pendingFree_ for the next commit, since this checkpoint may still name them.
     std::vector<uint64_t> freed;
 
-    // Blocks this commit stops using itself: the trees it replaces, the old object table and the
-    // old free map. Like `freed`, clear in the map it writes and reusable once it has finished.
+    // Blocks this commit stops using itself: the nodes and table and map blocks it replaces. Like
+    // `freed`, clear in the map it writes and reusable once it has finished.
     std::vector<uint64_t> stopped;
 
     // Changed objects no name reached when the commit started, published as cleared slots.
@@ -279,9 +381,20 @@ private:
     };
     std::vector<Unnamed> unnamed;
 
-    // The free map object as written, installed once the checkpoint naming it is.
+    // The object table and free map as written, installed once the checkpoint naming them is: each
+    // one's header, and the change to its blocks and tree.
+    desktopfs::ObjectHeader tableHeader;
+    Edit tableEdit;
     desktopfs::ObjectHeader mapHeader;
-    std::vector<desktopfs::Pointer> mapBlocks;
+    Edit mapEdit;
+
+    // The map blocks this commit rewrote, each with how many blocks it marks used, and those in
+    // which the map it wrote has bits clear that stay set in memory; see mapCleared_.
+    std::vector<std::pair<uint64_t, uint32_t>> mapUsed;
+    std::vector<uint64_t> mapCleared;
+
+    // How many blocks it wrote of trees, the table and the map, for the log.
+    uint64_t written = 0;
   };
 
   // commit() with committing_ already held.
@@ -290,6 +403,12 @@ private:
   // Writes a transaction's trees, free map, object table and checkpoint. On failure nothing it
   // wrote is referenced, and the caller returns the transaction's changes to the next commit.
   base::Async<bool> publish(Reader &reader, Transaction &transaction, desktopfs::Checkpoint &next);
+
+  // Writes the free map: the blocks of it that differ from the map the last commit wrote, the
+  // blocks this one clears and the blocks it takes for itself, which it finds in one pass that
+  // nothing interrupts. `held` are blocks the map clears that stay in use in memory.
+  base::Async<bool> publishMap(Reader &reader, Transaction &transaction,
+                               const std::vector<uint64_t> &held);
 
   // Frees a block the commit in progress stopped using, as give() does for every other change.
   void stopUsing(Transaction &transaction, uint64_t block) const;
@@ -301,19 +420,13 @@ private:
   // Whether a snapshot may reach a block, which give() must then leave to the sweep.
   bool mayBeKept(uint64_t block) const;
 
-  // Allocates `count` blocks without writing them, for the two objects whose contents depend on the
-  // allocation itself. See commit(). Takes nothing if it cannot take them all.
+  // Allocates `count` blocks without writing them, so a commit can mark in the map it writes the
+  // blocks it is about to write. Takes nothing if it cannot take them all.
   bool reserve(uint64_t count, std::vector<uint64_t> &into);
 
   // Writes one block and returns a pointer to it.
   base::Async<bool> writeBlock(Reader &reader, uint64_t block, const uint8_t *bytes,
                                desktopfs::Pointer &into);
-
-  // Builds the tree over an object's data blocks into node blocks reserved in advance (see
-  // nodesFor), and returns the depth and root.
-  base::Async<bool> buildTreeInto(Reader &reader, const std::vector<desktopfs::Pointer> &data,
-                                  const std::vector<uint64_t> &nodes, uint32_t &levels,
-                                  desktopfs::Pointer &root);
 
   // The number of node blocks and depth of a tree over that many data blocks.
   static uint64_t nodesFor(uint64_t blocks, uint32_t &levels);
@@ -335,13 +448,11 @@ private:
   base::Async<Object *> objectOf(Reader &reader, const Place &place, Inode &number);
 
   // Clears an object nothing names any longer and frees its blocks, its tree and its number, the
-  // end of remove(), release() and of a create that failed. `nodes` is the tree collected when its
-  // root was `collected`, which is collected again if a commit replaced it since.
-  base::Async<bool> forgetObject(Reader &reader, Inode number, Object &object, uint64_t collected,
-                                 std::vector<uint64_t> nodes);
+  // end of remove(), release() and of a create that failed. For a loaded object, whose tree is in
+  // memory, so nothing awaits between the caller's change to the records that named it and this.
+  void forgetObject(Inode number, Object &object);
 
-  // Every block a walk of an object's tree touched, so a replaced tree can be freed along with its
-  // data.
+  // Every node of a tree on the volume, for the sweep, which walks roots the session never loaded.
   base::Async<bool> collectNodes(Reader &reader, const desktopfs::ObjectHeader &header,
                                  std::vector<uint64_t> &into);
 
@@ -416,10 +527,25 @@ private:
   // reason.
   std::vector<std::pair<Inode, std::unique_ptr<Object>>> objects_;
 
+  // The object table and the free map as the newest checkpoint has them. The table's header is
+  // checkpoint_.table; the map's is object 1's slot in it.
+  Structure table_;
+  Structure map_;
+
   // The whole free-space map and the next allocation position. One bit per block: 2 KB for a 64
   // MB volume, so holding it costs less than reading a page of it.
   std::vector<uint8_t> freeMap_;
   uint64_t cursor_ = 0;
+
+  // Per block of the map: whether mark() or unmark() changed it since the last commit wrote it,
+  // and how many blocks the version on the volume marks used, which the checkpoint totals.
+  std::vector<bool> mapDirty_;
+  std::vector<uint32_t> mapUsed_;
+
+  // Map blocks in which the last commit's map has bits clear that are set here: unsettled
+  // replacements and the blocks of objects it published as cleared slots. The next commit rewrites
+  // them, since what kept those bits clear may have ended.
+  std::vector<uint64_t> mapCleared_;
 
   // How many blocks the map has clear, so allocation can tell how close the volume is to full
   // without counting.
@@ -467,8 +593,8 @@ private:
 
   // Whether there is anything to commit, and the next object number.
   //
-  // The table is a dense array indexed by number and rewritten whole by every commit, so a number
-  // never freed costs every later commit a slot. Removal frees the number as well as the blocks,
+  // The table is a dense array indexed by number, so a number never freed costs the table a slot
+  // for good, and the table is read whole at mount. Removal frees the number as well as the blocks,
   // and commit trims any run of free numbers from the end.
   bool dirty_ = false;
   uint64_t nextObject_ = 0;

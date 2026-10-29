@@ -489,6 +489,12 @@ Pointer readPointer(const uint8_t *block, uint32_t slot) {
   return {read64(at), read64(at + 8)};
 }
 
+void writePointer(uint8_t *block, uint32_t slot, const Pointer &from) {
+  auto *at = block + static_cast<size_t>(slot) * kPointerSize;
+  write64(at, from.block);
+  write64(at + 8, from.hash);
+}
+
 bool readRecord(const uint8_t *block, size_t &offset, Record &into) {
   if (offset + kDirectoryRecordSize > kBlockSize) {
     return false;

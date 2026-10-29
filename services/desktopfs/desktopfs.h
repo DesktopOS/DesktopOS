@@ -210,6 +210,9 @@ bool readObjectHeader(const uint8_t *at, ObjectHeader &into);
 // Reads the pointer at a slot of a node block.
 Pointer readPointer(const uint8_t *block, uint32_t slot);
 
+// Writes a pointer into a slot of a node block.
+void writePointer(uint8_t *block, uint32_t slot, const Pointer &from);
+
 // Reads one snapshot record. False for an unused or implausible slot.
 bool readSnapshot(const uint8_t *at, Snapshot &into);
 
