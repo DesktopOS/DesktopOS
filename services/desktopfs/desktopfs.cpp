@@ -381,6 +381,7 @@ bool readSuperblock(const uint8_t *block, Superblock &into) {
   }
 
   into.label.assign(reinterpret_cast<const char *>(label), length);
+  memcpy(into.uuid, block + kSuperUuid, kUuidSize);
   into.identifier = "desktopfs:" + formatUuid(block + kSuperUuid);
   memcpy(into.digest, block + kSuperDigest, kDigestSize);
 
@@ -491,6 +492,21 @@ void writeCheckpoint(uint8_t *block, const Checkpoint &from) {
   write64(block + kCheckChecksum, checksum(block, kBlockSize));
 }
 
+void writeSuperblock(uint8_t *block, const Superblock &from) {
+  memset(block, 0, kBlockSize);
+  memcpy(block + kSuperMagic, kMagic, sizeof(kMagic));
+  write32(block + kSuperVersion, kVersion);
+  write32(block + kSuperBlockSize, kBlockSize);
+  write64(block + kSuperBlockCount, from.blockCount);
+  memcpy(block + kSuperUuid, from.uuid, kUuidSize);
+  memcpy(block + kSuperLabel, from.label.data(),
+         from.label.size() < kLabelSize ? from.label.size() : kLabelSize);
+  write32(block + kSuperCheckpointFirst, static_cast<uint32_t>(from.checkpointFirst));
+  write32(block + kSuperCheckpointCount, from.checkpointCount);
+  memcpy(block + kSuperDigest, from.digest, kDigestSize);
+  write64(block + kSuperChecksum, checksum(block, kBlockSize));
+}
+
 bool readSnapshot(const uint8_t *at, Snapshot &into) {
   into.generation = read64(at + kSnapshotGeneration);
   if (!into.generation) {
@@ -541,6 +557,169 @@ void writeFreed(uint8_t *block, uint32_t slot, const Freed &from) {
   auto *at = block + static_cast<size_t>(slot) * kFreedSize;
   write64(at + kFreedBlock, from.block);
   write64(at + kFreedBirth, from.birth);
+}
+
+namespace {
+
+// The generation of the one checkpoint an empty volume has, which is every block's birth.
+constexpr uint64_t kFirstGeneration = 1;
+
+// The object table of an empty volume: slots for objects 0 and 1, which are never allocated, and
+// the root's.
+constexpr uint64_t kEmptyTableSize = (kObjectRoot + 1) * kObjectHeaderSize;
+
+// How many volume blocks one block of the free map describes.
+constexpr uint64_t kMapSpan = uint64_t{kBlockSize} * 8;
+
+uint64_t blocksFor(uint64_t bytes) { return (bytes + kBlockSize - 1) / kBlockSize; }
+} // namespace
+
+bool EmptyVolume::layout(uint64_t blockCount, std::string_view label, const uint8_t uuid[kUuidSize],
+                         uint64_t time) {
+  // Allocated in the host writer's order: the root directory's block after the slots, then the
+  // map's data and its nodes a level at a time from the bottom, then the table.
+  auto mapSize = (blockCount + 7) / 8;
+  auto mapBlocks = blocksFor(mapSize);
+  rootBlock_ = kCheckpointFirst + kCheckpointCount;
+  auto cursor = rootBlock_ + 1;
+
+  levels_.assign(1, std::vector<Pointer>(static_cast<size_t>(mapBlocks)));
+  firstNode_.assign(1, cursor);
+  cursor += mapBlocks;
+  for (auto count = mapBlocks; count > 1;) {
+    count = (count + kFanout - 1) / kFanout;
+    levels_.emplace_back(static_cast<size_t>(count));
+    firstNode_.push_back(cursor);
+    cursor += count;
+  }
+  tableBlock_ = cursor++;
+  used_ = cursor;
+
+  if ((used_ >= blockCount) || (levels_.size() - 1 > kMaximumLevels)) {
+    return false;
+  }
+
+  // Every block's contents now depend only on what was placed, so each pointer can be made from
+  // the block it names, bottom up. Map blocks past the used ones are all zeros, so most hash alike.
+  uint8_t block[kBlockSize];
+  memset(block, 0, sizeof(block));
+  auto zeros = checksum(block, kBlockSize);
+  for (uint64_t index = 0; index < mapBlocks; ++index) {
+    auto hash = zeros;
+    if (index * kMapSpan < used_) {
+      fillMap(index, block);
+      hash = checksum(block, kBlockSize);
+    }
+    levels_[0][static_cast<size_t>(index)] = {firstNode_[0] + index, hash, kFirstGeneration};
+  }
+
+  for (size_t level = 1; level < levels_.size(); ++level) {
+    for (size_t index = 0; index < levels_[level].size(); ++index) {
+      fill(firstNode_[level] + index, block);
+      levels_[level][index] = {firstNode_[level] + index, checksum(block, kBlockSize),
+                               kFirstGeneration};
+    }
+  }
+
+  root_ = {};
+  root_.type = kTypeDirectory;
+  root_.size = kBlockSize;
+  root_.modified = time;
+  root_.created = time;
+  root_.root = {rootBlock_, zeros, kFirstGeneration};
+
+  checkpoint_ = {};
+  checkpoint_.generation = kFirstGeneration;
+  checkpoint_.nextObject = kObjectRoot + 1;
+  checkpoint_.blocksUsed = used_;
+  checkpoint_.time = time;
+
+  checkpoint_.map.type = kTypeFile;
+  checkpoint_.map.levels = static_cast<uint32_t>(levels_.size() - 1);
+  checkpoint_.map.size = mapSize;
+  checkpoint_.map.modified = time;
+  checkpoint_.map.created = time;
+  checkpoint_.map.root = levels_.back().front();
+
+  fillTable(block);
+  checkpoint_.table.type = kTypeFile;
+  checkpoint_.table.size = kEmptyTableSize;
+  checkpoint_.table.modified = time;
+  checkpoint_.table.created = time;
+  checkpoint_.table.root = {tableBlock_, checksum(block, kBlockSize), kFirstGeneration};
+
+  superblock_ = {};
+  superblock_.version = kVersion;
+  superblock_.blockCount = blockCount;
+  superblock_.checkpointFirst = kCheckpointFirst;
+  superblock_.checkpointCount = kCheckpointCount;
+  superblock_.label = std::string(label.substr(0, kLabelSize));
+  memcpy(superblock_.uuid, uuid, kUuidSize);
+  return true;
+}
+
+void EmptyVolume::fill(uint64_t block, uint8_t into[kBlockSize]) const {
+  memset(into, 0, kBlockSize);
+  if (block == kSuperblockBlock) {
+    writeSuperblock(into, superblock_);
+    return;
+  }
+
+  if (block == kCheckpointFirst + (kFirstGeneration % kCheckpointCount)) {
+    writeCheckpoint(into, checkpoint_);
+    return;
+  }
+
+  if (block == tableBlock_) {
+    fillTable(into);
+    return;
+  }
+
+  // The map's data, or a node of its tree naming up to kFanout blocks of the level below.
+  for (size_t level = 0; level < levels_.size(); ++level) {
+    auto first = firstNode_[level];
+    if ((block < first) || (block >= first + levels_[level].size())) {
+      continue;
+    }
+
+    auto index = block - first;
+    if (!level) {
+      fillMap(index, into);
+      return;
+    }
+
+    const auto &below = levels_[level - 1];
+    for (uint32_t slot = 0; slot < kFanout; ++slot) {
+      auto at = index * kFanout + slot;
+      if (at >= below.size()) {
+        break;
+      }
+      writePointer(into, slot, below[static_cast<size_t>(at)]);
+    }
+    return;
+  }
+
+  // The other checkpoint slots, and the root directory's block, which holds no records.
+}
+
+void EmptyVolume::fillMap(uint64_t index, uint8_t into[kBlockSize]) const {
+  memset(into, 0, kBlockSize);
+  auto first = index * kMapSpan;
+  if (first >= used_) {
+    return;
+  }
+
+  // Every block below used() is in use, and no other.
+  auto count = used_ - first < kMapSpan ? used_ - first : kMapSpan;
+  memset(into, 0xff, static_cast<size_t>(count / 8));
+  if (count % 8) {
+    into[count / 8] = static_cast<uint8_t>((1u << (count % 8)) - 1);
+  }
+}
+
+void EmptyVolume::fillTable(uint8_t into[kBlockSize]) const {
+  memset(into, 0, kBlockSize);
+  writeObjectHeader(into + kObjectRoot * kObjectHeaderSize, root_);
 }
 
 bool readRecord(const uint8_t *block, size_t &offset, Record &into) {

@@ -9,6 +9,9 @@
 #   compiles and links what is named here.
 #############################################################
 
+# desktopfs's on-disk layout, which mkdesktopfs also compiles to write an empty volume.
+desktopfs_layout_source = files('desktopfs/desktopfs.cpp')
+
 program_sources += {
   'Loader': files(
     'loader/loader.cpp',
@@ -56,11 +59,7 @@ program_sources += {
   ),
   # The copy-on-write format used by this system's own volumes: desktopfs.cpp interprets the bytes
   # and desktopformat.cpp answers the library's questions. See services/storage.md.
-  'DesktopFs': files(
-    'desktopfs/desktopfs_service.cpp',
-    'desktopfs/desktopfs.cpp',
-    'desktopfs/desktopformat.cpp',
-  ) + lz4_source,
+  'DesktopFs': files('desktopfs/desktopfs_service.cpp', 'desktopfs/desktopformat.cpp') + desktopfs_layout_source + lz4_source,
   # The archive, a file system already in memory: its bytes are in a pageset before the program
   # starts, so a file is a window onto that pageset and the library is not needed.
   'ArchiveFs': files('archivefs/archivefs.cpp', 'archivefs/archive.cpp') + boot_archive_source,
@@ -497,6 +496,22 @@ naming_test = executable(
   ] + first_party_warning_flags,
 )
 test('mount point naming', naming_test)
+
+# The empty volume mkdesktopfs writes on the running system, written here on the build machine for
+# tools/emptyvolume_test.py to compare with what tools/mkdesktopfs.py writes and to check with its
+# reader.
+emptyvolume_test = executable(
+  'emptyvolume-test',
+  files('desktopfs/emptyvolume_test.cpp') + desktopfs_layout_source,
+  native: true,
+  cpp_args: ['-std=gnu++23'] + first_party_warning_flags,
+)
+test(
+  'desktopfs empty volume',
+  libc_python,
+  args: [files('../tools/emptyvolume_test.py'), emptyvolume_test],
+  timeout: 120,
+)
 
 # Screen composition, which is arithmetic over memory and needs no display. The Scene composites
 # into an ordinary allocation and the pixels are read back.

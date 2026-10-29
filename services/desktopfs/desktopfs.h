@@ -10,6 +10,8 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <string>
+#include <string_view>
+#include <vector>
 
 // The on-disk format only.
 //
@@ -19,7 +21,8 @@
 // The structures are described in services/storage.md. tools/desktopfs.py implements the same
 // layout in Python, and the two must agree byte for byte. The writer there computes every checksum
 // and the reader here recomputes them, so a disagreement produces a volume that fails to mount
-// rather than one that reads wrongly.
+// rather than one that reads wrongly. EmptyVolume is the one volume written here whole, and
+// tools/emptyvolume_test.py checks it against what the writer there makes.
 namespace desktop::filesystem::desktopfs {
 
 constexpr char kMagic[8] = {'D', 'T', 'O', 'P', 'F', 'S', '\0', '\0'};
@@ -80,6 +83,7 @@ constexpr size_t kFreedSize = 16;
 
 constexpr size_t kDirectoryRecordSize = 16;
 constexpr size_t kLabelSize = 64;
+constexpr size_t kUuidSize = 16;
 constexpr size_t kMaximumNameLength = 255;
 
 // The maximum tree depth, which stops a corrupt header from sending a walk through arbitrary block
@@ -174,6 +178,10 @@ struct Superblock {
   uint64_t checkpointFirst = 0;
   uint32_t checkpointCount = 0;
   std::string label;
+
+  // The volume's UUID, in the order its canonical text names the bytes, and that text as the
+  // volume's identity: `desktopfs:` and the UUID.
+  uint8_t uuid[kUuidSize] = {};
   std::string identifier;
 
   // The digest of the volume as built, or all zeros if unsealed.
@@ -264,6 +272,50 @@ void writeObjectHeader(uint8_t *at, const ObjectHeader &from);
 // Fills a block with a checkpoint and computes its checksum. The caller chooses the slot from the
 // generation.
 void writeCheckpoint(uint8_t *block, const Checkpoint &from);
+
+// Fills block 0 with a superblock of this version and computes its checksum. `from.identifier` is
+// not read: the UUID is the identity.
+void writeSuperblock(uint8_t *block, const Superblock &from);
+
+// A volume holding nothing but an empty root directory, laid out as tools/mkdesktopfs.py lays out
+// one made with no entries, byte for byte: the superblock, the checkpoint slots with generation 1
+// in its slot, the root directory's one block, the free map, its tree, and the object table. Those
+// are the volume's first used() blocks, and the map marks every block after them free, so they are
+// all a writer writes: nothing reads a free block.
+//
+// The slots generation 1 does not use are blocks of zeros rather than blocks to skip, since a
+// device can hold an earlier volume's checkpoints, and a mount would choose one with a higher
+// generation.
+class EmptyVolume {
+public:
+  // False if `blockCount` blocks cannot hold the volume with a block to spare, which is the
+  // smallest volume the host writer makes. `time` is every timestamp, in seconds since the epoch.
+  bool layout(uint64_t blockCount, std::string_view label, const uint8_t uuid[kUuidSize],
+              uint64_t time);
+
+  uint64_t used() const { return used_; }
+
+  // The contents of a block below used().
+  void fill(uint64_t block, uint8_t into[kBlockSize]) const;
+
+private:
+  // The map's blocks, each covering kBlockSize * 8 of the volume's, and the bits it sets.
+  void fillMap(uint64_t index, uint8_t into[kBlockSize]) const;
+
+  void fillTable(uint8_t into[kBlockSize]) const;
+
+  Superblock superblock_;
+  Checkpoint checkpoint_;
+  ObjectHeader root_;
+  uint64_t used_ = 0;
+  uint64_t rootBlock_ = 0;
+  uint64_t tableBlock_ = 0;
+
+  // The free map's tree, from its data blocks up: the pointers at each level, and the block the
+  // first of each level after the data is in. Those of a level are in consecutive blocks.
+  std::vector<std::vector<Pointer>> levels_;
+  std::vector<uint64_t> firstNode_;
+};
 
 // The offsets of the two fields excluded from a seal, which every seal computation must agree on.
 constexpr size_t kSuperChecksumOffset = 112;

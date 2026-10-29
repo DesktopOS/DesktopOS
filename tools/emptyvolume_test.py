@@ -1,0 +1,128 @@
+#!/usr/bin/env python3
+"""Test that the C++ empty volume, which mkdesktopfs writes on the running system, is the one tools/mkdesktopfs.py makes
+with no entries, byte for byte, and that its reader finds it sound.
+
+Run with the path of the emptyvolume-test program, which services/desktopfs/emptyvolume_test.cpp builds for the build
+machine."""
+
+from __future__ import annotations
+
+import importlib.util
+import mmap
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+import uuid as uuidlib
+from pathlib import Path
+
+
+def load(name: str):
+    path = Path(__file__).with_name(name)
+    spec = importlib.util.spec_from_file_location(name.removesuffix(".py"), path)
+    if spec is None or spec.loader is None:
+        raise RuntimeError(f"cannot load {path}")
+
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+desktopfs = load("desktopfs.py")
+writer = load("mkdesktopfs.py")
+
+PROGRAM = ""
+
+IDENTITY = uuidlib.UUID("0f1e2d3c-4b5a-4968-8796-a5b4c3d2e1f0")
+WHEN = 1798761600
+
+
+class EmptyVolumeTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self.directory = tempfile.TemporaryDirectory()
+
+    def tearDown(self) -> None:
+        self.directory.cleanup()
+
+    def written(self, blocks: int, label: str) -> str:
+        output = os.path.join(self.directory.name, "volume")
+        subprocess.run(
+            [PROGRAM, output, str(blocks), label, IDENTITY.hex, str(WHEN)],
+            check=True,
+        )
+        return output
+
+    def expected(self, blocks: int, label: str):
+        # As mkdesktopfs.py's main makes a volume: twice, since the free map describes the volume holding it.
+        root = writer.Entry(desktopfs.TYPE_DIRECTORY)
+        _, occupancy = writer.build(blocks, root, label, IDENTITY, WHEN, None)
+        image, settled = writer.build(blocks, root, label, IDENTITY, WHEN, occupancy)
+        self.assertEqual(settled, occupancy)
+        return image
+
+    def check(self, blocks: int, label: str = "FORMATTED") -> None:
+        output = self.written(blocks, label)
+        written = Path(output).read_bytes()
+        expected = self.expected(blocks, label)
+        self.assertEqual(len(written) % desktopfs.BLOCK_SIZE, 0)
+        used = len(written) // desktopfs.BLOCK_SIZE
+
+        # Every block either writer wrote, compared, and nothing past those the C++ side says it uses.
+        self.assertLess(max(expected.written), used)
+        for block in range(used):
+            at = block * desktopfs.BLOCK_SIZE
+            self.assertEqual(
+                written[at : at + desktopfs.BLOCK_SIZE],
+                expected[at : at + desktopfs.BLOCK_SIZE],
+                f"block {block} of a {blocks}-block volume differs",
+            )
+
+        # Read back as the running system reads it, from a volume of the full size with the rest free: the file grown
+        # to that size, which leaves it sparse, and mapped rather than read.
+        with open(output, "r+b") as handle:
+            handle.truncate(blocks * desktopfs.BLOCK_SIZE)
+            with mmap.mmap(handle.fileno(), 0, access=mmap.ACCESS_READ) as volume:
+                reader = writer.Volume(volume)
+                self.assertEqual(reader.check(), [])
+                self.assertEqual(reader.uuid, IDENTITY)
+                self.assertEqual(reader.label, label)
+                self.assertEqual(reader.blocks_used, used)
+                del reader
+
+    def test_the_smallest_volume(self) -> None:
+        self.check(writer.MINIMUM_BLOCKS)
+
+    def test_a_map_of_one_block(self) -> None:
+        self.check(16384)
+
+    def test_a_map_ending_part_way_through_a_byte(self) -> None:
+        # Two map blocks, so a tree of one level, and a last byte with three bits that describe nothing.
+        self.check(32768 + 5)
+
+    def test_a_map_two_levels_deep(self) -> None:
+        self.check(desktopfs.FANOUT * 32768 + 1)
+
+    def test_labels(self) -> None:
+        self.check(1024, "")
+        self.check(1024, "Ünïcödé")
+        self.check(1024, "L" * desktopfs.LABEL_SIZE)
+
+    def test_too_small(self) -> None:
+        result = subprocess.run(
+            [
+                PROGRAM,
+                os.path.join(self.directory.name, "volume"),
+                str(writer.MINIMUM_BLOCKS - 1),
+                "",
+                IDENTITY.hex,
+                "0",
+            ],
+            capture_output=True,
+        )
+        self.assertEqual(result.returncode, 1)
+
+
+if __name__ == "__main__":
+    PROGRAM = sys.argv[1]
+    unittest.main(argv=sys.argv[:1])
