@@ -229,9 +229,10 @@ published, and how many blocks of trees, table, dead list and map it wrote.
 
 ### Write throughput
 
-Writing a new file costs, per `write()`, two round trips. `File.allocate` grows the
-file, takes its blocks and supplies the pages past the old end as zeroes, already
-granted, so the store into them does not fault to the filesystem. `File.stored`
+Writing a new file costs, per `write()`, two round trips and a system call.
+`File.allocate` grows the file, takes its blocks and supplies the pages past the old
+end as zeroes, already granted, so the kernel's copy into them (`pagesetWrite`; see
+[files.md](files.md#writes-and-durability)) does not ask the filesystem. `File.stored`
 then shows the new length to the file's other descriptions, which are not shown it
 before the bytes are there (see
 [files.md](files.md#libc-descriptors-and-concurrency)). A write within the length
@@ -266,6 +267,16 @@ trips. Writes of 256 bytes into one page are slower still on `/Home`, since each
 extends the grant of the page the last one ended in. Closing is mostly the
 transfers themselves, each a round trip through the partition layer and the driver,
 which copies through its DMA pool.
+
+Those runs stored each write through the file's mapping. On 2026-10-29, under
+Hypervisor.framework on an Apple M4 Mac mini, with the kernel copying each write in,
+two runs of the same command took 237–245 µs a write of 256 bytes to `/Home`, 40 µs
+for 4 KB, 64–65 µs for 64 KB and 407–421 µs for 1 MB, and 31–32, 34–35, 44 and
+178–186 µs to `/tmp`. Two runs of the build before, which stored through the mapping,
+took the same on `/Home` within a few percent, and 31, 35, 41 and 138–143 µs on
+`/tmp`: the copy through a kernel page buffer costs about a third of a 1 MB write to
+`/tmp`, where nothing else is done, and nothing measurable where the volume has work
+to do.
 
 ## Discarding free blocks
 

@@ -3,6 +3,7 @@
  *   Copyright (C) Andrew Harper
  *   SPDX-License-Identifier: MIT
  **********************************************************/
+#include <algorithm>
 #include <atomic>
 #include <base/executor.h>
 #include <base/log.h>
@@ -31,9 +32,9 @@
 #include "children.h"
 
 // One file open several times, by this process and a child: what one description writes, the others
-// read, and the length they report follows it; and the byte-range locks each process takes, which
-// the other runs into. See services/files.md#libc-descriptors-and-concurrency and
-// services/files.md#byte-range-locks.
+// read, and the length they report follows it, and a write survives another's shortening the file;
+// and the byte-range locks each process takes, which the other runs into. See
+// services/files.md#libc-descriptors-and-concurrency and services/files.md#byte-range-locks.
 namespace desktop::shared_files_test {
 namespace {
 
@@ -645,6 +646,65 @@ void appendsConcurrently(Checks &checks, const std::string &path) {
     checks.check(!whole || (counts[writer] == kRecords), "a writer's appends went missing");
   }
 }
+
+// One description writes a file while another keeps shortening it, as a program logging to a file
+// does while another reopens it with O_TRUNC. Every write succeeds, and the file ends with the last
+// write since it was last shortened, whole: one shortened in the middle is written again after it.
+void writesWhileShortened(Checks &checks, const std::string &path) {
+  constexpr int kWrites = 500;
+  constexpr size_t kRecord = 300;
+
+  auto descriptor = open(path.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0644);
+  if (!checks.check(descriptor >= 0, "opening a file to shorten while written failed")) {
+    return;
+  }
+
+  std::atomic<bool> writing = true;
+  std::atomic<int> shortened = 0;
+  std::thread shortener([&] {
+    while (writing.load()) {
+      auto other = open(path.c_str(), O_WRONLY | O_TRUNC);
+      if (other >= 0) {
+        close(other);
+        shortened.fetch_add(1);
+      }
+      usleep(2000);
+    }
+  });
+
+  char record[kRecord];
+  memset(record, 'w', sizeof(record));
+  int failed = 0;
+  for (int count = 0; count < kWrites; ++count) {
+    if (write(descriptor, record, sizeof(record)) != static_cast<ssize_t>(kRecord)) {
+      ++failed;
+    }
+  }
+  writing = false;
+  shortener.join();
+  close(descriptor);
+
+  checks.check(!failed, "a write failed while another description shortened the file");
+  checks.check(shortened.load() > 0, "the file was never shortened while written");
+
+  // Shortened writes leave holes, which read as zeroes; anything else is a write's.
+  descriptor = open(path.c_str(), O_RDONLY);
+  auto length = lengthOf(descriptor);
+  std::vector<char> contents(static_cast<size_t>(std::max<off_t>(length, 0)));
+  checks.check(pread(descriptor, contents.data(), contents.size(), 0) ==
+                   static_cast<ssize_t>(contents.size()),
+               "reading the shortened file failed");
+  close(descriptor);
+
+  auto stray = std::any_of(contents.begin(), contents.end(),
+                           [](char byte) { return (byte != 0) && (byte != 'w'); });
+  checks.check(!stray, "a file written while shortened holds bytes nobody wrote");
+  if (contents.size() >= kRecord) {
+    auto last = std::all_of(contents.end() - kRecord, contents.end(),
+                            [](char byte) { return byte == 'w'; });
+    checks.check(last, "the last write to a shortened file was not whole");
+  }
+}
 } // namespace
 
 int sharesFiles(const std::string &root) {
@@ -654,6 +714,7 @@ int sharesFiles(const std::string &root) {
   sharesLength(checks, path);
   sharesWithChild(checks, path);
   appendsConcurrently(checks, path);
+  writesWhileShortened(checks, path);
   preallocates(checks, path);
   followsFile(checks, path);
   reportsGrowth(checks, path);

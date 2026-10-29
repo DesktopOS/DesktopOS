@@ -120,6 +120,26 @@ SystemCall SystemCallError pagesetResize(PagesetHandle pageset, size_t size);
 // Fixed pagesets return kInvalid too.
 SystemCall SystemCallError pagesetDiscard(PagesetHandle pageset, size_t offset, size_t size);
 
+// Copies `size` bytes from `buffer` into a pageset at `offset`, as stores through a writable
+// mapping of it would, and sets `size` to how many were copied. A page a pager has not supplied is
+// asked for, and so is permission to write one it has not granted, and each is waited for, as a
+// store's fault would be: by a thread serving a pager too, which writing to its own pageset waits
+// for itself, as its store would. Where a store would fault, the copy stops and the call returns
+// why, with `size` saying how far it got: the pager's refusal of the page (a file system refuses
+// one past the file's end with kOutOfBounds, and kNoMemory for a full volume), kOutOfBounds for a
+// range past the pageset's end or a page it does not claim, kFault for a buffer the caller cannot
+// read, and kCanceled once the pageset is revoked or its pager gone.
+//
+// This is how the C library writes a file, rather than with a memcpy through its mapping: another
+// description can shorten the file between allocating a range and storing into it, and a store the
+// file system then refuses would end the process. See services/files.md.
+//
+// Requires kWrite. kBusy while a reservation shows the pageset as part of a program's image, since
+// a running program's code never changes (kernel/memory/memory.md#images), and kInvalid for memory
+// the kernel's direct map does not cover, such as device registers.
+SystemCall SystemCallError pagesetWrite(PagesetHandle pageset, size_t offset, const void *buffer,
+                                        size_t *size);
+
 // Makes `payer` pay for the pageset's memory from now on, in place of the calling process: its
 // pages, wherever they are mapped, count in the payer's pagesetPages and against its page limit.
 // For a service holding memory on a client's behalf, such as a window buffer or a new process's

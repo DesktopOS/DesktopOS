@@ -277,6 +277,17 @@ public:
   // asked for, and every fault in front of it would do so again.
   PagesetFault faultAhead(size_t offset);
 
+  // Copies `length` bytes of kernel memory into the page at `offset`, which they must not run past,
+  // as a store through a writable mapping would: a page the pager has not supplied is asked for,
+  // and so is permission to write one it has not granted, and each is waited for. For pagesetWrite,
+  // which reports what such a store could only fault on.
+  //
+  // Returns kSuccess, or why the page was not written: the pager's refusal, kOutOfBounds for an
+  // offset the pageset does not claim, kCanceled once it is revoked or detached, kBusy while a
+  // reservation shows it as part of a program's image, and kInvalid for memory the direct map does
+  // not cover.
+  SystemCallError write(size_t offset, const void *source, size_t length);
+
   // Whether pages arrive read-only in a writable mapping so the first write goes to the pager. True
   // only for pager-backed pagesets; zero-filled pages have nowhere to report writes, and fixed
   // memory is not tracked.

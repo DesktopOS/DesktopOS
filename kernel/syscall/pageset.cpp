@@ -7,10 +7,12 @@
  *   Desktop Kernel Core Component
  **********************************************************/
 #include "syscall_int.h"
+#include <algorithm>
 #include <kernel/boot_archive.h>
 #include <kernel/device_table.h>
 #include <kernel/pageset.h>
 #include <kernel/system.h>
+#include <memory>
 
 // The kernel side of common-include/base/system/pageset.h.
 namespace desktop::kernel::syscall {
@@ -304,6 +306,63 @@ SystemCallError pagesetDiscard(PagesetHandle pageset, size_t offset, size_t size
   // errno through the dispatcher.
   target->discard(offset, size);
   return SystemCallError::kSuccess;
+}
+
+SystemCallError pagesetWrite(PagesetHandle pageset, size_t offset, const void *buffer,
+                             size_t *size) {
+  auto &space = currentProcess()->addressSpace();
+  size_t wanted;
+  if (!space.copyOut(&wanted, size, sizeof(wanted)) || !isWritable(space, size)) {
+    return SystemCallError::kFault;
+  }
+
+  auto slot = slotOf(pageset);
+  if (!slot) {
+    return SystemCallError::kBadFile;
+  }
+
+  PagesetRights rights;
+  auto target = currentProcess()->handles().lookup<Pageset>(slot, rights);
+  if (!target) {
+    return SystemCallError::kBadFile;
+  }
+  if (!hasRights(rights, PagesetRights::kWrite)) {
+    return SystemCallError::kAccessDenied;
+  }
+
+  // A page at a time through a kernel buffer, read before the page is resolved, so that the
+  // caller's buffer, which may itself need its pager, is faulted in with no pageset lock held. That
+  // buffer is a pointer argument like any other, which a thread serving a pager is not made to wait
+  // for (see AddressSpace::touch); the pageset is where its stores would go, and is waited for.
+  std::unique_ptr<uint8_t[]> staging(new uint8_t[kPageSize]);
+  size_t done = 0;
+  auto error = SystemCallError::kSuccess;
+
+  // Unlike a store, which a mapping keeps within the pageset, the range is the caller's to get
+  // wrong.
+  auto end = target->getSize();
+  if ((offset > end) || (wanted > end - offset)) {
+    error = SystemCallError::kOutOfBounds;
+    wanted = 0;
+  }
+
+  while (done < wanted) {
+    auto at = offset + done;
+    auto chunk = std::min(wanted - done, kPageSize - at % kPageSize);
+    if (!space.copyOut(staging.get(), addPtr(buffer, done), chunk)) {
+      error = SystemCallError::kFault;
+      break;
+    }
+
+    error = target->write(at, staging.get(), chunk);
+    if (error != SystemCallError::kSuccess) {
+      break;
+    }
+    done += chunk;
+  }
+
+  space.copyIn(size, &done, sizeof(done));
+  return error;
 }
 
 SystemCallError pagesetResize(PagesetHandle pageset, size_t size) {

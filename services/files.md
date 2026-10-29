@@ -520,6 +520,20 @@ anything. `posix_fallocate` makes the same call without the copy, so later write
 the range cannot fail for space; it never shortens a file. See
 [storage.md](storage.md#transactions-and-free-space).
 
+`write()` then has the kernel copy the bytes in with `pagesetWrite`, rather than storing
+through its mapping. The call resolves each page as a store's faults would, asking the
+pager for it and for permission to write it and waiting for each, but returns a refusal
+instead of faulting. That is what makes a write safe from other descriptions: one, in
+any process, can shorten the file between `File.allocate` and the copy, and the volume
+then refuses the pages past the new end, which a store would have taken as a fault
+ending the process. On that refusal, `kOutOfBounds`, `write()` allocates the whole range
+again, which grows the file back over it, and copies it again whole, so the write lands
+as if made just after the file was shortened, as on Linux, where a write and a truncation
+take turns. It gives up with `EIO` after eight tries. A copy into a page that collection
+has just cleaned asks for a new grant, since the kernel copies only into a page it holds
+dirty under the pageset's lock, the lock collection cleans it under. A store through a
+`MAP_SHARED` mapping past the file's end still faults, as POSIX has it.
+
 `pagerCollectPages` copies dirty pages into the pager's staging pageset and returns
 a bitmask of collected pages. For dirty pages, collection clears dirty/backing state,
 write-protects mappings and copies contents. A write after protection faults and
@@ -600,8 +614,9 @@ mapping there leaves the time as it was.
 
 `libbase` declares `FileOperations`; `libbase-cpp` installs the implementation.
 Programs without it receive unsupported-operation errors for file facilities.
-Regular-file reads and writes use mappings, seeking updates an offset, and `fsync`
-requests `File.flush`. `pread` and `pwrite` (`readAt` and `writeAt`) copy at an
+Regular-file reads copy out of the file's mapping and writes copy in with
+`pagesetWrite` ([writes and durability](#writes-and-durability)), seeking updates an
+offset, and `fsync` requests `File.flush`. `pread` and `pwrite` (`readAt` and `writeAt`) copy at an
 offset under the description's lock and leave its position alone, `pwrite` even
 with `O_APPEND`; only files and memory descriptors have offsets, and the rest
 fail with `ESPIPE`. `MAP_SHARED` maps the file pageset; `MAP_PRIVATE` uses
@@ -651,7 +666,7 @@ A descriptor can also hold a kernel handle; see [handle descriptors](#handle-des
 
 Descriptor numbers name open file descriptions, which `open` creates and `dup`
 shares, as POSIX has it. Any thread may use any descriptor, and no lock is held
-across a message, a wait or a copy through a mapping, so a thread blocked on a
+across a message, a wait or a copy into or out of a file, so a thread blocked on a
 stream, a pipe, a socket, a page fault or a slow service holds up no other
 thread's descriptors. Four kinds of lock divide the state; see `Files` in
 [files.cpp](../library/base-cpp/files.cpp):
@@ -661,8 +676,8 @@ thread's descriptors. Four kinds of lock divide the state; see `Files` in
   works on it after releasing it, so a description closed meanwhile lives until
   that operation is done. The last descriptor closed on a file writes it back.
 - Each description synchronizes itself. A file's lock covers its position,
-  length, mapping and dirty state, and is held for the copy through the mapping
-  and for the call that allocates or sets the length, so duplicates sharing a
+  length, mapping and dirty state, and is held for the copy into or out of its
+  pages and for the call that allocates or sets the length, so duplicates sharing a
   position see whole reads and writes; directory and memory descriptors have
   one too. A pipe end has the locks in its shared pages, devices and network sockets are blocking
   clients, and a local socket makes only system calls on its channel.

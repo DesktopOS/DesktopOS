@@ -143,8 +143,8 @@ struct FileDescription {
   const filesystem::FileState *state = nullptr;
   bool writable = false;
 
-  // Whether anything was written through the mapping since the last flush, so closing an unwritten
-  // descriptor sends no message.
+  // Whether anything was written since the last flush, so closing an unwritten descriptor sends no
+  // message.
   bool dirty = false;
 
   // Whether the pages were lent for writing, to a MAP_SHARED mapping. What is stored through one is
@@ -159,9 +159,9 @@ struct FileDescription {
   std::shared_ptr<base::rpc::Client> flockOwner;
 
   // Guards what reads, writes, seeks and length changes use and change: the position, the length,
-  // the mapping, `dirty` and `modified`. Held for a copy through the mapping, so a fault there
-  // waits only for this description, and across the call that allocates or sets the length.
-  // Duplicates share it as they share the position.
+  // the mapping, `dirty` and `modified`. Held for a copy into or out of the pages, so one waiting
+  // on the pager holds up only this description, and across the call that allocates or sets the
+  // length. Duplicates share it as they share the position.
   std::mutex lock;
 
   // The file's offset within the pageset, not always zero: the boot archive is one pageset holding
@@ -576,7 +576,7 @@ private:
   // answer.
   void refresh(FileDescription &file);
 
-  // Copies `count` bytes into a file at `offset`, through its mapping once the volume has allocated
+  // Copies `count` bytes into a file at `offset`, with pagesetWrite once the volume has allocated
   // them. With `append`, the file system chooses the offset, its end, and returns it in `offset`.
   // The file's lock must be held. Returns an errno.
   int store(FileDescription &file, const void *buffer, size_t count, uint64_t &offset,
@@ -1137,8 +1137,8 @@ int changeFile(base::rpc::Client *transport, bool flushing, uint64_t length, uin
   return 0;
 }
 
-// Prepares a range of a file for a store through its mapping: grows the file to reach it and has
-// the volume allocate it, so a full volume fails here rather than as a fault in the store. `store`
+// Prepares a range of a file for a store into its pages: grows the file to reach it and has the
+// volume allocate it, so a full volume fails here rather than when the pages are written. `store`
 // says the caller stores into it next; `held` then says the file system keeps the growth from every
 // description until storedFile confirms it. Returns an errno.
 int allocateFile(base::rpc::Client *transport, uint64_t &offset, uint64_t length, bool append,
@@ -1992,7 +1992,7 @@ int Files::write(int descriptor, const void *buffer, size_t count, long *transfe
 
   auto stream = entry->stream;
 
-  // A file: a memcpy into its pages, like reading in reverse, once the file system has allocated
+  // A file: a copy into its pages, like reading in reverse, once the file system has allocated
   // space for them.
   if (stream < 0) {
     if (entry->directory) {
@@ -2066,27 +2066,54 @@ int Files::store(FileDescription &file, const void *buffer, size_t count, uint64
   }
 
   // Allocate first: the volume grows the file to reach the range, since its pages do not exist
-  // until it does, and allocates space for it. A full volume is reported here as ENOSPC. Storing
-  // without this would ask at the first touch of each page, and a refusal there is a fault that
-  // kills the process.
-  uint64_t size = 0;
-  bool held = false;
-  if (auto error = allocateFile(file.transport.get(), offset, count, append, true, size, &held)) {
-    return error;
-  }
+  // until it does, and allocates space for it. A full volume is reported here as ENOSPC, rather
+  // than as a refusal of the pages' first write.
+  //
+  // Then the kernel copies the bytes in with pagesetWrite, rather than a memcpy through the
+  // mapping. Another description, in this process or another, can shorten the file between the two,
+  // and the volume refuses a page past the new end: through the mapping that is a fault that ends
+  // the process, where pagesetWrite reports it. The whole range is then allocated again, which
+  // grows the file back over it, and copied again, so the write lands as if made just after the
+  // file was shortened, as on Linux, where a write and a truncation take turns.
+  constexpr unsigned kAttempts = 8;
+  for (unsigned attempt = 1;; ++attempt) {
+    uint64_t size = 0;
+    bool held = false;
+    if (auto error = allocateFile(file.transport.get(), offset, count, append, true, size, &held)) {
+      return error;
+    }
 
-  // A held range is confirmed even when the copy cannot be made, since nothing else would show it.
-  auto failed = remap(file, size);
-  if (!failed) {
-    memcpy(const_cast<uint8_t *>(file.at) + offset, buffer, count);
-    file.dirty = true;
-  }
+    // A held range is confirmed even when the copy cannot be made, since nothing else would show
+    // it.
+    auto failed = remap(file, size);
+    auto shortened = false;
+    if (!failed) {
+      size_t copied = count;
+      auto status = base::pagesetWrite(file.pages.handle(), file.window + offset, buffer, &copied);
+      file.dirty = file.dirty || copied;
+      shortened = status == SystemCallError::kOutOfBounds;
+      failed = (status == SystemCallError::kSuccess || shortened) ? 0
+               : (status == SystemCallError::kNoMemory)           ? ENOSPC
+               : (status == SystemCallError::kAccessDenied)       ? EROFS
+               : (status == SystemCallError::kFault)              ? EFAULT
+                                                                  : EIO;
+    }
 
-  // Growth is shown to other descriptions only now, so none reads the range before it is stored.
-  if (held) {
-    storedFile(file.transport.get(), offset, count);
+    // Growth is shown to other descriptions only now, so none reads the range before it is stored.
+    if (held) {
+      storedFile(file.transport.get(), offset, count);
+    }
+
+    if (!shortened) {
+      return failed;
+    }
+    if (attempt == kAttempts) {
+      return EIO;
+    }
+
+    // An append goes where the file system put it the first time.
+    append = false;
   }
-  return failed;
 }
 
 int Files::readAt(int descriptor, void *buffer, size_t count, int64_t offset, long *transferred) {

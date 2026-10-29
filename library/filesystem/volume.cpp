@@ -1809,14 +1809,20 @@ base::Task Volume::State::permit(size_t index, uint64_t offset, uint64_t length)
   }
 
   if (!allowed) {
-    desktop::base::logWarning("Writing %llu bytes at %llu of a file was refused.",
-                              static_cast<unsigned long long>(length),
-                              static_cast<unsigned long long>(offset));
-    base::pagerRefuseWrites(pager.handle(), file.pages.handle(), offset, length,
-                            !active                     ? SystemCallError::kCanceled
-                            : readOnly || file.readOnly ? SystemCallError::kAccessDenied
-                            : !granted                  ? SystemCallError::kOutOfBounds
-                                                        : SystemCallError::kNoMemory);
+    auto refusal = !active                     ? SystemCallError::kCanceled
+                   : readOnly || file.readOnly ? SystemCallError::kAccessDenied
+                   : !granted                  ? SystemCallError::kOutOfBounds
+                                               : SystemCallError::kNoMemory;
+
+    // Past the end is what a write() racing another description's shortening of the file runs into,
+    // and the writer allocates again (services/files.md#writes-and-durability), so it is not worth
+    // a line each time. A store through a mapping past the end faults, which is reported.
+    if (refusal != SystemCallError::kOutOfBounds) {
+      desktop::base::logWarning("Writing %llu bytes at %llu of a file was refused.",
+                                static_cast<unsigned long long>(length),
+                                static_cast<unsigned long long>(offset));
+    }
+    base::pagerRefuseWrites(pager.handle(), file.pages.handle(), offset, length, refusal);
     co_return;
   }
 

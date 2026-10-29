@@ -711,6 +711,82 @@ PagesetFault Pageset::faultAhead(size_t offset) {
   return produce(index, false);
 }
 
+SystemCallError Pageset::write(size_t offset, const void *source, size_t length) {
+  if ((offset >= size_) || (offset % kPageSize + length > kPageSize)) {
+    throw InvalidParameterException();
+  }
+
+  // Through the direct map, which mappings of this memory must match.
+  if (!directMapped_) {
+    return SystemCallError::kInvalid;
+  }
+
+  // Counted as a writable mapping while it copies, so it is refused while a program's image shows
+  // the pageset, and no image can be mapped meanwhile. See countMappingLocked.
+  {
+    Spinlock::Region lock(mappingsLock_);
+    if (imageMappings_) {
+      return SystemCallError::kBusy;
+    }
+    ++writableMappings_;
+  }
+
+  struct Writing {
+    Pageset &pageset;
+    ~Writing() {
+      Spinlock::Region lock(pageset.mappingsLock_);
+      --pageset.writableMappings_;
+    }
+  } writing{*this};
+
+  // The page's own offset, as a mapping's fault passes: a request starts where its fault did, and a
+  // page finds the request covering it by its offset.
+  auto index = offset / kPageSize;
+  for (;;) {
+    auto answer = fault(index * kPageSize, true);
+    if (answer.kind == PagesetFault::Kind::kReady) {
+      auto *at = addPtr(physicalAddressToVirtual(answer.physical), offset % kPageSize);
+      if (source_ == Source::kFixed) {
+        memcpy(at, source, length);
+        return SystemCallError::kSuccess;
+      }
+
+      // Copied under the lock, once the page fault() produced is seen to be still there and still
+      // writable: reclaim and discard take a page out of its slot under it, and collect() marks a
+      // page clean under it before copying it out, so a page collected since must be granted again.
+      Spinlock::Region lock(pagesLock_);
+      auto slot = slots_.get(index);
+      if (present(slot) && (frameOf(slot) == answer.physical) &&
+          (!tracksWrites() || (slot & kDirty))) {
+        memcpy(at, source, length);
+        return SystemCallError::kSuccess;
+      }
+      continue;
+    }
+
+    if (answer.kind == PagesetFault::Kind::kAbsent) {
+      return SystemCallError::kOutOfBounds;
+    }
+    if (answer.kind == PagesetFault::Kind::kFailed) {
+      return answer.error;
+    }
+
+    // As AddressSpace::fault waits for a store's request, minus the mapping, and including a thread
+    // serving a pager, as a store's fault does.
+    if (!answer.request) {
+      continue;
+    }
+
+    answer.request->announce();
+    if (!answer.request->wait()) {
+      return SystemCallError::kCanceled;
+    }
+    if (auto refused = answer.request->error(); refused != SystemCallError::kSuccess) {
+      return refused;
+    }
+  }
+}
+
 PagesetFault Pageset::fault(size_t offset, bool write, bool allowPager) {
   if (revoked()) {
     return {PagesetFault::Kind::kFailed, 0, nullptr, SystemCallError::kCanceled};

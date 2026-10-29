@@ -364,8 +364,10 @@ of it whose ceiling allows writing is `kBusy`; while a writable one does, an ima
 `kBusy`. A copy-on-write span never writes its pageset, so only shared mappings count as writable,
 and one made over an image mapping counts as an image, since it shows the same pages until each is
 written. Ceilings are fixed when a mapping is made, so `vmarProtect` cannot get around the rule.
-An image mapping needs `kExecute` on the reservation's handle, so only a process that may place
-code can keep a pageset from being written.
+`pagesetWrite`, which copies into a pageset with no mapping, counts as a writable mapping while it
+copies, and is `kBusy` while an image mapping shows the pageset. An image mapping needs `kExecute`
+on the reservation's handle, so only a process that may place code can keep a pageset from being
+written.
 
 Each reservation's reverse-map entry (`PagesetMapping` in
 [pageset.h](../../kernel/include/kernel/pageset.h)) records whether the reservation shows the

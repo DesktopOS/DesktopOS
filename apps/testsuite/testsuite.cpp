@@ -747,6 +747,83 @@ static int discardsPagesetPages() {
   return failures;
 }
 
+// pagesetWrite on an anonymous pageset: a copy across two pages that a mapping then shows, a range
+// past the end and a handle without kWrite refused, and a buffer running into memory the caller
+// cannot read copied as far as it can be read. A pager's pageset is usePager's.
+static int writesPagesetPages() {
+  constexpr size_t kPageSize = 0x1000;
+  constexpr size_t kPages = 3;
+  constexpr char kPattern = 0x4d;
+
+  debugf("Writing pageset pages:\n");
+  int failures = 0;
+
+  desktop::PagesetHandle pages;
+  desktop::VmarHandle vmar;
+  uintptr_t at = 0;
+  auto built = makeFilledPageset(kPages, kPattern, &pages, &vmar, &at);
+  if (built != desktop::SystemCallError::kSuccess) {
+    debugf("  building the pageset failed with %ld.\n", static_cast<long>(built));
+    return 1;
+  }
+
+  auto bytes = reinterpret_cast<volatile char *>(at);
+  const char kText[] = "across a page";
+  size_t size = sizeof(kText);
+  auto wrote = desktop::base::pagesetWrite(pages, kPageSize - 6, kText, &size);
+  if ((wrote != desktop::SystemCallError::kSuccess) || (size != sizeof(kText))) {
+    debugf("  writing across a page gave %ld with %zu bytes.\n", static_cast<long>(wrote), size);
+    ++failures;
+  }
+  for (size_t index = 0; index < sizeof(kText); ++index) {
+    failures += bytes[kPageSize - 6 + index] != kText[index];
+  }
+  failures += bytes[0] != kPattern;
+
+  // Past the end, nothing is copied.
+  size = sizeof(kText);
+  failures += desktop::base::pagesetWrite(pages, kPages * kPageSize - 4, kText, &size) !=
+              desktop::SystemCallError::kOutOfBounds;
+  failures += size != 0;
+  failures += bytes[(kPages - 1) * kPageSize] != kPattern;
+
+  // A reader may not change what the pages hold.
+  desktop::PagesetHandle reader;
+  failures += desktop::base::handleDuplicate(pages, desktop::PagesetRights::kRead, &reader) !=
+              desktop::SystemCallError::kSuccess;
+  size = sizeof(kText);
+  if (desktop::base::pagesetWrite(reader, 0, kText, &size) !=
+      desktop::SystemCallError::kAccessDenied) {
+    debugf("  a handle without kWrite wrote.\n");
+    ++failures;
+  }
+  failures += desktop::base::handleClose(reader) != desktop::SystemCallError::kSuccess;
+
+  // Two pages of buffer, the second reserved but holding nothing: the first is copied, and the call
+  // says why it stopped.
+  auto source = desktop::base::VmarRef::reserve(desktop::kCurrentAddressSpace, 2 * kPageSize);
+  auto first = source.alloc(kPageSize, desktop::MemoryPermissions::kReadWrite, source.start());
+  memset(reinterpret_cast<void *>(first), 0x77, kPageSize);
+  size = 2 * kPageSize;
+  auto cut = desktop::base::pagesetWrite(pages, 0, reinterpret_cast<const void *>(first), &size);
+  if ((cut != desktop::SystemCallError::kFault) || (size != kPageSize)) {
+    debugf("  a buffer that ran out gave %ld with %zu bytes.\n", static_cast<long>(cut), size);
+    ++failures;
+  }
+  failures += (bytes[0] != 0x77) || (bytes[kPageSize - 1] != 0x77);
+  failures += bytes[kPageSize] != kText[6];
+
+  failures +=
+      desktop::base::vmarFree(vmar, at, kPages * kPageSize) != desktop::SystemCallError::kSuccess;
+  failures += desktop::base::handleClose(vmar) != desktop::SystemCallError::kSuccess;
+  failures += desktop::base::handleClose(pages) != desktop::SystemCallError::kSuccess;
+
+  if (failures) {
+    debugf("  %d failure(s).\n", failures);
+  }
+  return failures;
+}
+
 // The pages charged to this process for its pagesets, resident and compressed. Summed, since the
 // background sweep may compress some between two readings, which moves pages between the two
 // counts without changing the total.
@@ -3430,7 +3507,7 @@ void *answerPageRequest(void *context) {
   return nullptr;
 }
 
-// The request a first write sends, and the reply that allows it.
+// The request a first write sends, and the reply that allows it, or refuses it with `refusal`.
 struct PagerWrite {
   desktop::PortHandle port;
   desktop::PagerHandle pager;
@@ -3438,6 +3515,7 @@ struct PagerWrite {
   size_t expectedOffset;
   size_t expectedLength;
   int failures = 0;
+  desktop::SystemCallError refusal = desktop::SystemCallError::kSuccess;
 };
 
 void *answerWriteRequest(void *context) {
@@ -3463,8 +3541,13 @@ void *answerWriteRequest(void *context) {
     ++answer.failures;
   }
 
-  if (desktop::base::pagerAllowWrites(answer.pager, answer.target, packet.pager.offset,
-                                      packet.pager.length) != desktop::SystemCallError::kSuccess) {
+  auto answered =
+      (answer.refusal == desktop::SystemCallError::kSuccess)
+          ? desktop::base::pagerAllowWrites(answer.pager, answer.target, packet.pager.offset,
+                                            packet.pager.length)
+          : desktop::base::pagerRefuseWrites(answer.pager, answer.target, packet.pager.offset,
+                                             packet.pager.length, answer.refusal);
+  if (answered != desktop::SystemCallError::kSuccess) {
     ++answer.failures;
   }
 
@@ -3757,6 +3840,71 @@ static int usePager() {
   noneCount = 1;
   failures +=
       desktop::base::portWait(port, &none, &noneCount, 0) != desktop::SystemCallError::kSuccess;
+
+  // Writing with pagesetWrite, as the C library writes a file, into pages nothing has touched. The
+  // call asks for them and then for permission to write them, each request covering the run, as a
+  // store's two faults would. From another thread, since it waits for this one to answer.
+  auto called = pager.createPageset(kKey + 7, 2 * kPagerPageSize);
+  sourceBytes[0] = 0x81;
+  sourceBytes[kPagerPageSize] = 0x82;
+  const char kCalled[] = "written by a call";
+  size_t calledSize = sizeof(kCalled);
+  auto calledWrite = desktop::SystemCallError::kUnexpected;
+  std::thread calledWriter([&] {
+    calledWrite = desktop::base::pagesetWrite(called, kPagerPageSize - 4, kCalled, &calledSize);
+  });
+
+  PagerAnswer calledPage{
+      port, pager, called, source, 0, 2 * kPagerPageSize, 0, 2 * kPagerPageSize, nullptr};
+  answerPageRequest(&calledPage);
+  PagerWrite calledGrant{port, pager, called, 0, 2 * kPagerPageSize};
+  answerWriteRequest(&calledGrant);
+  calledWriter.join();
+  failures += calledPage.failures + calledGrant.failures;
+  failures +=
+      (calledWrite != desktop::SystemCallError::kSuccess) || (calledSize != sizeof(kCalled));
+
+  auto calledVmar =
+      desktop::base::VmarRef::reserve(desktop::kCurrentAddressSpace, 2 * kPagerPageSize);
+  auto calledAt = reinterpret_cast<const char *>(
+      calledVmar.map(called, 2 * kPagerPageSize, desktop::MemoryPermissions::kRead));
+  failures += calledAt[0] != static_cast<char>(0x81);
+  failures += memcmp(calledAt + kPagerPageSize - 4, kCalled, sizeof(kCalled)) != 0;
+
+  // A page the pager refuses to let be written, as a file system does one past a file's end: the
+  // call returns the refusal, where a store would fault, and the page keeps what it had.
+  auto refusing = pager.createPageset(kKey + 8, kPagerPageSize);
+  sourceBytes[0] = 0x91;
+  size_t refusedSize = sizeof(kCalled);
+  auto refusedWrite = desktop::SystemCallError::kUnexpected;
+  std::thread refusedWriter(
+      [&] { refusedWrite = desktop::base::pagesetWrite(refusing, 0, kCalled, &refusedSize); });
+
+  PagerAnswer refusingPage{port,           pager, refusing,       source, 0,
+                           kPagerPageSize, 0,     kPagerPageSize, nullptr};
+  answerPageRequest(&refusingPage);
+  PagerWrite refusal{
+      port, pager, refusing, 0, kPagerPageSize, 0, desktop::SystemCallError::kOutOfBounds};
+  answerWriteRequest(&refusal);
+  refusedWriter.join();
+  failures += refusingPage.failures + refusal.failures;
+  debugf("A refused pagesetWrite returned %ld after %zu bytes.\n", static_cast<long>(refusedWrite),
+         refusedSize);
+  failures += (refusedWrite != desktop::SystemCallError::kOutOfBounds) || (refusedSize != 0);
+
+  auto refusingVmar =
+      desktop::base::VmarRef::reserve(desktop::kCurrentAddressSpace, kPagerPageSize);
+  auto refusingAt = reinterpret_cast<const unsigned char *>(
+      refusingVmar.map(refusing, kPagerPageSize, desktop::MemoryPermissions::kRead));
+  failures += refusingAt[0] != 0x91;
+
+  for (auto *detached : {&called, &refusing}) {
+    failures +=
+        desktop::base::pagerDetachPageset(pager, *detached) != desktop::SystemCallError::kSuccess;
+    noneCount = 1;
+    failures +=
+        desktop::base::portWait(port, &none, &noneCount, 0) != desktop::SystemCallError::kSuccess;
+  }
 
   // A file far larger than memory: 64 TB, of which only the last page is read. The fault there asks
   // for that page alone, since a run stops at the end.
@@ -27181,6 +27329,10 @@ int main(int argc, char *argv[], char *[]) {
   }
 
   if (auto result = runTest("discardsPagesetPages", discardsPagesetPages)) {
+    return result;
+  }
+
+  if (auto result = runTest("writesPagesetPages", writesPagesetPages)) {
     return result;
   }
 
