@@ -52,6 +52,34 @@ installs it as a bundle with launch entries, to check what opened programs see, 
 running program's view, and the refusals, the powerbox's included. Choosing a file needs a person,
 so the dialog itself is checked by hand.
 
+## File types
+
+A file's type is a media type from the system's registry, [types.json](../library/applications/types.json),
+which the build checks with the parser the system reads it with and installs as
+`/Desktop/Data/Types.json`. The registry is on the sealed system volume, so nothing installed later
+adds a type or changes how one is recognized. Each type has a description, the broader types it
+conforms to, the extensions that name it, and marks: conditions on its first 4 KiB, each bytes or
+ASCII text at an offset, every condition of one mark holding. HTML conforms to text and text to
+data, `application/octet-stream`; a family such as `image/*` is a type of its own that its members
+conform to. A folder is `inode/directory`, which conforms to nothing. `Types` in
+[types.h](../user-include/applications/types.h) reads the registry.
+
+A file's contents decide its type first, and its name only refines it (`Types::identify`):
+
+- Contents carrying a type's mark are that type, the narrower of two whose marks both match where
+  one conforms to the other.
+- Unmarked contents are text if they are UTF-8 with no control characters but tabs, line and page
+  breaks and Escape, and data otherwise.
+- The extension, from the name's last dot, makes that more specific where it names a type that
+  conforms to it: text named `.cpp` is C++ source and XML named `.svg` an SVG picture, but a PNG
+  named `.txt` is still a PNG, and so is binary data named `.txt` data. Unmarked contents that are
+  not text take their extension's type unless it is a text format.
+- An empty file is the type of its extension, or text.
+
+Each type's lineage, itself and what it conforms to, runs nearest first, each type after every one
+there that conforms to it, so an SVG picture's runs through pictures, XML and text before data. The
+`file types` host test checks the registry and these rules.
+
 ## The powerbox
 
 `Open.choose` shows an open or save dialog for a program and gives the program the file chosen,

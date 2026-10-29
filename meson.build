@@ -2026,6 +2026,11 @@ desktop_inputs += icu_data
 desktop_command += ['--entry', '/Data/Locales/locale-archive', locale_archive]
 desktop_inputs += locale_archive
 
+# The registry of file types, which the system's programs read as they are and nothing adds to; see
+# services/open.md#file-types.
+desktop_command += ['--entry', '/Data/Types.json', types_registry]
+desktop_inputs += types_registry
+
 # zsh's settings, which the seeded .zshrc sources, and its completion functions, the directory its
 # fpath starts with; see ports/zsh/README.md.
 desktop_command += ['--entry', '/Data/Zsh/zshrc', zsh_system_zshrc]

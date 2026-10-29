@@ -1,8 +1,8 @@
 # The application catalog: every launch entry of the installed programs, read from their manifests'
-# `application` sections (apps/shell/launcher.md#application-entries). The manifest parser is the
-# Loader's, compiled again here as the Device Manager and Vfs compile it, so the format has one
-# definition. The watcher follows files through libbase-cpp, so it is the one source the host test
-# build leaves out.
+# `application` sections (apps/shell/launcher.md#application-entries), and the registry of file types
+# (services/open.md#file-types). The manifest parser is the Loader's, compiled again here as the
+# Device Manager and Vfs compile it, so the format has one definition. The watcher follows files
+# through libbase-cpp, so it is the one source the host test build leaves out.
 
 applications_library_flags = user_flags + user_visibility_flags + user_type_visibility_flags + user_include + boost_include + [
   '-I' + src_root / 'services' / 'loader',
@@ -13,6 +13,7 @@ applications_library = static_library(
   'applications',
   files(
     'catalog.cpp',
+    'types.cpp',
     'watcher.cpp',
     '../../services/loader/manifest.cpp',
     '../../services/loader/json.cpp',
@@ -83,3 +84,20 @@ applications_test = executable(
   ] + boost_include + first_party_warning_flags,
 )
 test('application catalog', applications_test)
+
+# The registry of file types the build installs, checked here with the parser the system reads it
+# with, and by manifest-check with the manifests that name its types.
+types_registry = files('types.json')[0]
+
+types_test = executable(
+  'types-test',
+  files('types_test.cpp', 'types.cpp', '../../services/loader/json.cpp'),
+  native: true,
+  cpp_args: [
+    '-std=gnu++23',
+    '-I' + meson.project_source_root() / 'common-include',
+    '-I' + meson.project_source_root() / 'user-include',
+    '-DTYPES_REGISTRY="' + meson.project_source_root() / 'library/applications/types.json' + '"',
+  ] + boost_include + first_party_warning_flags,
+)
+test('file types', types_test)

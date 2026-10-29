@@ -1,0 +1,278 @@
+{
+  "types": {
+    "application/octet-stream": {
+      "description": "Data"
+    },
+    "inode/directory": {
+      "description": "Folder"
+    },
+
+    "text/plain": {
+      "description": "Text",
+      "conforms": ["application/octet-stream"],
+      "extensions": ["txt", "text", "log", "conf", "ini", "cfg"]
+    },
+    "text/markdown": {
+      "description": "Markdown document",
+      "conforms": ["text/plain"],
+      "extensions": ["md", "markdown"]
+    },
+    "text/html": {
+      "description": "HTML document",
+      "conforms": ["text/plain"],
+      "extensions": ["html", "htm"],
+      "magic": [
+        { "text": "<!doctype html", "caseless": true },
+        { "text": "<html", "caseless": true }
+      ]
+    },
+    "text/css": {
+      "description": "Style sheet",
+      "conforms": ["text/plain"],
+      "extensions": ["css"]
+    },
+    "text/csv": {
+      "description": "Comma-separated values",
+      "conforms": ["text/plain"],
+      "extensions": ["csv"]
+    },
+    "text/javascript": {
+      "description": "JavaScript source",
+      "conforms": ["text/plain"],
+      "extensions": ["js", "mjs"]
+    },
+    "application/json": {
+      "description": "JSON document",
+      "conforms": ["text/plain"],
+      "extensions": ["json"]
+    },
+    "application/xml": {
+      "description": "XML document",
+      "conforms": ["text/plain"],
+      "extensions": ["xml"],
+      "magic": [{ "text": "<?xml " }]
+    },
+    "text/x-csrc": {
+      "description": "C source",
+      "conforms": ["text/plain"],
+      "extensions": ["c"]
+    },
+    "text/x-chdr": {
+      "description": "C header",
+      "conforms": ["text/plain"],
+      "extensions": ["h"]
+    },
+    "text/x-c++src": {
+      "description": "C++ source",
+      "conforms": ["text/plain"],
+      "extensions": ["cpp", "cc", "cxx"]
+    },
+    "text/x-c++hdr": {
+      "description": "C++ header",
+      "conforms": ["text/plain"],
+      "extensions": ["hpp", "hh", "hxx"]
+    },
+    "text/x-rust": {
+      "description": "Rust source",
+      "conforms": ["text/plain"],
+      "extensions": ["rs"]
+    },
+    "text/x-python": {
+      "description": "Python script",
+      "conforms": ["text/plain"],
+      "extensions": ["py"]
+    },
+    "text/x-shellscript": {
+      "description": "Shell script",
+      "conforms": ["text/plain"],
+      "extensions": ["sh", "zsh"]
+    },
+
+    "image/*": {
+      "description": "Picture",
+      "conforms": ["application/octet-stream"]
+    },
+    "image/png": {
+      "description": "PNG picture",
+      "conforms": ["image/*"],
+      "extensions": ["png"],
+      "magic": [{ "bytes": "89504e470d0a1a0a" }]
+    },
+    "image/jpeg": {
+      "description": "JPEG picture",
+      "conforms": ["image/*"],
+      "extensions": ["jpg", "jpeg"],
+      "magic": [{ "bytes": "ffd8ff" }]
+    },
+    "image/gif": {
+      "description": "GIF picture",
+      "conforms": ["image/*"],
+      "extensions": ["gif"],
+      "magic": [{ "text": "GIF87a" }, { "text": "GIF89a" }]
+    },
+    "image/webp": {
+      "description": "WebP picture",
+      "conforms": ["image/*"],
+      "extensions": ["webp"],
+      "magic": [[{ "text": "RIFF" }, { "offset": 8, "text": "WEBP" }]]
+    },
+    "image/avif": {
+      "description": "AVIF picture",
+      "conforms": ["image/*"],
+      "extensions": ["avif"],
+      "magic": [{ "offset": 4, "text": "ftypavif" }, { "offset": 4, "text": "ftypavis" }]
+    },
+    "image/bmp": {
+      "description": "Bitmap picture",
+      "conforms": ["image/*"],
+      "extensions": ["bmp"],
+      "magic": [
+        [{ "text": "BM" }, { "offset": 14, "bytes": "0c000000" }],
+        [{ "text": "BM" }, { "offset": 14, "bytes": "28000000" }],
+        [{ "text": "BM" }, { "offset": 14, "bytes": "6c000000" }],
+        [{ "text": "BM" }, { "offset": 14, "bytes": "7c000000" }]
+      ]
+    },
+    "image/svg+xml": {
+      "description": "SVG picture",
+      "conforms": ["image/*", "application/xml"],
+      "extensions": ["svg"]
+    },
+
+    "audio/*": {
+      "description": "Sound",
+      "conforms": ["application/octet-stream"]
+    },
+    "audio/wav": {
+      "description": "WAVE sound",
+      "conforms": ["audio/*"],
+      "extensions": ["wav"],
+      "magic": [[{ "text": "RIFF" }, { "offset": 8, "text": "WAVE" }]]
+    },
+    "audio/flac": {
+      "description": "FLAC sound",
+      "conforms": ["audio/*"],
+      "extensions": ["flac"],
+      "magic": [{ "text": "fLaC" }]
+    },
+    "audio/ogg": {
+      "description": "Ogg sound",
+      "conforms": ["audio/*"],
+      "extensions": ["ogg", "oga", "opus"],
+      "magic": [{ "text": "OggS" }]
+    },
+    "audio/mpeg": {
+      "description": "MP3 sound",
+      "conforms": ["audio/*"],
+      "extensions": ["mp3"],
+      "magic": [{ "text": "ID3" }]
+    },
+
+    "video/*": {
+      "description": "Video",
+      "conforms": ["application/octet-stream"]
+    },
+    "video/mp4": {
+      "description": "MP4 video",
+      "conforms": ["video/*"],
+      "extensions": ["mp4", "m4v"],
+      "magic": [{ "offset": 4, "text": "ftypisom" }, { "offset": 4, "text": "ftypmp4" }]
+    },
+    "video/webm": {
+      "description": "WebM video",
+      "conforms": ["video/*"],
+      "extensions": ["webm", "mkv"],
+      "magic": [{ "bytes": "1a45dfa3" }]
+    },
+
+    "font/*": {
+      "description": "Font",
+      "conforms": ["application/octet-stream"]
+    },
+    "font/ttf": {
+      "description": "TrueType font",
+      "conforms": ["font/*"],
+      "extensions": ["ttf"],
+      "magic": [{ "bytes": "00010000" }]
+    },
+    "font/otf": {
+      "description": "OpenType font",
+      "conforms": ["font/*"],
+      "extensions": ["otf"],
+      "magic": [{ "text": "OTTO" }]
+    },
+    "font/collection": {
+      "description": "Font collection",
+      "conforms": ["font/*"],
+      "extensions": ["ttc", "otc"],
+      "magic": [{ "text": "ttcf" }]
+    },
+    "font/woff2": {
+      "description": "Web font",
+      "conforms": ["font/*"],
+      "extensions": ["woff2"],
+      "magic": [{ "text": "wOF2" }]
+    },
+
+    "application/pdf": {
+      "description": "PDF document",
+      "conforms": ["application/octet-stream"],
+      "extensions": ["pdf"],
+      "magic": [{ "text": "%PDF-" }]
+    },
+    "application/zip": {
+      "description": "Zip archive",
+      "conforms": ["application/octet-stream"],
+      "extensions": ["zip"],
+      "magic": [{ "bytes": "504b0304" }, { "bytes": "504b0506" }]
+    },
+    "application/x-tar": {
+      "description": "Tar archive",
+      "conforms": ["application/octet-stream"],
+      "extensions": ["tar"],
+      "magic": [{ "offset": 257, "text": "ustar" }]
+    },
+    "application/gzip": {
+      "description": "Gzip-compressed file",
+      "conforms": ["application/octet-stream"],
+      "extensions": ["gz", "tgz"],
+      "magic": [{ "bytes": "1f8b" }]
+    },
+    "application/zstd": {
+      "description": "Zstandard-compressed file",
+      "conforms": ["application/octet-stream"],
+      "extensions": ["zst"],
+      "magic": [{ "bytes": "28b52ffd" }]
+    },
+    "application/x-xz": {
+      "description": "XZ-compressed file",
+      "conforms": ["application/octet-stream"],
+      "extensions": ["xz"],
+      "magic": [{ "bytes": "fd377a585a00" }]
+    },
+    "application/x-bzip2": {
+      "description": "Bzip2-compressed file",
+      "conforms": ["application/octet-stream"],
+      "extensions": ["bz2"],
+      "magic": [[{ "text": "BZh" }, { "offset": 4, "bytes": "314159265359" }]]
+    },
+    "application/x-sqlite3": {
+      "description": "SQLite database",
+      "conforms": ["application/octet-stream"],
+      "extensions": ["sqlite", "db"],
+      "magic": [{ "bytes": "53514c69746520666f726d6174203300" }]
+    },
+    "application/wasm": {
+      "description": "WebAssembly module",
+      "conforms": ["application/octet-stream"],
+      "extensions": ["wasm"],
+      "magic": [{ "bytes": "0061736d" }]
+    },
+    "application/x-executable": {
+      "description": "Program or library",
+      "conforms": ["application/octet-stream"],
+      "extensions": ["so"],
+      "magic": [{ "bytes": "7f454c46" }]
+    }
+  }
+}
