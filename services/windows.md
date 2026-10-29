@@ -674,8 +674,8 @@ answered at most about once a second. Every workspace uses the screen's layout b
 [GPU workspace transitions](#workspace-transitions) animate its presentation.
 
 Showing a workspace focuses the window focused there when it was left, or else its top
-floating window, or else its newest stack's window. Leaving a workspace ends a drag in
-progress and any relative pointer capture.
+floating window, or else its newest stack's window. Leaving a workspace ends any relative
+pointer capture, and a drag in progress unless the dragged window is carried along (below).
 
 | Keys | Action |
 |---|---|
@@ -706,9 +706,21 @@ shown. A target naming the window's own workspace or one that has gone is passed
 the whole panel while a fullscreen window hides it. The shell's workspace buttons are its targets
 ([apps/shell/README.md](../apps/shell/README.md#workspaces)). `Workspaces::targetAt` decides,
 tested on the build machine; the suite's `useCurrentWindow` checks that only the panel may say
-where its targets are. Dragging a Terminal onto the shell's second workspace button was checked on
-the screen under QEMU on aarch64 on 2026-10-28, composing on the CPU; the eased target and the
-drop confirmation of [GPU composition](#gpu-desktop-effects) have not been seen.
+where its targets are.
+
+Held over one target for 0.6 seconds instead, the window is carried to that workspace, which is
+shown, as Super+Ctrl+Shift with an arrow carries it, and the drag goes on there, so it can be
+dropped anywhere in that workspace's arrangement. A window fullscreen there leaves fullscreen, as
+focusing another window makes it. Moving off the target or onto another starts the time again,
+and from the workspace shown, its own target is passed over while the others still carry the
+window on. Released over no target, the window stays where it was carried: a tiled one as the
+last tab of the stack focused there, a floating one where it floats. `Spring` times the hold,
+tested on the build machine.
+
+On 2026-10-28, under QEMU on aarch64 and composing on the CPU, a Terminal dropped on the shell's
+second workspace button was sent there, and one held over it was carried there and dropped to split
+beside the window already in it. The eased target, the drop confirmation and the slide of
+[GPU composition](#gpu-desktop-effects) have not been seen.
 
 Deleting a workspace gives its windows to the one before it, or after it for the first, in the
 same way, and shows that one if the deleted one was shown; the window focused stays shown.

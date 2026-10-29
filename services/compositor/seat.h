@@ -277,6 +277,10 @@ public:
   // resize arrow, and a drag starting in content keeps the client's cursor.
   Part part() const;
 
+  // The window whose caption or tab is being dragged, once it has moved far enough to be a drag
+  // and until it is dropped or leaves the screen, or zero.
+  uint32_t dragged() const;
+
 private:
   // The window whose frame contains a point, or zero. Searches topmost first.
   uint32_t windowAt(int32_t x, int32_t y) const;

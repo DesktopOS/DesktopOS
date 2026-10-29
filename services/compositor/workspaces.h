@@ -104,6 +104,54 @@ struct WorkspaceTarget {
   bool operator==(const WorkspaceTarget &) const = default;
 };
 
+// How long a dragged window has been held over a workspace's target on the panel, so that workspace
+// can be shown with the window once it has been held there for kDelay, as a folder opens when a
+// file is held over it. Times are monotonic microseconds. Tested on the build machine.
+class Spring {
+public:
+  static constexpr uint64_t kDelay = 600'000;
+
+  // Follows a drag of `window`: `workspace` is the identifier of the workspace whose target the
+  // pointer is over, or zero for none. Moving onto a target starts the delay, and moving off it or
+  // onto another starts it again. Returns when the delay ends if this started it, and zero
+  // otherwise.
+  uint64_t hold(uint32_t window, uint32_t workspace, uint64_t now) {
+    if (window == window_ && workspace == workspace_) {
+      return 0;
+    }
+    window_ = window;
+    workspace_ = workspace;
+    since_ = now;
+    return deadline();
+  }
+
+  // Forgets the target, as when the drag ends.
+  void release() {
+    window_ = 0;
+    workspace_ = 0;
+  }
+
+  // When the delay for the target held ends, or zero when none is held.
+  uint64_t deadline() const { return workspace_ ? since_ + kDelay : 0; }
+
+  // Once the target has been held for kDelay, its workspace, with `window` set to the window held
+  // over it, after which the target is forgotten; zero before then.
+  uint32_t due(uint64_t now, uint32_t &window) {
+    if (!workspace_ || now < deadline()) {
+      return 0;
+    }
+    auto workspace = workspace_;
+    window = window_;
+    release();
+    return workspace;
+  }
+
+private:
+  uint32_t window_ = 0;
+  uint32_t workspace_ = 0;
+  uint64_t since_ = 0;
+};
+
 // The workspaces, in the order a person arranged them, and which one is shown. Each window with a
 // frame is in exactly one; the panel and overlays are in none. See services/windows.md.
 //

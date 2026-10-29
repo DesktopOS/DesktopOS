@@ -88,9 +88,11 @@ with a default name and shows it. The menu below the button is an
 A window dragged by its caption or tab and dropped on another workspace's button is sent to that
 workspace, as Super+Shift and its number sends it, while the workspace shown stays shown; the
 compositor tints and outlines the button's target in the selection color while the window is over
-it. Each button's target reaches the top and bottom of the panel, neighbors meet halfway between
-their buttons, and the first reaches the bar's left edge, so a window pushed against the top of the
-screen finds one. The shell gives the compositor these targets whenever a layout of the bar has
+it. Holding the window over the button for a little over half a second instead shows that
+workspace with the window in it, still being dragged, so it can be dropped where it should go
+there. Each button's target reaches the top and bottom of the panel, neighbors meet halfway
+between their buttons, and the first reaches the bar's left edge, so a window pushed against the
+top of the screen finds one. The shell gives the compositor these targets whenever a layout of the bar has
 moved them ([windows.md](../../services/windows.md#workspaces)).
 
 Rename… opens a dialog of the panel with the workspace's name in a field that has focus,

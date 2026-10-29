@@ -841,11 +841,18 @@ int main() {
     seat.place({Placement{2, frame, content, 120, {1, 2}}}, out);
     auto gesture = seat.pointer(kAbsolute, x + 2, y + 1, 0, 0, 0, 0, out);
     check("a wobble is not a drag", !gesture.moving);
+    checkValue("so nothing is dragged", seat.dragged(), 0);
 
     out.clear();
     gesture = seat.pointer(kAbsolute, x - 300, y + 200, 0, 0, 0, 0, out);
     check("moving past the threshold is", gesture.moving);
     checkValue("carrying the tab held", gesture.window, 2);
+    checkValue("which is the window dragged", seat.dragged(), 2);
+    Rectangle elsewhere{0, 0, 600, 300};
+    seat.place({Placement{2, elsewhere, chrome.content(elsewhere), 120, {2}}}, out);
+    checkValue("and still is once placed elsewhere, as another workspace places it", seat.dragged(),
+               2);
+    seat.place({Placement{2, frame, content, 120, {1, 2}}}, out);
     checkValue("with where the pointer is", gesture.x, x - 300);
     checkValue("and where the frame's corner has gone", gesture.left, 100 - 300);
     checkValue("in both directions", gesture.top, 100 + 200);
@@ -855,6 +862,7 @@ int main() {
     check("the release drops it", gesture.dropped && !gesture.moving);
     checkValue("there", gesture.y, y + 200);
     checkValue("the same window", gesture.window, 2);
+    checkValue("which is no longer dragged", seat.dragged(), 0);
 
     gesture = seat.pointer(kAbsolute, x, y, 0, 0, 0, 0, out);
     check("and the drag is over", !gesture.moving && !gesture.dropped);

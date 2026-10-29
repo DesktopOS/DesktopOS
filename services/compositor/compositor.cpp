@@ -552,6 +552,9 @@ constexpr uint64_t kHiddenSlack = 10'000;
 // wakeup share an interrupt with other timers.
 constexpr uint64_t kIdleSlack = 1'000'000;
 
+// How late showing the workspace a dragged window is held over may be, which is not noticed.
+constexpr uint64_t kSpringSlack = 20'000;
+
 // Caption text for a font at a scale, or null if its family is not installed, which callers must
 // handle. Without it the compositor still draws windows, borders and buttons, but not caption text.
 std::unique_ptr<desktop::drawing::Text> openTitle(const std::string &family,
@@ -839,6 +842,16 @@ public:
   // while the panel is hidden, and for a window that is not sent, as the panel's dialogs are not.
   const desktop::compositor::WorkspaceTarget *targetAt(uint32_t window, int32_t x, int32_t y,
                                                        Rectangle &shown);
+
+  // Follows a drag of `window` over the target of `workspace`, or zero for none, and wakes when it
+  // has been held there long enough to show that workspace; see Spring.
+  void holdOver(uint32_t window, uint32_t workspace);
+  desktop::base::Task watchSpring();
+
+  // Takes a window still being dragged to a workspace and shows it there, the drag going on. A
+  // window fullscreen there leaves fullscreen, as focusing another window makes it, so the one
+  // carried is seen. Does nothing once the drag has ended.
+  void springInto(uint32_t window, uint32_t workspace);
 
   // Takes a window out of the tree into the floating layer at `area`, or back, joining the stack
   // under its middle. Either way it is shown, raised and focused.
@@ -1199,8 +1212,12 @@ private:
   uint32_t nextWindow_ = 1;
   bool presenting_ = false;
 
-  // Where the panel shows each workspace, as it last said; see Window.setWorkspaceTargets.
+  // Where the panel shows each workspace, as it last said; see Window.setWorkspaceTargets. How long
+  // a dragged window has been held over one, and the timer that shows its workspace when it is due.
   std::vector<desktop::compositor::WorkspaceTarget> targets_;
+  desktop::compositor::Spring spring_;
+  desktop::base::Timer springTimer_;
+  bool springWatching_ = false;
 
   // The last kPassesKept passes, oldest first.
   std::deque<Pass> passes_;
@@ -2207,12 +2224,15 @@ void Screen::pointer(uint8_t motion, int32_t x, int32_t y, uint16_t button, uint
       if (shown != scene_.hint()) {
         scene_.hint(shown, onGpu() && !shown.empty() ? monotonicNow() : 0);
       }
+      holdOver(gesture.window, target ? target->workspace : 0);
     } else if (target) {
+      spring_.release();
       scene_.hint({}, 0);
       if (sendWindow(gesture.window, workspaces_.find(target->workspace), false) && onGpu()) {
         scene_.confirmDrop(sending, monotonicNow());
       }
     } else {
+      spring_.release();
       scene_.hint({}, 0);
       auto confirmed = false;
       if (!floating && drop.floats) {
@@ -2982,6 +3002,64 @@ const desktop::compositor::WorkspaceTarget *Screen::targetAt(uint32_t window, in
   shown = {left, top, pixelsFor(area.right(), scale_) - left,
            pixelsFor(area.bottom(), scale_) - top};
   return target;
+}
+
+void Screen::holdOver(uint32_t window, uint32_t workspace) {
+  auto deadline = spring_.hold(window, workspace, monotonicNow());
+  if (!deadline) {
+    return;
+  }
+  if (!springTimer_.valid()) {
+    try {
+      springTimer_ = desktop::base::Timer::create();
+    } catch (const std::exception &thrown) {
+      desktop::base::logWarning("Could not make the workspace spring timer (%s); dragging a window "
+                                "over a workspace does not show it.",
+                                thrown.what());
+      spring_.release();
+      return;
+    }
+  }
+
+  // Arming again moves a running wait to the new deadline.
+  if (springWatching_) {
+    springTimer_.set(desktop::base::Deadline(std::chrono::microseconds(deadline)),
+                     std::chrono::microseconds(kSpringSlack));
+    return;
+  }
+  springWatching_ = true;
+  executor_.spawn(watchSpring());
+}
+
+desktop::base::Task Screen::watchSpring() {
+  // Until the target held is forgotten, as moving off it or dropping the window does, or shown.
+  while (auto deadline = spring_.deadline()) {
+    springTimer_.set(desktop::base::Deadline(std::chrono::microseconds(deadline)),
+                     std::chrono::microseconds(kSpringSlack));
+    auto status = co_await desktop::base::Awaitable(executor_, springTimer_.handle());
+    if (status != desktop::SystemCallError::kSuccess) {
+      desktop::base::logWarning("Waiting to show a workspace failed with %ld.",
+                                static_cast<long>(status));
+      spring_.release();
+      break;
+    }
+    uint32_t window = 0;
+    if (auto workspace = spring_.due(monotonicNow(), window)) {
+      springInto(window, workspace);
+    }
+  }
+  springWatching_ = false;
+}
+
+void Screen::springInto(uint32_t window, uint32_t workspace) {
+  auto position = workspaces_.find(workspace);
+  const auto *from = workspaces_.holding(rootOf(window));
+  if (seat_.dragged() != window || from == nullptr || position >= workspaces_.count() ||
+      from == &workspaces_.all()[position]) {
+    return;
+  }
+  workspaces_.at(position).fullScreen(0);
+  sendWindow(window, position, true);
 }
 
 void Screen::toFloating(uint32_t window, const Rectangle &area) {

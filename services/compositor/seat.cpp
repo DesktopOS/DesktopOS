@@ -59,6 +59,13 @@ void Seat::axes(bool absolute, uint32_t width, uint32_t height) {
   axisHeight_ = height;
 }
 
+uint32_t Seat::dragged() const {
+  if (!grabbed_ || !dragging_) {
+    return 0;
+  }
+  return grabTab_ < grabWindows_.size() ? grabWindows_[grabTab_] : grabbed_;
+}
+
 const Placement *Seat::placementOf(uint32_t window) const {
   for (const auto &placement : windows_) {
     if (placement.window == window) {

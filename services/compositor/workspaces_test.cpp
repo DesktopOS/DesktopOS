@@ -205,6 +205,34 @@ int main() {
           workspaces.targetAt(targets, 1, 120, 10) == &targets[3]);
   }
 
+  // A target held for the delay shows its workspace, once; moving off it or to another starts
+  // again.
+  {
+    using desktop::compositor::Spring;
+    Spring spring;
+    uint32_t window = 0;
+    check("nothing held has no deadline", spring.hold(1, 0, 100) == 0 && spring.deadline() == 0);
+    check("holding a target starts the delay", spring.hold(1, 7, 1000) == 1000 + Spring::kDelay);
+    check("holding it still does not start it again", spring.hold(1, 7, 2000) == 0);
+    check("which is not over before its time",
+          spring.due(1000 + Spring::kDelay - 1, window) == 0 && window == 0);
+    check("and then names the workspace", spring.due(1000 + Spring::kDelay, window) == 7);
+    check("with the window held", window == 1);
+    check("only once", spring.due(1000 + 2 * Spring::kDelay, window) == 0);
+
+    spring.hold(1, 7, 5000);
+    check("another target starts again", spring.hold(1, 8, 5000 + Spring::kDelay / 2) ==
+                                             5000 + Spring::kDelay / 2 + Spring::kDelay);
+    check("so the first one's time passes unnoticed",
+          spring.due(5000 + Spring::kDelay, window) == 0);
+    spring.hold(1, 0, 6000);
+    check("moving off the targets forgets them",
+          spring.deadline() == 0 && spring.due(1'000'000'000, window) == 0);
+    check("as moving back on starts again", spring.hold(1, 8, 7000) == 7000 + Spring::kDelay);
+    spring.release();
+    check("and the drag ending forgets it", spring.due(1'000'000'000, window) == 0);
+  }
+
   // Deleting a workspace gives its windows to the one before, and shows that one if it was shown.
   {
     Workspaces workspaces;
