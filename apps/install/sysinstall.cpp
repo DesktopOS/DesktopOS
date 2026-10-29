@@ -6,24 +6,22 @@
  *   sysinstall
  *   Desktop System Utilities
  **********************************************************/
+#include "../disks/partitions.h"
+
 #include <algorithm>
 #include <base/async.h>
 #include <base/channel.h>
 #include <base/commandline.h>
 #include <base/executor.h>
 #include <base/handle.h>
-#include <base/pageset.h>
 #include <base/power.h>
 #include <base/process.h>
-#include <base/registry.h>
 #include <base/rpc/client.h>
-#include <base/vmar.h>
 #include <block.capnp.h>
 #include <block.rpc.h>
 #include <cerrno>
 #include <cstdio>
 #include <cstring>
-#include <ctime>
 #include <curl/curl.h>
 #include <desktop/boot_archive.h>
 #include <dirent.h>
@@ -34,8 +32,6 @@
 #include <memory>
 #include <openssl/evp.h>
 #include <optional>
-#include <service_registry.capnp.h>
-#include <service_registry.rpc.h>
 #include <settings/registry.h>
 #include <string>
 #include <string_view>
@@ -63,8 +59,23 @@ namespace {
 
 namespace fs = std::filesystem;
 
+using desktop::partitions::borrow;
+using desktop::partitions::Buffer;
+using desktop::partitions::Disk;
+using desktop::partitions::isFat;
+using desktop::partitions::kEspType;
+using desktop::partitions::lower;
+using desktop::partitions::Mount;
+using desktop::partitions::Partition;
+using desktop::partitions::sameText;
+using desktop::partitions::Services;
+using desktop::partitions::sizeText;
+using desktop::partitions::Survey;
+using desktop::partitions::transfer;
+
+constexpr const char *kProgram = "sysinstall";
+
 constexpr const char *kSlotName = "Desktop System";
-constexpr const char *kEspType = "c12a7328-f81f-11d2-ba4b-00a0c93ec93b";
 constexpr const char *kSealPath = "/Desktop/System/System.seal";
 
 // Where the loader's files are, relative to an EFI system partition's root: the firmware's
@@ -122,39 +133,9 @@ struct Options {
   std::optional<std::string> commandLine;
 };
 
-struct Mount {
-  std::string target;
-  std::string source;
-  std::string format;
-  std::string label;
-  std::string seal;
-  bool readOnly = false;
-};
-
-struct Partition {
-  std::string name;
-  std::string disk;
-  ::Medium medium = ::Medium::UNKNOWN;
-  bool gpt = false;
-  uint64_t firstBlock = 0;
-  uint64_t blockCount = 0;
-  uint32_t blockSize = 0;
-  std::string typeGuid;
-  std::string uniqueGuid;
-  std::string label;
-  const Mount *mount = nullptr;
-
-  uint64_t bytes() const { return blockCount * blockSize; }
-};
-
 // Everything an install decides before it writes anything, so --dry-run and --list can print it.
-struct Plan {
-  std::vector<Mount> mounts;
-  std::vector<Partition> partitions;
-
+struct Plan : Survey {
   std::string runningSeal;
-  const Mount *system = nullptr;
-  const Mount *user = nullptr;
 
   // The seal and size of the system volume being installed: the running one's, or the fetched
   // one's.
@@ -172,17 +153,6 @@ struct Plan {
   // Whether the slot chosen holds the only copy of the installed build's system volume.
   bool lastCopy = false;
 };
-
-std::string lower(std::string text) {
-  for (auto &character : text) {
-    character = static_cast<char>(tolower(static_cast<unsigned char>(character)));
-  }
-  return text;
-}
-
-bool sameText(std::string_view left, std::string_view right) {
-  return lower(std::string(left)) == lower(std::string(right));
-}
 
 bool readWhole(const std::string &path, std::vector<uint8_t> &into) {
   std::ifstream file(path, std::ios::binary);
@@ -240,37 +210,7 @@ template <typename Integer> Integer readLittle(const std::vector<uint8_t> &bytes
   return value;
 }
 
-const char *mediumName(::Medium medium) {
-  switch (medium) {
-  case ::Medium::MEMORY:
-    return "RAM disk";
-  case ::Medium::VIRTIO:
-    return "Virtual";
-  case ::Medium::ATA:
-    return "SATA";
-  case ::Medium::USB:
-    return "USB";
-  case ::Medium::NVME:
-    return "NVMe";
-  default:
-    return "-";
-  }
-}
-
-std::string sizeText(uint64_t bytes) {
-  char text[32];
-  if (bytes >= (uint64_t{1} << 30)) {
-    snprintf(text, sizeof(text), "%.1f GB", static_cast<double>(bytes) / (1 << 30));
-  } else {
-    snprintf(text, sizeof(text), "%llu MB", static_cast<unsigned long long>(bytes >> 20));
-  }
-  return text;
-}
-
 std::string shortSeal(const std::string &seal) { return seal.substr(0, 12); }
-
-// The FAT service names its format by width, as FAT32 is.
-bool isFat(const Mount &mount) { return lower(mount.format).starts_with("fat"); }
 
 // One file a manifest names.
 struct Listed {
@@ -541,179 +481,10 @@ void rememberSource(const std::string &source) {
   }
 }
 
-// A connection to the services an install needs, each on its own channel, all on one executor.
-class Services {
-public:
-  explicit Services(desktop::base::Executor &executor) : executor_(executor) {}
-
-  desktop::base::Async<bool> connect() {
-    auto registryChannel = desktop::base::connectRegistry();
-    if (!registryChannel.valid()) {
-      fprintf(stderr, "sysinstall: started without a channel to the services.\n");
-      co_return false;
-    }
-
-    registryTransport_ = std::make_unique<desktop::base::rpc::Client>(
-        executor_, std::move(registryChannel), desktop::rpc::ServiceRegistry::kInterfaceId);
-    registry_ = std::make_unique<desktop::rpc::ServiceRegistry::Client>(*registryTransport_);
-    registryTransport_->start();
-
-    auto volumes = co_await open("volumes");
-    auto vfs = co_await open("vfs");
-    if (!volumes.valid() || !vfs.valid()) {
-      co_return false;
-    }
-
-    volumesTransport_ = std::make_unique<desktop::base::rpc::Client>(
-        executor_, std::move(volumes), desktop::rpc::VolumeRegistry::kInterfaceId);
-    volumes_ = std::make_unique<desktop::rpc::VolumeRegistry::Client>(*volumesTransport_);
-    volumesTransport_->start();
-
-    vfsTransport_ = std::make_unique<desktop::base::rpc::Client>(executor_, std::move(vfs),
-                                                                 desktop::rpc::Vfs::kInterfaceId);
-    vfs_ = std::make_unique<desktop::rpc::Vfs::Client>(*vfsTransport_);
-    vfsTransport_->start();
-    co_return true;
-  }
-
-  desktop::rpc::VolumeRegistry::Client &volumes() { return *volumes_; }
-  desktop::rpc::Vfs::Client &vfs() { return *vfs_; }
-
-private:
-  desktop::base::Async<desktop::base::Channel> open(const char *name) {
-    auto request = registry_->openRequest();
-    request.setName(name);
-    auto opened = co_await request.send();
-    if (!opened.ok()) {
-      fprintf(stderr, "sysinstall: could not reach the %s service (%ld).\n", name,
-              static_cast<long>(opened.status()));
-      co_return desktop::base::Channel();
-    }
-    co_return opened.handles.service.take();
-  }
-
-  desktop::base::Executor &executor_;
-  std::unique_ptr<desktop::base::rpc::Client> registryTransport_;
-  std::unique_ptr<desktop::rpc::ServiceRegistry::Client> registry_;
-  std::unique_ptr<desktop::base::rpc::Client> volumesTransport_;
-  std::unique_ptr<desktop::rpc::VolumeRegistry::Client> volumes_;
-  std::unique_ptr<desktop::base::rpc::Client> vfsTransport_;
-  std::unique_ptr<desktop::rpc::Vfs::Client> vfs_;
-};
-
-// One partition's Block channel.
-struct Disk {
-  std::unique_ptr<desktop::base::rpc::Client> transport;
-  std::unique_ptr<desktop::rpc::Block::Client> block;
-  uint32_t blockSize = 0;
-
-  Disk(desktop::base::Executor &executor, desktop::base::Channel channel, uint32_t size)
-      : blockSize(size) {
-    transport = std::make_unique<desktop::base::rpc::Client>(executor, std::move(channel),
-                                                             desktop::rpc::Block::kInterfaceId);
-    block = std::make_unique<desktop::rpc::Block::Client>(*transport);
-    transport->start();
-  }
-};
-
-// A buffer the size of one chunk, lent by a partition's block driver and mapped here. A transfer
-// names a buffer its own connection was lent, so copying from one partition to another goes through
-// this process. See drivers/block.capnp.
-struct Buffer {
-  uint32_t id = 0;
-  desktop::base::Pageset pages;
-  desktop::base::Vmar vmar;
-  uint8_t *bytes = nullptr;
-};
-
-// Borrows a buffer from `disk`. Null, said why, if it would not lend one.
-desktop::base::Async<std::unique_ptr<Buffer>> borrow(Disk &disk) {
-  auto request = disk.block->allocateRequest();
-  request.setSize(kChunk);
-  auto lent = co_await request.send();
-  desktop::base::Pageset pages = lent.ok() ? lent.handles.pages.take() : desktop::base::Pageset{};
-  if (!lent.ok() || (pages.size() < kChunk)) {
-    fprintf(stderr, "sysinstall: a partition would not lend a buffer (%ld).\n",
-            static_cast<long>(lent.status()));
-    co_return nullptr;
-  }
-
-  auto buffer = std::make_unique<Buffer>();
-  buffer->id = lent.results().getBuffer();
-  buffer->pages = std::move(pages);
-  buffer->vmar = desktop::base::Vmar::reserve(desktop::kCurrentAddressSpace, kChunk);
-  buffer->bytes = reinterpret_cast<uint8_t *>(
-      buffer->vmar.map(buffer->pages, kChunk, desktop::MemoryPermissions::kReadWrite,
-                       desktop::MemoryCache::kWriteBack, 0, buffer->vmar.start()));
-  co_return buffer;
-}
-
-// Reads or writes `size` bytes at byte `offset` of a partition, retrying a short transfer for the
-// remainder as the Block class allows. `buffer` is one `disk` lent.
-desktop::base::Async<bool> transfer(Disk &disk, bool writing, uint64_t offset, uint64_t size,
-                                    const Buffer &buffer) {
-  uint64_t done = 0;
-  while (done < size) {
-    auto first = (offset + done) / disk.blockSize;
-    auto count = static_cast<uint32_t>((size - done) / disk.blockSize);
-
-    uint32_t transferred = 0;
-    if (writing) {
-      auto request = disk.block->writeRequest();
-      request.setBlock(first);
-      request.setCount(count);
-      request.setBuffer(buffer.id);
-      request.setOffset(done);
-      auto answer = co_await request.send();
-      if (!answer.ok()) {
-        fprintf(stderr, "sysinstall: writing at byte %llu failed (%ld).\n",
-                static_cast<unsigned long long>(offset + done), static_cast<long>(answer.status()));
-        co_return false;
-      }
-      transferred = answer.results().getTransferred();
-    } else {
-      auto request = disk.block->readRequest();
-      request.setBlock(first);
-      request.setCount(count);
-      request.setBuffer(buffer.id);
-      request.setOffset(done);
-      auto answer = co_await request.send();
-      if (!answer.ok()) {
-        fprintf(stderr, "sysinstall: reading at byte %llu failed (%ld).\n",
-                static_cast<unsigned long long>(offset + done), static_cast<long>(answer.status()));
-        co_return false;
-      }
-      transferred = answer.results().getTransferred();
-    }
-
-    if (!transferred) {
-      fprintf(stderr, "sysinstall: a transfer at byte %llu moved nothing.\n",
-              static_cast<unsigned long long>(offset + done));
-      co_return false;
-    }
-    done += uint64_t{transferred} * disk.blockSize;
-  }
-  co_return true;
-}
-
-// What the machine has: every mount, every partition, and which is which.
+// What the machine has, and which of it is the running build.
 desktop::base::Async<bool> survey(Services &services, Plan &plan) {
-  auto mounted = co_await services.vfs().mountsRequest().send();
-  if (!mounted.ok()) {
-    fprintf(stderr, "sysinstall: reading the mount table failed (%ld).\n",
-            static_cast<long>(mounted.status()));
+  if (!co_await desktop::partitions::survey(services, plan)) {
     co_return false;
-  }
-  for (auto mount : mounted.results().getMounts()) {
-    plan.mounts.push_back({mount.getTarget().cStr(), mount.getSource().cStr(),
-                           mount.getFormat().cStr(), mount.getLabel().cStr(),
-                           lower(mount.getSeal().cStr()), mount.getReadOnly()});
-  }
-
-  for (const auto &mount : plan.mounts) {
-    if (mount.target == "/Desktop") {
-      plan.system = &mount;
-    }
   }
   if (!plan.system || plan.system->seal.empty()) {
     fprintf(stderr, "sysinstall: /Desktop is not a sealed system volume, so there is nothing to "
@@ -722,18 +493,6 @@ desktop::base::Async<bool> survey(Services &services, Plan &plan) {
   }
   plan.runningSeal = plan.system->seal;
   plan.seal = plan.runningSeal;
-
-  // /User is a link to the user volume's mount point.
-  char link[512];
-  auto length = readlink("/User", link, sizeof(link) - 1);
-  if (length > 0) {
-    std::string target(link, static_cast<size_t>(length));
-    for (const auto &mount : plan.mounts) {
-      if (target == mount.target) {
-        plan.user = &mount;
-      }
-    }
-  }
 
   auto space = services.vfs().spaceRequest();
   space.setTarget("/Desktop");
@@ -744,40 +503,6 @@ desktop::base::Async<bool> survey(Services &services, Plan &plan) {
     co_return false;
   }
   plan.systemBytes = room.results().getTotalBlocks() * room.results().getBlockSize();
-
-  auto listed = co_await services.volumes().listRequest().send();
-  if (!listed.ok()) {
-    fprintf(stderr, "sysinstall: listing partitions failed (%ld).\n",
-            static_cast<long>(listed.status()));
-    co_return false;
-  }
-  for (auto name : listed.results().getVolumes()) {
-    auto request = services.volumes().describeRequest();
-    request.setName(name);
-    auto described = co_await request.send();
-    if (!described.ok()) {
-      continue;
-    }
-
-    auto place = described.results().getDescription();
-    Partition partition;
-    partition.name = name.cStr();
-    partition.disk = place.getDisk().cStr();
-    partition.medium = place.getMedium();
-    partition.gpt = place.getScheme() == ::Scheme::GPT;
-    partition.firstBlock = place.getFirstBlock();
-    partition.blockCount = place.getBlockCount();
-    partition.blockSize = place.getBlockSize();
-    partition.typeGuid = place.getTypeGuid().cStr();
-    partition.uniqueGuid = place.getUniqueGuid().cStr();
-    partition.label = place.getName().cStr();
-    for (const auto &mount : plan.mounts) {
-      if (mount.source == partition.name) {
-        partition.mount = &mount;
-      }
-    }
-    plan.partitions.push_back(std::move(partition));
-  }
 
   // This build's boot files: a FAT volume whose boot archive names the running system volume.
   for (const auto &mount : plan.mounts) {
@@ -935,37 +660,10 @@ bool upToDate(const Plan &plan, const Fetched &build) {
 }
 
 void printList(const Plan &plan) {
-  printf("%-10s %-8s %-9s %9s  %-18s %-36s  %s\n", "PARTITION", "DISK", "MEDIUM", "SIZE",
-         "GPT NAME", "UNIQUE GUID", "CONTENTS");
-  for (const auto &partition : plan.partitions) {
-    std::string contents = "-";
-    if (partition.mount) {
-      contents = partition.mount->format + " \"" + partition.mount->label + "\" at " +
-                 partition.mount->target;
-      if (!partition.mount->seal.empty()) {
-        contents += ", sealed " + shortSeal(partition.mount->seal);
-      }
-    }
-    std::string roles;
-    if (plan.system && (partition.name == plan.system->source)) {
-      roles += " [running system]";
-    }
-    if (plan.user && (partition.name == plan.user->source)) {
-      roles += " [user]";
-    }
-    if (partition.gpt && (partition.typeGuid == kEspType)) {
-      roles += " [EFI system]";
-    }
-    if (partition.gpt && (partition.label == kSlotName)) {
-      roles += " [slot]";
-    }
-    printf("%-10s %-8s %-9s %9s  %-18s %-36s  %s%s\n", partition.name.c_str(),
-           partition.disk.c_str(), mediumName(partition.medium),
-           sizeText(partition.bytes()).c_str(),
-           partition.label.empty() ? "-" : partition.label.c_str(),
-           partition.uniqueGuid.empty() ? "-" : partition.uniqueGuid.c_str(), contents.c_str(),
-           roles.c_str());
-  }
+  desktop::partitions::printPartitions(plan, [](const Partition &partition) {
+    return (partition.gpt && (partition.label == kSlotName)) ? std::string(" [slot]")
+                                                             : std::string();
+  });
   printf("\nRunning build: sealed %s, a %s system volume.\n", shortSeal(plan.runningSeal).c_str(),
          sizeText(plan.systemBytes).c_str());
   printf("Boot files: %s\n",
@@ -1053,7 +751,8 @@ desktop::base::Async<bool> writeSlot(desktop::base::Executor &executor, Services
               static_cast<long>(opened.status()));
       co_return false;
     }
-    running = std::make_unique<Disk>(executor, opened.handles.volume.take(), source->blockSize);
+    running =
+        std::make_unique<Disk>(executor, opened.handles.volume.take(), source->blockSize, kProgram);
   }
 
   auto claimRequest = services.volumes().claimRequest();
@@ -1064,15 +763,15 @@ desktop::base::Async<bool> writeSlot(desktop::base::Executor &executor, Services
             static_cast<long>(claimed.status()));
     co_return false;
   }
-  Disk to(executor, claimed.handles.volume.take(), plan.slot->blockSize);
+  Disk to(executor, claimed.handles.volume.take(), plan.slot->blockSize, kProgram);
 
   // What is written is read into `writing`, through `source` when it comes from the running volume.
   // `checking` is what the slot reads back.
-  auto writing = co_await borrow(to);
-  auto checking = co_await borrow(to);
+  auto writing = co_await borrow(to, kChunk);
+  auto checking = co_await borrow(to, kChunk);
   std::unique_ptr<Buffer> source;
   if (running) {
-    source = co_await borrow(*running);
+    source = co_await borrow(*running, kChunk);
   }
   if (!writing || !checking || (running && !source)) {
     co_return false;
@@ -1121,22 +820,7 @@ desktop::base::Async<bool> writeSlot(desktop::base::Executor &executor, Services
   // no reason to fail, and neither is a discard that fails.
   auto end = plan.slot->blockCount;
   auto first = (total + plan.slot->blockSize - 1) / plan.slot->blockSize;
-  auto at = first;
-  while (at < end) {
-    auto request = to.block->discardRequest();
-    request.setBlock(at);
-    request.setCount(end - at);
-    auto answer = co_await request.send();
-    if (!answer.ok() || !answer.results().getDiscarded()) {
-      if (answer.status() != desktop::SystemCallError::kNoCall) {
-        fprintf(stderr, "sysinstall: discarding the rest of %s failed (%ld).\n",
-                plan.slot->name.c_str(), static_cast<long>(answer.status()));
-      }
-      break;
-    }
-    at += answer.results().getDiscarded();
-  }
-  if ((first < end) && (at >= end)) {
+  if ((first < end) && co_await desktop::partitions::discard(to, first, end)) {
     printf("  discarded the rest of the slot.\n");
   }
 
@@ -1153,55 +837,27 @@ desktop::base::Async<bool> writeSlot(desktop::base::Executor &executor, Services
 // the next boot will, so a slot that would not boot is found before the EFI system partition names
 // it.
 desktop::base::Async<bool> verifySlot(Services &services, const Plan &plan) {
-  timespec pause{0, kMountPause};
-  for (unsigned attempt = 0; attempt < kMountAttempts; ++attempt, nanosleep(&pause, nullptr)) {
-    // The partition returns under a new name, so it is found by its unique GUID.
-    auto listed = co_await services.volumes().listRequest().send();
-    if (!listed.ok()) {
-      continue;
-    }
-    std::string name;
-    for (auto volume : listed.results().getVolumes()) {
-      auto request = services.volumes().describeRequest();
-      request.setName(volume);
-      auto described = co_await request.send();
-      if (described.ok() && sameText(described.results().getDescription().getUniqueGuid().cStr(),
-                                     plan.slot->uniqueGuid)) {
-        name = volume.cStr();
-      }
-    }
-    if (name.empty()) {
-      continue;
-    }
-
-    auto mounted = co_await services.vfs().mountsRequest().send();
-    if (!mounted.ok()) {
-      continue;
-    }
-    for (auto mount : mounted.results().getMounts()) {
-      if (mount.getSource() != name.c_str()) {
-        continue;
-      }
-      std::string target = mount.getTarget().cStr();
-      if (lower(mount.getSeal().cStr()) != plan.seal) {
-        fprintf(stderr, "sysinstall: %s is sealed %s after writing, not %s.\n", name.c_str(),
-                mount.getSeal().cStr(), plan.seal.c_str());
-        co_return false;
-      }
-      auto *directory = opendir(target.c_str());
-      if (!directory) {
-        fprintf(stderr, "sysinstall: %s, the slot written, does not match its seal: %s.\n",
-                target.c_str(), strerror(errno));
-        co_return false;
-      }
-      closedir(directory);
-      printf("  %s matches its seal.\n", target.c_str());
-      co_return true;
-    }
+  auto mount =
+      co_await desktop::partitions::mountedAgain(services, *plan.slot, kMountAttempts, kMountPause);
+  if (!mount) {
+    fprintf(stderr, "sysinstall: the slot written was not mounted, so its seal is unverified.\n");
+    co_return false;
   }
 
-  fprintf(stderr, "sysinstall: the slot written was not mounted, so its seal is unverified.\n");
-  co_return false;
+  if (mount->seal != plan.seal) {
+    fprintf(stderr, "sysinstall: %s is sealed %s after writing, not %s.\n", mount->source.c_str(),
+            mount->seal.c_str(), plan.seal.c_str());
+    co_return false;
+  }
+  auto *directory = opendir(mount->target.c_str());
+  if (!directory) {
+    fprintf(stderr, "sysinstall: %s, the slot written, does not match its seal: %s.\n",
+            mount->target.c_str(), strerror(errno));
+    co_return false;
+  }
+  closedir(directory);
+  printf("  %s matches its seal.\n", mount->target.c_str());
+  co_return true;
 }
 
 // Writes the boot files into a new directory, then swaps it in for the installed one.
@@ -1307,7 +963,7 @@ bool writeEsp(const Plan &plan, const Options &options,
 desktop::base::Task run(desktop::base::Executor &executor, const Options &options, int &result,
                         bool &installed) {
   result = 1;
-  Services services(executor);
+  Services services(executor, kProgram);
   Plan plan;
   if (!co_await services.connect() || !co_await survey(services, plan)) {
     executor.stop();

@@ -445,7 +445,9 @@ package_manifests += files('network/net.json')
 # toybox provides install. It reads the seal from a boot archive, hence the archive reader; fetches
 # with libcurl and checks what it fetched with libcrypto's SHA-256; and remembers where it fetched
 # from in the system.install settings.
-program_sources += {'sysinstall': files('install/sysinstall.cpp') + boot_archive_source}
+program_sources += {
+  'sysinstall': files('install/sysinstall.cpp', 'disks/partitions.cpp') + boot_archive_source,
+}
 program_schemas += {
   'sysinstall': ['volume', 'block', 'vfs', 'filesystem', 'service_registry', 'terminal', 'logger'],
 }
