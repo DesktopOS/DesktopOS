@@ -2184,6 +2184,29 @@ public:
     } else if (!options.grants.empty() || context.params().getApproval().getGiven()) {
       context.fail(desktop::SystemCallError::kInvalid);
       co_return;
+    } else if (auto granting = context.params().getGrantor()) {
+      // A restricted view the Open service asks for on a program's behalf, as its helper reads the
+      // files that program named, must be within what that program sees. See
+      // services/open.md#the-sniffer.
+      if (!hasScope(*starter, loader::kOpenScope)) {
+        desktop::base::logWarning("%s named a grantor for %s without loader:open.",
+                                  starter->application.c_str(), requested.c_str());
+        context.fail(desktop::SystemCallError::kAccessDenied);
+        co_return;
+      }
+      if (!options.restriction || options.restriction->files.full) {
+        context.fail(desktop::SystemCallError::kInvalid);
+        co_return;
+      }
+      const auto *grantor = sessionById(granting);
+      if (!grantor || !desktop::filesystem::view::within(options.restriction->files,
+                                                         grantor->permissions.files)) {
+        desktop::base::logWarning("%s was not started to read files %s does not see.",
+                                  requested.c_str(),
+                                  grantor ? grantor->application.c_str() : "a program");
+        context.fail(desktop::SystemCallError::kAccessDenied);
+        co_return;
+      }
     }
 
     // A Terminal would run under the same bounds as the program in it, which a Terminal needing

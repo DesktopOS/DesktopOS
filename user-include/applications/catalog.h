@@ -68,8 +68,31 @@ struct Entry {
   bool operator==(const Entry &) const = default;
 };
 
-// Every launch entry of the programs installed on the system volume and in bundles under
-// Roots::user, read from their manifests' `application` sections.
+// An installed program that opens files or URLs, as its manifest's `opens` declares: one the Open
+// service may choose for them. See services/open.md#handlers.
+struct Handler {
+  // The program as people see it: its first launch entry's name, or the program's own.
+  std::string name;
+
+  // The program as its manifest names it, the absolute path that starts it, and the bundle's
+  // directory, as for an Entry.
+  std::string program;
+  std::string path;
+  std::string bundle;
+
+  // The media types and URL schemes it opens, as declared.
+  std::vector<std::string> types;
+  std::vector<std::string> schemes;
+
+  // What the person's choices name it by, its identity (security.md#identity): its name for a
+  // system program, the path of its program for a bundle.
+  std::string application() const { return bundle.empty() ? program : path; }
+
+  bool operator==(const Handler &) const = default;
+};
+
+// Every launch entry and handler of the programs installed on the system volume and in bundles
+// under Roots::user, read from their manifests' `application` sections.
 //
 // A bundle whose name matches a system program replaces that program's entries, as bare-name
 // resolution does (library/loader.md#application-bundles), even when it declares none of its own.
@@ -84,11 +107,12 @@ public:
   explicit Catalog(Roots roots = {});
 
   // Reads the system's manifests on the first call, since the system volume is sealed, and the
-  // bundles' on every call. True if the entries changed.
+  // bundles' on every call. True if the entries or handlers changed.
   bool read();
 
   // In order of name, ignoring case, then path.
   const std::vector<Entry> &entries() const { return entries_; }
+  const std::vector<Handler> &handlers() const { return handlers_; }
 
   // What the last read left out, one sentence each.
   const std::vector<std::string> &problems() const { return problems_; }
@@ -115,9 +139,11 @@ private:
   Roots roots_;
   bool systemRead_ = false;
   std::vector<Entry> system_;
+  std::vector<Handler> systemHandlers_;
   std::vector<std::string> systemProblems_;
   std::vector<std::string> barItems_;
   std::vector<Entry> entries_;
+  std::vector<Handler> handlers_;
   std::vector<std::string> problems_;
   std::vector<std::string> bundles_;
 };

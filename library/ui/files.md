@@ -165,5 +165,3 @@ cannot do so where it was given only that file; it writes the file itself.
 - A paste or delete cannot be canceled from the window, and shows no progress within a request.
 - File dialogs do not show folders within folders, so a name chosen in one is always in the folder
   shown.
-- Files cannot open anything yet: there are no file associations, so the Files application says so
-  in its status line.

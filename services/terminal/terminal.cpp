@@ -36,6 +36,7 @@
 #include <keyboard.rpc.h>
 #include <loader.rpc.h>
 #include <memory>
+#include <open/intent.h>
 #include <settings/registry.h>
 #include <settings/sandbox.h>
 #include <settings/watcher.h>
@@ -745,8 +746,9 @@ int settingsWindow(bool smoke) {
 // Terminal [--profile <name>] [--hold] [program [arguments...]]
 //
 // Runs the program named, or the one its settings name (zsh unless changed), in a new window, under
-// the sandbox profile named or the one its settings name (full access unless changed). The terminal
-// ends when the program does, unless --hold keeps the window open until it is closed, so a
+// the sandbox profile named or the one its settings name (full access unless changed). Opened with
+// a file and no program, it runs the editor its settings name (vi unless changed) on the file. The
+// terminal ends when the program does, unless --hold keeps the window open until it is closed, so a
 // program's last output can still be read.
 int main(int argc, char *argv[], char *envp[]) {
   if ((argc > 1) && (std::strcmp(argv[1], "--settings") == 0)) {
@@ -769,8 +771,17 @@ int main(int argc, char *argv[], char *envp[]) {
     desktop::base::logWarning("The Terminal's settings could not be read: %s.",
                               error.format().c_str());
   }
-  std::string configured = "/Desktop/Apps/zsh";
-  if (const auto *named = settings ? settings->get("program") : nullptr;
+  // A file the Terminal was opened with, which the Open service chose it for as text, is edited.
+  // See services/terminal.md#opening-files.
+  std::string editing;
+  if (arguments.empty()) {
+    if (auto intent = desktop::open::takeIntent(); intent && !intent->files.empty()) {
+      editing = intent->files.front().path;
+    }
+  }
+  std::string configured = editing.empty() ? "/Desktop/Apps/zsh" : "/Desktop/Apps/vi";
+  if (const auto *named =
+          settings ? settings->get(editing.empty() ? "program" : "editor") : nullptr;
       named && named->isString()) {
     configured = named->asString();
   }
@@ -796,6 +807,9 @@ int main(int argc, char *argv[], char *envp[]) {
   const auto told = configured.substr(configured.rfind('/') + 1);
   if (arguments.empty()) {
     arguments = {told.c_str()};
+    if (!editing.empty()) {
+      arguments.push_back(editing.c_str());
+    }
   }
 
   auto bootstrap = desktop::base::bootstrapChannel();

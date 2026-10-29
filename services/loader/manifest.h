@@ -137,6 +137,23 @@ struct LaunchEntry {
   bool operator==(const LaunchEntry &) const = default;
 };
 
+// What a program opens when the Open service chooses it for a file or a URL: the `opens` member of
+// a manifest's `application` section. See services/open.md#handlers.
+struct Opens {
+  // Bounds on what a manifest may declare, since a bundle's is read from the user volume.
+  static constexpr size_t kMaximumTypes = 64;
+  static constexpr size_t kMaximumSchemes = 16;
+
+  // Media types, each a type of the registry or a family of them: the program opens files of these
+  // and of every type that conforms to one.
+  std::vector<std::string> types;
+
+  // URL schemes, in lower case and without the colon.
+  std::vector<std::string> schemes;
+
+  bool operator==(const Opens &) const = default;
+};
+
 // A manifest's `application` section: what describes the program to people and the desktop rather
 // than what it may do. The Loader, Device Manager and Vfs know the key but never read inside it, so
 // nothing here can fail a launch or the installed catalog; parseApplication is for the desktop's
@@ -148,6 +165,8 @@ struct Application {
   static constexpr size_t kMaximumReason = 200;
 
   std::vector<LaunchEntry> launch;
+
+  Opens opens;
 
   // Why the program needs what it declares, which its review sheet shows beside each: keyed by a
   // `uses` entry as written, `jit`, or a folder's path in `files`. See
@@ -170,7 +189,8 @@ bool parseManifest(std::string_view text, Declaration &declaration, std::string 
 // Parses one manifest's `application` section into `application`, which is left empty when the
 // manifest has none. False, with `error` set to the reason, if the text is not JSON or the section
 // is invalid; the rest of the manifest is parseManifest's to check. As strict as parseManifest: an
-// unknown key, a wrong type, an empty or repeated name, or a bound exceeded is an error.
+// unknown key, a wrong type, an empty or repeated name, or a bound exceeded is an error. A type
+// `opens` names is checked only as a name, since the registry is the desktop's to read.
 bool parseApplication(std::string_view text, Application &application, std::string &error);
 
 // Adds a parsed declaration to the set the Loader will use. A program has one declaration and a

@@ -7,9 +7,11 @@
  *   Desktop Open Service
  **********************************************************/
 #include "chooser.h"
+#include "sniffer.h"
 #include <algorithm>
 
 #include <applications/catalog.h>
+#include <applications/types.h>
 #include <base/channel.h>
 #include <base/error.h>
 #include <base/executor.h>
@@ -18,6 +20,11 @@
 #include <base/registry.h>
 #include <base/rpc/client.h>
 #include <base/rpc/server.h>
+#include <base/timer.h>
+#include <capnp/message.h>
+#include <capnp/serialize.h>
+#include <chrono>
+#include <fcntl.h>
 #include <filesystem/name.h>
 #include <filesystem/view.h>
 #include <loader.rpc.h>
@@ -27,6 +34,7 @@
 #include <optional>
 #include <policy.rpc.h>
 #include <service_registry.rpc.h>
+#include <settings/opening.h>
 #include <string>
 #include <unistd.h>
 #include <vector>
@@ -44,6 +52,16 @@ constexpr const char *kCommandScope = "command";
 // Where bundles are installed, each an application of its own. See
 // library/loader.md#installed-bundles.
 constexpr std::string_view kInstalledBundles = "/User/Apps";
+
+// How long the helper has to answer before it is ended, which is far longer than reading a few
+// kilobytes of each of Intent::kMaximumFiles files takes.
+constexpr auto kSnifferTimeout = std::chrono::seconds(5);
+
+// An installed application that opens files of a type, ranked for them.
+struct Ranked {
+  const applications::Handler *handler = nullptr;
+  bool chosen = false;
+};
 
 // What a person approved of an installed application's declaration, which its opening carries. See
 // Loader.launch's `approval`.
@@ -177,6 +195,206 @@ public:
     return path;
   }
 
+  // The registry of file types, read the first time, since the system volume is sealed, with its
+  // text, which the helper is given. Null if it could not be read.
+  const applications::Types *types() {
+    if (!typesRead_) {
+      typesRead_ = true;
+      std::string error;
+      if (!readRegistry() || !types_.parse(registry_, error)) {
+        base::logError("The registry of file types could not be read%s%s.",
+                       error.empty() ? "" : ": ", error.c_str());
+        registry_.clear();
+      }
+    }
+    return registry_.empty() ? nullptr : &types_;
+  }
+
+  // The types of `paths`, as Sniffer reads them for the program `session`, seeing only those
+  // files: each a type of the registry. kNotFound for a file that is not there and kAccessDenied
+  // for one the program does not see; kTimedOut, kPeerClosed or kBadFormat when the helper did not
+  // answer in time, ended without answering or answered with something else. See
+  // services/open.md#the-sniffer.
+  base::Async<SystemCallError> identify(uint64_t session, const std::vector<std::string> &paths,
+                                        std::vector<std::string> &found) {
+    found.clear();
+    const auto *registry = types();
+    if (!registry) {
+      co_return SystemCallError::kNotFound;
+    }
+
+    capnp::MallocMessageBuilder builder;
+    auto examination = builder.initRoot<::Examination>();
+    examination.setRegistry(registry_.c_str());
+    auto files = examination.initFiles(static_cast<unsigned>(paths.size()));
+    for (unsigned index = 0; index < files.size(); ++index) {
+      files.set(index, paths[index].c_str());
+    }
+    base::ChannelPair pair;
+    try {
+      pair = base::Channel::create();
+      auto flat = capnp::messageToFlatArray(builder);
+      pair.first.write(flat.begin(), flat.size() * sizeof(capnp::word));
+    } catch (const std::exception &) {
+      // Paths too long to fit in one message, with the registry, between them.
+      co_return SystemCallError::kInvalid;
+    }
+
+    auto opened = co_await base::openService(executor_, "loader");
+    if (!opened.ok()) {
+      co_return opened.status();
+    }
+    base::rpc::Client transport(executor_, opened.handles.service.take(),
+                                rpc::Loader::kInterfaceId);
+    rpc::Loader::Client loader(transport);
+    transport.start();
+    auto request = loader.launchRequest();
+    request.setName(kSnifferProgram);
+    request.initArguments(1).set(0, "Sniffer");
+    // Nothing but the files, to read; not even the log.
+    auto restriction = request.initRestriction();
+    restriction.initUses(1).set(0, "vfs");
+    restriction.setView(true);
+    auto view = restriction.initFiles(static_cast<unsigned>(paths.size()));
+    for (unsigned index = 0; index < view.size(); ++index) {
+      view[index].setPath(paths[index].c_str());
+      view[index].setWrite(false);
+    }
+    request.setGrantor(session);
+    request.initHandleIds(1).set(0, kExaminationStartupHandle);
+    request.handles.handles.emplace_back(
+        base::OwnedHandle(Handle(static_cast<uint64_t>(pair.second.release()))));
+    auto launched = co_await request.send();
+    transport.stop();
+    if (!launched.ok()) {
+      co_return launched.status();
+    }
+
+    // It is ended if it has not answered in time, which closes its end of the channel and so ends
+    // the wait below.
+    struct Watchdog {
+      base::Process process;
+      base::Timer timer = base::Timer::create();
+      bool answered = false;
+      bool ended = false;
+    };
+    auto watchdog = std::make_shared<Watchdog>();
+    watchdog->process = launched.handles.process.take();
+    watchdog->timer.set(base::deadlineAfter(kSnifferTimeout));
+    executor_.spawn([](base::Executor &executor, std::shared_ptr<Watchdog> watchdog) -> base::Task {
+      (void)co_await base::Awaitable(executor, watchdog->timer.handle());
+      if (!watchdog->answered) {
+        base::logWarning("The sniffer did not answer in time, and was ended.");
+        watchdog->ended = true;
+        try {
+          watchdog->process.terminate(1);
+        } catch (const std::exception &) {
+        }
+      }
+    }(executor_, watchdog));
+
+    auto status = co_await base::Awaitable(executor_, pair.first.handle());
+    std::vector<capnp::word> words(65536 / sizeof(capnp::word));
+    auto size = words.size() * sizeof(capnp::word);
+    size_t handles = 0;
+    auto read = (status == SystemCallError::kSuccess) &&
+                pair.first.tryRead(words.data(), &size, nullptr, &handles);
+    watchdog->answered = true;
+    watchdog->timer.set(base::deadlineAfter(std::chrono::nanoseconds(0)));
+    if (!read) {
+      co_return watchdog->ended ? SystemCallError::kTimedOut : SystemCallError::kPeerClosed;
+    }
+
+    // What the helper says is checked as anything from outside the service is: one type of the
+    // registry, or nothing, for each file.
+    try {
+      capnp::FlatArrayMessageReader reader(kj::arrayPtr(words.data(), size / sizeof(capnp::word)));
+      auto answered = reader.getRoot<::Findings>().getTypes();
+      if (answered.size() != paths.size()) {
+        co_return SystemCallError::kBadFormat;
+      }
+      for (auto type : answered) {
+        std::string_view named(type.cStr());
+        if (!named.empty() && !registry->find(named)) {
+          co_return SystemCallError::kBadFormat;
+        }
+        found.emplace_back(named);
+      }
+    } catch (const std::exception &) {
+      co_return SystemCallError::kBadFormat;
+    }
+    if (std::ranges::any_of(found, [](const std::string &type) { return type.empty(); })) {
+      co_return SystemCallError::kNotFound;
+    }
+    co_return SystemCallError::kSuccess;
+  }
+
+  // The installed applications that open files of every one of `types`, first the one the person
+  // chose or the system would choose, then the rest in order of how particularly they open them,
+  // the system's before bundles, then by name. See services/open.md#choosing-an-application.
+  std::vector<Ranked> rank(const std::vector<std::string> &types) {
+    std::vector<Ranked> ranked;
+    const auto *registry = this->types();
+    if (!registry || types.empty()) {
+      return ranked;
+    }
+    catalog_.read();
+    settings::opening::Choices choices;
+    std::string error;
+    if (!settings::opening::read(choices, error)) {
+      base::logWarning("Opening as the system would choose, since %s.", error.c_str());
+    }
+
+    auto opens = [&](const applications::Handler &handler, const std::string &type) {
+      return std::ranges::any_of(handler.types, [&](const std::string &declared) {
+        return registry->conforms(type, declared);
+      });
+    };
+    auto lineage = registry->lineage(registry->common(types));
+    // How particularly a handler opens them: the nearest type of their lineage it declares.
+    auto nearness = [&](const applications::Handler &handler) {
+      for (size_t level = 0; level < lineage.size(); ++level) {
+        if (std::ranges::contains(handler.types, lineage[level])) {
+          return level;
+        }
+      }
+      return lineage.size();
+    };
+    for (const auto &handler : catalog_.handlers()) {
+      if (std::ranges::all_of(types,
+                              [&](const std::string &type) { return opens(handler, type); })) {
+        ranked.push_back({&handler, false});
+      }
+    }
+    std::ranges::stable_sort(ranked, [&](const Ranked &left, const Ranked &right) {
+      auto first = nearness(*left.handler);
+      auto second = nearness(*right.handler);
+      if (first != second) {
+        return first < second;
+      }
+      return left.handler->bundle.empty() && !right.handler->bundle.empty();
+    });
+
+    // The first is the one chosen for the nearest type that has a choice of an application here, or
+    // the nearest that some application opens in particular, whichever comes first.
+    for (size_t level = 0; level < lineage.size(); ++level) {
+      if (const auto *chosen = choices.find(settings::opening::kTypes, lineage[level])) {
+        auto found = std::ranges::find_if(ranked, [&](const Ranked &candidate) {
+          return candidate.handler->application() == *chosen;
+        });
+        if (found != ranked.end()) {
+          found->chosen = true;
+          std::rotate(ranked.begin(), found, found + 1);
+          break;
+        }
+      }
+      if (!ranked.empty() && (nearness(*ranked.front().handler) == level)) {
+        break;
+      }
+    }
+    return ranked;
+  }
+
   // The installed application `path` names, with the entry `entry` names, or null. The catalog is
   // read again each time, so a bundle installed since is found; the system's manifests are read
   // once, since the system volume is sealed.
@@ -266,8 +484,27 @@ public:
   }
 
 private:
+  bool readRegistry() {
+    const int descriptor = ::open(applications::kTypesPath, O_RDONLY);
+    if (descriptor < 0) {
+      return false;
+    }
+    char buffer[4096];
+    for (;;) {
+      auto count = ::read(descriptor, buffer, sizeof(buffer));
+      if (count <= 0) {
+        ::close(descriptor);
+        return count == 0;
+      }
+      registry_.append(buffer, static_cast<size_t>(count));
+    }
+  }
+
   base::Executor &executor_;
   applications::Catalog catalog_;
+  bool typesRead_ = false;
+  std::string registry_;
+  applications::Types types_;
   Look look_;
 };
 
@@ -329,6 +566,89 @@ public:
       context.fail(status);
       co_return;
     }
+    reply(context, process);
+    co_return;
+  }
+
+  base::rpc::Handled handlers(HandlersContext context) override {
+    std::vector<std::string> paths;
+    for (auto file : context.params().getFiles()) {
+      paths.emplace_back(file.cStr());
+    }
+    std::vector<std::string> types;
+    if (auto status = co_await typesOf(paths, types); status != SystemCallError::kSuccess) {
+      context.fail(status);
+      co_return;
+    }
+
+    // Nothing waits between ranking and replying, so the catalog the ranking points into stays as
+    // it is.
+    const auto *registry = broker_.types();
+    auto common = registry->common(types);
+    auto ranked = broker_.rank(types);
+    auto results = context.results();
+    auto listed = results.initTypes(static_cast<unsigned>(types.size()));
+    for (unsigned index = 0; index < listed.size(); ++index) {
+      listed.set(index, types[index].c_str());
+    }
+    results.setType(common.c_str());
+    results.setDescription(registry->find(common)->description.c_str());
+    auto handlers = results.initHandlers(static_cast<unsigned>(ranked.size()));
+    for (unsigned index = 0; index < handlers.size(); ++index) {
+      handlers[index].setApplication(ranked[index].handler->application().c_str());
+      handlers[index].setName(ranked[index].handler->name.c_str());
+      handlers[index].setChosen(ranked[index].chosen);
+    }
+    context.reply();
+    co_return;
+  }
+
+  base::rpc::Handled files(FilesContext context) override {
+    Opening opening;
+    opening.grantor = session_;
+    std::vector<std::string> paths;
+    for (auto file : context.params().getFiles()) {
+      paths.emplace_back(file.getPath().cStr());
+      opening.intent.files.push_back({paths.back(), file.getWrite()});
+    }
+    std::string wanted = context.params().getApplication().cStr();
+    std::vector<std::string> types;
+    if (auto status = co_await typesOf(paths, types); status != SystemCallError::kSuccess) {
+      context.fail(status);
+      co_return;
+    }
+
+    const applications::Handler *handler = nullptr;
+    for (const auto &candidate : broker_.rank(types)) {
+      if (wanted.empty() || (candidate.handler->application() == wanted)) {
+        handler = candidate.handler;
+        break;
+      }
+    }
+    if (!handler) {
+      base::logInfo("%s asked to open %s%s, which %s.", application_.c_str(), paths.front().c_str(),
+                    (paths.size() > 1) ? " and others" : "",
+                    wanted.empty() ? "no installed application opens"
+                                   : (wanted + " does not open").c_str());
+      context.fail(SystemCallError::kNotFound);
+      co_return;
+    }
+    std::string chosen = handler->application();
+    opening.name = handler->path;
+    opening.arguments.push_back(handler->program);
+    opening.intent.type = (types.size() == 1) ? types.front() : broker_.types()->common(types);
+    if (auto status = co_await approve(opening); status != SystemCallError::kSuccess) {
+      context.fail(status);
+      co_return;
+    }
+
+    auto status = SystemCallError::kSuccess;
+    auto process = co_await broker_.open(std::move(opening), status);
+    if (!process.valid()) {
+      context.fail(status);
+      co_return;
+    }
+    context.results().setApplication(chosen.c_str());
     reply(context, process);
     co_return;
   }
@@ -492,6 +812,31 @@ public:
   }
 
 private:
+  // The types of `paths`, files this caller names, as the helper reads them, or by their names
+  // alone when the helper failed, as an unmarked file's would be. kInvalid for no paths, too many
+  // or one a view could not hold; kNotFound and kAccessDenied as the helper finds.
+  base::Async<SystemCallError> typesOf(const std::vector<std::string> &paths,
+                                       std::vector<std::string> &types) {
+    if (paths.empty() || (paths.size() > Intent::kMaximumFiles) ||
+        !std::ranges::all_of(
+            paths, [](const std::string &path) { return filesystem::view::checkPath(path); })) {
+      co_return SystemCallError::kInvalid;
+    }
+    auto status = co_await broker_.identify(session_, paths, types);
+    if ((status == SystemCallError::kSuccess) || (status == SystemCallError::kNotFound) ||
+        (status == SystemCallError::kAccessDenied) || (status == SystemCallError::kInvalid)) {
+      co_return status;
+    }
+    base::logWarning("%s's files are known by their names alone, as the sniffer failed: %ld.",
+                     application_.c_str(), static_cast<long>(status));
+    types.clear();
+    for (const auto &path : paths) {
+      auto named = broker_.types()->byExtension(path);
+      types.push_back(named.empty() ? std::string(applications::kDataType) : named);
+    }
+    co_return SystemCallError::kSuccess;
+  }
+
   // For an opening of an installed application, what the person approved of it, asking first if
   // they have not answered everything it declares; the opening then starts exactly the program
   // reviewed. kSuccess for anything else, which has nothing kept for it to approve. See

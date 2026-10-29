@@ -1870,6 +1870,7 @@ settings_schemas = {
   'system.install': files('apps/install/settings.json')[0],
   'system.mouse': files('services/compositor/mouse.json')[0],
   'system.network': files('services/network/settings.json')[0],
+  'system.opening': files('services/open/opening.json')[0],
   'system.panel': files('apps/shell/panel.json')[0],
   'system.power': files('services/power/settings.json')[0],
   'system.region': region_schema,
@@ -2864,8 +2865,10 @@ foreach mode : build_modes
   manifests_checked = custom_target(
     mode + '-manifests.checked',
     output: mode + '-manifests.checked',
-    input: mode_manifests + boot_service_manifests,
-    command: [manifest_check, '--stamp', '@OUTPUT@', '--installed'] + mode_manifests + ['--boot'] + boot_service_manifests,
+    input: mode_manifests + boot_service_manifests + [types_registry],
+    command: [manifest_check, '--stamp', '@OUTPUT@', '--types', types_registry, '--installed'] + mode_manifests + [
+      '--boot',
+    ] + boot_service_manifests,
   )
 
   # The mode's settings schemas and trust store, and the test media's additions. The seal's digest

@@ -95,7 +95,7 @@ program_sources += {
 # settings through the UI library. The Compositor implements the other side of that interface and
 # does not link the window library.
 program_libraries += {
-  'Terminal': ['window', 'skia', 'drawing', 'settings', 'ui'],
+  'Terminal': ['window', 'skia', 'drawing', 'settings', 'ui', 'open'],
   'Compositor': ['window', 'skia', 'drawing', 'settings', 'ui', 'gpu', 'applications', 'bar'],
   # A format program contains only the format; reading, caching and paging come from the library.
   # ArchiveFs is absent since an archive is already in memory.
@@ -305,6 +305,14 @@ service_programs += ['Open']
 package_manifests += files('open/open.json')
 capnp_schemas += {'open': 'services/open/open.capnp'}
 
+# The Open service's helper, which reads files' contents for their types so the service parses none
+# of it, started restricted to those files; see open.md#the-sniffer. It has no manifest: the service
+# names exactly what it may do at each start.
+program_sources += {'Sniffer': files('open/sniffer.cpp')}
+program_schemas += {'Sniffer': ['open']}
+program_libraries += {'Sniffer': ['applications', 'open']}
+app_programs += ['Sniffer']
+
 # Keeps what a person approved applications to do and the files they chose for them, and asks them
 # on the trusted path; see policy.md. It reads bundles' manifests with the Loader's parser, compiled
 # again here, and draws its review sheets with the UI library in the compositor's trusted window.
@@ -415,7 +423,12 @@ test('service failures', failures_test)
 # images depend on it, so a mistake fails the build rather than the boot.
 manifest_check = executable(
   'manifest-check',
-  files('loader/manifest_check.cpp', 'loader/manifest.cpp', 'loader/json.cpp'),
+  files(
+    'loader/manifest_check.cpp',
+    'loader/manifest.cpp',
+    'loader/json.cpp',
+    '../library/applications/types.cpp',
+  ),
   native: true,
   sources: system_call_generated_headers,
   cpp_args: [

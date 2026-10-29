@@ -30,18 +30,6 @@ char lowered(char character) {
                                                     : character;
 }
 
-// A part of a media type: lower-case letters, digits and the symbols RFC 6838 allows after the
-// first character.
-bool isTypePart(std::string_view part) {
-  if (part.empty() || !(isLowerAscii(part.front()) || isDigit(part.front()))) {
-    return false;
-  }
-  return std::ranges::all_of(part, [](char character) {
-    return isLowerAscii(character) || isDigit(character) ||
-           (std::string_view("!#$&^_.+-").find(character) != std::string_view::npos);
-  });
-}
-
 bool isExtension(std::string_view extension) {
   return !extension.empty() && (extension.size() <= Type::kMaximumExtension) &&
          std::ranges::all_of(extension, [](char character) {
@@ -241,16 +229,6 @@ bool marked(std::span<const unsigned char> head, const Type &type) {
 }
 
 } // namespace
-
-bool isTypeName(std::string_view name) {
-  auto slash = name.find('/');
-  if ((slash == std::string_view::npos) || (name.size() > Type::kMaximumName)) {
-    return false;
-  }
-  auto top = name.substr(0, slash);
-  auto subtype = name.substr(slash + 1);
-  return isTypePart(top) && ((subtype == "*") || isTypePart(subtype));
-}
 
 bool looksLikeText(std::span<const unsigned char> head) {
   size_t index = 0;

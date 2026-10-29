@@ -1007,8 +1007,8 @@ ui_test = executable(
 test('declarative controls', ui_test, env: {'ICU_DATA': icu_data_directory, 'TZ': 'UTC'})
 
 program_sources += {'Files': files('files/main.cpp')}
-program_libraries += {'Files': ['settings', 'ui', 'window', 'skia', 'drawing', 'locale']}
-program_schemas += {'Files': ['keyboard', 'pointer']}
+program_libraries += {'Files': ['settings', 'ui', 'window', 'skia', 'drawing', 'locale', 'open']}
+program_schemas += {'Files': ['keyboard', 'pointer', 'open', 'service_registry']}
 program_extra_flags += {'Files': skia_public_flags}
 app_programs += ['Files']
 package_manifests += files('files/files.json')

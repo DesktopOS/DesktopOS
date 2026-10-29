@@ -59,6 +59,39 @@ interface Open {
   # Forgets a token, so it gives nothing again. What the program sees now is left as it is.
   # kNotFound as for redeem.
   forget @4 (token :Text) -> ();
+
+  # The types of `files`, each an absolute path the caller sees, and the installed applications
+  # that open them all, first the one `files` would choose: the person's choice for their type, or
+  # the application that opens it most particularly (services/open.md#choosing-an-application).
+  # `type` is the nearest type they all conform to, which `description` names for people. Each
+  # file's type is found by a helper that sees only them (services/open.md#the-sniffer).
+  #
+  # kAccessDenied for a file the caller does not see; kNotFound for one that is not there; kInvalid
+  # for a path that is not absolute or more than Intent's kMaximumFiles.
+  handlers @5 (files :List(Text))
+      -> (types :List(Text), type :Text, description :Text, handlers :List(Handler));
+
+  # Opens `files` with the installed application `application` names, as Handler.application
+  # names one, or with the first of `handlers` when it is empty, giving it an intent of the files
+  # and their type as `application` gives one. Answers with the process and the application.
+  #
+  # kNotFound when no installed application opens them, or `application` names one that does not;
+  # the rest as for handlers and application.
+  files @6 (files :List(IntentFile), application :Text)
+      -> (process :UInt32 $Rpc.handle(process), application :Text);
+}
+
+# An installed application that opens files of a type, as its manifest's `opens` declares.
+struct Handler {
+  # Its identity, which the person's choices and Open.files name it by: its name for a system
+  # program, its program's path for an installed bundle.
+  application @0 :Text;
+
+  # Its name as people see it.
+  name @1 :Text;
+
+  # Whether the person chose it for the type, rather than the system.
+  chosen @2 :Bool;
 }
 
 # What an opened program is given to act on, in place of arguments, which it takes with
@@ -93,4 +126,21 @@ enum DialogMode {
 struct DialogFilter {
   name @0 :Text;
   extensions @1 :List(Text);
+}
+
+# What the Open service asks Sniffer, the helper that reads what the service does not parse itself,
+# as one message on the helper's startup channel. See services/open.md#the-sniffer.
+struct Examination {
+  # The registry of file types, as /Desktop/Data/Types.json holds it, which the helper is given
+  # rather than shown, so that what it sees is only the files.
+  registry @0 :Text;
+
+  # The files whose types are wanted, absolute paths it sees.
+  files @1 :List(Text);
+}
+
+# What Sniffer answers on the same channel.
+struct Findings {
+  # One for each of Examination's files: its type, or empty for a file that is not there.
+  types @0 :List(Text);
 }

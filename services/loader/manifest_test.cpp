@@ -883,7 +883,7 @@ int run() {
 
     expectApplicationRefused(R"({"application":[]})", "is an object");
     expectApplicationRefused(R"({"application":{}})", "declares nothing");
-    expectApplicationRefused(R"({"application":{"launch":[],"opens":[]}})", "unknown");
+    expectApplicationRefused(R"({"application":{"launch":[],"associations":[]}})", "unknown");
     expectApplicationRefused(R"({"application":{"launch":[]}})", "non-empty");
     expectApplicationRefused(R"({"application":{"launch":[{}]}})", "required");
     expectApplicationRefused(R"({"application":{"launch":[{"name":""}]}})", "empty");
@@ -926,6 +926,27 @@ int run() {
     expectApplicationRefused(R"({"application":{"reasons":{"jit":""}}})", "empty");
     expectApplicationRefused(R"({"application":{"reasons":{"":"Why"}}})", "key is empty");
     expectApplicationRefused(R"({"application":{"reasons":{"jit":"A\nB"}}})", "control");
+
+    // What the program opens, by type and by URL scheme, checked as names only.
+    if (!loader::parseApplication(
+            R"({"application":{"opens":{"types":["text/html","image/*"],"schemes":["https"]}}})",
+            application, applicationError) ||
+        (application.opens.types != std::vector<std::string>{"text/html", "image/*"}) ||
+        (application.opens.schemes != std::vector<std::string>{"https"})) {
+      std::fprintf(stderr, "What a program opens was read wrongly: %s.\n",
+                   applicationError.c_str());
+      ++failures;
+    }
+    expectApplicationRefused(R"({"application":{"opens":{}}})", "naming types");
+    expectApplicationRefused(R"({"application":{"opens":{"files":["text/plain"]}}})",
+                             "unknown opens key");
+    expectApplicationRefused(R"({"application":{"opens":{"types":[]}}})", "non-empty");
+    expectApplicationRefused(R"({"application":{"opens":{"types":["Text/Plain"]}}})",
+                             "not written");
+    expectApplicationRefused(R"({"application":{"opens":{"types":["text"]}}})", "not written");
+    expectApplicationRefused(R"({"application":{"opens":{"schemes":["https:"]}}})", "not written");
+    expectApplicationRefused(R"({"application":{"opens":{"types":["text/plain","text/plain"]}}})",
+                             "repeated");
   }
 
   std::vector<loader::Declaration> declarations;

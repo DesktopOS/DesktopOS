@@ -91,7 +91,8 @@ with and why.
 **Built**, except the information panel: the [Open service](services/open.md) is the broker, and
 [Opened programs](library/loader.md#opened-programs) describes what an opened program has. An
 installed bundle's grants are what its manifest declares and the person approved on its
-[review sheet](#the-review-sheet); a system program's are its manifest's. Intents carry a URL, files and a document type; nothing yet chooses a program for a file.
+[review sheet](#the-review-sheet); a system program's are its manifest's. Intents carry a URL, files and a document type, and the Open service chooses the application for
+files by their [type](services/open.md#handlers), reading them only in a restricted helper.
 Command lines, the launcher's Run row, still pass arguments, and only the desktop may run them.
 
 ## Identity
@@ -202,8 +203,10 @@ identity only, so "recent files" keep working across restarts.
 
 **Built** for open and save dialogs: the [Open service](services/open.md#the-powerbox) draws them in
 a dialog of the application's window and widens its file view, rather than handing it a `File`
-capability, since the C library's descriptors are paths; and it keeps grants under tokens. Drag and
-drop and "open with" are not built.
+capability, since the C library's descriptors are paths; and it keeps grants under tokens. **Built**
+for "open with" too: Files opens the application a person chose with the file, which the Loader adds
+to what it sees ([handlers](services/open.md#choosing-an-application)), and keeps no token. Drag and
+drop is not built.
 
 ### Revocation
 
@@ -320,7 +323,9 @@ message, and checks against it. Known cases:
 - **Loader, Files and Terminal**, which start and open programs for their callers.
 - **System applications that read untrusted content** run as sandboxed applications. Files can
   reach all of the user's files, so its thumbnails and previews run in
-  [restricted](library/loader.md#restricted-launch) helpers.
+  [restricted](library/loader.md#restricted-launch) helpers. **Built** for file types: the Open
+  service reads files' contents only in [Sniffer](services/open.md#the-sniffer), which sees only
+  the files it is asked about and only if the caller does. Files has no thumbnails or previews.
 
 Every interface a bundle can reach also needs Cap'n Proto traversal limits, checks on the kind and
 rights of carried handles, and fuzzing. Shared memory a client can change while a service reads it,

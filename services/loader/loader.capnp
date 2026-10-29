@@ -63,6 +63,11 @@ interface Loader {
   # malformed grant, or for `open` with a restriction or `profile`. See
   # library/loader.md#opened-programs.
   #
+  # A restricted launch with a view may name a `grantor` too, from a caller given `loader:open`: the
+  # program whose files the launched one reads for the caller, as the Open service's sniffer does.
+  # The view must then be within what `grantor` sees, or the launch fails with kAccessDenied; a
+  # grantor without a restricted view is kInvalid. See services/open.md#the-sniffer.
+  #
   # `approval`, when given with `open`, is what a person approved of the program's declaration on
   # its review sheet: the program has only the `uses` entries, `jit` and folders of its declaration
   # that it names, as the Open service opens an installed bundle. kInvalid without `open`. See

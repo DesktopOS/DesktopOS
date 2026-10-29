@@ -115,8 +115,9 @@ programs; they would need a file of their own on the user volume, which nothing 
 
 ### Who reads the section
 
-`application` holds what describes a program to people and to the desktop; file associations for a
-file manager would go there too. The Loader, Device Manager and Vfs know the key, so a manifest with
+`application` holds what describes a program to people and to the desktop: its launch entries, the
+reasons its [review sheet](../../services/policy.md#the-review-sheet) shows, and the files and URLs
+it [opens](../../services/open.md#handlers). The Loader, Device Manager and Vfs know the key, so a manifest with
 it parses, but never read inside it:
 
 - A mistake in it cannot fail a launch, or the Loader's installed catalog and so the boot, as a
@@ -144,11 +145,11 @@ The build checks both parts of every manifest it installs; see
 
 ## Application catalog
 
-`libapplications.so` ([catalog.h](../../user-include/applications/catalog.h)), used by the Shell and
-the compositor, reads `/Desktop/Manifests/Packages` once (the system volume is sealed) and each
+`libapplications.so` ([catalog.h](../../user-include/applications/catalog.h)), used by the Shell,
+the compositor and the Open service, reads `/Desktop/Manifests/Packages` once (the system volume is sealed) and each
 `/User/Apps/<name>/Manifest.json`, and its `Watcher` follows `/User/Apps` and each bundle's manifest.
-A bundle whose name matches a system program replaces that program's entries, as bare-name
-resolution does, even when it declares none. An entry carries the absolute path of its program, so
+A bundle whose name matches a system program replaces that program's entries and what it opens, as
+bare-name resolution does, even when it declares none. An entry carries the absolute path of its program, so
 what is listed is what runs. A bundle whose manifest does not parse, or that the Loader would refuse,
 is left out and logged. Bundles under `/Volumes` are not listed. The catalog is tested on the build
 machine (`application catalog`).

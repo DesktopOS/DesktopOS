@@ -12,6 +12,13 @@
       "minLength": 1,
       "default": "/Desktop/Apps/zsh"
     },
+    "editor": {
+      "type": "string",
+      "title": "Editor",
+      "description": "What a Terminal runs on a text file it is opened with, as from the Files window: a name the Loader resolves, or a path. It is given the file's path, under the same sandbox profile as the program.",
+      "minLength": 1,
+      "default": "/Desktop/Apps/vi"
+    },
     "profile": {
       "type": "string",
       "title": "Sandbox profile",

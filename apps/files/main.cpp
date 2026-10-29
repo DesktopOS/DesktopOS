@@ -1,11 +1,16 @@
 #include <base/executor.h>
 #include <base/log.h>
 #include <base/process.h>
+#include <base/registry.h>
+#include <base/rpc/client.h>
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
 #include <keyboard.capnp.h>
 #include <locale/locale.h>
+#include <open.rpc.h>
+#include <open/intent.h>
+#include <settings/opening.h>
 #include <settings/state.h>
 #include <string>
 #include <ui/appearance.h>
@@ -38,10 +43,7 @@ public:
                         ui::files::load(executor_, host, browser_, lifetime_, std::move(path),
                                         request);
                       },
-                  .opened =
-                      [this](const ui::files::Entry &entry) {
-                        browser_.report("No application opens " + entry.name + " yet.");
-                      },
+                  .opened = [this](const ui::files::Item &item) { openFile(item.path); },
                   .selected = [this] { titled(); },
                   .shown = [this](const std::string &folder) { folders_.follow(browser_, folder); },
                   .outline = true,
@@ -185,9 +187,12 @@ private:
     return root;
   }
 
-  // The browser, and the question deleting asks.
+  // The browser, the question deleting asks, and the choice of an application to open a file with.
   ui::Element view() {
     auto root = browser_.view("browser", lifetime_);
+    if (choosing_) {
+      root.popups.push_back(openWithDialog());
+    }
     if (!deleting_.empty()) {
       auto cancel = ui::Action{lifetime_.token(), [this] { deleting_.clear(); }};
       auto question =
@@ -209,8 +214,9 @@ private:
     return root;
   }
 
-  // The table's context menu: cutting, copying and deleting the selected entry, and pasting beside
-  // it, or into it when it is a folder.
+  // The table's context menu: opening the selected entry, with the application chosen for it or
+  // another, cutting, copying and deleting it, and pasting beside it, or into it when it is a
+  // folder.
   std::vector<ui::Element> contextMenu() {
     const auto *item = browser_.selection();
     auto act = [this](std::function<void()> run) {
@@ -220,13 +226,29 @@ private:
                         }};
     };
     auto beside = pasteFolder();
-    std::vector<ui::Element> items = {ui::menuItem("cut", "Cut", act([this] { cut(true); }),
-                                                   item != nullptr, ui::MenuMark::None, "Super+X"),
-                                      ui::menuItem("copy", "Copy", act([this] { cut(false); }),
-                                                   item != nullptr, ui::MenuMark::None, "Super+C"),
-                                      ui::menuItem("paste", "Paste",
-                                                   act([this, beside] { paste(beside); }),
-                                                   canPaste_, ui::MenuMark::None, "Super+V")};
+    std::vector<ui::Element> items;
+    if (item) {
+      items.push_back(ui::menuItem("open", "Open",
+                                   act([this, path = item->path, folder = item->folder] {
+                                     if (folder) {
+                                       browser_.go(path);
+                                     } else {
+                                       openFile(path);
+                                     }
+                                   }),
+                                   true, ui::MenuMark::None, "Enter"));
+      if (!item->folder) {
+        items.push_back(ui::menuItem("open-with", "Open With\u2026",
+                                     act([this, path = item->path] { chooseApplication(path); })));
+      }
+      items.push_back(ui::separator("opening"));
+    }
+    items.push_back(ui::menuItem("cut", "Cut", act([this] { cut(true); }), item != nullptr,
+                                 ui::MenuMark::None, "Super+X"));
+    items.push_back(ui::menuItem("copy", "Copy", act([this] { cut(false); }), item != nullptr,
+                                 ui::MenuMark::None, "Super+C"));
+    items.push_back(ui::menuItem("paste", "Paste", act([this, beside] { paste(beside); }),
+                                 canPaste_, ui::MenuMark::None, "Super+V"));
     if (item && item->folder) {
       items.push_back(ui::menuItem("paste-into", "Paste Into Folder",
                                    act([this, into = item->path] { paste(into); }), canPaste_));
@@ -237,9 +259,135 @@ private:
     return items;
   }
 
+  // Opens a file through the Open service, with the application the person chose for its type or
+  // the one the system would choose, or with `application`, as Handler.application names one. The
+  // application may change the file where this window could. See services/open.md#handlers.
+  void openFile(std::string path, std::string application = {}) {
+    host.perform([this, path = std::move(path), application = std::move(application)] {
+      return openWith(path, application);
+    });
+  }
+  base::Async<bool> openWith(std::string path, std::string application) {
+    auto named = ui::files::leaf(path);
+    auto opened = co_await base::openService(executor_, "open");
+    if (!opened.ok()) {
+      base::logError("The Open service is unavailable (%ld).", static_cast<long>(opened.status()));
+      if (running_) {
+        browser_.report("Could not open " + named + ".");
+      }
+      co_return false;
+    }
+    base::rpc::Client transport(executor_, opened.handles.service.take(), rpc::Open::kInterfaceId);
+    rpc::Open::Client broker(transport);
+    transport.start();
+    auto request = broker.filesRequest();
+    auto files = request.initFiles(1);
+    files[0].setPath(path.c_str());
+    files[0].setWrite(::access(path.c_str(), W_OK) == 0);
+    request.setApplication(application.c_str());
+    auto answer = co_await request.send();
+    transport.stop();
+    if (!running_) {
+      co_return false;
+    }
+    if (answer.status() == SystemCallError::kNotFound) {
+      browser_.report("No application opens " + named + ".");
+    } else if (!answer.ok() && (answer.status() != SystemCallError::kCanceled)) {
+      browser_.report("Could not open " + named + ".");
+      base::logError("Could not open %s (%ld).", path.c_str(), static_cast<long>(answer.status()));
+    }
+    co_return true;
+  }
+
+  // Asks which applications open a file, and shows them to choose from.
+  void chooseApplication(std::string path) {
+    host.perform([this, path = std::move(path)] { return askHandlers(path); });
+  }
+  base::Async<bool> askHandlers(std::string path) {
+    auto named = ui::files::leaf(path);
+    auto opened = co_await base::openService(executor_, "open");
+    if (!opened.ok()) {
+      if (running_) {
+        browser_.report("Could not find what opens " + named + ".");
+      }
+      co_return false;
+    }
+    base::rpc::Client transport(executor_, opened.handles.service.take(), rpc::Open::kInterfaceId);
+    rpc::Open::Client broker(transport);
+    transport.start();
+    auto request = broker.handlersRequest();
+    request.initFiles(1).set(0, path.c_str());
+    auto answer = co_await request.send();
+    transport.stop();
+    if (!running_) {
+      co_return false;
+    }
+    if (!answer.ok()) {
+      browser_.report(answer.status() == SystemCallError::kNotFound
+                          ? named + " is not there."
+                          : "Could not find what opens " + named + ".");
+      co_return true;
+    }
+    auto handlers = answer.results().getHandlers();
+    if (handlers.size() == 0) {
+      browser_.report("No application opens " + named + ".");
+      co_return true;
+    }
+    choosing_ = std::make_unique<Choosing>();
+    choosing_->path = path;
+    choosing_->type = answer.results().getType().cStr();
+    choosing_->description = answer.results().getDescription().cStr();
+    for (auto handler : handlers) {
+      choosing_->handlers.push_back({handler.getApplication().cStr(), handler.getName().cStr()});
+    }
+    choosing_->application.set(choosing_->handlers.front().application);
+    host.invalidate();
+    co_return true;
+  }
+
+  // The applications that open the file, the one it would open with chosen, and whether to keep
+  // the choice for every file of its type.
+  ui::Popup openWithDialog() {
+    auto cancel = ui::Action{lifetime_.token(), [this] { choosing_.reset(); }};
+    std::vector<ui::Element> rows;
+    rows.push_back(ui::paragraph("about", "Open " + ui::files::leaf(choosing_->path) + " (" +
+                                              choosing_->description + ") with:"));
+    for (size_t index = 0; index < choosing_->handlers.size(); ++index) {
+      const auto &handler = choosing_->handlers[index];
+      rows.push_back(ui::radioButton("application-" + std::to_string(index), handler.name,
+                                     handler.application, choosing_->application.bind()));
+    }
+    rows.push_back(
+        ui::checkbox("always", "Always use it for this type of file", choosing_->always.bind()));
+    rows.push_back(ui::row(
+        "answer", {ui::spacer("gap"),
+                   ui::defaultButton("open", "Open", {lifetime_.token(), [this] { openChosen(); }}),
+                   ui::button("keep", "Cancel", cancel)}));
+    auto height = 120 + 22 * static_cast<float>(choosing_->handlers.size());
+    auto dialog = ui::dialog("open-with", "Open With", ui::column("choices", std::move(rows)), 380,
+                             height, cancel);
+    dialog.focus = true;
+    dialog.escape = true;
+    return dialog;
+  }
+  void openChosen() {
+    auto choosing = std::move(choosing_);
+    auto application = choosing->application.get();
+    if (choosing->always.get()) {
+      std::string error;
+      if (!settings::opening::choose(settings::opening::kTypes, choosing->type, application,
+                                     error)) {
+        base::logError("The choice of %s for %s was not kept: %s", application.c_str(),
+                       choosing->type.c_str(), error.c_str());
+        browser_.report("The choice was not kept.");
+      }
+    }
+    openFile(choosing->path, application);
+  }
+
   // Super+X, Super+C and Super+V, and Delete, while the table has focus.
   bool fileKey(const window::Event &event) {
-    if (!ui::names(host.tree().focus(), "files") || !deleting_.empty()) {
+    if (!ui::names(host.tree().focus(), "files") || !deleting_.empty() || choosing_) {
       return false;
     }
     switch (event.kind) {
@@ -453,6 +601,20 @@ private:
   bool canPaste_ = false;
   std::string deleting_;
   bool deletingFolder_ = false;
+  // The file Open With is choosing an application for, while its dialog is shown.
+  struct Choosing {
+    struct Handler {
+      std::string application;
+      std::string name;
+    };
+    std::string path;
+    std::string type;
+    std::string description;
+    std::vector<Handler> handlers;
+    ui::State<std::string> application{""};
+    ui::State<bool> always{false};
+  };
+  std::unique_ptr<Choosing> choosing_;
   ui::files::Browser browser_;
 
 public:
@@ -462,9 +624,13 @@ private:
   ui::launcher::ApplicationMenu menu_;
 };
 
-// Where the window starts: the folder named on the command line, relative to the working
-// directory, or the home folder.
+// Where the window starts: the folder or file it was opened with, the folder named on the command
+// line, relative to the working directory, or the home folder. A file is shown selected in its
+// folder.
 std::string startingFolder(const char *named) {
+  if (auto intent = open::takeIntent(); intent && !intent->files.empty()) {
+    return intent->files.front().path;
+  }
   std::string base = "/";
   if (char cwd[1024]; getcwd(cwd, sizeof(cwd))) {
     base = cwd;

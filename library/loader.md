@@ -260,7 +260,10 @@ launcher's.
 Every entry must be within the program's declaration: a service it may open, a scope
 it is given for that service, or a wildcard within one of its own; a view must be
 within what the launcher sees; `jit` needs the
-manifest's `jit`. A restriction asking for more fails the launch with `kAccessDenied`,
+manifest's `jit`. A launcher given `loader:open` may also name a `grantor`, the program
+it reads files for, and the view must then be within what that program sees too, or the
+launch fails with `kAccessDenied`: the Open service starts its
+[sniffer](../services/open.md#the-sniffer) this way. A restriction asking for more fails the launch with `kAccessDenied`,
 logging which entry, rather than running the program with something else. One that
 is malformed (an empty name or scope, a misplaced `*`, a repeated entry or grant, a
 grant whose path is not absolute or holds `.` or `..`) fails with `kInvalid`.

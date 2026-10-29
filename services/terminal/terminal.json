@@ -8,6 +8,7 @@
         "keywords": ["shell", "console", "command line", "zsh"],
         "icon": "terminal"
       }
-    ]
+    ],
+    "opens": { "types": ["text/plain"] }
   }
 }

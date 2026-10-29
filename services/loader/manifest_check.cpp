@@ -10,9 +10,12 @@
 // mistake fails the build rather than the boot: the Loader refuses an installed catalog with a
 // manifest that does not parse or conflicts with another, and the Device Manager and Vfs skip one.
 // Each manifest's `application` section is checked too, though the system never refuses one for it,
-// since the launcher would otherwise leave the program out with only a line in the log.
+// since the launcher would otherwise leave the program out with only a line in the log, and the
+// types its `opens` names must be in the registry of file types, which would otherwise never match
+// them.
 //
-//   manifest-check --stamp <output> --installed <manifest>... --boot <manifest>...
+//   manifest-check --stamp <output> --types <registry> --installed <manifest>... --boot
+//   <manifest>...
 //
 // `--installed` names the manifests on the system volume and `--boot` those in the boot archive.
 // Each set must form a catalog, and every boot manifest must be installed too, since the Loader
@@ -20,6 +23,7 @@
 // written only when everything passes, which is what the build depends on.
 #include "manifest.h"
 
+#include <applications/types.h>
 #include <cstdio>
 #include <fstream>
 #include <iterator>
@@ -40,7 +44,8 @@ bool readFile(const std::string &path, std::string &text) {
 }
 
 // Parses each of `paths` and adds it to `catalog`, reporting every failure rather than the first.
-bool check(const std::vector<std::string> &paths, std::vector<Declaration> &catalog) {
+bool check(const std::vector<std::string> &paths, const applications::Types &types,
+           std::vector<Declaration> &catalog) {
   bool passed = true;
   for (const auto &path : paths) {
     std::string text;
@@ -68,12 +73,20 @@ bool check(const std::vector<std::string> &paths, std::vector<Declaration> &cata
       std::fprintf(stderr, "%s: %s.\n", path.c_str(), error.c_str());
       passed = false;
     }
+    for (const auto &type : application.opens.types) {
+      if (!types.find(type)) {
+        std::fprintf(stderr, "%s: opens %s, which the registry of file types does not have.\n",
+                     path.c_str(), type.c_str());
+        passed = false;
+      }
+    }
   }
   return passed;
 }
 
 int run(int argc, char **argv) {
   std::string stamp;
+  std::string registry;
   std::vector<std::string> installed;
   std::vector<std::string> boot;
   std::vector<std::string> *list = nullptr;
@@ -81,6 +94,8 @@ int run(int argc, char **argv) {
     std::string_view argument = argv[index];
     if (argument == "--stamp" && (index + 1 < argc)) {
       stamp = argv[++index];
+    } else if (argument == "--types" && (index + 1 < argc)) {
+      registry = argv[++index];
     } else if (argument == "--installed") {
       list = &installed;
     } else if (argument == "--boot") {
@@ -93,15 +108,22 @@ int run(int argc, char **argv) {
     }
   }
 
-  if (stamp.empty()) {
-    std::fprintf(stderr, "manifest-check: --stamp is required.\n");
+  if (stamp.empty() || registry.empty()) {
+    std::fprintf(stderr, "manifest-check: --stamp and --types are required.\n");
     return 2;
+  }
+
+  applications::Types types;
+  std::string error;
+  if (!types.read(registry, error)) {
+    std::fprintf(stderr, "%s.\n", error.c_str());
+    return 1;
   }
 
   std::vector<Declaration> installedCatalog;
   std::vector<Declaration> bootCatalog;
-  bool passed = check(installed, installedCatalog);
-  passed = check(boot, bootCatalog) && passed;
+  bool passed = check(installed, types, installedCatalog);
+  passed = check(boot, types, bootCatalog) && passed;
 
   for (const auto &declaration : bootCatalog) {
     bool found = false;

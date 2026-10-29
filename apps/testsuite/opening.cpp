@@ -16,6 +16,7 @@
 #include <loader.rpc.h>
 #include <open.rpc.h>
 #include <policy.rpc.h>
+#include <settings/opening.h>
 #include <spawn.h>
 #include <string>
 #include <sys/stat.h>
@@ -26,8 +27,9 @@
 // Opening: the Open service starts a program as itself, bounded by its own declaration and seeing
 // what an opened program sees (its data directory, the system volume, a private /tmp, what its
 // manifest's `files` adds and the files of its intent), and only a caller given open:command runs
-// command lines. Loader.widen adds to a running program's view. Checked through AccessProbe, run
-// as a command line and installed as a bundle with launch entries. See
+// command lines. It opens files with the application chosen for their type, which a helper seeing
+// only them reads. Loader.widen adds to a running program's view. Checked through AccessProbe, run
+// as a command line and installed as bundles with launch entries and with `opens`. See
 // library/loader.md#opened-programs and services/open.md.
 namespace desktop::opening_test {
 namespace {
@@ -396,6 +398,177 @@ void ownSettings(Checks &checks) {
   (void)unlink(saved.c_str());
 }
 
+// What Open.handlers answered: its status, each file's type, the type they share, and the
+// applications in order, each with whether the person chose it.
+struct Handled {
+  SystemCallError status = SystemCallError::kSuccess;
+  std::vector<std::string> types;
+  std::string type;
+  std::vector<std::pair<std::string, bool>> handlers;
+};
+
+Handled handlers(const std::vector<std::string> &files) {
+  Handled handled;
+  auto opened = base::openService("open");
+  if (!opened.ok()) {
+    handled.status = opened.status();
+    return handled;
+  }
+  base::rpc::Client transport(opened.handles.service.take(), rpc::Open::kInterfaceId);
+  rpc::Open::Client broker(transport);
+  auto request = broker.handlersRequest();
+  auto given = request.initFiles(static_cast<unsigned>(files.size()));
+  for (unsigned index = 0; index < given.size(); ++index) {
+    given.set(index, files[index].c_str());
+  }
+  auto answer = request.send().wait();
+  handled.status = answer.status();
+  if (answer.ok()) {
+    for (auto type : answer.results().getTypes()) {
+      handled.types.emplace_back(type.cStr());
+    }
+    handled.type = answer.results().getType().cStr();
+    for (auto handler : answer.results().getHandlers()) {
+      handled.handlers.emplace_back(handler.getApplication().cStr(), handler.getChosen());
+    }
+  }
+  return handled;
+}
+
+// Opens `files` with `application`, or what the service chooses, and returns its exit code, or a
+// negated status if the service refused.
+int files(const std::vector<std::string> &files, const std::string &application = {}) {
+  auto opened = base::openService("open");
+  if (!opened.ok()) {
+    return -static_cast<int>(opened.status());
+  }
+  base::rpc::Client transport(opened.handles.service.take(), rpc::Open::kInterfaceId);
+  rpc::Open::Client broker(transport);
+  auto request = broker.filesRequest();
+  auto given = request.initFiles(static_cast<unsigned>(files.size()));
+  for (unsigned index = 0; index < given.size(); ++index) {
+    given[index].setPath(files[index].c_str());
+  }
+  request.setApplication(application.c_str());
+  auto answer = request.send().wait();
+  if (!answer.ok()) {
+    return -static_cast<int>(answer.status());
+  }
+  return exitOf(answer.handles.process.take());
+}
+
+// Opening files by type: the service finds each file's type with a helper that sees only the files,
+// and opens them with the application the person chose for the type, or the one that opens it most
+// particularly. TypeProbe, a bundle of AccessProbe opening FLAC sound and text, records the intent
+// it is opened with. See services/open.md#handlers.
+void handled(Checks &checks, const std::string &root) {
+  const std::string bundle = "/User/Apps/TypeProbe";
+  const auto program = bundle + "/TypeProbe";
+  const auto manifest = bundle + "/Manifest.json";
+  const std::string record = "/User/State/TypeProbe/opened";
+  const auto sound = root + "/opening-sound";
+  const auto misnamed = root + "/opening-misnamed.flac";
+  const auto text = root + "/opening-text.txt";
+  const std::string choices = "/User/Settings/System/Opening.json";
+  auto madeApps = !mkdir("/User/Apps", 0755);
+  auto kept = read(kApprovals);
+  auto keptChoices = read(choices);
+  // Saving a choice makes the folders the settings are kept in.
+  auto hadSettings = access("/User/Settings", F_OK) == 0;
+  auto hadSystem = access("/User/Settings/System", F_OK) == 0;
+  auto remove = [&] {
+    for (const auto &path : {manifest, program, record, sound, misnamed, text}) {
+      (void)unlink(path.c_str());
+    }
+    (void)rmdir(bundle.c_str());
+  };
+  remove();
+
+  auto image = read(kProbe);
+  (void)mkdir("/User/State/Policy", 0700);
+  if (image.empty() || mkdir(bundle.c_str(), 0755) || !write(program, image) ||
+      chmod(program.c_str(), 0755) ||
+      !write(manifest, R"({"program": "TypeProbe", "application": {"opens":
+                            {"types": ["audio/flac", "text/plain"]}}})") ||
+      !write(kApprovals,
+             R"({"applications": {")" + program + R"(": {"approved": [], "declined": []}}})") ||
+      !write(sound, std::string("fLaC\0\0\0\x22", 8)) || !write(misnamed, "plain words") ||
+      !write(text, "words")) {
+    desktop::base::logError("Opening: TypeProbe could not be written (errno %d).", errno);
+    ++checks.failures;
+    remove();
+    return;
+  }
+
+  auto sounded = handlers({sound});
+  checks.expect(sounded.status == SystemCallError::kSuccess && sounded.types.size() == 1 &&
+                    sounded.types[0] == "audio/flac" && !sounded.handlers.empty() &&
+                    sounded.handlers[0].first == program && !sounded.handlers[0].second,
+                true, "the type of a file known by its contents, and the application opening it");
+  auto named = handlers({misnamed});
+  checks.expect(named.types == std::vector<std::string>{"text/plain"} &&
+                    named.handlers.size() >= 2 && named.handlers[0].first == "Terminal",
+                true, "a file whose contents contradict its name, opened by the system's handler");
+  auto mixed = handlers({text, sound});
+  checks.expect(mixed.type == "application/octet-stream" && mixed.handlers.size() == 1 &&
+                    mixed.handlers[0].first == program,
+                true, "only an application opening every file is offered for them together");
+  auto folder = handlers({root});
+  checks.expect(folder.types == std::vector<std::string>{"inode/directory"} &&
+                    !folder.handlers.empty() && folder.handlers[0].first == "Files",
+                true, "a folder, opened by Files");
+  checks.expect(static_cast<int>(handlers({root + "/opening-absent"}).status),
+                static_cast<int>(SystemCallError::kNotFound),
+                "the type of a file that is not there");
+
+  checks.expect(files({sound}), kAllowed, "opening a file with the application that opens it");
+  checks.expect(read(record) == "audio/flac\n" + sound + "\n", true,
+                "the intent an application is opened for a file with");
+  checks.expect(files({sound}, "Terminal"), -static_cast<int>(SystemCallError::kNotFound),
+                "opening a file with an application that does not open it");
+
+  // The person's choice comes first, even over the system's own handler.
+  std::string error;
+  checks.expect(settings::opening::choose(settings::opening::kTypes, "text/plain", program, error),
+                true, "choosing an application for text");
+  auto chosen = handlers({text});
+  checks.expect(!chosen.handlers.empty() && chosen.handlers[0].first == program &&
+                    chosen.handlers[0].second,
+                true, "the application chosen for a type comes first");
+  checks.expect(files({text}), kAllowed, "opening a file with the application chosen for it");
+  checks.expect(read(record) == "text/plain\n" + text + "\n", true,
+                "the application chosen for a type opened its file");
+  if (keptChoices.empty()) {
+    (void)unlink(choices.c_str());
+  } else {
+    (void)write(choices, keptChoices);
+  }
+  if (!hadSystem) {
+    (void)rmdir("/User/Settings/System");
+  }
+  if (!hadSettings) {
+    (void)rmdir("/User/Settings");
+  }
+
+  // The helper reads only what its caller sees.
+  checks.expect(run(kProbe, {"launch", "--uses", "logger,vfs,loader,open", "--files", "r:/Desktop",
+                             "files", sound}),
+                kRefused, "opening a file its caller does not see");
+  checks.expect(run(kProbe, {"launch", "--uses", "logger,vfs,loader,open", "--files",
+                             "r:/Desktop,r:" + sound, "files", sound}),
+                kAllowed, "opening a file its caller sees");
+
+  remove();
+  if (kept.empty()) {
+    (void)unlink(kApprovals.c_str());
+  } else {
+    (void)write(kApprovals, kept);
+  }
+  if (madeApps) {
+    (void)rmdir("/User/Apps");
+  }
+}
+
 // Loader.widen, which the suite's loader:open allows: a running program sees a file once it has
 // been given it, and not before.
 void widened(Checks &checks, const std::string &outside) {
@@ -497,6 +670,7 @@ int useOpening(const std::string &root) {
   }
   commands(checks, outside);
   bundled(checks, root, outside);
+  handled(checks, root);
   ownSettings(checks);
   widened(checks, outside);
   powerbox(checks);

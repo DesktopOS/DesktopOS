@@ -386,6 +386,50 @@ int probeOpen(bool command, std::vector<const char *> arguments) {
   return exitOfOpened(answer);
 }
 
+// Asks the Open service to open `files`, to read, with the application it chooses for them, and
+// returns that application's exit code.
+int probeFiles(std::vector<const char *> files) {
+  auto opened = desktop::base::openService("open");
+  if (!opened.ok()) {
+    return exitFor(opened.status());
+  }
+  desktop::base::rpc::Client transport(opened.handles.service.take(),
+                                       desktop::rpc::Open::kInterfaceId);
+  desktop::rpc::Open::Client broker(transport);
+  auto request = broker.filesRequest();
+  auto given = request.initFiles(static_cast<unsigned>(files.size()));
+  for (unsigned index = 0; index < given.size(); ++index) {
+    given[index].setPath(files[index]);
+  }
+  auto answer = request.send().wait();
+  return exitOfOpened(answer);
+}
+
+// Opened with no arguments, as the Open service opens an application for files: records the
+// intent's type and files in `opened` in its data directory, one to a line, and reads each file.
+int probeOpened(const char *name) {
+  auto intent = desktop::open::takeIntent();
+  if (!intent || intent->files.empty()) {
+    return kFailed;
+  }
+  std::string record = intent->type + "\n";
+  for (const auto &file : intent->files) {
+    record += file.path + (file.write ? " write" : "") + "\n";
+    if (auto read = probeFile("read", file.path.c_str())) {
+      return read;
+    }
+  }
+  std::string program(name);
+  auto path = "/User/State/" + program.substr(program.rfind('/') + 1) + "/opened";
+  int descriptor = open(path.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0600);
+  if (descriptor < 0) {
+    return exitForErrno(errno);
+  }
+  auto written = write(descriptor, record.data(), record.size());
+  close(descriptor);
+  return (written == static_cast<ssize_t>(record.size())) ? kAllowed : kFailed;
+}
+
 // Whether this program was opened with an intent of `url` and `files`, reading each.
 int probeIntent(const char *url, std::vector<const char *> files) {
   auto intent = desktop::open::takeIntent();
@@ -722,6 +766,9 @@ int probePlacement() {
 
 int main(int argc, char *argv[], char *[]) {
   const bool named = (argc == 3) && (!strcmp(argv[1], "service") || !strcmp(argv[1], "device"));
+  if (argc == 1) {
+    return probeOpened(argv[0]);
+  }
   if ((argc == 2) && !strcmp(argv[1], "execute")) {
     return probeExecute();
   }
@@ -775,6 +822,9 @@ int main(int argc, char *argv[], char *[]) {
   if ((argc >= 5) && !strcmp(argv[1], "open")) {
     return probeOpen(false, std::vector<const char *>(argv + 2, argv + argc));
   }
+  if ((argc >= 3) && !strcmp(argv[1], "files")) {
+    return probeFiles(std::vector<const char *>(argv + 2, argv + argc));
+  }
   if ((argc >= 3) && !strcmp(argv[1], "intent")) {
     return probeIntent(argv[2], std::vector<const char *>(argv + 3, argv + argc));
   }
@@ -807,7 +857,8 @@ int main(int argc, char *argv[], char *[]) {
                     "[--temporary <name>] "
                     "<arguments> | run <program> <arguments> | read|write|remove <path> | "
                     "lists <dir> <name> | command <program> <arguments> | "
-                    "open <path> <entry> <url> [<file>...] | intent <url> [<file>...] | "
+                    "open <path> <entry> <url> [<file>...] | files <file>... | "
+                    "intent <url> [<file>...] | (no arguments, opened for files) | "
                     "widened <path> | reach|connect|send <address> <port> | "
                     "listen <address> | pair | lookup <name>\n");
     return kFailed;

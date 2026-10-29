@@ -106,8 +106,51 @@ private:
 };
 
 // Whether `name` is written as a media type is: a top-level name and a subtype, each of lower-case
-// letters, digits and the symbols media types allow, or a subtype of `*` for a family of types.
-Export bool isTypeName(std::string_view name);
+// letters, digits and the symbols RFC 6838 allows after the first character, or a subtype of `*`
+// for a family of types. Inline, as is isScheme, so the manifest parser checks a handler's
+// declaration without the registry.
+inline bool isTypeName(std::string_view name) {
+  auto part = [](std::string_view part) {
+    auto plain = [](char character) {
+      return ((character >= 'a') && (character <= 'z')) ||
+             ((character >= '0') && (character <= '9'));
+    };
+    if (part.empty() || !plain(part.front())) {
+      return false;
+    }
+    for (auto character : part) {
+      if (!plain(character) &&
+          (std::string_view("!#$&^_.+-").find(character) == std::string_view::npos)) {
+        return false;
+      }
+    }
+    return true;
+  };
+  auto slash = name.find('/');
+  if ((slash == std::string_view::npos) || (name.size() > Type::kMaximumName)) {
+    return false;
+  }
+  auto subtype = name.substr(slash + 1);
+  return part(name.substr(0, slash)) && ((subtype == "*") || part(subtype));
+}
+
+// Whether `scheme` is written as a URL's scheme is, in lower case: a letter, then letters, digits,
+// `+`, `-` and `.` (RFC 3986), at most kMaximumScheme bytes.
+inline constexpr size_t kMaximumScheme = 32;
+inline bool isScheme(std::string_view scheme) {
+  if (scheme.empty() || (scheme.size() > kMaximumScheme) || (scheme.front() < 'a') ||
+      (scheme.front() > 'z')) {
+    return false;
+  }
+  for (auto character : scheme) {
+    if (!(((character >= 'a') && (character <= 'z')) ||
+          ((character >= '0') && (character <= '9')) || (character == '+') || (character == '-') ||
+          (character == '.'))) {
+      return false;
+    }
+  }
+  return true;
+}
 
 // Whether `head` reads as text: UTF-8, with no control characters but tab, line and page breaks
 // and Escape. A character cut off by the end of the head counts.

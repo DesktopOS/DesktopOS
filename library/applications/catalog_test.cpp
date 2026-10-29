@@ -80,7 +80,10 @@ int run() {
              {"name":"Settings","keywords":["preferences"],"icon":"settings"}]}})");
   write(roots.manifests + "/terminal.json",
         R"({"program":"Terminal","application":{"launch":[{"name":"terminal"},
-             {"name":"Top","arguments":["--hold","top"]}]}})");
+             {"name":"Top","arguments":["--hold","top"]}],"opens":{"types":["text/plain"]}}})");
+  write(roots.system + "/Viewer", "program");
+  write(roots.manifests + "/viewer.json",
+        R"({"program":"Viewer","application":{"opens":{"types":["image/*"],"schemes":["view"]}}})");
   write(roots.manifests + "/network.json", R"({"program":"Network","services":["network"]})");
   write(roots.manifests + "/wireless.json",
         R"({"program":"Wireless","services":["wireless","bar.wireless"]})");
@@ -123,10 +126,26 @@ int run() {
          "A program whose entries name no icon finds its first, with none.");
   expect(catalog.forProgram("ls") == nullptr, "A program with no entries finds none.");
 
+  const auto &handlers = catalog.handlers();
+  expect(handlers.size() == 2, "Each present system program that opens something is a handler.");
+  if (handlers.size() == 2) {
+    expect((handlers[0].name == "terminal") && (handlers[1].name == "Viewer"),
+           "A handler is named by its first entry, or by its program, in order of name.");
+    expect((handlers[0].types == std::vector<std::string>{"text/plain"}) &&
+               (handlers[1].schemes == std::vector<std::string>{"view"}),
+           "A handler carries what it opens.");
+    expect((handlers[1].application() == "Viewer") &&
+               (handlers[1].path == roots.system + "/Viewer"),
+           "A system handler is known by its name and starts the system's program.");
+  }
+  expect(catalog.entries().size() == 3, "A program that only opens files has no entries.");
+
   // Bundles.
   makeDirectory(roots.user);
   makeBundle(roots, "Doom",
-             R"({"program":"Doom","uses":["windows"],"application":{"launch":[{"name":"Doom"}]}})");
+             R"({"program":"Doom","uses":["windows"],"application":{"launch":[{"name":"Doom"}],
+                 "opens":{"types":["application/x-doom"]}}})");
+  makeBundle(roots, "Viewer", R"({"program":"Viewer"})");
   makeBundle(roots, "settings",
              R"({"program":"settings","application":{"launch":[{"name":"My Settings"}]}})");
   makeBundle(roots, "Plain", "");
@@ -144,6 +163,12 @@ int run() {
   expect(names == std::vector<std::string>{"Doom", "My Settings", "terminal", "Top"},
          "A bundle's entries are listed and replace those of the system program it shares a name "
          "with, ignoring case.");
+  names.clear();
+  for (const auto &handler : catalog.handlers()) {
+    names.push_back(handler.application());
+  }
+  expect(names == std::vector<std::string>{roots.user + "/Doom/Doom", "Terminal"},
+         "A bundle's handler is known by its path, and one opening nothing replaces the system's.");
   if (!catalog.entries().empty()) {
     const auto &doom = catalog.entries().front();
     expect((doom.path == roots.user + "/Doom/Doom") && (doom.bundle == roots.user + "/Doom"),
@@ -156,7 +181,7 @@ int run() {
   expect(hasProblem(catalog, "Greedy/Manifest.json"),
          "A manifest the Loader would refuse for a bundle is reported.");
   expect(!hasProblem(catalog, "Plain"), "A bundle without a manifest is not a problem.");
-  expect(catalog.bundles().size() == 5, "Only directories holding their program are bundles.");
+  expect(catalog.bundles().size() == 6, "Only directories holding their program are bundles.");
 
   // A bundle that declares nothing still replaces the system program.
   write(roots.user + "/settings/Manifest.json", R"({"program":"settings"})");

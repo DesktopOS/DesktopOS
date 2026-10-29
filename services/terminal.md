@@ -26,6 +26,7 @@ kept in `/User/State/Terminal/Settings.json`.
 | Key | Effect |
 |---|---|
 | `program` | What runs when the Terminal is given no program, zsh by default. Read at start. |
+| `editor` | What runs on a file the Terminal is [opened with](#opening-files), vi by default. Read at start. |
 | `profile` | The [sandbox profile](../library/loader.md#sandbox-profiles) the program runs under, Full access by default; `Terminal --profile <name>` names another for one window. A profile that cannot be read runs nothing. Read at start. |
 | `scheme` | The color scheme in `schemes` the window draws in, `Lamplight` by default. |
 | `schemes` | Color schemes by name: default text and background and the sixteen ANSI colors. |
@@ -54,6 +55,16 @@ removes a shipped one.
 
 The font is the system's `fonts.monospace` appearance setting; see
 [Resizing and presentation](#resizing-and-presentation).
+
+## Opening files
+
+The Terminal declares that it opens text, `text/plain`, so the [Open service](open.md#handlers)
+opens it for any text file no application declares more particularly, as the Files window does
+when one is double-clicked. Opened with a file and given no program, it runs its `editor` setting
+on the file's path, under its sandbox profile as it runs any program, and ends when the editor
+does. Only the first file of the intent is edited. The file is in the Terminal's view, as an opened
+program's given files are; the editor sees it under Full access, but under a profile whose view
+leaves it out it does not.
 
 ## Menu
 

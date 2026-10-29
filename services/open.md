@@ -1,10 +1,10 @@
 # Opening programs
 
 The Open service opens programs as themselves, for the desktop and for any program that declares
-`open`. It is the broker [security.md](../security.md#opening) describes: what it starts has what
-its own declaration gives it, not the authority of whoever asked, and is given a typed intent rather
-than an argument vector. [open.capnp](open/open.capnp) is its interface, and
-[open.cpp](open/open.cpp) the service.
+`open`: an application by name, or the application that opens a file. It is the broker
+[security.md](../security.md#opening) describes: what it starts has what its own declaration gives
+it, not the authority of whoever asked, and is given a typed intent rather than an argument vector.
+[open.capnp](open/open.capnp) is its interface, and [open.cpp](open/open.cpp) the service.
 
 The service identifies its caller by the connection the Loader made (`Provider.connect`'s session,
 application and scopes), never by anything in a message. It holds `loader:open`, which only it
@@ -48,9 +48,10 @@ The Settings application takes `settings:<domain>` and shows that domain, which 
 launcher's Settings menu opens it.
 
 `useOpening` in [opening.cpp](../apps/testsuite/opening.cpp) runs AccessProbe as a command line and
-installs it as a bundle with launch entries, to check what opened programs see, intents, widening a
-running program's view, and the refusals, the powerbox's included. Choosing a file needs a person,
-so the dialog itself is checked by hand.
+installs it as bundles with launch entries and with `opens`, to check what opened programs see,
+intents, files' types and the applications chosen for them, widening a running program's view, and
+the refusals, the powerbox's and the sniffer's included. Choosing a file needs a person, so the
+dialogs themselves are checked by hand.
 
 ## File types
 
@@ -79,6 +80,74 @@ A file's contents decide its type first, and its name only refines it (`Types::i
 Each type's lineage, itself and what it conforms to, runs nearest first, each type after every one
 there that conforms to it, so an SVG picture's runs through pictures, XML and text before data. The
 `file types` host test checks the registry and these rules.
+
+## Handlers
+
+An application declares what it opens in its manifest's `application` section, beside its
+[launch entries](../apps/shell/launcher.md#application-entries):
+
+```json
+"application": {
+  "launch": [{ "name": "Terminal", "icon": "terminal" }],
+  "opens": { "types": ["text/plain"] }
+}
+```
+
+`types` are media types, each a type of the registry or a family such as `image/*`, and the
+application opens files of those types and of every type that conforms to one: the Terminal, which
+declares text, opens HTML and C++ source too. `schemes` names URL schemes, in lower case and without
+the colon. The [application catalog](../apps/shell/launcher.md#application-catalog) lists every
+installed program that declares either as a handler (`Catalog::handlers`), a bundle's replacing a
+system program's of its name as its entries do, and one may declare `opens` without launch entries.
+`parseApplication` checks the names; the build refuses a system manifest naming a type the registry
+lacks, and a bundle's such type is never matched. Files opens folders, `inode/directory`, and the
+Terminal text, which it [edits](terminal.md#opening-files).
+
+### Choosing an application
+
+`Open.handlers` answers with the types of up to `Intent::kMaximumFiles` files, the type they all
+conform to and its description, and the installed applications that open every one, in the order
+`Open.files` would choose them. `Open.files` opens the files with the first, or with the one its
+`application` names, and gives it an intent of the files and their type. Each application is named
+by its identity, as [security.md](../security.md#identity) defines it: a system program by its
+name and a bundle by its program's path. Both refuse with `kAccessDenied` a file the caller does
+not see and with `kNotFound` one that is not there, and `Open.files` with `kNotFound` files nothing
+installed opens. The person's choices are the `system.opening` settings domain
+([opening.json](open/opening.json), read by [settings/opening.h](../user-include/settings/opening.h)):
+`types` maps a media type to an application's identity, as the Files window's Open With dialog
+writes it.
+
+The order walks the lineage of the type the files share, nearest first. At each type, an
+application the person chose for it comes first, if it is installed and opens the files; otherwise,
+if some application declares that type itself, the one that does comes first; otherwise the walk
+goes on to the next type. So a choice for text covers HTML, unless HTML has a choice of its own or
+an application that declares HTML. The rest follow by the nearest type of the lineage each declares,
+the system's programs before bundles where two declare the same, then by name, so a bundle a
+person installs does not take text from the Terminal until they choose it. A choice naming an
+application that is not installed, or that does not open the type, is passed over.
+
+The opening is an [opened launch](#opening-an-application) of the application with no launch
+entry, and an installed bundle goes through its review sheet first, as when the launcher opens it.
+Each file is given to read, or to write where the caller says, which the Loader checks against what
+the caller sees; Files gives a file to write when it may write it.
+
+### The sniffer
+
+The service never reads a file's contents itself. For each request it starts Sniffer
+([sniffer.cpp](open/sniffer.cpp)), a helper without a manifest, through a
+[restricted launch](../library/loader.md#restricted-launch) that keeps only `vfs` and whose view is
+the files asked about, to read: it cannot open the log, start a program or see any other file. The
+service passes it the registry's text and the paths on a startup channel, and it answers there with
+a type for each, read from the file's first 4 KiB as `Types::identify` does; a folder is a folder,
+and a device or anything else that is not a plain file is data, unread. The launch names the caller
+as its `grantor`, and the Loader refuses it with `kAccessDenied` unless that view is within what the
+caller sees, so the helper cannot be used to learn anything about a file the caller could not read.
+
+The answer is checked as any message is: one type of the registry, or none for a file that is not
+there, for each file. A helper that has not answered within five seconds is ended. One that fails
+or answers with anything else leaves the files known by their extensions alone, as an unmarked
+file's would be, since a file that crashes it gains nothing a name could not. One helper serves one
+request, so what a file does to it reaches no other file.
 
 ## The powerbox
 
@@ -127,8 +196,14 @@ runs under the name, so it is given the file it chose and an empty token, and re
 
 ## Limitations
 
-- **Nothing opens files yet.** There are no file associations, so nothing chooses a program for a
-  file, and the Files application cannot open one.
+- **Types are the system's.** A bundle names types the registry has, and cannot add one, so a
+  format the registry lacks is data to every application.
+- **One application per request.** `Open.files` opens files of different types together only with
+  an application that opens them all.
+- **A helper per request.** Each type lookup starts a process, so nothing finds the type of every
+  file a folder lists, and Files shows none.
+- **URLs are not opened by scheme yet.** Manifests declare `schemes`, but nothing routes a URL by
+  them.
 - **Identity is a path.** An installed bundle is identified by where it is, so moving or
   reinstalling it elsewhere leaves its grants behind. A program that is not opened, such as a
   script's interpreter, keeps its grants under the interpreter's name.

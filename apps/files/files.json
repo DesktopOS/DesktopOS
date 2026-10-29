@@ -1,6 +1,6 @@
 {
   "program": "Files",
-  "uses": ["windows"],
+  "uses": ["windows", "open"],
   "files": "all",
   "application": {
     "launch": [
@@ -9,6 +9,7 @@
         "keywords": ["file manager", "folders", "browse", "explorer", "documents"],
         "icon": "files"
       }
-    ]
+    ],
+    "opens": { "types": ["inode/directory"] }
   }
 }

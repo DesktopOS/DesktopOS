@@ -1,0 +1,23 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Opening",
+  "description": "The applications chosen to open files of a type or URLs of a scheme. An application is named as the system knows it: a system program by its name, such as Terminal, and an installed bundle by its program's path, such as /User/Apps/Doom/Doom. A choice counts only while that application is installed and opens what it was chosen for; otherwise the one the system would choose opens it.",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "types": {
+      "type": "object",
+      "title": "File types",
+      "description": "The application chosen for each type of file, by its media type, such as text/plain. A choice covers the narrower types too, such as text/html for text/plain, except one with a choice of its own or an application that opens that type in particular.",
+      "default": {},
+      "additionalProperties": { "type": "string", "minLength": 1 }
+    },
+    "schemes": {
+      "type": "object",
+      "title": "URLs",
+      "description": "The application chosen for URLs of each scheme, such as https, written without the colon.",
+      "default": {},
+      "additionalProperties": { "type": "string", "minLength": 1 }
+    }
+  }
+}

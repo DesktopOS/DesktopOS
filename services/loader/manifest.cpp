@@ -9,6 +9,7 @@
 #include "manifest.h"
 
 #include <algorithm>
+#include <applications/types.h>
 #include <boost/json/parse.hpp>
 #include <boost/json/value.hpp>
 #include <filesystem/name.h>
@@ -955,6 +956,52 @@ bool isIconName(std::string_view name) {
   });
 }
 
+// The types and schemes a handler opens, each named once.
+bool parseOpens(const boost::json::value &value, Opens &opens, std::string &error) {
+  auto object = value.if_object();
+  if (!object || object->empty()) {
+    error = "\"opens\" is an object naming types or schemes";
+    return false;
+  }
+  for (const auto &member : *object) {
+    if ((member.key() != "types") && (member.key() != "schemes")) {
+      error = "unknown opens key \"" + std::string(member.key()) + "\"";
+      return false;
+    }
+  }
+
+  auto list = [&](const char *key, size_t count, bool (*valid)(std::string_view), const char *what,
+                  std::vector<std::string> &into) {
+    auto given = object->if_contains(key);
+    if (!given) {
+      return true;
+    }
+    if (!given->is_array() || given->get_array().empty()) {
+      error = std::string("\"") + key + "\" is a non-empty array";
+      return false;
+    }
+    if (!checkTexts(*given, count, 127, false, what, into, error)) {
+      return false;
+    }
+    for (size_t index = 0; index < into.size(); ++index) {
+      if (!valid(into[index])) {
+        error = std::string(what) + " \"" + into[index] + "\" is not written as one is";
+        return false;
+      }
+      if (std::find(into.begin(), into.begin() + static_cast<ptrdiff_t>(index), into[index]) !=
+          into.begin() + static_cast<ptrdiff_t>(index)) {
+        error = std::string(what) + " \"" + into[index] + "\" is repeated";
+        return false;
+      }
+    }
+    return true;
+  };
+  return list("types", Opens::kMaximumTypes, applications::isTypeName, "a media type",
+              opens.types) &&
+         list("schemes", Opens::kMaximumSchemes, applications::isScheme, "a URL scheme",
+              opens.schemes);
+}
+
 bool parseLaunchEntry(const boost::json::value &value, LaunchEntry &entry, std::string &error) {
   auto object = value.if_object();
   if (!object) {
@@ -1038,7 +1085,7 @@ bool parseApplication(std::string_view text, Application &application, std::stri
   }
 
   for (const auto &member : *members) {
-    if ((member.key() != "launch") && (member.key() != "reasons")) {
+    if ((member.key() != "launch") && (member.key() != "reasons") && (member.key() != "opens")) {
       error = "unknown application key \"" + std::string(member.key()) + "\"";
       return false;
     }
@@ -1047,8 +1094,14 @@ bool parseApplication(std::string_view text, Application &application, std::stri
   // A section that declares nothing is probably incomplete, as an empty "services" is.
   auto launch = members->if_contains("launch");
   auto reasons = members->if_contains("reasons");
-  if (!launch && !reasons) {
+  auto opens = members->if_contains("opens");
+  if (!launch && !reasons && !opens) {
     error = "\"application\" declares nothing";
+    return false;
+  }
+
+  if (opens && !parseOpens(*opens, application.opens, error)) {
+    application = Application();
     return false;
   }
 
