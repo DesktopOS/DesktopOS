@@ -2659,14 +2659,25 @@ int Sysdeps<Peername>::operator()(int fd, struct sockaddr *address, socklen_t ca
   return files ? files->socketName(fd, true, address, capacity, length) : ENOTSOCK;
 }
 
+// Which families getaddrinfo()'s AI_ADDRCONFIG keeps, the default when a program passes no hints.
+// A machine with an address of neither family, such as one with no network attached, reports both,
+// so the lookup is not narrowed at all, as glibc does: mlibc would otherwise refuse every name with
+// EAI_NONAME before the resolver is asked, localhost among them.
 int Sysdeps<InetConfigured>::operator()(bool *ipv4, bool *ipv6) {
+  *ipv4 = false;
+  *ipv6 = false;
   const auto *files = desktop::base::fileOperations();
-  if (!files || !files->addressesConfigured) {
-    *ipv4 = false;
-    *ipv6 = false;
-    return 0;
+  if (files && files->addressesConfigured) {
+    if (int error = files->addressesConfigured(ipv4, ipv6)) {
+      return error;
+    }
   }
-  return files->addressesConfigured(ipv4, ipv6);
+
+  if (!*ipv4 && !*ipv6) {
+    *ipv4 = true;
+    *ipv6 = true;
+  }
+  return 0;
 }
 
 namespace {

@@ -252,7 +252,9 @@ neither another thread's lookup nor any descriptor. The C library reads no hosts
 `gethostbyname()` asks for IPv4 addresses only, since its callers copy four bytes from each.
 `getnameinfo()` writes the numeric address when there is no name, including when no
 server answered, unless `NI_NAMEREQD` asks for a name. `AI_ADDRCONFIG` counts addresses
-other than loopback's and IPv6 link-local ones.
+other than loopback's and IPv6 link-local ones. A machine with no such address, such as one with
+no network attached, is not narrowed at all, as glibc does, so `localhost` is still
+found and other names reach the resolver.
 
 **The resolver.** [resolver.cpp](network/resolver.cpp) runs on the service's executor
 over lwIP's UDP:
