@@ -2287,13 +2287,14 @@ static int useProcessorTime() {
           processors[index].quantumStart, uptime);
   }
 
-  // Time advances, and no counter goes backward.
+  // No counter goes backward. The uptime is in microseconds, and two calls in a row can fall within
+  // one, so it may read the same; it is shown advancing across the compute-bound interval below.
   desktop::SystemProcessorInfo again[desktop::kMaxProcessorInfoCount];
   uint64_t later = 0;
   size_t againCount = desktop::kMaxProcessorInfoCount;
   desktop::base::systemProcessorInfo(again, &againCount, &later);
 
-  check(later > uptime, "the uptime did not move between two calls", later, uptime);
+  check(later >= uptime, "the uptime went backwards between two calls", later, uptime);
   check(againCount == count, "the processor count changed between two calls", againCount, count);
   for (size_t index = 0; (index < count) && (index < againCount); ++index) {
     check(again[index].idleMicroseconds >= processors[index].idleMicroseconds,
@@ -2330,6 +2331,11 @@ static int useProcessorTime() {
   auto after = chargedMicroseconds(id, uptime, failures);
   auto wall = sinceMicroseconds(begin, end);
   auto spent = (after > before) ? (after - before) : 0;
+
+  uint64_t spun = 0;
+  againCount = desktop::kMaxProcessorInfoCount;
+  desktop::base::systemProcessorInfo(again, &againCount, &spun);
+  check(spun > later, "the uptime did not move across the spin", spun, later);
 
   // Most of the wall time, since the loop wants a processor and nothing else here does. Half is a
   // wide margin for a machine busy with its own work.
