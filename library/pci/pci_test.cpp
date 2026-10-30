@@ -56,6 +56,46 @@ void testMsix() {
   assert((read16(configuration, 0x42) & (uint16_t{3} << 14)) == (uint16_t{1} << 15));
 }
 
+void testMsixVectors() {
+  alignas(8) uint8_t configuration[0x1000] = {};
+  alignas(8) uint8_t tableBar[0x1000] = {};
+  volatile uint8_t *bars[6] = {};
+  bars[0] = tableBar;
+
+  // Four table entries, at offset 0x200 in BAR 0. Each starts masked, as after a reset.
+  write16(configuration, 0x06, 1 << 4);
+  configuration[0x34] = 0x40;
+  configuration[0x40] = 0x11;
+  write16(configuration, 0x42, 3);
+  write32(configuration, 0x44, 0x200);
+  for (size_t entry = 0; entry < 4; ++entry) {
+    write32(tableBar, 0x200 + entry * 16 + 12, 1);
+  }
+
+  desktop::pci::Function function;
+  function.probe(configuration);
+  assert(function.vectorCount() == 4);
+
+  const desktop::pci::Message messages[] = {
+      {0xfee00000, 0x31}, {0xfee01000, 0x32}, {0xfee02000, 0x33}, {0, 0}, {0, 0}};
+  const char *reason = nullptr;
+  assert(!function.programVectors(bars, messages, 5, reason));
+  assert(reason);
+  assert(!function.programVectors(bars, messages, 0, reason));
+  assert(!function.usesMsix());
+
+  assert(function.programVectors(bars, messages, 3, reason));
+  assert(!reason);
+  assert(function.usesMsix());
+  for (size_t entry = 0; entry < 3; ++entry) {
+    assert(read32(tableBar, 0x200 + entry * 16) == messages[entry].address);
+    assert(read32(tableBar, 0x200 + entry * 16 + 4) == 0);
+    assert(read32(tableBar, 0x200 + entry * 16 + 8) == messages[entry].data);
+    assert(read32(tableBar, 0x200 + entry * 16 + 12) == 0);
+  }
+  assert(read32(tableBar, 0x200 + 3 * 16 + 12) == 1);
+}
+
 void testMsiFallback() {
   alignas(8) uint8_t configuration[0x1000] = {};
   write16(configuration, 0x06, 1 << 4);
@@ -67,8 +107,11 @@ void testMsiFallback() {
   desktop::pci::Function function;
   function.probe(configuration);
   assert(function.neededRegisters() == 0);
+  assert(function.vectorCount() == 1);
 
+  const desktop::pci::Message two[] = {{0x1122334455667788ULL, 0xa5a5}, {0, 0}};
   const char *reason = nullptr;
+  assert(!function.programVectors(nullptr, two, 2, reason));
   assert(function.programOneVector(nullptr, 0x1122334455667788ULL, 0xa5a5, reason));
   assert(!reason);
   assert(function.usesMsi());
@@ -82,5 +125,6 @@ void testMsiFallback() {
 
 int main() {
   testMsix();
+  testMsixVectors();
   testMsiFallback();
 }

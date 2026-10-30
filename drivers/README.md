@@ -732,18 +732,30 @@ the UEFI display handoff without relying on a QEMU-specific display driver.
 controller's namespaces are not separate devices on a bus the way AHCI ports are.
 One process drives every controller it is bound to. For each it resets the
 controller, identifies it, and takes the first active namespace, or namespace 1 on
-a controller older than 1.1. It then creates one I/O queue pair beside the admin
-queue. Both queues signal the one message interrupt the PCI library programs, MSI-X
-or MSI. A namespace formatted with metadata, or with blocks outside 512 bytes to
-4 KB, is declined.
+a controller older than 1.1. A namespace formatted with metadata, or with blocks
+outside 512 bytes to 4 KB, is declined.
 
-The Device Manager's 1 MB pool holds the queues and eight 64 KB transfer slots,
-each with its own PRP list. A transfer copies between a slot and the caller's lent
-buffer as VirtioBlock's does,
-limited to the slot and to the controller's MDTS. Up to eight are outstanding, and
-a transfer arriving when all are busy waits for one. `Block.flush` sends Flush when
-the controller reports a volatile write cache, and succeeds at once when it has
-none.
+Beside the admin queue it creates I/O queue pairs: one per processor, up to four,
+as many as the controller grants and as the function has MSI-X vectors for beyond
+the admin queue's. The admin queue and each I/O queue signal a message interrupt of
+their own. A function with only MSI, or one whose further message interrupts cannot
+be allocated, gets one I/O queue signalling the admin queue's interrupt. One thread
+serves every queue.
+
+Each caller that opens the disk is given the I/O queue with the fewest callers, and
+all its commands go through that queue. The Volumes service opens a connection per
+volume, so separate volumes can use separate queues, but one volume's commands
+always share one.
+
+The Device Manager's 4 MB pool holds the admin queue and its one-page buffer, then
+an equal region per I/O queue: its submission and completion queues and fifteen
+64 KB transfer slots, each with its own PRP list. A transfer copies between a slot
+and the caller's lent buffer as VirtioBlock's does, limited to the slot and to the
+controller's MDTS. Up to fifteen are outstanding on each queue, and a transfer
+arriving when all of its queue's are busy waits for one, even if another queue has
+some free. `Block.flush` sends Flush, on the caller's queue, when the controller
+reports a volatile write cache, and succeeds at once when it has none. Flush covers
+every write the controller completed before it was submitted, through any queue.
 
 A controller that supports Autonomous Power State Transitions is given a table
 for them after its queues exist, so an idle drive drops to its non-operational
@@ -757,10 +769,10 @@ QEMU's controller does not support the feature, so only hardware exercises it.
 The shutdown described below resets the controller, and the table is not given
 again to one brought back during the stopping window.
 
-A watchdog gives up on a command after five seconds. It runs only while a command
-is outstanding, so an idle drive does not wake the driver. A slot whose command
-timed out stays reserved until the controller completes it, since the controller
-may still be writing to its buffer. Nothing aborts or resets a controller that
+A watchdog for each queue gives up on a command after five seconds. It runs only
+while the queue has a command outstanding, so an idle drive does not wake the
+driver. A slot whose command timed out stays reserved until the controller
+completes it, since the controller may still be writing to its buffer. Nothing aborts or resets a controller that
 stops answering.
 
 When the [Power service](../services/power.md) prepares devices for the machine
@@ -773,6 +785,6 @@ re-enables the controller. For 30 s after being prepared, a controller brought
 back this way is shut down again once idle for 50 ms, and at once if the Power
 service asks again, which it does before each power action.
 
-Further namespaces, more queues, interrupt coalescing and host-selected power states
-are unsupported.
+Further namespaces, interrupt coalescing and host-selected power states are
+unsupported.
 

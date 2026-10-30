@@ -26,6 +26,8 @@ constexpr size_t kMsixControl = 0x02;
 constexpr size_t kMsixTable = 0x04;
 constexpr uint16_t kMsixEnable = 1 << 15;
 constexpr uint16_t kMsixFunctionMask = 1 << 14;
+constexpr uint16_t kMsixTableSizeMask = 0x7ff;
+constexpr size_t kMsixEntrySize = 16;
 constexpr uint32_t kMsixBarMask = 7;
 constexpr size_t kMsixAddressLow = 0x00;
 constexpr size_t kMsixAddressHigh = 0x04;
@@ -68,6 +70,7 @@ void Function::probe(volatile void *configuration) {
   configuration_ = static_cast<volatile uint8_t *>(configuration);
   msixCapability_ = 0;
   msiCapability_ = 0;
+  msixTableSize_ = 0;
   needed_ = 0;
   selected_ = Selection::kNone;
 
@@ -88,6 +91,7 @@ void Function::probe(volatile void *configuration) {
       msixCapability_ = at;
       msixBar_ = static_cast<uint8_t>(table & kMsixBarMask);
       msixOffset_ = table & ~kMsixBarMask;
+      msixTableSize_ = (read16(capability, kMsixControl) & kMsixTableSizeMask) + 1u;
       needed_ |= 1u << msixBar_;
     } else if ((identifier == kCapabilityMsi) && !msiCapability_) {
       msiCapability_ = at;
@@ -96,25 +100,39 @@ void Function::probe(volatile void *configuration) {
   }
 }
 
-bool Function::programOneVector(volatile uint8_t *const *bars, uint64_t address, uint32_t data,
-                                const char *&reason) {
+unsigned Function::vectorCount() const {
+  if (msixCapability_) {
+    return msixTableSize_;
+  }
+  return msiCapability_ ? 1 : 0;
+}
+
+bool Function::programVectors(volatile uint8_t *const *bars, const Message *messages,
+                              unsigned count, const char *&reason) {
   reason = nullptr;
   selected_ = Selection::kNone;
 
-  // Prefer MSI-X because its independently maskable table entry has no width restrictions and is
-  // also the form xHCI and modern virtio implementations normally provide.
+  if (!count || (count > vectorCount())) {
+    reason = vectorCount() ? "more vectors than the function has" : "no MSI-X or MSI capability";
+    return false;
+  }
+
+  // Prefer MSI-X because its independently maskable table entries have no width restrictions and
+  // it is also the form xHCI and modern virtio implementations normally provide.
   if (msixCapability_) {
     if (!bars || !bars[msixBar_]) {
       reason = "MSI-X table BAR was not mapped";
       return false;
     }
 
-    auto entry = bars[msixBar_] + msixOffset_;
-    write32(entry, kMsixVectorControl, kMsixMasked);
-    write32(entry, kMsixAddressLow, static_cast<uint32_t>(address));
-    write32(entry, kMsixAddressHigh, static_cast<uint32_t>(address >> 32));
-    write32(entry, kMsixData, data);
-    write32(entry, kMsixVectorControl, 0);
+    for (unsigned vector = 0; vector < count; ++vector) {
+      auto entry = bars[msixBar_] + msixOffset_ + vector * kMsixEntrySize;
+      write32(entry, kMsixVectorControl, kMsixMasked);
+      write32(entry, kMsixAddressLow, static_cast<uint32_t>(messages[vector].address));
+      write32(entry, kMsixAddressHigh, static_cast<uint32_t>(messages[vector].address >> 32));
+      write32(entry, kMsixData, messages[vector].data);
+      write32(entry, kMsixVectorControl, 0);
+    }
 
     auto capability = configuration_ + msixCapability_;
     auto control = read16(capability, kMsixControl);
@@ -125,6 +143,8 @@ bool Function::programOneVector(volatile uint8_t *const *bars, uint64_t address,
   }
 
   if (msiCapability_) {
+    auto address = messages[0].address;
+    auto data = messages[0].data;
     auto capability = configuration_ + msiCapability_;
     auto control = read16(capability, kMsiControl);
     auto is64Bit = (control & kMsi64Bit) != 0;
