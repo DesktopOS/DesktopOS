@@ -20684,6 +20684,21 @@ static int usePosixFiles() {
     ++failures;
   }
 
+  // statvfs through the link measures the volume the link reaches, as it does by that volume's own
+  // name. Chromium asks it of its profile under /User/State.
+  char homeResolved[PATH_MAX] = {};
+  struct statvfs linkSpace = {};
+  struct statvfs volumeSpace = {};
+  if (!realpath("/Home", homeResolved) || statvfs("/Home", &linkSpace) ||
+      statvfs(homeResolved, &volumeSpace)) {
+    debugf("  statvfs of the home directory said errno %d.\n", errno);
+    ++failures;
+  } else if (!linkSpace.f_blocks || (linkSpace.f_blocks != volumeSpace.f_blocks) ||
+             (linkSpace.f_frsize != volumeSpace.f_frsize)) {
+    debugf("  statvfs of /Home did not measure %s.\n", homeResolved);
+    ++failures;
+  }
+
   // A path that names a directory (ending in a slash, "." or "..") resolves as though "." were
   // appended, so its last component is never the link. Not following applies to the last name the
   // caller wrote, and neither of these ends in the link.

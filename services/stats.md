@@ -121,8 +121,9 @@ mount entry. The `mount` command reports mounts; it does not accept mount reques
 `lsdev` reports devices claimed by drivers. Firmware devices with no bound driver
 are not listed.
 
-`df` and `statvfs` use the same volume-space information. Path-based queries select
-the longest containing mount path on whole components. Toybox's `statfs` compatibility
+`df` and `statvfs` use the same volume-space information. Path-based queries resolve the path's
+symbolic links first, so `/Home` and `/User` measure the volume they reach, then select the
+longest containing mount path on whole components. Toybox's `statfs` compatibility
 wrapper uses `statvfs` as well.
 
 | Format | Space accounting |
