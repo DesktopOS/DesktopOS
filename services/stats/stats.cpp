@@ -215,6 +215,29 @@ public:
     co_return;
   }
 
+  base::rpc::Handled energy(EnergyContext context) override {
+    uint64_t package = 0;
+    uint64_t up = 0;
+    desktop::SystemCoreEnergy cores[desktop::kMaxProcessorInfoCount];
+    size_t count = desktop::kMaxProcessorInfoCount;
+    auto error = base::systemEnergyInfo(&package, cores, &count, &up);
+    if (error != SystemCallError::kSuccess) {
+      context.fail(error);
+      co_return;
+    }
+
+    context.results().setPackageMicrojoules(package);
+    context.results().setUpMicroseconds(up);
+    auto listed = context.results().initCores(static_cast<unsigned>(count));
+    for (size_t index = 0; index < count; ++index) {
+      listed[index].setProcessor(cores[index].processor);
+      listed[index].setMicrojoules(cores[index].microjoules);
+    }
+
+    context.reply();
+    co_return;
+  }
+
   base::rpc::Handled processes(ProcessesContext context) override {
     desktop::ProcessListEntry entries[desktop::kMaxProcessListBatch];
     size_t reported = desktop::kMaxProcessListBatch;

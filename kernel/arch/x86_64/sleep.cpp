@@ -329,6 +329,7 @@ void resumeMachine(uint64_t ticks, uint64_t realtime, uint64_t cmos) {
   // Firmware starts the PIT again on waking, as at boot.
   boot::stopLegacyTimer();
   restoreIoApics();
+  resumeEnergyCounters();
 
   for (unsigned number = 1; number < NumProcessors; ++number) {
     if (!startProcessor(number)) {

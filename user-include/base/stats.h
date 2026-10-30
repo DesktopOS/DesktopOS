@@ -85,6 +85,23 @@ struct Processor {
   std::vector<uint64_t> performanceStateMicroseconds;
 };
 
+// One core's energy since boot, listed by the lowest-numbered processor on it.
+struct CoreEnergy {
+  uint32_t processor = 0;
+  uint64_t microjoules = 0;
+};
+
+// The processor's own count of the energy it used since boot. Unavailable where it has no energy
+// counters: everywhere but AMD family 17h and later. See kernel/energy.md.
+struct Energy {
+  bool available = false;
+  uint64_t packageMicrojoules = 0;
+  std::vector<CoreEnergy> cores;
+
+  // When the package's figure was read, on the uptime's clock.
+  uint64_t upMicroseconds = 0;
+};
+
 struct Process {
   uint64_t id = 0;
   uint64_t parentId = 0;
@@ -238,6 +255,7 @@ struct Snapshot {
   std::vector<Device> devices;
   Allocator allocator;
   Network network;
+  Energy energy;
   uint64_t upMicroseconds = 0;
 };
 
@@ -252,6 +270,9 @@ Export bool readMounts(std::vector<Mount> &into);
 Export bool readDevices(std::vector<Device> &into, const char *deviceClass = "");
 Export bool readAllocator(Allocator &into);
 Export bool readNetwork(Network &into);
+
+// True with `available` false where the processor has no energy counters.
+Export bool readEnergy(Energy &into);
 
 // The threads of one process. False if no live process has that ID, including one that exited since
 // it was listed.
@@ -271,6 +292,7 @@ struct Wanted {
   bool devices = true;
   bool allocator = true;
   bool network = true;
+  bool energy = true;
 };
 
 Export bool read(Snapshot &into, const Wanted &wanted = {});

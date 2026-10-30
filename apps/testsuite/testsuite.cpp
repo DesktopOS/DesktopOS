@@ -2366,6 +2366,82 @@ static int useProcessorTime() {
   return failures;
 }
 
+// The processor's energy counters. No virtual machine here has them, so there the call must say so;
+// on a processor that has them, the totals only grow and each core is named by a real processor.
+static int useEnergyInfo() {
+  int failures = 0;
+  auto check = [&failures](bool held, const char *what) {
+    if (!held) {
+      ++failures;
+      desktop::base::logError("useEnergyInfo: %s.", what);
+    }
+  };
+
+  uint64_t package = 0;
+  uint64_t uptime = 0;
+  desktop::SystemCoreEnergy cores[desktop::kMaxProcessorInfoCount];
+  size_t count = desktop::kMaxProcessorInfoCount;
+  auto error = desktop::base::systemEnergyInfo(&package, cores, &count, &uptime);
+
+  desktop::stats::Energy relayed;
+  check(desktop::stats::readEnergy(relayed), "the statistics service did not answer");
+  check(relayed.available == (error == desktop::SystemCallError::kSuccess),
+        "the statistics service disagreed with the kernel about the counters");
+
+  if (error == desktop::SystemCallError::kNoCall) {
+    debugf("  No energy counters.\n");
+    return failures;
+  }
+  if (error != desktop::SystemCallError::kSuccess) {
+    debugf("systemEnergyInfo failed with %d.\n", static_cast<int>(error));
+    return failures + 1;
+  }
+
+  desktop::SystemProcessorInfo processors[desktop::kMaxProcessorInfoCount];
+  size_t processorCount = desktop::kMaxProcessorInfoCount;
+  uint64_t processorUptime = 0;
+  desktop::base::systemProcessorInfo(processors, &processorCount, &processorUptime);
+  check(count && (count <= processorCount), "the core count is not between one and the processors");
+  for (size_t index = 0; index < count; ++index) {
+    check(cores[index].processor < processorCount, "a core names a processor that does not exist");
+    for (size_t other = 0; other < index; ++other) {
+      check(cores[index].processor != cores[other].processor, "two cores name one processor");
+    }
+  }
+
+  // A processor is busy throughout, so the package draws something.
+  timespec begin = {};
+  timespec end = {};
+  clock_gettime(CLOCK_MONOTONIC, &begin);
+  volatile uint64_t sink = 0;
+  end = begin;
+  while (sinceMicroseconds(begin, end) < 100000) {
+    for (int turn = 0; turn < 20000; ++turn) {
+      sink = sink + static_cast<uint64_t>(turn);
+    }
+    clock_gettime(CLOCK_MONOTONIC, &end);
+  }
+
+  uint64_t later = 0;
+  uint64_t laterUptime = 0;
+  desktop::SystemCoreEnergy again[desktop::kMaxProcessorInfoCount];
+  size_t againCount = desktop::kMaxProcessorInfoCount;
+  check(desktop::base::systemEnergyInfo(&later, again, &againCount, &laterUptime) ==
+            desktop::SystemCallError::kSuccess,
+        "a second reading failed");
+  check(later > package, "the package used no energy while a processor was busy");
+  check(laterUptime > uptime, "the uptime did not move between two readings");
+  check(againCount == count, "the core count changed between two readings");
+  for (size_t index = 0; (index < count) && (index < againCount); ++index) {
+    check(again[index].microjoules >= cores[index].microjoules, "a core's energy went backwards");
+  }
+
+  debugf("  Package %.2f W over %llu us, %zu core(s).\n",
+         static_cast<double>(later - package) / static_cast<double>(laterUptime - uptime),
+         static_cast<unsigned long long>(laterUptime - uptime), count);
+  return failures;
+}
+
 // The page allocator's accounting, which has an exact invariant.
 //
 // For each region, the free blocks of each order, weighted by the order's size, sum to exactly the
@@ -26448,6 +26524,10 @@ int main(int argc, char *argv[], char *[]) {
   }
 
   if (auto result = runTest("processor time", useProcessorTime)) {
+    return result;
+  }
+
+  if (auto result = runTest("energy counters", useEnergyInfo)) {
     return result;
   }
 

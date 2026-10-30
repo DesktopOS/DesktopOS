@@ -41,6 +41,14 @@ performance states also reports `cpu.N.pstate`, the state it last asked for (0
 fastest), and `cpu.N.pstateK.time`, the microseconds it was busy at each; see
 [kernel/performance.md](../kernel/performance.md#seeing-what-happened).
 
+`Stats.energy` relays `systemEnergyInfo`: the microjoules the processor package
+and each core used since boot, from the processor's own counters, as `sysctl
+energy.package`, `energy.core.N.total` and `energy.core.N.processor`, the
+lowest-numbered processor on that core. Where the processor has no counters
+the call fails with `kNoCall` and `sysctl` lists no `energy` names. What the
+figures cover and how current they are is in
+[kernel/energy.md](../kernel/energy.md).
+
 A thread is listed with the name `threadSetName` gave it, which is what
 `pthread_setname_np` sets, or none; `ps -t <pid>` shows it. Names are labels
 for people: they are not unique, and nothing looks a thread up by one.

@@ -427,9 +427,10 @@ program_schemas += {'shutdown': ['power', 'service_registry', 'terminal', 'logge
 app_programs += ['shutdown']
 package_manifests += files('power/shutdown.json')
 
-# Battery readings, and the average draw over a period for measuring power changes.
+# Battery readings, the average draw over a period for measuring power changes, and the processor
+# package's power from its energy counters.
 program_sources += {'battery': files('power/battery.cpp')}
-program_schemas += {'battery': ['power', 'service_registry', 'terminal', 'logger']}
+program_schemas += {'battery': ['power', 'stats', 'service_registry', 'terminal', 'logger']}
 app_programs += ['battery']
 package_manifests += files('power/battery.json')
 

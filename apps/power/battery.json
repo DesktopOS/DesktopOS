@@ -1,1 +1,1 @@
-{ "program": "battery", "uses": ["power"] }
+{ "program": "battery", "uses": ["power", "stats"] }

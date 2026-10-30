@@ -323,6 +323,22 @@ The tool's own wakeups, one every `--every` seconds, are part of what it
 measures. For comparing idle draw, let the machine settle, keep the screen and
 brightness the same between runs, and sample for thirty minutes or more.
 
+#### The processor's own count
+
+`battery --package [--sample SECONDS] [--every SECONDS]` reads the processor's
+[energy counters](../kernel/energy.md) through Stats instead of the fuel gauge.
+Each line is the package's power and the sum of its cores' over one interval
+(default one second), and the sample ends with the package's energy and mean
+power over the whole period and each core's mean. Without `--sample` it reads
+one interval. It works on AC as well, since it does not watch the battery.
+
+The counters resolve a change within a second, but they cover only the
+processor package: not the display, Wi-Fi, storage or the rest of the board,
+which the fuel gauge's figures include. Use them to compare what a change does
+to the processor, and the gauge for what it does to battery life. Processors
+without the counters, which includes every virtual machine here, are reported
+and the tool exits with status 1.
+
 ## Authority
 
 Several grants are involved, and none can be claimed by the caller.

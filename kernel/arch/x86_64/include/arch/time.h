@@ -39,6 +39,19 @@ void rearmLocalTimer();
 // returned it to firmware's choice. Nothing on a processor without states.
 void resumePerformanceState();
 
+// Finds this processor's energy counters, and on the boot processor whether there are any. Called
+// once per processor as it starts. See arch/x86_64/energy.cpp.
+void initializeEnergyCounters();
+
+// Starts every energy counter's count again from its next reading, after waking from suspend, which
+// can reset them. Only called while every other processor is stopped.
+void resumeEnergyCounters();
+
+// The energy counters' part of the timer interrupt: reads them if a reading is due, and returns
+// when they next need one while the processor stays busy, or kNoDeadline. See
+// arch/x86_64/energy.cpp.
+uint64_t energyTimer(uint64_t now);
+
 // The frequency governor's part of the timer interrupt: judges the window if its look is due, and
 // returns when it next wants to look, or kNoDeadline. See arch/x86_64/performance.cpp.
 uint64_t performanceTimer(uint64_t now);

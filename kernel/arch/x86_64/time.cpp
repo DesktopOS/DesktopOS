@@ -12,6 +12,7 @@
 #include <arch/time.h>
 #include <cstdio>
 #include <kernel/debug.h>
+#include <kernel/energy.h>
 #include <kernel/kernel.h>
 #include <kernel/process.h>
 #include <kernel/processor.h>
@@ -216,8 +217,9 @@ void timerHandler(TrapFrame *frame) {
     deadline.store(kNoDeadline);
   }
 
-  // The frequency governor looks again while the processor stays busy.
-  auto governor = performanceTimer(now);
+  // The frequency governor looks again while the processor stays busy, and the energy counters are
+  // read again, which a processor that never goes idle would otherwise not do.
+  auto governor = std::min(performanceTimer(now), energyTimer(now));
   if (governor < deadline.load()) {
     deadline.store(governor);
   }

@@ -101,6 +101,10 @@ Snapshot sample() {
       .protocols = {{.name = "tcp", .sent = 5, .received = 7, .dropped = 2, .errors = 1},
                     {.name = "udp", .sent = 3, .received = 4}},
   };
+  from.energy = {.available = true,
+                 .packageMicrojoules = 52000000,
+                 .cores = {{.processor = 0, .microjoules = 9000000},
+                           {.processor = 2, .microjoules = 7000000}}};
   from.devices = {
       {.name = "block/0",
        .deviceClass = "block",
@@ -292,6 +296,19 @@ void checkNames() {
   check("that time", value, "1000000");
   check("performance states on a processor without any",
         text::namedValue(from, "cpu.1.pstate", value), false);
+
+  check("the package's energy", text::namedValue(from, "energy.package", value), true);
+  check("its microjoules", value, "52000000");
+  check("a core's first processor", text::namedValue(from, "energy.core.1.processor", value), true);
+  check("its number", value, "2");
+  check("a core's energy", text::namedValue(from, "energy.core.1.total", value), true);
+  check("its total", value, "7000000");
+  check("a core past the end", text::namedValue(from, "energy.core.2.total", value), false);
+
+  // Without energy counters there are no names, rather than zeros that would look measured.
+  auto without = from;
+  without.energy = {};
+  check("no energy counters", text::namedValue(without, "energy.package", value), false);
 
   check("a process name", text::namedValue(from, "process.1.name", value), true);
   check("process name value", value, "Vfs");

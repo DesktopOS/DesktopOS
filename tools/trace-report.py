@@ -33,7 +33,7 @@ KIND_SWITCH = 8
 KIND_DROP = 9
 KIND_PROCESS = 10
 
-CATEGORIES = ["app", "loader", "rpc", "sched", "pager", "compress", "block", "fs", "ui"]
+CATEGORIES = ["app", "loader", "rpc", "sched", "pager", "compress", "block", "fs", "ui", "power"]
 
 UNKNOWN_PROCESSOR = 0xFF
 

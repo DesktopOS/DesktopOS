@@ -8,6 +8,7 @@
  **********************************************************/
 #include <base/power.h>
 #include <base/process.h>
+#include <base/stats.h>
 #include <cstdio>
 #include <cstdlib>
 #include <ctime>
@@ -21,16 +22,22 @@
 // discharging. The drop in remaining energy over the whole period is the gauge's own count of what
 // was used, but the gauge reports in coarse steps, so the drop between the first and last step seen
 // is more accurate once there are several. See services/power.md.
+//
+// With --package it reads the processor's energy counters instead, which give the package's power
+// within a second, on AC as well as battery. The package is the processor alone, not the display,
+// memory, storage or radios. See kernel/energy.md.
 namespace {
 using desktop::power::Battery;
 
 int usage(int status) {
   auto *out = status ? stderr : stdout;
-  fprintf(out, "usage: battery [--sample SECONDS] [--every SECONDS]\n");
+  fprintf(out, "usage: battery [--package] [--sample SECONDS] [--every SECONDS]\n");
   fprintf(out, "  Shows each battery's charge and the rate it is charging or discharging at.\n");
+  fprintf(out, "  --package         the processor package's power from its energy counters\n");
   fprintf(out,
           "  --sample SECONDS  read for this long, one line per reading, then the average draw\n");
-  fprintf(out, "  --every SECONDS   time between readings while sampling (default 10)\n");
+  fprintf(out, "  --every SECONDS   time between readings while sampling (default 10; 1 with\n"
+               "                    --package, which reads once unless sampling)\n");
   return status;
 }
 
@@ -243,6 +250,68 @@ int sample(double duration, double every) {
   return 0;
 }
 
+// The microjoules between two readings, in watts over the seconds between them.
+double watts(uint64_t before, uint64_t after, double seconds) {
+  return static_cast<double>(after - before) / 1e6 / seconds;
+}
+
+// Reads the package's energy every `every` seconds for `duration`, printing its power and the
+// cores' over each interval, then the means over the whole period.
+int samplePackage(double duration, double every) {
+  desktop::stats::Energy first;
+  if (!desktop::stats::readEnergy(first)) {
+    fprintf(stderr, "battery: no statistics service.\n");
+    return 1;
+  }
+  if (!first.available) {
+    fprintf(stderr, "battery: this processor has no energy counters.\n");
+    return 1;
+  }
+
+  printf("%8s %8s %8s\n", "seconds", "package", "cores");
+  auto start = now();
+  auto elapsed = 0.0;
+  auto last = first;
+  while (elapsed + every <= duration) {
+    pause(start + elapsed + every - now());
+    elapsed = now() - start;
+
+    desktop::stats::Energy reading;
+    if (!desktop::stats::readEnergy(reading) || !reading.available ||
+        (reading.cores.size() != first.cores.size())) {
+      fprintf(stderr, "battery: the energy counters stopped answering.\n");
+      return 1;
+    }
+
+    // Against the kernel's clock rather than this loop's, which also counts the time to ask.
+    auto span = static_cast<double>(reading.upMicroseconds - last.upMicroseconds) / 1e6;
+    uint64_t cores = 0;
+    uint64_t lastCores = 0;
+    for (size_t index = 0; index < reading.cores.size(); ++index) {
+      cores += reading.cores[index].microjoules;
+      lastCores += last.cores[index].microjoules;
+    }
+    printf("%8.0f %6.2f W %6.2f W\n", elapsed,
+           watts(last.packageMicrojoules, reading.packageMicrojoules, span),
+           watts(lastCores, cores, span));
+    fflush(stdout);
+    last = reading;
+  }
+
+  auto span = static_cast<double>(last.upMicroseconds - first.upMicroseconds) / 1e6;
+  if (span <= 0) {
+    return 0;
+  }
+  printf("package       %.1f J in %.0f s: %.2f W\n",
+         static_cast<double>(last.packageMicrojoules - first.packageMicrojoules) / 1e6, span,
+         watts(first.packageMicrojoules, last.packageMicrojoules, span));
+  for (size_t index = 0; index < last.cores.size(); ++index) {
+    printf("core of cpu %-2u %.2f W\n", last.cores[index].processor,
+           watts(first.cores[index].microjoules, last.cores[index].microjoules, span));
+  }
+  return 0;
+}
+
 std::optional<double> seconds(const char *text) {
   char *end = nullptr;
   auto value = strtod(text, &end);
@@ -255,12 +324,17 @@ std::optional<double> seconds(const char *text) {
 
 int main(int argc, char *argv[], char *[]) {
   std::optional<double> duration;
-  double every = 10;
+  std::optional<double> every;
+  auto package = false;
 
   for (int index = 1; index < argc; ++index) {
     std::string_view argument = argv[index];
     if (argument == "--help") {
       return usage(0);
+    }
+    if (argument == "--package") {
+      package = true;
+      continue;
     }
     if (((argument == "--sample") || (argument == "--every")) && (index + 1 < argc)) {
       auto value = seconds(argv[++index]);
@@ -277,8 +351,12 @@ int main(int argc, char *argv[], char *[]) {
     return usage(1);
   }
 
+  if (package) {
+    auto interval = every.value_or(1);
+    return samplePackage(duration.value_or(interval), interval);
+  }
   if (duration) {
-    return sample(*duration, every);
+    return sample(*duration, every.value_or(10));
   }
 
   desktop::power::Status status;

@@ -246,6 +246,35 @@ base::Task readNetworkFrom(base::Executor &executor, rpc::Stats::Client &stats, 
   executor.stop();
 }
 
+base::Task readEnergyFrom(base::Executor &executor, rpc::Stats::Client &stats, Energy &into,
+                          bool &ok) {
+  auto answer = co_await stats.energyRequest().send();
+  if (!answer.ok()) {
+    // A processor without energy counters is not a failure; the caller sees `available` false.
+    if (answer.status() == SystemCallError::kNoCall) {
+      into.available = false;
+      ok = true;
+    } else {
+      base::logError("Reading the energy counters failed with %ld.",
+                     static_cast<long>(answer.status()));
+    }
+    executor.stop();
+    co_return;
+  }
+
+  into.available = true;
+  into.packageMicrojoules = answer.results().getPackageMicrojoules();
+  into.upMicroseconds = answer.results().getUpMicroseconds();
+  into.cores.clear();
+  for (auto entry : answer.results().getCores()) {
+    into.cores.push_back(
+        {.processor = entry.getProcessor(), .microjoules = entry.getMicrojoules()});
+  }
+
+  ok = true;
+  executor.stop();
+}
+
 base::Task readDevicesFrom(base::Executor &executor, rpc::Stats::Client &stats,
                            std::vector<Device> &into, std::string deviceClass, bool &ok) {
   auto request = stats.devicesRequest();
@@ -584,6 +613,19 @@ bool readNetwork(Network &into) {
   return ok;
 }
 
+bool readEnergy(Energy &into) {
+  auto *stats = connection().client();
+  if (!stats) {
+    return false;
+  }
+
+  auto ok = false;
+  auto &executor = connection().executor();
+  executor.spawn(readEnergyFrom(executor, *stats, into, ok));
+  executor.run();
+  return ok;
+}
+
 bool read(Snapshot &into, const Wanted &wanted) {
   auto ok = true;
 
@@ -615,6 +657,10 @@ bool read(Snapshot &into, const Wanted &wanted) {
 
   if (wanted.network) {
     ok = readNetwork(into.network) && ok;
+  }
+
+  if (wanted.energy) {
+    ok = readEnergy(into.energy) && ok;
   }
 
   return ok;

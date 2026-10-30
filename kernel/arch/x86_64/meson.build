@@ -12,6 +12,7 @@ kernel_cpp_sources += files(
   'boot_tables.cpp',
   'context.cpp',
   'descriptor.cpp',
+  'energy.cpp',
   'exception.cpp',
   'idle.cpp',
   'init.cpp',

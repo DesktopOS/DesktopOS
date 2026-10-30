@@ -14,6 +14,7 @@
 
 #include <kernel/commandline.h>
 #include <kernel/compress.h>
+#include <kernel/energy.h>
 #include <kernel/heap.h>
 #include <kernel/idle.h>
 #include <kernel/power.h>
@@ -134,6 +135,38 @@ SystemCallError systemProcessorInfo(desktop::SystemProcessorInfo *entries, size_
     space.copyIn(entries + index, &answer, sizeof(answer));
   }
 
+  space.copyIn(upMicroseconds, &now, sizeof(now));
+  space.copyIn(count, &written, sizeof(written));
+  return SystemCallError::kSuccess;
+}
+
+SystemCallError systemEnergyInfo(uint64_t *packageMicrojoules, desktop::SystemCoreEnergy *cores,
+                                 size_t *count, uint64_t *upMicroseconds) {
+  auto &space = currentProcess()->addressSpace();
+  size_t capacity = 0;
+  if (auto error = readCapacity(space, count, desktop::kMaxProcessorInfoCount, capacity);
+      error != SystemCallError::kSuccess) {
+    return error;
+  }
+
+  if (!isWritable(space, packageMicrojoules) || !isWritable(space, upMicroseconds) ||
+      !isWritable(space, cores, capacity * sizeof(*cores))) {
+    return SystemCallError::kFault;
+  }
+
+  desktop::SystemCoreEnergy staged[desktop::kMaxProcessorInfoCount] = {};
+  uint64_t package = 0;
+  size_t written = 0;
+  if (auto error = readEnergy(package, staged, capacity, written);
+      error != SystemCallError::kSuccess) {
+    return error;
+  }
+
+  // Last, like systemProcessorInfo's, so a rate computed against it covers what was read.
+  auto now = getMonotonicTicks();
+
+  space.copyIn(cores, staged, written * sizeof(*staged));
+  space.copyIn(packageMicrojoules, &package, sizeof(package));
   space.copyIn(upMicroseconds, &now, sizeof(now));
   space.copyIn(count, &written, sizeof(written));
   return SystemCallError::kSuccess;

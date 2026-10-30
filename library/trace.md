@@ -27,6 +27,7 @@ use the Meson `trace_categories` option, which sets the default of
 | `block` | Block-device transfers |
 | `fs` | Filesystem operations and page fills |
 | `ui` | A [window host's](ui/README.md#window-host) rebuilds, layout, painting and commits |
+| `power` | Package and core power from the processor's [energy counters](../kernel/energy.md#tracing) |
 
 The [boot command line](commandline.md) overrides configuration, including an empty
 `trace=` to disable it. The Loader sets its own mask, calls `traceControl` for the

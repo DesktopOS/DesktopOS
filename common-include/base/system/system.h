@@ -187,6 +187,13 @@ struct SystemProcessorInfo {
   uint64_t performanceStateMicroseconds[kMaxPerformanceStates];
 };
 
+// One core's energy since boot, from the processor's own counter. Processors sharing a core share
+// its counter, so a core is listed once, by the lowest-numbered processor on it.
+struct SystemCoreEnergy {
+  uint32_t processor;
+  uint64_t microjoules;
+};
+
 } // namespace desktop
 
 namespace desktop::base {
@@ -220,6 +227,27 @@ SystemCall SystemCallError systemPressureObject(desktop::PressureHandle *pressur
 // Unprivileged, like systemMemoryInfo.
 SystemCall SystemCallError systemProcessorInfo(desktop::SystemProcessorInfo *entries, size_t *count,
                                                uint64_t *upMicroseconds);
+
+// Reports the energy the processor package has used since boot and each core's share, in
+// microjoules, from the processor's energy counters, and the uptime they were read at.
+//
+// `count` is in and out (see systemcall.h), at most kMaxProcessorInfoCount; on return it is the
+// core count if the capacity was large enough. The package figure is read during the call. A core's
+// is as of the last time one of its processors went idle, woke or took a timer interrupt, at most
+// 10 ms ago while it is busy; an idle core's is as of when it went idle. The uptime is read after
+// them.
+//
+// What the package covers is the processor's to say: the cores and caches, but not the display,
+// memory or storage. See kernel/energy.md.
+//
+// Returns kNoCall where the processor has no energy counters: everywhere but AMD family 17h and
+// later, so on every virtual machine here.
+//
+// Unprivileged, like systemProcessorInfo. A fine-grained power reading is a side channel, which
+// security.md leaves out of scope.
+SystemCall SystemCallError systemEnergyInfo(uint64_t *packageMicrojoules,
+                                            desktop::SystemCoreEnergy *cores, size_t *count,
+                                            uint64_t *upMicroseconds);
 
 // Reports each region of physical memory and its free blocks. `count` is in and out (see
 // systemcall.h), at most kMaxRegionInfoCount.

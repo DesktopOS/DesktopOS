@@ -148,6 +148,7 @@ static void initializeProcessor() {
 
   initializeSystemCallRegisters();
   initializeLocalApic();
+  initializeEnergyCounters();
 
   if (currentPcb()->number == 0) {
     calibrateTimer();

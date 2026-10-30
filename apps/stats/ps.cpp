@@ -102,7 +102,9 @@ int main(int argc, char *argv[], char *[]) {
                                        .processes = true,
                                        .mounts = false,
                                        .devices = false,
-                                       .allocator = false})) {
+                                       .allocator = false,
+                                       .network = false,
+                                       .energy = false})) {
     fprintf(stderr, "ps: could not read the process list.\n");
     return 1;
   }

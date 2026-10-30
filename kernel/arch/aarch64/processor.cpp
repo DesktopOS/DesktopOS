@@ -12,6 +12,7 @@
 #include <base/system/system.h>
 #include <cstdio>
 #include <kernel/debug.h>
+#include <kernel/energy.h>
 #include <kernel/idle.h>
 #include <kernel/kernel.h>
 #include <kernel/process.h>
@@ -79,6 +80,13 @@ SystemCallError setPerformanceStates(unsigned, uint32_t, const PerformanceState 
 }
 
 void performanceSwitch(bool, bool, uint64_t) {}
+
+// Neither board has a counter of the energy its processors use.
+SystemCallError readEnergy(uint64_t &, SystemCoreEnergy *, size_t, size_t &) {
+  return SystemCallError::kNoCall;
+}
+
+void energySwitch(bool, uint64_t) {}
 
 // Tells every other processor to stop, at the end of a panic, so none keeps writing to the console
 // over the report. Nothing is acknowledged or waited for.

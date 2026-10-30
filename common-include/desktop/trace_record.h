@@ -94,6 +94,10 @@ enum class TraceCategory : uint8_t {
   // A window's frames: rebuilding its declaration, laying it out, painting it and presenting it.
   kUi,
 
+  // What the processors draw, from their energy counters: package and core power in milliwatts.
+  // See kernel/energy.md.
+  kPower,
+
   kCount
 };
 
@@ -106,8 +110,8 @@ inline constexpr uint64_t kTraceAllCategories =
     (uint64_t{1} << static_cast<unsigned>(TraceCategory::kCount)) - 1;
 
 // Category names as spelled in DESKTOP_TRACE and the host tool's output, indexed by TraceCategory.
-inline constexpr const char *kTraceCategoryNames[] = {"app",      "loader", "rpc", "sched", "pager",
-                                                      "compress", "block",  "fs",  "ui"};
+inline constexpr const char *kTraceCategoryNames[] = {
+    "app", "loader", "rpc", "sched", "pager", "compress", "block", "fs", "ui", "power"};
 
 // One record: a fixed-size part, then `nameLength` bytes of name, then padding to a multiple of
 // eight, so the next record is aligned without an explicit offset.

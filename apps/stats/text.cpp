@@ -215,6 +215,23 @@ std::vector<std::pair<std::string, std::string>> powerStateValues(const Processo
   return values;
 }
 
+// The energy counters' figures, in microjoules since boot: energy.package, then per core
+// energy.core.N.processor and energy.core.N.total. None where the processor has no counters, rather
+// than zeros that would read as a measurement.
+std::vector<std::pair<std::string, std::string>> energyValues(const Energy &of) {
+  std::vector<std::pair<std::string, std::string>> values;
+  if (!of.available) {
+    return values;
+  }
+  values.emplace_back("energy.package", decimal(of.packageMicrojoules));
+  for (size_t index = 0; index < of.cores.size(); ++index) {
+    auto prefix = "energy.core." + decimal(index) + ".";
+    values.emplace_back(prefix + "processor", decimal(of.cores[index].processor));
+    values.emplace_back(prefix + "total", decimal(of.cores[index].microjoules));
+  }
+  return values;
+}
+
 struct NamedProcess {
   const char *name;
   std::string (*read)(const Process &of, uint64_t pageSize);
@@ -493,7 +510,8 @@ Wanted wantedFor(const char *name) {
                    .mounts = false,
                    .devices = false,
                    .allocator = false,
-                   .network = false};
+                   .network = false,
+                   .energy = false};
   if (!name || !*name) {
     return {.memory = true,
             .processors = true,
@@ -501,7 +519,8 @@ Wanted wantedFor(const char *name) {
             .mounts = true,
             .devices = true,
             .allocator = true,
-            .network = true};
+            .network = true,
+            .energy = true};
   }
 
   auto group = firstComponent(name);
@@ -520,6 +539,8 @@ Wanted wantedFor(const char *name) {
     wanted.allocator = true;
   } else if (group == "net") {
     wanted.network = true;
+  } else if (group == "energy") {
+    wanted.energy = true;
   } else if ((group == "cpu") || (group == "machine")) {
     // One branch for both, since the uptime comes with the processor statistics.
     wanted.processors = true;
@@ -634,6 +655,13 @@ bool namedValue(const Snapshot &from, const char *name, std::string &into) {
     }
   }
 
+  for (const auto &[energy, value] : energyValues(from.energy)) {
+    if (name == energy) {
+      into = value;
+      return true;
+    }
+  }
+
   if (indexedName(name, "allocator.region", index, rest)) {
     if (index >= from.allocator.regions.size()) {
       return false;
@@ -725,6 +753,12 @@ void eachNamedValue(const Snapshot &from, const char *prefix,
       if (underPrefix(name, prefix)) {
         to(name, named.read(protocol));
       }
+    }
+  }
+
+  for (const auto &[name, value] : energyValues(from.energy)) {
+    if (underPrefix(name, prefix)) {
+      to(name, value);
     }
   }
 }

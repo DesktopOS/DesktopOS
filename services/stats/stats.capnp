@@ -50,6 +50,18 @@ interface Stats {
   # What each network interface and protocol has carried. Relayed from the network service, which
   # counts them; see services/network.md.
   network @8 () -> (interfaces :List(NetworkInterfaceInfo), protocols :List(NetworkProtocolInfo));
+
+  # The energy the processor package and each of its cores used since boot, from the processor's
+  # own counters, and the uptime they were read at. kNoCall where the processor has none, which is
+  # everywhere but AMD family 17h and later. See kernel/energy.md.
+  energy @9 () -> (packageMicrojoules :UInt64, cores :List(CoreEnergy), upMicroseconds :UInt64);
+}
+
+# One core's energy since boot. Processors sharing a core share its counter, so a core is listed once,
+# by the lowest-numbered processor on it.
+struct CoreEnergy {
+  processor @0 :UInt32;
+  microjoules @1 :UInt64;
 }
 
 # Remaining memory, in pages of pageSize, as the kernel counts them.

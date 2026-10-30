@@ -11,6 +11,7 @@
 #include <base/system/system.h>
 #include <cstdio>
 #include <cstring>
+#include <kernel/energy.h>
 #include <kernel/trace.h>
 
 namespace desktop::kernel {
@@ -732,6 +733,12 @@ void Thread::selectThread() {
   auto interactive = !toIdle && (selected->latency_ == Latency::kInteractive);
   if ((wasIdle != toIdle) || (interactive != currentPcb()->performance.interactive)) {
     performanceSwitch(toIdle, interactive, now);
+  }
+
+  // The energy counters are read where the processor starts or stops being busy, so a core's total
+  // is current when it goes idle and its time idle is counted when it wakes.
+  if (wasIdle != toIdle) {
+    energySwitch(toIdle, now);
   }
 
   // A thread whose slice is used up starts a new one, so its deadline moves. A thread preempted

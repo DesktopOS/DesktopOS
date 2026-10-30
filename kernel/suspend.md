@@ -85,6 +85,7 @@ What power removal takes, and what puts it back:
 | I/O APIC redirection entries | `restoreIoApics`, from `saveIoApics` |
 | The PIT's periodic interrupt, which firmware starts again | `boot::stopLegacyTimer`, as at boot |
 | P-states | `resumePerformanceState`, the governor's choice |
+| Energy counter values, which may restart | `resumeEnergyCounters`, which counts on from the next reading ([energy.md](energy.md)) |
 | The timestamp counter, which restarts | `resumeMonotonicClock` |
 
 The general-purpose registers and FPU state of whatever each processor was
