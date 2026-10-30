@@ -744,7 +744,20 @@ the admin queue's. The admin queue and each I/O queue signal a message interrupt
 their own, delivered for I/O queue *n* to processor *n* − 1, and for the admin
 queue to the processor bind ran on. A function with only MSI, or one whose further
 message interrupts cannot be allocated, gets one I/O queue signalling the admin
-queue's interrupt. One thread serves every queue.
+queue's interrupt.
+
+Each I/O queue with an interrupt of its own runs on a thread of its own, with its
+own executor: its callers' requests, its commands, its completions and its watchdog
+are all handled there, so the queues proceed in parallel. The process's first
+thread keeps the admin queue, a single I/O queue sharing its interrupt, and what
+concerns the whole controller: the shutdown, the stopping window, suspend and
+resume. While the controller is running, a queue's command goes straight through;
+otherwise the queue asks the first thread, which waits out a suspension or brings
+the controller back, and the queue waits for its answer. That thread changes a
+queue's state only by posting the change to the queue's thread and waiting for it.
+QEMU's controller works through every queue in one loop of its own, so the tests
+show the queues working side by side but not any gain in throughput, and none has
+been measured on hardware.
 
 Each caller that opens the disk is given the I/O queue with the fewest callers, and
 all its commands go through that queue. The Volumes service opens a connection per
@@ -789,6 +802,6 @@ re-enables the controller. For 30 s after being prepared, a controller brought
 back this way is shut down again once idle for 50 ms, and at once if the Power
 service asks again, which it does before each power action.
 
-Further namespaces, interrupt coalescing and host-selected power states are
-unsupported.
+Further namespaces, spreading one caller's commands across queues, interrupt
+coalescing and host-selected power states are unsupported.
 

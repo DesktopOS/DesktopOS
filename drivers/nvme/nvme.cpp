@@ -15,6 +15,7 @@
 #include <atomic>
 #include <base/async.h>
 #include <base/channel.h>
+#include <base/delivery.h>
 #include <base/device.h>
 #include <base/executor.h>
 #include <base/handle.h>
@@ -35,15 +36,17 @@
 #include <deque>
 #include <device.capnp.h>
 #include <device.rpc.h>
+#include <functional>
 #include <memory>
 #include <service_registry.capnp.h>
 #include <service_registry.rpc.h>
 #include <string>
+#include <thread>
 #include <unistd.h>
 #include <vector>
 
-// A PCI Express NVMe controller, serving one namespace as Block through several I/O queue pairs.
-// See drivers/README.md.
+// A PCI Express NVMe controller, serving one namespace as Block through several I/O queue pairs,
+// each on a thread of its own. See drivers/README.md.
 //
 // Register and structure layouts are from the NVM Express Base Specification 2.0 and the NVM
 // Command Set Specification 1.0; section numbers below refer to the base specification.
@@ -449,11 +452,10 @@ struct Caller {
   std::unique_ptr<rpc::Block::Server> server;
 };
 
-// The manager's side: one Block service and server per connecting caller.
+// The manager's side. Each connecting caller is handed to an I/O queue, which serves it.
 class DeviceServer : public rpc::DeviceProvider::Service {
 public:
-  DeviceServer(base::Executor &executor, Controller &controller)
-      : executor_(executor), controller_(controller) {}
+  explicit DeviceServer(Controller &controller) : controller_(controller) {}
 
   base::rpc::Handled prepareToStop(PrepareToStopContext context) override;
   base::rpc::Handled suspend(SuspendContext context) override;
@@ -461,13 +463,15 @@ public:
   base::rpc::Handled connect(ConnectContext context) override;
 
 private:
-  base::Executor &executor_;
   Controller &controller_;
-  std::vector<std::unique_ptr<Caller>> callers_;
 };
 
 // A submission and completion queue pair and the slots whose commands it carries. The admin queue
-// is one, with a single slot; each I/O queue carries the commands of the callers assigned to it.
+// is one, with a single slot, on the controller's thread. Each I/O queue serves the callers
+// assigned to it, on its executor: its own thread's when it has a vector of its own, and the
+// controller's when it shares the admin queue's. Everything here is used only on that executor's
+// thread, except what is atomic, and the controller changes the rest only there; see
+// Controller::onThread.
 class Queue {
 public:
   Queue(Controller &controller, base::Executor &executor, const std::string &name,
@@ -476,6 +480,7 @@ public:
         vector_(vector) {}
 
   uint16_t id() const { return id_; }
+  base::Executor &executor() const { return executor_; }
 
   // The interrupt vector its completions raise.
   uint16_t vector() const { return vector_; }
@@ -484,10 +489,29 @@ public:
   uint64_t completionAddress() const { return completion_.address; }
   const Slot &slot(size_t index) const { return slots_[index]; }
 
-  // Callers assigned to it, which the controller balances.
-  size_t callers() const { return callers_; }
-  void join() { ++callers_; }
-  void leave() { --callers_; }
+  // Callers assigned to it, which the controller balances. A caller joins on the controller's
+  // thread and leaves on the queue's.
+  size_t callers() const { return callers_.load(std::memory_order_relaxed); }
+  void join() { callers_.fetch_add(1, std::memory_order_relaxed); }
+  void leave() { callers_.fetch_sub(1, std::memory_order_relaxed); }
+
+  // Answers a connecting caller, on the queue's thread.
+  void serve(base::Channel client) {
+    auto channel = std::make_shared<base::Channel>(std::move(client));
+    executor_.post([this, channel] {
+      // Callers that have gone, with no call still being answered.
+      std::erase_if(served_, [](const auto &caller) {
+        return caller->server->finished() && caller->server->idle();
+      });
+
+      auto caller = std::make_unique<Caller>(*this);
+      caller->server =
+          std::make_unique<rpc::Block::Server>(executor_, std::move(*channel), caller->service);
+      caller->server->onEnded(&BlockService::ended, &caller->service);
+      caller->server->start();
+      served_.push_back(std::move(caller));
+    });
+  }
 
   // Lays the queue pair and `slots` slots of `slotSize` out in the region at `offset` in the pool.
   void place(uint8_t *pool, uint64_t poolAddress, size_t offset, uint16_t size, size_t slots,
@@ -671,16 +695,6 @@ public:
     co_return Outcome{SystemCallError::kSuccess, 0, pending.result};
   }
 
-  // Whether a command is outstanding that the controller may still complete.
-  bool outstanding() const {
-    for (const auto &slot : slots_) {
-      if (slot.pending.issued && !slot.pending.done && !slot.pending.abandoned) {
-        return true;
-      }
-    }
-    return false;
-  }
-
   // A command abandoned before a reset will never complete now, so its slot is free.
   void releaseAbandoned() {
     for (size_t index = 0; index < slots_.size(); ++index) {
@@ -757,6 +771,7 @@ public:
 
 private:
   friend class SlotAwaiter;
+  friend class Controller;
 
   // Issues a transfer's command once the controller can take it. As issue(), and fails the same
   // way if the controller cannot be brought back.
@@ -962,7 +977,17 @@ private:
   // Whether the watchdog task is running; see watch().
   bool watching_ = false;
   bool stopped_ = false;
-  size_t callers_ = 0;
+  std::atomic<size_t> callers_ = 0;
+  std::vector<std::unique_ptr<Caller>> served_;
+
+  // Commands admitted and not yet finished, which a shutdown waits for; see Controller::admit.
+  std::atomic<size_t> active_ = 0;
+};
+
+// A thread of its own for an I/O queue, running the executor the queue's commands, completions and
+// callers are served on. Never stopped, since a controller lasts as long as the process.
+struct Worker {
+  base::Executor executor;
 };
 
 // A message interrupt, and the queues whose completions raise it.
@@ -979,7 +1004,7 @@ class Controller {
 public:
   explicit Controller(base::Executor &executor)
       : executor_(executor), admin_(*this, executor, name_, disk_, 0, 0), stateLock_(executor),
-        resumed_(executor), devices_(executor, *this) {}
+        resumed_(executor), devices_(*this) {}
 
   base::rpc::Handled bind(rpc::DriverProvider::Service::BindContext context) {
     auto description = context.params().getDevice();
@@ -1051,33 +1076,44 @@ public:
     return **least;
   }
 
-  // Called before each I/O command. A command issued while the controller is suspended waits for
-  // it to resume, and one issued after a shutdown brings it back; see ready(). Returns false if the
-  // controller could not be brought back.
-  base::Async<bool> admit() {
-    while (suspended_) {
-      co_await resumed_;
+  // Called on a queue's thread before each of its I/O commands, which on success the queue counts
+  // as active until it finishes. While the controller is running the command goes straight
+  // through. Otherwise the controller's thread decides: a command issued while the controller is
+  // suspended waits for it to resume, and one issued after a shutdown brings it back; see ready().
+  // Returns false if the controller could not be brought back.
+  //
+  // The count is raised before `open_` is read, and a shutdown clears `open_` before reading the
+  // counts, so either the command sees the shutdown coming or the shutdown waits for the command.
+  base::Async<bool> admit(Queue &queue) {
+    queue.active_.fetch_add(1);
+    if (open_.load()) {
+      commands_.fetch_add(1);
+      co_return true;
+    }
+    queue.active_.fetch_sub(1);
+
+    if (&queue.executor() == &executor_) {
+      co_return co_await admitHeld(queue);
     }
 
-    if (!co_await ready()) {
-      co_return false;
-    }
-
-    ++commands_;
-    co_return true;
+    base::Delivery<bool> answer(queue.executor());
+    executor_.post(
+        [this, &queue, sender = answer.sender()] { executor_.spawn(answerAdmit(queue, sender)); });
+    auto admitted = co_await answer;
+    co_return admitted.value_or(false);
   }
 
-  // Called once each I/O command has finished.
+  // Called on a queue's thread once each of its I/O commands has finished.
   void finished() {
-    if (stoppingUntil_) {
-      renotifyWhenIdle();
+    if (stoppingUntil_.load()) {
+      executor_.post([this] { renotifyWhenIdle(); });
     }
   }
 
   // The machine is about to stop: shut the controller down now, and again whenever it goes idle
   // after being brought back, for kStoppingWindow.
   base::Async<bool> prepareToStop() {
-    stoppingUntil_ = now() + kStoppingWindow;
+    stoppingUntil_.store(now() + kStoppingWindow);
     co_return co_await shutdown(!announced_);
   }
 
@@ -1085,6 +1121,7 @@ public:
   // as for the machine stopping: the drive flushes its cache and records a clean power loss.
   base::Async<bool> suspend() {
     suspended_ = true;
+    updateOpen();
     (void)co_await shutdown(false);
     co_return true;
   }
@@ -1107,11 +1144,53 @@ public:
     }
 
     suspended_ = false;
+    updateOpen();
     resumed_.notify();
     co_return started;
   }
 
 private:
+  // Whether a command may be issued without asking the controller's thread; see admit().
+  void updateOpen() { open_.store(!quiescing_ && !shutDown_ && !suspended_ && !stopped_); }
+
+  // admit(), on the controller's thread for a command that could not go straight through.
+  base::Async<bool> admitHeld(Queue &queue) {
+    while (suspended_) {
+      co_await resumed_;
+    }
+
+    if (stopped_ || !co_await ready()) {
+      co_return false;
+    }
+
+    // Counted here, before the queue's thread hears, so a shutdown beginning meanwhile waits for
+    // it.
+    queue.active_.fetch_add(1);
+    commands_.fetch_add(1);
+    co_return true;
+  }
+
+  base::Task answerAdmit(Queue &queue, base::Delivery<bool>::Sender sender) {
+    sender(co_await admitHeld(queue));
+  }
+
+  // Runs `work` on the queue's thread and waits for it there, since what the queue's pump and
+  // callers use is changed only on that thread. Always returns true.
+  base::Async<bool> onThread(Queue &queue, std::function<void()> work) {
+    if (&queue.executor() == &executor_) {
+      work();
+      co_return true;
+    }
+
+    base::Delivery<bool> done(executor_);
+    queue.executor().post([work = std::move(work), sender = done.sender()] {
+      work();
+      sender(true);
+    });
+    (void)co_await done;
+    co_return true;
+  }
+
   volatile uint8_t *mapConfiguration(::Device::Reader description) {
     auto extent =
         static_cast<size_t>(description.getRegisterOffset() + description.getRegisterSize());
@@ -1252,7 +1331,7 @@ private:
     }
 
     // Completions arrive by interrupt from here on, admin ones included.
-    executor_.spawn(pump(*vectors_[0]));
+    executor_.spawn(pump(*vectors_[0], executor_));
 
     const auto *identify = adminBuffer();
     Command command{};
@@ -1326,6 +1405,7 @@ private:
       autonomousPowerStates_ = co_await enableAutonomousPowerStates();
     }
 
+    updateOpen();
     co_return true;
   }
 
@@ -1355,7 +1435,8 @@ private:
     admin_.created();
     admin_.releaseAbandoned();
     for (auto &queue : queues_) {
-      queue->releaseAbandoned();
+      auto *held = queue.get();
+      co_await onThread(*held, [held] { held->releaseAbandoned(); });
     }
     co_return true;
   }
@@ -1408,9 +1489,9 @@ private:
 
   // Lays out and creates the I/O queue pairs: one per processor, up to kMaxQueues and as many as
   // the controller grants and the function has vectors for beyond the admin queue's, each raising
-  // its own, delivered to processor n - 1 for queue n. A function with one vector, as with MSI, has
-  // one I/O queue raising the admin queue's, and so does one whose further message interrupts could
-  // not be allocated.
+  // its own, delivered to processor n - 1 for queue n, and each on a thread of its own. A function
+  // with one vector, as with MSI, has one I/O queue raising the admin queue's, on the controller's
+  // thread, and so does one whose further message interrupts could not be allocated.
   base::Async<bool> setUpQueues(const char *&reason) {
     auto processors = sysconf(_SC_NPROCESSORS_ONLN);
     auto wanted = std::min<size_t>(kMaxQueues, (processors > 0) ? size_t(processors) : 1);
@@ -1441,7 +1522,17 @@ private:
     for (size_t index = 0; index < count; ++index) {
       auto id = static_cast<uint16_t>(index + 1);
       auto vector = static_cast<uint16_t>((vectors_.size() > 1) ? id : 0);
-      auto queue = std::make_unique<Queue>(*this, executor_, name_, disk_, id, vector);
+      auto *executor = &executor_;
+      if (vector) {
+        auto worker = std::make_unique<Worker>();
+        if (worker->executor.valid()) {
+          executor = &worker->executor;
+          std::thread([run = executor] { run->run(); }).detach();
+          workers_.push_back(std::move(worker));
+        }
+      }
+
+      auto queue = std::make_unique<Queue>(*this, *executor, name_, disk_, id, vector);
       queue->place(pool_, poolAddress_, kAdminRegionSize + index * kQueueRegionSize, queueSize_,
                    slots, kSlotSize, registers_, stride_);
       vectors_[vector]->queues.push_back(queue.get());
@@ -1451,8 +1542,10 @@ private:
     if (!programVectors(reason)) {
       co_return false;
     }
-    for (size_t vector = 1; vector < vectors_.size(); ++vector) {
-      executor_.spawn(pump(*vectors_[vector]));
+    for (size_t index = 1; index < vectors_.size(); ++index) {
+      auto *vector = vectors_[index].get();
+      auto &on = vector->queues.front()->executor();
+      on.post([this, vector, &on] { on.spawn(pump(*vector, on)); });
     }
 
     for (auto &queue : queues_) {
@@ -1485,7 +1578,7 @@ private:
 
   // Creates one I/O queue pair, physically contiguous, completions raising the queue's vector.
   base::Async<bool> createQueue(Queue &queue, const char *&reason) {
-    queue.reset();
+    co_await onThread(queue, [&queue] { queue.reset(); });
 
     Command command{};
     command.dword0 = kCreateCompletionQueue;
@@ -1505,7 +1598,7 @@ private:
       co_return false;
     }
 
-    queue.created();
+    co_await onThread(queue, [&queue] { queue.created(); });
     co_return true;
   }
 
@@ -1538,9 +1631,10 @@ private:
     co_return true;
   }
 
+  // Whether any queue has a command admitted and not yet finished.
   bool outstanding() const {
     return std::any_of(queues_.begin(), queues_.end(),
-                       [](const auto &queue) { return queue->outstanding(); });
+                       [](const auto &queue) { return queue->active_.load() != 0; });
   }
 
   // After a command during the stopping window, shuts the controller down again once nothing has
@@ -1557,7 +1651,7 @@ private:
   base::Task renotify() {
     auto timer = base::Timer::create();
     for (;;) {
-      auto seen = commands_;
+      auto seen = commands_.load();
       timer.setAfter(std::chrono::microseconds(kRenotifyDelay));
       (void)co_await base::Awaitable(executor_, timer.handle());
 
@@ -1586,6 +1680,7 @@ private:
     }
 
     quiescing_ = true;
+    updateOpen();
     auto timer = base::Timer::create();
     auto started = now();
 
@@ -1610,6 +1705,7 @@ private:
     // Either way the controller now needs a reset before its next command.
     shutDown_ = true;
     quiescing_ = false;
+    updateOpen();
     if (complete) {
       base::log(announce ? base::LogLevel::kInfo : base::LogLevel::kDebug,
                 "%s is shut down (%llu ms).", name_.c_str(),
@@ -1638,7 +1734,8 @@ private:
     }
 
     for (auto &queue : queues_) {
-      queue->retire();
+      auto *held = queue.get();
+      co_await onThread(*held, [held] { held->retire(); });
     }
     const char *reason = nullptr;
     if (!co_await enable(reason) || !co_await createQueues(reason)) {
@@ -1648,19 +1745,20 @@ private:
     }
 
     shutDown_ = false;
+    updateOpen();
     base::logDebug("%s was asked for more after its shutdown, and is running again.",
                    name_.c_str());
     co_return true;
   }
 
-  // Delivers completions from the queues raising one vector.
-  base::Task pump(Vector &vector) {
+  // Delivers completions from the queues raising one vector, on their executor.
+  base::Task pump(Vector &vector, base::Executor &executor) {
     for (;;) {
-      auto status = co_await base::Awaitable(executor_, vector.interrupt);
+      auto status = co_await base::Awaitable(executor, vector.interrupt);
       if (status != SystemCallError::kSuccess) {
         base::logWarning("Waiting for %s's interrupt failed with %ld.", name_.c_str(),
                          static_cast<long>(status));
-        stop();
+        executor_.post([this] { stop(); });
         co_return;
       }
 
@@ -1679,11 +1777,14 @@ private:
   }
 
   // Fails everything outstanding and everything to come, since nothing will deliver completions.
+  // Each I/O queue stops on its own thread.
   void stop() {
     stopped_ = true;
+    updateOpen();
     admin_.stop();
     for (auto &queue : queues_) {
-      queue->stop();
+      auto *held = queue.get();
+      held->executor().post([held] { held->stop(); });
     }
   }
 
@@ -1714,6 +1815,7 @@ private:
   // The admin queue, the I/O queues, and the vectors they raise, the admin queue's first. Each is
   // allocated once and never moves, since tasks refer to them.
   Queue admin_;
+  std::vector<std::unique_ptr<Worker>> workers_;
   std::vector<std::unique_ptr<Queue>> queues_;
   std::vector<std::unique_ptr<Vector>> vectors_;
 
@@ -1730,12 +1832,15 @@ private:
   bool suspended_ = false;
   base::Waiters resumed_;
 
+  // Whether commands may go straight through; see admit().
+  std::atomic<bool> open_ = false;
+
   // When the stopping window ends, zero until the machine starts stopping; and whether a renotify
   // task is waiting for the controller to go idle, which counts commands to know.
-  uint64_t stoppingUntil_ = 0;
+  std::atomic<uint64_t> stoppingUntil_ = 0;
   bool renotifying_ = false;
   bool announced_ = false;
-  uint64_t commands_ = 0;
+  std::atomic<uint64_t> commands_ = 0;
   std::string model_;
 
   // The transitions planned from Identify Controller, and whether the controller is using them.
@@ -1748,12 +1853,13 @@ private:
 };
 
 base::Async<SystemCallError> Queue::issueTransfer(size_t index, Command command) {
-  if (!co_await controller_.admit()) {
+  if (!co_await controller_.admit(*this)) {
     releaseSlot(index);
     co_return SystemCallError::kCanceled;
   }
 
   auto outcome = co_await issue(index, command);
+  active_.fetch_sub(1);
   controller_.finished();
 
   if (outcome.timedOut) {
@@ -1788,17 +1894,7 @@ base::rpc::Handled DeviceServer::resume(ResumeContext context) {
 }
 
 base::rpc::Handled DeviceServer::connect(ConnectContext context) {
-  // Callers that have gone, with no call still being answered.
-  std::erase_if(callers_, [](const auto &caller) {
-    return caller->server->finished() && caller->server->idle();
-  });
-
-  auto caller = std::make_unique<Caller>(controller_.assign());
-  caller->server = std::make_unique<rpc::Block::Server>(
-      executor_, context.paramHandles.client.take(), caller->service);
-  caller->server->onEnded(&BlockService::ended, &caller->service);
-  caller->server->start();
-  callers_.push_back(std::move(caller));
+  controller_.assign().serve(context.paramHandles.client.take());
   context.reply();
   co_return;
 }
