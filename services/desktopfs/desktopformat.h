@@ -198,7 +198,10 @@ private:
   // Every read on this volume goes through here, which makes the tree a Merkle tree in practice: a
   // block that does not match its pointer is not returned, so a walk never descends into a bad
   // sector's contents.
-  base::Async<bool> readBlock(Reader &reader, const desktopfs::Pointer &pointer, uint8_t *into);
+  //
+  // The pointer is a copy, since callers' pointers live in block lists that a change to the object
+  // replaces while the read waits; the block read is checked against the pointer that named it.
+  base::Async<bool> readBlock(Reader &reader, desktopfs::Pointer pointer, uint8_t *into);
 
   // Reads every node of a tree over `count` data blocks, and the data pointers below them.
   base::Async<bool> readTree(Reader &reader, const desktopfs::ObjectHeader &header, uint64_t count,
@@ -583,8 +586,10 @@ private:
   // them back changed, with awaits between. Two at once in one directory would each write back
   // what it read, and the first one's change would be lost: a created file's name, leaving its
   // object reachable from nothing, or a removal undone with the object already freed. Also by
-  // release, which gives an object's number back as remove does. Made at probe, like committing_.
-  // It is held across a commit an allocation makes, which never takes it.
+  // release, which gives an object's number back as remove does, and by list and objectOf while
+  // they read records, so a reader never sees a directory part way through a change, nor reads
+  // the blocks a change gave up. Made at probe, like committing_. It is held across a commit an
+  // allocation makes, which never takes it.
   std::optional<base::AsyncMutex> naming_;
 
   // Blocks this transaction stopped using that no snapshot holds, still marked in the map until the

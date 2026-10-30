@@ -43,7 +43,7 @@ uint64_t nodesAt(uint64_t count, uint32_t level) {
 constexpr uint64_t kMapSpan = uint64_t{desktopfs::kBlockSize} * 8;
 } // namespace
 
-base::Async<bool> DesktopFormat::readBlock(Reader &reader, const desktopfs::Pointer &pointer,
+base::Async<bool> DesktopFormat::readBlock(Reader &reader, desktopfs::Pointer pointer,
                                            uint8_t *into) {
   if (!pointer.block || (pointer.block >= superblock_.blockCount)) {
     co_return false;
@@ -628,15 +628,21 @@ base::Async<bool> DesktopFormat::readBytes(Reader &reader, Object &object,
     co_return false;
   }
 
-  into.assign(object.blocks.size() * desktopfs::kBlockSize, 0);
+  // The pointers as they are now, since the list may be replaced while a read waits.
+  std::vector<desktopfs::Pointer> pointers;
+  pointers.reserve(object.blocks.size());
   for (size_t index = 0; index < object.blocks.size(); ++index) {
+    pointers.push_back(contents(object, index));
+  }
+
+  into.assign(pointers.size() * desktopfs::kBlockSize, 0);
+  for (size_t index = 0; index < pointers.size(); ++index) {
     // A hole reads as the zeroes already in the buffer.
-    const auto &pointer = contents(object, index);
-    if (!pointer.block) {
+    if (!pointers[index].block) {
       continue;
     }
 
-    if (!co_await readBlock(reader, pointer, into.data() + index * desktopfs::kBlockSize)) {
+    if (!co_await readBlock(reader, pointers[index], into.data() + index * desktopfs::kBlockSize)) {
       co_return false;
     }
   }
@@ -1188,6 +1194,8 @@ base::Async<bool> DesktopFormat::readStream(Reader &reader, Inode number, Object
 
   auto perRead = reader.bufferSize() / desktopfs::kBlockSize;
 
+  // The pointers to each run's blocks, copied before the read waits, as readBlock copies its one.
+  std::vector<desktopfs::Pointer> pointers;
   while (length) {
     auto index = at / desktopfs::kBlockSize;
     if (index >= object.blocks.size()) {
@@ -1203,13 +1211,16 @@ base::Async<bool> DesktopFormat::readStream(Reader &reader, Inode number, Object
     // As many consecutive blocks as fit in the buffer and remain in the stream, in one transfer.
     // The writer lays streams down contiguously, so this is usually the rest of the stream; reading
     // a block at a time cost a round trip per 4 KB.
-    uint64_t run = 1;
+    pointers.assign(1, contents(object, static_cast<size_t>(index)));
     auto covered = desktopfs::kBlockSize - (at % desktopfs::kBlockSize);
-    while ((run < perRead) && (covered < length) && (index + run < object.blocks.size()) &&
-           (contents(object, static_cast<size_t>(index + run)).block == first + run)) {
-      ++run;
+    while ((pointers.size() < perRead) && (covered < length) &&
+           (index + pointers.size() < object.blocks.size()) &&
+           (contents(object, static_cast<size_t>(index + pointers.size())).block ==
+            first + pointers.size())) {
+      pointers.push_back(contents(object, static_cast<size_t>(index + pointers.size())));
       covered += desktopfs::kBlockSize;
     }
+    uint64_t run = pointers.size();
 
     auto held = co_await reader.read(deviceBlock(first), static_cast<uint32_t>(run * perBlock_));
     if (!held) {
@@ -1221,7 +1232,7 @@ base::Async<bool> DesktopFormat::readStream(Reader &reader, Inode number, Object
     for (uint64_t which = 0; which < run; ++which) {
       auto *bytes = held.data() + which * desktopfs::kBlockSize;
       if (desktopfs::checksum(bytes, desktopfs::kBlockSize) !=
-          contents(object, static_cast<size_t>(index + which)).hash) {
+          pointers[static_cast<size_t>(which)].hash) {
         desktop::base::logError(
             "Block %llu of the volume does not match the pointer that named it.",
             static_cast<unsigned long long>(first + which));
@@ -1360,10 +1371,13 @@ base::Async<bool> DesktopFormat::fetch(Reader &reader, Inode file, uint64_t offs
 
 base::Async<bool> DesktopFormat::list(Reader &reader, Inode directory, std::vector<Entry> &into) {
   // Through records() rather than rereading blocks, so a listing and create()'s conflict check
-  // agree.
+  // agree. Under naming_, so the directory is not changed part way through the read.
   std::vector<desktopfs::Record> held;
-  if (!co_await records(reader, directory, held)) {
-    co_return false;
+  {
+    auto naming = co_await naming_->lock();
+    if (!co_await records(reader, directory, held)) {
+      co_return false;
+    }
   }
 
   for (const auto &record : held) {
@@ -1422,9 +1436,13 @@ base::Async<DesktopFormat::Object *> DesktopFormat::objectOf(Reader &reader, con
     co_return (object && object->orphaned) ? object : nullptr;
   }
 
+  // Under naming_, as list() reads, so the directory is not changed part way through the read.
   std::vector<desktopfs::Record> held;
-  if (!co_await records(reader, place.directory, held)) {
-    co_return nullptr;
+  {
+    auto naming = co_await naming_->lock();
+    if (!co_await records(reader, place.directory, held)) {
+      co_return nullptr;
+    }
   }
 
   auto at = indexOf(held, place.name);
