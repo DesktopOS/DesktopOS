@@ -48,6 +48,16 @@ namespace {
 // program, so its thread-local block is at the same offset from every thread's pointer.
 thread_local stack_t AlternateStack = {nullptr, SS_DISABLE, 0};
 
+// The fault whose handler this thread is running, for faultBeingHandled: its signal, where it was
+// and what it touched. Zero outside a handler, except after one that left by longjmp, which leaves
+// it set until the thread's next handled fault.
+struct HandledFault {
+  int signal;
+  uint64_t pc;
+  uint64_t address;
+};
+thread_local HandledFault Handled = {};
+
 // Bytes below the stack pointer the System V x86-64 ABI lets a function use without moving it,
 // which a frame must not overwrite. AArch64 has none.
 #if defined(__x86_64__)
@@ -66,7 +76,8 @@ struct SignalFrame {
 };
 
 // Where the stack pointer starts for the trampoline, below the frame. x86-64 enters a function with
-// a return address pushed, which the trampoline never uses.
+// a return address pushed, which the trampoline never returns to: the faulting program counter, so
+// an unwinder walks on from the trampoline into the code that faulted.
 struct StackImage {
   uint64_t returnAddress[2];
   SignalFrame frame;
@@ -321,11 +332,15 @@ void collect(const SignalFrame &frame, ThreadGeneralState &general, ThreadVector
 extern "C" [[noreturn]] void desktopSignalTrampoline(int signal, siginfo_t *info,
                                                      ucontext_t *context, void *handler, int flags,
                                                      SignalFrame *frame) {
+  // A handler may fault in turn, so the fault it interrupted is restored after.
+  auto outer = Handled;
+  Handled = {signal, programCounter(frame->general), reinterpret_cast<uint64_t>(info->si_addr)};
   if (flags & SA_SIGINFO) {
     reinterpret_cast<void (*)(int, siginfo_t *, void *)>(handler)(signal, info, context);
   } else {
     reinterpret_cast<void (*)(int)>(handler)(signal);
   }
+  Handled = outer;
 
   ThreadGeneralState general;
   ThreadVectorState vector;
@@ -406,6 +421,9 @@ void dispatch(const ExceptionReport &report, ExceptionHandle exception) {
     frame.context.uc_stack.ss_flags = SS_ONSTACK;
   }
   describe(report, frame, at);
+#if defined(__x86_64__)
+  image.returnAddress[1] = frame.general.rip;
+#endif
 
   // Written through the kernel rather than stored directly, so a stack that has overflowed into its
   // guard page fails the write instead of faulting here. With nowhere to put the frame there is no
@@ -424,7 +442,11 @@ void dispatch(const ExceptionReport &report, ExceptionHandle exception) {
     setSignalAction(signal, &reset, nullptr);
   }
 
-  // The trampoline's arguments, and the stack it starts on below the frame.
+  // The trampoline's arguments, and the stack it starts on below the frame. It appears to have been
+  // called from the faulting instruction, with the frame pointer the faulting code had, so a stack
+  // trace taken in the handler goes on into the code that faulted, and through its callers where
+  // they keep frame pointers. The stack pointer is not the faulting code's, so a frame that finds
+  // its caller from the stack pointer alone, such as a function that keeps none, ends the walk.
   auto frameAddress = at + offsetof(StackImage, frame);
   auto state = frame.general;
   programCounter(state) = reinterpret_cast<uintptr_t>(desktopSignalTrampoline);
@@ -447,8 +469,7 @@ void dispatch(const ExceptionReport &report, ExceptionHandle exception) {
   state.x[3] = reinterpret_cast<uintptr_t>(handler);
   state.x[4] = static_cast<uint64_t>(action.sa_flags);
   state.x[5] = frameAddress;
-  state.x[29] = 0;
-  state.x[30] = 0;
+  state.x[30] = frame.general.pc;
 #endif
 
   if (threadWriteState(thread, ThreadStateKind::kGeneral, &state, sizeof(state)) !=
@@ -515,6 +536,16 @@ void *serve(void *) {
   }
 }
 } // namespace
+
+bool faultBeingHandled(uint64_t fault[2]) {
+  if (!Handled.signal) {
+    return false;
+  }
+
+  fault[0] = Handled.pc;
+  fault[1] = Handled.address;
+  return true;
+}
 
 bool synchronousSignal(int signal) {
   switch (signal) {

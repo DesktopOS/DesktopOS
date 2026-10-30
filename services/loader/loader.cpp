@@ -3331,6 +3331,15 @@ private:
         session.name.c_str(), static_cast<unsigned long long>(report.processId),
         static_cast<unsigned long long>(report.pc), where(report.pc).c_str());
 
+    // Raised by a fault's handler: the C library passes on the fault's program counter and address
+    // (faultBeingHandled in <base/signal.h>).
+    if ((report.type == desktop::ExceptionType::kSoftware) && report.data[0]) {
+      desktop::base::logWarning(
+          "  from a handler for a fault at pc %#llx%s, address %#llx%s",
+          static_cast<unsigned long long>(report.data[0]), where(report.data[0]).c_str(),
+          static_cast<unsigned long long>(report.data[1]), where(report.data[1]).c_str());
+    }
+
     desktop::ThreadListEntry threads[16];
     size_t count = 16;
     if (desktop::base::threadList(report.processId, 0, threads, &count) !=

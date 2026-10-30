@@ -2865,8 +2865,12 @@ int Sysdeps<Kill>::operator()(pid_t pid, int signal) {
 
   // Raised as a software exception first, with the signal as its code, so a supervisor or crash
   // handler sees where the program ended with every thread's state. The process ends with the
-  // usual status from here unless a handler resumes it, and then by the exit below.
-  desktop::base::exceptionRaise(static_cast<uint32_t>(signal), nullptr,
+  // usual status from here unless a handler resumes it, and then by the exit below. Raised from a
+  // fault's handler, it carries where the fault was, which would otherwise be lost: the raise is in
+  // the handler.
+  uint64_t fault[2] = {};
+  auto afterFault = desktop::base::faultBeingHandled(fault);
+  desktop::base::exceptionRaise(static_cast<uint32_t>(signal), afterFault ? fault : nullptr,
                                 desktop::signalledExitCode(signal));
   endBySignal(signal);
 }

@@ -25,6 +25,7 @@
 #include <base/system/process.h>
 #include <base/system/thread.h>
 #include <chrono>
+#include <execinfo.h>
 #include <functional>
 #include <pthread.h>
 #include <signal.h>
@@ -433,7 +434,8 @@ int spinChild() {
 uintptr_t ProtectedPage = 0;
 std::atomic<int> HandlerFailures = 0;
 
-// A write to a read-only page, which the handler makes writable, as a write barrier would.
+// A write to a read-only page, which the handler makes writable, as a write barrier would. A stack
+// trace the handler takes walks on into the code that faulted.
 int sigsegvChild() {
   constexpr size_t kPageSize = 0x1000;
   if ((base::allocate(0, kPageSize, MemoryPermissions::kReadWrite, &ProtectedPage) !=
@@ -445,11 +447,28 @@ int sigsegvChild() {
 
   struct sigaction action = {};
   action.sa_flags = SA_SIGINFO;
-  action.sa_sigaction = [](int signal, siginfo_t *info, void *) {
+  action.sa_sigaction = [](int signal, siginfo_t *info, void *context) {
     if ((signal != SIGSEGV) || (info->si_code != SEGV_ACCERR) ||
         (info->si_addr != reinterpret_cast<void *>(ProtectedPage + 16))) {
       ++HandlerFailures;
     }
+
+    auto *machine = &static_cast<ucontext_t *>(context)->uc_mcontext;
+#if defined(__x86_64__)
+    auto *faulted = reinterpret_cast<void *>(machine->gregs[REG_RIP]);
+#elif defined(__aarch64__)
+    auto *faulted = reinterpret_cast<void *>(machine->pc);
+#endif
+    void *frames[16];
+    auto count = backtrace(frames, 16);
+    auto walked = false;
+    for (int index = 0; index < count; ++index) {
+      walked = walked || (frames[index] == faulted);
+    }
+    if (!walked) {
+      ++HandlerFailures;
+    }
+
     base::protect(ProtectedPage, 0x1000, MemoryPermissions::kReadWrite);
   };
   if (sigaction(SIGSEGV, &action, nullptr)) {
@@ -587,6 +606,22 @@ int alternateStackChild() {
   }
 
   *reinterpret_cast<volatile int *>(uintptr_t{0}) = 1;
+  return 2;
+}
+
+// A SIGSEGV handler that raises the signal again with the default action, as Chromium's does once
+// it has printed a stack trace. The software exception carries where the fault was.
+[[gnu::noinline]] int reraisedFaultChild() {
+  struct sigaction action = {};
+  action.sa_handler = [](int signal) {
+    ::signal(signal, SIG_DFL);
+    raise(signal);
+  };
+  if (sigaction(SIGSEGV, &action, nullptr)) {
+    return 1;
+  }
+
+  *reinterpret_cast<volatile int *>(uintptr_t{16}) = 1;
   return 2;
 }
 
@@ -934,6 +969,29 @@ int watchCrashHandler(LaunchedChild &launched) {
   return failures;
 }
 
+// The crash handler of reraisedFaultChild: its raise names the fault its handler was running for.
+int watchReraisedFault(LaunchedChild &launched) {
+  base::handleClose(launched.suspension);
+  launched.suspension = {};
+
+  ExceptionReport event{};
+  ExceptionHandle exception;
+  ProcessHandle forwarded;
+  if (!receive(launched.crashes, event, exception, &forwarded)) {
+    return report("the crash handler was not given the raise");
+  }
+  base::handleClose(forwarded);
+
+  auto failures = 0;
+  if ((event.type != ExceptionType::kSoftware) || (event.code != SIGSEGV) || !event.data[0] ||
+      (event.data[1] != 16)) {
+    failures += report("a raise from a fault's handler did not carry the fault");
+  }
+  failures += expect(base::exceptionResolve(exception, ExceptionResolution::kTerminate),
+                     SystemCallError::kSuccess, "ending the process from its crash handler");
+  return failures;
+}
+
 // A launcher that did not ask to debug its child can wait for it and end it, but not look inside.
 int watchRights(LaunchedChild &launched) {
   ObjectInfo info{};
@@ -1002,6 +1060,9 @@ int exceptionChild(const char *mode) {
   if (!strcmp(mode, "abort")) {
     return abortChild();
   }
+  if (!strcmp(mode, "reraised-fault")) {
+    return reraisedFaultChild();
+  }
 
   base::logError("No exception child is called %s.", mode);
   return 1;
@@ -1035,6 +1096,8 @@ int testExceptions() {
   failures += runTestSuiteChild("--exception=alternate-stack", 0, {}, {});
   failures += runTestSuiteChild("--exception=unhandled-signal", segmentation, {}, {});
   failures += runTestSuiteChild("--exception=abort", signalledExitCode(SIGABRT), {}, {});
+  failures += runTestSuiteChild("--exception=reraised-fault", segmentation, {.crashHandler = true},
+                                watchReraisedFault);
   return failures;
 }
 } // namespace desktop

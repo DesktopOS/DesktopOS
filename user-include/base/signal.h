@@ -55,6 +55,12 @@ Export bool deliverSignal(int signal);
 // Whether `signal` is one an exception stands for: SIGSEGV, SIGBUS, SIGILL, SIGFPE or SIGTRAP.
 bool synchronousSignal(int signal);
 
+// Whether the calling thread is running a handler for a fault, and if so the fault's program
+// counter and the address it touched (zero where there is none) in `fault`. A handler that ends
+// the program by a signal, as Chromium's raises the fault's signal again once it has printed a
+// stack trace, ends it with these as its software exception's data.
+bool faultBeingHandled(uint64_t fault[2]);
+
 // Starts the thread that turns exceptions into calls to those signals' handlers, once. Called
 // when one of them is first given a handler.
 void startSignalDispatcher();

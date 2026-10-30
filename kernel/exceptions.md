@@ -189,7 +189,10 @@ picks the signal and `si_code` Linux would, and:
   `SA_ONSTACK` and `sigaltstack` set one; points the thread at a trampoline that
   calls the handler; and resumes it. Returning from the handler resumes the
   thread with the `ucontext_t` as the handler left it, through
-  `threadContinue`.
+  `threadContinue`. The trampoline's return address is the faulting program
+  counter, and on x86_64 its frame pointer, like aarch64's, is the faulting
+  code's, so a stack trace taken in the handler walks on into the code that
+  faulted and through callers that keep frame pointers.
 
 The frame is written with `processWriteMemory`, so a stack overflowed into its
 guard page fails the write rather than faulting the dispatcher, and the
@@ -202,7 +205,10 @@ thread-local block is at the same offset from every thread's pointer.
 
 A signal with no handler whose default ends the program, raised by `raise()`,
 `kill()` of itself or `abort()`, is raised as a software exception with the
-signal as its code first, so a crash handler sees where it happened; unhandled,
+signal as its code first, so a crash handler sees where it happened. Raised
+from a fault's handler, as Chromium's raises the fault's signal again once it
+has printed a stack trace, the exception's data is the fault's program counter
+and address, which the Loader's report names. Unhandled,
 the process then ends as that signal ends one (`signalledExitCode` in
 [process.h](../common-include/base/system/process.h)), which `waitpid()` reports
 with `WIFSIGNALED`.
