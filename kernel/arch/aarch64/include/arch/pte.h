@@ -285,6 +285,10 @@ public:
 
   void update(Pte pte);
 
+  // Stores `pte` only if the entry still holds `expected`, as one atomic exchange, and says whether
+  // it did: for an intermediate table two processors may make at once.
+  bool install(Pte expected, Pte pte);
+
 private:
   static constexpr uint64_t kInnerShareable = 3;
   static constexpr uint64_t kOuterShareable = 2;

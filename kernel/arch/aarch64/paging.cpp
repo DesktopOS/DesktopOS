@@ -111,6 +111,24 @@ void Pte::update(Pte pte) {
   asm volatile("dsb ishst" ::: "memory");
 }
 
+// With the barriers update makes after a store of the same kind.
+bool Pte::install(Pte expected, Pte pte) {
+  if (!__atomic_compare_exchange_n(&mAsInt, &expected.mAsInt, pte.mAsInt, false, __ATOMIC_SEQ_CST,
+                                   __ATOMIC_SEQ_CST)) {
+    return false;
+  }
+
+  if (pte.present() && !pte.user()) {
+    asm volatile("dsb ishst\n"
+                 "isb" ::
+                     : "memory");
+    return true;
+  }
+
+  asm volatile("dsb ishst" ::: "memory");
+  return true;
+}
+
 // TLBI's inner-shareable variants broadcast to every processor in hardware, so there is no
 // equivalent of the x86-64 shootdown IPI here.
 //
@@ -266,14 +284,19 @@ void reservePte(void *address) {
   for (int level = 4; level > 1; --level) {
     auto entry = &table[indexAt(addr, level)];
 
-    if (!entry->present()) {
-      auto next =
-          Pte(Pte::Type::kPhysical, allocatePage(true), MemoryPermissions::kReadWriteExecute);
-      entry->update(kernel ? next.global(true) : next.user(true));
-      if (kernel) {
+    // Installed only if no other processor made the table meanwhile, as on x86_64: the pool
+    // reserves blocks outside its lock, and a second store would cut off the first table and the
+    // entries already written into it.
+    auto seen = *entry;
+    if (!seen.present()) {
+      auto page = allocatePage(true);
+      auto next = Pte(Pte::Type::kPhysical, page, MemoryPermissions::kReadWriteExecute);
+      if (!entry->install(seen, kernel ? next.global(true) : next.user(true))) {
+        freePage(page);
+      } else if (kernel) {
         countKernelPages(KernelUse::kTables, 1);
       }
-    } else if (!entry->table()) {
+    } else if (!seen.table()) {
       // A block descriptor where a table was expected. Splitting it while running from it would
       // violate break-before-make, so boot builds the final tables separately (see
       // archPrepareKernelAddressSpace).

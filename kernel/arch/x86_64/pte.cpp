@@ -23,4 +23,10 @@ void Pte::update(Pte pte) {
   static_cast<volatile Pte *>(this)->mAsInt = pte.mAsInt;
   std::atomic_thread_fence(std::memory_order_seq_cst);
 }
+
+// A locked compare-exchange, which orders like update's store and fence.
+bool Pte::install(Pte expected, Pte pte) {
+  return __atomic_compare_exchange_n(&mAsInt, &expected.mAsInt, pte.mAsInt, false, __ATOMIC_SEQ_CST,
+                                     __ATOMIC_SEQ_CST);
+}
 } // namespace desktop::kernel
