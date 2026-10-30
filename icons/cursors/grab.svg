@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 17 19">
+  <!-- An open hand, for something that can be dragged: white outlined in black like the pointing
+       hand, the four fingers spread above the palm and the thumb out to the left. -->
+  <path d="M4.5 10.5 V4.75 A1.25 1.25 0 0 1 7 4.75 V2.75 A1.25 1.25 0 0 1 9.5 2.75 V3.25
+           A1.25 1.25 0 0 1 12 3.25 V5.25 A1.25 1.25 0 0 1 14.5 5.25 V12 C14.5 15 13 17 11 18
+           H7.5 L2 11.5 A1.3 1.3 0 0 1 3.6 9.6 Z"
+        fill="#ffffff" stroke="#000000" stroke-width="1" stroke-linejoin="round"/>
+  <path d="M7 4.75 V9.5 M9.5 3.25 V9.5 M12 5.25 V9.5" fill="none" stroke="#000000" stroke-width="1"/>
+</svg>

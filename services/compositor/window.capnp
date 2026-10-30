@@ -449,8 +449,9 @@ interface Window {
   setGeometry @5 (x :Int32, y :Int32, width :UInt32, height :UInt32)
       -> (x :Int32, y :Int32, width :UInt32, height :UInt32);
 
-  # Sets the cursor shown over this window's content, by name: "text" over editable text, "busy"
-  # while the window is unresponsive. Names are icons in the compositor's Cursors set
+  # Sets the cursor shown over this window's content, by name: "text" over editable text, "hand"
+  # over a link, "progress" while the window works but still takes input, "busy" while it does
+  # not. Names are icons in the compositor's Cursors set
   # (icons/cursors.json); an empty name is the default arrow.
   #
   # A name rather than an image, so cursors follow the system theme and only a word crosses the

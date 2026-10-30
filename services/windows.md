@@ -1214,7 +1214,8 @@ client call; the UI framework's `Tree::cursor` answers the I-beam over a text fi
 elsewhere, and Settings and the Shell pass it on when it changes. The Compositor builds every
 cursor's paths once at startup, along with the silhouette each casts a soft shadow from, down and to
 the right. The shadow is drawn with or without desktop effects, and is part of the area the cursor
-damages. There are no animated cursors, so `busy` is a still hourglass.
+damages. There are no animated cursors, so `busy` is a still hourglass, and `progress` the arrow
+with a small one beside it.
 
 `setCursorImage` replaces the name with a picture of the client's, for a program showing another
 machine's cursor, such as a remote desktop viewer: premultiplied 32-bit pixels, a hotspot in them,

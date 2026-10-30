@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 22 22">
+  <!-- Arrows out to all four sides, for something that moves wherever it is dragged: a shaft
+       as wide as the resize arrows', with smaller heads so the four stay apart, black on a one-unit white outline. -->
+  <polygon points="11,1 14.5,4.5 12,4.5 12,10 17.5,10 17.5,7.5 21,11 17.5,14.5 17.5,12 12,12 12,17.5
+                   14.5,17.5 11,21 7.5,17.5 10,17.5 10,12 4.5,12 4.5,14.5 1,11 4.5,7.5 4.5,10 10,10
+                   10,4.5 7.5,4.5"
+           fill="#ffffff" stroke="#ffffff" stroke-width="2" stroke-linejoin="round"/>
+  <polygon points="11,1 14.5,4.5 12,4.5 12,10 17.5,10 17.5,7.5 21,11 17.5,14.5 17.5,12 12,12 12,17.5
+                   14.5,17.5 11,21 7.5,17.5 10,17.5 10,12 4.5,12 4.5,14.5 1,11 4.5,7.5 4.5,10 10,10
+                   10,4.5 7.5,4.5"
+           fill="#000000"/>
+</svg>

@@ -15055,8 +15055,11 @@ static int useWindows() {
     executor.spawn([](desktop::base::Executor &executor, desktop::window::Window &window,
                       bool &cursors) -> desktop::base::Task {
       namespace names = desktop::icons::cursors;
-      for (auto name : {names::kArrow, names::kBusy, names::kResizeEw, names::kResizeNesw,
-                        names::kResizeNs, names::kResizeNwse, names::kText}) {
+      for (auto name :
+           {names::kArrow, names::kBusy, names::kCrosshair, names::kGrab, names::kGrabbing,
+            names::kHand, names::kHelp, names::kMove, names::kNotAllowed, names::kProgress,
+            names::kResizeEw, names::kResizeNesw, names::kResizeNs, names::kResizeNwse,
+            names::kText, names::kZoomIn, names::kZoomOut}) {
         cursors &= co_await window.setCursor(name);
       }
       cursors &= co_await window.setCursor("");

@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 17 22">
+  <!-- A hand pointing up, for something to click: white, outlined in black like the hourglass, so
+       it reads over any background. The index finger's tip is the hotspot; the other three are
+       folded, their knuckles marked off by short lines, and the thumb lies along the palm. -->
+  <path d="M5.5 14.5 V2.5 A1.5 1.5 0 0 1 8.5 2.5 V8.75 A1.25 1.25 0 0 1 11 8.75 V9.75
+           A1.25 1.25 0 0 1 13.5 9.75 V11 A1 1 0 0 1 15.5 11 V16 C15.5 18 14.5 19 13.5 20 V21.5
+           H6.5 V20 L2 14.8 A1.4 1.4 0 0 1 4.2 13 Z"
+        fill="#ffffff" stroke="#000000" stroke-width="1" stroke-linejoin="round"/>
+  <path d="M8.5 8.75 V12 M11 9.75 V12.5 M13.5 11 V13" fill="none" stroke="#000000" stroke-width="1"/>
+</svg>

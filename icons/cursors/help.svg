@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 21 22">
+  <!-- The arrow with a question mark beside it, for something that explains itself when
+       clicked. The mark is black on a white halo, like the I-beam. -->
+  <path d="M1 1 L1 17 L5.07 15.15 L7.57 20.16 L10.26 18.82 L7.8 13.91 L12 12 Z"
+        fill="#ffffff" stroke="#ffffff" stroke-width="2" stroke-linejoin="round"/>
+  <path d="M1 1 L1 17 L5.07 15.15 L7.57 20.16 L10.26 18.82 L7.8 13.91 L12 12 Z" fill="#000000"/>
+  <path d="M14 5 A2.75 2.75 0 1 1 17.75 7.6 C16.9 8 16.5 8.6 16.5 9.6 V10.5"
+        fill="none" stroke="#ffffff" stroke-width="4" stroke-linecap="round"/>
+  <circle cx="16.5" cy="13.5" r="2" fill="#ffffff"/>
+  <path d="M14 5 A2.75 2.75 0 1 1 17.75 7.6 C16.9 8 16.5 8.6 16.5 9.6 V10.5"
+        fill="none" stroke="#000000" stroke-width="1.75" stroke-linecap="round"/>
+  <circle cx="16.5" cy="13.5" r="1.1" fill="#000000"/>
+</svg>

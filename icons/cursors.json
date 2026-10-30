@@ -2,10 +2,20 @@
   "icons": {
     "arrow": { "source": "cursors/arrow.svg", "hotspot": [1, 1] },
     "busy": { "source": "cursors/busy.svg", "hotspot": [6, 9] },
+    "crosshair": { "source": "cursors/crosshair.svg", "hotspot": [9.5, 9.5] },
+    "grab": { "source": "cursors/grab.svg", "hotspot": [9, 10] },
+    "grabbing": { "source": "cursors/grabbing.svg", "hotspot": [9, 12] },
+    "hand": { "source": "cursors/hand.svg", "hotspot": [7, 1] },
+    "help": { "source": "cursors/help.svg", "hotspot": [1, 1] },
+    "move": { "source": "cursors/move.svg", "hotspot": [11, 11] },
+    "not-allowed": { "source": "cursors/not-allowed.svg", "hotspot": [9, 9] },
+    "progress": { "source": "cursors/progress.svg", "hotspot": [1, 1] },
     "resize-ew": { "source": "cursors/resize-ew.svg", "hotspot": [11, 5.5] },
     "resize-nesw": { "source": "cursors/resize-nesw.svg", "hotspot": [8.5, 8.5] },
     "resize-ns": { "source": "cursors/resize-ns.svg", "hotspot": [5.5, 11] },
     "resize-nwse": { "source": "cursors/resize-nwse.svg", "hotspot": [8.5, 8.5] },
-    "text": { "source": "cursors/text.svg", "hotspot": [4.5, 9] }
+    "text": { "source": "cursors/text.svg", "hotspot": [4.5, 9] },
+    "zoom-in": { "source": "cursors/zoom-in.svg", "hotspot": [7, 7] },
+    "zoom-out": { "source": "cursors/zoom-out.svg", "hotspot": [7, 7] }
   }
 }
