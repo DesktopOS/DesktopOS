@@ -133,6 +133,7 @@ The Loader's own opens are not checked, and carry the scopes they need: its open
 | `keys` | `ssh`, or `ssh/<name>` | signing with every SSH key the key agent keeps, or the one named; see [services/keys.md](../services/keys.md#scopes) |
 | `keys` | `password`, or `password/<host>` | being given the passwords the key agent keeps, or those for one host |
 | `keys` | `manage` | changing what the key agent keeps |
+| `keys` | `wireless` | the Wi-Fi networks' keys, which only the wireless service declares |
 
 The device scopes are enforced by the Device Manager, which holds each caller's
 scopes beside its connection; see

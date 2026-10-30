@@ -189,8 +189,7 @@ The person's keys are held by a key agent, which uses them for programs, so a pr
 use of a key, never the key. A key a program can read is a key an exploit can send away; one it can
 only ask to sign with stops working for it when its access ends. SSH keys come first, through the
 ssh-agent protocol on `/dev/ssh-agent`, so OpenSSH and Git work unchanged; passwords for Git's and
-curl's credential helpers, and the Wi-Fi networks' keys, which only the wireless service may have,
-follow.
+curl's credential helpers; and the Wi-Fi networks' keys, which only the wireless service may have.
 
 - **Scopes.** A key's use is a scope of `keys`: `keys:ssh` for every SSH key, `keys:ssh/<name>` for
   one. Full access has every key, as the user's programs do on any other system. A sandbox profile
@@ -204,9 +203,10 @@ follow.
   could answer for itself: it can already write what is kept and start programs with any scope.
 - **The store** is missing from every [file view](#file-views).
 
-**Built** for SSH keys and for Git's and curl's passwords: the [key agent](services/keys.md) with its
-scopes and store, and asking, by the [Policy service](services/policy.md#keys), whose answers the
-Privacy page lists. A password, unlike a key, is given to the program, which has to send it.
+**Built**: the [key agent](services/keys.md) with its scopes and store, for SSH keys, Git's and
+curl's passwords and Wi-Fi keys, and asking, by the [Policy service](services/policy.md#keys), whose
+answers the Privacy page lists. A password, unlike a key, is given to the program, which has to send
+it.
 
 ## Consent
 
@@ -370,15 +370,14 @@ such as window buffers and pipe rings, is copied before metadata in it is checke
 and `network:local`, the [review sheet](#the-review-sheet) on the
 [trusted path](#policy-and-the-trusted-path), the [powerbox](#the-powerbox) with saved grant tokens,
 [revocation](#revocation) on the Privacy page, [terminal profiles](#terminal-profiles) with
-`sandbox`, a [key agent](#keys) for SSH keys and passwords that asks on first use, identity from the connection
+`sandbox`, a [key agent](#keys) for keys and passwords that asks on first use, identity from the connection
 in the [logger, settings and compositor](#services-acting-for-clients), [identity](#identity) for
 applications only, and code files no one can write while they run are built. Each remaining phase
 can be tested and committed by itself:
 
-1. Wi-Fi keys in the [key agent](#keys).
-2. The AMD driver's reset and per-client limits, before untrusted bundles are given the GPU.
-3. Quarantine labels and provenance; then enforcement, with the Loader starting `#!` scripts.
-4. An installer service that alone writes `/User/Apps`, and bundles identified by signing key.
+1. The AMD driver's reset and per-client limits, before untrusted bundles are given the GPU.
+2. Quarantine labels and provenance; then enforcement, with the Loader starting `#!` scripts.
+3. An installer service that alone writes `/User/Apps`, and bundles identified by signing key.
 
 ## Open questions
 

@@ -339,8 +339,8 @@ ethernet device's name, or an empty name for the first radio the service manages
 
 - **Settings.** `system.wireless` ([settings.json](../services/wireless/settings.json))
   holds `networks`, the known networks in order, each a name, `open` or
-  `wpa2Personal` security, the PMK as 64 hexadecimal digits, whether it is
-  `hidden`, and whether to `autoJoin` it; `radios`, keyed by hardware address,
+  `wpa2Personal` security, whether it is `hidden`, and whether to `autoJoin` it, while
+  their keys are the key agent's (see [Secrets](#secrets)); `radios`, keyed by hardware address,
   where `enabled = false` leaves a radio to other programs, as a disabled network
   interface is; and `off`, which turns Wi-Fi off (see
   [Turning the radio off](#turning-the-radio-off)). The service writes the networks it
@@ -441,14 +441,17 @@ Other Network once a scan enables it, and waits for the dialog to be drawn
 
 ### Secrets
 
-A network's key is a secret, and the system has no secret store. Joining needs the
-PMK, which for WPA2-PSK is PBKDF2 of the passphrase and SSID and is as good as the
-passphrase for that network. Known networks are kept under `system.wireless` in
-[settings](../library/settings.md) with the PMK, not the passphrase, and readable by
-any process that can read settings, which is every process today. That is no worse
-than `wpa_supplicant.conf` on a single-user machine, and it is a known weakness to
-fix with a secret store before the system has more than one user, not a design to
-keep.
+A network's key is a secret. Joining needs the PMK, which for WPA2-PSK is PBKDF2 of the
+passphrase and SSID and is as good as the passphrase for that network, so the service
+keeps the PMK, never the passphrase, and keeps it in the
+[key agent](../services/keys.md#wi-fi-keys), which gives the networks' keys to the
+wireless service alone (`keys:wireless`). The service takes every key from the agent
+when it starts and whenever the settings change, which includes the user volume holding
+both appearing after it started, and gives the agent the key of each network it joins.
+A key written into `system.wireless` beside a network, as 64 hexadecimal digits under
+`key`, is moved to the agent and removed from the settings when the service reads it,
+so the settings hold no key once it has; a network with no key in the agent is not
+joined on its own.
 
 ### The iwm driver
 

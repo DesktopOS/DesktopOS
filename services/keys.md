@@ -27,6 +27,7 @@ message.
 | `keys:password` | Being given the password for any login, and keeping one for a login none is kept for |
 | `keys:password/<host>` | The same, for logins to `<host>`, its name without the port |
 | `keys:manage` | Adding, making, removing and renaming keys, keeping, replacing and forgetting passwords, and listing them all |
+| `keys:wireless` | Having, keeping and forgetting the Wi-Fi networks' keys, which only the wireless service declares |
 
 A scope holds the scopes below it, so `keys:ssh` holds `keys:ssh/github`. That is what lets a
 program's manifest set a ceiling without knowing the person's keys: ssh, scp and sftp declare
@@ -35,7 +36,7 @@ program's manifest set a ceiling without knowing the person's keys: ssh, scp and
 
 - **Full access** carries `keys:ssh`, `keys:password` and `keys:manage` (`kFullAccessScopes` in
   [manifest.h](loader/manifest.h)), as any program run by the person can use and change what
-  `ssh-agent` or a keychain holds on another system.
+  `ssh-agent` or a keychain holds on another system, but not `keys:wireless`.
 - **Installed bundles** may declare `keys:ssh` and `keys:password` and the scopes below them, which
   their [review sheet](policy.md#the-review-sheet) lists, but not `keys:manage` or any other scope.
   Git declares `keys:ssh` and `keys:password`, so the ssh and the helper it starts have them.
@@ -66,12 +67,14 @@ rules.
 ## The store
 
 The keys are kept in `/User/State/KeyAgent/Keys.json`: each key's name, when it was added, its
-constraints and its private parts in the form the protocol adds them, in base64, and each password
-with its login. The path is missing
+constraints and its private parts in the form the protocol adds them, in base64, each password
+with its login, and each Wi-Fi network's key. The path is missing
 from every [file view](files.md#file-views), however a view grants `/User`, so no sandboxed program
 or opened application can read it, and no other program needs to. The agent reads the store when it
-starts and writes it whenever a key is added, removed or renamed; it is the only writer, and a store
-changed while it runs is not read again until it restarts.
+starts and writes it whenever what it keeps changes; it is the only writer, and a store changed
+while it runs is not read again until it restarts. A store that is not there is looked for again at
+each use until one is written, since the agent can start, for the wireless service at boot, before
+the user volume holding it is mounted.
 
 ## Passwords
 
@@ -99,6 +102,16 @@ program that wants it; the key sheet says so.
 A login's fields cannot hold a line break, which Git's protocol could not carry, and a scope names a
 host without its port, since a scope cannot hold a colon: `keys:password/example.com` covers
 `example.com:8443`.
+
+## Wi-Fi keys
+
+The agent keeps each Wi-Fi network's pairwise master key, by the network's name, for the
+[wireless service](../drivers/wireless.md#secrets), the one program whose manifest declares
+`keys:wireless`: it takes them all with `Keys.wirelessKeys` and keeps or forgets one as it joins or
+forgets a network. No bundle may declare the scope, and full access does not carry it, so a program
+the person runs reaches a network's key only by being started with a restriction naming it, as
+anything a full-access program starts can be. A network's name is bytes, kept in hexadecimal like
+the key.
 
 ## The ssh-agent protocol
 
@@ -165,6 +178,8 @@ the Policy service say, which the service's list then shows and forgets. It keep
 has `git-credential-desktop get` answer with it, gives it to a scope naming its host and not to one
 naming another, and to a sandbox allowed it, and logs in to the HTTP fixture's `/login` with
 `curl --netrc`. Git's helper, from a full-access terminal and from the `Agent` sandbox after Allow
-on the sheet, was checked by hand with `git credential fill` on aarch64 on 2026-10-30. `useSsh` logs in to the
+on the sheet, was checked by hand with `git credential fill` on aarch64 on 2026-10-30. AccessProbe,
+given every other `keys` scope, is refused the Wi-Fi keys, and `useWirelessService` checks that a
+key written into `system.wireless` is moved to the agent and joins its network. `useSsh` logs in to the
 host's sshd with the client key held by the agent. The `key store` host test checks names and the
 store's records.

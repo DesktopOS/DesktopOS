@@ -17,6 +17,37 @@ namespace {
 
 constexpr size_t kLongestName = 64;
 
+std::string hex(const std::vector<uint8_t> &bytes) {
+  constexpr const char *kDigits = "0123456789abcdef";
+  std::string text;
+  for (auto byte : bytes) {
+    text += kDigits[byte >> 4];
+    text += kDigits[byte & 15];
+  }
+  return text;
+}
+
+bool fromHex(std::string_view text, std::vector<uint8_t> &bytes) {
+  bytes.clear();
+  if (text.size() % 2) {
+    return false;
+  }
+  auto digit = [](char character) {
+    return ((character >= '0') && (character <= '9'))   ? character - '0'
+           : ((character >= 'a') && (character <= 'f')) ? character - 'a' + 10
+           : ((character >= 'A') && (character <= 'F')) ? character - 'A' + 10
+                                                        : -1;
+  };
+  for (size_t at = 0; at < text.size(); at += 2) {
+    auto high = digit(text[at]), low = digit(text[at + 1]);
+    if ((high < 0) || (low < 0)) {
+      return false;
+    }
+    bytes.push_back(static_cast<uint8_t>((high << 4) | low));
+  }
+  return true;
+}
+
 bool nameCharacter(char character) {
   return ((character >= 'a') && (character <= 'z')) || ((character >= 'A') && (character <= 'Z')) ||
          ((character >= '0') && (character <= '9')) || (character == '.') || (character == '_') ||
@@ -94,6 +125,19 @@ bool Store::load(const settings::Value &value) {
   if (!list || !list->isArray()) {
     return false;
   }
+  if (const auto *networks = value.find("wireless"); networks && networks->isArray()) {
+    for (const auto &entry : networks->asArray()) {
+      const auto *ssid = entry.isObject() ? entry.find("ssid") : nullptr;
+      const auto *key = entry.isObject() ? entry.find("key") : nullptr;
+      const auto *added = entry.isObject() ? entry.find("added") : nullptr;
+      KeptWirelessKey network;
+      if (ssid && ssid->isString() && fromHex(ssid->asString(), network.ssid) && key &&
+          key->isString() && fromHex(key->asString(), network.key)) {
+        network.added = (added && added->isInteger()) ? added->asInteger() : 0;
+        keepWirelessKey(std::move(network));
+      }
+    }
+  }
   if (const auto *logins = value.find("passwords"); logins && logins->isArray()) {
     for (const auto &entry : logins->asArray()) {
       if (!entry.isObject()) {
@@ -161,9 +205,34 @@ settings::Value Store::save() const {
         {"added", settings::Value(login.added)},
     });
   }
+  // A network's name is bytes, not text, so it is kept in hexadecimal like its key.
+  settings::Value::Array networks;
+  for (const auto &network : wireless_) {
+    networks.emplace_back(settings::Value::Object{
+        {"ssid", settings::Value(hex(network.ssid))},
+        {"key", settings::Value(hex(network.key))},
+        {"added", settings::Value(network.added)},
+    });
+  }
   return settings::Value(
       settings::Value::Object{{"ssh", settings::Value(std::move(list))},
-                              {"passwords", settings::Value(std::move(logins))}});
+                              {"passwords", settings::Value(std::move(logins))},
+                              {"wireless", settings::Value(std::move(networks))}});
+}
+
+bool Store::keepWirelessKey(KeptWirelessKey key) {
+  if (key.ssid.empty() || (key.ssid.size() > kLongestSsid) ||
+      (key.key.size() != kWirelessKeyBytes)) {
+    return false;
+  }
+  forgetWirelessKey(key.ssid);
+  wireless_.push_back(std::move(key));
+  return true;
+}
+
+bool Store::forgetWirelessKey(const std::vector<uint8_t> &ssid) {
+  return std::erase_if(wireless_, [&](const KeptWirelessKey &held) { return held.ssid == ssid; }) !=
+         0;
 }
 
 const KeptPassword *Store::findPassword(const KeptPassword &request) const {

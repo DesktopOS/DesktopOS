@@ -37,7 +37,7 @@
           "key": {
             "type": "string",
             "title": "Key",
-            "description": "For WPA2, the pairwise master key: 64 hexadecimal digits, which a passphrase stands for. Readable by any program that reads settings.",
+            "description": "A WPA2 pairwise master key to give the key agent: 64 hexadecimal digits, which a passphrase stands for. The wireless service moves a key written here to the agent, which keeps the networks' keys, and removes it from here; it never writes one.",
             "minLength": 64,
             "maxLength": 64
           },

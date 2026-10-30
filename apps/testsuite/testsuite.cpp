@@ -8911,6 +8911,11 @@ static int useKeyAgent() {
   run({"keys", "forget-password", "https://suite@suite.test"}, 0, nullptr);
   run({"keys", "forget-password", "https://suite@suite.test"}, 1, nullptr);
 
+  // The Wi-Fi networks' keys are the wireless service's alone: a program given every other keys
+  // scope is refused them. useWirelessService checks the service's own use.
+  expectProbe(probe({"keys:ssh", "keys:password"}, nullptr, "wireless", "keys"), kRefused,
+              "the Wi-Fi networks' keys");
+
   if (auto http = desktop::base::commandLineOption("nethttp"); http && !http->empty()) {
     const auto host = "10.0.2.2:" + *http;
     const auto login = "http://" + host + "/login";

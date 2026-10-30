@@ -17,6 +17,8 @@
 #include <ethernet.capnp.h>
 #include <ethernet.rpc.h>
 #include <functional>
+#include <keys.capnp.h>
+#include <keys.rpc.h>
 #include <network.capnp.h>
 #include <network.rpc.h>
 #include <openssl/evp.h>
@@ -801,6 +803,33 @@ base::Task exerciseService(Test &test, const std::string &uplinkText) {
       return false;
     });
     test.check(leased, "the stored network gave no lease");
+
+    // The key written beside the network was moved to the key agent, which gives it to the
+    // service and to this suite, which is given keys:wireless, and to no one else.
+    {
+      auto reread = settings::domain::open({}, "system.wireless", error);
+      const auto *networks = reread ? reread->get("networks") : nullptr;
+      auto inSettings = !networks || !networks->isArray() || networks->asArray().empty() ||
+                        networks->asArray().front().find("key");
+      test.check(!inSettings, "the network's key was left in the settings");
+      auto channel = co_await openService(test, "keys");
+      auto agentHolds = false;
+      if (channel.valid()) {
+        base::rpc::Client keysTransport(test.executor, std::move(channel), rpc::Keys::kInterfaceId);
+        rpc::Keys::Client keys(keysTransport);
+        keysTransport.start();
+        auto held = co_await keys.wirelessKeysRequest().send();
+        keysTransport.stop();
+        for (auto network : held.results().getKeys()) {
+          agentHolds =
+              agentHolds ||
+              ((network.getSsid().size() == strlen(kHomeSsid)) &&
+               !memcmp(network.getSsid().begin(), kHomeSsid, strlen(kHomeSsid)) &&
+               (network.getKey().size() == 32) && !memcmp(network.getKey().begin(), pmk, 32));
+        }
+      }
+      test.check(agentHolds, "the key agent does not hold the network's key");
+    }
 
     // Wi-Fi turned off leaves the network and refuses joins; turned on, the radio rejoins.
     test.check((co_await setOff(true)).ok(), "Wi-Fi could not be turned off");

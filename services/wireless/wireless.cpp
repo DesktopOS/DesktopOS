@@ -30,6 +30,9 @@
 #include <device.rpc.h>
 #include <ethernet.capnp.h>
 #include <ethernet.rpc.h>
+#include <keys.capnp.h>
+#include <keys.rpc.h>
+#include <map>
 #include <memory>
 #include <openssl/evp.h>
 #include <optional>
@@ -167,7 +170,10 @@ struct RadioStatus {
 };
 
 // The system.wireless settings: known networks, and which radios the service manages. The service
-// writes the networks it joins and forgets, and follows the file for anyone else's changes.
+// writes the networks it joins and forgets, and follows the file for anyone else's changes. A
+// network's key is the key agent's, which only this service may have: networks() takes it from the
+// copy of them setKeys gave, and a key found in the settings is moved to the agent
+// (Manager::syncKeys). See drivers/wireless.md#secrets.
 class Settings {
 public:
   Settings(base::Executor &executor, std::function<void()> changed) {
@@ -207,12 +213,13 @@ public:
             security->asString() == "open" ? Security::kOpen : Security::kWpa2Personal;
       }
       if (network.security == Security::kWpa2Personal) {
-        const auto *key = entry.find("key");
-        if (!key || !key->isString() || !parseKey(key->asString(), network.pmk)) {
-          base::logWarning("Known network %s has no key of 64 hexadecimal digits.",
-                           printable(network.ssid).c_str());
+        auto key = keys_.find(network.ssid);
+        if (key == keys_.end()) {
+          base::logDebug("Known network %s has no key in the key agent.",
+                         printable(network.ssid).c_str());
           continue;
         }
+        network.pmk = key->second;
       }
       if (const auto *hidden = entry.find("hidden"); hidden && hidden->isBoolean()) {
         network.hidden = hidden->asBoolean();
@@ -249,7 +256,42 @@ public:
     return !enabled || !enabled->isBoolean() || enabled->asBoolean();
   }
 
-  // Adds the network, or replaces the entry with its name, and saves.
+  // The networks' keys, as the key agent last gave them, and as this service changed them since.
+  using Keys = std::map<Ssid, std::array<uint8_t, 32>>;
+  void setKeys(Keys keys) { keys_ = std::move(keys); }
+  void keepKey(const Ssid &ssid, const std::array<uint8_t, 32> &key) { keys_[ssid] = key; }
+  void dropKey(const Ssid &ssid) { keys_.erase(ssid); }
+
+  // The keys written in the settings, as 64 hexadecimal digits beside a network, which are to be
+  // moved to the key agent.
+  Keys keysInSettings() const {
+    Keys found;
+    for (const auto &entry : entries()) {
+      const auto *ssid = entry.isObject() ? entry.find("ssid") : nullptr;
+      const auto *key = entry.isObject() ? entry.find("key") : nullptr;
+      std::array<uint8_t, 32> parsed{};
+      if (ssid && ssid->isString() && !ssid->asString().empty() && key && key->isString() &&
+          parseKey(key->asString(), parsed)) {
+        found[Ssid(ssid->asString().begin(), ssid->asString().end())] = parsed;
+      }
+    }
+    return found;
+  }
+
+  // Removes the keys of `moved` from the settings, once the key agent holds them, and saves.
+  bool dropKeysFromSettings(const Keys &moved) {
+    auto list = entries();
+    for (auto &entry : list) {
+      const auto *ssid = entry.isObject() ? entry.find("ssid") : nullptr;
+      if (ssid && ssid->isString() &&
+          moved.contains(Ssid(ssid->asString().begin(), ssid->asString().end()))) {
+        entry.erase("key");
+      }
+    }
+    return save(std::move(list));
+  }
+
+  // Adds the network, or replaces the entry with its name, and saves. Its key is the key agent's.
   bool remember(const KnownNetwork &network) {
     auto list = entries();
     settings::Value::Object entry;
@@ -257,9 +299,6 @@ public:
                        settings::Value(std::string(network.ssid.begin(), network.ssid.end())));
     entry.emplace_back(
         "security", settings::Value(network.security == Security::kOpen ? "open" : "wpa2Personal"));
-    if (network.security == Security::kWpa2Personal) {
-      entry.emplace_back("key", settings::Value(formatKey(network.pmk)));
-    }
     if (network.hidden) {
       entry.emplace_back("hidden", settings::Value(true));
     }
@@ -310,6 +349,7 @@ private:
 
   std::unique_ptr<settings::Store> store_;
   std::unique_ptr<settings::Watcher> watcher_;
+  Keys keys_;
 };
 
 class Manager;
@@ -414,12 +454,98 @@ private:
 class Manager {
 public:
   explicit Manager(base::Executor &executor)
-      : executor_(executor), settings_(executor, [this] { settingsChanged(); }),
+      : executor_(executor), settings_(executor,
+                                       [this] {
+                                         settingsChanged();
+                                         executor_.spawn(syncKeys());
+                                       }),
         changes_(executor) {
     off_ = settings_.off();
     if (off_) {
       base::logInfo("Wi-Fi is off.");
     }
+    executor_.spawn(syncKeys());
+  }
+
+  // Moves the keys written in the settings to the key agent, then takes every network's key from
+  // it, and has the radios look again. Run at the start and whenever the settings change, which
+  // includes the user volume holding them appearing after the service started, and only one at a
+  // time: a change while one runs makes it run again.
+  base::Task syncKeys() {
+    if (syncing_) {
+      syncAgain_ = true;
+      co_return;
+    }
+    syncing_ = true;
+    do {
+      syncAgain_ = false;
+      auto opened = co_await base::openService(executor_, "keys");
+      if (!opened.ok()) {
+        base::logWarning("The key agent could not be reached for the networks' keys: %ld.",
+                         static_cast<long>(opened.status()));
+        break;
+      }
+      base::rpc::Client transport(executor_, opened.handles.service.take(),
+                                  rpc::Keys::kInterfaceId);
+      rpc::Keys::Client keys(transport);
+      transport.start();
+
+      Settings::Keys moved;
+      for (const auto &[ssid, key] : settings_.keysInSettings()) {
+        auto request = keys.keepWirelessKeyRequest();
+        request.setSsid(capnp::Data::Reader(ssid.data(), ssid.size()));
+        request.setKey(capnp::Data::Reader(key.data(), key.size()));
+        if ((co_await request.send()).ok()) {
+          moved[ssid] = key;
+        }
+      }
+      if (!moved.empty() && settings_.dropKeysFromSettings(moved)) {
+        base::logInfo("Moved the keys of %zu network(s) from the settings to the key agent.",
+                      moved.size());
+      }
+
+      auto answered = co_await keys.wirelessKeysRequest().send();
+      transport.stop();
+      if (!answered.ok()) {
+        base::logWarning("The key agent did not give the networks' keys: %ld.",
+                         static_cast<long>(answered.status()));
+        break;
+      }
+      Settings::Keys held;
+      for (auto network : answered.results().getKeys()) {
+        if (network.getKey().size() == 32) {
+          std::copy(network.getKey().begin(), network.getKey().end(),
+                    held[Ssid(network.getSsid().begin(), network.getSsid().end())].begin());
+        }
+      }
+      settings_.setKeys(std::move(held));
+    } while (syncAgain_);
+    syncing_ = false;
+    settingsChanged();
+  }
+
+  // Keeps a network the service joined: its key in the key agent, and the rest in the settings.
+  base::Async<bool> remember(const KnownNetwork &network) {
+    if (network.security == Security::kWpa2Personal) {
+      auto opened = co_await base::openService(executor_, "keys");
+      if (!opened.ok()) {
+        co_return false;
+      }
+      base::rpc::Client transport(executor_, opened.handles.service.take(),
+                                  rpc::Keys::kInterfaceId);
+      rpc::Keys::Client keys(transport);
+      transport.start();
+      auto request = keys.keepWirelessKeyRequest();
+      request.setSsid(capnp::Data::Reader(network.ssid.data(), network.ssid.size()));
+      request.setKey(capnp::Data::Reader(network.pmk.data(), network.pmk.size()));
+      auto kept = co_await request.send();
+      transport.stop();
+      if (!kept.ok()) {
+        co_return false;
+      }
+      settings_.keepKey(network.ssid, network.pmk);
+    }
+    co_return settings_.remember(network);
   }
 
   base::Executor &executor() { return executor_; }
@@ -463,6 +589,17 @@ public:
   base::Async<bool> forget(Ssid ssid) {
     if (!settings_.forget(ssid)) {
       co_return false;
+    }
+    settings_.dropKey(ssid);
+    if (auto opened = co_await base::openService(executor_, "keys"); opened.ok()) {
+      base::rpc::Client transport(executor_, opened.handles.service.take(),
+                                  rpc::Keys::kInterfaceId);
+      rpc::Keys::Client keys(transport);
+      transport.start();
+      auto request = keys.forgetWirelessKeyRequest();
+      request.setSsid(capnp::Data::Reader(ssid.data(), ssid.size()));
+      (void)co_await request.send();
+      transport.stop();
     }
     for (auto *station : radios()) {
       if (station->managed() && station->status().state != ::Wireless::State::IDLE &&
@@ -614,6 +751,8 @@ public:
 private:
   base::Executor &executor_;
   Settings settings_;
+  bool syncing_ = false;
+  bool syncAgain_ = false;
   bool off_ = false;
   uint64_t generation_ = 1;
   base::Waiters changes_;
@@ -990,7 +1129,7 @@ base::Async<Station::Joined> Station::joinNow(KnownNetwork network) {
 
   if (succeeded) {
     base::logInfo("%s joined %s.", name_.c_str(), printable(network.ssid).c_str());
-    if (!manager_.settings().remember(network)) {
+    if (!co_await manager_.remember(network)) {
       base::logWarning("%s could not be remembered.", printable(network.ssid).c_str());
     }
   } else if (!ended_) {

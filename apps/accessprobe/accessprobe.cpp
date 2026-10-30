@@ -118,6 +118,7 @@
 //                                kRefused if connecting or signing is refused
 //   AccessProbe password <host>  asks the key agent for the https password kept for <host>:
 //                                kMissing if none is kept, kRefused if it is not given
+//   AccessProbe keys wireless    asks the key agent for the Wi-Fi networks' keys
 //
 // The exit code is kAllowed, kRefused for kAccessDenied, kMissing for a path that is not there, or
 // kFailed for anything else, so the suite can tell a refusal from a failure. `execute` is kAllowed
@@ -877,6 +878,21 @@ int probePassword(const char *host) {
   }
 }
 
+// See `AccessProbe keys` above and services/keys.md#wi-fi-keys.
+int probeWirelessKeys() {
+  auto opened = desktop::base::openService("keys");
+  if (!opened.ok()) {
+    return (opened.status() == SystemCallError::kAccessDenied) ? kRefused : kFailed;
+  }
+  desktop::base::rpc::Client transport(opened.handles.service.take(),
+                                       desktop::rpc::Keys::kInterfaceId);
+  desktop::rpc::Keys::Client keys(transport);
+  auto status = keys.wirelessKeysRequest().send().wait().status();
+  return (status == SystemCallError::kSuccess)        ? kAllowed
+         : (status == SystemCallError::kAccessDenied) ? kRefused
+                                                      : kFailed;
+}
+
 // See `AccessProbe placement` above and apps/testsuite/placement.cpp.
 int probePlacement() {
   auto plugin = dlopen("libtestplugin.so", RTLD_NOW);
@@ -967,6 +983,9 @@ int main(int argc, char *argv[], char *[]) {
   if ((argc == 3) && !strcmp(argv[1], "password")) {
     return probePassword(argv[2]);
   }
+  if ((argc == 3) && !strcmp(argv[1], "keys") && !strcmp(argv[2], "wireless")) {
+    return probeWirelessKeys();
+  }
   if (((argc == 4) &&
        (!strcmp(argv[1], "reach") || !strcmp(argv[1], "connect") || !strcmp(argv[1], "send"))) ||
       ((argc == 3) && (!strcmp(argv[1], "listen") || !strcmp(argv[1], "lookup"))) ||
@@ -997,7 +1016,7 @@ int main(int argc, char *argv[], char *[]) {
                     "intent <url> [<file>...] | (no arguments, opened for files) | "
                     "widened <path> | reach|connect|send <address> <port> | "
                     "listen <address> | pair | lookup <name> | agent <key> | "
-                    "password <host>\n");
+                    "password <host> | keys wireless\n");
     return kFailed;
   }
 

@@ -358,7 +358,64 @@ public:
     co_return;
   }
 
+  base::rpc::Handled wirelessKeys(WirelessKeysContext context) override {
+    if (!mayUseWireless(context)) {
+      co_return;
+    }
+    const auto &networks = keeper_.wirelessKeys();
+    auto list = context.results().initKeys(static_cast<unsigned>(networks.size()));
+    for (unsigned index = 0; index < list.size(); ++index) {
+      list[index].setSsid(
+          capnp::Data::Reader(networks[index].ssid.data(), networks[index].ssid.size()));
+      list[index].setKey(
+          capnp::Data::Reader(networks[index].key.data(), networks[index].key.size()));
+    }
+    context.reply();
+    co_return;
+  }
+
+  base::rpc::Handled keepWirelessKey(KeepWirelessKeyContext context) override {
+    if (!mayUseWireless(context)) {
+      co_return;
+    }
+    auto ssid = context.params().getSsid();
+    auto key = context.params().getKey();
+    KeptWirelessKey network{{ssid.begin(), ssid.end()},
+                            {key.begin(), key.end()},
+                            static_cast<int64_t>(std::time(nullptr))};
+    if (!keeper_.keepWirelessKey(std::move(network))) {
+      context.fail(SystemCallError::kInvalid);
+      co_return;
+    }
+    context.reply();
+    co_return;
+  }
+
+  base::rpc::Handled forgetWirelessKey(ForgetWirelessKeyContext context) override {
+    if (!mayUseWireless(context)) {
+      co_return;
+    }
+    auto ssid = context.params().getSsid();
+    if (!keeper_.forgetWirelessKey({ssid.begin(), ssid.end()})) {
+      context.fail(SystemCallError::kNotFound);
+      co_return;
+    }
+    context.reply();
+    co_return;
+  }
+
 private:
+  // Whether the caller was given keys:wireless, failing the call if not.
+  template <typename Context> bool mayUseWireless(Context &context) {
+    if (!caller_.mayUseWireless()) {
+      base::logWarning("%s asked for the Wi-Fi networks' keys without keys:wireless.",
+                       caller_.application.c_str());
+      context.fail(SystemCallError::kAccessDenied);
+      return false;
+    }
+    return true;
+  }
+
   // Whether the caller was given keys:manage, failing the call if not.
   template <typename Context> bool mayManage(Context &context) {
     if (!caller_.mayManage()) {

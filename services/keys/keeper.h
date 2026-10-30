@@ -36,6 +36,9 @@ struct Caller {
 
   // keys:password, or keys:password/<host> for this host without its port.
   bool mayUsePassword(std::string_view host) const;
+
+  // keys:wireless: the Wi-Fi networks' keys, which only the wireless service is given.
+  bool mayUseWireless() const;
 };
 
 // Whether the person lets `caller` use the key or password the agent identifies as `key` and calls
@@ -45,10 +48,11 @@ struct Caller {
 base::Async<bool> consent(base::Executor &executor, const Caller &caller, std::string key,
                           std::string name, bool every);
 
-// The SSH keys and passwords, read from the store when the service starts and written back whenever
-// they change.
-// This service alone writes the store; one changed by anything else while it runs is not read
-// again until it restarts.
+// The SSH keys, passwords and Wi-Fi keys, read from the store when the service starts and written
+// back whenever they change. This service alone writes the store; one changed by anything else
+// while it runs is not read again until it restarts. A store that is not there is read again at
+// each use until one is written, since the service can start, for the wireless service at boot,
+// before the user volume that holds it is mounted.
 class Keeper {
 public:
   struct Held {
@@ -79,21 +83,40 @@ public:
   // kNotFound, kInvalid or kExists as Keys.rename describes.
   SystemCallError rename(std::string_view name, std::string_view to);
 
-  // Passwords, as Store keeps them, written back whenever they change.
-  const KeptPassword *password(const KeptPassword &request) const {
-    return logins_.findPassword(request);
+  // Passwords and Wi-Fi keys, as Store keeps them, written back whenever they change.
+  const KeptPassword *password(const KeptPassword &request) {
+    ensureLoaded();
+    return others_.findPassword(request);
   }
-  const std::vector<KeptPassword> &passwords() const { return logins_.passwords(); }
+  const std::vector<KeptPassword> &passwords() {
+    ensureLoaded();
+    return others_.passwords();
+  }
   bool keepPassword(KeptPassword password);
   bool forgetPassword(const KeptPassword &login);
+  const std::vector<KeptWirelessKey> &wirelessKeys() {
+    ensureLoaded();
+    return others_.wirelessKeys();
+  }
+  bool keepWirelessKey(KeptWirelessKey key);
+  bool forgetWirelessKey(const std::vector<uint8_t> &ssid);
 
 private:
+  void ensureLoaded() {
+    if (!loaded_) {
+      load();
+    }
+  }
+
   // Writes the keys to the store, logging why not if it cannot.
   void save();
 
   std::vector<Held> held_;
 
-  // The passwords, in a store of their own; its keys are unused.
-  Store logins_;
+  // The passwords and Wi-Fi keys, in a store of their own; its SSH keys are unused.
+  Store others_;
+
+  // Whether the store was read, or found unreadable, or written: anything but not there.
+  bool loaded_ = false;
 };
 } // namespace desktop::keys

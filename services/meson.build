@@ -862,7 +862,8 @@ test('network reach', network_reach_test)
 # networks in system.wireless. See drivers/wireless.md, The wireless service.
 capnp_schemas += {'wirelessnetworks': 'services/wireless/wirelessnetworks.capnp'}
 program_sources += {'Wireless': files('wireless/wireless.cpp', 'wireless/policy.cpp')}
-# libcrypto for PBKDF2, which turns a passphrase into the key a radio joins with.
+# libcrypto for PBKDF2, which turns a passphrase into the key a radio joins with, which the key agent
+# keeps.
 program_libraries += {'Wireless': ['settings', 'libcrypto', 'bar']}
 program_extra_flags += {'Wireless': openssl_include}
 # acpi, with the power and gpio schemas it imports, for firmware/0, which reports some laptops'
@@ -870,6 +871,7 @@ program_extra_flags += {'Wireless': openssl_include}
 program_schemas += {
   'Wireless': [
     'wirelessnetworks',
+    'keys',
     'baritem',
     'wireless',
     'ethernet',

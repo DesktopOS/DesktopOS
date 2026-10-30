@@ -55,6 +55,19 @@ struct KeptPassword {
   bool operator==(const KeptPassword &) const = default;
 };
 
+// A Wi-Fi network's pairwise master key, by the network's name: both bytes.
+struct KeptWirelessKey {
+  std::vector<uint8_t> ssid;
+  std::vector<uint8_t> key;
+  int64_t added = 0;
+
+  bool operator==(const KeptWirelessKey &) const = default;
+};
+
+// The longest network name and the size of a key, as IEEE 802.11 has them.
+inline constexpr size_t kLongestSsid = 32;
+inline constexpr size_t kWirelessKeyBytes = 32;
+
 // A login's host without its port, as a scope names it (keys:password/<host>).
 std::string_view hostName(std::string_view host);
 
@@ -103,8 +116,18 @@ public:
   // Forgets the password for exactly this login. False if none is kept.
   bool forgetPassword(const KeptPassword &login);
 
+  const std::vector<KeptWirelessKey> &wirelessKeys() const { return wireless_; }
+
+  // Keeps a network's key, replacing the one for its name. False for a name of none or more than
+  // kLongestSsid bytes, or a key not of kWirelessKeyBytes.
+  bool keepWirelessKey(KeptWirelessKey key);
+
+  // Forgets a network's key. False if none is kept.
+  bool forgetWirelessKey(const std::vector<uint8_t> &ssid);
+
 private:
   std::vector<KeptKey> keys_;
   std::vector<KeptPassword> passwords_;
+  std::vector<KeptWirelessKey> wireless_;
 };
 } // namespace desktop::keys

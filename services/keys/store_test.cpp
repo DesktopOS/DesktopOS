@@ -117,6 +117,20 @@ void testPasswords() {
             (found({"https", "example.com", "", ""}).empty()),
         "a password is forgotten once");
 
+  // Wi-Fi keys, by the network's name in bytes.
+  desktop::keys::KeptWirelessKey network{{'h', 'o', 'm', 'e'}, std::vector<uint8_t>(32, 7), 3};
+  check(store.keepWirelessKey(network) &&
+            !store.keepWirelessKey({{'h', 'o', 'm', 'e'}, std::vector<uint8_t>(31, 7)}) &&
+            !store.keepWirelessKey({{}, std::vector<uint8_t>(32, 7)}) &&
+            !store.keepWirelessKey({std::vector<uint8_t>(33, 'x'), std::vector<uint8_t>(32, 7)}),
+        "a network's key is kept, and one of another size or a name too long or empty refused");
+  Store networks;
+  check(networks.load(store.save()) && (networks.wirelessKeys() == store.wirelessKeys()),
+        "Wi-Fi keys read back");
+  check(store.forgetWirelessKey(network.ssid) && !store.forgetWirelessKey(network.ssid) &&
+            store.wirelessKeys().empty(),
+        "a network's key is forgotten once");
+
   using desktop::keys::hostName;
   check((hostName("example.com:8443") == "example.com") &&
             (hostName("example.com") == "example.com") && (hostName("[::1]:8080") == "[::1]") &&

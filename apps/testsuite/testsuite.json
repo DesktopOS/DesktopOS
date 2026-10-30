@@ -13,6 +13,7 @@
     "keys:ssh",
     "keys:password",
     "keys:manage",
+    "keys:wireless",
     "wireless",
     "wirelesssim",
     "open:command",

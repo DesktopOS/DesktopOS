@@ -51,6 +51,24 @@ interface Keys {
 
   # Every login a password is kept for, without the passwords. kAccessDenied without `keys:manage`.
   logins @7 () -> (logins :List(Login));
+
+  # The Wi-Fi networks' keys: every network's pairwise master key, by its name. Only the wireless
+  # service may have them, with `keys:wireless`, which no other program declares and full access
+  # does not carry; kAccessDenied for anyone else. See services/keys.md#wi-fi-keys.
+  wirelessKeys @8 () -> (keys :List(WirelessKey));
+
+  # Keeps a network's key, replacing the one kept for its name. kAccessDenied without
+  # `keys:wireless`; kInvalid for a name of none or more than 32 bytes or a key not of 32.
+  keepWirelessKey @9 (ssid :Data, key :Data) -> ();
+
+  # Forgets a network's key. kAccessDenied without `keys:wireless`; kNotFound if none is kept.
+  forgetWirelessKey @10 (ssid :Data) -> ();
+}
+
+# A Wi-Fi network's pairwise master key, which a WPA2 passphrase and the network's name stand for.
+struct WirelessKey {
+  ssid @0 :Data;
+  key @1 :Data;
 }
 
 # A login a password is kept for, as anyone with `keys:manage` may see it.

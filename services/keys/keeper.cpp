@@ -71,6 +71,10 @@ base::Async<bool> consent(base::Executor &executor, const Caller &caller, std::s
   co_return answered.results().getAllowed();
 }
 
+bool Caller::mayUseWireless() const {
+  return std::ranges::any_of(scopes, [](const std::string &scope) { return scope == "wireless"; });
+}
+
 bool Caller::mayUsePassword(std::string_view host) const {
   auto name = hostName(host);
   return std::ranges::any_of(scopes, [&](const std::string &scope) {
@@ -82,22 +86,25 @@ bool Caller::mayUsePassword(std::string_view host) const {
 
 void Keeper::load() {
   held_.clear();
+  others_ = Store();
   settings::Value value;
   settings::Diagnostic error;
   auto missing = false;
   if (!settings::state::read(storePath(), value, missing, error)) {
     if (!missing) {
       base::logWarning("The keys could not be read, so none are held: %s.", error.format().c_str());
+      loaded_ = true;
     }
     return;
   }
+  loaded_ = true;
 
   Store store;
   if (!store.load(value)) {
     base::logWarning("The keys could not be read, so none are held.");
     return;
   }
-  logins_ = store;
+  others_ = store;
   auto expired = store.expire(now());
   for (const auto &record : store.keys()) {
     Bytes secret;
@@ -121,6 +128,7 @@ void Keeper::load() {
 }
 
 const std::vector<Keeper::Held> &Keeper::keys() {
+  ensureLoaded();
   auto time = now();
   if (std::erase_if(held_, [&](const Held &held) {
         return held.record.expires && (held.record.expires <= time);
@@ -150,6 +158,7 @@ const Keeper::Held *Keeper::withBlob(std::span<const uint8_t> blob) {
 
 const Keeper::Held *Keeper::add(std::unique_ptr<SshKey> key, std::string_view comment,
                                 uint32_t lifetime, bool confirm) {
+  ensureLoaded();
   auto time = now();
   for (auto &held : held_) {
     if (std::ranges::equal(held.key->publicBlob(), key->publicBlob())) {
@@ -201,6 +210,7 @@ SystemCallError Keeper::generate(std::string_view name, KeyType type, uint32_t b
 }
 
 bool Keeper::remove(std::string_view name) {
+  ensureLoaded();
   if (!std::erase_if(
           held_, [&](const Held &held) { return filesystem::sameName(held.record.name, name); })) {
     return false;
@@ -210,6 +220,7 @@ bool Keeper::remove(std::string_view name) {
 }
 
 bool Keeper::removeAll() {
+  ensureLoaded();
   if (held_.empty()) {
     return false;
   }
@@ -219,6 +230,7 @@ bool Keeper::removeAll() {
 }
 
 SystemCallError Keeper::rename(std::string_view name, std::string_view to) {
+  ensureLoaded();
   auto found = std::ranges::find_if(
       held_, [&](const Held &held) { return filesystem::sameName(held.record.name, name); });
   if (found == held_.end()) {
@@ -240,7 +252,8 @@ SystemCallError Keeper::rename(std::string_view name, std::string_view to) {
 }
 
 bool Keeper::keepPassword(KeptPassword password) {
-  if (!logins_.keepPassword(std::move(password))) {
+  ensureLoaded();
+  if (!others_.keepPassword(std::move(password))) {
     return false;
   }
   save();
@@ -248,7 +261,26 @@ bool Keeper::keepPassword(KeptPassword password) {
 }
 
 bool Keeper::forgetPassword(const KeptPassword &login) {
-  if (!logins_.forgetPassword(login)) {
+  ensureLoaded();
+  if (!others_.forgetPassword(login)) {
+    return false;
+  }
+  save();
+  return true;
+}
+
+bool Keeper::keepWirelessKey(KeptWirelessKey key) {
+  ensureLoaded();
+  if (!others_.keepWirelessKey(std::move(key))) {
+    return false;
+  }
+  save();
+  return true;
+}
+
+bool Keeper::forgetWirelessKey(const std::vector<uint8_t> &ssid) {
+  ensureLoaded();
+  if (!others_.forgetWirelessKey(ssid)) {
     return false;
   }
   save();
@@ -260,12 +292,17 @@ void Keeper::save() {
   for (const auto &held : held_) {
     store.keep(held.record);
   }
-  for (const auto &login : logins_.passwords()) {
+  for (const auto &login : others_.passwords()) {
     store.keepPassword(login);
+  }
+  for (const auto &network : others_.wirelessKeys()) {
+    store.keepWirelessKey(network);
   }
   settings::Diagnostic error;
   if (!settings::state::write(storePath(), store.save(), error)) {
     base::logWarning("The keys could not be kept: %s.", error.format().c_str());
+    return;
   }
+  loaded_ = true;
 }
 } // namespace desktop::keys
