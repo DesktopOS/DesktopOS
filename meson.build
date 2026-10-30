@@ -325,6 +325,12 @@ arch_baseline_flags = {
   'aarch64': ['-march=armv8-a'],
 }
 
+# Every function keeps a frame record, leaf functions included, which is what the sampling profiler
+# walks (library/trace.md#frame-records). Clang already keeps them for both triples except in
+# aarch64 leaf functions, where a sample would skip the caller; naming both flags keeps the walk
+# independent of the driver's defaults. The SDK passes them on to the ports.
+frame_pointer_flags = ['-fno-omit-frame-pointer', '-mno-omit-leaf-frame-pointer']
+
 standard_flags = [
   '-integrated-as',
   '-O3',
@@ -333,7 +339,7 @@ standard_flags = [
   '-ffunction-sections',
   '-fdata-sections',
   '-fwhole-program-vtables',
-] + arch_baseline_flags[arch]
+] + frame_pointer_flags + arch_baseline_flags[arch]
 
 # The kernel is compiled for bare-metal ELF. User space is compiled for the DesktopOS target, which
 # the toolchain's patches add (toolchain/README.md#the-target): the same ABI, with the system's
