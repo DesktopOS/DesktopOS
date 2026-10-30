@@ -44,8 +44,8 @@ interface Policy {
   # or in a file dialog. What they take away applies from the application's next start.
 
   # Every application anything is kept for: its answers and the files given to it, ordered by
-  # name.
-  list @4 () -> (applications :List(Kept));
+  # name; and every answer about the person's keys, by sandbox.
+  list @4 () -> (applications :List(Kept), keys :List(KeyAnswer));
 
   # Declines what was approved for `program`, so its next start does without it. kNotFound if it
   # was not approved.
@@ -54,6 +54,38 @@ interface Policy {
   # Forgets every answer for `program`, so its review sheet asks again the next time it is opened.
   # kNotFound if none are kept.
   forgetAnswers @6 (program :Text) -> ();
+
+  # Whether programs in the sandbox `sandbox` may use one of the person's keys, which the key agent
+  # identifies as `key` (ssh: and an SSH key's fingerprint) and calls `name`, for `application`, the
+  # program asking; or, for a program in no sandbox, whether it may use the key this once. The first
+  # time a sandbox asks for a key, this shows the key sheet on the trusted path and keeps the answer;
+  # after that it answers at once. `every`, for a key added to be confirmed at each use (ssh-add -c),
+  # shows the sheet whatever was answered before unless it was Don't Allow, and keeps nothing.
+  # Escape and the sheet closing refuse the use and keep nothing. See services/policy.md#keys.
+  #
+  # kAccessDenied unless the caller was given `policy:keys`, which only the key agent is; kInvalid
+  # for an empty key; kNoCall when no sheet could be shown.
+  useKey @7 (sandbox :Text, application :Text, key :Text, name :Text, every :Bool)
+      -> (allowed :Bool);
+
+  # Forgets the answer about `key` for `sandbox`, so that the next use asks again, as the Privacy
+  # page's Ask Again does. kAccessDenied without `policy:manage`; kNotFound if none is kept.
+  forgetKey @8 (sandbox :Text, key :Text) -> ();
+}
+
+# An answer about one of the person's keys for one sandbox, as useKey kept it.
+struct KeyAnswer {
+  sandbox @0 :Text;
+  key @1 :Text;
+  name @2 :Text;
+  allowed @3 :Bool;
+
+  # When it was answered, in seconds since the epoch.
+  answered @4 :Int64;
+
+  # Who asked and what the key is, in the key sheet's words.
+  asker @5 :Text;
+  text @6 :Text;
 }
 
 # One thing a review sheet asks about: a `uses` entry, `jit`, a folder of `files`, or everything,

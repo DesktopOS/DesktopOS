@@ -160,7 +160,8 @@ software is brought over.
 [security.md](security.md) describes the security model: its threat model, the rule that decides
 what each program may reach, and which parts are built. In it, the principal is the
 application, there are no user accounts, and a person consents by approving an application once
-and by choosing files in dialogs the system draws, never through prompts while programs run.
+and by choosing files in dialogs the system draws; the one question asked while programs run is
+whether a sandbox may use one of the person's keys, the first time it tries.
 
 What is built:
 
@@ -177,7 +178,7 @@ What is built:
 - **Approval.** An installed application has what a person approved on its review sheet, shown on
   a trusted path no other program can draw over, and the Privacy page takes it back.
 - **Keys.** A key agent holds the person's SSH keys and signs with them for programs, which never
-  read them; a sandbox can be given one key.
+  read them; a sandbox can be given one key, and asks the person before its first use.
 
 Not yet built are application identity by signing key and quarantine of what sandboxed programs
 write. Outside a sandbox or an opened application, nothing is a boundary a hostile program could

@@ -2,6 +2,7 @@
 
 #include <base/registry.h>
 #include <base/rpc/client.h>
+#include <cctype>
 #include <policy.rpc.h>
 #include <service_registry.rpc.h>
 #include <string>
@@ -36,9 +37,10 @@ ui::Element PrivacyPage::view() {
   std::vector<Element> rows;
   rows.push_back(paragraph(
       "privacy-introduction",
-      "What each application may do, as you answered when it was first opened, and the files you "
-      "chose for it. What you take away is gone from the next time the application starts."));
-  if (loaded_ && applications_.empty()) {
+      "What each application may do, as you answered when it was first opened, the files you "
+      "chose for it, and the keys you let sandboxes and applications use. What you take away is "
+      "gone from the next time the application starts; a key asks again at its next use."));
+  if (loaded_ && applications_.empty() && keys_.empty()) {
     rows.push_back(
         label("privacy-none", "Nothing has been given to any application.", LabelStyle::Secondary));
   }
@@ -90,6 +92,33 @@ ui::Element PrivacyPage::view() {
                                            perform({Change::kForgetAnswers, program, {}, {}});
                                          }},
                                         enabled)}));
+    }
+    rows.push_back(column(key, std::move(parts)));
+  }
+
+  // Answers about keys, by who was given them.
+  for (size_t index = 0; index < keys_.size();) {
+    const auto &first = keys_[index];
+    auto key = "privacy-keys-" + std::to_string(index);
+    std::vector<Element> parts;
+    auto heading = first.asker;
+    if (heading.starts_with("the ")) {
+      heading = heading.substr(4);
+      heading[0] = static_cast<char>(std::toupper(static_cast<unsigned char>(heading[0])));
+    }
+    parts.push_back(label(key + "-name", heading, LabelStyle::Heading));
+    for (; (index < keys_.size()) && (keys_[index].sandbox == first.sandbox); ++index) {
+      const auto &answer = keys_[index];
+      auto id = key + "-" + std::to_string(index);
+      parts.push_back(row(
+          id, {label(id + "-text", (answer.allowed ? "May use " : "Not allowed: ") + answer.text),
+               spacer(id + "-gap"),
+               button(id + "-ask", "Ask Again",
+                      {lifetime_.token(),
+                       [this, sandbox = answer.sandbox, identifier = answer.key] {
+                         perform({Change::kForgetKey, sandbox, {}, identifier});
+                       }},
+                      enabled)}));
     }
     rows.push_back(column(key, std::move(parts)));
   }
@@ -147,6 +176,14 @@ base::Async<bool> PrivacyPage::run(Request request) {
     done = name + " asks again the next time it is opened.";
     break;
   }
+  case Change::kForgetKey: {
+    auto forget = policy.forgetKeyRequest();
+    forget.setSandbox(request.program.c_str());
+    forget.setKey(request.token.c_str());
+    status = (co_await forget.send()).status();
+    done = "Forgotten; the key asks again the next time it is used there.";
+    break;
+  }
   }
 
   auto listed = co_await policy.listRequest().send();
@@ -171,6 +208,11 @@ base::Async<bool> PrivacyPage::run(Request request) {
     for (auto file : kept.getFiles()) {
       application.files.push_back({file.getPath().cStr(), file.getWrite(), file.getToken().cStr()});
     }
+  }
+  keys_.clear();
+  for (auto answer : listed.results().getKeys()) {
+    keys_.push_back({answer.getSandbox().cStr(), answer.getKey().cStr(), answer.getAllowed(),
+                     answer.getAsker().cStr(), answer.getText().cStr()});
   }
   loaded_ = true;
   if (request.change != Change::kNone) {

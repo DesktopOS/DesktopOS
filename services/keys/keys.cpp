@@ -334,7 +334,7 @@ int main(int, char *[], char *[]) {
   try {
     desktop::keys::Keeper keeper;
     keeper.load();
-    desktop::keys::Agent agent(keeper);
+    desktop::keys::Agent agent(executor, keeper);
     desktop::keys::ProviderImplementation provided(executor, keeper, agent);
     desktop::rpc::Provider::Server server(executor, desktop::base::Channel(provider), provided);
     server.start();

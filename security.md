@@ -204,8 +204,8 @@ follow.
   could answer for itself: it can already write what is kept and start programs with any scope.
 - **The store** is missing from every [file view](#file-views).
 
-**Built** for SSH keys: the [key agent](services/keys.md) with its scopes and store. Asking is not
-built, so for now a confined program's signature, and any with a key to be confirmed, is refused.
+**Built** for SSH keys: the [key agent](services/keys.md) with its scopes and store, and asking, by
+the [Policy service](services/policy.md#keys), whose answers the Privacy page lists.
 
 ## Consent
 
@@ -254,7 +254,8 @@ output is [quarantined](#quarantine). A terminal runs its shell under one, and e
 from that shell is bounded by it. **Built**, as [Sandbox profiles](library/loader.md#sandbox-profiles)
 describes: profiles with services, a file view and a private `/tmp`, kept in the settings; Terminal
 running its shell under one; and `sandbox`. A profile's network reach is its `uses`: the default
-`Agent` profile has `network:internet` and not the local network. Opening and quarantine follow
+`Agent` profile has `network:internet` and not the local network, and `keys:ssh`, so a coding agent
+can ask to use the person's SSH keys. Opening and quarantine follow
 their own phases.
 
 - **The default profile is full access**, and the user can choose a different default. **Built.**
@@ -368,12 +369,12 @@ such as window buffers and pipe rings, is copied before metadata in it is checke
 and `network:local`, the [review sheet](#the-review-sheet) on the
 [trusted path](#policy-and-the-trusted-path), the [powerbox](#the-powerbox) with saved grant tokens,
 [revocation](#revocation) on the Privacy page, [terminal profiles](#terminal-profiles) with
-`sandbox`, a [key agent](#keys) for SSH keys, identity from the connection in the
-[logger, settings and compositor](#services-acting-for-clients), [identity](#identity) for
+`sandbox`, a [key agent](#keys) for SSH keys that asks on first use, identity from the connection
+in the [logger, settings and compositor](#services-acting-for-clients), [identity](#identity) for
 applications only, and code files no one can write while they run are built. Each remaining phase
 can be tested and committed by itself:
 
-1. Asking on first use of a key, then passwords and Wi-Fi keys in the [key agent](#keys).
+1. Passwords and Wi-Fi keys in the [key agent](#keys).
 2. The AMD driver's reset and per-client limits, before untrusted bundles are given the GPU.
 3. Quarantine labels and provenance; then enforcement, with the Loader starting `#!` scripts.
 4. An installer service that alone writes `/User/Apps`, and bundles identified by signing key.

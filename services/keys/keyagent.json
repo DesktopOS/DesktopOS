@@ -1,4 +1,5 @@
 {
   "program": "KeyAgent",
-  "services": ["keys"]
+  "services": ["keys"],
+  "uses": ["policy:keys"]
 }

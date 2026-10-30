@@ -128,6 +128,7 @@ The Loader's own opens are not checked, and carry the scopes they need: its open
 | `windows` | `trusted` | the trusted window; see [The trusted path](../services/windows.md#the-trusted-path) |
 | `open` | `command` | running command lines through the Open service; see [services/open.md](../services/open.md) |
 | `policy` | `open` | asking what an installed application may have, which may show its review sheet, and keeping the files chosen for one in a file dialog; see [services/policy.md](../services/policy.md) |
+| `policy` | `keys` | asking whether a confined program may use one of the person's keys, which may show the key sheet; see [services/policy.md](../services/policy.md#keys) |
 | `policy` | `manage` | listing what applications were approved and given, and taking it back, as the Settings window's Privacy page does |
 | `keys` | `ssh`, or `ssh/<name>` | signing with every SSH key the key agent keeps, or the one named; see [services/keys.md](../services/keys.md#scopes) |
 | `keys` | `manage` | adding, making, removing and renaming keys |

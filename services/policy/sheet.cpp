@@ -48,11 +48,17 @@ Meaning meaningOfUse(const std::string &entry) {
       {"open", {"Open applications and files", {}}},
       {"stats", {"Read what the computer is doing: its programs, memory and devices", {}}},
       {"wireless", {"See and join Wi-Fi networks", {}}},
+      {"keys", {"Reach the key agent, without using any of your keys", {}}},
+      {"keys:ssh", {"Ask to use your SSH keys, each the first time it is used", {}}},
   };
   for (const auto &[name, meaning] : kKnown) {
     if (entry == name) {
       return meaning;
     }
+  }
+  if (std::string_view(entry).starts_with("keys:ssh/")) {
+    return {"Ask to use your SSH key \u201c" + entry.substr(9) + "\u201d the first time it does",
+            {}};
   }
   auto colon = entry.find(':');
   if (colon == std::string::npos) {

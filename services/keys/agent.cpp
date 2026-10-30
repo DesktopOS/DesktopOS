@@ -9,6 +9,10 @@
 #include "agent.h"
 
 #include <base/log.h>
+#include <base/registry.h>
+#include <base/rpc/client.h>
+#include <policy.rpc.h>
+#include <service_registry.rpc.h>
 
 namespace desktop::keys {
 namespace {
@@ -47,7 +51,7 @@ base::Async<Bytes> Agent::answer(const Caller &caller, std::span<const uint8_t> 
   case kRequestIdentities:
     co_return identities(caller);
   case kSignRequest:
-    co_return sign(caller, reader);
+    co_return co_await sign(caller, reader);
   case kAddIdentity:
   case kAddConstrainedIdentity:
     co_return add(caller, reader, type == kAddConstrainedIdentity);
@@ -81,40 +85,72 @@ Bytes Agent::identities(const Caller &caller) {
   return std::move(out.bytes);
 }
 
-Bytes Agent::sign(const Caller &caller, Reader &reader) {
+base::Async<Bytes> Agent::sign(const Caller &caller, Reader &reader) {
   std::span<const uint8_t> blob, data;
   uint32_t flags = 0;
   if (!reader.string(blob) || !reader.string(data) || !reader.u32(flags) || !reader.done()) {
-    return reply(kFailure);
+    co_return reply(kFailure);
   }
   const auto *held = keeper_.withBlob(blob);
   if (!held || !caller.maySign(held->record.name)) {
     // The same answer for a key not held as for one held but not the caller's, so nothing learns
     // which keys exist beyond its own.
     base::logInfo("%s asked to sign with a key it may not use.", caller.application.c_str());
-    return reply(kFailure);
+    co_return reply(kFailure);
   }
 
-  // Confined programs and keys added to ask each time need the person's answer, which only the
-  // trusted path can give. Until it can be asked, neither signs.
+  // A confined program's first use of a key, and every use of a key added to be confirmed, waits
+  // for the person's answer. The keys may change meanwhile, so the key is found again after.
   if (!caller.sandbox.empty() || held->record.confirm) {
-    base::logInfo("%s in %s asked to sign with %s, which needs the person's answer first.",
-                  caller.application.c_str(),
-                  caller.sandbox.empty() ? "no sandbox" : caller.sandbox.c_str(),
-                  held->record.name.c_str());
-    return reply(kFailure);
+    auto name = held->record.name;
+    if (!co_await consent(caller, "ssh:" + held->key->fingerprint(), name, held->record.confirm)) {
+      base::logInfo("%s was not allowed to sign with %s.", caller.application.c_str(),
+                    name.c_str());
+      co_return reply(kFailure);
+    }
+    held = keeper_.withBlob(blob);
+    if (!held || !caller.maySign(held->record.name)) {
+      co_return reply(kFailure);
+    }
   }
 
   auto signature = held->key->sign(data, flags);
   if (signature.empty()) {
     base::logWarning("The key %s could not sign.", held->record.name.c_str());
-    return reply(kFailure);
+    co_return reply(kFailure);
   }
   base::logDebug("%s signed with %s.", caller.application.c_str(), held->record.name.c_str());
   Writer out;
   out.byte(kSignResponse);
   out.string(signature);
-  return std::move(out.bytes);
+  co_return std::move(out.bytes);
+}
+
+base::Async<bool> Agent::consent(const Caller &caller, std::string key, std::string name,
+                                 bool every) {
+  auto opened = co_await base::openService(executor_, "policy");
+  if (!opened.ok()) {
+    base::logWarning("The Policy service could not be reached to ask about %s: %ld.", name.c_str(),
+                     static_cast<long>(opened.status()));
+    co_return false;
+  }
+  base::rpc::Client transport(executor_, opened.handles.service.take(), rpc::Policy::kInterfaceId);
+  rpc::Policy::Client policy(transport);
+  transport.start();
+  auto request = policy.useKeyRequest();
+  request.setSandbox(caller.sandbox.c_str());
+  request.setApplication(caller.application.c_str());
+  request.setKey(key.c_str());
+  request.setName(name.c_str());
+  request.setEvery(every);
+  auto answered = co_await request.send();
+  transport.stop();
+  if (!answered.ok()) {
+    base::logInfo("The person could not be asked about %s: %ld.", name.c_str(),
+                  static_cast<long>(answered.status()));
+    co_return false;
+  }
+  co_return answered.results().getAllowed();
 }
 
 Bytes Agent::add(const Caller &caller, Reader &reader, bool constrained) {

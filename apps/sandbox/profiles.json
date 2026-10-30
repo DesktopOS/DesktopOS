@@ -12,7 +12,7 @@
       "default": {
         "Full access": { "full": true },
         "Agent": {
-          "uses": ["network:internet"],
+          "uses": ["network:internet", "keys:ssh"],
           "files": {
             "/Desktop": "read",
             "/dev": "write",

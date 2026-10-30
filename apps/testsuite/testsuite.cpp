@@ -113,6 +113,8 @@
 #include <mutex>
 #include <pointer.capnp.h>
 #include <pointer.rpc.h>
+#include <policy.capnp.h>
+#include <policy.rpc.h>
 #include <poll.h>
 #include <power.capnp.h>
 #include <power.rpc.h>
@@ -8637,7 +8639,8 @@ static int useSsh() {
 // The key agent (services/keys.md): /dev/ssh-agent is a service socket; keys the Keys interface
 // makes and ssh-add adds from a file sign through the ssh-agent protocol, as ssh-add -T checks
 // against each public key; and a program reaches only the keys its scopes name, none without keys,
-// and none while it is confined and the person has not answered.
+// and while confined, only what the person answered. The suite writes the answers the Policy
+// service keeps, as it does for review sheets, since the key sheet itself needs a person.
 static int useKeyAgent() {
   int failures = 0;
   auto run = [&](const std::vector<std::string> &command, long wanted, const char *contains) {
@@ -8728,12 +8731,16 @@ static int useKeyAgent() {
   mkdir(directory.c_str(), 0755);
   auto listed = keys.listRequest().send().wait();
   unsigned found = 0;
+  std::string signer;
   for (auto key : listed.results().getKeys()) {
     std::string name = key.getName().cStr();
     if (!name.starts_with("suite-")) {
       continue;
     }
     ++found;
+    if (name == "suite-ed25519") {
+      signer = std::string("ssh:") + key.getFingerprint().cStr();
+    }
     if (!std::string_view(key.getFingerprint().cStr()).starts_with("SHA256:")) {
       desktop::base::logError("%s has the fingerprint %s.", name.c_str(),
                               key.getFingerprint().cStr());
@@ -8767,15 +8774,61 @@ static int useKeyAgent() {
   run({"ssh-add", "-d", file}, 0, nullptr);
   run({"keys", "public", "suite-renamed"}, 1, nullptr);
 
-  // What a program's scopes reach: a key named, not another, and nothing without keys. A confined
-  // program, in a sandbox of its own, needs the person's answer before it signs.
+  // What a program's scopes reach: a key named, not another, and nothing without keys.
   expectProbe(probe({"keys:ssh/suite-ed25519"}, nullptr, "suite-ed25519"), kAllowed,
               "signing with the key a scope names");
   expectProbe(probe({"keys:ssh/suite-ed25519"}, nullptr, "suite-ecdsa"), kMissing,
               "a key no scope names");
   expectProbe(probe({}, nullptr, "suite-ed25519"), kRefused, "connecting without keys");
+
+  // A confined program, in a sandbox of its own, signs as the person answered for its sandbox, and
+  // the Privacy page's list says so. An unanswered one would show the key sheet, which needs a
+  // person, so every use here is answered.
+  const std::string answers = "/User/State/Policy/Keys.json";
+  auto answer = [&](const char *sandbox, bool allowed) {
+    (void)mkdir("/User/State/Policy", 0700);
+    std::ofstream(answers, std::ios::trunc)
+        << R"({"answers": [{"sandbox": ")" << sandbox << R"(", "key": ")" << signer
+        << R"(", "name": "suite-ed25519", "allowed": )" << (allowed ? "true" : "false")
+        << R"(, "answered": 1}]})";
+  };
+  answer("keys-sandbox", true);
+  expectProbe(probe({"keys:ssh"}, "keys-sandbox", "suite-ed25519"), kAllowed,
+              "signing from a sandbox allowed to");
+  answer("keys-sandbox", false);
   expectProbe(probe({"keys:ssh"}, "keys-sandbox", "suite-ed25519"), kRefused,
-              "signing from a sandbox with no answer");
+              "signing from a sandbox not allowed to");
+
+  desktop::base::Channel policyChannel;
+  if (openService("policy", policyChannel) == desktop::SystemCallError::kSuccess) {
+    desktop::base::rpc::Client policyTransport(std::move(policyChannel),
+                                               desktop::rpc::Policy::kInterfaceId);
+    desktop::rpc::Policy::Client policy(policyTransport);
+    auto kept = policy.listRequest().send().wait();
+    auto shown = false;
+    for (auto key : kept.results().getKeys()) {
+      shown = shown ||
+              ((std::string_view(key.getSandbox().cStr()) == "keys-sandbox") && !key.getAllowed() &&
+               (std::string_view(key.getText().cStr()).find("suite-ed25519") !=
+                std::string_view::npos));
+    }
+    auto forget = policy.forgetKeyRequest();
+    forget.setSandbox("keys-sandbox");
+    forget.setKey(signer.c_str());
+    auto forgotten = forget.send().wait().status();
+    auto again = policy.forgetKeyRequest();
+    again.setSandbox("keys-sandbox");
+    again.setKey(signer.c_str());
+    if (!kept.ok() || !shown || (forgotten != desktop::SystemCallError::kSuccess) ||
+        (again.send().wait().status() != desktop::SystemCallError::kNotFound)) {
+      desktop::base::logError("The Policy service did not list and forget the answer about a key.");
+      ++failures;
+    }
+  } else {
+    desktop::base::logError("The Policy service could not be opened.");
+    ++failures;
+  }
+  unlink(answers.c_str());
 
   for (const auto *name : made) {
     auto request = keys.removeRequest();

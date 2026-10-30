@@ -9,6 +9,8 @@
 #include "../loader/manifest.h"
 #include "approvals.h"
 #include "grants.h"
+#include "keyanswers.h"
+#include "keysheet.h"
 #include "sheet.h"
 
 #include <algorithm>
@@ -40,9 +42,11 @@ namespace desktop::policy {
 namespace {
 
 // The scope of `policy` that lets a caller ask what an application may have, which only the Open
-// service holds, and the one that lets it list and take back what is kept, which only Settings
-// holds for its Privacy page.
+// service holds, the one that lets it ask whether a sandbox may use one of the person's keys, which
+// only the key agent holds, and the one that lets it list and take back what is kept, which only
+// Settings holds for its Privacy page.
 constexpr const char *kOpenScope = "open";
+constexpr const char *kKeysScope = "keys";
 constexpr const char *kManageScope = "manage";
 
 // Where the answers are kept, which no file view lets be written (kProtected in
@@ -50,6 +54,7 @@ constexpr const char *kManageScope = "manage";
 constexpr const char *kProgram = "Policy";
 constexpr const char *kApprovalsFile = "Approvals.json";
 constexpr const char *kGrantsFile = "Grants.json";
+constexpr const char *kKeysFile = "Keys.json";
 
 int64_t now() { return static_cast<int64_t>(std::time(nullptr)); }
 
@@ -286,7 +291,99 @@ public:
     return approvals.forget(program) && keepAnswers(approvals);
   }
 
+  // Whether the use of a key `use` describes may go ahead, asking the person first if nothing kept
+  // answers it; kSuccess with `allowed` set, or kNoCall if no sheet could be shown.
+  base::Async<SystemCallError> useKey(KeyUse use, bool &allowed) {
+    if (kept(use, allowed)) {
+      co_return SystemCallError::kSuccess;
+    }
+    while (busy_) {
+      co_await turn_;
+    }
+    busy_ = true;
+    auto status = SystemCallError::kSuccess;
+    // The sheet before may have answered this.
+    if (!kept(use, allowed)) {
+      status = co_await askKey(use, allowed);
+    }
+    busy_ = false;
+    turn_.notify();
+    co_return status;
+  }
+
+  // Every answer about the person's keys.
+  KeyAnswers keyAnswers() { return loadKeys(); }
+
+  // Forgets the answer about `key` for `sandbox`; false if there was none.
+  bool forgetKey(const std::string &sandbox, const std::string &key) {
+    auto answers = loadKeys();
+    return answers.forget(sandbox, key) && keepKeys(answers);
+  }
+
 private:
+  // Whether a kept answer decides `use`, setting `allowed` if so: one for its sandbox, unless the
+  // key asks at every use, when only a refusal does.
+  bool kept(const KeyUse &use, bool &allowed) {
+    if (use.sandbox.empty()) {
+      return false;
+    }
+    auto answers = loadKeys();
+    const auto *answer = answers.find(use.sandbox, use.key);
+    if (!answer || (use.every && answer->allowed)) {
+      return false;
+    }
+    allowed = answer->allowed;
+    return true;
+  }
+
+  base::Async<SystemCallError> askKey(const KeyUse &use, bool &allowed) {
+    KeySheet sheet(executor_, look_, use);
+    auto shown = false;
+    auto answer = co_await sheet.run(shown);
+    if (!shown) {
+      co_return SystemCallError::kNoCall;
+    }
+    allowed = answer.value_or(false);
+    base::logInfo("%s asked to use %s: %s.", askerOf(use.sandbox, use.application).c_str(),
+                  keyText(use.key, use.name).c_str(),
+                  !answer ? "refused this time" : (allowed ? "allowed" : "not allowed"));
+    // Escape and closing keep nothing, and neither does a key that asks at every use, nor a program
+    // in no sandbox, which is asked only for such a key.
+    if (answer && !use.every && !use.sandbox.empty()) {
+      auto answers = loadKeys();
+      answers.answer({use.sandbox, use.key, use.name, allowed, now()});
+      keepKeys(answers);
+    }
+    co_return SystemCallError::kSuccess;
+  }
+
+  // The answers about keys as they are kept now, read for every use as the approvals are, so what
+  // another program with the whole namespace wrote, such as the test suite, is followed.
+  KeyAnswers loadKeys() {
+    KeyAnswers answers;
+    settings::Value value;
+    settings::Diagnostic error;
+    auto missing = false;
+    if (settings::state::read(settings::state::file(kProgram, kKeysFile), value, missing, error)) {
+      if (!answers.load(value)) {
+        base::logWarning("The answers about keys could not be read.");
+      }
+    } else if (!missing && !error.message.empty()) {
+      base::logWarning("The answers about keys could not be read: %s.", error.format().c_str());
+    }
+    return answers;
+  }
+
+  bool keepKeys(const KeyAnswers &answers) {
+    settings::Diagnostic error;
+    if (!settings::state::write(settings::state::file(kProgram, kKeysFile), answers.save(),
+                                error)) {
+      base::logWarning("The answers about keys could not be kept: %s.", error.format().c_str());
+      return false;
+    }
+    return true;
+  }
+
   // What the bundle `program` is in declares, and the reasons its manifest gives.
   SystemCallError read(const std::string &program, Asked &asked) {
     auto bundle = bundleOf(program);
@@ -436,8 +533,8 @@ private:
 // One caller's connection, which knows what it may ask from the scopes the Loader gave it.
 class Connection final : public rpc::Policy::Service {
 public:
-  Connection(Keeper &keeper, std::string application, bool mayOpen, bool mayManage)
-      : keeper_(keeper), application_(std::move(application)), mayOpen_(mayOpen),
+  Connection(Keeper &keeper, std::string application, bool mayOpen, bool mayKeys, bool mayManage)
+      : keeper_(keeper), application_(std::move(application)), mayOpen_(mayOpen), mayKeys_(mayKeys),
         mayManage_(mayManage) {}
 
   base::rpc::Handled review(ReviewContext context) override {
@@ -526,6 +623,18 @@ public:
         files[file].setUsed(held.files[file]->used);
       }
     }
+    auto answers = keeper_.keyAnswers();
+    auto keys = context.results().initKeys(static_cast<unsigned>(answers.all().size()));
+    for (unsigned index = 0; index < keys.size(); ++index) {
+      const auto &answer = answers.all()[index];
+      keys[index].setSandbox(answer.sandbox.c_str());
+      keys[index].setKey(answer.key.c_str());
+      keys[index].setName(answer.name.c_str());
+      keys[index].setAllowed(answer.allowed);
+      keys[index].setAnswered(answer.answered);
+      keys[index].setAsker(askerOf(answer.sandbox, {}).c_str());
+      keys[index].setText(keyText(answer.key, answer.name).c_str());
+    }
     context.reply();
     co_return;
   }
@@ -559,6 +668,43 @@ public:
     co_return;
   }
 
+  base::rpc::Handled useKey(UseKeyContext context) override {
+    if (!mayKeys_) {
+      base::logWarning("%s asked about a key without policy:keys.", application_.c_str());
+      context.fail(SystemCallError::kAccessDenied);
+      co_return;
+    }
+    auto params = context.params();
+    KeyUse use{params.getSandbox().cStr(), params.getApplication().cStr(), params.getKey().cStr(),
+               params.getName().cStr(), params.getEvery()};
+    if (use.key.empty()) {
+      context.fail(SystemCallError::kInvalid);
+      co_return;
+    }
+    auto allowed = false;
+    auto status = co_await keeper_.useKey(std::move(use), allowed);
+    if (status != SystemCallError::kSuccess) {
+      context.fail(status);
+      co_return;
+    }
+    context.results().setAllowed(allowed);
+    context.reply();
+    co_return;
+  }
+
+  base::rpc::Handled forgetKey(ForgetKeyContext context) override {
+    if (!mayManage(context)) {
+      co_return;
+    }
+    if (!keeper_.forgetKey(context.params().getSandbox().cStr(),
+                           context.params().getKey().cStr())) {
+      context.fail(SystemCallError::kNotFound);
+      co_return;
+    }
+    context.reply();
+    co_return;
+  }
+
 private:
   // Whether the caller was given policy:open, failing the call if not.
   template <typename Context> bool mayOpen(Context &context) {
@@ -583,6 +729,7 @@ private:
   Keeper &keeper_;
   const std::string application_;
   const bool mayOpen_;
+  const bool mayKeys_;
   const bool mayManage_;
 };
 
@@ -596,15 +743,16 @@ public:
       return caller.server->finished() && caller.server->idle();
     });
 
-    auto mayOpen = false, mayManage = false;
+    auto mayOpen = false, mayKeys = false, mayManage = false;
     for (auto scope : context.params().getScopes()) {
       mayOpen = mayOpen || (std::string_view(scope.cStr()) == kOpenScope);
+      mayKeys = mayKeys || (std::string_view(scope.cStr()) == kKeysScope);
       mayManage = mayManage || (std::string_view(scope.cStr()) == kManageScope);
     }
 
     Caller caller;
     caller.connection = std::make_unique<Connection>(
-        keeper_, context.params().getApplication().cStr(), mayOpen, mayManage);
+        keeper_, context.params().getApplication().cStr(), mayOpen, mayKeys, mayManage);
     caller.server = std::make_unique<rpc::Policy::Server>(
         executor_, context.paramHandles.client.take(), *caller.connection);
     caller.server->start();

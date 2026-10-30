@@ -138,6 +138,10 @@ it. Each application is listed by name, with its program's path for an installed
 - Ask Again, for one with answers, which forgets them so that its review sheet asks again the next
   time it is opened.
 
+Then each sandbox and application allowed or refused one of the person's keys on the
+[key sheet](../../services/policy.md#keys), with Ask Again beside each key, which forgets the answer
+so that the key's next use there asks again.
+
 Each acts at once, rather than on Apply, which the page does not show, and the status line says what
 was done. What is taken away applies from the application's next start. The page reads the list
 again each time it is chosen and after each change, so what changed while another page was shown

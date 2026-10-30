@@ -7,9 +7,11 @@ its interface, and [policy.cpp](policy/policy.cpp) the service. It identifies a 
 connection the Loader made, and its scopes decide what the caller may ask: `policy:open`, which only
 the [Open service](open.md) declares, lets it ask what an application may have and keep, give again
 and forget the files a person chose for one in a file dialog, as
-[saved grants](open.md#saved-grants) describes; `policy:manage`, which only Settings declares, lets
-it list and take back what is kept, for [the Privacy page](#the-privacy-page). No bundle can reach
-it, so it is not attack surface for one.
+[saved grants](open.md#saved-grants) describes; `policy:keys`, which only the
+[key agent](keys.md) declares, lets it ask whether a confined program may use one of the person's
+keys ([Keys](#keys)); `policy:manage`, which only Settings declares, lets it list and take back what
+is kept, for [the Privacy page](#the-privacy-page). No bundle can reach it, so it is not attack
+surface for one.
 
 ## The review sheet
 
@@ -63,26 +65,57 @@ whole namespace is followed; the test suite answers sheets this way in `useOpeni
 whether a bundle is opened by entry, bare name or path. The sheet itself needs a person, so it is
 checked by hand.
 
+## Keys
+
+The key agent asks `Policy.useKey` before a confined program, one in a sandbox with a private `/tmp`
+or an opened application, signs with one of the person's keys, and before anything signs with a key
+added to be confirmed at each use (`ssh-add -c`). It names the sandbox and the program as the
+Loader named them to it, and the key by an identifier that survives a rename (`ssh:` and an SSH key's
+fingerprint) and by its name.
+
+- **The first time** a sandbox uses a key, the service shows the key sheet in the trusted window
+  ([keysheet.cpp](policy/keysheet.cpp)): who asks, an opened application by its name or a sandbox
+  by its profile's, which key, and which program asked, with Don't Allow and Allow and no default
+  button. The answer is kept for that sandbox and key, and later uses are answered at once.
+- **Every use** of a key to be confirmed shows the sheet, with Allow Once, and keeps nothing; a kept
+  Don't Allow still refuses it without asking.
+- **Escape** and the sheet closing refuse the one use and keep nothing, so the next use asks again.
+  When no sheet can be shown, such as with no display, the use is refused.
+
+Only one sheet of either kind is shown at a time; a use waiting behind another is answered by what
+that one kept, if it was the same. The answers are in `/User/State/Policy/Keys.json`, beside the
+approvals, which no file view lets be written, and are read for every use, so the test suite answers
+the sheet by writing them, as `useKeyAgent` does ([testsuite.cpp](../apps/testsuite/testsuite.cpp)).
+[keyanswers.h](policy/keyanswers.h) holds the rules, which the `policy key answers` host test
+checks. The sheet itself needs a person; it was checked by hand on aarch64 on 2026-10-30, with
+`tools/drive.py` on a production build: a sandbox's first use showed it, Allow let the signature go
+ahead, a second use asked nothing, and the Privacy page listed the answer.
+
 ## The Privacy page
 
 The Settings window's [Privacy page](../apps/settings/README.md#privacy) shows what `Policy.list`
 answers: each application the service keeps anything for, by name, with what it was approved and
-declined, each in the review sheet's words, and the files given to it. Three calls change it, and
-each only takes away, so none needs the trusted path:
+declined, each in the review sheet's words, and the files given to it; and each answer about a key,
+by the sandbox or application it was given for. Four calls change it, and each only takes away, so
+none needs the trusted path:
 
 - `revoke` declines an item that was approved. A sheet does not ask about it again; Ask Again does.
 - `forgetFile` forgets a file given, so its token gives nothing again.
 - `forgetAnswers` forgets every answer an application was given, so its review sheet asks again the
   next time it is opened.
+- `forgetKey` forgets the answer about one key for one sandbox, so its next use asks again.
 
 What is taken away applies from the application's next start, since a running program keeps the
 permissions and view it started with. The test suite checks the calls in `useOpening`.
 
 ## Limitations
 
-- **Full access can still write the answers.** The file is protected from file views, not from a
+- **Full access can still write the answers.** The files are protected from file views, not from a
   program that sees the whole namespace, such as one run from a full-access terminal, which already
   has more than any approval gives.
+- **Sandboxes are named by their private `/tmp`.** An opened application's is `app-` and its name,
+  and the key sheet calls a sandbox by that name an application, so a profile named that way would
+  be shown as one.
 - **Programs started in a Terminal.** An opened program that opens no windows runs in a Terminal,
   which starts it as a command line, so the approval bounds what it uses and whether it compiles
   code, but it sees what the Terminal's profile sees rather than its opened view.

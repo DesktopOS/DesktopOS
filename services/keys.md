@@ -34,10 +34,14 @@ program's manifest set a ceiling without knowing the person's keys: ssh, scp and
   `ssh-agent` holds on another system.
 - **Installed bundles** may declare `keys:ssh` or `keys:ssh/<name>`, which their
   [review sheet](policy.md#the-review-sheet) lists, but not `keys:manage` or any other scope.
-- **Confined programs**, those in a sandbox with a private `/tmp` and opened applications, are
-  refused a signature for now, as is any program using a key added with `ssh-add -c`: both need the
-  person's answer, which the agent cannot yet ask for. A program sharing the shared `/tmp` is not
-  confined, since it can already reach the person's own programs' sockets there.
+- **Confined programs**, those in a sandbox with a private `/tmp` and opened applications, sign with
+  a key only once the person has allowed their sandbox to: the first use waits while the
+  [Policy service](policy.md#keys) asks on the trusted path, and the answer is kept, listed on the
+  Privacy page and forgotten from there. A key added with `ssh-add -c` asks at every use, whoever
+  uses it. A program sharing the shared `/tmp` is not confined, since it can already reach the
+  person's own programs' sockets there, and is not asked.
+- **The default `Agent` profile** ([profiles.json](../apps/sandbox/profiles.json)) has `keys:ssh`, so
+  a coding agent can ask to push with any key, and the person chooses at its first push.
 
 What a program is refused looks the same whether the key exists or not: a key no scope names is
 missing from its list, and a signature with it fails like one with a key never held.
@@ -118,6 +122,7 @@ The suite's `useKeyAgent` ([testsuite.cpp](../apps/testsuite/testsuite.cpp)) fin
 a socket; makes keys of each type through the `Keys` interface and has `ssh-add -T` check a signature
 from each against its public half; adds a key from a file with `ssh-add`, renames and removes it;
 and starts AccessProbe under restrictions to check that a scope naming one key reaches only it, that
-a program without `keys` cannot connect, and that a sandboxed one is refused. `useSsh` logs in to the
+a program without `keys` cannot connect, and that a sandboxed one signs as the answers it writes for
+the Policy service say, which the service's list then shows and forgets. `useSsh` logs in to the
 host's sshd with the client key held by the agent. The `key store` host test checks names and the
 store's records.

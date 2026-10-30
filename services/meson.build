@@ -322,6 +322,8 @@ program_sources += {
     'policy/policy.cpp',
     'policy/approvals.cpp',
     'policy/grants.cpp',
+    'policy/keyanswers.cpp',
+    'policy/keysheet.cpp',
     'policy/sheet.cpp',
     'loader/manifest.cpp',
     'loader/json.cpp',
@@ -357,7 +359,7 @@ program_sources += {
     'keys/store.cpp',
   ),
 }
-program_schemas += {'KeyAgent': ['keys', 'service_registry', 'logger']}
+program_schemas += {'KeyAgent': ['keys', 'policy', 'loader', 'service_registry', 'logger']}
 program_libraries += {'KeyAgent': ['settings', 'libcrypto']}
 program_extra_flags += {'KeyAgent': openssl_include}
 service_programs += ['KeyAgent']
@@ -516,6 +518,26 @@ approvals_test = executable(
 )
 test('policy approvals', approvals_test)
 
+# What a person answered about their keys, kept by the Policy service, tested the same way.
+key_answers_test = executable(
+  'key-answers-test',
+  files(
+    'policy/keyanswers_test.cpp',
+    'policy/keyanswers.cpp',
+    '../library/settings/value.cpp',
+    '../library/settings/path.cpp',
+    '../library/settings/json.cpp',
+  ),
+  native: true,
+  sources: system_call_generated_headers,
+  cpp_args: [
+    '-std=gnu++23',
+    '-I' + meson.project_source_root() / 'common-include',
+    '-I' + generated_include,
+    '-I' + meson.project_source_root() / 'user-include',
+  ] + boost_include + first_party_warning_flags,
+)
+test('policy key answers', key_answers_test)
 
 # The records the key agent keeps and how it names keys, tested the same way.
 key_store_test = executable(
