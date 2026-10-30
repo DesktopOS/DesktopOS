@@ -37,6 +37,8 @@
 - The logger boots at `info`, so `logDebug` output is dropped unless the run passes `--command-line log=debug` (or a per-tag override; see `library/commandline.md`). The kernel's own output always reaches the captured console.
 - Don't test things that are likely to change frequently and be quite dynamic, such as an exact list of settings or files on the system.
 - Test UI sparingly. Make sure the fundamentals work but I will report look and feel problems to you as I use the system.
+- To see the desktop or act on it, use `tools/drive.py` (its `--help` lists the steps). `tools/drive.py start aarch64 --size 1280x800` boots a production machine that later step files type at, click on and photograph, and `tools/drive.py stop aarch64` ends it; `run` does all three for a fixed script. Don't start QEMU for this by hand.
+- The golden images in `tools/drive` are the screen checks (`tools/drive/README.md`): run them for a change to how the desktop draws or takes input, and when it is meant to change what they show, rewrite them with `--update` and look at each. Keep them to those few.
 
 ## Measuring
 - `tools/run.py test aarch64 --headless --trace=<categories>` builds with tracing on, boots, and prints where the time went; `--trace` on its own means every category. It writes `trace.json` beside `run.log`.

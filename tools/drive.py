@@ -1,0 +1,928 @@
+#!/usr/bin/env python3
+"""Drive the production desktop under QEMU the way a person would: wait for the console, type, click, resize the
+display and photograph it. For agents and for the golden images in tools/drive/.
+
+    tools/drive.py run   aarch64 STEPS.json [STEPS.json...]   boot, run the steps, end QEMU
+    tools/drive.py start aarch64                              boot and keep the machine for later steps
+    tools/drive.py steps aarch64 STEPS.json                   run steps against the started machine
+    tools/drive.py stop  aarch64                              end it
+
+`run` builds out/<arch>/production as tools/run.py does, boots it with no window, runs every step file in order, and
+ends QEMU however the steps went. `start` builds and boots the same way and keeps the machine in a background process,
+so one step file can take a screenshot and the next can click on what it showed. That process ends QEMU on `stop`, after
+--idle seconds without steps (600 by default), or when it is signalled. Either way the console is in
+out/<arch>/production/drive.log, and the directory is claimed as tools/run.py claims it, so a second machine cannot
+share its volumes. A step file named `-` is read from standard input.
+
+A step file is a JSON list of steps, each an object with one action:
+
+    {"wait": "Desktop shell is ready", "timeout": 180}   until the console shows this text, which must come after
+                                                         what the previous wait matched. Fails early when the console
+                                                         shows a panic or a crash. timeout is seconds (default 180)
+    {"type": "ls /User\\n"}                               type text: US keyboard characters, \\n for Enter, \\t for Tab
+    {"key": "meta-spc"}                                  press keys together: QEMU qcode names joined by "-", plus
+                                                         the aliases meta, super, ctrl, enter, space, escape and
+                                                         single characters ("ctrl-c", "shift-tab", "meta-q")
+    {"click": [x, y], "button": "left", "count": 1}      move to a pixel and click; button left, right or middle, and
+                                                         count 2 for a double click
+    {"move": [x, y]}                                     move the pointer there
+    {"drag": [[x, y], [x, y]], "button": "left"}         press at the first pixel and release at the second
+    {"resize": [width, height]}                          ask the display for this size, through QEMU's VNC server,
+                                                         and wait until the guest has taken it
+    {"screenshot": "shot.png"}                           write the screen as a PNG; a relative path is from the
+                                                         directory tools/drive.py was run in
+    {"golden": "desktop", "ignore": [[x, y, w, h]],      compare the screen with tools/drive/golden/<name>.png outside
+     "timeout": 10}                                      the ignored rectangles, until it matches or timeout seconds
+                                                         pass (default 10). A channel may differ by one level.
+                                                         --update writes the screen as it is instead. See
+                                                         tools/drive/README.md
+    {"sleep": 2}                                         wait this many seconds
+
+Pixels are the display's, with the origin at the top left, so a screenshot shows where to click. The machine boots at
+the size the build gives the display unless --size gives another; 1280x800 makes screenshots a quarter of the size.
+Keys and clicks go to whatever has them when they arrive, so wait for what is meant to receive them: a key typed before
+a program's window is ready reaches another.
+
+Production logs only warnings, so the command line starts with log=info, and "Desktop shell is ready" is how to know
+the desktop is up. Writes the guest made in the last few seconds before QEMU ends may not reach Data.img; --fresh starts
+from the data volume the build made."""
+
+from __future__ import annotations
+
+import argparse
+import codecs
+import json
+import os
+import re
+import shutil
+import signal
+import socket
+import struct
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import zlib
+from contextlib import suppress
+
+import run
+from layout import ARCHITECTURES, ROOT, output_directory
+
+MODE = "production"
+
+GOLDEN = os.path.join(ROOT, "tools", "drive", "golden")
+
+# What a wait step looks for by default, and how long it gives the console.
+WAIT_SECONDS = 180.0
+
+# How long a resize may take to reach the screen.
+RESIZE_SECONDS = 15.0
+
+# How long a golden step waits for the screen to match.
+GOLDEN_SECONDS = 10.0
+
+# How far a channel may differ from a golden's. The two architectures round some of the bar's gradient differently by
+# one level, which nobody could see.
+TOLERANCE = 1
+
+# The background machine's record, in the mode's directory: its process and control socket.
+SESSION = "drive.json"
+
+# Characters by the key that types them, without and with Shift, on a US layout.
+PLAIN = {character: character for character in "abcdefghijklmnopqrstuvwxyz0123456789"}
+PLAIN.update(
+    {
+        " ": "spc",
+        "\n": "ret",
+        "\t": "tab",
+        "-": "minus",
+        "=": "equal",
+        "/": "slash",
+        ".": "dot",
+        ",": "comma",
+        ";": "semicolon",
+        "'": "apostrophe",
+        "[": "bracket_left",
+        "]": "bracket_right",
+        "\\": "backslash",
+        "`": "grave_accent",
+    }
+)
+SHIFTED = {character.upper(): character for character in "abcdefghijklmnopqrstuvwxyz"}
+SHIFTED.update(
+    {
+        "!": "1",
+        "@": "2",
+        "#": "3",
+        "$": "4",
+        "%": "5",
+        "^": "6",
+        "&": "7",
+        "*": "8",
+        "(": "9",
+        ")": "0",
+        "_": "minus",
+        "+": "equal",
+        ":": "semicolon",
+        '"': "apostrophe",
+        "<": "comma",
+        ">": "dot",
+        "?": "slash",
+        "{": "bracket_left",
+        "}": "bracket_right",
+        "|": "backslash",
+        "~": "grave_accent",
+    }
+)
+ALIASES = {
+    "meta": "meta_l",
+    "super": "meta_l",
+    "control": "ctrl",
+    "enter": "ret",
+    "return": "ret",
+    "space": "spc",
+    "escape": "esc",
+}
+
+# Each action, and the other keys its step may have.
+ACTIONS = {
+    "wait": {"timeout"},
+    "type": set(),
+    "key": set(),
+    "click": {"button", "count"},
+    "move": set(),
+    "drag": {"button"},
+    "resize": set(),
+    "screenshot": set(),
+    "golden": {"ignore", "timeout"},
+    "sleep": set(),
+}
+
+
+class StepError(Exception):
+    pass
+
+
+def action_of(step) -> str:
+    if not isinstance(step, dict):
+        raise StepError("a step is a JSON object")
+    actions = [key for key in step if key in ACTIONS]
+    if len(actions) != 1:
+        raise StepError("a step has exactly one of " + ", ".join(ACTIONS))
+    action = actions[0]
+    unknown = set(step) - {action} - ACTIONS[action]
+    if unknown:
+        raise StepError(action + " takes no " + ", ".join(sorted(unknown)))
+    return action
+
+
+def load_steps(path: str) -> list[dict]:
+    """A step file's steps, checked, with screenshot paths made absolute while the caller's directory is known."""
+    try:
+        if path == "-":
+            steps = json.load(sys.stdin)
+        else:
+            with open(path, encoding="utf-8") as source:
+                steps = json.load(source)
+    except (OSError, ValueError) as error:
+        raise SystemExit(path + ": " + str(error)) from None
+    if not isinstance(steps, list):
+        raise SystemExit(path + ": a step file is a JSON list of steps")
+    for step in steps:
+        try:
+            if action_of(step) == "screenshot":
+                step["screenshot"] = os.path.abspath(step["screenshot"])
+        except StepError as error:
+            raise SystemExit(path + ": " + json.dumps(step) + ": " + str(error)) from None
+    return steps
+
+
+def key_codes(text: str) -> list[str]:
+    codes = []
+    for name in text.split("-") if len(text) > 1 else [text]:
+        lowered = name.lower()
+        if lowered in ALIASES:
+            codes.append(ALIASES[lowered])
+        elif len(name) == 1 and name in PLAIN:
+            codes.append(PLAIN[name])
+        elif len(name) > 1:
+            codes.append(lowered)
+        else:
+            raise StepError("no key types " + repr(name) + " on its own; name it as shift-" + SHIFTED.get(name, "?"))
+    return codes
+
+
+def shown(path: str) -> str:
+    """A path as short as it can be put: from the current directory if it is under it."""
+    relative = os.path.relpath(path)
+    return path if relative.startswith("..") else relative
+
+
+def point(value) -> tuple[int, int]:
+    if not (isinstance(value, list) and len(value) == 2 and all(isinstance(item, int) for item in value)):
+        raise StepError("a point is [x, y] in whole pixels")
+    return value[0], value[1]
+
+
+# Images. QEMU writes the screen as a PPM; the goldens and screenshots are PNGs, read and written here since the tools'
+# Python has no imaging library.
+
+
+def read_ppm(path: str) -> tuple[int, int, bytes]:
+    with open(path, "rb") as source:
+        data = source.read()
+    fields = []
+    at = 0
+    while len(fields) < 4:
+        while data[at : at + 1].isspace():
+            at += 1
+        start = at
+        while not data[at : at + 1].isspace():
+            at += 1
+        fields.append(data[start:at])
+    if fields[0] != b"P6" or fields[3] != b"255":
+        raise StepError("QEMU wrote a screen this cannot read")
+    width, height = int(fields[1]), int(fields[2])
+    return width, height, data[at + 1 : at + 1 + width * height * 3]
+
+
+def write_png(path: str, width: int, height: int, rgb: bytes) -> None:
+    """8-bit RGB with every row unfiltered, which suits a desktop's flat colors and is the fastest form to read."""
+    stride = width * 3
+    raw = b"".join(b"\x00" + rgb[row * stride : (row + 1) * stride] for row in range(height))
+
+    def chunk(kind: bytes, body: bytes) -> bytes:
+        return struct.pack(">I", len(body)) + kind + body + struct.pack(">I", zlib.crc32(kind + body))
+
+    with open(path, "wb") as into:
+        into.write(b"\x89PNG\r\n\x1a\n")
+        into.write(chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)))
+        into.write(chunk(b"IDAT", zlib.compress(raw, 9)))
+        into.write(chunk(b"IEND", b""))
+
+
+def read_png(path: str) -> tuple[int, int, bytes]:
+    """8-bit RGB or RGBA without interlacing, the forms a golden is written in or an image editor would keep it in."""
+    with open(path, "rb") as source:
+        data = source.read()
+    if data[:8] != b"\x89PNG\r\n\x1a\n":
+        raise StepError(path + " is not a PNG")
+    at = 8
+    compressed = []
+    header = None
+    while at < len(data):
+        (length,) = struct.unpack(">I", data[at : at + 4])
+        kind = data[at + 4 : at + 8]
+        body = data[at + 8 : at + 8 + length]
+        if kind == b"IHDR":
+            header = struct.unpack(">IIBBBBB", body)
+        elif kind == b"IDAT":
+            compressed.append(body)
+        at += 12 + length
+    width, height, depth, color, _, _, interlace = header
+    if depth != 8 or color not in (2, 6) or interlace:
+        raise StepError(path + " is not 8-bit RGB or RGBA without interlacing")
+    channels = 3 if color == 2 else 4
+    stride = width * channels
+    raw = zlib.decompress(b"".join(compressed))
+    previous = bytearray(stride)
+    rows = []
+    for row in range(height):
+        kind = raw[row * (stride + 1)]
+        line = bytearray(raw[row * (stride + 1) + 1 : (row + 1) * (stride + 1)])
+        if kind == 2:
+            line = bytearray((a + b) & 0xFF for a, b in zip(line, previous))
+        elif kind != 0:
+            for i in range(stride):
+                left = line[i - channels] if i >= channels else 0
+                up = previous[i]
+                corner = previous[i - channels] if i >= channels else 0
+                if kind == 1:
+                    line[i] = (line[i] + left) & 0xFF
+                elif kind == 3:
+                    line[i] = (line[i] + (left + up) // 2) & 0xFF
+                else:
+                    guess = left + up - corner
+                    a, b, c = abs(guess - left), abs(guess - up), abs(guess - corner)
+                    line[i] = (line[i] + (left if a <= b and a <= c else up if b <= c else corner)) & 0xFF
+        rows.append(bytes(line))
+        previous = line
+    pixels = b"".join(rows)
+    if channels == 4:
+        pixels = b"".join(pixels[i : i + 3] for i in range(0, len(pixels), 4))
+    return width, height, pixels
+
+
+def differences(
+    width: int, height: int, expected: bytes, actual: bytes, ignore: list[tuple[int, int, int, int]]
+) -> list[tuple[int, int]]:
+    """The pixels outside the ignored rectangles that differ by more than TOLERANCE in a channel."""
+    stride = width * 3
+    found = []
+    for y in range(height):
+        start = y * stride
+        if expected[start : start + stride] == actual[start : start + stride]:
+            continue
+        skipped = [(x, x + w) for x, top, w, h in ignore if top <= y < top + h]
+        for x in range(width):
+            at = start + x * 3
+            if any(abs(expected[at + i] - actual[at + i]) > TOLERANCE for i in range(3)) and not any(
+                a <= x < b for a, b in skipped
+            ):
+                found.append((x, y))
+    return found
+
+
+def rectangles(value) -> list[tuple[int, int, int, int]]:
+    if not isinstance(value, list) or not all(
+        isinstance(item, list) and len(item) == 4 and all(isinstance(number, int) for number in item) for item in value
+    ):
+        raise StepError("ignore is a list of [x, y, width, height] rectangles")
+    return [tuple(item) for item in value]
+
+
+class Machine:
+    """One production machine under QEMU, with no window: its console read into drive.log, QMP for input and screens,
+    and a VNC server on a private socket for resizing."""
+
+    def __init__(self, architecture: str, arguments) -> None:
+        self.architecture = architecture
+        self.directory = output_directory(architecture, MODE)
+        self.update = False
+        self.lock = run.claim(self.directory)
+        self.private = tempfile.mkdtemp(prefix="desktop-drive-")
+        self.process = None
+        self.qmp = None
+        self.log = None
+        try:
+            self.boot(arguments)
+        except BaseException:
+            self.end()
+            raise
+
+    def boot(self, arguments) -> None:
+        command = run.qemu_command(self.directory, False)
+        self.size = configured_size(command)
+        if arguments.size:
+            self.size = set_size(command, arguments.size)
+        if arguments.memory:
+            run.set_memory(command, arguments.memory)
+        self.qmp_path = os.path.join(self.private, "qmp.sock")
+        self.vnc_path = os.path.join(self.private, "vnc.sock")
+        command += [
+            "-display",
+            "none",
+            "-vnc",
+            "unix:" + self.vnc_path,
+            "-qmp",
+            "unix:" + self.qmp_path + ",server=on,wait=off",
+        ]
+        # As tools/run.py boots a headless production run, so the line saying the shell is ready is kept.
+        line = ("log=info " + arguments.command_line).strip()
+        run.set_command_line(self.directory, self.architecture, command, line)
+
+        self.log_path = os.path.join(self.directory, "drive.log")
+        self.log = open(self.log_path, "w", encoding="utf-8")  # noqa: SIM115
+        self.transcript = ""
+        self.cursor = 0
+        self.process = subprocess.Popen(
+            command,
+            cwd=self.directory,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            start_new_session=True,
+        )
+        threading.Thread(target=self.read_console, args=(self.process.stdout, self.log), daemon=True).start()
+        self.qmp = run.Qmp(self.qmp_path, time.monotonic() + 30.0)
+
+    def read_console(self, stream, log) -> None:
+        decoder = codecs.getincrementaldecoder("utf-8")("replace")
+        with suppress(OSError, ValueError):
+            while data := os.read(stream.fileno(), 65536):
+                text = decoder.decode(data)
+                log.write(text)
+                log.flush()
+                self.transcript += text
+
+    def end(self) -> None:
+        """Ends QEMU, which writes nothing more to the volumes once it is gone, and releases the directory."""
+        if self.qmp is not None:
+            self.qmp.close()
+            self.qmp = None
+        if self.process is not None:
+            run.stop(self.process)
+            self.process = None
+        if self.log is not None:
+            self.log.close()
+            self.log = None
+        shutil.rmtree(self.private, ignore_errors=True)
+        if self.lock is not None:
+            self.lock.close()
+            self.lock = None
+
+    def running(self) -> bool:
+        return self.process is not None and self.process.poll() is None
+
+    def console_tail(self, lines: int = 15) -> str:
+        return "\n".join(self.transcript.rstrip("\n").split("\n")[-lines:])
+
+    # Steps.
+
+    def step(self, step: dict) -> str:
+        """Performs one step and returns what to report about it, or raises StepError."""
+        if not self.running():
+            raise StepError("QEMU has exited")
+        action = action_of(step)
+        value = step[action]
+        return getattr(self, "do_" + action)(value, step) or ""
+
+    def do_wait(self, text, step) -> str:
+        if not isinstance(text, str) or not text:
+            raise StepError("wait takes the text to wait for")
+        deadline = time.monotonic() + float(step.get("timeout", WAIT_SECONDS))
+        while True:
+            transcript = self.transcript
+            found = transcript.find(text, self.cursor)
+            if found >= 0:
+                self.cursor = found + len(text)
+                return ""
+            failure = run.FAILURE.search(transcript, self.cursor)
+            if failure:
+                raise StepError("the console shows " + repr(failure.group(0)) + " first")
+            if not self.running():
+                raise StepError("QEMU exited first")
+            if time.monotonic() >= deadline:
+                raise StepError("not on the console after " + str(step.get("timeout", WAIT_SECONDS)) + " seconds")
+            time.sleep(0.1)
+
+    def send_keys(self, codes: list[str]) -> None:
+        self.qmp.execute("send-key", {"keys": [{"type": "qcode", "data": code} for code in codes], "hold-time": 30})
+
+    def do_type(self, text, step) -> str:
+        if not isinstance(text, str):
+            raise StepError("type takes text")
+        chords = []
+        for character in text:
+            if character in PLAIN:
+                chords.append([PLAIN[character]])
+            elif character in SHIFTED:
+                chords.append(["shift", SHIFTED[character]])
+            else:
+                raise StepError("no key on a US keyboard types " + repr(character))
+        for codes in chords:
+            self.send_keys(codes)
+            time.sleep(0.04)
+        return ""
+
+    def do_key(self, text, step) -> str:
+        if not isinstance(text, str) or not text:
+            raise StepError("key takes key names joined by -")
+        self.send_keys(key_codes(text))
+        return ""
+
+    def pointer(self, x: int, y: int) -> None:
+        width, height = self.size
+        if not (0 <= x < width and 0 <= y < height):
+            raise StepError(f"({x}, {y}) is off the {width}x{height} screen")
+
+        # The tablet's axes run from 0 to 32767 over the whole screen, and the compositor takes the pixel as
+        # value * size / 32768, rounding down: the smallest value that rounds down to x.
+        def scaled(position: int, size: int) -> int:
+            return min(32767, (position * 32768 + size - 1) // size)
+
+        self.qmp.execute(
+            "input-send-event",
+            {
+                "events": [
+                    {"type": "abs", "data": {"axis": "x", "value": scaled(x, width)}},
+                    {"type": "abs", "data": {"axis": "y", "value": scaled(y, height)}},
+                ]
+            },
+        )
+        time.sleep(0.03)
+
+    def arrive(self, x: int, y: int) -> None:
+        """Moves to a pixel by way of a neighbor. A move to where the pointer already is delivers no motion, so the
+        window under it would stay whatever was there when it last moved."""
+        self.pointer(x + 1 if x + 1 < self.size[0] else x - 1, y)
+        self.pointer(x, y)
+
+    def button(self, name: str, down: bool) -> None:
+        self.qmp.execute("input-send-event", {"events": [{"type": "btn", "data": {"down": down, "button": name}}]})
+        time.sleep(0.04)
+
+    def do_click(self, value, step) -> str:
+        x, y = point(value)
+        name = step.get("button", "left")
+        if name not in ("left", "right", "middle"):
+            raise StepError("button is left, right or middle")
+        self.arrive(x, y)
+        for _ in range(int(step.get("count", 1))):
+            self.button(name, True)
+            self.button(name, False)
+        return ""
+
+    def do_move(self, value, step) -> str:
+        self.arrive(*point(value))
+        return ""
+
+    def do_drag(self, value, step) -> str:
+        if not (isinstance(value, list) and len(value) == 2):
+            raise StepError("drag takes [[x, y], [x, y]]")
+        (x0, y0), (x1, y1) = point(value[0]), point(value[1])
+        name = step.get("button", "left")
+        self.arrive(x0, y0)
+        self.button(name, True)
+        for index in range(1, 11):
+            self.pointer(x0 + (x1 - x0) * index // 10, y0 + (y1 - y0) * index // 10)
+        self.button(name, False)
+        return ""
+
+    def do_sleep(self, value, step) -> str:
+        if not isinstance(value, (int, float)) or value < 0:
+            raise StepError("sleep takes seconds")
+        time.sleep(value)
+        return ""
+
+    def screen(self) -> tuple[int, int, bytes]:
+        path = os.path.join(self.private, "screen.ppm")
+        self.qmp.execute("screendump", {"filename": path})
+        width, height, rgb = read_ppm(path)
+        os.remove(path)
+        self.size = (width, height)
+        return width, height, rgb
+
+    def do_screenshot(self, path, step) -> str:
+        if not isinstance(path, str) or not path.endswith(".png"):
+            raise StepError("screenshot takes a path ending in .png")
+        width, height, rgb = self.screen()
+        os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+        write_png(path, width, height, rgb)
+        return f"{width}x{height}"
+
+    def do_resize(self, value, step) -> str:
+        width, height = point(value)
+        if width < 64 or height < 64:
+            raise StepError("too small a screen")
+        request_size(self.vnc_path, width, height)
+        deadline = time.monotonic() + RESIZE_SECONDS
+        while self.screen()[:2] != (width, height):
+            if time.monotonic() >= deadline:
+                raise StepError(f"the screen is still {self.size[0]}x{self.size[1]}")
+            time.sleep(0.25)
+        return ""
+
+    def do_golden(self, name, step) -> str:
+        if not isinstance(name, str) or not re.fullmatch(r"[a-z0-9-]+", name):
+            raise StepError("golden takes a name of lowercase letters, digits and hyphens")
+        ignore = rectangles(step.get("ignore", []))
+        path = os.path.join(GOLDEN, name + ".png")
+        deadline = time.monotonic() + float(step.get("timeout", GOLDEN_SECONDS))
+        if self.update:
+            width, height, actual = self.screen()
+            os.makedirs(GOLDEN, exist_ok=True)
+            write_png(path, width, height, actual)
+            return "wrote " + shown(path)
+        if not os.path.exists(path):
+            raise StepError(shown(path) + " does not exist; --update writes it")
+        golden_width, golden_height, expected = read_png(path)
+
+        # Compared until it matches, so a step need not guess how long the screen takes to settle.
+        while True:
+            width, height, actual = self.screen()
+            found = None
+            if (width, height) == (golden_width, golden_height):
+                found = differences(width, height, expected, actual, ignore)
+                if not found:
+                    return ""
+            if time.monotonic() >= deadline:
+                break
+            time.sleep(0.25)
+        if found is None:
+            raise StepError(f"the screen is {width}x{height} and the golden {golden_width}x{golden_height}")
+
+        # The screen as it was, and the same with every differing pixel magenta, beside the console log.
+        kept = os.path.join(self.directory, "golden")
+        os.makedirs(kept, exist_ok=True)
+        write_png(os.path.join(kept, name + ".png"), width, height, actual)
+        marked = bytearray(actual)
+        for x, y in found:
+            marked[(y * width + x) * 3 : (y * width + x) * 3 + 3] = b"\xff\x00\xff"
+        write_png(os.path.join(kept, name + "-diff.png"), width, height, bytes(marked))
+        left, top = min(x for x, _ in found), min(y for _, y in found)
+        right, bottom = max(x for x, _ in found), max(y for _, y in found)
+        raise StepError(
+            f"{len(found)} pixels differ within [{left}, {top}, {right - left + 1}, {bottom - top + 1}]; the screen"
+            f" and the differences are in {shown(kept)}"
+        )
+
+    def perform(self, steps: list[dict], report) -> bool:
+        """Runs steps in order until one fails, calling report(text) for each; whether they all passed."""
+        for step in steps:
+            started = time.monotonic()
+            try:
+                note = self.step(step)
+            except (StepError, RuntimeError, OSError, TimeoutError, ConnectionError) as error:
+                report(f"failed {json.dumps(step)}: {error}")
+                report("The console ends:\n" + self.console_tail())
+                return False
+            elapsed = time.monotonic() - started
+            report(
+                f"ok {json.dumps(step)}"
+                + (f" {note}" if note else "")
+                + (f" ({elapsed:.1f} s)" if elapsed >= 1 else "")
+            )
+        return True
+
+
+def display_argument(command: list[str]) -> int:
+    for index in range(1, len(command)):
+        if command[index - 1] == "-device" and command[index].startswith("virtio-gpu"):
+            return index
+    raise SystemExit("The build's machine has no virtio GPU, whose size this sets.")
+
+
+def configured_size(command: list[str]) -> tuple[int, int]:
+    device = command[display_argument(command)]
+    width = re.search(r"\bxres=(\d+)", device)
+    height = re.search(r"\byres=(\d+)", device)
+    # QEMU's own default, when the build names none.
+    return (int(width[1]) if width else 1280, int(height[1]) if height else 800)
+
+
+def set_size(command: list[str], size: str) -> tuple[int, int]:
+    found = re.fullmatch(r"(\d+)x(\d+)", size)
+    if not found:
+        raise SystemExit("--size is WIDTHxHEIGHT, such as 1280x800.")
+    index = display_argument(command)
+    device = re.sub(r",[xy]res=\d+", "", command[index])
+    command[index] = device + f",xres={found[1]},yres={found[2]}"
+    return int(found[1]), int(found[2])
+
+
+def request_size(path: str, width: int, height: int) -> None:
+    """Asks QEMU's VNC server for a screen of this size, which it passes to the guest as a monitor's preferred mode.
+    No QMP command reaches that path.
+
+    RFB 3.8 with no security, a shared session, and SetEncodings naming ExtendedDesktopSize, without which QEMU ignores
+    SetDesktopSize."""
+    connection = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    connection.settimeout(10.0)
+    connection.connect(path)
+    try:
+
+        def receive(count: int) -> bytes:
+            data = b""
+            while len(data) < count:
+                more = connection.recv(count - len(data))
+                if not more:
+                    raise ConnectionError("QEMU's VNC server closed the connection")
+                data += more
+            return data
+
+        receive(12)
+        connection.sendall(b"RFB 003.008\n")
+        (count,) = receive(1)
+        if 1 not in receive(count):
+            raise ConnectionError("QEMU's VNC server wants a password")
+        connection.sendall(b"\x01")
+        if receive(4) != b"\x00\x00\x00\x00":
+            raise ConnectionError("QEMU's VNC server refused the connection")
+        connection.sendall(b"\x01")
+        # ServerInit: size, pixel format and the name's length, then the name.
+        (name_length,) = struct.unpack(">I", receive(24)[20:24])
+        receive(name_length)
+        connection.sendall(struct.pack(">BBHi", 2, 0, 1, -308))
+        connection.sendall(
+            struct.pack(">BBHHBB", 251, 0, width, height, 1, 0) + struct.pack(">IHHHHI", 0, 0, 0, width, height, 0)
+        )
+        # Closing at once can drop the request before QEMU reads it.
+        time.sleep(0.5)
+    finally:
+        connection.close()
+
+
+# The background machine.
+
+
+def session_path(architecture: str) -> str:
+    return os.path.join(output_directory(architecture, MODE), SESSION)
+
+
+def read_session(architecture: str) -> dict | None:
+    try:
+        with open(session_path(architecture), encoding="utf-8") as source:
+            session = json.load(source)
+        os.kill(session["pid"], 0)
+        return session
+    except (OSError, ValueError, KeyError):
+        return None
+
+
+def end_on_signals() -> None:
+    """Turns the signals that end a process into an exit that unwinds, so QEMU is ended on the way out."""
+
+    def leave(number, frame):
+        raise SystemExit(128 + number)
+
+    for number in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
+        signal.signal(number, leave)
+
+
+def serve(arguments) -> int:
+    """The background half of `start`: boots, then runs the step files `steps` sends until `stop`, idleness or a
+    signal ends it."""
+    end_on_signals()
+    machine = Machine(arguments.architecture, arguments)
+    control_path = os.path.join(machine.private, "control.sock")
+    listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    listener.bind(control_path)
+    listener.listen(1)
+    record = session_path(arguments.architecture)
+    try:
+        with open(record, "w", encoding="utf-8") as into:
+            json.dump({"pid": os.getpid(), "socket": control_path, "log": machine.log_path}, into)
+        listener.settimeout(arguments.idle)
+        while machine.running():
+            try:
+                connection, _ = listener.accept()
+            except TimeoutError:
+                print(f"Nothing came for {arguments.idle:g} seconds, so the machine was ended.", flush=True)
+                return 0
+            # A client that goes away mid-request, such as one interrupted, leaves the machine running for the next.
+            with connection, connection.makefile("rwb") as stream, suppress(OSError, ValueError):
+                request = json.loads(stream.readline())
+
+                def report(text: str) -> None:
+                    stream.write(json.dumps({"report": text}).encode("utf-8") + b"\n")
+                    stream.flush()
+
+                if request.get("stop"):
+                    return 0
+                machine.update = bool(request.get("update"))
+                passed = machine.perform(request["steps"], report)
+                stream.write(json.dumps({"passed": passed}).encode("utf-8") + b"\n")
+        print("QEMU exited.", flush=True)
+        return 1
+    finally:
+        listener.close()
+        machine.end()
+        with suppress(FileNotFoundError):
+            os.remove(record)
+
+
+def send(architecture: str, request: dict) -> int:
+    session = read_session(architecture)
+    if session is None:
+        raise SystemExit(
+            "No machine is running for " + architecture + "; tools/drive.py start " + architecture + " boots one."
+        )
+    connection = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    connection.connect(session["socket"])
+    with connection, connection.makefile("rwb") as stream:
+        stream.write(json.dumps(request).encode("utf-8") + b"\n")
+        stream.flush()
+        for line in stream:
+            message = json.loads(line)
+            if "report" in message:
+                print(message["report"], flush=True)
+            elif "passed" in message:
+                return 0 if message["passed"] else 1
+    if request.get("stop"):
+        # The connection closes as the machine begins to end; done once the process that held QEMU is gone.
+        deadline = time.monotonic() + 30.0
+        while read_session(architecture) is not None and time.monotonic() < deadline:
+            time.sleep(0.1)
+        print("QEMU has ended. Its console is in " + shown(session["log"]) + ".", file=sys.stderr)
+        return 0
+    print("The machine ended before replying; its console is in " + shown(session["log"]) + ".", file=sys.stderr)
+    return 1
+
+
+def prepare(arguments) -> None:
+    if arguments.no_build:
+        if arguments.fresh:
+            raise SystemExit("--fresh needs the build, which --no-build leaves alone.")
+        if not os.path.exists(os.path.join(output_directory(arguments.architecture, MODE), "Boot.disk")):
+            raise SystemExit("out/" + arguments.architecture + "/production holds nothing for --no-build to boot.")
+        return
+    run.prepare(MODE, arguments.architecture, fresh=arguments.fresh)
+
+
+def start(arguments) -> int:
+    if read_session(arguments.architecture) is not None:
+        raise SystemExit(
+            "A machine is already running for " + arguments.architecture + "; tools/drive.py stop ends it."
+        )
+    prepare(arguments)
+    directory = output_directory(arguments.architecture, MODE)
+    record = session_path(arguments.architecture)
+    with suppress(FileNotFoundError):
+        os.remove(record)
+    server_log = os.path.join(directory, "drive-server.log")
+    command = [
+        sys.executable,
+        os.path.abspath(__file__),
+        "serve",
+        arguments.architecture,
+        "--idle",
+        str(arguments.idle),
+    ]
+    if arguments.size:
+        command += ["--size", arguments.size]
+    if arguments.memory:
+        command += ["--memory", arguments.memory]
+    if arguments.command_line:
+        command += ["--command-line", arguments.command_line]
+    with open(server_log, "w", encoding="utf-8") as output:
+        server = subprocess.Popen(
+            command, stdin=subprocess.DEVNULL, stdout=output, stderr=subprocess.STDOUT, start_new_session=True
+        )
+    deadline = time.monotonic() + 60.0
+    while read_session(arguments.architecture) is None:
+        if server.poll() is not None or time.monotonic() >= deadline:
+            if server.poll() is None:
+                server.terminate()
+            with open(server_log, encoding="utf-8") as source:
+                sys.stderr.write(source.read())
+            raise SystemExit("The machine did not start.")
+        time.sleep(0.1)
+    print(
+        "The machine is booting. Its console is in "
+        + shown(os.path.join(directory, "drive.log"))
+        + '; wait for "Desktop shell is ready" before the first input.'
+    )
+    return 0
+
+
+def run_once(arguments) -> int:
+    step_files = [load_steps(path) for path in arguments.steps]
+    if read_session(arguments.architecture) is not None:
+        raise SystemExit("A machine started with tools/drive.py start is running; send it steps, or stop it first.")
+    prepare(arguments)
+    end_on_signals()
+    machine = Machine(arguments.architecture, arguments)
+    try:
+        machine.update = arguments.update
+        passed = all(machine.perform(steps, lambda text: print(text, flush=True)) for steps in step_files)
+    finally:
+        machine.end()
+    print("QEMU has ended. Its console is in " + shown(machine.log_path) + ".", file=sys.stderr)
+    return 0 if passed else 1
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    commands = parser.add_subparsers(dest="command", required=True)
+
+    def machine_options(command) -> None:
+        command.add_argument("architecture", choices=ARCHITECTURES)
+        command.add_argument("--size", metavar="WxH", help="the display's size at boot, such as 1280x800")
+        command.add_argument("--memory", metavar="SIZE", help="RAM in QEMU's notation, in place of the build's")
+        command.add_argument(
+            "--command-line", default="", metavar="WORDS", help="more boot arguments; see library/commandline.md"
+        )
+
+    def build_options(command) -> None:
+        command.add_argument("--fresh", action="store_true", help="start from the data volume the build made")
+        command.add_argument("--no-build", action="store_true", help="boot what out/<arch>/production holds")
+
+    once = commands.add_parser("run", help="boot, run step files, and end QEMU")
+    machine_options(once)
+    build_options(once)
+    once.add_argument("steps", nargs="+", metavar="STEPS", help="a JSON step file, or - for standard input")
+    once.add_argument("--update", action="store_true", help="write golden images rather than comparing with them")
+
+    started = commands.add_parser("start", help="boot a machine that later step files drive")
+    machine_options(started)
+    build_options(started)
+    started.add_argument("--idle", type=float, default=600.0, help="seconds without steps before QEMU is ended")
+
+    server = commands.add_parser("serve", help=argparse.SUPPRESS)
+    machine_options(server)
+    server.add_argument("--idle", type=float, default=600.0)
+
+    stepping = commands.add_parser("steps", help="run a step file against the started machine")
+    stepping.add_argument("architecture", choices=ARCHITECTURES)
+    stepping.add_argument("steps", metavar="STEPS", help="a JSON step file, or - for standard input")
+    stepping.add_argument("--update", action="store_true", help="write golden images rather than comparing with them")
+
+    stopping = commands.add_parser("stop", help="end the started machine")
+    stopping.add_argument("architecture", choices=ARCHITECTURES)
+
+    arguments = parser.parse_args()
+    if arguments.command == "run":
+        return run_once(arguments)
+    if arguments.command == "start":
+        return start(arguments)
+    if arguments.command == "serve":
+        return serve(arguments)
+    if arguments.command == "steps":
+        return send(arguments.architecture, {"steps": load_steps(arguments.steps), "update": arguments.update})
+    return send(arguments.architecture, {"stop": True})
+
+
+if __name__ == "__main__":
+    sys.exit(main())

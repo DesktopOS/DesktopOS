@@ -464,6 +464,12 @@ test(
 )
 
 test(
+  'desktop driver',
+  libc_python,
+  args: files('tools/drive_test.py'),
+)
+
+test(
   'volume image writer',
   libc_python,
   args: files('tools/mkfatimage_test.py'),

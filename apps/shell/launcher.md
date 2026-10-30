@@ -199,13 +199,15 @@ floating a window is Super+F.
 - In the suite: `useHud` opens HUD surfaces from a panel and checks who may, placement, resizing,
   focus taken and given back, passive focus and closing with the panel; `useShell` runs
   `Shell --smoke`, which paints the launcher with "s" typed in it.
-- By hand, under QEMU with the screen photographed: Super+Space, browsing and searching, the
-  confirmation, launching an entry and a command, history, the notifications and the icons.
+- The `launcher` golden image ([tools/drive/README.md](../../tools/drive/README.md)) presses
+  Super+Space on the running desktop and types a search.
+- By hand, under QEMU with the screen photographed: browsing, the confirmation, launching an entry
+  and a command, history, the notifications and the icons.
 
 ## Limitations
 
-- Super+Space reaching the panel is tested only as far as the compositor's binding; the suite cannot
-  press keys.
+- The suite cannot press keys, so Super+Space reaching the panel is tested there only as far as the
+  compositor's binding, and end to end only by the `launcher` golden image.
 - Entries a person defines, menus from services, and bundles on removable volumes are not listed.
 - A Settings row starts another Settings window even when one is open, since nothing finds a
   running program's window to show it there.

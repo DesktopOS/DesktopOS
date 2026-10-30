@@ -272,6 +272,10 @@ tools/run.py test x86_64 --headless
 Use `aarch64` in place of `x86_64` for the ARM build. `tools/run.py --help` lists the other
 options, such as `--hardware`, `--audio`, `--usb-image` and `--fresh`.
 
+[tools/drive.py](tools/drive.py) boots the desktop with no window and drives it from JSON steps
+that wait for the console, type, click, resize the display and take screenshots; it checks the
+golden images described in [tools/drive/README.md](tools/drive/README.md).
+
 ### The build directories
 
 ```

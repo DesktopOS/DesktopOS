@@ -1,0 +1,14 @@
+[
+  {"wait": "Desktop shell is ready"},
+  {"resize": [1280, 800]},
+  {"golden": "desktop", "ignore": [[1080, 0, 200, 56]]},
+  {"click": [288, 28]},
+  {"sleep": 6},
+  {"golden": "terminal", "ignore": [[1080, 0, 200, 56]], "timeout": 60},
+  {"type": "echo Hello, World! $((6*7))\n"},
+  {"key": "meta-spc"},
+  {"sleep": 1},
+  {"type": "Fil"},
+  {"sleep": 1},
+  {"golden": "launcher", "ignore": [[1080, 0, 200, 56]]}
+]
