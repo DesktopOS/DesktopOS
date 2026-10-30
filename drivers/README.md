@@ -319,9 +319,12 @@ acknowledging. [Ahci](ahci/ahci.cpp) loops until the controller's status reads c
 [Xhci](xhci/xhci.cpp) keeps its own order around the event handler busy flag, below.
 
 `interruptCreateMessage` allocates a message interrupt through the driver's device
-handle and returns the address/data pair to program into the device. PCI helpers enable memory decoding and bus mastering
-and configure MSI-X with MSI fallback. Virtio drivers program message interrupts
-after transport reset. Drivers do not need architecture-specific MSI addresses.
+handle and returns the address/data pair to program into the device. The driver
+names the processor it is delivered to, or passes `kAnyProcessor` for the one the
+call runs on, which is what every driver but NVMe does. PCI helpers enable memory
+decoding and bus mastering and configure MSI-X, one vector or several, with MSI
+fallback. Virtio drivers program message interrupts after transport reset. Drivers
+do not need architecture-specific MSI addresses.
 
 x86-64 provides wired lines and message vectors. AArch64 supports GICv3 ITS and
 GICv2m message delivery; the devicetree selects the controller. See the
@@ -738,9 +741,10 @@ outside 512 bytes to 4 KB, is declined.
 Beside the admin queue it creates I/O queue pairs: one per processor, up to four,
 as many as the controller grants and as the function has MSI-X vectors for beyond
 the admin queue's. The admin queue and each I/O queue signal a message interrupt of
-their own. A function with only MSI, or one whose further message interrupts cannot
-be allocated, gets one I/O queue signalling the admin queue's interrupt. One thread
-serves every queue.
+their own, delivered for I/O queue *n* to processor *n* − 1, and for the admin
+queue to the processor bind ran on. A function with only MSI, or one whose further
+message interrupts cannot be allocated, gets one I/O queue signalling the admin
+queue's interrupt. One thread serves every queue.
 
 Each caller that opens the disk is given the I/O queue with the fewest callers, and
 all its commands go through that queue. The Volumes service opens a connection per

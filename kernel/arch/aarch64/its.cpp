@@ -54,6 +54,7 @@ constexpr size_t kCommandQueueSize = kTablePageSize;
 constexpr unsigned kIttEventBits = 5;
 constexpr unsigned kIttSizeField = kIttEventBits - 1;
 
+constexpr uint8_t kCommandMove = 0x01;
 constexpr uint8_t kCommandSync = 0x05;
 constexpr uint8_t kCommandMapDevice = 0x08;
 constexpr uint8_t kCommandMapCollection = 0x09;
@@ -62,12 +63,30 @@ constexpr uint8_t kCommandDiscard = 0x0f;
 
 volatile uint8_t *Registers;
 physaddr_t RegistersPhysical;
-volatile uint8_t *Redistributor;
 
 uint64_t *CommandQueue;
 uint64_t CommandWriter;
-uint64_t CollectionTarget;
 uint64_t IttEntrySize;
+
+// One collection per redistributor, numbered in the order of their frames, so an LPI can be moved
+// to any processor. The kernel starts at most eight processors (see startProcessors), and frames
+// past this many are not used.
+constexpr unsigned kMaxCollections = 8;
+struct Collection {
+  volatile uint8_t *redistributor = nullptr;
+
+  // The redistributor's processor as GICR_TYPER packs its affinity, and what MAPC and SYNC name it
+  // by.
+  uint64_t affinity = 0;
+  uint64_t target = 0;
+};
+Collection Collections[kMaxCollections];
+unsigned CollectionCount;
+
+// The boot processor's, which every LPI is mapped to until it is moved, and which SYNC waits on for
+// commands that concern no processor.
+unsigned BootCollection;
+uint64_t CollectionTarget;
 
 uint32_t RequesterBase;
 uint32_t DeviceBase;
@@ -168,7 +187,18 @@ bool mapDevice(const Device &device, bool valid) {
 bool mapInterrupt(const Device &device, unsigned event, unsigned lpi) {
   auto word0 = uint64_t{kCommandMapInterrupt} | (uint64_t{device.deviceId} << 32);
   auto word1 = uint64_t{event} | (uint64_t{lpi} << 32);
-  return submit(word0, word1, 0) && sync();
+  return submit(word0, word1, BootCollection) && sync();
+}
+
+bool move(const Device &device, unsigned event, unsigned collection) {
+  auto word0 = uint64_t{kCommandMove} | (uint64_t{device.deviceId} << 32);
+  return submit(word0, event, collection) &&
+         submit(kCommandSync, 0, Collections[collection].target);
+}
+
+// The affinity GICR_TYPER reports for a processor with this MPIDR_EL1 affinity.
+uint64_t packAffinity(uint64_t affinity) {
+  return (affinity & 0xffffff) | (((affinity >> 32) & 0xff) << 24);
 }
 
 bool discard(const Device &device, unsigned event) {
@@ -233,7 +263,8 @@ bool configureTable(unsigned index, uint64_t original, size_t entries) {
 // reaches these through the struct rather than by name (see gic.h).
 bool allocate(uint32_t requester, unsigned &line);
 void release(uint32_t requester, unsigned line);
-bool target(uint32_t requester, unsigned line, uint64_t &address, uint32_t &data);
+bool target(uint32_t requester, unsigned line, uint64_t affinity, uint64_t &address,
+            uint32_t &data);
 
 constexpr MessageInterruptController Controller = {allocate, release, target};
 } // namespace
@@ -258,27 +289,36 @@ bool initializeMessageInterruptController(physaddr_t registers, physaddr_t redis
   auto deviceBits = static_cast<unsigned>(((type >> 13) & 0x1f) + 1);
   MaximumDeviceId = (deviceBits >= 32) ? 0xffffffffu : ((uint32_t{1} << deviceBits) - 1);
 
-  // Find this CPU's redistributor, for its LPI tables and as MAPC's target. GITS_TYPER.PTA decides
-  // whether the target is the redistributor's physical address or its processor number.
-  auto affinity = readAffinity();
-  auto packed = (affinity & 0xffffff) | (((affinity >> 32) & 0xff) << 24);
-  for (physaddr_t physical = redistributors;; physical += kRedistributorStride) {
+  // Every redistributor, each a collection's target, found before the other processors start.
+  // GITS_TYPER.PTA decides whether a target is the redistributor's physical address or its
+  // processor number.
+  auto packed = packAffinity(readAffinity());
+  auto foundBoot = false;
+  for (physaddr_t physical = redistributors; CollectionCount < kMaxCollections;
+       physical += kRedistributorStride) {
     auto frame = static_cast<volatile uint8_t *>(deviceAddress(physical));
     auto redistributorType = read64(frame, kRedistributorType);
-    if ((redistributorType >> 32) == packed) {
-      Redistributor = frame;
-      CollectionTarget = (type & (uint64_t{1} << 19)) ? (physical & 0x0000ffffffff0000ULL)
-                                                      : (((redistributorType >> 8) & 0xffff) << 16);
+    auto &collection = Collections[CollectionCount];
+    collection.redistributor = frame;
+    collection.affinity = redistributorType >> 32;
+    collection.target = (type & (uint64_t{1} << 19)) ? (physical & 0x0000ffffffff0000ULL)
+                                                     : (((redistributorType >> 8) & 0xffff) << 16);
+    if (collection.affinity == packed) {
+      BootCollection = CollectionCount;
+      foundBoot = true;
+    }
+    ++CollectionCount;
+    if (redistributorType & kRedistributorLast) {
       break;
     }
-    if (redistributorType & kRedistributorLast) {
-      return false;
-    }
   }
+  if (!foundBoot) {
+    return false;
+  }
+  CollectionTarget = Collections[BootCollection].target;
 
   // Program the device and collection BASERs. Other table types are optional caches and stay
-  // invalid. The device table covers the DeviceID range the firmware map uses; the collection table
-  // only needs collection zero, for the boot CPU.
+  // invalid. The device table covers the DeviceID range the firmware map uses.
   bool deviceTable = false;
   bool collectionTable = false;
   auto requestedLast = uint64_t{deviceBase} + requesterCount - 1;
@@ -289,7 +329,7 @@ bool initializeMessageInterruptController(physaddr_t registers, physaddr_t redis
     if ((tableType == 1) && !deviceTable) {
       deviceTable = configureTable(index, table, deviceEntries);
     } else if ((tableType == 4) && !collectionTable) {
-      collectionTable = configureTable(index, table, 1);
+      collectionTable = configureTable(index, table, CollectionCount);
     }
   }
   if (!deviceTable || !collectionTable) {
@@ -304,11 +344,11 @@ bool initializeMessageInterruptController(physaddr_t registers, physaddr_t redis
   write64(Registers, kCommandQueueBase, queueBase);
   write64(Registers, kCommandWriter, 0);
 
-  // IDbits=13 means 14-bit INTIDs, enough for LPIs 8192 through 8223. Both tables are 64 KB
-  // aligned because PENDBASER requires it; the property table only needs a byte per LPI but is
-  // overallocated to share the same lifetime.
+  // IDbits=13 means 14-bit INTIDs, enough for LPIs 8192 through 8223. Every redistributor shares
+  // the property table and has a pending table of its own. Both are 64 KB aligned because PENDBASER
+  // requires it; the property table only needs a byte per LPI but is overallocated to share the
+  // same lifetime.
   auto propertyPhysical = allocateAligned(kTablePageSize);
-  auto pendingPhysical = allocateAligned(kTablePageSize);
   auto property = static_cast<uint8_t *>(physicalAddressToVirtual(propertyPhysical));
   for (unsigned i = 0; i < kMessageInterruptCount; ++i) {
     property[i] = static_cast<uint8_t>((priorityForIrql(Irql::kDevice) & 0xfc) | 1);
@@ -317,19 +357,25 @@ bool initializeMessageInterruptController(physaddr_t registers, physaddr_t redis
 
   auto propertyBase = (propertyPhysical & 0x0000fffffffff000ULL) | (uint64_t{7} << 7) |
                       kInnerShareable | (uint64_t{7} << 56) | uint64_t{13};
-  auto pendingBase = (pendingPhysical & 0x0000ffffffff0000ULL) | (uint64_t{7} << 7) |
-                     kInnerShareable | (uint64_t{7} << 56) | (uint64_t{1} << 62);
-  auto redistributorControl = read32(Redistributor, kRedistributorControl);
-  if (redistributorControl & kRedistributorEnableLpis) {
-    write32(Redistributor, kRedistributorControl, redistributorControl & ~kRedistributorEnableLpis);
-    if (!waitFor32(Redistributor, kRedistributorControl, kRedistributorWritePending, 0)) {
-      return false;
+  for (unsigned index = 0; index < CollectionCount; ++index) {
+    auto redistributor = Collections[index].redistributor;
+    auto pendingPhysical = allocateAligned(kTablePageSize);
+    auto pendingBase = (pendingPhysical & 0x0000ffffffff0000ULL) | (uint64_t{7} << 7) |
+                       kInnerShareable | (uint64_t{7} << 56) | (uint64_t{1} << 62);
+    auto redistributorControl = read32(redistributor, kRedistributorControl);
+    if (redistributorControl & kRedistributorEnableLpis) {
+      write32(redistributor, kRedistributorControl,
+              redistributorControl & ~kRedistributorEnableLpis);
+      if (!waitFor32(redistributor, kRedistributorControl, kRedistributorWritePending, 0)) {
+        return false;
+      }
     }
-  }
 
-  write64(Redistributor, kRedistributorPropertyBase, propertyBase);
-  write64(Redistributor, kRedistributorPendingBase, pendingBase);
-  write32(Redistributor, kRedistributorControl, read32(Redistributor, kRedistributorControl) | 1);
+    write64(redistributor, kRedistributorPropertyBase, propertyBase);
+    write64(redistributor, kRedistributorPendingBase, pendingBase);
+    write32(redistributor, kRedistributorControl,
+            read32(redistributor, kRedistributorControl) | kRedistributorEnableLpis);
+  }
 
   // Reserve an ITT page for every possible requester before any interrupt is exposed.
   auto ittBlock = allocateAligned(kMessageInterruptCount * kPageSize);
@@ -339,9 +385,12 @@ bool initializeMessageInterruptController(physaddr_t registers, physaddr_t redis
 
   asm volatile("dsb sy" ::: "memory");
   write32(Registers, kControl, kItsEnable);
-  if (!submit(kCommandMapCollection, 0, kValid | CollectionTarget) || !sync()) {
-    write32(Registers, kControl, 0);
-    return false;
+  for (unsigned index = 0; index < CollectionCount; ++index) {
+    if (!submit(kCommandMapCollection, 0, kValid | Collections[index].target | index) ||
+        !submit(kCommandSync, 0, Collections[index].target)) {
+      write32(Registers, kControl, 0);
+      return false;
+    }
   }
 
   Initialized = true;
@@ -354,7 +403,7 @@ bool initializeMessageInterruptController(physaddr_t registers, physaddr_t redis
   uint64_t testAddress = 0;
   uint32_t testData = 0;
   if (!allocate(requesterBase, testLine) ||
-      !target(requesterBase, testLine, testAddress, testData)) {
+      !target(requesterBase, testLine, readAffinity(), testAddress, testData)) {
     Initialized = false;
     write32(Registers, kControl, 0);
     return false;
@@ -446,7 +495,8 @@ void release(uint32_t requester, unsigned line) {
   }
 }
 
-bool target(uint32_t requester, unsigned line, uint64_t &address, uint32_t &data) {
+bool target(uint32_t requester, unsigned line, uint64_t affinity, uint64_t &address,
+            uint32_t &data) {
   if (!Initialized || (line < kMessageInterruptBase) ||
       (line >= kMessageInterruptBase + kMessageInterruptCount)) {
     return false;
@@ -456,6 +506,17 @@ bool target(uint32_t requester, unsigned line, uint64_t &address, uint32_t &data
   auto slot = line - kMessageInterruptBase;
   auto device = findDevice(requester);
   if (!LineTaken[slot] || !device) {
+    return false;
+  }
+
+  auto packed = packAffinity(affinity);
+  auto collection = CollectionCount;
+  for (unsigned index = 0; index < CollectionCount; ++index) {
+    if (Collections[index].affinity == packed) {
+      collection = index;
+    }
+  }
+  if ((collection == CollectionCount) || !move(*device, slot, collection)) {
     return false;
   }
 

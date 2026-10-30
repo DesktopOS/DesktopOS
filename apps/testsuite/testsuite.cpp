@@ -3140,8 +3140,8 @@ static int mapPageset() {
       desktop::base::deviceAllocate(impostor, kPageSize, 0, 0, &deviceMemory, &deviceAddress);
   uint64_t messageAddress = 0;
   uint32_t messageData = 0;
-  auto refusedMessage =
-      desktop::base::interruptCreateMessage(impostor, &line, &messageAddress, &messageData);
+  auto refusedMessage = desktop::base::interruptCreateMessage(
+      impostor, desktop::base::kAnyProcessor, &line, &messageAddress, &messageData);
   auto refusedDevicePorts = desktop::base::deviceGrantPorts(desktop::DeviceHandle(), 0x60, 1);
   debugf("Describing a device: %ld; with another kind of handle, allocating for it: %ld, taking "
          "its message interrupt: %ld; taking its ports with none: %ld.\n",

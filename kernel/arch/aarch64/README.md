@@ -87,10 +87,15 @@ It initializes its private interrupts, CPU interface and timer locally.
 `MessageInterruptController` in `<arch/gic.h>` abstracts two PCI MSI paths:
 
 - ITS: devicetree `msi-map` identifies the translation service. The kernel maintains
-  its command queue, LPI property/pending tables and per-requester translation tables.
-  Logical message lines map to LPIs starting at 8192.
+  its command queue, LPI property tables and per-requester translation tables, and
+  gives every redistributor, up to eight, a pending table and a collection of its
+  own while the boot processor sets the ITS up, before the others start. Logical
+  message lines map to LPIs starting at 8192. Each LPI is mapped to the boot
+  processor's collection and then moved (`MOVI`) to the collection of the processor
+  the driver asked for.
 - GICv2m: the frame advertises an SPI range; the device writes the allocated SPI
-  number to `SETSPI_NS`. Requester identity is not used for translation.
+  number to `SETSPI_NS`. Requester identity is not used for translation. The
+  distributor routes the SPI (`GICD_IROUTER`) to the processor the driver asked for.
 
 The PCI helper receives an address/data pair and programs MSI-X or MSI without
 controller-specific code in each driver. See [drivers/README.md](../../../drivers/README.md).

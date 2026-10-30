@@ -144,15 +144,16 @@ void releaseMessageInterrupt(uint32_t, unsigned line) {
 //
 // The address selects a processor and the data a vector; on this architecture that is all an MSI
 // is, with no controller to program, no routing table, and nothing shared with other devices.
-bool messageInterruptTarget(uint32_t, unsigned line, uint64_t &address, uint32_t &data) {
-  if (!isMessageLine(static_cast<int>(line)) || (line >= countof(IsrList))) {
+bool messageInterruptTarget(uint32_t, unsigned line, unsigned processor, uint64_t &address,
+                            uint32_t &data) {
+  if (!isMessageLine(static_cast<int>(line)) || (line >= countof(IsrList)) ||
+      (processor >= processorCount())) {
     return false;
   }
 
-  // Bits 19:12 are the destination, the processor this was called on. Fixed delivery,
-  // edge-triggered, physical destination mode: every other field is zero because the defaults are
-  // what is wanted.
-  address = kLocalInterruptBase | (uint64_t{currentPcb()->apicId} << 12);
+  // Bits 19:12 are the destination, the processor's local APIC ID. Fixed delivery, edge-triggered,
+  // physical destination mode: every other field is zero because the defaults are what is wanted.
+  address = kLocalInterruptBase | (uint64_t{pcb(static_cast<int>(processor))->apicId} << 12);
   data = kIrq0Vector + line;
   return true;
 }

@@ -49,8 +49,9 @@ SystemCallError interruptCreate(SystemHandle system, uint32_t number, uint32_t f
   return SystemCallError::kSuccess;
 }
 
-SystemCallError interruptCreateMessage(DeviceHandle device, InterruptHandle *interrupt,
-                                       uint64_t *address, uint32_t *data) {
+SystemCallError interruptCreateMessage(DeviceHandle device, uint32_t processor,
+                                       InterruptHandle *interrupt, uint64_t *address,
+                                       uint32_t *data) {
   auto &caller = *currentProcess();
 
   DeviceRights rights;
@@ -63,6 +64,12 @@ SystemCallError interruptCreateMessage(DeviceHandle device, InterruptHandle *int
     return SystemCallError::kAccessDenied;
   }
 
+  if (processor == base::kAnyProcessor) {
+    processor = currentPcb()->number;
+  } else if (processor >= processorCount()) {
+    return SystemCallError::kInvalid;
+  }
+
   auto &space = caller.addressSpace();
   if (!isWritable(space, interrupt) || !isWritable(space, address) || !isWritable(space, data)) {
     return SystemCallError::kFault;
@@ -73,7 +80,7 @@ SystemCallError interruptCreateMessage(DeviceHandle device, InterruptHandle *int
 
   // A machine without message interrupts, or one that has run out, throws and reaches user mode as
   // an errno through the dispatcher.
-  auto created = Interrupt::createMessage(owner->requester(), target, message);
+  auto created = Interrupt::createMessage(owner->requester(), processor, target, message);
   auto value = InterruptHandle(caller.handles().add(created, InterruptRights::kAll));
 
   space.copyIn(interrupt, &value, sizeof(value));

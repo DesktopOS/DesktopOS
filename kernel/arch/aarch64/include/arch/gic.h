@@ -75,10 +75,15 @@ void initializeInterruptController(physaddr_t distributor, physaddr_t redistribu
 // most one, and the kind does not matter above this struct: an ITS turns a device's write into an
 // LPI, a GICv2m frame turns it into a shared interrupt, and either way a driver gets a line to
 // handle and an address and value to write.
+//
+// `target` delivers the line to a processor, given by its affinity. A shared interrupt is routed by
+// the distributor, so a GICv2m frame has nothing to do for it; the ITS moves the LPI to that
+// processor's collection.
 struct MessageInterruptController {
   bool (*allocate)(uint32_t requester, unsigned &line);
   void (*release)(uint32_t requester, unsigned line);
-  bool (*target)(uint32_t requester, unsigned line, uint64_t &address, uint32_t &data);
+  bool (*target)(uint32_t requester, unsigned line, uint64_t affinity, uint64_t &address,
+                 uint32_t &data);
 };
 
 void installMessageInterruptController(const MessageInterruptController &controller);

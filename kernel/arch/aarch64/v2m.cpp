@@ -63,7 +63,7 @@ void release(uint32_t, unsigned line) {
   LineTaken[line] = false;
 }
 
-bool target(uint32_t, unsigned line, uint64_t &address, uint32_t &data) {
+bool target(uint32_t, unsigned line, uint64_t, uint64_t &address, uint32_t &data) {
   if ((line < FirstInterrupt) || (line >= FirstInterrupt + InterruptCount)) {
     return false;
   }

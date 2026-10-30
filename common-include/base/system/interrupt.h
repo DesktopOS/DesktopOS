@@ -21,13 +21,19 @@ namespace desktop::base {
 SystemCall SystemCallError interruptCreate(SystemHandle system, uint32_t number, uint32_t flags,
                                            InterruptHandle *interrupt);
 
-// Allocates a message interrupt the device signals, and returns the address/data pair to program
-// into it. Requires DeviceRights::kInterrupt. The device's requester (see DeviceDescription) is the
-// one an interrupt controller that translates by requester expects, so a driver can only allocate
-// interrupts for its own device. Returns kNoCall when the machine has no message interrupts or has
-// run out.
-SystemCall SystemCallError interruptCreateMessage(DeviceHandle device, InterruptHandle *interrupt,
-                                                  uint64_t *address, uint32_t *data);
+// What interruptCreateMessage takes for a processor when the driver has no preference: the
+// interrupt goes to the processor the call runs on.
+inline constexpr uint32_t kAnyProcessor = 0xffffffff;
+
+// Allocates a message interrupt the device signals, delivered to `processor` (the kernel's number,
+// as systemProcessorInfo reports it, or kAnyProcessor), and returns the address/data pair to
+// program into it. Requires DeviceRights::kInterrupt. The device's requester (see
+// DeviceDescription) is the one an interrupt controller that translates by requester expects, so a
+// driver can only allocate interrupts for its own device. Returns kInvalid for a processor the
+// machine does not have, and kNoCall when the machine has no message interrupts or has run out.
+SystemCall SystemCallError interruptCreateMessage(DeviceHandle device, uint32_t processor,
+                                                  InterruptHandle *interrupt, uint64_t *address,
+                                                  uint32_t *data);
 
 // Discards the arrivals counted so far, clearing kSignalReady, and unmasks a wired line. Call
 // after clearing the device source and before reading the device's work: an arrival for work

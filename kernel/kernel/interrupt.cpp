@@ -77,26 +77,29 @@ void Interrupt::deliver(void *context) {
   notifications.flush();
 }
 
-InterruptRef Interrupt::createMessage(uint32_t requester, uint64_t &address, uint32_t &data) {
+InterruptRef Interrupt::createMessage(uint32_t requester, unsigned processor, uint64_t &address,
+                                      uint32_t &data) {
   unsigned number = 0;
   if (!allocateMessageInterrupt(requester, number)) {
     throw NotImplementedException();
   }
 
-  if (!messageInterruptTarget(requester, number, address, data)) {
-    releaseMessageInterrupt(requester, number);
-    throw NotImplementedException();
-  }
-
+  InterruptRef object;
   try {
-    auto object = claim(number, 0);
-    static_cast<Interrupt *>(object.get())->message_ = true;
-    static_cast<Interrupt *>(object.get())->messageRequester_ = requester;
-    return object;
+    object = claim(number, 0);
   } catch (...) {
     releaseMessageInterrupt(requester, number);
     throw;
   }
+
+  // Targeted once claimed, since claiming enables the line, which on a GIC routes a shared
+  // interrupt to the processor doing it. Dropping the object on failure releases the line.
+  static_cast<Interrupt *>(object.get())->message_ = true;
+  static_cast<Interrupt *>(object.get())->messageRequester_ = requester;
+  if (!messageInterruptTarget(requester, number, processor, address, data)) {
+    throw NotImplementedException();
+  }
+  return object;
 }
 
 InterruptRef Interrupt::create(unsigned number, uint32_t flags) {

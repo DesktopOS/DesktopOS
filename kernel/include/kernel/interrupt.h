@@ -39,14 +39,15 @@ public:
   // allocator may give the same one to a device.
   static InterruptRef create(unsigned number, uint32_t flags);
 
-  // Allocates an unwired line for a device that signals by writing a message, and returns the
-  // address and data it must write.
+  // Allocates an unwired line for a device that signals by writing a message, delivered to
+  // `processor`, and returns the address and data it must write.
   //
   // The caller programs the device with them. The kernel cannot: the address and data registers
   // belong to the device's owner, and writing them would require knowing what kind of device it is.
   //
   // Throws NotImplementedException on machines without message interrupts.
-  static InterruptRef createMessage(uint32_t requester, uint64_t &address, uint32_t &data);
+  static InterruptRef createMessage(uint32_t requester, unsigned processor, uint64_t &address,
+                                    uint32_t &data);
 
   // Called by the driver after quieting the device's interrupt source and before taking the work it
   // has ready. Discards the accumulated arrivals before unmasking, so an asynchronous observer does

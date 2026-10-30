@@ -174,7 +174,7 @@ void interruptSelfTest() {
   // needs.
   uint64_t address = 0;
   uint32_t data = 0;
-  auto message = Interrupt::createMessage(0xffffffffu, address, data);
+  auto message = Interrupt::createMessage(0xffffffffu, currentPcb()->number, address, data);
 
   if (!address || !data) {
     panic("A message interrupt says nowhere to write");
@@ -199,6 +199,18 @@ void interruptSelfTest() {
   }
 
   message->acknowledge();
+
+  // Aimed at another processor, a message names that processor's local APIC as its destination.
+  if (processorCount() > 1) {
+    auto other = (currentPcb()->number + 1) % processorCount();
+    uint64_t elsewhere = 0;
+    uint32_t elsewhereData = 0;
+    auto aimed = Interrupt::createMessage(0xffffffffu, other, elsewhere, elsewhereData);
+    if (((elsewhere >> 12) & 0xff) != pcb(static_cast<int>(other))->apicId) {
+      panic("A message interrupt aimed at another processor names the wrong one");
+    }
+    DbgPrintf("A message interrupt aimed at processor %u is written to %lx", other, elsewhere);
+  }
 
   // A wired line above the legacy sixteen, described the way firmware describes a shared line:
   // level triggered and active low. Every global system interrupt above 15 in an ACPI resource list

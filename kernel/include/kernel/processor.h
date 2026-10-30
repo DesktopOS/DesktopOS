@@ -82,9 +82,13 @@ unsigned wiredInterruptLineCount();
 //
 // `requester` is the PCI requester ID sent with the device's message write. x86 does not need it;
 // an aarch64 ITS uses it to select the device table and ITT that translate the message.
+//
+// messageInterruptTarget delivers the line to `processor`, a kernel processor number, and may be
+// called again to move it. On a GIC it is called after the line is enabled.
 bool allocateMessageInterrupt(uint32_t requester, unsigned &line);
 void releaseMessageInterrupt(uint32_t requester, unsigned line);
-bool messageInterruptTarget(uint32_t requester, unsigned line, uint64_t &address, uint32_t &data);
+bool messageInterruptTarget(uint32_t requester, unsigned line, unsigned processor,
+                            uint64_t &address, uint32_t &data);
 void panic(const char *message, TrapFrame *frame = nullptr) NoReturn;
 uint_fast32_t processorCount();
 void sleep(uint64_t minTime, uint64_t maxTime = 0);

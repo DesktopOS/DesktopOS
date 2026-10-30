@@ -1131,11 +1131,13 @@ private:
     poolAddress_ = description.getDmaAddress();
   }
 
-  // Allocates a message interrupt for a new vector, or returns null if none is left.
-  std::unique_ptr<Vector> allocateVector() {
+  // Allocates a message interrupt for a new vector, delivered to `processor`, or returns null if
+  // none is left.
+  std::unique_ptr<Vector> allocateVector(uint32_t processor) {
     auto vector = std::make_unique<Vector>();
     try {
-      vector->interrupt = base::InterruptRef::createMessage(access_, vector->address, vector->data);
+      vector->interrupt =
+          base::InterruptRef::createMessage(access_, vector->address, vector->data, processor);
     } catch (const std::exception &) {
       return nullptr;
     }
@@ -1187,7 +1189,7 @@ private:
       co_return false;
     }
 
-    auto vector = allocateVector();
+    auto vector = allocateVector(base::kAnyProcessor);
     if (!vector) {
       reason = "the function could not be given a message interrupt";
       co_return false;
@@ -1406,8 +1408,9 @@ private:
 
   // Lays out and creates the I/O queue pairs: one per processor, up to kMaxQueues and as many as
   // the controller grants and the function has vectors for beyond the admin queue's, each raising
-  // its own. A function with one vector, as with MSI, has one I/O queue raising the admin queue's,
-  // and so does one whose further message interrupts could not be allocated.
+  // its own, delivered to processor n - 1 for queue n. A function with one vector, as with MSI, has
+  // one I/O queue raising the admin queue's, and so does one whose further message interrupts could
+  // not be allocated.
   base::Async<bool> setUpQueues(const char *&reason) {
     auto processors = sysconf(_SC_NPROCESSORS_ONLN);
     auto wanted = std::min<size_t>(kMaxQueues, (processors > 0) ? size_t(processors) : 1);
@@ -1421,7 +1424,7 @@ private:
     wanted = std::min(wanted, granted);
 
     while ((vectors > 1) && (vectors_.size() <= wanted)) {
-      auto vector = allocateVector();
+      auto vector = allocateVector(static_cast<uint32_t>(vectors_.size() - 1));
       if (!vector) {
         break;
       }

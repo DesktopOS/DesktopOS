@@ -140,8 +140,31 @@ void releaseMessageInterrupt(uint32_t requester, unsigned line) {
   }
 }
 
-bool messageInterruptTarget(uint32_t requester, unsigned line, uint64_t &address, uint32_t &data) {
-  return MessageController && MessageController->target(requester, line, address, data);
+// Routes a shared interrupt to the processor with `affinity`. The low 32 bits of MPIDR_EL1 are
+// affinity 0-2 and bits 32-39 are affinity 3, which is the layout GICD_IROUTER expects.
+void routeSharedInterrupt(unsigned interrupt, uint64_t affinity) {
+  auto route = (affinity & 0x00ffffff) | ((affinity >> 32) & 0xff) << 32;
+  *reinterpret_cast<volatile uint64_t *>(Distributor + kDistributorRoute + interrupt * size_t{8}) =
+      route;
+}
+
+bool messageInterruptTarget(uint32_t requester, unsigned line, unsigned processor,
+                            uint64_t &address, uint32_t &data) {
+  if (!MessageController || (processor >= processorCount())) {
+    return false;
+  }
+
+  auto affinity = pcb(static_cast<int>(processor))->apicId;
+  if (!MessageController->target(requester, line, affinity, address, data)) {
+    return false;
+  }
+
+  // A GICv2m line is a shared interrupt, which the distributor routes. enableInterrupt routed it
+  // to the processor that claimed it.
+  if ((line >= kSharedInterruptBase) && (line < kMessageInterruptBase)) {
+    routeSharedInterrupt(line, affinity);
+  }
+  return true;
 }
 
 // Per-processor controller setup, which is system registers only (nothing mapped, no devicetree
@@ -251,14 +274,9 @@ void enableInterrupt(unsigned interrupt, Irql irql) {
     return;
   }
 
-  // Shared, so it needs a route as well as a priority. Routed to this processor by affinity: the
-  // low 32 bits of MPIDR_EL1 are affinity 0-2 and bits 32-39 are affinity 3, which is the layout
-  // GICD_IROUTER expects.
-  auto affinity = readAffinity();
-  auto route = (affinity & 0x00ffffff) | ((affinity >> 32) & 0xff) << 32;
-
-  *reinterpret_cast<volatile uint64_t *>(Distributor + kDistributorRoute + interrupt * size_t{8}) =
-      route;
+  // Shared, so it needs a route as well as a priority: to this processor, until a message
+  // interrupt is given a processor of its own.
+  routeSharedInterrupt(interrupt, readAffinity());
   writePriority(Distributor, kDistributorPriority, interrupt, priority);
   writeRegister(Distributor, kDistributorSetEnable + (interrupt / 32) * size_t{4},
                 1u << (interrupt % 32));
