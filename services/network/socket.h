@@ -146,6 +146,8 @@ private:
   SocketHeader *header_ = nullptr;
   uint8_t *receive_ = nullptr;
   uint8_t *transmit_ = nullptr;
+  // Each ring's size, kept here since the client can write the header's copies.
+  uint32_t ringSize_ = 0;
   base::Event event_;
   std::unique_ptr<rpc::Socket::Server> server_;
   Handed handed_;

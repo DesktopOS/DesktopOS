@@ -179,6 +179,7 @@ void Socket::start(tcp_pcb *accepted) {
       pages_, size, MemoryPermissions::kReadWrite, MemoryCache::kWriteBack, 0, mapping_.start()));
 
   header_ = new (base) SocketHeader{};
+  ringSize_ = ringSize;
   header_->receiveOffset = kSocketHeaderSize;
   header_->receiveSize = ringSize;
   header_->transmitOffset = kSocketHeaderSize + ringSize;
@@ -317,7 +318,7 @@ void Socket::deliver() {
     return;
   }
 
-  auto size = header_->receiveSize;
+  auto size = ringSize_;
   auto head = header_->receiveHead.load(std::memory_order_relaxed);
   auto start = head;
   while (!pending_.empty()) {
@@ -390,7 +391,7 @@ void Socket::transmitStream() {
     return;
   }
 
-  auto size = header_->transmitSize;
+  auto size = ringSize_;
   auto tail = header_->transmitTail.load(std::memory_order_relaxed);
   auto queued = header_->transmitHead.load(std::memory_order_acquire) - tail;
   auto start = tail;
@@ -444,26 +445,35 @@ void Socket::transmitDatagrams() {
     return;
   }
 
-  auto size = header_->transmitSize;
+  auto size = ringSize_;
   auto tail = header_->transmitTail.load(std::memory_order_relaxed);
   auto head = header_->transmitHead.load(std::memory_order_acquire);
   auto start = tail;
   while (head != tail) {
+    // The length first: a wrap marker is only that, and may be the last 8 bytes of the ring.
     auto offset = tail & (size - 1);
-    DatagramRecord record;
-    memcpy(&record, transmit_ + offset, sizeof(record));
-    if (record.length == kDatagramWrap) {
+    uint32_t length = 0;
+    if (!(offset % kDatagramAlignment)) {
+      memcpy(&length, transmit_ + offset, sizeof(length));
+    }
+    if (length == kDatagramWrap) {
       tail += size - offset;
       continue;
     }
 
     // A client that broke the format has broken only its own socket.
-    auto space = datagramSpace(record.length);
-    if (record.length > kMaxDatagram || space > size - offset || space > head - tail) {
+    auto space = datagramSpace(length);
+    if ((offset % kDatagramAlignment) || length > kMaxDatagram || space > size - offset ||
+        space > head - tail) {
       base::logWarning("A datagram socket's transmit ring is malformed.");
       tail = head;
       break;
     }
+
+    // The length checked above, whatever the client has written there since.
+    DatagramRecord record;
+    memcpy(&record, transmit_ + offset, sizeof(record));
+    record.length = length;
 
     auto *packet = pbuf_alloc(PBUF_TRANSPORT, static_cast<uint16_t>(record.length), PBUF_RAM);
     if (packet) {
@@ -622,7 +632,7 @@ void Socket::receivedDatagram(void *state, udp_pcb *, pbuf *packet, const ip_add
                               uint16_t port) {
   auto *socket = static_cast<Socket *>(state);
   auto &header = *socket->header_;
-  auto size = header.receiveSize;
+  auto size = socket->ringSize_;
   auto head = header.receiveHead.load(std::memory_order_relaxed);
   auto length = uint32_t{packet->tot_len};
   auto need = datagramNeed(head, size, length);

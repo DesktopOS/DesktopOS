@@ -12,6 +12,7 @@
 #include <fcntl.h>
 #include <netinet/in.h>
 #include <netinet/tcp.h>
+#include <network/socket.h>
 #include <poll.h>
 #include <string>
 #include <sys/epoll.h>
@@ -497,6 +498,45 @@ void datagrams(Checks &checks) {
   ::close(second);
 }
 
+// Empty datagrams until the transmit ring's last record ends short of its end by less than a
+// record, where the next datagram leaves only a wrap marker: the service must read the marker as
+// one, not as a whole record past the end of the ring. Each datagram is taken as it arrives, so
+// none is dropped, and the last arriving shows the service lived through the wrap.
+void wrappedDatagrams(Checks &checks) {
+  sockaddr_storage address;
+  auto length = loopback(AF_INET, 0, address);
+  auto sender = open(AF_INET, SOCK_DGRAM);
+  auto receiver = open(AF_INET, SOCK_DGRAM);
+  if (!checks.check(!bind(receiver, reinterpret_cast<sockaddr *>(&address), length),
+                    "binding a datagram socket")) {
+    ::close(sender);
+    ::close(receiver);
+    return;
+  }
+
+  sockaddr_storage to;
+  auto toLength = loopback(AF_INET, localPort(receiver), to);
+  using network::datagramSpace;
+  using network::kDatagramRingSize;
+  constexpr auto kRecords = kDatagramRingSize / datagramSpace(0);
+  static_assert(kDatagramRingSize - kRecords * datagramSpace(0) != 0,
+                "the records fill the ring exactly, so none wraps");
+
+  char buffer[8];
+  auto delivered = true;
+  for (uint32_t index = 0; delivered && (index < kRecords); ++index) {
+    delivered = (sendto(sender, buffer, 0, 0, reinterpret_cast<sockaddr *>(&to), toLength) == 0) &&
+                (recv(receiver, buffer, sizeof(buffer), 0) == 0);
+  }
+  checks.check(delivered, "sending empty datagrams to the end of the transmit ring");
+  checks.check(sendto(sender, "wrap", 4, 0, reinterpret_cast<sockaddr *>(&to), toLength) == 4 &&
+                   recv(receiver, buffer, sizeof(buffer), 0) == 4 && !memcmp(buffer, "wrap", 4),
+               "a datagram after the transmit ring wraps");
+
+  ::close(sender);
+  ::close(receiver);
+}
+
 // A short exchange over IPv6 loopback.
 void version6(Checks &checks) {
   uint16_t port = 0;
@@ -559,6 +599,7 @@ int useSockets() {
   pollThenRead(checks);
   watched(checks);
   datagrams(checks);
+  wrappedDatagrams(checks);
   version6(checks);
 
   // Only runs with a network attached, which is when tools/run.py starts the server and names its

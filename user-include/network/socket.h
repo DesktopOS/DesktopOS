@@ -51,7 +51,8 @@ inline constexpr uint32_t kSocketListening = 1u << 5;
 inline constexpr uint32_t kSocketAcceptPending = 1u << 6;
 
 struct SocketHeader {
-  // Fixed before the pages are handed over. Offsets are from the start of the pages.
+  // Fixed before the pages are handed over. Offsets are from the start of the pages. For the
+  // client: the service keeps its own copies, since the client can write these.
   uint32_t receiveOffset = 0;
   uint32_t receiveSize = 0;
   uint32_t transmitOffset = 0;
@@ -88,7 +89,8 @@ inline constexpr uint32_t kDatagramRingSize = 128 * 1024;
 
 // One datagram in a ring: this header, then `length` bytes, padded to kDatagramAlignment. A record
 // never wraps. A producer that reaches the end of the ring with too little room left writes a
-// length of kDatagramWrap there, and the consumer skips to the start.
+// length of kDatagramWrap there, and the consumer skips to the start. As little as 8 bytes may be
+// left, so a consumer reads the length alone before the rest of the record.
 struct DatagramRecord {
   uint32_t length;
   // 4 or 6, or 0 for none: a datagram sent with no address goes to the connected peer.
