@@ -28,6 +28,8 @@
 #include <dirent.h>
 #include <dlfcn.h>
 #include <fcntl.h>
+#include <keys.capnp.h>
+#include <keys.rpc.h>
 #include <logger.capnp.h>
 #include <logger.rpc.h>
 #include <netdb.h>
@@ -114,6 +116,8 @@
 //   AccessProbe agent <key>      asks the key agent on /dev/ssh-agent for its keys, then to sign
 //                                with the one named <key>: kMissing if it is not among them,
 //                                kRefused if connecting or signing is refused
+//   AccessProbe password <host>  asks the key agent for the https password kept for <host>:
+//                                kMissing if none is kept, kRefused if it is not given
 //
 // The exit code is kAllowed, kRefused for kAccessDenied, kMissing for a path that is not there, or
 // kFailed for anything else, so the suite can tell a refusal from a failure. `execute` is kAllowed
@@ -848,6 +852,31 @@ int probeAgent(const char *name) {
   return (answer[0] == 14) ? kAllowed : ((answer[0] == 5) ? kRefused : kFailed);
 }
 
+// See `AccessProbe password` above and services/keys.md#passwords.
+int probePassword(const char *host) {
+  auto opened = desktop::base::openService("keys");
+  if (!opened.ok()) {
+    return (opened.status() == SystemCallError::kAccessDenied) ? kRefused : kFailed;
+  }
+  desktop::base::rpc::Client transport(opened.handles.service.take(),
+                                       desktop::rpc::Keys::kInterfaceId);
+  desktop::rpc::Keys::Client keys(transport);
+  auto request = keys.passwordRequest();
+  request.setProtocol("https");
+  request.setHost(host);
+  auto answered = request.send().wait();
+  switch (answered.status()) {
+  case SystemCallError::kSuccess:
+    return kAllowed;
+  case SystemCallError::kAccessDenied:
+    return kRefused;
+  case SystemCallError::kNotFound:
+    return kMissing;
+  default:
+    return kFailed;
+  }
+}
+
 // See `AccessProbe placement` above and apps/testsuite/placement.cpp.
 int probePlacement() {
   auto plugin = dlopen("libtestplugin.so", RTLD_NOW);
@@ -935,6 +964,9 @@ int main(int argc, char *argv[], char *[]) {
   if ((argc == 3) && !strcmp(argv[1], "agent")) {
     return probeAgent(argv[2]);
   }
+  if ((argc == 3) && !strcmp(argv[1], "password")) {
+    return probePassword(argv[2]);
+  }
   if (((argc == 4) &&
        (!strcmp(argv[1], "reach") || !strcmp(argv[1], "connect") || !strcmp(argv[1], "send"))) ||
       ((argc == 3) && (!strcmp(argv[1], "listen") || !strcmp(argv[1], "lookup"))) ||
@@ -964,7 +996,8 @@ int main(int argc, char *argv[], char *[]) {
                     "open <path> <entry> <url> [<file>...] | files <file>... | "
                     "intent <url> [<file>...] | (no arguments, opened for files) | "
                     "widened <path> | reach|connect|send <address> <port> | "
-                    "listen <address> | pair | lookup <name> | agent <key>\n");
+                    "listen <address> | pair | lookup <name> | agent <key> | "
+                    "password <host>\n");
     return kFailed;
   }
 

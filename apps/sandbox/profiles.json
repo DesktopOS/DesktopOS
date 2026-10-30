@@ -12,11 +12,12 @@
       "default": {
         "Full access": { "full": true },
         "Agent": {
-          "uses": ["network:internet", "keys:ssh"],
+          "uses": ["network:internet", "keys:ssh", "keys:password"],
           "files": {
             "/Desktop": "read",
             "/dev": "write",
             "/etc": "read",
+            "/User/Apps": "read",
             "/User/Home/Projects": "write"
           },
           "temporary": true

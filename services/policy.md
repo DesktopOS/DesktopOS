@@ -68,15 +68,16 @@ checked by hand.
 ## Keys
 
 The key agent asks `Policy.useKey` before a confined program, one in a sandbox with a private `/tmp`
-or an opened application, signs with one of the person's keys, and before anything signs with a key
-added to be confirmed at each use (`ssh-add -c`). It names the sandbox and the program as the
+or an opened application, signs with one of the person's keys or is given one of their passwords,
+and before anything signs with a key added to be confirmed at each use (`ssh-add -c`). It names the sandbox and the program as the
 Loader named them to it, and the key by an identifier that survives a rename (`ssh:` and an SSH key's
-fingerprint) and by its name.
+fingerprint, or `password:` and the login's URL) and by its name.
 
 - **The first time** a sandbox uses a key, the service shows the key sheet in the trusted window
   ([keysheet.cpp](policy/keysheet.cpp)): who asks, an opened application by its name or a sandbox
   by its profile's, which key, and which program asked, with Don't Allow and Allow and no default
-  button. The answer is kept for that sandbox and key, and later uses are answered at once.
+  button. For a password it says that the program is given the password and can send it anywhere it
+  reaches, and its button is Give. The answer is kept for that sandbox and key, and later uses are answered at once.
 - **Every use** of a key to be confirmed shows the sheet, with Allow Once, and keeps nothing; a kept
   Don't Allow still refuses it without asking.
 - **Escape** and the sheet closing refuse the one use and keep nothing, so the next use asks again.

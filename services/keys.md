@@ -4,7 +4,9 @@ The KeyAgent service keeps the person's SSH keys and signs with them for program
 program holds a key itself: a program asks for a signature and gets one, and a confined program can
 be given the use of one key without being able to read it or any other. OpenSSH and Git reach it
 through the ssh-agent protocol on `/dev/ssh-agent`, unchanged; the `keys` command and other system
-programs through the `Keys` interface, [keys.capnp](keys/keys.capnp).
+programs through the `Keys` interface, [keys.capnp](keys/keys.capnp). It keeps passwords too, for
+Git's and curl's logins, which it gives only to the programs their scopes name
+([Passwords](#passwords)).
 
 [keys.cpp](keys/keys.cpp) is the service, [agent.cpp](keys/agent.cpp) the protocol,
 [keeper.cpp](keys/keeper.cpp) the keys it holds and [sshkey.cpp](keys/sshkey.cpp) their wire format
@@ -22,26 +24,30 @@ message.
 | none | Opening the service, which signs with nothing and lists nothing |
 | `keys:ssh` | Signing with every SSH key, and listing them |
 | `keys:ssh/<name>` | Signing with the key named `<name>`, and listing it |
-| `keys:manage` | Adding, making, removing and renaming keys, and listing every key |
+| `keys:password` | Being given the password for any login, and keeping one for a login none is kept for |
+| `keys:password/<host>` | The same, for logins to `<host>`, its name without the port |
+| `keys:manage` | Adding, making, removing and renaming keys, keeping, replacing and forgetting passwords, and listing them all |
 
 A scope holds the scopes below it, so `keys:ssh` holds `keys:ssh/github`. That is what lets a
 program's manifest set a ceiling without knowing the person's keys: ssh, scp and sftp declare
 `keys:ssh`, so ssh started under a [sandbox profile](../library/loader.md#sandbox-profiles) naming
 `keys:ssh/github` has that one key, and ssh started from a full-access terminal has them all.
 
-- **Full access** carries `keys:ssh` and `keys:manage` (`kFullAccessScopes` in
+- **Full access** carries `keys:ssh`, `keys:password` and `keys:manage` (`kFullAccessScopes` in
   [manifest.h](loader/manifest.h)), as any program run by the person can use and change what
-  `ssh-agent` holds on another system.
-- **Installed bundles** may declare `keys:ssh` or `keys:ssh/<name>`, which their
-  [review sheet](policy.md#the-review-sheet) lists, but not `keys:manage` or any other scope.
+  `ssh-agent` or a keychain holds on another system.
+- **Installed bundles** may declare `keys:ssh` and `keys:password` and the scopes below them, which
+  their [review sheet](policy.md#the-review-sheet) lists, but not `keys:manage` or any other scope.
+  Git declares `keys:ssh` and `keys:password`, so the ssh and the helper it starts have them.
 - **Confined programs**, those in a sandbox with a private `/tmp` and opened applications, sign with
-  a key only once the person has allowed their sandbox to: the first use waits while the
-  [Policy service](policy.md#keys) asks on the trusted path, and the answer is kept, listed on the
-  Privacy page and forgotten from there. A key added with `ssh-add -c` asks at every use, whoever
-  uses it. A program sharing the shared `/tmp` is not confined, since it can already reach the
-  person's own programs' sockets there, and is not asked.
-- **The default `Agent` profile** ([profiles.json](../apps/sandbox/profiles.json)) has `keys:ssh`, so
-  a coding agent can ask to push with any key, and the person chooses at its first push.
+  a key or are given a password only once the person has allowed their sandbox to: the first use
+  waits while the [Policy service](policy.md#keys) asks on the trusted path, and the answer is kept,
+  listed on the Privacy page and forgotten from there. A key added with `ssh-add -c` asks at every
+  use, whoever uses it. A program sharing the shared `/tmp` is not confined, since it can already
+  reach the person's own programs' sockets there, and is not asked.
+- **The default `Agent` profile** ([profiles.json](../apps/sandbox/profiles.json)) has `keys:ssh` and
+  `keys:password`, and sees `/User/Apps` to read, so a coding agent can run the person's Git and ask
+  to push with any key or password; the person chooses at its first push.
 
 What a program is refused looks the same whether the key exists or not: a key no scope names is
 missing from its list, and a signature with it fails like one with a key never held.
@@ -60,11 +66,39 @@ rules.
 ## The store
 
 The keys are kept in `/User/State/KeyAgent/Keys.json`: each key's name, when it was added, its
-constraints and its private parts in the form the protocol adds them, in base64. The path is missing
+constraints and its private parts in the form the protocol adds them, in base64, and each password
+with its login. The path is missing
 from every [file view](files.md#file-views), however a view grants `/User`, so no sandboxed program
 or opened application can read it, and no other program needs to. The agent reads the store when it
 starts and writes it whenever a key is added, removed or renamed; it is the only writer, and a store
 changed while it runs is not read again until it restarts.
+
+## Passwords
+
+A password is kept for a login as Git's credential helper protocol describes one: a protocol, a
+host with its port if the URL names one, a path, usually empty, and a user name. Asked for one, the
+agent answers with the first login kept with the same protocol and host, ignoring case, the same
+path or none, preferring the same, and the same user name if one was given (`findPassword` in
+[store.cpp](keys/store.cpp)). Unlike a key, a password is given to the program, which has to send
+it, so the scope and the person's answer are all that stand between a password and a confined
+program that wants it; the key sheet says so.
+
+- **Git** starts `git credential-desktop`, which its bundle's system configuration names
+  (`credential.helper = desktop`), and which is
+  [git-credential-desktop](../apps/keys/credential.cpp): `get` answers the login kept, `store`
+  keeps what a person typed at Git's prompt, and `erase` forgets one Git found wrong. Its manifest
+  gives it `keys:password` alone, and Git's bundle cannot be given `keys:manage`, so `store` keeps
+  only a login none is kept for and `erase` is refused; a password that changed is replaced with
+  `keys keep-password`.
+- **curl** asks the same helper when `--netrc` (`-n`) finds no login in the netrc file, or there is
+  none: libcurl's lookup is wrapped for that ([ports/curl](../ports/curl/README.md#logins)). A file
+  named with `--netrc-file` is the only place asked.
+- **Keeping one by hand**: `keys keep-password https://user@host` reads it from standard input,
+  without echo on a terminal, and `keys logins` lists what is kept, without the passwords.
+
+A login's fields cannot hold a line break, which Git's protocol could not carry, and a scope names a
+host without its port, since a scope cannot hold a colon: `keys:password/example.com` covers
+`example.com:8443`.
 
 ## The ssh-agent protocol
 
@@ -99,11 +133,15 @@ keys generate work rsa 4096        # or ecdsa, ecdsa-p384, ecdsa-p521, rsa [bits
 keys public github                 # the authorized_keys line for a server
 keys rename github personal
 keys remove personal
+keys keep-password https://andrew@github.com   # then the token, on standard input
+keys logins
+keys forget-password https://andrew@github.com
 ```
 
 A key made with `generate` never exists outside the agent. `ssh-add` adds one from a file, which then
 need not be kept: the agent holds it from then on. [apps/keys/keys.cpp](../apps/keys/keys.cpp) is the
-command; its manifest gives it `keys:ssh` and `keys:manage`.
+command; its manifest gives it `keys:ssh` and `keys:manage`, so it can keep passwords only where
+it was started with full access.
 
 ## Limitations
 
@@ -123,6 +161,10 @@ a socket; makes keys of each type through the `Keys` interface and has `ssh-add 
 from each against its public half; adds a key from a file with `ssh-add`, renames and removes it;
 and starts AccessProbe under restrictions to check that a scope naming one key reaches only it, that
 a program without `keys` cannot connect, and that a sandboxed one signs as the answers it writes for
-the Policy service say, which the service's list then shows and forgets. `useSsh` logs in to the
+the Policy service say, which the service's list then shows and forgets. It keeps a password,
+has `git-credential-desktop get` answer with it, gives it to a scope naming its host and not to one
+naming another, and to a sandbox allowed it, and logs in to the HTTP fixture's `/login` with
+`curl --netrc`. Git's helper, from a full-access terminal and from the `Agent` sandbox after Allow
+on the sheet, was checked by hand with `git credential fill` on aarch64 on 2026-10-30. `useSsh` logs in to the
 host's sshd with the client key held by the agent. The `key store` host test checks names and the
 store's records.

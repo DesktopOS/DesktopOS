@@ -1,1 +1,1 @@
-{ "program": "curl", "uses": ["network:internet", "network:local"] }
+{ "program": "curl", "uses": ["network:internet", "network:local", "keys:password"] }

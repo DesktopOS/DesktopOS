@@ -39,6 +39,29 @@ struct KeptKey {
 // line.
 bool checkName(std::string_view name);
 
+// A password and the login it is for, as Git's credential helper protocol describes one: see
+// Keys.password in keys.capnp.
+struct KeptPassword {
+  std::string protocol;
+  std::string host;
+  std::string path;
+  std::string username;
+  std::string password;
+  int64_t added = 0;
+
+  // Whether this is the login `other` describes, password aside.
+  bool same(const KeptPassword &other) const;
+
+  bool operator==(const KeptPassword &) const = default;
+};
+
+// A login's host without its port, as a scope names it (keys:password/<host>).
+std::string_view hostName(std::string_view host);
+
+// Whether a login's fields can be kept: a protocol, a host and a user name, none holding a line
+// break or a NUL, which Git's protocol could not carry, and a host without a slash.
+bool checkLogin(const KeptPassword &login);
+
 // A name for a key added by the ssh-agent protocol, from the comment it came with: the comment if
 // it is a name, or else its last path component with anything a name may not hold replaced, and
 // `key` if that leaves nothing; then made unique against `taken` by adding -2, -3 and so on.
@@ -66,7 +89,22 @@ public:
   // Forgets every key that expired by `now`, answering whether any did.
   bool expire(int64_t now);
 
+  const std::vector<KeptPassword> &passwords() const { return passwords_; }
+
+  // The password for the login a request describes, as Keys.password chooses it: the same protocol
+  // and host, ignoring case, the same path or none, preferring the same, and the same user name if
+  // one is asked for. Null if none is kept.
+  const KeptPassword *findPassword(const KeptPassword &request) const;
+
+  // Keeps a password, replacing the one for the same login. False if checkLogin refuses it or the
+  // password is empty.
+  bool keepPassword(KeptPassword password);
+
+  // Forgets the password for exactly this login. False if none is kept.
+  bool forgetPassword(const KeptPassword &login);
+
 private:
   std::vector<KeptKey> keys_;
+  std::vector<KeptPassword> passwords_;
 };
 } // namespace desktop::keys

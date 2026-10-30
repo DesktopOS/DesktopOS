@@ -28,20 +28,24 @@ curl_flags = [
 curl_library_sources = files(
   run_command(libc_python, curl_port_tool, curl_root, '--sources', 'lib', check: true).stdout().strip().split('\n'),
 )
+
+# tool_hugehelp.c and tool_ca_embed.c for the tool, and for libcurl, netrc.c with its lookup renamed
+# so that netrc-agent.c can ask the key agent for what the netrc file does not answer.
+curl_generated = custom_target(
+  'curl-port-generated',
+  input: curl_root / 'lib' / 'netrc.c',
+  output: ['tool_hugehelp.c', 'tool_ca_embed.c', 'netrc.c'],
+  depend_files: curl_port_tool,
+  command: [libc_python, curl_port_tool, curl_root, '@OUTPUT@'],
+)
 curl_library = static_library(
   'curl',
-  curl_library_sources,
+  curl_library_sources + [curl_generated[2]] + files('netrc-agent.c'),
   sources: system_call_generated_headers,
   c_args: user_flags + user_visibility_flags + user_include + curl_flags + ['-DBUILDING_LIBCURL'],
   pic: true,
 )
 
-curl_generated = custom_target(
-  'curl-port-generated',
-  output: ['tool_hugehelp.c', 'tool_ca_embed.c'],
-  depend_files: curl_port_tool,
-  command: [libc_python, curl_port_tool, curl_root, '@OUTPUT@'],
-)
 program_sources += {'curl': []}
 program_upstream_sources += {
   'curl': files(

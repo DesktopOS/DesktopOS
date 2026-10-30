@@ -8654,16 +8654,18 @@ static int useKeyAgent() {
     }
     return printed;
   };
-  // AccessProbe's exit code asking the agent to sign with `key`, restricted to `uses` and in the
-  // private /tmp `temporary` if it is not empty. See apps/accessprobe/accessprobe.cpp.
+  // AccessProbe's exit code asking the agent to sign with `key`, or with `action` "password", for
+  // the password for a host, restricted to `uses` and in the private /tmp `temporary` if it is not
+  // empty. See apps/accessprobe/accessprobe.cpp.
   constexpr int kAllowed = 0, kMissing = 2, kRefused = 13;
-  auto probe = [](std::vector<const char *> uses, const char *temporary, const char *key) {
+  auto probe = [](std::vector<const char *> uses, const char *temporary, const char *key,
+                  const char *action = "agent") {
     uses.insert(uses.end(), {"logger", "vfs", "loader"});
     desktop::base::SpawnRestriction restriction;
     restriction.uses = uses.data();
     restriction.useCount = uses.size();
     restriction.temporary = temporary;
-    const char *arguments[] = {"AccessProbe", "agent", key};
+    const char *arguments[] = {"AccessProbe", action, key};
     const char *environment[] = {nullptr};
     desktop::base::SpawnRequest request;
     request.name = "AccessProbe";
@@ -8829,6 +8831,94 @@ static int useKeyAgent() {
     ++failures;
   }
   unlink(answers.c_str());
+
+  // Passwords: given to Git's helper as its protocol asks, to a program as far as its scopes name
+  // the host and, from a sandbox, as the person answered, and to curl --netrc, which logs in to the
+  // HTTP fixture's /login with one.
+  auto keepPassword = [&](const char *protocol, const std::string &host, const char *username,
+                          const char *password) {
+    auto request = keys.keepPasswordRequest();
+    request.setProtocol(protocol);
+    request.setHost(host);
+    request.setUsername(username);
+    request.setPassword(password);
+    return request.send().wait().status();
+  };
+  auto forgetPassword = [&](const char *protocol, const std::string &host, const char *username) {
+    auto request = keys.forgetPasswordRequest();
+    request.setProtocol(protocol);
+    request.setHost(host);
+    request.setUsername(username);
+    return request.send().wait().status();
+  };
+  (void)forgetPassword("https", "suite.test", "suite");
+  if ((keepPassword("https", "suite.test", "suite", "kept-password") !=
+       desktop::SystemCallError::kSuccess) ||
+      (keepPassword("https", "suite.test", "", "x") != desktop::SystemCallError::kInvalid)) {
+    desktop::base::logError("The key agent did not keep a password as it should.");
+    ++failures;
+  }
+  // Git's helper, as Git starts it: the login on its standard input, the answer on its output.
+  {
+    int request[2] = {-1, -1}, answer[2] = {-1, -1};
+    std::string got;
+    if (!pipe(request) && !pipe(answer)) {
+      const char *arguments[] = {"git-credential-desktop", "get"};
+      const char *environment[] = {nullptr};
+      desktop::base::SpawnRequest helper;
+      helper.name = "git-credential-desktop";
+      helper.arguments = arguments;
+      helper.argumentCount = 2;
+      helper.environment = environment;
+      helper.input = request[0];
+      helper.output = answer[1];
+      uint64_t child = 0, ended = 0;
+      int status = 0;
+      if (!desktop::base::spawn(helper, &child)) {
+        close(request[0]);
+        close(answer[1]);
+        const char text[] = "protocol=https\nhost=suite.test\n\n";
+        (void)write(request[1], text, sizeof(text) - 1);
+        close(request[1]);
+        char buffer[256];
+        for (ssize_t read = 0; (read = ::read(answer[0], buffer, sizeof(buffer))) > 0;) {
+          got.append(buffer, static_cast<size_t>(read));
+        }
+        (void)desktop::base::waitFor(child, true, &ended, &status);
+      }
+      close(answer[0]);
+    }
+    if (got != "username=suite\npassword=kept-password\n") {
+      desktop::base::logError("git-credential-desktop get answered \"%s\".", got.c_str());
+      ++failures;
+    }
+  }
+  run({"keys", "logins"}, 0, "https://suite@suite.test");
+
+  expectProbe(probe({"keys:password/suite.test"}, nullptr, "suite.test", "password"), kAllowed,
+              "the password for a host a scope names");
+  expectProbe(probe({"keys:password/other.test"}, nullptr, "suite.test", "password"), kRefused,
+              "the password for a host no scope names");
+  expectProbe(probe({"keys:password"}, nullptr, "missing.test", "password"), kMissing,
+              "the password for a host none is kept for");
+  (void)mkdir("/User/State/Policy", 0700);
+  std::ofstream(answers, std::ios::trunc)
+      << R"({"answers": [{"sandbox": "keys-sandbox", "key": "password:https://suite@suite.test", )"
+      << R"("name": "suite at suite.test", "allowed": true, "answered": 1}]})";
+  expectProbe(probe({"keys:password"}, "keys-sandbox", "suite.test", "password"), kAllowed,
+              "the password from a sandbox allowed it");
+  unlink(answers.c_str());
+  run({"keys", "forget-password", "https://suite@suite.test"}, 0, nullptr);
+  run({"keys", "forget-password", "https://suite@suite.test"}, 1, nullptr);
+
+  if (auto http = desktop::base::commandLineOption("nethttp"); http && !http->empty()) {
+    const auto host = "10.0.2.2:" + *http;
+    const auto login = "http://" + host + "/login";
+    run({"curl", "-sS", login}, 0, "who are you?");
+    (void)keepPassword("http", host, "suite", "fixture-password");
+    run({"curl", "-sS", "--netrc", login}, 0, "logged in");
+    (void)forgetPassword("http", host, "suite");
+  }
 
   for (const auto *name : made) {
     auto request = keys.removeRequest();

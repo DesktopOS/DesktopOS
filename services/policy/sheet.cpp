@@ -50,6 +50,8 @@ Meaning meaningOfUse(const std::string &entry) {
       {"wireless", {"See and join Wi-Fi networks", {}}},
       {"keys", {"Reach the key agent, without using any of your keys", {}}},
       {"keys:ssh", {"Ask to use your SSH keys, each the first time it is used", {}}},
+      {"keys:password",
+       {"Ask for your passwords to websites and servers, each the first time", {}}},
   };
   for (const auto &[name, meaning] : kKnown) {
     if (entry == name) {
@@ -59,6 +61,9 @@ Meaning meaningOfUse(const std::string &entry) {
   if (std::string_view(entry).starts_with("keys:ssh/")) {
     return {"Ask to use your SSH key \u201c" + entry.substr(9) + "\u201d the first time it does",
             {}};
+  }
+  if (std::string_view(entry).starts_with("keys:password/")) {
+    return {"Ask for your passwords to " + entry.substr(14) + " the first time it does", {}};
   }
   auto colon = entry.find(':');
   if (colon == std::string::npos) {

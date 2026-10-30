@@ -11,6 +11,7 @@
     "network:internet",
     "network:local",
     "keys:ssh",
+    "keys:password",
     "keys:manage",
     "wireless",
     "wirelesssim",

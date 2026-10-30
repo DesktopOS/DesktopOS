@@ -5,10 +5,11 @@
     curl-port.py SOURCE --sources tool      the curl tool's, including the curlx files it compiles itself
     curl-port.py SOURCE --headers           the public headers, as curl/NAME=PATH lines
     curl-port.py SOURCE --version           the release, such as 8.22.0
-    curl-port.py SOURCE OUTPUT...           write tool_hugehelp.c and tool_ca_embed.c
+    curl-port.py SOURCE OUTPUT...           write tool_hugehelp.c, tool_ca_embed.c, and netrc.c with
+                                            its lookup renamed for ports/curl/netrc-agent.c to wrap
 
 The lists come from lib/Makefile.inc and src/Makefile.inc, which upstream's autotools and CMake
-builds both read. See ports/curl/README.md.
+builds both read. libcurl's leaves out what is written here. See ports/curl/README.md.
 """
 
 from __future__ import annotations
@@ -30,9 +31,23 @@ def variables(path: Path) -> dict[str, list[str]]:
     return found
 
 
+# libcurl's files written by this script rather than compiled from upstream.
+REWRITTEN = {"netrc.c"}
+
+# Upstream's netrc lookup, renamed so that ports/curl/netrc-agent.c defines Curl_netrc_scan and can
+# fall back to the key agent's passwords. Declared first, since the header names only the original.
+NETRC_ENTRY = "NETRCcode Curl_netrc_scan(struct Curl_easy *data,"
+NETRC_RENAMED = (
+    "NETRCcode curl_port_netrc_scan(struct Curl_easy *data, struct store_netrc *store,\n"
+    "                               const char *hostname, const char *user,\n"
+    "                               const char *netrcfile, struct Curl_creds **pcreds);\n"
+    "NETRCcode curl_port_netrc_scan(struct Curl_easy *data,"
+)
+
+
 def sources(root: Path, part: str) -> list[Path]:
     if part == "lib":
-        names = variables(root / "lib/Makefile.inc")["CSOURCES"]
+        names = [name for name in variables(root / "lib/Makefile.inc")["CSOURCES"] if name not in REWRITTEN]
         base = root / "lib"
     else:
         tool = variables(root / "src/Makefile.inc")
@@ -45,11 +60,15 @@ def sources(root: Path, part: str) -> list[Path]:
     return paths
 
 
-def generate(outputs: list[Path]) -> None:
-    hugehelp, ca_embed = outputs
+def generate(root: Path, outputs: list[Path]) -> None:
+    hugehelp, ca_embed, netrc = outputs
     # What upstream writes when the built-in manual is disabled, and when no CA bundle is embedded.
     hugehelp.write_text('#include "tool_hugehelp.h"\n')
     ca_embed.write_text("extern const void *curl_ca_embed;\nconst void *curl_ca_embed;\n")
+    text = (root / "lib/netrc.c").read_text()
+    if text.count(NETRC_ENTRY) != 1:
+        raise SystemExit("curl-port: lib/netrc.c no longer defines Curl_netrc_scan as expected")
+    netrc.write_text(text.replace(NETRC_ENTRY, NETRC_RENAMED))
 
 
 def main() -> None:
@@ -69,10 +88,10 @@ def main() -> None:
         print(re.search(r'#define LIBCURL_VERSION "([^"]+)"', text)[1].removesuffix("-DEV"))
     elif arguments.sources:
         print("\n".join(str(path) for path in sources(arguments.source, arguments.sources)))
-    elif len(arguments.outputs) == 2:
-        generate(arguments.outputs)
+    elif len(arguments.outputs) == 3:
+        generate(arguments.source, arguments.outputs)
     else:
-        parser.error("expected --sources or the two outputs")
+        parser.error("expected --sources or the three outputs")
 
 
 if __name__ == "__main__":

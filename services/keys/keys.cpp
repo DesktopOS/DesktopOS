@@ -18,6 +18,7 @@
 #include <base/rpc/server.h>
 #include <base/system/channel.h>
 #include <base/system/object.h>
+#include <ctime>
 #include <keys.rpc.h>
 #include <memory>
 #include <optional>
@@ -176,10 +177,25 @@ void describe(::PublicKey::Builder out, const Keeper::Held &held) {
   out.setConfirm(held.record.confirm);
 }
 
+// A login as a request names it.
+template <typename Params> KeptPassword loginOf(Params params) {
+  return {params.getProtocol().cStr(), params.getHost().cStr(), params.getPath().cStr(),
+          params.getUsername().cStr()};
+}
+
+// How a login is named to the Policy service: by its URL, which identifies it, and by its user name
+// and host, which the person knows it by.
+std::string loginKey(const KeptPassword &login) {
+  return "password:" + login.protocol + "://" + login.username + "@" + login.host +
+         (login.path.empty() ? "" : "/" + login.path);
+}
+std::string loginName(const KeptPassword &login) { return login.username + " at " + login.host; }
+
 // One caller's connection to the Keys interface.
 class Connection final : public rpc::Keys::Service {
 public:
-  Connection(Keeper &keeper, Caller caller) : keeper_(keeper), caller_(std::move(caller)) {}
+  Connection(base::Executor &executor, Keeper &keeper, Caller caller)
+      : executor_(executor), keeper_(keeper), caller_(std::move(caller)) {}
 
   base::rpc::Handled list(ListContext context) override {
     std::vector<const Keeper::Held *> shown;
@@ -247,6 +263,101 @@ public:
     co_return;
   }
 
+  base::rpc::Handled password(PasswordContext context) override {
+    auto request = loginOf(context.params());
+    if (!caller_.mayUsePassword(request.host)) {
+      base::logInfo("%s asked for a password for %s, which it may not have.",
+                    caller_.application.c_str(), request.host.c_str());
+      context.fail(SystemCallError::kAccessDenied);
+      co_return;
+    }
+    const auto *login = keeper_.password(request);
+    if (!login) {
+      context.fail(SystemCallError::kNotFound);
+      co_return;
+    }
+    // A confined caller's first use of a login asks the person; the passwords may change meanwhile,
+    // so the login is found again after.
+    if (!caller_.sandbox.empty()) {
+      auto asked = *login;
+      if (!co_await consent(executor_, caller_, loginKey(asked), loginName(asked), false)) {
+        base::logInfo("%s was not allowed the password for %s.", caller_.application.c_str(),
+                      loginName(asked).c_str());
+        context.fail(SystemCallError::kAccessDenied);
+        co_return;
+      }
+      login = keeper_.password(request);
+      if (!login || !login->same(asked)) {
+        context.fail(SystemCallError::kNotFound);
+        co_return;
+      }
+    }
+    base::logDebug("%s was given the password for %s.", caller_.application.c_str(),
+                   loginName(*login).c_str());
+    context.results().setUsername(login->username.c_str());
+    context.results().setPassword(login->password.c_str());
+    context.reply();
+    co_return;
+  }
+
+  base::rpc::Handled keepPassword(KeepPasswordContext context) override {
+    auto login = loginOf(context.params());
+    login.password = context.params().getPassword().cStr();
+    login.added = static_cast<int64_t>(std::time(nullptr));
+    if (login.password.empty() || !checkLogin(login)) {
+      context.fail(SystemCallError::kInvalid);
+      co_return;
+    }
+    // Without keys:manage, only a login not kept yet, as Git's helper keeps what a person typed:
+    // replacing one would let a program change what others are given.
+    auto kept = std::ranges::any_of(keeper_.passwords(),
+                                    [&](const KeptPassword &held) { return held.same(login); });
+    if (!caller_.mayManage() && (kept || !caller_.mayUsePassword(login.host))) {
+      context.fail(SystemCallError::kAccessDenied);
+      co_return;
+    }
+    auto name = loginName(login);
+    if (!keeper_.keepPassword(std::move(login))) {
+      context.fail(SystemCallError::kInvalid);
+      co_return;
+    }
+    base::logInfo("%s kept the password for %s.", caller_.application.c_str(), name.c_str());
+    context.reply();
+    co_return;
+  }
+
+  base::rpc::Handled forgetPassword(ForgetPasswordContext context) override {
+    if (!mayManage(context)) {
+      co_return;
+    }
+    auto login = loginOf(context.params());
+    if (!keeper_.forgetPassword(login)) {
+      context.fail(SystemCallError::kNotFound);
+      co_return;
+    }
+    base::logInfo("%s forgot the password for %s.", caller_.application.c_str(),
+                  loginName(login).c_str());
+    context.reply();
+    co_return;
+  }
+
+  base::rpc::Handled logins(LoginsContext context) override {
+    if (!mayManage(context)) {
+      co_return;
+    }
+    const auto &passwords = keeper_.passwords();
+    auto list = context.results().initLogins(static_cast<unsigned>(passwords.size()));
+    for (unsigned index = 0; index < list.size(); ++index) {
+      list[index].setProtocol(passwords[index].protocol.c_str());
+      list[index].setHost(passwords[index].host.c_str());
+      list[index].setPath(passwords[index].path.c_str());
+      list[index].setUsername(passwords[index].username.c_str());
+      list[index].setAdded(passwords[index].added);
+    }
+    context.reply();
+    co_return;
+  }
+
 private:
   // Whether the caller was given keys:manage, failing the call if not.
   template <typename Context> bool mayManage(Context &context) {
@@ -259,6 +370,7 @@ private:
     return true;
   }
 
+  base::Executor &executor_;
   Keeper &keeper_;
   const Caller caller_;
 };
@@ -292,7 +404,7 @@ public:
     }
 
     Served served;
-    served.connection = std::make_unique<Connection>(keeper_, std::move(caller));
+    served.connection = std::make_unique<Connection>(executor_, keeper_, std::move(caller));
     served.server = std::make_unique<rpc::Keys::Server>(
         executor_, context.paramHandles.client.take(), *served.connection);
     served.server->start();

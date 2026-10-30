@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import argparse
 import atexit
+import base64
 import errno
 import fcntl
 import getpass
@@ -615,12 +616,16 @@ ssh_fixture_keys: dict[str, bytes] = {}
 # The build's Netboot directory, which FixtureHandler serves under /install/ for --install's sysinstall --from checks.
 install_fixture: str | None = None
 
+# The user name and password the fixture's /login page takes, which the suite's useKeyAgent keeps in the key agent.
+FIXTURE_LOGIN = ("suite", "fixture-password")
+
 
 class FixtureHandler(http.server.BaseHTTPRequestHandler):
     """The pages the suite's HTTP and HTTPS fixtures serve: /hello, /bytes/N (N bytes of a repeating pattern),
-    /redirect (to /hello), /gzip (/hello compressed, with Content-Encoding), POST /echo, /ssh/client and
-    /ssh/host.pub, the SSH fixture's keys, and for --install, /install/, the build as tools/publish.py serves it, and
-    /install/broken/, the same with a manifest naming a kernel that is not the one served."""
+    /redirect (to /hello), /gzip (/hello compressed, with Content-Encoding), /login (needs Basic authentication as
+    FIXTURE_LOGIN), POST /echo, /ssh/client and /ssh/host.pub, the SSH fixture's keys, and for --install, /install/,
+    the build as tools/publish.py serves it, and /install/broken/, the same with a manifest naming a kernel that is not
+    the one served."""
 
     protocol_version = "HTTP/1.1"
 
@@ -644,6 +649,12 @@ class FixtureHandler(http.server.BaseHTTPRequestHandler):
             self.reply(302, b"", {"Location": "/hello"})
         elif self.path == "/gzip":
             self.reply(200, gzip.compress(hello, mtime=0), {"Content-Encoding": "gzip"})
+        elif self.path == "/login":
+            expected = "Basic " + base64.b64encode(":".join(FIXTURE_LOGIN).encode()).decode()
+            if self.headers.get("Authorization") == expected:
+                self.reply(200, b"logged in\n")
+            else:
+                self.reply(401, b"who are you?\n", {"WWW-Authenticate": 'Basic realm="fixture"'})
         elif self.path.startswith("/ssh/") and self.path[5:] in ssh_fixture_keys:
             self.reply(200, ssh_fixture_keys[self.path[5:]])
         elif install_fixture and self.path.startswith("/install/"):

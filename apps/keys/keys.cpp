@@ -6,6 +6,7 @@
  *   keys
  *   Desktop Key Utility
  **********************************************************/
+#include <algorithm>
 #include <base/channel.h>
 #include <base/error.h>
 #include <base/process.h>
@@ -23,9 +24,11 @@
 #include <service_registry.rpc.h>
 #include <string>
 #include <string_view>
+#include <termios.h>
+#include <unistd.h>
 
-// Lists, makes, removes and renames the SSH keys the key agent keeps. Adding a key from a file is
-// ssh-add's. See services/keys.md#the-keys-command.
+// Lists, makes, removes and renames the SSH keys the key agent keeps, and keeps and forgets its
+// passwords. Adding a key from a file is ssh-add's. See services/keys.md#the-keys-command.
 namespace {
 
 using desktop::SystemCallError;
@@ -38,10 +41,14 @@ int usage(int status) {
           "       keys generate NAME [ed25519 | ecdsa | ecdsa-p384 | ecdsa-p521 | rsa [BITS]]\n"
           "       keys remove NAME\n"
           "       keys rename NAME NEW-NAME\n"
+          "       keys logins\n"
+          "       keys keep-password PROTOCOL://USER@HOST[:PORT][/PATH]\n"
+          "       keys forget-password PROTOCOL://USER@HOST[:PORT][/PATH]\n"
           "  The key agent keeps the keys and signs with them, so no program holds one.\n"
           "  generate makes a key there, Ed25519 unless another type is named, and prints\n"
           "  its public half for a server's authorized_keys. Add a key from a file with\n"
-          "  ssh-add.\n");
+          "  ssh-add. keep-password reads the password from standard input, without\n"
+          "  echoing it on a terminal, for Git's and curl's logins.\n");
   return status;
 }
 
@@ -83,16 +90,17 @@ int refused(const char *doing, std::string_view name, SystemCallError status) {
   const char *why = nullptr;
   switch (status) {
   case SystemCallError::kAccessDenied:
-    why = "this program may not change the keys: it was not given keys:manage";
+    why = "this program may not do that: it was not given keys:manage";
     break;
   case SystemCallError::kExists:
     why = "another key has that name";
     break;
   case SystemCallError::kNotFound:
-    why = "there is no key of that name";
+    why = "there is none";
     break;
   case SystemCallError::kInvalid:
-    why = "a name is 1 to 64 letters, digits and . _ - + @, not starting with . or -";
+    why = "a key's name is 1 to 64 letters, digits and . _ - + @, not starting with . or -, and "
+          "a password is a line of its own";
     break;
   default:
     break;
@@ -161,6 +169,90 @@ int generate(desktop::rpc::Keys::Client &keys, std::string_view name, ::KeyType 
   return 0;
 }
 
+// A login as a URL names it: protocol://user@host[:port][/path], the user required.
+struct Login {
+  std::string protocol, host, path, username;
+};
+std::optional<Login> loginOf(std::string_view url) {
+  auto scheme = url.find("://");
+  if ((scheme == std::string_view::npos) || (scheme == 0)) {
+    return std::nullopt;
+  }
+  Login login{std::string(url.substr(0, scheme))};
+  auto rest = url.substr(scheme + 3);
+  auto slash = rest.find('/');
+  auto authority = rest.substr(0, slash);
+  if (slash != std::string_view::npos) {
+    login.path = rest.substr(slash + 1);
+  }
+  auto at = authority.rfind('@');
+  if ((at == std::string_view::npos) || (at == 0) || (at + 1 == authority.size())) {
+    return std::nullopt;
+  }
+  login.username = authority.substr(0, at);
+  login.host = authority.substr(at + 1);
+  return login;
+}
+
+int logins(desktop::rpc::Keys::Client &keys) {
+  auto answered = keys.loginsRequest().send().wait();
+  if (!answered.ok()) {
+    return refused("listing", "the logins", answered.status());
+  }
+  for (auto login : answered.results().getLogins()) {
+    printf("%s://%s@%s%s%s\n", login.getProtocol().cStr(), login.getUsername().cStr(),
+           login.getHost().cStr(), login.getPath().size() ? "/" : "", login.getPath().cStr());
+  }
+  return 0;
+}
+
+// Reads one line from standard input, with echo off while a terminal is reading it.
+std::string readPassword(const Login &login) {
+  termios saved{};
+  auto terminal = isatty(STDIN_FILENO) && !tcgetattr(STDIN_FILENO, &saved);
+  if (terminal) {
+    fprintf(stderr, "Password for %s at %s: ", login.username.c_str(), login.host.c_str());
+    auto quiet = saved;
+    quiet.c_lflag &= ~static_cast<tcflag_t>(ECHO);
+    tcsetattr(STDIN_FILENO, TCSAFLUSH, &quiet);
+  }
+  std::string password;
+  for (int character = 0; ((character = getchar()) != EOF) && (character != '\n');) {
+    password += static_cast<char>(character);
+  }
+  if (terminal) {
+    tcsetattr(STDIN_FILENO, TCSAFLUSH, &saved);
+    fprintf(stderr, "\n");
+  }
+  if (!password.empty() && (password.back() == '\r')) {
+    password.pop_back();
+  }
+  return password;
+}
+
+int keepPassword(desktop::rpc::Keys::Client &keys, const Login &login) {
+  auto password = readPassword(login);
+  auto request = keys.keepPasswordRequest();
+  request.setProtocol(login.protocol);
+  request.setHost(login.host);
+  request.setPath(login.path);
+  request.setUsername(login.username);
+  request.setPassword(password);
+  std::fill(password.begin(), password.end(), '\0');
+  auto answered = request.send().wait();
+  return answered.ok() ? 0 : refused("keeping", "the password", answered.status());
+}
+
+int forgetPassword(desktop::rpc::Keys::Client &keys, const Login &login) {
+  auto request = keys.forgetPasswordRequest();
+  request.setProtocol(login.protocol);
+  request.setHost(login.host);
+  request.setPath(login.path);
+  request.setUsername(login.username);
+  auto answered = request.send().wait();
+  return answered.ok() ? 0 : refused("forgetting", "the password", answered.status());
+}
+
 int remove(desktop::rpc::Keys::Client &keys, std::string_view name) {
   auto request = keys.removeRequest();
   request.setName(std::string(name));
@@ -216,6 +308,16 @@ int main(int argc, char *argv[], char *[]) {
   }
   if ((command == "rename") && (argc == 4)) {
     return rename(keys, argv[2], argv[3]);
+  }
+  if ((command == "logins") && (argc == 2)) {
+    return logins(keys);
+  }
+  if (((command == "keep-password") || (command == "forget-password")) && (argc == 3)) {
+    auto login = loginOf(argv[2]);
+    if (!login) {
+      return usage(1);
+    }
+    return (command == "keep-password") ? keepPassword(keys, *login) : forgetPassword(keys, *login);
   }
   return usage(1);
 }

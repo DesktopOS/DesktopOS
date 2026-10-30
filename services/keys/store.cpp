@@ -29,6 +29,31 @@ bool taken(const std::vector<std::string> &names, std::string_view name) {
 }
 } // namespace
 
+bool KeptPassword::same(const KeptPassword &other) const {
+  return filesystem::sameName(protocol, other.protocol) && filesystem::sameName(host, other.host) &&
+         (path == other.path) && (username == other.username);
+}
+
+std::string_view hostName(std::string_view host) {
+  // An IPv6 literal is bracketed, so its colons are not a port's.
+  auto colon = host.rfind(':');
+  auto bracket = host.rfind(']');
+  if ((colon == std::string_view::npos) ||
+      ((bracket != std::string_view::npos) && (bracket > colon))) {
+    return host;
+  }
+  return host.substr(0, colon);
+}
+
+bool checkLogin(const KeptPassword &login) {
+  auto plain = [](std::string_view text) {
+    return text.find_first_of(std::string_view("\n\r\0", 3)) == std::string_view::npos;
+  };
+  return !login.protocol.empty() && !login.host.empty() && !login.username.empty() &&
+         plain(login.protocol) && plain(login.host) && plain(login.path) && plain(login.username) &&
+         plain(login.password) && (login.host.find('/') == std::string::npos);
+}
+
 bool checkName(std::string_view name) {
   return !name.empty() && (name.size() <= kLongestName) && (name.front() != '.') &&
          (name.front() != '-') && std::ranges::all_of(name, nameCharacter);
@@ -64,9 +89,28 @@ std::string nameFor(std::string_view comment, const std::vector<std::string> &na
 
 bool Store::load(const settings::Value &value) {
   keys_.clear();
+  passwords_.clear();
   const auto *list = value.isObject() ? value.find("ssh") : nullptr;
   if (!list || !list->isArray()) {
     return false;
+  }
+  if (const auto *logins = value.find("passwords"); logins && logins->isArray()) {
+    for (const auto &entry : logins->asArray()) {
+      if (!entry.isObject()) {
+        continue;
+      }
+      auto text = [&](const char *key) {
+        const auto *field = entry.find(key);
+        return (field && field->isString()) ? field->asString() : std::string();
+      };
+      const auto *added = entry.find("added");
+      KeptPassword login{text("protocol"), text("host"),
+                         text("path"),     text("username"),
+                         text("password"), (added && added->isInteger()) ? added->asInteger() : 0};
+      if (!login.password.empty() && checkLogin(login)) {
+        keepPassword(std::move(login));
+      }
+    }
   }
   for (const auto &entry : list->asArray()) {
     if (!entry.isObject()) {
@@ -106,7 +150,50 @@ settings::Value Store::save() const {
     }
     list.emplace_back(std::move(entry));
   }
-  return settings::Value(settings::Value::Object{{"ssh", settings::Value(std::move(list))}});
+  settings::Value::Array logins;
+  for (const auto &login : passwords_) {
+    logins.emplace_back(settings::Value::Object{
+        {"protocol", settings::Value(login.protocol)},
+        {"host", settings::Value(login.host)},
+        {"path", settings::Value(login.path)},
+        {"username", settings::Value(login.username)},
+        {"password", settings::Value(login.password)},
+        {"added", settings::Value(login.added)},
+    });
+  }
+  return settings::Value(
+      settings::Value::Object{{"ssh", settings::Value(std::move(list))},
+                              {"passwords", settings::Value(std::move(logins))}});
+}
+
+const KeptPassword *Store::findPassword(const KeptPassword &request) const {
+  const KeptPassword *found = nullptr;
+  for (const auto &login : passwords_) {
+    if (!filesystem::sameName(login.protocol, request.protocol) ||
+        !filesystem::sameName(login.host, request.host) ||
+        (!login.path.empty() && (login.path != request.path)) ||
+        (!request.username.empty() && (login.username != request.username))) {
+      continue;
+    }
+    // One kept for this very path is closer than one kept for any.
+    if (!found || (found->path.empty() && !login.path.empty())) {
+      found = &login;
+    }
+  }
+  return found;
+}
+
+bool Store::keepPassword(KeptPassword password) {
+  if (password.password.empty() || !checkLogin(password)) {
+    return false;
+  }
+  forgetPassword(password);
+  passwords_.push_back(std::move(password));
+  return true;
+}
+
+bool Store::forgetPassword(const KeptPassword &login) {
+  return std::erase_if(passwords_, [&](const KeptPassword &held) { return held.same(login); }) != 0;
 }
 
 std::vector<std::string> Store::names() const {

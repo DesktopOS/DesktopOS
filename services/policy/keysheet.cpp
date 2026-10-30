@@ -30,6 +30,9 @@ constexpr uint32_t kGap = 4;
 // services/loader/manifest.cpp.
 constexpr std::string_view kApplicationSandbox = "app-";
 
+// How the key agent names a password, rather than a key, to useKey.
+constexpr std::string_view kPassword = "password:";
+
 uint32_t linesOf(const std::string &text) {
   constexpr size_t kPerLine = 64;
   return text.empty() ? 0 : static_cast<uint32_t>((text.size() + kPerLine - 1) / kPerLine);
@@ -54,6 +57,9 @@ std::string askerOf(std::string_view sandbox, std::string_view application) {
 std::string keyText(std::string_view key, std::string_view name) {
   if (key.starts_with("ssh:")) {
     return "your SSH key “" + std::string(name) + "”";
+  }
+  if (key.starts_with(kPassword)) {
+    return "your password as " + std::string(name);
   }
   return "your key “" + std::string(name) + "”";
 }
@@ -96,7 +102,9 @@ ui::WindowHost::Options KeySheet::hostOptions() {
 }
 
 std::string KeySheet::title() const {
-  return "Allow " + askerOf(use_.sandbox, use_.application) + " to use your key?";
+  auto asker = askerOf(use_.sandbox, use_.application);
+  return use_.key.starts_with(kPassword) ? "Give " + asker + " your password?"
+                                         : "Allow " + asker + " to use your key?";
 }
 
 std::string KeySheet::introduction() const {
@@ -104,15 +112,25 @@ std::string KeySheet::introduction() const {
   auto asker = askerOf(use_.sandbox, use_.application);
   // Programs in a sandbox, or one program: an opened application or one in no sandbox.
   auto many = !use_.sandbox.empty() && !use_.sandbox.starts_with(kApplicationSandbox);
-  auto asks = many ? "Programs in " + asker + " ask to use " + key : asker + " asks to use " + key;
+  auto asks = many ? "Programs in " + asker + " ask " : asker + " asks ";
   if (use_.every) {
-    return asks + ", which you chose to confirm each time it is used. Allowing it lets this one "
-                  "use go ahead.";
+    return asks + "to use " + key +
+           ", which you chose to confirm each time it is used. Allowing "
+           "it lets this one use go ahead.";
   }
-  return asks + (many ? ". They never see the key itself, but if you allow it, they can use it "
-                        "whenever they run, until you take it back on the Privacy page."
-                      : ". It never sees the key itself, but if you allow it, it can use the key "
-                        "whenever it runs, until you take it back on the Privacy page.");
+  // A password is given to the program, which has to send it; a key only signs for it.
+  if (use_.key.starts_with(kPassword)) {
+    return asks + "for " + key +
+           (many ? ". If you give it, they are given it whenever they ask, and can send it "
+                   "anywhere they can reach, until you take it back on the Privacy page."
+                 : ". If you give it, it is given it whenever it asks, and can send it anywhere it "
+                   "can reach, until you take it back on the Privacy page.");
+  }
+  return asks + "to use " + key +
+         (many ? ". They never see the key itself, but if you allow it, they can use it whenever "
+                 "they run, until you take it back on the Privacy page."
+               : ". It never sees the key itself, but if you allow it, it can use the key whenever "
+                 "it runs, until you take it back on the Privacy page.");
 }
 
 ui::Element KeySheet::view() {
@@ -121,11 +139,13 @@ ui::Element KeySheet::view() {
   rows.push_back(ui::paragraph("introduction", introduction()));
   rows.push_back(ui::label("asker", "Asked by " + use_.application, ui::LabelStyle::Secondary));
   // No default button, as on the review sheet: a key meant for another window must not answer it.
-  rows.push_back(ui::row("answer", {ui::spacer("gap"),
-                                    ui::button("decline", "Don't Allow",
-                                               {lifetime_.token(), [this] { finish(false); }}),
-                                    ui::button("allow", use_.every ? "Allow Once" : "Allow",
-                                               {lifetime_.token(), [this] { finish(true); }})}));
+  rows.push_back(ui::row(
+      "answer",
+      {ui::spacer("gap"),
+       ui::button("decline", "Don't Allow", {lifetime_.token(), [this] { finish(false); }}),
+       ui::button("allow",
+                  use_.every ? "Allow Once" : (use_.key.starts_with(kPassword) ? "Give" : "Allow"),
+                  {lifetime_.token(), [this] { finish(true); }})}));
   return ui::column("sheet", std::move(rows));
 }
 

@@ -539,7 +539,7 @@ int run() {
       ++failures;
     }
     if (!loader::allows(full, "keys", scopes) ||
-        (scopes != std::vector<std::string>{"ssh", "manage"})) {
+        (scopes != std::vector<std::string>{"ssh", "password", "manage"})) {
       std::fprintf(stderr, "Full access did not use the person's keys.\n");
       ++failures;
     }
@@ -787,7 +787,8 @@ int run() {
     expectBundle(R"({"program":"Doom","uses":["windows:trusted"]})", false, "system");
     expectBundle(R"({"program":"Doom","uses":["policy:open"]})", false, "system");
     expectBundle(R"({"program":"Doom","uses":["keys:ssh/github"]})", true, "");
-    expectBundle(R"({"program":"Doom","uses":["keys:password"]})", false, "system");
+    expectBundle(R"({"program":"Doom","uses":["keys:password","keys:password/example.com"]})", true,
+                 "");
     expectBundle(R"({"program":"Doom","uses":["keys"]})", true, "");
     expectBundle(R"({"program":"Doom","uses":["keys:manage"]})", false, "system");
     expectBundle(R"({"program":"Doom","uses":["keys:wireless"]})", false, "system");

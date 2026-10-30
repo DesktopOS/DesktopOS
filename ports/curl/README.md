@@ -2,7 +2,8 @@
 
 DesktopOS builds [curl 8.22.0](https://github.com/curl/curl/releases/tag/curl-8_22_0) from the
 unmodified submodule in `external/curl`, into `/Desktop/Libraries/libcurl.so` and the
-`/Desktop/Apps/curl` command, in test and production images on both architectures.
+`/Desktop/Apps/curl` command, in test and production images on both architectures. One change is
+made to libcurl, for [logins](#logins).
 
 ```sh
 curl -sS https://example.com/
@@ -41,11 +42,33 @@ missing sysdep that aborts:
 The library exports only what upstream marks `CURL_EXTERN`. The tool compiles the `curlx`
 helpers itself, as upstream's build does, since the library hides them.
 
+## Logins
+
+`--netrc` (`-n`) takes a login from the netrc file, and then, for a host the file has no login for
+or when there is no file, from the [key agent](../../services/keys.md#passwords), which keeps the
+logins Git's credential helper keeps:
+
+```sh
+keys keep-password https://andrew@api.example.com      # the token, on standard input
+curl -n https://api.example.com/user
+```
+
+libcurl starts `/Desktop/Apps/git-credential-desktop get`, writes it the URL's protocol and host,
+with the port where it is not the scheme's own, and the user name if the URL gives one, and takes
+the user name and password it answers ([netrc-agent.c](netrc-agent.c)). A file named with
+`--netrc-file` is the only place asked. curl's manifest declares `keys:password`, so the helper has
+it too, as far as whatever started curl reaches; from a sandbox the person is asked first.
+Upstream's lookup, `Curl_netrc_scan` in `lib/netrc.c`, is compiled from a copy under another name,
+and `netrc-agent.c` defines `Curl_netrc_scan` around it.
+
 ## Build integration
 
 [curl-port.py](../../tools/curl-port.py) reads the library's and the tool's source lists from
 upstream's `lib/Makefile.inc` and `src/Makefile.inc` when Meson configures, and writes the two
-files the tool's build generates when the manual and an embedded CA bundle are off.
+files the tool's build generates when the manual and an embedded CA bundle are off, and the copy of
+`lib/netrc.c` with its lookup renamed, which it leaves out of the library's list. The rename checks
+that the definition it replaces is there exactly once, so an upstream change fails the build rather
+than quietly dropping the key agent.
 [meson.build](meson.build) compiles libcurl as one archive with hidden visibility and the tool
 as a program, and [library/curl](../../library/curl/meson.build) links `libcurl.so` against
 `libssl.so`, `libcrypto.so` and `libz.so`. The [SDK](../../library/sdk.md) exports
@@ -62,7 +85,8 @@ fetch with `--unix-socket` from a server Python runs in `/tmp`, then,
 with a network attached, fetches from the HTTP and HTTPS fixtures `tools/run.py` serves on the
 host (`FixtureHandler`): a page over both, a redirect, a compressed body, a POST, a 404, four
 megabytes to a file, and a certificate for another name refused with exit status 60. The HTTPS
-fixture's certificate comes from the suite's test CA, which only test images trust. Upstream's
+fixture's certificate comes from the suite's test CA, which only test images trust. `useKeyAgent`
+logs in to the fixture's `/login` with `--netrc` and a login kept in the key agent. Upstream's
 test suite is not run.
 
 ## License

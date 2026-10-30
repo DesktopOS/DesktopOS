@@ -338,7 +338,7 @@ program_libraries += {
 # and service_registry, the Device Manager serves device, and TestSuite calls all of them.
 program_schemas += {
   'Hello': ['service_registry', 'vfs', 'filesystem', 'terminal', 'logger'],
-  'AccessProbe': ['device', 'open', 'service_registry', 'vfs', 'filesystem', 'terminal', 'logger', 'window'],
+  'AccessProbe': ['device', 'open', 'keys', 'service_registry', 'vfs', 'filesystem', 'terminal', 'logger', 'window'],
   'TestSuite': [
     'testservice',
     'playback',
@@ -486,6 +486,12 @@ program_sources += {'keys': files('keys/keys.cpp')}
 program_schemas += {'keys': ['keys', 'service_registry', 'logger']}
 app_programs += ['keys']
 package_manifests += files('keys/keys.json')
+
+# Git's credential helper over the key agent's passwords, which curl starts too; see services/keys.md.
+program_sources += {'git-credential-desktop': files('keys/credential.cpp')}
+program_schemas += {'git-credential-desktop': ['keys', 'service_registry', 'logger']}
+app_programs += ['git-credential-desktop']
+package_manifests += files('keys/credential.json')
 
 # Shows and changes the Logger's levels while the system runs.
 program_sources += {'loglevel': files('loglevel/loglevel.cpp')}

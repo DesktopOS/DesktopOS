@@ -26,6 +26,42 @@ interface Keys {
   # `keys:manage`; kNotFound if none is named `name`; kInvalid for a name `to` cannot be; kExists
   # if another key is named `to`.
   rename @3 (name :Text, to :Text) -> ();
+
+  # The password kept for a login, as Git's credential helper protocol describes one: its protocol,
+  # such as https, its host, with the port if the URL names one, its path, empty unless the login
+  # was kept for one, and its user name, empty for any. The first login kept with the same protocol
+  # and host, the same path or none, and the same user name if one is given, answers. See
+  # services/keys.md#passwords.
+  #
+  # kAccessDenied unless the caller was given `keys:password`, or `keys:password/<host>` for the
+  # host without its port; a confined caller's first use of a login asks the person, and their
+  # refusal is kAccessDenied too. kNotFound if no login matches.
+  password @4 (protocol :Text, host :Text, path :Text, username :Text)
+      -> (username :Text, password :Text);
+
+  # Keeps a password for a login, replacing one kept for the same protocol, host, path and user
+  # name. With `keys:manage`, always; with a scope that would let the caller read it, only where
+  # none is kept, as Git's helper stores what a person typed. kAccessDenied otherwise; kInvalid for
+  # an empty protocol, host, user name or password, or one holding a line break.
+  keepPassword @5 (protocol :Text, host :Text, path :Text, username :Text, password :Text) -> ();
+
+  # Forgets the password kept for exactly this login. kAccessDenied without `keys:manage`;
+  # kNotFound if none is.
+  forgetPassword @6 (protocol :Text, host :Text, path :Text, username :Text) -> ();
+
+  # Every login a password is kept for, without the passwords. kAccessDenied without `keys:manage`.
+  logins @7 () -> (logins :List(Login));
+}
+
+# A login a password is kept for, as anyone with `keys:manage` may see it.
+struct Login {
+  protocol @0 :Text;
+  host @1 :Text;
+  path @2 :Text;
+  username @3 :Text;
+
+  # When it was kept, in seconds since the epoch.
+  added @4 :Int64;
 }
 
 enum KeyType {

@@ -81,12 +81,55 @@ void testStore() {
         "a repeated name and a record without a key are skipped");
   check(!reread.load(desktop::settings::Value("nothing")), "something that is no store is refused");
 }
+// Passwords are found as Git's helper protocol asks: by protocol and host, a path kept or none, and
+// a user name only if one is asked for.
+void testPasswords() {
+  using desktop::keys::KeptPassword;
+  Store store;
+  check(store.keepPassword({"https", "example.com", "", "andrew", "one", 1}), "a password is kept");
+  check(store.keepPassword({"https", "example.com", "team/repo", "andrew", "two", 2}),
+        "a password for a path is kept beside one for none");
+  check(!store.keepPassword({"https", "example.com", "", "", "three"}) &&
+            !store.keepPassword({"https", "example.com", "", "andrew", ""}) &&
+            !store.keepPassword({"https", "exa/mple.com", "", "andrew", "x"}) &&
+            !store.keepPassword({"https", "example.com", "", "and\nrew", "x"}),
+        "a login without a user name or password, or with what Git could not carry, is refused");
+
+  auto found = [&](KeptPassword request) {
+    const auto *login = store.findPassword(request);
+    return login ? login->password : std::string();
+  };
+  check(found({"https", "EXAMPLE.com", "", ""}) == "one", "a host matches ignoring case");
+  check(found({"https", "example.com", "team/repo", ""}) == "two",
+        "the password kept for a path is preferred");
+  check(found({"https", "example.com", "other", "andrew"}) == "one",
+        "the password kept for no path answers for any");
+  check(found({"http", "example.com", "", ""}).empty() &&
+            found({"https", "example.com", "", "someone"}).empty() &&
+            found({"https", "example.com:8443", "", ""}).empty(),
+        "another protocol, user name or port finds nothing");
+
+  Store reread;
+  check(reread.load(store.save()) && (reread.passwords() == store.passwords()),
+        "passwords read back");
+  check(store.forgetPassword({"https", "example.com", "", "andrew"}) &&
+            !store.forgetPassword({"https", "example.com", "", "andrew"}) &&
+            (found({"https", "example.com", "", ""}).empty()),
+        "a password is forgotten once");
+
+  using desktop::keys::hostName;
+  check((hostName("example.com:8443") == "example.com") &&
+            (hostName("example.com") == "example.com") && (hostName("[::1]:8080") == "[::1]") &&
+            (hostName("[::1]") == "[::1]"),
+        "a host loses its port");
+}
 } // namespace
 
 int main() {
   testNames();
   testNameFor();
   testStore();
+  testPasswords();
   if (failures) {
     fprintf(stderr, "%d key store check(s) failed.\n", failures);
     return 1;

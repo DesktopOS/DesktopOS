@@ -223,8 +223,8 @@ inline constexpr std::string_view kOpenScope = "open";
 // sandboxes, rather than a privilege, so that a program without a manifest started from a terminal
 // with full access reaches the network and uses the person's keys as it would elsewhere. Every
 // other scope is given only where a declaration names it. See library/loader.md#bounded-launches.
-inline constexpr std::string_view kFullAccessScopes[] = {"network:internet", "network:local",
-                                                         "keys:ssh", "keys:manage"};
+inline constexpr std::string_view kFullAccessScopes[] = {
+    "network:internet", "network:local", "keys:ssh", "keys:password", "keys:manage"};
 
 // Whether the scope `held` gives everything `scope` does: the same scope, or one below it, written
 // after a slash, as `ssh` holds `ssh/github`. Inline, since providers apply the same rule to the

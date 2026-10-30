@@ -10,8 +10,12 @@
 
 #include <algorithm>
 #include <base/log.h>
+#include <base/registry.h>
+#include <base/rpc/client.h>
 #include <ctime>
 #include <filesystem/name.h>
+#include <policy.rpc.h>
+#include <service_registry.rpc.h>
 #include <settings/state.h>
 #include <utility>
 
@@ -40,6 +44,42 @@ bool Caller::maySign(std::string_view name) const {
   });
 }
 
+base::Async<bool> consent(base::Executor &executor, const Caller &caller, std::string key,
+                          std::string name, bool every) {
+  auto opened = co_await base::openService(executor, "policy");
+  if (!opened.ok()) {
+    base::logWarning("The Policy service could not be reached to ask about %s: %ld.", name.c_str(),
+                     static_cast<long>(opened.status()));
+    co_return false;
+  }
+  base::rpc::Client transport(executor, opened.handles.service.take(), rpc::Policy::kInterfaceId);
+  rpc::Policy::Client policy(transport);
+  transport.start();
+  auto request = policy.useKeyRequest();
+  request.setSandbox(caller.sandbox.c_str());
+  request.setApplication(caller.application.c_str());
+  request.setKey(key.c_str());
+  request.setName(name.c_str());
+  request.setEvery(every);
+  auto answered = co_await request.send();
+  transport.stop();
+  if (!answered.ok()) {
+    base::logInfo("The person could not be asked about %s: %ld.", name.c_str(),
+                  static_cast<long>(answered.status()));
+    co_return false;
+  }
+  co_return answered.results().getAllowed();
+}
+
+bool Caller::mayUsePassword(std::string_view host) const {
+  auto name = hostName(host);
+  return std::ranges::any_of(scopes, [&](const std::string &scope) {
+    std::string_view held(scope);
+    return (held == "password") ||
+           (held.starts_with("password/") && filesystem::sameName(held.substr(9), name));
+  });
+}
+
 void Keeper::load() {
   held_.clear();
   settings::Value value;
@@ -57,6 +97,7 @@ void Keeper::load() {
     base::logWarning("The keys could not be read, so none are held.");
     return;
   }
+  logins_ = store;
   auto expired = store.expire(now());
   for (const auto &record : store.keys()) {
     Bytes secret;
@@ -198,10 +239,29 @@ SystemCallError Keeper::rename(std::string_view name, std::string_view to) {
   return SystemCallError::kSuccess;
 }
 
+bool Keeper::keepPassword(KeptPassword password) {
+  if (!logins_.keepPassword(std::move(password))) {
+    return false;
+  }
+  save();
+  return true;
+}
+
+bool Keeper::forgetPassword(const KeptPassword &login) {
+  if (!logins_.forgetPassword(login)) {
+    return false;
+  }
+  save();
+  return true;
+}
+
 void Keeper::save() {
   Store store;
   for (const auto &held : held_) {
     store.keep(held.record);
+  }
+  for (const auto &login : logins_.passwords()) {
+    store.keepPassword(login);
   }
   settings::Diagnostic error;
   if (!settings::state::write(storePath(), store.save(), error)) {
