@@ -452,6 +452,9 @@ public:
   // The kernel stack every thread has, committed at creation, which threadCreate charges for.
   static size_t kernelStackBytes();
 
+  // The top of this thread's kernel stack, which runs down kernelStackBytes() from here.
+  void *kernelStackTop() const;
+
   // Creates a thread of `process` that starts in ring three at `entryPoint`, with `stackTop` as its
   // stack pointer and `argument` in the first argument register.
   //
@@ -577,7 +580,6 @@ private:
   Thread(uint64_t id, Process *process, ThreadFunction address, void *context, void *entryPoint,
          void *stackTop);
   void addToRunQueue();
-  void *kernelStackTop() const;
   void prepareKernelStack();
   int processWaitBlocks(bool abandonAll);
 

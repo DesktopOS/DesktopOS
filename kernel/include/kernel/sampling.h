@@ -1,0 +1,42 @@
+/**********************************************************
+ *   Desktop Operating System
+ *   Copyright (C) Andrew Harper
+ *   SPDX-License-Identifier: MIT
+ *
+ *   Sampling profiler
+ *   Desktop Kernel Core Component
+ **********************************************************/
+#pragma once
+#include <cstdint>
+
+// The trace's sample category: a timer on each busy processor records what it interrupted, with a
+// frame-pointer walk of the stack. Spans say which operation was slow; samples say which code
+// inside it. See library/trace.md#sampling.
+namespace desktop::kernel {
+struct TrapFrame;
+
+// Where the code a trap frame interrupted was: its program counter, frame pointer and stack
+// pointer, and whether it was a program rather than the kernel. The architecture's half, in
+// arch/<arch>/context.cpp.
+struct FrameLocation {
+  uintptr_t pc;
+  uintptr_t framePointer;
+  uintptr_t stackPointer;
+  bool user;
+};
+
+FrameLocation locateFrame(const TrapFrame &frame);
+
+// Called when the category is turned on, at passive level. Arms the sampling timer of every
+// processor running a thread, since one that never idles would otherwise not be sampled until it
+// did, and records the objects every process has placed, so samples taken in them can be named.
+void startSampling();
+
+// Called on the processor that is switching when it goes from a thread to its idle thread
+// (`toIdle`) or back. An idle processor is not sampled, and its timer is not kept armed for it.
+void samplingSwitch(bool toIdle, uint64_t now);
+
+// Called by the timer interrupt, at timer level, with the state it interrupted. Takes a sample if
+// one is due and returns when the next one is, or kNoDeadline if this processor is not sampling.
+uint64_t samplingTimer(const TrapFrame &frame, uint64_t now);
+} // namespace desktop::kernel

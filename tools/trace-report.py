@@ -1,24 +1,30 @@
 #!/usr/bin/env python3
 """Decode base64 trace records from captured console output.
-Produce ranked reports, span breakdowns, run comparisons or Perfetto JSON.
+Produce ranked reports, span breakdowns, run comparisons, folded stacks or Perfetto JSON.
 Record layout: common-include/desktop/trace_record.h. Usage: library/trace.md."""
 
 from __future__ import annotations
 
 import argparse
 import base64
+import bisect
 import json
+import os
 import struct
+import subprocess
 import sys
-from collections import defaultdict
+from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 from pathlib import Path
 
+import faults
+from layout import ARCHITECTURES, MODES, OUT, build_directory
+
 LINE_PREFIX = "TRACE "
 
-# common-include/desktop/trace_record.h: the fixed part, then nameLength bytes of name, then padding to the next
-# multiple of eight.
-RECORD = struct.Struct("<QQQBBBBI")
+# common-include/desktop/trace_record.h: the fixed part, then nameLength bytes of name, then dataLength bytes of
+# values, then padding to the next multiple of eight.
+RECORD = struct.Struct("<QQQBBBBHH")
 RECORD_SIZE = 32
 
 KIND_BEGIN = 0
@@ -32,8 +38,19 @@ KIND_FLOW_IN = 7
 KIND_SWITCH = 8
 KIND_DROP = 9
 KIND_PROCESS = 10
+KIND_SAMPLE = 11
+KIND_IMAGE = 12
 
-CATEGORIES = ["app", "loader", "rpc", "sched", "pager", "compress", "block", "fs", "ui", "power"]
+CATEGORIES = ["app", "loader", "rpc", "sched", "pager", "compress", "block", "fs", "ui", "power", "sample"]
+
+# kMaxTraceValues: the most values a record carries.
+MAX_VALUES = 64
+
+# Where the kernel's half of the address space starts on both ports. A sample's frames above it are the kernel's.
+KERNEL_HALF = 1 << 63
+
+# The kernel's sampling period (kSamplePeriod in kernel/kernel/sampling.cpp), for saying what a sample stands for.
+SAMPLE_MICROSECONDS = 1000
 
 UNKNOWN_PROCESSOR = 0xFF
 
@@ -52,6 +69,30 @@ class Record:
     processor: int
     name: str
     process: int
+    values: tuple[int, ...] = ()
+
+
+@dataclass
+class Sample:
+    """What a busy processor was running: the interrupted program counter, then return addresses, innermost first."""
+
+    timestamp: int
+    process: int
+    thread: int
+    processor: int
+    stack: tuple[int, ...]
+
+
+@dataclass
+class Image:
+    """An object placed in a process, which names the addresses inside [start, limit) as label+(address - base)."""
+
+    timestamp: int
+    process: int
+    label: str
+    start: int
+    limit: int
+    base: int
 
 
 @dataclass
@@ -89,6 +130,8 @@ class Trace:
     lost_blocks: int = 0
     damaged_blocks: int = 0
     unfinished_async: int = 0
+    samples: list[Sample] = field(default_factory=list)
+    images: list[Image] = field(default_factory=list)
 
     def process_name(self, process: int) -> str:
         if process == IDLE_PROCESSOR:
@@ -137,6 +180,33 @@ def decode_blocks(text: str) -> tuple[list[tuple[int, int, bytes]], int]:
     return found, lost
 
 
+def decode_values(data: bytes) -> tuple[int, ...] | None:
+    """The values of a record (see dataLength in trace_record.h): zigzag differences in LEB128. None if malformed."""
+    values = []
+    previous = 0
+    number = 0
+    shift = 0
+
+    for byte in data:
+        number |= (byte & 0x7F) << shift
+        shift += 7
+        if byte & 0x80:
+            if shift >= 70:
+                return None
+            continue
+
+        difference = (number >> 1) ^ -(number & 1)
+        previous = (previous + difference) & 0xFFFFFFFFFFFFFFFF
+        values.append(previous)
+        number = 0
+        shift = 0
+
+    if shift or (len(values) > MAX_VALUES):
+        return None
+
+    return tuple(values)
+
+
 def decode_records(blocks: list[tuple[int, int, bytes]]) -> tuple[list[Record], int]:
     records: list[Record] = []
     rejected = 0
@@ -151,18 +221,25 @@ def decode_records(blocks: list[tuple[int, int, bytes]]) -> tuple[list[Record], 
                 intact = False
                 break
 
-            timestamp, thread, argument, kind, category, processor, length, _ = RECORD.unpack_from(payload, at)
-            span = (RECORD_SIZE + length + 7) & ~7
+            timestamp, thread, argument, kind, category, processor, length, data_length, _ = RECORD.unpack_from(
+                payload, at
+            )
+            span = (RECORD_SIZE + length + data_length + 7) & ~7
 
             # A block contains only whole records, so one that does not decode cleanly to its end arrived damaged. Its
             # records are dropped together rather than partially kept: a truncated line can still decode as base64, and
             # a plausible record read from the damaged remainder is worse than a missing one.
-            if ((at + span) > len(payload)) or (kind > KIND_PROCESS) or (category >= len(CATEGORIES)):
+            if ((at + span) > len(payload)) or (kind > KIND_IMAGE) or (category >= len(CATEGORIES)):
                 intact = False
                 break
 
             name = payload[at + RECORD_SIZE : at + RECORD_SIZE + length].decode("utf-8", "replace")
-            block.append(Record(timestamp, thread, argument, kind, category, processor, name, process))
+            values = decode_values(payload[at + RECORD_SIZE + length : at + RECORD_SIZE + length + data_length])
+            if values is None:
+                intact = False
+                break
+
+            block.append(Record(timestamp, thread, argument, kind, category, processor, name, process, values))
             at += span
 
         if intact:
@@ -189,6 +266,15 @@ def build(records: list[Record], lost_blocks: int, damaged: int) -> Trace:
 
         if record.kind == KIND_PROCESS:
             trace.names[record.argument] = record.name
+        elif record.kind == KIND_SAMPLE:
+            if record.values:
+                trace.samples.append(
+                    Sample(record.timestamp, record.argument, record.thread, record.processor, record.values)
+                )
+        elif record.kind == KIND_IMAGE:
+            if len(record.values) == 3:
+                start, limit, base = record.values
+                trace.images.append(Image(record.timestamp, record.argument, record.name, start, limit, base))
         elif record.kind == KIND_DROP:
             trace.dropped += record.argument
         elif record.kind == KIND_BEGIN:
@@ -259,6 +345,228 @@ def build(records: list[Record], lost_blocks: int, damaged: int) -> Trace:
     trace.unterminated += sum(len(stack) for stack in stacks.values())
     trace.unfinished_async = len(outstanding)
     return trace
+
+
+@dataclass(frozen=True)
+class Frame:
+    """One function on a sampled stack: its name, and the object it is in, "kernel" for the kernel."""
+
+    function: str
+    module: str
+
+    @property
+    def kernel(self) -> bool:
+        return self.module == "kernel"
+
+
+class Symbols:
+    """Names a sample's addresses, from the trace's image records and the build's unstripped objects.
+
+    A program's address is looked up in the images its process placed, then in any process's, since the Loader puts
+    each file at one base in every process (library/address-randomization.md). The object's debug file is found by its
+    label, as tools/faults.py finds them, and read with llvm-symbolizer at the address less the base. Inlined
+    functions become frames of their own. Every address after a stack's first is a return address, so it is looked up
+    one byte back, inside the call it returns from.
+
+    Anything that cannot be named keeps its object and offset, or its address."""
+
+    def __init__(self, trace: Trace, directory: str | None, kernel: str | None):
+        self.trace = trace
+        self.tool = faults.symbolizer()
+        self.files = faults.DebugFiles(directory) if directory else None
+        self.kernel = kernel if kernel and os.path.exists(kernel) else None
+
+        self.by_process: dict[int, list[Image]] = defaultdict(list)
+        for image in trace.images:
+            self.by_process[image.process].append(image)
+        self.everywhere = list(trace.images)
+
+        self.candidates: dict[tuple[int, int], list[Image]] = {}
+        self.debug: dict[str, str | None] = {}
+        self.names: dict[tuple[str, int], tuple[str, ...]] = {}
+        self.stacks: dict[tuple, tuple[Frame, ...]] = {}
+
+    def images_at(self, process: int, address: int) -> list[Image]:
+        key = (process, address)
+        found = self.candidates.get(key)
+        if found is None:
+            found = [image for image in self.by_process.get(process, ()) if image.start <= address < image.limit]
+            if not found:
+                found = [image for image in self.everywhere if image.start <= address < image.limit]
+            self.candidates[key] = found
+        return found
+
+    def find(self, label: str) -> str | None:
+        if label not in self.debug:
+            self.debug[label] = self.files.find(label) if self.files else None
+        return self.debug[label]
+
+    def place(self, process: int, address: int, timestamp: int) -> tuple[str, int, str | None]:
+        """The object an address is in, its offset there, and the debug file to read: ("", address, None) if none."""
+        if address >= KERNEL_HALF:
+            return "kernel", address, self.kernel
+
+        found = self.images_at(process, address)
+        if found:
+            # A range can hold different objects over a trace, if the Loader let a file go and placed another there. The
+            # one recorded last before the sample, or failing that the first recorded after it (images are recorded
+            # again at every flush).
+            image = found[0]
+            if len(found) > 1:
+                before = [each for each in found if each.timestamp <= timestamp]
+                if before:
+                    image = max(before, key=lambda each: each.timestamp)
+                else:
+                    image = min(found, key=lambda each: each.timestamp)
+            return image.label, address - image.base, self.find(image.label)
+
+        # The Loader, which the kernel placed at its link address unlabelled; tools/faults.py makes the same guess.
+        name = self.trace.names.get(process)
+        debug = self.find(name) if name else None
+        if debug:
+            return os.path.basename(name), address, debug
+
+        return "", address, None
+
+    def resolve(self, wanted: dict[str, set[int]]) -> None:
+        """Reads each debug file once for every address wanted from it."""
+        for debug, addresses in wanted.items():
+            ordered = sorted(address for address in addresses if (debug, address) not in self.names)
+            if not ordered:
+                continue
+
+            if not self.tool:
+                for address in ordered:
+                    self.names[(debug, address)] = ()
+                continue
+
+            result = subprocess.run(
+                [self.tool, "--obj=" + debug, "--output-style=JSON", "--inlining=true"],
+                input="".join(f"0x{address:x}\n" for address in ordered),
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            answers = [line for line in result.stdout.splitlines() if line.startswith("{")]
+            for index, address in enumerate(ordered):
+                names: tuple[str, ...] = ()
+                if index < len(answers):
+                    try:
+                        symbols = json.loads(answers[index]).get("Symbol", [])
+                        names = tuple(entry["FunctionName"] for entry in symbols if entry.get("FunctionName"))
+                    except (ValueError, KeyError, TypeError):
+                        names = ()
+                self.names[(debug, address)] = names
+
+    def prepare(self, samples: list[Sample]) -> None:
+        wanted: dict[str, set[int]] = defaultdict(set)
+        for sample in samples:
+            for index, address in enumerate(sample.stack):
+                _, offset, debug = self.place(sample.process, address, sample.timestamp)
+                if debug:
+                    wanted[debug].add(offset - (1 if index else 0))
+        self.resolve(wanted)
+
+    def frames(self, sample: Sample) -> tuple[Frame, ...]:
+        """The sample's functions, innermost first."""
+        places = tuple(self.place(sample.process, address, sample.timestamp) for address in sample.stack)
+        known = self.stacks.get(places)
+        if known is not None:
+            return known
+
+        frames: list[Frame] = []
+        for index, (module, offset, debug) in enumerate(places):
+            names = self.names.get((debug, offset - (1 if index else 0)), ()) if debug else ()
+            if names:
+                frames.extend(Frame(name, module) for name in names)
+            elif module and (module != "kernel"):
+                frames.append(Frame(f"{os.path.basename(module)}+0x{offset:x}", module))
+            else:
+                frames.append(Frame(f"0x{offset:x}", module))
+
+        known = tuple(frames)
+        self.stacks[places] = known
+        return known
+
+
+def debug_locations(log: str | None, symbols: str | None, kernel: str | None) -> tuple[str | None, str | None]:
+    """Where the .dbg files are and which is the kernel's: as given, or for a log tools/run.py kept in
+    out/<arch>/<mode>, that architecture's build and that mode's kernel."""
+    if log:
+        parts = os.path.relpath(os.path.realpath(os.path.dirname(os.path.abspath(log))), os.path.realpath(OUT))
+        parts = parts.split(os.sep)
+        if len(parts) == 2 and parts[0] in ARCHITECTURES and parts[1] in MODES:
+            directory = build_directory(parts[0])
+            symbols = symbols or directory
+            kernel = kernel or os.path.join(directory, "kernel", f"{parts[1]}-Kernel.dbg")
+
+    return symbols, kernel
+
+
+def within(trace: Trace, name: str) -> list[Sample]:
+    """The samples taken while their thread was inside a span called `name`."""
+    intervals: dict[tuple[int, int], list[tuple[int, int]]] = defaultdict(list)
+    for span in trace.spans:
+        if (span.name == name) and (span.end is not None) and not span.asynchronous:
+            intervals[(span.process, span.thread)].append((span.start, span.end))
+
+    starts = {key: [start for start, _ in sorted(spans)] for key, spans in intervals.items()}
+    ordered = {key: sorted(spans) for key, spans in intervals.items()}
+
+    found = []
+    for sample in trace.samples:
+        key = (sample.process, sample.thread)
+        if key not in ordered:
+            continue
+
+        # Spans of one thread with one name can nest, so look back past the last that started before the sample.
+        index = bisect.bisect_right(starts[key], sample.timestamp)
+        if any(start <= sample.timestamp < end for start, end in ordered[key][:index]):
+            found.append(sample)
+
+    return found
+
+
+def folded(trace: Trace, symbols: Symbols, samples: list[Sample]) -> str:
+    """Folded stacks, one line per distinct stack, root first and ending with its count, as flamegraph.pl, inferno
+    and speedscope read them. Each stack starts with its process; kernel functions end in _[k], which flame graph
+    tools colour apart."""
+    symbols.prepare(samples)
+
+    counts: Counter[str] = Counter()
+    for sample in samples:
+        names = [trace.process_name(sample.process)]
+        for frame in reversed(symbols.frames(sample)):
+            names.append(frame.function + ("_[k]" if frame.kernel else ""))
+
+        # A semicolon separates frames, so one inside a name would split it.
+        counts[";".join(name.replace(";", ":") for name in names)] += 1
+
+    return "".join(f"{stack} {count}\n" for stack, count in sorted(counts.items()))
+
+
+def summarise_samples(trace: Trace, symbols: Symbols) -> tuple[list[tuple], list[tuple]]:
+    """Samples by process, and by function: those with it innermost (self) and those with it anywhere (total)."""
+    symbols.prepare(trace.samples)
+
+    processes: Counter[int] = Counter(sample.process for sample in trace.samples)
+    by_process = [(trace.process_name(process), process, count) for process, count in processes.items()]
+    by_process.sort(key=lambda row: (-row[2], row[0]))
+
+    own: Counter[Frame] = Counter()
+    total: Counter[Frame] = Counter()
+    for sample in trace.samples:
+        frames = symbols.frames(sample)
+        if frames:
+            own[frames[0]] += 1
+
+        # A recursive function counts once per sample, or its total could exceed the samples taken.
+        for frame in set(frames):
+            total[frame] += 1
+
+    by_function = [(frame.function, frame.module, own[frame], count) for frame, count in total.items()]
+    by_function.sort(key=lambda row: (-row[2], -row[3], row[0]))
+    return by_process, by_function
 
 
 def microseconds(value: float) -> str:
@@ -377,7 +685,7 @@ def tree_rows(trace: Trace, root: str, limit: int) -> list[tuple]:
     return rows
 
 
-def report(trace: Trace, top: int, root: str | None, depth: int) -> str:
+def report(trace: Trace, top: int, root: str | None, depth: int, symbols: Symbols | None = None) -> str:
     out: list[str] = []
     timed = [record.timestamp for record in trace.records]
     covered = (max(timed) - min(timed)) if timed else 0
@@ -387,6 +695,8 @@ def report(trace: Trace, top: int, root: str | None, depth: int) -> str:
     out.append(f"  records    {len(trace.records)}")
     out.append(f"  spans      {len(trace.spans)}")
     out.append(f"  processes  {len(trace.names)}")
+    if trace.samples:
+        out.append(f"  samples    {len(trace.samples)}")
 
     # Anything making the trace incomplete is reported here rather than left for the reader to infer from a suspiciously
     # small number.
@@ -439,6 +749,24 @@ def report(trace: Trace, top: int, root: str | None, depth: int) -> str:
         out.append(f"  {'count':>6}  {'min':>12}  {'max':>12}  {'last':>12}  name")
         for name, count, low, high, last in counters:
             out.append(f"  {count:>6}  {low:>12}  {high:>12}  {last:>12}  {name}")
+
+    if trace.samples:
+        by_process, by_function = summarise_samples(trace, symbols or Symbols(trace, None, None))
+        count = len(trace.samples)
+
+        out.append("")
+        out.append(f"Samples by process (each {microseconds(SAMPLE_MICROSECONDS)} of a busy processor)")
+        out.append(f"  {'samples':>8}  {'share':>6}  {'id':>6}  name")
+        for name, identity, samples in by_process[:top]:
+            out.append(f"  {samples:>8}  {100.0 * samples / count:>5.1f}%  {identity:>6}  {name}")
+
+        out.append("")
+        out.append(f"Functions by samples (top {min(top, len(by_function))} of {len(by_function)})")
+        out.append(f"  {'self':>8}  {'share':>6}  {'total':>8}  {'share':>6}  function")
+        for function, module, own, total in by_function[:top]:
+            where = f"  [{os.path.basename(module)}]" if module and not function.startswith(module) else ""
+            shares = f"{100.0 * own / count:>5.1f}%  {total:>8}  {100.0 * total / count:>5.1f}%"
+            out.append(f"  {own:>8}  {shares}  {function}{where}")
 
     if root:
         rows = tree_rows(trace, root, depth)
@@ -499,7 +827,83 @@ def compare(before: Trace, after: Trace, top: int) -> str:
     return "\n".join(out) + "\n"
 
 
-def to_chrome_json(trace: Trace) -> str:
+def profile_events(trace: Trace, symbols: Symbols) -> list[dict]:
+    """The samples as V8's CPU profile events, the form of stack sample Perfetto's JSON importer reads: per thread, a
+    Profile giving its start, then a ProfileChunk holding the tree of the stacks seen, which sample is at which node,
+    and the time between samples. The UI shows them on the thread's track, with a flame graph of a selection.
+
+    Each thread is a profile of its own, keyed by its ID, since the importer keeps one clock and one node table per
+    profile and process, and a profile's time deltas must belong to one sequence."""
+    symbols.prepare(trace.samples)
+
+    threads: dict[tuple[int, int], list[Sample]] = defaultdict(list)
+    for sample in trace.samples:
+        threads[(sample.process, sample.thread)].append(sample)
+
+    events: list[dict] = []
+    for (process, thread), samples in sorted(threads.items()):
+        samples.sort(key=lambda sample: sample.timestamp)
+        start = samples[0].timestamp
+
+        events.append(
+            {
+                "ph": "P",
+                "name": "Profile",
+                "id": thread,
+                "pid": process,
+                "tid": thread,
+                "ts": start,
+                "cat": "sample",
+                "args": {"data": {"startTime": start}},
+            }
+        )
+
+        nodes: list[dict] = []
+        children: dict[tuple[int, Frame], int] = {}
+        leaves: list[int] = []
+        deltas: list[int] = []
+        previous = start
+
+        for sample in samples:
+            parent = 0
+            for frame in reversed(symbols.frames(sample)):
+                node = children.get((parent, frame))
+                if node is None:
+                    node = len(nodes) + 1
+                    children[(parent, frame)] = node
+                    entry = {"id": node, "callFrame": {"functionName": frame.function, "url": frame.module}}
+                    if parent:
+                        entry["parent"] = parent
+                    nodes.append(entry)
+                parent = node
+
+            # A stack nothing could be read from still counts, as the thread being busy.
+            if not parent:
+                parent = children.setdefault((0, Frame("(unknown)", "")), len(nodes) + 1)
+                if parent > len(nodes):
+                    nodes.append({"id": parent, "callFrame": {"functionName": "(unknown)", "url": ""}})
+
+            leaves.append(parent)
+            deltas.append(sample.timestamp - previous)
+            previous = sample.timestamp
+
+        events.append(
+            {
+                "ph": "P",
+                "name": "ProfileChunk",
+                "id": thread,
+                "pid": process,
+                "tid": thread,
+                "ts": start,
+                "cat": "sample",
+                "args": {"data": {"cpuProfile": {"nodes": nodes, "samples": leaves}, "timeDeltas": deltas}},
+            }
+        )
+
+    return events
+
+
+def to_chrome_json(trace: Trace, symbols: Symbols | None = None) -> str:
     events: list[dict] = []
 
     for process, name in sorted(trace.names.items()):
@@ -545,6 +949,9 @@ def to_chrome_json(trace: Trace) -> str:
                 }
             )
 
+    if trace.samples:
+        events.extend(profile_events(trace, symbols or Symbols(trace, None, None)))
+
     return json.dumps({"traceEvents": events, "displayTimeUnit": "ms"}, indent=1)
 
 
@@ -563,19 +970,40 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--top", type=int, default=25, help="rows in each ranked table")
     parser.add_argument("--tree", help="break one span down into what it is made of")
     parser.add_argument("--depth", type=int, default=6, help="how far --tree descends")
+    parser.add_argument(
+        "--flame",
+        action="store_true",
+        help="write the samples as folded stacks, for flamegraph.pl, inferno or speedscope, rather than a report",
+    )
+    parser.add_argument("--within", metavar="SPAN", help="keep only the samples taken inside a span of this name")
+    parser.add_argument(
+        "--symbols",
+        metavar="DIRECTORY",
+        help="where the .dbg files are; the architecture's build directory for a log in out/<arch>/<mode>",
+    )
+    parser.add_argument(
+        "--kernel", metavar="FILE", help="the kernel's .dbg file; that mode's for a log in out/<arch>/<mode>"
+    )
     parser.add_argument("--output", help="write here rather than to standard output")
     arguments = parser.parse_args(argv)
 
     trace = read(arguments.log)
+    if arguments.within:
+        trace.samples = within(trace, arguments.within)
 
-    if arguments.mode == "json":
-        text = to_chrome_json(trace)
+    directory, kernel = debug_locations(arguments.log, arguments.symbols, arguments.kernel)
+    symbols = Symbols(trace, directory, kernel)
+
+    if arguments.flame:
+        text = folded(trace, symbols, trace.samples)
+    elif arguments.mode == "json":
+        text = to_chrome_json(trace, symbols)
     elif arguments.mode == "compare":
         if not arguments.against:
             parser.error("compare needs --against")
         text = compare(trace, read(arguments.against), arguments.top)
     else:
-        text = report(trace, arguments.top, arguments.tree, arguments.depth)
+        text = report(trace, arguments.top, arguments.tree, arguments.depth, symbols)
 
     if arguments.output:
         Path(arguments.output).write_text(text)

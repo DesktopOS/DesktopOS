@@ -14,6 +14,7 @@
 #include <kernel/kernel.h>
 #include <kernel/process.h>
 #include <kernel/processor.h>
+#include <kernel/sampling.h>
 
 namespace desktop::kernel {
 namespace {
@@ -127,4 +128,14 @@ bool writeVectorState(TrapFrame &frame, const ThreadVectorState &state) {
 bool readSingleStep(const TrapFrame &, const Thread &thread) { return thread.singleStep(); }
 
 void writeSingleStep(TrapFrame &, Thread &thread, bool step) { thread.setSingleStep(step); }
+
+// The frame's sp is SP_EL0, which holds the running thread while the kernel runs. The kernel's own
+// stack is SP_EL1, which the vector moved down by exactly one frame before storing it.
+FrameLocation locateFrame(const TrapFrame &frame) {
+  if (fromUserMode(&frame)) {
+    return {frame.elr, frame.x[29], frame.sp, true};
+  }
+
+  return {frame.elr, frame.x[29], reinterpret_cast<uintptr_t>(&frame) + sizeof(TrapFrame), false};
+}
 } // namespace desktop::kernel

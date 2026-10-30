@@ -284,6 +284,14 @@ registers, which is why `schedule()` asks for its own re-examination on the proc
 it is running on rather than on the one it intends to preempt. Arming runs at timer
 level so the handler cannot land between lowering a deadline and arming for it, and
 `requestPreemption` only moves a deadline sooner: a later one is already covered.
+`withdrawPreemption` takes back a deadline that is still the one armed, so a processor
+going idle can sleep past it.
+
+Work that must look in on a busy processor shares its scheduler deadline: the x86-64
+frequency governor ([performance.md](performance.md)), the energy counters
+([energy.md](energy.md)) and the [sampling profiler](../library/trace.md#sampling). Each
+requests a deadline when the processor leaves its idle thread, withdraws it when the
+processor returns there, and from the timer interrupt says when it next wants one.
 
 A thread that outranks everything running takes a processor at once, with no minimum
 quantum for the preempted thread. The debug boot self-test

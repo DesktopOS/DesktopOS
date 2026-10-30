@@ -16,6 +16,7 @@
 #include <kernel/kernel.h>
 #include <kernel/process.h>
 #include <kernel/processor.h>
+#include <kernel/sampling.h>
 #include <kernel/timer.h>
 #include <x86intrin.h>
 
@@ -159,8 +160,9 @@ void requestTimer(uint64_t microseconds) {
 
 void requestPreemption(uint64_t microseconds) {
   // At timer level throughout, so the handler cannot run between lowering the deadline and arming
-  // for it and leave the timer armed for the replaced deadline.
-  InterruptProtection::Region protection(Irql::kTimer);
+  // for it and leave the timer armed for the replaced deadline. Or above it, for a caller arming
+  // from an IPI.
+  InterruptProtection::Region protection(std::max(getIrql(), Irql::kTimer));
 
   auto &deadline = currentPcb()->schedulerDeadline;
 
@@ -174,7 +176,7 @@ void requestPreemption(uint64_t microseconds) {
 }
 
 void withdrawPreemption(uint64_t microseconds) {
-  InterruptProtection::Region protection(Irql::kTimer);
+  InterruptProtection::Region protection(std::max(getIrql(), Irql::kTimer));
 
   auto &deadline = currentPcb()->schedulerDeadline;
   if (deadline.load() == microseconds) {
@@ -218,8 +220,9 @@ void timerHandler(TrapFrame *frame) {
   }
 
   // The frequency governor looks again while the processor stays busy, and the energy counters are
-  // read again, which a processor that never goes idle would otherwise not do.
-  auto governor = std::min(performanceTimer(now), energyTimer(now));
+  // read again, which a processor that never goes idle would otherwise not do. So does the sampling
+  // profiler, which records what this interrupted.
+  auto governor = std::min({performanceTimer(now), energyTimer(now), samplingTimer(*frame, now)});
   if (governor < deadline.load()) {
     deadline.store(governor);
   }

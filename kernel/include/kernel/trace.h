@@ -9,6 +9,7 @@
 #pragma once
 #include <base/system/systemcall.h>
 #include <desktop/trace_record.h>
+#include <stddef.h>
 #include <stdint.h>
 
 // The kernel's half of library/trace.md. It writes the same records to the same port as programs
@@ -22,9 +23,11 @@ bool traceEnabled(TraceCategory category);
 // Appends one record to this processor's buffer.
 //
 // The caller supplies the timestamp so the scheduling record can reuse the clock read selectThread
-// already makes. A caller without one passes zero and one is read.
+// already makes. A caller without one passes zero and one is read. A sample or image passes its
+// values, of which at most kMaxTraceValues are kept.
 void traceRecord(TraceKind kind, TraceCategory category, const char *name, uint64_t thread,
-                 uint64_t argument, uint64_t timestamp);
+                 uint64_t argument, uint64_t timestamp, const uint64_t *values = nullptr,
+                 size_t count = 0);
 
 inline void traceBegin(TraceCategory category, const char *name) {
   if (traceEnabled(category)) {

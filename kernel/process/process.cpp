@@ -301,14 +301,16 @@ ProcessRef Process::create(const std::string &name, uint64_t parentId) {
     throw InvalidParameterException();
   }
 
-  // Created before the object, because the constructor must not throw.
-  auto space = AddressSpace::create();
+  // Created before the object, because the constructor must not throw. The ID first, since the
+  // address space records whose it is.
+  auto id = allocateId();
+  auto space = AddressSpace::create(id);
   auto handles = std::make_unique<HandleTable>(space->account());
   auto attention = Attention::create();
 
-  auto created = (new Process(allocateId(), parentId, name, std::move(space), std::move(handles),
-                              std::move(attention)))
-                     ->makeShared<Process>();
+  auto created =
+      (new Process(id, parentId, name, std::move(space), std::move(handles), std::move(attention)))
+          ->makeShared<Process>();
 
   {
     Spinlock::Region lock(LiveLock);

@@ -57,9 +57,9 @@ public:
 
   ~AddressSpace();
 
-  // A new address space with the kernel half shared and the user half empty. The arena is empty
-  // until a loader sets it, so reserve fails until then.
-  static AddressSpaceRef create();
+  // A new address space with the kernel half shared and the user half empty, for the process with
+  // this ID. The arena is empty until a loader sets it, so reserve fails until then.
+  static AddressSpaceRef create(uint64_t processId);
 
   // Wraps the address space boot built, so the system process has one like every other process. It
   // owns nothing (those tables outlive every object) and only the first call may create it.
@@ -67,6 +67,14 @@ public:
 
   // Physical address of the top-level table, loaded on a context switch.
   physaddr_t root() const;
+
+  // The process this address space belongs to, zero for the system process's.
+  uint64_t processId() const { return processId_; }
+
+  // Records every labelled reservation as an image in the trace's sample category, so the host can
+  // name the addresses samples find in them. Labelling one records it too while the category is on.
+  // See library/trace.md#sampling.
+  void traceImages();
 
   bool isSystem() const;
 
@@ -308,6 +316,7 @@ private:
   Spinlock regionLock_;
 
   physaddr_t root_;
+  uint64_t processId_ = 0;
 
   std::atomic<uint64_t> pageLimit_ = 0;
   std::atomic<uint64_t> resident_ = 0;

@@ -12955,18 +12955,21 @@ static int useTracing() {
   return failures;
 }
 
-// Exercises the kernel's tracing: the mask, the buffers allocated on first use, and the flush that
-// drains them.
+// Exercises the kernel's tracing: the mask, the buffers allocated on first use, the sampling timer
+// and its stack walks, and the flush that drains them.
 //
 // It cannot check content, for the same reason as the case above. A run with
 // -Dtrace_categories=sched instead checks that the report's per-process processor time agrees with
-// the statistics service over the same interval: two independent measurements of one number.
+// the statistics service over the same interval: two independent measurements of one number. The
+// samples taken here reach the run's log, where tools/trace-report.py names them.
 static int useKernelTracing() {
   int failures = 0;
 
+  auto categories = desktop::traceCategoryBit(desktop::TraceCategory::kSched) |
+                    desktop::traceCategoryBit(desktop::TraceCategory::kSample);
+
   uint64_t previous = ~uint64_t{0};
-  if (desktop::base::traceControl(desktop::traceCategoryBit(desktop::TraceCategory::kSched),
-                                  &previous) != desktop::SystemCallError::kSuccess) {
+  if (desktop::base::traceControl(categories, &previous) != desktop::SystemCallError::kSuccess) {
     debugf("  The kernel would not take a trace mask.\n");
     ++failures;
   }
@@ -12985,13 +12988,20 @@ static int useKernelTracing() {
     nanosleep(&pause, nullptr);
   }
 
+  // And something to sample: a processor kept busy for a few sampling periods, partly in this
+  // program and partly in the kernel, so both walks run.
+  auto until = nowMicroseconds() + 10000;
+  while (nowMicroseconds() < until) {
+    sched_yield();
+  }
+
   uint64_t restored = 0;
   if (desktop::base::traceControl(previous, &restored) != desktop::SystemCallError::kSuccess) {
     debugf("  The kernel would not take the mask back.\n");
     ++failures;
   }
 
-  if (restored != desktop::traceCategoryBit(desktop::TraceCategory::kSched)) {
+  if (restored != categories) {
     debugf("  The mask that came back was not the one that was set.\n");
     ++failures;
   }

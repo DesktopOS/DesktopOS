@@ -10,6 +10,7 @@
 
 #include <cstdio>
 #include <cstring>
+#include <iterator>
 #include <kernel/commandline.h>
 #include <kernel/compress.h>
 #include <kernel/pager.h>
@@ -314,10 +315,11 @@ size_t AddressSpace::regions(uintptr_t after, desktop::RegionEntry *entries, siz
   return found;
 }
 
-AddressSpaceRef AddressSpace::create() {
+AddressSpaceRef AddressSpace::create(uint64_t processId) {
   // Created first, so a failure leaves nothing to undo.
   auto account = MemoryAccount::create();
   auto space = (new AddressSpace(createUserAddressSpace(), true))->makeShared<AddressSpace>();
+  space->processId_ = processId;
   space->account_ = std::move(account);
   space->regions_.charge().account = space->account_.get();
   return space;
@@ -673,6 +675,29 @@ void AddressSpace::labelIn(Vmar &vmar, const char *label, size_t length, uintptr
   }
   vmar.label_[length] = 0;
   vmar.labelBase_ = base;
+
+  if (length && traceEnabled(TraceCategory::kSample)) {
+    uint64_t values[] = {vmar.start_, vmar.limit_, base};
+    traceRecord(TraceKind::kImage, TraceCategory::kSample, vmar.label_, 0, processId_, 0, values,
+                std::size(values));
+  }
+}
+
+void AddressSpace::traceImages() {
+  if (!traceEnabled(TraceCategory::kSample)) {
+    return;
+  }
+
+  // Recorded under the lock, which keeps each reservation and its label in place. A record is an
+  // append to this processor's buffer, so the lock is held for no longer than the walk.
+  Spinlock::Region lock(regionLock_);
+  for (const auto &span : regions_) {
+    if (span.payload->label_[0]) {
+      uint64_t values[] = {span.start, span.limit, span.payload->labelBase_};
+      traceRecord(TraceKind::kImage, TraceCategory::kSample, span.payload->label_, 0, processId_, 0,
+                  values, std::size(values));
+    }
+  }
 }
 
 void AddressSpace::describe(uintptr_t address, char *buffer, size_t size) {

@@ -393,12 +393,19 @@ void installInterruptHandler(int irq, IsrFunction isr, void *context) {
 uint64_t dispatchInterrupt(TrapFrame *frame) {
   uint64_t reschedule = 0;
 
+  // For the timer's sampling, the one handler that looks at what was interrupted. Restored on the
+  // way out in case this interrupted another dispatch.
+  auto &interrupted = currentPcb()->interruptedFrame;
+  auto *outer = interrupted;
+  interrupted = frame;
+
   for (;;) {
     uint64_t acknowledged;
     asm volatile("mrs %0, s3_0_c12_c12_0" : "=r"(acknowledged));
 
     auto hardwareInterrupt = static_cast<unsigned>(acknowledged & 0xffffff);
     if (hardwareInterrupt == kSpuriousInterrupt) {
+      interrupted = outer;
       return reschedule;
     }
 

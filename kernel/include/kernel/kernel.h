@@ -176,6 +176,15 @@ struct ProcessorControlBlock {
   // and the MPIDR_EL1 affinity on aarch64. 64 bits wide because the ARM value has four affinity
   // levels.
   uint64_t apicId;
+
+  // When this processor next records a profiling sample, or zero while it is not sampling: idle, or
+  // the category off. Only this processor uses it, at timer level or above. See
+  // kernel/kernel/sampling.cpp.
+  uint64_t sampleDue = 0;
+
+  // What the interrupt being dispatched interrupted, for the timer's sampling. Set by aarch64's
+  // dispatchInterrupt; x86-64's timer vector passes its frame to the handler instead.
+  TrapFrame *interruptedFrame = nullptr;
 };
 
 ProcessorControlBlock *currentPcb();
@@ -222,8 +231,12 @@ void requestTimer(uint64_t microseconds);
 // directly.
 //
 // Only moves the deadline earlier: a later deadline is already covered, and moving it would drop
-// the earlier request.
+// the earlier request. Callable up to IPI level.
 void requestPreemption(uint64_t microseconds);
+
+// Takes back a requestPreemption deadline that is no longer wanted, if it is still the one armed,
+// so the processor can sleep past it. A later or earlier deadline someone else asked for stays.
+void withdrawPreemption(uint64_t microseconds);
 
 // Slice expiry, which asks the scheduler to look again. Declared here because each processor's
 // control block holds the DPC that calls it.

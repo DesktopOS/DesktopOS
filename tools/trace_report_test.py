@@ -29,14 +29,43 @@ def load(name: str):
 
 report = load("trace-report.py")
 
-RECORD = struct.Struct("<QQQBBBBI")
+RECORD = struct.Struct("<QQQBBBBHH")
 
 
-def encode(timestamp, thread, argument, kind, category=0, processor=0xFF, name=""):
+def encode_values(values):
+    """Mirrors traceEncodeValues in trace_record.h: zigzag differences in LEB128."""
+    out = bytearray()
+    previous = 0
+    for value in values:
+        difference = (value - previous + (1 << 63)) % (1 << 64) - (1 << 63)
+        previous = value
+        zigzag = ((difference << 1) ^ (difference >> 63)) % (1 << 64)
+        while True:
+            group = zigzag & 0x7F
+            zigzag >>= 7
+            out.append(group | (0x80 if zigzag else 0))
+            if not zigzag:
+                break
+    return bytes(out)
+
+
+def encode(timestamp, thread, argument, kind, category=0, processor=0xFF, name="", values=()):
     raw = name.encode()
-    fixed = RECORD.pack(timestamp, thread, argument, kind, category, processor, len(raw), 0)
-    span = (32 + len(raw) + 7) & ~7
-    return fixed + raw + bytes(span - 32 - len(raw))
+    data = encode_values(values)
+    fixed = RECORD.pack(timestamp, thread, argument, kind, category, processor, len(raw), len(data), 0)
+    span = (32 + len(raw) + len(data) + 7) & ~7
+    return fixed + raw + data + bytes(span - 32 - len(raw) - len(data))
+
+
+SAMPLE = 10
+
+
+def sample(timestamp, process, thread, stack, processor=0):
+    return encode(timestamp, thread, process, report.KIND_SAMPLE, SAMPLE, processor, values=stack)
+
+
+def image(timestamp, process, label, start, limit, base):
+    return encode(timestamp, 0, process, report.KIND_IMAGE, SAMPLE, 0, name=label, values=(start, limit, base))
 
 
 def lines(process, thread, payload, block=768, start=0):
@@ -52,7 +81,8 @@ def lines(process, thread, payload, block=768, start=0):
     while at < len(payload):
         end = at
         while end < len(payload):
-            span = (32 + payload[end + 27] + 7) & ~7
+            data = struct.unpack_from("<H", payload, end + 28)[0]
+            span = (32 + payload[end + 27] + data + 7) & ~7
             if ((end - at) + span) > block:
                 break
 
@@ -392,6 +422,110 @@ class ReportTest(unittest.TestCase):
         self.assertIn("Counters (last value)", text)
         self.assertIn("launchMedian", text)
         self.assertIn("-15000", text)
+
+
+class SampleTest(unittest.TestCase):
+    """Samples and the images that name them, without a build: frames are named by object and offset."""
+
+    LIBRARY = 0x7000_0000_0000
+    KERNEL = 0xFFFF_0000_0010_0000
+
+    def trace(self):
+        payload = b"".join(
+            [
+                encode(0, 1, 5, report.KIND_PROCESS, name="Worker"),
+                image(1, 5, "libwork.so", self.LIBRARY, self.LIBRARY + 0x10000, self.LIBRARY),
+                encode(10, 9, 0, report.KIND_BEGIN, name="busy"),
+                sample(20, 5, 9, (self.LIBRARY + 0x100, self.LIBRARY + 0x2001)),
+                sample(21, 5, 9, (self.LIBRARY + 0x100, self.LIBRARY + 0x2001)),
+                encode(30, 9, 0, report.KIND_END, name="busy"),
+                sample(40, 5, 9, (self.KERNEL + 0x40, self.KERNEL + 0x81, self.LIBRARY + 0x3001)),
+            ]
+        )
+        return build("\n".join(lines(5, 9, payload)))
+
+    def test_values_round_trip_across_the_halves(self):
+        stack = (self.KERNEL + 4, self.KERNEL, self.LIBRARY + 0x10, 0x1000, 2**64 - 1)
+        self.assertEqual(report.decode_values(encode_values(stack)), stack)
+
+    def test_samples_and_images_decode(self):
+        trace = self.trace()
+        self.assertEqual(len(trace.samples), 3)
+        self.assertEqual(trace.samples[0].process, 5)
+        self.assertEqual(trace.samples[0].thread, 9)
+        self.assertEqual(trace.samples[2].stack, (self.KERNEL + 0x40, self.KERNEL + 0x81, self.LIBRARY + 0x3001))
+        self.assertEqual(len(trace.images), 1)
+        self.assertEqual(trace.images[0].label, "libwork.so")
+
+    def test_malformed_values_reject_the_block(self):
+        # A value whose last byte still says another follows.
+        raw = RECORD.pack(5, 1, 1, report.KIND_SAMPLE, SAMPLE, 0, 0, 2, 0) + b"\x81\x81" + bytes(6)
+        trace = build("\n".join(lines(1, 1, raw)))
+        self.assertEqual(trace.damaged_blocks, 1)
+        self.assertEqual(trace.samples, [])
+
+    def test_folded_stacks_put_the_root_first_and_mark_the_kernel(self):
+        trace = self.trace()
+        text = report.folded(trace, report.Symbols(trace, None, None), trace.samples)
+        self.assertIn("Worker;libwork.so+0x2001;libwork.so+0x100 2\n", text)
+        self.assertIn("Worker;libwork.so+0x3001;0xffff000000100081_[k];0xffff000000100040_[k] 1\n", text)
+
+    def test_within_keeps_samples_inside_the_span(self):
+        trace = self.trace()
+        inside = report.within(trace, "busy")
+        self.assertEqual([sample.timestamp for sample in inside], [20, 21])
+
+    def test_the_image_recorded_last_before_a_sample_names_it(self):
+        payload = b"".join(
+            [
+                image(1, 5, "old.so", self.LIBRARY, self.LIBRARY + 0x1000, self.LIBRARY),
+                sample(2, 5, 9, (self.LIBRARY + 0x10,)),
+                image(3, 5, "new.so", self.LIBRARY, self.LIBRARY + 0x1000, self.LIBRARY),
+                sample(4, 5, 9, (self.LIBRARY + 0x10,)),
+            ]
+        )
+        trace = build("\n".join(lines(5, 9, payload)))
+        symbols = report.Symbols(trace, None, None)
+        self.assertEqual([symbols.frames(each)[0].module for each in trace.samples], ["old.so", "new.so"])
+
+    def test_another_process_names_a_shared_file(self):
+        # Each file sits at one base in every process, so an image recorded by any process names the address.
+        payload = b"".join(
+            [
+                image(1, 5, "shared.so", self.LIBRARY, self.LIBRARY + 0x1000, self.LIBRARY),
+                sample(2, 6, 9, (self.LIBRARY + 0x10,)),
+            ]
+        )
+        trace = build("\n".join(lines(6, 9, payload)))
+        self.assertEqual(report.Symbols(trace, None, None).frames(trace.samples[0])[0].module, "shared.so")
+
+    def test_report_ranks_functions_by_samples(self):
+        text = report.report(self.trace(), 25, None, 6)
+        self.assertIn("samples    3", text)
+        self.assertIn("Samples by process", text)
+        functions = text[text.index("Functions by samples") :]
+        self.assertLess(functions.index("libwork.so+0x100"), functions.index("0xffff000000100040  [kernel]"))
+
+    def test_profile_events_share_nodes_between_samples(self):
+        import json
+
+        document = json.loads(report.to_chrome_json(self.trace()))
+        profiles = [event for event in document["traceEvents"] if event["ph"] == "P"]
+        self.assertEqual([event["name"] for event in profiles], ["Profile", "ProfileChunk"])
+        self.assertEqual(profiles[0]["args"]["data"]["startTime"], 20)
+
+        chunk = profiles[1]["args"]["data"]
+        nodes = {node["id"]: node for node in chunk["cpuProfile"]["nodes"]}
+        self.assertEqual(chunk["timeDeltas"], [0, 1, 19])
+        self.assertEqual(len(chunk["cpuProfile"]["samples"]), 3)
+
+        # The first two samples have the same stack, so the same leaf; its parent is the caller.
+        first, second, third = chunk["cpuProfile"]["samples"]
+        self.assertEqual(first, second)
+        self.assertNotEqual(first, third)
+        self.assertEqual(nodes[first]["callFrame"]["functionName"], "libwork.so+0x100")
+        self.assertEqual(nodes[nodes[first]["parent"]]["callFrame"]["functionName"], "libwork.so+0x2001")
+        self.assertNotIn("parent", nodes[nodes[first]["parent"]])
 
 
 class JsonTest(unittest.TestCase):

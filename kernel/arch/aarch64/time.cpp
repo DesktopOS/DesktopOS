@@ -15,6 +15,7 @@
 #include <kernel/kernel.h>
 #include <kernel/process.h>
 #include <kernel/processor.h>
+#include <kernel/sampling.h>
 #include <kernel/timer.h>
 
 // The ARM generic timer. Simpler than x86-64: CNTFRQ_EL0 gives the frequency instead of it having
@@ -168,6 +169,13 @@ bool timerIsr(void *) {
     deadline.store(kNoDeadline);
   }
 
+  // The sampling profiler records what this interrupted while the processor stays busy, which
+  // dispatchInterrupt says.
+  auto sample = samplingTimer(*currentPcb()->interruptedFrame, now);
+  if (sample < deadline.load()) {
+    deadline.store(sample);
+  }
+
   if (currentPcb()->number == 0) {
     if (NextDueTime <= now) {
       NextDueTime = -1;
@@ -265,8 +273,9 @@ void requestTimer(uint64_t microseconds) {
 
 void requestPreemption(uint64_t microseconds) {
   // At timer level throughout, so the handler cannot run between lowering the deadline and arming
-  // for it and leave the timer armed for the replaced deadline.
-  InterruptProtection::Region protection(Irql::kTimer);
+  // for it and leave the timer armed for the replaced deadline. Or above it, for a caller arming
+  // from an IPI.
+  InterruptProtection::Region protection(std::max(getIrql(), Irql::kTimer));
 
   auto &deadline = currentPcb()->schedulerDeadline;
 
@@ -277,6 +286,16 @@ void requestPreemption(uint64_t microseconds) {
   }
 
   armLocalTimerAtTimerLevel();
+}
+
+void withdrawPreemption(uint64_t microseconds) {
+  InterruptProtection::Region protection(std::max(getIrql(), Irql::kTimer));
+
+  auto &deadline = currentPcb()->schedulerDeadline;
+  if (deadline.load() == microseconds) {
+    deadline.store(kNoDeadline);
+    armLocalTimerAtTimerLevel();
+  }
 }
 
 void sleep(uint64_t minTime, uint64_t maxTime) {

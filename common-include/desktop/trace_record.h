@@ -7,6 +7,7 @@
  *   Desktop Shared Component
  **********************************************************/
 #pragma once
+#include <cstddef>
 #include <cstdint>
 
 // The trace record wire format, shared by the kernel (scheduling records), the base library
@@ -56,6 +57,18 @@ enum class TraceKind : uint8_t {
   // Names the process a block of records came from: `argument` is the process ID and the name is
   // the process name. The first record of a process's first block.
   kProcess,
+
+  // What a busy processor was running when the kernel's sampling timer fired. `thread` and
+  // `argument` are the thread and its process, as in kSwitch, and the record's values are the
+  // stack: the interrupted program counter, then each return address the frame-pointer walk found,
+  // innermost first. Kernel frames come before the user frames of a thread in a system call, and
+  // are told apart by address.
+  kSample,
+
+  // An object placed in a process, so the host can name what a sample's addresses are in. The name
+  // is the reservation's label, `argument` is the process ID, and the values are the reservation's
+  // start and limit and the address its offsets count from (the object's load bias).
+  kImage,
 };
 
 // Record categories, which callers filter on. A bit mask rather than a level because categories are
@@ -98,6 +111,10 @@ enum class TraceCategory : uint8_t {
   // See kernel/energy.md.
   kPower,
 
+  // Which code each busy processor is running, sampled on a timer with a stack walk, and the
+  // objects the samples' addresses fall in. See library/trace.md#sampling.
+  kSample,
+
   kCount
 };
 
@@ -111,10 +128,15 @@ inline constexpr uint64_t kTraceAllCategories =
 
 // Category names as spelled in DESKTOP_TRACE and the host tool's output, indexed by TraceCategory.
 inline constexpr const char *kTraceCategoryNames[] = {
-    "app", "loader", "rpc", "sched", "pager", "compress", "block", "fs", "ui", "power"};
+    "app", "loader", "rpc", "sched", "pager", "compress", "block", "fs", "ui", "power", "sample"};
 
-// One record: a fixed-size part, then `nameLength` bytes of name, then padding to a multiple of
-// eight, so the next record is aligned without an explicit offset.
+static_assert(sizeof(kTraceCategoryNames) / sizeof(kTraceCategoryNames[0]) ==
+                  static_cast<size_t>(TraceCategory::kCount),
+              "every category has a name");
+
+// One record: a fixed-size part, then `nameLength` bytes of name, then `dataLength` bytes of
+// values, then padding to a multiple of eight, so the next record is aligned without an explicit
+// offset.
 //
 // Names are copied rather than interned. Interning would shrink the wire format but needs a table
 // kept in sync, a protocol to deliver it, and handling for blocks arriving before their table.
@@ -140,7 +162,14 @@ struct TraceRecord {
   uint8_t processor;
 
   uint8_t nameLength;
-  uint32_t reserved;
+
+  // The values after the name, for the kinds that carry them (kSample and kImage), and zero for the
+  // rest. Each value is written as the zigzag-encoded difference from the one before it (the first
+  // from zero) in unsigned LEB128. A stack's return addresses mostly differ in their low bits, so
+  // this keeps a sample to about half the size of whole words, which matters on a console that
+  // moves a byte per register write.
+  uint16_t dataLength;
+  uint16_t reserved;
 };
 
 static_assert(sizeof(TraceRecord) == 32, "the host tool decodes this layout by hand");
@@ -150,6 +179,59 @@ inline constexpr uint8_t kTraceUnknownProcessor = 0xff;
 // The longest name a record can carry. The length is one byte, and names are source literals, so
 // nothing should approach this.
 inline constexpr unsigned kMaxTraceNameLength = 255;
+
+// The most values a record carries, and so the deepest stack a sample keeps.
+inline constexpr unsigned kMaxTraceValues = 64;
+
+// The longest a value can be once encoded: ten groups of seven bits.
+inline constexpr unsigned kMaxTraceValueBytes = 10;
+
+// The bytes a record takes in a buffer, padding included.
+inline constexpr size_t traceRecordSpan(size_t nameLength, size_t dataLength) {
+  return (sizeof(TraceRecord) + nameLength + dataLength + 7) & ~size_t{7};
+}
+
+inline size_t traceRecordSpan(const TraceRecord &record) {
+  return traceRecordSpan(record.nameLength, record.dataLength);
+}
+
+// The longest name a record with values carries, which is an image's label. Shorter than other
+// names so the largest record stays small enough for a block.
+inline constexpr unsigned kMaxTraceValuedNameLength = 63;
+
+// The largest record either writer produces: the longest name and no values, or the most values
+// with the longest name allowed beside them. Blocks are cut at record boundaries, so a block must
+// be able to hold one of these.
+inline constexpr size_t kMaxTraceRecordSpan =
+    (traceRecordSpan(kMaxTraceValuedNameLength, size_t{kMaxTraceValues} * kMaxTraceValueBytes) >
+     traceRecordSpan(kMaxTraceNameLength, 0))
+        ? traceRecordSpan(kMaxTraceValuedNameLength, size_t{kMaxTraceValues} * kMaxTraceValueBytes)
+        : traceRecordSpan(kMaxTraceNameLength, 0);
+
+// Writes `count` values in the record encoding (see dataLength) and returns the bytes written, at
+// most count * kMaxTraceValueBytes. With `into` null, only returns how many it would write.
+inline size_t traceEncodeValues(const uint64_t *values, size_t count, uint8_t *into) {
+  size_t at = 0;
+  uint64_t previous = 0;
+
+  for (size_t index = 0; index < count; ++index) {
+    auto difference = static_cast<int64_t>(values[index] - previous);
+    previous = values[index];
+
+    auto zigzag =
+        (static_cast<uint64_t>(difference) << 1) ^ static_cast<uint64_t>(difference >> 63);
+    do {
+      auto group = static_cast<uint8_t>(zigzag & 0x7f);
+      zigzag >>= 7;
+      if (into) {
+        into[at] = zigzag ? (group | 0x80) : group;
+      }
+      ++at;
+    } while (zigzag);
+  }
+
+  return at;
+}
 
 // Debug-port line format: TRACE <processId> <threadId> <sequence> <base64>.
 // Each block contains whole records and is independently decodable. Lost/truncated lines

@@ -35,15 +35,16 @@ SystemCallError traceControl(uint64_t categories, uint64_t *previous) {
 }
 
 SystemCallError traceFlushKernel() {
-  // Flush first. Scheduling records carry only IDs (the scheduler should not copy names on every
-  // switch), so process names are added here, and a name appended to a full buffer would be
-  // dropped.
+  // Flush first. Scheduling records and samples carry only IDs (the scheduler should not copy names
+  // on every switch), so process names are added here, and a name appended to a full buffer would
+  // be dropped.
   kernel::traceFlushAll();
 
   // At passive level with nothing held, so walking the live list is allowed here, unlike at the
   // switch. Only a process that started and exited between two flushes goes unnamed, and the report
   // shows "process <id>" for it.
-  if (kernel::traceEnabled(TraceCategory::kSched)) {
+  auto sampling = kernel::traceEnabled(TraceCategory::kSample);
+  if (kernel::traceEnabled(TraceCategory::kSched) || sampling) {
     desktop::ProcessListEntry entries[kMaxProcessListBatch];
     uint64_t after = 0;
 
@@ -64,8 +65,9 @@ SystemCallError traceFlushKernel() {
         memcpy(name, entries[index].name, length);
         name[length] = '\0';
 
-        kernel::traceRecord(TraceKind::kProcess, TraceCategory::kSched, name, 0, entries[index].id,
-                            0);
+        kernel::traceRecord(TraceKind::kProcess,
+                            sampling ? TraceCategory::kSample : TraceCategory::kSched, name, 0,
+                            entries[index].id, 0);
 
         // list() includes the cursor ID, so the next batch starts one past the last ID reported.
         after = entries[index].id + 1;
@@ -74,6 +76,15 @@ SystemCallError traceFlushKernel() {
       if (reported < kMaxProcessListBatch) {
         break;
       }
+    }
+  }
+
+  // The objects every live process has placed, again. Each was recorded when it was labelled, but
+  // that record may have been dropped from a full buffer, and these are what samples are named by.
+  if (sampling) {
+    uint64_t id = 0;
+    while (auto space = Process::nextRunningSpace(id, id)) {
+      space->traceImages();
     }
   }
 

@@ -12,6 +12,7 @@
 #include <cstdio>
 #include <cstring>
 #include <kernel/energy.h>
+#include <kernel/sampling.h>
 #include <kernel/trace.h>
 
 namespace desktop::kernel {
@@ -736,9 +737,11 @@ void Thread::selectThread() {
   }
 
   // The energy counters are read where the processor starts or stops being busy, so a core's total
-  // is current when it goes idle and its time idle is counted when it wakes.
+  // is current when it goes idle and its time idle is counted when it wakes. Sampling starts and
+  // stops there too, since only a busy processor is sampled.
   if (wasIdle != toIdle) {
     energySwitch(toIdle, now);
+    samplingSwitch(toIdle, now);
   }
 
   // A thread whose slice is used up starts a new one, so its deadline moves. A thread preempted

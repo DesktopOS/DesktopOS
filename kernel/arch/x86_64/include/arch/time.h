@@ -22,10 +22,6 @@ extern uint64_t TscCyclesInOneMicrosecond;
 // measures a coming idle period against.
 uint64_t nextLocalDeadline();
 
-// Takes back a requestPreemption deadline that is no longer wanted, if it is still the one armed,
-// so the processor can sleep past it. A later or earlier deadline someone else asked for stays.
-void withdrawPreemption(uint64_t microseconds);
-
 // Makes the monotonic clock read `microseconds` now and advance from there. Waking from suspend
 // restarts the timestamp counter, and the clock carries on from the reading taken before it
 // stopped, so time asleep is not counted and no timer fires early for it. Only called while every

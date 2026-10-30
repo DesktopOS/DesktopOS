@@ -10,6 +10,7 @@
 #include <kernel/debug.h>
 #include <kernel/kernel.h>
 #include <kernel/processor.h>
+#include <kernel/sampling.h>
 #include <kernel/trace.h>
 #include <new>
 #include <stdio.h>
@@ -28,14 +29,16 @@ constexpr size_t kBufferBytes = 1024 * 1024;
 
 // As in the user-mode half: one line is one debugWrite, sized so the port's lock is held briefly.
 constexpr size_t kBlockBytes = 768;
+static_assert(kBlockBytes >= kMaxTraceRecordSpan, "a block must hold the largest record");
 
 std::atomic_uint64_t Categories{0};
 
 // Categories this half produces. A request naming only user-mode categories (loader, rpc, app)
 // needs no buffers here, so no megabyte per processor is allocated for it.
-constexpr uint64_t kKernelCategories = traceCategoryBit(TraceCategory::kSched) |
-                                       traceCategoryBit(TraceCategory::kPager) |
-                                       traceCategoryBit(TraceCategory::kCompress);
+constexpr uint64_t kKernelCategories =
+    traceCategoryBit(TraceCategory::kSched) | traceCategoryBit(TraceCategory::kPager) |
+    traceCategoryBit(TraceCategory::kCompress) | traceCategoryBit(TraceCategory::kPower) |
+    traceCategoryBit(TraceCategory::kSample);
 
 struct Buffer {
   uint8_t *bytes;
@@ -84,13 +87,21 @@ size_t encodeBase64(const uint8_t *from, size_t length, char *into) {
 // Appends one record. The caller has already raised the level, so nothing on this processor can
 // interrupt into the same buffer.
 void append(Buffer &into, TraceKind kind, TraceCategory category, const char *name, uint64_t thread,
-            uint64_t argument, uint64_t timestamp) {
+            uint64_t argument, uint64_t timestamp, const uint64_t *values = nullptr,
+            size_t count = 0) {
   size_t nameLength = name ? strlen(name) : 0;
-  if (nameLength > kMaxTraceNameLength) {
-    nameLength = kMaxTraceNameLength;
+  auto longest = count ? kMaxTraceValuedNameLength : kMaxTraceNameLength;
+  if (nameLength > longest) {
+    nameLength = longest;
   }
 
-  auto span = (sizeof(TraceRecord) + nameLength + 7) & ~size_t{7};
+  // Measured before being written in place, since the record's length depends on it.
+  if (count > kMaxTraceValues) {
+    count = kMaxTraceValues;
+  }
+  auto dataLength = traceEncodeValues(values, count, nullptr);
+
+  auto span = traceRecordSpan(nameLength, dataLength);
   if ((into.used + span) > kBufferBytes) {
     ++into.dropped;
     return;
@@ -107,6 +118,7 @@ void append(Buffer &into, TraceKind kind, TraceCategory category, const char *na
   // thread moved onto.
   record->processor = static_cast<uint8_t>(currentPcb()->number);
   record->nameLength = static_cast<uint8_t>(nameLength);
+  record->dataLength = static_cast<uint16_t>(dataLength);
   record->reserved = 0;
 
   auto *into_ = into.bytes + into.used + sizeof(TraceRecord);
@@ -114,20 +126,21 @@ void append(Buffer &into, TraceKind kind, TraceCategory category, const char *na
     memcpy(into_, name, nameLength);
   }
 
-  memset(into_ + nameLength, 0, span - sizeof(TraceRecord) - nameLength);
+  traceEncodeValues(values, count, into_ + nameLength);
+
+  auto written = nameLength + dataLength;
+  memset(into_ + written, 0, span - sizeof(TraceRecord) - written);
   into.used += span;
 }
 
 // The end of a block starting at `at`: as many whole records as fit, never a partial one.
 //
 // Splitting at a fixed length would make every record after a lost line unreadable, which is common
-// on a shared console. A record is at most 288 bytes and a block 768, so this always makes
-// progress.
+// on a shared console. A block holds the largest record, so this always makes progress.
 size_t blockEnd(const uint8_t *bytes, size_t used, size_t at) {
   auto end = at;
   while (end < used) {
-    const auto *record = reinterpret_cast<const TraceRecord *>(bytes + end);
-    auto span = (sizeof(TraceRecord) + record->nameLength + 7) & ~size_t{7};
+    auto span = traceRecordSpan(*reinterpret_cast<const TraceRecord *>(bytes + end));
     if (((end - at) + span) > kBlockBytes) {
       break;
     }
@@ -164,7 +177,7 @@ bool traceEnabled(TraceCategory category) {
 }
 
 void traceRecord(TraceKind kind, TraceCategory category, const char *name, uint64_t thread,
-                 uint64_t argument, uint64_t timestamp) {
+                 uint64_t argument, uint64_t timestamp, const uint64_t *values, size_t count) {
   auto *buffers = Buffers;
   if (!buffers) {
     return;
@@ -194,7 +207,7 @@ void traceRecord(TraceKind kind, TraceCategory category, const char *name, uint6
     append(held, TraceKind::kDrop, category, "dropped", 0, lost, timestamp);
   }
 
-  append(held, kind, category, name, thread, argument, timestamp);
+  append(held, kind, category, name, thread, argument, timestamp, values, count);
 }
 
 SystemCallError traceSetCategories(uint64_t categories, uint64_t *previous) {
@@ -229,6 +242,12 @@ SystemCallError traceSetCategories(uint64_t categories, uint64_t *previous) {
   auto was = Categories.exchange(categories, std::memory_order_relaxed);
   if (previous) {
     *previous = was;
+  }
+
+  // After the mask, so the processors armed find sampling on.
+  auto sample = traceCategoryBit(TraceCategory::kSample);
+  if ((categories & sample) && !(was & sample)) {
+    startSampling();
   }
 
   return SystemCallError::kSuccess;

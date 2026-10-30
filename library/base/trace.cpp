@@ -36,6 +36,7 @@ constexpr size_t kBufferBytes = 64 * 1024;
 // lock is what keeps lines from interleaving with other processors', and a line split across calls
 // could not be reassembled.
 constexpr size_t kBlockBytes = 768;
+static_assert(kBlockBytes >= kMaxTraceRecordSpan, "a block must hold the largest record");
 
 // Categories are read from the environment on first use. The top bit marks that this has not
 // happened, so the common path is one relaxed load and a test.
@@ -171,13 +172,11 @@ size_t encodeBase64(const uint8_t *from, size_t length, char *into) {
 // The end of a block starting at `at`: as many whole records as fit, never a partial one.
 //
 // Splitting at a fixed length would make every record after a lost line unreadable, which is common
-// on a shared console. A record is at most 288 bytes and a block 768, so this always makes
-// progress.
+// on a shared console. A block holds the largest record, so this always makes progress.
 size_t blockEnd(const uint8_t *bytes, size_t used, size_t at) {
   auto end = at;
   while (end < used) {
-    const auto *record = reinterpret_cast<const TraceRecord *>(bytes + end);
-    auto span = (sizeof(TraceRecord) + record->nameLength + 7) & ~size_t{7};
+    auto span = traceRecordSpan(*reinterpret_cast<const TraceRecord *>(bytes + end));
     if (((end - at) + span) > kBlockBytes) {
       break;
     }
@@ -223,7 +222,7 @@ bool reserve(Buffer *held, uint64_t timestamp, TraceKind kind, TraceCategory cat
   }
 
   // Padded so the next record is aligned, letting the host walk a block without explicit offsets.
-  auto span = (sizeof(TraceRecord) + nameLength + 7) & ~size_t{7};
+  auto span = traceRecordSpan(nameLength, 0);
 
   if ((held->used + span) > kBufferBytes) {
     traceFlush();
@@ -244,6 +243,7 @@ bool reserve(Buffer *held, uint64_t timestamp, TraceKind kind, TraceCategory cat
   record->category = category;
   record->processor = kTraceUnknownProcessor;
   record->nameLength = static_cast<uint8_t>(nameLength);
+  record->dataLength = 0;
   record->reserved = 0;
 
   auto *into = held->bytes + held->used + sizeof(TraceRecord);

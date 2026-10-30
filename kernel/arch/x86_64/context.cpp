@@ -13,6 +13,7 @@
 #include <kernel/kernel.h>
 #include <kernel/process.h>
 #include <kernel/processor.h>
+#include <kernel/sampling.h>
 
 namespace desktop::kernel {
 
@@ -179,6 +180,12 @@ bool writeVectorState(TrapFrame &frame, const ThreadVectorState &state) {
 }
 
 bool readSingleStep(const TrapFrame &frame, const Thread &) { return frame.rflags & kTrapFlag; }
+
+// Long mode pushes the stack pointer on every interrupt, from ring zero too, so the frame has the
+// interrupted code's whichever ring it was in.
+FrameLocation locateFrame(const TrapFrame &frame) {
+  return {frame.rip, frame.rbp, frame.rsp, (frame.cs & 3) != 0};
+}
 
 // The trap flag is the thread's own: it is restored with the rest of rflags, and raises a
 // single-step exception after each instruction for as long as it stays set.
