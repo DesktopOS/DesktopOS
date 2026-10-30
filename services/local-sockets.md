@@ -190,11 +190,28 @@ connecting socket's own name is not sent.
 Only [tmpfs](tmpfs/tmpfs.cpp) holds sockets' names, so they can be made under `/tmp`.
 The volumes' formats (desktopfs and FAT) have no kind of entry for them, so `bind()`
 there fails with `EOPNOTSUPP`, and `/dev`, the boot archive and the namespace's own
-directories are read-only (`EROFS`). A program that puts its socket beside its other
+directories are read-only (`EROFS`); `/dev` holds the [service sockets](#service-sockets). A program that puts its socket beside its other
 files, as `gpg-agent` does under `~/.gnupg`, fails there and needs pointing at `/tmp`.
 Supporting a volume needs a `socket` object in its format; the listeners would still
 live in the memory of the file system service, so a name kept across a boot would refuse
 connections until something listened on it again, as a stale name does on Linux.
+
+### Service sockets
+
+A few names in `/dev` are sockets a service answers rather than a listening program:
+`/dev/ssh-agent`, the [key agent](keys.md#the-ssh-agent-protocol). Connecting to one, PosixFs
+answers `Directory.connect` with the name of a service and a *facet*, the protocol the connection is
+to speak, and drops the channel it was sent; the C library then opens that service itself
+(`ServiceRegistry.open` in [service_registry.capnp](loader/service_registry.capnp)) and makes a
+connected stream socket of the channel it is given. So the service learns who connected from the
+Loader, as it does for any open, and may refuse a program that was not given it: `connect()` then
+fails with `EACCES`. A socket listening in `/tmp` could not do this, since a listener learns nothing
+of who connects, and each sandbox sees a `/tmp` of its own.
+
+The service reads and writes the channel's bytes as the peer of a stream socket would, so the
+program cannot tell the difference. Only streams connect (`EPROTOTYPE` otherwise), nothing can bind
+or listen there, and the names are fixed when PosixFs is built (`Content::kService` in
+[posixfs.cpp](posixfs/posixfs.cpp)).
 
 ## Limitations
 

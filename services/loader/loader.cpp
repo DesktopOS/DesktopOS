@@ -1594,7 +1594,8 @@ public:
     }
 
     auto status = SystemCallError::kSuccess;
-    auto service = co_await connectTo(name, status, session);
+    auto service =
+        co_await connectTo(name, status, session, {}, context.params().getFacet().cStr());
     if (!service.valid()) {
       context.fail(status);
       co_return;
@@ -1611,10 +1612,9 @@ public:
   // Implements ServiceRegistry::open, and is also used by the loader to reach services itself (such
   // as the namespace), since it is the registry. `requester` is the requesting session, or zero for
   // the loader's own opens, which may open anything and pass `ownScopes` as their scopes.
-  desktop::base::Async<desktop::base::Channel> connectTo(const std::string &name,
-                                                         SystemCallError &status,
-                                                         uint64_t requester = 0,
-                                                         std::vector<std::string> ownScopes = {}) {
+  desktop::base::Async<desktop::base::Channel>
+  connectTo(const std::string &name, SystemCallError &status, uint64_t requester = 0,
+            std::vector<std::string> ownScopes = {}, std::string facet = {}) {
     status = SystemCallError::kNotFound;
 
     auto declaration = declarationFor(name);
@@ -1717,6 +1717,7 @@ public:
       request.handles.client = std::move(pair.second);
       request.setSession(requester);
       request.setService(name);
+      request.setFacet(facet);
       if (const auto *asking = sessionById(requester)) {
         request.setApplication(asking->application);
         request.setSandbox(asking->permissions.files.temporary);

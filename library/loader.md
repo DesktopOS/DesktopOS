@@ -36,7 +36,9 @@ declared.
   connection (`Provider.connect` in
   [service_registry.capnp](../services/loader/service_registry.capnp)). Several
   entries can give one service several scopes, and a scope may be given for a
-  baseline service. What a scope means is the provider's business. A scope can name
+  baseline service. What a scope means is the provider's business, as is a *facet*,
+  which the opener may name to choose which of a service's protocols the connection speaks
+  (`ServiceRegistry.open`), and which carries no authority. A scope can name
   part of another after a slash, as `keys:ssh/github` is part of `keys:ssh`: an entry
   holding the wider scope covers the narrower one, so a launch bounded by one and
   declaring the other has the narrower (`holdsScope` in
@@ -127,6 +129,8 @@ The Loader's own opens are not checked, and carry the scopes they need: its open
 | `open` | `command` | running command lines through the Open service; see [services/open.md](../services/open.md) |
 | `policy` | `open` | asking what an installed application may have, which may show its review sheet, and keeping the files chosen for one in a file dialog; see [services/policy.md](../services/policy.md) |
 | `policy` | `manage` | listing what applications were approved and given, and taking it back, as the Settings window's Privacy page does |
+| `keys` | `ssh`, or `ssh/<name>` | signing with every SSH key the key agent keeps, or the one named; see [services/keys.md](../services/keys.md#scopes) |
+| `keys` | `manage` | adding, making, removing and renaming keys |
 
 The device scopes are enforced by the Device Manager, which holds each caller's
 scopes beside its connection; see
@@ -149,8 +153,9 @@ program has what its declaration and its launcher's **authority** both allow, as
   It covers every declaration, so each of them has its whole declaration. A program with
   full access may open every service and make executable memory, and its opens carry only the
   scopes any program has on a system without sandboxes, `kFullAccessScopes` in
-  [manifest.h](../services/loader/manifest.h): `network:internet` and `network:local`. Any other
-  scope is a privilege a provider gives only where a declaration names it.
+  [manifest.h](../services/loader/manifest.h): `network:internet`, `network:local`, and `keys:ssh`
+  and `keys:manage` for the person's SSH keys. Any other scope is a privilege a provider gives only
+  where a declaration names it.
 - **A program without a declaration** has its launcher's authority, as a program with
   one bounded only by it would: zsh started from a terminal with full access has full
   access, and a program built under `~/bin` can open a socket when its launcher could.
@@ -554,7 +559,8 @@ relocatable, so the same directory runs as `/User/Apps/Doom/Doom` or
   `application` may appear. A bundle may not use what only the system's manifests grant: `devices` with
   any scope but `gpu`, `volumes`, a wildcard, a `driver.`, `filesystem.` or `bar.` service (a
   [bar item](bar/README.md) acts with its service's authority), a scope of
-  `loader`, `open` or `policy`, `windows:trusted`, or `"files": "all"`. The manifest is not authenticated, so it limits honest programs rather
+  `loader`, `open` or `policy`, `windows:trusted`, a scope of `keys` but `ssh` and those below it,
+  or `"files": "all"`. The manifest is not authenticated, so it limits honest programs rather
   than confining hostile ones; what makes it a boundary is that the system-only
   services stay out of reach. A manifest that does not parse or breaks these rules
   fails the launch, with the reason in the log, rather than running the program with

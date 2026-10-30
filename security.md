@@ -1,7 +1,7 @@
 # Security model (proposal)
 
 This is a proposal. None of it is built except [Spawning](#spawning), [Opening](#opening),
-[Identity](#identity), [file views](#file-views), [network reach](#network),
+[Identity](#identity), [file views](#file-views), [network reach](#network), [keys](#keys),
 [the review sheet](#the-review-sheet), [the powerbox](#the-powerbox),
 [terminal profiles](#terminal-profiles), [the trusted path](#policy-and-the-trusted-path) and
 [services acting for clients](#services-acting-for-clients) where marked, and where it says
@@ -30,10 +30,11 @@ in [loader.md](library/loader.md#limitations).
 The system is for power users. Where a guarantee would cost the user's time again and again, as UAC
 and SELinux do, the guarantee gives way:
 
-- **Nothing prompts while it runs.** The user consents at two moments only: once, on a
+- **Nothing prompts while it runs**, with one exception. The user consents once, on a
   [review sheet](#the-review-sheet), when an application is first opened from the desktop, and
   by acting through the [powerbox](#the-powerbox), where the action is the consent. A use a program
-  did not declare is refused and logged, not prompted for.
+  did not declare is refused and logged, not prompted for. The exception is a confined program's
+  first use of one of the person's [keys](#keys), which asks.
 - **The command line has no hoops.** A program compiled or downloaded and run from a full-access
   terminal has the terminal's authority, with no review and no flag to clear.
 - **A refusal names its gap.** "Doom has no `internet` grant", not a bare `EACCES`.
@@ -182,6 +183,30 @@ and approval cannot help with that, since the user cannot judge the driver's iso
 says so beside it, and untrusted bundles should not be given the GPU until the AMD driver resets a
 hung context and limits each client.
 
+### Keys
+
+The person's keys are held by a key agent, which uses them for programs, so a program is given the
+use of a key, never the key. A key a program can read is a key an exploit can send away; one it can
+only ask to sign with stops working for it when its access ends. SSH keys come first, through the
+ssh-agent protocol on `/dev/ssh-agent`, so OpenSSH and Git work unchanged; passwords for Git's and
+curl's credential helpers, and the Wi-Fi networks' keys, which only the wireless service may have,
+follow.
+
+- **Scopes.** A key's use is a scope of `keys`: `keys:ssh` for every SSH key, `keys:ssh/<name>` for
+  one. Full access has every key, as the user's programs do on any other system. A sandbox profile
+  names what a coding agent may push with, and an installed bundle declares what it uses, on its
+  review sheet. Changing what is kept, `keys:manage`, is full access's and the system's.
+- **First use asks.** The first time a confined program, one in a sandbox or an opened application,
+  uses a key, the policy service asks on the [trusted path](#policy-and-the-trusted-path) whether
+  that sandbox or application may: Allow or Don't Allow, kept for next time and listed on the
+  [Privacy page](#revocation), where forgetting the answer makes it ask again. A key added to be
+  confirmed (`ssh-add -c`) asks at every use, whoever uses it. Full access is not asked, since it
+  could answer for itself: it can already write what is kept and start programs with any scope.
+- **The store** is missing from every [file view](#file-views).
+
+**Built** for SSH keys: the [key agent](services/keys.md) with its scopes and store. Asking is not
+built, so for now a confined program's signature, and any with a key to be confirmed, is refused.
+
 ## Consent
 
 ### The review sheet
@@ -309,6 +334,9 @@ A service that acts for its clients is where an untrusted program can borrow aut
 takes the client's identity and authority from its connection, which the Loader names, never from a
 message, and checks against it. Known cases:
 
+- **Key agent.** **Built**: it signs for the connection's program, as far as the scopes the Loader
+  gave that connection reach, and identifies the sandbox it runs in from the connection too
+  ([keys.md](services/keys.md#scopes)).
 - **Logger.** **Built**: lines are written under the connection's program, whatever tag they ask
   for; changing levels needs `logger:levels`, reading the kernel's log `logger:read`, and only the
   Loader may have the log kept ([output.md](services/output.md#logs)).
@@ -340,14 +368,15 @@ such as window buffers and pipe rings, is copied before metadata in it is checke
 and `network:local`, the [review sheet](#the-review-sheet) on the
 [trusted path](#policy-and-the-trusted-path), the [powerbox](#the-powerbox) with saved grant tokens,
 [revocation](#revocation) on the Privacy page, [terminal profiles](#terminal-profiles) with
-`sandbox`, identity from the connection in the
+`sandbox`, a [key agent](#keys) for SSH keys, identity from the connection in the
 [logger, settings and compositor](#services-acting-for-clients), [identity](#identity) for
 applications only, and code files no one can write while they run are built. Each remaining phase
 can be tested and committed by itself:
 
-1. The AMD driver's reset and per-client limits, before untrusted bundles are given the GPU.
-2. Quarantine labels and provenance; then enforcement, with the Loader starting `#!` scripts.
-3. An installer service that alone writes `/User/Apps`, and bundles identified by signing key.
+1. Asking on first use of a key, then passwords and Wi-Fi keys in the [key agent](#keys).
+2. The AMD driver's reset and per-client limits, before untrusted bundles are given the GPU.
+3. Quarantine labels and provenance; then enforcement, with the Loader starting `#!` scripts.
+4. An installer service that alone writes `/User/Apps`, and bundles identified by signing key.
 
 ## Open questions
 

@@ -30,8 +30,14 @@ Export Channel connectRegistry();
 Export Async<::desktop::rpc::ServiceRegistry::OpenResponse> openService(Executor &executor,
                                                                         const char *name);
 
+// The same, asking for the service's protocol `facet` (ServiceRegistry.open).
+Export Async<::desktop::rpc::ServiceRegistry::OpenResponse>
+openService(Executor &executor, const char *name, const char *facet);
+
 // openService on this thread, with a blocking client, for a caller with no executor.
 Export::desktop::rpc::ServiceRegistry::OpenResponse openService(const char *name);
+Export::desktop::rpc::ServiceRegistry::OpenResponse openService(const char *name,
+                                                                const char *facet);
 
 // Whether the far end of a connection a program keeps to a service has closed, as it does when the
 // service ends. A program keeping one connection for its life asks this before using it, and opens

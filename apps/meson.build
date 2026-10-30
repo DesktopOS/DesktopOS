@@ -365,6 +365,7 @@ program_schemas += {
     'stats',
     'power',
     'policy',
+    'keys',
   ] + (host_machine.cpu_family() == 'x86_64' ? ['acpi', 'gpio'] : []),
   'zsh': ['loader', 'service_registry', 'vfs', 'filesystem', 'terminal', 'logger'],
 }
@@ -479,6 +480,12 @@ program_sources += {'sandbox': files('sandbox/sandbox.cpp')}
 program_schemas += {'sandbox': ['loader', 'service_registry', 'terminal', 'logger']}
 program_libraries += {'sandbox': ['settings']}
 app_programs += ['sandbox']
+
+# Lists, makes, removes and renames the SSH keys the key agent keeps; see services/keys.md.
+program_sources += {'keys': files('keys/keys.cpp')}
+program_schemas += {'keys': ['keys', 'service_registry', 'logger']}
+app_programs += ['keys']
+package_manifests += files('keys/keys.json')
 
 # Shows and changes the Logger's levels while the system runs.
 program_sources += {'loglevel': files('loglevel/loglevel.cpp')}

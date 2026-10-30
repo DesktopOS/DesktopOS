@@ -174,11 +174,14 @@ What is built:
   granted each, and other programs' servers on loopback only within its sandbox.
 - **Executable memory.** Writable memory becomes executable only for a program whose manifest
   declares `jit`.
+- **Approval.** An installed application has what a person approved on its review sheet, shown on
+  a trusted path no other program can draw over, and the Privacy page takes it back.
+- **Keys.** A key agent holds the person's SSH keys and signs with them for programs, which never
+  read them; a sandbox can be given one key.
 
-Not yet built are the policy service and trusted path through which a person approves and revokes
-grants, application identity by signing key, and quarantine of what sandboxed programs write. Until
-then a manifest's grants are given without asking. Outside a sandbox or an opened application,
-nothing is a boundary a hostile program could not get around:
+Not yet built are application identity by signing key and quarantine of what sandboxed programs
+write. Outside a sandbox or an opened application, nothing is a boundary a hostile program could
+not get around:
 
 - Any program started from a full-access terminal can read and write any file. There are no owners
   or permission bits.

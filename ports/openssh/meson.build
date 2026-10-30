@@ -24,7 +24,7 @@ openssh_flags = [
 ] + port_warning_flags + openssl_include + zlib_include
 
 openssh_sources = {}
-foreach part : ['compat', 'libssh', 'ssh', 'scp', 'sftp', 'ssh-keygen', 'ssh-keyscan']
+foreach part : ['compat', 'libssh', 'ssh', 'scp', 'sftp', 'ssh-add', 'ssh-keygen', 'ssh-keyscan']
   openssh_sources += {
     part: files(
       run_command(libc_python, openssh_port_tool, openssh_root, '--sources', part, check: true).stdout().strip().split(
@@ -76,7 +76,19 @@ openssh_libraries = [
   ),
 ]
 
-foreach name : ['ssh', 'scp', 'sftp', 'ssh-keygen', 'ssh-keyscan']
+# What each program uses, as its manifest's ceiling: the network, and for ssh and what starts it,
+# the person's SSH keys through the key agent (services/keys.md); ssh-add changes what the agent
+# keeps. ssh-keygen works on local files only, so it needs no manifest and runs with its launcher's
+# authority.
+openssh_uses = {
+  'ssh': ['network:internet', 'network:local', 'keys:ssh'],
+  'scp': ['network:internet', 'network:local', 'keys:ssh'],
+  'sftp': ['network:internet', 'network:local', 'keys:ssh'],
+  'ssh-add': ['keys:ssh', 'keys:manage'],
+  'ssh-keyscan': ['network:internet', 'network:local'],
+}
+
+foreach name : ['ssh', 'scp', 'sftp', 'ssh-add', 'ssh-keygen', 'ssh-keyscan']
   rewritten = {
     'scp': [openssh_generated[0]],
     'sftp': [openssh_generated[1]],
@@ -97,13 +109,15 @@ foreach name : ['ssh', 'scp', 'sftp', 'ssh-keygen', 'ssh-keyscan']
   program_link_archives += {name: openssh_libraries}
   program_libraries += {name: ['libcrypto', 'zlib']}
   app_programs += [name]
-  # ssh-keygen works on local files only, so it needs no manifest and runs with its launcher's
-  # authority.
-  if name != 'ssh-keygen'
+  if name in openssh_uses
+    quoted_uses = []
+    foreach use : openssh_uses[name]
+      quoted_uses += '"' + use + '"'
+    endforeach
     package_manifests += configure_file(
       input: 'manifest.json.in',
       output: name + '.json',
-      configuration: {'PROGRAM': name},
+      configuration: {'PROGRAM': name, 'USES': ', '.join(quoted_uses)},
     )
   endif
 endforeach

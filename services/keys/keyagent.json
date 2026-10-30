@@ -1,0 +1,4 @@
+{
+  "program": "KeyAgent",
+  "services": ["keys"]
+}

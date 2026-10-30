@@ -2,10 +2,10 @@
 
 DesktopOS builds the client half of [OpenSSH 10.5p1](https://www.openssh.com/portable.html)
 from the unmodified submodule in `external/openssh`: `/Desktop/Apps/ssh`, `scp`, `sftp`,
-`ssh-keygen` and `ssh-keyscan`, in test and production images on both architectures.
+`ssh-add`, `ssh-keygen` and `ssh-keyscan`, in test and production images on both architectures.
 
 ```sh
-ssh-keygen -t ed25519
+keys generate github              # or ssh-keygen -t ed25519, then ssh-add
 ssh user@example.com
 scp notes.txt user@example.com:
 sftp user@example.com
@@ -24,8 +24,9 @@ account (`user@host` or `-l`).
   command line runs without one.
 - **Host keys.** Unknown hosts are confirmed at the terminal (`/dev/tty`) and recorded, or
   learned under `StrictHostKeyChecking=accept-new`; a changed key is refused.
-- **Keys.** `ssh-keygen` makes and reads keys, and ssh authenticates with them. Ed25519 and ECDSA
-  keys and public-key authentication are what the suite tests; passwords and other prompts are
+- **Keys.** `ssh-keygen` makes and reads keys, and ssh authenticates with them, from files or
+  through the [key agent](../../services/keys.md), which holds them so that ssh never does. Ed25519
+  and ECDSA keys and public-key authentication are what the suite tests; passwords and other prompts are
   read from the terminal as the host key confirmation is, and are not tested.
 - **Copying.** `scp` (which uses the SFTP protocol, its default) and `sftp`, including `sftp -b`
   batches.
@@ -35,14 +36,13 @@ account (`user@host` or `-l`).
 The system has no `fork` or asynchronous signals, so everything built on them is missing or
 fails when used. It has [pseudoterminals](../../services/terminal.md#pseudoterminals), though
 nothing here uses one yet. It has [local sockets](../../services/local-sockets.md),
-so `ssh` can reach an agent named by `SSH_AUTH_SOCK` and forward Unix-domain sockets named
-under `/tmp`; neither has been tried.
+so `ssh` can forward Unix-domain sockets named under `/tmp`, which has not been tried.
 
 - **No server.** `sshd`, `sftp-server` and `ssh-keysign` are not built; `sshd` forks for privilege
   separation and for each session, and starts a session's shell with `forkpty`.
-- **No agent.** `ssh-agent` and `ssh-add` are not built, and agent forwarding has nothing to
-  forward, so a key's passphrase is asked for at each connection. The agent would need its
-  start in the background, which forks, replaced.
+- **No `ssh-agent`.** The system's [key agent](../../services/keys.md) takes its place, on
+  `/dev/ssh-agent`, which the desktop's `SSH_AUTH_SOCK` names; `ssh-add` adds keys to it.
+  Agent forwarding (`ssh -A`) has not been tried.
 - **Anything that forks**: `ProxyCommand` and `ProxyJump`, `LocalCommand`, `ssh -f`, and the
   askpass helper.
 - **No connection sharing** (`ControlMaster`): a client sharing a connection passes its
@@ -105,8 +105,10 @@ host: `tools/run.py` (`start_ssh_server`) makes a host key and a client key for 
 both from its HTTP fixture for the guest to fetch, and starts the host's own `sshd` in inetd mode
 for each connection, as the host user, with only that client key authorized. The suite runs a
 command, learns the host key under `accept-new` and connects again under strict checking, is
-refused by a known-hosts file naming another key, and copies 300 KB to the host and back with
-`scp` and with `sftp -b`. A host without `sshd` skips the connection checks.
+refused by a known-hosts file naming another key, copies 300 KB to the host and back with
+`scp` and with `sftp -b`, and logs in once more with the client key added to the key agent by
+`ssh-add` rather than named. `useKeyAgent` checks `ssh-add` against the agent. A host without `sshd`
+skips the connection checks.
 
 The fixture's key is restricted to commands and SFTP, so the suite cannot test a terminal session.
 An interactive login to the same fixture without the restriction was checked by hand on aarch64

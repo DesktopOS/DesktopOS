@@ -3939,7 +3939,8 @@ int Files::listenLocal(LocalSocket &socket, int backlog) {
 
 // Makes a channel, keeps one end and has the file system holding the name send the other to the
 // socket listening there. The connection is complete when this returns; the listener accepts it
-// later.
+// later. A service socket instead names a service, which this opens as itself, so the service knows
+// who connected (services/local-sockets.md#service-sockets).
 int Files::connectLocal(LocalSocket &socket, const sockaddr *address, socklen_t length) {
   if (socket.connected()) {
     return EISCONN;
@@ -3975,8 +3976,17 @@ int Files::connectLocal(LocalSocket &socket, const sockaddr *address, socklen_t 
   request.setType(schemaType(socket.type()));
   request.handles.connection = std::move(pair.second);
 
-  switch (request.send().wait().status()) {
+  auto answer = request.send().wait();
+  switch (answer.status()) {
   case SystemCallError::kSuccess:
+    if (answer.results().hasService() && (answer.results().getService().size() > 0)) {
+      auto opened = base::openService(answer.results().getService().cStr(),
+                                      answer.results().getFacet().cStr());
+      if (!opened.ok()) {
+        return (opened.status() == SystemCallError::kAccessDenied) ? EACCES : ECONNREFUSED;
+      }
+      return socket.attach(opened.handles.service.take(), ChannelRights::kAll, std::move(given));
+    }
     return socket.attach(std::move(pair.first), ChannelRights::kAll, std::move(given));
   case SystemCallError::kNotFound:
     return ENOENT;

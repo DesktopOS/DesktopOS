@@ -51,8 +51,10 @@
 // and settings hold. The namespace mounts this program's two sources, "dev" and "etc", at /dev and
 // /etc. See services/files.md#posix-names.
 //
-// A name here is one of three things. A device opens as a Stream rather than a File, and has no
-// device number: nothing outside this program needs to know which device a name is. A generated
+// A name here is one of four things. A device opens as a Stream rather than a File, and has no
+// device number: nothing outside this program needs to know which device a name is. A service
+// socket is a name a program connects to as an AF_UNIX socket, and reaches a service it opens
+// itself, so the service knows who it is (services/local-sockets.md#service-sockets). A generated
 // file or link is made from a service's state each time it is asked for, so it is never stale and
 // nothing has to watch for changes. Every other name in /etc is the system volume's, forwarded to
 // /Desktop/Data/Posix/etc, so fixed files such as passwd are ordinary files sealed with the system.
@@ -111,16 +113,26 @@ enum class Content {
 
   // /etc/mtab, the namespace's mounts in the format of Linux's /proc/mounts.
   kMounts,
+
+  // A service socket, which holds nothing and names the service a connection opens.
+  kService,
 };
 
 // One name this program makes.
 struct Name {
   Name(const char *what, ::Kind type, Content holds) : name(what), kind(type), content(holds) {}
+  Name(const char *what, const char *opens, const char *speaking)
+      : name(what), kind(::Kind::SOCKET), content(Content::kService), service(opens),
+        facet(speaking) {}
 
   const char *name;
   ::Kind kind;
   Content content;
   uint64_t inode = 0;
+
+  // For a service socket, the service a connection opens and the facet it asks for.
+  const char *service = "";
+  const char *facet = "";
 
   // A generated name's text as last made, and when it last came out different. A program that
   // rereads a file when its modification time moves, as resolvers do with resolv.conf, sees each
@@ -134,6 +146,7 @@ struct Name {
 
   bool device() const { return kind == ::Kind::STREAM; }
   bool link() const { return kind == ::Kind::SYMLINK; }
+  bool socket() const { return kind == ::Kind::SOCKET; }
 };
 
 // A connection to a service or directory. Shared by the calls using it, so a connection replaced
@@ -405,6 +418,15 @@ public:
       co_return;
     }
 
+    // A socket opens as nothing, and says so, as Directory.open describes.
+    if (name && name->socket()) {
+      context.results().setSocket(true);
+      context.results().setModified(name->modified);
+      context.results().setInode(name->inode);
+      context.reply();
+      co_return;
+    }
+
     // kInvalid, as every format answers for a link, which the walk then reads.
     if (name && name->link()) {
       context.fail(SystemCallError::kInvalid);
@@ -607,6 +629,34 @@ public:
     co_return;
   }
 
+  base::rpc::Handled listen(ListenContext context) override {
+    context.fail(SystemCallError::kAccessDenied);
+    co_return;
+  }
+
+  // A service socket names the service the caller opens itself, which then knows who connected;
+  // the connection it sent is dropped. Only streams connect, as the services speak bytes.
+  base::rpc::Handled connect(ConnectContext context) override {
+    auto *name = source_.find(context.params().getName().cStr());
+    if (!name) {
+      auto there = co_await present(context.params().getName().cStr());
+      context.fail(there ? SystemCallError::kInvalid : SystemCallError::kNotFound);
+      co_return;
+    }
+    if (!name->socket()) {
+      context.fail(SystemCallError::kInvalid);
+      co_return;
+    }
+    if (context.params().getType() != ::SocketType::STREAM) {
+      context.fail(SystemCallError::kBadFormat);
+      co_return;
+    }
+    context.results().setService(name->service);
+    context.results().setFacet(name->facet);
+    context.reply();
+    co_return;
+  }
+
   base::rpc::Handled remove(RemoveContext context) override {
     context.fail(SystemCallError::kAccessDenied);
     co_return;
@@ -675,6 +725,7 @@ Volume::Volume(base::Executor &executor)
   devices->names.emplace_back("null", ::Kind::STREAM, Content::kNull);
   devices->names.emplace_back("zero", ::Kind::STREAM, Content::kZero);
   devices->names.emplace_back("urandom", ::Kind::STREAM, Content::kRandom);
+  devices->names.emplace_back("ssh-agent", "keys", "ssh-agent");
   sources_.push_back(std::move(devices));
 
   auto settings = std::make_unique<Source>("etc", kFixedEtc);
@@ -728,6 +779,7 @@ base::Async<std::string> Volume::text(Name &name) {
   case Content::kNull:
   case Content::kZero:
   case Content::kRandom:
+  case Content::kService:
     break;
   }
 

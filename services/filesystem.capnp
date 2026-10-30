@@ -231,7 +231,13 @@ interface Directory {
   # caller keeps the other end of. kNotFound if the name is absent, kInvalid if it is not a socket,
   # kPeerClosed if nothing listens on it, kBadFormat if what listens is of another type, and
   # kNotReady if its queue of connections not yet accepted is full.
-  connect @13 (name :Text, connection :UInt32 $Rpc.handle(channel), type :SocketType) -> ();
+  #
+  # A service socket, such as /dev/ssh-agent, is answered with the `service` and `facet` the caller
+  # is to open itself (ServiceRegistry.open), so the service knows who connected; `connection` is
+  # then dropped. Both are empty for a socket something listens on. See
+  # services/local-sockets.md#service-sockets.
+  connect @13 (name :Text, connection :UInt32 $Rpc.handle(channel), type :SocketType)
+      -> (service :Text, facet :Text);
 
   # A second channel to this directory through which nothing can be changed: create, createLink,
   # remove, rename (from it or into it), setModified, bind and listen answer kAccessDenied, and

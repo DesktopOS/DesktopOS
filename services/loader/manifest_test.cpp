@@ -538,6 +538,11 @@ int run() {
       std::fprintf(stderr, "Full access did not reach the internet and the local network.\n");
       ++failures;
     }
+    if (!loader::allows(full, "keys", scopes) ||
+        (scopes != std::vector<std::string>{"ssh", "manage"})) {
+      std::fprintf(stderr, "Full access did not use the person's keys.\n");
+      ++failures;
+    }
 
     // A restriction keeps only what it names of those.
     loader::Permissions internet = {{"network:internet"}, true, false};
@@ -656,13 +661,14 @@ int run() {
     }
 
     // A hidden grant takes what it holds out of the grant above it, and nothing else.
-    const FileView hiding = {false, {{"/User", true}, {"/User/State/Keys", false, true}}};
-    if (view::visible(hiding, "/User/State/Keys") || view::covered(hiding, "/User/State/keys/a") ||
-        view::writable(hiding, "/User/State/Keys/a") ||
+    const FileView hiding = {false, {{"/User", true}, {"/User/State/KeyAgent", false, true}}};
+    if (view::visible(hiding, "/User/State/KeyAgent") ||
+        view::covered(hiding, "/User/State/keyagent/a") ||
+        view::writable(hiding, "/User/State/KeyAgent/a") ||
         !view::writable(hiding, "/User/State/Kept") || !view::covered(hiding, "/User/State") ||
         !view::visible(hiding, "/User/State") || !view::divided(hiding, "/User/State") ||
         (view::canonical(hiding).grants.size() != 2) ||
-        !view::canonical(FileView{false, {{"/User/State/Keys", false, true}}}).grants.empty() ||
+        !view::canonical(FileView{false, {{"/User/State/KeyAgent", false, true}}}).grants.empty() ||
         !view::equivalent(view::fromScopes(scopeTexts(view::scopesOf(hiding))),
                           view::canonical(hiding)) ||
         view::within(hiding, FileView{false, {{"/User", false}}}) ||
@@ -671,7 +677,7 @@ int run() {
       ++failures;
     }
     auto hidden = view::intersect(FileView{false, {{"/", true}}}, hiding);
-    if (view::visible(hidden, "/User/State/Keys") || !view::writable(hidden, "/User/Home") ||
+    if (view::visible(hidden, "/User/State/KeyAgent") || !view::writable(hidden, "/User/Home") ||
         view::visible(hidden, "/Desktop")) {
       std::fprintf(stderr, "A hidden grant did not survive an intersection.\n");
       ++failures;
@@ -780,6 +786,12 @@ int run() {
     expectBundle(R"({"program":"Doom","uses":["open:command"]})", false, "system");
     expectBundle(R"({"program":"Doom","uses":["windows:trusted"]})", false, "system");
     expectBundle(R"({"program":"Doom","uses":["policy:open"]})", false, "system");
+    expectBundle(R"({"program":"Doom","uses":["keys:ssh/github"]})", true, "");
+    expectBundle(R"({"program":"Doom","uses":["keys:password"]})", false, "system");
+    expectBundle(R"({"program":"Doom","uses":["keys"]})", true, "");
+    expectBundle(R"({"program":"Doom","uses":["keys:manage"]})", false, "system");
+    expectBundle(R"({"program":"Doom","uses":["keys:wireless"]})", false, "system");
+    expectBundle(R"({"program":"Doom","uses":["keys:sshx"]})", false, "system");
     expectBundle(R"({"program":"Doom","files":{"/Home/Doom":"write"}})", true, "");
     expectBundle(R"({"program":"Doom","files":"all"})", false, "system");
   }

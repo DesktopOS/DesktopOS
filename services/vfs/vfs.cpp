@@ -102,7 +102,7 @@ constexpr std::string_view kProtected[] = {
 // Paths below where /User leads that are missing from every file view, whatever its grants say:
 // where the key agent keeps the person's keys, which programs use through it and never read. See
 // services/keys.md#the-store.
-constexpr std::string_view kHidden[] = {"/State/Keys"};
+constexpr std::string_view kHidden[] = {"/State/KeyAgent"};
 
 // Device zero means "inherit the current mount" in Directory replies, so real devices start at one.
 // The namespace itself is one device, and each mounted volume gets the next as the fixed tree is

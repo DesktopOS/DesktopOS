@@ -346,6 +346,24 @@ service_programs += ['Policy']
 package_manifests += files('policy/policy.json')
 capnp_schemas += {'policy': 'services/policy/policy.capnp'}
 
+# Keeps the person's keys and uses them for programs, speaking the ssh-agent protocol on
+# /dev/ssh-agent and the Keys interface for the rest; see keys.md. libcrypto signs.
+program_sources += {
+  'KeyAgent': files(
+    'keys/keys.cpp',
+    'keys/agent.cpp',
+    'keys/keeper.cpp',
+    'keys/sshkey.cpp',
+    'keys/store.cpp',
+  ),
+}
+program_schemas += {'KeyAgent': ['keys', 'service_registry', 'logger']}
+program_libraries += {'KeyAgent': ['settings', 'libcrypto']}
+program_extra_flags += {'KeyAgent': openssl_include}
+service_programs += ['KeyAgent']
+package_manifests += files('keys/keyagent.json')
+capnp_schemas += {'keys': 'services/keys/keys.capnp'}
+
 # Publishes the system's time zone for every program's C library; see time.md.
 program_sources += {'Time': files('time/time.cpp')}
 program_schemas += {'Time': ['time', 'vfs', 'filesystem', 'service_registry', 'logger']}
@@ -497,6 +515,28 @@ approvals_test = executable(
   ] + boost_include + first_party_warning_flags,
 )
 test('policy approvals', approvals_test)
+
+
+# The records the key agent keeps and how it names keys, tested the same way.
+key_store_test = executable(
+  'key-store-test',
+  files(
+    'keys/store_test.cpp',
+    'keys/store.cpp',
+    '../library/settings/value.cpp',
+    '../library/settings/path.cpp',
+    '../library/settings/json.cpp',
+  ),
+  native: true,
+  sources: system_call_generated_headers,
+  cpp_args: [
+    '-std=gnu++23',
+    '-I' + meson.project_source_root() / 'common-include',
+    '-I' + generated_include,
+    '-I' + meson.project_source_root() / 'user-include',
+  ] + boost_include + first_party_warning_flags,
+)
+test('key store', key_store_test)
 
 # Mount point naming, policy tested the same way.
 naming_test = executable(

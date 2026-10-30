@@ -103,6 +103,8 @@
 #include <iterator>
 #include <keyboard.capnp.h>
 #include <keyboard.rpc.h>
+#include <keys.capnp.h>
+#include <keys.rpc.h>
 #include <loader.capnp.h>
 #include <loader.rpc.h>
 #include <logger.capnp.h>
@@ -8282,11 +8284,12 @@ toyboxLauncher(desktop::base::Executor &executor, desktop::rpc::Loader::Client &
     arguments.set(i, command[i].c_str());
   }
 
-  auto environment = request.initEnvironment(3);
+  auto environment = request.initEnvironment(4);
   environment.set(0, "PATH=/Desktop/Apps");
   environment.set(1, "TERM=dumb");
   const std::string temporaryDirectory = "TMPDIR=" + onTestData("/toys");
   environment.set(2, temporaryDirectory.c_str());
+  environment.set(3, "SSH_AUTH_SOCK=/dev/ssh-agent");
   request.handles.standardOut = desktop::base::Channel(output);
   request.handles.standardError = desktop::base::Channel(errors);
 
@@ -8473,8 +8476,8 @@ static int useCurl() {
 // OpenSSH's programs. ssh-keygen makes and reads keys without a network. With one, the suite logs
 // in to the sshd tools/run.py starts on the host (start_ssh_server there), whose client and host
 // keys it fetches from the HTTP fixture since they are made for each run: a command, a host key
-// learned and one refused, and files copied there and back by scp and by sftp, which start ssh
-// themselves.
+// learned and one refused, files copied there and back by scp and by sftp, which start ssh
+// themselves, and a login with the client key held by the key agent.
 static int useSsh() {
   int failures = 0;
   auto run = [&](const std::vector<std::string> &command, long wanted, const char *contains) {
@@ -8613,9 +8616,180 @@ static int useSsh() {
     ++failures;
   }
 
+  // The same login with the key held by the agent rather than named: ssh-add gives it to the
+  // agent, and ssh finds it there through SSH_AUTH_SOCK.
+  run({"ssh-add", key}, 0, "Identity added");
+  run({"ssh", "-n", "-F", "none", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes", "-o",
+       "UserKnownHostsFile=" + known, "-p", *port, "-l", *user, "10.0.2.2",
+       "echo through the agent"},
+      0, "through the agent");
+  run({"ssh-add", "-d", key}, 0, nullptr);
+
   for (const auto *name :
        {"/made", "/made.pub", "/client", "/host.pub", "/known_hosts", "/learned_hosts",
         "/wrong_hosts", "/original", "/from-scp", "/from-sftp", "/batch"}) {
+    unlink((directory + name).c_str());
+  }
+  rmdir(directory.c_str());
+  return failures;
+}
+
+// The key agent (services/keys.md): /dev/ssh-agent is a service socket; keys the Keys interface
+// makes and ssh-add adds from a file sign through the ssh-agent protocol, as ssh-add -T checks
+// against each public key; and a program reaches only the keys its scopes name, none without keys,
+// and none while it is confined and the person has not answered.
+static int useKeyAgent() {
+  int failures = 0;
+  auto run = [&](const std::vector<std::string> &command, long wanted, const char *contains) {
+    long code = -1;
+    auto printed = runToybox(command, code, failures);
+    if (code != wanted || (contains && printed.find(contains) == std::string::npos)) {
+      desktop::base::logError("%s %s exited %ld, wanted %ld; output: %s", command.front().c_str(),
+                              (command.size() > 1) ? command[1].c_str() : "", code, wanted,
+                              printed.c_str());
+      ++failures;
+    }
+    return printed;
+  };
+  // AccessProbe's exit code asking the agent to sign with `key`, restricted to `uses` and in the
+  // private /tmp `temporary` if it is not empty. See apps/accessprobe/accessprobe.cpp.
+  constexpr int kAllowed = 0, kMissing = 2, kRefused = 13;
+  auto probe = [](std::vector<const char *> uses, const char *temporary, const char *key) {
+    uses.insert(uses.end(), {"logger", "vfs", "loader"});
+    desktop::base::SpawnRestriction restriction;
+    restriction.uses = uses.data();
+    restriction.useCount = uses.size();
+    restriction.temporary = temporary;
+    const char *arguments[] = {"AccessProbe", "agent", key};
+    const char *environment[] = {nullptr};
+    desktop::base::SpawnRequest request;
+    request.name = "AccessProbe";
+    request.arguments = arguments;
+    request.argumentCount = 3;
+    request.environment = environment;
+    request.restriction = &restriction;
+    uint64_t child = 0, ended = 0;
+    int status = 0;
+    if (desktop::base::spawn(request, &child) ||
+        desktop::base::waitFor(child, true, &ended, &status) || !WIFEXITED(status)) {
+      return -1;
+    }
+    return WEXITSTATUS(status);
+  };
+  auto expectProbe = [&](int got, int wanted, const char *what) {
+    if (got != wanted) {
+      desktop::base::logError("Key agent: %s gave %d, wanted %d.", what, got, wanted);
+      ++failures;
+    }
+  };
+
+  struct stat information = {};
+  if (stat("/dev/ssh-agent", &information) || !S_ISSOCK(information.st_mode)) {
+    desktop::base::logError("/dev/ssh-agent is not a socket.");
+    ++failures;
+  }
+
+  desktop::base::Channel channel;
+  if (openService("keys", channel) != desktop::SystemCallError::kSuccess) {
+    desktop::base::logError("The key agent could not be opened.");
+    return failures + 1;
+  }
+  desktop::base::rpc::Client transport(std::move(channel), desktop::rpc::Keys::kInterfaceId);
+  desktop::rpc::Keys::Client keys(transport);
+
+  // What an earlier run left, since the data volume is kept between runs.
+  const char *made[] = {"suite-ed25519", "suite-ecdsa", "suite-rsa", "suite-file", "suite-renamed"};
+  for (const auto *name : made) {
+    auto request = keys.removeRequest();
+    request.setName(name);
+    (void)request.send().wait();
+  }
+
+  auto generate = [&](const char *name, ::KeyType type, uint32_t bits) {
+    auto request = keys.generateRequest();
+    request.setName(name);
+    request.setType(type);
+    request.setBits(bits);
+    return request.send().wait().status();
+  };
+  if ((generate("suite-ed25519", ::KeyType::ED25519, 0) != desktop::SystemCallError::kSuccess) ||
+      (generate("suite-ecdsa", ::KeyType::ECDSA_P256, 0) != desktop::SystemCallError::kSuccess) ||
+      (generate("suite-rsa", ::KeyType::RSA, 2048) != desktop::SystemCallError::kSuccess)) {
+    desktop::base::logError("The key agent did not make a key of every type.");
+    return failures + 1;
+  }
+  if ((generate("suite-ed25519", ::KeyType::ED25519, 0) != desktop::SystemCallError::kExists) ||
+      (generate("bad name", ::KeyType::ED25519, 0) != desktop::SystemCallError::kInvalid)) {
+    desktop::base::logError("The key agent made a key with a name it should have refused.");
+    ++failures;
+  }
+
+  const auto directory = onTestData("/keys");
+  mkdir(directory.c_str(), 0755);
+  auto listed = keys.listRequest().send().wait();
+  unsigned found = 0;
+  for (auto key : listed.results().getKeys()) {
+    std::string name = key.getName().cStr();
+    if (!name.starts_with("suite-")) {
+      continue;
+    }
+    ++found;
+    if (!std::string_view(key.getFingerprint().cStr()).starts_with("SHA256:")) {
+      desktop::base::logError("%s has the fingerprint %s.", name.c_str(),
+                              key.getFingerprint().cStr());
+      ++failures;
+    }
+    // ssh-add -T has the agent sign with the key whose public half it reads, and checks the
+    // signature itself.
+    const auto file = directory + "/" + name + ".pub";
+    std::ofstream(file, std::ios::trunc) << key.getLine().cStr() << "\n";
+    run({"ssh-add", "-T", file}, 0, nullptr);
+  }
+  if (!listed.ok() || (found != 3)) {
+    desktop::base::logError("The key agent listed %u of the 3 keys it made.", found);
+    ++failures;
+  }
+  run({"ssh-add", "-l"}, 0, "suite-ecdsa");
+  run({"keys", "public", "suite-rsa"}, 0, "ssh-rsa ");
+
+  // A key from a file, named from its comment, which a rename and ssh-add -d by its public half
+  // follow.
+  const auto file = directory + "/file";
+  unlink(file.c_str());
+  unlink((file + ".pub").c_str());
+  run({"ssh-keygen", "-q", "-t", "ecdsa", "-b", "384", "-N", "", "-C", "suite-file", "-f", file}, 0,
+      nullptr);
+  run({"ssh-add", file}, 0, "Identity added");
+  run({"keys", "list"}, 0, "suite-file");
+  run({"ssh-add", "-T", file + ".pub"}, 0, nullptr);
+  run({"keys", "rename", "suite-file", "suite-renamed"}, 0, nullptr);
+  run({"ssh-add", "-l"}, 0, "suite-renamed");
+  run({"ssh-add", "-d", file}, 0, nullptr);
+  run({"keys", "public", "suite-renamed"}, 1, nullptr);
+
+  // What a program's scopes reach: a key named, not another, and nothing without keys. A confined
+  // program, in a sandbox of its own, needs the person's answer before it signs.
+  expectProbe(probe({"keys:ssh/suite-ed25519"}, nullptr, "suite-ed25519"), kAllowed,
+              "signing with the key a scope names");
+  expectProbe(probe({"keys:ssh/suite-ed25519"}, nullptr, "suite-ecdsa"), kMissing,
+              "a key no scope names");
+  expectProbe(probe({}, nullptr, "suite-ed25519"), kRefused, "connecting without keys");
+  expectProbe(probe({"keys:ssh"}, "keys-sandbox", "suite-ed25519"), kRefused,
+              "signing from a sandbox with no answer");
+
+  for (const auto *name : made) {
+    auto request = keys.removeRequest();
+    request.setName(name);
+    (void)request.send().wait();
+  }
+  auto again = keys.removeRequest();
+  again.setName("suite-ed25519");
+  if (again.send().wait().status() != desktop::SystemCallError::kNotFound) {
+    desktop::base::logError("A key was removed twice.");
+    ++failures;
+  }
+  for (const auto *name :
+       {"/file", "/file.pub", "/suite-ed25519.pub", "/suite-ecdsa.pub", "/suite-rsa.pub"}) {
     unlink((directory + name).c_str());
   }
   rmdir(directory.c_str());
@@ -27152,6 +27326,10 @@ int main(int argc, char *argv[], char *[]) {
     return result;
   }
   if (auto result = runTest("useSsh", useSsh)) {
+    return result;
+  }
+
+  if (auto result = runTest("useKeyAgent", useKeyAgent)) {
     return result;
   }
 

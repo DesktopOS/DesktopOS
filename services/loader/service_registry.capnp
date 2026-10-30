@@ -15,8 +15,13 @@ interface ServiceRegistry {
   # above. It also lets a service tell callers apart: the kernel attests only which channel a
   # message arrived on, so the channel is the caller's identity.
   #
+  # `facet` names which of the service's protocols the channel is to speak, for a service that
+  # speaks more than one, such as the key agent's ssh-agent protocol beside its own interface. It is
+  # the caller's choice and carries no authority: what the caller may do is decided by the name and
+  # its scopes, as it is without one. Empty for a service's own interface.
+  #
   # Refused on the bootstrap channel with kAccessDenied.
-  open @0 (name :Text) -> (service :UInt32 $Rpc.handle(channel));
+  open @0 (name :Text, facet :Text) -> (service :UInt32 $Rpc.handle(channel));
 
   # Serves this interface on `registry` too, for the same program. The caller keeps the other end
   # and reads its replies there; closing it ends the connection.
@@ -39,8 +44,9 @@ interface ServiceRegistry {
 # is named (services/files.md#private-tmp), and is empty for a program that sees the shared /tmp,
 # the Loader's own opens among them. The Loader supplies all five on this private channel; a caller
 # cannot choose another session's identity, another program's name, scopes it did not declare or
-# another sandbox.
+# another sandbox. `facet` is what the caller asked ServiceRegistry.open for, which a service that
+# speaks one protocol on every connection ignores.
 interface Provider {
   connect @0 (client :UInt32 $Rpc.handle(channel), session :UInt64, application :Text,
-              service :Text, scopes :List(Text), sandbox :Text) -> ();
+              service :Text, scopes :List(Text), sandbox :Text, facet :Text) -> ();
 }

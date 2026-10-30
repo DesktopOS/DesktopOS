@@ -39,6 +39,7 @@
 #include <string>
 #include <sys/mman.h>
 #include <sys/socket.h>
+#include <sys/un.h>
 #include <sys/wait.h>
 #include <unistd.h>
 #include <vector>
@@ -110,6 +111,9 @@
 //   AccessProbe widened <path>   checks that <path> is missing, writes a byte to the channel it
 //                                was given as startup handle 1, waits for a byte back, and then
 //                                reads <path>
+//   AccessProbe agent <key>      asks the key agent on /dev/ssh-agent for its keys, then to sign
+//                                with the one named <key>: kMissing if it is not among them,
+//                                kRefused if connecting or signing is refused
 //
 // The exit code is kAllowed, kRefused for kAccessDenied, kMissing for a path that is not there, or
 // kFailed for anything else, so the suite can tell a refusal from a failure. `execute` is kAllowed
@@ -749,6 +753,101 @@ int probeNetwork(const char *action, int argc, char *argv[]) {
                                                               : kFailed;
 }
 
+// See `AccessProbe agent` above and services/keys.md#the-ssh-agent-protocol.
+int probeAgent(const char *name) {
+  int connection = socket(AF_UNIX, SOCK_STREAM, 0);
+  sockaddr_un address{};
+  address.sun_family = AF_UNIX;
+  strcpy(address.sun_path, "/dev/ssh-agent");
+  if ((connection < 0) ||
+      connect(connection, reinterpret_cast<sockaddr *>(&address), sizeof(address))) {
+    auto error = errno;
+    close(connection);
+    return (error == EACCES) ? kRefused
+                             : ((error == ECONNREFUSED) ? kMissing : exitForErrno(error));
+  }
+
+  using Bytes = std::vector<uint8_t>;
+  auto u32 = [](Bytes &into, size_t value) {
+    for (auto shift : {24, 16, 8, 0}) {
+      into.push_back(static_cast<uint8_t>(value >> shift));
+    }
+  };
+  auto takeU32 = [](const Bytes &from, size_t &at, uint32_t &value) {
+    if (at + 4 > from.size()) {
+      return false;
+    }
+    value = (uint32_t{from[at]} << 24) | (uint32_t{from[at + 1]} << 16) |
+            (uint32_t{from[at + 2]} << 8) | uint32_t{from[at + 3]};
+    at += 4;
+    return true;
+  };
+  auto takeString = [&](const Bytes &from, size_t &at, Bytes &value) {
+    uint32_t size = 0;
+    if (!takeU32(from, at, size) || (at + size > from.size())) {
+      return false;
+    }
+    value.assign(from.begin() + static_cast<ptrdiff_t>(at),
+                 from.begin() + static_cast<ptrdiff_t>(at + size));
+    at += size;
+    return true;
+  };
+  // One message and its answer, without the lengths.
+  auto exchange = [&](const Bytes &message, Bytes &answer) {
+    Bytes framed;
+    u32(framed, message.size());
+    framed.insert(framed.end(), message.begin(), message.end());
+    if (write(connection, framed.data(), framed.size()) != static_cast<ssize_t>(framed.size())) {
+      return false;
+    }
+    uint8_t length[4] = {};
+    if (recv(connection, length, 4, MSG_WAITALL) != 4) {
+      return false;
+    }
+    size_t at = 0;
+    uint32_t size = 0;
+    takeU32(Bytes(length, length + 4), at, size);
+    answer.resize(size);
+    return recv(connection, answer.data(), size, MSG_WAITALL) == static_cast<ssize_t>(size);
+  };
+
+  Bytes answer;
+  if (!exchange({11}, answer) || answer.empty() || (answer[0] != 12)) {
+    close(connection);
+    return kFailed;
+  }
+  size_t at = 1;
+  uint32_t count = 0;
+  Bytes blob, wanted, comment;
+  takeU32(answer, at, count);
+  for (uint32_t index = 0; index < count; ++index) {
+    if (!takeString(answer, at, blob) || !takeString(answer, at, comment)) {
+      close(connection);
+      return kFailed;
+    }
+    if (std::string(comment.begin(), comment.end()) == name) {
+      wanted = blob;
+    }
+  }
+  if (wanted.empty()) {
+    close(connection);
+    return kMissing;
+  }
+
+  Bytes sign{13};
+  u32(sign, wanted.size());
+  sign.insert(sign.end(), wanted.begin(), wanted.end());
+  u32(sign, 5);
+  sign.insert(sign.end(), {'p', 'r', 'o', 'b', 'e'});
+  u32(sign, 0);
+  auto exchanged = exchange(sign, answer);
+  close(connection);
+  if (!exchanged || answer.empty()) {
+    return kFailed;
+  }
+  return (answer[0] == 14) ? kAllowed : ((answer[0] == 5) ? kRefused : kFailed);
+}
+
 // See `AccessProbe placement` above and apps/testsuite/placement.cpp.
 int probePlacement() {
   auto plugin = dlopen("libtestplugin.so", RTLD_NOW);
@@ -833,6 +932,9 @@ int main(int argc, char *argv[], char *[]) {
   if ((argc == 3) && !strcmp(argv[1], "widened")) {
     return probeWidened(argv[2]);
   }
+  if ((argc == 3) && !strcmp(argv[1], "agent")) {
+    return probeAgent(argv[2]);
+  }
   if (((argc == 4) &&
        (!strcmp(argv[1], "reach") || !strcmp(argv[1], "connect") || !strcmp(argv[1], "send"))) ||
       ((argc == 3) && (!strcmp(argv[1], "listen") || !strcmp(argv[1], "lookup"))) ||
@@ -862,7 +964,7 @@ int main(int argc, char *argv[], char *[]) {
                     "open <path> <entry> <url> [<file>...] | files <file>... | "
                     "intent <url> [<file>...] | (no arguments, opened for files) | "
                     "widened <path> | reach|connect|send <address> <port> | "
-                    "listen <address> | pair | lookup <name>\n");
+                    "listen <address> | pair | lookup <name> | agent <key>\n");
     return kFailed;
   }
 

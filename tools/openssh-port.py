@@ -2,7 +2,8 @@
 """Resolve OpenSSH's upstream source lists and rewrite the sources that fork.
 
     openssh-port.py SOURCE --sources PART   C files, one per line: compat, libssh, or a program
-                                            (ssh, scp, sftp, ssh-keygen, ssh-keyscan)
+                                            (ssh, scp, sftp, ssh-add, ssh-keygen,
+                                            ssh-keyscan)
     openssh-port.py SOURCE --version        the release, such as 10.5p1
     openssh-port.py SOURCE OUTPUT...        write scp.c and sftp.c, starting ssh with posix_spawn,
                                             and authfile.c and readconf.c, without the file mode
@@ -23,6 +24,7 @@ PROGRAMS = {
     "ssh": "SSHOBJS",
     "scp": "SCP_OBJS",
     "sftp": "SFTP_OBJS",
+    "ssh-add": "SSHADD_OBJS",
     "ssh-keygen": "SSHKEYGEN_OBJS",
     "ssh-keyscan": "SSHKEYSCAN_OBJS",
 }

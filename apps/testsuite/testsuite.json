@@ -10,6 +10,8 @@
     "stats",
     "network:internet",
     "network:local",
+    "keys:ssh",
+    "keys:manage",
     "wireless",
     "wirelesssim",
     "open:command",

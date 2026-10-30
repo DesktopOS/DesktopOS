@@ -130,7 +130,7 @@ launches in turn; a program without one sees what its launcher sees. The rules a
   however a grant names it. A grant of the whole home directory therefore makes the home directory
   itself read-only, since protected names are in it, and leaves what is below it writable.
 - A few paths on the user volume are missing from every view whatever it grants:
-  `/User/State/Keys`, where the [key agent](keys.md#the-store) keeps the person's keys, which
+  `/User/State/KeyAgent`, where the [key agent](keys.md#the-store) keeps the person's keys, which
   programs use through it and never read. `kHidden` in [vfs.cpp](vfs/vfs.cpp) lists them. A grant
   at or below one is dropped, and one above it, such as a profile's `/User`, holds everything but
   it: the directory holding it is served by Vfs, which leaves it out of listings and refuses to
@@ -400,8 +400,9 @@ anything being written. Names are matched ignoring case, as on the volumes.
 
 ### Devices
 
-`/dev` is one directory, fixed when PosixFs is built, holding `null`, `zero` and `urandom`. A
-name there is of kind `stream`, and opening it returns a
+`/dev` is one directory, fixed when PosixFs is built, holding `null`, `zero` and `urandom`, and
+the [service socket](local-sockets.md#service-sockets) `ssh-agent`. A device there is of kind
+`stream`, and opening it returns a
 [Stream](terminal/terminal.capnp) channel rather than a File, which `Directory.open`
 says with its `stream` result. There are no device numbers: what a device does is
 decided by the service that answered the open, so nothing else needs to know which

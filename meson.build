@@ -176,6 +176,8 @@ shell_environment = [
   # Every locale's LC_CTYPE is UTF-8 (library/text.md); naming it here tells programs that look for
   # UTF-8 in the variables rather than asking for the codeset, and is what ssh forwards.
   'LC_CTYPE=C.UTF-8',
+  # The key agent, which ssh and git reach for the person's keys; see services/keys.md.
+  'SSH_AUTH_SOCK=/dev/ssh-agent',
   'PWD=/Home',
 ]
 initial_environments = {'test': [], 'production': shell_environment}

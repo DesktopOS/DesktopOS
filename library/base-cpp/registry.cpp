@@ -56,6 +56,11 @@ Channel connectRegistry() {
 
 Async<::desktop::rpc::ServiceRegistry::OpenResponse> openService(Executor &executor,
                                                                  const char *name) {
+  return openService(executor, name, "");
+}
+
+Async<::desktop::rpc::ServiceRegistry::OpenResponse>
+openService(Executor &executor, const char *name, const char *facet) {
   using ::desktop::rpc::ServiceRegistry;
 
   auto channel = connectRegistry();
@@ -70,12 +75,17 @@ Async<::desktop::rpc::ServiceRegistry::OpenResponse> openService(Executor &execu
 
   auto request = registry.openRequest();
   request.setName(name);
+  request.setFacet(facet);
 
   auto opened = co_await request.send();
   transport.stop();
   co_return opened;
 }
 ::desktop::rpc::ServiceRegistry::OpenResponse openService(const char *name) {
+  return openService(name, "");
+}
+
+::desktop::rpc::ServiceRegistry::OpenResponse openService(const char *name, const char *facet) {
   using ::desktop::rpc::ServiceRegistry;
 
   auto channel = connectRegistry();
@@ -88,6 +98,7 @@ Async<::desktop::rpc::ServiceRegistry::OpenResponse> openService(Executor &execu
   ServiceRegistry::Client registry(transport);
   auto request = registry.openRequest();
   request.setName(name);
+  request.setFacet(facet);
   return request.send().wait();
 }
 
