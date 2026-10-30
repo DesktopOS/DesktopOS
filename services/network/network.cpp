@@ -589,6 +589,7 @@ private:
       auto name = interface ? interface->name() : std::string("loopback");
       auto entry = interfaces[static_cast<unsigned>(index)];
       entry.setName(name);
+      entry.setIndex(netif_get_index(netif));
       entry.setMtu(netif->mtu);
       entry.setLink(netif_is_link_up(netif) ? ::Network::Link::UP : ::Network::Link::DOWN);
       if (interface) {

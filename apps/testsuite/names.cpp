@@ -143,6 +143,22 @@ void local(Checks &checks) {
     freeifaddrs(interfaces);
     checks.check(loopback, "getifaddrs did not report loopback's 127.0.0.1/8");
   }
+
+  // Interface names and indexes, which agree each way.
+  auto index = if_nametoindex("loopback");
+  char name[IF_NAMESIZE] = {};
+  checks.check(index && if_indextoname(index, name) && !strcmp(name, "loopback"),
+               "if_nametoindex and if_indextoname did not agree on loopback");
+  checks.check(!if_nametoindex("no such interface") && errno == ENODEV,
+               "if_nametoindex found an interface that does not exist");
+  if (auto *listed = if_nameindex(); checks.check(listed, "if_nameindex failed")) {
+    bool found = false;
+    for (auto *each = listed; each->if_name; ++each) {
+      found = found || ((each->if_index == index) && !strcmp(each->if_name, "loopback"));
+    }
+    if_freenameindex(listed);
+    checks.check(found, "if_nameindex did not list loopback with its index");
+  }
 }
 
 // Runs `body` against a connection to the network service, giving up after 15 seconds.

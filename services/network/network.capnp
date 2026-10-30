@@ -53,6 +53,9 @@ interface Network {
     addresses @4 :List(InterfaceAddress);
     # What this interface's own configuration supplied, in preference order.
     dnsServers @5 :List(DnsServer);
+    # lwIP's number for the interface, from 1, kept for as long as the interface exists. The C
+    # library's if_nametoindex() reports it.
+    index @6 :UInt32;
   }
 
   struct Route {

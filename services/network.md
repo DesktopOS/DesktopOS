@@ -97,9 +97,11 @@ offered their devices, so interfaces get addresses without waiting for a caller.
   [resolver](#name-resolution) asks them in that order; lwIP's resolver is not
   built.
 - **`configuration(since)`** reports interfaces, addresses and their origin,
-  routes and DNS servers, and waits for a change with the generation pattern. The C
+  routes and DNS servers, and waits for a change with the generation pattern. Each
+  interface carries lwIP's index for it, from 1, kept while the interface exists. The C
   library's `getifaddrs()` ([ifaddrs.cpp](../library/base/mlibc/ifaddrs.cpp)) reports
-  each interface's addresses from it.
+  each interface's addresses from it, and `if_nametoindex()`, `if_indextoname()` and
+  `if_nameindex()` its names and indexes.
   **`echo`** sends an ICMP or ICMPv6 echo request from the service and waits for
   the reply; a link-local IPv6 destination is refused, since an address in the
   schema names no interface. **`counters`** reports per-interface traffic and

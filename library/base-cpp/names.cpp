@@ -178,4 +178,18 @@ int interfaceAddresses(void (*found)(void *context, const char *name, bool up, b
     co_return 0;
   });
 }
+
+int interfaces(void (*found)(void *context, const char *name, unsigned index), void *context) {
+  return withNetwork(ENETDOWN, [&](rpc::Network::Client &network) -> base::Async<int> {
+    auto answered = co_await network.configurationRequest().send();
+    if (!answered.ok()) {
+      co_return ENETDOWN;
+    }
+
+    for (auto interface : answered.results().getInterfaces()) {
+      found(context, interface.getName().cStr(), interface.getIndex());
+    }
+    co_return 0;
+  });
+}
 } // namespace desktop::files

@@ -352,6 +352,10 @@ struct FileOperations {
                                           int family, const uint8_t *address, uint8_t prefixLength),
                             void *context);
 
+  // Passes each interface's name and index to `found`, in the network service's order, for
+  // if_nametoindex(), if_indextoname() and if_nameindex(). An errno value.
+  int (*interfaces)(void (*found)(void *context, const char *name, unsigned index), void *context);
+
   // The page the Time service publishes the system's time zone and locale in, mapped read-only for
   // as long as the program runs, for local time when TZ is not set and setlocale() when LANG is
   // not. Asks the service the first time and hands back the same page after that. An errno value:

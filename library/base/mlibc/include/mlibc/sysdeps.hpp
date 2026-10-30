@@ -24,8 +24,9 @@
 // ThreadSetname and ThreadGetname keep pthread names in the kernel. The
 // socket tags at the end go to the descriptor table's socket entries, which serve network sockets
 // and local (AF_UNIX) ones; mlibc builds send(), sendto(), recv() and recvfrom() on MsgSend and
-// MsgRecv. InetConfigured answers getaddrinfo()'s AI_ADDRCONFIG from the network service. The three
-// Epoll tags go to the descriptor table's watch sets.
+// MsgRecv. InetConfigured answers getaddrinfo()'s AI_ADDRCONFIG from the network service, and the
+// four interface-name tags answer from its configuration too (ifaddrs.cpp). The three Epoll tags go
+// to the descriptor table's watch sets.
 namespace mlibc {
 
 struct DesktopSysdepTags : LibcPanic,
@@ -162,7 +163,11 @@ struct DesktopSysdepTags : LibcPanic,
                            Shutdown,
                            Sockname,
                            Peername,
-                           InetConfigured {};
+                           InetConfigured,
+                           IfNametoindex,
+                           IfIndextoname,
+                           IfNameindex,
+                           IfFreeNameindex {};
 
 template <typename Tag> using Sysdeps = SysdepOf<DesktopSysdepTags, Tag>;
 

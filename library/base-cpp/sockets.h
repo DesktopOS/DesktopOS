@@ -151,6 +151,7 @@ int addressesConfigured(bool *ipv4, bool *ipv6);
 int interfaceAddresses(void (*found)(void *context, const char *name, bool up, bool loopback,
                                      int family, const uint8_t *address, uint8_t prefixLength),
                        void *context);
+int interfaces(void (*found)(void *context, const char *name, unsigned index), void *context);
 
 // The page the Time service publishes the system's zone and locale in, the FileOperations entry of
 // the same name. See region.cpp.
