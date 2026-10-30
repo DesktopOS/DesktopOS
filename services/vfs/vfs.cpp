@@ -99,6 +99,11 @@ constexpr std::string_view kProtected[] = {
     "/Home/.zlogin", "/Home/.zlogout", "/Home/.ssh",   "/Home/.gitconfig", "/State/Policy",
 };
 
+// Paths below where /User leads that are missing from every file view, whatever its grants say:
+// where the key agent keeps the person's keys, which programs use through it and never read. See
+// services/keys.md#the-store.
+constexpr std::string_view kHidden[] = {"/State/Keys"};
+
 // Device zero means "inherit the current mount" in Directory replies, so real devices start at one.
 // The namespace itself is one device, and each mounted volume gets the next as the fixed tree is
 // assembled.
@@ -540,9 +545,9 @@ public:
   ChannelHandle serveView(std::unique_ptr<ViewDirectory> directory);
 
   // A connection's view as the namespace applies it: each grant's path with the namespace's own
-  // links resolved, since a walk through /User reaches what is under the volume it names, and every
-  // protected path that the view would let be written made read-only. See
-  // services/files.md#file-views.
+  // links resolved, since a walk through /User reaches what is under the volume it names, every
+  // protected path that the view would let be written made read-only, and every hidden path it
+  // would show taken out. See services/files.md#file-views.
   filesystem::FileView prepare(filesystem::FileView view) const {
     for (auto &grant : view.grants) {
       grant.path = resolve(grant.path);
@@ -562,6 +567,18 @@ public:
         }
       }
       view = filesystem::view::widen(std::move(view), protect);
+
+      // Nothing at or below a hidden path is seen: grants there are dropped, and one above it is
+      // cut off by a hidden grant at it.
+      for (auto suffix : kHidden) {
+        auto path = user->target + std::string(suffix);
+        std::erase_if(view.grants, [&](const filesystem::FileGrant &grant) {
+          return filesystem::view::holds(path, grant.path);
+        });
+        if (filesystem::view::covered(view, path)) {
+          view.grants.push_back({std::move(path), false, true});
+        }
+      }
     }
     return filesystem::view::canonical(std::move(view));
   }

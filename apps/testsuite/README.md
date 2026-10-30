@@ -86,8 +86,9 @@ without a restriction, get no more than it has. See
 `useRestrictedDirectories` restricts a directory channel on the data volume and on `/tmp` and
 checks that nothing can be changed through it or what it opens. `useFileViews` starts AccessProbe
 restricted to a view and has it read, write, remove and list (`AccessProbe read|write|remove|lists`)
-inside and outside its grants, launch itself with a narrower and a wider view, and write the paths
-the namespace protects; it also checks private `/tmp` sharing and nesting. `useSandboxProfiles`
+inside and outside its grants, launch itself with a narrower and a wider view, write the paths
+the namespace protects, and find the key store missing however it is granted; it also checks
+private `/tmp` sharing and nesting. `useSandboxProfiles`
 writes a profile to the settings and runs AccessProbe under it with `sandbox`, and checks that a
 profile launch from the suite, which lacks `loader:profile`, is an ordinary one.
 

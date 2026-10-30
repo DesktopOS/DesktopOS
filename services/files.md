@@ -129,6 +129,12 @@ launches in turn; a program without one sees what its launcher sees. The rules a
   person approved applications to do and the files given to them; `kProtected` in [vfs.cpp](vfs/vfs.cpp) lists them. Nothing at or below one is writable,
   however a grant names it. A grant of the whole home directory therefore makes the home directory
   itself read-only, since protected names are in it, and leaves what is below it writable.
+- A few paths on the user volume are missing from every view whatever it grants:
+  `/User/State/Keys`, where the [key agent](keys.md#the-store) keeps the person's keys, which
+  programs use through it and never read. `kHidden` in [vfs.cpp](vfs/vfs.cpp) lists them. A grant
+  at or below one is dropped, and one above it, such as a profile's `/User`, holds everything but
+  it: the directory holding it is served by Vfs, which leaves it out of listings and refuses to
+  walk to it or make it. A program that sees the whole namespace, without a view, still sees it.
 - A view can grow while its program runs: the Loader adds files a person chose for it
   (`Loader.widen`) and tells Vfs with `Vfs.extend`, which only the Loader's own connections may
   call. Every connection the program holds sees them from its next walk; a directory already handed

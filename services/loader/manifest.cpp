@@ -105,6 +105,13 @@ bool checkUse(std::string_view entry, std::string &error, bool restriction = fal
     return false;
   }
 
+  // A scope's parts are what holdsScope compares, so none may be empty.
+  if (use.scoped && (use.scope.starts_with('/') || use.scope.ends_with('/') ||
+                     (use.scope.find("//") != std::string_view::npos))) {
+    error = "use " + quoted + " has a scope with an empty part";
+    return false;
+  }
+
   // A wildcard reaches services discovered from other manifests, whose providers cannot know what
   // a scope written here would mean.
   if (use.wildcard && use.scoped) {
@@ -703,7 +710,9 @@ bool covers(const Permissions &permissions, std::string_view entry) {
   if (!allows(permissions, use.name, scopes)) {
     return false;
   }
-  return !use.scoped || (std::find(scopes.begin(), scopes.end(), use.scope) != scopes.end());
+  return !use.scoped || std::ranges::any_of(scopes, [&](const std::string &held) {
+    return holdsScope(held, use.scope);
+  });
 }
 
 Permissions intersect(const Permissions &first, const Permissions &second) {

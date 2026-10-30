@@ -20,10 +20,13 @@
 // since the Loader, the namespace and the host test all need it. See services/files.md#file-views.
 namespace desktop::filesystem {
 
-// One subtree of a view: an absolute path, and whether what is below it may be changed.
+// One subtree of a view: an absolute path, and whether what is below it may be changed, or is
+// missing altogether, as the namespace makes the places no view may see
+// (services/files.md#file-views).
 struct FileGrant {
   std::string path;
   bool write = false;
+  bool hidden = false;
 
   bool operator==(const FileGrant &) const = default;
 };
@@ -34,8 +37,8 @@ struct FileView {
   bool full = true;
 
   // Otherwise the subtrees it sees. A path's rights are those of the deepest grant holding it; a
-  // path no grant holds is missing, unless a grant lies below it, when it is a directory holding
-  // only the names that lead there.
+  // path no grant holds, or whose deepest grant is hidden, is missing, unless a grant it does not
+  // hide lies below it, when it is a directory holding only the names that lead there.
   std::vector<FileGrant> grants;
 
   // Which /tmp it sees there: the shared one if empty, or the private one of this name, which
@@ -99,22 +102,26 @@ inline const FileGrant *governing(const FileView &view, std::string_view path) {
   return found;
 }
 
-// Whether anything at or below `path` is in the view.
-inline bool visible(const FileView &view, std::string_view path) {
+// Whether the whole of `path` is in the view: a grant holds it, and the deepest does not hide it.
+inline bool covered(const FileView &view, std::string_view path) {
   if (view.full) {
     return true;
   }
+  const auto *grant = governing(view, path);
+  return grant && !grant->hidden;
+}
+
+// Whether anything at or below `path` is in the view.
+inline bool visible(const FileView &view, std::string_view path) {
+  if (covered(view, path)) {
+    return true;
+  }
   for (const auto &grant : view.grants) {
-    if (holds(grant.path, path) || holds(path, grant.path)) {
+    if (!grant.hidden && holds(path, grant.path)) {
       return true;
     }
   }
   return false;
-}
-
-// Whether the whole of `path` is in the view: a grant holds it.
-inline bool covered(const FileView &view, std::string_view path) {
-  return view.full || governing(view, path);
 }
 
 // Whether what is at `path` may be changed: the governing grant's say.
@@ -123,7 +130,7 @@ inline bool writable(const FileView &view, std::string_view path) {
     return true;
   }
   const auto *grant = governing(view, path);
-  return grant && grant->write;
+  return grant && !grant->hidden && grant->write;
 }
 
 // Whether a grant lies strictly below `path`, so that what is under it is not all one way.
@@ -212,14 +219,18 @@ inline FileView canonical(FileView view) {
                                                  : (key(first.path) < key(second.path));
             });
 
+  // A hidden grant changes something only below a grant that shows what it hides.
   std::vector<FileGrant> kept;
   for (auto &grant : view.grants) {
     FileView sofar{false, kept};
     const auto *above = governing(sofar, grant.path);
-    if (above && ((above->write == grant.write) || same(above->path, grant.path))) {
+    if (above ? (((above->hidden == grant.hidden) &&
+                  (grant.hidden || (above->write == grant.write))) ||
+                 same(above->path, grant.path))
+              : grant.hidden) {
       continue;
     }
-    kept.push_back({normal(grant.path), grant.write});
+    kept.push_back({normal(grant.path), grant.write && !grant.hidden, grant.hidden});
   }
 
   std::sort(kept.begin(), kept.end(), [](const FileGrant &first, const FileGrant &second) {
@@ -249,7 +260,8 @@ inline FileView intersect(const FileView &first, const FileView &second) {
       const auto *own = governing(first, grant.path);
       const auto *other = governing(second, grant.path);
       if (own && other) {
-        both.grants.push_back({grant.path, own->write && other->write});
+        auto hidden = own->hidden || other->hidden;
+        both.grants.push_back({grant.path, !hidden && own->write && other->write, hidden});
       }
     }
   }
@@ -264,6 +276,7 @@ inline bool equivalent(const FileView &first, const FileView &second) {
   }
   for (size_t index = 0; index < first.grants.size(); ++index) {
     if ((first.grants[index].write != second.grants[index].write) ||
+        (first.grants[index].hidden != second.grants[index].hidden) ||
         !same(first.grants[index].path, second.grants[index].path)) {
       return false;
     }
@@ -311,7 +324,7 @@ inline FileView withTemporary(FileView view, std::string_view name) {
 }
 
 // The scopes a view's `vfs` connection carries: none for the whole namespace; otherwise "view",
-// then "read:" or "write:" and each grant's path.
+// then "read:", "write:" or "hidden:" and each grant's path.
 inline std::vector<std::string> scopesOf(const FileView &view) {
   std::vector<std::string> scopes;
   if (view.full) {
@@ -319,7 +332,7 @@ inline std::vector<std::string> scopesOf(const FileView &view) {
   }
   scopes.emplace_back("view");
   for (const auto &grant : view.grants) {
-    scopes.push_back((grant.write ? "write:" : "read:") + grant.path);
+    scopes.push_back((grant.hidden ? "hidden:" : (grant.write ? "write:" : "read:")) + grant.path);
   }
   if (!view.temporary.empty()) {
     scopes.push_back("temporary:" + view.temporary);
@@ -342,10 +355,15 @@ template <typename Scopes> FileView fromScopes(const Scopes &scopes) {
       continue;
     }
 
-    for (auto [prefix, write] : {std::pair{std::string_view("read:"), false},
-                                 std::pair{std::string_view("write:"), true}}) {
+    struct Kind {
+      std::string_view prefix;
+      bool write;
+      bool hidden;
+    };
+    for (auto [prefix, write, hidden] :
+         {Kind{"read:", false, false}, Kind{"write:", true, false}, Kind{"hidden:", false, true}}) {
       if (text.starts_with(prefix) && checkPath(text.substr(prefix.size()))) {
-        view.grants.push_back({std::string(text.substr(prefix.size())), write});
+        view.grants.push_back({std::string(text.substr(prefix.size())), write, hidden});
       }
     }
   }

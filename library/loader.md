@@ -36,15 +36,21 @@ declared.
   connection (`Provider.connect` in
   [service_registry.capnp](../services/loader/service_registry.capnp)). Several
   entries can give one service several scopes, and a scope may be given for a
-  baseline service. What a scope means is the provider's business.
+  baseline service. What a scope means is the provider's business. A scope can name
+  part of another after a slash, as `keys:ssh/github` is part of `keys:ssh`: an entry
+  holding the wider scope covers the narrower one, so a launch bounded by one and
+  declaring the other has the narrower (`holdsScope` in
+  [manifest.h](../services/loader/manifest.h)). The provider is told the scopes as
+  written and applies the same rule.
 - `prefix.*`: may open every service whose name starts with `prefix.`, with no
   scopes. The Device Manager has `driver.*` and Vfs `filesystem.*`, because each
   opens the services of manifests it reads itself; the parser requires a driver's
   first service to be named `driver.<name>` and a file system's
   `filesystem.<name>` so those grants reach them.
 
-The parser refuses a repeated entry, an empty name or scope, a `*` anywhere but a
-whole last component, a wildcard with a scope, and a bare baseline name.
+The parser refuses a repeated entry, an empty name or scope, a scope with an empty part
+between slashes, a `*` anywhere but a whole last component, a wildcard with a scope, and a
+bare baseline name.
 
 **Which declaration applies** is decided when the program starts and kept for its
 life. Its launcher's authority bounds it, and a [restricted launch](#restricted-launch)

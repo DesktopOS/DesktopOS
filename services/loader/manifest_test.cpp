@@ -16,6 +16,19 @@
 namespace desktop::loader {
 namespace {
 
+// Scopes as a connection's list of text gives them, for view::fromScopes.
+struct ScopeText {
+  std::string text;
+  const char *cStr() const { return text.c_str(); }
+};
+std::vector<ScopeText> scopeTexts(const std::vector<std::string> &scopes) {
+  std::vector<ScopeText> texts;
+  for (const auto &scope : scopes) {
+    texts.push_back({scope});
+  }
+  return texts;
+}
+
 int expectManifest(std::string_view text, desktop::SystemRights rights) {
   loader::Declaration declaration;
   std::string error;
@@ -366,6 +379,9 @@ int run() {
   failures += expectRefused(R"({"program":"Program","uses":[".*"]})", "names no service");
   failures += expectRefused(R"({"program":"Program","uses":["devices:"]})", "scope");
   failures += expectRefused(R"({"program":"Program","uses":["devices:a:b"]})", "scope");
+  failures += expectRefused(R"({"program":"Program","uses":["keys:ssh/"]})", "empty part");
+  failures += expectRefused(R"({"program":"Program","uses":["keys:/ssh"]})", "empty part");
+  failures += expectRefused(R"({"program":"Program","uses":["keys:ssh//a"]})", "empty part");
   failures += expectRefused(R"({"program":"Program","uses":["*"]})", "wildcard");
   failures += expectRefused(R"({"program":"Program","uses":["driver*"]})", "wildcard");
   failures += expectRefused(R"({"program":"Program","uses":["a.*.b"]})", "wildcard");
@@ -432,6 +448,30 @@ int run() {
     expectCovers(declared, "filesystem.*", false);
     expectCovers(declared, "loader:end", false);
     expectCovers(declared, "windows", false);
+
+    // A scope holds the scopes below it, after a slash, and nothing else that starts the same.
+    const loader::Permissions keys = {{"keys:ssh", "keys:password/example.com"}, false, false};
+    expectCovers(keys, "keys:ssh", true);
+    expectCovers(keys, "keys:ssh/github", true);
+    expectCovers(keys, "keys:ssh/github/more", true);
+    expectCovers(keys, "keys:sshx", false);
+    expectCovers(keys, "keys:password", false);
+    expectCovers(keys, "keys:password/example.com", true);
+    expectCovers(keys, "keys:password/example.com.au", false);
+    expectCovers(keys, "keys:manage", false);
+    expectCovers(keys, "keys", true);
+
+    // What both allow keeps the narrower scope, whichever side has it.
+    const loader::Permissions one = {{"keys:ssh/github"}, false, false};
+    auto both = loader::intersect(keys, one);
+    auto other = loader::intersect(one, keys);
+    if (!loader::allows(both, "keys", scopes) ||
+        (scopes != std::vector<std::string>{"ssh/github"}) ||
+        !loader::covers(other, "keys:ssh/github") || loader::covers(both, "keys:ssh") ||
+        loader::covers(other, "keys:ssh")) {
+      std::fprintf(stderr, "Intersecting a scope with one below it was wrong.\n");
+      ++failures;
+    }
 
     // Exactly what was asked, with the baseline named.
     loader::Permissions result;
@@ -612,6 +652,28 @@ int run() {
     if (!view::equivalent(view::canonical(FileView{false, {{"/a", true}, {"/A/b//", true}}}),
                           FileView{false, {{"/A", true}}})) {
       std::fprintf(stderr, "A view was not made canonical.\n");
+      ++failures;
+    }
+
+    // A hidden grant takes what it holds out of the grant above it, and nothing else.
+    const FileView hiding = {false, {{"/User", true}, {"/User/State/Keys", false, true}}};
+    if (view::visible(hiding, "/User/State/Keys") || view::covered(hiding, "/User/State/keys/a") ||
+        view::writable(hiding, "/User/State/Keys/a") ||
+        !view::writable(hiding, "/User/State/Kept") || !view::covered(hiding, "/User/State") ||
+        !view::visible(hiding, "/User/State") || !view::divided(hiding, "/User/State") ||
+        (view::canonical(hiding).grants.size() != 2) ||
+        !view::canonical(FileView{false, {{"/User/State/Keys", false, true}}}).grants.empty() ||
+        !view::equivalent(view::fromScopes(scopeTexts(view::scopesOf(hiding))),
+                          view::canonical(hiding)) ||
+        view::within(hiding, FileView{false, {{"/User", false}}}) ||
+        !view::within(hiding, FileView{false, {{"/User", true}}})) {
+      std::fprintf(stderr, "A hidden grant was judged wrongly.\n");
+      ++failures;
+    }
+    auto hidden = view::intersect(FileView{false, {{"/", true}}}, hiding);
+    if (view::visible(hidden, "/User/State/Keys") || !view::writable(hidden, "/User/Home") ||
+        view::visible(hidden, "/Desktop")) {
+      std::fprintf(stderr, "A hidden grant did not survive an intersection.\n");
       ++failures;
     }
 

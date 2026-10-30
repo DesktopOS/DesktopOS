@@ -225,6 +225,13 @@ inline constexpr std::string_view kOpenScope = "open";
 // a declaration names it. See library/loader.md#bounded-launches.
 inline constexpr std::string_view kFullAccessScopes[] = {"network:internet", "network:local"};
 
+// Whether the scope `held` gives everything `scope` does: the same scope, or one below it, written
+// after a slash, as `ssh` holds `ssh/github`. Inline, since providers apply the same rule to the
+// scopes they are given. See library/loader.md#declared-use.
+inline bool holdsScope(std::string_view held, std::string_view scope) {
+  return scope.starts_with(held) && ((scope.size() == held.size()) || (scope[held.size()] == '/'));
+}
+
 // What a running program may open and do, fixed when it starts: its declaration's bounded by its
 // launcher's authority, or less for a restricted launch. Also what bounds the programs it launches
 // in turn. See library/loader.md#declared-use and #bounded-launches.
