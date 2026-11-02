@@ -120,9 +120,7 @@ extern "C" void machineCheckHandler(TrapFrame *frame) { panic("Machine check exc
 
 void nmiHandler(TrapFrame *frame) {
   if (PanicInProgress) {
-#ifdef DBG
     capturePanicIpiState(frame);
-#endif
     for (;;) {
       asm("hlt");
     }

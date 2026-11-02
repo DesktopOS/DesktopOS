@@ -57,6 +57,7 @@ kernel_cpp_sources = boot_archive_source + device_table_source + lz4_source + fi
   'kernel/interrupt.cpp',
   'kernel/interrupt_protection.cpp',
   'kernel/interrupt_test.cpp',
+  'kernel/lockup.cpp',
   'kernel/panic.cpp',
   'kernel/random.cpp',
   'kernel/sampling.cpp',

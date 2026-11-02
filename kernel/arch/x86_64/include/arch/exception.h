@@ -44,9 +44,7 @@ void spuriousInterrupt();
 void systemCallEntry();
 void timerInterrupt();
 
-#ifdef DBG
 void capturePanicIpiState(TrapFrame *frame);
-#endif
 void systemCallHandler(TrapFrame *frame);
 
 // The interrupt that stops a processor for a suspend; see arch/x86_64/sleep.cpp.

@@ -23,6 +23,7 @@
 #include <base/process.h>
 #include <base/rpc/client.h>
 #include <base/rpc/server.h>
+#include <base/system/system.h>
 #include <base/vmar.h>
 #include <coroutine>
 #include <cstring>
@@ -179,6 +180,17 @@ private:
   uint64_t seen_;
 };
 
+// Tells the kernel the machine is about to stop through the firmware, so it stops its hardware
+// watchdog, which could otherwise reset a machine that powered off. See kernel/watchdog.md.
+void stopping() {
+  auto error = desktop::base::systemPower(desktop::base::systemHandle(),
+                                          desktop::SystemPowerAction::kStopping);
+  if (error != desktop::SystemCallError::kSuccess) {
+    desktop::base::logWarning("Telling the kernel the machine is stopping failed with %ld.",
+                              static_cast<long>(error));
+  }
+}
+
 // Firmware operations callers can request. One instance per caller.
 class Firmware : public desktop::rpc::Acpi::Service {
 public:
@@ -217,6 +229,7 @@ public:
 
     // Written before the machine stops, so a kept log ends with it.
     desktop::base::logSync();
+    stopping();
 
     Sleep work = {.state = ACPI_STATE_S5};
     co_await OnAcpiThread(executor_, runSleep, &work);
@@ -232,6 +245,7 @@ public:
     // Written before the reset, so the next boot's copy of this one's log ends with it. See
     // kernel/boot.md#the-kept-log.
     desktop::base::logSync();
+    stopping();
 
     Sleep work = {.state = 0};
     co_await OnAcpiThread(executor_, runReset, &work);

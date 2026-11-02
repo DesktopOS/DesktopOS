@@ -125,8 +125,8 @@ boots a file rather than a command. Its absence is an empty line. See
 The kernel keeps the last megabyte written to its debug port (see
 [kept logs](../services/output.md#kept-logs)). On the PC it keeps it in memory the
 loader reserves at the same physical address on every boot it can, so after a
-warm reset, such as a restart or one that followed a panic, the next boot still
-has the text the last one wrote, up to its last line.
+warm reset, such as a restart or the [watchdog's](watchdog.md) after a panic or a
+hang, the next boot still has the text the last one wrote, up to its last line.
 
 - **The loader finds the pages.** Before it allocates anything else, it asks the
   firmware for the `kKeptLogSize` bytes at the address its `DesktopKeptLog`

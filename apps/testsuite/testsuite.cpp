@@ -6748,6 +6748,27 @@ static int usePreviousLog() {
   return failures;
 }
 
+// Hangs a processor as lockuptest= says, which tools/run.py --lockup boots with: the lockup
+// watchdog must notice and panic, and the hardware watchdog reset the machine, which the harness
+// checks from outside before booting again to read the panic in the kept log. Returning at all is
+// the failure. See kernel/watchdog.md.
+static int hangProcessor() {
+  auto kind = bootOption("lockuptest", "");
+  auto hang = (kind == "hard") ? desktop::Hang::kInterrupts : desktop::Hang::kDispatch;
+  printf("LOCKUP requested\n");
+  fflush(stdout);
+  auto error = desktop::base::debugHang(hang);
+  if (error != desktop::SystemCallError::kSuccess) {
+    debugf("  debugHang failed with %ld.\n", static_cast<long>(error));
+    return 1;
+  }
+
+  // Another processor is the one hanging; this one waits for the machine to stop.
+  for (;;) {
+    sleep(60);
+  }
+}
+
 // The utility reads the ring through Logger and writes its bytes to the stream supplied by its
 // caller. A direct debug-port line is included even when the Logger's level drops info messages.
 static int useLogview() {
@@ -26968,6 +26989,13 @@ int main(int argc, char *argv[], char *[]) {
 
   if (auto result = runTest("previous log", usePreviousLog)) {
     return result;
+  }
+
+  // Only when asked, since it stops the machine.
+  if (!bootOption("lockuptest", "").empty()) {
+    if (auto result = runTest("lockup", hangProcessor)) {
+      return result;
+    }
   }
 
   if (auto result = runTest("process memory information", useProcessMemoryInfo)) {

@@ -103,6 +103,9 @@ void stopOtherProcessors() {
                : "memory");
 }
 
+// The halt interrupt cannot interrupt a processor that masked it, so there is nothing to ask.
+void requestPanicSnapshots(uint64_t) {}
+
 void writeThreadPointer(void *address) { asm volatile("msr tpidr_el0, %0" ::"r"(address)); }
 
 void processorCapabilities(uint64_t &hwcap, uint64_t &hwcap2) {

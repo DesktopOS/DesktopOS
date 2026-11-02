@@ -282,6 +282,8 @@ int initializationThread(void *context) {
   prioritySelfTest();
 #endif
 
+  startLockupWatchdog();
+
   DbgPrintf("Desktop has booted");
 
   // Hand control to user mode.

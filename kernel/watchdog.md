@@ -1,0 +1,107 @@
+# Watchdogs
+
+Two watchdogs keep a stuck machine from staying stuck. The lockup watchdog, in
+the kernel, notices a processor that has stopped scheduling and panics, saying
+which and where. The machine's hardware watchdog resets a machine that has
+stopped altogether, including one that panicked. On the PC the
+[kept log](boot.md#the-kept-log) carries the last boot's text across that reset,
+so after it `logview -p` shows the panic or the last lines before the hang.
+
+[`kernel/lockup.cpp`](kernel/lockup.cpp) is the lockup watchdog and
+[`machine/pc/watchdog.cpp`](machine/pc/watchdog.cpp) the PC's hardware one.
+
+## Processors that stop scheduling
+
+A processor is checked only while it is doing something: while it runs a thread,
+and while it runs deferred calls from its idle thread. Starting either arms a
+check two seconds away, every check arms the next, and going back to idle
+withdraws it. So an idle processor is never woken for this: a laptop that sleeps
+between interrupts sleeps as long as it did without it. A busy processor takes
+one more timer interrupt every two seconds, and an idle one running deferred
+calls rewrites its timer twice.
+
+- **A soft lockup** is a processor that keeps taking timer interrupts but never
+  schedules. The check reads the level the interrupted code ran at and the time
+  of the processor's last switch. Ten checks in a row at dispatch level or above,
+  with no switch between them, at least eighteen seconds, are a spin at a raised
+  level or a deferred call that never returns, and the check panics with the
+  interrupted frame, which says where.
+- **A hard lockup** is a checked processor that takes no interrupts at all: one
+  spinning with interrupts masked, or at timer level or above. Its own check
+  cannot run, so the others look for it. Every check also reads when each other
+  checked processor last checked itself, and one silent for twenty seconds
+  panics the machine. And a kernel thread at the highest priority looks at every
+  processor every ten to fifteen seconds, a window so its wake can share an
+  interrupt with another timer's: a checked processor whose check count and last
+  switch have both stood still across two looks panics the machine from the
+  thread. That finds one that stopped while every other processor was idle.
+
+Checks are counted rather than timed, a processor only judges the others when
+its own check came on time, and the thread takes two looks rather than one, so a
+machine paused under a debugger or by its host, whose clock jumps when it
+resumes, is not taken for a stuck one.
+
+A panic for either asks every other processor, by NMI, for the frame it was
+running; `stopOtherProcessors` prints each, so the report shows what the stuck
+processor was doing, or what was holding whatever it waited for. That is x86-64
+only: aarch64 stops its other processors with an interrupt a masked processor
+does not take.
+
+Two gaps remain:
+
+- **An idle processor's interrupt handler.** A processor whose idle thread was
+  interrupted, and whose handler for anything but deferred calls then hung,
+  counts as idle, so nothing looks at it. It is noticed when another processor
+  needs it, since that one then waits on it with a check running.
+- **The boot processor's timer queue.** Only the boot processor serves the
+  machine's timers, so a lockup there stops every timer, the thread's included.
+  Its own check still finds a soft lockup, and other busy processors a hard one,
+  but with every other processor idle a hard lockup there is left to the
+  hardware watchdog, whose reset the last boot's log then shows no panic for.
+
+## The hardware watchdog
+
+The watchdog thread also pets the machine's hardware watchdog, which resets the
+machine if it goes sixty seconds without. So it resets a machine whose watchdog
+thread cannot run, whatever the reason, and one that panicked: a panic's report
+stays on the screen until then, and the kept log keeps it for the next boot.
+
+`watchdog=` sets the timeout in seconds, and `watchdog=0` leaves it off. It is
+never less than 45, longer than the thread's longest interval plus the time a
+soft lockup takes to find, so that a lockup on the boot processor, which stops
+the thread, is still reported before the reset.
+
+On the PC the kernel drives it itself, rather than a driver, since it stands for
+the kernel's own ability to schedule, and a driver process could go on petting a
+machine whose kernel had stopped. It finds the chipset by the PCI function that
+carries the timer, read before user space starts:
+
+| Chipset | Found by | Timer |
+|---|---|---|
+| Intel ICH9, which is QEMU's q35 | the LPC bridge at 00:1f.0, `8086:2918` | The TCO timer, 0x60 into the ACPI I/O block. Two expiries make a reset, so each is half the timeout, in 0.6-second ticks. Its `NO_REBOOT` bit, in the chipset configuration window (RCBA), must be clear; QEMU's firmware leaves that window off, and the kernel turns it on at `0xfed1c000`, where firmware puts it on every other ICH machine |
+| AMD FCH since Zen, which is the laptop's | the SMBus function at 00:14.0, `1022:790b` revision `0x51` or later | The FCH watchdog, in the ACPI MMIO block at `0xfed80b00` or its own window at `0xfeb00000`, counting seconds, set to reset rather than power off. Firmware can disable it for good, which leaves the machine without one |
+
+The boot log says which it found, and whether that timer's reset ended the last
+boot. The FCH has not yet been run; Linux's `sp5100_tco` is what it follows.
+
+It is stopped before the machine stops on purpose, since it could otherwise
+reset a machine that powered off: the kernel stops it before its own reset or
+power-off, and the Acpi service asks the kernel to with
+`systemPower(kStopping)` before it resets or powers off through the firmware. A
+suspend stops it and sets it up again on waking, since sleeping resets the
+chipset.
+
+The virt board has none the kernel drives, and the Raspberry Pi's is not driven
+yet.
+
+## Testing
+
+`tools/run.py test x86_64 --headless --lockup soft` and `--lockup hard` hang a
+processor through `debugHang`, which exists only in test builds, at dispatch
+level or with every interrupt masked, by a deferred call queued to the
+highest-numbered processor that is neither the caller's nor the boot
+processor's. The first boot must panic, then QEMU must report its watchdog
+resetting the machine, with `watchdog=45`; a reset before the panic fails the
+run. The harness then boots again in the same machine with the suite's
+`previous log` test, which requires the lockup's panic in what the first boot
+kept.

@@ -742,6 +742,7 @@ void Thread::selectThread() {
   if (wasIdle != toIdle) {
     energySwitch(toIdle, now);
     samplingSwitch(toIdle, now);
+    lockupSwitch(toIdle, now);
   }
 
   // A thread whose slice is used up starts a new one, so its deadline moves. A thread preempted

@@ -12,6 +12,7 @@
 #include <cstdint>
 #include <desktop/types.h>
 #include <kernel/heap.h>
+#include <kernel/lockup.h>
 #include <kernel/memory.h>
 #include <kernel/performance.h>
 #include <kernel/process.h>
@@ -138,6 +139,9 @@ struct ProcessorControlBlock {
 
   // The frequency governor. See kernel/performance.md.
   ProcessorPerformance performance;
+
+  // The lockup watchdog's checks. See kernel/watchdog.md.
+  ProcessorLockup lockup;
 
   // ID of the process this processor is running, or kIdleProcessor when idle.
   //

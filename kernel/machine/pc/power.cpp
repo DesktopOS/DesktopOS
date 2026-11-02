@@ -6,6 +6,8 @@
  *   Stopping and suspending the PC, and naming its processors
  *   Desktop Kernel Core Component
  **********************************************************/
+#include "watchdog.h"
+
 #include <arch/boot.h>
 #include <arch/port.h>
 #include <cstdint>
@@ -120,8 +122,9 @@ SystemCallError machineProcessorNumber(uint32_t firmwareId, unsigned &number) {
 }
 
 void machinePowerOff() {
-  // Nothing to do here: powering off a PC evaluates \_S5_ from the DSDT, which needs the AML
+  // Nothing else to do here: powering off a PC evaluates \_S5_ from the DSDT, which needs the AML
   // interpreter in the Acpi service. Returning reports that. See services/acpi/acpi.md.
+  machineWatchdogStop();
 }
 
 SystemCallError machineSuspend(uint32_t pm1aControl, uint32_t pm1bControl) {
@@ -140,10 +143,17 @@ SystemCallError machineSuspend(uint32_t pm1aControl, uint32_t pm1bControl) {
                               .pm1aControl = pm1aControl,
                               .pm1bControl = pm1bControl,
                               .facs = MappedFacs};
-  return suspendProcessors(enterSleep, &registers);
+
+  // The watchdog could reset a sleeping machine, and waking resets the chipset it was set up in.
+  auto watching = suspendWatchdog();
+  auto result = suspendProcessors(enterSleep, &registers);
+  resumeWatchdog(watching);
+  return result;
 }
 
 void machineReset() {
+  machineWatchdogStop();
+
   // Three methods, weakest first, each falling through if the machine ignored it. A successful
   // reset never returns.
   writePort8(kResetControlPort, kHardReset);

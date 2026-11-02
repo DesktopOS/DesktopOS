@@ -12,4 +12,5 @@ kernel_cpp_sources += files(
   'init.cpp',
   'main.cpp',
   'power.cpp',
+  'watchdog.cpp',
 )

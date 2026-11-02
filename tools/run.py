@@ -120,6 +120,16 @@ GUEST_STOP_REASONS = {"off": "guest-shutdown", "restart": "guest-reset", "none":
 # first, so it takes a moment.
 GUEST_STOP_SECONDS = 30.0
 
+# The hardware watchdog's timeout for a --lockup run, the shortest the kernel takes, and how long after the panic the
+# harness waits for it to reset the machine: the timeout, counted from a pet that can have come a little before the
+# panic, and margin. See kernel/watchdog.md.
+LOCKUP_WATCHDOG_SECONDS = 45
+LOCKUP_RESET_SECONDS = 75.0
+
+# The line the suite prints before it hangs a processor for --lockup, from which the harness watches QMP for a reset
+# that comes before the kernel reports the lockup.
+LOCKUP_MARKER = "LOCKUP requested"
+
 
 class Qmp:
     def __init__(self, path: str, deadline: float):
@@ -980,6 +990,7 @@ def watch(
     environment: dict[str, str] | None = None,
     stop_reason: str = "",
     again: Callable[[], None] | None = None,
+    expect_panic: bool = False,
 ) -> int:
     """Run QEMU without a display and report whether the system came up.
 
@@ -990,6 +1001,9 @@ def watch(
     With `again`, a guest that stops itself as `stop_reason` asks is booted a second time in the same machine: `again`
     prepares that boot, such as by writing its command line, and the reset keeps memory as a warm reset does. That boot
     must then pass and power off. See boot_again.
+
+    With `expect_panic`, the first boot passes by panicking and then being reset by QEMU's watchdog, which QMP reports,
+    rather than by the suite passing.
     """
     success = SUCCESS[mode]
     process = subprocess.Popen(
@@ -1019,6 +1033,9 @@ def watch(
     # Where in the transcript this boot began, since a second boot is judged by its own lines.
     boot_start = 0
 
+    # How long the guest has to stop itself once that is expected.
+    stop_seconds = GUEST_STOP_SECONDS
+
     selector = selectors.DefaultSelector()
     selector.register(process.stdout, selectors.EVENT_READ)
 
@@ -1033,7 +1050,15 @@ def watch(
                 # Still reading the console, since lines explaining a slow shutdown are printed during it.
                 if guest_stopped(qmp, stop_reason):
                     sys.stdout.flush()
-                    print("\nThe system came up and stopped itself.", file=sys.stderr)
+                    if expect_panic:
+                        if not any(held.get("event") == "WATCHDOG" for held in qmp.events):
+                            print("\nThe machine reset, but not through its watchdog.", file=sys.stderr)
+                            break
+                        print("\nThe system panicked and its watchdog reset it.", file=sys.stderr)
+                        expect_panic = False
+                        stop_seconds = GUEST_STOP_SECONDS
+                    else:
+                        print("\nThe system came up and stopped itself.", file=sys.stderr)
                     if again is not None:
                         print("Booting it again in the same machine.\n", file=sys.stderr, flush=True)
                         again()
@@ -1048,7 +1073,7 @@ def watch(
                     outcome = 0
                     break
 
-                remaining = stopping_at + GUEST_STOP_SECONDS - time.monotonic()
+                remaining = stopping_at + stop_seconds - time.monotonic()
                 if remaining <= 0:
                     seen = sorted({held.get("event", "?") for held in qmp.events})
                     sys.stdout.flush()
@@ -1056,7 +1081,7 @@ def watch(
                         '\nThe guest did not stop itself with "'
                         + stop_reason
                         + '" within '
-                        + str(int(GUEST_STOP_SECONDS))
+                        + str(int(stop_seconds))
                         + " seconds. QEMU reported: "
                         + (", ".join(seen) if seen else "nothing")
                         + ".",
@@ -1066,6 +1091,14 @@ def watch(
             elif remaining <= 0:
                 print("\nNothing said the system came up within " + str(int(timeout)) + " seconds.", file=sys.stderr)
                 break
+
+            # A machine its watchdog reset before the kernel said what was stuck has nothing more to say.
+            if expect_panic and qmp is not None and stopping_at is None:
+                collect_events(qmp)
+                if any(held.get("event") in ("WATCHDOG", "SHUTDOWN", "RESET") for held in qmp.events):
+                    sys.stdout.flush()
+                    print("\nThe machine reset before the kernel reported a lockup.", file=sys.stderr)
+                    break
 
             # An asleep guest prints nothing, so this is checked whether or not the console has more.
             if qmp is not None and stopping_at is None:
@@ -1122,13 +1155,26 @@ def watch(
             current = transcript[boot_start:]
             expect_stop = expect_stop or (STOP_MARKER in current)
 
+            if expect_panic and qmp is None and LOCKUP_MARKER in current:
+                qmp = Qmp(qmp_path, deadline)
+
             if qmp_path and qmp is None and SUSPEND_MARKER in transcript:
                 qmp = Qmp(qmp_path, deadline)
 
             if failed_at is not None:
                 continue
 
-            if FAILURE.search(current):
+            failures = {found.group(0) for found in FAILURE.finditer(current)}
+            if expect_panic and failures == {"KERNEL PANIC:"}:
+                # The panic this run asked for. What remains is the watchdog's reset, which only QMP can report.
+                if stopping_at is None:
+                    if qmp is None:
+                        qmp = Qmp(qmp_path, deadline)
+                    stopping_at = time.monotonic()
+                    stop_seconds = LOCKUP_RESET_SECONDS
+                continue
+
+            if failures:
                 failed_at = time.monotonic()
                 continue
 
@@ -1265,6 +1311,13 @@ def main() -> int:
         " they mean to look at the machine afterwards. Ignored outside a headless test run.",
     )
     parser.add_argument(
+        "--lockup",
+        choices=("soft", "hard"),
+        help="boot the PC test build to hang one of its processors, at dispatch level (soft) or with every interrupt"
+        " masked (hard): the kernel must panic, and its hardware watchdog then reset the machine, which boots again to"
+        " find the panic in the last boot's log. See kernel/watchdog.md.",
+    )
+    parser.add_argument(
         "--command-line",
         default="",
         metavar="WORDS",
@@ -1351,6 +1404,18 @@ def main() -> int:
 
     if arguments.tests is not None and arguments.mode != "test":
         raise SystemExit("--tests chooses tests of the test build, and the production build runs none.")
+
+    if arguments.lockup and (
+        arguments.architecture != "x86_64"
+        or arguments.mode != "test"
+        or not arguments.headless
+        or arguments.install
+        or arguments.tests is not None
+    ):
+        raise SystemExit(
+            "--lockup is a headless PC test run of its own: only the PC has a hardware watchdog and keeps its log"
+            " across the reset, and it chooses its own tests."
+        )
 
     if arguments.usb and arguments.headless:
         raise SystemExit(
@@ -1472,6 +1537,8 @@ def main() -> int:
             line = (line + " formattest=" + FORMAT_PARTITION).strip()
     if arguments.install:
         line = (line + " installtest=write").strip()
+    if arguments.lockup:
+        line = f"{line} tests=lockup lockuptest={arguments.lockup} watchdog={LOCKUP_WATCHDOG_SECONDS}".strip()
 
     if arguments.memory:
         set_memory(command, arguments.memory)
@@ -1489,16 +1556,23 @@ def main() -> int:
     # A PC that restarts itself boots again in the same machine, whose memory survives as a warm reset leaves it, and
     # that boot checks the first one's last line came across in the kept log. The virt board keeps no log across a
     # reset, and its command line cannot change between boots. See kernel/boot.md#the-kept-log.
+    #
+    # A --lockup run's second boot does the same with the panic the first boot's watchdog reset it after.
     again = None
-    if (
+    expected = None
+    if arguments.lockup:
+        expected = "lockup)"
+    elif (
         arguments.mode == "test"
         and arguments.headless
         and arguments.power == "restart"
         and arguments.architecture == "x86_64"
         and not arguments.install
     ):
-        kept = re.sub(r"\b(?:tests|power)=\S*", "", line).split()
-        again_line = " ".join([*kept, "tests=previous-log", "power=off", "previouslog=Restarting-the-machine."])
+        expected = "Restarting-the-machine."
+    if expected:
+        kept = re.sub(r"\b(?:tests|power|lockuptest|watchdog)=\S*", "", line).split()
+        again_line = " ".join([*kept, "tests=previous-log", "power=off", "previouslog=" + expected])
         again = functools.partial(set_command_line, directory, arguments.architecture, command, again_line, medium)
 
     lock = claim(directory)
@@ -1643,6 +1717,7 @@ def interactive_utm(
 
 
 def run_qemu(command: list[str], directory: str, arguments, environment=None, again=None) -> int:
+    stop_reason = GUEST_STOP_REASONS["restart" if arguments.lockup else arguments.power]
     if not arguments.headless:
         return subprocess.run(command, cwd=directory, check=False, env=environment).returncode
 
@@ -1674,8 +1749,9 @@ def run_qemu(command: list[str], directory: str, arguments, environment=None, ag
                 qmp_path,
                 arguments.screenshot or "",
                 environment,
-                GUEST_STOP_REASONS[arguments.power],
+                stop_reason,
                 again,
+                bool(arguments.lockup),
             )
 
     return watch(

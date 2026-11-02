@@ -19,6 +19,10 @@ void Dpc::handler(TrapFrame *frame) {
   auto &DpcLock = currentPcb()->dpcLock;
   auto &DpcQueue = currentPcb()->dpcQueue;
 
+  // A call that never returns is a lockup on an idle processor as on a busy one, so an idle one is
+  // checked while they run. Only then: an idle processor is not woken for checks.
+  auto woke = lockupWake();
+
   auto previous = DpcLock.acquire();
   while (!DpcQueue.empty()) {
     auto &dpc = DpcQueue.front();
@@ -33,6 +37,7 @@ void Dpc::handler(TrapFrame *frame) {
   }
 
   DpcLock.release(previous);
+  lockupRest(woke);
 }
 
 void runDeferredProcedureCalls() { Dpc::handler(nullptr); }

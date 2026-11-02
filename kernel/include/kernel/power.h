@@ -22,6 +22,16 @@ namespace desktop::kernel {
 void machinePowerOff();
 void machineReset();
 
+// The machine's hardware watchdog, which resets the machine unless petted. See kernel/watchdog.md.
+//
+// machineWatchdogStart arms it to reset the machine `seconds` after the last pet, and returns its
+// name, or null if the machine has none it can use. `fired` says whether its reset ended the last
+// boot. The others do nothing unless it is armed. Stopping is for a machine about to stop on
+// purpose, which the watchdog could otherwise reset or turn back on.
+const char *machineWatchdogStart(unsigned seconds, bool &fired);
+void machineWatchdogPet();
+void machineWatchdogStop();
+
 // Suspends the machine to RAM and returns once it has woken, with kSuccess. The values are what the
 // PM1 control registers are written with to enter the state, sleep type and enable bit included;
 // the Acpi service computes them from \_S3_, which needs the interpreter. Returns kNoCall on a

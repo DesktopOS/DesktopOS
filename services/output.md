@@ -166,7 +166,8 @@ QEMU's `Data.img`.
 
 On a PC the kernel keeps its ring in memory the next boot finds again, so after a
 warm reset the Logger can still read what the boot before wrote, up to a
-megabyte, ending with its last line or its panic. `logview -p` prints it;
+megabyte, ending with its last line or its panic. That includes a reset by the
+[watchdog](../kernel/watchdog.md) after a hang. `logview -p` prints it;
 `Logger.read` with `previous` reads it for any program given `logger:read`. It
 lasts until the next reset, and is there whether or not `keeplog=` was given,
 since it is only memory. After a cold start, or where the firmware clears memory,

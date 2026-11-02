@@ -13,6 +13,7 @@
 #include <atomic>
 #include <kernel/debug.h>
 #include <kernel/kernel.h>
+#include <kernel/lockup.h>
 #include <kernel/process.h>
 #include <kernel/processor.h>
 #include <kernel/sampling.h>
@@ -171,9 +172,19 @@ bool timerIsr(void *) {
 
   // The sampling profiler records what this interrupted while the processor stays busy, which
   // dispatchInterrupt says.
-  auto sample = samplingTimer(*currentPcb()->interruptedFrame, now);
+  auto *frame = currentPcb()->interruptedFrame;
+  auto sample = samplingTimer(*frame, now);
   if (sample < deadline.load()) {
     deadline.store(sample);
+  }
+
+  // So does the lockup watchdog, which checks the level that code ran at: the mask it saved, in
+  // the inverted sense getIrql reads it.
+  auto interrupted =
+      static_cast<Irql>(static_cast<unsigned>(Irql::kHigh) - (frame->previousIrql >> 4));
+  auto check = lockupTimer(interrupted, frame, now);
+  if (check < deadline.load()) {
+    deadline.store(check);
   }
 
   if (currentPcb()->number == 0) {

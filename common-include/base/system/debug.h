@@ -12,6 +12,17 @@
 #include <stddef.h>
 #include <stdint.h>
 
+namespace desktop {
+// How debugHang stops a processor.
+enum class Hang : uint32_t {
+  // Spins at dispatch level, where timer interrupts still arrive but nothing is scheduled.
+  kDispatch = 0,
+
+  // Spins with every interrupt masked.
+  kInterrupts = 1,
+};
+} // namespace desktop
+
 namespace desktop::base {
 
 // Writes diagnostics to the kernel debug port without requiring special rights.
@@ -50,6 +61,15 @@ SystemCall SystemCallError debugLogRead(SystemHandle system, uint64_t position, 
 // machine whose loader keeps no log. Requires kReadLog on system, as debugLogRead does.
 SystemCall SystemCallError debugPreviousLog(SystemHandle system, PagesetHandle *pageset,
                                             size_t *length);
+
+// Stops a processor for good, as a kernel fault could, so the watchdogs can be tested: the lockup
+// watchdog must notice and panic, and the hardware watchdog then reset the machine. The processor
+// is the highest-numbered one that is neither the caller's nor the boot processor, where there is
+// one. See kernel/watchdog.md.
+//
+// Test builds only; production kernels return kNoCall. Returns kInvalid for an unknown kind, and
+// kSuccess once the processor has been asked to stop.
+SystemCall SystemCallError debugHang(desktop::Hang kind);
 } // namespace desktop::base
 
 // Generated wrappers require the types declared above.

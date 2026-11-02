@@ -14,6 +14,7 @@
 #include <kernel/debug.h>
 #include <kernel/energy.h>
 #include <kernel/kernel.h>
+#include <kernel/lockup.h>
 #include <kernel/process.h>
 #include <kernel/processor.h>
 #include <kernel/sampling.h>
@@ -221,8 +222,10 @@ void timerHandler(TrapFrame *frame) {
 
   // The frequency governor looks again while the processor stays busy, and the energy counters are
   // read again, which a processor that never goes idle would otherwise not do. So does the sampling
-  // profiler, which records what this interrupted.
-  auto governor = std::min({performanceTimer(now), energyTimer(now), samplingTimer(*frame, now)});
+  // profiler, which records what this interrupted, and the lockup watchdog, which checks the level
+  // it ran at.
+  auto governor = std::min({performanceTimer(now), energyTimer(now), samplingTimer(*frame, now),
+                            lockupTimer(static_cast<Irql>(frame->previousIrql), frame, now)});
   if (governor < deadline.load()) {
     deadline.store(governor);
   }

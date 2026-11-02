@@ -9,6 +9,7 @@
 #include "syscall_int.h"
 #include <kernel/console.h>
 #include <kernel/debug.h>
+#include <kernel/kernel.h>
 #include <kernel/pageset.h>
 #include <kernel/system.h>
 
@@ -120,6 +121,64 @@ SystemCallError debugLogRead(SystemHandle system, uint64_t position, void *buffe
   space.copyIn(length, &count, sizeof(count));
   return SystemCallError::kSuccess;
 }
+#ifdef DBG
+namespace {
+// Run on the processor debugHang chose, at dispatch level, where a deferred call runs.
+[[noreturn]] void hang(Irql level) {
+  reportPrintf("Processor %u is hanging at protection level %llu, as a test asked.",
+               currentPcb()->number, static_cast<unsigned long long>(level));
+  InterruptProtection::raise(level);
+  for (;;) {
+    cpuRelax();
+  }
+}
+
+void hangAtDispatch(void *) { hang(Irql::kDispatch); }
+void hangMasked(void *) { hang(Irql::kHigh); }
+
+Dpc HangAtDispatch(hangAtDispatch);
+Dpc HangMasked(hangMasked);
+} // namespace
+#endif
+
+SystemCallError debugHang(desktop::Hang kind) {
+#ifdef DBG
+  Dpc *hanging = nullptr;
+  switch (kind) {
+  case desktop::Hang::kDispatch:
+    hanging = &HangAtDispatch;
+    break;
+  case desktop::Hang::kInterrupts:
+    hanging = &HangMasked;
+    break;
+  default:
+    return SystemCallError::kInvalid;
+  }
+
+  // The highest-numbered processor that is neither the caller's nor the boot processor, whose
+  // lockup stops the machine's timer queue and so the watchdog thread with it; see
+  // kernel/watchdog.md. The caller's own only on a machine with one processor. Raising the level
+  // rather than clearing the interrupt flag is the same to the watchdogs on both architectures: at
+  // the highest level no interrupt is taken but an NMI.
+  auto self = currentPcb()->number;
+  auto target = self;
+  for (auto number = NumProcessors; number-- > 1;) {
+    if (number != self) {
+      target = static_cast<unsigned>(number);
+      break;
+    }
+  }
+
+  hanging->queue(static_cast<int>(target));
+  return SystemCallError::kSuccess;
+#else
+  // Production kernels never hang on request. The call exists in both builds so later call numbers
+  // do not shift.
+  (void)kind;
+  return SystemCallError::kNoCall;
+#endif
+}
+
 SystemCallError debugPreviousLog(SystemHandle system, PagesetHandle *pageset, size_t *length) {
   auto &caller = *currentProcess();
 

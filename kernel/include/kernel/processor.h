@@ -124,6 +124,12 @@ void idleForever() NoReturn;
 // may be the cause of the panic.
 void stopOtherProcessors();
 
+// Asks the next panic's stopOtherProcessors to report what each processor in `processors`, a mask
+// of processor numbers, was running when it stopped, for a panic about one processor waiting on
+// another. x86-64 stops them with an NMI, which arrives whatever they were doing; aarch64's halt
+// interrupt does not reach a processor that masked it, so it reports nothing.
+void requestPanicSnapshots(uint64_t processors);
+
 // A value from the processor's hardware random number generator. False if there is none or it
 // failed after a few attempts. RDSEED then RDRAND, RNDR.
 bool processorRandom(uint64_t &value);

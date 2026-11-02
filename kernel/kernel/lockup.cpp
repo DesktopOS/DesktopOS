@@ -1,0 +1,253 @@
+/**********************************************************
+ *   Desktop Operating System
+ *   Copyright (C) Andrew Harper
+ *   SPDX-License-Identifier: MIT
+ *
+ *   Lockup watchdog
+ *   Desktop Kernel Core Component
+ **********************************************************/
+#include <algorithm>
+#include <cstdio>
+#include <kernel/commandline.h>
+#include <kernel/debug.h>
+#include <kernel/kernel.h>
+#include <kernel/lockup.h>
+#include <kernel/power.h>
+#include <kernel/process.h>
+#include <kernel/processor.h>
+#include <kernel/timer.h>
+#include <vector>
+
+// See kernel/include/kernel/lockup.h and kernel/watchdog.md.
+namespace desktop::kernel {
+namespace {
+
+// How often a processor running a thread checks itself and the others. Only a busy processor does:
+// an idle one has no deadline for it, so the check costs a sleeping processor nothing.
+constexpr uint64_t kCheckPeriod = 2'000'000;
+
+// Checks in a row at dispatch level or above, with no switch, that make a soft lockup: at least
+// nine periods, eighteen seconds, which nothing the kernel does at that level comes near. Counted
+// rather than timed, so a machine that was paused, such as under a debugger, is not taken for one
+// stuck.
+constexpr unsigned kStuckChecks = 10;
+
+// How long a processor running a thread may go without a check before another busy processor takes
+// it for one that no longer takes interrupts: ten periods. Generous, since an emulator's processor
+// can go unscheduled on a busy host for a while.
+constexpr uint64_t kSilentLimit = 10 * kCheckPeriod;
+
+// How often the watchdog thread looks at every processor and pets the hardware watchdog. A window
+// rather than a time, so its wake can share an interrupt with another timer's.
+constexpr uint64_t kWatchPeriod = 10'000'000;
+constexpr uint64_t kWatchSlack = 5'000'000;
+
+// Watches in a row that find a processor running a thread with neither a check nor a switch since
+// the last: two, twenty seconds or more, since one alone can be a processor whose check was due but
+// not yet taken when the machine resumed from a pause.
+constexpr unsigned kStaleWatches = 2;
+
+// How long the hardware watchdog waits for the next pet before resetting the machine, unless
+// watchdog= says otherwise. Long enough that the checks above find a lockup first and say what it
+// was, and a panic's report stays on the screen for a while before the reset.
+//
+// Never less than the longest the thread can go between pets plus the longest a soft lockup takes
+// to find, with margin: a soft lockup on the boot processor stops the machine's timer queue, and
+// with it the thread, so the last pet can come up to a watch period before the lockup began.
+constexpr uint64_t kHardwareTimeout = 60;
+constexpr uint64_t kShortestHardwareTimeout = 45;
+static_assert(kShortestHardwareTimeout * 1'000'000 >
+              kWatchPeriod + kWatchSlack + kStuckChecks * kCheckPeriod);
+
+[[noreturn]] void reportHardLockup(unsigned self, unsigned number, uint64_t silent) {
+  char message[160];
+  snprintf(message, sizeof(message),
+           "Processor %u has taken no timer interrupt for %llu seconds (hard lockup)", number,
+           static_cast<unsigned long long>(silent / 1'000'000));
+  requestPanicSnapshots(~(uint64_t{1} << self));
+  panic(message);
+}
+
+// Starts checking this processor, recording a check first so the others do not take one that just
+// woke for one that has been silent since it last ran. At timer level, so the check cannot run
+// between reading the deadline and replacing it.
+void watch(ProcessorLockup &lockup, uint64_t now) {
+  lockup.stuck = 0;
+  lockup.checkedAt.store(now, std::memory_order_relaxed);
+  lockup.watched.store(true, std::memory_order_release);
+  if (!lockup.due) {
+    lockup.due = now + kCheckPeriod;
+    requestPreemption(lockup.due);
+  }
+}
+
+// Stops checking it, and takes back the interrupt the check would have woken it for.
+void unwatch(ProcessorLockup &lockup) {
+  lockup.stuck = 0;
+  lockup.watched.store(false, std::memory_order_relaxed);
+  if (lockup.due) {
+    withdrawPreemption(lockup.due);
+    lockup.due = 0;
+  }
+}
+
+// A check's look at the other processors: one running a thread whose last check is more than
+// kSilentLimit old has stopped taking interrupts. Its own checks do not depend on the boot
+// processor's timer queue, which a lockup there stops.
+void checkOthers(unsigned self, uint64_t now) {
+  for (unsigned number = 0; number < NumProcessors; ++number) {
+    if (number == self) {
+      continue;
+    }
+
+    const auto &block = *pcb(static_cast<int>(number));
+    if (!block.lockup.watched.load(std::memory_order_acquire)) {
+      continue;
+    }
+
+    auto checked = block.lockup.checkedAt.load(std::memory_order_relaxed);
+    if ((now > checked) && (now - checked > kSilentLimit)) {
+      reportHardLockup(self, number, now - checked);
+    }
+  }
+}
+
+// Looks at every processor, which finds one that stopped while every other was idle, and pets the
+// hardware watchdog.
+int watchThread(void *) {
+  struct Seen {
+    uint64_t checks = 0;
+    uint64_t switched = 0;
+    unsigned stale = 0;
+  };
+
+  std::vector<Seen> seen(NumProcessors);
+  auto timer = Timer::create();
+
+  for (;;) {
+    timer->set(Timer::Type::kRelative, kWatchPeriod, kWatchPeriod + kWatchSlack);
+    timer->wait();
+
+    {
+      // Kept on one processor for the look, since the processor it is on is skipped: it is plainly
+      // running, though it may not have checked itself since it last woke.
+      InterruptProtection::Region region(Irql::kDispatch);
+      auto self = currentPcb()->number;
+      for (unsigned number = 0; number < seen.size(); ++number) {
+        const auto &block = *pcb(static_cast<int>(number));
+        auto running = block.lockup.watched.load(std::memory_order_acquire);
+        auto checks = block.lockup.checks.load(std::memory_order_relaxed);
+        auto switched = block.quantumStart.load(std::memory_order_relaxed);
+        auto &last = seen[number];
+
+        if ((number == self) || !running || (checks != last.checks) ||
+            (switched != last.switched)) {
+          last.stale = 0;
+        } else if (++last.stale >= kStaleWatches) {
+          reportHardLockup(self, number, kStaleWatches * kWatchPeriod);
+        }
+
+        last.checks = checks;
+        last.switched = switched;
+      }
+    }
+
+    machineWatchdogPet();
+  }
+}
+} // namespace
+
+void lockupSwitch(bool toIdle, uint64_t now) {
+  InterruptProtection::Region protection(Irql::kTimer);
+  auto &lockup = currentPcb()->lockup;
+  if (toIdle) {
+    unwatch(lockup);
+  } else {
+    watch(lockup, now);
+  }
+}
+
+bool lockupWake() {
+  InterruptProtection::Region protection(std::max(getIrql(), Irql::kTimer));
+  auto &lockup = currentPcb()->lockup;
+  if (lockup.watched.load(std::memory_order_relaxed)) {
+    return false;
+  }
+
+  watch(lockup, getMonotonicTicks());
+  return true;
+}
+
+void lockupRest(bool woke) {
+  if (!woke) {
+    return;
+  }
+
+  InterruptProtection::Region protection(std::max(getIrql(), Irql::kTimer));
+  unwatch(currentPcb()->lockup);
+}
+
+uint64_t lockupTimer(Irql interrupted, TrapFrame *frame, uint64_t now) {
+  auto &block = *currentPcb();
+  auto &lockup = block.lockup;
+  if (!lockup.due) {
+    return kNoDeadline;
+  }
+
+  if (now < lockup.due) {
+    return lockup.due;
+  }
+
+  // A check that came long after it was due means this processor itself was held up, or the whole
+  // machine paused; its view of the others' clocks is no better than theirs, so it does not judge
+  // them this time.
+  auto onTime = now - lockup.due < kCheckPeriod;
+  lockup.checks.fetch_add(1, std::memory_order_relaxed);
+  lockup.checkedAt.store(now, std::memory_order_relaxed);
+
+  // Below dispatch level the scheduler can run here, whatever is running; a switch since the last
+  // check shows that it did.
+  auto switched = block.quantumStart.load(std::memory_order_relaxed);
+  if ((interrupted < Irql::kDispatch) || (switched != lockup.switched)) {
+    lockup.stuck = 0;
+  } else if (++lockup.stuck >= kStuckChecks) {
+    char message[160];
+    snprintf(message, sizeof(message),
+             "Processor %u has run at protection level %llu for %llu seconds without switching "
+             "(soft lockup)",
+             block.number, static_cast<unsigned long long>(interrupted),
+             static_cast<unsigned long long>((kStuckChecks - 1) * kCheckPeriod / 1'000'000));
+    requestPanicSnapshots(~(uint64_t{1} << block.number));
+    panic(message, frame);
+  }
+  lockup.switched = switched;
+
+  if (onTime) {
+    checkOthers(block.number, now);
+  }
+
+  lockup.due = now + kCheckPeriod;
+  return lockup.due;
+}
+
+void startLockupWatchdog() {
+  auto seconds = commandLineNumber("watchdog", kHardwareTimeout);
+  if (seconds) {
+    seconds = std::max(seconds, kShortestHardwareTimeout);
+    bool fired = false;
+    if (const auto *name = machineWatchdogStart(static_cast<unsigned>(seconds), fired)) {
+      printf("Watchdog: %s restarts the machine after %llu seconds without a sign of life.\n", name,
+             static_cast<unsigned long long>(seconds));
+      if (fired) {
+        printf("Watchdog: it restarted the machine the last time.\n");
+      }
+    }
+  }
+
+  auto thread = Thread::create(watchThread);
+
+  // Above everything else, so only a processor that cannot schedule keeps it from running.
+  thread->setPriority(Thread::Priority::kCritical);
+  thread->start();
+}
+} // namespace desktop::kernel

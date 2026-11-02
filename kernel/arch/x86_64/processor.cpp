@@ -85,9 +85,9 @@ void haltForever() {
 
 void completeWrites() { asm volatile("sfence" ::: "memory"); }
 
-#ifdef DBG
 namespace {
-// Per-CPU snapshot recorded when stopped by an IPI timeout.
+// What a processor was running when a panic stopped it, for the panics that ask with
+// requestPanicSnapshots.
 struct PanicIpiSnapshot {
   std::atomic<bool> ready{false};
   TrapFrame frame;
@@ -128,11 +128,13 @@ void capturePanicIpiState(TrapFrame *frame) {
     return;
   }
 }
-#endif
+
+void requestPanicSnapshots(uint64_t processors) {
+  PanicIpiTargets.store(processors, std::memory_order_release);
+}
 
 void stopOtherProcessors() {
   sendNmi();
-#ifdef DBG
   auto targets = PanicIpiTargets.load(std::memory_order_acquire);
   if (!targets) {
     return;
@@ -182,7 +184,6 @@ void stopOtherProcessors() {
       panicWrite(line);
     }
   }
-#endif
 }
 
 void writeThreadPointer(void *address) {
@@ -367,7 +368,7 @@ static void ipiCallOn(uint64_t targets, IpiFunction function, void *context) {
           }
         }
       }
-      PanicIpiTargets.store(captureTargets, std::memory_order_release);
+      requestPanicSnapshots(captureTargets);
       char message[192];
       snprintf(message, sizeof(message),
                "IPI wait: CPU %u, outstanding %u, queued targets %llx, callback %p, context %p",

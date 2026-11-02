@@ -169,7 +169,11 @@ takes the UUID as text and converts it to the byte order `ToUUID` produces.
 message. AmdGpu reads its video BIOS from `VFCT` this way.
 
 `powerOff` and `reset` never reply, since the caller is gone before a reply could
-be written. `watch` replies when an event has occurred that the caller has not
+be written. Before acting, each waits for the Logger to write the line saying so,
+which a [kept log](../../kernel/boot.md#the-kept-log) then ends with, and tells the
+kernel with `systemPower(kStopping)`, which stops the hardware
+[watchdog](../../kernel/watchdog.md#the-hardware-watchdog) before it can reset or
+turn back on a machine that stopped on purpose. `watch` replies when an event has occurred that the caller has not
 seen, with a count so a slow caller learns it missed some. The service acts on
 none of these events itself; it only reports them.
 

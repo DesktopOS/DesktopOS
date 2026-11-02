@@ -355,6 +355,9 @@ SystemCallError systemPower(SystemHandle system, desktop::SystemPowerAction acti
   case desktop::SystemPowerAction::kReset:
     machineReset();
     break;
+  case desktop::SystemPowerAction::kStopping:
+    machineWatchdogStop();
+    return SystemCallError::kSuccess;
   default:
     return SystemCallError::kInvalid;
   }

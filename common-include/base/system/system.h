@@ -136,6 +136,11 @@ struct SystemPoolInfo {
 enum class SystemPowerAction : uint32_t {
   kOff = 0,
   kReset = 1,
+
+  // The machine is about to power off or reset through firmware the kernel does not drive, such as
+  // ACPI's: the kernel stops its hardware watchdog, which could otherwise reset a machine that had
+  // powered off. Returns kSuccess. See kernel/watchdog.md.
+  kStopping = 2,
 };
 
 // Reported as the running process for an idle processor. All real IDs are lower (the kernel is
