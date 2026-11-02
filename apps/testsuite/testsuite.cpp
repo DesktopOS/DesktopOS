@@ -18209,6 +18209,30 @@ static int useStats() {
   executor.run();
 
   transport.close();
+
+  // The library's reads share one connection, which threads take turns with: four threads reading
+  // at once all get their answers, where together they used to corrupt it and crash the process.
+  std::atomic<int> failed{0};
+  std::vector<std::thread> readers;
+  for (int i = 0; i < 4; ++i) {
+    readers.emplace_back([&failed] {
+      for (int round = 0; round < 25; ++round) {
+        std::vector<desktop::stats::Mount> mounts;
+        desktop::stats::Memory memory;
+        if (!desktop::stats::readMounts(mounts) || mounts.empty() ||
+            !desktop::stats::readMemory(memory) || !memory.totalPages) {
+          ++failed;
+        }
+      }
+    });
+  }
+  for (auto &reader : readers) {
+    reader.join();
+  }
+  if (failed) {
+    debugf("  %d of the library's reads from four threads at once failed.\n", failed.load());
+    ++failures;
+  }
   return failures;
 }
 
@@ -25964,19 +25988,50 @@ static int expectBootSource(const char *directory, uint32_t triesLeft, uint32_t 
   return 0;
 }
 
+// Runs a command line through the Open service with no Terminal, as the Shell runs sysinstall
+// --confirm, and returns its exit code, or -1 if it did not run or end within a minute.
+static long openCommandAlone(const std::vector<const char *> &arguments) {
+  auto opened = desktop::base::openService("open");
+  if (!opened.ok()) {
+    desktop::base::logError("Opening \"open\" failed with %ld.",
+                            static_cast<long>(opened.status()));
+    return -1;
+  }
+  desktop::base::rpc::Client transport(opened.handles.service.take(),
+                                       desktop::rpc::Open::kInterfaceId);
+  desktop::rpc::Open::Client broker(transport);
+  auto request = broker.commandRequest();
+  auto list = request.initArguments(static_cast<unsigned>(arguments.size()));
+  for (unsigned index = 0; index < list.size(); ++index) {
+    list.set(index, arguments[index]);
+  }
+  request.setTerminal(false);
+  auto answer = request.send().wait();
+  if (!answer.ok()) {
+    desktop::base::logError("Open.command of %s failed with %ld.", arguments.front(),
+                            static_cast<long>(answer.status()));
+    return -1;
+  }
+
+  desktop::base::Process process = answer.handles.process.take();
+  long code = -1;
+  for (int waited = 0; waited < 6000 && !process.tryExitCode(&code); ++waited) {
+    usleep(10'000);
+  }
+  return code;
+}
+
 // The second boot was counted: edk2's fresh variable store names no boot entry, so the firmware
 // started \EFI\BOOT's loader, which lowered the count the install left there and says so.
-// sysinstall --confirm, which the Shell runs once the desktop is up, removes that counter and
-// leaves \EFI\DesktopOS's, whose loader did not run. See kernel/boot.md#falling-back.
+// sysinstall --confirm, which the Shell opens with no Terminal once the desktop is up, removes that
+// counter and leaves \EFI\DesktopOS's, whose loader did not run. Opened as the Shell opens it, so
+// it sees what an opened sysinstall sees. See kernel/boot.md#falling-back.
 static int confirmInstalledBoot() {
   int failures = expectBootSource("/EFI/BOOT", 2, 0);
-  long code = 0;
-  auto confirmed = runToybox({"/Desktop/Apps/sysinstall", "--confirm"}, code, failures);
-  logOutput("sysinstall --confirm", confirmed);
+  auto code = openCommandAlone({"sysinstall", "--confirm"});
 
   std::error_code error;
-  if ((code != 0) || (confirmed.find("/EFI/BOOT reached the desktop") == std::string::npos) ||
-      std::filesystem::exists(installedEsp + "/EFI/BOOT/Tries", error) ||
+  if ((code != 0) || std::filesystem::exists(installedEsp + "/EFI/BOOT/Tries", error) ||
       !std::filesystem::exists(installedEsp + "/EFI/DesktopOS/Tries", error)) {
     desktop::base::logError("sysinstall --confirm did not remove /EFI/BOOT/Tries alone.");
     ++failures;

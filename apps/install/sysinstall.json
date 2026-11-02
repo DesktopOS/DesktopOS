@@ -1,1 +1,1 @@
-{ "program": "sysinstall", "uses": ["volumes", "network:internet", "network:local", "power"] }
+{ "program": "sysinstall", "uses": ["volumes", "network:internet", "network:local", "power"], "files": "all" }

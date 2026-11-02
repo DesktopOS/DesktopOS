@@ -327,7 +327,9 @@ An install:
    `--slot` names by its unique GUID. The kept build is the installed one, or, if
    that one is still counting its boots, the previous one. When every slot holds
    the kept build, as after reinstalling it, either copy boots, and it chooses one
-   that is not running.
+   that is not running. When the running build is the installed one and still
+   counting, the only such slot is the one it runs from, so it stops and says to
+   run `sysinstall --confirm` first.
    The seal is what makes this safe: the kept build's archive names the volume in
    the other slot, so it keeps booting until the last step and after.
 3. Refuses a slot on a RAM disk, one holding the running system volume or the
@@ -367,8 +369,9 @@ runs `sysinstall --list`, `--dry-run`, a refusal and an install with
 `--removable`, since edk2's fresh variable store names no boot entry. The second
 boots that disk alone with the build's data volume, checks that `/Desktop` is the
 slot and that the other system's file is still there, that the loader in
-`\EFI\BOOT\` counted the boot and `sysinstall --confirm` clears its counter
-alone, and runs the whole suite.
+`\EFI\BOOT\` counted the boot and that `sysinstall --confirm`, opened through
+the Open service with no Terminal as the Shell opens it, clears its counter alone,
+and runs the whole suite.
 Near its end, it installs the same build again with `--from`, from run.py's HTTP
 fixture serving the build's `Netboot/`: a manifest naming the wrong kernel is
 refused, the build is found already installed, and `--update --reinstall

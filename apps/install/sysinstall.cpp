@@ -604,8 +604,13 @@ bool choose(Plan &plan, const Options &options) {
 
   // Not the slot holding the build that will be kept to fall back to, so that build keeps booting
   // until the EFI system partition changes, and after: the installed one, unless it is still
-  // counting its boots, when it is the previous one. Among the rest, an empty one first.
+  // counting its boots, when it is the previous one. Among the rest, an empty one first, and the
+  // running one last, since refuse() turns it down.
   auto kept = plan.installedCounting ? plan.previousSeal : plan.installedSeal;
+  auto running = [&](const Partition *slot) {
+    return plan.system && (slot->name == plan.system->source);
+  };
+  auto rank = [&](const Partition *slot) { return running(slot) ? 2 : slot->mount ? 1 : 0; };
   std::vector<const Partition *> free;
   for (const auto *slot : slots) {
     auto holds = slot->mount ? slot->mount->seal : std::string();
@@ -613,15 +618,26 @@ bool choose(Plan &plan, const Options &options) {
       free.push_back(slot);
     }
   }
-  std::stable_sort(free.begin(), free.end(), [](const Partition *left, const Partition *right) {
-    return !left->mount && right->mount;
+  std::stable_sort(free.begin(), free.end(), [&](const Partition *left, const Partition *right) {
+    return rank(left) < rank(right);
   });
+
+  // The running build is the installed one and still counting its boots, so the only slot not
+  // holding the previous build is the one it runs from.
+  if (!free.empty() && running(free.front()) && plan.installedCounting &&
+      (plan.installedSeal == plan.runningSeal)) {
+    fprintf(stderr,
+            "sysinstall: the running build is the installed one, and its boots are still being "
+            "counted, so the slot it runs from is the only one not holding the previous build. "
+            "sysinstall --confirm ends the count, keeping the running build to fall back to.\n");
+    return false;
+  }
 
   // Every slot holds the kept build. With two copies, the one not running is written, and the
   // other still boots; with one, the disk boots nothing until the install finishes.
   if (free.empty()) {
     for (const auto *slot : slots) {
-      if (!plan.system || (slot->name != plan.system->source)) {
+      if (!running(slot)) {
         free.push_back(slot);
       }
     }
