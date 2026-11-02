@@ -83,11 +83,6 @@ constexpr Guid kAcpi10Table{
 constexpr Guid kDesktopVariables{
     0x6a3f5e2c, 0x9b1d, 0x4f0e, {0x8c, 0x47, 0x2d, 0x5e, 0x91, 0xa0, 0x3b, 0x7c}};
 
-// The vendor GUID of the TCG's MemoryOverwriteRequestControl variable, whose bit 0 asks the
-// firmware to clear memory before the next boot.
-constexpr Guid kMemoryOverwriteVariables{
-    0xe20939be, 0x32d4, 0x41be, {0xa1, 0x50, 0x89, 0x7f, 0x85, 0xd4, 0x98, 0x29}};
-
 // Variable attributes: kept across a power cycle, and readable only before ExitBootServices, which
 // is all the loader needs since the kernel calls no runtime services.
 constexpr uint32_t kVariableNonVolatile = 1;

@@ -151,29 +151,16 @@ hang, the next boot still has the text the last one wrote, up to its last line.
   `logger:read`, and `logview -p` prints it.
 
 Whether memory keeps its contents across a reset is up to the firmware and the
-chipset. Under QEMU it does. A cold power-off loses it either way, since memory
-needs power. On a PC, three other things can leave nothing to read, and the boot
-log says which:
-
-- **A restart that powers memory off.** AMD's FCH can be set to drop every
-  power-good signal on a reset through port `0xcf9`, which is what most FADTs
-  name as the reset register, and that makes a restart a cold start. The kernel
-  clears the setting at boot ([chipset.cpp](machine/pc/chipset.cpp)) and prints
-  a `Restart:` line saying what it found. Before that it prints `Last reset:`,
-  the FCH's record of why the machine last reset, which it then clears so the
-  next boot reads only what happened since.
-- **Firmware asked to clear memory.** An operating system can set bit 0 of the
-  TCG's `MemoryOverwriteRequestControl` variable, which asks the firmware to
-  clear memory before every boot until something clears the bit; Linux sets it
-  at boot when built with reset attack mitigation. The loader reads it (`mor=`
-  in `BootLog.txt`), and the kernel prints a `Kept log:` line while it is set.
-  Neither clears it, since it protects whatever else the machine boots.
-- **Firmware that keeps the pages or writes to them.** The loader records
-  `keptlog.base=` when it got the last boot's pages back and `keptlog.new=` when
-  it reserved others, and the kernel prints a `Kept log:` line when the log
-  moved. When the pages hold no log, it prints what they held instead, in runs
-  of pages: zeros, one byte repeated, text, or other data with the share of its
-  bits set, which is about half for noise.
+memory controller. Under QEMU it does. A cold power-off loses it either way,
+since memory needs power, and so does firmware that clears memory or starts it
+with a new key at every boot. AMD Memory Guard encrypts memory with a key made
+at each boot, and a memory controller's data scrambler can be reseeded the
+same way; either leaves the pages reading as noise after a restart. The
+EliteBook 745 G6 showed that after a restart through port `0xcf9` (2026-11-02):
+with nothing asking the firmware to clear memory, all 257 pages held data with
+half its bits set. Which cause it was is not established; either way, it has
+no last boot's text to read. [`Last reset:`](watchdog.md#the-hardware-watchdog)
+still says what ended that boot.
 
 The ARM boards have no loader to reserve the pages, so there the ring is kept
 where a reset loses it.

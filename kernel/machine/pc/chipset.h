@@ -25,7 +25,7 @@ void configWrite(unsigned device, unsigned function, unsigned offset, uint32_t v
 volatile uint8_t *fchAcpiMmio();
 inline constexpr size_t kFchPmOffset = 0x300;
 
-// Reports why the machine last reset, where the chipset records it, and sets the chipset to keep
-// memory powered through a restart. Runs once at boot, before the watchdog starts.
-void initializeChipset();
+// Prints why the machine last reset, where the chipset records it, and clears the record. Runs once
+// at boot, before the watchdog starts.
+void reportLastReset();
 } // namespace desktop::kernel::chipset

@@ -15,8 +15,8 @@
 #include <kernel/memory.h>
 
 // The chipset registers the kernel needs before any driver runs: the watchdog's (watchdog.cpp), and
-// on AMD's FCH the record of why the machine last reset and whether a restart keeps memory powered,
-// which the kept log depends on (kernel/boot.md#the-kept-log).
+// on AMD's FCH the record of why the machine last reset, which says what ended the last boot when
+// its log did not survive (kernel/watchdog.md#the-hardware-watchdog).
 namespace desktop::kernel::chipset {
 namespace {
 
@@ -29,12 +29,6 @@ constexpr unsigned kSmbusDevice = 0x14;
 constexpr uint32_t kFchSmbus = 0x790b1022;
 constexpr uint32_t kFchMinimumRevision = 0x51;
 constexpr physaddr_t kFchAcpiMmioBase = 0xfed80000;
-
-// PMx10, the reset configuration. With TOGGLE_ALL_PWR_GOOD set, a reset through port 0xcf9 drops
-// every power-good signal, which powers memory off as a cold start does; clear, the same write
-// resets the processor and chipset and leaves memory refreshing.
-constexpr size_t kFchResetConfig = 0x10;
-constexpr uint8_t kFchToggleAllPowerGood = 1u << 1;
 
 // PMxC0, why the machine last reset: a bit per cause, cleared by writing it back. Some causes are
 // never cleared by hardware, so the kernel clears them all at boot and the next boot reads only
@@ -105,22 +99,6 @@ void reportFchReset(volatile uint8_t *pm) {
 
   printf("Last reset: %s (FCH reset status %08x).\n", used ? causes : "no known cause", status);
 }
-
-// Linux and Windows both restart through the FADT's reset register, usually the same port 0xcf9
-// write, and firmware that sets this makes every restart a power cycle. Clearing it lets the
-// kept log survive a restart.
-void keepMemoryThroughRestarts(volatile uint8_t *pm) {
-  auto config = pm[kFchResetConfig];
-  if (config & kFchToggleAllPowerGood) {
-    pm[kFchResetConfig] = static_cast<uint8_t>(config & ~kFchToggleAllPowerGood);
-    printf("Restart: the FCH was set to power memory off on a restart; now it keeps it on (reset "
-           "configuration %02x).\n",
-           config);
-  } else {
-    printf("Restart: the FCH keeps memory powered on a restart (reset configuration %02x).\n",
-           config);
-  }
-}
 } // namespace
 
 uint32_t configRead(unsigned device, unsigned function, unsigned offset) {
@@ -147,10 +125,9 @@ volatile uint8_t *fchAcpiMmio() {
   return AcpiMmio;
 }
 
-void initializeChipset() {
+void reportLastReset() {
   if (auto *acpi = fchAcpiMmio()) {
     reportFchReset(acpi + kFchPmOffset);
-    keepMemoryThroughRestarts(acpi + kFchPmOffset);
   }
 }
 } // namespace desktop::kernel::chipset

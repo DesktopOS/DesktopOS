@@ -82,7 +82,16 @@ carries the timer, read before user space starts:
 | AMD FCH since Zen, which is the laptop's | the SMBus function at 00:14.0, `1022:790b` revision `0x51` or later | The FCH watchdog, in the ACPI MMIO block at `0xfed80b00` or its own window at `0xfeb00000`, counting seconds, set to reset rather than power off. Firmware can disable it for good, which leaves the machine without one |
 
 The boot log says which it found, and whether that timer's reset ended the last
-boot. The FCH has not yet been run; Linux's `sp5100_tco` is what it follows.
+boot. On the FCH it also says what else might have: before starting the timer,
+the kernel prints `Last reset:` with every cause the FCH recorded (the power
+button, a thermal trip, a triple fault, the watchdog, a write to port `0xcf9`
+and others; [chipset.cpp](machine/pc/chipset.cpp) lists them) and clears the
+record, so the next boot reads only what ended this one. That matters on a
+machine whose [kept log](boot.md#the-kept-log) does not survive a reset.
+
+On the EliteBook 745 G6 the FCH timer starts, and `Last reset:` names a restart
+as the write to `0xcf9` (both 2026-11-02); the timer has not yet been seen to
+reset it. Linux's `sp5100_tco` is what it follows.
 
 It is stopped before the machine stops on purpose, since it could otherwise
 reset a machine that powered off: the kernel stops it before its own reset or

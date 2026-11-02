@@ -61,9 +61,6 @@ struct RamDiskTrailer {
 // kernel's own record of it. See kernel/boot.md#the-kept-log.
 constexpr uint64_t kKeptLogSize = 0x101000;
 
-// BootInfo::memoryOverwrite when the firmware has no MemoryOverwriteRequestControl variable.
-constexpr uint32_t kNoMemoryOverwriteControl = ~uint32_t{0};
-
 // Room for the loader's directory in BootInfo::bootDirectory, terminator included.
 constexpr uint32_t kBootInfoDirectory = 64;
 
@@ -156,14 +153,5 @@ struct BootInfo {
   char bootDirectory[kBootInfoDirectory];
   uint32_t bootTriesLeft;
   uint32_t bootFlags;
-
-  // Optional tail, saying why the kept log may hold nothing. `keptLogFormer` is where the loader
-  // looked for it, the address the last boot to choose one remembered, or zero if none had; when it
-  // differs from keptLogBase the firmware would not give those pages again. `memoryOverwrite` is
-  // the firmware's MemoryOverwriteRequestControl byte, or kNoMemoryOverwriteControl if it has
-  // none: while bit 0 is set, firmware that honors it clears memory before every boot.
-  uint64_t keptLogFormer;
-  uint32_t memoryOverwrite;
-  uint32_t reserved2;
 };
 } // namespace desktop::kernel::boot

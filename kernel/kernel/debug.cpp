@@ -8,7 +8,6 @@
  **********************************************************/
 #include <algorithm>
 #include <atomic>
-#include <bit>
 #include <cstdarg>
 #include <cstdio>
 #include <kernel/console.h>
@@ -101,97 +100,6 @@ size_t PreviousLogLength;
 
 void keep(char c) { Ring[(*Written)++ % kLogRingSize] = c; }
 
-// What a page of the kept log held when it held no log, which says what became of it: memory the
-// firmware cleared reads as zeros, a memory test leaves a byte repeated, a reset that lost the
-// contents leaves noise with about half its bits set, and firmware that used the pages leaves its
-// own data.
-struct PageContents {
-  enum class Kind { kZeros, kRepeated, kText, kOther };
-
-  Kind kind;
-  uint8_t byte;
-  uint64_t ones;
-};
-
-PageContents classifyPage(const uint8_t *page) {
-  bool repeated = true;
-  size_t printable = 0;
-  uint64_t ones = 0;
-  for (size_t i = 0; i < kernel::kPageSize; ++i) {
-    auto c = page[i];
-    repeated = repeated && (c == page[0]);
-    printable += ((c >= 0x20) && (c < 0x7f)) || (c == '\n') || (c == '\r') || (c == '\t');
-    ones += std::popcount(c);
-  }
-
-  if (repeated) {
-    return {page[0] ? PageContents::Kind::kRepeated : PageContents::Kind::kZeros, page[0], ones};
-  }
-  if (printable * 10 >= kernel::kPageSize * 9) {
-    return {PageContents::Kind::kText, 0, ones};
-  }
-  return {PageContents::Kind::kOther, 0, ones};
-}
-
-// Describes `region` as runs of pages alike, the first few of them, into `text`.
-void describeContents(const uint8_t *region, size_t size, char *text, size_t capacity) {
-  constexpr unsigned kMostRuns = 8;
-  size_t used = 0;
-  unsigned runs = 0;
-  auto add = [&](const PageContents &run, size_t pages) {
-    if (runs++ >= kMostRuns || used >= capacity) {
-      return;
-    }
-
-    auto *at = text + used;
-    auto room = capacity - used;
-    const char *separator = (runs > 1) ? ", " : "";
-    const char *unit = (pages == 1) ? "page" : "pages";
-    int length = 0;
-    switch (run.kind) {
-    case PageContents::Kind::kZeros:
-      length = snprintf(at, room, "%s%zu %s of zeros", separator, pages, unit);
-      break;
-    case PageContents::Kind::kRepeated:
-      length = snprintf(at, room, "%s%zu %s of %02x repeated", separator, pages, unit, run.byte);
-      break;
-    case PageContents::Kind::kText:
-      length = snprintf(at, room, "%s%zu %s of text", separator, pages, unit);
-      break;
-    case PageContents::Kind::kOther:
-      length = snprintf(
-          at, room, "%s%zu %s of data with %llu%% of bits set", separator, pages, unit,
-          static_cast<unsigned long long>(run.ones * 100 / (pages * kernel::kPageSize * 8)));
-      break;
-    }
-    used += std::min<size_t>(std::max(length, 0), room);
-  };
-
-  PageContents run{};
-  size_t pages = 0;
-  for (size_t offset = 0; offset + kernel::kPageSize <= size; offset += kernel::kPageSize) {
-    auto page = classifyPage(region + offset);
-    if (pages && (page.kind == run.kind) && (page.byte == run.byte)) {
-      run.ones += page.ones;
-      ++pages;
-      continue;
-    }
-
-    if (pages) {
-      add(run, pages);
-    }
-    run = page;
-    pages = 1;
-  }
-  if (pages) {
-    add(run, pages);
-  }
-
-  if (runs > kMostRuns && used < capacity) {
-    snprintf(text + used, capacity - used, ", and %u more runs", runs - kMostRuns);
-  }
-}
-
 // Writes the ring bytes from `first` to the newest, and the count, out to memory, so a reset that
 // follows finds them. Every write does this rather than waiting for a reset to ask, since a hang
 // gives no warning.
@@ -212,29 +120,6 @@ void writeBackKept(uint64_t first) {
   }
 
   kernel::writeBackToMemory(&KeptHeader->written, sizeof(KeptHeader->written));
-}
-
-// Everything written so far moves across at the same positions, so a reader's position carries on.
-// The header is invalid while that happens, in case the copy is cut short.
-void moveRing(KeptLogHeader *header, char *ring) {
-  PortLock lock;
-  header->magic = 0;
-  kernel::writeBackToMemory(&header->magic, sizeof(header->magic));
-
-  auto count = static_cast<size_t>(std::min<uint64_t>(EarlyWritten, kLogRingSize));
-  for (auto at = EarlyWritten - count; at < EarlyWritten; ++at) {
-    ring[at % kLogRingSize] = EarlyRing[at % kLogRingSize];
-  }
-
-  header->ringSize = kLogRingSize;
-  header->written = EarlyWritten;
-  kernel::writeBackToMemory(header, kKeptLogHeaderSize + kLogRingSize);
-  header->magic = kKeptLogMagic;
-  kernel::writeBackToMemory(&header->magic, sizeof(header->magic));
-
-  Ring = ring;
-  Written = &header->written;
-  KeptHeader = header;
 }
 } // namespace
 
@@ -297,10 +182,7 @@ void debugKeepLog(void *region, size_t size) {
   auto *ring = static_cast<char *>(region) + kKeptLogHeaderSize;
 
   // The last boot's text, if these pages hold any: after a cold start or on a machine that clears
-  // memory, the header is whatever the memory came up as, and does not match. Then what the pages
-  // do hold is described instead, before this boot's text replaces it.
-  char contents[320] = {};
-  uint64_t headerWords[2] = {header->magic, header->ringSize};
+  // memory, the header is whatever the memory came up as, and does not match.
   if ((header->magic == kKeptLogMagic) && (header->ringSize == kLogRingSize) && header->written) {
     auto count = static_cast<size_t>(std::min<uint64_t>(header->written, kLogRingSize));
     auto oldest = header->written - count;
@@ -316,21 +198,28 @@ void debugKeepLog(void *region, size_t size) {
     } catch (...) {
       // Booting without the last boot's text is better than not booting.
     }
-  } else {
-    describeContents(static_cast<const uint8_t *>(region), kKeptLogHeaderSize + kLogRingSize,
-                     contents, sizeof(contents));
   }
 
-  moveRing(header, ring);
+  // Everything written so far moves across at the same positions, so a reader's position carries
+  // on. The header is invalid while that happens, in case the copy is cut short.
+  PortLock lock;
+  header->magic = 0;
+  kernel::writeBackToMemory(&header->magic, sizeof(header->magic));
 
-  if (contents[0]) {
-    printf("Kept log: no text from the last boot. The header read %016llx %016llx, and the pages "
-           "held %s.\n",
-           static_cast<unsigned long long>(headerWords[0]),
-           static_cast<unsigned long long>(headerWords[1]), contents);
-  } else if (PreviousLog) {
-    printf("Kept log: %zu bytes from the last boot.\n", PreviousLogLength);
+  auto count = static_cast<size_t>(std::min<uint64_t>(EarlyWritten, kLogRingSize));
+  for (auto at = EarlyWritten - count; at < EarlyWritten; ++at) {
+    ring[at % kLogRingSize] = EarlyRing[at % kLogRingSize];
   }
+
+  header->ringSize = kLogRingSize;
+  header->written = EarlyWritten;
+  kernel::writeBackToMemory(region, kKeptLogHeaderSize + kLogRingSize);
+  header->magic = kKeptLogMagic;
+  kernel::writeBackToMemory(&header->magic, sizeof(header->magic));
+
+  Ring = ring;
+  Written = &header->written;
+  KeptHeader = header;
 }
 
 kernel::PagesetRef debugPreviousLog(size_t &length) {
