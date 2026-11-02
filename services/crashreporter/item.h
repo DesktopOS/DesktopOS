@@ -32,6 +32,9 @@ struct Listed {
 
   // An application, which Restart opens again; a service is started again by the Loader.
   bool restartable = false;
+
+  // Its process is still held stopped, so Debug can give it to a debugger.
+  bool debuggable = false;
 };
 
 // What an entry's or a form's identifier names: an action and the crash it is for, as
@@ -46,11 +49,15 @@ bool parse(const std::string &identifier, Named &named);
 std::string displayName(const std::string &program);
 
 // The item: absent without crashes; otherwise a warning on the bar, a menu of the crashes, newest
-// first, each opening its own menu of Details, Restart and Dismiss, and a notice for the newest,
-// with Details and Restart as its buttons. `crashes` is oldest first.
+// first, each opening its own menu of Details, Restart, Debug and Dismiss, and a notice for the
+// newest, with Details, Restart and Debug as its buttons where they can be used. `crashes` is
+// oldest first.
 bar::State itemState(const std::vector<Listed> &crashes);
 
 // The dialog Details shows: what happened and where the raising thread was, and where the reports
 // are. Its button restarts a restartable program; a service's has only Close.
 bar::Form detailsForm(const Crash &crash, bool restartable);
+
+// What Debug answers: where lldb-server waits for a debugger, and how to reach it from the Mac.
+bar::Form debuggingForm(const Crash &crash, uint16_t port);
 } // namespace desktop::crashreporter

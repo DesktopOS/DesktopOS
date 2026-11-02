@@ -132,7 +132,7 @@ git -C build/toolchain/lldb-src format-patch --output-directory "$PWD/toolchain/
 | Patch | What it does |
 |---|---|
 | [0001](patches/lldb/0001-Port-LLVM-s-support-library-to-DesktopOS.patch) | Builds LLVM's support library for DesktopOS: `_GNU_SOURCE` with mlibc as with glibc, `<endian.h>`, the program's path from `AT_EXECFN`, and local file systems. |
-| [0002](patches/lldb/0002-Port-lldb-server-to-DesktopOS.patch) | lldb's host layer for DesktopOS and a process plugin on its exception channels and suspension. See [ports/lldb](../ports/lldb/README.md). |
+| [0002](patches/lldb/0002-Port-lldb-server-to-DesktopOS.patch) | lldb's host layer for DesktopOS and a process plugin on its exception channels and suspension, which also attaches to a crash the crash reporter hands over. See [ports/lldb](../ports/lldb/README.md). |
 | [0003](patches/lldb/0003-Teach-lldb-s-client-about-DesktopOS.patch) | lldb as a client debugging DesktopOS: a dynamic loader that loads the objects the server lists, the x86-64 System V ABI, and the generic signal numbers. See [ports/lldb](../ports/lldb/README.md#the-client). |
 
 ## Rust

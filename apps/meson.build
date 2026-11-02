@@ -368,6 +368,7 @@ program_schemas += {
     'policy',
     'keys',
     'crashreporter',
+    'baritem',
   ] + (host_machine.cpu_family() == 'x86_64' ? ['acpi', 'gpio'] : []),
   'zsh': ['loader', 'service_registry', 'vfs', 'filesystem', 'terminal', 'logger'],
 }

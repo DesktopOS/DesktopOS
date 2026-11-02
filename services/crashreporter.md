@@ -25,9 +25,10 @@ The service starts at boot (`"start": "boot"` in [crashreporter.json](crashrepor
 Loader gives it crashes only once it is running: starting it opens the namespace and loads it from
 the system volume, and what crashed may be what those wait for. A crash before then, and a crash of
 the service itself, is logged by the Loader as it logs every crash without a handler: where each
-thread was, by region label. The Loader also ends a process the service has not ended within 30
-seconds, as it does one a launcher's handler leaves. Only the Loader's connection may call
-`crashed`; any other is refused with `kAccessDenied`.
+thread was, by region label. Unlike a launcher's handler, the service is given no deadline: it
+bounds how long it holds a process itself, except one it gives a debugger, and a service that ends
+closes what it holds, which ends the process. Only the Loader's connection may call `crashed`; any
+other is refused with `kAccessDenied`.
 
 ## What happens to a crash
 
@@ -44,9 +45,12 @@ that keeps it from waiting on what crashed:
    [Naming frames](#naming-frames).
 4. **Log** it: see [The log](#the-log).
 5. **Write** its [text report and minidump](#reports).
-6. **End an application**, which nothing is waiting on.
-7. **Keep** it for [`CrashReporter.recent`](#asking-about-crashes), the latest 32, without its
+6. **Keep** it for [`CrashReporter.recent`](#asking-about-crashes), the latest 32, without its
    memory.
+7. **Hold or end an application**, which nothing is waiting on. While a Shell is connected to the
+   service's bar item, it holds the process stopped for 15 seconds, as long as the
+   [notice](#on-the-desktop) shows, so Debug can give it to a debugger; Restart, Dismiss and Debug
+   end the hold sooner. Otherwise, as in the test suite, it ends the process at once.
 
 ## Capturing
 
@@ -182,12 +186,12 @@ live, reads the platform as generic Unix too, and was not tried.
 The service publishes a [bar item](../library/bar/README.md), `bar.crashreporter`
 ([item.cpp](crashreporter/item.cpp)), and announces each crash with it:
 
-- **The notice**: "Shell quit unexpectedly.", with Details… and, for an application, Restart; see
-  [notifications](../apps/shell/README.md#notifications).
+- **The notice**: "Shell quit unexpectedly.", with Details… and, for an application, Restart, and
+  Debug while its process is held; see [notifications](../apps/shell/README.md#notifications).
 - **The icon**, a warning, while there are crashes no one has dismissed. Its tooltip names the
   program, or counts them.
 - **Its menu**: the last 8 such crashes, newest first, each with the time it happened and a menu of
-  its own, Details…, Restart and Dismiss, and Dismiss All.
+  its own, Details…, Restart, Debug and Dismiss, and Dismiss All.
 
 Details… opens a dialog saying what happened, the first 8 frames of the thread that raised the
 exception, and where the report is. For an application its button is Restart; for a service, which
@@ -196,6 +200,31 @@ the Loader starts again itself, there is only Close. Restart opens the program a
 `open:command` lets the service ask), by its installed name, or its path for one started from
 elsewhere, in a Terminal if it opens no windows, and with none of the arguments it was started with.
 Restarting or dismissing a crash takes it off the item; the reports stay.
+
+### Debugging a crash
+
+Debug gives the held process to [lldb-server](../ports/lldb/README.md), which waits for a debugger
+on port 1234, and opens a dialog saying so and how to connect from the build machine:
+
+```bash
+tools/lldb.py aarch64 python --connect 192.168.1.20:1234
+```
+
+The service starts it through the Loader as `lldb-server gdbserver *:1234 --attach <process>`,
+bounded by the service's own authority, which declares `network:local` for it to listen, and gives
+it the crash as a startup handle (`kCrashStartupHandle` in
+[process.h](../user-include/base/process.h)): a channel holding a `CrashHandoff`, the exception's
+report and the program's entry point, which the service reads from the program's file, with the
+exception and the process as a crash handler has them. lldb-server can read the process's threads,
+registers and memory, but not resume it, change it or set breakpoints in it: `continue` fails,
+which ends lldb's session, and killing or detaching ends the process. The process ends with
+lldb-server. One crash is debugged at a time, so Debug is offered for no other while one is.
+
+On 2026-11-02, the toolchain's lldb debugged a Python that aborted on a production desktop in QEMU
+(aarch64, `tools/drive.py start --forward 1234`): every thread's backtrace with source lines,
+through Python's own functions. Xcode's lldb read the same, but for Python's frames, since it
+leaves a position-independent program where it was linked; see
+[the client](../ports/lldb/README.md#the-client).
 
 ## Asking about crashes
 
@@ -217,6 +246,11 @@ the sleeping thread's naming the function it sleeps in, the program and libbase 
 and build IDs, a text report naming both, and a minidump. It also checks that a program other than the Loader
 cannot give a crash. Every other test that ends a child with a fault goes through the service too.
 
+`debugger` in [debugger.cpp](../apps/testsuite/debugger.cpp) connects to the service's bar item as
+the Shell does, which makes the service hold the next crash, crashes a child, presses Debug, and
+speaks the GDB remote protocol to the lldb-server it starts: the stop is the fault's `SIGSEGV`,
+both threads are listed, continuing is refused, and killing ends the child.
+
 `meson test 'crash reporter'` in a build directory checks the walk, the symbol tables, the build
 ID, the wording, the layout of a minidump, and what the bar item and Details show on the build
 machine, over memory and objects made in
@@ -236,5 +270,6 @@ when the service is not running or cannot be reached, and a report that cannot b
   names no threads.
 - A port's static functions are not named on the machine ([Naming frames](#naming-frames)), and JIT
   code, such as V8's, is in no object.
-- A crashed program is ended once its report is written. Restart starts it again without the
-  arguments, environment or files it was given.
+- A crashed application is held for Debug only while a Shell is connected, and only for 15
+  seconds. Restart starts it again without the arguments, environment or files it was given.
+- lldb-server listens on port 1234 alone, for one crash at a time.

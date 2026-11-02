@@ -1,4 +1,4 @@
-From 4534df2318b826da12b8dcdcce9203fc551493d6 Mon Sep 17 00:00:00 2001
+From aec20c67faac8e465ddb9a8e284682f9d9877a51 Mon Sep 17 00:00:00 2001
 From: Andrew Harper <andrew@harper.fm>
 Date: Sun, 18 Oct 2026 21:14:21 -0400
 Subject: [PATCH 2/3] Port lldb-server to DesktopOS
@@ -33,32 +33,32 @@ Also fixes Socket::Close for a socket it does not own, such as
 lldb-server's --fd: it was left valid, so a connection whose client had
 gone read the end of the stream again forever instead of disconnecting.
 ---
- lldb/cmake/modules/LLDBConfig.cmake           |   2 +-
- lldb/include/lldb/Host/HostInfo.h             |   3 +
- .../lldb/Host/desktopos/HostInfoDesktopOS.h   |  27 +
- .../Host/desktopos/ProcessLauncherDesktopOS.h |  41 +
- lldb/source/Host/CMakeLists.txt               |  15 +-
- lldb/source/Host/common/Host.cpp              |   4 +
- lldb/source/Host/common/OptionParser.cpp      |   3 +-
- lldb/source/Host/common/Socket.cpp            |  11 +-
- lldb/source/Host/desktopos/Host.cpp           |  93 ++
- .../Host/desktopos/HostInfoDesktopOS.cpp      |  27 +
- .../desktopos/ProcessLauncherDesktopOS.cpp    | 154 ++++
- lldb/source/Initialization/CMakeLists.txt     |   2 +-
- .../SystemInitializerCommon.cpp               |   6 +-
- lldb/source/Plugins/Process/CMakeLists.txt    |   3 +
- .../Plugins/Process/DesktopOS/CMakeLists.txt  |  17 +
- .../DesktopOS/NativeProcessDesktopOS.cpp      | 869 ++++++++++++++++++
- .../DesktopOS/NativeProcessDesktopOS.h        | 176 ++++
- .../NativeRegisterContextDesktopOS.cpp        | 122 +++
- .../NativeRegisterContextDesktopOS.h          |  78 ++
- .../NativeRegisterContextDesktopOS_arm64.cpp  | 124 +++
- .../NativeRegisterContextDesktopOS_x86_64.cpp | 216 +++++
- .../DesktopOS/NativeThreadDesktopOS.cpp       | 226 +++++
- .../Process/DesktopOS/NativeThreadDesktopOS.h | 124 +++
- lldb/tools/lldb-server/CMakeLists.txt         |   4 +
- lldb/tools/lldb-server/lldb-gdbserver.cpp     |   4 +
- 25 files changed, 2343 insertions(+), 8 deletions(-)
+ lldb/cmake/modules/LLDBConfig.cmake           |    2 +-
+ lldb/include/lldb/Host/HostInfo.h             |    3 +
+ .../lldb/Host/desktopos/HostInfoDesktopOS.h   |   27 +
+ .../Host/desktopos/ProcessLauncherDesktopOS.h |   41 +
+ lldb/source/Host/CMakeLists.txt               |   15 +-
+ lldb/source/Host/common/Host.cpp              |    4 +
+ lldb/source/Host/common/OptionParser.cpp      |    3 +-
+ lldb/source/Host/common/Socket.cpp            |   11 +-
+ lldb/source/Host/desktopos/Host.cpp           |   93 ++
+ .../Host/desktopos/HostInfoDesktopOS.cpp      |   27 +
+ .../desktopos/ProcessLauncherDesktopOS.cpp    |  154 +++
+ lldb/source/Initialization/CMakeLists.txt     |    2 +-
+ .../SystemInitializerCommon.cpp               |    6 +-
+ lldb/source/Plugins/Process/CMakeLists.txt    |    3 +
+ .../Plugins/Process/DesktopOS/CMakeLists.txt  |   17 +
+ .../DesktopOS/NativeProcessDesktopOS.cpp      | 1014 +++++++++++++++++
+ .../DesktopOS/NativeProcessDesktopOS.h        |  193 ++++
+ .../NativeRegisterContextDesktopOS.cpp        |  122 ++
+ .../NativeRegisterContextDesktopOS.h          |   78 ++
+ .../NativeRegisterContextDesktopOS_arm64.cpp  |  124 ++
+ .../NativeRegisterContextDesktopOS_x86_64.cpp |  216 ++++
+ .../DesktopOS/NativeThreadDesktopOS.cpp       |  226 ++++
+ .../Process/DesktopOS/NativeThreadDesktopOS.h |  124 ++
+ lldb/tools/lldb-server/CMakeLists.txt         |    4 +
+ lldb/tools/lldb-server/lldb-gdbserver.cpp     |    4 +
+ 25 files changed, 2505 insertions(+), 8 deletions(-)
  create mode 100644 lldb/include/lldb/Host/desktopos/HostInfoDesktopOS.h
  create mode 100644 lldb/include/lldb/Host/desktopos/ProcessLauncherDesktopOS.h
  create mode 100644 lldb/source/Host/desktopos/Host.cpp
@@ -649,10 +649,10 @@ index 000000000..b36ef0446
 +  )
 diff --git a/lldb/source/Plugins/Process/DesktopOS/NativeProcessDesktopOS.cpp b/lldb/source/Plugins/Process/DesktopOS/NativeProcessDesktopOS.cpp
 new file mode 100644
-index 000000000..f89327849
+index 000000000..7091e665e
 --- /dev/null
 +++ b/lldb/source/Plugins/Process/DesktopOS/NativeProcessDesktopOS.cpp
-@@ -0,0 +1,869 @@
+@@ -0,0 +1,1014 @@
 +//===-- NativeProcessDesktopOS.cpp ----------------------------------------===//
 +//
 +// Part of the LLVM Project, under the Apache License v2.0 with LLVM Exceptions.
@@ -672,8 +672,10 @@ index 000000000..f89327849
 +#include "lldb/Host/desktopos/ProcessLauncherDesktopOS.h"
 +#include "lldb/Utility/State.h"
 +#include "llvm/Support/Errno.h"
++#include "llvm/Support/FormatVariadic.h"
 +#include "llvm/Support/MemoryBuffer.h"
 +
++#include <base/process.h>
 +#include <base/system/channel.h>
 +#include <base/system/object.h>
 +#include <base/system/port.h>
@@ -705,10 +707,14 @@ index 000000000..f89327849
 +constexpr uintptr_t kProcessKey = 1u << 1;
 +constexpr uintptr_t kStopKey = 1u << 2;
 +
-+// What a thread taken from a process may be asked to do.
++// What a thread taken from a process may be asked to do, and of a crash, which
++// is only read.
 +constexpr desktop::ThreadRights kThreadRights =
 +    desktop::ThreadRights::kObserve | desktop::ThreadRights::kSuspend |
 +    desktop::ThreadRights::kReadState | desktop::ThreadRights::kWriteState;
++constexpr desktop::ThreadRights kCrashThreadRights =
++    desktop::ThreadRights::kObserve | desktop::ThreadRights::kSuspend |
++    desktop::ThreadRights::kReadState;
 +
 +// How long a suspended process's threads have to reach a stop. A running
 +// thread is interrupted and stops on its way back to ring three, and a
@@ -814,15 +820,81 @@ index 000000000..f89327849
 +  return std::move(process_up);
 +}
 +
-+// Only the Loader holds a handle that can debug a process it did not start
-+// for a debugger; who else may is not decided. See kernel/exceptions.md in the
-+// DesktopOS tree.
++// Only a crash the crash reporter hands over, as a startup handle holding a
++// CrashHandoff (<base/process.h>), the report and the program's entry point,
++// with the exception and the process, which can be read but not resumed or
++// changed. Only the Loader holds a handle that
++// can debug any other process it did not start for a debugger; who else may is
++// not decided. See services/crashreporter.md#debugging-a-crash and
++// kernel/exceptions.md in the DesktopOS tree.
 +llvm::Expected<std::unique_ptr<NativeProcessProtocol>>
 +NativeProcessDesktopOS::Manager::Attach(lldb::pid_t pid,
 +                                        NativeDelegate &native_delegate) {
-+  return llvm::createStringError(
-+      "attaching to a running process is not supported on DesktopOS; launch "
-+      "it under lldb-server instead");
++  desktop::ChannelHandle crash(static_cast<uint64_t>(
++      desktop::base::takeStartupHandle(desktop::base::kCrashStartupHandle)));
++  if (!crash.isValid())
++    return llvm::createStringError(
++        "attaching to a running process is not supported on DesktopOS; launch "
++        "it under lldb-server, or debug a crash from the crash reporter");
++
++  desktop::base::CrashHandoff handoff{};
++  size_t size = sizeof(handoff);
++  desktop::HandleInfo handles[2]{};
++  size_t count = std::size(handles);
++  auto result = desktop::base::channelRead(crash, &handoff, &size, handles,
++                                           &count);
++  desktop::base::handleClose(crash);
++  const auto &report = handoff.report;
++  if (result != desktop::SystemCallError::kSuccess ||
++      size != sizeof(handoff) || count != 2 ||
++      handles[0].type != desktop::ObjectType::kException ||
++      handles[1].type != desktop::ObjectType::kProcess ||
++      report.processId != pid) {
++    for (size_t index = 0;
++         result == desktop::SystemCallError::kSuccess && index < count;
++         ++index)
++      desktop::base::handleClose(handles[index].handle);
++    return llvm::createStringError(
++        llvm::formatv("the crash handed over is not process {0}'s", pid)
++            .str());
++  }
++  desktop::ExceptionHandle exception(static_cast<uint64_t>(handles[0].handle));
++  desktop::ProcessHandle process(static_cast<uint64_t>(handles[1].handle));
++
++  // Its other threads are suspended already, as the Loader's supervisor stage
++  // has them; this holds them so while the client looks, as any stop does.
++  desktop::SuspendHandle stopped;
++  Status status =
++      SystemStatus(desktop::base::processSuspend(process, &stopped));
++  if (status.Fail()) {
++    desktop::base::handleClose(exception);
++    desktop::base::handleClose(process);
++    return status.ToError();
++  }
++
++  ArchSpec arch = HostInfo::GetArchitecture(HostInfo::eArchKindDefault);
++  std::unique_ptr<NativeProcessDesktopOS> process_up(new NativeProcessDesktopOS(
++      pid, process, {}, stopped, -1, native_delegate, arch, m_mainloop));
++  process_up->m_crashed = true;
++  process_up->RefreshThreads();
++  process_up->DescribeProgram(handoff.entry);
++
++  NativeThreadDesktopOS *raising = process_up->TakeException(report, exception);
++  if (!raising)
++    return llvm::createStringError(
++        "the thread that raised the exception has gone");
++  process_up->MarkStopped(raising);
++
++  status = process_up->StartWatching();
++  if (status.Fail())
++    return status.ToError();
++
++  process_up->SetState(StateType::eStateStopped, false);
++  return std::move(process_up);
++}
++
++desktop::ThreadRights NativeProcessDesktopOS::ThreadRights() const {
++  return m_crashed ? kCrashThreadRights : kThreadRights;
 +}
 +
 +NativeProcessDesktopOS::Extension
@@ -895,7 +967,9 @@ index 000000000..f89327849
 +}
 +
 +void NativeProcessDesktopOS::Arm(uintptr_t key) {
-+  if (m_armed & key)
++  // A crash has no channel: its exception arrived with it, and no other is
++  // offered to this process.
++  if ((m_armed & key) || (key == kExceptionKey && !m_exceptions.isValid()))
 +    return;
 +  desktop::SystemCallError result;
 +  if (key == kExceptionKey)
@@ -1096,13 +1170,17 @@ index 000000000..f89327849
 +}
 +
 +void NativeProcessDesktopOS::ReportStop(NativeThreadDesktopOS *reporting) {
++  MarkStopped(reporting);
++  SetState(StateType::eStateStopped, true);
++}
++
++void NativeProcessDesktopOS::MarkStopped(NativeThreadDesktopOS *reporting) {
 +  for (const auto &abstract : m_threads) {
 +    auto &thread = static_cast<NativeThreadDesktopOS &>(*abstract);
 +    if (thread.GetState() != eStateStopped)
 +      thread.SetStoppedWithNoReason();
 +  }
 +  SetCurrentThreadID(reporting->GetID());
-+  SetState(StateType::eStateStopped, true);
 +}
 +
 +void NativeProcessDesktopOS::HandleExit() {
@@ -1184,7 +1262,7 @@ index 000000000..f89327849
 +    NativeThreadDesktopOS *thread = FindThread(tid);
 +    if (!thread) {
 +      desktop::ThreadHandle handle;
-+      if (desktop::base::processThread(m_process, tid, kThreadRights,
++      if (desktop::base::processThread(m_process, tid, ThreadRights(),
 +                                       &handle) !=
 +          desktop::SystemCallError::kSuccess)
 +        continue;
@@ -1203,6 +1281,10 @@ index 000000000..f89327849
 +
 +Status NativeProcessDesktopOS::Resume(const ResumeActionList &resume_actions) {
 +  Log *log = GetLog(POSIXLog::Process);
++  if (m_crashed)
++    return Status::FromErrorString(
++        "a crashed process cannot run on: it is held in the exception that "
++        "ended it, and killing or detaching ends it");
 +  if (!m_stopped.isValid())
 +    return Status::FromErrorString("the process is not stopped");
 +
@@ -1274,6 +1356,8 @@ index 000000000..f89327849
 +Status NativeProcessDesktopOS::Interrupt() { return Halt(); }
 +
 +Status NativeProcessDesktopOS::Detach() {
++  if (m_crashed)
++    return Kill();
 +  StopWatching();
 +  // Each thread runs on as it would have: an exception the client left
 +  // undecided is resumed, and nothing single steps.
@@ -1343,6 +1427,11 @@ index 000000000..f89327849
 +
 +Status NativeProcessDesktopOS::WriteMemory(lldb::addr_t addr, const void *buf,
 +                                           size_t size, size_t &bytes_written) {
++  if (m_crashed) {
++    bytes_written = 0;
++    return Status::FromErrorString(
++        "a crashed process can be read but not changed");
++  }
 +  bytes_written = size;
 +  auto result =
 +      desktop::base::processWriteMemory(m_process, addr, buf, &bytes_written);
@@ -1412,6 +1501,62 @@ index 000000000..f89327849
 +      m_entry = pair[1];
 +    if (pair[0] == AT_NULL)
 +      return;
++  }
++}
++
++// A crash has run on from where the Loader started it, so its first thread's
++// stack no longer leads to the auxiliary vector. The client needs the entry
++// point, to place the program, which the crash came with, or else the ELF
++// header of the program's own reservation gives: the one the Loader labelled
++// with the process's name, if the process was given that page.
++void NativeProcessDesktopOS::DescribeProgram(lldb::addr_t entry) {
++  if (entry) {
++    m_entry = entry;
++    const uint64_t vector[] = {AT_ENTRY, m_entry, AT_NULL, 0};
++    m_auxv.assign(reinterpret_cast<const uint8_t *>(vector),
++                  reinterpret_cast<const uint8_t *>(std::end(vector)));
++    return;
++  }
++
++  desktop::ProcessListEntry listed{};
++  size_t count = 1;
++  if (desktop::base::processList(GetID(), &listed, &count) !=
++          desktop::SystemCallError::kSuccess ||
++      count != 1 || listed.id != GetID())
++    return;
++  llvm::StringRef name(listed.name, strnlen(listed.name, sizeof(listed.name)));
++
++  desktop::RegionEntry entries[desktop::kMaxRegionBatch];
++  uintptr_t after = 0;
++  for (;;) {
++    size_t found = desktop::kMaxRegionBatch;
++    if (desktop::base::processRegions(m_process, after, entries, &found) !=
++        desktop::SystemCallError::kSuccess)
++      return;
++    for (size_t index = 0; index < found; ++index) {
++      const auto &entry = entries[index];
++      if (llvm::StringRef(entry.label,
++                          strnlen(entry.label, sizeof(entry.label))) != name)
++        continue;
++      Elf64_Ehdr header;
++      size_t read = 0;
++      if (ReadMemory(entry.start, &header, sizeof(header), read).Fail() ||
++          read != sizeof(header) || ::memcmp(header.e_ident, ELFMAG, SELFMAG))
++        return;
++      m_entry = entry.base + header.e_entry;
++      const uint64_t vector[] = {AT_PHDR,  entry.base + header.e_phoff,
++                                 AT_PHENT, header.e_phentsize,
++                                 AT_PHNUM, header.e_phnum,
++                                 AT_PAGESZ, 4096,
++                                 AT_ENTRY, m_entry,
++                                 AT_NULL,  0};
++      m_auxv.assign(reinterpret_cast<const uint8_t *>(vector),
++                    reinterpret_cast<const uint8_t *>(std::end(vector)));
++      return;
++    }
++    if (found < desktop::kMaxRegionBatch)
++      return;
++    after = entries[found - 1].start + entries[found - 1].size;
 +  }
 +}
 +
@@ -1524,10 +1669,10 @@ index 000000000..f89327849
 +}
 diff --git a/lldb/source/Plugins/Process/DesktopOS/NativeProcessDesktopOS.h b/lldb/source/Plugins/Process/DesktopOS/NativeProcessDesktopOS.h
 new file mode 100644
-index 000000000..36b6aba4a
+index 000000000..1ecfbaa47
 --- /dev/null
 +++ b/lldb/source/Plugins/Process/DesktopOS/NativeProcessDesktopOS.h
-@@ -0,0 +1,176 @@
+@@ -0,0 +1,193 @@
 +//===-- NativeProcessDesktopOS.h --------------------------------*- C++ -*-===//
 +//
 +// Part of the LLVM Project, under the Apache License v2.0 with LLVM Exceptions.
@@ -1563,6 +1708,10 @@ index 000000000..36b6aba4a
 +/// first to this process's debugger channel, where the thread waits while the
 +/// exception handle is held. A stop holds a suspension of the whole process as
 +/// well, so every thread is stopped while the client looks.
++///
++/// Or it is a crash the crash reporter hands over for `--attach`, held in the
++/// exception nothing handled, which is read but not resumed or changed and
++/// ends when the server lets it go (Manager::Attach).
 +///
 +/// Kernel objects cannot be watched with poll, so a thread waits on a port for
 +/// the channel and the process, and hands each event to the main loop.
@@ -1656,6 +1805,9 @@ index 000000000..36b6aba4a
 +  NativeThreadDesktopOS *TakeException(const desktop::ExceptionReport &report,
 +                                       desktop::ExceptionHandle exception);
 +  void ReportStop(NativeThreadDesktopOS *reporting);
++  // Gives every thread but `reporting` a stop with no reason, and makes
++  // `reporting` the current thread.
++  void MarkStopped(NativeThreadDesktopOS *reporting);
 +  void HandleExit();
 +  void ReleaseKernelObjects();
 +
@@ -1665,7 +1817,12 @@ index 000000000..36b6aba4a
 +                                   desktop::ThreadHandle handle);
 +
 +  void ReadInitialAuxv();
++  void DescribeProgram(lldb::addr_t entry);
 +  std::vector<LoadedObject> LoadedObjects();
++
++  // What a thread taken from the process may be asked to do: everything, or
++  // for a crash, only to be read.
++  desktop::ThreadRights ThreadRights() const;
 +
 +  desktop::ProcessHandle m_process;
 +  desktop::ChannelHandle m_exceptions;
@@ -1689,6 +1846,11 @@ index 000000000..36b6aba4a
 +
 +  // Whether Kill ended it, which its exit is reported as.
 +  bool m_killed = false;
++
++  // A crash the crash reporter handed over rather than a program launched
++  // here: held in the exception that ended it, it can be read but not resumed
++  // or changed, and ends when this lets it go.
++  bool m_crashed = false;
 +
 +  // The start of each object a stop reply last reported.
 +  std::vector<lldb::addr_t> m_reported_objects;

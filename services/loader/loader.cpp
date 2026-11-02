@@ -3363,8 +3363,8 @@ private:
         request.setSession(sessionId);
         request.setService(session->provided != nullptr);
 
-        // Ended here if the service never decides it, as a crash handler's process is.
-        executor_.spawn(endLater(sessionId));
+        // The reporter bounds how long it holds the process, except for a debugger it hands the
+        // crash to, so the Loader sets no deadline as it does for a launcher's crash handler.
         auto name = session->name;
         auto taken = co_await request.send();
         if (!taken.ok()) {

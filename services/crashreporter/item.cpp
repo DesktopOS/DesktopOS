@@ -71,6 +71,7 @@ bar::State itemState(const std::vector<Listed> &crashes) {
         {menu,
          {bar::Entry::action(named("details", crash->identifier), "Details…"),
           bar::Entry::action(named("restart", crash->identifier), "Restart", crash->restartable),
+          bar::Entry::action(named("debug", crash->identifier), "Debug", crash->debuggable),
           bar::Entry::separator(named("separator", crash->identifier)),
           bar::Entry::action(named("dismiss", crash->identifier), "Dismiss")},
          0,
@@ -89,6 +90,9 @@ bar::State itemState(const std::vector<Listed> &crashes) {
   if (newest.restartable) {
     state.notice.actions.push_back(
         bar::Entry::action(named("restart", newest.identifier), "Restart"));
+  }
+  if (newest.debuggable) {
+    state.notice.actions.push_back(bar::Entry::action(named("debug", newest.identifier), "Debug"));
   }
   return state;
 }
@@ -123,6 +127,31 @@ bar::Form detailsForm(const Crash &crash, bool restartable) {
     note("Its report is in " + crash.text.substr(0, slash) + ":");
     note(crash.text.substr(slash + 1));
   }
+  return form;
+}
+
+bar::Form debuggingForm(const Crash &crash, uint16_t port) {
+#if defined(__x86_64__)
+  const char *architecture = "x86_64";
+#elif defined(__aarch64__)
+  const char *architecture = "aarch64";
+#endif
+  auto program = displayName(crash.program);
+
+  bar::Form form;
+  form.identifier = named("debugging", crash.identifier);
+  form.title = "Debugging " + program;
+  auto note = [&form](std::string text) {
+    bar::Field field;
+    field.identifier = "note-" + std::to_string(form.fields.size());
+    field.label = std::move(text);
+    form.fields.push_back(std::move(field));
+  };
+  note("lldb-server is waiting for a debugger on port " + std::to_string(port) + ".");
+  note("From the build machine:");
+  note("tools/lldb.py " + std::string(architecture) + " " + program +
+       " --connect <address>:" + std::to_string(port));
+  note("Ending the debugger ends " + program + ".");
   return form;
 }
 } // namespace desktop::crashreporter

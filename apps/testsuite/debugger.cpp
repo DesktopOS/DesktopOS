@@ -6,12 +6,20 @@
  *   Debugger
  *   Desktop Test Suite
  **********************************************************/
+#include "children.h"
+#include <algorithm>
+#include <arpa/inet.h>
+#include <baritem.rpc.h>
 #include <base/log.h>
+#include <base/registry.h>
+#include <base/system/object.h>
 #include <base/system/process.h>
 #include <chrono>
 #include <condition_variable>
+#include <crashreporter.rpc.h>
 #include <errno.h>
 #include <mutex>
+#include <netinet/in.h>
 #include <poll.h>
 #include <spawn.h>
 #include <stdint.h>
@@ -481,6 +489,94 @@ int disconnect() {
   }
   return failures;
 }
+
+// A crash given to lldb-server from the crash reporter's Debug, which the reporter offers only
+// while a Shell watches its bar item, as this test does: the server reports the fault's signal for
+// the thread that raised it, lists both threads, refuses to resume the process, and ends it when
+// killed. See services/crashreporter.md#debugging-a-crash.
+int debugCrash() {
+  auto watching = base::openService("bar.crashreporter");
+  auto listing = base::openService("crashreporter");
+  if (!watching.ok() || !listing.ok()) {
+    return report("the crash reporter could not be opened");
+  }
+  base::rpc::Client itemTransport(watching.handles.service.take(), rpc::BarItem::kInterfaceId);
+  rpc::BarItem::Client item(itemTransport);
+  base::rpc::Client reporterTransport(listing.handles.service.take(),
+                                      rpc::CrashReporter::kInterfaceId);
+  rpc::CrashReporter::Client reporter(reporterTransport);
+
+  return runTestSuiteChild("--crash", 128 + SIGKILL, {}, [&](LaunchedChild &launched) {
+    ObjectInfo info{};
+    base::objectInfo(launched.process, &info);
+
+    // Listed once it has been captured, named and written, and held from then on.
+    uint64_t identifier = 0;
+    auto deadline = std::chrono::steady_clock::now() + kTimeout;
+    while (!identifier && (std::chrono::steady_clock::now() < deadline)) {
+      auto recent = reporter.recentRequest().send().wait();
+      for (auto crash : recent.ok() ? recent.results().getCrashes()
+                                    : ::capnp::List<::CrashReporter::Summary>::Reader()) {
+        if (crash.getProcessId() == info.id) {
+          identifier = crash.getIdentifier();
+        }
+      }
+      std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    }
+    if (!identifier) {
+      return report("the crash reporter did not list the crash");
+    }
+
+    auto request = item.activateRequest();
+    auto entry = "debug-" + std::to_string(identifier);
+    request.setEntry(entry.c_str());
+    auto answered = request.send().wait();
+    if (!answered.ok() || (std::string(answered.results().getForm().getIdentifier().cStr()) !=
+                           "debugging-" + std::to_string(identifier))) {
+      return report("Debug did not say where the crash is being debugged");
+    }
+
+    // lldb-server listens once it has taken the crash.
+    sockaddr_in address{};
+    address.sin_family = AF_INET;
+    address.sin_port = htons(1234);
+    address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    int socket = -1;
+    while (std::chrono::steady_clock::now() < deadline) {
+      socket = ::socket(AF_INET, SOCK_STREAM, 0);
+      if (::connect(socket, reinterpret_cast<sockaddr *>(&address), sizeof(address)) == 0) {
+        break;
+      }
+      close(socket);
+      socket = -1;
+      std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    }
+    if (socket < 0) {
+      return report("lldb-server did not listen for a debugger");
+    }
+
+    int failures = 0;
+    Remote remote(socket);
+    if (remote.transact("QStartNoAckMode") == "OK") {
+      remote.stopAcknowledging();
+    }
+    auto stop = remote.transact("?");
+    if (stop.rfind("T0b", 0) != 0) {
+      failures += report("the crash was not reported as SIGSEGV", stop);
+    }
+    auto threads = remote.transact("qfThreadInfo");
+    if ((threads.rfind("m", 0) != 0) || (std::count(threads.begin(), threads.end(), ',') != 1)) {
+      failures += report("the crash's two threads were not listed", threads);
+    }
+    auto resumed = remote.transact("c");
+    if (resumed.rfind("E", 0) != 0) {
+      failures += report("a crashed process was let run on", resumed);
+    }
+    remote.send("k");
+    close(socket);
+    return failures;
+  });
+}
 } // namespace
 
 int testDebugger() {
@@ -495,6 +591,6 @@ int testDebugger() {
   close(socket);
   failures += awaitServer(server);
 
-  return failures + disconnect();
+  return failures + disconnect() + debugCrash();
 }
 } // namespace desktop

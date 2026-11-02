@@ -67,9 +67,14 @@ teaches it. `tools/toolchain.py lldb` builds that lldb for the Mac; see
   the server reports them.
 - **x86-64** programs get the System V ABI, which lldb gives no OS it does not list.
 
+`tools/lldb.py` creates the target with the `desktopos` triple, which the objects do not carry,
+so the toolchain's lldb chooses its loader for DesktopOS before it connects.
+
 Xcode's lldb, which `tools/lldb.py` falls back to, does not know `desktopos`. It debugs the
-program through its static loader, which loads the objects the server lists too, but lists each
-library twice in `image list`, and cannot compile expressions either.
+program through its static loader, which loads the objects the server lists too, but leaves the
+program where it was linked rather than where it was placed, so the program's own frames and
+symbols are not found; lists each library twice in `image list`; and cannot compile expressions
+either.
 
 ## What works
 
@@ -104,6 +109,8 @@ output from a terminal, input it reads typed into it, its exit code, and a clien
 
 - Attaching to a running process. Only the Loader holds a handle that can debug a process it
   did not start for a debugger; see [Limitations](../../kernel/exceptions.md#limitations).
+  `--attach` takes only a crash the crash reporter hands over, which can be read but not run on or
+  changed; see [debugging a crash](../../services/crashreporter.md#debugging-a-crash).
 - Watchpoints and hardware breakpoints, which the kernel does not give debuggers.
 - Single stepping, or changing the registers of, a thread stopped while blocked in a system
   call, until the call returns: the kernel refuses to write its state before then.

@@ -196,8 +196,13 @@ def main() -> int:
         print(f"{options.program} is not a program {os.path.relpath(build, ROOT)} built.", file=sys.stderr)
         return 1
 
+    # The objects say nothing of the system they are for, so the toolchain's lldb is told, which makes
+    # it choose its loader for DesktopOS: the one that places the program by its entry point. Xcode's
+    # knows no such system, and leaves a position-independent program where it was linked.
+    knows = lldb == [toolchain.lldb_host_program()]
+    arch = f"--arch {options.architecture}-unknown-desktopos " if knows else ""
     commands = [
-        f"target create {program}",
+        f"target create {arch}{program}",
         f"target modules search-paths add /Desktop {os.path.join(root, 'Desktop')}",
         f"gdb-remote {options.connect}",
     ]

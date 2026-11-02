@@ -1,6 +1,6 @@
 {
   "program": "CrashReporter",
   "services": ["crashreporter", "bar.crashreporter"],
-  "uses": ["open:command"],
+  "uses": ["open:command", "network:local"],
   "start": "boot"
 }

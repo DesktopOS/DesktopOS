@@ -8,6 +8,7 @@
  **********************************************************/
 #pragma once
 #include <base/object.h>
+#include <base/system/exception.h>
 #include <base/system/handle.h>
 #include <base/system/process.h>
 #include <base/vmar.h>
@@ -101,6 +102,20 @@ inline constexpr uint32_t kDescriptorsStartupHandle = kSystemStartupHandles;
 // The system's identifier for the intent an opened program is given: a channel holding one
 // message, which desktop::open::takeIntent (<open/intent.h>) reads.
 inline constexpr uint32_t kIntentStartupHandle = kSystemStartupHandles | 0x40000000;
+
+// The system's identifier for a crash given to a debugger to look at: a channel holding one
+// message, a CrashHandoff with the exception and the process, as a crash handler is given them
+// (Loader.setCrashHandler), which can read the process but not resume or change it. The crash
+// reporter gives lldb-server one for `--attach`; see services/crashreporter.md#debugging-a-crash.
+inline constexpr uint32_t kCrashStartupHandle = kSystemStartupHandles | 0x20000000;
+
+// The body of a kCrashStartupHandle message: the exception's report, and the program's entry point,
+// zero if it is not known, which a debugger places the program by. The process's own memory need
+// not hold its ELF header, since inspection reads no page the process has not been given.
+struct CrashHandoff {
+  ExceptionReport report;
+  uint64_t entry;
+};
 
 // The channel the process was started with, or an invalid handle if none.
 //

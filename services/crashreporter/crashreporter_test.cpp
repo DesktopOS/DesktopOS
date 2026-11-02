@@ -361,15 +361,21 @@ void checkItem() {
             state.menus[0].entries[3].identifier == "dismiss-all",
         "the menu lists the crashes newest first, then Dismiss All");
   const auto *service = state.menu("crash-2");
-  check(service && service->entries.size() == 4 && service->entries[0].identifier == "details-2" &&
-            !service->entries[1].enabled && service->entries[3].identifier == "dismiss-2",
-        "a crash's menu offers Details and Dismiss, and Restart only for an application");
+  check(service && service->entries.size() == 5 && service->entries[0].identifier == "details-2" &&
+            !service->entries[1].enabled && !service->entries[2].enabled &&
+            service->entries[4].identifier == "dismiss-2",
+        "a crash's menu offers Details and Dismiss, Restart only for an application, and Debug "
+        "only while it is held");
   check(state.notice.text == "Network quit unexpectedly." && state.notice.actions.size() == 1 &&
             state.notice.actions[0].identifier == "details-2",
         "the notice is the newest crash's, without Restart for a service");
   state = itemState({{1, "Files", "17:01", true}});
   check(state.notice.actions.size() == 2 && state.notice.actions[1].identifier == "restart-1",
         "an application's notice offers Restart");
+  state = itemState({{1, "Files", "17:01", true, true}});
+  check(state.notice.actions.size() == 3 && state.notice.actions[2].identifier == "debug-1" &&
+            state.menu("crash-1")->entries[2].enabled,
+        "a held crash offers Debug");
 
   Named named;
   check(parse("restart-12", named) && named.action == "restart" && named.identifier == 12,

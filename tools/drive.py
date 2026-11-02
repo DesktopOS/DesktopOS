@@ -368,6 +368,8 @@ class Machine:
             self.size = set_size(command, arguments.size)
         if arguments.memory:
             run.set_memory(command, arguments.memory)
+        if arguments.forward:
+            command = run.forward_ports(command, arguments.forward)
         self.qmp_path = os.path.join(self.private, "qmp.sock")
         self.vnc_path = os.path.join(self.private, "vnc.sock")
         command += [
@@ -834,6 +836,8 @@ def start(arguments) -> int:
         command += ["--size", arguments.size]
     if arguments.memory:
         command += ["--memory", arguments.memory]
+    for port in arguments.forward:
+        command += ["--forward", str(port)]
     if arguments.command_line:
         command += ["--command-line", arguments.command_line]
     with open(server_log, "w", encoding="utf-8") as output:
@@ -883,6 +887,14 @@ def main() -> int:
         command.add_argument("--memory", metavar="SIZE", help="RAM in QEMU's notation, in place of the build's")
         command.add_argument(
             "--command-line", default="", metavar="WORDS", help="more boot arguments; see library/commandline.md"
+        )
+        command.add_argument(
+            "--forward",
+            type=int,
+            action="append",
+            default=[],
+            metavar="PORT",
+            help="connect TCP PORT on this machine's loopback to the guest's, as tools/run.py --forward does",
         )
 
     def build_options(command) -> None:

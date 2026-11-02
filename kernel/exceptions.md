@@ -229,8 +229,8 @@ crash handler if it has one: a channel its launcher gave `Loader.launch`'s
 receives the exception channel's message with a second handle, the process with
 `kObserve`, `kInspect` and `kTerminate`, and the exception without `kResume`;
 deciding or dropping it ends the process, and the Loader ends a process its
-handler leaves for 30 seconds. With no handler, the exception goes the same way
-to the [crash reporter](../services/crashreporter.md), which names every thread's frames,
+handler leaves for 30 seconds. With no handler, the exception goes the same way,
+with no deadline, to the [crash reporter](../services/crashreporter.md), which names every thread's frames,
 logs them and writes a text report and a minidump. Before that service is running, and for its own
 crashes, the Loader logs where each thread was, by region label and with its name
 if it was given one, and ends the process. See
@@ -280,5 +280,7 @@ handler deadline, and `Loader.setCrashHandler`.
   it stopped there until the call returns; restarting interrupted calls, as
   Fuchsia does, is the alternative.
 - Who may attach a debugger to a running process it did not launch is not
-  decided: only the Loader holds the rights to do so.
+  decided: only the Loader holds the rights to do so. The crash reporter gives a
+  debugger a crashed process to read, with the rights a crash handler has
+  ([debugging a crash](../services/crashreporter.md#debugging-a-crash)).
 

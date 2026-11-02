@@ -18,6 +18,7 @@
 #include <base/log.h>
 #include <base/process.h>
 #include <base/registry.h>
+#include <base/timer.h>
 #include <cerrno>
 #include <cinttypes>
 #include <crashreporter.rpc.h>
@@ -25,6 +26,7 @@
 #include <deque>
 #include <dirent.h>
 #include <fcntl.h>
+#include <loader.rpc.h>
 #include <memory>
 #include <open.rpc.h>
 #include <service_registry.rpc.h>
@@ -52,6 +54,13 @@ constexpr size_t kKeptSymbolTables = 16;
 // text report has every frame.
 constexpr size_t kLoggedFramesOfRaiser = 64;
 constexpr size_t kLoggedFramesOfOthers = 16;
+
+// How long a crashed application is held stopped, so Debug can give it to a debugger, when a Shell
+// is there to offer Debug: as long as the Shell shows the notice.
+constexpr auto kHoldTime = std::chrono::seconds(15);
+
+// Where lldb-server waits for a debugger. One crash is debugged at a time.
+constexpr uint16_t kDebugPort = 1234;
 
 // The name the bar item is served under.
 constexpr const char *kItemService = "bar.crashreporter";
@@ -159,6 +168,26 @@ Listed listed(const Crash &crash) {
   return {crash.identifier, displayName(crash.program), when, !crash.service};
 }
 
+// Where the crashed program's entry point is, from its file's ELF header, or zero.
+uint64_t entryOf(const Crash &crash) {
+  for (const auto &module : crash.modules) {
+    if (module.path != crash.path) {
+      continue;
+    }
+    uint64_t entry = 0;
+    auto descriptor = open(module.path.c_str(), O_RDONLY | O_CLOEXEC);
+    if (descriptor >= 0) {
+      // e_entry, after the identification, type, machine and version.
+      if (pread(descriptor, &entry, sizeof(entry), 24) != static_cast<ssize_t>(sizeof(entry))) {
+        entry = 0;
+      }
+      close(descriptor);
+    }
+    return entry ? module.base + entry : 0;
+  }
+  return 0;
+}
+
 // The name Restart opens a program by: an installed one's own, which the Open service finds and
 // reviews as it does when the launcher opens it, and any other's path.
 std::string openedAs(const Crash &crash) {
@@ -181,12 +210,16 @@ public:
     Named named;
     if (!parse(entry, named)) {
       if (entry == "dismiss-all") {
+        while (!held_.empty()) {
+          release(held_.front().identifier);
+        }
         listed_.clear();
         publish();
       }
       co_return bar::Form{};
     }
     if (named.action == "dismiss") {
+      release(named.identifier);
       dismiss(named.identifier);
       co_return bar::Form{};
     }
@@ -198,7 +231,11 @@ public:
       co_return detailsForm(*crash, !crash->service);
     }
     if (named.action == "restart") {
+      release(named.identifier);
       co_return co_await restart(*crash);
+    }
+    if (named.action == "debug") {
+      co_return co_await debug(named.identifier);
     }
     co_return bar::Form{};
   }
@@ -210,6 +247,7 @@ public:
     if (!crash || crash->service) {
       co_return bar::Form{};
     }
+    release(named.identifier);
     co_return co_await restart(*crash);
   }
 
@@ -250,10 +288,6 @@ private:
     }
     save(*crash);
 
-    if (!crash->service) {
-      end(*crash, exception);
-    }
-
     crash->memory.clear();
     crash->memory.shrink_to_fit();
     listed_.push_back(listed(*crash));
@@ -262,10 +296,116 @@ private:
       recent_.pop_front();
     }
 
+    // An application is held for Debug while the Shell can offer it, and ended otherwise. The
+    // kernel already keeps its other threads suspended, and the exception the raising thread.
+    const auto &kept = recent_.back();
+    if (!kept.service && item_.watched()) {
+      held_.push_back({kept.identifier, kept.report, std::move(exception), std::move(process)});
+      executor_.spawn(releaseLater(kept.identifier));
+    } else if (!kept.service) {
+      end(kept, exception);
+    }
+
     // On the desktop: the item, and a notice of the crash.
     publish();
     item_.announce();
     co_return;
+  }
+
+  // Ends a held process its notice is over for, unless Debug gave it to a debugger.
+  base::Task releaseLater(uint64_t identifier) {
+    auto timer = base::TimerRef::create();
+    timer.setAfter(kHoldTime);
+    co_await base::Awaitable(executor_, timer.handle());
+    release(identifier);
+    publish();
+  }
+
+  // Ends a crashed process held for Debug, if it still is.
+  void release(uint64_t identifier) {
+    auto held = std::ranges::find(held_, identifier, &Held::identifier);
+    if (held == held_.end()) {
+      return;
+    }
+    if (const auto *crash = find(identifier)) {
+      end(*crash, held->exception);
+    }
+    held_.erase(held);
+  }
+
+  // Gives a held crash to lldb-server, which waits for a debugger on kDebugPort, and answers with
+  // where. The crash goes as a crash handler gets it, on a channel lldb-server takes as a startup
+  // handle (kCrashStartupHandle), so it can read the process but not resume or change it. The
+  // process ends when lldb-server lets it go.
+  base::Async<bar::Form> debug(uint64_t identifier) {
+    auto held = std::ranges::find(held_, identifier, &Held::identifier);
+    const auto *crash = find(identifier);
+    if ((held == held_.end()) || !crash || debugger_.valid()) {
+      co_return bar::Form{};
+    }
+    auto form = debuggingForm(*crash, kDebugPort);
+    auto program = crash->program;
+    auto processId = crash->report.processId;
+    auto taken = std::move(*held);
+    held_.erase(held);
+
+    auto pair = base::Channel::create();
+    base::CrashHandoff handoff{taken.report, entryOf(*crash)};
+    Handle handles[2] = {taken.exception.handle(), taken.process.handle()};
+    if (base::channelWrite(pair.first.handle(), &handoff, sizeof(handoff), handles, 2) !=
+        SystemCallError::kSuccess) {
+      base::logWarning("%s could not be given to a debugger.", program.c_str());
+      co_return bar::Form{};
+    }
+    taken.exception.release();
+    taken.process.release();
+
+    auto status = SystemCallError::kSuccess;
+    auto opened = co_await base::openService(executor_, "loader");
+    if (opened.ok()) {
+      base::rpc::Client transport(executor_, opened.handles.service.take(),
+                                  rpc::Loader::kInterfaceId);
+      rpc::Loader::Client loader(transport);
+      transport.start();
+      auto request = loader.launchRequest();
+      request.setName("lldb-server");
+      const std::string arguments[] = {"lldb-server", "gdbserver",
+                                       "*:" + std::to_string(kDebugPort), "--attach",
+                                       std::to_string(processId)};
+      auto list = request.initArguments(static_cast<unsigned>(std::size(arguments)));
+      for (unsigned index = 0; index < list.size(); ++index) {
+        list.set(index, arguments[index].c_str());
+      }
+      request.initHandleIds(1).set(0, base::kCrashStartupHandle);
+      request.handles.handles.emplace_back(
+          base::OwnedHandle(Handle(static_cast<uint64_t>(pair.second.release()))));
+      auto launched = co_await request.send();
+      status = launched.status();
+      if (launched.ok()) {
+        debugger_ = launched.handles.process.take();
+        executor_.spawn(watchDebugger());
+      }
+      transport.stop();
+    } else {
+      status = opened.status();
+    }
+
+    // Failing, the channel closes with the crash in it, which ends the process.
+    publish();
+    if (status != SystemCallError::kSuccess) {
+      base::logWarning("lldb-server could not be started for %s: %ld.", program.c_str(),
+                       static_cast<long>(status));
+      co_return bar::Form{};
+    }
+    co_return form;
+  }
+
+  // Waits for lldb-server to end, which ends the process it debugged, so Debug can be offered
+  // again.
+  base::Task watchDebugger() {
+    co_await base::Awaitable(executor_, debugger_.handle());
+    debugger_ = {};
+    publish();
   }
 
   const Crash *find(uint64_t identifier) const {
@@ -277,9 +417,14 @@ private:
     return nullptr;
   }
 
-  // What the item shows: the crashes not dismissed that are still kept.
+  // What the item shows: the crashes not dismissed that are still kept, with Debug for those held
+  // while no other is being debugged.
   void publish() {
     std::erase_if(listed_, [this](const Listed &each) { return !find(each.identifier); });
+    for (auto &each : listed_) {
+      each.debuggable = !debugger_.valid() && (std::ranges::find(held_, each.identifier,
+                                                                 &Held::identifier) != held_.end());
+    }
     item_.publish(itemState(listed_));
   }
 
@@ -372,9 +517,21 @@ private:
     }
   }
 
+  // A crashed application held stopped for Debug.
+  struct Held {
+    uint64_t identifier;
+    ExceptionReport report;
+    base::Exception exception;
+    base::Process process;
+  };
+
   base::Executor &executor_;
   SymbolCache symbols_{kKeptSymbolTables};
   std::deque<Crash> recent_;
+  std::vector<Held> held_;
+
+  // lldb-server, while it debugs a crash.
+  base::Process debugger_;
 
   // The bar item, and the crashes it shows, oldest first.
   bar::Publisher item_;
