@@ -131,12 +131,14 @@ struct Event {
 };
 
 // The window's configuration from the compositor: logical units and a scale, never pixels, since a
-// window's size and its pixel count are different things.
+// window's size and its pixel count are different things. `fullscreen` says the window covers the
+// display without its frame, which a person or Window::setFullscreen decides.
 struct Configuration {
   uint32_t width = 0;
   uint32_t height = 0;
   uint32_t scale = kUnitScale;
   uint32_t generation = 0;
+  bool fullscreen = false;
 
   uint32_t pixelWidth() const { return pixelsFor(width, scale); }
   uint32_t pixelHeight() const { return pixelsFor(height, scale); }
@@ -305,6 +307,14 @@ public:
   // other overlays, or a refused request.
   base::Async<bool> setSize(uint32_t width, uint32_t height, uint32_t *grantedWidth = nullptr,
                             uint32_t *grantedHeight = nullptr);
+
+  // Asks for this window to enter or leave fullscreen, as Super+Enter does, and sets `fullscreen`
+  // to whether it is once the compositor has handled it. A person can still take it out and put it
+  // back, so follow Configuration::fullscreen, which a reconfiguration brings with the new size,
+  // rather than what was asked for. Entering needs a shown window that is focused or owns the
+  // focused popup. False for the panel, an overlay or a dialog, or a refused request. See
+  // services/windows.md, Layout and decorations.
+  base::Async<bool> setFullscreen(bool enabled, bool *fullscreen = nullptr);
 
   // Sets the cursor shown over this window's content, by name in the Cursors icon set (the
   // constants in <icons/cursors.h>, such as icons::cursors::kText). Empty means the arrow. False if

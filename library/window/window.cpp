@@ -304,7 +304,8 @@ base::Async<bool> Window::configure(uint32_t since) {
   if (configuration_.generation == 0 ||
       static_cast<int32_t>(generation - configuration_.generation) > 0) {
     configuration_ = {answered.results().getWidth(), answered.results().getHeight(),
-                      answered.results().getScale(), generation};
+                      answered.results().getScale(), generation,
+                      answered.results().getFullscreen()};
   }
   co_return true;
 }
@@ -452,6 +453,24 @@ base::Async<bool> Window::setSize(uint32_t width, uint32_t height, uint32_t *gra
   }
   if (grantedHeight) {
     *grantedHeight = answer.results().getHeight();
+  }
+  co_return true;
+}
+
+base::Async<bool> Window::setFullscreen(bool enabled, bool *fullscreen) {
+  if (!state_) {
+    co_return false;
+  }
+
+  auto request = state_->window.setFullscreenRequest();
+  request.setEnabled(enabled);
+  auto answer = co_await request.send();
+  if (!answer.ok()) {
+    co_return false;
+  }
+
+  if (fullscreen) {
+    *fullscreen = answer.results().getFullscreen();
   }
   co_return true;
 }

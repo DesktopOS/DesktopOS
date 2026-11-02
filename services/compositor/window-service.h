@@ -143,6 +143,10 @@ public:
   // Window.setWorkspaceTargets.
   using Targets = std::function<void(std::vector<WorkspaceTarget>)>;
 
+  // Asks for this window to enter fullscreen or leave it, setting whether it is fullscreen
+  // afterwards, or returns false with the error to report. See Window.setFullscreen.
+  using Fullscreen = std::function<bool(bool, bool &, desktop::SystemCallError &)>;
+
   // The longest cursor name a client may send: longer than any name in the set, and short enough
   // that storing one per window costs nothing.
   static constexpr size_t kMaximumCursorName = 64;
@@ -190,6 +194,9 @@ public:
   // Lets this window open its menu; every window but an overlay is given this.
   void setMenu(Menu menu) { menu_ = std::move(menu); }
 
+  // Lets this window ask to be fullscreen; every window that can be is given this.
+  void allowFullscreen(Fullscreen request) { fullscreenRequest_ = std::move(request); }
+
   // Decides whether this window may use the clipboard now; without one, it always may. See
   // Window.writeClipboard.
   void setClipboardGate(std::function<bool()> gate) { clipboardGate_ = std::move(gate); }
@@ -199,22 +206,23 @@ public:
   void setPayer(std::shared_ptr<const desktop::base::Process> payer) { payer_ = std::move(payer); }
 
   // The configuration last sent to this window. The generation changes only when one of the other
-  // three fields does, so a client passing back the generation it drew for is asking about a real
-  // change.
+  // fields does, so a client passing back the generation it drew for is asking about a real change.
   uint32_t width() const { return width_; }
   uint32_t height() const { return height_; }
   uint32_t scale() const { return scale_; }
+  bool fullscreen() const { return fullscreen_; }
   uint32_t generation() const { return generation_; }
 
-  // Handles a new size or density. Does nothing if neither changed.
-  void reconfigure(uint32_t width, uint32_t height, uint32_t scale) {
-    if (width == width_ && height == height_ && scale == scale_) {
+  // Handles a new size, density or fullscreen state. Does nothing if none changed.
+  void reconfigure(uint32_t width, uint32_t height, uint32_t scale, bool fullscreen = false) {
+    if (width == width_ && height == height_ && scale == scale_ && fullscreen == fullscreen_) {
       return;
     }
 
     width_ = width;
     height_ = height;
     scale_ = scale;
+    fullscreen_ = fullscreen;
     ++generation_;
 
     auto waiting = std::move(configuring_);
@@ -561,6 +569,22 @@ public:
     context.results().setY(y);
     context.results().setWidth(width);
     context.results().setHeight(height);
+    context.reply();
+    co_return;
+  }
+
+  desktop::base::rpc::Handled setFullscreen(SetFullscreenContext context) override {
+    if (!fullscreenRequest_) {
+      context.fail(desktop::SystemCallError::kNoCall);
+      co_return;
+    }
+    auto fullscreen = false;
+    auto error = desktop::SystemCallError::kNotReady;
+    if (!fullscreenRequest_(context.params().getEnabled(), fullscreen, error)) {
+      context.fail(error);
+      co_return;
+    }
+    context.results().setFullscreen(fullscreen);
     context.reply();
     co_return;
   }
@@ -1068,6 +1092,7 @@ private:
     context.results().setHeight(height_);
     context.results().setScale(scale_);
     context.results().setGeneration(generation_);
+    context.results().setFullscreen(fullscreen_);
     context.reply();
   }
 
@@ -1087,6 +1112,7 @@ private:
   Hud hud_;
   Targets targets_;
   Menu menu_;
+  Fullscreen fullscreenRequest_;
   std::vector<window::ClipboardItem> *clipboard_;
   std::function<bool()> clipboardGate_;
   uint32_t identifier_;
@@ -1100,6 +1126,7 @@ private:
   uint32_t width_ = 0;
   uint32_t height_ = 0;
   uint32_t scale_ = kUnitScale;
+  bool fullscreen_ = false;
   uint32_t generation_ = 0;
 
   std::vector<Storage> storage_;

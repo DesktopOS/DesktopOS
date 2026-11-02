@@ -194,6 +194,7 @@ enum Presentation {
   # Fullscreen, as if Super+Enter were pressed on it once it opened, so a person can still take it
   # out and put it back. A request, not an order: where the application's last window in the
   # workspace is remembered, it goes back to that placement, fullscreen or not, as a person left it.
+  # Window.setFullscreen asks later.
   fullscreen @1;
 
   # Floating in the middle of the area below the panel, at half its width and height until its
@@ -380,11 +381,12 @@ interface Compositor {
 }
 
 interface Window {
-  # Returns logical size and scale in 120ths (120 = 1.0, 180 = 1.5).
+  # Returns logical size and scale in 120ths (120 = 1.0, 180 = 1.5), and whether the window is
+  # fullscreen, which a person or setFullscreen decides.
   # Answers immediately if `since` differs from the current generation; otherwise
   # waits for a change. Pass the last received generation to avoid missed updates.
   configure @0 (since :UInt32)
-      -> (width :UInt32, height :UInt32, scale :UInt32, generation :UInt32);
+      -> (width :UInt32, height :UInt32, scale :UInt32, generation :UInt32, fullscreen :Bool);
 
   # Memory to draw into: `width` by `height` pixels in `format`, mapped writable by its holder.
   #
@@ -606,4 +608,16 @@ interface Window {
   # kNoCall for any window but the panel, and kInvalid for more than
   # window::kMaximumWorkspaceTargets (32).
   setWorkspaceTargets @20 (targets :List(WorkspaceTarget)) -> ();
+
+  # Asks for this window to enter or leave fullscreen, as Super+Enter does. A person can still take
+  # it out and put it back, and whatever else leaves fullscreen for Super+Enter, such as focusing
+  # another window, leaves it for this too, so a client follows `configure`'s `fullscreen` rather
+  # than what it asked for. The reply says whether the window is fullscreen once the request is
+  # handled; a configure brings the size that goes with it.
+  #
+  # Entering needs the window to be shown and focused, or to own the focused popup, since only the
+  # window in use may take the screen; leaving needs neither. kNoCall for the panel, an overlay or
+  # a dialog, none of which can be fullscreen, and kNotReady for entering from a window that is
+  # hidden or unfocused. See services/windows.md, Layout and decorations.
+  setFullscreen @22 (enabled :Bool) -> (fullscreen :Bool);
 }

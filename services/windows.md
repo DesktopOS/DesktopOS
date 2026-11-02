@@ -540,6 +540,18 @@ person did: when the window goes back to where its application's last one closed
 [Where windows go back to](#where-windows-go-back-to)), it is fullscreen only if that one
 was. Only a tiled window can ask; the panel or an overlay asking is refused.
 
+An open window asks to enter or leave fullscreen with `Window.setFullscreen`
+([`Window::setFullscreen`](../user-include/window/window.h)), which does what Super+Enter does
+on it. Entering needs the window to be shown and focused, or to own the focused popup, so only
+the window being used can take the screen; a window whose dialog has focus cannot enter. Leaving
+needs neither, and a window in a hidden workspace leaves without that workspace being shown. The
+reply says whether the window is fullscreen afterwards. The panel, overlays and dialogs get
+`kNoCall`. Every window's configuration says whether it is fullscreen (`configure`'s `fullscreen`,
+`Configuration::fullscreen`), and changes its generation when that changes, however it changed:
+a person takes a window out and puts it back as they would any other, so a client follows its
+configuration rather than what it asked for. The suite's `openPresented` checks entering, leaving
+and the refusals.
+
 The workspace keeps the window's normal tile or floating rectangle, so toggling back
 restores its placement. Moving or floating the window, selecting another tab,
 focusing an unrelated window, closing the fullscreen window or sending it to another

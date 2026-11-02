@@ -16695,7 +16695,7 @@ static int keepWorkspaces() {
 // goes back to as it was. The workspace shown is reset before and after, so neither an earlier run
 // nor this one leaves a place for the suite. See services/windows.md, Where windows go back to.
 static int openPresented() {
-  debugf("Opening a window fullscreen or floating:\n");
+  debugf("Opening a window fullscreen or floating, and asking for fullscreen:\n");
   desktop::base::Executor executor;
   if (!executor.valid()) {
     return 1;
@@ -16826,6 +16826,57 @@ static int openPresented() {
   auto back = openAndClose("Returns tiled", Presentation::kNormal);
   if (back.width != tiled.width || back.height != tiled.height) {
     fail("a window that floated as it asked changed where its application goes back to.");
+  }
+
+  // An open window asks to enter fullscreen and to leave it, and its configuration says which it
+  // is. A dialog cannot ask, and a window cannot enter while its dialog has focus, but can leave.
+  reset();
+  {
+    desktop::window::Window window(executor), dialog(executor);
+    executor.spawn([](desktop::base::Executor &executor, desktop::window::Window &window,
+                      desktop::window::Window &dialog, auto &fail) -> desktop::base::Task {
+      if (!co_await window.open("Asks for fullscreen")) {
+        fail("a window asking for fullscreen did not open.");
+        executor.stop();
+        co_return;
+      }
+      auto normal = window.configuration();
+      auto fullscreen = false;
+      if (normal.fullscreen) {
+        fail("a tiled window was configured fullscreen.");
+      }
+      if (!co_await window.setFullscreen(true, &fullscreen) || !fullscreen ||
+          !co_await window.reconfigured() || !window.configuration().fullscreen ||
+          window.configuration().width < normal.width ||
+          window.configuration().height <= normal.height) {
+        fail("a focused window asking for fullscreen was not given the display.");
+      }
+      if (!co_await window.setFullscreen(true, &fullscreen) || !fullscreen) {
+        fail("asking for fullscreen again took the window out of it.");
+      }
+      if (!co_await window.openDialog(dialog, "Cannot be fullscreen")) {
+        fail("a fullscreen window's dialog did not open.");
+      } else if (co_await dialog.setFullscreen(true)) {
+        fail("a dialog asking for fullscreen was not refused.");
+      }
+      if (!co_await window.setFullscreen(false, &fullscreen) || fullscreen ||
+          !co_await window.reconfigured() || window.configuration().fullscreen ||
+          window.configuration().width != normal.width ||
+          window.configuration().height != normal.height) {
+        fail("a window leaving fullscreen did not go back to its place.");
+      }
+      if (co_await window.setFullscreen(true)) {
+        fail("a window whose dialog has focus entered fullscreen.");
+      }
+      executor.stop();
+    }(executor, window, dialog, fail));
+    executor.run();
+    for (auto *each : {&dialog, &window}) {
+      each->stop();
+    }
+    executor.drain();
+    dialog.close();
+    window.close();
   }
 
   reset();

@@ -712,6 +712,19 @@ public:
   // only the target and these owned surfaces, hiding independent overlays such as shell menus.
   bool belongsTo(uint32_t window, uint32_t owner);
 
+  // Whether `window` is a popup `owner` opened, or a popup of one of its popups.
+  bool ownsPopup(uint32_t owner, uint32_t window);
+
+  // Puts a window in fullscreen in the workspace shown, or takes the one there out, and shows the
+  // result whether or not its client draws again.
+  void present(uint32_t window, bool fullscreen);
+
+  // Handles Window.setFullscreen: enters fullscreen for a shown window that has focus or owns the
+  // focused popup, or leaves it, setting whether the window is fullscreen afterwards. False with
+  // `error` set for a window that cannot enter now.
+  bool requestFullscreen(uint32_t window, bool enabled, bool &fullscreen,
+                         desktop::SystemCallError &error);
+
   // Visibility after workspace, tab and fullscreen filtering, including the panel and overlays.
   bool visible(uint32_t window);
 
@@ -1578,6 +1591,12 @@ desktop::ChannelHandle Screen::createWindow(std::string title, ::WindowRole role
       targets_ = std::move(targets);
     });
   }
+  if (!overlay && !panel && !parent) {
+    service->allowFullscreen(
+        [this, identifier](bool enabled, bool &fullscreen, desktop::SystemCallError &error) {
+          return requestFullscreen(identifier, enabled, fullscreen, error);
+        });
+  }
   if (!overlay) {
     service->setMenu([this, identifier, application, payer](uint32_t &width, uint32_t &height,
                                                             int32_t &x, int32_t &y,
@@ -2425,24 +2444,17 @@ void Screen::command(desktop::compositor::Command command, uint32_t argument) {
   case Command::kFullScreen: {
     focused = argument ? argument : focused;
     auto &workspace = workspaces_.shown();
-    auto target = workspace.fullScreen();
-    if (!target) {
-      const auto *entry = entryFor(focused);
-      if (!workspace.holds(focused) || !entry || entry->parent || entry->popupOwner) {
-        return;
-      }
-      target = focused;
-      workspace.fullScreen(target);
-    } else {
-      workspace.fullScreen(0);
+    if (auto target = workspace.fullScreen()) {
+      present(target, false);
+      focus(target);
+      return;
     }
-    // No closing image, workspace slide or drop hint may cover the fullscreen app.
-    scene_.settleEffects();
-    scene_.hint({}, 0);
-    arrange(target);
-    focus(target);
-    // Present the restored shell or fullscreen geometry even if the client draws no new frame.
-    wake();
+    const auto *entry = entryFor(focused);
+    if (!workspace.holds(focused) || !entry || entry->parent || entry->popupOwner) {
+      return;
+    }
+    present(focused, true);
+    focus(focused);
     return;
   }
 
@@ -2878,6 +2890,61 @@ bool Screen::belongsTo(uint32_t window, uint32_t owner) {
   return false;
 }
 
+bool Screen::ownsPopup(uint32_t owner, uint32_t window) {
+  for (size_t steps = 0; window && steps < windows_.size(); ++steps) {
+    const auto *entry = entryFor(window);
+    if (!entry || !entry->popupOwner) {
+      break;
+    }
+    if (entry->popupOwner == owner) {
+      return true;
+    }
+    window = entry->popupOwner;
+  }
+  return false;
+}
+
+void Screen::present(uint32_t window, bool fullscreen) {
+  workspaces_.shown().fullScreen(fullscreen ? window : 0);
+  // No closing image, workspace slide or drop hint may cover the fullscreen app.
+  scene_.settleEffects();
+  scene_.hint({}, 0);
+  arrange(window);
+  // Present the restored shell or fullscreen geometry even if the client draws no new frame.
+  wake();
+}
+
+bool Screen::requestFullscreen(uint32_t window, bool enabled, bool &fullscreen,
+                               desktop::SystemCallError &error) {
+  auto *workspace = workspaces_.holding(window);
+  fullscreen = workspace && workspace->fullScreen() == window;
+  if (fullscreen == enabled) {
+    return true;
+  }
+  if (!enabled) {
+    // A hidden workspace keeps its fullscreen window until it is shown again, so it can let it go
+    // while hidden too.
+    if (workspace != &workspaces_.shown()) {
+      workspace->fullScreen(0);
+      arrange();
+    } else {
+      present(window, false);
+    }
+    fullscreen = false;
+    return true;
+  }
+  auto focused = seat_.focus();
+  if (workspace != &workspaces_.shown() || !visible(window) ||
+      (focused != window && !ownsPopup(window, focused))) {
+    error = desktop::SystemCallError::kNotReady;
+    return false;
+  }
+  present(window, true);
+  focus(window);
+  fullscreen = true;
+  return true;
+}
+
 bool Screen::visible(uint32_t window) {
   const auto *entry = entryFor(window);
   if (!entry || entry->withdrawn) {
@@ -3177,7 +3244,8 @@ void Screen::arrange(uint32_t successor) {
     // never told it is larger than the memory it is about to receive. A tab waiting behind another
     // is configured as the one shown is, so showing it is immediate.
     entry.service->reconfigure(desktop::compositor::logicalFor(content.width, scale_),
-                               desktop::compositor::logicalFor(content.height, scale_), scale_);
+                               desktop::compositor::logicalFor(content.height, scale_), scale_,
+                               fullscreen);
 
     // A hidden tab, workspace or fullscreen-excluded surface is in neither the scene nor the seat:
     // it is not drawn, and the pointer cannot reach it.
