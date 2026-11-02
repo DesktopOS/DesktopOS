@@ -76,8 +76,9 @@ struct Crash {
   std::vector<Module> modules;
   std::vector<Memory> memory;
 
-  // Where the text report was written, empty if it was not.
+  // Where the text report and the minidump were written, empty for one that was not.
   std::string text;
+  std::string dump;
 };
 
 // The stack pointer, frame pointer and program counter of a thread's general state.
@@ -91,7 +92,7 @@ const Module *moduleAt(const std::vector<Module> &modules, uint64_t address);
 // What happened, as a sentence's middle: "a page fault writing 0x0, where nothing is mapped".
 std::string describe(const ExceptionReport &report);
 
-// The signal a POSIX system raises for the exception.
+// The signal a POSIX system raises for the exception, as a minidump of a Linux process records it.
 uint32_t signalOf(const ExceptionReport &report);
 
 // One frame as the log and the text report write it: its number, the program counter, where it is
@@ -103,7 +104,7 @@ std::string describe(const Frame &frame, size_t number);
 // for the rest.
 std::vector<std::string> describe(const Crash &crash, size_t framesOfRaiser, size_t framesOfOthers);
 
-// A file name for the crash's reports, without the extension, which sorts by when
+// A file name for the crash's text report and minidump, without the extension, which sorts by when
 // it happened: `2026-11-02-101500-Shell-42`.
 std::string fileStem(const Crash &crash);
 } // namespace desktop::crashreporter

@@ -3,7 +3,7 @@
 A program that faults, or raises an exception, and has nothing to handle it ends: the whole
 process, never only the faulting thread ([exceptions](../kernel/exceptions.md)). Before it ends,
 the crash reporter, `CrashReporter`, records where it was: it names every thread's frames by function,
-logs them, and writes a report on the user volume. It is
+logs them, and writes a text report and a minidump on the user volume. It is
 [crashreporter.cpp](crashreporter/crashreporter.cpp), with the interface in [crashreporter.capnp](crashreporter/crashreporter.capnp).
 
 ## What the Loader sends
@@ -43,7 +43,7 @@ that keeps it from waiting on what crashed:
 3. **Name** each frame's object and function, from the objects' files: see
    [Naming frames](#naming-frames).
 4. **Log** it: see [The log](#the-log).
-5. **Write** its [report](#reports).
+5. **Write** its [text report and minidump](#reports).
 6. **End an application**, which nothing is waiting on.
 7. **Keep** it for [`CrashReporter.recent`](#asking-about-crashes), the latest 32, without its
    memory.
@@ -84,7 +84,7 @@ The unwind tables are not read, so the walk has the profiler's limits: a thread 
 first instructions of a function, before it stores its record, or the last, after it loads its
 caller's, skips its caller; and code without records, such as hand-written assembly using the frame
 pointer register or a port built with `-fomit-frame-pointer`, ends the walk or misleads it. A
-debugger reading the [report](#reports) on the build machine unwinds with the tables.
+debugger reading the [minidump](#reading-a-minidump) on the build machine unwinds with the tables.
 
 ## Naming frames
 
@@ -131,11 +131,51 @@ process ends.
 
 ## Reports
 
-The service writes each crash's report to its data directory, `/User/State/CrashReporter`, named for
-when it happened, the program and the process: `2026-11-02-101500-Shell-42.txt`. It holds the log's
-lines with every frame of every thread, then the loaded objects with their ranges, paths and build
-IDs. The files of the 16 newest crashes are kept; older ones are removed as each is written. A
-machine with no user volume keeps none, and the service says so once.
+The service writes two files for each crash to its data directory, `/User/State/CrashReporter`,
+named for when it happened, the program and the process: `2026-11-02-101500-Shell-42.txt` and
+`.dmp`. The text report holds the log's lines with every frame of every thread, then the loaded
+objects with their ranges, paths and build IDs. The minidump holds what a debugger needs to look at
+the crash on another machine. The files of the 16 newest crashes are kept; older ones are removed
+as each is written. A machine with no user volume keeps none, and the service says so once.
+
+### Minidumps
+
+A minidump is the format Windows defined and Breakpad, Crashpad and lldb read.
+[minidump.cpp](crashreporter/minidump.cpp) writes six streams:
+
+| Stream | What it holds |
+|---|---|
+| System information | The processor: AMD64, or Breakpad's ARM64 for its context layout, which is the one lldb reads. The platform is Breakpad's generic Unix (`0x8000`), which no reader takes for another system; its version string is `DesktopOS`. |
+| Threads | Each stopped thread's ID, thread pointer, stack and registers: Windows' x86-64 `CONTEXT` with the integer, control and floating point parts, or Breakpad's first ARM64 context with the general and vector registers. A thread still running when it was captured is left out. |
+| Objects | Each object's range, its path on the machine, and its build ID in a Breakpad `BpEL` record. |
+| Memory | Each stack the service captured ([Capturing](#capturing)). |
+| Exception | The thread that raised it and its registers, the signal a POSIX system raises for it, the fault address or program counter, and the `ExceptionReport`'s own fields as its parameters: type, access, program counter, address, syndrome, pager error, code, data and flags. |
+| Miscellaneous | The process ID. |
+
+Only the stacks are memory: a debugger reads code and constant data from the objects' files.
+
+### Reading a minidump
+
+On the Mac, `tools/lldb.py` opens one with lldb. Given a file, it opens that; given `--dump` alone
+or with a file's name, it reads that minidump, or the newest, from `/State/CrashReporter` on the
+user volume of the last run in QEMU and copies it to `out/<arch>/<mode>/crashes`:
+
+```bash
+tools/lldb.py aarch64 --dump
+tools/lldb.py x86_64 --dump ~/Downloads/2026-11-02-101500-Shell-42.dmp
+```
+
+lldb finds each object by its name in the build's `debug-root` tree
+([the client](../ports/lldb/README.md#the-client)), uses it only if its build ID is the one the
+dump records, and reads its debug file through its GNU debug link. A dump from a build whose files
+have since changed shows those objects without symbols, so read it against the build that ran.
+
+On 2026-11-02, Xcode's lldb (lldb-2103.0.34.407), which knows nothing of DesktopOS, read the
+suite's crash on both architectures: every thread's backtrace with functions, source lines and
+inlined frames, the faulting thread's registers, its locals on the stack, and the objects loaded.
+It names the stop `Exception 0x0000000b encountered at address 0x0`, since only for systems it
+knows does it read the exception code as a signal. The toolchain's lldb, which knows DesktopOS
+live, reads the platform as generic Unix too, and was not tried.
 
 ## Asking about crashes
 
@@ -154,12 +194,14 @@ report has every frame.
 second thread sleeps, and the suite checks what `CrashReporter.crash` gives of it: both threads stopped,
 the faulting thread's frames naming the function that faulted and its two callers in `TestSuite`,
 the sleeping thread's naming the function it sleeps in, the program and libbase with their paths
-and build IDs, and a text report naming both. It also checks that a program other than the Loader
+and build IDs, a text report naming both, and a minidump. It also checks that a program other than the Loader
 cannot give a crash. Every other test that ends a child with a fault goes through the service too.
 
-`meson test 'crash records'` in a build directory checks the walk, the symbol tables, the build ID
-and the wording on the build machine, over memory and objects made in
-[crashreporter_test.cpp](crashreporter/crashreporter_test.cpp).
+`meson test 'crash reporter'` in a build directory checks the walk, the symbol tables, the build
+ID, the wording and the layout of a minidump on the build machine, over memory and objects made in
+[crashreporter_test.cpp](crashreporter/crashreporter_test.cpp). The in-system test checks that a
+minidump was written; that lldb reads one was checked by hand, as
+[Reading a minidump](#reading-a-minidump) describes.
 
 Not covered: a crashed service being ended before its frames are named, the Loader's fallbacks
 when the service is not running or cannot be reached, and a report that cannot be written.
@@ -167,7 +209,8 @@ when the service is not running or cannot be reached, and a report that cannot b
 ## Limitations
 
 - Frames are found by their records, not the unwind tables; see [Unwinding](#unwinding).
-- Only stacks are captured, not the heap or other memory a debugger might want.
+- Only stacks are captured, not the heap or other memory a debugger might want, and a minidump
+  names no threads.
 - A port's static functions are not named on the machine ([Naming frames](#naming-frames)), and JIT
   code, such as V8's, is in no object.
 - A crashed program is ended once its report is written, and is not restarted unless it is a

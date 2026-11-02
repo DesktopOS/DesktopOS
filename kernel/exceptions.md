@@ -231,7 +231,7 @@ receives the exception channel's message with a second handle, the process with
 deciding or dropping it ends the process, and the Loader ends a process its
 handler leaves for 30 seconds. With no handler, the exception goes the same way
 to the [crash reporter](../services/crashreporter.md), which names every thread's frames,
-logs them and writes a report. Before that service is running, and for its own
+logs them and writes a text report and a minidump. Before that service is running, and for its own
 crashes, the Loader logs where each thread was, by region label and with its name
 if it was given one, and ends the process. See
 [loader.capnp](../services/loader/loader.capnp).

@@ -7,6 +7,7 @@
  *   Desktop Crash Reporter
  **********************************************************/
 #include "capture.h"
+#include "minidump.h"
 #include "record.h"
 #include "symbols.h"
 #include <algorithm>
@@ -206,7 +207,7 @@ private:
     exception = {};
   }
 
-  // Writes the crash's text report into kDirectory and records where.
+  // Writes the crash's text report and minidump into kDirectory and records where.
   void save(Crash &crash) {
     if ((mkdir("/User/State", 0755) != 0) && (errno != EEXIST)) {
       warnUnsaved(crash);
@@ -221,6 +222,12 @@ private:
     auto text = textReport(crash);
     if (writeFile(stem + ".txt", text.data(), text.size())) {
       crash.text = stem + ".txt";
+    } else {
+      warnUnsaved(crash);
+    }
+    auto dump = minidump(crash);
+    if (writeFile(stem + ".dmp", dump.data(), dump.size())) {
+      crash.dump = stem + ".dmp";
     } else {
       warnUnsaved(crash);
     }
@@ -312,6 +319,7 @@ private:
     into.setTime(crash.time);
     into.setDescription(describe(crash.report).c_str());
     into.setText(crash.text.c_str());
+    into.setDump(crash.dump.c_str());
   }
 
   // What a reply may hold of a crash's frames, short of base::rpc::kMaxMessageSize by what the

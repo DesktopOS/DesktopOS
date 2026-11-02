@@ -3,8 +3,8 @@
 using Rpc = import "/base/rpc/desktop.capnp";
 
 # The crash reporter: what the system does with an exception nothing else handled. It names where
-# every thread of the process was, logs it, writes a report, and ends the process. See
-# services/crashreporter.md.
+# every thread of the process was, logs it, writes a minidump and a text report, and ends the
+# process. See services/crashreporter.md.
 interface CrashReporter {
   # What a crash was, without where its threads were.
   struct Summary {
@@ -25,8 +25,9 @@ interface CrashReporter {
     # nothing is mapped".
     description @6 :Text;
 
-    # Where the text report is, empty if it was not written.
+    # Where the text report and the minidump are, empty for one that was not written.
     text @7 :Text;
+    dump @8 :Text;
   }
 
   struct Crash {

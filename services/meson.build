@@ -385,6 +385,7 @@ capnp_schemas += {'time': 'services/time/time.capnp'}
 # Names where every thread of a crashed process was, logs it and writes its reports; see crashreporter.md.
 crashreporter_portable_sources = files(
   'crashreporter/frames.cpp',
+  'crashreporter/minidump.cpp',
   'crashreporter/record.cpp',
   'crashreporter/symbols.cpp',
 )

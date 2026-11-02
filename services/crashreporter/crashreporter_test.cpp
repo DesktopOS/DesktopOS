@@ -7,6 +7,7 @@
  *   Desktop Crash Reporter
  **********************************************************/
 #include "frames.h"
+#include "minidump.h"
 #include "record.h"
 #include "symbols.h"
 
@@ -15,9 +16,9 @@
 #include <cstring>
 #include <map>
 
-// The crash reporter's walk, symbol tables and wording on the build machine, over memory and
-// objects made here. The in-system test (`crash reporter` in apps/testsuite) covers them on a real
-// crash.
+// The crash reporter's walk, symbol tables, wording and minidumps on the build machine, over memory
+// and objects made here. The in-system test (`crash reporter` in apps/testsuite) covers them on a
+// real crash.
 namespace {
 using namespace desktop;
 using namespace desktop::crashreporter;
@@ -246,12 +247,111 @@ void checkWording() {
   crash.report.processId = 42;
   check(fileStem(crash) == "2026-11-02-095500-Shell-42", "a crash's files are named for when");
 }
+// The streams of a minidump, by type: where each is and how long.
+struct Streams {
+  std::map<uint32_t, std::pair<uint32_t, uint32_t>> found;
+  const std::vector<uint8_t> *bytes;
+
+  template <typename T> T at(uint32_t offset) const {
+    T value{};
+    if (offset + sizeof(T) <= bytes->size()) {
+      memcpy(&value, bytes->data() + offset, sizeof(T));
+    }
+    return value;
+  }
+};
+
+Streams streamsOf(const std::vector<uint8_t> &dump) {
+  Streams streams{{}, &dump};
+  auto count = streams.at<uint32_t>(8);
+  auto directory = streams.at<uint32_t>(12);
+  for (uint32_t index = 0; index < count; ++index) {
+    auto entry = directory + 12 * index;
+    streams.found[streams.at<uint32_t>(entry)] = {streams.at<uint32_t>(entry + 8),
+                                                  streams.at<uint32_t>(entry + 4)};
+  }
+  return streams;
+}
+
+void checkMinidump() {
+  Crash crash;
+  crash.time = 1793613300;
+  crash.program = "Shell";
+  crash.report.type = ExceptionType::kPageFault;
+  crash.report.access = ExceptionAccess::kWrite;
+  crash.report.processId = 42;
+  crash.report.threadId = 43;
+
+  Thread raiser;
+  raiser.id = 43;
+  raiser.stopped = true;
+#if defined(__aarch64__)
+  raiser.general.pc = 0x10001a2f0;
+  raiser.general.sp = 0x7000;
+  raiser.general.x[29] = 0x7010;
+#elif defined(__x86_64__)
+  raiser.general.rip = 0x10001a2f0;
+  raiser.general.rsp = 0x7000;
+  raiser.general.rbp = 0x7010;
+#endif
+  crash.threads.push_back(raiser);
+  Thread running;
+  running.id = 44;
+  crash.threads.push_back(running);
+
+  crash.modules.push_back({.name = "Shell",
+                           .path = "/Desktop/Apps/Shell",
+                           .start = 0x100010000,
+                           .size = 0x20000,
+                           .base = 0x100010000,
+                           .buildId = {1, 2, 3, 4}});
+  crash.memory.push_back({.address = 0x7000, .bytes = std::vector<uint8_t>(64, 0xab)});
+
+  auto dump = minidump(crash);
+  auto streams = streamsOf(dump);
+  check(streams.at<uint32_t>(0) == 0x504d444d, "a minidump starts with its signature");
+  check(streams.found.size() == 6, "a minidump has its six streams");
+
+  auto [threads, threadsSize] = streams.found[3];
+  check(streams.at<uint32_t>(threads) == 1, "only the stopped thread is listed");
+  check(streams.at<uint32_t>(threads + 4) == 43, "the thread is listed by its ID");
+  check(streams.at<uint64_t>(threads + 4 + 24) == 0x7000, "its stack is the memory at its sp");
+  auto context = streams.at<uint32_t>(threads + 4 + 44);
+#if defined(__aarch64__)
+  check(streams.at<uint64_t>(context + 8 + 32 * 8) == 0x10001a2f0, "its context has its pc");
+#elif defined(__x86_64__)
+  check(streams.at<uint64_t>(context + 0xf8) == 0x10001a2f0, "its context has its rip");
+#endif
+
+  auto [modules, modulesSize] = streams.found[4];
+  check(streams.at<uint32_t>(modules) == 1, "the module is listed");
+  auto name = streams.at<uint32_t>(modules + 4 + 20);
+  check(streams.at<uint32_t>(name) == 2 * strlen("/Desktop/Apps/Shell") &&
+            streams.at<uint16_t>(name + 4) == '/',
+        "a module is named by its path in UTF-16");
+  auto record = streams.at<uint32_t>(modules + 4 + 80);
+  check(streams.at<uint32_t>(modules + 4 + 76) == 8 && streams.at<uint32_t>(record) == 0x4270454c &&
+            streams.at<uint32_t>(record + 4) == 0x04030201,
+        "a module's build ID is in a Breakpad CodeView record");
+
+  auto [exception, exceptionSize] = streams.found[6];
+  check(streams.at<uint32_t>(exception) == 43 && streams.at<uint32_t>(exception + 8) == 11 &&
+            streams.at<uint32_t>(exception + 164) == context,
+        "the exception names its thread, its signal and the thread's context");
+
+  auto [system, systemSize] = streams.found[7];
+  check(streams.at<uint32_t>(system + 20) == 0x8000, "the system is a generic Unix");
+
+  auto [misc, miscSize] = streams.found[15];
+  check(streams.at<uint32_t>(misc + 8) == 42, "the process ID is in the miscellaneous stream");
+}
 } // namespace
 
 int main() {
   checkWalk();
   checkSymbols();
   checkWording();
+  checkMinidump();
   if (failures) {
     printf("%d checks failed\n", failures);
     return 1;

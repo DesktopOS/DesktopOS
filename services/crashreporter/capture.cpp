@@ -23,7 +23,7 @@ namespace {
 using SystemCallError = desktop::SystemCallError;
 
 // How much of each stack is kept: the raising thread's deepest, and every stack's together bounded,
-// which bounds what a crash keeps. A frame walk past what is kept reads the process directly.
+// which bounds the minidump. A frame walk past what is kept reads the process directly.
 constexpr uint64_t kRaiserStackBytes = 256 * 1024;
 constexpr uint64_t kOtherStackBytes = 64 * 1024;
 constexpr uint64_t kStackBytesInAll = 8 * 1024 * 1024;

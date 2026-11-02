@@ -68,6 +68,21 @@ bool names(::CrashReporter::Thread::Reader thread, const char *name) {
   return false;
 }
 
+// A file's contents, or nothing if it cannot be read.
+std::string contents(const char *path) {
+  std::string text;
+  auto descriptor = open(path, O_RDONLY | O_CLOEXEC);
+  if (descriptor >= 0) {
+    char buffer[4096];
+    ssize_t got;
+    while ((got = read(descriptor, buffer, sizeof(buffer))) > 0) {
+      text.append(buffer, static_cast<size_t>(got));
+    }
+    close(descriptor);
+  }
+  return text;
+}
+
 // The crash of process `processId` the service lists, checked.
 int checkCrash(::CrashReporter::Crash::Reader crash) {
   int failures = 0;
@@ -119,19 +134,17 @@ int checkCrash(::CrashReporter::Crash::Reader crash) {
   }
 
   // The text report has every frame.
-  std::string text;
-  auto descriptor = open(summary.getText().cStr(), O_RDONLY | O_CLOEXEC);
-  if (descriptor >= 0) {
-    char buffer[4096];
-    ssize_t got;
-    while ((got = read(descriptor, buffer, sizeof(buffer))) > 0) {
-      text.append(buffer, static_cast<size_t>(got));
-    }
-    close(descriptor);
-  }
+  auto text = contents(summary.getText().cStr());
   if ((text.find("faultingChild") == std::string::npos) ||
       (text.find("waitingChild") == std::string::npos)) {
     failures += report("the text report does not name both threads' functions");
+  }
+
+  // What is in a minidump is checked on the build machine (`crash reporter` in meson test), and
+  // that lldb reads one by hand (services/crashreporter.md#reading-a-minidump).
+  auto dump = contents(summary.getDump().cStr());
+  if ((dump.size() < 32) || dump.compare(0, 4, "MDMP")) {
+    failures += report("no minidump was written");
   }
   return failures;
 }

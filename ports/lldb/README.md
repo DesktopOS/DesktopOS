@@ -12,6 +12,9 @@ change with the kernel, and the suite debugs a program with it on every test run
 
 ## Debugging a program
 
+A program that has already crashed is read from the minidump the crash reporter wrote instead; see
+[reading a minidump](../../services/crashreporter.md#reading-a-minidump).
+
 On the DesktopOS machine, start the program under the server from a Terminal:
 
 ```sh
