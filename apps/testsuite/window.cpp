@@ -508,10 +508,16 @@ base::Task clipboardTests(Harness &test, bool hosted) {
                "unsupported clipboard reads preserve the caller's value");
     test.check(!co_await test.window.writeClipboard("refused"),
                "unsupported clipboard writes fail");
+    std::vector<std::string> none{"unchanged"};
+    test.check(!co_await test.window.clipboardFormats(none) && none.size() == 1,
+               "unsupported clipboard format lists preserve the caller's value");
     test.executor.stop();
     co_return;
   }
-  test.check(co_await test.window.readClipboard(read) && read.empty(), "new clipboard is empty");
+  std::vector<std::string> formats{"unchanged"};
+  test.check(co_await test.window.readClipboard(read) && read.empty() &&
+                 co_await test.window.clipboardFormats(formats) && formats.empty(),
+             "new clipboard is empty");
   std::string text("bytes\0preserved", 15);
   test.check(co_await test.window.writeClipboard(text),
              "clipboard write preserves embedded NUL bytes");
@@ -561,12 +567,15 @@ base::Task clipboardTests(Harness &test, bool hosted) {
                  co_await test.window.readClipboard("application/x-test-files", read) &&
                  read == files && co_await test.window.readClipboard(read) && read == "/Home/a",
              "the clipboard holds each format a write offers, bytes as they are");
+  test.check(co_await test.window.clipboardFormats(formats) &&
+                 formats == std::vector<std::string>{"application/x-test-files", "text/plain"},
+             "the clipboard lists the formats it holds in the order they were written");
   test.check(co_await test.window.writeClipboard("text only") &&
                  co_await test.window.readClipboard("application/x-test-files", read) &&
                  read.empty(),
              "a write replaces every format, and one not held reads as empty");
   test.check(co_await test.window.writeClipboard("") && co_await test.window.readClipboard(read) &&
-                 read.empty(),
+                 read.empty() && co_await test.window.clipboardFormats(formats) && formats.empty(),
              "empty text clears the clipboard");
 
   ui::State<std::string> value("alpha beta");

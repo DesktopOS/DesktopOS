@@ -330,12 +330,14 @@ public:
   // empty text or no items clears the clipboard. Writes of more than kMaximumClipboardBytes of
   // data or kMaximumClipboardFormats formats are refused. A read gives the data in one format, or
   // plain text, empty when the clipboard does not hold it, and leaves `into` unchanged on failure.
-  // Stop cancels pending calls; keep this Window alive until the executor has drained. See
-  // services/windows.md, Clipboard.
+  // clipboardFormats lists the formats it holds, in the order the write gave them, and also leaves
+  // `into` unchanged on failure. Stop cancels pending calls; keep this Window alive until the
+  // executor has drained. See services/windows.md, Clipboard.
   base::Async<bool> writeClipboard(std::string_view text);
   base::Async<bool> writeClipboard(std::vector<ClipboardItem> items);
   base::Async<bool> readClipboard(std::string &into);
   base::Async<bool> readClipboard(std::string_view format, std::string &into);
+  base::Async<bool> clipboardFormats(std::vector<std::string> &into);
   // Takes ownership of an existing dedicated Window channel.
   base::Async<bool> attach(base::Channel channel);
   // Another channel to this window, for code that draws it on its own thread, such as a Vulkan

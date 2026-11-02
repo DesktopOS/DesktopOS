@@ -445,6 +445,23 @@ public:
     context.reply();
     co_return;
   }
+  desktop::base::rpc::Handled clipboardFormats(ClipboardFormatsContext context) override {
+    if (!clipboard_) {
+      context.fail(desktop::SystemCallError::kNoCall);
+      co_return;
+    }
+    if (clipboardGate_ && !clipboardGate_()) {
+      context.fail(desktop::SystemCallError::kAccessDenied);
+      co_return;
+    }
+    auto formats = context.results().initFormats(static_cast<unsigned>(clipboard_->size()));
+    for (unsigned i = 0; i < formats.size(); ++i) {
+      const auto &format = (*clipboard_)[i].format;
+      formats.set(i, capnp::Text::Reader(format.data(), format.size()));
+    }
+    context.reply();
+    co_return;
+  }
 
   desktop::base::rpc::Handled popup(PopupContext context) override {
     if (!popup_) {

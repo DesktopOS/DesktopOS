@@ -916,19 +916,22 @@ dead keys and input methods are not implemented; see [text](../library/text.md).
 
 ### Clipboard
 
-`Window.writeClipboard` and `Window.readClipboard` share data across windows in one compositor
-session. A window may use them while the window with keyboard focus belongs to the same program, as
-the Loader names it ([Provider.connect](loader/service_registry.capnp)), so a program copies and
-pastes from its own dialogs, popups and menus, and one in the background can neither read what
-another copied nor replace it; either is `kAccessDenied` otherwise. The compositor owns the stored
+`Window.writeClipboard`, `Window.readClipboard` and `Window.clipboardFormats` share data across
+windows in one compositor session. A window may use them while the window with keyboard focus
+belongs to the same program, as the Loader names it
+([Provider.connect](loader/service_registry.capnp)), so a program copies and pastes from its own
+dialogs, popups and menus, and one in the background can neither read what another copied nor
+replace it; any of them is `kAccessDenied` otherwise. The compositor owns the stored
 value; closing the writer leaves it available, while restarting the compositor clears it.
 
 What the clipboard holds is a list of formats, each a MIME type naming bytes, so one copy can be
 offered in more than one form, as copied files can be offered both in a file manager's format and
 as plain text of their paths, which a text field pastes. A write replaces every format, and a write of
 none clears the clipboard. A read names one format and gets its bytes, or nothing when the
-clipboard does not hold it. `text/plain` (`window::kClipboardText`) is UTF-8 text, which is what
-text fields copy and paste; other formats hold any bytes. Bytes are preserved without line-ending
+clipboard does not hold it. `clipboardFormats` lists the formats it holds, in the order the write
+gave them, so a reader that takes several, such as a browser, asks for the ones there are.
+`text/plain` (`window::kClipboardText`) is UTF-8 text, which is what text fields copy and paste;
+other formats hold any bytes. Bytes are preserved without line-ending
 normalization, including embedded NULs. The formats in use are `text/plain` and
 [a file manager's files](../library/ui/files.md#cut-copy-paste-and-delete).
 
@@ -940,10 +943,11 @@ plain text that is not UTF-8 returns `kIllegalSequence`. The bounds leave space 
 a channel message. A service without shared clipboard storage returns `kNoCall`. There are no lazy
 ownership callbacks, change notifications, history, persistence or drag-and-drop support.
 
-The client helpers [`Window::writeClipboard` and `Window::readClipboard`](../user-include/window/window.h)
-write a list of formats or plain text alone, where empty text clears the clipboard, and read one
-format or plain text. They return false on refusal, transport failure or stopping the Window.
-Reads leave the caller's string unchanged on failure. Pending calls follow Window's stop/drain/close
+The client helpers [`Window::writeClipboard`, `Window::readClipboard` and
+`Window::clipboardFormats`](../user-include/window/window.h) write a list of formats or plain text
+alone, where empty text clears the clipboard, read one format or plain text, and list the formats.
+They return false on refusal, transport failure or stopping the Window. Reads and lists leave the
+caller's string or list unchanged on failure. Pending calls follow Window's stop/drain/close
 lifetime. Toolkit integration and single-line paste policy are described in
 [text editing](../library/ui/README.md#text-editing).
 

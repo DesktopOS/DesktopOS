@@ -607,6 +607,24 @@ base::Async<bool> Window::readClipboard(std::string_view format, std::string &in
   into.assign(reinterpret_cast<const char *>(data.begin()), data.size());
   co_return true;
 }
+base::Async<bool> Window::clipboardFormats(std::vector<std::string> &into) {
+  if (!valid()) {
+    co_return false;
+  }
+  auto answer = co_await state_->window.clipboardFormatsRequest().send();
+  if (!answer.ok() || !valid()) {
+    co_return false;
+  }
+  auto formats = answer.results().getFormats();
+  if (formats.size() > kMaximumClipboardFormats) {
+    co_return false;
+  }
+  into.clear();
+  for (auto format : formats) {
+    into.emplace_back(format.cStr(), format.size());
+  }
+  co_return true;
+}
 
 namespace {
 

@@ -505,8 +505,9 @@ interface Window {
 
   # Shared, session-scoped data, held in each of the formats a write offers, as a list of files
   # may be offered both as paths for a file manager and as their text. A write replaces every
-  # format; an empty list clears the clipboard. A format it does not hold reads as empty. Bytes are
-  # preserved without normalization; there are no ownership callbacks, history or persistence.
+  # format; an empty list clears the clipboard. A format it does not hold reads as empty, and
+  # clipboardFormats lists those it holds, in the order the write gave them. Bytes are preserved
+  # without normalization; there are no ownership callbacks, history or persistence.
   # kInvalid when the formats' data together exceeds window::kMaximumClipboardBytes (32 KiB), for
   # more than window::kMaximumClipboardFormats formats, or for a format named twice or with an
   # empty name or one longer than window::kMaximumClipboardFormat; kIllegalSequence for
@@ -515,6 +516,7 @@ interface Window {
   # services/windows.md, Clipboard.
   writeClipboard @11 (items :List(ClipboardItem)) -> ();
   readClipboard @12 (format :Text) -> (data :Data);
+  clipboardFormats @21 () -> (formats :List(Text));
 
   # Changes the caption and, in a stack, this window's tab. Empty text clears the title.
   # kInvalid above window::kMaximumTitleBytes (4096 bytes), kIllegalSequence for a title that is
