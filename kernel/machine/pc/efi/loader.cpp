@@ -1139,6 +1139,7 @@ void reserveKeptLog(BootInfo *info) {
       runtime->getVariable(kKeptLogVariable, &kDesktopVariables, &attributes, &size, &remembered) ==
           kSuccess &&
       size == sizeof(remembered) && remembered.size == kKeptLogSize) {
+    info->keptLogFormer = remembered.base;
     PhysicalAddress at = remembered.base;
     if (Boot->allocatePages(AllocateType::kAddress, MemoryType::kLoaderData, pages, &at) ==
         kSuccess) {
@@ -1177,6 +1178,23 @@ void reserveKeptLog(BootInfo *info) {
   if (status != kSuccess) {
     recordHex("keptlog.variable", status);
   }
+}
+
+// The TCG's request that firmware clear memory before every boot, which an operating system sets
+// to protect secrets in memory from a reset. Recorded for the kernel because it empties the kept
+// log; the loader leaves it as it is.
+void readMemoryOverwrite(BootInfo *info) {
+  uint8_t control = 0;
+  uint64_t size = sizeof(control);
+  uint32_t attributes = 0;
+  auto *runtime = System->runtimeServices;
+  auto status = runtime
+                    ? runtime->getVariable(u"MemoryOverwriteRequestControl",
+                                           &kMemoryOverwriteVariables, &attributes, &size, &control)
+                    : kUnsupported;
+  info->memoryOverwrite =
+      (status == kSuccess) ? control : desktop::kernel::boot::kNoMemoryOverwriteControl;
+  recordHex("mor", info->memoryOverwrite);
 }
 
 // Memory the kernel may use. Excludes everything the firmware still owns after ExitBootServices:
@@ -1419,6 +1437,7 @@ extern "C" desktop::efi::Status efi_main(desktop::efi::Handle image,
   // Before anything else allocates, so the pages the last boot wrote its log into are still free to
   // ask for.
   reserveKeptLog(info);
+  readMemoryOverwrite(info);
 
   // Before reading anything, since a network boot can spend seconds fetching files. Selecting the
   // mode clears the screen, so the splash follows it.

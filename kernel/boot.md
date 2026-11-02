@@ -150,11 +150,33 @@ hang, the next boot still has the text the last one wrote, up to its last line.
   read-only pageset of it, `Logger.read` with `previous` serves it to programs given
   `logger:read`, and `logview -p` prints it.
 
-Whether memory keeps its contents across a reset is up to the firmware: under
-QEMU it does, and real firmware usually leaves it alone on a warm reset, but some
-clear it, which leaves nothing to read. A cold power-off loses it either way,
-since memory needs power. The ARM boards have no loader to reserve the pages, so
-there the ring is kept where a reset loses it.
+Whether memory keeps its contents across a reset is up to the firmware and the
+chipset. Under QEMU it does. A cold power-off loses it either way, since memory
+needs power. On a PC, three other things can leave nothing to read, and the boot
+log says which:
+
+- **A restart that powers memory off.** AMD's FCH can be set to drop every
+  power-good signal on a reset through port `0xcf9`, which is what most FADTs
+  name as the reset register, and that makes a restart a cold start. The kernel
+  clears the setting at boot ([chipset.cpp](machine/pc/chipset.cpp)) and prints
+  a `Restart:` line saying what it found. Before that it prints `Last reset:`,
+  the FCH's record of why the machine last reset, which it then clears so the
+  next boot reads only what happened since.
+- **Firmware asked to clear memory.** An operating system can set bit 0 of the
+  TCG's `MemoryOverwriteRequestControl` variable, which asks the firmware to
+  clear memory before every boot until something clears the bit; Linux sets it
+  at boot when built with reset attack mitigation. The loader reads it (`mor=`
+  in `BootLog.txt`), and the kernel prints a `Kept log:` line while it is set.
+  Neither clears it, since it protects whatever else the machine boots.
+- **Firmware that keeps the pages or writes to them.** The loader records
+  `keptlog.base=` when it got the last boot's pages back and `keptlog.new=` when
+  it reserved others, and the kernel prints a `Kept log:` line when the log
+  moved. When the pages hold no log, it prints what they held instead, in runs
+  of pages: zeros, one byte repeated, text, or other data with the share of its
+  bits set, which is about half for noise.
+
+The ARM boards have no loader to reserve the pages, so there the ring is kept
+where a reset loses it.
 
 `tools/run.py test x86_64 --headless --power restart` tests this. When the first
 boot restarts the machine, its last line is the [ACPI service's](../services/acpi/acpi.md)

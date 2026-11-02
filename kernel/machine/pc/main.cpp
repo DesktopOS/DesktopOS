@@ -7,6 +7,7 @@
  *   Desktop Kernel Core Component
  **********************************************************/
 #include "boot_int.h"
+#include "chipset.h"
 #include <kernel/interrupt.h>
 #include <kernel/random.h>
 #include <machine/firmware_tables.h>
@@ -89,6 +90,30 @@ static bool hasKeptLog() {
 static void markKeptLogPages() {
   if (hasKeptLog()) {
     markPageRangeInUse(Boot.keptLogBase, Boot.keptLogSize);
+  }
+}
+
+// Says why the kept log may hold nothing from the last boot, before debugKeepLog says what it
+// found: the loader may have had to move it, or the firmware may clear memory at boot. Absent from
+// a BootInfo written by a loader that predates the fields.
+static void reportKeptLog() {
+  if (Boot.size < offsetof(BootInfo, memoryOverwrite) + sizeof(Boot.memoryOverwrite)) {
+    return;
+  }
+
+  if (!Boot.keptLogFormer) {
+    printf("Kept log: new at %llx.\n", static_cast<unsigned long long>(Boot.keptLogBase));
+  } else if (Boot.keptLogFormer != Boot.keptLogBase) {
+    printf("Kept log: the firmware would not give back the last boot's pages at %llx, so it moved "
+           "to %llx.\n",
+           static_cast<unsigned long long>(Boot.keptLogFormer),
+           static_cast<unsigned long long>(Boot.keptLogBase));
+  }
+
+  if ((Boot.memoryOverwrite != kNoMemoryOverwriteControl) && (Boot.memoryOverwrite & 1)) {
+    printf("Kept log: the firmware is asked to clear memory before every boot "
+           "(MemoryOverwriteRequestControl %x).\n",
+           Boot.memoryOverwrite);
   }
 }
 
@@ -259,6 +284,8 @@ int initializationThread(void *context) {
   prioritySelfTest();
 #endif
 
+  // Before the watchdog, whose last reset this reports among the others.
+  chipset::initializeChipset();
   startLockupWatchdog();
 
   DbgPrintf("Desktop has booted");
@@ -320,6 +347,7 @@ void startup(const BootInfo *bootInfo) {
   // early output is written where a reset loses it. Read through the direct map, which covers the
   // pages because the loader allocated them from usable memory.
   if (hasKeptLog()) {
+    reportKeptLog();
     debugKeepLog(physicalAddressToVirtual(Boot.keptLogBase), Boot.keptLogSize);
   }
   initializeRandom();

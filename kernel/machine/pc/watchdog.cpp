@@ -8,6 +8,8 @@
  **********************************************************/
 #include "watchdog.h"
 
+#include "chipset.h"
+
 #include <algorithm>
 #include <arch/port.h>
 #include <cstdint>
@@ -28,21 +30,8 @@
 namespace desktop::kernel {
 namespace {
 
-// Configuration mechanism one: an address written to one port and a dword through the other. User
-// space reaches configuration space through ECAM instead, so the two never interleave; this is used
-// only before user space starts and while every other processor is stopped for a suspend.
-constexpr uint16_t kConfigAddress = 0xcf8;
-constexpr uint16_t kConfigData = 0xcfc;
-
-uint32_t configRead(unsigned device, unsigned function, unsigned offset) {
-  writePort32(kConfigAddress, 0x80000000u | (device << 11) | (function << 8) | (offset & 0xfc));
-  return readPort32(kConfigData);
-}
-
-void configWrite(unsigned device, unsigned function, unsigned offset, uint32_t value) {
-  writePort32(kConfigAddress, 0x80000000u | (device << 11) | (function << 8) | (offset & 0xfc));
-  writePort32(kConfigData, value);
-}
+using chipset::configRead;
+using chipset::configWrite;
 
 // ICH9's LPC bridge at 00:1f.0, and the registers its TCO timer needs. ABASE is the ACPI I/O block,
 // the TCO registers are 0x60 into it, and RCBA is the chipset configuration window holding GCS,
@@ -74,13 +63,8 @@ constexpr uint16_t kTcoHalt = 1u << 11;
 constexpr uint64_t kTcoMinimumTicks = 4;
 constexpr uint64_t kTcoMaximumTicks = 0x3ff;
 
-// The FCH's SMBus function at 00:14.0, which identifies it: revision 0x51 and later is Zen's, with
-// its registers in the ACPI MMIO block. Linux's sp5100_tco is the reference for the sequence.
-constexpr unsigned kSmbusDevice = 0x14;
-constexpr uint32_t kFchSmbus = 0x790b1022;
-constexpr uint32_t kFchMinimumRevision = 0x51;
-constexpr physaddr_t kFchAcpiMmio = 0xfed80000;
-constexpr size_t kFchPmOffset = 0x300;
+// The FCH's timer, in its ACPI MMIO block (chipset::fchAcpiMmio). Linux's sp5100_tco is the
+// reference for the sequence.
 constexpr size_t kFchWatchdogOffset = 0xb00;
 
 // The power management registers that decode and enable it: the timer's own MMIO window at
@@ -138,10 +122,8 @@ void probe() {
     return;
   }
 
-  if ((configRead(kSmbusDevice, 0, 0) == kFchSmbus) &&
-      ((configRead(kSmbusDevice, 0, 8) & 0xff) >= kFchMinimumRevision)) {
-    auto *acpi = static_cast<volatile uint8_t *>(mapRegisters(kFchAcpiMmio, kPageSize));
-    FchPm = acpi + kFchPmOffset;
+  if (auto *acpi = chipset::fchAcpiMmio()) {
+    FchPm = acpi + chipset::kFchPmOffset;
 
     // The timer is reachable in the ACPI MMIO block when that is decoded, which firmware usually
     // leaves on; otherwise through its own window, which decoding the timer turns on.
