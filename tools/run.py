@@ -892,6 +892,21 @@ def make_install_disk(directory: str) -> str:
     return disk
 
 
+def spend_boot_count(disk: str, line: str) -> None:
+    """Spends the boot count of the build in Install.disk's \\EFI\\BOOT\\, so its loader starts the build kept in
+    \\EFI\\BOOT.previous\\ instead, and gives that build `line` as its command line. See kernel/boot.md#falling-back."""
+    with open(disk + ".map.json", encoding="utf-8") as source:
+        esp = next(partition for partition in json.load(source)["partitions"] if partition["kind"] == "esp")
+    environment = dict(os.environ, MTOOLS_SKIP_CHECK="1")
+    for path, contents in (("::/EFI/BOOT/Tries", "0\n"), ("::/EFI/BOOT.previous/CommandLine.txt", line + "\n")):
+        subprocess.run(
+            ["mcopy", "-o", "-i", f"{disk}@@{esp['offset']:d}", "-", path],
+            input=contents.encode("utf-8"),
+            env=environment,
+            check=True,
+        )
+
+
 def install_drive(disk: str, boot: bool) -> list[str]:
     """Install.disk as an NVMe drive, as the laptop's SSD is, and the firmware's first choice on the second boot. Its
     discards reach the image, as they reach the SSD."""
@@ -1356,8 +1371,9 @@ def main() -> int:
     parser.add_argument(
         "--install",
         action="store_true",
-        help="boot twice: over the network with a blank NVMe disk attached, where the suite installs this build onto"
-        " the disk with sysinstall, then from that disk alone. The first boot's console is kept in install.log."
+        help="boot three times: over the network with a blank NVMe disk attached, where the suite installs this build"
+        " onto the disk with sysinstall, then from that disk alone, then from it again with the installed build's"
+        " boot count spent. The first two boots' consoles are kept in install.log and installed.log."
         " Test builds on the PC only",
     )
     parser.add_argument(
@@ -1601,6 +1617,20 @@ def main() -> int:
                 if arguments.memory:
                     set_memory(second, arguments.memory)
                 result = run_qemu([*second, "-display", "none"], directory, arguments, environment)
+
+            # The third boots the same disk with the installed build's boot count spent, so its loader starts the build
+            # kept before it.
+            if arguments.install and result == 0:
+                os.replace(os.path.join(directory, "run.log"), os.path.join(directory, "installed.log"))
+                print("\nThe installed build passed. Booting it with its tries spent.\n", flush=True)
+                fallback_line = re.sub(r"\b(?:tests|installtest)=\S*", "", line).split()
+                spend_boot_count(
+                    install_disk, " ".join([*fallback_line, "installtest=fallback", "tests=boot-fallback"])
+                )
+                third = installed_command(directory, install_disk)
+                if arguments.memory:
+                    set_memory(third, arguments.memory)
+                result = run_qemu([*third, "-display", "none"], directory, arguments, environment)
     finally:
         lock.close()
 

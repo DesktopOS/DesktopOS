@@ -11,6 +11,7 @@
 #include "../memory/memory_int.h"
 
 #include <algorithm>
+#include <kernel/boot.h>
 
 #include <kernel/commandline.h>
 #include <kernel/compress.h>
@@ -205,6 +206,21 @@ SystemCallError systemPoolInfo(desktop::SystemPoolInfo *info) {
   poolInfo(answer);
 
   space.copyIn(info, &answer, sizeof(answer));
+  return SystemCallError::kSuccess;
+}
+
+SystemCallError systemBootSource(desktop::SystemBootSource *source) {
+  auto &space = currentProcess()->addressSpace();
+  if (!isWritable(space, source)) {
+    return SystemCallError::kFault;
+  }
+
+  desktop::SystemBootSource found{};
+  if (!boot::bootSource(found)) {
+    return SystemCallError::kNotFound;
+  }
+
+  space.copyIn(source, &found, sizeof(found));
   return SystemCallError::kSuccess;
 }
 

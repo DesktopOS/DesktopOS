@@ -313,12 +313,14 @@ An install:
    the FAT volume whose `\EFI\BOOT\Boot.img` names that volume's seal: the boot
    partition of a network boot, or a stick's. With `--from`, it fetches and checks
    them instead, as below.
-2. Chooses the slot the installed `\EFI\DesktopOS\Boot.img` does not name,
-   preferring an empty one, or the partition `--slot` names by its unique GUID.
-   When every slot holds the installed build, as after reinstalling it, either copy
-   boots, and it chooses one that is not running.
-   The seal is what makes this safe: the installed archive names the volume in
-   the other slot, so the installed build keeps booting until the last step.
+2. Chooses a slot that does not hold the build that will be kept to
+   [fall back to](#falling-back), preferring an empty one, or the partition
+   `--slot` names by its unique GUID. The kept build is the installed one, or, if
+   that one is still counting its boots, the previous one. When every slot holds
+   the kept build, as after reinstalling it, either copy boots, and it chooses one
+   that is not running.
+   The seal is what makes this safe: the kept build's archive names the volume in
+   the other slot, so it keeps booting until the last step and after.
 3. Refuses a slot on a RAM disk, one holding the running system volume or the
    user volume, one smaller than the volume, and one holding a recognized volume that is
    not a sealed desktopfs volume unless `--force` is given.
@@ -331,32 +333,79 @@ An install:
    boot would (see [sealing](../services/storage.md#compression-and-sealing)).
    A slot that would not boot stops the install here, before the EFI system
    partition names it.
-6. Writes `\EFI\DesktopOS.new\` with the three files and `CommandLine.txt`,
+6. Writes `\EFI\DesktopOS.new\` with the three files, `CommandLine.txt`,
    holding `--command-line`, or else the running command line, so a network boot
    naming a persistent user volume with `user=` installs a system using the same
-   one; with `--from`, the installed command line instead, if there is one.
-   Each file is flushed and read back. Then it moves `\EFI\DesktopOS\` aside and
-   renames the new directory into place. FAT's rename does not replace, so a stop
-   between the two renames leaves no `\EFI\DesktopOS\`; the firmware then moves
-   on to its next boot entry, and a network boot recovers.
+   one; with `--from`, the installed command line instead, if there is one; and
+   `Tries`, the [boot counter](#falling-back). Each file is flushed and read
+   back. Then it moves `\EFI\DesktopOS\` aside to `\EFI\DesktopOS.previous\`,
+   replacing the build kept there, and renames the new directory into place;
+   unless the installed build is still counting its boots, which means it never
+   reached the desktop, when it is deleted instead and the previous build stays.
+   FAT's rename does not replace, so a stop between the two renames leaves no
+   `\EFI\DesktopOS\`; the firmware then moves on to its next boot entry, and a
+   network boot recovers. `--removable` does the same in `\EFI\BOOT\`.
 
 `--dry-run` stops after step 3 and says what it would write. `--reboot` restarts
 the machine through the [Power service](../services/power.md) once step 6 is done
 and the volumes are flushed; an install that fails, or finds the build already
 installed, does not restart.
 
-`tools/run.py test x86_64 --headless --install` tests this in two boots. The
+`tools/run.py test x86_64 --headless --install` tests this in three boots. The
 first is a network boot with a blank NVMe disk shaped like the laptop's (an EFI
 system partition holding another system's file, and two empty slots); the suite
 runs `sysinstall --list`, `--dry-run`, a refusal and an install with
 `--removable`, since edk2's fresh variable store names no boot entry. The second
 boots that disk alone with the build's data volume, checks that `/Desktop` is the
-slot and that the other system's file is still there, and runs the whole suite.
+slot and that the other system's file is still there, that the loader in
+`\EFI\BOOT\` counted the boot and `sysinstall --confirm` clears its counter
+alone, and runs the whole suite.
 Near its end, it installs the same build again with `--from`, from run.py's HTTP
 fixture serving the build's `Netboot/`: a manifest naming the wrong kernel is
-refused, the build is found already installed, and `--update --reinstall` writes
-the other slot. The first boot's console is kept as `install.log` beside `run.log`
-in `out/x86_64/test/`.
+refused, the build is found already installed, and `--update --reinstall
+--removable` writes the other slot, keeping the confirmed build in `\EFI\BOOT.previous\` and
+dropping the one in `\EFI\DesktopOS\`, which never booted. Before the third
+boot, run.py spends `\EFI\BOOT\`'s count with mtools, and that boot checks that
+the loader started the kept build, which says it fell back. The first two boots'
+consoles are kept as `install.log` and `installed.log` beside `run.log` in
+`out/x86_64/test/`.
+
+### Falling back
+
+A build that has just been installed may not start, and the firmware's boot entry
+names only one loader. So the loader counts the boots of a new build until the
+system says it reached the desktop, and when the count runs out it starts the
+build that one replaced, which `sysinstall` kept beside it.
+
+- **The counter** is `Tries` in the loader's directory: one ASCII digit, three
+  when `sysinstall` writes it. Before it allocates anything, the loader lowers it
+  in place, a one-byte write, so a stop part way leaves the old count or the new
+  one, and boots the build.
+- **When it reaches zero**, or is not a digit, the loader starts the
+  `BOOTX64.EFI` in the directory of the same name with `.previous` added, such as
+  `\EFI\DesktopOS.previous\`, with `LoadImage` and `StartImage`, passing
+  `fallback` as its load options. That loader reads its own
+  files beside itself, so the previous build boots whole: its loader, kernel, boot
+  archive and command line, and through the archive's seal, its system volume in
+  the other slot. It counts nothing, and does not fall back further. With no
+  previous build, or one that will not start, the loader boots its own build
+  anyway. Every later boot does the same, so a failed build stays out of the way
+  until the next install replaces it.
+- **The loader says where it came from.** `BootInfo` carries its partition's
+  unique GUID, from the hard drive node of its device path, its directory, the
+  boots left and whether it fell back, and `systemBootSource` gives them to any
+  program.
+- **The desktop coming up ends the count.** Once its first frame is presented, the
+  [Shell](../apps/shell/README.md) runs `sysinstall --confirm` with no window if the
+  boot was counted. That removes the counter beside the loader that started this
+  boot, found by the partition and directory the loader named, so it is the build
+  that actually ran, even when only its kernel differs from the one before. A
+  build the loader fell back to puts a line in the bar saying so.
+
+Reaching the desktop once is all the count asks. A build that does and then
+misbehaves is confirmed all the same, and test builds, which
+run the suite rather than the Shell, are never confirmed unless the suite does it;
+installing over an unconfirmed build keeps the previous one, whatever it was.
 
 ### Installing over the network
 

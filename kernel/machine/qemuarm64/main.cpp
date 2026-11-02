@@ -269,6 +269,10 @@ void buildDeviceTable() {
   }
 }
 
+// The arm64 Linux boot protocol says nothing about where the image came from, and nothing counts
+// its boots.
+bool bootSource(desktop::SystemBootSource &) { return false; }
+
 int initializationThread(void *context) {
   loadBootArchive();
   startProcessors();

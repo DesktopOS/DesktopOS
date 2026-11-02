@@ -25857,6 +25857,9 @@ static int installSystem() {
 // The second boot of tools/run.py --install: the system volume is the slot the first boot wrote,
 // on the NVMe disk it installed to, and the EFI system partition kept the file standing in for
 // another system's.
+// Where the second boot of tools/run.py --install found the EFI system partition it booted from.
+static std::string installedEsp;
+
 static desktop::base::Task installedCaller(desktop::base::Executor &executor,
                                            desktop::rpc::VolumeRegistry::Client &volumes,
                                            desktop::rpc::Vfs::Client &vfs, int &failures) {
@@ -25891,8 +25894,63 @@ static desktop::base::Task installedCaller(desktop::base::Executor &executor,
       ++failures;
     }
   }
+  installedEsp = espTarget;
 
   executor.stop();
+}
+
+// Whether the loader says this boot came from `directory`, with `triesLeft` boots left and these
+// flags.
+static int expectBootSource(const char *directory, uint32_t triesLeft, uint32_t flags) {
+  desktop::SystemBootSource source{};
+  auto error = desktop::base::systemBootSource(&source);
+  if ((error != desktop::SystemCallError::kSuccess) ||
+      (std::string_view(source.directory) != directory) || (source.triesLeft != triesLeft) ||
+      (source.flags != flags)) {
+    desktop::base::logError(
+        "The loader says this boot came from \"%s\" with %u tries left and flags "
+        "%u (%ld), not \"%s\" with %u and %u.",
+        source.directory, source.triesLeft, source.flags, static_cast<long>(error), directory,
+        triesLeft, flags);
+    return 1;
+  }
+  return 0;
+}
+
+// The second boot was counted: edk2's fresh variable store names no boot entry, so the firmware
+// started \EFI\BOOT's loader, which lowered the count the install left there and says so.
+// sysinstall --confirm, which the Shell runs once the desktop is up, removes that counter and
+// leaves \EFI\DesktopOS's, whose loader did not run. See kernel/boot.md#falling-back.
+static int confirmInstalledBoot() {
+  int failures = expectBootSource("/EFI/BOOT", 2, 0);
+  long code = 0;
+  auto confirmed = runToybox({"/Desktop/Apps/sysinstall", "--confirm"}, code, failures);
+  logOutput("sysinstall --confirm", confirmed);
+
+  std::error_code error;
+  if ((code != 0) || (confirmed.find("/EFI/BOOT reached the desktop") == std::string::npos) ||
+      std::filesystem::exists(installedEsp + "/EFI/BOOT/Tries", error) ||
+      !std::filesystem::exists(installedEsp + "/EFI/DesktopOS/Tries", error)) {
+    desktop::base::logError("sysinstall --confirm did not remove /EFI/BOOT/Tries alone.");
+    ++failures;
+  }
+  return failures;
+}
+
+// The third boot of tools/run.py --install: the harness spent \EFI\BOOT's count, so its loader
+// started the build kept in \EFI\BOOT.previous, which says so, and whose boots nothing counts.
+static int useFallenBackSystem() {
+  int failures =
+      expectBootSource("/EFI/BOOT.previous", desktop::kBootUncounted, desktop::kBootFellBack);
+  long code = 0;
+  auto confirmed = runToybox({"/Desktop/Apps/sysinstall", "--confirm"}, code, failures);
+  logOutput("sysinstall --confirm", confirmed);
+  if ((code != 0) || (confirmed.find("nothing to confirm") == std::string::npos)) {
+    desktop::base::logError(
+        "sysinstall --confirm found something to confirm on an uncounted boot.");
+    ++failures;
+  }
+  return failures;
 }
 
 // The end of the second boot of tools/run.py --install installs the same build again, fetched from
@@ -25928,10 +25986,27 @@ static int installFetchedSystem() {
   expect("sysinstall --from", runToybox({kProgram, "--from", source}, code, failures), true,
          "is already installed");
   expect("sysinstall --update --reinstall",
-         runToybox({kProgram, "--update", "--reinstall"}, code, failures), true,
+         runToybox({kProgram, "--update", "--reinstall", "--removable"}, code, failures), true,
          "matches its seal");
   expect("sysinstall --update", runToybox({kProgram, "--update"}, code, failures), true,
          "is already installed");
+
+  // In \EFI\BOOT, the build this boot confirmed is kept to fall back to, and the new one counts
+  // its boots. \EFI\DesktopOS's build never booted, so it was dropped rather than kept.
+  std::error_code present;
+  for (const auto *path :
+       {"/EFI/BOOT/Tries", "/EFI/BOOT.previous/Boot.img", "/EFI/DesktopOS/Tries"}) {
+    if (!std::filesystem::exists(installedEsp + path, present)) {
+      desktop::base::logError("After the reinstall, the EFI system partition has no %s.", path);
+      ++failures;
+    }
+  }
+  for (const auto *path : {"/EFI/BOOT.previous/Tries", "/EFI/DesktopOS.previous"}) {
+    if (std::filesystem::exists(installedEsp + path, present)) {
+      desktop::base::logError("After the reinstall, the EFI system partition has %s.", path);
+      ++failures;
+    }
+  }
 
   // The data volume persists between runs, and so would the source.
   desktop::settings::Diagnostic error;
@@ -26979,6 +27054,14 @@ int main(int argc, char *argv[], char *[]) {
   }
   if (install == "boot") {
     if (auto result = runTest("useInstalledSystem", useInstalledSystem)) {
+      return result;
+    }
+    if (auto result = runTest("confirmInstalledBoot", confirmInstalledBoot)) {
+      return result;
+    }
+  }
+  if (install == "fallback") {
+    if (auto result = runTest("boot fallback", useFallenBackSystem)) {
       return result;
     }
   }

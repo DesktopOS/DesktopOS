@@ -141,6 +141,23 @@ static void markKernelPages() {
 // UEFI firmware need not leave a copy in either.
 physaddr_t acpiRootPointer() { return Boot.acpiRsdp; }
 
+bool bootSource(desktop::SystemBootSource &source) {
+  if (Boot.size < offsetof(BootInfo, bootFlags) + sizeof(Boot.bootFlags)) {
+    return false;
+  }
+
+  static_assert(sizeof(source.partition) == sizeof(Boot.bootPartition) &&
+                sizeof(source.directory) == sizeof(Boot.bootDirectory) &&
+                desktop::kBootUncounted == kBootUncounted &&
+                desktop::kBootFellBack == kBootFellBack);
+  memcpy(source.partition, Boot.bootPartition, sizeof(source.partition));
+  memcpy(source.directory, Boot.bootDirectory, sizeof(source.directory));
+  source.directory[sizeof(source.directory) - 1] = 0;
+  source.triesLeft = Boot.bootTriesLeft;
+  source.flags = Boot.bootFlags;
+  return true;
+}
+
 bool bootFramebuffer(physaddr_t &base, uint64_t &size, FramebufferLayout &layout) {
   if (!Boot.framebufferBase || !Boot.framebuffer.valid(Boot.framebufferSize)) {
     return false;

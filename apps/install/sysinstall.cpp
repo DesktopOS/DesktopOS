@@ -17,6 +17,7 @@
 #include <base/power.h>
 #include <base/process.h>
 #include <base/rpc/client.h>
+#include <base/system/system.h>
 #include <block.capnp.h>
 #include <block.rpc.h>
 #include <cerrno>
@@ -49,9 +50,10 @@
 // kernel/boot.md#installing-to-a-disk.
 //
 // A system slot is a GPT partition named "Desktop System". With two, the slot written is the one
-// the installed boot archive does not name, and the EFI system partition is changed last, once the
-// file system has verified the written slot's seal, so a failed install leaves the installed build
-// bootable.
+// the build kept to fall back to does not occupy, and the EFI system partition is changed last,
+// once the file system has verified the written slot's seal, so a failed install leaves the
+// installed build bootable. The new build counts its boots until --confirm says it reached the
+// desktop, and the loader starts the kept one instead if it never does.
 //
 // --reboot restarts the machine through the Power service once an install has written everything
 // and flushed the volumes; see services/power.md.
@@ -91,6 +93,14 @@ constexpr const char *kBootRoles[] = {"loader", "kernel", "archive"};
 constexpr size_t kArchive = 2;
 constexpr const char *kCommandLineFile = "CommandLine.txt";
 
+// The boot counter an install leaves beside the build, which the loader lowers on every boot and
+// --confirm removes once the desktop is up; and the directory beside it that keeps the build it
+// replaced, which the loader starts instead when the count runs out. See
+// kernel/boot.md#falling-back.
+constexpr const char *kTriesFile = "Tries";
+constexpr const char *kTries = "3\n";
+constexpr const char *kPreviousSuffix = ".previous";
+
 // A fetched build: the manifest at the source, and the role of the system volume's RAM disk file in
 // it. tools/netboot.py writes the manifest; kernel/boot.md#installing-over-the-network describes
 // it.
@@ -128,6 +138,7 @@ struct Options {
   bool update = false;
   bool reinstall = false;
   bool reboot = false;
+  bool confirm = false;
   std::string slot;
   std::string from;
   std::optional<std::string> commandLine;
@@ -149,6 +160,12 @@ struct Plan : Survey {
   const Partition *slot = nullptr;
   const Partition *esp = nullptr;
   std::string installedSeal;
+
+  // Whether the installed build is still counting its boots, and the seal of the previous build
+  // kept beside it. A build still counting never reached the desktop, so an install replacing it
+  // keeps the previous build instead of it.
+  bool installedCounting = false;
+  std::string previousSeal;
 
   // Whether the slot chosen holds the only copy of the installed build's system volume.
   bool lastCopy = false;
@@ -579,14 +596,20 @@ bool choose(Plan &plan, const Options &options) {
     return false;
   }
 
-  plan.installedSeal = archiveSeal(plan.esp->mount->target + "/" + kInstallDirectory + "/Boot.img");
+  auto installed = plan.esp->mount->target + "/" + kInstallDirectory;
+  std::error_code error;
+  plan.installedSeal = archiveSeal(installed + "/Boot.img");
+  plan.installedCounting = fs::exists(installed + "/" + kTriesFile, error);
+  plan.previousSeal = archiveSeal(installed + kPreviousSuffix + "/Boot.img");
 
-  // Not the slot the installed boot archive names, so that build keeps booting until the EFI
-  // system partition changes. Among the rest, an empty one first.
+  // Not the slot holding the build that will be kept to fall back to, so that build keeps booting
+  // until the EFI system partition changes, and after: the installed one, unless it is still
+  // counting its boots, when it is the previous one. Among the rest, an empty one first.
+  auto kept = plan.installedCounting ? plan.previousSeal : plan.installedSeal;
   std::vector<const Partition *> free;
   for (const auto *slot : slots) {
     auto holds = slot->mount ? slot->mount->seal : std::string();
-    if (plan.installedSeal.empty() || (holds != plan.installedSeal)) {
+    if (kept.empty() || (holds != kept)) {
       free.push_back(slot);
     }
   }
@@ -594,7 +617,7 @@ bool choose(Plan &plan, const Options &options) {
     return !left->mount && right->mount;
   });
 
-  // Every slot holds the installed build. With two copies, the one not running is written, and the
+  // Every slot holds the kept build. With two copies, the one not running is written, and the
   // other still boots; with one, the disk boots nothing until the install finishes.
   if (free.empty()) {
     for (const auto *slot : slots) {
@@ -890,72 +913,140 @@ std::string defaultCommandLine(const Plan &plan) {
   return line;
 }
 
-bool writeEsp(const Plan &plan, const Options &options,
-              const std::vector<std::vector<uint8_t>> &contents, const std::string &commandLine) {
-  std::vector<uint8_t> line(commandLine.begin(), commandLine.end());
-  line.push_back('\n');
-
-  auto root = plan.esp->mount->target;
-  auto writeAll = [&](const std::string &directory) {
-    for (size_t index = 0; index < std::size(kBootFiles); ++index) {
-      if (!writeFile(directory + "/" + kBootFiles[index], contents[index])) {
-        return false;
+// Puts the build written in `fresh` in place of the one in `installed`, keeping that one beside it
+// as the previous build for the loader to fall back to. Unless it is still counting its boots: it
+// has not reached the desktop, so the previous build it replaced is kept instead. FAT's rename does
+// not replace, so the installed directory steps aside first; between the two renames there is
+// none, and the firmware moves on to its next boot entry.
+bool replaceBuild(const std::string &installed, const std::string &fresh) {
+  std::error_code error;
+  auto previous = installed + kPreviousSuffix;
+  if (fs::exists(installed, error)) {
+    if (fs::exists(installed + "/" + kTriesFile, error)) {
+      printf("  %s has not reached the desktop, so it is dropped%s.\n", installed.c_str(),
+             fs::exists(previous, error) ? (" and " + previous + " kept").c_str() : "");
+      fs::remove_all(installed, error);
+    } else {
+      fs::remove_all(previous, error);
+      if (!error) {
+        fs::rename(installed, previous, error);
       }
     }
-    return writeFile(directory + "/" + kCommandLineFile, line);
-  };
-
-  std::error_code error;
-  auto installed = root + "/" + kInstallDirectory;
-  auto fresh = installed + ".new";
-  auto previous = installed + ".old";
-
-  fs::remove_all(fresh, error);
-  if (!fs::create_directories(fresh, error) && error) {
-    fprintf(stderr, "sysinstall: creating %s failed: %s.\n", fresh.c_str(),
-            error.message().c_str());
-    return false;
-  }
-  if (!writeAll(fresh)) {
-    return false;
-  }
-
-  // FAT's rename does not replace, so the installed directory steps aside first. Between the two
-  // renames there is no \EFI\DesktopOS\, and the firmware moves on to its next boot entry.
-  fs::remove_all(previous, error);
-  if (fs::exists(installed)) {
-    fs::rename(installed, previous, error);
     if (error) {
       fprintf(stderr, "sysinstall: moving %s aside failed: %s.\n", installed.c_str(),
               error.message().c_str());
       return false;
     }
   }
+
   fs::rename(fresh, installed, error);
   if (error) {
-    fprintf(stderr, "sysinstall: renaming %s failed: %s. The previous files are in %s.\n",
+    fprintf(stderr, "sysinstall: renaming %s failed: %s. The previous build is in %s.\n",
             fresh.c_str(), error.message().c_str(), previous.c_str());
     return false;
   }
-  fs::remove_all(previous, error);
-  printf("  %s written.\n", installed.c_str());
+  printf("  %s written, counting %c boots.\n", installed.c_str(), kTries[0]);
+  return true;
+}
+
+// Writes the boot files, the command line and a boot counter into a new directory beside each
+// directory the build is installed in, then puts it in place.
+bool writeEsp(const Plan &plan, const Options &options,
+              const std::vector<std::vector<uint8_t>> &contents, const std::string &commandLine) {
+  std::vector<uint8_t> line(commandLine.begin(), commandLine.end());
+  line.push_back('\n');
+  std::vector<uint8_t> tries(kTries, kTries + strlen(kTries));
+
+  auto root = plan.esp->mount->target;
+  auto install = [&](const std::string &installed) {
+    auto fresh = installed + ".new";
+    std::error_code error;
+    fs::remove_all(fresh, error);
+    if (!fs::create_directories(fresh, error) && error) {
+      fprintf(stderr, "sysinstall: creating %s failed: %s.\n", fresh.c_str(),
+              error.message().c_str());
+      return false;
+    }
+    for (size_t index = 0; index < std::size(kBootFiles); ++index) {
+      if (!writeFile(fresh + "/" + kBootFiles[index], contents[index])) {
+        return false;
+      }
+    }
+    return writeFile(fresh + "/" + kCommandLineFile, line) &&
+           writeFile(fresh + "/" + kTriesFile, tries) && replaceBuild(installed, fresh);
+  };
+
+  if (!install(root + "/" + kInstallDirectory)) {
+    return false;
+  }
 
   if (options.removable) {
     auto removable = root + "/" + kRemovableDirectory;
     if (!plan.fetched && (removable == plan.bootFiles)) {
       printf("  %s already holds this build.\n", removable.c_str());
-    } else {
-      fs::create_directories(removable, error);
-      for (const auto *name : kBootFiles) {
-        fs::remove(removable + "/" + name, error);
-      }
-      fs::remove(removable + "/" + kCommandLineFile, error);
-      if (!writeAll(removable)) {
-        return false;
-      }
-      printf("  %s written.\n", removable.c_str());
+    } else if (!install(removable)) {
+      return false;
     }
   }
+  return true;
+}
+
+// The text of a GUID as a GPT entry stores it, as the partition layer writes one.
+std::string guidText(const uint8_t *guid) {
+  static constexpr unsigned kOrder[16] = {3, 2, 1, 0, 5, 4, 7, 6, 8, 9, 10, 11, 12, 13, 14, 15};
+  static constexpr char kDigits[] = "0123456789abcdef";
+  std::string text;
+  for (unsigned at = 0; at < 16; ++at) {
+    if (at == 4 || at == 6 || at == 8 || at == 10) {
+      text += '-';
+    }
+    text += kDigits[guid[kOrder[at]] >> 4];
+    text += kDigits[guid[kOrder[at]] & 0xf];
+  }
+  return text;
+}
+
+// The running build reached the desktop, so its loader need not count its boots any more: removes
+// the counter beside the loader that started this boot, which the loader says where to find. That
+// is the build that ran, whatever the slots hold, even when only its kernel differs from the one
+// before. See kernel/boot.md#falling-back.
+bool confirmBoot(const Plan &plan) {
+  desktop::SystemBootSource source{};
+  auto error = desktop::base::systemBootSource(&source);
+  if ((error == desktop::SystemCallError::kNotFound) ||
+      ((error == desktop::SystemCallError::kSuccess) &&
+       (source.triesLeft == desktop::kBootUncounted))) {
+    printf("This boot was not counted, so there is nothing to confirm.\n");
+    return true;
+  }
+  if (error != desktop::SystemCallError::kSuccess) {
+    fprintf(stderr, "sysinstall: asking where this boot came from failed with %ld.\n",
+            static_cast<long>(error));
+    return false;
+  }
+
+  auto guid = guidText(source.partition);
+  const Partition *esp = nullptr;
+  for (const auto &partition : plan.partitions) {
+    if (partition.gpt && sameText(partition.uniqueGuid, guid)) {
+      esp = &partition;
+    }
+  }
+  if (!esp || !esp->mount || !isFat(*esp->mount) || esp->mount->readOnly) {
+    fprintf(stderr,
+            "sysinstall: the partition this boot's loader came from, %s, is not mounted as a "
+            "writable FAT volume.\n",
+            guid.c_str());
+    return false;
+  }
+
+  auto path = esp->mount->target + source.directory + "/" + kTriesFile;
+  if ((unlink(path.c_str()) != 0) && (errno != ENOENT)) {
+    fprintf(stderr, "sysinstall: removing %s failed: %s.\n", path.c_str(), strerror(errno));
+    return false;
+  }
+  printf("Confirmed: the build in %s%s reached the desktop, so its boots are no longer counted.\n",
+         esp->mount->target.c_str(), source.directory);
   return true;
 }
 
@@ -973,6 +1064,12 @@ desktop::base::Task run(desktop::base::Executor &executor, const Options &option
   if (options.list) {
     printList(plan);
     result = 0;
+    executor.stop();
+    co_return;
+  }
+
+  if (options.confirm) {
+    result = confirmBoot(plan) ? 0 : 1;
     executor.stop();
     co_return;
   }
@@ -1061,8 +1158,15 @@ desktop::base::Task run(desktop::base::Executor &executor, const Options &option
          options.removable ? (" and " + plan.esp->mount->target + "/" + kRemovableDirectory).c_str()
                            : "");
   printf("  command line: \"%s\"\n", commandLine.c_str());
-  if (!plan.installedSeal.empty()) {
-    printf("  replacing the installed build sealed %s\n", shortSeal(plan.installedSeal).c_str());
+  if (!plan.installedSeal.empty() && plan.installedCounting) {
+    printf("  replacing the installed build sealed %s, which has not reached the desktop%s\n",
+           shortSeal(plan.installedSeal).c_str(),
+           plan.previousSeal.empty()
+               ? ""
+               : (", and keeping the previous one sealed " + shortSeal(plan.previousSeal)).c_str());
+  } else if (!plan.installedSeal.empty()) {
+    printf("  replacing the installed build sealed %s, and keeping it as the previous one\n",
+           shortSeal(plan.installedSeal).c_str());
   }
   if (plan.lastCopy) {
     printf("  only one slot, which holds the installed build: the disk cannot boot until this "
@@ -1109,12 +1213,15 @@ int usage(int status) {
   fprintf(
       out,
       "usage: sysinstall --list\n"
+      "       sysinstall --confirm\n"
       "       sysinstall [--from SOURCE | --update] [--slot PARTUUID] [--command-line TEXT]\n"
       "                  [--removable] [--force] [--reinstall] [--reboot] [--dry-run]\n"
       "Copies a build onto a disk it can boot from: the system volume into a GPT partition\n"
       "named \"%s\", and the boot files into \\EFI\\DesktopOS\\ on that disk's EFI\n"
       "system partition. The build is the running one unless --from or --update names another.\n"
       "  --list          show every partition and what it holds, and write nothing\n"
+      "  --confirm       say the running build reached the desktop, so the loader stops\n"
+      "                  counting its boots and will not fall back to the previous build\n"
       "  --from SOURCE   fetch the build from an http or https URL, or a directory, holding\n"
       "                  %s, as tools/publish.py serves it, and remember SOURCE for --update\n"
       "  --update        fetch the build from the source the last --from install remembered\n"
@@ -1139,6 +1246,8 @@ int main(int argc, char *argv[], char *[]) {
     std::string_view argument = argv[index];
     if (argument == "--list") {
       options.list = true;
+    } else if (argument == "--confirm") {
+      options.confirm = true;
     } else if (argument == "--dry-run") {
       options.dryRun = true;
     } else if (argument == "--removable") {

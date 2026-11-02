@@ -56,6 +56,12 @@ output constrains their height.
 The machine's power button suspends it without involving the shell; see
 [the buttons](../../services/power.md#the-buttons).
 
+The shell's first presented frame is also how an installed build says it works: if
+the loader is counting the build's boots, the shell runs `sysinstall --confirm`
+through the Open service, with no window, which stops the count. If the loader
+started this build because the newer one never got this far, the status line says
+so. See [falling back](../../kernel/boot.md#falling-back).
+
 The battery is a [bar item](#bar-items) of the [Power service's](../../services/power.md#the-battery-on-the-bar).
 
 Hovering over an item's icon or the clock for half a second opens a

@@ -17,14 +17,11 @@ name (`DesktopOS`) and renames a directory.
 
 With identical copies of the system volume on the SSD and on a stick, the
 namespace uses the first found. That could be the stick, so pulling the stick
-would stop the system. The fix is for the loader to record where it booted from:
-
-- `BootInfo` gains the partition GUID from the loaded image's `HardDrive`
-  device path node, or nothing for a network boot.
-- The kernel publishes it.
-- The namespace prefers, in order: a RAM disk, then a copy on the disk the loader
-  came from, then anything else, using the partition identity
-  `VolumeRegistry.describe` reports.
+would stop the system. The loader already records the unique GUID of the
+partition it was read from, which `systemBootSource` reports (see
+[falling back](boot.md#falling-back)). What remains is for the namespace to prefer,
+in order: a RAM disk, then a copy on the disk the loader came from, then anything
+else, using the partition identity `VolumeRegistry.describe` reports.
 
 A network boot with the same build installed on the SSD needs none of this, since
 the RAM disk already wins.
@@ -40,10 +37,9 @@ the RAM disk already wins.
   when a file system refuses to write a page back, the program that wrote it takes
   a page fault rather than an error from `write` or `fsync`. `sysinstall` met this
   when an NVMe read timed out under it.
-- **Tests.** The two-boot test installs twice, the second time into the other
-  slot from the second boot, but never boots what the second install wrote. A
-  third boot would check that, and that the first build still boots when the ESP
-  is left unchanged.
+- **Tests.** The `--install` test installs twice, the second time into the other
+  slot from the second boot, and its third boot falls back to the build the first
+  install wrote, but no boot starts what the second install wrote.
 - **Updating only what changed.** A fetched build whose seal is already in a slot
   but whose kernel differs is installed whole, into the other slot. Writing only
   the EFI system partition would do, since that slot already holds its volume.

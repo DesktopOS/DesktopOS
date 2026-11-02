@@ -44,6 +44,17 @@ constexpr const char16_t *kKernelName = u"Kernel";
 constexpr const char16_t *kArchiveName = u"Boot.img";
 constexpr const char16_t *kCommandLineName = u"CommandLine.txt";
 
+// The boot counter sysinstall leaves beside a build it has just installed: one ASCII digit, the
+// boots the build may still make without reaching the desktop. See kernel/boot.md#falling-back.
+constexpr const char16_t *kTriesName = u"Tries";
+
+// Where sysinstall keeps the build it replaced, beside this one, by the name of this loader's own
+// file there. And what a loader whose count ran out passes to that build's loader, as its load
+// options, so that one knows.
+constexpr const char16_t *kPreviousSuffix = u".previous";
+constexpr const char16_t *kLoaderName = u"BOOTX64.EFI";
+constexpr char16_t kFallingBack[] = u"fallback";
+
 // Disk images to place in memory, loaded in order until one is absent. Neither boot disk the build
 // makes for QEMU carries them; the RAM disk and network media do. See kernel/boot.md.
 constexpr const char16_t *kRamDiskNames[] = {
@@ -208,13 +219,20 @@ void writeBootLog(FileProtocol *directory) {
   }
 }
 
+// Room for the loader's directory on its volume, which is two or three short names in practice.
+constexpr uint64_t kMaxDirectoryLength = 256;
+
 // Where the loader's files come from: the volume it was loaded from, or, when the firmware fetched
 // it over the network, the TFTP server that sent it. Either way a file is read whole into boot
 // services memory, which the caller frees once it has placed the contents.
 struct Medium {
-  // The directory on the EFI system partition that the loader was loaded from. Null when booted
-  // over the network.
+  // The image the firmware started, which describes this loader.
+  LoadedImageProtocol *loaded = nullptr;
+
+  // The directory on the EFI system partition that the loader was loaded from, and its path there.
+  // Null and empty when booted over the network.
   FileProtocol *folder = nullptr;
+  char16_t path[kMaxDirectoryLength]{};
 
   // The network boot's TFTP client, the server that sent this loader, and the directory the loader
   // was in on that server, with a trailing slash unless it is the root.
@@ -477,9 +495,6 @@ bool serverAddress(const PxePacket &packet, IpAddress &server) {
   return true;
 }
 
-// Room for the loader's directory on its volume, which is two or three short names in practice.
-constexpr uint64_t kMaxDirectoryLength = 256;
-
 // The directory of the loader's own file on its volume, such as \EFI\BOOT, from the file path the
 // firmware loaded it by: every file-path node of the device path, in order, since firmware may
 // split one path across several. The volume's root when there is none, or when it names no
@@ -546,6 +561,7 @@ Medium openBootMedium(Handle image) {
   }
 
   Medium medium;
+  medium.loaded = loaded;
   SimpleFileSystemProtocol *filesystem = nullptr;
   if (Boot->handleProtocol(loaded->deviceHandle, &kSimpleFileSystemProtocol,
                            reinterpret_cast<void **>(&filesystem)) == kSuccess) {
@@ -554,9 +570,8 @@ Medium openBootMedium(Handle image) {
       fail(u"cannot open the boot volume", "boot: OpenVolume failed");
     }
 
-    char16_t directory[kMaxDirectoryLength];
-    loaderDirectory(loaded->filePath, directory);
-    auto opened = root->open(root, &medium.folder, directory, kFileModeRead, 0);
+    loaderDirectory(loaded->filePath, medium.path);
+    auto opened = root->open(root, &medium.folder, medium.path, kFileModeRead, 0);
     root->close(root);
     if (opened != kSuccess) {
       fail(u"cannot open the directory this loader is in",
@@ -600,6 +615,167 @@ Medium openBootMedium(Handle image) {
                                uint64_t{address[2]} << 8 | address[3]);
   debug("boot: loading over TFTP");
   return medium;
+}
+
+// Whether this loader was started by the one installed after it, whose boots ran out.
+bool startedToFallBack(const LoadedImageProtocol &loaded) {
+  if (loaded.loadOptionsSize < sizeof(kFallingBack) || !loaded.loadOptions) {
+    return false;
+  }
+
+  const auto *options = static_cast<const char16_t *>(loaded.loadOptions);
+  for (uint64_t at = 0; at < sizeof(kFallingBack) / sizeof(char16_t); ++at) {
+    if (options[at] != kFallingBack[at]) {
+      return false;
+    }
+  }
+  return true;
+}
+
+enum class Count { kUncounted, kCounted, kSpent };
+
+// Counts this boot against the build's boot counter, if its directory has one: a digit left,
+// written back one lower in place, so that a stop part way leaves either the old count or the new
+// one. kSpent means none were left, or the counter is not a digit; this build has had its tries.
+Count countBoot(FileProtocol *folder, uint32_t &left) {
+  FileProtocol *file = nullptr;
+  if (folder->open(folder, &file, kTriesName, kFileModeRead | kFileModeWrite, 0) != kSuccess) {
+    return Count::kUncounted;
+  }
+
+  char digit = 0;
+  uint64_t size = 1;
+  if ((file->read(file, &size, &digit) != kSuccess) || (size != 1) || (digit < '1') ||
+      (digit > '9')) {
+    file->close(file);
+    return Count::kSpent;
+  }
+
+  --digit;
+  size = 1;
+  auto written = (file->setPosition(file, 0) == kSuccess) &&
+                 (file->write(file, &size, &digit) == kSuccess) && (size == 1) &&
+                 (file->flush(file) == kSuccess);
+  file->close(file);
+
+  // A count that cannot be lowered would let a failing build boot forever, so it counts as spent.
+  if (!written) {
+    record("tries: could not lower the count\r\n");
+    return Count::kSpent;
+  }
+
+  left = static_cast<uint32_t>(digit - '0');
+  return Count::kCounted;
+}
+
+// The unique GUID of the GPT partition the loader came from, out of the hard drive node of its
+// device's path. False if the path has none, as on a network boot or an MBR disk.
+bool partitionGuid(Handle device, uint8_t (&into)[16]) {
+  void *path = nullptr;
+  if (Boot->handleProtocol(device, &kDevicePathProtocol, &path) != kSuccess) {
+    return false;
+  }
+
+  for (const auto *node = static_cast<const uint8_t *>(path); node;) {
+    uint64_t length = node[2] | uint64_t{node[3]} << 8;
+    if (node[0] == kEndDevicePath || length < sizeof(DevicePathNode)) {
+      return false;
+    }
+
+    if (node[0] == kMediaDevicePath && node[1] == kHardDriveSubType &&
+        length > kHardDriveSignatureType && node[kHardDriveSignatureType] == kGuidSignature) {
+      for (unsigned at = 0; at < 16; ++at) {
+        into[at] = node[kHardDriveSignature + at];
+      }
+      return true;
+    }
+
+    node += length;
+  }
+  return false;
+}
+
+// Starts the build sysinstall kept when it installed this one, through that build's own loader,
+// which reads the files beside it. Told it is a fallback by its load options. Returns only if
+// there is no such build or it would not start, which leaves this build to boot after all.
+void startPrevious(Handle image, const Medium &medium) {
+  // "\EFI\DesktopOS" becomes "\EFI\DesktopOS.previous\BOOTX64.EFI".
+  char16_t file[kMaxDirectoryLength + 32];
+  uint64_t used = 0;
+  auto append = [&](const char16_t *text) {
+    for (; *text && used < sizeof(file) / sizeof(file[0]) - 1; ++text) {
+      file[used++] = *text;
+    }
+  };
+  append(medium.path);
+  append(kPreviousSuffix);
+  append(u"\\");
+  append(kLoaderName);
+  file[used] = 0;
+
+  // The partition's own device path, then the file's node, then the end.
+  void *device = nullptr;
+  if (Boot->handleProtocol(medium.loaded->deviceHandle, &kDevicePathProtocol, &device) !=
+      kSuccess) {
+    record("fallback: the boot volume has no device path\r\n");
+    return;
+  }
+  const auto *partition = static_cast<const uint8_t *>(device);
+
+  uint64_t partitionBytes = 0;
+  for (const auto *node = partition; node[0] != kEndDevicePath;) {
+    uint64_t length = node[2] | uint64_t{node[3]} << 8;
+    if (length < sizeof(DevicePathNode)) {
+      return;
+    }
+    partitionBytes += length;
+    node += length;
+  }
+
+  auto fileBytes = sizeof(DevicePathNode) + (used + 1) * sizeof(char16_t);
+  auto *path = static_cast<uint8_t *>(allocateFor(partitionBytes + fileBytes + 4));
+  for (uint64_t at = 0; at < partitionBytes; ++at) {
+    path[at] = partition[at];
+  }
+  auto *node = path + partitionBytes;
+  node[0] = kMediaDevicePath;
+  node[1] = kFilePathSubType;
+  node[2] = static_cast<uint8_t>(fileBytes);
+  node[3] = static_cast<uint8_t>(fileBytes >> 8);
+  for (uint64_t at = 0; at <= used; ++at) {
+    node[sizeof(DevicePathNode) + 2 * at] = static_cast<uint8_t>(file[at]);
+    node[sizeof(DevicePathNode) + 2 * at + 1] = static_cast<uint8_t>(file[at] >> 8);
+  }
+  node += fileBytes;
+  node[0] = kEndDevicePath;
+  node[1] = kEndEntireDevicePath;
+  node[2] = 4;
+  node[3] = 0;
+
+  Handle previous = nullptr;
+  auto status = Boot->loadImage(0, image, path, nullptr, 0, &previous);
+  Boot->freePool(path);
+  if (status != kSuccess) {
+    recordHex("fallback: no previous build to start", status);
+    return;
+  }
+
+  LoadedImageProtocol *loaded = nullptr;
+  if (Boot->handleProtocol(previous, &kLoadedImageProtocol, reinterpret_cast<void **>(&loaded)) ==
+      kSuccess) {
+    loaded->loadOptions = const_cast<char16_t *>(kFallingBack);
+    loaded->loadOptionsSize = sizeof(kFallingBack);
+  }
+
+  // This loader's log, since the previous build's loader writes its own beside itself.
+  record("fallback: this build's boots ran out; starting the previous build\r\n");
+  writeBootLog(medium.folder);
+  debug("boot: this build's boots ran out; starting the previous build");
+
+  uint64_t exitSize = 0;
+  char16_t *exitData = nullptr;
+  status = Boot->startImage(previous, &exitSize, &exitData);
+  recordHex("fallback: the previous build would not start", status);
 }
 
 // Reports what the firmware says owns a range it refused to allocate. The kernel is linked non-PIC
@@ -1180,6 +1356,32 @@ extern "C" desktop::efi::Status efi_main(desktop::efi::Handle image,
   Boot->setWatchdogTimer(0, 0, 0, nullptr);
   debug("boot: Desktop EFI loader");
 
+  // A build sysinstall installed counts its boots until it reaches the desktop, and one whose
+  // count ran out hands over to the build it replaced. Decided before anything is allocated, since
+  // the loader handed over to allocates the same fixed pages. See kernel/boot.md#falling-back.
+  auto medium = openBootMedium(image);
+  auto fellBack = startedToFallBack(*medium.loaded);
+  auto triesLeft = desktop::kernel::boot::kBootUncounted;
+  if (medium.folder && !fellBack) {
+    uint32_t left = 0;
+    switch (countBoot(medium.folder, left)) {
+    case Count::kUncounted:
+      break;
+    case Count::kCounted:
+      triesLeft = left;
+      recordHex("tries.left", left);
+      break;
+    case Count::kSpent:
+      startPrevious(image, medium);
+      triesLeft = 0;
+      record("fallback: booting this build anyway\r\n");
+      break;
+    }
+  }
+  if (fellBack) {
+    record("fallback: started by the build installed after this one\r\n");
+  }
+
   // Allocated first because the address is fixed: the kernel starts application processors on a
   // trampoline that must be where startup.S was assembled to run. Allocating it as loader data
   // makes it appear in the memory map as usable, so boot can reserve it from the page database.
@@ -1223,7 +1425,18 @@ extern "C" desktop::efi::Status efi_main(desktop::efi::Handle image,
   readFramebuffer(info);
   drawSplash(*Boot, info->framebufferBase, info->framebuffer);
 
-  auto medium = openBootMedium(image);
+  // Where this loader came from, so the system can find the boot counter to clear. The directory
+  // with '/' separators, as the file system names it; nothing for a network boot.
+  info->bootTriesLeft = triesLeft;
+  info->bootFlags = fellBack ? desktop::kernel::boot::kBootFellBack : 0;
+  if (medium.folder) {
+    partitionGuid(medium.loaded->deviceHandle, info->bootPartition);
+    for (uint64_t at = 0; medium.path[at] && at < sizeof(info->bootDirectory) - 1; ++at) {
+      auto unit = medium.path[at];
+      info->bootDirectory[at] =
+          (unit == u'\\') ? '/' : (unit < 0x80 ? static_cast<char>(unit) : '?');
+    }
+  }
 
   uint64_t kernelSize = 0;
   auto *kernelImage = readFile(medium, kKernelName, kernelSize);

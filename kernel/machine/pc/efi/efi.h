@@ -56,6 +56,8 @@ constexpr Guid kLoadedImageProtocol{
     0x5b1b31a1, 0x9562, 0x11d2, {0x8e, 0x3f, 0x00, 0xa0, 0xc9, 0x69, 0x72, 0x3b}};
 constexpr Guid kSimpleFileSystemProtocol{
     0x964e5b22, 0x6459, 0x11d2, {0x8e, 0x39, 0x00, 0xa0, 0xc9, 0x69, 0x72, 0x3b}};
+constexpr Guid kDevicePathProtocol{
+    0x09576e91, 0x6d3f, 0x11d2, {0x8e, 0x39, 0x00, 0xa0, 0xc9, 0x69, 0x72, 0x3b}};
 constexpr Guid kFileInfo{
     0x09576e92, 0x6d3f, 0x11d2, {0x8e, 0x39, 0x00, 0xa0, 0xc9, 0x69, 0x72, 0x3b}};
 constexpr Guid kGraphicsOutputProtocol{
@@ -172,8 +174,9 @@ struct BootServices {
   void *unusedLocateDevicePath;
   void *unusedInstallConfigurationTable;
 
-  void *unusedLoadImage;
-  void *unusedStartImage;
+  Status (*loadImage)(uint8_t bootPolicy, Handle parent, const void *devicePath, const void *source,
+                      uint64_t sourceSize, Handle *image);
+  Status (*startImage)(Handle image, uint64_t *exitDataSize, char16_t **exitData);
   void *unusedExit;
   void *unusedUnloadImage;
   Status (*exitBootServices)(Handle image, uint64_t mapKey);
@@ -263,6 +266,15 @@ struct DevicePathNode {
 
 constexpr uint8_t kMediaDevicePath = 4;
 constexpr uint8_t kEndDevicePath = 0x7f;
+constexpr uint8_t kEndEntireDevicePath = 0xff;
+
+// A media node naming a partition: its number, start and size in blocks, a signature, the
+// partition table's format and the signature's kind. A GPT partition's signature is its unique
+// GUID, in the byte order the entry stores it. Unaligned, so read by offset.
+constexpr uint8_t kHardDriveSubType = 1;
+constexpr uint64_t kHardDriveSignature = 24;
+constexpr uint64_t kHardDriveSignatureType = 41;
+constexpr uint8_t kGuidSignature = 2;
 
 // A media node naming a file by a NUL-terminated UCS-2 path. A path may be split across several.
 constexpr uint8_t kFilePathSubType = 4;
@@ -280,7 +292,7 @@ struct FileProtocol {
   Status (*read)(FileProtocol *self, uint64_t *size, void *buffer);
   Status (*write)(FileProtocol *self, uint64_t *size, const void *buffer);
   void *unusedGetPosition;
-  void *unusedSetPosition;
+  Status (*setPosition)(FileProtocol *self, uint64_t position);
   Status (*getInfo)(FileProtocol *self, const Guid *type, uint64_t *size, void *buffer);
   void *unusedSetInfo;
   Status (*flush)(FileProtocol *self);

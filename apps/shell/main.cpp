@@ -7,6 +7,7 @@
 #include <base/process.h>
 #include <base/registry.h>
 #include <base/rpc/client.h>
+#include <base/system/system.h>
 #include <base/timer.h>
 #include <chrono>
 #include <cmath>
@@ -248,6 +249,7 @@ private:
       }
       presented_ = true;
       base::logInfo("Desktop shell is ready.");
+      confirmBoot();
 
       // A smoke run then opens the launcher with text typed in it and stops once it has drawn, so
       // it covers the panel, the HUD surface the launcher is, and both painted. See
@@ -288,6 +290,9 @@ private:
     std::string entry;
     std::string url;
     std::vector<std::string> command;
+
+    // Whether a command gets a Terminal window of its own.
+    bool terminal = true;
   };
 
   base::Task open(Opening wanted) {
@@ -314,7 +319,7 @@ private:
       status = answer.status();
     } else {
       auto request = broker.commandRequest();
-      request.setTerminal(true);
+      request.setTerminal(wanted.terminal);
       auto list = request.initArguments(static_cast<unsigned>(wanted.command.size()));
       for (unsigned index = 0; index < wanted.command.size(); ++index) {
         list.set(index, wanted.command[index].c_str());
@@ -335,6 +340,28 @@ private:
     }
     invalidate();
   }
+  // The desktop is up, so a build the loader is counting the boots of works: sysinstall --confirm
+  // stops the count, which would otherwise end with the loader starting the build installed before
+  // it. A build the loader started in place of a newer one says so, since that one is still
+  // installed. See kernel/boot.md#falling-back.
+  void confirmBoot() {
+    SystemBootSource source{};
+    if (base::systemBootSource(&source) != SystemCallError::kSuccess) {
+      return;
+    }
+
+    if (source.flags & kBootFellBack) {
+      status_ = "The newest installed build did not start, so this is the one before it";
+      base::logWarning("The build installed last never reached the desktop, so the loader started "
+                       "the one before it.");
+      invalidate();
+    }
+
+    if (source.triesLeft != kBootUncounted) {
+      executor_.spawn(open({.command = {"sysinstall", "--confirm"}, .terminal = false}));
+    }
+  }
+
   base::Task clock() {
     Work held(*this);
     timer_ = base::Timer::create();

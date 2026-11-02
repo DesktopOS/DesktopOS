@@ -61,6 +61,16 @@ struct RamDiskTrailer {
 // kernel's own record of it. See kernel/boot.md#the-kept-log.
 constexpr uint64_t kKeptLogSize = 0x101000;
 
+// Room for the loader's directory in BootInfo::bootDirectory, terminator included.
+constexpr uint32_t kBootInfoDirectory = 64;
+
+// BootInfo::bootTriesLeft when the loader's directory holds no boot counter.
+constexpr uint32_t kBootUncounted = ~uint32_t{0};
+
+// BootInfo::bootFlags: this loader was started by the one sysinstall installed after it, whose
+// boots ran out. See kernel/boot.md#falling-back.
+constexpr uint32_t kBootFellBack = 1;
+
 // Where application processors start. INIT-SIPI starts them in real mode, which can only address
 // the first megabyte, so the trampoline is below 1 MB at the address kernel/arch/x86_64/startup.S
 // is assembled for and kernel/arch/x86_64/boot_tables.cpp reserves.
@@ -134,5 +144,14 @@ struct BootInfo {
   // own. The kernel reserves them, like the RAM disks.
   uint64_t keptLogBase;
   uint64_t keptLogSize;
+
+  // Optional tail. Where the loader was read from: the unique GUID of its GPT partition, as the
+  // entry stores it, and its directory there with '/' separators, such as "/EFI/DesktopOS",
+  // NUL-terminated. Both zero for a network boot. `bootTriesLeft` is the boots the build has left
+  // before the loader gives up on it, or kBootUncounted; `bootFlags` holds kBootFellBack.
+  uint8_t bootPartition[16];
+  char bootDirectory[kBootInfoDirectory];
+  uint32_t bootTriesLeft;
+  uint32_t bootFlags;
 };
 } // namespace desktop::kernel::boot

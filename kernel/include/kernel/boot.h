@@ -7,6 +7,7 @@
  *   Desktop Kernel Core Component
  **********************************************************/
 #pragma once
+#include <base/system/system.h>
 #include <cassert>
 #include <cstdint>
 #include <desktop/types.h>
@@ -32,6 +33,10 @@ struct MemoryRange {
 constexpr size_t kMaxMemoryRanges = 192;
 
 int initializationThread(void *context);
+
+// Where the boot loader was read from, for systemBootSource. False on a machine whose loader does
+// not say.
+bool bootSource(desktop::SystemBootSource &source);
 
 // Parts of memory bring-up outside the memory manager, called from initializeMemory() in this
 // order:
