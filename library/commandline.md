@@ -29,6 +29,7 @@ the log and trace settings to child environments.
 | `graphics=vulkan` | none | Set by `tools/run.py --graphics`; the test suite expects a Vulkan device only when it is `vulkan` |
 | `composition=cpu` | none | The compositor composes on the CPU even where it could use the GPU; see [backends](../services/windows.md#backends) |
 | `power=off` | none | Set by `tools/run.py test`: how the suite ends, `off`, `restart` or `none` (it starts a shell); see [services/power.md](../services/power.md#testing) |
+| `previouslog=Restarting-the-machine.` | none | Set by `tools/run.py test --power restart` on the PC for the boot after the restart: text, hyphens standing for spaces, that the suite's `previous log` test requires in what the boot before kept; see [the kept log](../kernel/boot.md#the-kept-log) |
 | `installtest=write` | none | Set by `tools/run.py test --install`: `write` installs the system onto a disk with `boot` in its command line, and `boot` checks the installed system on the second boot; see [installing to a disk](../kernel/boot.md#installing-to-a-disk) |
 | `gfxoff=0` | none | The AMD GPU driver keeps the graphics engine powered while idle; see [its README](../drivers/amdgpu/README.md#current-behavior) |
 | `gfxcg=0` | none | The AMD GPU driver leaves graphics clock gating off; see [its README](../drivers/amdgpu/README.md#current-behavior) |

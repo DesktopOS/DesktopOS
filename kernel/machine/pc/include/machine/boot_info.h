@@ -55,6 +55,12 @@ struct RamDiskTrailer {
   uint64_t diskSize;
 };
 
+// The memory the kernel keeps its log in, which the loader reserves at the same physical address
+// on every boot it can, so the text a boot wrote is still there after a warm reset. The kernel
+// decides what the pages hold; the loader only finds them. A megabyte of text and a page for the
+// kernel's own record of it. See kernel/boot.md#the-kept-log.
+constexpr uint64_t kKeptLogSize = 0x101000;
+
 // Where application processors start. INIT-SIPI starts them in real mode, which can only address
 // the first megabyte, so the trampoline is below 1 MB at the address kernel/arch/x86_64/startup.S
 // is assembled for and kernel/arch/x86_64/boot_tables.cpp reserves.
@@ -122,5 +128,11 @@ struct BootInfo {
   uint32_t ramDiskCount;
   uint32_t reserved1;
   BootRange ramDisks[kBootInfoMaxRamDisks];
+
+  // Optional tail. The kept log's pages, kKeptLogSize long, or zero if the loader could reserve
+  // none. They hold what the last boot to use them wrote, which the kernel takes before writing its
+  // own. The kernel reserves them, like the RAM disks.
+  uint64_t keptLogBase;
+  uint64_t keptLogSize;
 };
 } // namespace desktop::kernel::boot

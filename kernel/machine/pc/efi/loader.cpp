@@ -891,6 +891,118 @@ void readFramebuffer(BootInfo *info) {
   info->framebuffer = layout;
 }
 
+// The kept log's address, remembered in a variable so the next boot can ask for the same pages. A
+// variable rather than a fixed address, because what is free depends on the machine.
+constexpr const char16_t *kKeptLogVariable = u"DesktopKeptLog";
+
+struct KeptLogVariable {
+  uint64_t base;
+  uint64_t size;
+};
+
+// Where a new kept log may start. Firmware allocates from the top of memory down, and decompresses
+// and runs its early phases in the low tens of megabytes, so the lowest free memory above this is
+// what the firmware is least likely to write during the next boot's startup.
+constexpr uint64_t kKeptLogFloor = 64 * 1024 * 1024;
+constexpr uint64_t kKeptLogAlignment = 1024 * 1024;
+
+// The lowest address at or above kKeptLogFloor where the kept log fits in conventional memory, or
+// zero if there is none.
+PhysicalAddress lowestKeptLogRange(uint64_t pages) {
+  uint64_t mapSize = 0;
+  uint64_t mapKey = 0;
+  uint64_t descriptorSize = 0;
+  uint32_t descriptorVersion = 0;
+  if (Boot->getMemoryMap(&mapSize, nullptr, &mapKey, &descriptorSize, &descriptorVersion) !=
+      kBufferTooSmall) {
+    return 0;
+  }
+
+  mapSize += 16 * descriptorSize + kPageSize;
+  uint8_t *map = nullptr;
+  if (Boot->allocatePool(MemoryType::kLoaderData, mapSize, reinterpret_cast<void **>(&map)) !=
+      kSuccess) {
+    return 0;
+  }
+
+  PhysicalAddress lowest = 0;
+  if (Boot->getMemoryMap(&mapSize, reinterpret_cast<MemoryDescriptor *>(map), &mapKey,
+                         &descriptorSize, &descriptorVersion) == kSuccess) {
+    for (uint64_t at = 0; at < mapSize; at += descriptorSize) {
+      const auto *descriptor = reinterpret_cast<const MemoryDescriptor *>(map + at);
+      if (descriptor->type != MemoryType::kConventional) {
+        continue;
+      }
+
+      auto end = descriptor->physicalStart + descriptor->pageCount * kPageSize;
+      auto start =
+          descriptor->physicalStart < kKeptLogFloor ? kKeptLogFloor : descriptor->physicalStart;
+      start = (start + kKeptLogAlignment - 1) & ~(kKeptLogAlignment - 1);
+      if ((start < end) && (end - start >= pages * kPageSize) && (!lowest || start < lowest)) {
+        lowest = start;
+      }
+    }
+  }
+
+  Boot->freePool(map);
+  return lowest;
+}
+
+// Reserves the kept log's pages: the ones the last boot used if the firmware will give them again,
+// since they hold its text, and otherwise new ones, remembered for next time. A machine that
+// refuses both boots without one.
+void reserveKeptLog(BootInfo *info) {
+  using kernel::boot::kKeptLogSize;
+  auto pages = pagesFor(kKeptLogSize);
+  auto *runtime = System->runtimeServices;
+
+  KeptLogVariable remembered{};
+  uint64_t size = sizeof(remembered);
+  uint32_t attributes = 0;
+  if (runtime &&
+      runtime->getVariable(kKeptLogVariable, &kDesktopVariables, &attributes, &size, &remembered) ==
+          kSuccess &&
+      size == sizeof(remembered) && remembered.size == kKeptLogSize) {
+    PhysicalAddress at = remembered.base;
+    if (Boot->allocatePages(AllocateType::kAddress, MemoryType::kLoaderData, pages, &at) ==
+        kSuccess) {
+      info->keptLogBase = at;
+      info->keptLogSize = kKeptLogSize;
+      recordHex("keptlog.base", at);
+      return;
+    }
+
+    recordHex("keptlog.unavailable", remembered.base);
+  }
+
+  PhysicalAddress at = lowestKeptLogRange(pages);
+  if (!at || Boot->allocatePages(AllocateType::kAddress, MemoryType::kLoaderData, pages, &at) !=
+                 kSuccess) {
+    at = 0;
+    if (Boot->allocatePages(AllocateType::kAnyPages, MemoryType::kLoaderData, pages, &at) !=
+        kSuccess) {
+      record("keptlog: no memory\r\n");
+      debug("boot: no memory for the kept log");
+      return;
+    }
+  }
+
+  info->keptLogBase = at;
+  info->keptLogSize = kKeptLogSize;
+  recordHex("keptlog.new", at);
+
+  // Written only when the address changes, so a machine that keeps finding the same pages never
+  // writes its variable store again.
+  KeptLogVariable chosen{at, kKeptLogSize};
+  auto status = runtime ? runtime->setVariable(kKeptLogVariable, &kDesktopVariables,
+                                               kVariableNonVolatile | kVariableBootServiceAccess,
+                                               sizeof(chosen), &chosen)
+                        : kUnsupported;
+  if (status != kSuccess) {
+    recordHex("keptlog.variable", status);
+  }
+}
+
 // Memory the kernel may use. Excludes everything the firmware still owns after ExitBootServices:
 // runtime services, the ACPI tables ACPICA will read, and anything that is not RAM. Memory the
 // loader allocated is included, and BootInfo::reserved names the part that must not be handed out.
@@ -1101,6 +1213,10 @@ extern "C" desktop::efi::Status efi_main(desktop::efi::Handle image,
   info->size = sizeof(BootInfo);
   info->reserved[info->reservedCount++] =
       BootRange{infoAddress, pagesFor(sizeof(BootInfo)) * kPageSize};
+
+  // Before anything else allocates, so the pages the last boot wrote its log into are still free to
+  // ask for.
+  reserveKeptLog(info);
 
   // Before reading anything, since a network boot can spend seconds fetching files. Selecting the
   // mode clears the screen, so the splash follows it.

@@ -389,6 +389,11 @@ for QEMU's QMP event and checks its `reason`. With `-no-reboot`, a guest reset
 arrives as `SHUTDOWN` with `reason: guest-reset` instead of `RESET`, so the
 harness matches on the reason, not the event name.
 
+On the PC, a run that restarts the machine does not end there: the harness boots
+it again in the same QEMU, keeping its memory, with only the suite's `previous
+log` test, which checks that the first boot's last line came across (see
+[the kept log](../kernel/boot.md#the-kept-log)), and that boot powers off.
+
 The stop cannot be an ordinary test case, since the process making the assertion
 would no longer exist, so it is checked from outside the machine. `--power none`
 has the suite start a shell instead, for when you want to use the machine

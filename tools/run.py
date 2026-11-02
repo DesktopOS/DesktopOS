@@ -24,6 +24,7 @@ import atexit
 import base64
 import errno
 import fcntl
+import functools
 import getpass
 import gzip
 import http.server
@@ -41,6 +42,7 @@ import sys
 import tempfile
 import threading
 import time
+from collections.abc import Callable
 from contextlib import nullcontext, suppress
 
 import buildlock
@@ -226,6 +228,28 @@ def guest_stopped(qmp: Qmp, reason: str) -> bool:
         and held.get("data", {}).get("reason") == reason
         for held in qmp.events
     )
+
+
+def boot_again(qmp: Qmp) -> None:
+    """Starts the guest again after it reset itself, keeping its memory as a warm reset on a real machine does.
+
+    -no-reboot turned the guest's reset into a stop, which left the machine paused, so whatever prepares the next boot
+    can run first. QEMU decides between resetting and stopping when the reset is requested, so the reboot action is set
+    to reset for this one request and then back. The machine is only started again once QEMU has reset it, which it
+    does on its own loop after the command is answered.
+    """
+    qmp.events.clear()
+    qmp.execute("set-action", {"reboot": "reset"})
+    qmp.execute("system_reset")
+    qmp.execute("set-action", {"reboot": "shutdown"})
+    limit = time.monotonic() + 10.0
+    while not any(held.get("event") == "RESET" for held in qmp.events):
+        if time.monotonic() >= limit:
+            raise TimeoutError("QEMU did not reset the machine")
+        time.sleep(0.01)
+        collect_events(qmp)
+    qmp.events.clear()
+    qmp.execute("cont")
 
 
 def guest_suspends(qmp: Qmp) -> int:
@@ -955,12 +979,17 @@ def watch(
     screenshot: str = "",
     environment: dict[str, str] | None = None,
     stop_reason: str = "",
+    again: Callable[[], None] | None = None,
 ) -> int:
     """Run QEMU without a display and report whether the system came up.
 
     Nothing ends on its own: the machine runs with -no-shutdown, and a booted system keeps running. So this reads the
     debug console until it reports success or failure, then stops the VM itself (QEMU directly, not a wrapper shell,
     since the images stay open until the process holding them exits).
+
+    With `again`, a guest that stops itself as `stop_reason` asks is booted a second time in the same machine: `again`
+    prepares that boot, such as by writing its command line, and the reset keeps memory as a warm reset does. That boot
+    must then pass and power off. See boot_again.
     """
     success = SUCCESS[mode]
     process = subprocess.Popen(
@@ -987,6 +1016,9 @@ def watch(
     wakes_sent = 0
     suspended_at = None
 
+    # Where in the transcript this boot began, since a second boot is judged by its own lines.
+    boot_start = 0
+
     selector = selectors.DefaultSelector()
     selector.register(process.stdout, selectors.EVENT_READ)
 
@@ -1002,6 +1034,17 @@ def watch(
                 if guest_stopped(qmp, stop_reason):
                     sys.stdout.flush()
                     print("\nThe system came up and stopped itself.", file=sys.stderr)
+                    if again is not None:
+                        print("Booting it again in the same machine.\n", file=sys.stderr, flush=True)
+                        again()
+                        boot_again(qmp)
+                        again = None
+                        stop_reason = GUEST_STOP_REASONS["off"]
+                        boot_start = len(transcript)
+                        expect_stop = False
+                        stopping_at = None
+                        deadline = time.monotonic() + timeout
+                        continue
                     outcome = 0
                     break
 
@@ -1076,7 +1119,8 @@ def watch(
                 provoke(qmp, marker)
                 next_marker += 1
 
-            expect_stop = expect_stop or (STOP_MARKER in transcript)
+            current = transcript[boot_start:]
+            expect_stop = expect_stop or (STOP_MARKER in current)
 
             if qmp_path and qmp is None and SUSPEND_MARKER in transcript:
                 qmp = Qmp(qmp_path, deadline)
@@ -1084,11 +1128,11 @@ def watch(
             if failed_at is not None:
                 continue
 
-            if FAILURE.search(transcript):
+            if FAILURE.search(current):
                 failed_at = time.monotonic()
                 continue
 
-            if success.search(transcript):
+            if success.search(current):
                 sys.stdout.flush()
 
                 # A run that requested a stop is not over until the machine stops. The suite has passed; what remains is
@@ -1442,6 +1486,21 @@ def main() -> int:
         command += usb_arguments(directory, monitor_port)
         announce(monitor_port)
 
+    # A PC that restarts itself boots again in the same machine, whose memory survives as a warm reset leaves it, and
+    # that boot checks the first one's last line came across in the kept log. The virt board keeps no log across a
+    # reset, and its command line cannot change between boots. See kernel/boot.md#the-kept-log.
+    again = None
+    if (
+        arguments.mode == "test"
+        and arguments.headless
+        and arguments.power == "restart"
+        and arguments.architecture == "x86_64"
+        and not arguments.install
+    ):
+        kept = re.sub(r"\b(?:tests|power)=\S*", "", line).split()
+        again_line = " ".join([*kept, "tests=previous-log", "power=off", "previouslog=Restarting-the-machine."])
+        again = functools.partial(set_command_line, directory, arguments.architecture, command, again_line, medium)
+
     lock = claim(directory)
     try:
         # QEMU delivers what the guest sends to its host address on this machine's loopback.
@@ -1458,7 +1517,7 @@ def main() -> int:
             if runtime and not arguments.headless:
                 result = interactive_utm(command, directory, runtime, private, environment, arguments.relative_pointer)
             else:
-                result = run_qemu(command, directory, arguments, environment)
+                result = run_qemu(command, directory, arguments, environment, again)
 
             # The second boot takes its command line from what the first installed.
             if arguments.install and result == 0:
@@ -1583,7 +1642,7 @@ def interactive_utm(
         stop(process)
 
 
-def run_qemu(command: list[str], directory: str, arguments, environment=None) -> int:
+def run_qemu(command: list[str], directory: str, arguments, environment=None, again=None) -> int:
     if not arguments.headless:
         return subprocess.run(command, cwd=directory, check=False, env=environment).returncode
 
@@ -1616,6 +1675,7 @@ def run_qemu(command: list[str], directory: str, arguments, environment=None) ->
                 arguments.screenshot or "",
                 environment,
                 GUEST_STOP_REASONS[arguments.power],
+                again,
             )
 
     return watch(

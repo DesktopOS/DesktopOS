@@ -26,9 +26,11 @@ constexpr useconds_t kPollMicroseconds = 100 * 1000;
 
 int usage(int status) {
   auto *output = status ? stderr : stdout;
-  fprintf(output, "usage: logview [-w]\n");
+  fprintf(output, "usage: logview [-w | -p]\n");
   fprintf(output, "  Print the retained system log and exit.\n");
   fprintf(output, "  -w  follow new output\n");
+  fprintf(output, "  -p  print what the last boot kept instead, which a PC still has after\n");
+  fprintf(output, "      a warm reset, such as a crash or a hang the watchdog ended\n");
   return status;
 }
 
@@ -48,7 +50,8 @@ bool writeAll(const unsigned char *data, size_t length) {
   return true;
 }
 
-desktop::base::Task view(desktop::base::Executor &executor, bool watch, int &result) {
+desktop::base::Task view(desktop::base::Executor &executor, bool watch, bool previous,
+                         int &result) {
   if (!desktop::base::bootstrapChannel().isValid()) {
     fprintf(stderr, "logview: no service registry is available.\n");
     result = 1;
@@ -83,7 +86,13 @@ desktop::base::Task view(desktop::base::Executor &executor, bool watch, int &res
   for (;;) {
     auto request = logger.readRequest();
     request.setPosition(position);
+    request.setPrevious(previous);
     auto answer = co_await request.send();
+    if (previous && (answer.status() == desktop::SystemCallError::kNotFound)) {
+      fprintf(stderr, "logview: the last boot left no log.\n");
+      result = 1;
+      break;
+    }
     if (!answer.ok()) {
       fprintf(stderr, "logview: reading Logger failed (%ld).\n",
               static_cast<long>(answer.status()));
@@ -121,15 +130,23 @@ desktop::base::Task view(desktop::base::Executor &executor, bool watch, int &res
 
 int main(int argc, char *argv[], char *[]) {
   bool watch = false;
+  bool previous = false;
   for (int index = 1; index < argc; ++index) {
     if (!std::strcmp(argv[index], "-w")) {
       watch = true;
+    } else if (!std::strcmp(argv[index], "-p") || !std::strcmp(argv[index], "--previous")) {
+      previous = true;
     } else if (!std::strcmp(argv[index], "--help") || !std::strcmp(argv[index], "-h")) {
       return usage(0);
     } else {
       fprintf(stderr, "logview: unknown option %s.\n", argv[index]);
       return usage(1);
     }
+  }
+
+  if (watch && previous) {
+    fprintf(stderr, "logview: the last boot's log does not change, so -w and -p do not combine.\n");
+    return usage(1);
   }
 
   desktop::base::Executor executor;
@@ -139,7 +156,7 @@ int main(int argc, char *argv[], char *[]) {
   }
 
   int result = 0;
-  executor.spawn(view(executor, watch, result));
+  executor.spawn(view(executor, watch, previous, result));
   executor.run();
   return result;
 }

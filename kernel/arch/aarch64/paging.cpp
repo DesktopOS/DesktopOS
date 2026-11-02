@@ -62,6 +62,9 @@ void writebackDataCache(const void *address, size_t size) {
   asm volatile("dsb sy" ::: "memory");
 }
 
+// Cleaning to the point of coherency is the same operation: past it is memory.
+void writeBackToMemory(const void *address, size_t size) { writebackDataCache(address, size); }
+
 void invalidateDataCache(void *address, size_t size) {
   forEachDataCacheLine(address, size, [](uintptr_t line) {
     asm volatile("dc civac, %0" : : "r"(line) : "memory");

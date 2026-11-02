@@ -9,6 +9,7 @@
 #include "syscall_int.h"
 #include <kernel/console.h>
 #include <kernel/debug.h>
+#include <kernel/pageset.h>
 #include <kernel/system.h>
 
 // The kernel side of common-include/base/system/debug.h.
@@ -116,6 +117,38 @@ SystemCallError debugLogRead(SystemHandle system, uint64_t position, void *buffe
   }
 
   space.copyIn(start, &first, sizeof(first));
+  space.copyIn(length, &count, sizeof(count));
+  return SystemCallError::kSuccess;
+}
+SystemCallError debugPreviousLog(SystemHandle system, PagesetHandle *pageset, size_t *length) {
+  auto &caller = *currentProcess();
+
+  SystemRights rights;
+  if (!caller.handles().lookup<System>(slotOf(system), rights)) {
+    return SystemCallError::kBadFile;
+  }
+
+  if (!hasRights(rights, SystemRights::kReadLog)) {
+    return SystemCallError::kAccessDenied;
+  }
+
+  auto &space = caller.addressSpace();
+  if (!isWritable(space, pageset) || !isWritable(space, length)) {
+    return SystemCallError::kFault;
+  }
+
+  size_t count = 0;
+  auto previous = desktop::debugPreviousLog(count);
+  if (!previous) {
+    return SystemCallError::kNotFound;
+  }
+
+  // Read-only, since every caller shares the one copy.
+  constexpr auto kPreviousRights =
+      PagesetRights::kDuplicate | PagesetRights::kTransfer | PagesetRights::kRead;
+  auto value = PagesetHandle(caller.handles().add(previous, kPreviousRights));
+
+  space.copyIn(pageset, &value, sizeof(value));
   space.copyIn(length, &count, sizeof(count));
   return SystemCallError::kSuccess;
 }

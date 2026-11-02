@@ -407,6 +407,12 @@ void invalidateUserTlbRange(physaddr_t root, void *address, size_t pages);
 void writebackDataCache(const void *address, size_t size);
 void invalidateDataCache(void *address, size_t size);
 
+// Writes the cache lines covering a range out to memory, so a reset that keeps memory's contents
+// but not the caches' still finds what was stored. Needed on both architectures, unlike
+// writebackDataCache: x86-64 keeps devices coherent with its caches, but a reset discards them.
+// CLFLUSH, DC CVAC.
+void writeBackToMemory(const void *address, size_t size);
+
 // Makes instructions the kernel wrote through `address` (an alias of the memory, such as the direct
 // map) visible to instruction fetch through every other alias, on every processor. For
 // processWriteMemory, which writes another process's code; a process writing its own code does its

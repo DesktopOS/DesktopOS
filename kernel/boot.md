@@ -120,6 +120,50 @@ The kernel command line is a file, `CommandLine.txt` beside the loader, because 
 boots a file rather than a command. Its absence is an empty line. See
 [library/commandline.md](../library/commandline.md).
 
+### The kept log
+
+The kernel keeps the last megabyte written to its debug port (see
+[kept logs](../services/output.md#kept-logs)). On the PC it keeps it in memory the
+loader reserves at the same physical address on every boot it can, so after a
+warm reset, such as a restart or one that followed a panic, the next boot still
+has the text the last one wrote, up to its last line.
+
+- **The loader finds the pages.** Before it allocates anything else, it asks the
+  firmware for the `kKeptLogSize` bytes at the address its `DesktopKeptLog`
+  variable names, a non-volatile variable under the loader's own vendor GUID.
+  When there is no variable or those pages are taken, it reserves the lowest free
+  memory at or above 64 MB instead, since firmware allocates from the top down
+  and runs its early phases in the low tens of megabytes, and writes the new
+  address to the variable. The variable is only written when the address
+  changes. The pages are loader data, named in `BootInfo::keptLogBase` and
+  `keptLogSize`; the kernel reserves them for good.
+- **The kernel moves its ring there** as soon as its heap is up, after
+  `initializeKernel`. What it wrote before then moves across at the same byte
+  positions. The pages start with a header naming the ring's size and how many
+  bytes were written; a header that does not match is what a cold start or
+  memory the firmware cleared looks like, and means there is nothing to take.
+- **Every write is written back to memory** with `CLFLUSH` as it is made, so
+  nothing waits in a cache that a reset discards: a hang gives no warning.
+  A panic's report goes into the ring as well, without its lock.
+- **The last boot's text is copied out first**, oldest byte first, into pages of
+  its own. `debugPreviousLog` gives the Logger, which alone holds `read-log`, a
+  read-only pageset of it, `Logger.read` with `previous` serves it to programs given
+  `logger:read`, and `logview -p` prints it.
+
+Whether memory keeps its contents across a reset is up to the firmware: under
+QEMU it does, and real firmware usually leaves it alone on a warm reset, but some
+clear it, which leaves nothing to read. A cold power-off loses it either way,
+since memory needs power. The ARM boards have no loader to reserve the pages, so
+there the ring is kept where a reset loses it.
+
+`tools/run.py test x86_64 --headless --power restart` tests this. When the first
+boot restarts the machine, its last line is the [ACPI service's](../services/acpi/acpi.md)
+`Restarting the machine.`, which it waits for the Logger to write before it resets.
+The harness then boots again in the same QEMU, whose reset keeps memory as a warm
+reset does, with the suite's `previous log` test and
+`previouslog=Restarting-the-machine.`, which that test requires in what the first
+boot kept.
+
 ### RAM disks
 
 The loader also reads `RamDisk0.img` through `RamDisk3.img` beside itself, in

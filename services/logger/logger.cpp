@@ -108,6 +108,50 @@ private:
   uint8_t *slots_ = nullptr;
 };
 
+// What the last boot kept, mapped the first time a caller asks for it. See debugPreviousLog.
+class PreviousLog {
+public:
+  // Up to `capacity` bytes from `position`, empty at the end. False if there is no such log.
+  bool read(uint64_t position, size_t capacity, std::string_view &text) {
+    if (!asked_) {
+      asked_ = true;
+      map();
+    }
+    if (!text_) {
+      return false;
+    }
+
+    text = (position < length_)
+               ? std::string_view(text_ + position, std::min<size_t>(capacity, length_ - position))
+               : std::string_view();
+    return true;
+  }
+
+private:
+  void map() {
+    desktop::PagesetHandle pages;
+    size_t length = 0;
+    if (desktop::base::debugPreviousLog(desktop::base::systemHandle(), &pages, &length) !=
+        desktop::SystemCallError::kSuccess) {
+      return;
+    }
+
+    pages_ = desktop::base::Pageset(pages);
+    auto extent = pages_.size();
+    vmar_ = desktop::base::Vmar::reserve(desktop::kCurrentAddressSpace, extent);
+    text_ = reinterpret_cast<const char *>(
+        vmar_.map(pages_, extent, desktop::MemoryPermissions::kRead,
+                  desktop::MemoryCache::kWriteBack, 0, vmar_.start()));
+    length_ = length;
+  }
+
+  bool asked_ = false;
+  desktop::base::Pageset pages_;
+  desktop::base::Vmar vmar_;
+  const char *text_ = nullptr;
+  size_t length_ = 0;
+};
+
 // What every caller shares: what is kept, where kept lines go, and the page levels are published
 // in.
 class Logs {
@@ -119,9 +163,11 @@ public:
   desktop::logger::Keeper &keeper() { return keeper_; }
   const PublishedPage &page() const { return page_; }
   desktop::logger::Published &published() { return published_; }
+  PreviousLog &previous() { return previous_; }
 
 private:
   desktop::logger::Filter filter_;
+  PreviousLog previous_;
   desktop::logger::Keeper &keeper_;
 
   // Declared in this order so the page exists before the slots in it are described.
@@ -296,6 +342,23 @@ public:
     // Every program's lines are in it.
     if (!caller_.read) {
       refuse(context, "read the log", "logger:read");
+      co_return;
+    }
+
+    if (context.params().getPrevious()) {
+      auto position = context.params().getPosition();
+      std::string_view text;
+      if (!logs_.previous().read(position, kReadChunk, text)) {
+        context.fail(desktop::SystemCallError::kNotFound);
+        co_return;
+      }
+
+      context.results().setStart(position);
+      auto data = context.results().initData(static_cast<unsigned>(text.size()));
+      if (!text.empty()) {
+        std::memcpy(data.begin(), text.data(), text.size());
+      }
+      context.reply();
       co_return;
     }
 

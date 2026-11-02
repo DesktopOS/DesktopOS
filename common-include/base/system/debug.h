@@ -40,6 +40,16 @@ SystemCall SystemCallError debugConsoleRelease();
 // Requires kReadLog on system, since the text holds every program's log lines.
 SystemCall SystemCallError debugLogRead(SystemHandle system, uint64_t position, void *buffer,
                                         size_t *length, uint64_t *start);
+
+// Gives a read-only pageset holding the text the last boot kept, oldest byte first, and its length
+// in bytes through `length`. On a PC the kernel keeps its text in memory the loader finds again on
+// the next boot, so after a warm reset this holds the end of the boot before, up to 1 MB, including
+// a panic's report. See kernel/boot.md#the-kept-log.
+//
+// Returns kNotFound if there is none: after a cold start, on firmware that clears memory, or on a
+// machine whose loader keeps no log. Requires kReadLog on system, as debugLogRead does.
+SystemCall SystemCallError debugPreviousLog(SystemHandle system, PagesetHandle *pageset,
+                                            size_t *length);
 } // namespace desktop::base
 
 // Generated wrappers require the types declared above.

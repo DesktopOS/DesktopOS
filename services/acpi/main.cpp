@@ -215,6 +215,9 @@ public:
   desktop::base::rpc::Handled powerOff(PowerOffContext context) override {
     desktop::base::logInfo("Turning the machine off.");
 
+    // Written before the machine stops, so a kept log ends with it.
+    desktop::base::logSync();
+
     Sleep work = {.state = ACPI_STATE_S5};
     co_await OnAcpiThread(executor_, runSleep, &work);
 
@@ -226,6 +229,10 @@ public:
   desktop::base::rpc::Handled reset(ResetContext context) override {
     desktop::base::logInfo("Restarting the machine.");
 
+    // Written before the reset, so the next boot's copy of this one's log ends with it. See
+    // kernel/boot.md#the-kept-log.
+    desktop::base::logSync();
+
     Sleep work = {.state = 0};
     co_await OnAcpiThread(executor_, runReset, &work);
 
@@ -235,6 +242,7 @@ public:
 
   desktop::base::rpc::Handled suspend(SuspendContext context) override {
     desktop::base::logInfo("Suspending the machine.");
+    desktop::base::logSync();
 
     Suspend work;
     co_await OnAcpiThread(executor_, runSuspend, &work);

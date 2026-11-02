@@ -13,6 +13,8 @@
 #include <kernel/console.h>
 #include <kernel/debug.h>
 #include <kernel/kernel.h>
+#include <kernel/memory.h>
+#include <kernel/pageset.h>
 #include <kernel/processor.h>
 #include <kernel/runtime.h>
 
@@ -61,12 +63,64 @@ private:
   bool held_ = false;
 };
 
-// The most recent text written, for debugLogRead. Written under PortLock; zero-initialized by the
-// loader, like PortBusy, so the first write needs no constructor. Written counts every byte kept
-// since boot, so a byte's position is its index modulo the ring's size.
+// The most recent text written, for debugLogRead. A byte's position counts every byte kept since
+// boot, so its place in the ring is its position modulo the ring's size.
 constexpr size_t kLogRingSize = 1u << 20;
-char LogRing[kLogRingSize];
-uint64_t LogWritten;
+
+// Where the text is kept until debugKeepLog moves it into memory a reset leaves alone, and for good
+// on a machine that has none. Zero-initialized by the loader, like PortBusy, so the first write
+// needs no constructor.
+char EarlyRing[kLogRingSize];
+uint64_t EarlyWritten;
+
+// The ring debugWrite and panicWrite add to, and the count of bytes written to it. Changed under
+// PortLock, once.
+char *Ring = EarlyRing;
+uint64_t *Written = &EarlyWritten;
+
+// The kept log's first page, which says what its ring holds, so the next boot can tell text from
+// whatever else a reset leaves in memory. The ring follows it.
+struct KeptLogHeader {
+  uint64_t magic;
+  uint64_t ringSize;
+  uint64_t written;
+};
+
+// "DTOPLOG1", little endian. The digit changes with the layout.
+constexpr uint64_t kKeptLogMagic = 0x31474f4c504f5444;
+constexpr size_t kKeptLogHeaderSize = 0x1000;
+
+// Null until debugKeepLog.
+KeptLogHeader *KeptHeader;
+
+// What the last boot left in the kept log, oldest byte first. Kept for the boot, for the Logger to
+// read whenever it asks.
+kernel::PagesetRef PreviousLog;
+size_t PreviousLogLength;
+
+void keep(char c) { Ring[(*Written)++ % kLogRingSize] = c; }
+
+// Writes the ring bytes from `first` to the newest, and the count, out to memory, so a reset that
+// follows finds them. Every write does this rather than waiting for a reset to ask, since a hang
+// gives no warning.
+void writeBackKept(uint64_t first) {
+  if (!KeptHeader) {
+    return;
+  }
+
+  auto last = *Written;
+  if (last != first) {
+    auto count = std::min<uint64_t>(last - first, kLogRingSize);
+    auto start = static_cast<size_t>((last - count) % kLogRingSize);
+    auto run = std::min<size_t>(count, kLogRingSize - start);
+    kernel::writeBackToMemory(Ring + start, run);
+    if (run < count) {
+      kernel::writeBackToMemory(Ring, count - run);
+    }
+  }
+
+  kernel::writeBackToMemory(&KeptHeader->written, sizeof(KeptHeader->written));
+}
 } // namespace
 
 // A bare newline is sent as carriage return plus newline, so a terminal on the other end of the
@@ -77,13 +131,14 @@ uint64_t LogWritten;
 // this keeps processors from interleaving mid-character.
 void debugWrite(const char *buffer, size_t length) {
   PortLock lock;
+  auto first = *Written;
 
   for (size_t i = 0; i < length; i++) {
     if (kernel::PanicInProgress.load(std::memory_order_relaxed)) {
       break;
     }
 
-    LogRing[LogWritten++ % kLogRingSize] = buffer[i];
+    keep(buffer[i]);
 
     if ((buffer[i] == '\n') && (!i || (buffer[i - 1] != '\r'))) {
       kernel::machineDebugPut('\r');
@@ -95,33 +150,95 @@ void debugWrite(const char *buffer, size_t length) {
     // Does nothing on a machine without a console.
     kernel::consolePut(buffer[i]);
   }
+
+  writeBackKept(first);
 }
 
 size_t debugLogCopy(uint64_t position, char *buffer, size_t capacity, uint64_t &start) {
   PortLock lock;
 
-  auto oldest = (LogWritten > kLogRingSize) ? (LogWritten - kLogRingSize) : 0;
+  auto written = *Written;
+  auto oldest = (written > kLogRingSize) ? (written - kLogRingSize) : 0;
   start = std::max(position, oldest);
-  if (start >= LogWritten) {
-    start = LogWritten;
+  if (start >= written) {
+    start = written;
     return 0;
   }
 
-  auto count = static_cast<size_t>(std::min<uint64_t>(capacity, LogWritten - start));
+  auto count = static_cast<size_t>(std::min<uint64_t>(capacity, written - start));
   for (size_t i = 0; i < count; ++i) {
-    buffer[i] = LogRing[(start + i) % kLogRingSize];
+    buffer[i] = Ring[(start + i) % kLogRingSize];
   }
 
   return count;
+}
+
+void debugKeepLog(void *region, size_t size) {
+  if (size < kKeptLogHeaderSize + kLogRingSize) {
+    return;
+  }
+
+  auto *header = static_cast<KeptLogHeader *>(region);
+  auto *ring = static_cast<char *>(region) + kKeptLogHeaderSize;
+
+  // The last boot's text, if these pages hold any: after a cold start or on a machine that clears
+  // memory, the header is whatever the memory came up as, and does not match.
+  if ((header->magic == kKeptLogMagic) && (header->ringSize == kLogRingSize) && header->written) {
+    auto count = static_cast<size_t>(std::min<uint64_t>(header->written, kLogRingSize));
+    auto oldest = header->written - count;
+    try {
+      auto pageset = kernel::Pageset::createContiguous(count, kernel::kNoAddressLimit);
+      auto *into = static_cast<char *>(kernel::physicalAddressToVirtual(pageset->address()));
+      for (size_t i = 0; i < count; ++i) {
+        into[i] = ring[(oldest + i) % kLogRingSize];
+      }
+
+      PreviousLog = std::move(pageset);
+      PreviousLogLength = count;
+    } catch (...) {
+      // Booting without the last boot's text is better than not booting.
+    }
+  }
+
+  // Everything written so far moves across at the same positions, so a reader's position carries
+  // on. The header is invalid while that happens, in case the copy is cut short.
+  PortLock lock;
+  header->magic = 0;
+  kernel::writeBackToMemory(&header->magic, sizeof(header->magic));
+
+  auto count = static_cast<size_t>(std::min<uint64_t>(EarlyWritten, kLogRingSize));
+  for (auto at = EarlyWritten - count; at < EarlyWritten; ++at) {
+    ring[at % kLogRingSize] = EarlyRing[at % kLogRingSize];
+  }
+
+  header->ringSize = kLogRingSize;
+  header->written = EarlyWritten;
+  kernel::writeBackToMemory(region, kKeptLogHeaderSize + kLogRingSize);
+  header->magic = kKeptLogMagic;
+  kernel::writeBackToMemory(&header->magic, sizeof(header->magic));
+
+  Ring = ring;
+  Written = &header->written;
+  KeptHeader = header;
+}
+
+kernel::PagesetRef debugPreviousLog(size_t &length) {
+  length = PreviousLogLength;
+  return PreviousLog;
 }
 
 // Takes no lock and reads no state, since the machine may be in any condition by now. Writes to the
 // framebuffer console as well as the port, whether or not a display driver owns the display: there
 // is no user space left by the time a panic runs, and on machines whose debug port goes nowhere the
 // screen is the only reader.
+//
+// Kept in the ring as well, without its lock, so the next boot can read why this one stopped. A
+// processor still writing a line of its own can interleave a few characters with it.
 void panicWrite(const char *message) {
+  auto first = *Written;
   kernel::machineDebugPut('\r');
   kernel::machineDebugPut('\n');
+  keep('\n');
 
   for (; *message; ++message) {
     // Straight to the port rather than through debugWrite, whose lock may be in any state by now.
@@ -130,9 +247,12 @@ void panicWrite(const char *message) {
       kernel::machineDebugPut('\r');
     }
 
+    keep(*message);
     kernel::machineDebugPut(*message);
     kernel::consolePut(*message);
   }
+
+  writeBackKept(first);
 }
 
 namespace {

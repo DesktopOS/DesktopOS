@@ -7,7 +7,12 @@
  *   Desktop Kernel Core Component
  **********************************************************/
 #pragma once
+#include <boost/intrusive_ptr.hpp>
 #include <desktop/types.h>
+
+namespace desktop::kernel {
+class Pageset;
+} // namespace desktop::kernel
 
 // Both variants reference their arguments; the compiled-out one uses `if (false)`, which the
 // optimizer removes but the compiler still type-checks.
@@ -54,6 +59,20 @@ void debugWrite(const char *buffer, size_t length);
 // if those bytes were overwritten. Returns how many were copied. Takes debugWrite's lock, so the
 // copy is consistent; see debugLogRead in common-include/base/system/debug.h.
 size_t debugLogCopy(uint64_t position, char *buffer, size_t capacity, uint64_t &start);
+
+// Moves the text debugWrite keeps into `region`, `size` bytes of memory that a warm reset leaves as
+// it is and the next boot finds again, which the machine's startup calls once the heap is up.
+// Whatever an earlier boot left there is first copied out for debugPreviousLog. From then on every
+// write, a panic's included, is written back to memory as it is made. See
+// kernel/boot.md#the-kept-log.
+//
+// Too small a region is ignored. A machine that never calls this keeps its text where a reset
+// loses it.
+void debugKeepLog(void *region, size_t size);
+
+// What the last boot wrote, oldest byte first, as debugKeepLog found it: a pageset of `length`
+// bytes, or null if there was none.
+boost::intrusive_ptr<kernel::Pageset> debugPreviousLog(size_t &length);
 
 // Output for panics. Takes no locks, allocates nothing, and reads no state the fault might have
 // been modifying, since the machine may be in any condition.

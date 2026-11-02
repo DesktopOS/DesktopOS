@@ -162,6 +162,17 @@ at that path within the stick's data volume;
 `tools/mkdesktopfs.py --read` extracts the file from any desktopfs image, such as
 QEMU's `Data.img`.
 
+### The last boot's log
+
+On a PC the kernel keeps its ring in memory the next boot finds again, so after a
+warm reset the Logger can still read what the boot before wrote, up to a
+megabyte, ending with its last line or its panic. `logview -p` prints it;
+`Logger.read` with `previous` reads it for any program given `logger:read`. It
+lasts until the next reset, and is there whether or not `keeplog=` was given,
+since it is only memory. After a cold start, or where the firmware clears memory,
+there is none. [The kept log](../kernel/boot.md#the-kept-log) explains how the
+pages are found again.
+
 ## Standard streams
 
 A process's standard streams are each a [Stream](terminal/terminal.capnp) channel, a ring in

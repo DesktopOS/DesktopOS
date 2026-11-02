@@ -6638,6 +6638,116 @@ static int useRedirection() {
   return failures;
 }
 
+// Reads what the last boot kept through the Logger, from the start to the end, into `text`.
+// `status` is the first failure, or kSuccess.
+static desktop::base::Task readPreviousLog(desktop::base::Executor &executor,
+                                           desktop::rpc::Logger::Client &logger, std::string &text,
+                                           desktop::SystemCallError &status, int &failures) {
+  status = desktop::SystemCallError::kSuccess;
+  uint64_t position = 0;
+  for (;;) {
+    auto request = logger.readRequest();
+    request.setPosition(position);
+    request.setPrevious(true);
+    auto answered = co_await request.send();
+    if (!answered.ok()) {
+      status = answered.status();
+      break;
+    }
+
+    // Nothing is overwritten in a log that no longer changes.
+    if (answered.results().getStart() != position) {
+      debugf("  A read of the last boot's log at %llu started at %llu.\n",
+             static_cast<unsigned long long>(position),
+             static_cast<unsigned long long>(answered.results().getStart()));
+      ++failures;
+      break;
+    }
+
+    auto data = answered.results().getData();
+    if (!data.size()) {
+      break;
+    }
+    text.append(reinterpret_cast<const char *>(data.begin()), data.size());
+    position += data.size();
+  }
+
+  executor.stop();
+}
+
+// After a warm reset, a PC's Logger reads what the boot before kept. tools/run.py --power restart
+// boots a second time in the same machine and names text the first boot wrote with
+// previouslog=, hyphens standing for the spaces a boot option cannot hold, which must be there.
+// Without it the last boot may or may not have left a log, and either answer is accepted. Either
+// way the kernel's copy is only for programs granted read-log, which this is not. See
+// kernel/boot.md#the-kept-log.
+static int usePreviousLog() {
+  int failures = 0;
+
+  desktop::PagesetHandle pages;
+  size_t length = 0;
+  if (desktop::base::debugPreviousLog(desktop::base::systemHandle(), &pages, &length) ==
+      desktop::SystemCallError::kSuccess) {
+    debugf("  The last boot's log was given to a program without read-log.\n");
+    desktop::base::handleClose(pages);
+    ++failures;
+  }
+
+  desktop::base::Channel channel;
+  if (auto status = openService("logger", channel); status != desktop::SystemCallError::kSuccess) {
+    debugf("  Opening the Logger failed with %ld.\n", static_cast<long>(status));
+    return failures + 1;
+  }
+
+  desktop::base::Executor executor;
+  if (!executor.valid()) {
+    return failures + 1;
+  }
+
+  desktop::base::rpc::Client transport(executor, std::move(channel),
+                                       desktop::rpc::Logger::kInterfaceId);
+  desktop::rpc::Logger::Client logger(transport);
+  transport.start();
+
+  std::string text;
+  auto status = desktop::SystemCallError::kSuccess;
+  executor.spawn(readPreviousLog(executor, logger, text, status, failures));
+  executor.run();
+  transport.close();
+
+  auto expected = bootOption("previouslog", "");
+  std::replace(expected.begin(), expected.end(), '-', ' ');
+  if (expected.empty()) {
+    if ((status != desktop::SystemCallError::kSuccess) &&
+        (status != desktop::SystemCallError::kNotFound)) {
+      debugf("  Reading the last boot's log failed with %ld.\n", static_cast<long>(status));
+      ++failures;
+    }
+    return failures;
+  }
+
+  if (status != desktop::SystemCallError::kSuccess) {
+    debugf("  Reading the last boot's log failed with %ld.\n", static_cast<long>(status));
+    return failures + 1;
+  }
+
+  debugf("  The last boot left %zu bytes.\n", text.size());
+  if (text.find(expected) == std::string::npos) {
+    debugf("  The last boot's log does not hold \"%s\". It ends:\n", expected.c_str());
+    auto tail = text.substr(text.size() > 2048 ? text.size() - 2048 : 0);
+    size_t start = 0;
+    while (start < tail.size()) {
+      auto end = tail.find('\n', start);
+      end = (end == std::string::npos) ? tail.size() : end;
+      debugf("    | %.*s\n", static_cast<int>(end - start), tail.data() + start);
+      start = end + 1;
+    }
+    ++failures;
+  }
+
+  return failures;
+}
+
 // The utility reads the ring through Logger and writes its bytes to the stream supplied by its
 // caller. A direct debug-port line is included even when the Logger's level drops info messages.
 static int useLogview() {
@@ -26853,6 +26963,10 @@ int main(int argc, char *argv[], char *[]) {
   }
 
   if (auto result = runTest("kept log", useKeptLog)) {
+    return result;
+  }
+
+  if (auto result = runTest("previous log", usePreviousLog)) {
     return result;
   }
 

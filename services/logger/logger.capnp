@@ -79,5 +79,9 @@ interface Logger {
   # port writes as well as lines accepted by the Logger; it is independent of keeplog=.
   # Only the Logger holds the read-log right, so clients read through this method, given
   # `logger:read`.
-  read @5 (position :UInt64) -> (start :UInt64, data :Data);
+  #
+  # With `previous`, reads what the last boot kept instead, which a warm reset leaves for the next
+  # boot on a PC, from position 0 to its end, after which the result is empty. Fails with kNotFound
+  # when there is none. See kernel/boot.md#the-kept-log.
+  read @5 (position :UInt64, previous :Bool) -> (start :UInt64, data :Data);
 }

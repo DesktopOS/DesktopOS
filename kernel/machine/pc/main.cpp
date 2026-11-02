@@ -79,6 +79,19 @@ static void markRamDiskPages() {
   }
 }
 
+// The kept log's pages, which the loader reserves where the last boot's are if it can. Never freed:
+// the next boot reads them. Absent from a BootInfo written by a loader that predates them.
+static bool hasKeptLog() {
+  return (Boot.size >= offsetof(BootInfo, keptLogSize) + sizeof(Boot.keptLogSize)) &&
+         Boot.keptLogSize;
+}
+
+static void markKeptLogPages() {
+  if (hasKeptLog()) {
+    markPageRangeInUse(Boot.keptLogBase, Boot.keptLogSize);
+  }
+}
+
 // The loader process's initial thread, suspended. The thread holds the process, which holds its
 // address space, so this is the only reference boot needs.
 static ThreadRef LoaderThread;
@@ -278,10 +291,18 @@ void startup(const BootInfo *bootInfo) {
   markKernelPages();
   markBootArchivePages();
   markRamDiskPages();
+  markKeptLogPages();
   markLoaderPages();
   initializeMemory();
 
   initializeKernel();
+
+  // As soon as the heap can hold the last boot's text, so as little as possible of this boot's
+  // early output is written where a reset loses it. Read through the direct map, which covers the
+  // pages because the loader allocated them from usable memory.
+  if (hasKeptLog()) {
+    debugKeepLog(physicalAddressToVirtual(Boot.keptLogBase), Boot.keptLogSize);
+  }
   initializeRandom();
   addFirmwareSeed();
 

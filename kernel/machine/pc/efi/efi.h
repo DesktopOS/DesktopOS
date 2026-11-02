@@ -77,6 +77,15 @@ constexpr Guid kAcpi20Table{
 constexpr Guid kAcpi10Table{
     0xeb9d2d30, 0x2d88, 0x11d3, {0x9a, 0x16, 0x00, 0x90, 0x27, 0x3f, 0xc1, 0x4d}};
 
+// The vendor GUID of the loader's own variables, made for this loader.
+constexpr Guid kDesktopVariables{
+    0x6a3f5e2c, 0x9b1d, 0x4f0e, {0x8c, 0x47, 0x2d, 0x5e, 0x91, 0xa0, 0x3b, 0x7c}};
+
+// Variable attributes: kept across a power cycle, and readable only before ExitBootServices, which
+// is all the loader needs since the kernel calls no runtime services.
+constexpr uint32_t kVariableNonVolatile = 1;
+constexpr uint32_t kVariableBootServiceAccess = 2;
+
 enum class AllocateType : uint32_t {
   kAnyPages = 0,
   kMaxAddress = 1,
@@ -185,6 +194,24 @@ struct BootServices {
   Status (*locateProtocol)(const Guid *protocol, void *registration, void **interface);
 };
 
+struct RuntimeServices {
+  TableHeader header;
+
+  void *unusedGetTime;
+  void *unusedSetTime;
+  void *unusedGetWakeupTime;
+  void *unusedSetWakeupTime;
+
+  void *unusedSetVirtualAddressMap;
+  void *unusedConvertPointer;
+
+  Status (*getVariable)(const char16_t *name, const Guid *vendor, uint32_t *attributes,
+                        uint64_t *size, void *data);
+  void *unusedGetNextVariableName;
+  Status (*setVariable)(const char16_t *name, const Guid *vendor, uint32_t attributes,
+                        uint64_t size, const void *data);
+};
+
 struct ConfigurationTable {
   Guid vendorGuid;
   void *vendorTable;
@@ -203,7 +230,7 @@ struct SystemTable {
   Handle standardErrorHandle;
   SimpleTextOutputProtocol *standardError;
 
-  void *runtimeServices;
+  RuntimeServices *runtimeServices;
   BootServices *bootServices;
 
   uint64_t configurationTableEntries;

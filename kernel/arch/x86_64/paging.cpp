@@ -25,6 +25,24 @@ namespace desktop::kernel {
 
 void writebackDataCache(const void *, size_t) {}
 
+void writeBackToMemory(const void *address, size_t size) {
+  if (!size) {
+    return;
+  }
+
+  // CLFLUSH's line size is CPUID leaf 1's EBX[15:8] times eight, which is 64 on every x86-64
+  // processor made.
+  constexpr uintptr_t kLine = 64;
+  auto line = reinterpret_cast<uintptr_t>(address) & ~(kLine - 1);
+  auto end = reinterpret_cast<uintptr_t>(address) + size;
+  for (; line < end; line += kLine) {
+    asm volatile("clflush %0" ::"m"(*reinterpret_cast<const char *>(line)) : "memory");
+  }
+
+  // CLFLUSH is ordered only against stores and other flushes; this waits for the lines to leave.
+  asm volatile("mfence" ::: "memory");
+}
+
 // x86-64 keeps instruction fetch coherent with stores, through any alias.
 void synchronizeInstructions(const void *, size_t) {}
 void invalidateDataCache(void *, size_t) {}
