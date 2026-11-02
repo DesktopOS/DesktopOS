@@ -932,8 +932,9 @@ clipboard does not hold it. `clipboardFormats` lists the formats it holds, in th
 gave them, so a reader that takes several, such as a browser, asks for the ones there are.
 `text/plain` (`window::kClipboardText`) is UTF-8 text, which is what text fields copy and paste;
 other formats hold any bytes. Bytes are preserved without line-ending
-normalization, including embedded NULs. The formats in use are `text/plain` and
-[a file manager's files](../library/ui/files.md#cut-copy-paste-and-delete).
+normalization, including embedded NULs. The formats in use are `text/plain`,
+[a file manager's files](../library/ui/files.md#cut-copy-paste-and-delete), and those ported
+programs write beside text, such as Chromium's `text/html`.
 
 Writes whose data together exceed
 [`window::kMaximumClipboardBytes`](../user-include/window/clipboard.h) (32 KiB), with more than
