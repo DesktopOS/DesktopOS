@@ -253,13 +253,14 @@ public:
 
   // Takes a crash the Loader gave; see CrashReporter.crashed.
   void take(base::Exception exception, base::Process process, const ExceptionReport &report,
-            std::string program, std::string path, uint64_t session, bool service) {
+            std::string program, std::string path, uint64_t session, bool service, bool helper) {
     auto crash = std::make_unique<Crash>();
     crash->identifier = ++lastIdentifier_;
     crash->program = std::move(program);
     crash->path = std::move(path);
     crash->session = session;
     crash->service = service;
+    crash->helper = helper;
     crash->report = report;
 
     timespec now{};
@@ -273,12 +274,12 @@ public:
 
 private:
   // The order matters: everything that needs the process is read before anything that may wait,
-  // and a service, which other programs may be waiting on, is ended before anything that waits for
-  // a file. See services/crashreporter.md#what-happens.
+  // and a service, which other programs may be waiting on, or a helper, whose launcher is, is ended
+  // before anything that waits for a file. See services/crashreporter.md#what-happens.
   base::Task handle(std::unique_ptr<Crash> crash, base::Exception exception,
                     base::Process process) {
     capture(process.handle(), *crash);
-    if (crash->service) {
+    if (crash->service || crash->helper) {
       end(*crash, exception);
     }
 
@@ -290,10 +291,18 @@ private:
 
     crash->memory.clear();
     crash->memory.shrink_to_fit();
-    listed_.push_back(listed(*crash));
+    auto helper = crash->helper;
+    if (!helper) {
+      listed_.push_back(listed(*crash));
+    }
     recent_.push_back(std::move(*crash));
     if (recent_.size() > kKeptCrashes) {
       recent_.pop_front();
+    }
+
+    // A helper's launcher shows what its crash means, so the desktop shows nothing of it.
+    if (helper) {
+      co_return;
     }
 
     // An application is held for Debug while the Shell can offer it, and ended otherwise. The
@@ -563,7 +572,7 @@ public:
 
     service_.take(context.paramHandles.exception.take(), context.paramHandles.process.take(),
                   report, parameters.getProgram().cStr(), parameters.getPath().cStr(),
-                  parameters.getSession(), parameters.getService());
+                  parameters.getSession(), parameters.getService(), parameters.getHelper());
     context.reply();
     co_return;
   }

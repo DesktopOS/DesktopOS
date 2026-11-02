@@ -3289,6 +3289,14 @@ private:
     desktop::base::exceptionResolve(exception, desktop::ExceptionResolution::kTerminate);
   }
 
+  // Whether `session` was launched by a running process of the same application, as a browser
+  // launches its renderers: the launcher sees it end and says what that means itself, so the crash
+  // reporter shows nothing of its crash. See services/crashreporter.md#helpers.
+  bool helping(const Session &session) {
+    const auto *launcher = session.launcherSession ? sessionById(session.launcherSession) : nullptr;
+    return launcher && !launcher->ended && (launcher->application == session.application);
+  }
+
   // The crash reporter's session if it is running and is not `session`, whose crash it would wait
   // for. It is never started for a crash: what a start opens and loads may be what crashed. See
   // services/crashreporter.md#what-the-loader-sends.
@@ -3362,6 +3370,7 @@ private:
         request.setPath(session->launched.path.c_str());
         request.setSession(sessionId);
         request.setService(session->provided != nullptr);
+        request.setHelper(helping(*session));
 
         // The reporter bounds how long it holds the process, except for a debugger it hands the
         // crash to, so the Loader sets no deadline as it does for a launcher's crash handler.

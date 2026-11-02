@@ -111,6 +111,7 @@
 #include <logger.rpc.h>
 #include <malloc.h>
 #include <mutex>
+#include <open.rpc.h>
 #include <pointer.capnp.h>
 #include <pointer.rpc.h>
 #include <policy.capnp.h>
@@ -20318,32 +20319,65 @@ static desktop::base::Task childLauncher(desktop::base::Executor &executor,
                                          long expected, desktop::ChildOptions options,
                                          const std::function<int(desktop::LaunchedChild &)> &watch,
                                          int &failures) {
-  auto request = loader.launchRequest();
-  request.setName("TestSuite");
-  auto arguments = request.initArguments(2);
-  arguments.set(0, "TestSuite");
-  arguments.set(1, argument);
-  request.setDebug(options.debug);
+  desktop::base::Process child;
+  desktop::base::Suspension suspension;
 
   // The far end of the crash handler channel the child's exceptions arrive on, for `watch`.
   desktop::base::Channel crashes;
-  if (options.crashHandler) {
-    auto pair = desktop::base::Channel::create();
-    request.handles.crashHandler = std::move(pair.first);
-    crashes = std::move(pair.second);
-  }
 
-  auto launched = co_await request.send();
-  if (!launched.ok()) {
-    debugf("  launching TestSuite %s failed with %ld.\n", argument,
-           static_cast<long>(launched.status()));
-    ++failures;
-    executor.stop();
-    co_return;
-  }
+  if (options.opened) {
+    auto opened = co_await desktop::base::openService(executor, "open");
+    if (opened.ok()) {
+      desktop::base::rpc::Client transport(executor, opened.handles.service.take(),
+                                           desktop::rpc::Open::kInterfaceId);
+      desktop::rpc::Open::Client broker(transport);
+      transport.start();
+      auto request = broker.commandRequest();
+      auto arguments = request.initArguments(2);
+      arguments.set(0, "TestSuite");
+      arguments.set(1, argument);
+      request.setTerminal(false);
+      auto answer = co_await request.send();
+      transport.stop();
+      if (answer.ok()) {
+        child = answer.handles.process.take();
+      } else {
+        debugf("  opening TestSuite %s failed with %ld.\n", argument,
+               static_cast<long>(answer.status()));
+      }
+    } else {
+      debugf("  opening \"open\" failed with %ld.\n", static_cast<long>(opened.status()));
+    }
+    if (!child.valid()) {
+      ++failures;
+      executor.stop();
+      co_return;
+    }
+  } else {
+    auto request = loader.launchRequest();
+    request.setName("TestSuite");
+    auto arguments = request.initArguments(2);
+    arguments.set(0, "TestSuite");
+    arguments.set(1, argument);
+    request.setDebug(options.debug);
+    if (options.crashHandler) {
+      auto pair = desktop::base::Channel::create();
+      request.handles.crashHandler = std::move(pair.first);
+      crashes = std::move(pair.second);
+    }
 
-  desktop::base::Process child = launched.handles.process.take();
-  desktop::base::Suspension suspension = launched.handles.suspension.take();
+    auto launched = co_await request.send();
+    if (!launched.ok()) {
+      debugf("  launching TestSuite %s failed with %ld.\n", argument,
+             static_cast<long>(launched.status()));
+      ++failures;
+      executor.stop();
+      co_return;
+    }
+
+    child = launched.handles.process.take();
+    suspension = launched.handles.suspension.take();
+  }
 
   // Blocking calls are fine here: nothing else runs on this executor once the launch has replied.
   // A watcher given a suspension closes it when it is ready for the child to run.

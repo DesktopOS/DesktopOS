@@ -68,6 +68,10 @@ struct Crash {
   uint64_t session = 0;
   bool service = false;
 
+  // Launched by a running process of the same application, which answers for its ending; see
+  // CrashReporter.crashed.
+  bool helper = false;
+
   // When it was received, in seconds since 1970 UTC.
   int64_t time = 0;
   ExceptionReport report{};

@@ -19,7 +19,7 @@ Loader calls `CrashReporter.crashed` with:
 - the process, with `kObserve`, `kInspect` and `kTerminate`: it can read the process and end it
   but not change it;
 - the exception's report, and the program's name, the path its image was loaded from, its
-  session, and whether it provides a service.
+  session, whether it provides a service, and whether it is a [helper](#helpers).
 
 The service starts at boot (`"start": "boot"` in [crashreporter.json](crashreporter/crashreporter.json)), and the
 Loader gives it crashes only once it is running: starting it opens the namespace and loads it from
@@ -37,10 +37,11 @@ that keeps it from waiting on what crashed:
 
 1. **Capture.** Everything it needs of the process, read through the kernel alone: see
    [Capturing](#capturing).
-2. **End a service.** A program that provides a service may be what other programs, the service's
-   own logging, or its files wait for, so it is ended as soon as it has been captured, and the
-   Loader starts it again or restarts the machine as it would for any service that ends
-   ([when a service ends](../library/loader.md#when-a-service-ends)).
+2. **End a service or a helper.** A program that provides a service may be what other programs,
+   the service's own logging, or its files wait for, so it is ended as soon as it has been
+   captured, and the Loader starts it again or restarts the machine as it would for any service
+   that ends ([when a service ends](../library/loader.md#when-a-service-ends)). A
+   [helper](#helpers)'s launcher waits to see it end, so it is ended then too.
 3. **Name** each frame's object and function, from the objects' files: see
    [Naming frames](#naming-frames).
 4. **Log** it: see [The log](#the-log).
@@ -50,7 +51,20 @@ that keeps it from waiting on what crashed:
 7. **Hold or end an application**, which nothing is waiting on. While a Shell is connected to the
    service's bar item, it holds the process stopped for 15 seconds, as long as the
    [notice](#on-the-desktop) shows, so Debug can give it to a debugger; Restart, Dismiss and Debug
-   end the hold sooner. Otherwise, as in the test suite, it ends the process at once.
+   end the hold sooner. Otherwise, as in the test suite, it ends the process at once. A helper,
+   already ended, is not shown on the desktop at all.
+
+## Helpers
+
+A process that a running process of the same application launched is a helper of it, as a
+browser's renderers and utility processes are of the browser: the Loader says so when it gives the
+crash (`helper` in `CrashReporter.crashed`), comparing the identities it gives the two programs'
+services ([Provider.connect](loader/service_registry.capnp)), so a bundle's helpers are those it
+launches from its own program. The launcher sees its helper end, by its exit code, and shows what
+that means itself, as a browser shows a tab whose renderer crashed. So a helper's crash is
+captured, named, logged, written and kept for `recent` as any other, but the process is ended as
+soon as it has been captured, and the crash gets no notice, no place in the bar item's menu and no
+Restart or Debug. A helper whose launcher has ended is reported as an application.
 
 ## Capturing
 
@@ -188,6 +202,7 @@ The service publishes a [bar item](../library/bar/README.md), `bar.crashreporter
 
 - **The notice**: "Shell quit unexpectedly.", with Details… and, for an application, Restart, and
   Debug while its process is held; see [notifications](../apps/shell/README.md#notifications).
+  A [helper](#helpers)'s crash has none, and is not in the menu below.
 - **The icon**, a warning, while there are crashes no one has dismissed. Its tooltip names the
   program, or counts them.
 - **Its menu**: the last 8 such crashes, newest first, each with the time it happened and a menu of
@@ -247,9 +262,11 @@ and build IDs, a text report naming both, and a minidump. It also checks that a 
 cannot give a crash. Every other test that ends a child with a fault goes through the service too.
 
 `debugger` in [debugger.cpp](../apps/testsuite/debugger.cpp) connects to the service's bar item as
-the Shell does, which makes the service hold the next crash, crashes a child, presses Debug, and
-speaks the GDB remote protocol to the lldb-server it starts: the stop is the fault's `SIGSEGV`,
-both threads are listed, continuing is refused, and killing ends the child.
+the Shell does, which makes the service hold an application's crash. A child of the suite's own,
+a helper, crashes first: it is listed in `recent`, ends within five seconds and is not offered to
+Debug. Then a child the Open service started crashes, and the test presses Debug and speaks the
+GDB remote protocol to the lldb-server it starts: the stop is the fault's `SIGSEGV`, both threads
+are listed, continuing is refused, and killing ends the child.
 
 `meson test 'crash reporter'` in a build directory checks the walk, the symbol tables, the build
 ID, the wording, the layout of a minidump, and what the bar item and Details show on the build

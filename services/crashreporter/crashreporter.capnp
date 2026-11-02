@@ -79,7 +79,9 @@ interface CrashReporter {
   # is given them; the process's other threads are already suspended. `program` is the program's
   # name, `path` where its image was loaded from, and `session` the Loader's session for it.
   # `service` says it provides a service, which other programs may be waiting on, so it is ended as
-  # soon as it has been captured.
+  # soon as it has been captured. `helper` says a running process of the same application launched
+  # it, as a browser launches its renderers, and answers for its ending: it is ended as soon as it
+  # has been captured too, and its crash is recorded but not shown on the desktop.
   #
   # kAccessDenied from any connection but the Loader's; kInvalid for a report of the wrong size.
   crashed @0 (exception :UInt32 $Rpc.handle(exception),
@@ -88,7 +90,8 @@ interface CrashReporter {
               program   :Text,
               path      :Text,
               session   :UInt64,
-              service   :Bool) -> ();
+              service   :Bool,
+              helper    :Bool) -> ();
 
   # The crashes the service has recorded since it started, oldest first: the most recent, up to
   # kKeptCrashes in crashreporter.cpp. A crash is listed once its process has been ended and what it

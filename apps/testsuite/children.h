@@ -16,10 +16,13 @@ namespace desktop {
 
 // How a child is launched: `debug` gives the launcher every right to it and starts it suspended,
 // and `crashHandler` routes its unhandled exceptions to a channel the watcher reads. See
-// Loader.launch in services/loader/loader.capnp.
+// Loader.launch in services/loader/loader.capnp. `opened` starts it through the Open service, as a
+// person's command line is (Open.command), rather than from the suite, so its crash is not a
+// helper's (services/crashreporter.md#helpers); it takes neither of the others.
 struct ChildOptions {
   bool debug = false;
   bool crashHandler = false;
+  bool opened = false;
 };
 
 // A launched child as its watcher sees it. A watcher closes `suspension`, if valid, when the child
