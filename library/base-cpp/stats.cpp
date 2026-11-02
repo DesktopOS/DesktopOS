@@ -15,6 +15,7 @@
 #include <base/rpc/client.h>
 #include <base/stats.h>
 #include <memory>
+#include <mutex>
 #include <service_registry.capnp.h>
 #include <service_registry.rpc.h>
 #include <stats.capnp.h>
@@ -448,8 +449,15 @@ base::Task readSpaceFrom(base::Executor &executor, rpc::Stats::Client &stats, st
 // Opened by an explicit call rather than a static constructor, which would connect to the
 // statistics service in every program linking this library (all of them). See library/README.md on
 // the cost of static constructors in shared objects.
+//
+// One executor and client serve the whole process, and each read runs them on its caller's thread,
+// so `mutex` keeps reads to one thread at a time: an executor is single-threaded, and two threads
+// running it at once corrupt its queue and the client's calls, as two of Chromium's threads calling
+// statvfs together did.
 class Connection {
 public:
+  std::mutex &mutex() { return mutex_; }
+
   rpc::Stats::Client *client() {
     if (reached_ && !(transport_ && base::connectionLost(*transport_))) {
       return stats_.get();
@@ -484,6 +492,7 @@ public:
   base::Executor &executor() { return executor_; }
 
 private:
+  std::mutex mutex_;
   base::Executor executor_;
   bool reached_ = false;
   std::unique_ptr<base::rpc::Client> transport_;
@@ -494,136 +503,83 @@ Connection &connection() {
   static Connection instance;
   return instance;
 }
+
+// Runs the read `start` makes on the shared connection, from any thread, one at a time. False if
+// the service cannot be reached or the read failed.
+template <typename Start> bool withStats(Start start) {
+  auto &shared = connection();
+  std::lock_guard lock(shared.mutex());
+  auto *stats = shared.client();
+  if (!stats) {
+    return false;
+  }
+
+  auto ok = false;
+  auto &executor = shared.executor();
+  executor.spawn(start(executor, *stats, ok));
+  executor.run();
+  return ok;
+}
 } // namespace
 
 bool readMemory(Memory &into) {
-  auto *stats = connection().client();
-  if (!stats) {
-    return false;
-  }
-
-  auto ok = false;
-  auto &executor = connection().executor();
-  executor.spawn(readMemoryFrom(executor, *stats, into, ok));
-  executor.run();
-  return ok;
+  return withStats([&](base::Executor &executor, rpc::Stats::Client &stats, bool &ok) {
+    return readMemoryFrom(executor, stats, into, ok);
+  });
 }
 
 bool readProcessors(std::vector<Processor> &into, uint64_t &upMicroseconds) {
-  auto *stats = connection().client();
-  if (!stats) {
-    return false;
-  }
-
-  auto ok = false;
-  auto &executor = connection().executor();
-  executor.spawn(readProcessorsFrom(executor, *stats, into, upMicroseconds, ok));
-  executor.run();
-  return ok;
+  return withStats([&](base::Executor &executor, rpc::Stats::Client &stats, bool &ok) {
+    return readProcessorsFrom(executor, stats, into, upMicroseconds, ok);
+  });
 }
 
 bool readProcesses(std::vector<Process> &into) {
-  auto *stats = connection().client();
-  if (!stats) {
-    return false;
-  }
-
-  auto ok = false;
-  auto &executor = connection().executor();
-  executor.spawn(readProcessesFrom(executor, *stats, into, ok));
-  executor.run();
-  return ok;
+  return withStats([&](base::Executor &executor, rpc::Stats::Client &stats, bool &ok) {
+    return readProcessesFrom(executor, stats, into, ok);
+  });
 }
 
 bool readMounts(std::vector<Mount> &into) {
-  auto *stats = connection().client();
-  if (!stats) {
-    return false;
-  }
-
-  auto ok = false;
-  auto &executor = connection().executor();
-  executor.spawn(readMountsFrom(executor, *stats, into, ok));
-  executor.run();
-  return ok;
+  return withStats([&](base::Executor &executor, rpc::Stats::Client &stats, bool &ok) {
+    return readMountsFrom(executor, stats, into, ok);
+  });
 }
 
 bool readDevices(std::vector<Device> &into, const char *deviceClass) {
-  auto *stats = connection().client();
-  if (!stats) {
-    return false;
-  }
-
-  auto ok = false;
-  auto &executor = connection().executor();
-  executor.spawn(readDevicesFrom(executor, *stats, into, deviceClass ? deviceClass : "", ok));
-  executor.run();
-  return ok;
+  return withStats([&](base::Executor &executor, rpc::Stats::Client &stats, bool &ok) {
+    return readDevicesFrom(executor, stats, into, deviceClass ? deviceClass : "", ok);
+  });
 }
 
 bool readAllocator(Allocator &into) {
-  auto *stats = connection().client();
-  if (!stats) {
-    return false;
-  }
-
-  auto ok = false;
-  auto &executor = connection().executor();
-  executor.spawn(readAllocatorFrom(executor, *stats, into, ok));
-  executor.run();
-  return ok;
+  return withStats([&](base::Executor &executor, rpc::Stats::Client &stats, bool &ok) {
+    return readAllocatorFrom(executor, stats, into, ok);
+  });
 }
 
 bool readThreads(uint64_t process, std::vector<Thread> &into) {
-  auto *stats = connection().client();
-  if (!stats) {
-    return false;
-  }
-
-  auto ok = false;
-  auto &executor = connection().executor();
-  executor.spawn(readThreadsFrom(executor, *stats, process, into, ok));
-  executor.run();
-  return ok;
+  return withStats([&](base::Executor &executor, rpc::Stats::Client &stats, bool &ok) {
+    return readThreadsFrom(executor, stats, process, into, ok);
+  });
 }
 
 bool readSpace(const char *target, Space &into) {
-  auto *stats = connection().client();
-  if (!stats) {
-    return false;
-  }
-
-  auto ok = false;
-  auto &executor = connection().executor();
-  executor.spawn(readSpaceFrom(executor, *stats, target ? target : "", into, ok));
-  executor.run();
-  return ok;
+  return withStats([&](base::Executor &executor, rpc::Stats::Client &stats, bool &ok) {
+    return readSpaceFrom(executor, stats, target ? target : "", into, ok);
+  });
 }
 
 bool readNetwork(Network &into) {
-  auto *stats = connection().client();
-  if (!stats) {
-    return false;
-  }
-
-  auto ok = false;
-  auto &executor = connection().executor();
-  executor.spawn(readNetworkFrom(executor, *stats, into, ok));
-  executor.run();
-  return ok;
+  return withStats([&](base::Executor &executor, rpc::Stats::Client &stats, bool &ok) {
+    return readNetworkFrom(executor, stats, into, ok);
+  });
 }
 
 bool readEnergy(Energy &into) {
-  auto *stats = connection().client();
-  if (!stats) {
-    return false;
-  }
-
-  auto ok = false;
-  auto &executor = connection().executor();
-  executor.spawn(readEnergyFrom(executor, *stats, into, ok));
-  executor.run();
-  return ok;
+  return withStats([&](base::Executor &executor, rpc::Stats::Client &stats, bool &ok) {
+    return readEnergyFrom(executor, stats, into, ok);
+  });
 }
 
 bool read(Snapshot &into, const Wanted &wanted) {

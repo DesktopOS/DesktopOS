@@ -12,8 +12,9 @@
 #include <string>
 #include <vector>
 
-// Synchronous, structured machine statistics. Each call uses its own executor to
-// avoid running unrelated work on the caller's executor. See services/stats.md.
+// Synchronous, structured machine statistics. Each call runs this library's own executor and
+// connection on the calling thread, so it runs no unrelated work on the caller's executor. Any
+// thread may call; calls from several threads take turns. See services/stats.md.
 namespace desktop::stats {
 
 enum class Pressure : uint8_t { kNormal, kWarning, kCritical };
