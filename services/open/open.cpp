@@ -616,6 +616,18 @@ std::string schemeOf(std::string_view url) {
   return applications::isScheme(scheme) ? scheme : std::string();
 }
 
+// The scheme of a URL Open.url and Open.urlHandlers take, or empty for one they refuse: one with
+// no scheme, longer than an intent carries or holding a control character.
+std::string urlScheme(std::string_view url) {
+  if ((url.size() > Intent::kMaximumUrl) || std::ranges::any_of(url, [](char character) {
+        auto byte = static_cast<unsigned char>(character);
+        return (byte < 0x20) || (byte == 0x7f);
+      })) {
+    return {};
+  }
+  return schemeOf(url);
+}
+
 // Whether an intent is within the bounds one may carry, with paths a view could hold.
 bool checkIntent(const Intent &intent) {
   if ((intent.url.size() > Intent::kMaximumUrl) || (intent.files.size() > Intent::kMaximumFiles)) {
@@ -915,12 +927,8 @@ public:
   // A URL opened by its scheme alone, as plumbing opens one a rule made. See Open.url.
   base::rpc::Handled url(UrlContext context) override {
     std::string url = context.params().getUrl().cStr();
-    auto scheme = schemeOf(url);
-    if (scheme.empty() || (url.size() > Intent::kMaximumUrl) ||
-        std::ranges::any_of(url, [](char character) {
-          auto byte = static_cast<unsigned char>(character);
-          return (byte < 0x20) || (byte == 0x7f);
-        })) {
+    auto scheme = urlScheme(url);
+    if (scheme.empty()) {
       context.fail(SystemCallError::kInvalid);
       co_return;
     }
@@ -950,6 +958,26 @@ public:
     }
     context.results().setApplication(chosen.c_str());
     reply(context, process);
+    co_return;
+  }
+
+  // The applications Open.url would choose among, in its order. See Open.urlHandlers.
+  base::rpc::Handled urlHandlers(UrlHandlersContext context) override {
+    auto scheme = urlScheme(context.params().getUrl().cStr());
+    if (scheme.empty()) {
+      context.fail(SystemCallError::kInvalid);
+      co_return;
+    }
+    // Nothing waits between ranking and replying, so the catalog the ranking points into stays as
+    // it is.
+    auto ranked = broker_.rankScheme(scheme);
+    auto handlers = context.results().initHandlers(static_cast<unsigned>(ranked.size()));
+    for (unsigned index = 0; index < handlers.size(); ++index) {
+      handlers[index].setApplication(ranked[index].handler->application().c_str());
+      handlers[index].setName(ranked[index].handler->name.c_str());
+      handlers[index].setChosen(ranked[index].chosen);
+    }
+    context.reply();
     co_return;
   }
 

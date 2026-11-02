@@ -187,9 +187,11 @@ characters, else `kInvalid`. The [sniffer](#the-sniffer) matches it, seeing no f
 - **A URL** goes to the application the person chose for its scheme in `system.opening.schemes`,
   if it declares the scheme, or else to one that declares it, the system's before bundles, then by
   name. The application is given an intent of the URL. `Open.url` opens a URL a program already
-  has the same way, with no rule between, as a browser opens a link it does not show itself; it
-  refuses one with no scheme, longer than `Intent::kMaximumUrl` or holding a control character
-  with `kInvalid`.
+  has the same way, with no rule between, as a browser opens a link it does not show itself, and
+  `Open.urlHandlers` names the applications it would choose among, in that order, as
+  `Open.handlers` does for files, so the browser can say which one a link would open. Both refuse
+  a URL with no scheme, longer than `Intent::kMaximumUrl` or holding a control character with
+  `kInvalid`.
 - **A file**, when relative, is in the caller's `folder`, and without one is not found. Its type is
   found by the sniffer as any file's is, and it is opened as `Open.files` opens one, with the line
   and column in its intent. It is given to write, and to read only where whoever's file it is may

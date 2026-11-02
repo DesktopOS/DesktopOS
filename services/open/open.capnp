@@ -104,6 +104,11 @@ interface Open {
   # kInvalid for a URL with no scheme, longer than Intent's kMaximumUrl or holding a control
   # character; kNotFound when nothing installed opens its scheme; kCanceled as for `application`.
   url @8 (url :Text) -> (process :UInt32 $Rpc.handle(process), application :Text);
+
+  # The installed applications that open URLs of `url`'s scheme, first the one url would choose,
+  # as handlers lists those for files: so a browser asking whether to open a link elsewhere can
+  # name the application. Empty when nothing installed opens it. kInvalid as for url.
+  urlHandlers @9 (url :Text) -> (handlers :List(Handler));
 }
 
 # An installed application that opens files of a type, as its manifest's `opens` declares.

@@ -510,6 +510,28 @@ Plumbed openUrl(const std::string &url) {
   return plumbed;
 }
 
+// The applications Open.urlHandlers names for `url`, by identity, or its status as a negative
+// number in a list of one.
+std::vector<std::string> urlHandlers(const std::string &url) {
+  auto opened = base::openService("open");
+  if (!opened.ok()) {
+    return {std::to_string(-static_cast<int>(opened.status()))};
+  }
+  base::rpc::Client transport(opened.handles.service.take(), rpc::Open::kInterfaceId);
+  rpc::Open::Client broker(transport);
+  auto request = broker.urlHandlersRequest();
+  request.setUrl(url.c_str());
+  auto answer = request.send().wait();
+  if (!answer.ok()) {
+    return {std::to_string(-static_cast<int>(answer.status()))};
+  }
+  std::vector<std::string> handlers;
+  for (auto handler : answer.results().getHandlers()) {
+    handlers.emplace_back(handler.getApplication().cStr());
+  }
+  return handlers;
+}
+
 // A program the suite launches to stand for a Terminal's shell: sleep, seeing only `view`, to
 // read. Its session, or zero, with the process in `child`.
 uint64_t sleeper(const std::vector<std::string> &view, base::Process &child) {
@@ -670,6 +692,11 @@ void handled(Checks &checks, const std::string &root) {
                 true, "opening a URL with the application opening its scheme");
   checks.expect(static_cast<int>(openUrl("nothing:here").status),
                 static_cast<int>(SystemCallError::kNotFound), "opening a URL nothing opens");
+  checks.expect(urlHandlers("probe:named") == std::vector<std::string>{program} &&
+                    urlHandlers("nothing:here").empty() &&
+                    urlHandlers("no scheme") == std::vector<std::string>{std::to_string(
+                                                    -static_cast<int>(SystemCallError::kInvalid))},
+                true, "naming the applications that open a URL");
   for (const auto &invalid : {std::string("no scheme"), std::string("probe:a\nb"),
                               "probe:" + std::string(open::Intent::kMaximumUrl, 'a')}) {
     checks.expect(static_cast<int>(openUrl(invalid).status),
