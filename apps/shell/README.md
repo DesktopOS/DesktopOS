@@ -170,6 +170,13 @@ item's picture, a meter and its text, in the HUD's colors ([notice.h](notice.h))
 item reports it. A slider or Settings changing the level announces nothing. Nothing tests this
 automatically; it was checked on the screen under QEMU with the volume keys.
 
+A notice with actions, as a [crash's](../../services/crashreporter.md#on-the-desktop) has, shows
+the item's picture and its text with a button for each action below, and stays for 15 seconds, or
+until one is pressed, which closes it and acts as choosing the action from the item's menu does: a
+dialog the item answers with opens. Its surface takes the pointer but not focus as it opens, so
+what a person is typing stays where it was; pressing it focuses it, and focus leaving closes it.
+This was checked on the screen under QEMU with a crash on 2026-11-02.
+
 ## Testing
 
 `Shell --smoke` opens the panel, paints the bar, opens the launcher with "s" typed in it,

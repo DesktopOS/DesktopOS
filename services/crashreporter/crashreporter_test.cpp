@@ -7,6 +7,7 @@
  *   Desktop Crash Reporter
  **********************************************************/
 #include "frames.h"
+#include "item.h"
 #include "minidump.h"
 #include "record.h"
 #include "symbols.h"
@@ -345,6 +346,59 @@ void checkMinidump() {
   auto [misc, miscSize] = streams.found[15];
   check(streams.at<uint32_t>(misc + 8) == 42, "the process ID is in the miscellaneous stream");
 }
+void checkItem() {
+  check(!itemState({}).shown, "without crashes the item is not on the bar");
+
+  auto state = itemState({{1, "Files", "17:01", true}, {2, "Network", "17:02", false}});
+  check(state.shown && state.icon.set == "Controls.icons" && state.icon.name == "warning",
+        "with crashes the item shows a warning");
+  check(state.tooltip == "2 programs quit unexpectedly", "the tooltip counts the crashes");
+  check(state.popup == bar::Popup::Menus && state.menus.size() == 3 &&
+            state.menus[0].entries.size() == 4 &&
+            state.menus[0].entries[0].identifier == "crash-2" &&
+            state.menus[0].entries[0].detail == "17:02" &&
+            state.menus[0].entries[1].identifier == "crash-1" &&
+            state.menus[0].entries[3].identifier == "dismiss-all",
+        "the menu lists the crashes newest first, then Dismiss All");
+  const auto *service = state.menu("crash-2");
+  check(service && service->entries.size() == 4 && service->entries[0].identifier == "details-2" &&
+            !service->entries[1].enabled && service->entries[3].identifier == "dismiss-2",
+        "a crash's menu offers Details and Dismiss, and Restart only for an application");
+  check(state.notice.text == "Network quit unexpectedly." && state.notice.actions.size() == 1 &&
+            state.notice.actions[0].identifier == "details-2",
+        "the notice is the newest crash's, without Restart for a service");
+  state = itemState({{1, "Files", "17:01", true}});
+  check(state.notice.actions.size() == 2 && state.notice.actions[1].identifier == "restart-1",
+        "an application's notice offers Restart");
+
+  Named named;
+  check(parse("restart-12", named) && named.action == "restart" && named.identifier == 12,
+        "an entry names its action and crash");
+  check(!parse("dismiss-all", named) && !parse("details-", named), "other identifiers name none");
+  check(displayName("/Desktop/Apps/Files") == "Files", "a program is shown by its own name");
+
+  Crash crash;
+  crash.identifier = 3;
+  crash.program = "Files";
+  crash.report.type = ExceptionType::kPageFault;
+  crash.report.access = ExceptionAccess::kWrite;
+  crash.report.threadId = 7;
+  Thread thread;
+  thread.id = 7;
+  thread.frames.push_back({.pc = 0x1000, .module = "Files", .offset = 0x10, .function = "open"});
+  crash.threads.push_back(thread);
+  crash.text = "/User/State/CrashReporter/x.txt";
+  auto form = detailsForm(crash, true);
+  check(form.identifier == "details-3" && form.title == "Files quit unexpectedly" &&
+            form.submit == "Restart" && form.fields.size() == 4 &&
+            form.fields[0].label ==
+                "It crashed with a page fault writing 0x0, where nothing is mapped." &&
+            form.fields[1].label == "#0 open in Files" &&
+            form.fields[2].label == "Its report is in /User/State/CrashReporter:" &&
+            form.fields[3].label == "x.txt",
+        "Details says what happened, where, and offers Restart");
+  check(detailsForm(crash, false).submit.empty(), "a service's Details only closes");
+}
 } // namespace
 
 int main() {
@@ -352,6 +406,7 @@ int main() {
   checkSymbols();
   checkWording();
   checkMinidump();
+  checkItem();
   if (failures) {
     printf("%d checks failed\n", failures);
     return 1;

@@ -177,6 +177,26 @@ It names the stop `Exception 0x0000000b encountered at address 0x0`, since only 
 knows does it read the exception code as a signal. The toolchain's lldb, which knows DesktopOS
 live, reads the platform as generic Unix too, and was not tried.
 
+## On the desktop
+
+The service publishes a [bar item](../library/bar/README.md), `bar.crashreporter`
+([item.cpp](crashreporter/item.cpp)), and announces each crash with it:
+
+- **The notice**: "Shell quit unexpectedly.", with Details… and, for an application, Restart; see
+  [notifications](../apps/shell/README.md#notifications).
+- **The icon**, a warning, while there are crashes no one has dismissed. Its tooltip names the
+  program, or counts them.
+- **Its menu**: the last 8 such crashes, newest first, each with the time it happened and a menu of
+  its own, Details…, Restart and Dismiss, and Dismiss All.
+
+Details… opens a dialog saying what happened, the first 8 frames of the thread that raised the
+exception, and where the report is. For an application its button is Restart; for a service, which
+the Loader starts again itself, there is only Close. Restart opens the program again through the
+[Open service](open.md) as a person's command would (`Open.command`, which the manifest's
+`open:command` lets the service ask), by its installed name, or its path for one started from
+elsewhere, in a Terminal if it opens no windows, and with none of the arguments it was started with.
+Restarting or dismissing a crash takes it off the item; the reports stay.
+
 ## Asking about crashes
 
 A program whose manifest declares `crashreporter` can ask what the service has kept since it
@@ -198,12 +218,15 @@ and build IDs, a text report naming both, and a minidump. It also checks that a 
 cannot give a crash. Every other test that ends a child with a fault goes through the service too.
 
 `meson test 'crash reporter'` in a build directory checks the walk, the symbol tables, the build
-ID, the wording and the layout of a minidump on the build machine, over memory and objects made in
+ID, the wording, the layout of a minidump, and what the bar item and Details show on the build
+machine, over memory and objects made in
 [crashreporter_test.cpp](crashreporter/crashreporter_test.cpp). The in-system test checks that a
 minidump was written; that lldb reads one was checked by hand, as
 [Reading a minidump](#reading-a-minidump) describes.
 
-Not covered: a crashed service being ended before its frames are named, the Loader's fallbacks
+The notice, Details and Restart were checked on the screen under QEMU on 2026-11-02, with
+`tools/drive.py` and a Python that aborted. Not covered automatically: the notice, Restart, a
+crashed service being ended before its frames are named, the Loader's fallbacks
 when the service is not running or cannot be reached, and a report that cannot be written.
 
 ## Limitations
@@ -213,5 +236,5 @@ when the service is not running or cannot be reached, and a report that cannot b
   names no threads.
 - A port's static functions are not named on the machine ([Naming frames](#naming-frames)), and JIT
   code, such as V8's, is in no object.
-- A crashed program is ended once its report is written, and is not restarted unless it is a
-  service.
+- A crashed program is ended once its report is written. Restart starts it again without the
+  arguments, environment or files it was given.

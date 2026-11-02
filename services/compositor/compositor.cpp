@@ -653,7 +653,8 @@ public:
 
   // Opens a HUD surface of the panel, for Window.hud: `width` and `height` become the granted size
   // and `x` and `y` its place, in logical output coordinates. A passive one is kept out of the seat
-  // as a tooltip is; an interactive one takes focus and remembers who had it.
+  // as a tooltip is; an interactive one remembers who had focus, and takes it as it opens unless it
+  // is a notification.
   desktop::ChannelHandle openHud(std::string application, Payer payer, uint32_t &width,
                                  uint32_t &height, ::HudPlacement placement, bool interactive,
                                  int32_t &x, int32_t &y, desktop::SystemCallError &error);
@@ -1676,8 +1677,9 @@ desktop::ChannelHandle Screen::createWindow(std::string title, ::WindowRole role
   arrange(identifier);
 
   // Focus follows placement. Passive tooltips stay outside the seat; other new windows receive
-  // typing without being clicked.
-  if (!tooltip) {
+  // typing without being clicked, except a notification, which appears unasked and so takes focus
+  // only when pressed.
+  if (!tooltip && !(hud && hud->place == desktop::compositor::HudPlace::kNotification)) {
     focus(identifier);
   }
 

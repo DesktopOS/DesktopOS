@@ -28,20 +28,23 @@ base::Async<Form> Actions::submit(std::string, std::vector<Value>) { co_return F
 
 namespace {
 
-// Whether the state offers `entry` to activate: an enabled action among its menus' entries, or with
-// an empty entry, an icon that acts when pressed.
+// Whether the state offers `entry` to activate: an enabled action among its menus' entries or its
+// notice's, or with an empty entry, an icon that acts when pressed.
 bool offers(const State &state, const std::string &entry) {
   if (entry.empty()) {
     return state.popup == Popup::Action;
   }
+  auto offered = [&](const Entry &each) {
+    return each.kind == Entry::Kind::Action && each.enabled && each.identifier == entry;
+  };
+  if (std::ranges::any_of(state.notice.actions, offered)) {
+    return true;
+  }
   if (state.popup != Popup::Menus) {
     return false;
   }
-  return std::ranges::any_of(state.menus, [&](const Menu &menu) {
-    return std::ranges::any_of(menu.entries, [&](const Entry &each) {
-      return each.kind == Entry::Kind::Action && each.enabled && each.identifier == entry;
-    });
-  });
+  return std::ranges::any_of(
+      state.menus, [&](const Menu &menu) { return std::ranges::any_of(menu.entries, offered); });
 }
 
 } // namespace
@@ -175,6 +178,11 @@ void Publisher::changed() {
     generation_ = 1;
   }
   changes_.notify();
+}
+
+bool Publisher::watched() const {
+  return std::ranges::any_of(connections_,
+                             [](const std::unique_ptr<Connection> &each) { return !each->ended; });
 }
 
 // Connections that have gone, with no call still being answered.

@@ -68,6 +68,9 @@ public:
 
   const State &state() const { return state_; }
 
+  // Whether a caller, the Shell, is connected, and so whether a notice would be seen.
+  bool watched() const;
+
   struct Connection;
 
 private:

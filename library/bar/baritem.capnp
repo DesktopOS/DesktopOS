@@ -102,10 +102,14 @@ interface BarItem {
   }
 
   # What the bar shows, for a moment, each time `announced` changes: the item's icon, a meter filled
-  # to `meter`, from 0 to 1, and `text` after it.
+  # to `meter`, from 0 to 1, and `text` after it. A notice with `actions` has buttons below its
+  # text in place of the meter, each calling activate with its entry's identifier as choosing a
+  # menu's action does, and stays up longer, for a person to press one. Only enabled actions are
+  # shown.
   struct Notice {
     meter @0 :Float32;
     text @1 :Text;
+    actions @2 :List(Entry);
   }
 
   struct State {
@@ -160,7 +164,8 @@ interface BarItem {
   }
 
   # A dialog the Shell shows for an item: its fields above the submitting button, labelled
-  # `submit`, and Cancel. An empty identifier is no dialog.
+  # `submit`, and Cancel; or with no `submit`, a message whose only button, Close, submits nothing.
+  # An empty identifier is no dialog.
   struct Form {
     identifier @0 :Text;
     title @1 :Text;
@@ -191,9 +196,9 @@ interface BarItem {
   # scans.
   opened @1 () -> ();
 
-  # An entry was chosen, or with an empty entry, the icon pressed. Answers once the item has acted,
-  # with a form for the Shell to show, or an empty one. kNotFound for an entry the item does not
-  # have, or has disabled.
+  # An entry was chosen, from a menu or the notice's actions, or with an empty entry, the icon
+  # pressed. Answers once the item has acted, with a form for the Shell to show, or an empty one.
+  # kNotFound for an entry the item does not have, or has disabled.
   activate @2 (entry :Text) -> (form :Form);
 
   # The level's slider moved. The Shell sends one change at a time, and the latest value once the

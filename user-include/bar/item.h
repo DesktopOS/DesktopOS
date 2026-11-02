@@ -123,6 +123,9 @@ struct Notice {
   float meter = 0;
   std::string text;
 
+  // Buttons in place of the meter, each activating its entry; see BarItem.Notice.
+  std::vector<Entry> actions;
+
   bool operator==(const Notice &) const = default;
 };
 

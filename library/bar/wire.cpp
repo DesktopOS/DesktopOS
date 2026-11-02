@@ -136,6 +136,10 @@ void write(const State &state, ::BarItem::State::Builder into) {
   auto notice = into.initNotice();
   notice.setMeter(state.notice.meter);
   notice.setText(state.notice.text.c_str());
+  auto actions = notice.initActions(static_cast<unsigned>(state.notice.actions.size()));
+  for (unsigned index = 0; index < actions.size(); ++index) {
+    write(state.notice.actions[index], actions[index]);
+  }
   into.setAnnounced(state.announced);
 }
 
@@ -167,7 +171,10 @@ State read(::BarItem::State::Reader from) {
     state.level = read(popup.getLevel());
     break;
   }
-  state.notice = {from.getNotice().getMeter(), from.getNotice().getText().cStr()};
+  state.notice = {from.getNotice().getMeter(), from.getNotice().getText().cStr(), {}};
+  for (auto action : from.getNotice().getActions()) {
+    state.notice.actions.push_back(read(action));
+  }
   state.announced = from.getAnnounced();
   return state;
 }

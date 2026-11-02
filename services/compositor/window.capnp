@@ -573,8 +573,10 @@ interface Window {
   # coordinates. Its own Window channel, which closes with the panel's.
   #
   # An interactive one takes keyboard focus, whether or not the panel has it, and on closing gives it
-  # back to the window that had it, if that is still shown and nothing else took focus meanwhile. A
-  # passive one is outside the seat, as a tooltip is: pointer input and focus pass through it.
+  # back to the window that had it, if that is still shown and nothing else took focus meanwhile.
+  # An interactive notification takes the pointer but not focus as it opens, since it appears
+  # unasked, and takes focus only when pressed. A passive one is outside the seat, as a tooltip is:
+  # pointer input and focus pass through it.
   #
   # kNoCall for any window but the panel, kInvalid for a zero dimension, and kNoMemory past the
   # overlay limit or when its channel cannot be created. See services/windows.md, HUD surfaces.

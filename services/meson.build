@@ -385,6 +385,7 @@ capnp_schemas += {'time': 'services/time/time.capnp'}
 # Names where every thread of a crashed process was, logs it and writes its reports; see crashreporter.md.
 crashreporter_portable_sources = files(
   'crashreporter/frames.cpp',
+  'crashreporter/item.cpp',
   'crashreporter/minidump.cpp',
   'crashreporter/record.cpp',
   'crashreporter/symbols.cpp',
@@ -392,13 +393,16 @@ crashreporter_portable_sources = files(
 program_sources += {
   'CrashReporter': crashreporter_portable_sources + files('crashreporter/capture.cpp', 'crashreporter/crashreporter.cpp'),
 }
-program_schemas += {'CrashReporter': ['crashreporter', 'service_registry', 'logger']}
+program_schemas += {
+  'CrashReporter': ['crashreporter', 'baritem', 'open', 'service_registry', 'logger'],
+}
+program_libraries += {'CrashReporter': ['bar']}
 service_programs += ['CrashReporter']
 package_manifests += files('crashreporter/crashreporter.json')
 capnp_schemas += {'crashreporter': 'services/crashreporter/crashreporter.capnp'}
 
 # The system's interface headers, and their generated .calls.h, describe the reports and registers
-# it reads; nothing here makes a call.
+# it reads, and <bar/item.h> the item; nothing here makes a call.
 crashreporter_test = executable(
   'crashreporter-test',
   crashreporter_portable_sources + files('crashreporter/crashreporter_test.cpp') + system_call_generated_headers,
@@ -407,6 +411,7 @@ crashreporter_test = executable(
     '-std=gnu++23',
     '-I' + src_root / 'common-include',
     '-I' + meson.project_build_root() / 'common-include',
+    '-I' + src_root / 'user-include',
   ] + first_party_warning_flags,
 )
 test('crash reporter', crashreporter_test)

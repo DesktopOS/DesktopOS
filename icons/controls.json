@@ -23,6 +23,7 @@
     "back": { "source": "controls/back.svg" },
     "forward": { "source": "controls/forward.svg" },
     "up": { "source": "controls/up.svg" },
-    "workspaces": { "source": "controls/workspaces.svg" }
+    "workspaces": { "source": "controls/workspaces.svg" },
+    "warning": { "source": "controls/warning.svg" }
   }
 }

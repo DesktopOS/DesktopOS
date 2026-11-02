@@ -12,6 +12,7 @@ person does with it.
 | `bar.brightness` | [Compositor](../../services/windows.md#brightness) | a slider |
 | `bar.volume` | [Audio](../../services/audio.md#the-volume-on-the-bar) | a slider and Mute |
 | `bar.wireless` | [Wireless](../../drivers/wireless.md#the-bar-item) | a menu of networks, and dialogs to join them |
+| `bar.crashreporter` | [CrashReporter](../../services/crashreporter.md#on-the-desktop) | a menu of the programs that crashed |
 
 ## The protocol
 
@@ -38,13 +39,16 @@ An item's state is what the bar shows of it:
   menu; or open its level's slider.
 - **A notice**: a meter and a line of text, which the bar shows under itself for a moment, with the
   item's icon, whenever the item announces. The keys that change a level announce, so the bar shows
-  what they did; see [Notifications](../../apps/shell/README.md#notifications).
+  what they did; see [Notifications](../../apps/shell/README.md#notifications). A notice can have
+  actions instead of the meter, buttons that act as its menu's actions do, as a crash's notice
+  offers Details and Restart.
 - **Whether it is shown**: an item can be absent, as the battery is on a machine without one.
 
 A menu's entries are actions, separators, or entries that open another of the item's menus in its
 place. An entry can be disabled, carry a check or radio mark, and have detail text at its right.
 Choosing an action calls `activate`, which can answer with a **form**: a dialog the Shell shows for
-the item, with notes, text fields and check boxes. A text field can be secret, and can require a
+the item, with notes, text fields and check boxes, or with nothing to submit, a message with only
+Close. A text field can be secret, and can require a
 length; a field can be disabled while a check box is on. Submitting calls `submit`, and while it is
 answered the dialog says what the form's `busy` says; the answer closes the dialog or replaces it,
 as with the reason a password was refused.
@@ -79,7 +83,7 @@ need no encoding and so can be tested on the build machine, hands each `Provider
 answers the watching Shell only when the state differs. It implements `bar::Actions` for what the
 item does when it is used. The publisher refuses calls the current state does not offer, a disabled
 entry or a level the item does not have, before they reach the service. `announce` asks for the
-notice.
+notice, and `watched` says whether a Shell is connected to see it.
 
 libbar.so carries the schema's code, so a program naming `bar` in `program_libraries` links no
 second copy.

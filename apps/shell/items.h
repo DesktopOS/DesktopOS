@@ -350,7 +350,8 @@ struct FormState {
 };
 
 // The dialog: its fields in order, a line saying what is happening or why the last submission
-// failed, and the submitting button, the default, so Enter in a field submits, and Cancel.
+// failed, and the submitting button, the default, so Enter in a field submits, and Cancel; or for a
+// form with nothing to submit, a message, only Close.
 inline ui::Element formView(FormState &state, std::weak_ptr<bool> owner,
                             std::function<void()> submit, std::function<void()> cancel,
                             std::function<void()> changed) {
@@ -375,10 +376,17 @@ inline ui::Element formView(FormState &state, std::weak_ptr<bool> owner,
     rows.push_back(std::move(row));
   }
   rows.push_back(ui::label("status", state.busy ? state.form.busy : state.form.message));
-  rows.push_back(ui::row("buttons", {ui::spacer("before"),
-                                     ui::defaultButton("submit", state.form.submit,
-                                                       {owner, std::move(submit)}, state.valid()),
-                                     ui::button("cancel", "Cancel", {owner, std::move(cancel)})}));
+  if (state.form.submit.empty()) {
+    rows.push_back(ui::row(
+        "buttons", {ui::spacer("before"),
+                    ui::defaultButton("close", "Close", {owner, std::move(cancel)}, true)}));
+  } else {
+    rows.push_back(ui::row(
+        "buttons",
+        {ui::spacer("before"),
+         ui::defaultButton("submit", state.form.submit, {owner, std::move(submit)}, state.valid()),
+         ui::button("cancel", "Cancel", {owner, std::move(cancel)})}));
+  }
   return ui::column("form", std::move(rows));
 }
 
@@ -395,15 +403,52 @@ inline float formHeight(const ui::Element &content,
   return buttons ? std::ceil(buttons->bounds.y + buttons->bounds.height + kPadding) : 160;
 }
 
-// What the item's notice shows: its icon's picture, a meter, and its text.
+// The actions of the item's notice that its buttons offer: the enabled ones.
+inline std::vector<bar::Entry> noticeActions(const Item &item) {
+  std::vector<bar::Entry> shown;
+  for (const auto &action : item.state.notice.actions) {
+    if (action.kind == bar::Entry::Kind::Action && action.enabled) {
+      shown.push_back(action);
+    }
+  }
+  return shown;
+}
+
+// What the item's notice shows: its icon's picture, a meter, and its text; or with actions, the
+// picture and the text, and a button for each action below, which `pressed` answers. A picture of
+// an icon set is drawn from `picture`, as the bar draws it.
 inline ui::Element noticeView(const Item &item,
-                              const std::function<float(std::string_view)> &measure) {
+                              const std::function<float(std::string_view)> &measure,
+                              std::shared_ptr<const drawing::Icon> picture = nullptr,
+                              std::weak_ptr<bool> owner = {},
+                              std::function<void(const bar::Entry &)> pressed = {}) {
   const auto &notice = item.state.notice;
+  auto glyph = item.state.icon.set.empty()
+                   ? ui::icon("glyph", glyphOf(item.state.icon.picture), item.state.name)
+                   : controls::application("glyph", item.state.name, std::move(picture), false, {});
+  auto actions = noticeActions(item);
+  if (!actions.empty()) {
+    std::vector<ui::Element> buttons;
+    for (const auto &action : actions) {
+      buttons.push_back(
+          ui::button(keyOf(action.identifier), action.label, {owner, [pressed, action] {
+                                                                if (pressed) {
+                                                                  pressed(action);
+                                                                }
+                                                              }}));
+    }
+    return ui::column(
+        "notice",
+        {ui::row("heading", {std::move(glyph), ui::label("text", notice.text)}, {.gap = 10}),
+         ui::row("actions", std::move(buttons), {.gap = 6})},
+        {.gap = 8});
+  }
+
   // At least as wide as a percentage at its widest, so the meter keeps its length as it changes.
   auto text = ui::label("text", notice.text);
   text.width = measure ? std::ceil(std::max(measure(notice.text), measure("100%"))) : 40.0f;
   return ui::row("notice",
-                 {ui::icon("glyph", glyphOf(item.state.icon.picture), item.state.name),
+                 {std::move(glyph),
                   notice::meter("meter", std::clamp(notice.meter, 0.0f, 1.0f) * 100),
                   std::move(text)},
                  {.gap = 10});

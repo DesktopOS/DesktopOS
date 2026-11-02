@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16">
+  <!-- A triangle on its base with an exclamation mark in it: something went wrong. The triangle runs
+       from 1.5 to 14.5 across and 2 to 14 down, so the ink centres on the 16-unit cell. -->
+  <path d="M8 2 L14.5 14 H1.5 Z" fill="none" stroke="#000000" stroke-width="1.4"
+        stroke-linejoin="round"/>
+  <path d="M8 6.5 V10" fill="none" stroke="#000000" stroke-width="1.6" stroke-linecap="round"/>
+  <circle cx="8" cy="12.2" r="0.9" fill="#000000"/>
+</svg>

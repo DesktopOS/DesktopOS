@@ -663,14 +663,21 @@ private:
   }
 
   // The notification an item's announcement shows, as a key's change of a level does: its notice,
-  // at the right under the bar, until kNoticeTime after the last announcement. See
+  // at the right under the bar, until kNoticeTime after the last announcement, or
+  // kActionNoticeTime for one with actions to press, which a press ends. See
   // apps/shell/README.md#notifications.
   static constexpr auto kNoticeTime = std::chrono::milliseconds(1500);
+  static constexpr auto kActionNoticeTime = std::chrono::seconds(15);
   static constexpr float kNoticeWidth = 240;
+  static constexpr float kActionNoticeWidth = 320;
 
   void notify(const std::string &service) {
+    const auto *item = itemOf(service);
     notice_ = service;
-    noticeUntil_ = std::chrono::steady_clock::now() + kNoticeTime;
+    auto shown = (item && !noticeActions(*item).empty())
+                     ? std::chrono::steady_clock::duration(kActionNoticeTime)
+                     : std::chrono::steady_clock::duration(kNoticeTime);
+    noticeUntil_ = std::chrono::steady_clock::now() + shown;
     if (!noticing_) {
       noticing_ = true;
       executor_.spawn(hideNotice());
@@ -696,12 +703,25 @@ private:
     noticing_ = false;
   }
 
-  ui::Popup noticePopup(const Item &item) {
-    auto popup = ui::hud("notice", noticeView(item, model_.measure), kNoticeWidth,
-                         22 + 2 * kPadding, ui::HudPlace::Notification);
+  // A notice with actions takes the pointer, though not focus as it opens (services/windows.md#hud-
+  // surfaces), and goes once one of its buttons is pressed or focus leaves it.
+  ui::Popup noticePopup(Item &item) {
+    auto actions = !noticeActions(item).empty();
+    auto content = noticeView(item, model_.measure, itemPicture(item.state.icon),
+                              model_.lifetime.token(), [this, &item](const bar::Entry &entry) {
+                                notice_.reset();
+                                invalidate();
+                                executor_.spawn(activateItem(item, entry.identifier));
+                              });
+    auto popup = ui::hud("notice", std::move(content), actions ? kActionNoticeWidth : kNoticeWidth,
+                         actions ? 2 * 22 + 8 + 2 * kPadding : 22 + 2 * kPadding,
+                         ui::HudPlace::Notification, {model_.lifetime.token(), [this] {
+                                                        notice_.reset();
+                                                        invalidate();
+                                                      }});
     popup.title = item.state.name;
     popup.padding = kPadding;
-    popup.interactive = false;
+    popup.interactive = actions;
     return popup;
   }
 
@@ -1544,7 +1564,7 @@ private:
   ui::Element view() {
     auto bar = model_.view(itemIcons());
     if (notice_) {
-      if (const auto *item = itemOf(*notice_)) {
+      if (auto *item = itemOf(*notice_)) {
         bar.popups.push_back(noticePopup(*item));
       }
     }

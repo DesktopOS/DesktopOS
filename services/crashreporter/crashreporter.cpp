@@ -7,14 +7,17 @@
  *   Desktop Crash Reporter
  **********************************************************/
 #include "capture.h"
+#include "item.h"
 #include "minidump.h"
 #include "record.h"
 #include "symbols.h"
 #include <algorithm>
+#include <bar/publisher.h>
 #include <base/exception.h>
 #include <base/executor.h>
 #include <base/log.h>
 #include <base/process.h>
+#include <base/registry.h>
 #include <cerrno>
 #include <cinttypes>
 #include <crashreporter.rpc.h>
@@ -23,6 +26,7 @@
 #include <dirent.h>
 #include <fcntl.h>
 #include <memory>
+#include <open.rpc.h>
 #include <service_registry.rpc.h>
 #include <string>
 #include <sys/stat.h>
@@ -48,6 +52,9 @@ constexpr size_t kKeptSymbolTables = 16;
 // text report has every frame.
 constexpr size_t kLoggedFramesOfRaiser = 64;
 constexpr size_t kLoggedFramesOfOthers = 16;
+
+// The name the bar item is served under.
+constexpr const char *kItemService = "bar.crashreporter";
 
 // The service's own data directory (library/loader.md#opened-programs names it for every program).
 constexpr const char *kDirectory = "/User/State/CrashReporter";
@@ -142,9 +149,69 @@ std::string textReport(const Crash &crash) {
   return text;
 }
 
-class Reporter {
+// What the service's bar item shows of a crash: see item.h.
+Listed listed(const Crash &crash) {
+  auto seconds = static_cast<time_t>(crash.time);
+  struct tm parts{};
+  localtime_r(&seconds, &parts);
+  char when[16];
+  strftime(when, sizeof(when), "%H:%M", &parts);
+  return {crash.identifier, displayName(crash.program), when, !crash.service};
+}
+
+// The name Restart opens a program by: an installed one's own, which the Open service finds and
+// reviews as it does when the launcher opens it, and any other's path.
+std::string openedAs(const Crash &crash) {
+  for (const auto *installed : {"/Desktop/Apps/", "/User/Apps/"}) {
+    if (crash.path.starts_with(installed) && (crash.program.find('/') == std::string::npos)) {
+      return crash.program;
+    }
+  }
+  return crash.path;
+}
+
+class Reporter : public bar::Actions {
 public:
-  explicit Reporter(base::Executor &executor) : executor_(executor) {}
+  explicit Reporter(base::Executor &executor) : executor_(executor), item_(executor, *this) {}
+
+  // Serves a caller of the bar item's name; see library/bar/README.md.
+  void connectItem(base::Channel client) { item_.connect(std::move(client)); }
+
+  base::Async<bar::Form> activate(std::string entry) override {
+    Named named;
+    if (!parse(entry, named)) {
+      if (entry == "dismiss-all") {
+        listed_.clear();
+        publish();
+      }
+      co_return bar::Form{};
+    }
+    if (named.action == "dismiss") {
+      dismiss(named.identifier);
+      co_return bar::Form{};
+    }
+    const auto *crash = find(named.identifier);
+    if (!crash) {
+      co_return bar::Form{};
+    }
+    if (named.action == "details") {
+      co_return detailsForm(*crash, !crash->service);
+    }
+    if (named.action == "restart") {
+      co_return co_await restart(*crash);
+    }
+    co_return bar::Form{};
+  }
+
+  // Details' button restarts the program it describes.
+  base::Async<bar::Form> submit(std::string form, std::vector<bar::Value>) override {
+    Named named;
+    const auto *crash = parse(form, named) ? find(named.identifier) : nullptr;
+    if (!crash || crash->service) {
+      co_return bar::Form{};
+    }
+    co_return co_await restart(*crash);
+  }
 
   // Takes a crash the Loader gave; see CrashReporter.crashed.
   void take(base::Exception exception, base::Process process, const ExceptionReport &report,
@@ -189,11 +256,73 @@ private:
 
     crash->memory.clear();
     crash->memory.shrink_to_fit();
+    listed_.push_back(listed(*crash));
     recent_.push_back(std::move(*crash));
     if (recent_.size() > kKeptCrashes) {
       recent_.pop_front();
     }
+
+    // On the desktop: the item, and a notice of the crash.
+    publish();
+    item_.announce();
     co_return;
+  }
+
+  const Crash *find(uint64_t identifier) const {
+    for (const auto &crash : recent_) {
+      if (crash.identifier == identifier) {
+        return &crash;
+      }
+    }
+    return nullptr;
+  }
+
+  // What the item shows: the crashes not dismissed that are still kept.
+  void publish() {
+    std::erase_if(listed_, [this](const Listed &each) { return !find(each.identifier); });
+    item_.publish(itemState(listed_));
+  }
+
+  void dismiss(uint64_t identifier) {
+    std::erase_if(listed_,
+                  [identifier](const Listed &each) { return each.identifier == identifier; });
+    publish();
+  }
+
+  // Opens the crashed program again, as the launcher would, and takes it off the item. A dialog
+  // saying so if it could not.
+  base::Async<bar::Form> restart(const Crash &crash) {
+    auto name = openedAs(crash);
+    auto identifier = crash.identifier;
+    auto status = SystemCallError::kSuccess;
+    auto opened = co_await base::openService(executor_, "open");
+    if (opened.ok()) {
+      base::rpc::Client transport(executor_, opened.handles.service.take(),
+                                  rpc::Open::kInterfaceId);
+      rpc::Open::Client broker(transport);
+      transport.start();
+      auto request = broker.commandRequest();
+      request.initArguments(1).set(0, name.c_str());
+      request.setTerminal(true);
+      status = (co_await request.send()).status();
+      transport.stop();
+    } else {
+      status = opened.status();
+    }
+
+    if (status == SystemCallError::kSuccess) {
+      dismiss(identifier);
+      co_return bar::Form{};
+    }
+    base::logWarning("Restarting %s failed: %ld.", name.c_str(), static_cast<long>(status));
+    bar::Form form;
+    form.identifier = "failed-" + std::to_string(identifier);
+    form.title = "Restart";
+    bar::Field field;
+    field.identifier = "note";
+    field.label = displayName(name) + " could not be started again.";
+    form.fields.push_back(std::move(field));
+    co_return form;
   }
 
   // Ends the process by deciding its exception.
@@ -246,6 +375,10 @@ private:
   base::Executor &executor_;
   SymbolCache symbols_{kKeptSymbolTables};
   std::deque<Crash> recent_;
+
+  // The bar item, and the crashes it shows, oldest first.
+  bar::Publisher item_;
+  std::vector<Listed> listed_;
   uint64_t lastIdentifier_ = 0;
   bool warnedUnsaved_ = false;
 };
@@ -404,6 +537,12 @@ public:
     std::erase_if(connections_, [](const auto &connection) {
       return connection.server->finished() && connection.server->idle();
     });
+
+    if (context.params().getService() == kItemService) {
+      service_.connectItem(context.paramHandles.client.take());
+      context.reply();
+      co_return;
+    }
 
     // The Loader's own opens carry session zero (Provider.connect), and nothing else can.
     Open opened;

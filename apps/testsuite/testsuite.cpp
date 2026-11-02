@@ -15525,6 +15525,17 @@ static int useHud() {
       check(false, "the panel could not open a passive HUD surface");
     }
 
+    // One with buttons to press, as a crash's notice has, takes focus only when pressed.
+    if (co_await panel.openHud(notification, 200, 60, HudPlacement::kNotification, true,
+                               &granted)) {
+      check(co_await tiled.setKeyboardCapture(true),
+            "an interactive notification leaves focus where it was");
+      check(co_await tiled.setKeyboardCapture(false), "keyboard capture releases");
+      notification.close();
+    } else {
+      check(false, "the panel could not open an interactive notification");
+    }
+
     if (co_await panel.openHud(launcher, 300, 200, HudPlacement::kLauncher, true)) {
       panel.close();
       check(co_await waitFor(launcher, Input::kClose), "a HUD surface closes with the panel");
