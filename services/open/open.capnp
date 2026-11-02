@@ -95,6 +95,15 @@ interface Open {
   # the program does not see, or a `program` the caller did not launch.
   plumb @7 (text :Text, folder :Text, program :UInt64)
       -> (process :UInt32 $Rpc.handle(process), application :Text, url :Text, file :Text);
+
+  # Opens `url` as a plumbed URL is opened, with no rule between: the application the person chose
+  # for its scheme, if it declares the scheme, or else one that does, the system's before bundles,
+  # then by name, given an intent of the URL. A browser opens a link it does not show this way.
+  # Answers with the process and the application.
+  #
+  # kInvalid for a URL with no scheme, longer than Intent's kMaximumUrl or holding a control
+  # character; kNotFound when nothing installed opens its scheme; kCanceled as for `application`.
+  url @8 (url :Text) -> (process :UInt32 $Rpc.handle(process), application :Text);
 }
 
 # An installed application that opens files of a type, as its manifest's `opens` declares.

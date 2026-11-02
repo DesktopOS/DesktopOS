@@ -16,6 +16,7 @@
 #include <loader.capnp.h>
 #include <loader.rpc.h>
 #include <open.rpc.h>
+#include <open/intent.h>
 #include <policy.rpc.h>
 #include <settings/opening.h>
 #include <spawn.h>
@@ -488,6 +489,27 @@ Plumbed plumb(const std::string &text, const std::string &folder = {}, uint64_t 
   return plumbed;
 }
 
+// What Open.url answered, as plumb has it.
+Plumbed openUrl(const std::string &url) {
+  Plumbed plumbed;
+  auto opened = base::openService("open");
+  if (!opened.ok()) {
+    plumbed.status = opened.status();
+    return plumbed;
+  }
+  base::rpc::Client transport(opened.handles.service.take(), rpc::Open::kInterfaceId);
+  rpc::Open::Client broker(transport);
+  auto request = broker.urlRequest();
+  request.setUrl(url.c_str());
+  auto answer = request.send().wait();
+  plumbed.status = answer.status();
+  if (answer.ok()) {
+    plumbed.application = answer.results().getApplication().cStr();
+    plumbed.exit = exitOf(answer.handles.process.take());
+  }
+  return plumbed;
+}
+
 // A program the suite launches to stand for a Terminal's shell: sleep, seeing only `view`, to
 // read. Its session, or zero, with the process in `child`.
 uint64_t sleeper(const std::vector<std::string> &view, base::Process &child) {
@@ -639,6 +661,20 @@ void handled(Checks &checks, const std::string &root) {
     checks.expect(static_cast<int>(plumb(invalid).status),
                   static_cast<int>(SystemCallError::kInvalid),
                   "plumbing empty, control-holding or overlong text");
+  }
+
+  // A URL opened by its scheme, as a browser opens a link it does not show itself.
+  auto opened = openUrl("Probe:opened");
+  checks.expect(opened.status == SystemCallError::kSuccess && opened.application == program &&
+                    opened.exit == kAllowed && read(record) == "Probe:opened\n\n",
+                true, "opening a URL with the application opening its scheme");
+  checks.expect(static_cast<int>(openUrl("nothing:here").status),
+                static_cast<int>(SystemCallError::kNotFound), "opening a URL nothing opens");
+  for (const auto &invalid : {std::string("no scheme"), std::string("probe:a\nb"),
+                              "probe:" + std::string(open::Intent::kMaximumUrl, 'a')}) {
+    checks.expect(static_cast<int>(openUrl(invalid).status),
+                  static_cast<int>(SystemCallError::kInvalid),
+                  "opening a URL without a scheme, with a control character or too long");
   }
 
   // A file the text names must be one the program the caller names sees, a program the caller

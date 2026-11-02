@@ -604,6 +604,18 @@ private:
   Look look_;
 };
 
+// A URL's scheme in lower case, or empty for one without a valid scheme.
+std::string schemeOf(std::string_view url) {
+  auto colon = url.find(':');
+  std::string scheme;
+  for (auto character : url.substr(0, (colon == std::string_view::npos) ? 0 : colon)) {
+    scheme.push_back(((character >= 'A') && (character <= 'Z'))
+                         ? static_cast<char>(character + ('a' - 'A'))
+                         : character);
+  }
+  return applications::isScheme(scheme) ? scheme : std::string();
+}
+
 // Whether an intent is within the bounds one may carry, with paths a view could hold.
 bool checkIntent(const Intent &intent) {
   if ((intent.url.size() > Intent::kMaximumUrl) || (intent.files.size() > Intent::kMaximumFiles)) {
@@ -815,14 +827,8 @@ public:
     auto results = context.results();
     if (!rule.url.empty()) {
       auto url = settings::opening::expand(rule.url, captures);
-      auto colon = url.find(':');
-      std::string scheme;
-      for (auto character : url.substr(0, (colon == std::string::npos) ? 0 : colon)) {
-        scheme.push_back(((character >= 'A') && (character <= 'Z'))
-                             ? static_cast<char>(character + ('a' - 'A'))
-                             : character);
-      }
-      auto ranked = applications::isScheme(scheme) && (url.size() <= Intent::kMaximumUrl)
+      auto scheme = schemeOf(url);
+      auto ranked = !scheme.empty() && (url.size() <= Intent::kMaximumUrl)
                         ? broker_.rankScheme(scheme)
                         : std::vector<Ranked>{};
       if (ranked.empty()) {
@@ -902,6 +908,47 @@ public:
       co_return;
     }
     results.setApplication(chosen.c_str());
+    reply(context, process);
+    co_return;
+  }
+
+  // A URL opened by its scheme alone, as plumbing opens one a rule made. See Open.url.
+  base::rpc::Handled url(UrlContext context) override {
+    std::string url = context.params().getUrl().cStr();
+    auto scheme = schemeOf(url);
+    if (scheme.empty() || (url.size() > Intent::kMaximumUrl) ||
+        std::ranges::any_of(url, [](char character) {
+          auto byte = static_cast<unsigned char>(character);
+          return (byte < 0x20) || (byte == 0x7f);
+        })) {
+      context.fail(SystemCallError::kInvalid);
+      co_return;
+    }
+    auto ranked = broker_.rankScheme(scheme);
+    if (ranked.empty()) {
+      base::logInfo("%s asked to open %s, which nothing installed opens.", application_.c_str(),
+                    url.c_str());
+      context.fail(SystemCallError::kNotFound);
+      co_return;
+    }
+
+    Opening opening;
+    opening.grantor = session_;
+    std::string chosen = ranked.front().handler->application();
+    opening.name = ranked.front().handler->path;
+    opening.arguments.push_back(ranked.front().handler->program);
+    opening.intent.url = url;
+    if (auto status = co_await approve(opening); status != SystemCallError::kSuccess) {
+      context.fail(status);
+      co_return;
+    }
+    auto status = SystemCallError::kSuccess;
+    auto process = co_await broker_.open(std::move(opening), status);
+    if (!process.valid()) {
+      context.fail(status);
+      co_return;
+    }
+    context.results().setApplication(chosen.c_str());
     reply(context, process);
     co_return;
   }

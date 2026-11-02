@@ -1,8 +1,8 @@
 # Opening programs
 
 The Open service opens programs as themselves, for the desktop and for any program that declares
-`open`: an application by name, the application that opens a file, or what text a person selected
-names. It is the broker
+`open`: an application by name, the application that opens a file or a URL, or what text a person
+selected names. It is the broker
 [security.md](../security.md#opening) describes: what it starts has what its own declaration gives
 it, not the authority of whoever asked, and is given a typed intent rather than an argument vector.
 [open.capnp](open/open.capnp) is its interface, and [open.cpp](open/open.cpp) the service.
@@ -50,9 +50,10 @@ launcher's Settings menu opens it.
 
 `useOpening` in [opening.cpp](../apps/testsuite/opening.cpp) runs AccessProbe as a command line and
 installs it as bundles with launch entries and with `opens`, to check what opened programs see,
-intents, files' types and the applications chosen for them, plumbing, widening a running program's
-view, and the refusals, the powerbox's and the sniffer's included. Choosing a file and pressing
-Super+O need a person, so the dialogs and the key are checked by hand.
+intents, files' types and the applications chosen for them, plumbing, URLs opened by their scheme,
+widening a running program's view, and the refusals, the powerbox's and the sniffer's included.
+Choosing a file and pressing Super+O need a person, so the dialogs and the key are checked by
+hand.
 
 ## File types
 
@@ -185,7 +186,10 @@ characters, else `kInvalid`. The [sniffer](#the-sniffer) matches it, seeing no f
 
 - **A URL** goes to the application the person chose for its scheme in `system.opening.schemes`,
   if it declares the scheme, or else to one that declares it, the system's before bundles, then by
-  name. The application is given an intent of the URL.
+  name. The application is given an intent of the URL. `Open.url` opens a URL a program already
+  has the same way, with no rule between, as a browser opens a link it does not show itself; it
+  refuses one with no scheme, longer than `Intent::kMaximumUrl` or holding a control character
+  with `kInvalid`.
 - **A file**, when relative, is in the caller's `folder`, and without one is not found. Its type is
   found by the sniffer as any file's is, and it is opened as `Open.files` opens one, with the line
   and column in its intent. It is given to write, and to read only where whoever's file it is may
