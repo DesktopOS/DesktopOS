@@ -181,6 +181,8 @@ int attentionChild(const char *scenario);
 int testAttention();
 int exceptionChild(const char *mode);
 int testExceptions();
+int crashChild();
+int testCrashReporter();
 int debuggeeChild(bool input);
 int testDebugger();
 int testRpcHandleCleanup();
@@ -26997,6 +26999,9 @@ int main(int argc, char *argv[], char *[]) {
   if ((argc == 2) && !strncmp(argv[1], "--exception=", 12)) {
     return desktop::exceptionChild(argv[1] + 12);
   }
+  if ((argc == 2) && !strcmp(argv[1], "--crash")) {
+    return desktop::crashChild();
+  }
   if ((argc == 2) && !strncmp(argv[1], "--executor=", 11)) {
     return executorChild(argv[1] + 11);
   }
@@ -27407,6 +27412,10 @@ int main(int argc, char *argv[], char *[]) {
   }
 
   if (auto result = runTest("exceptions", desktop::testExceptions)) {
+    return result;
+  }
+
+  if (auto result = runTest("crashreporter", desktop::testCrashReporter)) {
     return result;
   }
 

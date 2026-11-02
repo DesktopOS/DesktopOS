@@ -2,7 +2,7 @@
 """Link ELF images directly with ld.lld and split debug data into companion .dbg files.
 Kernel, program and shared styles select objcopy sequences; linker arguments
 determine the image type and dependencies. Stripping preserves dynamic symbols
-and adds a GNU debug link."""
+and, for the tree's own images, the names of functions, and adds a GNU debug link."""
 
 from __future__ import annotations
 
@@ -19,9 +19,39 @@ def run(command: list[str]) -> None:
         raise SystemExit(result.returncode)
 
 
-def link_and_split(ld: str, objcopy: str, output: str, debug_output: str, style: str, ld_args: list[str]) -> None:
+def function_names(objcopy: str, image: str, listing: str) -> None:
+    """Writes the names of the functions `image` defines to `listing`, one a line, for objcopy's --keep-symbols."""
+    nm = os.path.join(os.path.dirname(objcopy), "llvm-nm")
+    result = subprocess.run([nm, "--defined-only", image], capture_output=True, text=True)
+    if result.returncode != 0:
+        sys.stderr.write(result.stderr)
+        raise SystemExit(f"link-and-split: listing the functions of {image} failed")
+    names = set()
+    for line in result.stdout.splitlines():
+        fields = line.split()
+        if len(fields) == 3 and fields[1] in "tTwW":
+            names.add(fields[2])
+    with open(listing, "w") as file:
+        file.writelines(name + "\n" for name in sorted(names))
+
+
+def link_and_split(
+    ld: str,
+    objcopy: str,
+    output: str,
+    debug_output: str,
+    style: str,
+    ld_args: list[str],
+    driver: bool = False,
+    function_symbols: bool = True,
+) -> None:
     """Links `ld_args` into `output` and moves its debug data into `debug_output`. The SDK's
-    compiler driver imports this, so its images are linked the way the tree's are."""
+    compiler driver imports this, so its images are linked the way the tree's are; `driver` says
+    `ld` is a compiler driver rather than ld.lld itself.
+
+    `function_symbols` keeps the names and extents of the functions an image defines, static ones
+    included, in its symbol table, which the crash reporter names a crash's frames by on the machine
+    (services/crashreporter.md#naming-frames)."""
     for path in (output, debug_output):
         directory = os.path.dirname(path)
         if directory:
@@ -32,8 +62,12 @@ def link_and_split(ld: str, objcopy: str, output: str, debug_output: str, style:
     # read-only. The tree runs ld.lld directly, which the desktopos driver's own default does not
     # reach; the SDK runs the driver, which takes the option in the same form and is given it
     # twice, harmlessly.
+    #
+    # Every image carries a build ID, which a crash report records for each object, so what reads
+    # it can tell whether a file is the one that ran.
     if style != "kernel":
-        ld_args = ["-z", "now", *ld_args]
+        build_id = "-Wl,--build-id=sha1" if driver else "--build-id=sha1"
+        ld_args = ["-z", "now", build_id, *ld_args]
 
     run([ld, *ld_args, "-o", output])
 
@@ -52,7 +86,14 @@ def link_and_split(ld: str, objcopy: str, output: str, debug_output: str, style:
             ]
         )
     else:
-        run([objcopy, "--strip-debug", "--strip-unneeded", output])
+        kept = []
+        if function_symbols:
+            listing = debug_output + ".functions"
+            function_names(objcopy, output, listing)
+            kept = ["--keep-symbols=" + listing]
+        run([objcopy, "--strip-debug", "--strip-unneeded", *kept, output])
+        if function_symbols:
+            os.unlink(listing)
         run(
             [
                 objcopy,

@@ -3,6 +3,7 @@
   "jit": true,
   "uses": [
     "testservice",
+    "crashreporter",
     "windows:desktop",
     "windows:trusted",
     "audio",

@@ -291,6 +291,7 @@ program_sources += {
     'testsuite/imageprotection.cpp',
     'testsuite/placement.cpp',
     'testsuite/signals.cpp',
+    'testsuite/crashreporter.cpp',
     'testsuite/debugger.cpp',
     'testsuite/exceptions.cpp',
     'testsuite/attention.cpp',
@@ -366,6 +367,7 @@ program_schemas += {
     'power',
     'policy',
     'keys',
+    'crashreporter',
   ] + (host_machine.cpu_family() == 'x86_64' ? ['acpi', 'gpio'] : []),
   'zsh': ['loader', 'service_registry', 'vfs', 'filesystem', 'terminal', 'logger'],
 }

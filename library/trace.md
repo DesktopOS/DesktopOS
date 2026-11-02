@@ -146,7 +146,8 @@ address itself. What cannot be named keeps its object and offset, or its address
 ### Frame records
 
 Every function the tree compiles keeps a frame record, the caller's frame pointer and then
-the return address, with the frame pointer register pointing at it: `-fno-omit-frame-pointer`
+the return address, with the frame pointer register pointing at it, which the
+[crash reporter](../services/crashreporter.md#unwinding) walks too: `-fno-omit-frame-pointer`
 and `-mno-omit-leaf-frame-pointer` in [meson.build](../meson.build)'s flags, which the
 [SDK](sdk.md) passes to the ports ahead of their own. Clang's DesktopOS and bare-metal
 drivers already keep records in every function on x86-64 and in all but leaf functions on

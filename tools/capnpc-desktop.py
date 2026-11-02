@@ -40,6 +40,7 @@ HANDLE_KINDS = {
     "event": ("desktop::EventHandle", "Event", "base/event.h", "kEvent"),
     "suspend": ("desktop::SuspendHandle", "Suspension", "base/suspend.h", "kSuspend"),
     "device": ("desktop::DeviceHandle", "Device", "base/device.h", "kDevice"),
+    "exception": ("desktop::ExceptionHandle", "Exception", "base/exception.h", "kException"),
 }
 
 # Names the generated handle structs use for their own members, which a handle field cannot share.

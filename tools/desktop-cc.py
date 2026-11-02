@@ -303,7 +303,19 @@ def link(sdk: Sdk, invocation: Invocation, language: str) -> None:
         if invocation.verbose:
             arguments.append("-v")
             sys.stderr.write(" ".join(shlex.quote(part) for part in [compiler, *arguments]) + "\n")
-        link_tool.link_and_split(compiler, sdk.tool("objcopy"), output, output + ".dbg", style, arguments)
+        # A port's functions keep no names in its image: Chromium's would add hundreds of
+        # megabytes. Its crashes are named by its exported symbols; see
+        # services/crashreporter.md#naming-frames.
+        link_tool.link_and_split(
+            compiler,
+            sdk.tool("objcopy"),
+            output,
+            output + ".dbg",
+            style,
+            arguments,
+            driver=True,
+            function_symbols=False,
+        )
 
 
 def main(argv: list[str]) -> int:

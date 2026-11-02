@@ -115,7 +115,8 @@ plugin also hosts the deliberate fault behind the
 suite's own faults: in-process handling, `sigaction`, suspension and inspection from
 another process, a debugger attached before the child starts, and a crash handler the
 Loader forwards to. [exceptions.md](../../kernel/exceptions.md#testing) lists what they
-cover and what they do not.
+cover and what they do not. [Crash tests](crashreporter.cpp) check what the
+[crash reporter](../../services/crashreporter.md#testing) records of a child that faults.
 
 Host compositor and UI tests cover local calculations. [Window integration
 tests](window.cpp) additionally exercise protocol ordering, buffer leases, and

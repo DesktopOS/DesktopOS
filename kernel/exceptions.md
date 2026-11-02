@@ -172,7 +172,8 @@ On aarch64 written code is cleaned from the data cache and the instruction cache
 are invalidated.
 
 `processRegions` lists the labeled reservations, the names and load biases the
-kernel's fault reports use, which is a crash reporter's module list.
+kernel's fault reports use, which is a crash reporter's module list, as the
+[crash reporter's](../services/crashreporter.md#capturing) is.
 
 ## The C library
 
@@ -228,8 +229,11 @@ crash handler if it has one: a channel its launcher gave `Loader.launch`'s
 receives the exception channel's message with a second handle, the process with
 `kObserve`, `kInspect` and `kTerminate`, and the exception without `kResume`;
 deciding or dropping it ends the process, and the Loader ends a process its
-handler leaves for 30 seconds. With no handler, the Loader logs where each
-thread was, by region label and with its name if it was given one, and ends the process. See
+handler leaves for 30 seconds. With no handler, the exception goes the same way
+to the [crash reporter](../services/crashreporter.md), which names every thread's frames,
+logs them and writes a report. Before that service is running, and for its own
+crashes, the Loader logs where each thread was, by region label and with its name
+if it was given one, and ends the process. See
 [loader.capnp](../services/loader/loader.capnp).
 
 `Loader.launch` gives its caller a process handle that can wait for the process,
@@ -256,6 +260,9 @@ signal with no handler, and `abort()`. `debug traps in ring three` checks that
 a breakpoint and an x86_64 single step end the process. `tools/faults.py`
 recognizes the deliberate reports these leave.
 
+`crashes` checks what the [crash reporter](../services/crashreporter.md#testing) records
+of a child's fault.
+
 `debugger` in [debugger.cpp](../apps/testsuite/debugger.cpp) debugs a child
 through [lldb-server](../ports/lldb/README.md), which sets a breakpoint in code
 the child has not run, so it writes another process's code, through a
@@ -272,7 +279,6 @@ handler deadline, and `Loader.setCrashHandler`.
   returns, its single-step setting included, so a debugger cannot step a thread
   it stopped there until the call returns; restarting interrupted calls, as
   Fuchsia does, is the alternative.
-- No system crash service writes dumps; the Loader's log is the default record.
-  Who may attach a debugger to a running process it did not launch is not
+- Who may attach a debugger to a running process it did not launch is not
   decided: only the Loader holds the rights to do so.
 

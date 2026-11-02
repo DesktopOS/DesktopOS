@@ -18,6 +18,7 @@
 #include <base/commandline.h>
 #include <base/error.h>
 #include <base/event.h>
+#include <base/exception.h>
 #include <base/executor.h>
 #include <base/handle.h>
 #include <base/log.h>
@@ -37,6 +38,7 @@
 #include <base/trace.h>
 #include <base/vfs.h>
 #include <base/vmar.h>
+#include <crashreporter.rpc.h>
 #include <desktop/types.h>
 #include <device.capnp.h>
 #include <device.rpc.h>
@@ -98,6 +100,10 @@ constexpr const char *kDeviceService = "devices";
 // stops during either leaves a record when the target volume is already mounted. See
 // services/output.md.
 constexpr const char *kLoggerService = "logger";
+
+// The crash reporter, given each unhandled exception of a process its launcher gave no crash
+// handler for, once it is running. See services/crashreporter.md.
+constexpr const char *kCrashReporterService = "crashreporter";
 
 // What stops the machine in order: asked to restart it when an essential service ends. See
 // LoaderService::restartMachine.
@@ -3197,8 +3203,9 @@ private:
   //
   // An exception goes to the session's crash handler if it has one, with a process handle that can
   // inspect and end the process but not change it; the handler ends the process by deciding the
-  // exception or dropping it. Otherwise the Loader logs where every thread was and ends the
-  // process, and the kernel adds its own report of the exception.
+  // exception or dropping it. Otherwise it goes the same way to the crash reporter, once that is
+  // running (handOver), and failing that the Loader logs where every thread was and ends the
+  // process. The kernel adds its own report of the exception as the process ends.
   //
   // Ends when the process does: teardown releases the kernel's end of the channel.
   desktop::base::Task supervise(Session *session) {
@@ -3273,10 +3280,113 @@ private:
 
       desktop::base::logWarning("The crash handler of %s could not be given its exception.",
                                 session.name.c_str());
+    } else if (crashReporterFor(session)) {
+      executor_.spawn(handOver(session.id, report, desktop::base::Exception(exception)));
+      return;
     }
 
     describeCrash(session, report);
     desktop::base::exceptionResolve(exception, desktop::ExceptionResolution::kTerminate);
+  }
+
+  // The crash reporter's session if it is running and is not `session`, whose crash it would wait
+  // for. It is never started for a crash: what a start opens and loads may be what crashed. See
+  // services/crashreporter.md#what-the-loader-sends.
+  Session *crashReporterFor(const Session &session) {
+    const auto *declaration = declarationFor(kCrashReporterService);
+    auto *service = declaration ? running(declaration->program) : nullptr;
+    return (service && (service != &session)) ? service : nullptr;
+  }
+
+  // A connection to the crash reporter, shared with each call in flight, since destroying a client
+  // a call still waits on resumes the call into freed memory.
+  struct CrashReporterConnection {
+    CrashReporterConnection(desktop::base::Executor &executor, desktop::base::Channel channel,
+                            uint64_t session)
+        : transport(executor, std::move(channel), desktop::rpc::CrashReporter::kInterfaceId),
+          client(transport), session(session) {
+      transport.start();
+    }
+
+    desktop::base::rpc::Client transport;
+    desktop::rpc::CrashReporter::Client client;
+
+    // The instance it reaches.
+    uint64_t session;
+  };
+
+  // Gives the crash reporter one exception supervise was offered, with handles that can inspect
+  // and end the process but not resume or change it, as a crash handler is given them. Logs and
+  // ends it here if the service cannot be reached.
+  desktop::base::Task handOver(uint64_t sessionId, desktop::ExceptionReport report,
+                               desktop::base::Exception exception) {
+    auto *session = sessionById(sessionId);
+    if (!session || session->ended) {
+      co_return;
+    }
+
+    // Opened again for an instance started since, as one is after the last ended.
+    auto *instance = crashReporterFor(*session);
+    if (crashReporter_ && (!instance || (crashReporter_->session != instance->id) ||
+                           crashReporter_->transport.finished())) {
+      crashReporter_.reset();
+    }
+    if (!crashReporter_ && instance) {
+      auto instanceId = instance->id;
+      auto status = SystemCallError::kSuccess;
+      auto channel = co_await connectTo(kCrashReporterService, status);
+      session = sessionById(sessionId);
+      if (!session || session->ended) {
+        co_return;
+      }
+      if (channel.valid() && !crashReporter_) {
+        crashReporter_ =
+            std::make_shared<CrashReporterConnection>(executor_, std::move(channel), instanceId);
+      }
+    }
+
+    if (auto connection = crashReporter_) {
+      try {
+        exception.replace(desktop::ExceptionRights::kTransfer | desktop::ExceptionRights::kObserve);
+        auto process = session->launched.process.duplicate(
+            desktop::ProcessRights::kObserve | desktop::ProcessRights::kInspect |
+            desktop::ProcessRights::kTerminate | desktop::ProcessRights::kTransfer |
+            desktop::ProcessRights::kDuplicate);
+
+        auto request = connection->client.crashedRequest();
+        request.handles.exception = std::move(exception);
+        request.handles.process = std::move(process);
+        request.setReport(
+            capnp::Data::Reader(reinterpret_cast<const uint8_t *>(&report), sizeof(report)));
+        request.setProgram(session->name.c_str());
+        request.setPath(session->launched.path.c_str());
+        request.setSession(sessionId);
+        request.setService(session->provided != nullptr);
+
+        // Ended here if the service never decides it, as a crash handler's process is.
+        executor_.spawn(endLater(sessionId));
+        auto name = session->name;
+        auto taken = co_await request.send();
+        if (!taken.ok()) {
+          // The handles closed with the request or in the service, which passes the exception
+          // on: the kernel ends the process and logs its own report.
+          desktop::base::logWarning("The crash reporter could not take a crash of %s: %ld.",
+                                    name.c_str(), static_cast<long>(taken.status()));
+          if (crashReporter_ == connection) {
+            crashReporter_.reset();
+          }
+        }
+        co_return;
+      } catch (const std::exception &thrown) {
+        desktop::base::logError("Giving the crash reporter a crash of %s failed: %s.",
+                                session->name.c_str(), thrown.what());
+      }
+    }
+
+    describeCrash(*session, report);
+    if (exception.valid()) {
+      desktop::base::exceptionResolve(exception, desktop::ExceptionResolution::kTerminate);
+    }
   }
 
   // Ends a process its crash handler has not ended within kCrashHandlerDeadline.
@@ -3682,6 +3792,9 @@ private:
   // Collected when their loops end, which happens when the process that opened them exits.
   std::vector<Connection> local_;
   std::vector<Registry> registries_;
+
+  // The crash reporter, once a crash has needed it; dropped when it ends. See handOver.
+  std::shared_ptr<CrashReporterConnection> crashReporter_;
 };
 
 // Defined out of line because each forwards to the loader with a session attached. None is a

@@ -35,8 +35,8 @@ interface Loader {
   # until the caller closes it, so a debugger can attach before the first instruction. See
   # kernel/exceptions.md.
   #
-  # `crashHandler` receives the program's unhandled exceptions instead of the Loader logging them
-  # and ending it, as setCrashHandler describes.
+  # `crashHandler` receives the program's unhandled exceptions instead of the crash reporter
+  # (services/crashreporter.md), as setCrashHandler describes.
   #
   # `handles` are given to the program as they are, each under the identifier at the same index of
   # `handleIds`, which it takes with takeStartupHandle (user-include/base/process.h). At most
@@ -152,10 +152,10 @@ interface Loader {
                   initiator :UInt64)
       -> (ended :UInt32, terminated :UInt32, remaining :UInt32);
 
-  # Sends the calling process's unhandled exceptions to `handler` rather than having the Loader log
-  # them and end it. The Loader supervises every process it starts (see kernel/exceptions.md), and
-  # is offered each exception the process's own handler and its debugger passed on, with the
-  # process's other threads suspended.
+  # Sends the calling process's unhandled exceptions to `handler` rather than the crash reporter
+  # (services/crashreporter.md). The Loader supervises every process it starts (see
+  # kernel/exceptions.md), and is offered each exception the process's own handler and its debugger
+  # passed on, with the process's other threads suspended.
   #
   # Each arrives on `handler` as a message in the exception channel format, an ExceptionReport with
   # the exception's handle, followed by a second handle: the process, which can inspect and end it.

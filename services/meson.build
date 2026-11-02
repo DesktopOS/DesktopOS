@@ -126,7 +126,16 @@ capnp_schemas += {
 # Channel logging uses the logger schema. Loader and Logger send their own
 # diagnostics directly to the debug port to avoid a service dependency cycle.
 program_schemas += {
-  'Loader': ['loader', 'service_registry', 'vfs', 'filesystem', 'device', 'logger', 'power'],
+  'Loader': [
+    'loader',
+    'service_registry',
+    'vfs',
+    'filesystem',
+    'device',
+    'logger',
+    'power',
+    'crashreporter',
+  ],
   'TestService': ['testservice', 'service_registry', 'logger'],
   'Logger': ['logger', 'service_registry'],
   # vfs and filesystem are needed to open a file, which the Terminal does for its cell font, at startup
@@ -372,6 +381,34 @@ program_schemas += {'Time': ['time', 'vfs', 'filesystem', 'service_registry', 'l
 program_libraries += {'Time': ['settings']}
 service_programs += ['Time']
 capnp_schemas += {'time': 'services/time/time.capnp'}
+
+# Names where every thread of a crashed process was, logs it and writes its reports; see crashreporter.md.
+crashreporter_portable_sources = files(
+  'crashreporter/frames.cpp',
+  'crashreporter/record.cpp',
+  'crashreporter/symbols.cpp',
+)
+program_sources += {
+  'CrashReporter': crashreporter_portable_sources + files('crashreporter/capture.cpp', 'crashreporter/crashreporter.cpp'),
+}
+program_schemas += {'CrashReporter': ['crashreporter', 'service_registry', 'logger']}
+service_programs += ['CrashReporter']
+package_manifests += files('crashreporter/crashreporter.json')
+capnp_schemas += {'crashreporter': 'services/crashreporter/crashreporter.capnp'}
+
+# The system's interface headers, and their generated .calls.h, describe the reports and registers
+# it reads; nothing here makes a call.
+crashreporter_test = executable(
+  'crashreporter-test',
+  crashreporter_portable_sources + files('crashreporter/crashreporter_test.cpp') + system_call_generated_headers,
+  native: true,
+  cpp_args: [
+    '-std=gnu++23',
+    '-I' + src_root / 'common-include',
+    '-I' + meson.project_build_root() / 'common-include',
+  ] + first_party_warning_flags,
+)
+test('crash reporter', crashreporter_test)
 capnp_schemas += {'acpi': 'services/acpi/acpi.capnp'}
 
 # The ACPI service, x86-64 only: the aarch64 boards describe themselves with a devicetree the kernel

@@ -96,8 +96,8 @@ Starting from nothing let DesktopOS build in properties that mainstream systems 
 - **Waiting is uniform, and faults are messages.** There are no asynchronous signals. A child's
   exit, a timer, readiness, memory pressure and an interrupt or request to terminate are signals
   on objects, all waited on through ports. A fault is a message on a channel to the process's own handler, a debugger or the
-  Loader, which sees a crash with the process's other threads already stopped; `sigaction` for
-  faults is built on it.
+  Loader, which sees a crash with the process's other threads already stopped and gives it to
+  the [crash reporter](services/crashreporter.md); `sigaction` for faults is built on it.
 
 ## What is here
 

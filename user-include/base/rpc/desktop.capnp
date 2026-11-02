@@ -28,6 +28,7 @@ enum HandleType {
   suspend @11;
   device @12;
   any @13;
+  exception @14;
 }
 
 annotation handle @0xa90665240d42bad6 (field, param) :HandleType;
