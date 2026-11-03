@@ -6,17 +6,21 @@
  *   Kernel interoperability and stubs
  *   Desktop Kernel Core Component
  **********************************************************/
+#include <cstdio>
 #include <kernel/debug.h>
 #include <kernel/kernel.h>
 #include <kernel/processor.h>
 
 namespace desktop::kernel {
 
-// noexcept matches llvm-libc's <assert.h>, which marks every entry point __NOEXCEPT.
+// noexcept matches llvm-libc's <assert.h>, which marks every entry point __NOEXCEPT. The check goes
+// in the panic's own message, which every build prints: asserts stay in production, where DbgPrintf
+// compiles away.
 extern "C" _Noreturn void __assert_fail(const char *expr, const char *file, unsigned line,
                                         const char *func) noexcept {
-  DbgPrintf("Assertion failed: %s (%s: %s: %d)\n", expr, file, func, line);
-  panic("Assertion failure");
+  char message[384];
+  snprintf(message, sizeof(message), "Assertion failed: %s (%s: %s: %u)", expr, file, func, line);
+  panic(message);
 }
 
 extern "C" int __cxa_atexit(void (*func)(void *), void *arg, void *dso) { return 0; }
