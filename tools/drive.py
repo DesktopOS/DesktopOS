@@ -43,6 +43,10 @@ the size the build gives the display unless --size gives another; 1280x800 makes
 Keys and clicks go to whatever has them when they arrive, so wait for what is meant to receive them: a key typed before
 a program's window is ready reaches another.
 
+--graphics vulkan boots the UTM machine with a Venus GPU, as tools/run.py --graphics vulkan does, for programs that
+draw with Vulkan. Keys and the pointer reach it as they reach ordinary QEMU, but its display gives QMP no picture and
+it has no VNC server, so the screenshot, golden and resize steps fail there; see tools/utm/README.md.
+
 Production logs only warnings, so the command line starts with log=info, and "Desktop shell is ready" is how to know
 the desktop is up. Writes the guest made in the last few seconds before QEMU ends may not reach Data.img; --fresh starts
 from the data volume the build made."""
@@ -67,7 +71,8 @@ import zlib
 from contextlib import suppress
 
 import run
-from layout import ARCHITECTURES, ROOT, output_directory
+from layout import ARCHITECTURES, ROOT, build_directory, output_directory
+from utm_runtime import Runtime, Unavailable
 
 MODE = "production"
 
@@ -372,17 +377,23 @@ class Machine:
             command = run.forward_ports(command, arguments.forward)
         self.qmp_path = os.path.join(self.private, "qmp.sock")
         self.vnc_path = os.path.join(self.private, "vnc.sock")
-        command += [
-            "-display",
-            "none",
-            "-vnc",
-            "unix:" + self.vnc_path,
-            "-qmp",
-            "unix:" + self.qmp_path + ",server=on,wait=off",
-        ]
+        self.gpu = arguments.graphics == "vulkan"
+        command += ["-display", "none", "-qmp", "unix:" + self.qmp_path + ",server=on,wait=off"]
+        if not self.gpu:
+            command += ["-vnc", "unix:" + self.vnc_path]
         # As tools/run.py boots a headless production run, so the line saying the shell is ready is kept.
         line = ("log=info " + arguments.command_line).strip()
         run.set_command_line(self.directory, self.architecture, command, line)
+        environment = None
+        if self.gpu:
+            runtime = Runtime(build_directory(self.architecture), self.architecture)
+            try:
+                runtime.build()
+                print(runtime.probe(), flush=True)
+            except (Unavailable, OSError, subprocess.SubprocessError) as error:
+                raise SystemExit(f"Vulkan host unavailable: {error}") from error
+            command = runtime.command(command, os.path.join(self.private, "spice.sock"))
+            environment = runtime.environment()
 
         self.log_path = os.path.join(self.directory, "drive.log")
         self.log = open(self.log_path, "w", encoding="utf-8")  # noqa: SIM115
@@ -391,6 +402,7 @@ class Machine:
         self.process = subprocess.Popen(
             command,
             cwd=self.directory,
+            env=environment,
             stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
@@ -549,6 +561,8 @@ class Machine:
         return ""
 
     def screen(self) -> tuple[int, int, bytes]:
+        if self.gpu:
+            raise StepError("the UTM machine's display gives QMP no picture")
         path = os.path.join(self.private, "screen.ppm")
         self.qmp.execute("screendump", {"filename": path})
         width, height, rgb = read_ppm(path)
@@ -568,6 +582,8 @@ class Machine:
         width, height = point(value)
         if width < 64 or height < 64:
             raise StepError("too small a screen")
+        if self.gpu:
+            raise StepError("the UTM machine has no VNC server to ask for a size")
         request_size(self.vnc_path, width, height)
         deadline = time.monotonic() + RESIZE_SECONDS
         while self.screen()[:2] != (width, height):
@@ -840,6 +856,7 @@ def start(arguments) -> int:
         command += ["--forward", str(port)]
     if arguments.command_line:
         command += ["--command-line", arguments.command_line]
+    command += ["--graphics", arguments.graphics]
     with open(server_log, "w", encoding="utf-8") as output:
         server = subprocess.Popen(
             command, stdin=subprocess.DEVNULL, stdout=output, stderr=subprocess.STDOUT, start_new_session=True
@@ -895,6 +912,12 @@ def main() -> int:
             default=[],
             metavar="PORT",
             help="connect TCP PORT on this machine's loopback to the guest's, as tools/run.py --forward does",
+        )
+        command.add_argument(
+            "--graphics",
+            choices=("cpu", "vulkan"),
+            default="cpu",
+            help="cpu: ordinary QEMU. vulkan: the UTM machine with a Venus GPU, with no screenshots",
         )
 
     def build_options(command) -> None:

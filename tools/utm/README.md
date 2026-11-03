@@ -45,7 +45,9 @@ viewer displayed the aarch64 desktop. These checks verify host presentation of
 CPU-rendered frames, not guest Vulkan drawing or GPU image scanout.
 QMP `screendump` returned a black frame on that UTM GL display, while the
 ordinary CPU QEMU path produced a nonblack frame; use the viewer to inspect the
-UTM display until GL readback is available.
+UTM display until GL readback is available. `tools/drive.py --graphics vulkan`
+boots this runtime for a script of keys and waits, and fails its screenshot steps
+for that reason.
 
 ## Scanout of Venus memory
 
