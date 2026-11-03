@@ -199,8 +199,9 @@ describes the pipeline.
   square-ended rather than pointed, as Windows draws a trackbar with ticks on neither side.
   The thumb raises while the pointer is
   anywhere on the trackbar, not only on the thumb.
-- **Popups.** A popup does not follow an owner that moves, and popups do not nest, so menus
-  have no submenus ([anchored popups](../../services/windows.md#anchored-popups)).
+- **Popups.** A popup does not follow an owner that moves. The compositor nests popups for
+  submenus ([anchored popups](../../services/windows.md#anchored-popups)), but the toolkit's
+  menus have none yet.
 - **Metrics are code.** Sizes stay constants in the toolkit and frame rather than settings, since
   the centering rule above constrains them in pairs that a schema cannot express.
 - **Fonts by family.** The Settings window offers a text field rather than a list of installed

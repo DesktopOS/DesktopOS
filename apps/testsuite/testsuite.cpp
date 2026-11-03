@@ -15827,11 +15827,11 @@ static int usePopups() {
   using desktop::window::Window;
   desktop::base::Executor executor;
   Window parent(executor), popup(executor), replacement(executor), dialog(executor),
-      refused(executor);
+      refused(executor), nested(executor), tip(executor);
   int failures = 0;
   executor.spawn([](desktop::base::Executor &executor, Window &parent, Window &popup,
-                    Window &replacement, Window &dialog, Window &refused,
-                    int &failures) -> desktop::base::Task {
+                    Window &replacement, Window &dialog, Window &refused, Window &nested,
+                    Window &tip, int &failures) -> desktop::base::Task {
     auto check = [&](bool held, const char *what) {
       if (!held) {
         desktop::base::logError("Popups: %s", what);
@@ -15873,12 +15873,46 @@ static int usePopups() {
     check(co_await waitFor(popup, Input::kFocused), "popup receives keyboard focus");
     check(co_await waitFor(parent, Input::kUnfocused), "owner yields keyboard focus to popup");
     check(!co_await popup.setGeometry(0, 0, 10, 10), "owned popup cannot independently reposition");
-    check(!co_await popup.openPopup(refused, {0, 0, 10, 10}, 40, 40),
-          "overlay cannot own another popup");
+
+    // A popup opens popups of its own, as a menu opens submenus beside its items. The popup is
+    // against the right edge of the output, so a submenu from its right side opens on its left.
+    using desktop::window::PopupPlacement;
+    PopupArea nestedArea;
+    check(co_await popup.openPopup(nested, {90, 8, 10, 10}, 60, 40, &nestedArea, false,
+                                   PopupPlacement::kRight),
+          "a popup opens a popup of its own");
+    check(nestedArea.x == 30 && nestedArea.y == 8 && nestedArea.width == 60,
+          "a submenu with no room on the right opens left of its anchor, level with its top");
+    check(co_await waitFor(nested, Input::kFocused), "a nested popup takes focus");
+    check(co_await parent.openPopup(tip, {8, 8, 20, 20}, 100, 28, nullptr, true),
+          "the owner of a focused popup opens a tooltip");
+    check(!co_await tip.openPopup(refused, {0, 0, 10, 10}, 40, 40), "a tooltip has no popups");
+    // Focus moved from the popup to its own popup, and the tooltip went to the owner, so the popup
+    // is still open to replace its popup.
+    check(co_await popup.openPopup(replacement, {0, 8, 10, 10}, 60, 40, &nestedArea, false,
+                                   PopupPlacement::kRight),
+          "a popup stays open beside its own popup and the owner's tooltip");
+    check(nestedArea.x == 10 && nestedArea.y == 8, "a submenu opens right of its anchor");
+    check(co_await waitFor(nested, Input::kClose), "a popup's new popup replaces the one before");
+    nested.close();
+    check(co_await waitFor(replacement, Input::kFocused), "the replacing nested popup takes focus");
+    replacement.close();
+    check(co_await waitFor(popup, Input::kFocused),
+          "closing a nested popup gives the popup it belongs to focus back");
+
+    // Replacing a popup closes the popups it opened, and its owner may replace it while one of them
+    // has focus.
+    check(co_await popup.openPopup(nested, {0, 8, 10, 10}, 60, 40, nullptr, false,
+                                   PopupPlacement::kRight),
+          "a popup opens another popup of its own");
+    check(co_await waitFor(nested, Input::kFocused), "the nested popup takes focus");
     check(co_await parent.openPopup(replacement, {8, 8, 40, 22}, 100, 80),
           "owner replaces an existing popup");
     check(co_await waitFor(popup, Input::kClose), "replacement dismisses previous popup");
+    check(co_await waitFor(nested, Input::kClose), "the replaced popup's own popup closes with it");
     popup.close();
+    nested.close();
+    tip.close();
     check(co_await waitFor(replacement, Input::kFocused), "replacement takes focus");
     replacement.close();
     check(co_await waitFor(parent, Input::kFocused),
@@ -16214,13 +16248,13 @@ static int usePopups() {
       host.close();
     }
     executor.stop();
-  }(executor, parent, popup, replacement, dialog, refused, failures));
+  }(executor, parent, popup, replacement, dialog, refused, nested, tip, failures));
   executor.run();
-  for (auto *window : {&refused, &dialog, &replacement, &popup, &parent}) {
+  for (auto *window : {&tip, &nested, &refused, &dialog, &replacement, &popup, &parent}) {
     window->stop();
   }
   executor.drain();
-  for (auto *window : {&refused, &dialog, &replacement, &popup, &parent}) {
+  for (auto *window : {&tip, &nested, &refused, &dialog, &replacement, &popup, &parent}) {
     window->close();
   }
   return failures;

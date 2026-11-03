@@ -227,8 +227,8 @@ remain future work.
 The next increments are proposals:
 
 1. **Framework:** [incremental updates](#incremental-updates-proposal).
-2. **Native integration:** submenus (which need nested
-   [anchored popups](../services/windows.md#anchored-popups)), multi-line and composed text
+2. **Native integration:** submenus (which nested
+   [anchored popups](../services/windows.md#anchored-popups) can carry), multi-line and composed text
    editing, drag and drop, and an accessibility provider. Implement
    services independently of the toolkit so other clients can consume them.
 3. **Second client:** exercise those protocols from a small client without the

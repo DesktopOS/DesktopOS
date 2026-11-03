@@ -123,8 +123,8 @@ struct Event {
   // kCaptureChanged: clear held buttons and pending relative motion on either transition.
   // kKeyboardCaptureChanged: clear held keys on either transition.
   bool captured = false;
-  // A left-button press in this owner's content, or a kMenu from its caption icon, dismissed its
-  // focused popup.
+  // A left-button press in this window's content, or a kMenu from its caption icon, dismissed its
+  // popups, one of which had focus. Never set for a press on a popup.
   bool dismissedPopup = false;
   // kKey: the UTF-8 the key types, empty if none; see window.capnp's InputEvent.
   std::string text;
@@ -204,6 +204,18 @@ struct PopupArea {
   uint32_t width = 0, height = 0;
 };
 
+// Which side of its anchor a popup opens on; see Window::openPopup and PopupPlacement in
+// services/compositor/window.capnp.
+enum class PopupPlacement : uint8_t {
+  // Below the anchor, or above where below has no room: a list or menu from a control.
+  kBelow,
+  // Right of the anchor, its top level with the anchor's, or left where the right has no room: a
+  // submenu beside its item.
+  kRight,
+  // The same, preferring the left: a submenu of one that had to open on the left.
+  kLeft,
+};
+
 // Where the panel shows a workspace, by the identifier Compositor.workspaces gives it, as a
 // rectangle of the panel's logical content coordinates. See Window::setWorkspaceTargets.
 struct WorkspaceTarget {
@@ -268,13 +280,18 @@ public:
   // charged to this window's process. Invalid if this window is not open or the compositor refused.
   base::Async<base::Channel> makeDialog(const char *title);
 
-  // Opens an undecorated popup anchored to this window. `popup` must not be open. Placement
-  // prefers below, then above, and is constrained to the output. `granted` is owner-relative.
-  // Focus loss or owner movement/hiding requests closure; see services/windows.md.
+  // Opens an undecorated popup anchored to this window, which may itself be an interactive popup,
+  // as a menu opens a submenu. `popup` must not be open. `placement` chooses the side of the
+  // anchor, and the popup is constrained to the output. `granted` is owner-relative. Focus leaving
+  // the chain of popups it is in, or owner movement/hiding, requests closure; focus moving within
+  // the chain does not, so a client closes a submenu whose menu is clicked itself. A new
+  // interactive popup replaces this window's interactive one. See services/windows.md.
   // `tooltip` accepts a visible unfocused owner and creates a passive surface: no keyboard
-  // focus, pointer hit testing or focus restoration. Owner movement/hiding still closes it.
+  // focus, pointer hit testing, popups or focus restoration. It replaces only this window's
+  // tooltip. Owner movement/hiding still closes it.
   base::Async<bool> openPopup(Window &popup, PopupArea anchor, uint32_t width, uint32_t height,
-                              PopupArea *granted = nullptr, bool tooltip = false);
+                              PopupArea *granted = nullptr, bool tooltip = false,
+                              PopupPlacement placement = PopupPlacement::kBelow);
 
   // Opens `menu` as this window's menu: a popup, with a popup's focus and dismissal, that the
   // compositor places with its top left corner below the caption icon, or at the content's top left

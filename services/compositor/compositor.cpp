@@ -649,7 +649,8 @@ public:
 
   desktop::ChannelHandle openPopup(uint32_t owner, std::string application, Payer payer, int32_t &x,
                                    int32_t &y, uint32_t aw, uint32_t ah, uint32_t &width,
-                                   uint32_t &height, bool tooltip, desktop::SystemCallError &error);
+                                   uint32_t &height, bool tooltip, ::PopupPlacement placement,
+                                   desktop::SystemCallError &error);
 
   // Opens a HUD surface of the panel, for Window.hud: `width` and `height` become the granted size
   // and `x` and `y` its place, in logical output coordinates. A passive one is kept out of the seat
@@ -714,6 +715,23 @@ public:
 
   // Whether `window` is a popup `owner` opened, or a popup of one of its popups.
   bool ownsPopup(uint32_t owner, uint32_t window);
+
+  // Whether an owner may open an interactive popup or menu: it has focus, or owns the popup that
+  // has, as a menu with its submenu focused may replace that submenu.
+  bool focusedFor(uint32_t owner) {
+    auto focused = seat_.focus();
+    return focused == owner || ownsPopup(owner, focused);
+  }
+
+  // Withdraws a popup that lost focus, and each popup it belongs to, once focus has left the chain
+  // of popups: focus on a popup it opened or on a popup it belongs to leaves it open, as a menu
+  // stays open beside its submenu, and a submenu while its menu is clicked, for the client to
+  // close.
+  void dismiss(uint32_t popup);
+
+  // Where focus goes when a focused popup goes: the nearest popup or window of those it belongs
+  // to that is still open and shown, or zero for none.
+  uint32_t successorOf(uint32_t popup);
 
   // Puts a window in fullscreen in the workspace shown, or takes the one there out, and shows the
   // result whether or not its client draws again.
@@ -811,7 +829,7 @@ public:
   static constexpr uint32_t kDialogStartHeight = 200;
 
   // The maximum number of overlays per screen, and an overlay's size before its client sets one.
-  static constexpr size_t kMaximumOverlays = 8;
+  static constexpr size_t kMaximumOverlays = 16;
   static constexpr uint32_t kOverlayStartExtent = 1;
 
   // Marks every window's frame as changed, whether or not the layout changed.
@@ -1076,7 +1094,9 @@ private:
     // The window this is a dialog of, or zero.
     uint32_t parent = 0;
     // Popup ownership is distinct from dialog modality; withdrawn popups have no scene/seat area.
+    // `popupRoot` is the window a chain of popups belongs to, which is not itself a popup.
     uint32_t popupOwner = 0;
+    uint32_t popupRoot = 0;
     Rectangle content, popupOwnerContent;
     uint32_t popupScale = 0;
     bool withdrawn = false;
@@ -1504,8 +1524,8 @@ desktop::ChannelHandle Screen::createWindow(std::string title, ::WindowRole role
     return {};
   }
 
-  // Bounded so a client cannot fill the screen with overlays. A menu and its dialog at once is the
-  // most anything needs, and the limit is generous.
+  // Bounded so a client cannot fill the screen with overlays. A menu with a few submenus beside the
+  // desktop's own surfaces is the most anything needs, and the limit is generous.
   if (overlay && !trusted && (overlays_.size() >= kMaximumOverlays)) {
     return {};
   }
@@ -1534,12 +1554,16 @@ desktop::ChannelHandle Screen::createWindow(std::string title, ::WindowRole role
   WindowService::Resize resize;
   WindowService::Capture capture;
   WindowService::Capture keyboard;
-  if (!overlay) {
+  if (!overlay || (popupOwner && !tooltip)) {
     popper = [this, identifier, application, payer](int32_t &x, int32_t &y, uint32_t aw,
                                                     uint32_t ah, uint32_t &width, uint32_t &height,
-                                                    bool tooltip, desktop::SystemCallError &error) {
-      return openPopup(identifier, application, payer, x, y, aw, ah, width, height, tooltip, error);
+                                                    bool tooltip, ::PopupPlacement placement,
+                                                    desktop::SystemCallError &error) {
+      return openPopup(identifier, application, payer, x, y, aw, ah, width, height, tooltip,
+                       placement, error);
     };
+  }
+  if (!overlay) {
     dialog = [this, identifier, application, payer](std::string title,
                                                     desktop::SystemCallError &error) {
       reap();
@@ -1634,7 +1658,9 @@ desktop::ChannelHandle Screen::createWindow(std::string title, ::WindowRole role
   if (popupOwner) {
     auto &entry = windows_.back();
     entry.popupOwner = popupOwner;
-    entry.popupOwnerContent = entryFor(popupOwner)->content;
+    const auto *owner = entryFor(popupOwner);
+    entry.popupRoot = owner->popupRoot ? owner->popupRoot : popupOwner;
+    entry.popupOwnerContent = owner->content;
     entry.popupScale = scale_;
     // Its size before the arrangement below places it; openMenu then records the size asked for.
     entry.menu = menu;
@@ -1708,12 +1734,10 @@ desktop::ChannelHandle Screen::createWindow(std::string title, ::WindowRole role
 desktop::ChannelHandle Screen::openPopup(uint32_t owner, std::string application, Payer payer,
                                          int32_t &x, int32_t &y, uint32_t aw, uint32_t ah,
                                          uint32_t &width, uint32_t &height, bool tooltip,
+                                         ::PopupPlacement placement,
                                          desktop::SystemCallError &error) {
   auto *entry = entryFor(owner);
-  auto *focused = entryFor(seat_.focus());
-  if (!entry ||
-      (!tooltip && seat_.focus() != owner && (!focused || focused->popupOwner != owner)) ||
-      entry->content.empty() || !visible(owner)) {
+  if (!entry || (!tooltip && !focusedFor(owner)) || entry->content.empty() || !visible(owner)) {
     error = desktop::SystemCallError::kNotReady;
     return {};
   }
@@ -1729,9 +1753,15 @@ desktop::ChannelHandle Screen::openPopup(uint32_t owner, std::string application
   Rectangle output{0, 0, desktop::compositor::logicalFor(scene_.output().width, scale_),
                    desktop::compositor::logicalFor(scene_.output().height, scale_)};
   auto area =
-      desktop::compositor::popupArea(output, int32_t(ox) + x, int32_t(oy) + y, ah, width, height);
+      placement == ::PopupPlacement::BELOW
+          ? desktop::compositor::popupArea(output, int32_t(ox) + x, int32_t(oy) + y, ah, width,
+                                           height)
+          : desktop::compositor::besideArea(output, int32_t(ox) + x, int32_t(oy) + y, aw, width,
+                                            height, placement == ::PopupPlacement::LEFT);
+  // An interactive popup replaces the owner's interactive popup, and a tooltip its tooltip. The
+  // popups the replaced one opened go with it at the arrangement createWindow makes.
   for (auto &previous : windows_) {
-    if (previous.popupOwner == owner && !previous.withdrawn) {
+    if (previous.popupOwner == owner && !previous.withdrawn && previous.tooltip == tooltip) {
       previous.withdrawn = true;
       previous.service->close();
     }
@@ -1827,9 +1857,7 @@ desktop::ChannelHandle Screen::openMenu(uint32_t owner, std::string application,
                                         uint32_t &width, uint32_t &height, int32_t &x, int32_t &y,
                                         desktop::SystemCallError &error) {
   auto *entry = entryFor(owner);
-  auto *focused = entryFor(seat_.focus());
-  if (!entry || (seat_.focus() != owner && (!focused || focused->popupOwner != owner)) ||
-      entry->content.empty() || !visible(owner)) {
+  if (!entry || !focusedFor(owner) || entry->content.empty() || !visible(owner)) {
     error = desktop::SystemCallError::kNotReady;
     return {};
   }
@@ -1839,7 +1867,7 @@ desktop::ChannelHandle Screen::openMenu(uint32_t owner, std::string application,
   auto ox = int32_t(desktop::compositor::logicalFor(entry->content.x, scale_));
   auto oy = int32_t(desktop::compositor::logicalFor(entry->content.y, scale_));
   for (auto &previous : windows_) {
-    if (previous.popupOwner == owner && !previous.withdrawn) {
+    if (previous.popupOwner == owner && !previous.withdrawn && !previous.tooltip) {
       previous.withdrawn = true;
       previous.service->close();
     }
@@ -1923,8 +1951,10 @@ void Screen::reap() {
     }
 
     auto identifier = entry->service->identifier();
-    if (entry->popupOwner && seat_.focus() == identifier && entryFor(entry->popupOwner)) {
-      successor = entry->popupOwner;
+    if (entry->popupOwner && seat_.focus() == identifier) {
+      if (auto next = successorOf(identifier)) {
+        successor = next;
+      }
     }
     // An interactive HUD surface closing with focus gives it back to the window that had it, if
     // that is still open and shown. Checked before erasing, but it may close in this same sweep.
@@ -2124,10 +2154,7 @@ void Screen::deliver(std::vector<Delivery> &deliveries) {
     if (auto *service = windowFor(delivery.window)) {
       service->post(delivery.event);
       if (delivery.event.kind == desktop::compositor::Input::kUnfocused) {
-        if (auto *entry = entryFor(delivery.window); entry && entry->popupOwner) {
-          entry->withdrawn = true;
-          service->close();
-        }
+        dismiss(delivery.window);
       }
     }
   }
@@ -2178,8 +2205,17 @@ void Screen::pointer(uint8_t motion, int32_t x, int32_t y, uint16_t button, uint
       seat_.pointer(motion, x, y, button, action, scrollVertical, scrollHorizontal, deliveries);
   deliver(deliveries);
   if (button && action == static_cast<uint8_t>(::ButtonAction::PRESS)) {
-    const auto *menu = entryFor(before);
-    menuDismissed_ = menu && menu->menu && seat_.focus() != before ? menu->popupOwner : 0;
+    // The menu focus was in, through any of its submenus, unless focus is in it still.
+    const Entry *menu = nullptr;
+    for (auto window = before; window && !menu;) {
+      const auto *entry = entryFor(window);
+      menu = entry && entry->menu ? entry : nullptr;
+      window = entry ? entry->popupOwner : 0;
+    }
+    auto focused = seat_.focus();
+    auto kept = menu && (focused == menu->service->identifier() ||
+                         ownsPopup(menu->service->identifier(), focused));
+    menuDismissed_ = menu && !kept ? menu->popupOwner : 0;
   }
 
   // Update the frames first, so a press that also closes a window visibly lands on it.
@@ -2904,6 +2940,51 @@ bool Screen::ownsPopup(uint32_t owner, uint32_t window) {
   return false;
 }
 
+void Screen::dismiss(uint32_t popup) {
+  auto focused = seat_.focus();
+  const auto *holder = entryFor(focused);
+  auto onPopup = holder && holder->popupOwner;
+  auto dismissed = false;
+  for (size_t steps = 0; popup && steps < windows_.size(); ++steps) {
+    auto *entry = entryFor(popup);
+    if (!entry || !entry->popupOwner || focused == popup || ownsPopup(popup, focused) ||
+        (onPopup && ownsPopup(focused, popup))) {
+      break;
+    }
+    if (!entry->withdrawn) {
+      entry->withdrawn = true;
+      entry->service->close();
+      dismissed = true;
+    }
+    popup = entry->popupOwner;
+  }
+  // The next pass's arrangement takes them out of the scene and the seat.
+  if (dismissed) {
+    wake();
+  }
+}
+
+uint32_t Screen::successorOf(uint32_t popup) {
+  const auto *entry = entryFor(popup);
+  if (!entry) {
+    return 0;
+  }
+  auto root = entry->popupRoot;
+  for (size_t steps = 0; steps < windows_.size(); ++steps) {
+    auto owner = entry->popupOwner;
+    entry = owner ? entryFor(owner) : nullptr;
+    if (!entry) {
+      break;
+    }
+    if (!entry->server->finished() && visible(owner)) {
+      return owner;
+    }
+  }
+  // Every popup between has gone, as when a whole menu closes at once.
+  const auto *window = entryFor(root);
+  return window && !window->server->finished() && visible(root) ? root : 0;
+}
+
 void Screen::present(uint32_t window, bool fullscreen) {
   workspaces_.shown().fullScreen(fullscreen ? window : 0);
   // No closing image, workspace slide or drop hint may cover the fullscreen app.
@@ -3232,9 +3313,10 @@ void Screen::arrange(uint32_t successor) {
     }
     entry.content = content;
     if (entry.withdrawn) {
-      if (seat_.focus() == identifier && entry.popupOwner && entryFor(entry.popupOwner) &&
-          visible(entry.popupOwner)) {
-        successor = entry.popupOwner;
+      if (seat_.focus() == identifier && entry.popupOwner) {
+        if (auto next = successorOf(identifier)) {
+          successor = next;
+        }
       }
       scene_.place(identifier, {}, {});
       continue;

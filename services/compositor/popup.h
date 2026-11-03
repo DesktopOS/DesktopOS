@@ -4,31 +4,57 @@
 #include <cstdint>
 
 namespace desktop::compositor {
+// Along one axis of an output `extent` long, where a popup `length` long goes beside an anchor
+// from `start` to `end`: after it if it fits there, else before it if it fits there, else on the
+// larger side, shortened to fit. `before` tries the sides the other way round. An anchor covering
+// the whole extent leaves no side, so the popup is held inside the output over it. Returns where
+// the popup starts, and sets `length` to what fits.
+inline int64_t besideAnchor(int64_t start, int64_t end, uint32_t extent, uint32_t &length,
+                            bool before = false) {
+  auto after = std::clamp<int64_t>(end, 0, extent);
+  auto ahead = std::clamp<int64_t>(start, 0, extent);
+  auto afterRoom = extent - after;
+  if (!before && length <= afterRoom) {
+    return after;
+  }
+  if (length <= ahead) {
+    return ahead - length;
+  }
+  if (before && length <= afterRoom) {
+    return after;
+  }
+  if (afterRoom > 0 && (afterRoom > ahead || (afterRoom == ahead && !before))) {
+    length = static_cast<uint32_t>(afterRoom);
+    return after;
+  }
+  if (ahead > 0) {
+    length = static_cast<uint32_t>(ahead);
+    return 0;
+  }
+  length = std::min(length, extent);
+  return 0;
+}
+
 // Popup placement in logical output coordinates. Prefer below/above without overlapping the
-// anchor; if neither fits, use the larger side and shrink. An anchor filling the screen leaves
-// no side, so the popup is held on screen over the anchor.
+// anchor; if neither fits, use the larger side and shrink. Horizontally, start at the anchor's left
+// edge, held inside the output.
 inline Rectangle popupArea(Rectangle output, int32_t x, int32_t y, uint32_t anchorHeight,
                            uint32_t width, uint32_t height) {
   width = std::min(width, output.width);
-  auto below = std::clamp<int64_t>(int64_t(y) + anchorHeight, 0, output.height);
-  auto above = std::clamp<int64_t>(y, 0, output.height);
-  int64_t top;
-  if (height <= output.height - below) {
-    top = below;
-  } else if (height <= above) {
-    top = above - height;
-  } else if (output.height - below >= above && below < output.height) {
-    height = output.height - below;
-    top = below;
-  } else if (above > 0) {
-    height = above;
-    top = 0;
-  } else {
-    height = std::min(height, output.height);
-    top = 0;
-  }
+  auto top = besideAnchor(y, int64_t(y) + anchorHeight, output.height, height);
   auto left = std::clamp<int64_t>(x, 0, output.width - width);
   return {static_cast<uint32_t>(left), static_cast<uint32_t>(top), width, height};
+}
+
+// A submenu's placement in logical output coordinates: right of the anchor, or left of it where
+// the right has no room, or the other way round with `left`; if neither fits, the larger side and
+// shrink. Vertically, its top level with the anchor's, held inside the output.
+inline Rectangle besideArea(Rectangle output, int32_t x, int32_t y, uint32_t anchorWidth,
+                            uint32_t width, uint32_t height, bool left = false) {
+  height = std::min(height, output.height);
+  auto start = besideAnchor(x, int64_t(x) + anchorWidth, output.width, width, left);
+  auto top = std::clamp<int64_t>(y, 0, output.height - height);
+  return {static_cast<uint32_t>(start), static_cast<uint32_t>(top), width, height};
 }
 
 // Where the compositor places a HUD surface, as Window.hud's placement names it.

@@ -187,7 +187,8 @@ struct Placement {
   uint32_t scale = kUnitScale;
   std::vector<uint32_t> tabs;
   uint32_t modal = 0;
-  // A popup's owner, whose caption stays active while this window receives the keyboard.
+  // A popup's owner, a window or a popup of its own. The caption of the window at the head of the
+  // chain stays active while this window receives the keyboard.
   uint32_t popupOwner = 0;
   bool dialog = false;
 };
@@ -263,8 +264,9 @@ public:
   uint32_t focus() const { return focus_; }
   uint32_t over() const { return over_; }
 
-  // The window whose caption is active: the focused popup's visible owner, or the focus itself.
-  // Dialogs activate their own caption; popup ownership does not propagate through modality.
+  // The window whose caption is active: the window the focused popup's chain belongs to, as far up
+  // as its owners are placed, or the focus itself. Dialogs activate their own caption; popup
+  // ownership does not propagate through modality.
   uint32_t active() const;
 
   // The window whose frame is under the pointer, which includes its caption even though the client
@@ -293,6 +295,9 @@ private:
   uint32_t insideOf(int32_t x, int32_t y) const;
 
   const Placement *placementOf(uint32_t window) const;
+
+  // Whether `window` is a popup of `owner`'s, or a popup of one of its popups, by the placements.
+  bool ownsPopup(uint32_t owner, uint32_t window) const;
 
   // The frame part containing a point, and the index of the tab it is in. An undecorated window is
   // all content.

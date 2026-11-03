@@ -342,7 +342,8 @@ base::Async<base::Channel> Window::makeDialog(const char *title) {
 }
 
 base::Async<bool> Window::openPopup(Window &popup, PopupArea anchor, uint32_t width,
-                                    uint32_t height, PopupArea *granted, bool tooltip) {
+                                    uint32_t height, PopupArea *granted, bool tooltip,
+                                    PopupPlacement placement) {
   if (!state_ || popup.state_ || popup.acquiring_) {
     co_return false;
   }
@@ -354,6 +355,9 @@ base::Async<bool> Window::openPopup(Window &popup, PopupArea anchor, uint32_t wi
   request.setWidth(width);
   request.setHeight(height);
   request.setTooltip(tooltip);
+  request.setPlacement(placement == PopupPlacement::kRight  ? ::PopupPlacement::RIGHT
+                       : placement == PopupPlacement::kLeft ? ::PopupPlacement::LEFT
+                                                            : ::PopupPlacement::BELOW);
   auto made = co_await request.send();
   if (!made.ok()) {
     base::logWarning("The compositor refused a popup with %ld.", static_cast<long>(made.status()));

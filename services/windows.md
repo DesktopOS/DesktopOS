@@ -1290,7 +1290,7 @@ makes that window the focus, so an overlay is told it was unfocused and its clie
 channel. The dismissing click also reaches whatever is under it; swallowing it
 would need a popup-specific pointer grab, which is not implemented.
 
-At most eight overlays exist at once, and a ninth is refused with `kNoMemory`. The
+At most sixteen overlays exist at once, and a seventeenth is refused with `kNoMemory`. The
 panel and an independently positioned overlay are drawn where no other window can
 cover them, so only a program given `windows:desktop` may make one; anything else
 asking is refused with `kAccessDenied`. A popup, a menu and a dialog need nothing more
@@ -1301,23 +1301,40 @@ than a window to own them.
 `Window.popup` opens an undecorated overlay owned by the requesting window, with its own
 channel. [`Window::openPopup`](../user-include/window/window.h) is the library wrapper.
 The anchor and granted placement are in the owner's logical content coordinates. The
-compositor prefers below the anchor, then above; when neither side fits, it uses the larger
-side and shrinks the popup. Horizontal placement is held inside the output. An anchor spanning
-the entire output leaves no side, so placement is held over it. The popup's `configure` gives
-its drawable size and scale; acquired frame leases and commits follow the ordinary window
-contract. The popup draws its own border and cannot call `setGeometry` or `setSize`.
+placement says which side of the anchor the popup goes on (`popupArea` and `besideArea` in
+[popup.h](compositor/popup.h), tested on the build machine):
 
-One popup may be active per owner. Creating a new popup withdraws the previous popup and
-requests its closure. The owner must have keyboard focus, or own the focused popup, and must be visible.
-Creation takes keyboard focus while the owner's caption stays active. A popup owned by a
-dialog activates that dialog's caption, without activating its modal parent. Closing the
-focused popup returns keyboard focus to its visible owner. Clicking
-another window preserves that new focus. Focus loss, owner removal/hiding, owner placement
-changes, and output scale changes withdraw the popup from drawing and input and post `close`.
-The client remains responsible for stopping, draining and closing its channel. A popup is
-non-modal: dismissing clicks reach the underlying window. A left-button press in the owner's
-content that takes focus from its popup carries `InputEvent.dismissedPopup`. Clients can
-consume a press on that popup's trigger; see
+- **below**, for a list or menu from a control: below the anchor, or above it where below has
+  no room, starting at the anchor's left edge;
+- **right**, for a submenu: right of the anchor with its top level with the anchor's, or left of
+  it where the right has no room;
+- **left**, for a submenu of one that had to open on the left: the same, trying the left first.
+
+When neither side fits, the popup goes on the larger and is shrunk; along the other axis it is
+held inside the output. An anchor spanning the entire output leaves no side, so placement is held
+over it. The popup's `configure` gives its drawable size and scale; acquired frame leases and
+commits follow the ordinary window contract. The popup draws its own border and cannot call
+`setGeometry` or `setSize`.
+
+An interactive popup may open popups of its own, as a menu opens a submenu beside the item that
+asks for it, so a window's popups form a chain. An owner has one interactive popup at a time:
+creating another withdraws the previous one, and with it the popups it opened, and requests their
+closure. The owner must have keyboard focus, or own the focused popup through any part of the
+chain, and must be visible, so a menu whose submenu has focus can replace that submenu. Creation
+takes keyboard focus while the caption of the window the chain belongs to stays active. A popup
+owned by a dialog activates that dialog's caption, without activating its modal parent. Focus
+moving within the chain's popups, to one a popup opened or one it belongs to, leaves them all
+open: a menu stays open beside its focused submenu, and a submenu stays open while its menu is
+clicked, for the client to close as it decides. Focus leaving the chain's popups withdraws every
+one, so a click on the window or elsewhere closes the whole chain. Closing the focused popup
+returns keyboard focus to the nearest popup or window of those it belongs to that is still open
+and visible.
+Clicking another window preserves that new focus. Owner removal/hiding, owner placement changes,
+and output scale changes withdraw a popup, and the popups it opened, from drawing and input and
+post `close`. The client remains responsible for stopping, draining and closing each channel. A
+popup is non-modal: dismissing clicks reach the underlying window. A left-button press in the
+content of the window a chain belongs to that takes focus from one of its popups carries
+`InputEvent.dismissedPopup`; a press on a popup in the chain dismisses nothing and carries none. Clients can consume a press on that popup's trigger; see
 [popup trigger input handling](../library/ui/README.md#interaction).
 A press begun in the owner still
 sends drag motion and release to the owner; the combo host translates popup input back to the
@@ -1328,16 +1345,19 @@ unfocused. The compositor draws it above other windows while excluding it from t
 pointer motion, buttons and scrolling reach the window underneath, and keyboard focus and
 active captions stay where they were. Closing a tooltip does not restore focus. Owner
 removal/hiding, owner placement changes and output scale changes still withdraw it and post
-`close`; owner focus changes alone do not. Tooltips share the one-popup-per-owner limit with
-interactive popups. Clients own the hover delay, text and dismissal policy; see
-[toolkit tooltips](../library/ui/README.md#tooltips).
+`close`; owner focus changes alone do not. An owner has one tooltip at a time, which a new
+tooltip replaces, beside its interactive popup, which a tooltip leaves open; so a tooltip can
+show over a menu while its submenu stays open. A tooltip has no popups of its own. Clients own
+the hover delay, text and dismissal policy; see [toolkit tooltips](../library/ui/README.md#tooltips).
 
-The RPC reports `kNoCall` for an overlay owner, `kNotReady` for a hidden owner or an unfocused
-owner requesting an interactive popup,
-`kInvalid` for zero/oversized dimensions or an anchor not intersecting owner content, and
-`kNoMemory` when channel creation or the overlay limit refuses the request. Partially clipped
-anchors are accepted. The overlay limit includes owned popups. There are no nested popups or
-submenus, and a client cannot move a live popup.
+The RPC reports `kNoCall` for a tooltip, an independently positioned overlay, a HUD surface or the
+trusted window as owner; `kNotReady` for a hidden owner, or one requesting an interactive popup
+that neither has focus nor owns the focused popup; `kInvalid` for zero/oversized dimensions or an
+anchor not intersecting owner content; and `kNoMemory` when channel creation or the overlay limit
+refuses the request. Partially clipped anchors are accepted. The overlay limit includes owned
+popups. A client cannot move a live popup. The suite's `usePopups` checks placement, nesting,
+replacing, the tooltip beside an interactive popup, focus coming back and the refusals; the seat's
+handling of a chain is tested on the build machine.
 
 The shell's menus and level sliders use anchored popups, and a
 [window host](../library/ui/README.md#popups) shows combo lists, color panels and text-field
@@ -1373,8 +1393,9 @@ asked for and where it goes.
   [popup.h](compositor/popup.h)). A menu takes `setSize`, placed again by the same rule, and every
   arrangement places it again, so it follows its icon when a tab joins or leaves the stack.
 - **Everything else is a popup's**: the owner must be focused or own the focused popup and be shown,
-  a new popup or menu withdraws the one before, and focus loss or an owner that moves, resizes or
-  hides withdraws it and posts `close`. An overlay, a menu included, has no menu: `kNoCall`.
+  a new interactive popup or menu withdraws the one before, a menu may open popups of its own for
+  its submenus, and focus leaving the menu and its popups or an owner that moves, resizes or hides
+  withdraws it and posts `close`. An overlay, a menu included, has no menu: `kNoCall`.
 
 The suite's `useMenus` checks placement, resizing, replacing and the refusals. The icon press, the
 seat's handling of it and the keys are tested on the build machine (the frame, seat and shortcuts

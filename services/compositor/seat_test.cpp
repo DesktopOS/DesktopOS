@@ -127,6 +127,23 @@ int main() {
     check("screen-sized anchors still grant a bounded popup", filling == screen);
   }
   {
+    using desktop::compositor::besideArea;
+    using desktop::compositor::Rectangle;
+    Rectangle screen{0, 0, 400, 300};
+    check("a submenu opens right of its item, level with its top",
+          besideArea(screen, 100, 40, 120, 100, 80) == Rectangle{220, 40, 100, 80});
+    check("one with no room on the right opens on the left",
+          besideArea(screen, 250, 40, 120, 100, 80) == Rectangle{150, 40, 100, 80});
+    check("one preferring the left opens there when it fits",
+          besideArea(screen, 150, 40, 120, 100, 80, true) == Rectangle{50, 40, 100, 80});
+    check("and on the right when it does not",
+          besideArea(screen, 50, 40, 120, 100, 80, true) == Rectangle{170, 40, 100, 80});
+    check("a submenu near the bottom moves up to stay on screen",
+          besideArea(screen, 100, 260, 120, 100, 80) == Rectangle{220, 220, 100, 80});
+    check("with room on neither side it takes the larger and shrinks",
+          besideArea(screen, 100, 0, 220, 150, 400) == Rectangle{0, 0, 100, 300});
+  }
+  {
     using desktop::compositor::hudArea;
     using desktop::compositor::HudPlace;
     using desktop::compositor::Rectangle;
@@ -183,6 +200,16 @@ int main() {
     popup.popupOwner = 0;
     seat.place({owner, other, popup}, out);
     checkValue("an independent overlay activates only itself", seat.active(), 3);
+
+    // A popup's own popup, as a submenu, keeps the caption of the window the chain belongs to.
+    owner.modal = 0;
+    popup.popupOwner = 1;
+    Placement nested{4, {120, 40, 100, 80}, {120, 40, 100, 80}, 120, {}, 0, 3};
+    seat.place({owner, other, popup, nested}, out);
+    seat.focusOn(4, out);
+    checkValue("a nested popup keeps the first owner's caption active", seat.active(), 1);
+    seat.place({owner, other, nested}, out);
+    checkValue("an unplaced popup between ends the chain there", seat.active(), 4);
   }
 
   // Keyboard capture: only the focused window, ended by focus moving, and after an emergency
@@ -258,6 +285,21 @@ int main() {
     seat.focusOn(1, out);
     seat.pointer(kAbsolute, 30, 10, kLeft, kPress, 0, 0, out);
     check("an ordinary owner press does not dismiss a popup", !out.back().event.dismissedPopup);
+    seat.pointer(kNone, 0, 0, kLeft, kRelease, 0, 0, out);
+
+    // With a submenu focused, a press on the window the menu belongs to dismisses them, and one on
+    // the menu, which leaves the submenu open, does not.
+    Placement nested{4, {120, 40, 100, 80}, {120, 40, 100, 80}, 120, {}, 0, 3};
+    seat.place({owner, other, popup, nested}, out);
+    for (auto target : {1u, 3u}) {
+      seat.focusOn(4, out);
+      out.clear();
+      seat.pointer(kAbsolute, 30, target == 3 ? 60 : 10, kLeft, kPress, 0, 0, out);
+      check("only a press on the window a submenu's chain belongs to marks its dismissal",
+            !out.empty() && out.back().window == target &&
+                out.back().event.dismissedPopup == (target == 1));
+      seat.pointer(kNone, 0, 0, kLeft, kRelease, 0, 0, out);
+    }
   }
 
   // A press on a caption icon asks its window for its menu on the press, says whether it closed

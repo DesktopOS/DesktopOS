@@ -143,8 +143,9 @@ struct InputEvent {
   # or held keys, on either transition.
   captured @11 :Bool;
 
-  # True on a left-button press in the owner's content that takes focus from its popup, and on
-  # a `menu` from a press on the caption icon that did. The popup is dismissed by that press.
+  # True on a left-button press in the content of the window a chain of popups belongs to that
+  # takes focus from one of them, and on a `menu` from a press on the caption icon that did. The
+  # popups are dismissed by that press; a press on one of the popups dismisses none.
   # Clients can consume a press on its trigger to avoid reopening it, even if the popup's
   # closure has already reached its own input queue.
   dismissedPopup @12 :Bool;
@@ -203,6 +204,19 @@ enum Presentation {
   # nothing remembered or chosen for the application's other windows moves it, and where a person
   # leaves it moves none of them. See services/windows.md, Floating windows.
   floating @2;
+}
+
+# Which side of its anchor a popup opens on; see Window.popup.
+enum PopupPlacement {
+  # Below the anchor, or above it where below has no room: a list or menu from a control.
+  below @0;
+
+  # Right of the anchor with its top level with the anchor's, or left of it where the right has no
+  # room: a submenu beside the item that opens it.
+  right @1;
+
+  # The same, preferring the left: a submenu of one that had to open on the left.
+  left @2;
 }
 
 # Where the compositor places a HUD surface; see Window.hud.
@@ -487,22 +501,30 @@ interface Window {
   # if capture cannot be granted. Releasing is idempotent. State arrives through input.
   setRelativePointer @9 (enabled :Bool) -> ();
   # Opens an undecorated popup anchored to a rectangle in this window's content coordinates.
-  # The requested size is in logical units. Placement prefers below, then above, then shrinks
-  # to the larger available side; horizontal placement is held inside the output. The reply's
-  # rectangle is relative to this window's content. The popup has its own Window channel.
+  # The requested size is in logical units. `placement` says which side of the anchor it goes on;
+  # where neither side has room, it goes on the larger and is shrunk, and along the other axis it
+  # is held inside the output. The reply's rectangle is relative to this window's content. The
+  # popup has its own Window channel.
   #
-  # One popup per owner. It takes keyboard focus while its owner's caption stays active;
-  # closing it returns focus to its owner only while it still has focus.
-  # Focus loss, owner removal/hiding or placement changes request
-  # closure and withdraw it from drawing/input. A new popup dismisses the previous one.
+  # An interactive popup may open popups of its own, as a menu opens a submenu, so a window's
+  # popups form a chain. A popup takes keyboard focus while the caption of the window the chain
+  # belongs to stays active. Focus moving among the chain's popups keeps them all open, a submenu
+  # included while its menu is clicked, for the client to close; focus leaving them, or its
+  # owner's removal, hiding or placement changing, requests a popup's closure and withdraws it
+  # from drawing and input, as it does its popups'. Closing a focused popup returns focus to the
+  # nearest owner still open. An owner has one interactive popup at a time, which a new one
+  # replaces, and one tooltip, which a new tooltip replaces.
   # With `tooltip`, the owner need only be visible. The popup is excluded from input hit testing
-  # and keyboard focus, and remains until replaced/closed or its owner is removed/hidden/moved.
-  # Clients manage hover delays and dismissal on pointer crossings or user interaction.
-  # kNoCall for an overlay, kNotReady for a hidden owner or an unfocused interactive-popup owner,
-  # kInvalid for invalid dimensions or
-  # an anchor outside the owner, and kNoMemory if its channel cannot be created.
+  # and keyboard focus, has no popups, and remains until replaced or closed, or its owner is
+  # removed, hidden or moved. Clients manage hover delays and dismissal on pointer crossings or
+  # user interaction.
+  # kNoCall for a tooltip, an independently positioned overlay, a HUD surface or the trusted
+  # window; kNotReady for a hidden owner, or one asking for an interactive popup that neither has
+  # focus nor owns the focused popup; kInvalid for invalid dimensions or an anchor outside the
+  # owner; and kNoMemory if its channel cannot be created. See services/windows.md, Anchored
+  # popups.
   popup @10 (x :Int32, y :Int32, anchorWidth :UInt32, anchorHeight :UInt32,
-             width :UInt32, height :UInt32, tooltip :Bool)
+             width :UInt32, height :UInt32, tooltip :Bool, placement :PopupPlacement = below)
       -> (window :UInt32 $Rpc.handle(channel), x :Int32, y :Int32, width :UInt32, height :UInt32);
 
   # Shared, session-scoped data, held in each of the formats a write offers, as a list of files
@@ -591,7 +613,8 @@ interface Window {
   # its top left corner below the caption icon, or at the content's top left where there is no
   # caption. `width` and `height` are its content size in logical units; setSize changes it later,
   # placed again by the same rule. The reply is the granted rectangle in this window's content
-  # coordinates. Focus, dismissal and the one-popup limit are a popup's.
+  # coordinates. Focus, dismissal and the one interactive popup at a time are a popup's, and it
+  # may open popups of its own.
   #
   # kNoCall for an overlay, kNotReady for a hidden or unfocused owner, kInvalid for a zero or
   # oversized dimension, and kNoMemory if its channel cannot be created. See services/windows.md,

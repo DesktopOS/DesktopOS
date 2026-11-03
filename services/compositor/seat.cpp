@@ -77,11 +77,29 @@ const Placement *Seat::placementOf(uint32_t window) const {
 }
 
 uint32_t Seat::active() const {
-  if (const auto *focused = placementOf(focus_);
-      focused && focused->popupOwner && placementOf(focused->popupOwner)) {
-    return focused->popupOwner;
+  auto window = focus_;
+  for (size_t steps = 0; steps < windows_.size(); ++steps) {
+    const auto *placement = placementOf(window);
+    if (!placement || !placement->popupOwner || !placementOf(placement->popupOwner)) {
+      break;
+    }
+    window = placement->popupOwner;
   }
-  return focus_;
+  return window;
+}
+
+bool Seat::ownsPopup(uint32_t owner, uint32_t window) const {
+  for (size_t steps = 0; window && steps < windows_.size(); ++steps) {
+    const auto *placement = placementOf(window);
+    if (!placement || !placement->popupOwner) {
+      return false;
+    }
+    if (placement->popupOwner == owner) {
+      return true;
+    }
+    window = placement->popupOwner;
+  }
+  return false;
 }
 
 uint32_t Seat::windowAt(int32_t x, int32_t y) const {
@@ -537,9 +555,10 @@ Gesture Seat::pointer(uint8_t motion, int32_t x, int32_t y, uint16_t button, uin
 
       // Wherever it landed, and first: pressing a window selects it, including its border and
       // caption.
-      const auto *focused = placementOf(focus_);
-      dismissedPopup = (part == Part::kContent || part == Part::kMenu) && focused &&
-                       focused->popupOwner == chosen;
+      // Only a window whose popups the press closes, which a press on a popup does not: a
+      // submenu stays open while its menu is pressed, for the client to close.
+      dismissedPopup = (part == Part::kContent || part == Part::kMenu) && !placement->popupOwner &&
+                       ownsPopup(chosen, focus_);
       refocus(chosen, into);
 
       // The grab and the frame state follow the window that will be shown, since the one pressed
