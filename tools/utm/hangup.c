@@ -8,8 +8,10 @@
 // for the rest of the run.
 //
 // This asks for POLLIN on each descriptor polled with no events and reports only its hangup and
-// error bits, as Linux would. One readable but not hung up is left out for the rest of the call,
-// so its data does not end the wait or make it spin; it is watched again on the next call.
+// error bits, as Linux would. One readable but not hung up, as the socket is while a reply waits
+// for virglrenderer's main thread, is left out of the wait for up to RECHECK_MILLISECONDS at a
+// time, so its data neither ends the wait nor makes it spin, and a hangup behind that data is
+// still seen.
 //
 // dyld applies an interposer only from a library loaded at launch, not from the executable itself,
 // so this is a library the launcher links.
@@ -19,6 +21,9 @@
 
 // Calls with more descriptors than this are passed on unchanged.
 #define MAXIMUM_DESCRIPTORS 64
+
+// How long a readable descriptor is left out of the wait before it is polled again.
+#define RECHECK_MILLISECONDS 10
 
 static long long milliseconds(void) {
   struct timespec now;
@@ -45,18 +50,30 @@ static int hangupPoll(struct pollfd *descriptors, nfds_t count, int timeout) {
 
   long long deadline = (timeout > 0) ? milliseconds() + timeout : 0;
   int remaining = timeout;
+  int resting = 0;
   for (;;) {
-    int ready = poll(asked, count, remaining);
+    int wait = remaining;
+    if (resting && ((wait < 0) || (wait > RECHECK_MILLISECONDS))) {
+      wait = RECHECK_MILLISECONDS;
+    }
+    int ready = poll(asked, count, wait);
     if (ready < 0) {
       return ready;
     }
 
     int reported = 0;
+    resting = 0;
     for (nfds_t index = 0; index < count; ++index) {
+      if ((asked[index].fd < 0) && (descriptors[index].fd >= 0)) {
+        asked[index].fd = descriptors[index].fd;
+        descriptors[index].revents = 0;
+        continue;
+      }
       short events = asked[index].revents;
       if (descriptors[index].events == 0) {
         if ((events & POLLIN) && !(events & (POLLERR | POLLHUP | POLLNVAL))) {
           asked[index].fd = -1;
+          resting = 1;
         }
         events &= POLLERR | POLLHUP | POLLNVAL;
       }
@@ -64,7 +81,7 @@ static int hangupPoll(struct pollfd *descriptors, nfds_t count, int timeout) {
       reported += events != 0;
     }
 
-    if (reported || (ready == 0) || (timeout == 0)) {
+    if (reported || (timeout == 0)) {
       return reported;
     }
     if (timeout > 0) {

@@ -93,6 +93,8 @@ fenced commands for the context. It looks for the closing by polling the socket 
 requested, which on macOS never reports the hangup. The launcher therefore links
 [hangup.c](hangup.c), which replaces `poll` for the libraries QEMU loads: a descriptor polled
 with no events is polled for input instead, and only its hangup and error bits are reported.
+While it has data waiting to be read, as the socket does while a reply waits for QEMU's main
+thread, it is polled again every 10 ms instead, so a worker that exits then is still seen.
 
 Without it, each ended context kept its fenced commands unanswered for the rest of the run, and
 with them the control-queue slots VirtioGpu keeps for fenced commands. On 2026-11-03, with UTM
