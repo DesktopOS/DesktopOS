@@ -67,9 +67,12 @@ requesting that other CPUs stop. Concurrent or recursive panics halt without
 clearing it again. Every build then dumps the trap frame, when the panic came from a
 trap: its instruction pointer, which `llvm-symbolizer` places with
 `build/<arch>/kernel/<mode>-Kernel.dbg`, and its stack pointer, among others. Debug
-builds then attempt a stack trace of at most 16 frames; production builds skip
-unwinding. A blocked CPU-stop request or unwinder can prevent these later diagnostics
-from completing.
+builds then attempt a stack trace of at most 16 frames with the unwinder. Production
+builds print at most 16 return addresses from the frame records on the thread's
+kernel stack, starting at the trapped code for a trap in the kernel. Each is where a
+call returns, so give `llvm-symbolizer` the address minus one to name the call. A
+panic on any other stack prints none. A blocked CPU-stop request or
+unwinder can prevent these later diagnostics from completing.
 
 ### Changing levels while running
 

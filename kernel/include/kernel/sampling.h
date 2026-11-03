@@ -7,6 +7,7 @@
  *   Desktop Kernel Core Component
  **********************************************************/
 #pragma once
+#include <cstddef>
 #include <cstdint>
 
 // The trace's sample category: a timer on each busy processor records what it interrupted, with a
@@ -26,6 +27,12 @@ struct FrameLocation {
 };
 
 FrameLocation locateFrame(const TrapFrame &frame);
+
+// Follows the chain of frame records on a kernel stack from `framePointer`, appending each return
+// address to `into`, and returns how many it appended. The walk reads only [low, high), which the
+// caller has checked is committed stack, and stops where the chain leaves it. panic uses it too.
+size_t walkKernelFrames(uintptr_t framePointer, uintptr_t low, uintptr_t high, uint64_t *into,
+                        size_t room);
 
 // Called when the category is turned on, at passive level. Arms the sampling timer of every
 // processor running a thread, since one that never idles would otherwise not be sampled until it

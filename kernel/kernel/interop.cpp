@@ -18,7 +18,8 @@ namespace desktop::kernel {
 // compiles away.
 extern "C" _Noreturn void __assert_fail(const char *expr, const char *file, unsigned line,
                                         const char *func) noexcept {
-  char message[384];
+  // Room for a template's full name, which says which instantiation's check failed.
+  char message[1024];
   snprintf(message, sizeof(message), "Assertion failed: %s (%s: %s: %u)", expr, file, func, line);
   panic(message);
 }

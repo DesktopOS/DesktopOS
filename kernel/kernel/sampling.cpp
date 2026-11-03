@@ -192,6 +192,11 @@ void arm(void *) {
 }
 } // namespace
 
+size_t walkKernelFrames(uintptr_t framePointer, uintptr_t low, uintptr_t high, uint64_t *into,
+                        size_t room) {
+  return walk(framePointer, low, high, readKernel, into, room);
+}
+
 void startSampling() {
   ipiCall(arm);
 
