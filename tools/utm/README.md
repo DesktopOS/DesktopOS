@@ -1,8 +1,9 @@
 # UTM graphics runtime
 
 DesktopOS can use the QEMU and graphics libraries bundled with UTM on
-macOS. It builds its own small QEMU launcher, render-server
-copy and CocoaSpice viewer in the selected build directory. It does not modify the
+macOS. It builds its own small QEMU launcher, with a library the launcher links
+([A crashed render worker](#a-crashed-render-worker)), a render-server copy and a
+CocoaSpice viewer in the selected build directory. It does not modify the
 installed application. The build-local render-server copy tracks the bundled
 binary's content so an application upgrade refreshes it.
 
@@ -79,5 +80,23 @@ The bundle also ships Mesa's KosmicKrisp Vulkan driver
 on an M1 Pro running macOS 27, the aarch64 suite with `--graphics vulkan` passed on
 MoltenVK. With `VK_DRIVER_FILES` pointed at KosmicKrisp, the host render worker
 aborted inside Apple's AGX driver as KosmicKrisp opened the Graphite suite's first
-render pass, and the guest waited for an answer that never came. The runtime
-therefore uses MoltenVK.
+render pass, and the guest waited for an answer that never came (see
+[A crashed render worker](#a-crashed-render-worker)). The runtime therefore uses MoltenVK.
+
+## A crashed render worker
+
+The host ends a Venus context whose commands it cannot carry out, as when MoltenVK cannot
+compile a shader: the render worker serving the context exits, and Venus in the guest aborts
+the program that made it. virglrenderer, in QEMU's process, then retires the context's
+outstanding fences once it sees the worker's socket closed, so that QEMU answers the guest's
+fenced commands for the context. It looks for the closing by polling the socket with no events
+requested, which on macOS never reports the hangup. The launcher therefore links
+[hangup.c](hangup.c), which replaces `poll` for the libraries QEMU loads: a descriptor polled
+with no events is polled for input instead, and only its hangup and error bits are reported.
+
+Without it, each ended context kept its fenced commands unanswered for the rest of the run, and
+with them the control-queue slots VirtioGpu keeps for fenced commands. On 2026-11-03, with UTM
+5.0.8 on an Apple M4 and the aarch64 production images, every Vulkan program after the sixth
+ended context waited forever at its first submission. With the library, a run of
+[Dawn's end-to-end tests](../../../DesktopOS-Ports/dawn/README.md) that ended ten contexts this
+way (`tools/drive.py run aarch64 --graphics vulkan`) finished, and the tests after them passed.

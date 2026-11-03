@@ -25,6 +25,7 @@ class Runtime:
         self.frameworks = self.contents / "Frameworks"
         self.directory = Path(directory).resolve() / "utm"
         self.launcher = self.directory / "desktop-qemu"
+        self.hangup = self.directory / "libdesktop-hangup.dylib"
         self.renderer = self.directory / "desktop-render-server"
         self.viewer = self.directory / "Desktop Viewer.app"
         self.library = self.frameworks / f"qemu-{architecture}-softmmu.framework" / f"qemu-{architecture}-softmmu"
@@ -61,7 +62,27 @@ class Runtime:
         self.directory.mkdir(parents=True, exist_ok=True)
         source = ROOT / "tools/utm/launcher.c"
         entitlements = ROOT / "tools/utm/launcher.entitlements"
-        if outdated(self.launcher, [source, entitlements, self.library]):
+        hangup = ROOT / "tools/utm/hangup.c"
+        if outdated(self.hangup, [hangup]):
+            subprocess.run(
+                [
+                    "xcrun",
+                    "clang",
+                    "-O2",
+                    "-Wall",
+                    "-Wextra",
+                    "-Werror",
+                    "-dynamiclib",
+                    "-install_name",
+                    "@executable_path/" + self.hangup.name,
+                    str(hangup),
+                    "-o",
+                    str(self.hangup),
+                ],
+                check=True,
+            )
+            subprocess.run(["codesign", "--force", "--sign", "-", str(self.hangup)], check=True, capture_output=True)
+        if outdated(self.launcher, [source, entitlements, self.library, self.hangup]):
             subprocess.run(
                 [
                     "xcrun",
@@ -71,6 +92,7 @@ class Runtime:
                     "-Wextra",
                     "-Werror",
                     str(source),
+                    str(self.hangup),
                     "-I" + str(ROOT / "external/skia/include/third_party/vulkan"),
                     "-Wl,-rpath," + str(self.frameworks),
                     "-o",

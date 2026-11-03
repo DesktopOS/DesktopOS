@@ -171,8 +171,11 @@ four small slots, so unfenced commands always find one however much GPU work is 
 wait for a free slot rather than failing; a client queuing faster than the GPU finishes has its
 `submit` answered late. Flushes, resizes and `present` take turns on the displayed resource; a
 resource's own `map`, `unmap`, `present` and destruction take turns with each other; and a
-context's destruction waits for its commands in flight. Completion tokens can complete out of
-order, so a dependency is checked against the context's unanswered tokens rather than its latest.
+context's destruction waits for its commands in flight. Both rely on the host answering every
+fenced command, also for a context it has ended; on UTM that takes a fix in the runtime's
+launcher ([a crashed render worker](../tools/utm/README.md#a-crashed-render-worker)). Completion
+tokens can complete out of order, so a dependency is checked against the context's unanswered
+tokens rather than its latest.
 
 On 2026-09-26, with the UTM 5.0.6 aarch64 test build, a temporary test kept the GPU busy with
 submissions of about 100 ms each while making 60 small `Display.flush` calls. All 60 completed,
