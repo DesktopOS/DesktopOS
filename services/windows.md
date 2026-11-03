@@ -1334,11 +1334,11 @@ and output scale changes withdraw a popup, and the popups it opened, from drawin
 post `close`. The client remains responsible for stopping, draining and closing each channel. A
 popup is non-modal: dismissing clicks reach the underlying window. A left-button press in the
 content of the window a chain belongs to that takes focus from one of its popups carries
-`InputEvent.dismissedPopup`; a press on a popup in the chain dismisses nothing and carries none. Clients can consume a press on that popup's trigger; see
-[popup trigger input handling](../library/ui/README.md#interaction).
-A press begun in the owner still
-sends drag motion and release to the owner; the combo host translates popup input back to the
-same owner coordinates.
+`InputEvent.dismissedPopup`; a press on a popup in the chain dismisses nothing and carries none.
+Clients can consume a press on that popup's trigger; see
+[popup trigger input handling](../library/ui/README.md#interaction). A press begun in the owner
+still sends drag motion and release to the owner; the combo host translates popup input back to
+the same owner coordinates.
 
 Passing `tooltip = true` creates a passive popup. Its owner must be visible but can be
 unfocused. The compositor draws it above other windows while excluding it from the seat:
