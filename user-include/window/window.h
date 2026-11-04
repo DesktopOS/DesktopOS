@@ -99,6 +99,13 @@ enum class Input {
   // Super+O asked for what is selected to be opened, with Open.plumb. See
   // services/open.md#plumbing.
   kPlumb,
+
+  // The window came on screen or went off it, as when another tab of its stack is shown or its
+  // workspace is hidden. It starts shown. Hidden, it is not drawn and its commits are answered at
+  // most about once a second, so a client can stop drawing until it is shown. Popups hear
+  // neither.
+  kShown,
+  kHidden,
 };
 
 // Pointer positions are in this window's logical units; relative motion is in device counts.

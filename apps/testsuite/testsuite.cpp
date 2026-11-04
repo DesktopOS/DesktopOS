@@ -17023,6 +17023,21 @@ static int hideTabs() {
     executor.stop();
   };
 
+  // Reads `window`'s input until an event of kind `until` arrives, noting whether one of `kind`
+  // came before it or with it.
+  auto listen = [](desktop::base::Executor &executor, desktop::window::Window &window,
+                   desktop::window::Input until, desktop::window::Input kind,
+                   bool &heard) -> desktop::base::Task {
+    std::vector<desktop::window::Event> events;
+    for (bool done = false; !done && co_await window.input(events);) {
+      for (const auto &event : events) {
+        heard |= event.kind == kind;
+        done |= event.kind == until;
+      }
+    }
+    executor.stop();
+  };
+
   // The second window opens as a tab of the first, which was focused when it opened, and hides
   // it.
   desktop::window::Window behind(executor);
@@ -17064,6 +17079,28 @@ static int hideTabs() {
     if (shown >= 1'500'000) {
       debugf("  three commits to the tab shown took %llu us, as though it were throttled.\n",
              static_cast<unsigned long long>(shown));
+      ++failures;
+    }
+
+    // The tab behind heard it was hidden before it lost the focus to the one opening over it, and
+    // hears it is shown before it has the focus back once that one closes.
+    auto heard = false;
+    executor.spawn(listen(executor, behind, desktop::window::Input::kUnfocused,
+                          desktop::window::Input::kHidden, heard));
+    executor.run();
+    if (!heard) {
+      debugf("  the tab behind did not hear it was hidden.\n");
+      ++failures;
+    }
+    front.stop();
+    executor.drain();
+    front.close();
+    heard = false;
+    executor.spawn(listen(executor, behind, desktop::window::Input::kFocused,
+                          desktop::window::Input::kShown, heard));
+    executor.run();
+    if (!heard) {
+      debugf("  the tab behind did not hear it was shown again.\n");
       ++failures;
     }
   }

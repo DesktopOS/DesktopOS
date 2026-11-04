@@ -79,6 +79,10 @@ const char *nameOf(Input kind) {
     return "menu";
   case Input::kSettings:
     return "settings";
+  case Input::kShown:
+    return "shown";
+  case Input::kHidden:
+    return "hidden";
   }
 
   return "?";

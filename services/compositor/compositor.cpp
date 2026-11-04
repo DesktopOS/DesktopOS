@@ -3478,10 +3478,19 @@ void Screen::arrange(uint32_t successor) {
                                desktop::compositor::logicalFor(content.height, scale_), scale_,
                                fullscreen);
 
+    // Its client hears when it comes on screen or goes off, so it can stop drawing what no one
+    // sees. A popup's owner hiding withdraws it, so it hears neither.
+    auto shown = visible(identifier);
+    if (!entry.popupOwner && shown != entry.service->shown()) {
+      desktop::compositor::Event event;
+      event.kind = shown ? desktop::compositor::Input::kShown : desktop::compositor::Input::kHidden;
+      entry.service->post(event);
+    }
+
     // A hidden tab, workspace or fullscreen-excluded surface is in neither the scene nor the seat:
     // it is not drawn, and the pointer cannot reach it. A popup its client hid hands focus on as a
     // closing one does.
-    if (!visible(identifier)) {
+    if (!shown) {
       if (entry.hidden && seat_.focus() == identifier) {
         if (auto next = successorOf(identifier)) {
           successor = next;

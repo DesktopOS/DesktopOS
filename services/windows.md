@@ -504,7 +504,8 @@ are answered at most about once a second: the first at once, and each later one 
 pass at least a second after the last, which a timer wakes for if nothing else
 does. A window that draws a frame per answer, as an animation does, so slows to about
 a frame a second while it is hidden, and its newest frame is there when it is shown.
-The suite's `hideTabs` checks both the hidden and the shown rate.
+It hears `hidden` as it is hidden and `shown` as it is shown ([Input](#input)). The suite's
+`hideTabs` checks both rates and both events.
 
 | Keys | Action |
 |---|---|
@@ -896,9 +897,16 @@ match only without Shift or Control. Requests follow the current keyboard focus,
 including popup focus, and queue overflow discards them like key events. Clients
 implement the requested operation; the compositor does not edit application state.
 
+A window hears `hidden` when it goes off screen, as a tab another of its stack's tabs replaces,
+in a hidden workspace, or behind a window that took the screen in fullscreen, and `shown` when it
+comes back. It starts shown and hears only changes. A popup hears neither, since its owner hiding
+withdraws it. A client may stop drawing while hidden: nothing it draws is seen, and its commits
+are answered slowly ([Layout and decorations](#layout-and-decorations)).
+
 `Window.input` waits for events. When its 256-event queue fills, the service clears
 the backlog and queues `reset`, the current `focused` or `unfocused` state,
-`captureChanged` with the current capture state, and the new event.
+`captureChanged` and `keyboardCaptureChanged` with the current capture states, `shown` or
+`hidden`, and the new event.
 Clients must clear held keys, buttons and transient interaction on
 `reset`. A pending close request is replayed after recovery so overflow cannot
 erase it. This does not recover loss in upstream

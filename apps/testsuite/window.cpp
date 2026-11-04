@@ -772,6 +772,9 @@ base::Task libraryTests(Harness &test, bool &watchFinished) {
     compositor::Event event;
     event.kind = focused ? compositor::Input::kFocused : compositor::Input::kUnfocused;
     test.service.post(event);
+    // Shown for one pass and hidden for the other.
+    event.kind = focused ? compositor::Input::kShown : compositor::Input::kHidden;
+    test.service.post(event);
     test.service.close();
     event.kind = compositor::Input::kMotion;
     for (int i = 0; i < 256; ++i) {
@@ -779,13 +782,14 @@ base::Task libraryTests(Harness &test, bool &watchFinished) {
     }
     std::vector<window::Event> recovered;
     test.check(co_await test.window.input(recovered), "read after input queue overflow");
-    test.check(recovered.size() >= 5 && recovered[0].kind == window::Input::kReset &&
-                   recovered[1].kind ==
-                       (focused ? window::Input::kFocused : window::Input::kUnfocused) &&
-                   recovered[2].kind == window::Input::kCaptureChanged && !recovered[2].captured &&
-                   recovered[3].kind == window::Input::kKeyboardCaptureChanged &&
-                   !recovered[3].captured && recovered[4].kind == window::Input::kClose,
-               "overflow restores focus and capture state and preserves the close request");
+    test.check(
+        recovered.size() >= 6 && recovered[0].kind == window::Input::kReset &&
+            recovered[1].kind == (focused ? window::Input::kFocused : window::Input::kUnfocused) &&
+            recovered[2].kind == window::Input::kCaptureChanged && !recovered[2].captured &&
+            recovered[3].kind == window::Input::kKeyboardCaptureChanged && !recovered[3].captured &&
+            recovered[4].kind == (focused ? window::Input::kShown : window::Input::kHidden) &&
+            recovered[5].kind == window::Input::kClose,
+        "overflow restores focus, capture and visibility, and preserves the close request");
   }
   for (uint32_t iteration = 0; iteration < 16; ++iteration) {
     auto frame = co_await test.window.acquire();

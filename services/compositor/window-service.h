@@ -91,6 +91,10 @@ class WindowService : public desktop::rpc::Window::Service {
       return ::InputKind::MENU;
     case desktop::compositor::Input::kSettings:
       return ::InputKind::SETTINGS;
+    case desktop::compositor::Input::kShown:
+      return ::InputKind::SHOWN;
+    case desktop::compositor::Input::kHidden:
+      return ::InputKind::HIDDEN;
     }
 
     return ::InputKind::MOTION;
@@ -272,6 +276,9 @@ public:
   // Whether the scene has a buffer of this window's to draw.
   bool drawn() const { return showing_ != 0; }
 
+  // Whether the client was last told this window is on screen; it starts shown.
+  bool shown() const { return shown_; }
+
   // Whether a commit is waiting for a pass to carry it.
   bool waiting() const {
     return std::ranges::any_of(
@@ -317,6 +324,10 @@ public:
     if (event.kind == desktop::compositor::Input::kUnfocused) {
       focused_ = false;
     }
+    if (event.kind == desktop::compositor::Input::kShown ||
+        event.kind == desktop::compositor::Input::kHidden) {
+      shown_ = event.kind == desktop::compositor::Input::kShown;
+    }
     if (input_.size() == kQueuedInput) {
       input_.clear();
       desktop::compositor::Event recovery;
@@ -330,6 +341,9 @@ public:
       input_.push_back(recovery);
       recovery.kind = desktop::compositor::Input::kKeyboardCaptureChanged;
       recovery.captured = keyboardCaptured_;
+      input_.push_back(recovery);
+      recovery.kind =
+          shown_ ? desktop::compositor::Input::kShown : desktop::compositor::Input::kHidden;
       input_.push_back(recovery);
       if (closing_ && event.kind != desktop::compositor::Input::kClose) {
         recovery.kind = desktop::compositor::Input::kClose;
@@ -1212,5 +1226,6 @@ private:
   bool focused_ = false;
   bool captured_ = false;
   bool keyboardCaptured_ = false;
+  bool shown_ = true;
 };
 } // namespace desktop::compositor

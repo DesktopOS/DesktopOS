@@ -55,6 +55,10 @@ enum class Input {
   // application's settings. See services/windows.md, Window menus.
   kMenu,
   kSettings,
+
+  // The window came on screen or went off it, which the Screen decides as it arranges.
+  kShown,
+  kHidden,
 };
 
 // Pointer positions are local logical units; relative motion is in device counts.

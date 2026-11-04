@@ -745,6 +745,10 @@ Input kindOf(::InputKind kind) {
     return Input::kSettings;
   case ::InputKind::PLUMB:
     return Input::kPlumb;
+  case ::InputKind::SHOWN:
+    return Input::kShown;
+  case ::InputKind::HIDDEN:
+    return Input::kHidden;
   }
 
   return Input::kMotion;

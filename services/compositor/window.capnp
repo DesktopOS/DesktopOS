@@ -101,6 +101,14 @@ enum InputKind {
   # service to be opened (Open.plumb). A standard request like copy, ordered with other input. See
   # services/open.md#plumbing.
   plumb @19;
+
+  # This window came on screen or went off it: a tab of its stack was shown in its place, its
+  # workspace was hidden, or another window took the screen in fullscreen. A window starts shown,
+  # and hears only changes. Hidden, it is not drawn and its commits are answered at most about once
+  # a second, so a client can stop drawing until it is shown again. A popup hears neither, since
+  # its owner hiding withdraws it. See services/windows.md, Input.
+  shown @20;
+  hidden @21;
 }
 
 # One input event.
