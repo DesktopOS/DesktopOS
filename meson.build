@@ -1758,7 +1758,7 @@ system_libraries = {
   'libvirtio.so': virtio_shared_library[0],
   'libwindow.so': window_shared_library[0],
   'libgpu.so': gpu_shared_library[0],
-  'libvulkan.so.1': vulkan_loader_shared_library[0],
+  'libvulkan.so': vulkan_loader_shared_library[0],
   'libvulkan_virtio.so': mesa_icds[0],
   'vulkan/icd.d/virtio_icd.json': mesa_icds[1],
   'libharfbuzz.so': harfbuzz_shared_library[0],

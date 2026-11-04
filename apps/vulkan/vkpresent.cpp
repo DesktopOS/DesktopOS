@@ -278,7 +278,7 @@ int present(VkInstance instance, VkPhysicalDevice physical, VkSurfaceKHR surface
 } // namespace
 
 int main(int, char *[], char *[]) {
-  auto *loader = dlopen("libvulkan.so.1", RTLD_NOW);
+  auto *loader = dlopen("libvulkan.so", RTLD_NOW);
   if (!loader) {
     fprintf(stderr, "vkpresent: the Vulkan loader could not be opened: %s\n", dlerror());
     return 1;

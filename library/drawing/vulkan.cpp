@@ -35,7 +35,7 @@ namespace {
 // Venus on MoltenVK reports no more.
 constexpr uint32_t kApiVersion = VK_API_VERSION_1_1;
 
-constexpr const char *kLoader = "libvulkan.so.1";
+constexpr const char *kLoader = "libvulkan.so";
 
 // Uploads each image drawn on a recorder that is not already on the GPU, once, and draws the upload
 // from then on. Graphite drops a draw of such an image otherwise. Keyed by the image's unique ID,

@@ -93,7 +93,7 @@ their continuous geometry. Controls use the same stroke width for carets and foc
 
 [`drawing::VulkanContext`](../../user-include/drawing/vulkan.h) owns a Vulkan instance, a
 device on the first Vulkan 1.1 physical device with a graphics queue, and a Skia Graphite
-context on it. It opens `libvulkan.so.1` only when created, so CPU-only programs never
+context on it. It opens `libvulkan.so` only when created, so CPU-only programs never
 load the loader. Skia chooses the instance extensions and device features it can use.
 Memory comes from Skia's VMA-based allocator. Creation fails with a reason when there is
 no loader, instance or device, which is the answer on every machine without a Venus GPU or

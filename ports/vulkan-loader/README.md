@@ -11,8 +11,10 @@ extension entry points remain available. Driver manifests are discovered under
 `/Desktop/Libraries/vulkan/icd.d`; an application can also set
 `VK_DRIVER_FILES` to an explicit manifest.
 
-The loader is installed as `libvulkan.so.1`. Drawing code opens it dynamically,
-so its absence cannot prevent raster applications or the compositor from starting.
+The loader is installed as `libvulkan.so`, without the version Linux gives its soname, like
+the system's other libraries; code written for Linux that opens `libvulkan.so.1` opens this
+name in its port. Drawing code opens it dynamically, so its absence cannot prevent raster
+applications or the compositor from starting.
 
 [vulkan-loader-port.py](../../tools/vulkan-loader-port.py) writes the loader's `loader.c` and
 `wsi.c` into the build directory with `VK_DESKTOP_window_surface` added, DesktopOS's window

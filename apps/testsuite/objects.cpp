@@ -59,7 +59,7 @@ constexpr const char *kPluginPath = "/Desktop/Libraries/libtestplugin.so";
 
 // Needs libtestplugin.so. See apps/testsuite/dependent.cpp.
 constexpr const char *kDependent = "libtestdependent.so";
-constexpr const char *kVulkanLoader = "libvulkan.so.1";
+constexpr const char *kVulkanLoader = "libvulkan.so";
 
 int report(const char *what) {
   base::logError("Runtime loading: %s.", what);

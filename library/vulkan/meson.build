@@ -1,6 +1,6 @@
 vulkan_loader_shared_library = custom_target(
-  'libvulkan.so.1',
-  output: ['libvulkan.so.1', 'libvulkan.so.1.dbg'],
+  'libvulkan.so',
+  output: ['libvulkan.so', 'libvulkan.so.dbg'],
   input: [vulkan_loader_library, base_shared_library[0]],
   build_by_default: true,
   command: [
@@ -18,7 +18,7 @@ vulkan_loader_shared_library = custom_target(
     '--',
     '-shared',
     '-soname',
-    'libvulkan.so.1',
+    'libvulkan.so',
     '--no-undefined',
     '--whole-archive',
     '@INPUT0@',
