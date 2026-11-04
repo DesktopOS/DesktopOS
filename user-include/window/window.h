@@ -293,6 +293,23 @@ public:
                               PopupArea *granted = nullptr, bool tooltip = false,
                               PopupPlacement placement = PopupPlacement::kBelow);
 
+  // Moves or resizes this window, a popup openPopup opened, where openPopup would have put it for
+  // these arguments, without closing it. A new size arrives through the configuration path.
+  // `granted` is owner-relative. A hidden popup keeps the place for when it is shown. False for any
+  // other window or a refused request. See services/windows.md, Anchored popups.
+  base::Async<bool> placePopup(PopupArea anchor, uint32_t width, uint32_t height,
+                               PopupArea *granted = nullptr,
+                               PopupPlacement placement = PopupPlacement::kBelow);
+
+  // Hides this window, a popup openPopup opened, or shows it again, without closing it. Hidden, it
+  // is not drawn, takes no input, gives up focus, withdraws its own popups, and stays open while
+  // its owner moves or hides. Shown, it goes where it was last placed, relative to where its owner
+  // is now, replaces the owner's popup or tooltip as a new one does, takes focus if interactive,
+  // and shows its last commit until the next. `granted` is owner-relative. False for any other
+  // window or a refused request, as for showing one whose owner is hidden or, for an interactive
+  // popup, unfocused.
+  base::Async<bool> setPopupShown(bool shown, PopupArea *granted = nullptr);
+
   // Opens `menu` as this window's menu: a popup, with a popup's focus and dismissal, that the
   // compositor places with its top left corner below the caption icon, or at the content's top left
   // without a caption. `menu` must not be open. setSize changes its size later, and it is placed

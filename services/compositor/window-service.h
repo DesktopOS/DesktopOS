@@ -115,6 +115,15 @@ public:
   using Popup = std::function<desktop::ChannelHandle(int32_t &, int32_t &, uint32_t, uint32_t,
                                                      uint32_t &, uint32_t &, bool, ::PopupPlacement,
                                                      desktop::SystemCallError &)>;
+  // Moves or resizes this window, a popup, as Window.placePopup asks, changing the request to the
+  // granted rectangle in its owner's content coordinates, or returns false with the error to
+  // report.
+  using PlacePopup = std::function<bool(int32_t &, int32_t &, uint32_t, uint32_t, uint32_t &,
+                                        uint32_t &, ::PopupPlacement, desktop::SystemCallError &)>;
+  // Hides or shows this window, a popup, as Window.setPopupShown asks, setting its rectangle in its
+  // owner's content coordinates, or returns false with the error to report.
+  using ShowPopup = std::function<bool(bool, int32_t &, int32_t &, uint32_t &, uint32_t &,
+                                       desktop::SystemCallError &)>;
   // Asks for a floating content size in logical units, changed to what is granted; false for a
   // window with no frame.
   using Resize = std::function<bool(uint32_t &, uint32_t &)>;
@@ -193,6 +202,12 @@ public:
 
   // Lets this window open its menu; every window but an overlay is given this.
   void setMenu(Menu menu) { menu_ = std::move(menu); }
+
+  // Lets this window move, hide and show itself; only a popup Window.popup opened is given these.
+  void allowPopupControl(PlacePopup place, ShowPopup show) {
+    placePopup_ = std::move(place);
+    showPopup_ = std::move(show);
+  }
 
   // Lets this window ask to be fullscreen; every window that can be is given this.
   void allowFullscreen(Fullscreen request) { fullscreenRequest_ = std::move(request); }
@@ -492,6 +507,52 @@ public:
       co_return;
     }
     context.handles.window = desktop::base::Channel(channel);
+    context.results().setX(x);
+    context.results().setY(y);
+    context.results().setWidth(width);
+    context.results().setHeight(height);
+    context.reply();
+    co_return;
+  }
+
+  desktop::base::rpc::Handled placePopup(PlacePopupContext context) override {
+    if (!placePopup_) {
+      context.fail(desktop::SystemCallError::kNoCall);
+      co_return;
+    }
+    auto x = context.params().getX(), y = context.params().getY();
+    auto aw = context.params().getAnchorWidth(), ah = context.params().getAnchorHeight();
+    auto width = context.params().getWidth(), height = context.params().getHeight();
+    if (!aw || !ah || !width || !height || aw > kMaximumExtent || ah > kMaximumExtent ||
+        width > kMaximumExtent || height > kMaximumExtent) {
+      context.fail(desktop::SystemCallError::kInvalid);
+      co_return;
+    }
+    auto error = desktop::SystemCallError::kInvalid;
+    if (!placePopup_(x, y, aw, ah, width, height, context.params().getPlacement(), error)) {
+      context.fail(error);
+      co_return;
+    }
+    context.results().setX(x);
+    context.results().setY(y);
+    context.results().setWidth(width);
+    context.results().setHeight(height);
+    context.reply();
+    co_return;
+  }
+
+  desktop::base::rpc::Handled setPopupShown(SetPopupShownContext context) override {
+    if (!showPopup_) {
+      context.fail(desktop::SystemCallError::kNoCall);
+      co_return;
+    }
+    int32_t x = 0, y = 0;
+    uint32_t width = 0, height = 0;
+    auto error = desktop::SystemCallError::kNotReady;
+    if (!showPopup_(context.params().getShown(), x, y, width, height, error)) {
+      context.fail(error);
+      co_return;
+    }
     context.results().setX(x);
     context.results().setY(y);
     context.results().setWidth(width);
@@ -1113,6 +1174,8 @@ private:
   Repicture repicture_;
   Connect connect_;
   Popup popup_;
+  PlacePopup placePopup_;
+  ShowPopup showPopup_;
   Hud hud_;
   Targets targets_;
   Menu menu_;

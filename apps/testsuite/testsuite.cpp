@@ -15920,6 +15920,45 @@ static int usePopups() {
     check(!co_await parent.openPopup(refused, {0, int32_t(config.height) + 1, 20, 20}, 40, 40),
           "anchor outside owner content is refused");
     check(!co_await parent.openPopup(refused, {0, 0, 20, 20}, 0, 40), "zero-size popup is refused");
+
+    // A popup moves, hides and shows again without closing.
+    PopupArea placed;
+    check(co_await parent.openPopup(popup, {8, 8, 40, 22}, 100, 80), "a popup to move opens");
+    check(co_await waitFor(popup, Input::kFocused), "the popup to move takes focus");
+    check(co_await popup.placePopup({20, 8, 40, 22}, 120, 60, &placed) && placed.x == 20 &&
+              placed.y == 30 && placed.width == 120 && placed.height == 60,
+          "a popup moves and resizes to where a new one would open");
+    check(co_await popup.reconfigured() && popup.configuration().width == 120 &&
+              popup.configuration().height == 60,
+          "a moved popup is configured for its new size");
+    check(!co_await parent.placePopup({0, 0, 10, 10}, 10, 10),
+          "a window that is not a popup is not placed as one");
+    check(!co_await popup.placePopup({0, int32_t(config.height) + 1, 20, 20}, 40, 40),
+          "a popup is not placed at an anchor outside its owner");
+    check(!co_await popup.placePopup({0, 0, 20, 20}, 0, 40), "a popup is not placed at zero size");
+    check(co_await popup.openPopup(nested, {0, 8, 10, 10}, 60, 40, nullptr, false,
+                                   PopupPlacement::kRight),
+          "a moved popup opens a popup of its own");
+    check(co_await waitFor(nested, Input::kFocused), "the moved popup's popup takes focus");
+    check(co_await popup.setPopupShown(false), "a popup hides");
+    check(co_await waitFor(nested, Input::kClose), "hiding a popup closes the popups it opened");
+    nested.close();
+    check(co_await waitFor(parent, Input::kFocused), "focus leaves a hidden popup for its owner");
+    check(co_await popup.placePopup({30, 8, 40, 22}, 120, 60), "a hidden popup is placed");
+    // Hidden, it is not the owner's popup, so another opens beside it and leaves it open; shown
+    // again, it replaces that one.
+    check(co_await parent.openPopup(replacement, {8, 8, 40, 22}, 100, 80),
+          "an owner opens a popup beside its hidden one");
+    check(co_await waitFor(replacement, Input::kFocused), "the popup beside a hidden one opens");
+    check(co_await popup.setPopupShown(true, &placed) && placed.x == 30 && placed.y == 30,
+          "a hidden popup shows again where it was last placed");
+    check(co_await waitFor(replacement, Input::kClose),
+          "a popup shown again replaces its owner's popup");
+    replacement.close();
+    check(co_await waitFor(popup, Input::kFocused), "a popup shown again takes focus");
+    check(co_await popup.setPopupShown(false), "a focused popup hides");
+    check(co_await waitFor(parent, Input::kFocused), "a hidden popup gives its owner focus back");
+
     if (!co_await parent.openDialog(dialog, "Combo owner")) {
       check(false, "combo owner dialog did not open");
       executor.stop();
@@ -15928,12 +15967,26 @@ static int usePopups() {
     check(co_await dialog.setSize(200, 50) && co_await dialog.reconfigured(),
           "combo owner is sized");
     check(co_await waitFor(dialog, Input::kFocused), "combo owner starts focused");
+    check(!co_await popup.setPopupShown(true),
+          "a hidden interactive popup does not show for an unfocused owner");
+    popup.close();
+    PopupArea kept;
+    check(co_await dialog.openPopup(nested, {8, 8, 100, 22}, 100, 74, &kept),
+          "a popup to keep hidden opens");
+    check(co_await waitFor(nested, Input::kFocused), "the popup to keep hidden takes focus");
+    check(co_await nested.setPopupShown(false), "the popup to keep hides");
+    check(co_await waitFor(dialog, Input::kFocused), "the kept popup's owner takes focus back");
     check(co_await dialog.openPopup(popup, {8, 8, 100, 22}, 100, 74), "dialog owns a popup");
     check(co_await dialog.setSize(240, 80), "owner resizes while popup is open");
     check(co_await waitFor(popup, Input::kClose), "owner placement change dismisses its popup");
     popup.close();
     check(co_await waitFor(dialog, Input::kFocused), "resized owner regains focus");
     check(co_await dialog.reconfigured(), "resized owner configuration arrives");
+    check(co_await nested.setPopupShown(true, &placed) && placed.x == kept.x && placed.y == kept.y,
+          "a hidden popup outlasts its owner moving, and shows where it was relative to it");
+    check(co_await waitFor(nested, Input::kFocused), "the kept popup takes focus as it shows");
+    nested.close();
+    check(co_await waitFor(dialog, Input::kFocused), "closing the kept popup gives focus back");
     check(!co_await parent.openPopup(refused, {8, 8, 20, 20}, 100, 28),
           "an unfocused owner cannot open an interactive popup");
     check(co_await parent.openPopup(popup, {8, 8, 20, 20}, 100, 28, nullptr, true),

@@ -1357,9 +1357,29 @@ trusted window as owner; `kNotReady` for a hidden owner, or one requesting an in
 that neither has focus nor owns the focused popup; `kInvalid` for zero/oversized dimensions or an
 anchor not intersecting owner content; and `kNoMemory` when channel creation or the overlay limit
 refuses the request. Partially clipped anchors are accepted. The overlay limit includes owned
-popups. A client cannot move a live popup. The suite's `usePopups` checks placement, nesting,
-replacing, the tooltip beside an interactive popup, focus coming back and the refusals; the seat's
-handling of a chain is tested on the build machine.
+popups, hidden ones too.
+
+A popup can move and hide without closing, so a client that shows one surface in several places,
+as a browser does its address bar's suggestions, keeps one window, and whatever draws it, such as
+a GPU surface on a [channel of its own](#buffers-drawn-on-a-gpu), throughout.
+`Window.placePopup` ([`Window::placePopup`](../user-include/window/window.h)) takes the arguments
+`Window.popup` takes, but the tooltip flag, and places the popup as a new one would be placed;
+a new size reaches it through `configure`. It skips the focus check and the replacing an opening
+makes. `Window.setPopupShown` (`Window::setPopupShown`) hides a popup or shows it again. A hidden
+popup is out of drawing and input, gives up focus as a closing one does, and withdraws the
+popups it opened, but stays open itself: its owner moving, hiding or changing scale leaves it, and
+it closes only with its owner or its own channel. While hidden it is not its owner's interactive
+popup or tooltip, so another opens beside it without replacing it, and focus leaving a chain does
+not withdraw it. Showing it places it where it last asked to be, relative to where its owner is
+then, with the checks and replacing a new popup gets, and an interactive one takes focus; it shows
+the buffer it last committed until it commits another. Both report `kNoCall` for any window but a
+popup `Window.popup` opened, so a window's menu has neither, and `kNotReady` for a withdrawn popup
+or one whose owner is gone; showing reports `kNotReady` as opening would refuse the owner, and
+`kInvalid` where the owner no longer reaches the anchor.
+
+The suite's `usePopups` checks placement, nesting, replacing, the tooltip beside an interactive
+popup, focus coming back, moving, hiding and showing again, and the refusals; the seat's handling
+of a chain is tested on the build machine.
 
 The shell's menus and level sliders use anchored popups, and a
 [window host](../library/ui/README.md#popups) shows combo lists, color panels and text-field

@@ -513,7 +513,8 @@ interface Window {
   # owner's removal, hiding or placement changing, requests a popup's closure and withdraws it
   # from drawing and input, as it does its popups'. Closing a focused popup returns focus to the
   # nearest owner still open. An owner has one interactive popup at a time, which a new one
-  # replaces, and one tooltip, which a new tooltip replaces.
+  # replaces, and one tooltip, which a new tooltip replaces. placePopup moves a popup and
+  # setPopupShown hides one, each without closing it.
   # With `tooltip`, the owner need only be visible. The popup is excluded from input hit testing
   # and keyboard focus, has no popups, and remains until replaced or closed, or its owner is
   # removed, hidden or moved. Clients manage hover delays and dismissal on pointer crossings or
@@ -644,4 +645,37 @@ interface Window {
   # a dialog, none of which can be fullscreen, and kNotReady for entering from a window that is
   # hidden or unfocused. See services/windows.md, Layout and decorations.
   setFullscreen @22 (enabled :Bool) -> (fullscreen :Bool);
+
+  # Moves or resizes this window, a popup Window.popup opened, as that call would have placed it
+  # with these arguments, without closing it: its channel, buffers and popups stay, and the reply is
+  # the granted rectangle in its owner's content coordinates. A new size reaches the popup through
+  # `configure`. A hidden popup takes the place for when it is shown again.
+  #
+  # Kept open, a popup changes place without the request a new one makes for focus and replacement,
+  # but its owner moving, hiding or changing scale still withdraws a shown one.
+  #
+  # kNoCall for any window but a popup Window.popup opened; kNotReady for one withdrawn, or whose
+  # owner is gone or has no content; and kInvalid as Window.popup refuses the arguments. See
+  # services/windows.md, Anchored popups.
+  placePopup @23 (x :Int32, y :Int32, anchorWidth :UInt32, anchorHeight :UInt32,
+                  width :UInt32, height :UInt32, placement :PopupPlacement = below)
+      -> (x :Int32, y :Int32, width :UInt32, height :UInt32);
+
+  # Hides this window, a popup Window.popup opened, or shows it again, without closing it, so a
+  # client that hides and shows the same popup keeps one window, and what draws it, throughout.
+  #
+  # A hidden popup is out of drawing and input, and gives up focus as a closing one does. The popups
+  # it opened are withdrawn, but it is not: it stays open while its owner moves, hides or changes
+  # scale, until it is closed or its owner closes. Hidden, it is not its owner's popup or tooltip, so
+  # opening another neither replaces nor is refused for it.
+  #
+  # Shown again, it is placed where its last placePopup or Window.popup put it, now relative to where
+  # its owner is, and replaces the owner's interactive popup or tooltip as a new one does; an
+  # interactive one takes focus. It shows the last buffer committed until it commits another. The
+  # reply is its rectangle in its owner's content coordinates.
+  #
+  # kNoCall as placePopup; kNotReady as placePopup, or for showing as Window.popup refuses an owner
+  # that is hidden or, for an interactive popup, unfocused; and kInvalid for showing one whose anchor
+  # its owner no longer reaches. See services/windows.md, Anchored popups.
+  setPopupShown @24 (shown :Bool) -> (x :Int32, y :Int32, width :UInt32, height :UInt32);
 }

@@ -114,6 +114,19 @@ namespace {
 
   return ::Presentation::NORMAL;
 }
+
+::PopupPlacement placementOf(PopupPlacement placement) {
+  switch (placement) {
+  case PopupPlacement::kRight:
+    return ::PopupPlacement::RIGHT;
+  case PopupPlacement::kLeft:
+    return ::PopupPlacement::LEFT;
+  case PopupPlacement::kBelow:
+    break;
+  }
+
+  return ::PopupPlacement::BELOW;
+}
 } // namespace
 
 base::Async<bool> Window::open(const char *title, Role role, Presentation presentation) {
@@ -355,9 +368,7 @@ base::Async<bool> Window::openPopup(Window &popup, PopupArea anchor, uint32_t wi
   request.setWidth(width);
   request.setHeight(height);
   request.setTooltip(tooltip);
-  request.setPlacement(placement == PopupPlacement::kRight  ? ::PopupPlacement::RIGHT
-                       : placement == PopupPlacement::kLeft ? ::PopupPlacement::LEFT
-                                                            : ::PopupPlacement::BELOW);
+  request.setPlacement(placementOf(placement));
   auto made = co_await request.send();
   if (!made.ok()) {
     base::logWarning("The compositor refused a popup with %ld.", static_cast<long>(made.status()));
@@ -368,6 +379,47 @@ base::Async<bool> Window::openPopup(Window &popup, PopupArea anchor, uint32_t wi
                 made.results().getHeight()};
   }
   co_return co_await popup.attach(made.handles.window.take());
+}
+
+base::Async<bool> Window::placePopup(PopupArea anchor, uint32_t width, uint32_t height,
+                                     PopupArea *granted, PopupPlacement placement) {
+  if (!state_) {
+    co_return false;
+  }
+  auto request = state_->window.placePopupRequest();
+  request.setX(anchor.x);
+  request.setY(anchor.y);
+  request.setAnchorWidth(anchor.width);
+  request.setAnchorHeight(anchor.height);
+  request.setWidth(width);
+  request.setHeight(height);
+  request.setPlacement(placementOf(placement));
+  auto placed = co_await request.send();
+  if (!placed.ok()) {
+    co_return false;
+  }
+  if (granted) {
+    *granted = {placed.results().getX(), placed.results().getY(), placed.results().getWidth(),
+                placed.results().getHeight()};
+  }
+  co_return true;
+}
+
+base::Async<bool> Window::setPopupShown(bool shown, PopupArea *granted) {
+  if (!state_) {
+    co_return false;
+  }
+  auto request = state_->window.setPopupShownRequest();
+  request.setShown(shown);
+  auto answer = co_await request.send();
+  if (!answer.ok()) {
+    co_return false;
+  }
+  if (granted) {
+    *granted = {answer.results().getX(), answer.results().getY(), answer.results().getWidth(),
+                answer.results().getHeight()};
+  }
+  co_return true;
 }
 
 base::Async<bool> Window::openHud(Window &hud, uint32_t width, uint32_t height,
