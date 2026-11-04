@@ -116,7 +116,7 @@ programs; they would need a file of their own on the user volume, which nothing 
 ### Who reads the section
 
 `application` holds what describes a program to people and to the desktop: its launch entries, the
-reasons its [review sheet](../../services/policy.md#the-review-sheet) shows, and the files and URLs
+reasons its [review sheet](../../services/policy.md#the-review-sheet) gives for what it asks, and the files and URLs
 it [opens](../../services/open.md#handlers). The Loader, Device Manager and Vfs know the key, so a manifest with
 it parses, but never read inside it:
 

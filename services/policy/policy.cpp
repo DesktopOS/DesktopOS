@@ -117,9 +117,8 @@ struct Asked {
 
 // The reason a manifest gives for `item`, or nothing.
 std::string reasonFor(const Asked &asked, const Item &item) {
-  std::string key = (item.kind == Item::Kind::kJit) ? "jit" : item.name;
   for (const auto &[about, reason] : asked.reasons) {
-    if (about == key) {
+    if (about == item.name) {
       return reason;
     }
   }
@@ -135,8 +134,6 @@ void fill(::Approval::Builder approval, const std::vector<Item> &approved) {
       uses.push_back(&item);
     } else if (item.kind == Item::Kind::kFolder) {
       folders.push_back(&item);
-    } else if (item.kind == Item::Kind::kJit) {
-      approval.setJit(true);
     }
   }
   auto useList = approval.initUses(static_cast<unsigned>(uses.size()));
@@ -159,9 +156,6 @@ void fillItems(capnp::List<::Item>::Builder list, const std::vector<Item> &items
     case Item::Kind::kUse:
       entry.setKind(::Item::Kind::USE);
       break;
-    case Item::Kind::kJit:
-      entry.setKind(::Item::Kind::JIT);
-      break;
     case Item::Kind::kFolder:
       entry.setKind(::Item::Kind::FOLDER);
       break;
@@ -181,9 +175,6 @@ std::optional<Item> itemOf(::Item::Reader item) {
   switch (item.getKind()) {
   case ::Item::Kind::USE:
     read.kind = Item::Kind::kUse;
-    break;
-  case ::Item::Kind::JIT:
-    read.kind = Item::Kind::kJit;
     break;
   case ::Item::Kind::FOLDER:
     read.kind = Item::Kind::kFolder;

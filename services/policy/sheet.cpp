@@ -33,55 +33,44 @@ uint32_t linesOf(const std::string &text) {
   return text.empty() ? 0 : static_cast<uint32_t>((text.size() + kPerLine - 1) / kPerLine);
 }
 
-// What a service's use means, for the services a bundle may declare. Anything else is named.
+// What a use a person is asked about allows (loader::bundleUse). The rest are never asked about.
 Meaning meaningOfUse(const std::string &entry) {
   static const std::pair<const char *, Meaning> kKnown[] = {
-      {"windows", {"Show windows", {}}},
-      {"audio", {"Play and record sound", {}}},
-      {"network", {"Use network connections within this computer", {}}},
-      {"network:internet", {"Reach the internet, and look names up on it", {}}},
-      {"network:local", {"Reach devices on your local network, and be reached from it", {}}},
+      {"network:internet",
+       {"Connect to the internet",
+        "It could send anything it can read, such as the files you give it, anywhere."}},
+      {"network:local",
+       {"Connect to devices on your local network",
+        "Such as printers and other computers, and accept connections from them."}},
+      {"wireless",
+       {"See and change your Wi-Fi networks",
+        "It can join, leave and forget networks and turn Wi-Fi off and on. The networks nearby "
+        "can tell where you are."}},
       {"devices:gpu",
        {"Draw with the graphics processor",
-        "The graphics driver cannot yet keep a program from stalling the display until the "
-        "computer restarts."}},
-      {"open", {"Open applications and files", {}}},
-      {"stats", {"Read what the computer is doing: its programs, memory and devices", {}}},
-      {"wireless", {"See and join Wi-Fi networks", {}}},
-      {"keys", {"Reach the key agent, without using any of your keys", {}}},
-      {"keys:ssh", {"Ask to use your SSH keys, each the first time it is used", {}}},
-      {"keys:password",
-       {"Ask for your passwords to websites and servers, each the first time", {}}},
+        "Allow this only for an application you trust: the graphics driver cannot yet stop one "
+        "from freezing the screen until the computer restarts."}},
   };
   for (const auto &[name, meaning] : kKnown) {
     if (entry == name) {
       return meaning;
     }
   }
-  if (std::string_view(entry).starts_with("keys:ssh/")) {
-    return {"Ask to use your SSH key \u201c" + entry.substr(9) + "\u201d the first time it does",
-            {}};
-  }
-  if (std::string_view(entry).starts_with("keys:password/")) {
-    return {"Ask for your passwords to " + entry.substr(14) + " the first time it does", {}};
-  }
-  auto colon = entry.find(':');
-  if (colon == std::string::npos) {
-    return {"Use the " + entry + " service", {}};
-  }
-  return {"Use the " + entry.substr(0, colon) + " service's " + entry.substr(colon + 1), {}};
+  return {entry, {}};
+}
+
+// Whether a sheet asks only whether an application with no manifest may have everything.
+bool everything(const std::vector<Question> &questions) {
+  return (questions.size() == 1) && (questions.front().item.kind == Item::Kind::kEverything);
 }
 } // namespace
 
 Meaning meaningOf(const Item &item) {
   switch (item.kind) {
-  case Item::Kind::kJit:
-    return {"Compile code as it runs", {}};
   case Item::Kind::kFolder:
-    return {(item.write ? "Read and change what is in " : "Read what is in ") + item.name, {}};
+    return {(item.write ? "Read, change and delete files in " : "Read files in ") + item.name, {}};
   case Item::Kind::kEverything:
-    return {"Everything you can reach: all of your files, the network and the rest",
-            "It has no manifest to say what it needs."};
+    return {"Everything you have, all of your files and the internet among it", {}};
   case Item::Kind::kUse:
     break;
   }
@@ -132,35 +121,52 @@ ui::WindowHost::Options Sheet::hostOptions() {
 }
 
 std::string Sheet::introduction() const {
-  if ((questions_.size() == 1) && (questions_.front().item.kind == Item::Kind::kEverything)) {
-    return name_ + " declares nothing it needs, so it would have everything you have. Open it "
-                   "only if you trust it as you would a program you run yourself.";
+  if (everything(questions_)) {
+    return name_ + " does not say what it needs, so it would have everything you have, all of "
+                   "your files and the internet among it. Open it only if you trust it as you "
+                   "would a program you run yourself.";
   }
   if (update_) {
-    return name_ + " has changed, and now asks for more. It keeps what you allowed before. "
-                   "Uncheck anything below it should not have.";
+    return name_ + " has changed since you last opened it. What you allowed it before is kept, "
+                   "and it now also asks to:";
   }
-  return name_ + " is being opened for the first time, and asks for what is below. Uncheck "
-                 "anything it should not have.";
+  return "This is the first time " + name_ + " is opened. It asks to:";
+}
+
+std::string Sheet::footnote() const {
+  if (everything(questions_)) {
+    return "You can take this back in Settings, on the Privacy page.";
+  }
+  return "Uncheck anything it should not do, and it does without. You can take back what you "
+         "allow in Settings, on the Privacy page.";
+}
+
+std::string Sheet::reason(const Question &question) const {
+  return question.reason.empty() ? std::string()
+                                 : name_ + " says: \u201c" + question.reason + "\u201d";
 }
 
 ui::Element Sheet::view() {
   std::vector<ui::Element> rows;
   rows.push_back(ui::label("title", "Open " + name_ + "?", ui::LabelStyle::Heading));
-  rows.push_back(ui::paragraph("introduction", introduction()));
   rows.push_back(ui::label("where", where_, ui::LabelStyle::Secondary));
-  for (size_t index = 0; index < questions_.size(); ++index) {
-    const auto &question = questions_[index];
-    auto meaning = meaningOf(question.item);
-    auto key = "item" + std::to_string(index);
-    rows.push_back(ui::checkbox(key, meaning.text, checked_[index]->bind()));
-    if (!question.reason.empty()) {
-      rows.push_back(ui::paragraph(key + "-reason", question.reason, ui::LabelStyle::Secondary));
-    }
-    if (!meaning.caution.empty()) {
-      rows.push_back(ui::paragraph(key + "-caution", meaning.caution, ui::LabelStyle::Secondary));
+  rows.push_back(ui::paragraph("introduction", introduction()));
+  // Everything is not a choice: an application with no manifest is opened with it or not at all.
+  if (!everything(questions_)) {
+    for (size_t index = 0; index < questions_.size(); ++index) {
+      const auto &question = questions_[index];
+      auto meaning = meaningOf(question.item);
+      auto key = "item" + std::to_string(index);
+      rows.push_back(ui::checkbox(key, meaning.text, checked_[index]->bind()));
+      if (!meaning.detail.empty()) {
+        rows.push_back(ui::paragraph(key + "-detail", meaning.detail, ui::LabelStyle::Secondary));
+      }
+      if (auto why = reason(question); !why.empty()) {
+        rows.push_back(ui::paragraph(key + "-reason", why, ui::LabelStyle::Secondary));
+      }
     }
   }
+  rows.push_back(ui::paragraph("footnote", footnote(), ui::LabelStyle::Secondary));
   // No default button: a key meant for another window must not open the application.
   rows.push_back(
       ui::row("answer",
@@ -171,11 +177,16 @@ ui::Element Sheet::view() {
 }
 
 uint32_t Sheet::height() const {
-  auto height =
-      2 * kPadding + kHeading + kLine * linesOf(introduction()) + kLine + kButtons + 4 * kGap;
-  for (const auto &question : questions_) {
-    height += kCheckbox + kGap;
-    height += kLine * (linesOf(question.reason) + linesOf(meaningOf(question.item).caution));
+  // The title, the path, the introduction, the footnote and the buttons, with the gaps between.
+  auto height = 2 * kPadding + kHeading + kLine + kLine * linesOf(introduction()) +
+                kLine * linesOf(footnote()) + kButtons + 4 * kGap;
+  if (!everything(questions_)) {
+    for (const auto &question : questions_) {
+      height += kCheckbox + kGap;
+      for (const auto &text : {meaningOf(question.item).detail, reason(question)}) {
+        height += text.empty() ? 0 : kLine * linesOf(text) + kGap;
+      }
+    }
   }
   return height;
 }

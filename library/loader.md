@@ -90,8 +90,8 @@ authority.
 
 `application` describes the program to people and the desktop: its launcher entries
 ([launcher.md](../apps/shell/launcher.md#application-entries)), and in `reasons`, why it needs
-what it declares, keyed by a `uses` entry, `jit` or a folder of `files`, which its
-[review sheet](../services/policy.md#the-review-sheet) shows. The Loader, Device Manager
+what it declares, keyed by a `uses` entry or a folder of `files`, which its
+[review sheet](../services/policy.md#the-review-sheet) shows for what it asks about. The Loader, Device Manager
 and Vfs accept the key without reading inside it, so nothing in it can fail a launch or the
 installed catalog; `parseApplication` in [manifest.h](../services/loader/manifest.h) is its
 parser, for the [application catalog](../user-include/applications/catalog.h).
@@ -238,9 +238,10 @@ the desktop starts programs. `open` in `Loader.launch` asks for it, and only a c
   instead, as the Files and Settings applications declare; only a system manifest may. `openedView`
   in [manifest.h](../services/loader/manifest.h) computes the view.
 - **Approval.** An installed bundle is opened with what a person approved of its declaration on its
-  [review sheet](../services/policy.md#the-review-sheet), the launch's `approval`: its declaration
-  is narrowed to the `uses` entries, `jit` and folders approved before anything else is computed
-  (`approved` in [manifest.h](../services/loader/manifest.h)). One that opens no windows runs in a
+  [review sheet](../services/policy.md#the-review-sheet), the launch's `approval`: before anything
+  else is computed, the `uses` entries a sheet asks about are narrowed to those approved, and its
+  folders to those approved, read only where only reading was (`approved` in
+  [manifest.h](../services/loader/manifest.h)). One that opens no windows runs in a
   Terminal started under what was approved, which bounds the Terminal's profile launch of it.
 - **Given files.** The launch's `grants`, the files of an [intent](../services/open.md#intents),
   are added to that view, each replacing a grant of the same path. Each must be within what the
@@ -559,11 +560,8 @@ relocatable, so the same directory runs as `/User/Apps/Doom/Doom` or
 - **Manifest.** `Manifest.json` declares what the bundle's program uses (see
   [Declared use](#declared-use)): `{"program": "Doom", "uses": ["windows", "audio"]}`.
   `program` must be the bundle's name, and nothing but `program`, `uses`, `jit`, `files` and
-  `application` may appear. A bundle may not use what only the system's manifests grant: `devices` with
-  any scope but `gpu`, `volumes`, a wildcard, a `driver.`, `filesystem.` or `bar.` service (a
-  [bar item](bar/README.md) acts with its service's authority), a scope of
-  `loader`, `open` or `policy`, `windows:trusted`, a scope of `keys` but `ssh` and `password` and
-  those below them, or `"files": "all"`. The manifest is not authenticated, so it limits honest programs rather
+  `application` may appear. `uses` may name only what [a bundle may use](#what-a-bundle-may-use),
+  and `files` may not be `"all"`. The manifest is not authenticated, so it limits honest programs rather
   than confining hostile ones; what makes it a boundary is that the system-only
   services stay out of reach. A manifest that does not parse or breaks these rules
   fails the launch, with the reason in the log, rather than running the program with
@@ -582,6 +580,29 @@ relocatable, so the same directory runs as `/User/Apps/Doom/Doom` or
   goes through the Loader and resolves a bare name.
 
 Bundles are built outside this tree with the SDK ([sdk.md](sdk.md)).
+
+### What a bundle may use
+
+A bundle's `uses` may name only these, `bundleUse` in [manifest.cpp](../services/loader/manifest.cpp)
+being the list. Anything else, such as `windows:desktop`, `logger:read`, `power`, a device but the
+GPU, a wildcard or a service added to the system later, only the system's manifests grant. An
+[installed](#installed-bundles) application has some as declared, and the rest only once a person
+approves them on its [review sheet](../services/policy.md#the-review-sheet):
+
+| Entry | Installed and opened |
+|---|---|
+| `windows`, `audio` | Given: its own windows and its sound |
+| `network` | Given: this machine, with the other end in its own sandbox, and the network's configuration ([reach](../services/network.md#reach)) |
+| `stats` | Given: what the computer is doing, its programs, memory, devices and free space |
+| `open` | Given: the file dialogs, where choosing a file is the consent, and opening other applications, which have only what they were approved |
+| `keys`, `keys:ssh`, `keys:password` and the scopes below them | Given: the [key sheet](../services/policy.md#keys) asks the first time it uses each key or password |
+| `network:internet`, `network:local` | Asked |
+| `wireless` | Asked: seeing and changing the Wi-Fi networks |
+| `devices:gpu` | Asked: a `gpu` device, which cannot set modes, blank the screen or present on it ([drivers/gpu.md](../drivers/gpu.md)) |
+
+`jit` is given as declared too: a hostile program has no need of it, since it runs native code
+already, and declaring it bounds an exploited one. Why a sheet asks about these and not the rest is
+in [friction](../security.md#friction).
 
 ### Installed bundles
 

@@ -33,18 +33,19 @@ struct Look {
   bool opened = false;
 };
 
-// One question a sheet asks: an item, what it means to a person, and why the application says it
-// needs it, or nothing where its manifest gives no reason.
+// One question a sheet asks: an item, and why the application says it needs it, or nothing where
+// its manifest gives no reason.
 struct Question {
   Item item;
   std::string reason;
 };
 
-// What an item lets an application do, in a person's words, and a caution where the system cannot
-// yet hold an application to what it is given.
+// What an item lets an application do, in a person's words: a line, which a sheet lists after "It
+// asks to:", and where there is more to know, such as what the system cannot yet hold an
+// application to, a sentence or two of detail.
 struct Meaning {
   std::string text;
-  std::string caution;
+  std::string detail;
 };
 Meaning meaningOf(const Item &item);
 
@@ -68,8 +69,12 @@ private:
   ui::WindowHost::Options hostOptions();
   void finish(bool open);
 
-  // What the sheet says above its questions.
+  // What the sheet says above its questions and below them.
   std::string introduction() const;
+  std::string footnote() const;
+
+  // Why the application says it needs what `question` asks, attributed to it, or nothing.
+  std::string reason(const Question &question) const;
 
   // The sheet's content size in logical units, from what it asks.
   uint32_t height() const;

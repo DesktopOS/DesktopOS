@@ -175,8 +175,9 @@ What is built:
   granted each, and other programs' servers on loopback only within its sandbox.
 - **Executable memory.** Writable memory becomes executable only for a program whose manifest
   declares `jit`.
-- **Approval.** An installed application has what a person approved on its review sheet, shown on
-  a trusted path no other program can draw over, and the Privacy page takes it back.
+- **Approval.** An installed application reaches the internet, the local network, Wi-Fi, the GPU
+  and folders of the person's files only as a person approved on its review sheet, shown on a
+  trusted path no other program can draw over, and the Privacy page takes it back.
 - **Keys.** A key agent holds the person's SSH keys and signs with them for programs, which never
   read them; a sandbox can be given one key, and asks the person before its first use. It keeps
   Git's and curl's passwords the same way, and the Wi-Fi networks' keys for the wireless service

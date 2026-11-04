@@ -245,7 +245,11 @@ folder of documents or a game's files, its `Manifest.json` declares in `files`:
 {"program": "Doom", "uses": ["windows", "audio"], "files": {"/Home/Doom": "write"}}
 ```
 
-A file a person picks in a [file dialog](ui/files.md#dialogs) is added as it is chosen. The same
+The first time it is opened, its [review sheet](../services/policy.md#the-review-sheet) asks the
+person about those folders and about what in `uses` reaches past the application, as
+[what a bundle may use](loader.md#what-a-bundle-may-use) lists, such as `network:internet`; Doom's
+sheet asks only about `/Home/Doom`. A file a person picks in a [file dialog](ui/files.md#dialogs) is
+added as it is chosen. The same
 bundle started from a terminal sees what the terminal does, and so does one opened anywhere but
 `/User/Apps`, such as in its build directory, and that one is given no data directory.
 

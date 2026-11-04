@@ -37,12 +37,14 @@ ui::Element PrivacyPage::view() {
   std::vector<Element> rows;
   rows.push_back(paragraph(
       "privacy-introduction",
-      "What each application may do, as you answered when it was first opened, the files you "
-      "chose for it, and the keys you let sandboxes and applications use. What you take away is "
-      "gone from the next time the application starts; a key asks again at its next use."));
+      "What you allowed each application when it was first opened, the files you chose for it in "
+      "a file dialog, and the keys you let sandboxes and applications use. Applications also do "
+      "what needs no permission, such as showing windows and playing sound, which is not listed. "
+      "Whatever you take away, an application does without from the next time it starts. Ask "
+      "Again forgets your answers, so that you are asked again at the next opening or use."));
   if (loaded_ && applications_.empty() && keys_.empty()) {
-    rows.push_back(
-        label("privacy-none", "Nothing has been given to any application.", LabelStyle::Secondary));
+    rows.push_back(label("privacy-none", "You have not allowed any application anything yet.",
+                         LabelStyle::Secondary));
   }
 
   auto enabled = !busy_;
@@ -57,13 +59,14 @@ ui::Element PrivacyPage::view() {
     for (size_t item = 0; item < application.approved.size(); ++item) {
       const auto &approved = application.approved[item];
       auto id = key + "-approved" + std::to_string(item);
-      parts.push_back(row(id, {label(id + "-text", approved.text), spacer(id + "-gap"),
-                               button(id + "-revoke", "Revoke",
-                                      {lifetime_.token(),
-                                       [this, program = application.program, approved] {
-                                         perform({Change::kRevoke, program, approved, {}});
-                                       }},
-                                      enabled)}));
+      parts.push_back(
+          row(id, {label(id + "-text", "Allowed: " + approved.text), spacer(id + "-gap"),
+                   button(id + "-revoke", "Revoke",
+                          {lifetime_.token(),
+                           [this, program = application.program, approved] {
+                             perform({Change::kRevoke, program, approved, {}});
+                           }},
+                          enabled)}));
     }
     for (size_t item = 0; item < application.declined.size(); ++item) {
       auto id = key + "-declined" + std::to_string(item);
@@ -73,15 +76,16 @@ ui::Element PrivacyPage::view() {
     for (size_t file = 0; file < application.files.size(); ++file) {
       const auto &given = application.files[file];
       auto id = key + "-file" + std::to_string(file);
-      parts.push_back(
-          row(id, {label(id + "-path", (given.write ? "Change " : "Read ") + given.path),
-                   spacer(id + "-gap"),
-                   button(id + "-forget", "Forget",
-                          {lifetime_.token(),
-                           [this, program = application.program, token = given.token] {
-                             perform({Change::kForgetFile, program, {}, token});
-                           }},
-                          enabled)}));
+      parts.push_back(row(id, {label(id + "-path", (given.write ? "Chosen to read and change: "
+                                                                : "Chosen to read: ") +
+                                                       given.path),
+                               spacer(id + "-gap"),
+                               button(id + "-forget", "Forget",
+                                      {lifetime_.token(),
+                                       [this, program = application.program, token = given.token] {
+                                         perform({Change::kForgetFile, program, {}, token});
+                                       }},
+                                      enabled)}));
     }
     if (!application.approved.empty() || !application.declined.empty()) {
       parts.push_back(
@@ -158,7 +162,7 @@ base::Async<bool> PrivacyPage::run(Request request) {
     item.setName(request.item.name.c_str());
     item.setWrite(request.item.write);
     status = (co_await revoke.send()).status();
-    done = "Revoked; " + name + " does without it from its next start.";
+    done = "Taken away. " + name + " does without it from the next time it starts.";
     break;
   }
   case Change::kForgetFile: {
@@ -166,7 +170,7 @@ base::Async<bool> PrivacyPage::run(Request request) {
     forget.setApplication(request.program.c_str());
     forget.setToken(request.token.c_str());
     status = (co_await forget.send()).status();
-    done = "Forgotten; " + name + " is not given the file again.";
+    done = "Forgotten. " + name + " is not given the file again.";
     break;
   }
   case Change::kForgetAnswers: {
@@ -181,7 +185,7 @@ base::Async<bool> PrivacyPage::run(Request request) {
     forget.setSandbox(request.program.c_str());
     forget.setKey(request.token.c_str());
     status = (co_await forget.send()).status();
-    done = "Forgotten; the key asks again the next time it is used there.";
+    done = "Forgotten. You are asked again the next time the key is used there.";
     break;
   }
   }

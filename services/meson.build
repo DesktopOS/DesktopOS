@@ -539,12 +539,15 @@ grants_test = executable(
 )
 test('policy grants', grants_test)
 
-# What a person approved for applications, kept by the Policy service, tested the same way.
+# What a person approved for applications, kept by the Policy service, tested the same way, with
+# the Loader's manifest rules, which say what a person is asked about. The settings library's
+# json.cpp compiles Boost.JSON's implementation for both.
 approvals_test = executable(
   'approvals-test',
   files(
     'policy/approvals_test.cpp',
     'policy/approvals.cpp',
+    'loader/manifest.cpp',
     '../library/settings/value.cpp',
     '../library/settings/path.cpp',
     '../library/settings/json.cpp',

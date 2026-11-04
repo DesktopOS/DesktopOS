@@ -88,15 +88,14 @@ struct KeyAnswer {
   text @6 :Text;
 }
 
-# One thing a review sheet asks about: a `uses` entry, `jit`, a folder of `files`, or everything,
-# for an application with no manifest.
+# One thing a review sheet asks about: a `uses` entry, a folder of `files`, or everything, for an
+# application with no manifest.
 struct Item {
   kind @0 :Kind;
   enum Kind {
     use @0;
-    jit @1;
-    folder @2;
-    everything @3;
+    folder @1;
+    everything @2;
   }
 
   # The `uses` entry or the folder's path; empty for the others.

@@ -316,19 +316,18 @@ inline constexpr std::string_view kInstalledBundles = "/User/Apps";
 bool installedBundle(std::string_view bundle);
 
 // What a person approved of an installed application's declaration on its review sheet, which an
-// opened launch of it carries: `uses` entries, whether it may compile code, and folders of its
-// `files`, each written or only read. See security.md#the-review-sheet.
+// opened launch of it carries: the `uses` entries asked about (see bundleUse) and the folders of
+// its `files`, each written or only read. See security.md#the-review-sheet.
 struct Approval {
   std::vector<std::string> uses;
-  bool jit = false;
   std::vector<filesystem::FileGrant> files;
 
   bool operator==(const Approval &) const = default;
 };
 
-// `declaration` narrowed to what `approval` approves: the `uses` entries it names, `jit` if it
-// approves it, and the folders it names, only read where it approves only reading. The rest of the
-// declaration is left as it is.
+// `declaration` narrowed to what `approval` approves: of the `uses` entries a person is asked
+// about, those it names, and the folders it names, only read where it approves only reading. Every
+// other entry, `jit` and the rest of the declaration are left as they are.
 Declaration approved(Declaration declaration, const Approval &approval);
 
 // The file view a program opened as itself starts with: the whole namespace for a program without a
@@ -341,13 +340,28 @@ Declaration approved(Declaration declaration, const Approval &approval);
 filesystem::FileView openedView(const Declaration *declaration, std::string_view program,
                                 std::string_view bundle);
 
+// How a bundle's `uses` entry is treated. See library/loader.md#what-a-bundle-may-use.
+enum class BundleUse : uint8_t {
+  // Only the system's manifests grant it.
+  kRefused,
+
+  // An installed application has it as declared, without a person being asked: what stays within
+  // the application, such as its windows and its sound, and what asks the person at the moment of
+  // use, such as a file dialog or the first use of a key.
+  kGiven,
+
+  // An installed application has it only if a person approved it on its review sheet: what
+  // reaches past the application and the computer's own programs, to the internet, the local
+  // network, the GPU or Wi-Fi.
+  kAsked,
+};
+BundleUse bundleUse(std::string_view entry);
+
 // Checks a declaration read from a bundle's Manifest.json rather than the system's catalog, for the
 // bundle directory named `bundle`. A bundle declares what it uses, whether it compiles code (`jit`)
-// and what it sees when opened (`files`) and nothing else, names itself, and may not use what only
-// a system manifest can grant: device access other than `devices:gpu`, the partition layer, a
-// wildcard, a driver or file system's service, a bar item, a scope of the Loader, Open or Policy,
-// the trusted window, or the whole namespace when opened. False, with `error` set, if it breaks any
-// of those rules. See library/loader.md#application-bundles.
+// and what it sees when opened (`files`) and nothing else, names itself, uses only what bundleUse
+// does not refuse, and does not ask for the whole namespace when opened. False, with `error` set,
+// if it breaks any of those rules. See library/loader.md#application-bundles.
 bool checkBundleDeclaration(const Declaration &declaration, std::string_view bundle,
                             std::string &error);
 } // namespace desktop::loader

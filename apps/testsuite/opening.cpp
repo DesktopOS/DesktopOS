@@ -155,16 +155,16 @@ std::string read(const std::string &path) {
 // review sheet itself needs a person. See services/policy.md.
 const std::string kApprovals = "/User/State/Policy/Approvals.json";
 
-// Answers OpenProbe's review sheet: its use of `open`, and its folder `declared`, each approved or
-// declined.
-bool answer(const std::string &program, const std::string &declared, bool open, bool folder) {
+// Answers OpenProbe's review sheet: its use of the local network, and its folder `declared`, each
+// approved or declined. Its use of `open` is not asked about.
+bool answer(const std::string &program, const std::string &declared, bool local, bool folder) {
   (void)mkdir("/User/State/Policy", 0700);
-  auto use = R"({"uses": "open"})";
+  auto use = R"({"uses": "network:local"})";
   auto folderItem = R"({"folder": ")" + declared + R"(", "write": true})";
   auto approved =
-      std::string(open ? use : "") + ((open && folder) ? ", " : "") + (folder ? folderItem : "");
-  auto declined =
-      std::string(open ? "" : use) + ((!open && !folder) ? ", " : "") + (folder ? "" : folderItem);
+      std::string(local ? use : "") + ((local && folder) ? ", " : "") + (folder ? folderItem : "");
+  auto declined = std::string(local ? "" : use) + ((!local && !folder) ? ", " : "") +
+                  (folder ? "" : folderItem);
   return write(kApprovals, R"({"applications": {")" + program + R"(": {"approved": [)" + approved +
                                R"(], "declined": [)" + declined + "]}}}");
 }
@@ -202,7 +202,7 @@ void privacy(Checks &checks, const std::string &program, const std::string &decl
     request.setProgram(program.c_str());
     auto item = request.initItem();
     item.setKind(::Item::Kind::USE);
-    item.setName("open");
+    item.setName("network:local");
     return static_cast<int>(request.send().wait().status());
   };
   auto forget = [&] {
@@ -213,7 +213,7 @@ void privacy(Checks &checks, const std::string &program, const std::string &decl
 
   checks.expect(approvedOf(), 2, "what the Privacy page lists as approved, with its words");
   checks.expect(revoke(), 0, "revoking a service approved");
-  checks.expect(application(program, "Open", kNoTerminal), kRefused,
+  checks.expect(application(program, "Network", kNoTerminal), kRefused,
                 "a service revoked on the Privacy page");
   checks.expect(approvedOf(), 1, "what is listed once one is revoked");
   checks.expect(revoke(), static_cast<int>(SystemCallError::kNotFound),
@@ -282,14 +282,16 @@ void bundled(Checks &checks, const std::string &root, const std::string &outside
   auto image = read(kProbe);
   char text[2048];
   std::snprintf(text, sizeof(text),
-                R"({"program": "OpenProbe", "uses": ["open"], "files": {"%s": "write"},
+                R"({"program": "OpenProbe", "uses": ["open", "network:local"],
+                    "files": {"%s": "write"},
                     "application": {"launch": [
                       {"name": "Intent", "arguments": ["intent", "probe:given", "%s"]},
                       {"name": "Outside", "arguments": ["read", "%s"]},
                       {"name": "Declared", "arguments": ["write", "%s/file"]},
                       {"name": "Bundle", "arguments": ["read", "%s"]},
                       {"name": "Command", "arguments": ["command", "AccessProbe", "read", "%s"]},
-                      {"name": "Open", "arguments": ["service", "open"]}
+                      {"name": "Open", "arguments": ["service", "open"]},
+                      {"name": "Network", "arguments": ["service", "network"]}
                     ]}})",
                 declared.c_str(), given.c_str(), outside.c_str(), declared.c_str(),
                 manifest.c_str(), kProbe);
@@ -318,21 +320,24 @@ void bundled(Checks &checks, const std::string &root, const std::string &outside
                 -static_cast<int>(SystemCallError::kNotFound), "an entry the bundle does not have");
   checks.expect(application(root + "/OpenProbe", "", kNoTerminal),
                 -static_cast<int>(SystemCallError::kNotFound), "a program that is not installed");
-  checks.expect(application(program, "Open", kNoTerminal), kAllowed,
+  checks.expect(application(program, "Network", kNoTerminal), kAllowed,
                 "a service an opened bundle was approved");
-  checks.expect(command({"OpenProbe", "service", "open"}), kAllowed,
+  checks.expect(command({"OpenProbe", "service", "network"}), kAllowed,
                 "a service a bundle opened by its bare name was approved");
 
-  // What the person declined on its review sheet, it does not have, however it is opened.
+  // What the person declined on its review sheet, it does not have, however it is opened; what a
+  // sheet does not ask about, it has whatever was answered.
   checks.expect(answer(program, declared, false, false), true, "declining what OpenProbe declares");
-  checks.expect(application(program, "Open", kNoTerminal), kRefused,
+  checks.expect(application(program, "Network", kNoTerminal), kRefused,
                 "a service an opened bundle was declined");
-  checks.expect(command({"OpenProbe", "service", "open"}), kRefused,
+  checks.expect(command({"OpenProbe", "service", "network"}), kRefused,
                 "a service a bundle opened by its bare name was declined");
-  checks.expect(command({program, "service", "open"}), kRefused,
+  checks.expect(command({program, "service", "network"}), kRefused,
                 "a service a bundle opened by its path was declined");
   checks.expect(application(program, "Declared", kNoTerminal), kMissing,
                 "a folder an opened bundle was declined");
+  checks.expect(application(program, "Open", kNoTerminal), kAllowed,
+                "a service no sheet asks about, with everything asked declined");
   checks.expect(answer(program, declared, true, true), true, "approving what OpenProbe declares");
   privacy(checks, program, declared);
 

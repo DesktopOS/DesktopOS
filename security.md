@@ -35,6 +35,11 @@ and SELinux do, the guarantee gives way:
   by acting through the [powerbox](#the-powerbox), where the action is the consent. A use a program
   did not declare is refused and logged, not prompted for. The exception is a confined program's
   first use of one of the person's [keys](#keys), which asks.
+- **Only what a person can judge is asked.** A sheet asks about what reaches past the application:
+  the internet, the local network, Wi-Fi, the GPU and folders of the person's files. What stays
+  within it, such as its windows and its sound, what asks at the moment of use, such as file dialogs
+  and keys, and what a person could not weigh, such as `jit`, an application has as its manifest
+  declares, which still bounds an exploited one.
 - **The command line has no hoops.** A program compiled or downloaded and run from a full-access
   terminal has the terminal's authority, with no review and no flag to clear.
 - **A refusal names its gap.** "Doom has no `internet` grant", not a bare `EACCES`.
@@ -193,8 +198,9 @@ curl's credential helpers; and the Wi-Fi networks' keys, which only the wireless
 
 - **Scopes.** A key's use is a scope of `keys`: `keys:ssh` for every SSH key, `keys:ssh/<name>` for
   one. Full access has every key, as the user's programs do on any other system. A sandbox profile
-  names what a coding agent may push with, and an installed bundle declares what it uses, on its
-  review sheet. Changing what is kept, `keys:manage`, is full access's and the system's.
+  names what a coding agent may push with, and an installed bundle declares what it uses, which its
+  review sheet does not ask about, since first use does. Changing what is kept, `keys:manage`, is
+  full access's and the system's.
 - **First use asks.** The first time a confined program, one in a sandbox or an opened application,
   uses a key, the policy service asks on the [trusted path](#policy-and-the-trusted-path) whether
   that sandbox or application may: Allow or Don't Allow, kept for next time and listed on the
@@ -212,15 +218,17 @@ it.
 
 ### The review sheet
 
-The first time an application is opened from the desktop, one sheet lists everything its manifest
-declares, internet, GPU and local network among them, each with its reason from the manifest and
-each able to be switched off, under one button. Nothing is asked again. An update that declares
-more shows a sheet of only what is new. The system image's applications have their grants in the
-system manifests and show no sheet.
+The first time an application is opened from the desktop, one sheet lists what its manifest
+declares that a person is asked about, internet, GPU and local network among them, each with what
+it lets the application do, its reason from the manifest and able to be switched off, under one
+button. Nothing is asked again. An update that declares more shows a sheet of only what is new. The
+system image's applications have their grants in the system manifests and show no sheet, and nor
+does an application that declares nothing a person is asked about.
 
 **Built**: the [Policy service](services/policy.md#the-review-sheet) shows it on the trusted path
-when the Open service opens an installed bundle, by entry or by command line, and keeps the answers.
-A bundle with no manifest would have everything its opener has, so its sheet asks for exactly that.
+when the Open service opens an installed bundle, by entry or by command line, and keeps the answers;
+[what a bundle may use](library/loader.md#what-a-bundle-may-use) says what is asked. A bundle with
+no manifest would have everything its opener has, so its sheet says so and asks whether to open it.
 
 ### The powerbox
 

@@ -38,7 +38,8 @@ program's manifest set a ceiling without knowing the person's keys: ssh, scp and
   [manifest.h](loader/manifest.h)), as any program run by the person can use and change what
   `ssh-agent` or a keychain holds on another system, but not `keys:wireless`.
 - **Installed bundles** may declare `keys:ssh` and `keys:password` and the scopes below them, which
-  their [review sheet](policy.md#the-review-sheet) lists, but not `keys:manage` or any other scope.
+  their [review sheet](policy.md#the-review-sheet) does not ask about, since the key sheet asks at
+  each key's first use, but not `keys:manage` or any other scope.
   Git declares `keys:ssh` and `keys:password`, so the ssh and the helper it starts have them.
 - **Confined programs**, those in a sandbox with a private `/tmp` and opened applications, sign with
   a key or are given a password only once the person has allowed their sandbox to: the first use

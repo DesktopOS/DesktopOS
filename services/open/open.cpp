@@ -68,7 +68,6 @@ struct Ranked {
 // Loader.launch's `approval`.
 struct Approval {
   std::vector<std::string> uses;
-  bool jit = false;
   std::vector<IntentFile> files;
 };
 
@@ -158,7 +157,6 @@ public:
       for (auto use : approved.getUses()) {
         approval.uses.emplace_back(use.cStr());
       }
-      approval.jit = approved.getJit();
       for (auto folder : approved.getFiles()) {
         approval.files.push_back({folder.getPath().cStr(), folder.getWrite()});
       }
@@ -531,7 +529,6 @@ public:
       for (unsigned index = 0; index < uses.size(); ++index) {
         uses.set(index, opening.approval->uses[index].c_str());
       }
-      approval.setJit(opening.approval->jit);
       auto folders = approval.initFiles(static_cast<unsigned>(opening.approval->files.size()));
       for (unsigned index = 0; index < folders.size(); ++index) {
         folders[index].setPath(opening.approval->files[index].path.c_str());

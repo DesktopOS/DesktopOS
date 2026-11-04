@@ -127,14 +127,16 @@ edited in the window.
 
 ## Privacy
 
-The last entry in the drop-down is the Privacy page rather than a domain: what each application may
-do, as the [Policy service](../../services/policy.md#the-privacy-page) keeps it
+The last entry in the drop-down is the Privacy page rather than a domain: what each application was
+allowed, as the [Policy service](../../services/policy.md#the-privacy-page) keeps it
 ([privacy.cpp](privacy.cpp)). `Settings --domain privacy`, or a `settings:privacy` intent, opens on
-it. Each application is listed by name, with its program's path for an installed bundle:
+it. Its introduction says that what an application has without being asked, such as its windows and
+its sound, is not listed. Each application is listed by name, with its program's path for an
+installed bundle:
 
-- what it was approved on its review sheet, each with Revoke, which declines it;
-- what it was not allowed;
-- the files chosen for it in a file dialog, each with Forget;
+- "Allowed:" and what it was approved on its review sheet, each with Revoke, which declines it;
+- "Not allowed:" and what it was not;
+- the files chosen for it in a file dialog, each to read or to read and change, with Forget;
 - Ask Again, for one with answers, which forgets them so that its review sheet asks again the next
   time it is opened.
 

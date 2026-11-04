@@ -73,9 +73,9 @@ interface Loader {
   # files its shell sees, which the Terminal itself may not. See services/open.md#plumbing.
   #
   # `approval`, when given with `open`, is what a person approved of the program's declaration on
-  # its review sheet: the program has only the `uses` entries, `jit` and folders of its declaration
-  # that it names, as the Open service opens an installed bundle. kInvalid without `open`. See
-  # security.md#the-review-sheet.
+  # its review sheet: of the `uses` entries a sheet asks about and the folders of its declaration,
+  # the program has only those it names, as the Open service opens an installed bundle. kInvalid
+  # without `open`. See security.md#the-review-sheet.
   #
   # `priority` starts the program below normal, as a Unix child inherits its parent's niceness: the
   # Loader sets the level before the program's first thread runs, and lowers a manifest's level to
@@ -208,14 +208,11 @@ struct Approval {
   # Whether the launch carries one; without, the declaration is whole.
   given @0 :Bool;
 
-  # The `uses` entries approved, as the manifest writes them.
+  # The `uses` entries approved of those a person is asked about, as the manifest writes them.
   uses @1 :List(Text);
 
-  # Whether it may compile code, if it declares `jit`.
-  jit @2 :Bool;
-
   # The folders of its `files` approved, each to write or only to read.
-  files @3 :List(FileGrant);
+  files @2 :List(FileGrant);
 }
 
 # One subtree of a file view: an absolute path, without `.` or `..`, and whether what is below it

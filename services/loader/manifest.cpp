@@ -658,9 +658,9 @@ Permissions fullAccess() {
 
 Declaration approved(Declaration declaration, const Approval &approval) {
   std::erase_if(declaration.uses, [&](const std::string &entry) {
-    return std::ranges::find(approval.uses, entry) == approval.uses.end();
+    return (bundleUse(entry) == BundleUse::kAsked) &&
+           (std::ranges::find(approval.uses, entry) == approval.uses.end());
   });
-  declaration.jit = declaration.jit && approval.jit;
   std::erase_if(declaration.files, [&](filesystem::FileGrant &folder) {
     auto found = std::ranges::find_if(approval.files, [&](const filesystem::FileGrant &approved) {
       return approved.path == folder.path;
@@ -859,6 +859,46 @@ filesystem::FileView openedView(const Declaration *declaration, std::string_view
   return filesystem::view::withTemporary(std::move(view), temporary);
 }
 
+BundleUse bundleUse(std::string_view entry) {
+  // Everything a bundle may use, and nothing else, so that a service or scope added to the system
+  // is the system's until it is added here.
+  static constexpr std::pair<std::string_view, BundleUse> kUses[] = {
+      // Within the application: its windows, its sound and loopback within its own sandbox.
+      {"windows", BundleUse::kGiven},
+      {"audio", BundleUse::kGiven},
+      {"network", BundleUse::kGiven},
+      // Reading what the computer is doing: its programs, memory, devices and free space.
+      {"stats", BundleUse::kGiven},
+      // Asking at the moment of use: Open shows the file dialogs, in which choosing a file is the
+      // consent, and opens other applications only with what they were approved; the key agent
+      // asks below.
+      {"open", BundleUse::kGiven},
+      {"keys", BundleUse::kGiven},
+      // Beyond the application and the computer's own programs.
+      {"network:internet", BundleUse::kAsked},
+      {"network:local", BundleUse::kAsked},
+      {"wireless", BundleUse::kAsked},
+      // Drawing on a GPU is the one device access a bundle may declare: `devices:gpu` opens a `gpu`
+      // device, which cannot set modes, blank the screen or present on it (drivers/gpu.md).
+      {"devices:gpu", BundleUse::kAsked},
+  };
+  for (const auto &[known, use] : kUses) {
+    if (entry == known) {
+      return use;
+    }
+  }
+
+  // The key sheet asks the first time an application uses one of the person's SSH keys or
+  // passwords, so it is not asked before. Changing what is kept is the system's
+  // (services/keys.md#scopes).
+  auto use = splitUse(entry);
+  if ((use.name == "keys") && use.scoped && !use.wildcard &&
+      (holdsScope("ssh", use.scope) || holdsScope("password", use.scope))) {
+    return BundleUse::kGiven;
+  }
+  return BundleUse::kRefused;
+}
+
 bool checkBundleDeclaration(const Declaration &declaration, std::string_view bundle,
                             std::string &error) {
   if (!desktop::filesystem::sameName(declaration.program, bundle)) {
@@ -873,25 +913,7 @@ bool checkBundleDeclaration(const Declaration &declaration, std::string_view bun
   }
 
   for (const auto &entry : declaration.uses) {
-    auto use = splitUse(entry);
-    // Drawing on a GPU is the one device access a bundle may declare: `devices:gpu` opens a `gpu`
-    // device, which cannot set modes, blank the screen or present on it (drivers/gpu.md).
-    if ((use.name == "devices") && use.scoped && (use.scope == "gpu")) {
-      continue;
-    }
-
-    // A bar item acts with its service's authority, which reaches further than the bundle's own.
-    // The trusted window is how the system asks a person what a bundle may do. Of the keys, a
-    // bundle may ask to use SSH keys and passwords, never to change what is kept
-    // (services/keys.md#scopes).
-    if (use.wildcard || (use.name == "devices") || (use.name == "volumes") ||
-        use.name.starts_with("driver.") || use.name.starts_with("filesystem.") ||
-        use.name.starts_with("bar.") ||
-        (((use.name == "loader") || (use.name == "open") || (use.name == "policy")) &&
-         use.scoped) ||
-        ((use.name == "windows") && use.scoped && (use.scope == "trusted")) ||
-        ((use.name == "keys") && use.scoped && !holdsScope("ssh", use.scope) &&
-         !holdsScope("password", use.scope))) {
+    if (bundleUse(entry) == BundleUse::kRefused) {
       error = "use \"" + entry + "\" is granted only by the system's manifests";
       return false;
     }

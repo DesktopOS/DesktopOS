@@ -2189,7 +2189,6 @@ public:
         for (auto use : approval.getUses()) {
           approved.uses.emplace_back(use.cStr());
         }
-        approved.jit = approval.getJit();
         for (auto folder : approval.getFiles()) {
           approved.files.push_back({folder.getPath().cStr(), folder.getWrite()});
         }

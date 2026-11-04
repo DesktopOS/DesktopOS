@@ -33,8 +33,6 @@ bool same(const Item &first, const Item &second) {
 
 settings::Value saveItem(const Item &item) {
   switch (item.kind) {
-  case Item::Kind::kJit:
-    return settings::Value(settings::Value::Object{{"jit", settings::Value(true)}});
   case Item::Kind::kEverything:
     return settings::Value(settings::Value::Object{{"everything", settings::Value(true)}});
   case Item::Kind::kFolder:
@@ -46,27 +44,26 @@ settings::Value saveItem(const Item &item) {
   return settings::Value(settings::Value::Object{{"uses", settings::Value(item.name)}});
 }
 
-// One item as saveItem writes it, or false for anything else.
+// One item as saveItem writes it, or false for anything else, and for a use a person is not asked
+// about, which an application has whatever was answered.
 bool loadItem(const settings::Value &value, Item &item) {
   if (!value.isObject()) {
     return false;
   }
   if (const auto *use = value.find("uses")) {
-    if (!use->isString() || use->asString().empty() || (value.asObject().size() != 1)) {
+    if (!use->isString() || (value.asObject().size() != 1) ||
+        (loader::bundleUse(use->asString()) != loader::BundleUse::kAsked)) {
       return false;
     }
     item = {Item::Kind::kUse, use->asString(), false};
     return true;
   }
-  for (auto [key, kind] :
-       {std::pair{"jit", Item::Kind::kJit}, std::pair{"everything", Item::Kind::kEverything}}) {
-    if (const auto *flag = value.find(key)) {
-      if (!flag->isBoolean() || !flag->asBoolean() || (value.asObject().size() != 1)) {
-        return false;
-      }
-      item = {kind, {}, false};
-      return true;
+  if (const auto *flag = value.find("everything")) {
+    if (!flag->isBoolean() || !flag->asBoolean() || (value.asObject().size() != 1)) {
+      return false;
     }
+    item = {Item::Kind::kEverything, {}, false};
+    return true;
   }
   const auto *folder = value.find("folder");
   const auto *write = value.find("write");
@@ -102,12 +99,9 @@ settings::Value saveItems(const std::vector<Item> &items) {
 std::vector<Item> itemsOf(const loader::Declaration &declaration) {
   std::vector<Item> items;
   for (const auto &entry : declaration.uses) {
-    if (!std::ranges::contains(loader::kBaseline, std::string_view(entry))) {
+    if (loader::bundleUse(entry) == loader::BundleUse::kAsked) {
       items.push_back({Item::Kind::kUse, entry, false});
     }
-  }
-  if (declaration.jit) {
-    items.push_back({Item::Kind::kJit, {}, false});
   }
   for (const auto &folder : declaration.files) {
     items.push_back({Item::Kind::kFolder, folder.path, folder.write});

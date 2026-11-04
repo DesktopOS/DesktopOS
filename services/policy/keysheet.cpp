@@ -103,8 +103,11 @@ ui::WindowHost::Options KeySheet::hostOptions() {
 
 std::string KeySheet::title() const {
   auto asker = askerOf(use_.sandbox, use_.application);
-  return use_.key.starts_with(kPassword) ? "Give " + asker + " your password?"
-                                         : "Allow " + asker + " to use your key?";
+  if (use_.key.starts_with(kPassword)) {
+    return "Give " + asker + " your password?";
+  }
+  return "Allow " + asker +
+         (use_.key.starts_with("ssh:") ? " to use your SSH key?" : " to use your key?");
 }
 
 std::string KeySheet::introduction() const {
@@ -122,15 +125,16 @@ std::string KeySheet::introduction() const {
   if (use_.key.starts_with(kPassword)) {
     return asks + "for " + key +
            (many ? ". If you give it, they are given it whenever they ask, and can send it "
-                   "anywhere they can reach, until you take it back on the Privacy page."
+                   "anywhere they can reach, until you take it back in Settings, on the Privacy "
+                   "page."
                  : ". If you give it, it is given it whenever it asks, and can send it anywhere it "
-                   "can reach, until you take it back on the Privacy page.");
+                   "can reach, until you take it back in Settings, on the Privacy page.");
   }
   return asks + "to use " + key +
          (many ? ". They never see the key itself, but if you allow it, they can use it whenever "
-                 "they run, until you take it back on the Privacy page."
+                 "they run, until you take it back in Settings, on the Privacy page."
                : ". It never sees the key itself, but if you allow it, it can use the key whenever "
-                 "it runs, until you take it back on the Privacy page.");
+                 "it runs, until you take it back in Settings, on the Privacy page.");
 }
 
 ui::Element KeySheet::view() {

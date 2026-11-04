@@ -22,8 +22,9 @@ the arguments its own manifest gives it. A program that opens no windows runs in
 own, unless it is given an intent, which a Terminal could not pass on.
 
 An installed bundle, opened this way or by a command line that names it, first goes through the
-[Policy service](policy.md#the-review-sheet), which shows its review sheet the first time and
-answers with what the person approved; the opening carries that to the Loader. Declining the sheet
+[Policy service](policy.md#the-review-sheet), which shows its review sheet the first time, if it
+declares anything a person is asked about, and answers with what the person approved; the opening
+carries that to the Loader. Declining the sheet
 fails the call with `kCanceled`.
 
 `Open.command` runs a command line as a person typing it would: the first argument names the

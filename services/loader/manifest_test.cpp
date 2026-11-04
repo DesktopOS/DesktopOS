@@ -747,7 +747,7 @@ int run() {
     }
   }
 
-  // A bundle names itself, provides nothing, and may not use what only the system grants.
+  // A bundle names itself, provides nothing, and uses only what bundleUse gives or asks for.
   {
     auto expectBundle = [&](const char *text, bool accepted, const char *expected) {
       loader::Declaration bundle;
@@ -795,6 +795,40 @@ int run() {
     expectBundle(R"({"program":"Doom","uses":["keys:sshx"]})", false, "system");
     expectBundle(R"({"program":"Doom","files":{"/Home/Doom":"write"}})", true, "");
     expectBundle(R"({"program":"Doom","files":"all"})", false, "system");
+    // A service or scope not named for bundles is the system's, whatever it is.
+    expectBundle(R"({"program":"Doom","uses":["windows:desktop"]})", false, "system");
+    expectBundle(R"({"program":"Doom","uses":["logger:read"]})", false, "system");
+    expectBundle(R"({"program":"Doom","uses":["power"]})", false, "system");
+    expectBundle(R"({"program":"Doom","uses":["crashreporter"]})", false, "system");
+    expectBundle(R"({"program":"Doom","uses":["audio:record"]})", false, "system");
+    expectBundle(R"({"program":"Doom","uses":["network:internet","network:local","wireless"]})",
+                 true, "");
+    expectBundle(R"({"program":"Doom","uses":["network","stats"]})", true, "");
+  }
+
+  // What a person is asked about before an installed application has it, and what it has as
+  // declared.
+  {
+    using loader::BundleUse;
+    for (auto [entry, expected] : {
+             std::pair{"windows", BundleUse::kGiven},
+             std::pair{"audio", BundleUse::kGiven},
+             std::pair{"open", BundleUse::kGiven},
+             std::pair{"keys:ssh/github", BundleUse::kGiven},
+             std::pair{"keys:password", BundleUse::kGiven},
+             std::pair{"network:internet", BundleUse::kAsked},
+             std::pair{"network:local", BundleUse::kAsked},
+             std::pair{"devices:gpu", BundleUse::kAsked},
+             std::pair{"wireless", BundleUse::kAsked},
+             std::pair{"keys:manage", BundleUse::kRefused},
+             std::pair{"keys:wireless", BundleUse::kRefused},
+             std::pair{"network:internetx", BundleUse::kRefused},
+         }) {
+      if (loader::bundleUse(entry) != expected) {
+        std::fprintf(stderr, "A bundle's use of %s was judged wrongly.\n", entry);
+        ++failures;
+      }
+    }
   }
 
   // `files`: what a program sees when opened, which is "all" or paths each read or written.
@@ -882,29 +916,28 @@ int run() {
                "seeing everything was narrowed by widening");
   }
 
-  // An approval narrows an application's declaration to what a person approved of it: uses it
-  // names, jit, and folders, read only where only reading was approved.
+  // An approval narrows an application's declaration to what a person approved of it: of the uses
+  // a person is asked about, those it names, and folders, read only where only reading was
+  // approved. What is not asked about, jit among it, is left.
   {
     loader::Declaration declared;
     declared.program = "Doom";
-    declared.uses = {"windows", "network:internet", "devices:gpu"};
+    declared.uses = {"windows", "network:internet", "devices:gpu", "network:local"};
     declared.jit = true;
     declared.files = {{"/Home/Doom", true}, {"/Music", false}, {"/Pictures", true}};
-    loader::Approval approval{{"windows", "devices:gpu", "audio"},
-                              false,
+    loader::Approval approval{{"devices:gpu", "audio", "network:local"},
                               {{"/Home/Doom", false}, {"/Pictures", true}, {"/Videos", true}}};
     auto narrowed = loader::approved(declared, approval);
     auto expected = declared;
-    expected.uses = {"windows", "devices:gpu"};
-    expected.jit = false;
+    expected.uses = {"windows", "devices:gpu", "network:local"};
     expected.files = {{"/Home/Doom", false}, {"/Pictures", true}};
     if (narrowed != expected) {
       std::fprintf(stderr, "An approval did not narrow a declaration to what it approves.\n");
       ++failures;
     }
-    if (loader::approved(declared, {}).uses.size() || loader::approved(declared, {}).jit ||
-        loader::approved(declared, {}).files.size()) {
-      std::fprintf(stderr, "An empty approval left something of a declaration.\n");
+    auto empty = loader::approved(declared, {});
+    if ((empty.uses != std::vector<std::string>{"windows"}) || !empty.jit || empty.files.size()) {
+      std::fprintf(stderr, "An empty approval left more than what is not asked about.\n");
       ++failures;
     }
   }

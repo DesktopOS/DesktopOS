@@ -16,28 +16,35 @@ surface for one.
 ## The review sheet
 
 An installed application, a bundle directly in `/User/Apps` (see
-[installed bundles](../library/loader.md#installed-bundles)), has what its manifest declares only as
-far as a person approved it. The first time the Open service opens one, by `Open.application` or by
-a command line that names it, it asks `Policy.review` with the bundle's program path, and the
-service shows the application's review sheet in the compositor's trusted window
-([sheet.cpp](policy/sheet.cpp)):
+[installed bundles](../library/loader.md#installed-bundles)), has some of what its manifest declares
+only as far as a person approved it: the internet, the local network, Wi-Fi, the GPU and its
+folders. The rest, such as its windows, its sound, file dialogs and `jit`, it has as declared, and
+the key sheet asks about each key at its first use; [what a bundle may use](../library/loader.md#what-a-bundle-may-use)
+says which is which and why. The first time the Open service opens one that declares anything a
+person is asked about, by `Open.application` or by a command line that names it, it asks
+`Policy.review` with the bundle's program path, and the service shows the application's review
+sheet in the compositor's trusted window ([sheet.cpp](policy/sheet.cpp)):
 
-- **What it asks.** Every `uses` entry but the baseline's, `jit`, and each folder of `files`, each a
-  check box saying in a person's words what it allows, such as "Reach the internet", with the reason
-  the manifest gives under it (`application.reasons`, see
-  [declared use](../library/loader.md#declared-use)). A bundle with no manifest has its launcher's
-  authority, which for an opened program is everything, so its sheet asks for exactly that, and
-  declining it leaves the application unopened (`kAccessDenied`). `devices:gpu` carries a caution:
-  see [GPU](../security.md#gpu).
-- **Who it says is asking.** The bundle's name and its program's path, never a name its manifest
-  gives itself.
+- **Who it says is asking.** "Open Doom?", by the bundle's name, with its program's path under it,
+  never a name its manifest gives itself.
+- **What it asks.** "It asks to:", then each `uses` entry asked about and each folder of `files`,
+  each a check box saying in a person's words what it lets the application do, such as "Connect to
+  the internet". Under it the sheet says what else there is to know, such as that what can reach the
+  internet can send what it reads, and that the graphics driver cannot yet stop a program freezing
+  the screen ([GPU](../security.md#gpu)); then, attributed to the application ("Doom says: ..."),
+  the reason its manifest gives (`application.reasons`, see
+  [declared use](../library/loader.md#declared-use)). Below them it says that what is unchecked the
+  application does without, and that the Privacy page takes back what is allowed.
+- **No manifest.** A bundle without one has its launcher's authority, which for an opened program
+  is everything, so its sheet asks no question but says so: Open gives it everything, and Don't Open
+  leaves it unopened.
 - **Answering.** Everything starts checked. Open keeps the answers and opens it with what was left
   checked; Don't Open, Escape or the window closing records nothing and fails the opening with
   `kCanceled`. There is no default button, so Enter does not answer it; the compositor already
   keeps keys and clicks aimed elsewhere from reaching it.
-- **Asking again.** A later opening asks nothing, until the manifest declares something not yet
-  answered, such as a new service or a folder now written that was only read: then the sheet asks
-  for only that, and keeps the earlier answers.
+- **Asking again.** A later opening asks nothing, until the manifest declares something asked about
+  and not yet answered, such as the local network or a folder now written that was only read: then
+  the sheet says the application has changed and asks for only that, and keeps the earlier answers.
 
 One sheet is shown at a time; reviews queue behind it. The system's own programs have what their
 manifests in the sealed image declare, and show no sheet, and a bundle anywhere but `/User/Apps`
@@ -45,25 +52,27 @@ runs as a full-access terminal would run it, with nothing kept for it to approve
 
 ## What an opening carries
 
-`Policy.review` answers with an approval, the `uses` entries, `jit` and folders approved, which the
-Open service passes as `Loader.launch`'s `approval`. The Loader narrows the declaration to it before
-anything else (`approved` in [manifest.h](loader/manifest.h)), so the program's permissions, its
-[opened view](../library/loader.md#opened-programs) and what it may launch all follow from what was
-approved. A program that opens no windows runs in a Terminal, which the Loader starts under what was
-approved rather than full access, so the Terminal's [profile launch](../library/loader.md#profile-launches)
-of the program is bounded by it. A command-line name is resolved as the Loader resolves it, to `/User/Apps/<name>/<name>`
-before a system program of that name, and the opening then starts the path reviewed.
+`Policy.review` answers with an approval, the `uses` entries and folders approved, which the Open
+service passes as `Loader.launch`'s `approval`. The Loader narrows what the declaration asks about
+to it before anything else, and leaves the rest (`approved` in [manifest.h](loader/manifest.h)), so
+the program's permissions, its [opened view](../library/loader.md#opened-programs) and what it may
+launch all follow from what was approved. A program that opens no windows runs in a Terminal,
+which the Loader starts under what was approved rather than full access, so the Terminal's
+[profile launch](../library/loader.md#profile-launches) of the program is bounded by it.
+A command-line name is resolved as the Loader resolves it, to `/User/Apps/<name>/<name>` before a
+system program of that name, and the opening then starts the path reviewed.
 
 ## Where answers are kept
 
 In `/User/State/Policy/Approvals.json`, which no file view lets be written (see
 [file views](files.md#file-views)): each application's program path with the items approved and
-declined. [approvals.h](policy/approvals.h) holds the rules, which the `policy approvals` host test
-checks. The service reads the file for each review, so a change written by another program with the
-whole namespace is followed; the test suite answers sheets this way in `useOpening`
+declined. Reading it leaves out an answer about anything no longer asked about.
+[approvals.h](policy/approvals.h) holds the rules, which the `policy approvals` host test checks.
+The service reads the file for each review, so a change written by another program with the whole
+namespace is followed; the test suite answers sheets this way in `useOpening`
 ([opening.cpp](../apps/testsuite/opening.cpp)), which checks that what was declined is refused
-whether a bundle is opened by entry, bare name or path. The sheet itself needs a person, so it is
-checked by hand.
+whether a bundle is opened by entry, bare name or path, and that what is not asked about is given
+whatever was declined. The sheet itself needs a person, so it is checked by hand.
 
 ## Keys
 
@@ -75,8 +84,9 @@ fingerprint, or `password:` and the login's URL) and by its name.
 
 - **The first time** a sandbox uses a key, the service shows the key sheet in the trusted window
   ([keysheet.cpp](policy/keysheet.cpp)): who asks, an opened application by its name or a sandbox
-  by its profile's, which key, and which program asked, with Don't Allow and Allow and no default
-  button. For a password it says that the program is given the password and can send it anywhere it
+  by its profile's, which key, that the program never sees the key but can use it until it is taken
+  back on the Privacy page, and which program asked, with Don't Allow and Allow and no default
+  button. An opened application's review sheet does not ask about keys first. For a password it says that the program is given the password and can send it anywhere it
   reaches, and its button is Give. The answer is kept for that sandbox and key, and later uses are answered at once.
 - **Every use** of a key to be confirmed shows the sheet, with Allow Once, and keeps nothing; a kept
   Don't Allow still refuses it without asking.
@@ -97,7 +107,8 @@ ahead, a second use asked nothing, and the Privacy page listed the answer.
 The Settings window's [Privacy page](../apps/settings/README.md#privacy) shows what `Policy.list`
 answers: each application the service keeps anything for, by name, with what it was approved and
 declined, each in the review sheet's words, and the files given to it; and each answer about a key,
-by the sandbox or application it was given for. Four calls change it, and each only takes away, so
+by the sandbox or application it was given for. What an application has without being asked is not
+kept, so it is not listed. Four calls change it, and each only takes away, so
 none needs the trusted path:
 
 - `revoke` declines an item that was approved. A sheet does not ask about it again; Ask Again does.

@@ -22,14 +22,14 @@ struct Declaration;
 // file it is saved in, so the rules are tested on the build machine. See services/policy.md.
 namespace desktop::policy {
 
-// One thing an application's manifest declares that a person approves or declines: a `uses` entry,
-// `jit`, or a folder its `files` names; or, for one with no manifest, which has whatever opened it
-// has, everything.
+// One thing an application's manifest declares that a person approves or declines: a `uses` entry
+// a person is asked about (loader::bundleUse) or a folder its `files` names; or, for one with no
+// manifest, which has whatever opened it has, everything.
 struct Item {
-  enum class Kind : uint8_t { kUse, kJit, kFolder, kEverything };
+  enum class Kind : uint8_t { kUse, kFolder, kEverything };
   Kind kind = Kind::kUse;
 
-  // The `uses` entry, or the folder's path; empty for the others.
+  // The `uses` entry, or the folder's path; empty for everything.
   std::string name;
 
   // Whether a folder is written rather than only read.
@@ -38,8 +38,8 @@ struct Item {
   bool operator==(const Item &) const = default;
 };
 
-// What `declaration` asks a person for: its `uses` entries but the baseline's, which every program
-// has, then `jit`, then its folders, each in the order declared.
+// What `declaration` asks a person for: its `uses` entries a person is asked about, then its
+// folders, each in the order declared. The rest, `jit` among it, an application has as declared.
 std::vector<Item> itemsOf(const loader::Declaration &declaration);
 
 // The answers kept for one application.
@@ -55,7 +55,8 @@ struct Review {
 class Approvals {
 public:
   // Replaces what is held with the answers in `value`, as save() writes them, leaving out any item
-  // that is malformed. False if `value` is not that shape at all.
+  // that is malformed or that a person is no longer asked about. False if `value` is not that
+  // shape at all.
   bool load(const settings::Value &value);
   settings::Value save() const;
 
