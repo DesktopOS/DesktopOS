@@ -31,6 +31,10 @@ struct Look {
   ui::Fonts fonts;
   ui::Pictures pictures = ui::Pictures::installed();
   bool opened = false;
+
+  // How many lines a paragraph of `text` takes at a sheet's width, broken between words as the
+  // paragraph breaks it, for sizing the sheet before it is shown.
+  uint32_t lines(const std::string &text);
 };
 
 // One question a sheet asks: an item, and why the application says it needs it, or nothing where

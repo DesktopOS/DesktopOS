@@ -22,8 +22,8 @@ namespace {
 constexpr uint32_t kWidth = 460;
 constexpr uint32_t kPadding = 16;
 constexpr uint32_t kLine = 18;
-constexpr uint32_t kHeading = 22;
-constexpr uint32_t kButtons = 28;
+constexpr uint32_t kHeading = 18;
+constexpr uint32_t kButtons = 22;
 constexpr uint32_t kGap = 4;
 
 // What an opened application's private /tmp is named after; see openedView in
@@ -32,11 +32,6 @@ constexpr std::string_view kApplicationSandbox = "app-";
 
 // How the key agent names a password, rather than a key, to useKey.
 constexpr std::string_view kPassword = "password:";
-
-uint32_t linesOf(const std::string &text) {
-  constexpr size_t kPerLine = 64;
-  return text.empty() ? 0 : static_cast<uint32_t>((text.size() + kPerLine - 1) / kPerLine);
-}
 
 std::string leafOf(std::string_view path) {
   auto slash = path.rfind('/');
@@ -154,7 +149,8 @@ ui::Element KeySheet::view() {
 }
 
 uint32_t KeySheet::height() const {
-  return 2 * kPadding + kHeading + kLine * linesOf(introduction()) + kLine + kButtons + 4 * kGap;
+  return 2 * kPadding + kHeading + kLine * look_.lines(introduction()) + kLine + kButtons +
+         4 * kGap;
 }
 
 base::Async<std::optional<bool>> KeySheet::run(bool &shown) {

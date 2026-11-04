@@ -11,6 +11,7 @@
 #include "include/core/SkCanvas.h"
 #include "include/core/SkPaint.h"
 #include "include/core/SkRect.h"
+#include <algorithm>
 #include <base/log.h>
 #include <keyboard.capnp.h>
 #include <utility>
@@ -18,20 +19,16 @@
 namespace desktop::policy {
 namespace {
 
-// The sheet's width and the room its parts take, in logical units. Its height follows what it asks.
+// The sheet's width and the room its parts take, in logical units, which the key sheet's are too:
+// a line of text, a heading or a check box, a row of buttons, as the controls measure them
+// (library/ui/buttons.cpp), and the column's gap. Its height follows what it asks.
 constexpr uint32_t kWidth = 460;
 constexpr uint32_t kPadding = 16;
 constexpr uint32_t kLine = 18;
-constexpr uint32_t kHeading = 22;
-constexpr uint32_t kCheckbox = 22;
-constexpr uint32_t kButtons = 28;
+constexpr uint32_t kHeading = 18;
+constexpr uint32_t kCheckbox = 18;
+constexpr uint32_t kButtons = 22;
 constexpr uint32_t kGap = 4;
-
-// About how many lines a paragraph takes at the sheet's width.
-uint32_t linesOf(const std::string &text) {
-  constexpr size_t kPerLine = 64;
-  return text.empty() ? 0 : static_cast<uint32_t>((text.size() + kPerLine - 1) / kPerLine);
-}
 
 // What a use a person is asked about allows (loader::bundleUse). The rest are never asked about.
 Meaning meaningOfUse(const std::string &entry) {
@@ -64,6 +61,23 @@ bool everything(const std::vector<Question> &questions) {
   return (questions.size() == 1) && (questions.front().item.kind == Item::Kind::kEverything);
 }
 } // namespace
+
+uint32_t Look::lines(const std::string &text) {
+  if (text.empty()) {
+    return 0;
+  }
+  // Measured at one scale, though the sheet may be shown at another, where hinting can widen text
+  // a little; measuring a few units narrower than the sheet errs toward a line too many.
+  constexpr float kText = kWidth - 2 * kPadding - 8;
+  auto *faces = fonts.current() ? fonts.current() : fonts.at(120);
+  if (!faces) {
+    constexpr size_t kPerLine = 60;
+    return static_cast<uint32_t>((text.size() + kPerLine - 1) / kPerLine);
+  }
+  auto lines =
+      ui::wrapLines(text, kText, [&](std::string_view part) { return faces->measure(part); });
+  return static_cast<uint32_t>(std::max<size_t>(1, lines.size()));
+}
 
 Meaning meaningOf(const Item &item) {
   switch (item.kind) {
@@ -178,13 +192,13 @@ ui::Element Sheet::view() {
 
 uint32_t Sheet::height() const {
   // The title, the path, the introduction, the footnote and the buttons, with the gaps between.
-  auto height = 2 * kPadding + kHeading + kLine + kLine * linesOf(introduction()) +
-                kLine * linesOf(footnote()) + kButtons + 4 * kGap;
+  auto height = 2 * kPadding + kHeading + kLine + kLine * look_.lines(introduction()) +
+                kLine * look_.lines(footnote()) + kButtons + 4 * kGap;
   if (!everything(questions_)) {
     for (const auto &question : questions_) {
       height += kCheckbox + kGap;
       for (const auto &text : {meaningOf(question.item).detail, reason(question)}) {
-        height += text.empty() ? 0 : kLine * linesOf(text) + kGap;
+        height += text.empty() ? 0 : kLine * look_.lines(text) + kGap;
       }
     }
   }
