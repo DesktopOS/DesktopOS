@@ -165,13 +165,14 @@ public:
   // the message, so a failed write leaves the sender with exactly the handles it had; putting a
   // handle back would give it a new value.
   //
-  // `message.handles` must already have room for `count` handles, so nothing allocates under the
-  // lock.
+  // `message.handles` must already have room for `count` handles, so taking them allocates nothing.
+  // Growing the queue can, and running out of memory there throws before any handle is taken.
   SendResult send(ChannelMessage &&message, HandleTable &table, const handle *values, size_t count);
 
   // Queues a call as send() does, and in the same critical section registers `caller` to receive
   // the first message the far end writes back that starts with `caller.txid`. Only kWritten
-  // registers it; the caller then waits on its thread's parking semaphore and calls finishCall().
+  // registers it, and an exception leaves it unregistered; the caller then waits on its thread's
+  // parking semaphore and reads callState(), or abandonCall() if it stops waiting.
   SendResult call(ChannelMessage &&message, HandleTable &table, const handle *values, size_t count,
                   ChannelCaller &caller);
 

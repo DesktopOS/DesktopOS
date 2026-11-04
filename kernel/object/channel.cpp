@@ -262,30 +262,54 @@ Channel::SendResult Channel::deliver(ChannelMessage &&message, HandleTable &tabl
     return SendResult::kFull;
   }
 
+  // Queued before the handles are taken: growing the queue needs memory, which can run out, and
+  // handles once taken cannot be given back. Nothing sees the queue until the lock is released, so
+  // a refused handle below takes the message out again unseen.
+  auto hadRoom = hasRoom(side);
+  auto *sent = &message;
+  if (!answered) {
+    side.messages.push_back(std::move(message));
+    sent = &side.messages.back();
+  }
+
   if (count) {
     // Neither end of this channel may be sent through it: the message would reference an end whose
     // core holds the message, a cycle that would outlive both processes.
     const Object *forbidden[] = {core_->sides[0].endpoint, core_->sides[1].endpoint};
 
     // The last step that can fail. Done under the lock so the sender only gives up its handles once
-    // the message is certain to be queued. The caller already reserved room, so nothing allocates
-    // under the lock.
-    switch (table.take(values, count, message.handles.data(), forbidden, 2)) {
+    // the message is certain to be delivered. The caller already reserved room for them.
+    auto refused = SendResult::kWritten;
+    switch (table.take(values, count, sent->handles.data(), forbidden, 2)) {
     case HandleTable::TakeResult::kTaken:
       break;
 
     case HandleTable::TakeResult::kNoHandle:
-      return SendResult::kNoHandle;
+      refused = SendResult::kNoHandle;
+      break;
 
     case HandleTable::TakeResult::kNoTransferRight:
-      return SendResult::kNoTransferRight;
+      refused = SendResult::kNoTransferRight;
+      break;
 
     case HandleTable::TakeResult::kRefused:
-      return SendResult::kRefusedHandle;
+      refused = SendResult::kRefusedHandle;
+      break;
+    }
+
+    if (refused != SendResult::kWritten) {
+      // Back to the sender, which destroys it after the lock.
+      if (!answered) {
+        message = std::move(side.messages.back());
+        side.messages.pop_back();
+      }
+      return refused;
     }
   }
 
   // Registered with the write, under the same lock, so the reply finds it however soon it comes.
+  // Only once nothing can fail: the record is in the calling thread's frame, which a failure
+  // returns through.
   if (caller) {
     core_->sides[index_].callers.push_back(*caller);
   }
@@ -308,9 +332,7 @@ Channel::SendResult Channel::deliver(ChannelMessage &&message, HandleTable &tabl
     return SendResult::kWritten;
   }
 
-  auto hadRoom = hasRoom(side);
-  side.queuedBytes += message.size;
-  side.messages.push_back(std::move(message));
+  side.queuedBytes += sent->size;
 
   // This end is a writer of the far queue, so filling it ends this end's room.
   if (hadRoom && !hasRoom(side)) {
