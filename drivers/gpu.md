@@ -152,7 +152,10 @@ context in the high half never does. The framebuffer goes back on the screen at 
 `Display.flush`, resize or unblanking, and before the shown blob is destroyed, so the scanout
 never names a freed resource. A resource is served on every channel `createBlob`, `share` and
 `adopt` gave for it, presents through those made or adopted through the accelerator, and is
-released when the last closes, at `destroy`, or when the context that made it closes.
+released when the last closes, at `destroy`, or when the context that made it closes. The
+driver destroys a released resource once no channel serves it and none of its calls is still
+being answered, and a closed context or connection, with its resources, once none of their calls
+is, which closes any of their channels a client still holds.
 
 Mappable host blobs receive ranges from the host-visible aperture when `map` is called.
 The returned pageset covers only that range and enforces the cache mode returned by

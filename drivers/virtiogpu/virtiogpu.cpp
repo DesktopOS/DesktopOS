@@ -229,6 +229,18 @@ struct BoundDevice {
   // Every GPU resource of every connection, which Gpu.adopt finds by a channel it is served on.
   std::vector<GpuResourceService *> resources;
 
+  // Asks the display service to destroy the Gpu connections, contexts and resources that have
+  // closed and that nothing is still answering, which closes their channels: their callers are
+  // gone, or the client let the context or resource go. See DisplayService::reapGpu.
+  void (*reapGpu)(void *) = nullptr;
+  void *reapGpuState = nullptr;
+
+  void requestReap() {
+    if (reapGpu) {
+      reapGpu(reapGpuState);
+    }
+  }
+
   // Present only when the PCI function negotiated the complete Venus transport. The aperture is
   // never mapped whole; each blob gets a bounded pageset for its allocated subrange.
   bool accelerated = false;
@@ -1142,6 +1154,7 @@ public:
           if (!--service.channels_) {
             service.scheduleClose();
           }
+          service.device_.requestReap();
         },
         this);
     server->start();
@@ -1403,6 +1416,25 @@ public:
     co_return okay;
   }
 
+  // Drops the servers of channels whose callers have gone and that are answering nothing, which
+  // closes those channels.
+  void reapServers() {
+    std::erase_if(servers_, [](const Served &served) {
+      return served.server->finished() && served.server->idle();
+    });
+  }
+
+  // Closed, and answering nothing, so destroying it touches nothing still running. It may still be
+  // served on channels, which destroying it closes.
+  bool quiet() const {
+    return closed_ && !closing_ &&
+           std::all_of(servers_.begin(), servers_.end(),
+                       [](const Served &served) { return served.server->idle(); });
+  }
+
+  // Quiet, and served on no channel, so nothing can reach it.
+  bool unreachable() const { return quiet() && servers_.empty(); }
+
 private:
   uint64_t token(uint32_t sequence) const {
     return (static_cast<uint64_t>(context_.id) << 32) | sequence;
@@ -1445,7 +1477,10 @@ private:
     co_return unmapped;
   }
 
-  desktop::base::Task closeDetached() { (void)co_await close(); }
+  desktop::base::Task closeDetached() {
+    (void)co_await close();
+    device_.requestReap();
+  }
 
   // Whether the channel a call arrived on may present.
   bool presentsFor(const desktop::base::rpc::ReplyTarget &target) const {
@@ -1676,8 +1711,35 @@ public:
     co_return okay;
   }
 
+  // Drops the resources nothing can reach any more, and the ended channels of the rest. Not while
+  // closing, which walks the resources across its waits.
+  void reap() {
+    if (state_.closing) {
+      return;
+    }
+    for (auto &resource : resources_) {
+      resource->reapServers();
+    }
+    std::erase_if(resources_, [](const std::unique_ptr<GpuResourceService> &resource) {
+      return resource->unreachable();
+    });
+  }
+
+  // Closed, and nothing of it answering, so destroying it, and its resources with it, touches
+  // nothing still running.
+  bool quiet() const {
+    return state_.closed && !state_.closing &&
+           std::all_of(resources_.begin(), resources_.end(),
+                       [](const std::unique_ptr<GpuResourceService> &resource) {
+                         return resource->quiet();
+                       });
+  }
+
 private:
-  desktop::base::Task closeDetached() { (void)co_await close(); }
+  desktop::base::Task closeDetached() {
+    (void)co_await close();
+    device_.requestReap();
+  }
 
   desktop::base::Executor &executor_;
   BoundDevice &device_;
@@ -1816,6 +1878,28 @@ public:
     }
   }
 
+  // Drops the contexts that have closed and that nothing is answering, and reaps the rest. Not
+  // while closing, which walks the contexts across its waits.
+  void reap() {
+    if (closing_) {
+      return;
+    }
+    for (auto &context : contexts_) {
+      context.service->reap();
+    }
+    std::erase_if(contexts_, [](const ContextEntry &context) {
+      return context.server->finished() && context.server->idle() && context.service->quiet();
+    });
+  }
+
+  // Closed, and nothing of it answering, so destroying it touches nothing still running.
+  bool quiet() const {
+    return closed_ && !closing_ &&
+           std::all_of(contexts_.begin(), contexts_.end(), [](const ContextEntry &context) {
+             return context.server->idle() && context.service->quiet();
+           });
+  }
+
 private:
   desktop::base::Task closeDetached() {
     closing_ = true;
@@ -1824,6 +1908,7 @@ private:
     }
     closed_ = true;
     closing_ = false;
+    device_.requestReap();
   }
 
   struct ContextEntry {
@@ -1848,6 +1933,13 @@ public:
     for (size_t index = 0; index < kFlushPipeline; ++index) {
       pipeline_.emplace_back(device);
     }
+    device_.reapGpu = [](void *state) { static_cast<DisplayService *>(state)->scheduleReap(); };
+    device_.reapGpuState = this;
+  }
+
+  ~DisplayService() override {
+    device_.reapGpu = nullptr;
+    device_.reapGpuState = nullptr;
   }
 
   desktop::base::rpc::Handled mode(ModeContext context) override {
@@ -2005,6 +2097,10 @@ public:
                     service.get());
     server->start();
     gpuCallers_.push_back({std::move(service), std::move(server)});
+
+    // A call still being answered when an earlier reap ran keeps what it used until a later one,
+    // and nothing asks for one when the call finishes, so each connection asks.
+    scheduleReap();
   }
 
   // virtio-gpu has no backlight.
@@ -2035,11 +2131,34 @@ private:
   std::vector<Commands> pipeline_;
   std::vector<WatchContext> watchers_;
 
+  // Queued rather than run where it is asked for, which can be inside a server's loop or a call on
+  // what it would destroy.
+  void scheduleReap() {
+    if (!reaping_) {
+      reaping_ = true;
+      executor_.spawn(reapGpu());
+    }
+  }
+
+  // Destroys the Gpu connections, contexts and resources that have closed and that nothing is
+  // answering, which closes their channels.
+  desktop::base::Task reapGpu() {
+    reaping_ = false;
+    for (auto &caller : gpuCallers_) {
+      caller.service->reap();
+    }
+    std::erase_if(gpuCallers_, [](const GpuCaller &caller) {
+      return caller.server->finished() && caller.server->idle() && caller.service->quiet();
+    });
+    co_return;
+  }
+
   struct GpuCaller {
     std::unique_ptr<GpuService> service;
     std::unique_ptr<desktop::rpc::Gpu::Server> server;
   };
   std::vector<GpuCaller> gpuCallers_;
+  bool reaping_ = false;
 };
 
 namespace {
