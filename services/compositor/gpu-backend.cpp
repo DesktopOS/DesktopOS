@@ -48,6 +48,12 @@ struct Shared {
 };
 } // namespace
 
+Scanout::~Scanout() {
+  if (resource) {
+    desktop_gpu_resource_destroy(resource);
+  }
+}
+
 std::unique_ptr<GpuBackend> GpuBackend::open(uint32_t width, uint32_t height, std::string &why) {
   auto backend = std::unique_ptr<GpuBackend>(new GpuBackend());
 
@@ -89,11 +95,29 @@ std::unique_ptr<GpuBackend> GpuBackend::open(uint32_t width, uint32_t height, st
   }
   backend->width_ = width;
   backend->height_ = height;
+
+  // Only a resource reached through the display's GPU may be presented, so client buffers shown as
+  // they are go through a connection of the compositor's own. Without it, everything is composed.
+  uint32_t displayWidth = 0;
+  uint32_t displayHeight = 0;
+  if (auto *display = desktop_gpu_open_display()) {
+    backend->displayGpu_ = std::shared_ptr<desktop_gpu>(display, desktop_gpu_close);
+    if (desktop_gpu_display_mode(display, &displayWidth, &displayHeight) ||
+        (displayWidth != width) || (displayHeight != height)) {
+      backend->displayGpu_.reset();
+    }
+  }
+  if (!backend->displayGpu_) {
+    desktop::base::logWarning("The display's GPU could not be opened for showing window buffers "
+                              "as they are; every frame is composed.");
+  }
   return backend;
 }
 
 GpuBackend::~GpuBackend() {
   stopWaiting();
+  onScreen_.reset();
+  waiting_.clear();
   display_.reset();
   context_.reset();
   if (gpu_) {
@@ -211,6 +235,24 @@ std::optional<WindowMemory> GpuBackend::attach(desktop::base::Channel resource,
       layout.stride,
       layout.offset,
       layout.modifier};
+  // An opaque buffer the display's size may make up the whole screen, and then the display can show
+  // it as it is, if the driver takes its layout and memory, which it says only when asked to show
+  // it. Made before the import below, which takes the descriptor.
+  std::shared_ptr<Scanout> scanout;
+  if (displayGpu_ && !layout.premultiplied && (layout.width == width_) &&
+      (layout.height == height_)) {
+    if (auto *shown = desktop_gpu_resource_import(displayGpu_.get(), descriptor)) {
+      scanout = std::make_shared<Scanout>();
+      scanout->gpu = displayGpu_;
+      scanout->resource = shown;
+      scanout->width = layout.width;
+      scanout->height = layout.height;
+      scanout->stride = layout.stride;
+      scanout->offset = layout.offset;
+      scanout->modifier = layout.modifier;
+    }
+  }
+
   auto image = context_->importImage(display_->recorder(), descriptor, imported, available, why,
                                      layout.premultiplied);
   if (!image) {
@@ -222,6 +264,7 @@ std::optional<WindowMemory> GpuBackend::attach(desktop::base::Channel resource,
   memory.stride = layout.stride;
   memory.translucent = layout.premultiplied;
   memory.texture = std::move(image);
+  memory.scanout = std::move(scanout);
   return memory;
 }
 
@@ -280,16 +323,38 @@ uint64_t GpuBackend::finish() {
     return 0;
   }
 
-  auto id = display_->lastPresent();
+  auto swapchain = display_->lastPresent();
   pthread_mutex_lock(&lock_);
-  waiting_.push_back(id);
+  auto id = ++nextPresent_;
+  waiting_.push_back({id, swapchain, nullptr});
   pthread_cond_signal(&queued_);
   pthread_mutex_unlock(&lock_);
   return id;
 }
 
-// Waits for each queued present in turn, in slices, so close() can end it without a present to
-// wait for.
+uint64_t GpuBackend::scan(std::shared_ptr<Scanout> scanout) {
+  // What the swapchain images hold is no longer what the screen showed last.
+  ages_.clear();
+
+  pthread_mutex_lock(&lock_);
+  auto id = ++nextPresent_;
+  waiting_.push_back({id, 0, std::move(scanout)});
+  pthread_cond_signal(&queued_);
+  pthread_mutex_unlock(&lock_);
+  return id;
+}
+
+bool GpuBackend::takeRefused() {
+  pthread_mutex_lock(&lock_);
+  auto refused = std::exchange(refused_, false);
+  pthread_mutex_unlock(&lock_);
+  return refused;
+}
+
+// Sees to each queued present in turn: waits for a swapchain image's in slices, so close() can end
+// it without a present to wait for, and shows a buffer as it is by presenting it through the
+// display's GPU, which answers once it is on the screen. The executor waits for each present to be
+// shown before it queues another, so the two kinds reach the display in the order queued.
 void *GpuBackend::wait(void *argument) {
   auto &backend = *static_cast<GpuBackend *>(argument);
   constexpr uint64_t kSlice = 100'000'000; // Nanoseconds.
@@ -302,36 +367,68 @@ void *GpuBackend::wait(void *argument) {
     if (backend.stopping_) {
       break;
     }
-    auto id = backend.waiting_.front();
+    auto present = backend.waiting_.front();
     pthread_mutex_unlock(&backend.lock_);
 
     auto result = drawing::VulkanDisplay::Wait::kTimedOut;
-    for (;;) {
-      result = backend.display_->waitForPresent(id, kSlice);
-      if (result != drawing::VulkanDisplay::Wait::kTimedOut) {
-        break;
-      }
-      pthread_mutex_lock(&backend.lock_);
-      auto stopping = backend.stopping_;
-      pthread_mutex_unlock(&backend.lock_);
-      if (stopping) {
-        break;
+    auto refused = false;
+    if (present.scanout) {
+      const auto &scanout = *present.scanout;
+      desktop_gpu_presentation presentation = {
+          .width = scanout.width,
+          .height = scanout.height,
+          .format = DESKTOP_GPU_FORMAT_B8G8R8X8,
+          .stride = scanout.stride,
+          .offset = scanout.offset,
+          .flags = DESKTOP_GPU_PRESENT_WAIT,
+          .modifier = scanout.modifier,
+      };
+      uint32_t timeline = 0;
+      uint64_t completion = 0;
+      refused = desktop_gpu_resource_present(scanout.resource, &presentation, &timeline,
+                                             &completion) != 0;
+      result = drawing::VulkanDisplay::Wait::kShown;
+    } else {
+      for (;;) {
+        result = backend.display_->waitForPresent(present.swapchain, kSlice);
+        if (result != drawing::VulkanDisplay::Wait::kTimedOut) {
+          break;
+        }
+        pthread_mutex_lock(&backend.lock_);
+        auto stopping = backend.stopping_;
+        pthread_mutex_unlock(&backend.lock_);
+        if (stopping) {
+          break;
+        }
       }
     }
 
+    // Whatever the screen stopped showing goes once the lock is let go, since closing it is a call
+    // to the driver.
+    std::shared_ptr<Scanout> replaced;
     pthread_mutex_lock(&backend.lock_);
     if (result == drawing::VulkanDisplay::Wait::kTimedOut) {
       break;
     }
     backend.waiting_.pop_front();
-    if (result == drawing::VulkanDisplay::Wait::kShown) {
-      backend.shown_ = id;
+    if (refused) {
+      present.scanout->refused = true;
+      backend.refused_ = true;
+      backend.shown_ = present.id;
+    } else if (result == drawing::VulkanDisplay::Wait::kShown) {
+      replaced = std::exchange(backend.onScreen_, present.scanout);
+      backend.shown_ = present.id;
       backend.shownAt_ = monotonicNow();
     } else {
       backend.failed_ = true;
     }
     backend.wakeParked();
-    if (backend.failed_) {
+    auto failed = backend.failed_;
+    pthread_mutex_unlock(&backend.lock_);
+    replaced.reset();
+    present.scanout.reset();
+    pthread_mutex_lock(&backend.lock_);
+    if (failed) {
       break;
     }
   }
@@ -420,10 +517,14 @@ void GpuBackend::close() {
   display_.reset();
   ages_.clear();
 
-  // Whatever awaits shown() learns presenting ended.
+  // Whatever awaits shown() learns presenting ended. The CPU path's first flush replaces a buffer
+  // shown as it is.
+  std::deque<Present> abandoned;
+  std::shared_ptr<Scanout> shown;
   pthread_mutex_lock(&lock_);
   wakeParked();
-  waiting_.clear();
+  abandoned.swap(waiting_);
+  shown = std::move(onScreen_);
   pthread_mutex_unlock(&lock_);
 }
 } // namespace desktop::compositor

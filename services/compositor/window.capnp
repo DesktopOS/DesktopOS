@@ -256,6 +256,10 @@ struct CompositionPass {
   # For a pass on the GPU, how long the GPU took to draw it, which presenting includes. Zero on the
   # CPU, or where the device cannot time its work.
   gpuMicroseconds @5 :UInt32;
+
+  # The pass composed nothing: the display showed a fullscreen window's buffer as it is. See
+  # services/windows.md, Showing a buffer as it is.
+  scannedOut @6 :Bool;
 }
 
 # One form of what the clipboard holds: its format, a MIME type such as "text/plain", and its

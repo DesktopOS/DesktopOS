@@ -18,6 +18,10 @@
 
 namespace desktop::compositor {
 
+// A window buffer the display can show as it is, in place of a composed screen; the GPU backend
+// makes and presents these. See services/windows.md, Showing a buffer as it is.
+struct Scanout;
+
 // The memory behind one window buffer: the pages its client maps and draws into, and the images
 // the Scene draws it with. See Window.acquire in window.capnp. A buffer the client drew on the GPU
 // (Window.attach) has neither pages nor a raster image, only a texture.
@@ -43,6 +47,10 @@ struct WindowMemory {
   // buffer made for the GPU or drawn on it has.
   sk_sp<SkImage> raster;
   sk_sp<SkImage> texture;
+
+  // For a buffer drawn on the GPU, opaque, the display's size and in a layout it can show: what
+  // lets the display show it in place of a composed screen. Null otherwise.
+  std::shared_ptr<Scanout> scanout;
 };
 
 // How a buffer drawn on the GPU lies in its memory, as Window.attach gives it.

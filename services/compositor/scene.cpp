@@ -1000,6 +1000,36 @@ void Scene::drawWindow(SkCanvas &canvas, const Window &window, const Rectangle &
   }
 }
 
+const Buffer *Scene::sole(uint32_t *identifier) const {
+  if (animating() || workspaceImage_ || !hintDrawn_.empty() || !drop_.empty() ||
+      !cursor().empty()) {
+    return nullptr;
+  }
+
+  // The topmost window drawn, which must cover everything beneath it pixel for pixel, as the
+  // client drew it. Nothing composed over it, not even a shadow, which a window covering the
+  // output casts off it.
+  Rectangle whole{0, 0, output_.width, output_.height};
+  for (auto index = windows_.size(); index > 0; --index) {
+    const auto &window = windows_[index - 1];
+    if (!window.shown() || window.opacity.value == 0) {
+      continue;
+    }
+    auto alone = !window.closing && window.surface != Surface::kTrusted && window.frame == whole &&
+                 window.where == whole && window.opaque() && !window.outdated() &&
+                 window.buffer.width() == whole.width && window.buffer.height() == whole.height &&
+                 window.dim.value == 0 && window.attention.value == 0;
+    if (!alone) {
+      return nullptr;
+    }
+    if (identifier) {
+      *identifier = window.identifier;
+    }
+    return &window.buffer;
+  }
+  return nullptr;
+}
+
 std::vector<Rectangle> Scene::composite(SkCanvas &canvas) {
   std::vector<Rectangle> shown;
 

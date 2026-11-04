@@ -958,7 +958,54 @@ void wallpaperSlides() {
   check("the arriving wallpaper moves in with its workspace", screen.at(39, 5) == kRed);
 }
 
+// The buffer that alone makes up the screen, which the GPU backend may show as it is: a window's
+// covering the output pixel for pixel, opaque, without chrome and with nothing over it.
+void soleBuffer() {
+  using desktop::compositor::Buffer;
+  using desktop::compositor::kUnitScale;
+  Picture screen(32, 16, kNothing);
+  Picture whole(32, 16, kRed);
+  Picture part(16, 8, kBlue);
+  TestScene scene;
+  scene.attach(screen.asOutput(kUnitScale));
+  check("an empty screen has no sole buffer", scene.sole() == nullptr);
+
+  scene.place(1, {0, 0, 32, 16}, {0, 0, 32, 16});
+  scene.show(1, whole.asBuffer(kUnitScale));
+  uint32_t window = 0;
+  const auto *buffer = scene.sole(&window);
+  check("a window covering the output pixel for pixel is alone",
+        buffer && (window == 1) && (buffer->width() == 32) && (buffer->height() == 16));
+
+  scene.place(2, {4, 4, 16, 8}, {4, 4, 16, 8});
+  scene.show(2, part.asBuffer(kUnitScale));
+  check("a window over it is not", scene.sole() == nullptr);
+  scene.forget(2);
+  check("and it is alone again once that window goes", scene.sole() != nullptr);
+
+  auto pointer = std::make_shared<TestScene::Picture>(
+      TestScene::Picture{part.asBuffer(kUnitScale).image, 0, 0, kUnitScale});
+  scene.setCursor(pointer);
+  scene.placeCursor(8, 8);
+  check("nor is it with the cursor drawn over it", scene.sole() == nullptr);
+  scene.hideCursor();
+  check("but is with the cursor hidden", scene.sole() != nullptr);
+
+  scene.show(1, Buffer{whole.asBuffer(kUnitScale).image, kUnitScale, {}, true});
+  check("a translucent buffer is not alone", scene.sole() == nullptr);
+  scene.show(1, whole.asBuffer(kUnitScale));
+  scene.place(1, {0, 0, 32, 16}, {2, 2, 28, 12});
+  scene.show(1, whole.asBuffer(kUnitScale));
+  check("nor is a window drawn in a frame", scene.sole() == nullptr);
+  scene.place(1, {0, 0, 32, 16}, {0, 0, 32, 16});
+  scene.show(1, part.asBuffer(kUnitScale));
+  check("nor a buffer stretched over the output", scene.sole() == nullptr);
+  scene.show(1, whole.asBuffer(kUnitScale));
+  check("and a buffer the output's size is alone again", scene.sole() != nullptr);
+}
+
 int main() {
+  soleBuffer();
   wallpaperPlacements();
   wallpaperBackground();
   wallpaperSlides();

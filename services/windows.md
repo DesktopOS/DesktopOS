@@ -87,10 +87,12 @@ everything is damaged. The CPU path's first flush then shows the firmware's surf
 The Vulkan context and the buffers it made stay for their clients.
 
 The GPU path also samples buffers clients drew on the GPU; see
-[Buffers drawn on a GPU](#buffers-drawn-on-a-gpu). It does not offer these, which would each
-be separate work: **direct scanout** of a full-screen client's buffer, **the display
-engine's hardware cursor**, and **a render thread** that would take drawing off the
-executor.
+[Buffers drawn on a GPU](#buffers-drawn-on-a-gpu), and shows a fullscreen window's buffer on
+the display as it is when nothing else would be drawn; see
+[Showing a buffer as it is](#showing-a-buffer-as-it-is). It does not offer these, which would
+each be separate work: **overlay planes** for a window's buffer that does not cover the screen,
+**the display engine's hardware cursor**, and **a render thread** that would take drawing off
+the executor.
 
 Its costs: the compositor loads Mesa at every boot where the AMD GPU is found (opening the
 display took about 70 ms in `graphitepresent`), and window buffers count against its GPU
@@ -448,7 +450,7 @@ compositor mints:
   to the GPU, which says whether it is that GPU's (`kNotFound` if not) and how large it is. The
   layout must fit in that size, so sampling it cannot read past the memory, which would lose the
   compositor's GPU context. Only layouts without compression metadata are taken: linear, or one
-  of the GPU's `presentModifiers`, which the display could later scan out. The buffer is sampled
+  of the GPU's `presentModifiers`, which the display can also show as they are. The buffer is sampled
   in place in a layout the client goes on writing in, which only such a layout keeps the same.
 
 The compositor's RADV imports the memory, which attaches the client's buffer to the
@@ -472,6 +474,46 @@ release on close with a stand-in for the GPU's buffers, on every machine.
 [vkwindow](../apps/vulkan/vkwindow.cpp), which the suite also runs, presents 240 frames into a
 window through Vulkan where the AMD GPU drives the display, and says there is no window
 support anywhere else. It has run on the laptop.
+
+### Showing a buffer as it is
+
+When one window's buffer alone makes up the screen, as a fullscreen window's does with nothing
+over it, the compositor has the display show that buffer as it is rather than composing a copy
+of it. That saves the GPU's pass over every pixel each frame, and its reading and writing a
+screenful of memory, which a fullscreen video or game otherwise costs once more on top of the
+client's own drawing. It applies to [buffers drawn on a GPU](#buffers-drawn-on-a-gpu) only,
+since the display can read only the GPU's memory.
+
+The Scene says which buffer, if any, makes up the screen alone (`Scene::sole`, tested on the
+build machine): the topmost window's, drawn pixel for pixel over the whole output, without a
+frame, opaque, fully faded in and neither dimmed nor emphasized, with nothing over it, the cursor
+included, and nothing animating. A fullscreen video qualifies once its player hides the cursor;
+moving the pointer brings the cursor back and composition with it. A buffer is offered to the
+display only if it is opaque and the display's size; the compositor imports it then through a
+connection of its own to the display's GPU, since only a resource reached that way may be
+presented ([drivers/gpu.md](../drivers/gpu.md)).
+
+A pass that finds such a buffer takes the Scene's damage and presents the buffer instead of a
+swapchain image, through the same queue: the backend's thread presents it and waits until it is
+on the screen, and the pass's commits are answered then, as for a composed frame. A commit of
+another of the window's buffers is shown even when it damaged nothing, since the display goes on
+reading the buffer it replaces, which the commit's answer gives back. The buffer on the screen is
+kept until a later present replaces it. Composing again redraws each swapchain image in full,
+since none holds what the screen showed meanwhile.
+
+The AMD driver shows only frame buffer memory in the display's layouts, linear at firmware's
+pitch or the GPU's tiled one; see [The display engine](../drivers/amdgpu/README.md). It says so
+only when asked to show a buffer: a buffer it refuses is composed from then on, the screen is
+composed again in full, and the log says so once per window. The log also says the first time
+a window is shown as it is, as `Showing Chromium's fullscreen window on the display as it is.`;
+each later change between showing and composing is a debug line. `Compositor.passes` marks the
+passes that composed nothing as `scannedOut`.
+
+Not yet tried on the laptop, which is the only machine where the compositor composes on the
+GPU. If a client's GPU context ends while its buffer is on the screen, the driver shows the
+firmware's framebuffer until the next pass. A buffer the display would show only where the window
+does not cover the screen, as a video playing in a window, would need an overlay plane: a second
+display pipe, which the driver does not program.
 
 ## Layout and decorations
 

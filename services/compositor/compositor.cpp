@@ -1002,6 +1002,8 @@ public:
     uint32_t rectangles = 0;
     uint64_t pixels = 0;
     uint32_t gpu = 0; // Microseconds.
+    // Composed nothing, and showed a window's buffer as it is.
+    bool scannedOut = false;
   };
 
   // The recorded passes after `since`, oldest first.
@@ -1210,6 +1212,17 @@ private:
   // From asking the display to blank until an unblank is answered. A GPU pass draws nothing
   // meanwhile, since presenting to a dark display fails.
   bool dark_ = false;
+
+  // The buffer the latest present showed as it is, if it did; see scanout(). The window whose it
+  // is, while the screen shows a window's buffer, and the last window that was logged.
+  std::weak_ptr<desktop::compositor::Scanout> onScreen_;
+  uint32_t scanning_ = 0;
+  uint32_t scanLogged_ = 0;
+  uint32_t refusalLogged_ = 0;
+
+  // The buffer a pass may show as it is in place of composing: the one that alone makes up the
+  // screen, if the display has not refused it, with its window in `window`. Null otherwise.
+  std::shared_ptr<desktop::compositor::Scanout> scanout(uint32_t &window) const;
 
   // The current mode's rows within the framebuffer, and the surface the Scene draws into over them.
   uint32_t stride_ = 0;
@@ -4004,7 +4017,21 @@ desktop::base::Task Screen::present() {
     if (gpu && !dark_) {
       scene_.advance(began);
     }
-    if (gpu && !dark_ && scene_.dirty()) {
+
+    // A buffer that alone makes up the screen, a fullscreen window's, is shown as it is, composing
+    // nothing. Another of the window's buffers is shown even when its commit damaged nothing, since
+    // the display goes on reading the buffer it replaces, which the commit's answer gives back.
+    uint32_t scanned = 0;
+    std::shared_ptr<desktop::compositor::Scanout> direct;
+    if (gpu && !dark_) {
+      direct = scanout(scanned);
+      if (direct && !scene_.dirty() && (onScreen_.lock() == direct)) {
+        direct.reset();
+      }
+    }
+    if (direct) {
+      scene_.takeDamage();
+    } else if (gpu && !dark_ && scene_.dirty()) {
       // Drawn only with something to draw and an image to draw it on, since every image acquired
       // must be presented, and never while the display is dark. With every image shown or queued,
       // the damage waits for a present to reach the screen, which wakes a pass.
@@ -4028,7 +4055,8 @@ desktop::base::Task Screen::present() {
     for (const auto &rectangle : rectangles) {
       pass.pixels += uint64_t{rectangle.width} * rectangle.height;
     }
-    auto drew = !rectangles.empty();
+    pass.scannedOut = direct != nullptr;
+    auto drew = !rectangles.empty() || direct;
 
     // The trusted window takes input only once it has been on the screen a while, counted from the
     // pass that first drew it.
@@ -4057,9 +4085,28 @@ desktop::base::Task Screen::present() {
       // newest present, which may still sample a buffer its commits replaced, or now if there is
       // none. A failed present leaves nothing on the screen, and the CPU path draws everything
       // again.
-      if (drew) {
+      if (direct) {
+        presentsQueued_.push_back({gpu_->scan(direct), pass.sequence, composited, pass});
+        onScreen_ = direct;
+        if (scanning_ != scanned) {
+          scanning_ = scanned;
+          const auto *entry = entryFor(scanned);
+          const char *program =
+              entry && !entry->application.empty() ? entry->application.c_str() : "a program";
+          if (std::exchange(scanLogged_, scanned) != scanned) {
+            desktop::base::logInfo("Showing %s's fullscreen window on the display as it is.",
+                                   program);
+          } else {
+            desktop::base::logDebug("Showing %s's fullscreen window as it is again.", program);
+          }
+        }
+      } else if (drew) {
         if (auto id = gpu_->finish()) {
           presentsQueued_.push_back({id, pass.sequence, composited, pass});
+          onScreen_.reset();
+          if (std::exchange(scanning_, 0)) {
+            desktop::base::logDebug("Composing the screen again.");
+          }
         } else {
           fallBack("presenting failed");
         }
@@ -4169,6 +4216,14 @@ desktop::base::Task Screen::wakeHidden(uint64_t due) {
   wake();
 }
 
+std::shared_ptr<desktop::compositor::Scanout> Screen::scanout(uint32_t &window) const {
+  const auto *buffer = scene_.sole(&window);
+  if (!buffer || !buffer->scanout || buffer->scanout->refused) {
+    return nullptr;
+  }
+  return buffer->scanout;
+}
+
 void Screen::record(const Pass &pass) {
   if (passes_.size() == kPassesKept) {
     passes_.pop_front();
@@ -4219,6 +4274,19 @@ void Screen::shown(uint64_t present) {
   }
   if (upTo) {
     answer(upTo);
+  }
+
+  // A buffer the display would not show as it is left the screen as it was, older than the passes
+  // just answered, so everything is composed again. The window's other buffers are each tried once.
+  if (gpu_->takeRefused()) {
+    if (scanning_ && (std::exchange(refusalLogged_, scanning_) != scanning_)) {
+      const auto *entry = entryFor(scanning_);
+      desktop::base::logInfo("The display would not show %s's buffer as it is; it is composed.",
+                             entry && !entry->application.empty() ? entry->application.c_str()
+                                                                  : "a program");
+    }
+    const auto &output = scene_.output();
+    scene_.damage(Rectangle{0, 0, output.width, output.height});
   }
 
   // An image came free, and damage waiting for the queue to empty can be drawn, at the refresh
@@ -4626,6 +4694,7 @@ public:
       entry.setRectangles(pass.rectangles);
       entry.setPixels(pass.pixels);
       entry.setGpuMicroseconds(pass.gpu);
+      entry.setScannedOut(pass.scannedOut);
     }
     context.reply();
     co_return;

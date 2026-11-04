@@ -21,6 +21,9 @@ class SkRegion;
 
 namespace desktop::compositor {
 
+// A window buffer the display can show as it is; see buffers.h.
+struct Scanout;
+
 // The last frame a window committed. Kept so an uncovered window can be redrawn immediately, rather
 // than staying blank until its client responds.
 //
@@ -40,6 +43,9 @@ struct Buffer {
 
   // Premultiplied pixels blended over what is beneath, rather than opaque ones that hide it.
   bool translucent = false;
+
+  // What lets the display show the buffer as it is, when it can; see WindowMemory::scanout.
+  std::shared_ptr<Scanout> scanout;
 
   uint32_t width() const { return image ? static_cast<uint32_t>(image->width()) : 0; }
   uint32_t height() const { return image ? static_cast<uint32_t>(image->height()) : 0; }
@@ -170,6 +176,16 @@ public:
   // Draws the damage into `canvas`, whose pixels are the output's, and returns the changed
   // rectangles to send to the display. Consumes the damage.
   std::vector<Rectangle> composite(SkCanvas &canvas);
+
+  // The buffer that alone makes up the whole output, if one does, and in `window` whose: a window's
+  // drawn pixel for pixel over all of it, without chrome, opaque, fully faded in and neither dimmed
+  // nor emphasized, with nothing drawn over it (no other window, closing image, hint, drop outline
+  // or cursor) and nothing animating. Showing that buffer as it is shows what composite() would
+  // draw. Null for none.
+  const Buffer *sole(uint32_t *window = nullptr) const;
+
+  // Consumes the damage as composite() does, for a pass that shows sole()'s buffer instead.
+  void takeDamage() { damage_.clear(); }
 
   // Where a dragged window would land, in output pixels: the selection color, translucent, inside a
   // two-unit rule of it, over the windows and under the cursor. With effects it eases between

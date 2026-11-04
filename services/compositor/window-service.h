@@ -252,12 +252,18 @@ public:
     }
   }
 
+  // What the Scene draws for `memory`, as it is now shown.
+  Buffer sceneBuffer(const WindowMemory &memory) const {
+    Buffer buffer{buffers_.drawn(memory), showingScale_, memory.keep, memory.translucent};
+    buffer.scanout = memory.scanout;
+    return buffer;
+  }
+
   // Shows the displayed buffer again with the image `buffers` now chooses, as when the Screen moves
   // to another backend. Damages nothing: the caller redraws everything.
   void reshow() {
     if (const auto *buffer = find(showing_)) {
-      scene_.show(identifier_, {buffers_.drawn(buffer->memory), showingScale_, buffer->memory.keep,
-                                buffer->memory.translucent});
+      scene_.show(identifier_, sceneBuffer(buffer->memory));
     }
   }
 
@@ -1077,8 +1083,7 @@ private:
     showing_ = pending.buffer;
 
     showingScale_ = pending.context.params().getScale();
-    scene_.show(identifier_, {buffers_.drawn(buffer->memory), showingScale_, buffer->memory.keep,
-                              buffer->memory.translucent});
+    scene_.show(identifier_, sceneBuffer(buffer->memory));
 
     // A window's first frame is shown in full. After that, a commit reports which pixels changed,
     // and a commit that changed none is answered without drawing anything.
