@@ -143,7 +143,10 @@ does not attach memory to the compositor's context. The loader needs it too; see
 surface makes its own connection through it, and each swapchain another through the surface's,
 with [`<window/surface.h>`](../../user-include/window/surface.h)'s blocking calls. The surface
 reports the window's size in pixels as its only extent, three to four images, `B8G8R8A8`
-formats and FIFO presentation. Swapchain images are made as the display backend's are, in the
+formats, FIFO presentation, and opaque or premultiplied composite alpha: a swapchain made with
+premultiplied alpha attaches its images as `argb8888`, which the compositor blends over what is
+beneath the window ([translucent windows](../../services/windows.md#translucent-windows)).
+Swapchain images are made as the display backend's are, in the
 GPU's scan-out layouts or linear, exported, and attached to the window as its buffers
 ([Buffers drawn on a GPU](../../services/windows.md#buffers-drawn-on-a-gpu)). The present thread
 waits for each frame's rendering on the CPU, commits the image, and waits for the compositor to

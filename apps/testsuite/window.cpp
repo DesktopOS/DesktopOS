@@ -54,10 +54,13 @@ public:
       error = SystemCallError::kNoCall;
       return std::nullopt;
     }
-    return make(layout.width, layout.height, false, why);
+    premultiplied = layout.premultiplied;
+    return make(layout.width, layout.height, layout.premultiplied, why);
   }
 
   bool attaching = false;
+  // Whether the last buffer attached was premultiplied.
+  bool premultiplied = false;
 };
 
 struct Harness {
@@ -177,11 +180,12 @@ base::Task gpuBufferTests(Harness &test) {
                  configured.results().getGeneration() == test.service.generation(),
              "another channel reads the window's configuration");
 
-  auto attach = [&](uint32_t stride) {
+  auto attach = [&](uint32_t stride, ::PixelFormat format = ::PixelFormat::XRGB8888) {
     auto request = other.attachRequest();
     request.handles.resource = base::Channel::create().first;
     request.setWidth(40);
     request.setHeight(30);
+    request.setFormat(format);
     request.setStride(stride);
     return request.send();
   };
@@ -193,8 +197,9 @@ base::Task gpuBufferTests(Harness &test) {
   test.check(!narrow.ok() && narrow.status() == SystemCallError::kInvalid,
              "rows narrower than the width are refused");
   auto first = co_await attach(160);
-  auto second = co_await attach(160);
+  auto second = co_await attach(160, ::PixelFormat::ARGB8888);
   test.check(first.ok() && second.ok(), "GPU buffers attach through another channel");
+  test.check(test.buffers.premultiplied, "an argb8888 GPU buffer attaches premultiplied");
   if (!first.ok() || !second.ok()) {
     transport.stop();
     test.executor.stop();

@@ -135,7 +135,8 @@ static VkResult wsi_window_surface_get_capabilities2(VkIcdSurfaceBase *icd_surfa
   capabilities->maxImageArrayLayers = 1;
   capabilities->supportedTransforms = VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR;
   capabilities->currentTransform = VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR;
-  capabilities->supportedCompositeAlpha = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR;
+  capabilities->supportedCompositeAlpha =
+      VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR | VK_COMPOSITE_ALPHA_PRE_MULTIPLIED_BIT_KHR;
 
   VkImageUsageFlags usage = wsi_caps_get_image_usage();
   VkImageUsageFlags2CreateInfoKHR *usage2 =
@@ -260,6 +261,9 @@ struct wsi_window_swapchain {
   uint32_t height;
   uint32_t scale;
   uint32_t generation;
+  /* Whether the images hold premultiplied alpha, which the compositor blends over what is beneath
+   * the window, rather than being opaque. */
+  bool premultiplied;
 
   /* Everything below is guarded by lock, and changed is broadcast whenever an image comes free, a
    * present is committed, a present is queued, or the thread is to stop. */
@@ -515,7 +519,7 @@ static VkResult wsi_window_image_init(struct wsi_window_swapchain *chain,
       desktop_window_surface_attach(chain->connection, image->base.dma_buf_fd, chain->width,
                                     chain->height, image->base.row_pitches[0],
                                     image->base.offsets[0], image->base.drm_modifier,
-                                    &image->buffer))
+                                    chain->premultiplied, &image->buffer))
     return VK_ERROR_INITIALIZATION_FAILED;
   image->attached = true;
   return VK_SUCCESS;
@@ -580,6 +584,7 @@ static VkResult wsi_window_surface_create_swapchain(VkIcdSurfaceBase *icd_surfac
   chain->height = pCreateInfo->imageExtent.height;
   chain->scale = configuration.scale;
   chain->generation = configuration.generation;
+  chain->premultiplied = pCreateInfo->compositeAlpha == VK_COMPOSITE_ALPHA_PRE_MULTIPLIED_BIT_KHR;
   /* Made for a size the window no longer has: the application makes another. */
   chain->status = ((chain->width != configuration.width) || (chain->height != configuration.height))
                       ? VK_ERROR_OUT_OF_DATE_KHR

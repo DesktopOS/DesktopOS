@@ -38,12 +38,15 @@ Export int desktop_window_surface_configuration(desktop_window_surface *surface,
                                                 desktop_window_configuration *configuration);
 
 // Makes the GPU memory a descriptor stands for (libgpu's desktop_gpu_resource_export) a buffer of
-// the window: `width` by `height` B8G8R8A8 pixels, alpha unused, `stride` bytes apart from
-// `offset`, tiled as the DRM format modifier `modifier` says. The descriptor is left open. 0, with
-// `buffer` set, on success, and -1 otherwise, as where the compositor composes on the CPU.
+// the window: `width` by `height` B8G8R8A8 pixels, `stride` bytes apart from `offset`, tiled as
+// the DRM format modifier `modifier` says. Their alpha is unused, or with `premultiplied` nonzero
+// the color is premultiplied by it and the compositor blends the buffer over what is beneath the
+// window. The descriptor is left open. 0, with `buffer` set, on success, and -1 otherwise, as
+// where the compositor composes on the CPU.
 Export int desktop_window_surface_attach(desktop_window_surface *surface, int descriptor,
                                          uint32_t width, uint32_t height, uint32_t stride,
-                                         uint32_t offset, uint64_t modifier, uint32_t *buffer);
+                                         uint32_t offset, uint64_t modifier, int premultiplied,
+                                         uint32_t *buffer);
 
 // Disposes of a buffer. -1 while it is shown, and for a buffer the window does not have.
 Export int desktop_window_surface_release(desktop_window_surface *surface, uint32_t buffer);

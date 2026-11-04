@@ -309,8 +309,9 @@ draws the windows below it and the desktop wherever it lies over them, and a cha
 through without its client committing again. A shadow is never drawn under a window's own frame,
 which a translucent window would show. Blending works on both backends: on the CPU from the raster
 image, on the GPU from a shared image whose stored alpha is sampled instead of forced to one. The
-scene's host tests check the blend and a change showing through. `Window.attach` takes only
-`xrgb8888`, so a buffer drawn on the GPU is opaque. The client library's `Window::setTranslucent`
+scene's host tests check the blend and a change showing through. A buffer drawn on the GPU and
+attached as `argb8888` is blended the same way ([buffers drawn on a GPU](#buffers-drawn-on-a-gpu)).
+The client library's `Window::setTranslucent`
 chooses the format for later acquisitions, and a [window host](../library/ui/README.md#window-host)
 whose palette has a translucent face (`Colors::faceOpacity`) sets it. The desktop panel and HUD
 surfaces use it for their dark, see-through look; blurring what is behind them is not done.
@@ -432,8 +433,9 @@ A window may have eight connections and eight buffers. The window library's
 is the C interface Mesa uses over one: blocking calls any thread may make.
 
 `Window.attach` makes a GPU resource the client drew into a buffer: a channel to a
-`GpuResource` of the compositor's GPU, with its size, stride, offset and the DRM format modifier
-naming its layout. The client allocates this memory, unlike every other buffer, which the
+`GpuResource` of the compositor's GPU, with its size, stride, offset, the DRM format modifier
+naming its layout, and its format, `xrgb8888` for an opaque buffer or `argb8888` for a
+[translucent](#translucent-windows) one. The client allocates this memory, unlike every other buffer, which the
 compositor mints:
 
 - **It stays charged to the client's GPU context**, whose memory the AMD driver caps per
@@ -1462,8 +1464,8 @@ it. The suite's `useTrusted` checks the refusals, placement, modality and focus.
 
 ## Limits
 
-The compositor drives one output and has no subsurfaces. On the GPU path, buffers a client
-drew on the GPU are opaque, and there is no direct scanout, hardware cursor or render thread;
+The compositor drives one output and has no subsurfaces. On the GPU path there is no direct
+scanout, hardware cursor or render thread;
 see [Backends](#backends). [window-management-proposal.md](window-management-proposal.md) proposes what window management
 does next.
 

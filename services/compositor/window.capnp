@@ -579,7 +579,8 @@ interface Window {
   # the compositor allocates: `resource` is a channel to a GpuResource of the GPU the compositor
   # composes with (drivers/gpu.capnp), and is consumed. The pixels are `width` by `height` in
   # `format`, `stride` bytes apart from `offset` bytes into the memory, tiled as the DRM format
-  # modifier `modifier` says: zero, for linear, or one of the GPU's presentModifiers. The memory stays
+  # modifier `modifier` says: zero, for linear, or one of the GPU's presentModifiers. An argb8888
+  # buffer is blended over what is beneath the window, as an acquired one is. The memory stays
   # charged to the client's GPU context. The compositor only samples it, and the commit that
   # replaces it reports when it has stopped, as for any buffer. Commit it with a ready fence, or once
   # the GPU has finished drawing it.

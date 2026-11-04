@@ -87,7 +87,7 @@ int desktop_window_surface_configuration(desktop_window_surface *surface,
 
 int desktop_window_surface_attach(desktop_window_surface *surface, int descriptor, uint32_t width,
                                   uint32_t height, uint32_t stride, uint32_t offset,
-                                  uint64_t modifier, uint32_t *buffer) {
+                                  uint64_t modifier, int premultiplied, uint32_t *buffer) {
   const auto *files = base::fileOperations();
   if (!surface || !buffer || !files || !files->readHandle) {
     return -1;
@@ -102,7 +102,7 @@ int desktop_window_surface_attach(desktop_window_surface *surface, int descripto
     request.handles.resource = base::Channel(ChannelHandle(static_cast<uint64_t>(held)));
     request.setWidth(width);
     request.setHeight(height);
-    request.setFormat(::PixelFormat::XRGB8888);
+    request.setFormat(premultiplied ? ::PixelFormat::ARGB8888 : ::PixelFormat::XRGB8888);
     request.setStride(stride);
     request.setOffset(offset);
     request.setModifier(modifier);

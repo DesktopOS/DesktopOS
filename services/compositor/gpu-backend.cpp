@@ -211,7 +211,8 @@ std::optional<WindowMemory> GpuBackend::attach(desktop::base::Channel resource,
       layout.stride,
       layout.offset,
       layout.modifier};
-  auto image = context_->importImage(display_->recorder(), descriptor, imported, available, why);
+  auto image = context_->importImage(display_->recorder(), descriptor, imported, available, why,
+                                     layout.premultiplied);
   if (!image) {
     ::close(descriptor);
     return std::nullopt;
@@ -219,6 +220,7 @@ std::optional<WindowMemory> GpuBackend::attach(desktop::base::Channel resource,
 
   WindowMemory memory;
   memory.stride = layout.stride;
+  memory.translucent = layout.premultiplied;
   memory.texture = std::move(image);
   return memory;
 }

@@ -53,6 +53,9 @@ struct GpuLayout {
   uint32_t offset = 0;
   // A DRM format modifier: zero for linear.
   uint64_t modifier = 0;
+  // Whether the pixels are premultiplied 0xAARRGGBB, which the Scene blends over what is beneath,
+  // rather than opaque ones whose top byte is unused.
+  bool premultiplied = false;
 };
 
 // Makes window buffers and says which image the Scene draws each with. The Screen's is the

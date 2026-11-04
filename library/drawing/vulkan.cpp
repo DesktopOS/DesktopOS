@@ -759,7 +759,7 @@ struct Imported {
 
 sk_sp<SkImage> VulkanContext::importImage(skgpu::graphite::Recorder &recorder, int descriptor,
                                           const VulkanImageLayout &layout, uint64_t available,
-                                          std::string &why) {
+                                          std::string &why, bool premultiplied) {
   auto &device = *device_;
   if (!device.importable) {
     why = device.unimportable;
@@ -912,11 +912,12 @@ sk_sp<SkImage> VulkanContext::importImage(skgpu::graphite::Recorder &recorder, i
   auto texture = skgpu::graphite::BackendTextures::MakeVulkan(
       layout.size, textureInfo, VK_IMAGE_LAYOUT_GENERAL, device.queueFamily, imported->image, {});
 
-  // Unknown asks Graphite to swizzle sampled alpha to one: a window is opaque, whatever its
-  // producer left in the alpha channel.
+  // Unknown asks Graphite to swizzle sampled alpha to one: an opaque window is opaque, whatever
+  // its producer left in the alpha channel. A premultiplied one's top byte is its alpha.
   auto image = SkImages::WrapTexture(
-      &recorder, texture, kUnknown_SkAlphaType, nullptr, skgpu::Origin::kTopLeft,
-      [](void *context) { delete static_cast<Imported *>(context); }, imported.release());
+      &recorder, texture, premultiplied ? kPremul_SkAlphaType : kUnknown_SkAlphaType, nullptr,
+      skgpu::Origin::kTopLeft, [](void *context) { delete static_cast<Imported *>(context); },
+      imported.release());
   if (!image) {
     why = "Graphite could not sample the imported image";
   }

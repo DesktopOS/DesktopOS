@@ -822,12 +822,15 @@ public:
 
   desktop::base::rpc::Handled attach(AttachContext context) override {
     auto parameters = context.params();
-    GpuLayout layout{parameters.getWidth(), parameters.getHeight(), parameters.getStride(),
-                     parameters.getOffset(), parameters.getModifier()};
+    auto format = parameters.getFormat();
+    GpuLayout layout{parameters.getWidth(),    parameters.getHeight(),
+                     parameters.getStride(),   parameters.getOffset(),
+                     parameters.getModifier(), format == ::PixelFormat::ARGB8888};
     auto resource = context.paramHandles.resource.take();
     if (layout.width == 0 || layout.height == 0 || layout.width > kMaximumExtent ||
         layout.height > kMaximumExtent || layout.stride < layout.width * sizeof(uint32_t) ||
-        parameters.getFormat() != ::PixelFormat::XRGB8888 || !resource.valid()) {
+        (format != ::PixelFormat::XRGB8888 && format != ::PixelFormat::ARGB8888) ||
+        !resource.valid()) {
       context.fail(desktop::SystemCallError::kInvalid);
       co_return;
     }
