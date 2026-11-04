@@ -87,6 +87,13 @@ public:
   // rearmed. No lock may be held, since this takes the sources' locks.
   void rearm(Delivery *deliveries, size_t number);
 
+  // Counts the handles to the port. Once the last is gone nothing can read it again, so it drops
+  // what is queued and queues no more watcher packets. A queued watcher holds its port, so an
+  // unread packet would otherwise keep both alive, with the port's packet ring, after a program
+  // stops reading, as a process does when it exits.
+  void handleOpened(HandleRights rights) override;
+  void handleClosed(HandleRights rights) override;
+
   // How many packets senders may leave queued. The ring is allocated at creation, so this is memory
   // every port costs rather than a limit it grows to, and what portCreate charges for.
   //
@@ -119,6 +126,11 @@ private:
   // Which of the three queues supplies the next packet. Rotating, so a port kept busy by one
   // producer does not starve the others.
   unsigned nextQueue_;
+
+  // The handles to the port, and whether the last of them has gone. Under packetsLock_. A port made
+  // without a handle, as the kernel's tests make them, is never unreadable.
+  size_t handles_ = 0;
+  bool unreadable_ = false;
 
   // Separate from Object::lock_, as in AddressSpace and HandleTable: Object::waitMultiple takes
   // that lock on arbitrary objects, and nesting this queue inside it would order ports against

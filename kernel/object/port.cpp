@@ -8,6 +8,7 @@
  **********************************************************/
 #include "object_int.h"
 
+#include <iterator>
 #include <kernel/port.h>
 #include <utility>
 
@@ -18,10 +19,8 @@ Port::Port(std::vector<PortPacket> packets)
       nextQueue_(0) {}
 
 Port::~Port() {
-  // ready_ needs no cleanup and is always empty here: a fired watcher holds this port, so an unread
-  // packet keeps both alive in a cycle instead. A process torn down with its loop stopped leaves
-  // such a cycle (a watcher and a port each), leaking two small objects and nothing more, since
-  // cancelling the binding already released the watched object.
+  // ready_ needs no cleanup and is always empty here: a queued watcher holds this port, and the
+  // queue is emptied when the last handle closes (see handleClosed).
   //
   // Pager requests do not hold the port once queued, so the last port handle can go with unread
   // requests still here. Drop the queue's references before the intrusive list checks that it is
@@ -49,6 +48,14 @@ PortRef Port::create() {
 void Port::post(Observer &observer, Object::Notifications &pending) {
   {
     Spinlock::Region lock(packetsLock_);
+
+    // Nothing can read it, and queued it would keep the watcher and this port alive. The claim is
+    // given back as a delivery would.
+    if (unreadable_) {
+      observer.release();
+      return;
+    }
+
     observer.reference();
     ready_.push_back(observer);
   }
@@ -131,6 +138,35 @@ void Port::take(Delivery *deliveries, size_t number) {
 }
 
 void Port::giveBack(size_t number) { signal(static_cast<int>(number)); }
+
+void Port::handleOpened(HandleRights) {
+  Spinlock::Region lock(packetsLock_);
+  ++handles_;
+}
+
+void Port::handleClosed(HandleRights) {
+  {
+    Spinlock::Region lock(packetsLock_);
+    if (--handles_) {
+      return;
+    }
+    unreadable_ = true;
+  }
+
+  // Dropped through claims, as a reader takes them, since a thread that was already waiting on the
+  // port when its last handle closed may claim some of them first. Small batches: this runs on
+  // whatever stack closed the handle, such as a process's teardown.
+  Delivery deliveries[4];
+  while (auto claimed = claimPackets(std::size(deliveries), 0)) {
+    take(deliveries, claimed);
+    for (size_t i = 0; i < claimed; ++i) {
+      if (deliveries[i].observer) {
+        deliveries[i].observer->release();
+      }
+      deliveries[i] = {};
+    }
+  }
+}
 
 void Port::rearm(Delivery *deliveries, size_t number) {
   for (size_t i = 0; i < number; ++i) {
