@@ -604,6 +604,7 @@ public:
 
     // One Mounts serves every channel to it, so waiting callers are found by their server.
     auto caller = std::make_unique<Caller>();
+    caller->owner = this;
     caller->directory = &directory;
     caller->server =
         std::make_unique<rpc::Directory::Server>(executor_, std::move(pair.second), directory);
@@ -611,6 +612,7 @@ public:
         [](void *state) {
           auto *ended = static_cast<Caller *>(state);
           ended->directory->release(ended->server.get());
+          ended->owner->scheduleReap();
         },
         caller.get());
     caller->server->start();
@@ -1346,11 +1348,31 @@ private:
   std::unique_ptr<Mounts> root_;
   std::unique_ptr<Mounts> volumes_;
   struct Caller {
+    Namespace *owner = nullptr;
     Mounts *directory = nullptr;
     std::unique_ptr<rpc::Directory::Server> server;
   };
 
+  // Destroys the servers whose callers have gone and whose calls are all answered, which closes
+  // their channels. Queued rather than run from Server::onEnded, which runs inside the server's own
+  // loop. A server still answering when this runs goes with a later one.
+  void scheduleReap() {
+    if (!reaping_) {
+      reaping_ = true;
+      executor_.spawn(reap());
+    }
+  }
+
+  base::Task reap() {
+    reaping_ = false;
+    std::erase_if(servers_, [](const std::unique_ptr<Caller> &caller) {
+      return caller->server->finished() && caller->server->idle();
+    });
+    co_return;
+  }
+
   std::vector<std::unique_ptr<Caller>> servers_;
+  bool reaping_ = false;
   filesystem::ServedChannels<ViewDirectory, rpc::Directory::Server> views_{executor_};
   std::vector<std::string> currentVolumes_;
   std::string systemSource_;
@@ -1994,6 +2016,8 @@ public:
     }
     caller.server = std::make_unique<rpc::Vfs::Server>(
         executor_, context.paramHandles.client.take(), *answering);
+    caller.server->onEnded(
+        [](void *state) { static_cast<ProviderImplementation *>(state)->scheduleReap(); }, this);
     caller.server->start();
     callers_.push_back(std::move(caller));
 
@@ -2008,10 +2032,28 @@ private:
     std::unique_ptr<rpc::Vfs::Server> server;
   };
 
+  // Destroys the connections whose callers have gone, as Namespace::scheduleReap does. No Vfs call
+  // is kept to answer later, so a finished server is idle once its last call returns.
+  void scheduleReap() {
+    if (!reaping_) {
+      reaping_ = true;
+      executor_.spawn(reap());
+    }
+  }
+
+  base::Task reap() {
+    reaping_ = false;
+    std::erase_if(callers_, [](const Caller &caller) {
+      return caller.server->finished() && caller.server->idle();
+    });
+    co_return;
+  }
+
   base::Executor &executor_;
   Namespace &tree_;
   LoaderNamespace loader_;
   std::vector<Caller> callers_;
+  bool reaping_ = false;
 };
 } // namespace
 } // namespace desktop::vfs
