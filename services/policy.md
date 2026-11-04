@@ -56,9 +56,10 @@ runs as a full-access terminal would run it, with nothing kept for it to approve
 service passes as `Loader.launch`'s `approval`. The Loader narrows what the declaration asks about
 to it before anything else, and leaves the rest (`approved` in [manifest.h](loader/manifest.h)), so
 the program's permissions, its [opened view](../library/loader.md#opened-programs) and what it may
-launch all follow from what was approved. A program that opens no windows runs in a Terminal,
-which the Loader starts under what was approved rather than full access, so the Terminal's
-[profile launch](../library/loader.md#profile-launches) of the program is bounded by it.
+launch all follow from what was approved. When the program opens a service it was not allowed, the
+Loader's warning says it was not allowed on its review sheet. A program that opens no windows runs
+in a Terminal, which the Loader starts under what was approved rather than full access, so the
+Terminal's [profile launch](../library/loader.md#profile-launches) of the program is bounded by it.
 A command-line name is resolved as the Loader resolves it, to `/User/Apps/<name>/<name>` before a
 system program of that name, and the opening then starts the path reviewed.
 

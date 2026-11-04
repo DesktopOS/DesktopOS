@@ -615,8 +615,10 @@ struct Session {
 
   // What the program declares: its catalog declaration's for a program installed in the system's
   // Apps or Services directory, its Manifest.json's for a bundle, and full access for a program
-  // without either. Kept to say why an open was refused.
+  // without either, and the `uses` entries of it a person declined on its review sheet. Kept to
+  // say why an open was refused.
   loader::Permissions declared;
+  std::vector<std::string> declined;
 
   // What the program may open and whether it may make executable memory, fixed when it starts: its
   // declaration bounded by its launcher's authority, or less for a restricted launch. See
@@ -695,6 +697,7 @@ struct StartupHandle {
 // launches. See Session.
 struct Bounds {
   loader::Permissions declared;
+  std::vector<std::string> declined;
   loader::Permissions permissions;
   loader::Permissions authority;
 };
@@ -755,10 +758,17 @@ struct StartOptions {
   std::optional<loader::Permissions> startedUnder;
 
   // The declaration a program started this way has: `declaration` narrowed by the approval, if
-  // there is one.
-  std::optional<loader::Declaration> approve(std::optional<loader::Declaration> declaration) const {
+  // there is one, with the `uses` entries that took away in `declined`.
+  std::optional<loader::Declaration> approve(std::optional<loader::Declaration> declaration,
+                                             std::vector<std::string> &declined) const {
     if (declaration && approval) {
-      declaration = loader::approved(std::move(*declaration), *approval);
+      auto narrowed = loader::approved(*declaration, *approval);
+      for (const auto &entry : declaration->uses) {
+        if (!std::ranges::contains(narrowed.uses, entry)) {
+          declined.push_back(entry);
+        }
+      }
+      declaration = std::move(narrowed);
     }
     return declaration;
   }
@@ -1425,14 +1435,15 @@ public:
     // The declared spelling, whichever one the caller used. A program without a declaration has
     // its launcher's authority.
     const auto *catalogued = catalogDeclaration(name);
-    auto declaration = options.approve(catalogued ? std::optional(*catalogued) : std::nullopt);
+    Bounds bounds;
+    auto declaration =
+        options.approve(catalogued ? std::optional(*catalogued) : std::nullopt, bounds.declined);
     auto declared = loader::fullAccess();
     if (declaration) {
       name = catalogued->program.c_str();
       declared = loader::permissionsOf(*declaration);
     }
 
-    Bounds bounds;
     if (!options.permissionsFor(name, declared, bounds)) {
       return nullptr;
     }
@@ -1496,6 +1507,7 @@ public:
       session->name = name;
       session->application = name;
       session->declared = std::move(bounds.declared);
+      session->declined = std::move(bounds.declined);
       session->permissions = std::move(bounds.permissions);
       session->authority = std::move(bounds.authority);
       session->launcher = options.launcher;
@@ -1640,8 +1652,16 @@ public:
       }
 
       if (!loader::allows(asking->permissions, name, scopes)) {
-        // Naming the gap: the manifest, or the launch, which bounded the declaration.
-        if (!loader::allows(asking->declared, name, scopes)) {
+        // Naming the gap: the person, on the review sheet, the manifest, or the launch, which
+        // bounded the declaration. Restricted, so the baseline is not counted as declined.
+        loader::Permissions declined;
+        declined.uses = asking->declined;
+        declined.restricted = true;
+        std::vector<std::string> ignored;
+        if (loader::allows(declined, name, ignored)) {
+          desktop::base::logWarning("%s asked for %s, which was not allowed on its review sheet.",
+                                    asking->application.c_str(), name.c_str());
+        } else if (!loader::allows(asking->declared, name, scopes)) {
           desktop::base::logWarning("%s asked for %s, which its manifest does not declare.",
                                     asking->application.c_str(), name.c_str());
         } else {
@@ -1956,12 +1976,12 @@ public:
         co_return nullptr;
       }
     }
-    declaration = options.approve(std::move(declaration));
+    Bounds bounds;
+    declaration = options.approve(std::move(declaration), bounds.declined);
     if (declaration) {
       declared = loader::permissionsOf(*declaration);
     }
 
-    Bounds bounds;
     if (!options.permissionsFor(path, declared, bounds)) {
       co_return nullptr;
     }
