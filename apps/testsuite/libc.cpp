@@ -586,27 +586,29 @@ int useBacktrace() {
   return checks.failures;
 }
 
-// Calls whose results programs probe, as Chromium's base does: Linux's coarse clocks read the
-// clocks they stand for; F_GETFD and F_SETFD, which keep nothing, still refuse a descriptor that is
-// not open; and a failed fseek() on a pipe leaves the stream readable to its end without an error.
+// Calls whose results programs probe, as Chromium's base and ANGLE's tests do: Linux's coarse
+// clocks and its raw monotonic clock read the clocks they stand for; F_GETFD and F_SETFD, which
+// keep nothing, still refuse a descriptor that is not open; and a failed fseek() on a pipe leaves
+// the stream readable to its end without an error.
 int useProbedCalls() {
   Checks checks{"Clocks and descriptor flags"};
 
-  for (auto [coarse, fine] : {std::pair{CLOCK_MONOTONIC_COARSE, CLOCK_MONOTONIC},
-                              std::pair{CLOCK_REALTIME_COARSE, CLOCK_REALTIME}}) {
+  for (auto [alias, fine] : {std::pair{CLOCK_MONOTONIC_COARSE, CLOCK_MONOTONIC},
+                             std::pair{CLOCK_REALTIME_COARSE, CLOCK_REALTIME},
+                             std::pair{CLOCK_MONOTONIC_RAW, CLOCK_MONOTONIC}}) {
     timespec before{};
     timespec read{};
     timespec after{};
     timespec resolution{};
-    checks.check((clock_gettime(fine, &before) == 0) && (clock_gettime(coarse, &read) == 0) &&
+    checks.check((clock_gettime(fine, &before) == 0) && (clock_gettime(alias, &read) == 0) &&
                      (clock_gettime(fine, &after) == 0),
-                 "a coarse clock could not be read");
+                 "a Linux clock could not be read");
     auto order = [](const timespec &a, const timespec &b) {
       return (a.tv_sec < b.tv_sec) || ((a.tv_sec == b.tv_sec) && (a.tv_nsec <= b.tv_nsec));
     };
     checks.check(order(before, read) && order(read, after),
-                 "a coarse clock is not the clock it stands for");
-    checks.check(clock_getres(coarse, &resolution) == 0, "a coarse clock has no resolution");
+                 "a Linux clock is not the clock it stands for");
+    checks.check(clock_getres(alias, &resolution) == 0, "a Linux clock has no resolution");
   }
 
   int null = open("/dev/null", O_RDONLY);

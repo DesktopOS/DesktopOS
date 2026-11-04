@@ -1605,12 +1605,15 @@ int Sysdeps<VmProtect>::operator()(void *pointer, size_t size, int prot) {
 
 namespace {
 // Linux's coarse clocks, which trade precision for a cheaper read there, read the kernel clocks
-// they stand for.
+// they stand for. So does its raw monotonic clock, which no time correction slews: the kernel's
+// monotonic clock is never set or slewed at all. CLOCK_BOOTTIME is refused, since it would count
+// time asleep, which the monotonic clock does not.
 int fineClock(int clock) {
   switch (clock) {
   case CLOCK_REALTIME_COARSE:
     return CLOCK_REALTIME;
   case CLOCK_MONOTONIC_COARSE:
+  case CLOCK_MONOTONIC_RAW:
     return CLOCK_MONOTONIC;
   default:
     return clock;
