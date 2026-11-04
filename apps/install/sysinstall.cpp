@@ -1056,8 +1056,14 @@ bool confirmBoot(const Plan &plan) {
     return false;
   }
 
+  // Gone already when an earlier --confirm in this boot removed it, but say so, since a path that
+  // names the wrong file would otherwise look confirmed.
   auto path = esp->mount->target + source.directory + "/" + kTriesFile;
-  if ((unlink(path.c_str()) != 0) && (errno != ENOENT)) {
+  if (unlink(path.c_str()) != 0) {
+    if (errno == ENOENT) {
+      printf("There is no boot counter at %s, so this boot was confirmed already.\n", path.c_str());
+      return true;
+    }
     fprintf(stderr, "sysinstall: removing %s failed: %s.\n", path.c_str(), strerror(errno));
     return false;
   }

@@ -497,8 +497,8 @@ bool serverAddress(const PxePacket &packet, IpAddress &server) {
 
 // The directory of the loader's own file on its volume, such as \EFI\BOOT, from the file path the
 // firmware loaded it by: every file-path node of the device path, in order, since firmware may
-// split one path across several. The volume's root when there is none, or when it names no
-// directory.
+// split one path across several. Always from the root, so beginning with a separator. The volume's
+// root when there is none, or when it names no directory.
 void loaderDirectory(const void *filePath, char16_t (&into)[kMaxDirectoryLength]) {
   uint64_t used = 0;
   const auto *node = static_cast<const uint8_t *>(filePath);
@@ -518,12 +518,12 @@ void loaderDirectory(const void *filePath, char16_t (&into)[kMaxDirectoryLength]
           break;
         }
 
-        // A node continuing a path may or may not begin with a separator, and some firmware
-        // writes forward slashes.
+        // A node may or may not begin with a separator, even the first: HP's firmware names its
+        // boot entry's loader as EFI\DesktopOS\BOOTX64.EFI. Some firmware writes forward slashes.
         if (unit == u'/') {
           unit = u'\\';
         }
-        if (at == 0 && unit != u'\\' && used && into[used - 1] != u'\\' &&
+        if (at == 0 && unit != u'\\' && (!used || into[used - 1] != u'\\') &&
             used < kMaxDirectoryLength - 1) {
           into[used++] = u'\\';
         }
