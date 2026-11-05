@@ -3,8 +3,6 @@
 #include "zsh.mdh"
 
 /**/
-#define sigmsg(sig) ((sig) <= SIGCOUNT ? sig_msg[sig] : "unknown signal")
-/**/
 mod_export char *sig_msg[SIGCOUNT + 2] = {
     "done", "hangup", "interrupt", "quit", "illegal instruction", "trace trap", "abort",
     "bus error", "floating point exception", "killed", "user signal 1", "segmentation fault",

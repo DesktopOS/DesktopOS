@@ -37,6 +37,10 @@
 #define HAVE_GETGRNAM 1
 #define HAVE_GRP_H 1
 #define HAVE_GETRUSAGE 1
+// Src/jobs.c uses MAXRSS_IN_KB wherever it has getrusage() but defines it only with this, which
+// Linux's configure always sets. The member exists; getrusage() leaves it 0, so TIMEFMT's %M
+// prints 0 and REPORTMEMORY reports nothing.
+#define HAVE_STRUCT_RUSAGE_RU_MAXRSS 1
 #define HAVE_GETTIMEOFDAY 1
 #define HAVE_INTTYPES_H 1
 #define HAVE_IOCTL_PROTO 1
@@ -120,8 +124,6 @@
 #define MAX_FUNCTION_DEPTH 500
 #define MULTIBYTE_SUPPORT 1
 #define OSTYPE "desktopos"
-#define POSIX_SIGNALS 1
-#define PROTOTYPES 1
 #define RESTRICTED_R 1
 #define STDC_HEADERS 1
 #define TGETENT_SUCCESS 1
