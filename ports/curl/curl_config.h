@@ -11,7 +11,7 @@
 #endif
 
 // Protocols: HTTP and HTTPS (with WebSockets), FILE, and the plain-text ones that need nothing the
-// system lacks. LDAP needs a library; SMB and NTLM need MD4, which OpenSSL keeps in its legacy
+// system lacks. LDAP needs a library; NTLM needs MD4, which OpenSSL keeps in its legacy
 // provider; RTSP, MQTT and IPFS gateways are left out until something needs them.
 #define CURL_DISABLE_LDAP 1
 #define CURL_DISABLE_LDAPS 1

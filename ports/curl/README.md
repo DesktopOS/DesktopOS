@@ -1,6 +1,6 @@
 # curl port
 
-DesktopOS builds [curl 8.22.0](https://github.com/curl/curl/releases/tag/curl-8_22_0) from the
+DesktopOS builds [curl 8.23.0](https://github.com/curl/curl/releases/tag/curl-8_23_0) from the
 unmodified submodule in `external/curl`, into `/Desktop/Libraries/libcurl.so` and the
 `/Desktop/Apps/curl` command, in test and production images on both architectures. One change is
 made to libcurl, for [logins](#logins).
@@ -11,7 +11,7 @@ curl -LO https://example.com/file.tar.gz
 curl --version
 ```
 
-`curl --version` reports `8.22.0-DEV`: a git checkout carries the suffix, which upstream's
+`curl --version` reports `8.23.0-DEV`: a git checkout carries the suffix, which upstream's
 release script removes from tarballs.
 
 ## Configuration
@@ -34,7 +34,7 @@ missing sysdep that aborts:
   `--unix-socket` reaches a server listening on a name under `/tmp`. `--abstract-unix-socket`
   fails, since abstract names are refused.
 - **Protocols** are HTTP and HTTPS (HTTP/1.1, with WebSockets), FILE, FTP and FTPS, and the other
-  plain-socket ones (DICT, GOPHER, IMAP, POP3, SMTP, TELNET, TFTP). LDAP, RTSP, MQTT, SMB and
+  plain-socket ones (DICT, GOPHER, IMAP, POP3, SMTP, TELNET, TFTP). LDAP, RTSP, MQTT and
   IPFS are configured out, as are Kerberos and SPNEGO, which need libraries the system lacks.
   There is no HTTP/2 (nghttp2), HTTP/3, IDN or public suffix list.
 - **The manual** is not built in; `curl --manual` says so. `curl --help` works.

@@ -1,6 +1,6 @@
 # OpenSSH port
 
-DesktopOS builds the client half of [OpenSSH 10.5p1](https://www.openssh.com/portable.html)
+DesktopOS builds the client half of [OpenSSH 10.6p1](https://www.openssh.com/portable.html)
 from the unmodified submodule in `external/openssh`: `/Desktop/Apps/ssh`, `scp`, `sftp`,
 `ssh-add`, `ssh-keygen` and `ssh-keyscan`, in test and production images on both architectures.
 

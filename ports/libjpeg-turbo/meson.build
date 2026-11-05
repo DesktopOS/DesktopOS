@@ -1,11 +1,11 @@
 # Explicit source selections follow the pinned upstream CMake build. The wrappers
 # provide the 8/12/16-bit APIs without generating or patching upstream sources.
 libjpeg_root = src_root / 'external' / 'libjpeg-turbo'
-libjpeg_version = '3.2.0'
+libjpeg_version = '3.2.1'
 libjpeg_configuration = configuration_data()
 libjpeg_configuration.set('JPEG_LIB_VERSION', 62)
 libjpeg_configuration.set('VERSION', libjpeg_version)
-libjpeg_configuration.set('LIBJPEG_TURBO_VERSION_NUMBER', 3002000)
+libjpeg_configuration.set('LIBJPEG_TURBO_VERSION_NUMBER', 3002001)
 libjpeg_configuration.set('C_ARITH_CODING_SUPPORTED', 1)
 libjpeg_configuration.set('D_ARITH_CODING_SUPPORTED', 1)
 libjpeg_configuration.set('WITH_SIMD', 1)

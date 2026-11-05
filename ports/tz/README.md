@@ -1,7 +1,7 @@
 # Time zone database
 
 The [IANA time zone database](https://www.iana.org/time-zones) is the `external/tz` submodule,
-pinned to a release tag (2026e). Initialize it with:
+pinned to a release tag (2026f). Initialize it with:
 
 ```sh
 git submodule update --init --depth 1 external/tz
