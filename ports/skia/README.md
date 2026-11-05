@@ -1,7 +1,7 @@
 # Skia port
 
-The source submodule is pinned to `9bb16a741cdbcbde46a0d4caf8ac73f4d07a89e2`
-(upstream `chrome/m149`). Its BSD license is in
+The source submodule is pinned to `0b978b43fcffe6c749ebf18ad3e1ebbe447987dd`
+(upstream `chrome/m157`). Its BSD license is in
 [external/skia/LICENSE](../../external/skia/LICENSE). No upstream files are patched.
 Initialize it with `git submodule update --init --depth 1 external/skia`.
 
