@@ -1,8 +1,10 @@
 # Vulkan loader port
 
 The Khronos Vulkan loader is pinned to `92f42301839b406b7d47d92b279db8f8744d8dcf`
-(upstream `v1.4.354`). Its Apache 2.0 license is in
-[external/vulkan-loader/LICENSE.txt](../../external/vulkan-loader/LICENSE.txt).
+(upstream `v1.4.354`), the release of the Vulkan headers in the pinned
+[Mesa](../mesa/README.md), which it is compiled against: a later loader's generated code names
+types those headers do not have, so it moves when Mesa's `include/vulkan` does. Its Apache 2.0
+license is in [external/vulkan-loader/LICENSE.txt](../../external/vulkan-loader/LICENSE.txt).
 
 DesktopOS builds the loader's common Unix implementation against its pthread,
 filesystem and dynamic loading APIs. Linux device ordering and unknown extension

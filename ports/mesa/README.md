@@ -1,7 +1,7 @@
 # Mesa port
 
-Mesa is pinned to `3281a69a8bfd9f997e91c15ed0e6290cae12dd32`
-(upstream `mesa-26.2.2`), and libdrm to `libdrm-2.4.134`. Their licenses are in
+Mesa is pinned to `8e87a503ebd91408c88596d1b9eeb5f4c0b2088d`
+(upstream `mesa-26.2.6`), and libdrm to `libdrm-2.4.134`. Their licenses are in
 [external/mesa/docs/license.rst](../../external/mesa/docs/license.rst) and at the top of
 each libdrm source file.
 
