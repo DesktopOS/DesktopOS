@@ -1,9 +1,9 @@
 # OpenSSL port
 
-DesktopOS builds [OpenSSL 3.5.9](https://github.com/openssl/openssl/releases/tag/openssl-3.5.9),
-the 3.5 long-term support release, from the unmodified submodule in `external/openssl`, into
-`/Desktop/Libraries/libcrypto.so`, `/Desktop/Libraries/libssl.so` and the `/Desktop/Apps/openssl`
-command, in test and production images on both architectures.
+DesktopOS builds [OpenSSL 4.1.0](https://github.com/openssl/openssl/releases/tag/openssl-4.1.0)
+from the unmodified submodule in `external/openssl`, into `/Desktop/Libraries/libcrypto.so`,
+`/Desktop/Libraries/libssl.so` and the `/Desktop/Apps/openssl` command, in test and production
+images on both architectures.
 
 ```sh
 openssl version -a
@@ -32,10 +32,10 @@ listed in [openssl-port.py](../../tools/openssl-port.py):
 
 | Option | Why |
 |---|---|
-| `no-module`, `no-engine`, `no-dso` | The default and legacy providers are built into libcrypto; nothing is loaded at run time. |
+| `no-module`, `no-dso` | The default and legacy providers are built into libcrypto; nothing is loaded at run time. OpenSSL 4 has no engines. |
 | `no-async` | Async jobs use `makecontext`/`swapcontext`, which mlibc leaves unimplemented. |
 | `no-secure-memory` | The secure heap needs `mlock`, which has no sysdep here. |
-| `no-afalgeng`, `no-devcryptoeng`, `no-ktls` | Linux kernel interfaces. |
+| `no-ktls` | A Linux kernel interface. |
 | `no-quic` | Nothing uses it yet. |
 | `--with-rand-seed=getrandom` | Seeding calls `getentropy`, which the C library answers from the [kernel generator](../../kernel/random.md). OpenSSL does not fall back to reading `/dev/urandom`. |
 

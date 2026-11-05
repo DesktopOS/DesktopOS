@@ -14,7 +14,7 @@ object names, grouped so objects sharing flags share an archive.
     openssl-port.py generated OUTPUT GROUP          the names of its generated sources
     openssl-port.py copy OUTPUT GROUP DIRECTORY     copies its generated sources there, for Meson
     openssl-port.py headers SOURCE OUTPUT           the public headers, as NAME=PATH lines
-    openssl-port.py version SOURCE                  the release, such as 3.5.9
+    openssl-port.py version SOURCE                  the release, such as 4.1.0
 
 TARGET is libcrypto, libssl or openssl (the command-line program). See ports/openssl/README.md.
 """
@@ -35,17 +35,14 @@ from pathlib import Path
 OPENSSLDIR = "/Desktop/Data/ssl"
 
 # Shared libraries with the providers built in (no-module), without the parts this system cannot back: loadable
-# engines and modules, the Linux kernel's crypto and TLS offload, ucontext-based async jobs and the
-# mlock-based secure heap. QUIC is left out until something needs it. Seeding is getentropy, which
-# the C library answers from the kernel's generator.
+# modules, the Linux kernel's TLS offload, ucontext-based async jobs and the mlock-based secure heap. QUIC is left
+# out until something needs it. Seeding is getentropy, which the C library answers from the kernel's generator.
+# OpenSSL 4 has no engines, so there are none to leave out.
 OPTIONS = [
     "no-module",
-    "no-engine",
     "no-dso",
     "no-async",
     "no-secure-memory",
-    "no-afalgeng",
-    "no-devcryptoeng",
     "no-ktls",
     "no-quic",
     "no-tests",
@@ -64,20 +61,30 @@ EXTRA_FLAGS = {
     "crypto/armcap.c": ["-DOSSL_IMPLEMENT_GETAUXVAL", "-include", "sys/auxv.h"],
 }
 
-# Makefile targets for each thing Meson builds, and the archives whose objects they take in.
-PRODUCTS = {
-    "libcrypto": ["libcrypto.so.3"],
-    "libssl": ["libssl.so.3"],
-    "openssl": ["apps/openssl"],
-}
 
 # Bumped when the description written below changes shape, so an old one is regenerated.
 FORMAT = 3
 
 
+def release(source: Path) -> dict[str, str]:
+    """VERSION.dat's fields."""
+    return dict(line.split("=", 1) for line in (source / "VERSION.dat").read_text().splitlines() if "=" in line)
+
+
 def version(source: Path) -> str:
-    fields = dict(line.split("=", 1) for line in (source / "VERSION.dat").read_text().splitlines() if "=" in line)
+    fields = release(source)
     return f"{fields['MAJOR']}.{fields['MINOR']}.{fields['PATCH']}"
+
+
+def product_targets(source: Path) -> dict[str, list[str]]:
+    """The Makefile targets for each thing Meson builds, whose objects make it up. The shared
+    libraries are named for the release's SHLIB_VERSION, as libcrypto.so.4."""
+    shared = release(source)["SHLIB_VERSION"]
+    return {
+        "libcrypto": [f"libcrypto.so.{shared}"],
+        "libssl": [f"libssl.so.{shared}"],
+        "openssl": ["apps/openssl"],
+    }
 
 
 def run(command: list[str], cwd: Path, env: dict[str, str] | None = None) -> None:
@@ -143,7 +150,7 @@ def describe(source_root: Path, output: Path) -> dict:
     keyed: dict[tuple, int] = {}
     products: dict[str, list[int]] = {}
     generated: set[str] = set()
-    for product, targets in PRODUCTS.items():
+    for product, targets in product_targets(source_root).items():
         members: list[int] = []
         for target in targets:
             for item in objects(target, prerequisites, set()):
@@ -163,6 +170,11 @@ def describe(source_root: Path, output: Path) -> dict:
                     elif word.startswith("-D"):
                         flags.append(word)
                 path = os.path.normpath(output / source)
+                # A generated source is compiled from a copy beside its archive (see `copy`), so the
+                # directory it was generated in, where its quoted includes look first, joins its
+                # include path: crypto/ssl_err.c includes the crypto/sslerr.h generated beside it.
+                if not path.startswith(str(source_root) + os.sep):
+                    flags.append("-I" + os.path.dirname(path))
                 # The source and any headers the rule names that Configure's Makefile generates,
                 # rather than finds in the source tree.
                 for prerequisite in prerequisites[item]:

@@ -142,7 +142,7 @@ bool fetch(SSL_CTX *context, uint16_t port, const char *host, const char *path, 
   }
 
   auto *ssl = SSL_new(context);
-  auto named = host ? SSL_set1_host(ssl, host) == 1
+  auto named = host ? SSL_set1_dnsname(ssl, host) == 1
                     : X509_VERIFY_PARAM_set1_ip_asc(SSL_get0_param(ssl), kHost) == 1;
   auto okay = named && SSL_set_fd(ssl, descriptor) == 1 && SSL_connect(ssl) == 1;
   verified = SSL_get_verify_result(ssl);
