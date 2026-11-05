@@ -188,8 +188,8 @@ BINDGEN_BUILD = os.path.join(WORK, "bindgen")
 
 # Rust. The source archive carries the crates the build needs (vendor/), so nothing is fetched while building but the
 # previous release's compiler that Rust's bootstrap builds with. See toolchain/README.md#rust.
-RUST_VERSION = "1.99.0"
-RUST_SOURCE_SHA256 = "cc41916a8c84f5d9ec4f55561b44e39f43b647b133f8a6f51be9ea13c83f7036"
+RUST_VERSION = "1.99.1"
+RUST_SOURCE_SHA256 = "6451598a99e77f07571960f6b21d577399d3a30f33e80cbd2e3a4aae6535d265"
 RUST_SOURCE_URL = f"https://static.rust-lang.org/dist/rustc-{RUST_VERSION}-src.tar.xz"
 RUST_PATCHES = os.path.join(ROOT, "toolchain", "patches", "rust")
 DOWNLOADS = os.path.join(WORK, "downloads")
