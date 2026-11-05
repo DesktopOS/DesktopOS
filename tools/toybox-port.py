@@ -46,11 +46,11 @@ def run(command: list[str], stdin: str = "", **kwargs) -> str:
     return completed.stdout.decode("latin-1")
 
 
-def build_tool(source_root: pathlib.Path, work: pathlib.Path, host_cc: str, name: str) -> pathlib.Path:
+def build_tool(source_root: pathlib.Path, work: pathlib.Path, host_cc: list[str], name: str) -> pathlib.Path:
     """Compile one of upstream's self-contained host helpers."""
     binary = work / name
     subprocess.run(
-        [host_cc, "-O1", "-o", str(binary), str(source_root / "scripts" / f"{name}.c")],
+        [*host_cc, "-O1", "-o", str(binary), str(source_root / "scripts" / f"{name}.c")],
         check=True,
     )
     return binary
@@ -88,7 +88,7 @@ def config_in(source_root: pathlib.Path) -> str:
     return "\n".join(lines) + "\n"
 
 
-def resolve_config(source_root: pathlib.Path, port_root: pathlib.Path, work: pathlib.Path, host_cc: str) -> str:
+def resolve_config(source_root: pathlib.Path, port_root: pathlib.Path, work: pathlib.Path, host_cc: list[str]) -> str:
     """Expands ports/toybox/miniconfig into a full .config, as `make macos_defconfig` does.
 
     Every symbol must appear: config.h defines USE_x for each line, and newtoys.h uses USE_x for every command in the
@@ -178,7 +178,7 @@ def option_strings(
 
 
 def flags_header(
-    source_root: pathlib.Path, work: pathlib.Path, host_cc: str, target_cc: list[str], config: str, newtoys: str
+    source_root: pathlib.Path, work: pathlib.Path, host_cc: list[str], target_cc: list[str], config: str, newtoys: str
 ) -> str:
     """FLAG_x bit assignments, from two preprocessor passes fed to mkflags.
 
@@ -476,6 +476,7 @@ def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("source_root", type=pathlib.Path)
     parser.add_argument("port_root", type=pathlib.Path)
+    # Each a command with its words separated by semicolons, as Meson's cmd_array() joined.
     parser.add_argument("--host-cc", default="cc")
     parser.add_argument("--target-cc", default="")
     parser.add_argument("--sources", action="store_true")
@@ -496,9 +497,10 @@ def main() -> None:
             "    git submodule update --init --depth 1 external/toybox"
         )
 
+    host_cc = arguments.host_cc.split(";")
     with tempfile.TemporaryDirectory() as name:
         work = pathlib.Path(name)
-        resolved = resolve_config(source_root, port_root, work, arguments.host_cc)
+        resolved = resolve_config(source_root, port_root, work, host_cc)
 
         if arguments.sources:
             rewritten = {source_root / name for name in REWRITTEN}
@@ -512,12 +514,12 @@ def main() -> None:
 
         config = config_header(resolved)
         newtoys = newtoys_header(source_root)
-        target_cc = arguments.target_cc.split(";") if arguments.target_cc else [arguments.host_cc]
+        target_cc = arguments.target_cc.split(";") if arguments.target_cc else host_cc
 
         generated = {
             "config": config,
             "newtoys": newtoys,
-            "flags": flags_header(source_root, work, arguments.host_cc, target_cc, config, newtoys),
+            "flags": flags_header(source_root, work, host_cc, target_cc, config, newtoys),
             "globals": globals_header(selected_sources(source_root, resolved)),
             "tags": tags_header(source_root),
             "help": run([str(work / "kconfig"), "-h"], cwd=work),

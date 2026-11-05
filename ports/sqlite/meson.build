@@ -22,8 +22,10 @@ sqlite_generated = custom_target(
     sqlite_root,
     '--make',
     find_program('make', native: true),
+    # The whole command, separated by semicolons, since Meson puts a launcher such as ccache in front
+    # of the compiler it found.
     '--host-cc',
-    meson.get_compiler('c', native: true).cmd_array()[0],
+    ';'.join(meson.get_compiler('c', native: true).cmd_array()),
     '--work',
     meson.current_build_dir() / 'upstream',
     '@OUTPUT@',

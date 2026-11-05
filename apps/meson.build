@@ -651,9 +651,10 @@ toybox_generated = custom_target(
     toybox_port_root,
     # The build machine's compiler, which builds upstream's two host helpers and also runs the
     # preprocessor pass that expands newtoys.h. That pass includes only lib/toyflags.h, a list of bit
-    # definitions, so the target's compiler is not needed for it.
+    # definitions, so the target's compiler is not needed for it. The whole command, separated by
+    # semicolons, since Meson puts a launcher such as ccache in front of the compiler it found.
     '--host-cc',
-    meson.get_compiler('c', native: true).cmd_array()[0],
+    ';'.join(meson.get_compiler('c', native: true).cmd_array()),
     '@OUTPUT@',
   ],
 )

@@ -5,10 +5,11 @@
     sqlite-port.py SOURCE --make MAKE --host-cc CC --work DIRECTORY OUTPUT...
 
 The second form runs upstream's configure-free Makefile.linux-generic, which includes main.mk, in
-DIRECTORY with the build machine's compiler. It builds upstream's host tools (jimsh, lemon,
-mkkeywordhash), generates sqlite3.c, sqlite3.h, sqlite3ext.h and shell.c, and copies them to the
-OUTPUT paths, in that order. A generated file that matches its output leaves the output alone, so a
-regeneration that changes nothing recompiles nothing. See ports/sqlite/README.md.
+DIRECTORY with the build machine's compiler, CC, whose words are separated by semicolons. It builds
+upstream's host tools (jimsh, lemon, mkkeywordhash), generates sqlite3.c, sqlite3.h, sqlite3ext.h
+and shell.c, and copies them to the OUTPUT paths, in that order. A generated file that matches its
+output leaves the output alone, so a regeneration that changes nothing recompiles nothing. See
+ports/sqlite/README.md.
 """
 
 from __future__ import annotations
@@ -36,7 +37,8 @@ def generate(root: Path, make: str, host_cc: str, work: Path, outputs: list[Path
         "-f",
         str(root / "Makefile.linux-generic"),
         f"TOP={root}",
-        f"B.cc={host_cc}",
+        # The compiler's command, which may start with a launcher such as ccache.
+        f"B.cc={' '.join(host_cc.split(';'))}",
         *GENERATED,
     ]
     finished = subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
