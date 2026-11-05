@@ -972,7 +972,10 @@ test('Skia drawing', drawing_test)
 
 program_extra_flags += {
   'ui-demo': skia_public_flags,
-  'TestSuite': program_extra_flags.get('TestSuite', []) + skia_public_flags + icon_include_flags + openssl_include + harfbuzz_include + icu_public_flags + sqlite_include,
+  'TestSuite': program_extra_flags.get('TestSuite', []) + skia_public_flags + icon_include_flags + openssl_include + harfbuzz_include + icu_public_flags + sqlite_include + [
+    # What `ssh -V` reports, which the suite compares.
+    '-DOPENSSH_RELEASE="' + openssh_version + '"',
+  ],
 }
 program_generated_headers += {
   'TestSuite': program_generated_headers.get('TestSuite', []) + icon_headers + [sqlite_generated[1]],

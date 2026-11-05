@@ -112,6 +112,7 @@
 #include <malloc.h>
 #include <mutex>
 #include <open.rpc.h>
+#include <openssl/opensslv.h>
 #include <pointer.capnp.h>
 #include <pointer.rpc.h>
 #include <policy.capnp.h>
@@ -8536,7 +8537,7 @@ static int useCurl() {
 
   auto version = expect({"curl", "--version"}, 0, nullptr);
   for (const auto *part :
-       {"OpenSSL/3.5.9", "zlib/", "https", "IPv6", "threadsafe", "UnixSockets"}) {
+       {"OpenSSL/" OPENSSL_VERSION_STR, "zlib/", "https", "IPv6", "threadsafe", "UnixSockets"}) {
     if (version.find(part) == std::string::npos) {
       desktop::base::logError("curl --version does not mention %s: %s", part, version.c_str());
       ++failures;
@@ -8643,7 +8644,9 @@ static int useSsh() {
   unlink(made.c_str());
   unlink((made + ".pub").c_str());
 
-  run({"ssh", "-V"}, 0, "OpenSSH_10.5p1, OpenSSL 3.5.9");
+  // The releases the build names: OPENSSH_RELEASE from apps/meson.build, the other from the
+  // headers.
+  run({"ssh", "-V"}, 0, "OpenSSH_" OPENSSH_RELEASE ", OpenSSL " OPENSSL_VERSION_STR);
   run({"ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "made-here", "-f", made}, 0, nullptr);
   run({"ssh-keygen", "-l", "-f", made + ".pub"}, 0, "made-here (ED25519)");
   auto derived = run({"ssh-keygen", "-y", "-f", made}, 0, nullptr);
@@ -9674,23 +9677,26 @@ static int usePython() {
   // The modules over system libraries: zlib and gzip, compression.zstd (with a trained
   // dictionary), hashlib's OpenSSL constructors (whose type is _hashlib's HASH rather than a HACL*
   // fallback's), and ssl's library.
-  expect({"python", "-c",
-          "import gzip, hashlib, ssl, zlib\n"
-          "from compression import zstd\n"
-          "data = b'compressible ' * 1000\n"
-          "packed = zlib.compress(data)\n"
-          "print(len(packed) < 200, zlib.decompress(packed) == data,\n"
-          "      gzip.decompress(gzip.compress(data)) == data)\n"
-          "samples = [b'sample %d of a dictionary' % i for i in range(1000)]\n"
-          "trained = zstd.train_dict(samples, 4096)\n"
-          "packed = zstd.compress(data, level=19)\n"
-          "print(len(packed) < 100, zstd.decompress(packed) == data,\n"
-          "      zstd.decompress(zstd.compress(samples[7], zstd_dict=trained), zstd_dict=trained) "
-          "== samples[7])\n"
-          "print(hashlib.sha256(b'abc').hexdigest()[:16], type(hashlib.sha256()).__name__,\n"
-          "      hashlib.pbkdf2_hmac('sha256', b'pw', b'salt', 1).hex()[:8])\n"
-          "print(' '.join(ssl.OPENSSL_VERSION.split()[:2]))\n"},
-         0, "True True True\nTrue True True\nba7816bf8f01cfea HASH 6f4ad8c7\nOpenSSL 3.5.9\n");
+  expect(
+      {"python", "-c",
+       "import gzip, hashlib, ssl, zlib\n"
+       "from compression import zstd\n"
+       "data = b'compressible ' * 1000\n"
+       "packed = zlib.compress(data)\n"
+       "print(len(packed) < 200, zlib.decompress(packed) == data,\n"
+       "      gzip.decompress(gzip.compress(data)) == data)\n"
+       "samples = [b'sample %d of a dictionary' % i for i in range(1000)]\n"
+       "trained = zstd.train_dict(samples, 4096)\n"
+       "packed = zstd.compress(data, level=19)\n"
+       "print(len(packed) < 100, zstd.decompress(packed) == data,\n"
+       "      zstd.decompress(zstd.compress(samples[7], zstd_dict=trained), zstd_dict=trained) "
+       "== samples[7])\n"
+       "print(hashlib.sha256(b'abc').hexdigest()[:16], type(hashlib.sha256()).__name__,\n"
+       "      hashlib.pbkdf2_hmac('sha256', b'pw', b'salt', 1).hex()[:8])\n"
+       "print(' '.join(ssl.OPENSSL_VERSION.split()[:2]))\n"},
+      0,
+      "True True True\nTrue True True\nba7816bf8f01cfea HASH 6f4ad8c7\nOpenSSL " OPENSSL_VERSION_STR
+      "\n");
 
   // With a network attached: a socket to the host's echo server, and HTTP and HTTPS through
   // urllib to the fixtures, the latter verified by ssl's default context against the system trust
