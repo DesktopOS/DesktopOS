@@ -34,15 +34,16 @@ int _mi_prim_free(void *address, size_t size) {
   return (int)__desktop_mimalloc_release((uintptr_t)address, size);
 }
 
+// Every allocation is readable and writable, its pages supplied when first touched, so a range
+// asked for uncommitted (as pages with an alignment above 64 KiB are, from the OS directly) is
+// allocated the same way, and committing it later has nothing to do.
 int _mi_prim_alloc(void *hint, size_t size, size_t alignment, bool commit, bool allow_large,
                    bool *is_large, bool *is_zero, void **address) {
+  (void)commit;
   (void)allow_large;
   *address = NULL;
   *is_large = false;
   *is_zero = true;
-  if (!commit) {
-    return ENOSYS;
-  }
 
   if (alignment < kPageSize) {
     alignment = kPageSize;
@@ -107,10 +108,11 @@ int _mi_prim_reuse(void *address, size_t size) {
   return 0;
 }
 
-int _mi_prim_protect(void *address, size_t size, bool protect) {
+int _mi_prim_guard(void *address, size_t size, bool set, bool is_committed) {
   (void)address;
   (void)size;
-  (void)protect;
+  (void)set;
+  (void)is_committed;
   return ENOSYS;
 }
 
@@ -158,6 +160,8 @@ void _mi_prim_thread_associate_default_theap(mi_theap_t *theap) { (void)theap; }
 bool _mi_prim_thread_is_in_threadpool(void) { return false; }
 
 void _mi_prim_thread_yield(void) { __desktop_mimalloc_yield(); }
+
+bool _mi_prim_process_is_killed(void) { return false; }
 
 bool _mi_is_redirected(void) { return false; }
 

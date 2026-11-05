@@ -62,21 +62,21 @@ base_port_c_flags = mlibc_libc_c_flags + [
 # crt1.S is assembly, which Meson passes c_args; the rest is C++.
 base_port_flags = base_port_c_flags + user_cxx_flags
 
+# src/alloc is for the overlaid copies of alloc.c and alloc-aligned.c, which are written to the build
+# directory and include their neighbors there. Profiling is off: upstream starts its profiler from
+# the MIMALLOC_PROFILE environment variable, which MI_NO_GETENV keeps it from reading.
 mimalloc_flags = [
   '-I' + mimalloc / 'include',
   '-I' + mimalloc / 'include' / 'mimalloc',
-  '-I' + mimalloc / 'src',
+  '-I' + mimalloc / 'src' / 'alloc',
   '-DMI_BUILD_RELEASE=1',
   '-DMI_DEBUG=0',
   '-DMI_SECURE=0',
   '-DMI_GUARDED=0',
   '-DMI_PADDING=0',
+  '-DMI_PROFILE=0',
   '-include',
   meson.current_source_dir() / 'mlibc' / 'mimalloc_config.h',
-  '-include',
-  # Generated, so relative to the build directory, as toybox_include_flags in apps/meson.build
-  # explains.
-  'external' / 'mimalloc-prim.h',
 ]
 
 # mimalloc's OS primitives, which are ours. Separate from the archive below, as library/cxxabi
@@ -85,7 +85,7 @@ mimalloc_flags = [
 mimalloc_port_library = static_library(
   'mimalloc_port',
   files('mlibc/mimalloc_prim.c'),
-  sources: [system_call_generated_headers, mimalloc_prim_overlay],
+  sources: [system_call_generated_headers],
   c_args: base_port_c_flags + mimalloc_flags + first_party_warning_flags,
   pic: true,
 )
@@ -94,7 +94,7 @@ mimalloc_library = static_library(
   'mimalloc',
   mimalloc_sources,
   link_whole: [mimalloc_port_library],
-  sources: [system_call_generated_headers, mimalloc_prim_overlay],
+  sources: [system_call_generated_headers],
   c_args: base_port_c_flags + mimalloc_flags,
   cpp_args: base_port_flags + mimalloc_flags,
   pic: true,

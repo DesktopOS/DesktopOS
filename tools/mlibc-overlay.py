@@ -708,29 +708,17 @@ def overlay_wchar(source: str) -> str:
     )
 
 
-def overlay_mimalloc_prim(source: str) -> str:
-    declaration = """static inline mi_threadid_t _mi_prim_thread_id(void) mi_attr_noexcept {
-  const mi_threadid_t tid = __mi_prim_thread_id();
-  mi_assert_internal(tid > 1);
-  mi_assert_internal((tid & MI_PAGE_FLAG_MASK) == 0);  // bottom 2 bits are clear?
-  return tid;
-}"""
-    replacement = "#if !defined(MI_PRIM_THREAD_ID)\n" + declaration + "\n#endif"
-    if source.count(declaration) != 1:
-        raise RuntimeError("mimalloc overlay could not find the default thread ID wrapper")
-    return source.replace(declaration, replacement)
-
-
 def overlay_mimalloc_alloc(source: str) -> str:
     signature = (
-        "static mi_decl_forceinline void* mi_page_malloc_zero(mi_theap_t* theap, mi_page_t* page, "
-        "size_t size, bool zero, size_t* usable) mi_attr_noexcept\n{"
+        "static mi_decl_forceinline mi_decl_restrict void* mi_page_malloc_zero(mi_theap_t* theap, mi_page_t* page, "
+        "size_t size, size_t sample_countdown, bool zero, bool is_new, mi_page_t** ppage)\n{"
     )
     replacement = (
         signature
         + """
   if mi_unlikely(page == NULL) {
-    return _mi_malloc_generic(theap, size, (zero ? 1 : 0), usable);
+    if (is_new) { return mi_malloc_generic_new(theap, size, (zero ? 1 : 0), ppage); }
+    return _mi_malloc_generic(theap, size, (zero ? 1 : 0), ppage);
   }"""
     )
     if source.count(signature) != 1:
@@ -807,7 +795,6 @@ def main() -> None:
             "pthread",
             "threads",
             "rtld-main",
-            "mimalloc-prim",
             "mimalloc-alloc",
             "mimalloc-alloc-aligned",
             "libcxx-tzdb",
@@ -853,8 +840,6 @@ def main() -> None:
         source = overlay_threads(source)
     elif args.kind == "rtld-main":
         source = overlay_rtld_main(source)
-    elif args.kind == "mimalloc-prim":
-        source = overlay_mimalloc_prim(source)
     elif args.kind == "mimalloc-alloc":
         source = overlay_mimalloc_alloc(source)
     elif args.kind == "mimalloc-alloc-aligned":

@@ -1278,17 +1278,9 @@ mlibc_rtld_main_overlay = custom_target(
   depend_files: mlibc_overlay_script,
 )
 
-mimalloc_prim_overlay = custom_target(
-  'mimalloc-prim-overlay',
-  input: mimalloc / 'include' / 'mimalloc' / 'prim.h',
-  output: 'mimalloc-prim.h',
-  command: [mlibc_overlay_tool, 'mimalloc-prim', '@INPUT@', '@OUTPUT@'],
-  depend_files: mlibc_overlay_script,
-)
-
 mimalloc_alloc_overlay = custom_target(
   'mimalloc-alloc-overlay',
-  input: mimalloc / 'src' / 'alloc.c',
+  input: mimalloc / 'src' / 'alloc' / 'alloc.c',
   output: 'mimalloc-alloc.c',
   command: [mlibc_overlay_tool, 'mimalloc-alloc', '@INPUT@', '@OUTPUT@'],
   depend_files: mlibc_overlay_script,
@@ -1296,7 +1288,7 @@ mimalloc_alloc_overlay = custom_target(
 
 mimalloc_alloc_aligned_overlay = custom_target(
   'mimalloc-alloc-aligned-overlay',
-  input: mimalloc / 'src' / 'alloc-aligned.c',
+  input: mimalloc / 'src' / 'alloc' / 'alloc-aligned.c',
   output: 'mimalloc-alloc-aligned.c',
   command: [mlibc_overlay_tool, 'mimalloc-alloc-aligned', '@INPUT@', '@OUTPUT@'],
   depend_files: mlibc_overlay_script,
@@ -1405,21 +1397,30 @@ mimalloc_sources = [
   mimalloc_alloc_overlay,
   mimalloc_alloc_aligned_overlay,
 ] + files(
-  'mimalloc/src/alloc-posix.c',
-  'mimalloc/src/arena.c',
-  'mimalloc/src/arena-meta.c',
-  'mimalloc/src/bitmap.c',
-  'mimalloc/src/heap.c',
-  'mimalloc/src/init.c',
-  'mimalloc/src/libc.c',
-  'mimalloc/src/options.c',
-  'mimalloc/src/os.c',
-  'mimalloc/src/page.c',
-  'mimalloc/src/page-map.c',
-  'mimalloc/src/random.c',
-  'mimalloc/src/stats.c',
-  'mimalloc/src/theap.c',
-  'mimalloc/src/threadlocal.c',
+  'mimalloc/src/alloc/alloc-generic.c',
+  'mimalloc/src/alloc/alloc-posix.c',
+  'mimalloc/src/alloc/page.c',
+  'mimalloc/src/alloc/page-queue.c',
+  'mimalloc/src/arena/arena.c',
+  'mimalloc/src/arena/arena-alloc.c',
+  'mimalloc/src/arena/arena-page.c',
+  'mimalloc/src/arena/bitmap.c',
+  'mimalloc/src/arena/bitmap-chunk.c',
+  'mimalloc/src/heap/heap.c',
+  'mimalloc/src/heap/page-map.c',
+  'mimalloc/src/heap/process.c',
+  'mimalloc/src/heap/subproc.c',
+  'mimalloc/src/heap/theap.c',
+  'mimalloc/src/prim/os.c',
+  'mimalloc/src/prim/prim-tls.c',
+  'mimalloc/src/profile/pprof.c',
+  'mimalloc/src/profile/sample-guarded.c',
+  'mimalloc/src/profile/sample-profile.c',
+  'mimalloc/src/util/libc.c',
+  'mimalloc/src/util/options.c',
+  'mimalloc/src/util/random.c',
+  'mimalloc/src/util/stats.c',
+  'mimalloc/src/util/threadlocal.c',
 )
 
 #############################################################
