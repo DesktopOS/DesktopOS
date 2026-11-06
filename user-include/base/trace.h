@@ -72,8 +72,9 @@ Export void traceInterval(TraceCategory category, const char *name, uint64_t sta
 Export uint64_t traceFlow();
 Export void traceSetFlow(uint64_t flow);
 
-// A new flow, for an operation starting here. Unique within the boot: the process ID is in the high
-// bits and a counter in the low ones.
+// A new flow, for an operation starting here. Unique within the boot: the process ID is in bits 40
+// to 62 and a counter below. A subject's flows are marked with kTraceFlowCaptured (see
+// traceCapturing below).
 Export uint64_t traceNewFlow();
 
 // The two ends of one hop of a flow: something sent on its behalf leaving this thread, and arriving
@@ -90,6 +91,36 @@ Export void traceFlowIn(TraceCategory category, const char *name, uint64_t flow,
 // the span, zero when the category is off.
 Export uint64_t traceAsyncSend(TraceCategory category, const char *name, uint64_t flow,
                                uint64_t detail);
+
+// Messages: a program's RPC messages recorded with their payloads, and those of the services its
+// flows reach. See library/trace.md#messages.
+//
+// A process traced for its messages, the subject, records every message it writes or reads and
+// marks the flows it starts or adopts with kTraceFlowCaptured. DESKTOP_TRACE_MESSAGES=1 in its
+// environment makes a program one from the start, and grants it the messages category. Any other
+// process records a message only when it has the messages category, from the boot command line,
+// and the message's flow is marked.
+
+// Whether this process is a subject, and making it one or not, which overrides the environment.
+Export bool traceCapturing();
+Export void traceSetCapturing(bool capturing);
+
+// Whether a message on `flow` is recorded here.
+Export bool traceCaptures(uint64_t flow);
+
+// Records a kMessage on `flow` with `length` bytes of data: a TraceMessage, the message header and
+// what follows, cut to kMaxTraceMessageData. `timestamp` is when the message was written or read,
+// in microseconds on the monotonic clock, or zero for now. The RPC library calls this; nothing else
+// should.
+Export void traceMessage(uint64_t flow, const void *data, size_t length, uint64_t timestamp = 0);
+
+// The deadline for a thread about to wait for work, such as an executor with nothing to run, after
+// which it should call traceFlush if nothing has come: kDeadlineNever unless it recorded a message
+// since it last flushed, and otherwise a short while from now. So a service's part of a traced flow
+// reaches the console once the service has been quiet for that long, rather than when its buffer
+// fills, and not while the call it is waiting on is answered, which would count the flush in the
+// round trip.
+Export uint64_t traceQuietDeadline();
 
 // Writes this thread's buffered records to the debug port and empties the buffer.
 //

@@ -7,7 +7,7 @@ using Rpc = import "/base/rpc/desktop.capnp";
 # ssh-agent protocol for the facet `ssh-agent` (/dev/ssh-agent). The scopes the program was given
 # there decide what it may use and change, and the service identifies it by the connection the
 # Loader made, never by anything in a message. See services/keys.md.
-interface Keys {
+interface Keys $Rpc.secret {
   # The SSH keys the caller may sign with, ordered by name: all of them with `keys:ssh` or
   # `keys:manage`, and the one named by each `keys:ssh/<name>`.
   list @0 () -> (keys :List(PublicKey));

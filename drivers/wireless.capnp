@@ -1,5 +1,7 @@
 @0x8dbe7735bff707ef;
 
+using Rpc = import "/base/rpc/desktop.capnp";
+
 # The wireless device class: the control half of a Wi-Fi radio, whose frames move through the
 # ethernet class like any other interface's. A client reaches it through Ethernet.wireless on the
 # device that carries the radio's frames. It is mechanism: which network to join, and when, is the
@@ -110,8 +112,8 @@ interface Wireless {
   # strongest one heard otherwise. `pmk` is the 32-byte pairwise master key for wpa2Personal, which
   # for a passphrase is PBKDF2-SHA1 of it with the network name, 4096 rounds; the radio never sees
   # the passphrase. Replies once joining has started; status reports how it ends. Asking to join
-  # replaces any earlier request.
-  join @2 (ssid :Data, bssid :Data, security :Security, pmk :Data) -> ();
+  # replaces any earlier request. Secret, for the key.
+  join @2 (ssid :Data, bssid :Data, security :Security, pmk :Data) -> () $Rpc.secret;
 
   # Leaves the network, and stops trying to join one.
   leave @3 () -> ();

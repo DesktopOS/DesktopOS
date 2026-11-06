@@ -297,6 +297,7 @@ program_sources += {
     'testsuite/attention.cpp',
     'testsuite/rpc.cpp',
     'testsuite/flows.cpp',
+    'testsuite/messages.cpp',
     'testsuite/window.cpp',
     'testsuite/graphite.cpp',
     'testsuite/gpu.cpp',

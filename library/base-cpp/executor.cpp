@@ -155,9 +155,17 @@ void Executor::run(void (*stray)(const PortPacket &)) {
     }
 
     // One trap collects as many completions as are available, spreading its cost across them.
+    //
+    // A thread that recorded traced messages writes them out once it has been quiet for a while,
+    // rather than between the steps of the work being traced; see library/trace.md#messages.
     PortPacket packets[16];
     size_t count = 16;
-    if (portWait(port_, packets, &count, kDeadlineNever) != SystemCallError::kSuccess) {
+    auto waited = portWait(port_, packets, &count, traceQuietDeadline());
+    if (waited == SystemCallError::kTimedOut) {
+      traceFlush();
+      continue;
+    }
+    if (waited != SystemCallError::kSuccess) {
       break;
     }
 

@@ -1,5 +1,7 @@
 @0xca743d114fdd8043;
 
+using Rpc = import "/base/rpc/desktop.capnp";
+
 # The simulated radio's own controls, which a test uses to arrange the air around the station:
 # access points to add and remove, how strongly each is heard, when to change group keys, and the
 # station's kill switch. Served
@@ -15,7 +17,7 @@ interface WirelessSim {
   # network, and the first claims it, so it must be free then. kInvalid for an unknown channel,
   # kNotFound for an uplink no device has, and kNotReady when another program holds it.
   addAccessPoint @0 (ssid :Data, channel :UInt16, pmk :Data, uplink :Data, signal :Int16,
-                     hidden :Bool) -> (bssid :Data);
+                     hidden :Bool) -> (bssid :Data) $Rpc.secret;
 
   # Stops the access point, as when one is switched off, and releases its uplink once no other
   # access point shares it.

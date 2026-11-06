@@ -547,6 +547,14 @@ test(
   args: files('tools/trace_report_test.py'),
 )
 
+# Decoding traced messages needs pycapnp and the capnp compiler, as describing a schema does, to
+# build the messages it decodes and the description it decodes them with.
+test(
+  'RPC message decoding',
+  rpc_python,
+  args: [files('tools/rpc_messages_test.py'), '--capnp', capnp_tool],
+)
+
 # Generates system call numbers, dispatch and stubs from the declarations in
 # common-include/base/system. Placed before the include lists below, which include its output
 # directory, and before both consumers.
@@ -815,6 +823,30 @@ foreach name, schema : capnp_schemas
     ),
   }
 endforeach
+
+# Every schema's interfaces, structs and enums as JSON, which tools/trace-report.py --messages decodes
+# traced messages with (library/trace.md#messages). It goes into no image; each mode's system target
+# builds it so the report finds it beside the build that ran.
+rpc_schema_sources = []
+foreach name, schema : capnp_schemas
+  rpc_schema_sources += files(schema)
+endforeach
+
+rpc_schemas_description = custom_target(
+  'rpc-schemas',
+  input: rpc_schema_sources,
+  output: 'rpc-schemas.json',
+  command: [
+    rpc_python,
+    rpc_describe_tool,
+    '--describe',
+    '--output',
+    '@OUTPUT@',
+    '--capnp',
+    capnp_tool,
+  ] + capnp_rpc_import_flags + ['@INPUT@'],
+  build_by_default: true,
+)
 
 # One PIC archive per schema, shared by all consumers. Declarations stay exported since generated
 # headers are also included across shared-library boundaries.
@@ -3068,6 +3100,7 @@ foreach mode : build_modes
       build_always_stale: true,
       build_by_default: true,
     ),
+    rpc_schemas_description,
   )
 
   if machine == 'pc'

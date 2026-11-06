@@ -1,5 +1,7 @@
 @0x87167f894c7971d0;
 
+using Rpc = import "/base/rpc/desktop.capnp";
+
 # An item on the desktop bar: an icon with a tooltip, and what pressing it shows. The service that
 # owns what an item shows serves it under a service name starting `bar.`, and the Shell opens each
 # such name the system's manifests declare and draws what it reports. The Shell is the client: it
@@ -209,6 +211,7 @@ interface BarItem {
   setToggle @4 (toggle :Text, on :Bool) -> ();
 
   # A form was submitted. Answers once the item has acted, with an empty form to close the dialog
-  # or a form to show in its place, as one saying why the submission failed.
-  submit @5 (form :Text, values :List(Value)) -> (form :Form);
+  # or a form to show in its place, as one saying why the submission failed. Secret, since a form
+  # can take a passphrase.
+  submit @5 (form :Text, values :List(Value)) -> (form :Form) $Rpc.secret;
 }

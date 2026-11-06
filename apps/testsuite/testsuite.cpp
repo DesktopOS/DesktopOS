@@ -190,6 +190,7 @@ int debuggeeChild(bool input);
 int testDebugger();
 int testRpcHandleCleanup();
 int useFlows();
+int useMessageTracing(SystemCallError (*openService)(const char *, base::Channel &));
 int testPoll();
 int testEpoll();
 int testEventfd();
@@ -27851,6 +27852,13 @@ int main(int argc, char *argv[], char *[]) {
   // running already shows the handover happened: the Loader mounts /Desktop and adopts its catalog
   // before starting anything, so a running image came from the volume.
   if (auto result = runTest("useNamespace", useNamespace)) {
+    return result;
+  }
+
+  // A traced program's calls, through the in-process services of useFlows, the test service and the
+  // namespace.
+  if (auto result =
+          runTest("message tracing", [] { return desktop::useMessageTracing(openService); })) {
     return result;
   }
 

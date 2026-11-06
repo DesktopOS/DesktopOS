@@ -1,5 +1,6 @@
 @0x86b2e7a7cb7dc90d;
 
+using Rpc = import "/base/rpc/desktop.capnp";
 using Wireless = import "/wireless.capnp".Wireless;
 
 # The wireless service, reached by opening "wireless": the networks the system knows, and which one
@@ -67,9 +68,10 @@ interface WirelessNetworks {
   # wpa2Personal, and empty for open. `hidden` joins by probing for the name. Replies once the radio
   # is joined, with `failure` none, or once it gives up, with the failure, when the network is not
   # remembered. kInvalid for a name or passphrase that cannot be one, or security that cannot be
-  # joined; kNotFound when there is no such radio; kNotReady while Wi-Fi is off.
+  # joined; kNotFound when there is no such radio; kNotReady while Wi-Fi is off. Secret, for the
+  # passphrase.
   join @2 (radio :Text, ssid :Data, security :Wireless.Security, passphrase :Text, hidden :Bool)
-      -> (failure :Wireless.Failure, reason :UInt16);
+      -> (failure :Wireless.Failure, reason :UInt16) $Rpc.secret;
 
   # Leaves whatever the radio is joined to, and pauses it until the next join.
   leave @3 (radio :Text) -> ();

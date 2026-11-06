@@ -15,11 +15,16 @@ namespace desktop::base::rpc {
 namespace {
 
 // The flow a message sent now carries: the thread's, or, from a thread with none, a new one when
-// round trips are traced, so the call can still be followed through the services it reaches.
+// round trips are traced, so the call can still be followed through the services it reaches. A
+// program traced for its messages marks it, so those services record it too.
 uint64_t sendingFlow() {
   auto flow = traceFlow();
-  if (!flow && traceEnabled(TraceCategory::kRpc)) {
+  auto capturing = traceCapturing();
+  if (!flow && (capturing || traceEnabled(TraceCategory::kRpc))) {
     flow = traceNewFlow();
+  }
+  if (capturing) {
+    flow |= kTraceFlowCaptured;
   }
   return flow;
 }
@@ -130,7 +135,8 @@ Client::Result Client::Awaiter::wait() {
 }
 
 Client::Awaiter Client::callBlocking(uint16_t ordinal, capnp::MessageBuilder &request,
-                                     const Handle *handles, size_t handleCount, const char *name) {
+                                     const Handle *handles, size_t handleCount, const char *name,
+                                     MessageFlags flags) {
   MessageHeader header = {};
   header.txid = nextTxid();
   header.magic = kMagic;
@@ -138,7 +144,7 @@ Client::Awaiter Client::callBlocking(uint16_t ordinal, capnp::MessageBuilder &re
   header.flow = sendingFlow();
   header.ordinal = ordinal;
   header.kind = MessageKind::kCall;
-  header.flags = MessageFlags::kNone;
+  header.flags = flags;
 
   // A span on this thread, since the call is made and answered here.
   auto *traced = name ? name : "rpc call";
@@ -168,9 +174,10 @@ Client::Awaiter Client::callBlocking(uint16_t ordinal, capnp::MessageBuilder &re
 }
 
 Client::Awaiter Client::call(uint16_t ordinal, capnp::MessageBuilder &request,
-                             const Handle *handles, size_t handleCount, const char *name) {
+                             const Handle *handles, size_t handleCount, const char *name,
+                             MessageFlags flags) {
   if (!executor_) {
-    return callBlocking(ordinal, request, handles, handleCount, name);
+    return callBlocking(ordinal, request, handles, handleCount, name, flags);
   }
 
   if (spare_.empty()) {
@@ -190,7 +197,7 @@ Client::Awaiter Client::call(uint16_t ordinal, capnp::MessageBuilder &request,
   header.flow = sendingFlow();
   header.ordinal = ordinal;
   header.kind = MessageKind::kCall;
-  header.flags = MessageFlags::kNone;
+  header.flags = flags;
 
   // Opened before the write, so the span covers encoding and the channel write as well as the wait.
   pending->traceName = name ? name : "rpc call";
@@ -216,7 +223,8 @@ Client::Awaiter Client::call(uint16_t ordinal, capnp::MessageBuilder &request,
 }
 
 SystemCallError Client::notify(uint16_t ordinal, capnp::MessageBuilder &request,
-                               const Handle *handles, size_t handleCount, const char *name) {
+                               const Handle *handles, size_t handleCount, const char *name,
+                               MessageFlags flags) {
   MessageHeader header = {};
   header.magic = kMagic;
   header.txid = 0;
@@ -224,7 +232,7 @@ SystemCallError Client::notify(uint16_t ordinal, capnp::MessageBuilder &request,
   header.flow = sendingFlow();
   header.ordinal = ordinal;
   header.kind = MessageKind::kOneWay;
-  header.flags = MessageFlags::kNone;
+  header.flags = flags;
 
   // No span, since nothing comes back; the flow record alone marks it leaving.
   traceFlowOut(TraceCategory::kRpc, name ? name : "rpc message", header.flow);

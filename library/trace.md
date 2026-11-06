@@ -1,9 +1,9 @@
 # Tracing
 
 Tracing records user-space operations, scheduler switches, page faults and I/O,
-and samples which code busy processors are running. Records travel through the debug
-port into `run.log`; the host tool produces text reports, Chrome trace JSON and folded
-stacks.
+samples which code busy processors are running, and records a program's RPC messages.
+Records travel through the debug port into `run.log`; the host tool produces text
+reports, Chrome trace JSON, folded stacks and decoded messages.
 
 ```sh
 tools/run.py test aarch64 --headless --trace=loader,rpc
@@ -11,6 +11,7 @@ tools/trace-report.py out/aarch64/test/run.log
 tools/trace-report.py out/aarch64/test/run.log --tree startFromNamespace
 tools/trace-report.py out/aarch64/test/run.log --mode compare --against /tmp/baseline.log
 tools/trace-report.py out/aarch64/test/run.log --flame --within startFromNamespace > stacks.folded
+tools/trace-report.py out/aarch64/test/run.log --messages
 ```
 
 The runner writes `trace.json` beside `run.log`. It can be opened in Perfetto.
@@ -31,6 +32,7 @@ use the Meson `trace_categories` option, which sets the default of
 | `ui` | A [window host's](ui/README.md#window-host) rebuilds, layout, painting and commits, and [input to photon](#input-to-photon) |
 | `power` | Package and core power from the processor's [energy counters](../kernel/energy.md#tracing) |
 | `sample` | What each busy processor is running, with its stack, a thousand times a second; see [Sampling](#sampling) |
+| `messages` | Permits recording RPC messages with their payloads, for the flows of a program traced for them; see [Messages](#messages) |
 
 The [boot command line](commandline.md) overrides configuration, including an empty
 `trace=` to disable it. The Loader sets its own mask, calls `traceControl` for the
@@ -87,7 +89,11 @@ halves a sample, which matters on a console that moves a byte per register write
 
 Transport lines contain base64 record fragments, process/thread identities and
 sequence information. Each line is emitted in one `debugWrite` call and contains
-whole records, so a lost line does not prevent decoding later lines.
+whole records, so a lost line does not prevent decoding later lines. The kernel puts a
+call of up to 2 KiB on the port whole, under one hold of its lock
+([debug.cpp](../kernel/syscall/debug.cpp)), and a processor waiting for the lock keeps
+waiting while the holder is still writing, so lines from processors flushing at once
+do not interleave.
 
 ## Flows
 
@@ -107,7 +113,8 @@ handler serves that flow across all its awaits and the calls it makes carry it o
 - **Where flows start.** A call from a thread with no flow starts one when `rpc` is traced,
   and so does a service given a call that came without one, for the handler. With `rpc` off,
   flows are carried but not made, so a process tracing nothing still passes on those of the
-  processes that are.
+  processes that are. A program [traced for its messages](#messages) starts them whether or
+  not `rpc` is traced.
 - **What else takes a flow.** A `Task` or `Async` takes the flow current where it is
   created, so work a handler spawns belongs to its call. So would a long-lived loop started
   while handling one, which would carry that flow into everything it does afterwards: create
@@ -133,6 +140,162 @@ arrival of its name, transaction and flow, and the next record leaving the proce
 in as its answer. A transaction is unique only among one caller's outstanding calls, so two
 callers using the same one in the same flow at the same moment could be crossed.
 `trace.json` draws an arrow for each message, from where it left to where it arrived.
+
+## Messages
+
+An `strace` for channels: a program traced for its messages has every RPC it makes and
+answers recorded with its payload, and so does every service its calls reach, for those calls
+and the calls each makes to answer them. The report shows each call's method, decoded
+parameters and results or status, handles and duration, with the calls services made on its
+behalf beneath it.
+
+```sh
+tools/run.py test aarch64 --headless --trace=messages --tests "useNamespace,message tracing"
+tools/trace-report.py out/aarch64/test/run.log --messages
+```
+
+On the desktop, boot with the category and start the program from a terminal with the
+variable set. A step file that opens a terminal from the bar at 1280x800 and runs one:
+`[{"wait": "Desktop shell is ready"}, {"click": [288, 28]}, {"sleep": 6},
+{"type": "DESKTOP_TRACE_MESSAGES=1 ls /User\n"}, {"sleep": 5}]`.
+
+```sh
+tools/drive.py run aarch64 STEPS.json --size 1280x800 --command-line "trace=messages"
+tools/trace-report.py out/aarch64/production/drive.log --messages
+```
+
+Part of what that recorded on 2026-11-06 (aarch64 production build, HVF on an Apple M4 Mac
+mini), lines shortened: `ls` opening the system volume through VFS, with the mount VFS made to
+answer it beneath, then following the `/User` link to the data volume and listing it.
+
+```
+ls (process 13365): 79 messages
++    9.411  Vfs.root() = (root = channel #13382, device = 1)  0.029 ms (served 0.004 ms)
++   11.676  Directory.openDirectory(name = "Desktop") = (directory = channel #13387, device = 2)  0.068 ms (served 0.048 ms)
++   11.690    Vfs: FileSystem.mount(source = "volume/1", readOnly = true) = (root = channel #13387, label = "DESKTOPOS", …)  0.041 ms (served 0.016 ms)
++   17.851  Directory.open(name = "locale-archive") = (file = channel #13392, device = 0, stream = false, …)  0.043 ms (served 0.008 ms)
++   20.034  File.map() = (pages = pageset #13394, offset = 0, size = 529064, …)  0.023 ms (served 0.003 ms)
++   39.856  Directory.open(name = "User") = kInvalid  0.020 ms (served 0.002 ms)
++   43.286  Directory.readLink(name = "User") = (target = "/Volumes/Data", modified = 0, readOnly = false, inode = 6)  0.026 ms (served 0.002 ms)
++   76.556  Directory.list(cursor = 0) = (entries = [(name = "Apps", size = 4096, kind = directory, …), …])  0.020 ms (served 0.003 ms)
+```
+
+Each line is a round trip, at its time from the program's first, in Cap'n Proto's text format;
+the gaps between a program's calls include writing out its own records (see
+[Getting records out](#getting-records-out)). A one-way message has no `=` and no time. A
+call the program received rather than made starts `<-` and its caller. A handle shows as its
+object type and kernel object ID, the same in every process, so a channel returned in one reply
+can be recognized where later messages cross it. The first time is the round trip its caller
+saw, the second how long the service took from reading the call to writing its answer; both
+leave out time the thread spent flushing trace records. `--process NAME` keeps one program's.
+
+### Opting in
+
+- **`messages` in the boot's categories** (`trace=messages`) permits a process to record. On
+  its own it records nothing: a process records the messages of flows a traced program marked.
+- **`DESKTOP_TRACE_MESSAGES=1` in a program's environment** traces it for its messages: it
+  records every message it writes or reads, and grants its own process the `messages` category,
+  since they are its own. Children inherit the variable with the environment, as `strace -f`
+  follows them. `traceSetCapturing` ([trace.h](../user-include/base/trace.h)) does the same
+  from inside a program, as the test does.
+- **The mark.** A traced program sets the top bit of every flow it starts, and of every flow
+  it adopts from a call it is answering (`kTraceFlowCaptured` in
+  [trace_record.h](../common-include/desktop/trace_record.h)). Flows travel in every message's
+  header, so each service the call reaches, and each call it makes to answer, carries the mark
+  without being told. A process with `messages` records each message whose flow is marked.
+
+### Where decoding happens
+
+On the host. The guest records each message as it crosses the channel, at the one place every
+message passes with its header filled in: where [message.cpp](base-rpc/message.cpp) writes and
+reads them, beneath generated and hand-written callers alike. The target's Cap'n Proto runtime
+is built with `CAPNP_LITE`, which has no reflection, and the image holds no schemas, so the
+guest could not decode them without carrying both. The build writes
+`build/<arch>/rpc-schemas.json` describing every interface, struct and enum
+(`capnpc-desktop.py --describe`), built with each mode's system, and the report reads that by
+default for a log in `out/<arch>/<mode>`, or the one `--schemas` names.
+
+[rpc_messages.py](../tools/rpc_messages.py) reads the wire format itself rather than through
+Cap'n Proto, since a payload is often cut short: it shows what the record held and `…` for what
+it did not. It pairs a call with its reply and with the other end's records of both by the two
+channel ends' object IDs and the transaction, and puts each call a service wrote under the
+latest call of the same flow it had read and not yet answered.
+
+Each message is a `kMessage` record in the `messages` category, with its flow as the argument
+and no name. Its data is bytes rather than values: a `TraceMessage`, then the message's 32-byte
+header, then a `TraceMessageHandle` for each of the first eight handles it carried, then as much
+of the payload as the largest record a block holds has room for, about 640 bytes.
+
+| Part | Bytes | |
+|---|---|---|
+| `TraceMessage` | 32 | The channel end's object ID and its peer's, the payload's whole length, the write's status, whether written or read, whether withheld, and the handles carried and described |
+| Header | 32 | As on the wire ([envelope.h](../user-include/base/rpc/envelope.h)): transaction, interface, flow, ordinal, kind, flags, status |
+| Handles | 16 each | Object ID, type and rights, as `objectInfo` reports them |
+| Payload | the rest | Cap'n Proto's framing and the start of its segments |
+
+A message written is stamped before the write, so its caller's round trip starts before the far
+end can read it, and recorded after it with the write's status: one the channel refused is shown
+as not written. One an outbox keeps for a full channel is recorded when it is written.
+
+### Getting records out
+
+A program's buffer flushes when it fills, which for a quiet service could be never. An executor
+whose thread recorded a message since it last flushed waits for work only until it has been
+quiet for 20 ms, and then flushes (`traceQuietDeadline`), so a service's part of a flow
+reaches the console soon after, but not while a call it made is being answered, which would
+count the flush in the round trip. A traced program writes each message out as it records it,
+as `strace` prints each call, so one that leaves through `_exit`, as toybox's commands do, or
+crashes keeps them all; the report leaves those flushes out of its round trips.
+
+### Costs
+
+- **Not recording** costs each message written or read a copy of its header and a test of
+  the category mask, and of its flow's mark where the category is on.
+- **Recording** costs a clock read, an `objectInfo` for each handle carried (and for the channel
+  end, the first time a thread uses it), and a copy into the thread's buffer.
+- **The console** costs most, as for every category: about 3 ms a kilobyte of records under
+  HVF, where the port moves a byte per register write. Measured on 2026-11-06, aarch64 under HVF
+  on an Apple M4 Mac mini:
+  - `tools/run.py test aarch64 --headless --trace=messages --tests "useFlows,useNamespace,message tracing,kernel tracing"`
+    recorded 81 messages from the suite and the services it reached. Records had a median of 136
+    bytes and a mean of 172, holding 76 bytes of payload on average; the largest, the 2,048-byte
+    echo, was 736. Two flushes wrote 5.6 KB of the suite's records in 17.6 ms. Single captured
+    round trips to the test service took 29 and 31 µs.
+  - The RPC benchmark's 64-byte echo on an executor (`--tests "RPC benchmark"`, two runs each)
+    had a median round trip of 17.3 and 17.0 µs without tracing and 17.2 and 17.1 µs with
+    `messages` permitted and no program traced.
+  - The `ls /User` above wrote its 79 messages with a flush each, 1.5 to 2.2 ms apart, so they
+    spanned 0.12 s. The services following it recorded 176 more, written once each went quiet.
+
+### Privacy
+
+- **Secrets are never recorded.** The `$secret` annotation in
+  [desktop.capnp](../user-include/base/rpc/desktop.capnp), on a method or an interface, makes
+  generated code mark its calls and replies `MessageFlags::kSecret`, and a reply takes the flag
+  from its call. A message so marked is recorded with its header, length and handles, but no
+  payload, by whichever end records it, and shows as `<secret>`. `Keys`, `WirelessNetworks.join`,
+  `Wireless.join`, `WirelessSim.addAccessPoint` and `BarItem.submit` are marked. A hand-written
+  caller that leaves the flag off sends its own secret unmarked.
+- **The boot grants following.** Without `messages` in the boot's categories no service records
+  anything, whatever a program marks, so a program cannot make services write out what they do
+  for it. An install traces no categories unless its `system.boot.traceCategories` says so.
+- **Where records go.** To the debug port, as every trace record does, and so into the kernel's
+  log ring, which programs given `logger:read` can read, and into a [kept log](../services/output.md#kept-logs)
+  when `keeplog=` names one.
+
+### Limitations
+
+- **A prefix, not the message.** A payload is cut at about 640 bytes, less with handles, and
+  decoding shows what was kept: large data and long listings are cut.
+- **Flows wander.** A long-lived task started while answering a marked call carries the mark
+  into everything it does afterwards (see [what else takes a flow](#flows)).
+- **Unflushed records are lost**: those of service threads that block outside an executor,
+  which flush only when their buffers fill, and of any service when the machine stops first.
+- **Half exchanges.** An end that recorded nothing, or whose records were lost, leaves half an
+  exchange: a call whose reply was not recorded shows `= <no reply>`, and a reply whose call
+  was not, as one made before its program was traced, shows `(?)` for the parameters.
+- **Only RPC.** Channels that do not carry the RPC library's framing, and shared-memory pipes,
+  are not seen.
 
 ## Critical paths
 

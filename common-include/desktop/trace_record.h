@@ -79,6 +79,13 @@ enum class TraceKind : uint8_t {
   // is the reservation's label, `argument` is the process ID, and the values are the reservation's
   // start and limit and the address its offsets count from (the object's load bias).
   kImage,
+
+  // An RPC message written to or read from a channel, for tracing a program's messages
+  // (library/trace.md#messages). `argument` is the message's flow and there is no name. Unlike
+  // other kinds, the data is bytes rather than values: a TraceMessage, the message's header as it
+  // is on the wire, a TraceMessageHandle for each handle described, then as much of the payload as
+  // fits.
+  kMessage,
 };
 
 // Record categories, which callers filter on. A bit mask rather than a level because categories are
@@ -125,6 +132,11 @@ enum class TraceCategory : uint8_t {
   // objects the samples' addresses fall in. See library/trace.md#sampling.
   kSample,
 
+  // RPC messages with their payloads: every message of a program traced for them, and each message
+  // of a flow it marked in the services that flow reaches. Enabled alone it records nothing; it
+  // permits a process to record. See library/trace.md#messages.
+  kMessages,
+
   kCount
 };
 
@@ -137,8 +149,9 @@ inline constexpr uint64_t kTraceAllCategories =
     (uint64_t{1} << static_cast<unsigned>(TraceCategory::kCount)) - 1;
 
 // Category names as spelled in DESKTOP_TRACE and the host tool's output, indexed by TraceCategory.
-inline constexpr const char *kTraceCategoryNames[] = {
-    "app", "loader", "rpc", "sched", "pager", "compress", "block", "fs", "ui", "power", "sample"};
+inline constexpr const char *kTraceCategoryNames[] = {"app",   "loader",   "rpc",    "sched",
+                                                      "pager", "compress", "block",  "fs",
+                                                      "ui",    "power",    "sample", "messages"};
 
 static_assert(sizeof(kTraceCategoryNames) / sizeof(kTraceCategoryNames[0]) ==
                   static_cast<size_t>(TraceCategory::kCount),
@@ -174,7 +187,8 @@ struct TraceRecord {
   uint8_t nameLength;
 
   // The values after the name, for the kinds that carry them (kSample, kImage, kFlowOut, kFlowIn,
-  // kSwitch and a late kAsyncBegin), and zero for the rest. Each value is written as the
+  // kSwitch and a late kAsyncBegin), and zero for the rest. A kMessage record's data is bytes
+  // instead (see kMessage). Each value is written as the
   // zigzag-encoded difference from the one before it (the first from zero) in unsigned LEB128. A
   // stack's return addresses mostly differ in their low bits, so this keeps a sample to about half
   // the size of whole words, which matters on a console that moves a byte per register write.
@@ -242,6 +256,76 @@ inline size_t traceEncodeValues(const uint64_t *values, size_t count, uint8_t *i
 
   return at;
 }
+
+// The flow bit that marks an operation a traced program started or took part in, which every
+// process permitted to record messages records the messages of. Flows are minted with the process
+// ID in bits 40 to 62 and a counter below, so this bit is free. See library/trace.md#messages.
+inline constexpr uint64_t kTraceFlowCaptured = uint64_t{1} << 63;
+
+// What a kMessage record's data starts with.
+struct TraceMessage {
+  // The object ID of the channel end the message was written to or read from, and of its far end,
+  // zero once that end is gone. A message written on one end is read at the other, so the host
+  // pairs the two records by these.
+  uint64_t channel;
+  uint64_t peer;
+
+  // The bytes after the message's header, Cap'n Proto's framing included, of which the record holds
+  // a prefix.
+  uint32_t length;
+
+  // For a message written, the write's status: zero, or why the channel refused it. Zero for one
+  // read.
+  int32_t status;
+
+  // A TraceMessageDirection.
+  uint8_t direction;
+
+  // TraceMessageFlags.
+  uint8_t flags;
+
+  // The handles the message carried, and how many of them follow as a TraceMessageHandle each:
+  // the first kMaxTraceMessageHandles.
+  uint8_t handles;
+  uint8_t described;
+
+  uint32_t reserved;
+};
+
+static_assert(sizeof(TraceMessage) == 32, "the host tool decodes this layout by hand");
+
+enum class TraceMessageDirection : uint8_t { kWritten, kRead };
+
+// The payload was left out because the message was marked secret (base::rpc::MessageFlags).
+inline constexpr uint8_t kTraceMessageWithheld = 1 << 0;
+
+// Recorded by a program traced for its messages, rather than for its flow's mark, so the host knows
+// whose messages to report.
+inline constexpr uint8_t kTraceMessageTraced = 1 << 1;
+
+// One handle a message carried.
+struct TraceMessageHandle {
+  // The object's ID, as objectInfo reports it, so a handle can be followed between processes: a
+  // channel passed in a reply is the one later messages cross. Zero if it could not be read.
+  uint64_t id;
+
+  // Its ObjectType and HandleRights.
+  uint32_t type;
+  uint32_t rights;
+};
+
+static_assert(sizeof(TraceMessageHandle) == 16, "the host tool decodes this layout by hand");
+
+inline constexpr unsigned kMaxTraceMessageHandles = 8;
+
+// The RPC message header (base::rpc::MessageHeader), which a kMessage record carries after its
+// TraceMessage. Repeated here, since this file is shared with the kernel, which knows nothing of
+// RPC.
+inline constexpr size_t kTraceMessageHeaderBytes = 32;
+
+// The most a kMessage record's data holds: the largest record a block can carry, less its fixed
+// part. The payload gets what the rest leaves.
+inline constexpr size_t kMaxTraceMessageData = kMaxTraceRecordSpan - sizeof(TraceRecord);
 
 // Debug-port line format: TRACE <processId> <threadId> <sequence> <base64>.
 // Each block contains whole records and is independently decodable. Lost/truncated lines

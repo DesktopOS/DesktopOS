@@ -54,8 +54,17 @@ void Handled::promise_type::unhandled_exception() noexcept {
 
 Arrival::Arrival(Message &message, const char *name) : previous_(traceFlow()) {
   auto flow = message.header().flow;
-  if (!flow && traceEnabled(TraceCategory::kRpc)) {
+  auto capturing = traceCapturing();
+  if (!flow && (capturing || traceEnabled(TraceCategory::kRpc))) {
     flow = traceNewFlow();
+  }
+
+  // A program traced for its messages follows what it does to answer a call as it follows what it
+  // starts.
+  if (capturing) {
+    flow |= kTraceFlowCaptured;
+  }
+  if (flow != message.header().flow) {
     message.setFlow(flow);
   }
 
@@ -83,7 +92,8 @@ void Server::start() {
 }
 
 SystemCallError Server::reply(const MessageHeader &to, capnp::MessageBuilder &results,
-                              const Handle *handles, size_t handleCount, const char *name) {
+                              const Handle *handles, size_t handleCount, const char *name,
+                              MessageFlags flags) {
   if (to.txid == 0) {
     return SystemCallError::kInvalid;
   }
@@ -95,7 +105,7 @@ SystemCallError Server::reply(const MessageHeader &to, capnp::MessageBuilder &re
   header.flow = to.flow;
   header.ordinal = to.ordinal;
   header.kind = MessageKind::kReply;
-  header.flags = MessageFlags::kNone;
+  header.flags = (flags | to.flags) & MessageFlags::kSecret;
 
   // Before the write, which can wake the caller, so the reply leaves before it arrives in the
   // trace.
@@ -117,7 +127,7 @@ SystemCallError Server::fail(const MessageHeader &to, SystemCallError status, co
   header.flow = to.flow;
   header.ordinal = to.ordinal;
   header.kind = MessageKind::kReply;
-  header.flags = MessageFlags::kError;
+  header.flags = MessageFlags::kError | (to.flags & MessageFlags::kSecret);
   header.status = static_cast<int32_t>(status);
 
   traceFlowOut(TraceCategory::kRpc, name ? name : "rpc reply", header.flow, header.txid);

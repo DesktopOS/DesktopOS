@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Decode base64 trace records from captured console output.
-Produce ranked reports, span breakdowns, run comparisons, folded stacks or Perfetto JSON.
-Record layout: common-include/desktop/trace_record.h. Usage: library/trace.md."""
+Produce ranked reports, span breakdowns, run comparisons, folded stacks, Perfetto JSON, or a traced program's decoded
+messages. Record layout: common-include/desktop/trace_record.h. Usage: library/trace.md."""
 
 from __future__ import annotations
 
@@ -19,6 +19,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 import faults
+import rpc_messages
 from layout import ARCHITECTURES, MODES, OUT, build_directory
 
 LINE_PREFIX = "TRACE "
@@ -41,8 +42,9 @@ KIND_DROP = 9
 KIND_PROCESS = 10
 KIND_SAMPLE = 11
 KIND_IMAGE = 12
+KIND_MESSAGE = 13
 
-CATEGORIES = ["app", "loader", "rpc", "sched", "pager", "compress", "block", "fs", "ui", "power", "sample"]
+CATEGORIES = ["app", "loader", "rpc", "sched", "pager", "compress", "block", "fs", "ui", "power", "sample", "messages"]
 
 # kMaxTraceValues: the most values a record carries.
 MAX_VALUES = 64
@@ -93,6 +95,9 @@ class Record:
     name: str
     process: int
     values: tuple[int, ...] = ()
+
+    # A kMessage's data, which is bytes rather than values.
+    data: bytes = b""
 
 
 @dataclass
@@ -184,6 +189,7 @@ class Trace:
     images: list[Image] = field(default_factory=list)
     calls: list[Call] = field(default_factory=list)
     hops: list[Hop] = field(default_factory=list)
+    messages: list[rpc_messages.Message] = field(default_factory=list)
 
     def process_name(self, process: int) -> str:
         if process == IDLE_PROCESSOR:
@@ -281,12 +287,18 @@ def decode_records(blocks: list[tuple[int, int, bytes]]) -> tuple[list[Record], 
             # A block contains only whole records, so one that does not decode cleanly to its end arrived damaged. Its
             # records are dropped together rather than partially kept: a truncated line can still decode as base64, and
             # a plausible record read from the damaged remainder is worse than a missing one.
-            if ((at + span) > len(payload)) or (kind > KIND_IMAGE) or (category >= len(CATEGORIES)):
+            if ((at + span) > len(payload)) or (kind > KIND_MESSAGE) or (category >= len(CATEGORIES)):
                 intact = False
                 break
 
             name = payload[at + RECORD_SIZE : at + RECORD_SIZE + length].decode("utf-8", "replace")
-            values = decode_values(payload[at + RECORD_SIZE + length : at + RECORD_SIZE + length + data_length])
+            data = payload[at + RECORD_SIZE + length : at + RECORD_SIZE + length + data_length]
+            if kind == KIND_MESSAGE:
+                block.append(Record(timestamp, thread, argument, kind, category, processor, name, process, (), data))
+                at += span
+                continue
+
+            values = decode_values(data)
             if values is None:
                 intact = False
                 break
@@ -329,6 +341,10 @@ def build(records: list[Record], lost_blocks: int, damaged: int) -> Trace:
             if len(record.values) == 3:
                 start, limit, base = record.values
                 trace.images.append(Image(record.timestamp, record.argument, record.name, start, limit, base))
+        elif record.kind == KIND_MESSAGE:
+            message = rpc_messages.parse(record.timestamp, record.process, record.thread, record.data)
+            if message is not None:
+                trace.messages.append(message)
         elif record.kind == KIND_DROP:
             trace.dropped += record.argument
         elif record.kind == KIND_BEGIN:
@@ -619,6 +635,43 @@ def debug_locations(log: str | None, symbols: str | None, kernel: str | None) ->
             kernel = kernel or os.path.join(directory, "kernel", f"{parts[1]}-Kernel.dbg")
 
     return symbols, kernel
+
+
+def schemas_location(log: str | None, schemas: str | None) -> str | None:
+    """The build's schema description: as given, or for a log in out/<arch>/<mode>, that architecture's build's."""
+    if schemas or not log:
+        return schemas
+
+    parts = os.path.relpath(os.path.realpath(os.path.dirname(os.path.abspath(log))), os.path.realpath(OUT))
+    parts = parts.split(os.sep)
+    if len(parts) == 2 and parts[0] in ARCHITECTURES and parts[1] in MODES:
+        return os.path.join(build_directory(parts[0]), "rpc-schemas.json")
+    return None
+
+
+def messages_report(trace: Trace, location: str | None, only: list[str] | None) -> str:
+    """The traced programs' messages, decoded (library/trace.md#messages)."""
+    if location is None or not os.path.exists(location):
+        sys.stderr.write(
+            "trace-report: no schema description to decode messages with; name the build's rpc-schemas.json with "
+            "--schemas, or build it with ninja rpc-schemas.json\n"
+        )
+        schemas = rpc_messages.Schemas({})
+    else:
+        schemas = rpc_messages.Schemas.load(location)
+
+    flushes: dict[tuple[int, int], list[tuple[int, int]]] = defaultdict(list)
+    for span in trace.spans:
+        if span.name == "traceFlush" and span.end is not None:
+            flushes[(span.process, span.thread)].append((span.start, span.end))
+
+    text = rpc_messages.report(trace.messages, schemas, trace.names, only, flushes)
+    if trace.dropped or trace.lost_blocks or trace.damaged_blocks:
+        text += (
+            f"Incomplete: {trace.dropped} records dropped, {trace.lost_blocks} lines lost and "
+            f"{trace.damaged_blocks} damaged, so some messages may be missing.\n"
+        )
+    return text
 
 
 def within(trace: Trace, name: str) -> list[Sample]:
@@ -1573,6 +1626,19 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--kernel", metavar="FILE", help="the kernel's .dbg file; that mode's for a log in out/<arch>/<mode>"
     )
+    parser.add_argument(
+        "--messages",
+        action="store_true",
+        help="decode the messages of programs traced for them (DESKTOP_TRACE_MESSAGES=1), rather than a report",
+    )
+    parser.add_argument(
+        "--schemas",
+        metavar="FILE",
+        help="the build's rpc-schemas.json, for --messages; the architecture's build's for a log in out/<arch>/<mode>",
+    )
+    parser.add_argument(
+        "--process", action="append", metavar="NAME", help="with --messages, only the traced programs of this name"
+    )
     parser.add_argument("--output", help="write here rather than to standard output")
     arguments = parser.parse_args(argv)
 
@@ -1583,7 +1649,9 @@ def main(argv: list[str] | None = None) -> int:
     directory, kernel = debug_locations(arguments.log, arguments.symbols, arguments.kernel)
     symbols = Symbols(trace, directory, kernel)
 
-    if arguments.flame:
+    if arguments.messages:
+        text = messages_report(trace, schemas_location(arguments.log, arguments.schemas), arguments.process)
+    elif arguments.flame:
         text = folded(trace, symbols, trace.samples)
     elif arguments.mode == "json":
         text = to_chrome_json(trace, symbols)

@@ -11,6 +11,7 @@
 #include <base/system/object.h>
 #include <base/system/port.h>
 #include <base/system/time.h>
+#include <base/trace.h>
 #include <string.h>
 #include <utility>
 
@@ -49,11 +50,198 @@ struct Buffers {
   // read would allocate.
   std::vector<uint64_t> spare[kSpareBuffers];
   size_t spares = 0;
+
+  // Where a traced message's record is assembled, allocated by the first.
+  std::vector<uint8_t> noting;
+
+  // The object IDs of the channel ends this thread last traced messages on, so a traced message
+  // costs one objectInfo for each handle it carries rather than another for its channel too. A
+  // closed handle's value is not given out again soon, since a handle carries a generation.
+  struct Known {
+    Handle handle;
+    uint64_t id = 0;
+    uint64_t peer = 0;
+  };
+  static constexpr size_t kKnown = 8;
+  Known known[kKnown];
+  size_t nextKnown = 0;
 };
 
 thread_local Buffers PerThread;
 
 Buffers *buffers() { return BuffersGone ? nullptr : &PerThread; }
+
+// Recording messages for tracing; see library/trace.md#messages.
+//
+// Every message a process writes or reads passes through this file with its header filled in, so
+// recording here covers generated and hand-written callers alike and costs them nothing else. A
+// message written is noted in two halves around the write: what it carries, read before the write
+// gives its handles away, and the write's status after.
+class Note {
+public:
+  // A message about to be written: `bytes` is all of it, header first. Records nothing until
+  // written() says how the write went.
+  Note(ChannelHandle channel, const void *bytes, size_t size, const Handle *handles,
+       size_t handleCount) {
+    if (!begin(channel, bytes, size, TraceMessageDirection::kWritten, handleCount)) {
+      return;
+    }
+
+    for (size_t index = 0; index < described_; ++index) {
+      ObjectInfo info{};
+      TraceMessageHandle handle{};
+      if (objectInfo(handles[index], &info) == SystemCallError::kSuccess) {
+        handle.id = info.id;
+        handle.type = static_cast<uint32_t>(info.type);
+        handle.rights = static_cast<uint32_t>(static_cast<uint64_t>(info.rights));
+      }
+      describe(index, handle);
+    }
+
+    finish(bytes, size);
+  }
+
+  // A message just read, which is recorded at once.
+  static void read(ChannelHandle channel, const void *bytes, size_t size, const HandleInfo *handles,
+                   size_t handleCount) {
+    Note note;
+    if (!note.begin(channel, bytes, size, TraceMessageDirection::kRead, handleCount)) {
+      return;
+    }
+
+    for (size_t index = 0; index < note.described_; ++index) {
+      TraceMessageHandle handle{};
+      handle.type = static_cast<uint32_t>(handles[index].type);
+      handle.rights = static_cast<uint32_t>(static_cast<uint64_t>(handles[index].rights));
+      ObjectInfo info{};
+      if (objectInfo(handles[index].handle, &info) == SystemCallError::kSuccess) {
+        handle.id = info.id;
+      }
+      note.describe(index, handle);
+    }
+
+    note.finish(bytes, size);
+    note.written(SystemCallError::kSuccess);
+  }
+
+  // Records the message, unless `final` is false and the channel refused it for room, when whoever
+  // wrote it keeps it and writes it again.
+  void written(SystemCallError status, bool final = true) {
+    if (!record_ || (!final && (status == SystemCallError::kNotReady))) {
+      return;
+    }
+
+    auto &noting = *record_;
+    auto writeStatus = static_cast<int32_t>(status);
+    memcpy(noting.data() + offsetof(TraceMessage, status), &writeStatus, sizeof(writeStatus));
+    traceMessage(flow_, noting.data(), used_, started_);
+    record_ = nullptr;
+  }
+
+private:
+  Note() = default;
+
+  // Fills in what comes before the handles, if this message is traced.
+  bool begin(ChannelHandle channel, const void *bytes, size_t size, TraceMessageDirection direction,
+             size_t handleCount) {
+    if (size < sizeof(MessageHeader)) {
+      return false;
+    }
+
+    MessageHeader header;
+    memcpy(&header, bytes, sizeof(header));
+    if ((header.magic != kMagic) || !traceCaptures(header.flow)) {
+      return false;
+    }
+
+    auto *kept = buffers();
+    if (!kept) {
+      return false;
+    }
+    kept->noting.resize(kMaxTraceMessageData);
+
+    // Taken before the write, so the caller's round trip starts before the far end can read it.
+    uint64_t nanoseconds = 0;
+    if (clockGet(Clock::kMonotonic, &nanoseconds) == SystemCallError::kSuccess) {
+      started_ = nanoseconds / 1000;
+    }
+
+    TraceMessage message{};
+    identify(*kept, channel, message);
+    message.length = static_cast<uint32_t>(size - sizeof(MessageHeader));
+    message.direction = static_cast<uint8_t>(direction);
+    message.handles = static_cast<uint8_t>(handleCount);
+    described_ = std::min<size_t>(handleCount, kMaxTraceMessageHandles);
+    message.described = static_cast<uint8_t>(described_);
+
+    // A secret's payload is left out wherever it is recorded, whichever end marked it.
+    secret_ = has(header.flags, MessageFlags::kSecret);
+    if (secret_) {
+      message.flags |= kTraceMessageWithheld;
+    }
+    if (traceCapturing()) {
+      message.flags |= kTraceMessageTraced;
+    }
+
+    static_assert(sizeof(MessageHeader) == kTraceMessageHeaderBytes);
+    memcpy(kept->noting.data(), &message, sizeof(message));
+    memcpy(kept->noting.data() + sizeof(message), &header, sizeof(header));
+    used_ = sizeof(message) + sizeof(header);
+    flow_ = header.flow;
+    record_ = &kept->noting;
+    return true;
+  }
+
+  void describe(size_t index, const TraceMessageHandle &handle) {
+    memcpy(record_->data() + used_ + (index * sizeof(handle)), &handle, sizeof(handle));
+  }
+
+  // Adds as much of the payload as fits after the handles.
+  void finish(const void *bytes, size_t size) {
+    used_ += described_ * sizeof(TraceMessageHandle);
+    if (secret_) {
+      return;
+    }
+
+    auto room = kMaxTraceMessageData - used_;
+    auto length = std::min(size - sizeof(MessageHeader), room);
+    memcpy(record_->data() + used_, static_cast<const uint8_t *>(bytes) + sizeof(MessageHeader),
+           length);
+    used_ += length;
+  }
+
+  // The channel end's object ID and its peer's, from the thread's cache when it has them.
+  static void identify(Buffers &kept, ChannelHandle channel, TraceMessage &message) {
+    for (auto &known : kept.known) {
+      if (known.handle.isValid() && (known.handle == static_cast<Handle>(channel))) {
+        message.channel = known.id;
+        message.peer = known.peer;
+        return;
+      }
+    }
+
+    ObjectInfo info{};
+    if (objectInfo(channel, &info) != SystemCallError::kSuccess) {
+      return;
+    }
+
+    auto &known = kept.known[kept.nextKnown];
+    kept.nextKnown = (kept.nextKnown + 1) % Buffers::kKnown;
+    known.handle = channel;
+    known.id = info.id;
+    known.peer = (info.type == ObjectType::kChannel) ? info.channel.peerId : 0;
+    message.channel = known.id;
+    message.peer = known.peer;
+  }
+
+  // The record being assembled, or null if this message is not traced.
+  std::vector<uint8_t> *record_ = nullptr;
+  size_t used_ = 0;
+  size_t described_ = 0;
+  uint64_t flow_ = 0;
+  uint64_t started_ = 0;
+  bool secret_ = false;
+};
 
 // Keeps a buffer for a later receive on this thread, or frees it.
 void recycle(std::vector<uint64_t> &&words) {
@@ -158,6 +346,7 @@ SystemCallError Message::receive(ChannelHandle channel) {
 
   size_ = size;
   handleCount_ = count;
+  Note::read(channel, words_.data(), size_, handles_, handleCount_);
   return SystemCallError::kSuccess;
 }
 
@@ -208,6 +397,8 @@ SystemCallError Message::call(ChannelHandle channel, const void *bytes, size_t s
   arguments.handles = handles;
   arguments.handleCount = handleCount;
 
+  Note note(channel, bytes, size, handles, handleCount);
+
   SystemCallError status;
   for (;;) {
     arguments.replyBytes = incoming.data();
@@ -225,10 +416,13 @@ SystemCallError Message::call(ChannelHandle channel, const void *bytes, size_t s
       break;
     }
     if (auto waited = waitWritable(channel); waited != SystemCallError::kSuccess) {
+      note.written(waited);
       return waited;
     }
   }
 
+  // A call whose reply failed was still written.
+  note.written(sent ? SystemCallError::kSuccess : status);
   if (status != SystemCallError::kSuccess) {
     return status;
   }
@@ -240,6 +434,7 @@ SystemCallError Message::call(ChannelHandle channel, const void *bytes, size_t s
   memcpy(words_.data(), incoming.data(), arguments.replySize);
   size_ = arguments.replySize;
   handleCount_ = arguments.replyHandleCount;
+  Note::read(channel, words_.data(), size_, handles_, handleCount_);
   return SystemCallError::kSuccess;
 }
 
@@ -309,8 +504,13 @@ size_t assemble(const MessageHeader &header, capnp::MessageBuilder &payload,
 }
 } // namespace
 
-SystemCallError send(ChannelHandle channel, const MessageHeader &header,
-                     capnp::MessageBuilder &payload, const Handle *handles, size_t handleCount) {
+namespace {
+
+// rpc::send, for the outbox too. `final` is false where a message the channel refuses for room is
+// kept and written later, which records it then.
+SystemCallError sendMessage(ChannelHandle channel, const MessageHeader &header,
+                            capnp::MessageBuilder &payload, const Handle *handles,
+                            size_t handleCount, bool final) {
   // Refused here rather than by the channel, so a message that could never be written is never kept
   // for a full one either. The caller still holds the handles.
   if (handleCount > kMaxMessageHandles) {
@@ -327,7 +527,9 @@ SystemCallError send(ChannelHandle channel, const MessageHeader &header,
     return SystemCallError::kOutOfBounds;
   }
 
+  Note note(channel, buffer.data(), bytes, handles, handleCount);
   auto status = channelWrite(channel, buffer.data(), bytes, handles, handleCount);
+  note.written(status, final);
 
   // Kept for the next message unless it grew past what a receive buffer may keep, so one large
   // message does not hold its memory for the thread's life.
@@ -338,8 +540,21 @@ SystemCallError send(ChannelHandle channel, const MessageHeader &header,
   return status;
 }
 
+SystemCallError sendHeader(ChannelHandle channel, const MessageHeader &header, bool final) {
+  Note note(channel, &header, sizeof(header), nullptr, 0);
+  auto status = channelWrite(channel, &header, sizeof(header), nullptr, 0);
+  note.written(status, final);
+  return status;
+}
+} // namespace
+
+SystemCallError send(ChannelHandle channel, const MessageHeader &header,
+                     capnp::MessageBuilder &payload, const Handle *handles, size_t handleCount) {
+  return sendMessage(channel, header, payload, handles, handleCount, true);
+}
+
 SystemCallError send(ChannelHandle channel, const MessageHeader &header) {
-  return channelWrite(channel, &header, sizeof(header), nullptr, 0);
+  return sendHeader(channel, header, true);
 }
 
 SystemCallError call(ChannelHandle channel, const MessageHeader &header,
@@ -427,8 +642,11 @@ Task writeKept(std::shared_ptr<Outbox::State> state) {
     auto &next = state->kept.front();
     auto status = unwaitable;
     if (status == SystemCallError::kSuccess) {
+      Note note(state->channel, next.words.data(), next.bytes, next.handles.data(),
+                next.handles.size());
       status = channelWrite(state->channel, next.words.data(), next.bytes, next.handles.data(),
                             next.handles.size());
+      note.written(status, false);
 
       if (status == SystemCallError::kNotReady) {
         // Room for the largest message, so the head fits when this resumes unless something else
@@ -526,7 +744,7 @@ SystemCallError Outbox::send(const MessageHeader &header, capnp::MessageBuilder 
 
   // Nothing ahead of it, so the channel decides.
   if (state.kept.empty()) {
-    auto status = rpc::send(state.channel, header, payload, handles, handleCount);
+    auto status = sendMessage(state.channel, header, payload, handles, handleCount, false);
     if (status != SystemCallError::kNotReady) {
       return status;
     }
@@ -551,7 +769,7 @@ SystemCallError Outbox::send(const MessageHeader &header, Limit limit) {
   }
 
   if (state.kept.empty()) {
-    auto status = rpc::send(state.channel, header);
+    auto status = sendHeader(state.channel, header, false);
     if (status != SystemCallError::kNotReady) {
       return status;
     }

@@ -50,6 +50,9 @@ std::atomic_uint64_t NextFlow{1};
 
 uint64_t ProcessId = 0;
 
+// Whether this process is traced for its messages; see traceCapturing.
+std::atomic_bool Capturing{false};
+
 struct Buffer {
   uint8_t *bytes = nullptr;
   size_t used = 0;
@@ -76,6 +79,9 @@ thread_local bool Flushing = false;
 // or not anything is traced.
 thread_local uint64_t CurrentFlow = 0;
 
+// Whether the thread has recorded a message since it last flushed; see traceQuietDeadline.
+thread_local bool Captured = false;
+
 uint64_t nowMicroseconds() {
   uint64_t nanoseconds = 0;
   if (clockGet(Clock::kMonotonic, &nanoseconds) != SystemCallError::kSuccess) {
@@ -95,12 +101,20 @@ void initialize() {
     ProcessId = self.id;
   }
 
-  const char *requested = getenv("DESKTOP_TRACE");
-  if (!requested) {
-    return;
+  uint64_t categories = 0;
+  if (const char *requested = getenv("DESKTOP_TRACE")) {
+    categories = traceParseCategories(requested);
   }
 
-  Categories.store(traceParseCategories(requested), std::memory_order_relaxed);
+  // A program traced for its messages records its own whatever the boot permits, since they are its
+  // own data.
+  const char *messages = getenv("DESKTOP_TRACE_MESSAGES");
+  if (messages && *messages && strcmp(messages, "0")) {
+    Capturing.store(true, std::memory_order_relaxed);
+    categories |= traceCategoryBit(TraceCategory::kMessages);
+  }
+
+  Categories.store(categories, std::memory_order_relaxed);
 }
 
 uint64_t categoriesNow() {
@@ -219,10 +233,13 @@ void writeBlock(Buffer *held, const uint8_t *from, size_t length) {
 //
 // The caller supplies the timestamp because the flush must record when it started, which it can
 // only do after finishing.
+//
+// `raw` is data written as it is rather than as values, for a kMessage, cut to kMaxTraceMessageData
+// and carried with no name.
 bool reserve(Buffer *held, uint64_t timestamp, TraceKind kind, TraceCategory category,
              const char *name, uint64_t argument, const uint64_t *values = nullptr,
-             size_t count = 0) {
-  size_t nameLength = name ? strlen(name) : 0;
+             size_t count = 0, const void *raw = nullptr, size_t rawLength = 0) {
+  size_t nameLength = (name && !raw) ? strlen(name) : 0;
   auto longest = count ? kMaxTraceValuedNameLength : kMaxTraceNameLength;
   if (nameLength > longest) {
     nameLength = longest;
@@ -231,7 +248,13 @@ bool reserve(Buffer *held, uint64_t timestamp, TraceKind kind, TraceCategory cat
   if (count > kMaxTraceValues) {
     count = kMaxTraceValues;
   }
-  auto dataLength = traceEncodeValues(values, count, nullptr);
+  if (raw) {
+    count = 0;
+  }
+  if (rawLength > kMaxTraceMessageData) {
+    rawLength = kMaxTraceMessageData;
+  }
+  auto dataLength = raw ? rawLength : traceEncodeValues(values, count, nullptr);
 
   // Padded so the next record is aligned, letting the host walk a block without explicit offsets.
   auto span = traceRecordSpan(nameLength, dataLength);
@@ -263,7 +286,11 @@ bool reserve(Buffer *held, uint64_t timestamp, TraceKind kind, TraceCategory cat
     memcpy(into, name, nameLength);
   }
 
-  traceEncodeValues(values, count, into + nameLength);
+  if (raw) {
+    memcpy(into + nameLength, raw, rawLength);
+  } else {
+    traceEncodeValues(values, count, into + nameLength);
+  }
 
   // Padding is zeroed so identical work produces identical bytes and traces can be compared.
   auto written = nameLength + dataLength;
@@ -396,8 +423,11 @@ namespace {
 
 // The process ID in the high bits and a counter in the low bits, so processes cannot collide and a
 // reader can pair a flow's ends without knowing who talks to whom.
+//
+// The process ID keeps below bit 63, which marks a flow traced for its messages.
 uint64_t mintIdentity() {
-  return (ProcessId << 40) | (NextFlow.fetch_add(1, std::memory_order_relaxed) & 0xffffffffff);
+  return ((ProcessId & 0x7fffff) << 40) |
+         (NextFlow.fetch_add(1, std::memory_order_relaxed) & 0xffffffffff);
 }
 
 // A hop's values: its detail, when it has one, then anything after it.
@@ -421,7 +451,61 @@ void traceSetFlow(uint64_t flow) { CurrentFlow = flow; }
 uint64_t traceNewFlow() {
   // Read first, for the process ID initialize() collects.
   categoriesNow();
-  return mintIdentity();
+  auto flow = mintIdentity();
+  if (Capturing.load(std::memory_order_relaxed)) {
+    flow |= kTraceFlowCaptured;
+  }
+  return flow;
+}
+
+bool traceCapturing() {
+  categoriesNow();
+  return Capturing.load(std::memory_order_relaxed);
+}
+
+void traceSetCapturing(bool capturing) {
+  // Read first, so the environment read later cannot undo this.
+  categoriesNow();
+  Capturing.store(capturing, std::memory_order_relaxed);
+}
+
+bool traceCaptures(uint64_t flow) {
+  if (!(categoriesNow() & traceCategoryBit(TraceCategory::kMessages))) {
+    return false;
+  }
+
+  return (flow & kTraceFlowCaptured) || Capturing.load(std::memory_order_relaxed);
+}
+
+void traceMessage(uint64_t flow, const void *data, size_t length, uint64_t timestamp) {
+  auto now = timestamp ? timestamp : nowMicroseconds();
+  auto *held = prepare(TraceCategory::kMessages, now);
+  if (!held || !reserve(held, now, TraceKind::kMessage, TraceCategory::kMessages, nullptr, flow,
+                        nullptr, 0, data, length)) {
+    return;
+  }
+
+  // A traced program writes each message out as it records it, as strace prints each call: one
+  // that leaves through _exit, as toybox's commands do, or crashes keeps every record, and nothing
+  // waits for it to go quiet. The report leaves the flushes out of its round trips. Services
+  // following its flows write theirs once quiet; see traceQuietDeadline.
+  if (Capturing.load(std::memory_order_relaxed)) {
+    traceFlush();
+  } else {
+    Captured = true;
+  }
+}
+
+uint64_t traceQuietDeadline() {
+  // Long enough to outlast most traced round trips, so a caller waiting for an answer flushes after
+  // it rather than during it.
+  constexpr uint64_t kQuietNanoseconds = 20'000'000;
+
+  uint64_t now = 0;
+  if (!Captured || (clockGet(Clock::kMonotonic, &now) != SystemCallError::kSuccess)) {
+    return kDeadlineNever;
+  }
+  return now + kQuietNanoseconds;
 }
 
 void traceFlowOut(TraceCategory category, const char *name, uint64_t flow, uint64_t detail) {
@@ -512,6 +596,7 @@ void traceFlush() {
 
   held->used = 0;
   Flushing = false;
+  Captured = false;
 
   // A flush is expensive and happens mid-measurement, so it is recorded as its own span. Otherwise
   // the gap would be charged to whichever span contained it.

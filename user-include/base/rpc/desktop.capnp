@@ -44,3 +44,10 @@ annotation oneWay @0x8ac7a994bcf57158 (method) :Void;
 # The method must have no results. Generated handler contexts have no reply/fail target.
 # A full channel keeps the message up to the outbox's limits (see Outbox in message.h) and
 # returns a send failure past them; callers such as logging may choose to drop it.
+
+annotation secret @0xd3e1f0c6a8b25e47 (method, interface) :Void;
+# Marks a method, or every method of an interface, as carrying something secret in its parameters
+# or results, such as a password or a key. Generated code marks its calls and replies with
+# MessageFlags::kSecret, and a traced message so marked is recorded without its payload. See
+# library/trace.md#messages.
+#   password @4 (host :Text) -> (password :Text) $secret;

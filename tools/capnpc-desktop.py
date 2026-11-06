@@ -2,11 +2,14 @@
 """Generate DesktopOS RPC metadata from a Cap'n Proto CodeGeneratorRequest.
 Run capnp compile and write interface IDs, method ordinals and typed handle
 transfer helpers to --output. Handle fields contain presence markers; actual
-handles travel beside the payload. See user-include/base/rpc/envelope.h."""
+handles travel beside the payload. See user-include/base/rpc/envelope.h.
+With --describe, write instead a JSON description of every interface, struct
+and enum, which tools/rpc_messages.py decodes traced messages with."""
 
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import subprocess
 import sys
@@ -17,6 +20,9 @@ ANNOTATION_NAME = "handle"
 
 # The method annotation marking a call fire-and-forget, also looked up by name.
 ONE_WAY_ANNOTATION_NAME = "oneWay"
+
+# The method or interface annotation marking payloads secret, also looked up by name.
+SECRET_ANNOTATION_NAME = "secret"
 
 # $Cxx.namespace, declared by capnp's own c++.capnp. Its ID is fixed by that file, so it is a constant, unlike the
 # handle annotation's.
@@ -121,21 +127,26 @@ def find_annotation(request) -> tuple[int | None, dict[int, str]]:
     return None, {}
 
 
-def find_one_way_annotation(request) -> int | None:
-    """The $oneWay annotation's id, or None when nothing in this schema references it."""
+def find_void_annotation(request, name: str) -> int | None:
+    """The id of a Void annotation declared in desktop.capnp, or None when nothing in this schema references it."""
     for node in request.nodes:
         if node.which() != "annotation":
             continue
 
-        if node.displayName.rsplit(":", 1)[-1] != ONE_WAY_ANNOTATION_NAME:
+        if node.displayName.rsplit(":", 1)[-1] != name:
             continue
 
         if node.annotation.type.which() != "void":
-            raise GenerateError(f"the {ONE_WAY_ANNOTATION_NAME} annotation takes a value")
+            raise GenerateError(f"the {name} annotation takes a value")
 
         return node.id
 
     return None
+
+
+def find_one_way_annotation(request) -> int | None:
+    """The $oneWay annotation's id, or None when nothing in this schema references it."""
+    return find_void_annotation(request, ONE_WAY_ANNOTATION_NAME)
 
 
 def returns_nothing(by_id, struct_id: int) -> bool:
@@ -199,7 +210,15 @@ def handles_of(request, by_id, struct_id: int, annotation_id: int, values: dict[
 
 
 class Method:
-    def __init__(self, ordinal: int, name: str, params: list[Handle], results: list[Handle], one_way: bool = False):
+    def __init__(
+        self,
+        ordinal: int,
+        name: str,
+        params: list[Handle],
+        results: list[Handle],
+        one_way: bool = False,
+        secret: bool = False,
+    ):
         self.ordinal = ordinal
         self.name = name
         self.params = params
@@ -208,6 +227,14 @@ class Method:
         # Fire-and-forget: sent as MessageKind::kOneWay, with no reply. See $oneWay in
         # user-include/base/rpc/desktop.capnp.
         self.one_way = one_way
+
+        # Calls and replies are marked MessageFlags::kSecret, so a trace leaves their payloads out. See $secret.
+        self.secret = secret
+
+    def trace_arguments(self, interface: Interface) -> str:
+        """The name a message is traced under, and its flags when it has any, as the last arguments of a send."""
+        named = f'"{interface.name}.{self.name}"'
+        return f"{named}, ::desktop::base::rpc::MessageFlags::kSecret" if self.secret else named
 
 
 class Interface:
@@ -239,6 +266,7 @@ def interfaces_in(request, file_id: int) -> list[Interface]:
     by_id = {node.id: node for node in request.nodes}
     annotation_id, values = find_annotation(request)
     one_way_id = find_one_way_annotation(request)
+    secret_id = find_void_annotation(request, SECRET_ANNOTATION_NAME)
     scope = capnp_scope(request, file_id)
 
     found = []
@@ -247,6 +275,7 @@ def interfaces_in(request, file_id: int) -> list[Interface]:
             continue
 
         name = node.displayName[node.displayNamePrefixLength :]
+        all_secret = secret_id is not None and any(a.id == secret_id for a in node.annotations)
 
         methods = []
         # A method's ordinal is its index here. codeOrder is the order it was written in, which may differ after a
@@ -265,6 +294,7 @@ def interfaces_in(request, file_id: int) -> list[Interface]:
                     handles_of(request, by_id, method.paramStructType, annotation_id, values, f"{name}.{method.name}"),
                     handles_of(request, by_id, method.resultStructType, annotation_id, values, f"{name}.{method.name}"),
                     one_way,
+                    all_secret or (secret_id is not None and any(a.id == secret_id for a in method.annotations)),
                 )
             )
 
@@ -588,7 +618,7 @@ def emit_request(out: list[str], interface: Interface, method: Method) -> None:
     # time: the transport knows the interface and the caller knows the method.
     out.append(
         f"      auto inner = client_->call({method.ordinal}, *builder_, {carried}, count,"
-        f' "{interface.name}.{method.name}");'
+        f" {method.trace_arguments(interface)});"
     )
 
     if method.params:
@@ -645,7 +675,7 @@ def emit_one_way_request(out: list[str], interface: Interface, method: Method) -
     out.append("")
     out.append(
         f"      auto status = client_->notify({method.ordinal}, *builder_, {carried}, count,"
-        f' "{interface.name}.{method.name}");'
+        f" {method.trace_arguments(interface)});"
     )
 
     if method.params:
@@ -772,7 +802,7 @@ def emit_context(out: list[str], interface: Interface, method: Method) -> None:
     out.append("")
     out.append(
         f"      auto status = server_.reply(message_.header(), *response_, {carried}, count,"
-        f' "{interface.name}.{method.name}");'
+        f" {method.trace_arguments(interface)});"
     )
 
     if method.results:
@@ -1067,19 +1097,114 @@ def emit(interfaces: list[Interface], schema_header: str) -> str:
     return "\n".join(out) + "\n"
 
 
+def describe_type(kind) -> dict:
+    """A slot's type, as tools/rpc_messages.py reads it."""
+    which = kind.which()
+    if which == "list":
+        return {"kind": "list", "element": describe_type(kind.list.elementType)}
+    if which == "struct":
+        return {"kind": "struct", "id": f"{kind.struct.typeId:#x}"}
+    if which == "enum":
+        return {"kind": "enum", "id": f"{kind.enum.typeId:#x}"}
+    return {"kind": which}
+
+
+def describe_default(slot):
+    """A scalar slot's default, which the wire format stores the field's value exclusive-ored with. None for a pointer,
+    whose default the decoder does not need: an absent pointer is shown as absent."""
+    value = slot.defaultValue
+    which = value.which()
+    if which in ("void", "text", "data", "list", "struct", "interface", "anyPointer"):
+        return None
+    if which == "enum":
+        return value.enum
+    return getattr(value, which)
+
+
+def describe(request) -> dict:
+    """Every interface, struct and enum in the request, by ID, for decoding messages without Cap'n Proto."""
+    annotation_id, values = find_annotation(request)
+    one_way_id = find_one_way_annotation(request)
+    secret_id = find_void_annotation(request, SECRET_ANNOTATION_NAME)
+
+    def marked(annotations, wanted) -> bool:
+        return wanted is not None and any(a.id == wanted for a in annotations)
+
+    interfaces = {}
+    structs = {}
+    enums = {}
+    for node in request.nodes:
+        name = node.displayName.rsplit(":", 1)[-1]
+        which = node.which()
+        if which == "interface":
+            all_secret = marked(node.annotations, secret_id)
+            interfaces[f"{node.id:#x}"] = {
+                "name": name,
+                "methods": [
+                    {
+                        "name": method.name,
+                        "params": f"{method.paramStructType:#x}",
+                        "results": f"{method.resultStructType:#x}",
+                        "oneWay": marked(method.annotations, one_way_id),
+                        "secret": all_secret or marked(method.annotations, secret_id),
+                    }
+                    for method in node.interface.methods
+                ],
+            }
+        elif which == "enum":
+            enums[f"{node.id:#x}"] = {"name": name, "enumerants": [e.name for e in node.enum.enumerants]}
+        elif which == "struct":
+            fields = []
+            for field in node.struct.fields:
+                described = {
+                    "name": field.name,
+                    "discriminant": None if field.discriminantValue == 0xFFFF else field.discriminantValue,
+                }
+                if field.which() == "group":
+                    described["group"] = f"{field.group.typeId:#x}"
+                else:
+                    described["offset"] = field.slot.offset
+                    described["type"] = describe_type(field.slot.type)
+                    described["default"] = describe_default(field.slot)
+                    handle = [a for a in field.annotations if annotation_id is not None and a.id == annotation_id]
+                    if handle and handle[0].value.which() == "enum":
+                        described["handle"] = values.get(handle[0].value.enum, "any")
+                fields.append(described)
+
+            structs[f"{node.id:#x}"] = {
+                "name": name,
+                "dataWords": node.struct.dataWordCount,
+                "pointers": node.struct.pointerCount,
+                "discriminantCount": node.struct.discriminantCount,
+                "discriminantOffset": node.struct.discriminantOffset,
+                "fields": fields,
+            }
+
+    return {"interfaces": interfaces, "structs": structs, "enums": enums}
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--output", required=True, help="the header to write")
+    parser.add_argument("--output", required=True, help="the header, or with --describe the JSON, to write")
     parser.add_argument("--capnp", default="capnp", help="the host capnp compiler")
     parser.add_argument("--import-path", action="append", default=[], help="passed to capnp compile")
-    parser.add_argument("--schema-header", required=True, help="the capnp-generated header to include")
+    parser.add_argument("--schema-header", help="the capnp-generated header to include")
+    parser.add_argument("--describe", action="store_true", help="describe every schema's types as JSON instead")
     parser.add_argument("sources", nargs="+", help="the schema files")
     options = parser.parse_args()
+    if not options.describe and not options.schema_header:
+        parser.error("--schema-header is required unless --describe is given")
 
     try:
         schema = load_schema_module()
 
         with request_for(schema, options.capnp, options.import_path, options.sources) as request:
+            if options.describe:
+                text = json.dumps(describe(request), indent=1, sort_keys=True) + "\n"
+                with open(options.output, "w", encoding="utf-8") as handle:
+                    handle.write(text)
+                return 0
+
             wanted = {os.path.basename(source) for source in options.sources}
 
             interfaces = []

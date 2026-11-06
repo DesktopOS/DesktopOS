@@ -46,8 +46,21 @@ enum class MessageFlags : uint8_t {
   // The reply carries `status` instead of results, for failures the interface cannot describe (an
   // unimplemented ordinal, an undecodable payload), which cannot be expressed in the method's
   // result shape.
-  kError = 1 << 0
+  kError = 1 << 0,
+
+  // The payload holds something secret, such as a password or a key, and is never recorded when the
+  // message is traced (library/trace.md#messages). Set by generated code for a $secret method's
+  // calls and replies, and a reply takes it from its call.
+  kSecret = 1 << 1
 };
+
+constexpr MessageFlags operator|(MessageFlags left, MessageFlags right) {
+  return static_cast<MessageFlags>(static_cast<uint8_t>(left) | static_cast<uint8_t>(right));
+}
+
+constexpr MessageFlags operator&(MessageFlags left, MessageFlags right) {
+  return static_cast<MessageFlags>(static_cast<uint8_t>(left) & static_cast<uint8_t>(right));
+}
 
 // Whether every flag in `wanted` is set. Defined here rather than using desktop/types.h's bitmask
 // operators, as in handle.h, to avoid pulling in <type_traits> and <exception>.
@@ -79,7 +92,8 @@ struct MessageHeader {
   // The operation this message is part of (see base::traceFlow), or zero. A call carries its
   // caller's, a reply the call's, and a service handling a call makes it its own, so the calls it
   // makes to answer carry it on. A trace follows one operation through every service it reaches by
-  // this; nothing else reads it. See library/trace.md#flows.
+  // this, and its top bit marks an operation whose messages are recorded
+  // (library/trace.md#messages); nothing else reads it. See library/trace.md#flows.
   uint64_t flow;
 
   // The method's index within the interface: its @n in the schema.

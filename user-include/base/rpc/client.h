@@ -178,17 +178,19 @@ public:
   //
   // `name` is the round trip's trace name, "Interface.method", supplied by the generated request
   // (the only place both parts are known at compile time). Null uses "rpc call", as for
-  // hand-written callers.
+  // hand-written callers. `flags` is kSecret for a $secret method, whose payloads a trace leaves
+  // out.
   Awaiter call(uint16_t ordinal, capnp::MessageBuilder &request, const Handle *handles = nullptr,
-               size_t handleCount = 0, const char *name = nullptr);
+               size_t handleCount = 0, const char *name = nullptr,
+               MessageFlags flags = MessageFlags::kNone);
 
   // Sends a message expecting no reply. It has no transaction, so there is nothing to wait for;
   // returns whether the write succeeded. A full channel keeps it, up to the outbox's bounded
-  // limits, past which it returns kNotReady. It carries a flow as a call does, and `name` is as
-  // for call(), with "rpc message" for null.
+  // limits, past which it returns kNotReady. It carries a flow as a call does, and `name` and
+  // `flags` are as for call(), with "rpc message" for a null name.
   SystemCallError notify(uint16_t ordinal, capnp::MessageBuilder &request,
                          const Handle *handles = nullptr, size_t handleCount = 0,
-                         const char *name = nullptr);
+                         const char *name = nullptr, MessageFlags flags = MessageFlags::kNone);
 
 private:
   Task reader(std::shared_ptr<bool> alive);
@@ -205,7 +207,7 @@ private:
 
   // call() and notify() for a blocking client.
   Awaiter callBlocking(uint16_t ordinal, capnp::MessageBuilder &request, const Handle *handles,
-                       size_t handleCount, const char *name);
+                       size_t handleCount, const char *name, MessageFlags flags);
 
   // Null for a blocking client.
   Executor *executor_ = nullptr;

@@ -138,10 +138,11 @@ public:
   // the service's memory.
   //
   // The reply carries the call's flow, and `name`, the method's "Interface.method", names its
-  // leaving in a trace ("rpc reply" for null).
+  // leaving in a trace ("rpc reply" for null). `flags` is kSecret for a $secret method, whose
+  // payloads a trace leaves out; a reply to a call marked kSecret is marked too.
   SystemCallError reply(const MessageHeader &to, capnp::MessageBuilder &results,
                         const Handle *handles = nullptr, size_t handleCount = 0,
-                        const char *name = nullptr);
+                        const char *name = nullptr, MessageFlags flags = MessageFlags::kNone);
 
   // Replies to a call with a failure the interface cannot describe (an unimplemented ordinal, an
   // undecodable payload). One-way messages and events have no transaction, so this does nothing for
@@ -211,9 +212,10 @@ public:
   // As Server's, failing with kBadFile once the server is gone, as a reply after close() does.
   SystemCallError reply(const MessageHeader &to, capnp::MessageBuilder &results,
                         const Handle *handles = nullptr, size_t handleCount = 0,
-                        const char *name = nullptr) const {
+                        const char *name = nullptr,
+                        MessageFlags flags = MessageFlags::kNone) const {
     auto *server = get();
-    return server ? server->reply(to, results, handles, handleCount, name)
+    return server ? server->reply(to, results, handles, handleCount, name, flags)
                   : SystemCallError::kBadFile;
   }
 
@@ -237,8 +239,9 @@ private:
 // A call arriving, from the dispatcher's point of view: for the rest of its scope, the call's flow
 // is the thread's (see library/trace.md#flows), so the handler coroutine made inside takes it as
 // its own and the calls it makes carry it. A call that came without one is given a new flow when
-// round trips are traced, which its reply carries back. Also records the call arriving, under
-// `name`, the method's "Interface.method".
+// round trips are traced, which its reply carries back. In a program traced for its messages, the
+// flow is marked (library/trace.md#messages), so the calls the handler makes are followed. Also
+// records the call arriving, under `name`, the method's "Interface.method".
 //
 // The generated dispatcher makes one around each method's handler, before the context takes the
 // message. The flow the thread had before is restored once the handler first suspends or finishes.
