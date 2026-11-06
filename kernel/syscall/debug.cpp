@@ -12,13 +12,23 @@
 #include <kernel/kernel.h>
 #include <kernel/pageset.h>
 #include <kernel/system.h>
+#include <memory>
+#include <new>
 
 // The kernel side of common-include/base/system/debug.h.
 namespace desktop::kernel::syscall {
 
-// Larger writes are done in several passes. The buffer is on the kernel stack, which is four pages,
-// most needed by the exception unwinder.
+// What a write is staged in on the kernel stack, which is four pages, most needed by the exception
+// unwinder. debugLogRead copies in chunks of this size.
 constexpr size_t kMaxWriteLength = 256;
+
+// The most a write puts on the port in one piece, under one hold of the port's lock, staged through
+// the heap when it is longer than the stack's buffer. A line no longer than this is never cut by
+// another processor's write: the trace transport writes lines of about a kilobyte from many
+// processes at once, and depends on each arriving whole
+// (library/trace.md#record-and-buffer-design). Bounded, since the port is held at high level and
+// other processors wanting it spin there.
+constexpr size_t kWholeWriteLength = 2048;
 
 SystemCallError debugWrite(const void *buffer, size_t length, size_t *written) {
   if (!isUserRange(buffer, length)) {
@@ -33,9 +43,20 @@ SystemCallError debugWrite(const void *buffer, size_t length, size_t *written) {
 
   size_t count = 0;
 
+  char small[kMaxWriteLength];
+  char *local = small;
+  size_t capacity = sizeof(small);
+  std::unique_ptr<char[]> large;
+  if (length > sizeof(small)) {
+    large.reset(new (std::nothrow) char[kWholeWriteLength]);
+    if (large) {
+      local = large.get();
+      capacity = kWholeWriteLength;
+    }
+  }
+
   while (count < length) {
-    char local[kMaxWriteLength];
-    auto chunk = std::min(length - count, sizeof(local));
+    auto chunk = std::min(length - count, capacity);
 
     // Validate one chunk at a time rather than the whole buffer: the length is the caller's, and
     // validating a terabyte (faulting in every page of a reservation) would itself cause the damage

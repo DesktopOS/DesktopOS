@@ -27,9 +27,19 @@ namespace {
 // zero-initialized by the loader and needs no constructor.
 std::atomic<bool> PortBusy;
 
-// Long enough that an uncontended processor never reaches it, short enough that a stuck holder
-// costs a pause rather than the log. When the budget runs out, the write proceeds anyway: a
-// processor that faulted while holding this must not silence every other processor.
+// Counts the bytes the port's holder has written, so a processor waiting for the port can tell a
+// holder making progress from a stuck one.
+std::atomic<uint64_t> PortProgress;
+
+// How long a waiter spins without seeing the holder write a byte. Long enough that a live holder
+// never exhausts it, short enough that a stuck holder costs a pause rather than the log. When the
+// budget runs out, the write proceeds anyway: a processor that faulted while holding this must not
+// silence every other processor.
+//
+// Counted from the holder's last byte rather than from when the wait began, since a line of a
+// kilobyte takes milliseconds on an emulated serial port, and several processors flushing traces
+// queue behind one another: a fixed budget ran out behind a live holder, and the two wrote over
+// each other a character at a time.
 constexpr unsigned kSpinBudget = 1u << 20;
 
 // Raises the level before taking the flag, so this processor cannot be interrupted by something
@@ -38,12 +48,18 @@ constexpr unsigned kSpinBudget = 1u << 20;
 class PortLock {
 public:
   PortLock() : previousIrql_(kernel::InterruptProtection::raise(kernel::Irql::kHigh)) {
+    auto seen = PortProgress.load(std::memory_order_relaxed);
     for (unsigned spins = 0; spins < kSpinBudget; ++spins) {
       bool idle = false;
       if (PortBusy.compare_exchange_weak(idle, true, std::memory_order_acquire,
                                          std::memory_order_relaxed)) {
         held_ = true;
         return;
+      }
+
+      if (auto now = PortProgress.load(std::memory_order_relaxed); now != seen) {
+        seen = now;
+        spins = 0;
       }
 
       kernel::cpuRelax();
@@ -149,6 +165,7 @@ void debugWrite(const char *buffer, size_t length) {
     // The same lock covers the console, keeping processors from interleaving mid-glyph as well.
     // Does nothing on a machine without a console.
     kernel::consolePut(buffer[i]);
+    PortProgress.fetch_add(1, std::memory_order_relaxed);
   }
 
   writeBackKept(first);
