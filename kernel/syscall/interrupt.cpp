@@ -89,7 +89,7 @@ SystemCallError interruptCreateMessage(DeviceHandle device, uint32_t processor,
   return SystemCallError::kSuccess;
 }
 
-SystemCallError interruptAck(InterruptHandle interrupt) {
+SystemCallError interruptAck(InterruptHandle interrupt, uint64_t *arrived) {
   auto slot = slotOf(interrupt);
   if (!slot) {
     return SystemCallError::kBadFile;
@@ -107,7 +107,16 @@ SystemCallError interruptAck(InterruptHandle interrupt) {
     return SystemCallError::kAccessDenied;
   }
 
-  object->acknowledge();
+  // Checked before acknowledging, so a bad pointer leaves the line as it was.
+  auto &space = caller.addressSpace();
+  if (arrived && !isWritable(space, arrived)) {
+    return SystemCallError::kFault;
+  }
+
+  auto when = object->acknowledge();
+  if (arrived) {
+    space.copyIn(arrived, &when, sizeof(when));
+  }
   return SystemCallError::kSuccess;
 }
 } // namespace desktop::kernel::syscall

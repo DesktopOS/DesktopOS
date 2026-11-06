@@ -54,7 +54,10 @@ public:
   // not report the same work again; an arrival for work the driver has not yet read is discarded
   // too, so work must be read after this. Harmless on an unmasked line, so a driver may
   // acknowledge after being woken by something else.
-  void acknowledge();
+  //
+  // Returns when the first arrival it discards was taken, on the monotonic clock, or zero if none
+  // was.
+  uint64_t acknowledge();
 
   unsigned number() const { return number_; }
 
@@ -64,8 +67,9 @@ private:
   // Shared by both of the above: claims the line and enables it, for a number already validated.
   static InterruptRef claim(unsigned number, uint32_t flags);
 
-  // Called by the controller at kDevice. Masks the line, counts the arrival and queues the DPC,
-  // touching nothing that belongs to the object.
+  // Called by the controller at kDevice. Masks the line, counts the arrival, notes when it came if
+  // it is the first since the last acknowledgement, and queues the DPC, touching nothing that
+  // belongs to the object.
   //
   // That is what makes teardown safe. Everything reachable from interrupt context is indexed by
   // line number and outlives every object that holds the line, so a handler still running when the

@@ -42,7 +42,15 @@ public:
   // Drivers must call this after quieting the device, not before: the line is masked from the
   // moment the interrupt arrives, because end-of-interrupt is written on the way out of the vector
   // regardless, and an unmasked line whose device still asserts would fire again forever.
-  void acknowledge() const { check(interruptAck(handle_)); }
+  //
+  // Returns when the first arrival it acknowledges was taken, in microseconds on the monotonic
+  // clock, or zero if none was: when the device asked, for stamping the work read after this, as
+  // input drivers stamp their events (library/trace.md#input-to-photon).
+  uint64_t acknowledge() const {
+    uint64_t arrived = 0;
+    check(interruptAck(handle_, &arrived));
+    return arrived;
+  }
 };
 
 inline Interrupt InterruptRef::create(SystemHandle system, uint32_t number, uint32_t flags) {

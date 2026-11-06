@@ -85,7 +85,8 @@ base::Async<Interface::Io> Interface::transfer(uint8_t endpoint, size_t offset, 
     }
     co_return Io{status, 0};
   }
-  co_return Io{SystemCallError::kSuccess, response.results().getTransferred()};
+  co_return Io{SystemCallError::kSuccess, response.results().getTransferred(),
+               response.results().getTime()};
 }
 
 base::Async<bool> Interface::clearHalt() {
@@ -250,6 +251,7 @@ base::Async<size_t> Interface::read() {
   if (!got.ok() || !got.transferred) {
     co_return 0;
   }
+  arrived_ = got.arrived;
 
   // Where the descriptor declares report IDs, the first byte is the ID and the body follows.
   auto identified = reports_.identified() ? 1u : 0u;

@@ -81,6 +81,9 @@ struct BufferedEvent {
   ::Button button = ::Button::NONE;
   ::ButtonAction action = ::ButtonAction::RELEASE;
   int32_t scrollVertical = 0;
+
+  // When the interrupt that brought its packet's first byte arrived; see pointer.capnp.
+  uint64_t time = 0;
 };
 
 struct BoundDevice {
@@ -96,6 +99,9 @@ struct BoundDevice {
 
   uint8_t packet[kWheelPacketBytes] = {};
   size_t filled = 0;
+
+  // When the first byte of the packet being filled arrived.
+  uint64_t started = 0;
   uint8_t buttons = 0;
 
   std::unique_ptr<rpc::DeviceProvider::Server> providerServer;
@@ -112,6 +118,7 @@ void push(BoundDevice &device, const BufferedEvent &event) {
   }
 
   device.events.push_back(event);
+  device.events.back().time = device.started;
 }
 
 // Converts one complete packet into reports.
@@ -194,13 +201,14 @@ void accept(BoundDevice &device) {
 
 base::Task pump(BoundDevice &device) {
   for (;;) {
-    auto bytes = co_await device.port.read(kStreamBatch);
-    if (bytes.empty()) {
+    auto received = co_await device.port.read(kStreamBatch);
+    if (received.bytes.empty()) {
       co_return;
     }
 
     auto before = device.events.size();
-    for (auto byte : bytes) {
+    for (size_t at = 0; at < received.bytes.size(); ++at) {
+      auto byte = received.bytes[at];
       // Resynchronization, which only this marker bit allows. A stream starting mid-packet (as a
       // driver taking over an already-reporting device sees) is dropped a byte at a time until a
       // first byte arrives.
@@ -208,6 +216,9 @@ base::Task pump(BoundDevice &device) {
         continue;
       }
 
+      if (!device.filled) {
+        device.started = received.times[at];
+      }
       device.packet[device.filled++] = byte;
       if (device.filled == device.packetSize()) {
         accept(device);
@@ -333,6 +344,7 @@ public:
       events[i].setAction(event.action);
       events[i].setScrollVertical(event.scrollVertical);
       events[i].setScrollHorizontal(0);
+      events[i].setTime(event.time);
       device_.events.pop_front();
     }
 

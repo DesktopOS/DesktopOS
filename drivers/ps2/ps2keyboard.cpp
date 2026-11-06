@@ -304,6 +304,9 @@ constexpr size_t kCodeCount = 0x80;
 struct BufferedEvent {
   ::Key key;
   ::KeyAction action;
+
+  // When the interrupt that brought its first byte arrived; see keyboard.capnp.
+  uint64_t time;
 };
 
 struct BoundDevice {
@@ -331,6 +334,9 @@ struct BoundDevice {
   unsigned skip = 0;
   bool extended = false;
 
+  // When the first byte of the sequence being read arrived, which its key's event carries.
+  uint64_t started = 0;
+
   std::unique_ptr<rpc::DeviceProvider::Server> providerServer;
   std::vector<std::unique_ptr<rpc::Keyboard::Server>> callers;
 };
@@ -342,11 +348,15 @@ void queue(BoundDevice &device, ::Key key, ::KeyAction action) {
     device.events.pop_front();
   }
 
-  device.events.push_back({key, action});
+  device.events.push_back({key, action, device.started});
 }
 
-// Interprets one byte of the stream.
-void accept(BoundDevice &device, uint8_t byte) {
+// Interprets one byte of the stream, which arrived at `time`.
+void accept(BoundDevice &device, uint8_t byte, uint64_t time) {
+  if (!device.skip && !device.extended) {
+    device.started = time;
+  }
+
   if (device.skip) {
     --device.skip;
     device.extended = false;
@@ -405,14 +415,14 @@ void accept(BoundDevice &device, uint8_t byte) {
 
 base::Task pump(BoundDevice &device) {
   for (;;) {
-    auto bytes = co_await device.port.read(kStreamBatch);
-    if (bytes.empty()) {
+    auto received = co_await device.port.read(kStreamBatch);
+    if (received.bytes.empty()) {
       co_return;
     }
 
     auto before = device.events.size();
-    for (auto byte : bytes) {
-      accept(device, byte);
+    for (size_t at = 0; at < received.bytes.size(); ++at) {
+      accept(device, received.bytes[at], received.times[at]);
     }
 
     if (device.events.size() != before) {
@@ -436,7 +446,7 @@ void releaseHeld(BoundDevice &device) {
       if (device.events.size() == kBufferedEvents) {
         device.events.pop_front();
       }
-      device.events.push_back({key, ::KeyAction::RELEASE});
+      device.events.push_back({key, ::KeyAction::RELEASE, 0});
     }
   }
 
@@ -494,6 +504,7 @@ public:
     for (size_t i = 0; i < count; ++i) {
       events[i].setKey(device_.events.front().key);
       events[i].setAction(device_.events.front().action);
+      events[i].setTime(device_.events.front().time);
       device_.events.pop_front();
     }
 

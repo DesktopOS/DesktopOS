@@ -164,6 +164,12 @@ enum KeyAction {
 struct KeyEvent {
   key    @0 :Key;
   action @1 :KeyAction;
+
+  # When the interrupt that brought it arrived, in microseconds on the monotonic clock, or for a
+  # repeat the driver makes itself, when it made it; zero if the driver cannot say. The compositor
+  # passes it to the window the key reaches, which is how input to photon is measured; see
+  # library/trace.md#input-to-photon.
+  time   @2 :UInt64;
 }
 
 # One keyboard. Reads consume one shared FIFO in event order and remain pending while it is empty.

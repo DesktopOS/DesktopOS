@@ -470,6 +470,22 @@ uint64_t traceAsyncSend(TraceCategory category, const char *name, uint64_t flow,
   return span;
 }
 
+void traceInterval(TraceCategory category, const char *name, uint64_t start, uint64_t end) {
+  if (!traceEnabled(category) || (end < start)) {
+    return;
+  }
+
+  // The begin carries when it was recorded, which marks it as recorded late: a reader sorting by
+  // time would otherwise take it as starting inside whatever this thread was doing at `start`.
+  auto span = mintIdentity();
+  auto now = nowMicroseconds();
+  auto *held = prepare(category, now);
+  if (held) {
+    reserve(held, start, TraceKind::kAsyncBegin, category, name, span, &now, 1);
+    reserve(held, end, TraceKind::kAsyncEnd, category, name, span);
+  }
+}
+
 void traceAsyncEnd(TraceCategory category, const char *name, uint64_t span) {
   // Zero is what an open returned while the category was off. Checking here saves callers from
   // checking.

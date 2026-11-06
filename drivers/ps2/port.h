@@ -60,9 +60,15 @@ public:
   base::Async<bool> command(uint8_t byte, uint32_t responses = 0,
                             std::vector<uint8_t> *answer = nullptr);
 
+  // Bytes the device sent unprompted, and when the interrupt that brought each arrived.
+  struct Received {
+    std::vector<uint8_t> bytes;
+    std::vector<uint64_t> times;
+  };
+
   // Up to `count` bytes the device sent unprompted; empty once the port is gone. Pending while the
   // device has nothing to send.
-  base::Async<std::vector<uint8_t>> read(uint32_t count);
+  base::Async<Received> read(uint32_t count);
 
   const std::string &name() const { return name_; }
   bool online() const { return online_; }

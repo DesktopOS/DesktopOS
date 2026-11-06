@@ -143,9 +143,11 @@ struct Harness {
     (void)scene.composite(*surface->getCanvas());
     ++pass;
     service.carry(pass);
-    service.presented(pass);
+    service.presented(pass, presentedAt);
   }
   uint64_t pass = 0;
+  // When present() says each pass reached the display.
+  uint64_t presentedAt = 1000000;
   void stop() {
     window.stop();
     transport.stop();
@@ -291,6 +293,8 @@ base::Task rawTests(Harness &test) {
   auto presented = co_await pending;
   test.check(presented.ok() && presented.results().getReleased().size() == 0,
              "first presentation releases nothing");
+  test.check(presented.ok() && (presented.results().getPresented() == test.presentedAt),
+             "a commit's answer says when it reached the display");
 
   auto secondRequest = test.raw.acquireRequest();
   secondRequest.setWidth(40);
@@ -415,6 +419,46 @@ base::Async<uint32_t> presentColor(Harness &test, uint32_t color) {
                  window::CommitResult::kPresented,
              "present a filled frame");
   co_return age;
+}
+
+// An event's input time reaches the window, the window's next frame carries it back, and the frame
+// that shows it is measured once; a frame not shown is not. See library/trace.md#input-to-photon.
+base::Task inputTimeTests(Harness &test) {
+  test.check(co_await test.window.attach(std::move(test.libraryPair.second)),
+             "attach window for input times");
+  if (!test.window.valid()) {
+    test.executor.stop();
+    co_return;
+  }
+
+  compositor::Event key;
+  key.kind = compositor::Input::kKey;
+  key.time = 400000;
+  test.service.post(key);
+  std::vector<window::Event> events;
+  test.check(co_await test.window.input(events) && (events.size() == 1) &&
+                 (events.front().time == 400000),
+             "an event's input time reaches the window");
+
+  // Not shown: nothing is measured, and the answer says so.
+  test.presentedAt = 0;
+  (void)co_await presentColor(test, 0x404040);
+  test.check((test.service.measured() == 0) && (test.window.presented() == 0),
+             "a frame that was not shown measures nothing");
+
+  test.presentedAt = 900000;
+  (void)co_await presentColor(test, 0x505050);
+  test.check((test.service.measured() == 400000) && (test.window.presented() == 900000),
+             "the frame after an input is measured showing it");
+
+  // The next frame carries the same input, which was measured already.
+  key.time = 950000;
+  test.service.post(key);
+  (void)co_await test.window.input(events);
+  test.presentedAt = 940000;
+  (void)co_await presentColor(test, 0x606060);
+  test.check(test.service.measured() == 400000, "an input newer than its frame is not measured");
+  test.executor.stop();
 }
 
 base::Task ageTests(Harness &test) {
@@ -1757,6 +1801,15 @@ int testWindowPresentation() {
   for (bool hosted : {false, true}) {
     Harness test(hosted);
     test.executor.spawn(clipboardTests(test, hosted));
+    test.executor.run();
+    test.stop();
+    test.executor.drain();
+    test.window.close();
+    failures += test.failures;
+  }
+  {
+    Harness test;
+    test.executor.spawn(inputTimeTests(test));
     test.executor.run();
     test.stop();
     test.executor.drain();

@@ -55,6 +55,9 @@ struct PointerEvent {
   # Wheel detents, positive away from the user and to the right. Zero if the report had none.
   scrollVertical @5 :Int32;
   scrollHorizontal @6 :Int32;
+
+  # When the interrupt that brought it arrived, as KeyEvent's.
+  time @7 :UInt64;
 }
 
 # One pointer.

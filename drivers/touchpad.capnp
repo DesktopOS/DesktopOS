@@ -33,6 +33,11 @@ struct TouchpadFrame {
 
   # Whether the button is down: the whole surface, on a clickpad.
   button @2 :Bool;
+
+  # When the driver received the frame, in microseconds on the monotonic clock: after the touchpad
+  # controller's interrupt and the transfers that read it, which the driver does not see. Stands
+  # for KeyEvent's time; see library/trace.md#input-to-photon.
+  arrived @3 :UInt64;
 }
 
 interface Touchpad {

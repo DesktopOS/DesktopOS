@@ -28,7 +28,7 @@ use the Meson `trace_categories` option, which sets the default of
 | `compress` | Memory compression, decompression and store counters |
 | `block` | Block-device transfers |
 | `fs` | Filesystem operations and page fills |
-| `ui` | A [window host's](ui/README.md#window-host) rebuilds, layout, painting and commits |
+| `ui` | A [window host's](ui/README.md#window-host) rebuilds, layout, painting and commits, and [input to photon](#input-to-photon) |
 | `power` | Package and core power from the processor's [energy counters](../kernel/energy.md#tracing) |
 | `sample` | What each busy processor is running, with its stack, a thousand times a second; see [Sampling](#sampling) |
 
@@ -187,6 +187,63 @@ Limitations:
   see [Capacity](#limitations). A thread asleep since before tracing began is blocked from the
   start of the trace.
 - **Kernel spans name no thread**, so they cannot label one.
+
+## Input to photon
+
+The compositor measures how long input takes to show: from the interrupt that brought a key,
+button or movement to the frame that shows it reaching the display. With `ui` traced, each is
+a span named `input to photon`, recorded in the compositor's process.
+
+1. **Drivers stamp each event** with when its interrupt arrived, which `interruptAck` returns
+   ([drivers/README.md](../drivers/README.md#when-it-arrived)): `KeyEvent.time` and
+   `PointerEvent.time`.
+2. **The compositor passes the stamp on** with each event it delivers to a window
+   (`InputEvent.time` in [window.capnp](../services/compositor/window.capnp)). Events it makes
+   itself, such as focus changes, carry none.
+3. **The window's next commit carries back** the newest stamp it has read. The window library
+   sends it with every commit ([windows.md](../services/windows.md)).
+4. **The first frame carrying a stamp** is the one that showed that input. When the frame
+   reaches the display, the compositor records the span from the stamp to then, and answers
+   the commit with the time.
+
+```sh
+tools/drive.py run aarch64 STEPS.json --command-line "trace=ui,rpc"
+tools/trace-report.py out/aarch64/production/drive.log
+```
+
+On 2026-11-06, an aarch64 production build under HVF on an Apple M4 Mac mini, with a large
+build loading the host, a step file that opened a terminal from the bar and typed eight lines
+of 61 characters recorded 193 spans: a median of 530 µs from a key's interrupt to the terminal
+frame that showed it reaching the display, 491 µs at the 10th percentile and 767 µs at the
+90th. The longest, 687 ms, coincided with a `traceFlush` of the same length: tracing's own
+writes to the console are what a traced run spends most on, so read the slowest spans with
+the flushes beside them.
+
+The span is recorded once the frame is shown, so its begin, in the past, carries when it was
+recorded, and the report keeps it out of whatever span the compositor had open at that
+moment. With `sched` traced and the kernel's records flushed, which the test suite does as it
+finishes, `--critical "input to photon"` follows the slowest one back from the frame through
+the window's drawing and its read of the event to the driver and the interrupt.
+
+Limitations:
+
+- **"Reached the display"** is when the compositor learns of it: the display driver's answer
+  to its flush on the CPU path, or the GPU present completing. The scanout reading the pixels
+  and the panel changing come later, and under QEMU so does the host's own refresh.
+- **The newest stamp read is a guess** at what a frame shows. A window that reads input and
+  then draws a frame that does not yet reflect it is credited with showing it, and several
+  inputs a window draws in one frame are measured as one, from the newest.
+- **Stamps that are not the interrupt.** The touchpad's frames are stamped by their driver on
+  receipt, after the GPIO and I2C drivers' transfers, and repeats the USB keyboard driver
+  makes when it makes them. Movement a touchpad flick keeps up after the finger lifts has no
+  stamp.
+- **Windows that do not use the window library.** The Vulkan surface API
+  (`desktop_window_surface_commit`) sends no stamp, so a window drawn on the GPU through it is
+  not measured. A hidden window's frames are answered with zero and measured nothing.
+- **Production builds flush nothing on request.** A program's records reach the console when
+  its 64 KiB buffer fills, and the kernel's only when something calls `traceFlushKernel`, which
+  in a production build nothing does, so a drive run shows the spans but not their critical
+  path.
 
 ## Sampling
 

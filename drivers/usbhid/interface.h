@@ -42,6 +42,9 @@ public:
   // has nothing to report.
   base::Async<size_t> read();
 
+  // When the interrupt that brought the last report arrived, or zero; see usb.capnp.
+  uint64_t arrived() const { return arrived_; }
+
   // The report body the last read returned; the report ID, where the descriptor declares IDs, is
   // `identifier`.
   const uint8_t *report() const;
@@ -64,6 +67,7 @@ private:
   struct Io {
     SystemCallError status = SystemCallError::kUnexpected;
     uint32_t transferred = 0;
+    uint64_t arrived = 0;
     bool ok() const { return status == SystemCallError::kSuccess; }
   };
 
@@ -98,6 +102,7 @@ private:
   uint8_t endpoint_ = 0;
   uint16_t packet_ = 0;
   uint8_t identifier_ = 0;
+  uint64_t arrived_ = 0;
   ReportMap reports_;
 };
 } // namespace desktop::usb_hid

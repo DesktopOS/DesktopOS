@@ -928,6 +928,10 @@ public:
                int32_t scrollVertical, int32_t scrollHorizontal);
   void key(uint16_t code, uint8_t action);
 
+  // When the device input being handled reached the machine, or zero between reports: what the
+  // events it delivers to windows carry. See window.capnp's InputEvent.
+  void arrived(uint64_t time) { inputTime_ = time; }
+
   // Called with true for each press or repeat of a brightness-up key, and false for brightness
   // down, which windows do not receive.
   void onBrightnessKey(std::function<void(bool up)> pressed) {
@@ -1038,8 +1042,9 @@ private:
   // Keeps a pass in the record Compositor.passes reads.
   void record(const Pass &pass);
 
-  // Answers the commits and redraws carried by passes up to `pass`.
-  void answer(uint64_t pass);
+  // Answers the commits and redraws carried by passes up to `pass`, which reached the display at
+  // `presented`, or zero if they did not.
+  void answer(uint64_t pass, uint64_t presented);
 
   // The GPU presents up to `present` are on the screen: records their passes and answers what they
   // carried.
@@ -1302,6 +1307,9 @@ private:
   // The last kPassesKept passes, oldest first.
   std::deque<Pass> passes_;
   uint64_t nextPass_ = 1;
+
+  // See arrived().
+  uint64_t inputTime_ = 0;
 
   // Compositor.redraw calls, answered like commits: those carried by a pass once it has presented.
   struct Redraw {
@@ -2310,7 +2318,13 @@ void Screen::deliver(std::vector<Delivery> &deliveries) {
       continue;
     }
     if (auto *service = windowFor(delivery.window)) {
-      service->post(delivery.event);
+      if (!delivery.event.time && inputTime_) {
+        auto stamped = delivery.event;
+        stamped.time = inputTime_;
+        service->post(stamped);
+      } else {
+        service->post(delivery.event);
+      }
       if (delivery.event.kind == desktop::compositor::Input::kUnfocused) {
         dismiss(delivery.window);
       }
@@ -3893,7 +3907,7 @@ void Screen::stopGpu(const std::string &why) {
   presentsQueued_.clear();
   awaitingImage_ = false;
   pacing_.clear();
-  answer(UINT64_MAX);
+  answer(UINT64_MAX, 0);
   if (blankWhenShown_) {
     blankWhenShown_ = false;
     executor_.spawn(setBlank());
@@ -4113,7 +4127,7 @@ desktop::base::Task Screen::present() {
       } else if (!presentsQueued_.empty()) {
         presentsQueued_.push_back({presentsQueued_.back().present, pass.sequence, 0, {}});
       } else {
-        answer(pass.sequence);
+        answer(pass.sequence, dark_ ? 0 : monotonicNow());
       }
 
       // Nothing was awaited, so nothing arrived meanwhile, and what arrives next waits for this
@@ -4151,12 +4165,14 @@ desktop::base::Task Screen::present() {
       }
     }
 
-    // Only passes that drew something, so an idle compositor's record is not displaced.
+    // Only passes that drew something, so an idle compositor's record is not displaced. The flush's
+    // answer is as near the display as this path sees, short of the scanout reading the pixels.
+    auto flushed = monotonicNow();
     if (pass.rectangles) {
-      pass.present = static_cast<uint32_t>(monotonicNow() - composited);
+      pass.present = static_cast<uint32_t>(flushed - composited);
       record(pass);
     }
-    answer(pass.sequence);
+    answer(pass.sequence, idle_.blank() ? 0 : flushed);
 
     again = drew;
   }
@@ -4231,11 +4247,12 @@ void Screen::record(const Pass &pass) {
   passes_.push_back(pass);
 }
 
-void Screen::answer(uint64_t pass) {
+void Screen::answer(uint64_t pass, uint64_t presented) {
   // By identifier, because a client can close its channel while a rectangle of its frame is in
-  // flight and reap() is then free to take the window away.
+  // flight and reap() is then free to take the window away. A window not on the screen was answered
+  // without being shown.
   for (auto &entry : windows_) {
-    entry.service->presented(pass);
+    entry.service->presented(pass, visible(entry.service->identifier()) ? presented : 0);
   }
   std::erase_if(redrawing_, [pass](Redraw &redraw) {
     auto due = redraw.carried && (redraw.carried <= pass);
@@ -4273,7 +4290,7 @@ void Screen::shown(uint64_t present) {
     upTo = queued.pass;
   }
   if (upTo) {
-    answer(upTo);
+    answer(upTo, now);
   }
 
   // A buffer the display would not show as it is left the screen as it was, older than the passes
@@ -5080,11 +5097,13 @@ desktop::base::Task readPointer(std::string name, desktop::rpc::Pointer::Client 
         remainderY -= y;
       }
 
+      screen.arrived(event.getTime());
       screen.pointer(static_cast<uint8_t>(event.getMotion()), x, y,
                      static_cast<uint16_t>(event.getButton()),
                      static_cast<uint8_t>(event.getAction()), direction * event.getScrollVertical(),
                      direction * event.getScrollHorizontal());
     }
+    screen.arrived(0);
   }
 }
 
@@ -5186,9 +5205,11 @@ desktop::base::Task readTouchpad(std::string name, desktop::rpc::Touchpad::Clien
 
       auto output = gestures->frame(touch);
       if (!output.empty()) {
+        screen.arrived(frame.getArrived());
         applyGesture(output, screen);
       }
     }
+    screen.arrived(0);
 
     if (gestures->coasting() && !*coasting) {
       *coasting = true;
@@ -5214,8 +5235,10 @@ desktop::base::Task readKeyboard(std::string name, desktop::rpc::Keyboard::Clien
 
     screen.touched();
     for (auto event : received.results().getEvents()) {
+      screen.arrived(event.getTime());
       screen.key(static_cast<uint16_t>(event.getKey()), static_cast<uint8_t>(event.getAction()));
     }
+    screen.arrived(0);
   }
 }
 

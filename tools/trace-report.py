@@ -360,7 +360,8 @@ def build(records: list[Record], lost_blocks: int, damaged: int) -> Trace:
 
             # Parented by whatever span was open on this thread when it started, so a round trip issued inside a phase
             # counts toward that phase. Matched by identity rather than position, since two can be outstanding at once.
-            if stack:
+            # One recorded after it ended carries when it was recorded, and was not issued inside anything.
+            if stack and not record.values:
                 stack[-1].children.append(span)
             else:
                 trace.roots.append(span)

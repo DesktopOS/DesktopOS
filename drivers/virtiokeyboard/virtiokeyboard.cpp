@@ -66,6 +66,9 @@ static_assert(sizeof(VirtioEvent) == 8);
 struct BufferedEvent {
   ::Key key;
   ::KeyAction action;
+
+  // When the interrupt that brought it arrived; see keyboard.capnp.
+  uint64_t time;
 };
 
 ::Key translateKey(uint16_t code) {
@@ -387,7 +390,7 @@ base::Task pump(base::Executor &executor, BoundDevice &device) {
     if (raised) {
       device.transport->acknowledgeInterrupt(raised);
     }
-    device.interrupt.acknowledge();
+    auto arrived = device.interrupt.acknowledge();
 
     // A completion that arrived as the device was reset for a suspend is dropped: its buffer is
     // offered again when resume lays the queue out afresh.
@@ -421,7 +424,7 @@ base::Task pump(base::Executor &executor, BoundDevice &device) {
           if (device.events.size() == kBufferedEvents) {
             device.events.pop_front();
           }
-          device.events.push_back({key, translateAction(slot.event->value)});
+          device.events.push_back({key, translateAction(slot.event->value), arrived});
           added = true;
         }
       }
@@ -514,6 +517,7 @@ public:
     for (size_t i = 0; i < count; ++i) {
       events[i].setKey(device_.events.front().key);
       events[i].setAction(device_.events.front().action);
+      events[i].setTime(device_.events.front().time);
       device_.events.pop_front();
     }
 

@@ -37,6 +37,10 @@ Spinlock OwnersLock;
 // leaves nothing in interrupt context whose lifetime can be gotten wrong.
 std::atomic<unsigned> Pending[kMaxLines];
 Dpc *Deferred[kMaxLines];
+
+// When each line's first arrival since its last acknowledgement was taken, or zero. Per line for
+// the same reason as the counts.
+std::atomic<uint64_t> Arrived[kMaxLines];
 } // namespace
 
 Interrupt::Interrupt(unsigned number) : Object(Wait::kCounting, kSignalReady), number_(number) {}
@@ -51,6 +55,10 @@ bool Interrupt::handler(void *context) {
 
   maskInterrupt(static_cast<int>(number));
   Pending[number].fetch_add(1, std::memory_order_relaxed);
+
+  uint64_t none = 0;
+  Arrived[number].compare_exchange_strong(none, getMonotonicTicks(), std::memory_order_relaxed);
+
   Deferred[number]->queue();
   return true;
 }
@@ -198,12 +206,16 @@ Interrupt::~Interrupt() {
   Owners[number_] = nullptr;
 }
 
-void Interrupt::acknowledge() {
+uint64_t Interrupt::acknowledge() {
+  // Taken before unmasking, so an arrival after it starts the next acknowledgement's time.
+  auto arrived = Arrived[number_].exchange(0, std::memory_order_relaxed);
+
   // An asynchronous observer does not consume the count, so leaving it would report the same
   // interrupt again as soon as the observer is rearmed, keeping the driver awake forever. Claiming
   // it discards arrivals the driver may not have seen yet, which is why a driver reads its device's
   // work only after acknowledging; see drivers/README.md.
   claimSignals(INT_MAX);
   unmaskInterrupt(static_cast<int>(number_));
+  return arrived;
 }
 } // namespace desktop::kernel

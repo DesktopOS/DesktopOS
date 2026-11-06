@@ -293,7 +293,15 @@ stride rather than assume tightly packed rows.
 `commit` submits a buffer, render scale, configuration generation and damage list
 as one operation. A stale generation or zero scale returns `kInvalid` before
 changing the scene. One commit may be outstanding per window; another returns
-`kNotReady`. The reply identifies replaced buffers that are now safe to reuse.
+`kNotReady`. The reply identifies replaced buffers that are now safe to reuse, and
+says when the frame reached the display, or zero if it was not shown.
+
+Each input event carries when the input that made it reached the machine, the
+interrupt its driver stamped, and a commit carries the newest such time the window had
+read. The compositor measures from it to the frame's presentation; see
+[input to photon](../library/trace.md#input-to-photon). The window library sends the
+newest time `input` returned with every commit and keeps the presentation time for
+`Window::presented`; the C surface API for Vulkan sends none.
 `release` disposes of an allocation, returning `kNotReady` while it is displayed
 or referenced by an outstanding commit, and `kNotFound` for an unknown ID.
 Recommitting the current buffer remains allowed by the raw protocol and releases

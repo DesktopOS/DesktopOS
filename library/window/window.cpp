@@ -7,6 +7,7 @@
  *   Desktop Window Library
  **********************************************************/
 #include "buffer-state.h"
+#include <algorithm>
 #include <base/channel.h>
 #include <base/log.h>
 #include <base/pageset.h>
@@ -790,6 +791,8 @@ base::Async<bool> Window::input(std::vector<Event> &into) {
     carried.captured = event.getCaptured();
     carried.dismissedPopup = event.getDismissedPopup();
     carried.text = event.getText().cStr();
+    carried.time = event.getTime();
+    input_ = std::max(input_, carried.time);
     into.push_back(carried);
   }
 
@@ -817,6 +820,7 @@ base::Async<CommitResult> Window::commit(Frame frame, const Rectangle *damage, s
   request.setBuffer(buffer->identifier);
   request.setScale(configuration.scale);
   request.setGeneration(configuration.generation);
+  request.setInput(input_);
   auto rectangles = request.initDamage(static_cast<unsigned>(count));
   for (unsigned index = 0; index < rectangles.size(); ++index) {
     rectangles[index].setX(damage[index].x);
@@ -838,6 +842,7 @@ base::Async<CommitResult> Window::commit(Frame frame, const Rectangle *damage, s
     co_return CommitResult::kFailed;
   }
   buffer->ownership.present(++commits_, configuration.generation);
+  presented_ = shown.results().getPresented();
   for (auto identifier : shown.results().getReleased()) {
     for (auto &candidate : buffers_) {
       if (candidate->identifier == identifier) {

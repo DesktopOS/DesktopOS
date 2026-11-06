@@ -33,7 +33,9 @@ enum class TraceKind : uint8_t {
   //
   // For round trips: two calls from one executor overlap without nesting (the second is sent while
   // the first is outstanding), so reading begin/end as a stack would close the wrong one.
-  // `argument` is the identity, the same on both records.
+  // `argument` is the identity, the same on both records. A span recorded after it ended, whose
+  // begin is in the past (base::traceInterval), has one value on its begin, when it was recorded,
+  // and belongs to no enclosing span.
   kAsyncBegin,
   kAsyncEnd,
 
@@ -171,11 +173,11 @@ struct TraceRecord {
 
   uint8_t nameLength;
 
-  // The values after the name, for the kinds that carry them (kSample, kImage, kFlowOut and
-  // kFlowIn), and zero for the rest. Each value is written as the zigzag-encoded difference from
-  // the one before it (the first from zero) in unsigned LEB128. A stack's return addresses mostly
-  // differ in their low bits, so this keeps a sample to about half the size of whole words, which
-  // matters on a console that moves a byte per register write.
+  // The values after the name, for the kinds that carry them (kSample, kImage, kFlowOut, kFlowIn,
+  // kSwitch and a late kAsyncBegin), and zero for the rest. Each value is written as the
+  // zigzag-encoded difference from the one before it (the first from zero) in unsigned LEB128. A
+  // stack's return addresses mostly differ in their low bits, so this keeps a sample to about half
+  // the size of whole words, which matters on a console that moves a byte per register write.
   uint16_t dataLength;
   uint16_t reserved;
 };

@@ -135,6 +135,9 @@ struct Event {
   bool dismissedPopup = false;
   // kKey: the UTF-8 the key types, empty if none; see window.capnp's InputEvent.
   std::string text;
+  // When the input behind it reached the machine, in microseconds on the monotonic clock, or zero
+  // for an event the compositor made; see window.capnp's InputEvent.
+  uint64_t time = 0;
 };
 
 // The window's configuration from the compositor: logical units and a scale, never pixels, since a
@@ -409,7 +412,14 @@ public:
 
   // Consumes the lease. Damage is relative to the last accepted image, in pixels.
   // A configuration change requires acquiring and fully redrawing a new frame.
+  //
+  // The commit carries the newest input time input() has returned, which tells the compositor this
+  // frame is the one that shows that input; see library/trace.md#input-to-photon.
   base::Async<CommitResult> commit(Frame frame, const Rectangle *damage, size_t count);
+
+  // When the last frame commit presented reached the display, in microseconds on the monotonic
+  // clock, or zero if it was not shown, as while the window is hidden.
+  uint64_t presented() const { return presented_; }
 
   // Updates configuration without allocating buffers or invalidating held memory.
   base::Async<bool> reconfigured();
@@ -426,6 +436,9 @@ private:
   std::vector<std::shared_ptr<Frame::Storage>> buffers_;
   // Commits presented on this connection, numbering them for Frame::age.
   uint64_t commits_ = 0;
+  // The newest input time input() returned, and when the last frame was shown.
+  uint64_t input_ = 0;
+  uint64_t presented_ = 0;
   bool acquiring_ = false;
   bool stopped_ = false;
   bool translucent_ = false;

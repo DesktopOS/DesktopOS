@@ -65,6 +65,9 @@ struct BoundDevice {
 
   std::deque<hid::TouchpadFrame> frames;
 
+  // When the driver received each frame, in the same order.
+  std::deque<uint64_t> arrivals;
+
   // Reads waiting for a frame, woken when one is queued and when the device goes.
   base::Waiters ready;
 
@@ -115,8 +118,10 @@ base::Task pump(BoundDevice &device) {
 
       if (device.frames.size() == kBufferedFrames) {
         device.frames.pop_front();
+        device.arrivals.pop_front();
       }
       device.frames.push_back(std::move(*frame));
+      device.arrivals.push_back(arrived);
     }
 
     if (device.frames.size() != before) {
@@ -165,6 +170,7 @@ public:
     for (unsigned i = 0; i < count; ++i) {
       const auto &frame = device_.frames.front();
       frames[i].setTime(frame.time);
+      frames[i].setArrived(device_.arrivals.front());
       frames[i].setButton(frame.button);
       auto contacts = frames[i].initContacts(static_cast<unsigned>(frame.contacts.size()));
       for (unsigned j = 0; j < frame.contacts.size(); ++j) {
@@ -176,6 +182,7 @@ public:
         contacts[j].setFinger(contact.finger);
       }
       device_.frames.pop_front();
+      device_.arrivals.pop_front();
     }
 
     context.reply();

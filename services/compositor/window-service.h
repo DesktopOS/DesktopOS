@@ -12,6 +12,7 @@
 #include <base/pageset.h>
 #include <base/process.h>
 #include <base/rpc/server.h>
+#include <base/trace.h>
 #include <base/vmar.h>
 #include <deque>
 #include <drawing/raster.h>
@@ -282,6 +283,9 @@ public:
   // Whether the scene has a buffer of this window's to draw.
   bool drawn() const { return showing_ != 0; }
 
+  // The newest input time a frame of this window's has been measured showing; see presented().
+  uint64_t measured() const { return measured_; }
+
   // Whether the client was last told this window is on screen; it starts shown.
   bool shown() const { return shown_; }
 
@@ -380,8 +384,13 @@ public:
     sweep();
   }
 
-  // Answers the commits carried by passes up to `pass`, now that their frames are on screen.
-  void presented(uint64_t pass) {
+  // Answers the commits carried by passes up to `pass`, now that their frames are on screen, which
+  // they reached at `at`, or zero if this window's were not shown.
+  //
+  // The first frame carrying an input time newer than any before it is the one that showed that
+  // input, so it is measured, from the input reaching the machine to the frame reaching the
+  // display, as a ui span named "input to photon". See library/trace.md#input-to-photon.
+  void presented(uint64_t pass, uint64_t at) {
     for (auto pending = committing_.begin(); pending != committing_.end();) {
       if (!pending->carried || (pending->carried > pass)) {
         ++pending;
@@ -392,6 +401,13 @@ public:
           pending->context.results().initReleased(static_cast<unsigned>(pending->released.size()));
       for (unsigned index = 0; index < released.size(); ++index) {
         released.set(index, pending->released[index]);
+      }
+      pending->context.results().setPresented(at);
+
+      auto input = pending->context.params().getInput();
+      if (at && (input > measured_) && (input <= at)) {
+        measured_ = input;
+        desktop::base::traceInterval(desktop::TraceCategory::kUi, "input to photon", input, at);
       }
 
       pending->context.reply();
@@ -1153,6 +1169,7 @@ private:
       built.setDy(event.dy);
       built.setCaptured(event.captured);
       built.setDismissedPopup(event.dismissedPopup);
+      built.setTime(event.time);
 
       // Converts the seat's numeric codes back to the device classes' enums; the kind says which
       // one `code` holds.
@@ -1222,6 +1239,9 @@ private:
 
   std::vector<ConfigureContext> configuring_;
   std::vector<Pending> committing_;
+
+  // The newest input time a presented frame has carried, so each input is measured once.
+  uint64_t measured_ = 0;
   // The held commit's fence, while one is awaited.
   std::shared_ptr<Fence> fence_;
 

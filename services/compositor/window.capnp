@@ -162,6 +162,12 @@ struct InputEvent {
   # whatever Control and Alt are doing; empty for a release, a modifier and a key whose meaning is not
   # text. Clients read this rather than map keys themselves. See services/windows.md#keyboard-text.
   text @13 :Text;
+
+  # When the input that made this event reached the machine, in microseconds on the monotonic clock:
+  # the interrupt that brought it, as the device's driver reported (see drivers/keyboard.capnp).
+  # Zero for events the compositor makes itself, such as focus changes and close requests. A window
+  # passes the newest it has read back with its next commit; see commit.
+  time @14 :UInt64;
 }
 
 # The kind of window, which determines its placement and decoration.
@@ -448,9 +454,15 @@ interface Window {
   # released. A peer that closes without setting it fails the commit with kPeerClosed and changes
   # nothing. No release fence is returned: the reply already waits until the compositor has stopped
   # reading the buffers it names. See services/windows.md, Ready fences.
+  #
+  # `input` is the newest InputEvent time the window had read when it drew the frame, or zero. The
+  # first frame to carry a time is the one that showed that input, and the compositor measures from
+  # the time to the frame's presentation; see library/trace.md#input-to-photon. `presented` is when
+  # the frame reached the display, on the monotonic clock, or zero if it did not, as for a hidden
+  # window.
   commit @3 (buffer :UInt32, scale :UInt32, generation :UInt32, damage :List(Damage),
-             ready :UInt32 $Rpc.handle(event))
-      -> (released :List(UInt32));
+             ready :UInt32 $Rpc.handle(event), input :UInt64)
+      -> (released :List(UInt32), presented :UInt64);
 
   # Events since the last call.
   #

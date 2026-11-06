@@ -39,7 +39,12 @@ SystemCall SystemCallError interruptCreateMessage(DeviceHandle device, uint32_t 
 // after clearing the device source and before reading the device's work: an arrival for work
 // posted before the call is discarded with the rest. See drivers/README.md. Requires kAck.
 // Acknowledging an already unmasked line is harmless.
-SystemCall SystemCallError interruptAck(InterruptHandle interrupt);
+//
+// `arrived`, unless null, receives when the first of the arrivals discarded was taken, in
+// microseconds on the monotonic clock, or zero if there were none: when the device asked, which a
+// driver stamps on the work it reads, as input drivers do on their events (see
+// library/trace.md#input-to-photon).
+SystemCall SystemCallError interruptAck(InterruptHandle interrupt, uint64_t *arrived);
 } // namespace desktop::base
 
 // Generated wrappers require the types declared above.

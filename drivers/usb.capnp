@@ -55,11 +55,14 @@ interface UsbDevice {
               length      :UInt32)
           -> (transferred :UInt32);
 
+  # `time` is when the interrupt reporting the transfer complete arrived, in microseconds on the
+  # monotonic clock, or zero if the controller cannot say: for an interrupt endpoint, when the
+  # device's report reached the machine.
   transfer @2 (endpoint :UInt8,
                buffer   :UInt32 $Rpc.handle(pageset),
                offset   :UInt64,
                length   :UInt32)
-           -> (transferred :UInt32);
+           -> (transferred :UInt32, time :UInt64);
 
   clearHalt @3 (endpoint :UInt8) -> ();
 }

@@ -27,5 +27,7 @@ interface Ps2Port {
 
   # Up to `count` bytes the device sent unprompted. Reads consume one FIFO in arrival order and stay
   # pending while it is empty, like Keyboard.read and Pointer.read.
-  read @1 (count :UInt32) -> (bytes :Data);
+  # `times` holds, for each byte, when the interrupt that brought it arrived, in microseconds on
+  # the monotonic clock, or zero if the controller cannot say.
+  read @1 (count :UInt32) -> (bytes :Data, times :List(UInt64));
 }

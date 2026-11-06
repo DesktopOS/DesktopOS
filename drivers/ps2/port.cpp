@@ -82,10 +82,10 @@ base::Async<bool> Port::command(uint8_t byte, uint32_t responses, std::vector<ui
   co_return true;
 }
 
-base::Async<std::vector<uint8_t>> Port::read(uint32_t count) {
-  std::vector<uint8_t> bytes;
+base::Async<Port::Received> Port::read(uint32_t count) {
+  Received received;
   if (!online_) {
-    co_return bytes;
+    co_return received;
   }
 
   auto request = port_->readRequest();
@@ -94,12 +94,17 @@ base::Async<std::vector<uint8_t>> Port::read(uint32_t count) {
   auto response = co_await request.send();
   if (!response.ok()) {
     online_ = false;
-    co_return bytes;
+    co_return received;
   }
 
   auto data = response.results().getBytes();
-  bytes.assign(data.begin(), data.end());
-  co_return bytes;
+  received.bytes.assign(data.begin(), data.end());
+  auto times = response.results().getTimes();
+  received.times.resize(received.bytes.size());
+  for (size_t at = 0; (at < received.times.size()) && (at < times.size()); ++at) {
+    received.times[at] = times[static_cast<unsigned>(at)];
+  }
+  co_return received;
 }
 
 void Port::detach() {

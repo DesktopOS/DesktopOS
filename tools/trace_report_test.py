@@ -269,6 +269,23 @@ class AsyncSpanTest(unittest.TestCase):
         self.assertEqual(phase.duration, 20)
         self.assertEqual(phase.self_time, 0)
 
+    def test_a_span_recorded_after_it_ended_has_no_parent(self):
+        # input to photon, recorded at 50 from a moment at 2 inside "work".
+        payload = b"".join(
+            [
+                encode(1, 1, 0, report.KIND_BEGIN, name="work"),
+                encode(9, 1, 0, report.KIND_END, name="work"),
+                encode(2, 1, 77, report.KIND_ASYNC_BEGIN, 8, name="input to photon", values=(50,)),
+                encode(40, 1, 77, report.KIND_ASYNC_END, 8, name="input to photon"),
+            ]
+        )
+        trace = build("\n".join(lines(1, 1, payload)))
+        late = next(span for span in trace.spans if span.name == "input to photon")
+        self.assertIn(late, trace.roots)
+        self.assertEqual(late.duration, 38)
+        work = next(span for span in trace.spans if span.name == "work")
+        self.assertEqual(work.children, [])
+
     def test_a_call_that_never_came_back_is_reported(self):
         payload = encode(0, 1, 100, report.KIND_ASYNC_BEGIN, name="lost")
         trace = build("\n".join(lines(1, 1, payload)))

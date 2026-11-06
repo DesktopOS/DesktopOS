@@ -175,6 +175,9 @@ struct TransferResult {
   bool timedOut = false;
   bool canceled = false;
   unsigned transferred = 0;
+
+  // When the interrupt that reported it complete arrived, or zero; see usb.capnp.
+  uint64_t arrived = 0;
 };
 
 struct SetupPacket {
@@ -875,6 +878,7 @@ private:
     result.canceled = completion.canceled;
     result.ok = (completion.code == kCompletionSuccess) || (completion.code == kCompletionShort) ||
                 completion.shortPacket;
+    result.arrived = completion.arrived;
     if (result.ok) {
       result.transferred =
           completion.shortPacket
@@ -977,12 +981,19 @@ private:
       (void)read32(interrupter_, kInterrupterManagement);
 
       for (;;) {
+        draining_ = true;
         drainEvents();
+        draining_ = false;
 
         // Acknowledging discards accumulated kernel notifications, so it precedes the write that
         // clears the busy flag: after that write the controller may raise an interrupt that must
-        // not be lost.
-        interrupt_.acknowledge();
+        // not be lost. What it says of the arrival goes on the transfers the drain completed, whose
+        // waiters run only after this.
+        auto arrived = interrupt_.acknowledge();
+        for (auto *completion : completed_) {
+          completion->arrived = arrived;
+        }
+        completed_.clear();
         write64(interrupter_, kEventRingDequeue, eventRing_.dequeue() | kEventHandlerBusy);
         (void)read32(interrupter_, kInterrupterManagement);
 
@@ -1005,6 +1016,9 @@ private:
 
   void complete(Completion &completion) {
     completion.done = true;
+    if (draining_) {
+      completed_.push_back(&completion);
+    }
     if (completion.waiter) {
       executor_.ready(std::exchange(completion.waiter, {}));
     }
@@ -2036,6 +2050,11 @@ private:
   // Set between suspend and resume. Transfers and commands arriving meanwhile wait in `resumed_`,
   // and suspend waits in `settled_` for the `inFlight_` ones.
   bool suspended_ = false;
+
+  // While the pump drains the event ring, and the completions it finished, for the acknowledgement
+  // that follows to stamp with the interrupt's arrival.
+  bool draining_ = false;
+  std::vector<Completion *> completed_;
   base::Waiters resumed_;
   base::Waiters settled_;
   unsigned inFlight_ = 0;
@@ -2249,6 +2268,7 @@ base::rpc::Handled UsbService::transfer(TransferContext context) {
       co_return;
     }
     context.results().setTransferred(result.transferred);
+    context.results().setTime(result.arrived);
     context.reply();
   } catch (...) {
     context.fail(SystemCallError::kAccessDenied);

@@ -93,6 +93,9 @@ struct BufferedEvent {
   int32_t scrollVertical = 0;
   int32_t scrollHorizontal = 0;
 
+  // When the interrupt that brought it arrived; see pointer.capnp.
+  uint64_t time = 0;
+
   bool motionOnly() const {
     return button == ::Button::NONE && scrollVertical == 0 && scrollHorizontal == 0;
   }
@@ -168,6 +171,9 @@ struct BoundDevice {
 
   // Between suspend and resume, when the device is reset and its queue forgotten.
   bool suspended = false;
+
+  // When the interrupt whose events are being read arrived.
+  uint64_t arrived = 0;
 
   std::vector<EventSlot> slots;
   std::vector<size_t> descriptorSlots;
@@ -296,6 +302,7 @@ void flush(BoundDevice &device) {
 
   for (size_t emitted = 0; emitted == 0 || emitted < report.buttons; ++emitted) {
     BufferedEvent event;
+    event.time = device.arrived;
 
     if (emitted == 0) {
       event.motion = report.motion;
@@ -384,7 +391,7 @@ base::Task pump(base::Executor &executor, BoundDevice &device) {
     if (raised) {
       device.transport->acknowledgeInterrupt(raised);
     }
-    device.interrupt.acknowledge();
+    device.arrived = device.interrupt.acknowledge();
 
     // A completion that arrived as the device was reset for a suspend is dropped: its buffer is
     // offered again when resume lays the queue out afresh.
@@ -518,6 +525,7 @@ public:
       events[i].setAction(event.action);
       events[i].setScrollVertical(event.scrollVertical);
       events[i].setScrollHorizontal(event.scrollHorizontal);
+      events[i].setTime(event.time);
       device_.events.pop_front();
     }
 

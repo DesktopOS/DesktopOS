@@ -87,6 +87,9 @@ struct Event {
 
   // For kKey, the text it types; see window.capnp's InputEvent.
   std::string text;
+
+  // When the input behind it reached the machine, or zero; see window.capnp's InputEvent.
+  uint64_t time = 0;
 };
 
 struct Delivery {

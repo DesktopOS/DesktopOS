@@ -52,6 +52,9 @@ struct BufferedEvent {
   int32_t scrollVertical = 0;
   int32_t scrollHorizontal = 0;
 
+  // When the report that brought it arrived; see pointer.capnp.
+  uint64_t time = 0;
+
   bool motionOnly() const {
     return button == ::Button::NONE && scrollVertical == 0 && scrollHorizontal == 0;
   }
@@ -231,6 +234,7 @@ void flush(BoundDevice &device, const Report &report) {
       event.action = report.action[emitted];
     }
 
+    event.time = device.interface.arrived();
     push(device, event);
   }
 
@@ -371,6 +375,7 @@ public:
       events[i].setAction(event.action);
       events[i].setScrollVertical(event.scrollVertical);
       events[i].setScrollHorizontal(event.scrollHorizontal);
+      events[i].setTime(event.time);
       device_.events.pop_front();
     }
 

@@ -318,6 +318,22 @@ acknowledging. [Ahci](ahci/ahci.cpp) loops until the controller's status reads c
 [VirtioGpu](virtiogpu/virtiogpu.cpp) reads its status again for a configuration change.
 [Xhci](xhci/xhci.cpp) keeps its own order around the event handler busy flag, below.
 
+### When it arrived
+
+The handler notes when a line's first arrival since its last acknowledgement was taken,
+and `interruptAck` returns it (`InterruptRef::acknowledge` in
+[interrupt.h](../user-include/base/interrupt.h)): when the device asked, on the monotonic
+clock, or zero if nothing arrived. Input drivers stamp their events with it, which is
+where [input to photon](../library/trace.md#input-to-photon) is measured from. A driver
+that reads its work after acknowledging stamps what it reads with that time, as the virtio
+keyboard and pointer do; one that drains before acknowledging gives what the drain took the
+time the acknowledgement returns, as [I8042](i8042/i8042.cpp) does for each byte and
+[Xhci](xhci/xhci.cpp) for each transfer its event drain completes, which `UsbDevice.transfer`
+answers with. A class driver behind a bus stamps with the bus driver's time: the PS/2
+drivers with each byte's, USB HID with its transfer's. The touchpad, behind the GPIO and
+I2C drivers, stamps a frame when its driver receives it, so its time includes those
+transfers.
+
 `interruptCreateMessage` allocates a message interrupt through the driver's device
 handle and returns the address/data pair to program into the device. The driver
 names the processor it is delivered to, or passes `kAnyProcessor` for the one the

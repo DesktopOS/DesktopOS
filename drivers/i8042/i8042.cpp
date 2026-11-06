@@ -6,6 +6,7 @@
  *   PS/2 controller driver
  *   Desktop Drivers
  **********************************************************/
+#include <algorithm>
 #include <base/async.h>
 #include <base/channel.h>
 #include <base/device.h>
@@ -166,6 +167,11 @@ struct Port {
 
   std::deque<uint8_t> stream;
 
+  // When the interrupt that brought each byte of the stream arrived, and how many of the newest
+  // have yet to be given it: bytes are drained before the line is acknowledged, which says when.
+  std::deque<uint64_t> times;
+  size_t unstamped = 0;
+
   // Reads waiting for the stream to fill, woken when a byte arrives and when the controller stops.
   // Made when the controller starts, for a present port; until then its bytes are dropped.
   std::unique_ptr<base::Waiters> ready;
@@ -189,6 +195,17 @@ public:
 
   // Whether a byte is in the output buffer, which the pump checks after acknowledging a line.
   bool pending() const { return (status() & kStatusOutputFull) != 0; }
+
+  // Gives the bytes drained since the last call the time an acknowledgement reported.
+  void stamp(uint64_t arrived) {
+    for (auto &port : ports_) {
+      auto count = std::min(port.unstamped, port.times.size());
+      for (auto at = port.times.size() - count; at < port.times.size(); ++at) {
+        port.times[at] = arrived;
+      }
+      port.unstamped = 0;
+    }
+  }
 
   // Initializes the controller and creates each present port's stream. False if the controller did
   // not respond, meaning the device should be declined.
@@ -416,9 +433,12 @@ private:
 
     if (port.stream.size() == kStreamCapacity) {
       port.stream.pop_front();
+      port.times.pop_front();
     }
 
     port.stream.push_back(byte);
+    port.times.push_back(0);
+    ++port.unstamped;
     port.ready->notify();
   }
 
@@ -491,7 +511,7 @@ base::Task pump(Controller &controller, base::Interrupt &interrupt) {
     // drain empties it.
     do {
       controller.drain();
-      interrupt.acknowledge();
+      controller.stamp(interrupt.acknowledge());
     } while (controller.pending());
   }
 }
@@ -527,6 +547,7 @@ public:
     auto wanted = context.params().getCount();
     if (!wanted) {
       context.results().setBytes(capnp::Data::Reader(nullptr, 0));
+      context.results().initTimes(0);
       context.reply();
       co_return;
     }
@@ -548,10 +569,14 @@ public:
     auto count = wanted < port.stream.size() ? wanted : port.stream.size();
     std::vector<uint8_t> taken;
     taken.reserve(count);
+    auto times = context.results().initTimes(static_cast<unsigned>(count));
     for (size_t i = 0; i < count; ++i) {
       taken.push_back(port.stream.front());
+      times.set(static_cast<unsigned>(i), port.times.front());
       port.stream.pop_front();
+      port.times.pop_front();
     }
+    port.unstamped = std::min(port.unstamped, port.stream.size());
 
     context.results().setBytes(capnp::Data::Reader(taken.data(), taken.size()));
     context.reply();

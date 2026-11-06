@@ -15,6 +15,7 @@
 #include <base/log.h>
 #include <base/process.h>
 #include <base/rpc/server.h>
+#include <base/system/time.h>
 #include <base/timer.h>
 #include <base/waiters.h>
 #include <cstdint>
@@ -257,9 +258,19 @@ bool repeatable(uint32_t usage) {
          (usage != kUsageNumLock) && (usage != kUsageScrollLock);
 }
 
+// Microseconds on the monotonic clock, for the events this driver makes itself.
+uint64_t now() {
+  uint64_t nanoseconds = 0;
+  (void)base::clockGet(Clock::kMonotonic, &nanoseconds);
+  return nanoseconds / 1000;
+}
+
 struct BufferedEvent {
   ::Key key = ::Key::UNKNOWN;
   ::KeyAction action = ::KeyAction::RELEASE;
+
+  // When the report that brought it arrived, or for a repeat, when it was made; see keyboard.capnp.
+  uint64_t time = 0;
 };
 
 struct BoundDevice {
@@ -286,14 +297,14 @@ struct BoundDevice {
 
 void signalEvents(BoundDevice &device) { device.ready.notify(); }
 
-void push(BoundDevice &device, ::Key key, ::KeyAction action) {
+void push(BoundDevice &device, ::Key key, ::KeyAction action, uint64_t time) {
   if (key == ::Key::UNKNOWN) {
     return;
   }
   if (device.events.size() == kBufferedEvents) {
     device.events.pop_front();
   }
-  device.events.push_back({key, action});
+  device.events.push_back({key, action, time});
 }
 
 base::Task repeat(base::Executor &executor, BoundDevice &device, ::Key key, uint64_t generation) {
@@ -307,7 +318,7 @@ base::Task repeat(base::Executor &executor, BoundDevice &device, ::Key key, uint
       co_return;
     }
 
-    push(device, key, ::KeyAction::REPEAT);
+    push(device, key, ::KeyAction::REPEAT, now());
     signalEvents(device);
     wait = kRepeatInterval;
   }
@@ -353,7 +364,8 @@ void accept(base::Executor &executor, BoundDevice &device, const uint8_t *report
     }
 
     auto key = translateUsage(usage);
-    push(device, key, down[usage] ? ::KeyAction::PRESS : ::KeyAction::RELEASE);
+    push(device, key, down[usage] ? ::KeyAction::PRESS : ::KeyAction::RELEASE,
+         device.interface.arrived());
     changed = changed || (key != ::Key::UNKNOWN);
     if (down[usage] && repeatable(usage) && (key != ::Key::UNKNOWN)) {
       pressed = usage;
@@ -385,7 +397,7 @@ void releaseHeld(BoundDevice &device) {
   ++device.generation;
   for (uint32_t usage = 0; usage < kUsageCount; ++usage) {
     if (device.down[usage]) {
-      push(device, translateUsage(usage), ::KeyAction::RELEASE);
+      push(device, translateUsage(usage), ::KeyAction::RELEASE, now());
     }
   }
   device.down = {};
@@ -436,6 +448,7 @@ public:
     for (size_t i = 0; i < count; ++i) {
       events[i].setKey(device_.events.front().key);
       events[i].setAction(device_.events.front().action);
+      events[i].setTime(device_.events.front().time);
       device_.events.pop_front();
     }
 

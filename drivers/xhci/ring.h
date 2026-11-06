@@ -134,6 +134,9 @@ struct Completion {
   uint64_t serial = 0;
   bool timedOut = false;
   bool canceled = false;
+
+  // When the interrupt whose event completed it arrived, or zero; see usb.capnp.
+  uint64_t arrived = 0;
   std::coroutine_handle<> waiter;
 };
 

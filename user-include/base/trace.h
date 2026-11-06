@@ -52,6 +52,11 @@ Export void traceAsyncEnd(TraceCategory category, const char *name, uint64_t spa
 // A named value at a moment: a queue depth, a byte count, a round trip count.
 Export void traceCounter(TraceCategory category, const char *name, uint64_t value);
 
+// A span that has already ended, from `start` to `end` in microseconds on the monotonic clock, for
+// time measured from a moment something else recorded: a key's interrupt to the frame that showed
+// it. Recorded as an asynchronous span, so it may overlap others on this thread.
+Export void traceInterval(TraceCategory category, const char *name, uint64_t start, uint64_t end);
+
 // Flows: one operation followed across threads and processes. See library/trace.md#flows.
 //
 // A flow is an identity for one operation, such as a Directory.open and everything VFS, desktopfs
