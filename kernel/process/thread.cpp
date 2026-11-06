@@ -14,6 +14,7 @@
 #include <kernel/energy.h>
 #include <kernel/sampling.h>
 #include <kernel/trace.h>
+#include <utility>
 
 namespace desktop::kernel {
 
@@ -430,6 +431,27 @@ Thread::~Thread() {
 
 Semaphore &Thread::parking() { return *parking_; }
 
+void Thread::noteWake(ObjectType signalled) {
+  if (!traceEnabled(TraceCategory::kSched)) {
+    return;
+  }
+
+  // At dispatch level or above, so the control block read is this processor's throughout.
+  auto irql = getIrql();
+  auto previous = (irql < Irql::kDispatch) ? InterruptProtection::raise(Irql::kDispatch) : irql;
+
+  const auto *source = currentPcb()->servicing;
+  auto *waker = currentThread();
+  waker_ = (source || !waker) ? 0 : waker->getId();
+  wakeSource_ = reinterpret_cast<uintptr_t>(source);
+  wokenSignalled_ = static_cast<uint32_t>(signalled);
+  wokenAt_ = getMonotonicTicks();
+
+  if (irql < Irql::kDispatch) {
+    InterruptProtection::lower(previous);
+  }
+}
+
 void Thread::addToRunQueue() {
   state_ = State::kReady;
 
@@ -767,13 +789,29 @@ void Thread::selectThread() {
                       : uint64_t{selected->process()->getId()};
   currentPcb()->runningProcessId.store(incoming, std::memory_order_relaxed);
 
-  // Record which thread this processor is switching to. Without this, a span waiting on another
-  // process and a span that is computing look the same in a trace.
+  // Record which thread this processor is switching to, and, for a thread starting after a wait,
+  // who woke it and how long ago. Without this, a span waiting on another process and a span that
+  // is computing look the same in a trace, and the wakes are what let the host follow a wait to
+  // what ended it (library/trace.md#critical-paths).
   //
-  // Uses the clock value read above, so the only cost is an append to this processor's buffer.
+  // Uses the clock value read above, so the only cost is an append to this processor's buffer. The
+  // wake is taken whether or not anything is traced, so one noted before tracing stopped is not
+  // reported when it starts again.
+  auto wokenAt = std::exchange(selected->wokenAt_, 0);
   if (traceEnabled(TraceCategory::kSched)) {
+    uint64_t values[4];
+    size_t count = 0;
+    if (wokenAt) {
+      values[count++] = selected->waker_;
+      values[count++] = (now > wokenAt) ? (now - wokenAt) : 0;
+      values[count++] = selected->wokenSignalled_;
+      if (selected->wakeSource_) {
+        values[count++] = selected->wakeSource_;
+      }
+    }
+
     traceRecord(TraceKind::kSwitch, TraceCategory::kSched, nullptr, selected->getId(), incoming,
-                now);
+                now, values, count);
   }
 
   // Point the TSS at the incoming thread's kernel stack, so the next trap from user mode lands
@@ -1012,6 +1050,7 @@ void Thread::start() {
   updateStop();
 
   reference();
+  noteWake(ObjectType::kThread);
   addToRunQueue();
 }
 

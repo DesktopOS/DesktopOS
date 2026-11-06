@@ -8,6 +8,7 @@ from __future__ import annotations
 import argparse
 import base64
 import bisect
+import dataclasses
 import json
 import os
 import struct
@@ -57,6 +58,28 @@ UNKNOWN_PROCESSOR = 0xFF
 # What a switch record names when a processor switched to its idle thread rather than a process:
 # desktop::kIdleProcessor, in common-include/base/system/system.h.
 IDLE_PROCESSOR = 0xFFFFFFFFFFFFFFFF
+
+# common-include/base/system/handle.h's ObjectType, by value: what a wake from an interrupt or deferred call signalled.
+OBJECT_TYPES = [
+    "nothing",
+    "an address space",
+    "a channel",
+    "a pageset",
+    "a port",
+    "a process",
+    "a thread",
+    "a timer",
+    "a reservation",
+    "the system",
+    "an interrupt",
+    "a pager",
+    "memory pressure",
+    "an event",
+    "an exception",
+    "a suspension",
+    "a device",
+    "an attention object",
+]
 
 
 @dataclass
@@ -742,6 +765,428 @@ def summarise_counters(trace: Trace) -> list[tuple]:
     return rows
 
 
+@dataclass
+class Interval:
+    """Part of a thread's life the scheduler records: running on a processor, ready to run, or blocked until a wake.
+
+    A blocked interval ends at its wake, which `waker` made: a thread, or zero for an interrupt handler or deferred
+    call, `source` being its address when the kernel recorded one. The wake signalled an object of type `signalled`."""
+
+    start: int
+    end: int
+    state: str
+    processor: int = UNKNOWN_PROCESSOR
+    waker: int | None = None
+    signalled: int = 0
+    source: int = 0
+
+
+class Timelines:
+    """Each thread's intervals, from the scheduler's switch records (kernel/scheduling.md#tracing).
+
+    A switch record starts a thread on a processor, which runs it until the processor's next record. Between two runs
+    the thread was ready (preempted), or blocked until the wake its next switch record describes and then ready until
+    it ran. The kernel's records end at its last flush, while programs' go on, so a processor's last run is taken to
+    end with the last switch record of any processor, and nothing is known of any thread after that."""
+
+    def __init__(self, trace: Trace):
+        self.threads: dict[int, list[Interval]] = defaultdict(list)
+        self.processes: dict[int, int] = {}
+
+        last = max((record.timestamp for record in trace.records if record.kind == KIND_SWITCH), default=0)
+        switches: dict[int, list[Record]] = defaultdict(list)
+        for record in trace.records:
+            if record.kind == KIND_SWITCH:
+                switches[record.processor].append(record)
+            elif record.process:
+                self.processes.setdefault(record.thread, record.process)
+
+        runs: dict[int, list[tuple[int, int, Record]]] = defaultdict(list)
+        for records in switches.values():
+            for index, record in enumerate(records):
+                if record.argument == IDLE_PROCESSOR:
+                    continue
+
+                end = records[index + 1].timestamp if (index + 1) < len(records) else last
+                runs[record.thread].append((record.timestamp, end, record))
+                self.processes[record.thread] = record.argument
+
+        for thread, spans in runs.items():
+            spans.sort(key=lambda run: run[0])
+            intervals = self.threads[thread]
+            for start, end, record in spans:
+                # Woken before its first run: blocked for as long as the trace can say.
+                if (not intervals) and (len(record.values) >= 3):
+                    waker, delay, signalled = record.values[:3]
+                    source = record.values[3] if len(record.values) > 3 else 0
+                    woken = max(0, start - delay)
+                    intervals.append(Interval(0, woken, "blocked", waker=waker, signalled=signalled, source=source))
+                    if start > woken:
+                        intervals.append(Interval(woken, start, "ready"))
+                elif intervals:
+                    previous = intervals[-1]
+
+                    # Reselected with nothing in between: one run.
+                    if (previous.state == "running") and (previous.end >= start) and not record.values:
+                        previous.end = max(previous.end, end)
+                        continue
+
+                    gap = previous.end
+                    if len(record.values) >= 3:
+                        waker, delay, signalled = record.values[:3]
+                        source = record.values[3] if len(record.values) > 3 else 0
+                        woken = min(start, max(gap, start - delay))
+                        if woken > gap:
+                            blocked = Interval(gap, woken, "blocked", waker=waker, signalled=signalled, source=source)
+                            intervals.append(blocked)
+                        gap = woken
+                    if start > gap:
+                        intervals.append(Interval(gap, start, "ready"))
+
+                intervals.append(Interval(start, end, "running", record.processor))
+
+        self.starts = {thread: [interval.start for interval in intervals] for thread, intervals in self.threads.items()}
+
+    def __bool__(self) -> bool:
+        return bool(self.threads)
+
+    def covers(self, thread: int, start: int, end: int) -> bool:
+        """Whether the records say what `thread` was doing from `start` to `end`."""
+        return (self.at(thread, end) is not None) and (self.at(thread, start + 1) is not None)
+
+    def at(self, thread: int, time: int) -> Interval | None:
+        """The interval of `thread` that time `time` ends, so a walk backwards from an interval's end finds it."""
+        starts = self.starts.get(thread)
+        if not starts:
+            return None
+
+        index = bisect.bisect_left(starts, time) - 1
+        if index < 0:
+            return None
+
+        interval = self.threads[thread][index]
+        return interval if time <= interval.end else None
+
+
+@dataclass
+class Segment:
+    """Part of a critical path: what one thread was doing, or waiting for, during [start, end). A wait for an interrupt
+    or deferred call keeps the address of the function that ended it in `source`."""
+
+    start: int
+    end: int
+    thread: int
+    process: int
+    state: str
+    label: str = ""
+    source: int = 0
+
+
+class Labels:
+    """Says what a thread was doing at a moment: serving a call, preferably one of the flows being followed, or else
+    inside a span of its own."""
+
+    def __init__(self, trace: Trace, flows: set[int]):
+        self.flows = flows
+        self.serving: dict[int, list[Call]] = defaultdict(list)
+        for call in trace.calls:
+            if call.arrived is not None:
+                self.serving[call.arrived.thread].append(call)
+
+        self.spans: dict[int, list[Span]] = defaultdict(list)
+        for span in trace.spans:
+            if (not span.asynchronous) and (span.end is not None) and span.process:
+                self.spans[span.thread].append(span)
+        for spans in self.spans.values():
+            spans.sort(key=lambda span: span.start)
+        self.starts = {thread: [span.start for span in spans] for thread, spans in self.spans.items()}
+
+        # Where what a thread is doing can change: a call arriving or answered, a span starting or ending.
+        changes: dict[int, set[int]] = defaultdict(set)
+        for thread, calls in self.serving.items():
+            for call in calls:
+                changes[thread].add(call.arrived.timestamp)
+                if call.answered is not None:
+                    changes[thread].add(call.answered.timestamp)
+        for thread, spans in self.spans.items():
+            for span in spans:
+                changes[thread].update((span.start, span.end))
+        self.changes = {thread: sorted(times) for thread, times in changes.items()}
+
+    def change_before(self, thread: int, time: int, floor: int) -> int:
+        """The latest moment after `floor` and before `time` at which what `thread` was doing could change, or
+        `floor`."""
+        times = self.changes.get(thread)
+        if not times:
+            return floor
+
+        index = bisect.bisect_left(times, time) - 1
+        return times[index] if (index >= 0) and (times[index] > floor) else floor
+
+    def at(self, thread: int, time: int) -> str:
+        """What `thread` was doing in the moment before `time`."""
+        serving = [
+            call
+            for call in self.serving.get(thread, ())
+            if call.arrived.timestamp < time and ((call.answered is None) or (time <= call.answered.timestamp))
+        ]
+        followed = [call for call in serving if call.flow in self.flows]
+        if followed or (len(serving) == 1):
+            return f"serving {(followed or serving)[-1].name}"
+
+        spans = self.spans.get(thread)
+        if spans:
+            index = bisect.bisect_right(self.starts[thread], time)
+            innermost = None
+            # Back through the spans started before this moment, as far as an enclosing one could reasonably begin.
+            for span in reversed(spans[max(0, index - 64) : index]):
+                inside = span.start < time <= span.end
+                if inside and ((innermost is None) or (span.depth > innermost.depth)):
+                    innermost = span
+            if innermost is not None:
+                return innermost.name
+
+        return ""
+
+
+def critical_path(timelines: Timelines, labels: Labels, thread: int, start: int, end: int) -> list[Segment]:
+    """What the work on `thread` between `start` and `end` waited for, latest first.
+
+    Walks back from `end`. Time the thread ran or sat ready is its own; time it was blocked belongs to whatever woke it,
+    so the walk follows that thread back from the wake to when the block began, and then carries on with the first. A
+    wake from an interrupt or deferred call ends the chain there."""
+    segments: list[Segment] = []
+    pending = [(thread, end, start)]
+    followed: set[tuple[int, int]] = set()
+
+    while pending:
+        current, time, lower = pending.pop()
+        process = timelines.processes.get(current, 0)
+
+        while time > lower:
+            interval = timelines.at(current, time)
+            if interval is None:
+                segments.append(Segment(lower, time, current, process, "unknown"))
+                break
+
+            begun = max(interval.start, lower)
+            waker = interval.waker
+            if (
+                interval.state == "blocked"
+                and waker
+                and waker != current
+                and (waker in timelines.threads)
+                and ((waker, time) not in followed)
+            ):
+                # The waker's own time up to the wake, then this thread again from when it blocked.
+                followed.add((waker, time))
+                pending.append((current, begun, lower))
+                pending.append((waker, time, begun))
+                break
+
+            state = interval.state
+            label = ""
+            if state == "running":
+                label = labels.at(current, time)
+                begun = labels.change_before(current, time, begun)
+            elif state == "blocked":
+                if waker == 0:
+                    state = "interrupt"
+                    signalled = interval.signalled
+                    label = OBJECT_TYPES[signalled] if signalled < len(OBJECT_TYPES) else f"type {signalled}"
+                elif waker is not None:
+                    label = f"woken by thread {waker}"
+
+            segments.append(Segment(begun, time, current, process, state, label, interval.source))
+            time = begun
+
+    return segments
+
+
+def flows_of(trace: Trace, root: Span) -> set[int]:
+    """The flows a span's work went out on: those of the calls it or a span inside it made."""
+    callers: set[int] = set()
+    waiting = [root]
+    while waiting:
+        span = waiting.pop()
+        callers.add(id(span))
+        waiting.extend(span.children)
+
+    return {call.flow for call in trace.calls if (call.caller is not None) and (id(call.caller) in callers)}
+
+
+def flow_rows(trace: Trace, flows: set[int], start: int, end: int) -> list[tuple[int, Call]]:
+    """The round trips of `flows` begun between `start` and `end`, each under the call it was made to answer."""
+    calls = sorted(
+        (call for call in trace.calls if call.flow in flows and start <= call.sent.timestamp <= end),
+        key=lambda call: call.sent.timestamp,
+    )
+
+    def parent(call: Call) -> Call | None:
+        found = None
+        for other in calls:
+            arrived = other.arrived
+            if (other is call) or (arrived is None) or (arrived.process != call.sent.process):
+                continue
+
+            answered = other.answered.timestamp if other.answered is not None else end
+            inside = arrived.timestamp <= call.sent.timestamp <= answered
+            if inside and ((found is None) or (arrived.timestamp > found.arrived.timestamp)):
+                found = other
+        return found
+
+    children: dict[int, list[Call]] = defaultdict(list)
+    roots = []
+    for call in calls:
+        above = parent(call)
+        if above is None:
+            roots.append(call)
+        else:
+            children[id(above)].append(call)
+
+    rows: list[tuple[int, Call]] = []
+
+    def walk(call: Call, depth: int) -> None:
+        rows.append((depth, call))
+        for child in children[id(call)]:
+            walk(child, depth + 1)
+
+    for call in roots:
+        walk(call, 0)
+    return rows
+
+
+def describe(trace: Trace, segment: Segment, symbols: Symbols | None = None) -> str:
+    where = f"{trace.process_name(segment.process)} (thread {segment.thread})"
+    if segment.state == "interrupt":
+        if segment.source:
+            return f"{kernel_function(symbols, segment.source)}, signalling {segment.label}"
+        return f"an interrupt or deferred call, signalling {segment.label}"
+    if segment.state == "unknown":
+        return f"{where}, before or beyond its scheduling records"
+    return f"{where}: {segment.label}" if segment.label else where
+
+
+def kernel_function(symbols: Symbols | None, address: int) -> str:
+    """The name of the kernel function at `address`, an interrupt handler or deferred call, or the address."""
+    if symbols is not None:
+        sample = Sample(0, 0, 0, 0, (address,))
+        symbols.prepare([sample])
+        frames = symbols.frames(sample)
+        if frames and not frames[0].function.startswith("0x"):
+            return frames[0].function
+    return f"the handler at {address:#x}"
+
+
+def merged(segments: list[Segment]) -> list[Segment]:
+    """Segments in time order, with neighbors describing the same thing joined."""
+    out: list[Segment] = []
+    for segment in sorted(segments, key=lambda segment: segment.start):
+        last = out[-1] if out else None
+        if (
+            last is not None
+            and (last.thread, last.state, last.label, last.source)
+            == (segment.thread, segment.state, segment.label, segment.source)
+            and last.end >= segment.start
+        ):
+            last.end = max(last.end, segment.end)
+        else:
+            out.append(dataclasses.replace(segment))
+    return out
+
+
+def critical_report(trace: Trace, name: str, top: int, symbols: Symbols | None = None) -> list[str]:
+    """The slowest instance of a span explained end to end: the flow it went out on, and its critical path, which says
+    where its time went across every thread and process it waited for. With more than one instance, also where their
+    time went altogether."""
+    instances = [span for span in trace.spans if (span.name == name) and (span.end is not None)]
+    if not instances:
+        return [f"No completed span named {name!r}."]
+
+    # The slowest the scheduling records cover, since a path through time they do not cover says nothing.
+    timelines = Timelines(trace)
+    covered = [span for span in instances if timelines.covers(span.thread, span.start, span.end)]
+    if timelines and covered:
+        instances = covered
+    slowest = max(instances, key=lambda span: span.duration)
+    out = [
+        f"Critical path of {name}: the slowest of {len(instances)}, {microseconds(slowest.duration)} from "
+        f"{slowest.start / 1000000:.6f} s, {trace.process_name(slowest.process)} thread {slowest.thread}"
+    ]
+    skipped = len([span for span in trace.spans if (span.name == name) and (span.end is not None)]) - len(instances)
+    if skipped:
+        out.append(f"  ({skipped} more fall outside the scheduling records and are left out.)")
+
+    flows = flows_of(trace, slowest)
+    rows = flow_rows(trace, flows, slowest.start, slowest.end)
+    if rows:
+        out.append("")
+        plural = "s" if len(flows) > 1 else ""
+        out.append(f"  Round trips of its flow{plural} ({', '.join(map(hex, sorted(flows)))})")
+        out.append(f"  {'round trip':>11}  {'served':>11}  {'waited':>11}  call")
+        for depth, call in rows:
+            caller = call.caller
+            whole = microseconds(caller.duration) if (caller is not None) and (caller.end is not None) else "-"
+            served = (
+                microseconds(call.answered.timestamp - call.arrived.timestamp)
+                if (call.arrived is not None) and (call.answered is not None)
+                else "-"
+            )
+            waited = microseconds(call.arrived.timestamp - call.sent.timestamp) if call.arrived is not None else "-"
+            callee = trace.process_name(call.arrived.process) if call.arrived is not None else "?"
+            label = f"{'  ' * depth}{call.name}  {trace.process_name(call.sent.process)} -> {callee}"
+            out.append(f"  {whole:>11}  {served:>11}  {waited:>11}  {label}")
+
+    if not timelines:
+        out.append("")
+        out.append("  No scheduling records: trace sched as well to see the critical path.")
+        return out
+
+    labels = Labels(trace, flows)
+    path = critical_path(timelines, labels, slowest.thread, slowest.start, slowest.end)
+
+    def where(segments: list[Segment], total: int, heading: str) -> None:
+        sums: dict[tuple[str, str], int] = defaultdict(int)
+        for segment in segments:
+            sums[(segment.state, describe(trace, segment, symbols))] += segment.end - segment.start
+
+        ranked = sorted(sums.items(), key=lambda item: (-item[1], item[0]))
+        out.append("")
+        out.append(heading)
+        out.append(f"  {'share':>6}  {'time':>11}  {'state':<9} where")
+        for (state, place), time in ranked[:top]:
+            share = (100.0 * time / total) if total else 0.0
+            out.append(f"  {share:>5.1f}%  {microseconds(time):>11}  {state:<9} {place}")
+        if len(ranked) > top:
+            out.append(f"  ... and {len(ranked) - top} more")
+
+    where(path, slowest.duration, "  Where its time went")
+
+    out.append("")
+    out.append("  In order")
+    out.append(f"  {'at':>11}  {'time':>11}  {'state':<9} where")
+    ordered = merged(path)
+    for segment in ordered[: top * 4]:
+        at = microseconds(segment.start - slowest.start)
+        out.append(
+            f"  {'+' + at:>11}  {microseconds(segment.end - segment.start):>11}  {segment.state:<9} "
+            f"{describe(trace, segment, symbols)}"
+        )
+    if len(ordered) > top * 4:
+        out.append(f"  ... and {len(ordered) - top * 4} more")
+
+    if len(instances) > 1:
+        everything: list[Segment] = []
+        total = 0
+        for span in instances:
+            labels = Labels(trace, flows_of(trace, span))
+            everything.extend(critical_path(timelines, labels, span.thread, span.start, span.end))
+            total += span.duration
+        where(everything, total, f"  Where the time of all {len(instances)} went")
+
+    return out
+
+
 def tree_rows(trace: Trace, root: str, limit: int) -> list[tuple]:
     """Aggregates every instance of one span into a single shape.
 
@@ -779,7 +1224,14 @@ def tree_rows(trace: Trace, root: str, limit: int) -> list[tuple]:
     return rows
 
 
-def report(trace: Trace, top: int, root: str | None, depth: int, symbols: Symbols | None = None) -> str:
+def report(
+    trace: Trace,
+    top: int,
+    root: str | None,
+    depth: int,
+    symbols: Symbols | None = None,
+    critical: str | None = None,
+) -> str:
     out: list[str] = []
     timed = [record.timestamp for record in trace.records]
     covered = (max(timed) - min(timed)) if timed else 0
@@ -874,6 +1326,10 @@ def report(trace: Trace, top: int, root: str | None, depth: int, symbols: Symbol
                 share = f"{(100.0 * total / parent_total):.1f}%" if parent_total else "100.0%"
                 label = ("  " * level) + name
                 out.append(f"  {microseconds(total):>11}  {share:>6}  {(count if count else ''):>6}  {label}")
+
+    if critical:
+        out.append("")
+        out.extend(critical_report(trace, critical, top, symbols))
 
     return "\n".join(out) + "\n"
 
@@ -1098,6 +1554,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--tree", help="break one span down into what it is made of")
     parser.add_argument("--depth", type=int, default=6, help="how far --tree descends")
     parser.add_argument(
+        "--critical",
+        metavar="SPAN",
+        help="explain the slowest span of this name end to end: its flow's round trips and its critical path",
+    )
+    parser.add_argument(
         "--flame",
         action="store_true",
         help="write the samples as folded stacks, for flamegraph.pl, inferno or speedscope, rather than a report",
@@ -1130,7 +1591,7 @@ def main(argv: list[str] | None = None) -> int:
             parser.error("compare needs --against")
         text = compare(trace, read(arguments.against), arguments.top)
     else:
-        text = report(trace, arguments.top, arguments.tree, arguments.depth, symbols)
+        text = report(trace, arguments.top, arguments.tree, arguments.depth, symbols, arguments.critical)
 
     if arguments.output:
         Path(arguments.output).write_text(text)

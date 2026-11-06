@@ -581,6 +581,12 @@ private:
          void *stackTop);
   void addToRunQueue();
   void prepareKernelStack();
+
+  // Notes who is waking this thread from a wait, and when, for the switch record that next starts
+  // it, when scheduling is traced: the thread making the call, or for a wake from an interrupt
+  // handler or deferred call, that function. `signalled` is the type of the object the wake
+  // signals. Called by the waker before the thread is queued; see library/trace.md#critical-paths.
+  void noteWake(ObjectType signalled);
   int processWaitBlocks(bool abandonAll);
 
   // Asks another thread to terminate and pushes it toward doing so. The thread terminates itself on
@@ -742,6 +748,14 @@ private:
   // one. -1 if it has never competed.
   int fairLevel_ = -1;
   bool competing_ = false;
+
+  // The wake noteWake recorded, which selectThread reports with the switch to this thread and
+  // clears. Written by the waker before it queues the thread and read by selectThread under the
+  // scheduler lock, which the queueing takes. wokenAt_ is zero when there is none.
+  uint64_t wokenAt_ = 0;
+  uint64_t waker_ = 0;
+  uint64_t wakeSource_ = 0;
+  uint32_t wokenSignalled_ = 0;
 
   // Under nameLock_, a leaf lock, so threadList and objectInfo can copy it from any other thread.
   // Always terminated.

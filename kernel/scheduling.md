@@ -323,6 +323,15 @@ return:
 | HVF, machine idle | 878-1004 | 884-1009 | 888-1013 | **890-1014** |
 | TCG, both architectures, every processor busy | 65-541 | 115-554 | 130-572 | **197-594** |
 
+With `sched` traced, every switch to a woken thread records how long after its wake it was
+selected, and which thread or interrupt woke it, so the delay from signal to selected above can
+be read from any traced run without a probe; see
+[critical paths](../library/trace.md#critical-paths). On 2026-11-06, an aarch64 test build
+under HVF on an Apple M4 Mac mini, with a large build loading the host, running
+`tools/run.py test aarch64 --headless --trace=rpc,sched --tests "useNamespace,useFileOperations,kernel tracing"`,
+19,359 wakes were selected a median 6 µs after the wake, 23 µs at the 99th percentile and
+2.5 ms at most.
+
 So the scheduler's share of a wakeup is about 8 µs: 4 µs to leave the timer interrupt
 and reach the deferred call that signals the timer, 3 µs through the wake, run queue
 and inter-processor interrupt, and under 1 µs for the switch. The TCG spread varies

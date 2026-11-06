@@ -9,6 +9,7 @@
 #include <arch/context.h>
 #include <kernel/kernel.h>
 #include <kernel/processor.h>
+#include <utility>
 
 namespace desktop::kernel {
 
@@ -32,7 +33,10 @@ void Dpc::handler(TrapFrame *frame) {
     }
 
     DpcLock.release(previous);
+    auto outer =
+        std::exchange(currentPcb()->servicing, reinterpret_cast<const void *>(dpc.function_));
     dpc.function_(dpc.context_);
+    currentPcb()->servicing = outer;
     previous = DpcLock.acquire();
   }
 

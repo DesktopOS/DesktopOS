@@ -490,6 +490,7 @@ void Object::wake(int count) {
     if (thread->state_.compare_exchange_strong(expected, Thread::State::kReady)) {
       // Attempt to transition the thread from the Waiting state to Ready. If this is
       // successful, place the thread on the ready queue.
+      thread->noteWake(type());
       thread->addToRunQueue();
       continue;
     }

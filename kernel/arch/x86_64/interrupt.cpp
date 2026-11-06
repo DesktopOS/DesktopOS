@@ -189,12 +189,16 @@ void isrDispatch(TrapFrame *frame, int vector) {
   auto irq = vector - kIrq0Vector;
 
   Spinlock::Region lock(IsrListLock[irq], Spinlock::Access::kShared);
-  for (auto itr = IsrList[irq].cbegin(); itr != IsrList[irq].cend(); ++itr) {
-    if (itr->isr(itr->context)) {
-      return;
-    }
+  auto outer = currentPcb()->servicing;
+  auto handled = false;
+  for (auto itr = IsrList[irq].cbegin(); itr != IsrList[irq].cend() && !handled; ++itr) {
+    currentPcb()->servicing = reinterpret_cast<const void *>(itr->isr);
+    handled = itr->isr(itr->context);
   }
+  currentPcb()->servicing = outer;
 
-  DbgPrintf("IRQ %d unhandled", irq);
+  if (!handled) {
+    DbgPrintf("IRQ %d unhandled", irq);
+  }
 }
 } // namespace desktop::kernel

@@ -451,12 +451,15 @@ uint64_t dispatchInterrupt(TrapFrame *frame) {
       Spinlock::Region lock(IsrListLock[interrupt], Spinlock::Access::kShared);
 
       bool handled = false;
+      auto outer = currentPcb()->servicing;
       for (auto itr = IsrList[interrupt].cbegin(); itr != IsrList[interrupt].cend(); ++itr) {
+        currentPcb()->servicing = reinterpret_cast<const void *>(itr->isr);
         if (itr->isr(itr->context)) {
           handled = true;
           break;
         }
       }
+      currentPcb()->servicing = outer;
 
       if (!handled) {
         DbgPrintf("IRQ %u unhandled", interrupt);

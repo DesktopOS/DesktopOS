@@ -189,6 +189,12 @@ struct ProcessorControlBlock {
   // What the interrupt being dispatched interrupted, for the timer's sampling. Set by aarch64's
   // dispatchInterrupt; x86-64's timer vector passes its frame to the handler instead.
   TrapFrame *interruptedFrame = nullptr;
+
+  // The interrupt handler or deferred call this processor is running, or null in a thread's own
+  // context, so a wake it makes is credited to it rather than to the thread it interrupted (see
+  // Thread::noteWake). Set around each call and restored after, since a handler can interrupt a
+  // deferred call.
+  const void *servicing = nullptr;
 };
 
 ProcessorControlBlock *currentPcb();

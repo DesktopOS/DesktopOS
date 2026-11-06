@@ -23,7 +23,7 @@ use the Meson `trace_categories` option, which sets the default of
 | `app` | Application-defined work |
 | `loader` | Process launch and dynamic linking |
 | `rpc` | Client round trips |
-| `sched` | Thread switches |
+| `sched` | Thread switches, and what woke each thread; see [Critical paths](#critical-paths) |
 | `pager` | Page faults, requests and supplies |
 | `compress` | Memory compression, decompression and store counters |
 | `block` | Block-device transfers |
@@ -133,6 +133,60 @@ arrival of its name, transaction and flow, and the next record leaving the proce
 in as its answer. A transaction is unique only among one caller's outstanding calls, so two
 callers using the same one in the same flow at the same moment could be crossed.
 `trace.json` draws an arrow for each message, from where it left to where it arrived.
+
+## Critical paths
+
+`--critical <span>` explains the slowest span of that name end to end: the work of every
+thread and process it waited on.
+
+```sh
+tools/run.py test aarch64 --headless --trace=rpc,sched --tests "useNamespace,useFileOperations,kernel tracing"
+tools/trace-report.py out/aarch64/test/run.log --critical Directory.open
+```
+
+It prints:
+
+- **Round trips of its flow**: the calls the span's [flows](#flows) made while it lasted, each
+  under the call it was made to answer, with the round trip its caller saw, the time from the
+  service dispatching it to its answer leaving, and how long it took to be dispatched.
+- **Where its time went**: the span's critical path, the chain of work it waited on, summed by
+  thread, state and what the thread was doing.
+- **In order**: the same path as a timeline.
+- With more than one instance, where the time of all of them went.
+
+Only instances the scheduling records cover are explained. The kernel's records end at its
+last flush, which the test suite makes as it finishes, while services go on tracing until the
+machine stops, so later instances are left out and counted.
+
+The scheduler's switch records say when each thread ran. With `sched` traced, a thread
+starting after a wait also records what woke it, how long before, and the kind of object the
+wake signalled: a thread, or an interrupt handler or deferred call, by its address
+([trace_record.h](../common-include/desktop/trace_record.h)). The walk starts at the span's end
+on its thread and goes back in time. Time the thread ran, or sat ready for a processor, is its
+own. Time it was blocked belongs to what woke it, so the walk follows that thread back from the
+wake to when the block began, and then carries on with the first thread from there. A wake from
+an interrupt handler or deferred call ends that branch, named from the kernel's symbols as
+samples are: `Interrupt::deliver` for a device, `processTimers` for a timer. Running time is
+labelled with the call the thread was serving, preferring one of the span's flows, or else its
+innermost span.
+
+Noting a wake reads the clock once, and only while `sched` is traced. A switch record with a
+wake carries three values, or four from an interrupt handler or deferred call. In the run
+above on 2026-11-06 (aarch64 test build, HVF on an Apple M4 Mac mini), 19,357 of the 19,359
+such records padded from 32 bytes to 40 and two to 48; 7,699 switches after preemption stayed
+at 32.
+
+Limitations:
+
+- **Coroutines are not threads.** An executor's thread runs many handlers. The path says which
+  call a thread was serving only when it was serving one, or one of the followed flows'; it
+  cannot say which coroutine had the processor.
+- **A wait the wake ended before it blocked** shows as time ready, with no waker: the wake
+  arrived while the thread was still committing its wait, so it never slept.
+- **Gaps mislead.** A switch record lost to a full buffer joins two runs or loses a wake;
+  see [Capacity](#limitations). A thread asleep since before tracing began is blocked from the
+  start of the trace.
+- **Kernel spans name no thread**, so they cannot label one.
 
 ## Sampling
 

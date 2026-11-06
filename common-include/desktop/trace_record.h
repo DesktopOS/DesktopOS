@@ -50,6 +50,12 @@ enum class TraceKind : uint8_t {
 
   // A processor started running a thread. `thread` and `argument` are the incoming thread and its
   // process; the outgoing thread is whatever the previous switch record on this processor named.
+  //
+  // A thread starting after a wait, or for the first time, has values saying what woke it: the
+  // thread that did (zero for an interrupt handler or deferred call), the microseconds from the
+  // wake to this switch, the ObjectType of what the wake signalled, and for a wake from an
+  // interrupt handler or deferred call, that function's address. A thread resuming after being
+  // preempted has none. See library/trace.md#critical-paths.
   kSwitch,
 
   // Records that were dropped, with `argument` the count, so a gap in a trace is not mistaken for a

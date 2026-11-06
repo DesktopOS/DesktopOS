@@ -655,6 +655,105 @@ class FlowTest(unittest.TestCase):
             self.assertLessEqual(pair[0]["ts"], pair[1]["ts"])
 
 
+SCHED = 3
+
+
+def switch(timestamp, processor, thread, process, waker=None, delay=0, signalled=0, source=0):
+    """A kernel switch record: `processor` starts running `thread`, woken by `waker` `delay` microseconds ago, or by
+    the handler at `source` for a waker of zero."""
+    values = () if waker is None else ((waker, delay, signalled) + ((source,) if source else ()))
+    return encode(timestamp, thread, process, report.KIND_SWITCH, SCHED, processor, values=values)
+
+
+def scheduled():
+    """relayed(), with the scheduler's records: the Terminal blocks on desktopfs, which blocks on the block driver,
+    which waits for its device's interrupt."""
+    trace_text, flow = relayed_text()
+    idle = report.IDLE_PROCESSOR
+    kernel = b"".join(
+        [
+            switch(5, 0, 1, 1),
+            switch(12, 0, 100, idle),
+            switch(85, 0, 1, 1, waker=2, delay=4),
+            switch(95, 0, 100, idle),
+            switch(14, 1, 2, 2, waker=1, delay=3),
+            switch(27, 1, 101, idle),
+            switch(64, 1, 2, 2, waker=3, delay=2),
+            switch(83, 1, 101, idle),
+            switch(29, 2, 3, 3, waker=2, delay=2),
+            switch(35, 2, 102, idle),
+            switch(58, 2, 3, 3, waker=0, delay=3, signalled=4, source=0xFFFF000000123450),
+            switch(65, 2, 102, idle),
+        ]
+    )
+    return build(trace_text + "\n" + "\n".join(lines(0, 0, kernel))), flow
+
+
+class CriticalPathTest(unittest.TestCase):
+    def test_the_path_follows_wakes_across_processes(self):
+        trace, flow = scheduled()
+        root = next(span for span in trace.spans if span.name == "Directory.open")
+        self.assertEqual(report.flows_of(trace, root), {flow})
+
+        timelines = report.Timelines(trace)
+        labels = report.Labels(trace, {flow})
+        path = report.critical_path(timelines, labels, root.thread, root.start, root.end)
+
+        # Every moment of the call is accounted for once.
+        self.assertEqual(sum(segment.end - segment.start for segment in path), root.duration)
+        ordered = report.merged(path)
+        self.assertEqual(ordered[0].start, root.start)
+        self.assertEqual(ordered[-1].end, root.end)
+        for before, after in zip(ordered, ordered[1:]):
+            self.assertEqual(before.end, after.start)
+
+        interrupt = [segment for segment in path if segment.state == "interrupt"]
+        self.assertEqual(
+            [(segment.start, segment.end, segment.label, segment.source) for segment in interrupt],
+            [(35, 55, "a port", 0xFFFF000000123450)],
+        )
+
+        serving = {(segment.thread, segment.label) for segment in path if segment.state == "running"}
+        self.assertIn((2, "serving Directory.open"), serving)
+        self.assertIn((3, "serving Block.read"), serving)
+
+        # The wait for a processor after each wake is its own.
+        ready = sorted((segment.thread, segment.start, segment.end) for segment in path if segment.state == "ready")
+        self.assertIn((1, 81, 85), ready)
+        self.assertIn((3, 55, 58), ready)
+
+    def test_the_report_names_the_round_trips_and_the_interrupt(self):
+        trace, _ = scheduled()
+        text = "\n".join(report.critical_report(trace, "Directory.open", 25))
+        self.assertIn("Critical path of Directory.open: the slowest of 1", text)
+        self.assertIn("Directory.open  Terminal -> desktopfs", text)
+        self.assertIn("  Block.read  desktopfs -> VirtioBlock", text)
+        self.assertIn("the handler at 0xffff000000123450, signalling a port", text)
+
+    def test_only_instances_the_scheduling_records_cover_are_explained(self):
+        trace_text, _ = relayed_text()
+        idle = report.IDLE_PROCESSOR
+        kernel = b"".join([switch(5, 0, 1, 1), switch(95, 0, 100, idle)])
+
+        # A longer call after the kernel's last record, as a service makes while the machine stops.
+        late = b"".join(
+            [
+                encode(200, 1, 70, report.KIND_ASYNC_BEGIN, RPC, name="Directory.open"),
+                encode(900, 1, 70, report.KIND_ASYNC_END, RPC, name="Directory.open"),
+            ]
+        )
+        trace = build("\n".join([trace_text, *lines(0, 0, kernel), *lines(1, 1, late, start=5)]))
+        text = "\n".join(report.critical_report(trace, "Directory.open", 25))
+        self.assertIn("the slowest of 1, 80 us", text)
+        self.assertIn("1 more fall outside the scheduling records", text)
+
+    def test_without_scheduling_records_it_says_so(self):
+        trace, _ = relayed()
+        text = "\n".join(report.critical_report(trace, "Directory.open", 25))
+        self.assertIn("trace sched as well", text)
+        self.assertIn("Block.read", text)
+
+
 def build(text: str):
     blocks, lost = report.decode_blocks(text)
     records, damaged = report.decode_records(blocks)
