@@ -8,6 +8,7 @@
  *   Desktop Core Program
  **********************************************************/
 #include "children.h"
+#include <applications/catalog.h>
 #include <base/channel.h>
 #include <base/clock.h>
 #include <base/commandline.h>
@@ -20233,6 +20234,134 @@ static int followsPaths() {
   return failures;
 }
 
+// Follows a directory of bundles with the application catalog's Watcher, as the Shell, the
+// compositor and the Open service do for /User/Apps: a bundle added, one whose program goes and
+// comes back, as it can while rsync replaces a bundle, a manifest renamed over another, and a
+// bundle removed. Each step checks what the catalog lists rather than how often it was called,
+// since a step made of several writes may be read more than once.
+static desktop::base::Task catalogCaller(desktop::base::Executor &executor, int &failures) {
+  const std::string top = "/Home/catalog-test";
+  const std::string apps = top + "/Apps";
+
+  auto write = [](const std::string &path, const std::string &text) {
+    std::ofstream file(path, std::ios::trunc);
+    file << text;
+  };
+  auto manifest = [](const std::string &program, const std::string &entry) {
+    return "{\"program\":\"" + program + "\",\"application\":{\"launch\":[{\"name\":\"" + entry +
+           "\"}]}}";
+  };
+  auto clean = [&] {
+    for (const auto &name : {"One", "Two"}) {
+      auto bundle = apps + "/" + name;
+      for (const auto &file : {bundle + "/Manifest.json", bundle + "/Manifest.json.new",
+                               bundle + "/" + name, bundle}) {
+        (void)std::remove(file.c_str());
+      }
+    }
+    (void)std::remove(apps.c_str());
+    (void)std::remove(top.c_str());
+  };
+
+  // Left by an earlier boot, since the user volume keeps its writes.
+  clean();
+  ::mkdir(top.c_str(), 0700);
+  ::mkdir(apps.c_str(), 0700);
+  ::mkdir((apps + "/One").c_str(), 0700);
+  write(apps + "/One/One", "a program");
+  write(apps + "/One/Manifest.json", manifest("One", "One"));
+
+  desktop::applications::Catalog catalog({
+      .manifests = top + "/none",
+      .system = top + "/none",
+      .user = apps,
+      .icons = top + "/none",
+  });
+  unsigned calls = 0;
+  auto watcher =
+      std::make_unique<desktop::applications::Watcher>(executor, catalog, [&calls] { ++calls; });
+
+  auto timer = desktop::base::Timer::create();
+  auto sleep = [&](uint64_t microseconds) -> desktop::base::Async<bool> {
+    timer.setAfter(std::chrono::microseconds(microseconds));
+    (void)co_await desktop::base::Awaitable(executor, timer.handle());
+    co_return true;
+  };
+  auto listed = [&] {
+    std::vector<std::string> names;
+    for (const auto &entry : catalog.entries()) {
+      names.push_back(entry.name);
+    }
+    return names;
+  };
+
+  // Waits up to three seconds for the catalog to list `wanted`, and for a call saying so.
+  auto expect = [&](std::vector<std::string> wanted,
+                    const char *after) -> desktop::base::Async<bool> {
+    auto before = calls;
+    for (unsigned waited = 0; (listed() != wanted) && (waited < 300); ++waited) {
+      (void)co_await sleep(10000);
+    }
+    if (listed() != wanted) {
+      std::string names;
+      for (const auto &name : listed()) {
+        names += " " + name;
+      }
+      debugf("  after %s, the catalog lists:%s.\n", after, names.c_str());
+      ++failures;
+    } else if (calls == before) {
+      debugf("  after %s, the catalog changed without a call.\n", after);
+      ++failures;
+    }
+    co_return true;
+  };
+
+  if (listed() != std::vector<std::string>{"One"}) {
+    debugf("  the catalog did not list the bundle it started with.\n");
+    ++failures;
+  }
+
+  ::mkdir((apps + "/Two").c_str(), 0700);
+  write(apps + "/Two/Manifest.json", manifest("Two", "Two"));
+  write(apps + "/Two/Two", "a program");
+  (void)co_await expect({"One", "Two"}, "adding a bundle");
+
+  (void)std::remove((apps + "/Two/Two").c_str());
+  (void)co_await expect({"One"}, "removing a bundle's program");
+
+  write(apps + "/Two/Two", "a new program");
+  (void)co_await expect({"One", "Two"}, "putting the program back");
+
+  write(apps + "/One/Manifest.json.new", manifest("One", "Uno"));
+  if (::rename((apps + "/One/Manifest.json.new").c_str(), (apps + "/One/Manifest.json").c_str())) {
+    ++failures;
+  }
+  (void)co_await expect({"Two", "Uno"}, "renaming a manifest over another");
+
+  (void)std::remove((apps + "/Two/Manifest.json").c_str());
+  (void)std::remove((apps + "/Two/Two").c_str());
+  (void)std::remove((apps + "/Two").c_str());
+  (void)co_await expect({"Uno"}, "removing a bundle");
+
+  watcher.reset();
+  clean();
+  executor.stop();
+}
+
+static int followsApplications() {
+  debugf("Following the application catalog:\n");
+
+  desktop::base::Executor executor;
+  if (!executor.valid()) {
+    return 1;
+  }
+
+  int failures = 0;
+  executor.spawn(catalogCaller(executor, failures));
+  executor.run();
+  return failures;
+}
+
 // Flushing every volume to its device, the middle step of a clean stop.
 //
 // Checks that the namespace asks every mounted format and each one answers: the counts must add up
@@ -27729,6 +27858,10 @@ int main(int argc, char *argv[], char *[]) {
   }
 
   if (auto result = runTest("followsPaths", followsPaths)) {
+    return result;
+  }
+
+  if (auto result = runTest("followsApplications", followsApplications)) {
     return result;
   }
 

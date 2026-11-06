@@ -147,12 +147,14 @@ The build checks both parts of every manifest it installs; see
 
 `libapplications.so` ([catalog.h](../../user-include/applications/catalog.h)), used by the Shell,
 the compositor and the Open service, reads `/Desktop/Manifests/Packages` once (the system volume is sealed) and each
-`/User/Apps/<name>/Manifest.json`, and its `Watcher` follows `/User/Apps` and each bundle's manifest.
+`/User/Apps/<name>/Manifest.json`. Its `Watcher` follows the names in `/User/Apps` and, in each
+directory there, the manifest and the program, whether or not the directory was a bundle when last
+read, so a bundle replaced in steps, as rsync replaces each file, is listed again after the last.
 A bundle whose name matches a system program replaces that program's entries and what it opens, as
 bare-name resolution does, even when it declares none. An entry carries the absolute path of its program, so
 what is listed is what runs. A bundle whose manifest does not parse, or that the Loader would refuse,
 is left out and logged. Bundles under `/Volumes` are not listed. The catalog is tested on the build
-machine (`application catalog`).
+machine (`application catalog`), and its `Watcher` in the suite (`followsApplications`).
 
 Each process reads the catalog itself. It would become a service if a file manager needed a view
 kept consistent between processes.
@@ -196,9 +198,11 @@ floating a window is Super+F.
   shadowing, refusals and lookups (`application catalog`); HUD placement (the seat test); blending a
   translucent window (the scene test); the Super+Space binding (the shortcuts test); and the bar's
   launcher icon (`declarative controls`).
-- In the suite: `useHud` opens HUD surfaces from a panel and checks who may, placement, resizing,
-  focus taken and given back, passive focus and closing with the panel; `useShell` runs
-  `Shell --smoke`, which paints the launcher with "s" typed in it.
+- In the suite: `followsApplications` follows a directory of bundles as one is added, loses its
+  program and gets it back, has its manifest renamed over and is removed; `useHud` opens HUD
+  surfaces from a panel and checks who may, placement, resizing, focus taken and given back,
+  passive focus and closing with the panel; `useShell` runs `Shell --smoke`, which paints the
+  launcher with "s" typed in it.
 - The `launcher` golden image ([tools/drive/README.md](../../tools/drive/README.md)) presses
   Super+Space on the running desktop and types a search.
 - By hand, under QEMU with the screen photographed: browsing, the confirmation, launching an entry

@@ -120,6 +120,10 @@ public:
   // The bundle directories the last read found.
   const std::vector<std::string> &bundles() const { return bundles_; }
 
+  // Every directory under Roots::user the last read looked in, including those that are not
+  // bundles because they do not hold their program, in order. What a Watcher follows.
+  const std::vector<std::string> &directories() const { return directories_; }
+
   // The services the system's manifests declare that serve bar items, named with the prefix
   // "bar.", in order of name. Only the system's: a bundle provides no services. See
   // library/bar/README.md.
@@ -146,11 +150,14 @@ private:
   std::vector<Handler> handlers_;
   std::vector<std::string> problems_;
   std::vector<std::string> bundles_;
+  std::vector<std::string> directories_;
 };
 
-// Rereads a Catalog when bundles arrive or leave under Roots::user, or a bundle's manifest
-// changes, and calls `changed` when its entries did. Reads once at construction, without calling
-// `changed`. Problems are logged when they first appear.
+// Rereads a Catalog when a name under Roots::user changes, or the manifest or program in one of the
+// directories there does, and calls `changed` when its entries did. So once the last step is made,
+// what it lists matches a bundle copied in, replaced or removed in steps, as rsync does each file.
+// Reads once at construction, without calling `changed`. Problems are logged when they first
+// appear.
 //
 // Runs on the executor it is given, which must be the thread that owns the catalog. Uses
 // libbase-cpp, so it is not part of the host build.

@@ -319,6 +319,7 @@ program_libraries += {
   'AccessProbe': ['open'],
   'TestSuite': [
     'open',
+    'applications',
     'window',
     'skia',
     'drawing',

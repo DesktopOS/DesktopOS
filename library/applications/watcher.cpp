@@ -36,8 +36,18 @@ struct Watcher::State : std::enable_shared_from_this<State> {
   bool pending = false;
 
   std::vector<std::string> logged;
+
+  // The contents of Roots::user, for directories arriving, leaving and being renamed.
   std::unique_ptr<vfs::PathWatch> apps;
-  std::map<std::string, std::unique_ptr<vfs::PathWatch>> manifests;
+
+  // For each directory there, its manifest and its program, which decide whether it is a bundle
+  // and what it lists. Followed whether or not the last read found it a bundle, so one whose
+  // program or manifest was missing for a moment is listed again when it returns.
+  struct Followed {
+    std::unique_ptr<vfs::PathWatch> manifest;
+    std::unique_ptr<vfs::PathWatch> program;
+  };
+  std::map<std::string, Followed> directories;
 
   // Each watch reports once as it starts, so following a new bundle's manifest asks for a read
   // that finds nothing new; the catalog says whether anything changed.
@@ -75,18 +85,24 @@ struct Watcher::State : std::enable_shared_from_this<State> {
     });
   }
 
-  // Follows the manifest of every bundle the last read found, and only those.
+  // Follows every directory the last read looked in, and only those. Each is followed by the two
+  // names rather than by its whole contents, so writing a bundle's other files, as copying in a
+  // large one does for a while, does not read the catalog again and again.
   void follow() {
-    const auto &bundles = catalog.bundles();
-    std::erase_if(manifests, [&](const auto &entry) {
-      return std::ranges::find(bundles, entry.first) == bundles.end();
+    const auto &found = catalog.directories();
+    std::erase_if(directories, [&](const auto &entry) {
+      return std::ranges::find(found, entry.first) == found.end();
     });
-    for (const auto &bundle : bundles) {
-      if (!manifests.contains(bundle)) {
-        manifests.emplace(
-            bundle, std::make_unique<vfs::PathWatch>(
-                        executor, bundle + "/Manifest.json", [this] { schedule(); }, kSettle));
+    for (const auto &directory : found) {
+      if (directories.contains(directory)) {
+        continue;
       }
+      auto name = directory.substr(directory.rfind('/') + 1);
+      auto &followed = directories[directory];
+      followed.manifest = std::make_unique<vfs::PathWatch>(
+          executor, directory + "/Manifest.json", [this] { schedule(); }, kSettle);
+      followed.program = std::make_unique<vfs::PathWatch>(
+          executor, directory + '/' + name, [this] { schedule(); }, kSettle);
     }
   }
 };
@@ -96,12 +112,13 @@ Watcher::Watcher(base::Executor &executor, Catalog &catalog, std::function<void(
   state_->read(false);
   auto *state = state_.get();
   state_->apps = std::make_unique<vfs::PathWatch>(
-      executor, catalog.roots().user, [state] { state->schedule(); }, kSettle);
+      executor, catalog.roots().user, [state] { state->schedule(); }, kSettle,
+      vfs::PathWatch::Scope::kContents);
 }
 
 Watcher::~Watcher() {
   state_->stopped = true;
-  state_->manifests.clear();
+  state_->directories.clear();
   state_->apps.reset();
 }
 

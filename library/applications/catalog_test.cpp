@@ -182,6 +182,7 @@ int run() {
          "A manifest the Loader would refuse for a bundle is reported.");
   expect(!hasProblem(catalog, "Plain"), "A bundle without a manifest is not a problem.");
   expect(catalog.bundles().size() == 6, "Only directories holding their program are bundles.");
+  expect(catalog.directories().size() == 7, "Every directory is looked in, bundle or not.");
 
   // A bundle that declares nothing still replaces the system program.
   write(roots.user + "/settings/Manifest.json", R"({"program":"settings"})");

@@ -219,11 +219,16 @@ bool Catalog::read() {
   std::vector<Handler> handlers;
   std::vector<std::string> problems = systemProblems_;
   std::vector<std::string> bundles;
+  std::vector<std::string> directories;
 
   for (const auto &name : listDirectory(roots_.user)) {
     auto directory = roots_.user + '/' + name;
     auto program = directory + '/' + name;
-    if (!isDirectory(directory) || !isFile(program)) {
+    if (!isDirectory(directory)) {
+      continue;
+    }
+    directories.push_back(directory);
+    if (!isFile(program)) {
       continue;
     }
     bundles.push_back(directory);
@@ -273,12 +278,14 @@ bool Catalog::read() {
   std::ranges::sort(entries, lessByName<Entry>);
   std::ranges::sort(handlers, lessByName<Handler>);
   std::ranges::sort(bundles);
+  std::ranges::sort(directories);
 
   auto changed = (entries != entries_) || (handlers != handlers_);
   entries_ = std::move(entries);
   handlers_ = std::move(handlers);
   problems_ = std::move(problems);
   bundles_ = std::move(bundles);
+  directories_ = std::move(directories);
   return changed;
 }
 
