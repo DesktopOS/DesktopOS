@@ -8,6 +8,7 @@
  **********************************************************/
 #include <base/error.h>
 #include <base/rpc/server.h>
+#include <base/trace.h>
 #include <exception>
 #include <utility>
 
@@ -46,8 +47,20 @@ void Handled::promise_type::unhandled_exception() noexcept {
   MessageHeader header = {};
   header.txid = txid_;
   header.ordinal = ordinal_;
+  header.flow = flow_;
 
   server_.fail(header, status);
+}
+
+Arrival::Arrival(Message &message, const char *name) : previous_(traceFlow()) {
+  auto flow = message.header().flow;
+  if (!flow && traceEnabled(TraceCategory::kRpc)) {
+    flow = traceNewFlow();
+    message.setFlow(flow);
+  }
+
+  traceSetFlow(flow);
+  traceFlowIn(TraceCategory::kRpc, name, flow, message.header().txid);
 }
 
 Server::~Server() {
@@ -70,7 +83,7 @@ void Server::start() {
 }
 
 SystemCallError Server::reply(const MessageHeader &to, capnp::MessageBuilder &results,
-                              const Handle *handles, size_t handleCount) {
+                              const Handle *handles, size_t handleCount, const char *name) {
   if (to.txid == 0) {
     return SystemCallError::kInvalid;
   }
@@ -79,14 +92,18 @@ SystemCallError Server::reply(const MessageHeader &to, capnp::MessageBuilder &re
   header.magic = kMagic;
   header.txid = to.txid;
   header.interfaceId = interfaceId_;
+  header.flow = to.flow;
   header.ordinal = to.ordinal;
   header.kind = MessageKind::kReply;
   header.flags = MessageFlags::kNone;
 
+  // Before the write, which can wake the caller, so the reply leaves before it arrives in the
+  // trace.
+  traceFlowOut(TraceCategory::kRpc, name ? name : "rpc reply", header.flow, header.txid);
   return outbox_.send(header, results, handles, handleCount, Outbox::Limit::kNone);
 }
 
-SystemCallError Server::fail(const MessageHeader &to, SystemCallError status) {
+SystemCallError Server::fail(const MessageHeader &to, SystemCallError status, const char *name) {
   // No transaction to answer. One-way messages and events carry none, and failing to handle one is
   // the service's problem, not something the far end asked about.
   if (to.txid == 0) {
@@ -97,11 +114,13 @@ SystemCallError Server::fail(const MessageHeader &to, SystemCallError status) {
   header.magic = kMagic;
   header.txid = to.txid;
   header.interfaceId = interfaceId_;
+  header.flow = to.flow;
   header.ordinal = to.ordinal;
   header.kind = MessageKind::kReply;
   header.flags = MessageFlags::kError;
   header.status = static_cast<int32_t>(status);
 
+  traceFlowOut(TraceCategory::kRpc, name ? name : "rpc reply", header.flow, header.txid);
   return outbox_.send(header, Outbox::Limit::kNone);
 }
 

@@ -11,6 +11,7 @@
 #include <base/rpc/client.h>
 #include <base/rpc/message.h>
 #include <base/system/object.h>
+#include <base/trace.h>
 #include <capnp/message.h>
 #include <exception>
 #include <service_registry.capnp.h>
@@ -41,6 +42,7 @@ Channel connectRegistry() {
   rpc::MessageHeader header = {};
   header.magic = rpc::kMagic;
   header.interfaceId = ::desktop::rpc::ServiceRegistry::kInterfaceId;
+  header.flow = traceFlow();
   header.ordinal = static_cast<uint16_t>(::desktop::rpc::ServiceRegistry::Method::kConnect);
   header.kind = rpc::MessageKind::kOneWay;
   header.flags = rpc::MessageFlags::kNone;

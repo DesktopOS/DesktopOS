@@ -189,6 +189,7 @@ int testCrashReporter();
 int debuggeeChild(bool input);
 int testDebugger();
 int testRpcHandleCleanup();
+int useFlows();
 int testPoll();
 int testEpoll();
 int testEventfd();
@@ -13150,13 +13151,14 @@ static int useTracing() {
       desktop::base::traceCounter(desktop::TraceCategory::kApp, "testTraceCount", 7);
     }
 
-    auto flow = desktop::base::traceFlowOut(desktop::TraceCategory::kApp, "testTraceFlow");
-    if (!flow) {
-      debugf("  An enabled category minted no flow identity.\n");
+    auto flow = desktop::base::traceNewFlow();
+    if (!flow || (flow == desktop::base::traceNewFlow())) {
+      debugf("  New flows were not distinct identities.\n");
       ++failures;
     }
 
-    desktop::base::traceFlowIn(desktop::TraceCategory::kApp, "testTraceFlow", flow);
+    desktop::base::traceFlowOut(desktop::TraceCategory::kApp, "testTraceFlow", flow, 1);
+    desktop::base::traceFlowIn(desktop::TraceCategory::kApp, "testTraceFlow", flow, 1);
   }
 
   desktop::base::traceFlush();
@@ -27835,6 +27837,10 @@ int main(int argc, char *argv[], char *[]) {
   }
 
   if (auto result = runTest("testRpcHandleCleanup", desktop::testRpcHandleCleanup)) {
+    return result;
+  }
+
+  if (auto result = runTest("useFlows", desktop::useFlows)) {
     return result;
   }
 

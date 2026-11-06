@@ -55,6 +55,16 @@ it was delivered. With a window host's
 Nothing here starts threads; there is no worker pool. `useExecutorThreads` in the test suite posts
 from two threads, stops a waiting run from another, and delivers a worker's result.
 
+## Flows
+
+Each coroutine keeps the [flow](trace.md#flows) that was the thread's when its frame was
+made, in its `ReadyLink`, and the executor makes it the thread's again each time it takes the
+coroutine from the ready queue. The RPC calls a coroutine makes therefore carry its own flow,
+whichever coroutine ran before it. `run` and `drain` put back the flow the thread had when
+they began once the queue is empty, so posted work and stray packets run under it. An
+`Async` hands control straight to its awaiter as it finishes; the two share a flow, since an
+`Async` is awaited where it is made.
+
 ## Waiting on objects
 
 `Awaitable` binds an object to the executor's port for one wait, with a one-shot

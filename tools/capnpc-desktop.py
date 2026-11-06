@@ -643,7 +643,10 @@ def emit_one_way_request(out: list[str], interface: Interface, method: Method) -
         out.append(f"      handles.put(*this, {carried}, count);")
 
     out.append("")
-    out.append(f"      auto status = client_->notify({method.ordinal}, *builder_, {carried}, count);")
+    out.append(
+        f"      auto status = client_->notify({method.ordinal}, *builder_, {carried}, count,"
+        f' "{interface.name}.{method.name}");'
+    )
 
     if method.params:
         out.append("      if (status == ::desktop::SystemCallError::kSuccess) {")
@@ -767,7 +770,10 @@ def emit_context(out: list[str], interface: Interface, method: Method) -> None:
         out.append("      (void)built;")
 
     out.append("")
-    out.append(f"      auto status = server_.reply(message_.header(), *response_, {carried}, count);")
+    out.append(
+        f"      auto status = server_.reply(message_.header(), *response_, {carried}, count,"
+        f' "{interface.name}.{method.name}");'
+    )
 
     if method.results:
         out.append("      if (status == ::desktop::SystemCallError::kSuccess) {")
@@ -779,12 +785,13 @@ def emit_context(out: list[str], interface: Interface, method: Method) -> None:
     out.append("    }")
     out.append("")
     out.append("    ::desktop::SystemCallError fail(::desktop::SystemCallError status) {")
-    out.append("      return server_.fail(message_.header(), status);")
+    out.append(f'      return server_.fail(message_.header(), status, "{interface.name}.{method.name}");')
     out.append("    }")
     out.append("")
     out.append("    // Reports an exception escaping the handler. See Handled.")
     out.append("    ::desktop::base::rpc::ReplyTarget replyTarget() const {")
-    out.append("      return {server_.get(), message_.header().txid, message_.header().ordinal};")
+    out.append("      const auto &header = message_.header();")
+    out.append("      return {server_.get(), header.txid, header.ordinal, header.flow};")
     out.append("    }")
     out.append("")
     out.append("    // Builds the reader and claims the parameter handles. A failure here is the caller's")
@@ -935,10 +942,12 @@ def emit_server(out: list[str], interface: Interface) -> None:
     # message of its own, every method's would be on the stack at once.
     for method in interface.methods:
         name = capitalise(method.name)
-        out.append("    // Builds the method's context and hands it to the service's coroutine.")
+        out.append("    // Builds the method's context and hands it to the service's coroutine, under the call's")
+        out.append("    // flow, which the coroutine keeps as its own.")
         out.append(f"    [[gnu::noinline]] static ::desktop::base::rpc::Handled dispatch{name}(")
         out.append("        ::desktop::base::rpc::Server &server, ::desktop::base::rpc::Message &message,")
         out.append("        Service &service) {")
+        out.append(f'      ::desktop::base::rpc::Arrival arrival(message, "{interface.name}.{method.name}");')
         out.append(f"      {name}Context context(server, std::move(message));")
         out.append("      if (auto error = context.decode(); error != ::desktop::SystemCallError::kSuccess) {")
 

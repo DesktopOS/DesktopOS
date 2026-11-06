@@ -9,6 +9,7 @@
 #include <base/executor.h>
 #include <base/handle.h>
 #include <base/log.h>
+#include <base/trace.h>
 #include <cstdlib>
 #include <new>
 #include <utility>
@@ -79,6 +80,10 @@ std::coroutine_handle<> Executor::next() {
   }
 
   link->unlink();
+
+  // Made the thread's before the coroutine runs, so what it calls carries its flow; see
+  // <base/readylink.h>. Read here, while the frame certainly exists.
+  traceSetFlow(link->flow_);
   return std::coroutine_handle<ReadyLink>::from_promise(*link);
 }
 
@@ -127,6 +132,10 @@ void Executor::run(void (*stray)(const PortPacket &)) {
 
   running_ = true;
 
+  // The flow posted work and the stray handler run under, which each coroutine's own replaces while
+  // it runs.
+  auto outside = traceFlow();
+
   while (running_) {
     // Run everything that does not need the kernel first. Resuming one continuation from another is
     // a call and return; only waiting traps.
@@ -138,6 +147,8 @@ void Executor::run(void (*stray)(const PortPacket &)) {
 
       handle.resume();
     }
+
+    traceSetFlow(outside);
 
     if (!running_) {
       break;
@@ -206,9 +217,11 @@ void Executor::run(void (*stray)(const PortPacket &)) {
 }
 
 void Executor::drain() {
+  auto outside = traceFlow();
   while (auto handle = next()) {
     handle.resume();
   }
+  traceSetFlow(outside);
 }
 
 bool Awaitable::await_suspend(std::coroutine_handle<> handle) noexcept {

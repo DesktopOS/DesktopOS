@@ -76,6 +76,12 @@ struct MessageHeader {
   // misread.
   uint64_t interfaceId;
 
+  // The operation this message is part of (see base::traceFlow), or zero. A call carries its
+  // caller's, a reply the call's, and a service handling a call makes it its own, so the calls it
+  // makes to answer carry it on. A trace follows one operation through every service it reaches by
+  // this; nothing else reads it. See library/trace.md#flows.
+  uint64_t flow;
+
   // The method's index within the interface: its @n in the schema.
   uint16_t ordinal;
 
@@ -86,12 +92,12 @@ struct MessageHeader {
   int32_t status;
 };
 
-static_assert(sizeof(MessageHeader) == 24);
+static_assert(sizeof(MessageHeader) == 32);
 static_assert(alignof(MessageHeader) == 8);
 static_assert(offsetof(MessageHeader, txid) == 0);
 
-// 'D', 'R', 'P', revision 2.
-inline constexpr uint32_t kMagic = 0x44525002;
+// 'D', 'R', 'P', revision 3.
+inline constexpr uint32_t kMagic = 0x44525003;
 
 // What a handle field holds in the payload. The handle itself is in the channel's handle array,
 // taken in schema declaration order; this only marks whether one is present.

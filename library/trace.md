@@ -76,8 +76,8 @@ time, outside scheduler context.
 RPC spans are asynchronous and matched by identity because concurrent calls can
 overlap without nesting. Generated requests supply names such as `Directory.open`;
 manual callers can use the default `rpc call`. The report associates a call with
-the span active when it started. There is no cross-process flow identifier in the
-RPC wire header.
+the span active when it started. Each call also carries its operation's
+[flow](#flows) to the service that answers it.
 
 Samples and images carry values after the name: a stack's addresses, or a
 reservation's range. Each is the difference from the one before it, zigzag-encoded in
@@ -88,6 +88,51 @@ halves a sample, which matters on a console that moves a byte per register write
 Transport lines contain base64 record fragments, process/thread identities and
 sequence information. Each line is emitted in one `debugWrite` call and contains
 whole records, so a lost line does not prevent decoding later lines.
+
+## Flows
+
+A flow follows one operation across threads and processes: a `Directory.open`, and what
+VFS, the filesystem behind it and the block driver beneath that do to answer it. Every RPC
+message's header carries a 64-bit flow ([envelope.h](../user-include/base/rpc/envelope.h)),
+which costs eight bytes a message: a call carries its caller's, and a reply its call's.
+
+Each thread has a current flow (`traceFlow` in [trace.h](../user-include/base/trace.h)), and
+each coroutine one of its own, the thread's when its frame was made
+([readylink.h](../user-include/base/readylink.h)). The [executor](executor.md) makes a
+coroutine's flow the thread's whenever it resumes it, so coroutines interleaving on one thread
+each keep theirs. The generated dispatcher makes a call's flow current while it creates the
+method's handler (`rpc::Arrival` in [server.h](../user-include/base/rpc/server.h)), so the
+handler serves that flow across all its awaits and the calls it makes carry it on.
+
+- **Where flows start.** A call from a thread with no flow starts one when `rpc` is traced,
+  and so does a service given a call that came without one, for the handler. With `rpc` off,
+  flows are carried but not made, so a process tracing nothing still passes on those of the
+  processes that are.
+- **What else takes a flow.** A `Task` or `Async` takes the flow current where it is
+  created, so work a handler spawns belongs to its call. So would a long-lived loop started
+  while handling one, which would carry that flow into everything it does afterwards: create
+  those under `TraceFlowScope(0)`. Posted work and stray packets run under the flow the thread
+  had when `run` began.
+- **A blocking client** stamps the calling thread's flow, and a thread can set its own with
+  `traceSetFlow` or `TraceFlowScope`.
+
+With `rpc` traced, each round trip records:
+
+| Where | Records | Values |
+|---|---|---|
+| The caller, as the call leaves | `kAsyncBegin` and `kFlowOut`, at one timestamp | transaction, the caller's span |
+| The callee, as its handler is dispatched | `kFlowIn` | transaction |
+| The callee, as its answer leaves | `kFlowOut` | transaction |
+| The caller, as the answer is taken | `kAsyncEnd` | |
+
+A one-way message records `kFlowOut` and `kFlowIn` with no values. The callee's records are
+new: each reads the clock, so a traced round trip costs two more clock reads than before,
+both in the service. The report pairs a flow's records into round trips
+(`link_flows` in [trace-report.py](../tools/trace-report.py)): a call leaving and the next
+arrival of its name, transaction and flow, and the next record leaving the process it arrived
+in as its answer. A transaction is unique only among one caller's outstanding calls, so two
+callers using the same one in the same flow at the same moment could be crossed.
+`trace.json` draws an arrow for each message, from where it left to where it arrived.
 
 ## Sampling
 

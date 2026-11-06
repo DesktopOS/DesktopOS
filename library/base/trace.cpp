@@ -44,7 +44,8 @@ constexpr uint64_t kUnread = uint64_t{1} << 63;
 
 std::atomic_uint64_t Categories{kUnread};
 
-// Flow IDs are counted here and made system-unique by the process ID in their high bits.
+// Flow and span identities are counted here and made system-unique by the process ID in their high
+// bits.
 std::atomic_uint64_t NextFlow{1};
 
 uint64_t ProcessId = 0;
@@ -70,6 +71,10 @@ struct Buffer {
 // is why traceFlush should be called at the end of a measurement.
 thread_local Buffer *Current = nullptr;
 thread_local bool Flushing = false;
+
+// The thread's current flow; see traceFlow. Kept apart from the buffer, since it is carried whether
+// or not anything is traced.
+thread_local uint64_t CurrentFlow = 0;
 
 uint64_t nowMicroseconds() {
   uint64_t nanoseconds = 0;
@@ -209,20 +214,27 @@ void writeBlock(Buffer *held, const uint8_t *from, size_t length) {
   ++held->sequence;
 }
 
-// Reserves room for one record and its name, writing the fixed part. Returns whether the record was
-// kept.
+// Reserves room for one record, its name and its values, and writes them. Returns whether the
+// record was kept.
 //
 // The caller supplies the timestamp because the flush must record when it started, which it can
 // only do after finishing.
 bool reserve(Buffer *held, uint64_t timestamp, TraceKind kind, TraceCategory category,
-             const char *name, uint64_t argument) {
+             const char *name, uint64_t argument, const uint64_t *values = nullptr,
+             size_t count = 0) {
   size_t nameLength = name ? strlen(name) : 0;
-  if (nameLength > kMaxTraceNameLength) {
-    nameLength = kMaxTraceNameLength;
+  auto longest = count ? kMaxTraceValuedNameLength : kMaxTraceNameLength;
+  if (nameLength > longest) {
+    nameLength = longest;
   }
 
+  if (count > kMaxTraceValues) {
+    count = kMaxTraceValues;
+  }
+  auto dataLength = traceEncodeValues(values, count, nullptr);
+
   // Padded so the next record is aligned, letting the host walk a block without explicit offsets.
-  auto span = traceRecordSpan(nameLength, 0);
+  auto span = traceRecordSpan(nameLength, dataLength);
 
   if ((held->used + span) > kBufferBytes) {
     traceFlush();
@@ -243,7 +255,7 @@ bool reserve(Buffer *held, uint64_t timestamp, TraceKind kind, TraceCategory cat
   record->category = category;
   record->processor = kTraceUnknownProcessor;
   record->nameLength = static_cast<uint8_t>(nameLength);
-  record->dataLength = 0;
+  record->dataLength = static_cast<uint16_t>(dataLength);
   record->reserved = 0;
 
   auto *into = held->bytes + held->used + sizeof(TraceRecord);
@@ -251,17 +263,22 @@ bool reserve(Buffer *held, uint64_t timestamp, TraceKind kind, TraceCategory cat
     memcpy(into, name, nameLength);
   }
 
+  traceEncodeValues(values, count, into + nameLength);
+
   // Padding is zeroed so identical work produces identical bytes and traces can be compared.
-  memset(into + nameLength, 0, span - sizeof(TraceRecord) - nameLength);
+  auto written = nameLength + dataLength;
+  memset(into + written, 0, span - sizeof(TraceRecord) - written);
 
   held->used += span;
   return true;
 }
 
-void record(TraceKind kind, TraceCategory category, const char *name, uint64_t argument) {
+// The buffer to record into, with the records that must come first already in it, or null when
+// nothing can be recorded now. `now` is the time they are given.
+Buffer *prepare(TraceCategory category, uint64_t now) {
   auto *held = buffer();
   if (!held) {
-    return;
+    return nullptr;
   }
 
   // A record made while this thread flushes would write into the buffer being read, so it is
@@ -269,10 +286,8 @@ void record(TraceKind kind, TraceCategory category, const char *name, uint64_t a
   // flush goes through do.
   if (Flushing) {
     ++held->dropped;
-    return;
+    return nullptr;
   }
-
-  auto now = nowMicroseconds();
 
   // Once per thread, so the host can label a track by name.
   if (!held->named) {
@@ -287,7 +302,15 @@ void record(TraceKind kind, TraceCategory category, const char *name, uint64_t a
     reserve(held, now, TraceKind::kDrop, category, "dropped", lost);
   }
 
-  reserve(held, now, kind, category, name, argument);
+  return held;
+}
+
+void record(TraceKind kind, TraceCategory category, const char *name, uint64_t argument,
+            const uint64_t *values = nullptr, size_t count = 0) {
+  auto now = nowMicroseconds();
+  if (auto *held = prepare(category, now)) {
+    reserve(held, now, kind, category, name, argument, values, count);
+  }
 }
 
 } // namespace
@@ -377,16 +400,42 @@ uint64_t mintIdentity() {
   return (ProcessId << 40) | (NextFlow.fetch_add(1, std::memory_order_relaxed) & 0xffffffffff);
 }
 
+// A hop's values: its detail, when it has one, then anything after it.
+size_t hopValues(uint64_t detail, uint64_t span, uint64_t *into) {
+  size_t count = 0;
+  if (detail || span) {
+    into[count++] = detail;
+  }
+  if (span) {
+    into[count++] = span;
+  }
+  return count;
+}
+
 } // namespace
 
-uint64_t traceFlowOut(TraceCategory category, const char *name) {
-  if (!traceEnabled(category)) {
-    return 0;
-  }
+uint64_t traceFlow() { return CurrentFlow; }
 
-  auto flow = mintIdentity();
-  record(TraceKind::kFlowOut, category, name, flow);
-  return flow;
+void traceSetFlow(uint64_t flow) { CurrentFlow = flow; }
+
+uint64_t traceNewFlow() {
+  // Read first, for the process ID initialize() collects.
+  categoriesNow();
+  return mintIdentity();
+}
+
+void traceFlowOut(TraceCategory category, const char *name, uint64_t flow, uint64_t detail) {
+  if (flow && traceEnabled(category)) {
+    uint64_t values[2];
+    record(TraceKind::kFlowOut, category, name, flow, values, hopValues(detail, 0, values));
+  }
+}
+
+void traceFlowIn(TraceCategory category, const char *name, uint64_t flow, uint64_t detail) {
+  if (flow && traceEnabled(category)) {
+    uint64_t values[2];
+    record(TraceKind::kFlowIn, category, name, flow, values, hopValues(detail, 0, values));
+  }
 }
 
 uint64_t traceAsyncBegin(TraceCategory category, const char *name) {
@@ -399,17 +448,33 @@ uint64_t traceAsyncBegin(TraceCategory category, const char *name) {
   return span;
 }
 
+uint64_t traceAsyncSend(TraceCategory category, const char *name, uint64_t flow, uint64_t detail) {
+  if (!traceEnabled(category)) {
+    return 0;
+  }
+
+  auto span = mintIdentity();
+  auto now = nowMicroseconds();
+  auto *held = prepare(category, now);
+  if (!held) {
+    return span;
+  }
+
+  reserve(held, now, TraceKind::kAsyncBegin, category, name, span);
+  if (flow) {
+    uint64_t values[2];
+    reserve(held, now, TraceKind::kFlowOut, category, name, flow, values,
+            hopValues(detail, span, values));
+  }
+
+  return span;
+}
+
 void traceAsyncEnd(TraceCategory category, const char *name, uint64_t span) {
   // Zero is what an open returned while the category was off. Checking here saves callers from
   // checking.
   if (span && traceEnabled(category)) {
     record(TraceKind::kAsyncEnd, category, name, span);
-  }
-}
-
-void traceFlowIn(TraceCategory category, const char *name, uint64_t flow) {
-  if (flow && traceEnabled(category)) {
-    record(TraceKind::kFlowIn, category, name, flow);
   }
 }
 

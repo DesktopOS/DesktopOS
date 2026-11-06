@@ -52,14 +52,39 @@ Export void traceAsyncEnd(TraceCategory category, const char *name, uint64_t spa
 // A named value at a moment: a queue depth, a byte count, a round trip count.
 Export void traceCounter(TraceCategory category, const char *name, uint64_t value);
 
-// The two ends of an operation crossing a thread or process boundary. The sender gets an identity
-// from traceFlowOut and sends it along; the receiver records the same identity, so a reader can
-// follow a request through an RPC.
+// Flows: one operation followed across threads and processes. See library/trace.md#flows.
 //
-// Identities are unique within the process and carry the process ID in their high bits, so
-// processes cannot collide.
-Export uint64_t traceFlowOut(TraceCategory category, const char *name);
-Export void traceFlowIn(TraceCategory category, const char *name, uint64_t flow);
+// A flow is an identity for one operation, such as a Directory.open and everything VFS, desktopfs
+// and the block driver do to answer it. Each thread has a current flow, which RPC calls made from
+// it carry in their header and a service adopts while it handles them, so its own calls carry it
+// on. An executor keeps a flow for each coroutine and makes it the thread's whenever it resumes
+// one, so coroutines interleaving on one thread keep their own.
+//
+// Flows are carried whether or not anything is traced, so a process tracing nothing still passes
+// on the flows of those that are.
+
+// The thread's current flow, or zero for none.
+Export uint64_t traceFlow();
+Export void traceSetFlow(uint64_t flow);
+
+// A new flow, for an operation starting here. Unique within the boot: the process ID is in the high
+// bits and a counter in the low ones.
+Export uint64_t traceNewFlow();
+
+// The two ends of one hop of a flow: something sent on its behalf leaving this thread, and arriving
+// at another. `detail` tells apart hops of one flow with the same name, as an RPC's transaction
+// does, and is recorded when it is not zero. Nothing is recorded for flow zero.
+Export void traceFlowOut(TraceCategory category, const char *name, uint64_t flow,
+                         uint64_t detail = 0);
+Export void traceFlowIn(TraceCategory category, const char *name, uint64_t flow,
+                        uint64_t detail = 0);
+
+// Opens an asynchronous span for something sent on `flow` and records it leaving, as
+// traceAsyncBegin and traceFlowOut would, at one timestamp: an RPC call, whose span lasts until its
+// answer is taken. The flow record's values are `detail` and the span, which pairs the two. Returns
+// the span, zero when the category is off.
+Export uint64_t traceAsyncSend(TraceCategory category, const char *name, uint64_t flow,
+                               uint64_t detail);
 
 // Writes this thread's buffered records to the debug port and empties the buffer.
 //
@@ -108,6 +133,22 @@ private:
   // Null if the span was not opened: a disabled category costs one branch here and one in the
   // destructor.
   const char *name_ = nullptr;
+};
+
+// Makes `flow` the thread's current flow for the rest of a scope and restores the one before.
+//
+// A coroutine created inside takes the flow as its own, so creating a long-lived task under
+// TraceFlowScope(0) keeps it from carrying the flow of whatever call it was started for.
+class TraceFlowScope {
+public:
+  explicit TraceFlowScope(uint64_t flow) : previous_(traceFlow()) { traceSetFlow(flow); }
+  ~TraceFlowScope() { traceSetFlow(previous_); }
+
+  TraceFlowScope(const TraceFlowScope &) = delete;
+  TraceFlowScope &operator=(const TraceFlowScope &) = delete;
+
+private:
+  uint64_t previous_;
 };
 
 #define DESKTOP_TRACE_CONCAT_(a, b) a##b

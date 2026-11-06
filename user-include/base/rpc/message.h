@@ -81,6 +81,10 @@ public:
 
   const MessageHeader &header() const { return header_; }
 
+  // Gives the message a flow, for a service that starts one for a call that came without; see
+  // rpc::Arrival. Its replies carry it back.
+  void setFlow(uint64_t flow) { header_.flow = flow; }
+
   // The payload, for building a reader over. Constructing a reader can throw, since it checks the
   // segment table and a sender can describe segments it did not send.
   kj::ArrayPtr<const capnp::word> payload() const;

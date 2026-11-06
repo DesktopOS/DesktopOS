@@ -173,6 +173,9 @@ public:
 
   // Encodes and writes a call, returning what to await for its reply.
   //
+  // The call carries the thread's flow, or a new one when round trips are traced and the thread has
+  // none (see library/trace.md#flows).
+  //
   // `name` is the round trip's trace name, "Interface.method", supplied by the generated request
   // (the only place both parts are known at compile time). Null uses "rpc call", as for
   // hand-written callers.
@@ -181,9 +184,11 @@ public:
 
   // Sends a message expecting no reply. It has no transaction, so there is nothing to wait for;
   // returns whether the write succeeded. A full channel keeps it, up to the outbox's bounded
-  // limits, past which it returns kNotReady.
+  // limits, past which it returns kNotReady. It carries a flow as a call does, and `name` is as
+  // for call(), with "rpc message" for null.
   SystemCallError notify(uint16_t ordinal, capnp::MessageBuilder &request,
-                         const Handle *handles = nullptr, size_t handleCount = 0);
+                         const Handle *handles = nullptr, size_t handleCount = 0,
+                         const char *name = nullptr);
 
 private:
   Task reader(std::shared_ptr<bool> alive);

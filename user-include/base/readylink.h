@@ -7,6 +7,7 @@
  *   Desktop Base Library
  **********************************************************/
 #pragma once
+#include <base/trace.h>
 #include <stdint.h>
 
 namespace desktop::base {
@@ -25,9 +26,14 @@ namespace desktop::base {
 // Executor::ready, where the stray wake happens, rather than when the executor resumes through
 // whatever the freed memory holds. That lasts until the memory is reused: a new frame there carries
 // the mark again and cannot be told from the old one.
+//
+// It also holds the coroutine's flow (see base::traceFlow): the thread's when the frame was made,
+// which the executor makes the thread's again each time it resumes this coroutine, so the calls it
+// makes carry its own flow rather than that of whichever coroutine ran before it. A handler
+// dispatched for an RPC call is made while the call's flow is current, and so serves it throughout.
 class ReadyLink {
 public:
-  ReadyLink() = default;
+  ReadyLink() : flow_(traceFlow()) {}
   ReadyLink(const ReadyLink &) = delete;
   ReadyLink &operator=(const ReadyLink &) = delete;
 
@@ -55,6 +61,8 @@ private:
   }
 
   uint64_t mark_ = kMark;
+
+  uint64_t flow_;
 
   // Neighbors in the executor's circular list, whose head is the executor's own link; both null
   // while not queued.

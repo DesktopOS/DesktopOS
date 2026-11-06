@@ -10,6 +10,7 @@
 #include <base/channel.h>
 #include <base/executor.h>
 #include <base/rpc/message.h>
+#include <base/trace.h>
 #include <concepts>
 #include <coroutine>
 #include <desktop/export.h>
@@ -31,6 +32,9 @@ struct ReplyTarget {
   Server *server = nullptr;
   uint32_t txid = 0;
   uint16_t ordinal = 0;
+
+  // The call's flow, which an error reply carries back.
+  uint64_t flow = 0;
 };
 
 // Serves one caller's channel. Handlers own their messages, so requests can overlap while
@@ -132,13 +136,17 @@ public:
   // counts as written; see Outbox in <base/rpc/message.h>. While anything is kept the loop reads no
   // more calls, so a caller that does not read its replies stalls its own calls rather than growing
   // the service's memory.
+  //
+  // The reply carries the call's flow, and `name`, the method's "Interface.method", names its
+  // leaving in a trace ("rpc reply" for null).
   SystemCallError reply(const MessageHeader &to, capnp::MessageBuilder &results,
-                        const Handle *handles = nullptr, size_t handleCount = 0);
+                        const Handle *handles = nullptr, size_t handleCount = 0,
+                        const char *name = nullptr);
 
   // Replies to a call with a failure the interface cannot describe (an unimplemented ordinal, an
   // undecodable payload). One-way messages and events have no transaction, so this does nothing for
-  // them.
-  SystemCallError fail(const MessageHeader &to, SystemCallError status);
+  // them. `name` is as for reply().
+  SystemCallError fail(const MessageHeader &to, SystemCallError status, const char *name = nullptr);
 
 private:
   friend class ServerReference;
@@ -202,14 +210,17 @@ public:
 
   // As Server's, failing with kBadFile once the server is gone, as a reply after close() does.
   SystemCallError reply(const MessageHeader &to, capnp::MessageBuilder &results,
-                        const Handle *handles = nullptr, size_t handleCount = 0) const {
+                        const Handle *handles = nullptr, size_t handleCount = 0,
+                        const char *name = nullptr) const {
     auto *server = get();
-    return server ? server->reply(to, results, handles, handleCount) : SystemCallError::kBadFile;
+    return server ? server->reply(to, results, handles, handleCount, name)
+                  : SystemCallError::kBadFile;
   }
 
-  SystemCallError fail(const MessageHeader &to, SystemCallError status) const {
+  SystemCallError fail(const MessageHeader &to, SystemCallError status,
+                       const char *name = nullptr) const {
     auto *server = get();
-    return server ? server->fail(to, status) : SystemCallError::kBadFile;
+    return server ? server->fail(to, status, name) : SystemCallError::kBadFile;
   }
 
 private:
@@ -221,6 +232,26 @@ private:
   }
 
   std::shared_ptr<Server::Shared> shared_;
+};
+
+// A call arriving, from the dispatcher's point of view: for the rest of its scope, the call's flow
+// is the thread's (see library/trace.md#flows), so the handler coroutine made inside takes it as
+// its own and the calls it makes carry it. A call that came without one is given a new flow when
+// round trips are traced, which its reply carries back. Also records the call arriving, under
+// `name`, the method's "Interface.method".
+//
+// The generated dispatcher makes one around each method's handler, before the context takes the
+// message. The flow the thread had before is restored once the handler first suspends or finishes.
+class Export Arrival {
+public:
+  Arrival(Message &message, const char *name);
+  ~Arrival() { traceSetFlow(previous_); }
+
+  Arrival(const Arrival &) = delete;
+  Arrival &operator=(const Arrival &) = delete;
+
+private:
+  uint64_t previous_;
 };
 
 // Handler arguments that know where a reply goes.
@@ -265,6 +296,7 @@ struct Export Handled {
         auto target = first.replyTarget();
         txid_ = target.txid;
         ordinal_ = target.ordinal;
+        flow_ = target.flow;
         if (target.server != nullptr) {
           server_ = ServerReference(*target.server);
         }
@@ -276,6 +308,7 @@ struct Export Handled {
     ServerReference server_;
     uint32_t txid_ = 0;
     uint16_t ordinal_ = 0;
+    uint64_t flow_ = 0;
   };
 };
 } // namespace desktop::base::rpc

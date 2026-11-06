@@ -134,7 +134,8 @@ private:
   void wakeLocked();
   void runPosted();
 
-  // Takes the coroutine at the front of the ready queue, or returns null if it is empty.
+  // Takes the coroutine at the front of the ready queue, or returns null if it is empty, and makes
+  // its flow the thread's (see <base/readylink.h>).
   std::coroutine_handle<> next();
 
   // The ready queue's head: its next is the front and its previous the back.

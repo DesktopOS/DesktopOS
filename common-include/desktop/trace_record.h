@@ -40,9 +40,11 @@ enum class TraceKind : uint8_t {
   // A named value at a moment. `argument` is the value.
   kCounter,
 
-  // The two ends of a causal link across threads or processes: a request sent and the same request
-  // arriving. `argument` is the flow ID, unique within a boot, letting a reader follow one
-  // operation through an RPC.
+  // The two ends of one hop of a flow, an operation followed across threads and processes:
+  // something sent on its behalf leaving one thread, and arriving at another. `argument` is the
+  // flow, unique within a boot, which every hop of the operation shares. The values tell its hops
+  // apart: an RPC's transaction, and on a call leaving, the caller's kAsyncBegin identity as well.
+  // See library/trace.md#flows.
   kFlowOut,
   kFlowIn,
 
@@ -163,11 +165,11 @@ struct TraceRecord {
 
   uint8_t nameLength;
 
-  // The values after the name, for the kinds that carry them (kSample and kImage), and zero for the
-  // rest. Each value is written as the zigzag-encoded difference from the one before it (the first
-  // from zero) in unsigned LEB128. A stack's return addresses mostly differ in their low bits, so
-  // this keeps a sample to about half the size of whole words, which matters on a console that
-  // moves a byte per register write.
+  // The values after the name, for the kinds that carry them (kSample, kImage, kFlowOut and
+  // kFlowIn), and zero for the rest. Each value is written as the zigzag-encoded difference from
+  // the one before it (the first from zero) in unsigned LEB128. A stack's return addresses mostly
+  // differ in their low bits, so this keeps a sample to about half the size of whole words, which
+  // matters on a console that moves a byte per register write.
   uint16_t dataLength;
   uint16_t reserved;
 };
@@ -195,8 +197,8 @@ inline size_t traceRecordSpan(const TraceRecord &record) {
   return traceRecordSpan(record.nameLength, record.dataLength);
 }
 
-// The longest name a record with values carries, which is an image's label. Shorter than other
-// names so the largest record stays small enough for a block.
+// The longest name a record with values carries, such as an image's label or a flow's method name.
+// Shorter than other names so the largest record stays small enough for a block.
 inline constexpr unsigned kMaxTraceValuedNameLength = 63;
 
 // The largest record either writer produces: the longest name and no values, or the most values

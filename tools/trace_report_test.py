@@ -8,6 +8,7 @@ import importlib.util
 import struct
 import sys
 import unittest
+from collections import defaultdict
 from pathlib import Path
 
 
@@ -547,6 +548,111 @@ class JsonTest(unittest.TestCase):
         begin = next(event for event in document["traceEvents"] if event["ph"] == "B")
         self.assertEqual(begin["cat"], "loader")
         self.assertEqual(begin["pid"], 9)
+
+
+RPC = 2
+
+
+def relayed_text():
+    """One flow through three processes: 1 calls Directory.open on 2, which calls Block.read on 3 to answer it."""
+    flow = (1 << 40) | 5
+    caller = b"".join(
+        [
+            encode(0, 1, 1, report.KIND_PROCESS, name="Terminal"),
+            encode(10, 1, 50, report.KIND_ASYNC_BEGIN, RPC, name="Directory.open"),
+            encode(10, 1, flow, report.KIND_FLOW_OUT, RPC, name="Directory.open", values=(3, 50)),
+            encode(90, 1, 50, report.KIND_ASYNC_END, RPC, name="Directory.open"),
+        ]
+    )
+    relay = b"".join(
+        [
+            encode(0, 2, 2, report.KIND_PROCESS, name="desktopfs"),
+            encode(20, 2, flow, report.KIND_FLOW_IN, RPC, name="Directory.open", values=(3,)),
+            encode(25, 2, 60, report.KIND_ASYNC_BEGIN, RPC, name="Block.read"),
+            encode(25, 2, flow, report.KIND_FLOW_OUT, RPC, name="Block.read", values=(9, 60)),
+            encode(70, 2, 60, report.KIND_ASYNC_END, RPC, name="Block.read"),
+            encode(80, 2, flow, report.KIND_FLOW_OUT, RPC, name="Directory.open", values=(3,)),
+        ]
+    )
+    device = b"".join(
+        [
+            encode(0, 3, 3, report.KIND_PROCESS, name="VirtioBlock"),
+            encode(30, 3, flow, report.KIND_FLOW_IN, RPC, name="Block.read", values=(9,)),
+            encode(60, 3, flow, report.KIND_FLOW_OUT, RPC, name="Block.read", values=(9,)),
+        ]
+    )
+    return "\n".join(lines(1, 1, caller) + lines(2, 2, relay) + lines(3, 3, device)), flow
+
+
+def relayed():
+    text, flow = relayed_text()
+    return build(text), flow
+
+
+class FlowTest(unittest.TestCase):
+    def test_calls_are_paired_across_processes(self):
+        trace, flow = relayed()
+        calls = {call.name: call for call in trace.calls}
+        self.assertEqual(sorted(calls), ["Block.read", "Directory.open"])
+
+        opened = calls["Directory.open"]
+        self.assertEqual(opened.flow, flow)
+        self.assertEqual(opened.transaction, 3)
+        self.assertEqual((opened.caller.process, opened.caller.start, opened.caller.end), (1, 10, 90))
+        self.assertEqual((opened.arrived.process, opened.arrived.timestamp), (2, 20))
+        self.assertEqual((opened.answered.process, opened.answered.timestamp), (2, 80))
+
+        read = calls["Block.read"]
+        self.assertEqual((read.caller.process, read.arrived.process, read.answered.timestamp), (2, 3, 60))
+        self.assertEqual(trace.hops, [])
+
+    def test_a_hand_written_call_takes_the_methods_name(self):
+        # The caller names it "rpc call"; the service knows it as TestService.echo.
+        payload = b"".join(
+            [
+                encode(1, 1, 4, report.KIND_ASYNC_BEGIN, RPC, name="rpc call"),
+                encode(1, 1, 3, report.KIND_FLOW_OUT, RPC, name="rpc call", values=(5, 4)),
+                encode(2, 1, 3, report.KIND_FLOW_IN, RPC, name="TestService.echo", values=(5,)),
+                encode(3, 1, 3, report.KIND_FLOW_OUT, RPC, name="TestService.echo", values=(5,)),
+                encode(4, 1, 4, report.KIND_ASYNC_END, RPC, name="rpc call"),
+            ]
+        )
+        trace = build("\n".join(lines(4, 1, payload)))
+        self.assertEqual(trace.hops, [])
+        self.assertEqual(len(trace.calls), 1)
+        call = trace.calls[0]
+        self.assertEqual(call.name, "TestService.echo")
+        self.assertEqual((call.arrived.timestamp, call.answered.timestamp, call.caller.end), (2, 3, 4))
+
+    def test_a_hop_pairs_with_its_arrival(self):
+        payload = b"".join(
+            [
+                encode(1, 1, 77, report.KIND_FLOW_OUT, name="note", values=(1,)),
+                encode(2, 1, 77, report.KIND_FLOW_IN, name="note", values=(1,)),
+            ]
+        )
+        trace = build("\n".join(lines(4, 1, payload)))
+        self.assertEqual(trace.calls, [])
+        self.assertEqual(len(trace.hops), 1)
+        self.assertEqual((trace.hops[0].left.timestamp, trace.hops[0].arrived.timestamp), (1, 2))
+
+    def test_json_draws_an_arrow_for_each_message(self):
+        import json
+
+        trace, _ = relayed()
+        document = json.loads(report.to_chrome_json(trace))
+        events = [event for event in document["traceEvents"] if event.get("cat") == "flow"]
+
+        # A call and an answer for each of two calls, with an end at each side.
+        self.assertEqual(len(events), 8)
+        ends = defaultdict(list)
+        for event in events:
+            ends[event["bind_id"]].append(event)
+        self.assertEqual(len(ends), 4)
+        for pair in ends.values():
+            self.assertTrue(pair[0]["flow_out"])
+            self.assertTrue(pair[1]["flow_in"])
+            self.assertLessEqual(pair[0]["ts"], pair[1]["ts"])
 
 
 def build(text: str):

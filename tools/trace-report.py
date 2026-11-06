@@ -119,6 +119,33 @@ class Span:
 
 
 @dataclass
+class Call:
+    """One round trip of a flow, as each end recorded it (library/trace.md#flows): the caller's span and the record of
+    the call leaving, and where the callee recorded it arriving and its answer leaving. Ends whose records are missing
+    are None, as when the callee traced nothing."""
+
+    name: str
+    flow: int
+    transaction: int
+    sent: Record
+    caller: Span | None = None
+    arrived: Record | None = None
+    answered: Record | None = None
+
+
+@dataclass
+class Hop:
+    """Something other than a round trip sent on a flow's behalf, such as a one-way message: where it left and where it
+    arrived, either of which is None when its record is missing."""
+
+    name: str
+    flow: int
+    detail: int
+    left: Record | None = None
+    arrived: Record | None = None
+
+
+@dataclass
 class Trace:
     records: list[Record] = field(default_factory=list)
     spans: list[Span] = field(default_factory=list)
@@ -132,6 +159,8 @@ class Trace:
     unfinished_async: int = 0
     samples: list[Sample] = field(default_factory=list)
     images: list[Image] = field(default_factory=list)
+    calls: list[Call] = field(default_factory=list)
+    hops: list[Hop] = field(default_factory=list)
 
     def process_name(self, process: int) -> str:
         if process == IDLE_PROCESSOR:
@@ -257,8 +286,10 @@ def build(records: list[Record], lost_blocks: int, damaged: int) -> Trace:
     trace = Trace(records=records, lost_blocks=lost_blocks, damaged_blocks=damaged)
     stacks: dict[tuple[int, int], list[Span]] = defaultdict(list)
 
-    # Open asynchronous spans, keyed by the identity their two records share.
+    # Open asynchronous spans, keyed by the identity their two records share, and every one by its identity.
     outstanding: dict[tuple[int, int], Span] = {}
+    identified: dict[tuple[int, int], Span] = {}
+    flows: list[Record] = []
 
     for record in records:
         key = (record.process, record.thread)
@@ -313,6 +344,9 @@ def build(records: list[Record], lost_blocks: int, damaged: int) -> Trace:
 
             trace.spans.append(span)
             outstanding[(record.process, record.argument)] = span
+            identified[(record.process, record.argument)] = span
+        elif record.kind in (KIND_FLOW_OUT, KIND_FLOW_IN):
+            flows.append(record)
         elif record.kind == KIND_ASYNC_END:
             span = outstanding.pop((record.process, record.argument), None)
             if span is None:
@@ -344,7 +378,67 @@ def build(records: list[Record], lost_blocks: int, damaged: int) -> Trace:
 
     trace.unterminated += sum(len(stack) for stack in stacks.values())
     trace.unfinished_async = len(outstanding)
+    link_flows(trace, flows, identified)
     return trace
+
+
+def link_flows(trace: Trace, flows: list[Record], spans: dict[tuple[int, int], Span]) -> None:
+    """Pairs a flow's records into round trips and hops (library/trace.md#flows).
+
+    A call leaving carries its transaction and the caller's span as its two values. It arrives as the next arrival of
+    its flow and transaction, preferably under the same name, since a hand-written caller names its call "rpc call"
+    where the service names the method. Its answer is the next record leaving the process it arrived in with that flow
+    and transaction. A transaction is unique only among one caller's outstanding calls, so the name tells apart calls
+    of one flow from different callers, and two calls of the same method with the same transaction in one flow at once
+    could be crossed. Anything else leaving is a hop to the next arrival of its name and detail that no call took."""
+
+    def detail(record: Record) -> int:
+        return record.values[0] if record.values else 0
+
+    calls: dict[tuple[int, int], list[Call]] = defaultdict(list)
+    hops: dict[tuple[int, str, int], list[Hop]] = defaultdict(list)
+    arrivals: dict[tuple[int, str, int], list[Record]] = defaultdict(list)
+
+    for record in flows:
+        key = (record.argument, detail(record))
+        if record.kind == KIND_FLOW_OUT and len(record.values) >= 2:
+            call = Call(record.name, record.argument, key[1], record, spans.get((record.process, record.values[1])))
+            calls[key].append(call)
+            trace.calls.append(call)
+        elif record.kind == KIND_FLOW_IN:
+            waiting = [call for call in calls.get(key, ()) if call.arrived is None]
+            call = next((call for call in waiting if call.name == record.name), waiting[0] if waiting else None)
+            if call is not None:
+                call.arrived = record
+                call.name = record.name
+            else:
+                arrivals[(record.argument, record.name, key[1])].append(record)
+        else:
+            answering = next(
+                (
+                    call
+                    for call in calls.get(key, ())
+                    if call.arrived is not None and call.answered is None and call.arrived.process == record.process
+                ),
+                None,
+            )
+            if answering is not None:
+                answering.answered = record
+                continue
+
+            hop = Hop(record.name, record.argument, key[1], left=record)
+            hops[(record.argument, record.name, key[1])].append(hop)
+            trace.hops.append(hop)
+
+    # Hops are paired last, so an arrival goes to a call when one could take it.
+    for key, records in arrivals.items():
+        leaving = [hop for hop in hops.get(key, ())]
+        for record in records:
+            hop = next((hop for hop in leaving if hop.arrived is None and hop.left.timestamp <= record.timestamp), None)
+            if hop is None:
+                hop = Hop(record.name, record.argument, key[2])
+                trace.hops.append(hop)
+            hop.arrived = record
 
 
 @dataclass(frozen=True)
@@ -934,10 +1028,6 @@ def to_chrome_json(trace: Trace, symbols: Symbols | None = None) -> str:
             events.append({**common, "ph": "i", "s": "t"})
         elif record.kind == KIND_COUNTER:
             events.append({**common, "ph": "C", "args": {record.name: record.argument}})
-        elif record.kind in (KIND_FLOW_OUT, KIND_FLOW_IN):
-            events.append(
-                {**common, "ph": "s" if record.kind == KIND_FLOW_OUT else "f", "id": record.argument, "bp": "e"}
-            )
         elif record.kind == KIND_SWITCH:
             events.append(
                 {
@@ -949,10 +1039,47 @@ def to_chrome_json(trace: Trace, symbols: Symbols | None = None) -> str:
                 }
             )
 
+    events.extend(flow_events(trace))
+
     if trace.samples:
         events.extend(profile_events(trace, symbols or Symbols(trace, None, None)))
 
     return json.dumps({"traceEvents": events, "displayTimeUnit": "ms"}, indent=1)
+
+
+def flow_events(trace: Trace) -> list[dict]:
+    """An arrow for each message of a flow: a call to where it arrived, and its answer back to its caller.
+
+    Each end is a slice of no duration on its thread's track, which the arrow binds to by identity (flow events v2). A
+    flow's records cannot bind by its own identity, since one flow is many messages, so each message gets one of its
+    own."""
+    events: list[dict] = []
+    arrows = 0
+
+    def arrow(start: Record | None, end_process: int, end_thread: int, end_time: int, name: str, flow: int) -> None:
+        nonlocal arrows
+        if start is None:
+            return
+
+        arrows += 1
+        common = {"ph": "X", "dur": 0, "cat": "flow", "name": name, "bind_id": arrows, "args": {"flow": hex(flow)}}
+        events.append({**common, "pid": start.process, "tid": start.thread, "ts": start.timestamp, "flow_out": True})
+        events.append({**common, "pid": end_process, "tid": end_thread, "ts": end_time, "flow_in": True})
+
+    for call in trace.calls:
+        if call.arrived is not None:
+            arrived = call.arrived
+            arrow(call.sent, arrived.process, arrived.thread, arrived.timestamp, call.name, call.flow)
+
+        caller = call.caller
+        if (call.answered is not None) and (caller is not None) and (caller.end is not None):
+            arrow(call.answered, caller.process, caller.thread, caller.end, call.name, call.flow)
+
+    for hop in trace.hops:
+        if hop.arrived is not None:
+            arrow(hop.left, hop.arrived.process, hop.arrived.thread, hop.arrived.timestamp, hop.name, hop.flow)
+
+    return events
 
 
 def read(source: str | None) -> Trace:
