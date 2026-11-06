@@ -2596,7 +2596,11 @@ static int mapAnonymousMemory() {
 
   // An invalid request must neither change the mapping nor lose its contents.
   errno = 0;
-  failures += mprotect(writable, kPageSize, PROT_WRITE) != -1 || errno != EINVAL;
+  failures += mprotect(writable, kPageSize, PROT_EXEC) != -1 || errno != EINVAL;
+  failures += strcmp(writable, "Written through anonymous mmap.") != 0;
+
+  // Write alone leaves the memory readable, as mmap's does.
+  failures += mprotect(writable, kPageSize, PROT_WRITE) != 0;
   failures += strcmp(writable, "Written through anonymous mmap.") != 0;
   failures += munmap(writable, kPageSize) != 0;
 
@@ -2637,7 +2641,17 @@ static int mapAnonymousMemory() {
   failures += strcmp(middle, "Accessible between two guards.") != 0;
   failures += munmap(guarded, 3 * kPageSize) != 0;
 
-  // Protection is checked before MAP_FIXED releases anything. A rejected write-only request must
+  // Write alone, which POSIX requires mmap to accept, is read/write memory.
+  auto writeOnly = static_cast<char *>(mmap(nullptr, kPageSize, PROT_WRITE, kAnonymous, -1, 0));
+  if (writeOnly == MAP_FAILED) {
+    debugf("Mapping write-only anonymous memory failed with %d.\n", errno);
+    return failures + 1;
+  }
+  strcpy(writeOnly, "Written through write-only mmap.");
+  failures += strcmp(writeOnly, "Written through write-only mmap.") != 0;
+  failures += munmap(writeOnly, kPageSize) != 0;
+
+  // Protection is checked before MAP_FIXED releases anything. A rejected execute-only request must
   // leave the mapping and its contents untouched.
   auto preserved =
       static_cast<char *>(mmap(nullptr, kPageSize, PROT_READ | PROT_WRITE, kAnonymous, -1, 0));
@@ -2646,14 +2660,14 @@ static int mapAnonymousMemory() {
   }
   strcpy(preserved, "Preserved after an invalid replacement.");
   errno = 0;
-  auto invalidFixed = mmap(preserved, kPageSize, PROT_WRITE, kAnonymous | MAP_FIXED, -1, 0);
+  auto invalidFixed = mmap(preserved, kPageSize, PROT_EXEC, kAnonymous | MAP_FIXED, -1, 0);
   failures += invalidFixed != MAP_FAILED || errno != EINVAL;
   failures += strcmp(preserved, "Preserved after an invalid replacement.") != 0;
   failures += munmap(preserved, kPageSize) != 0;
 
-  // Every combination MemoryPermissions cannot represent is rejected rather than silently granting
-  // read access, including execute-only and unknown bits.
-  constexpr int kInvalidProtections[] = {PROT_WRITE, PROT_EXEC, PROT_WRITE | PROT_EXEC, 8};
+  // Every other combination MemoryPermissions cannot represent is rejected rather than silently
+  // granting read access: execute without read, and unknown bits.
+  constexpr int kInvalidProtections[] = {PROT_EXEC, PROT_WRITE | PROT_EXEC, 8};
   for (auto protection : kInvalidProtections) {
     errno = 0;
     auto invalid = mmap(nullptr, kPageSize, protection, kAnonymous, -1, 0);

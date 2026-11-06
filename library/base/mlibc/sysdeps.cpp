@@ -102,6 +102,11 @@ bool ignoredByDefault(int signal) {
   }
 }
 
+// The page permissions for an mmap or mprotect protection. Write alone is read/write: POSIX
+// requires it to be accepted and lets the memory be readable too, as it is on Linux and the BSDs,
+// and JIT compilers such as Quake3e's map their code that way before mprotect makes it executable.
+// Every other combination MemoryPermissions cannot represent, execute without read and unknown bits
+// among them, is refused.
 bool permissionsOf(int protection, desktop::MemoryPermissions &permissions) {
   switch (protection) {
   case PROT_NONE:
@@ -110,6 +115,7 @@ bool permissionsOf(int protection, desktop::MemoryPermissions &permissions) {
   case PROT_READ:
     permissions = desktop::MemoryPermissions::kRead;
     return true;
+  case PROT_WRITE:
   case PROT_READ | PROT_WRITE:
     permissions = desktop::MemoryPermissions::kReadWrite;
     return true;
