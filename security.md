@@ -207,12 +207,17 @@ curl's credential helpers; and the Wi-Fi networks' keys, which only the wireless
   [Privacy page](#revocation), where forgetting the answer makes it ask again. A key added to be
   confirmed (`ssh-add -c`) asks at every use, whoever uses it. Full access is not asked, since it
   could answer for itself: it can already write what is kept and start programs with any scope.
+- **Application secrets.** An application can have the agent make and keep a secret for it, which
+  only that application is given, to encrypt what it keeps: `keys:secret`. Nothing asks, since no
+  other program can name it, and only the system's programs and installed bundles, which have an
+  [identity](#identity) of their own, keep one.
 - **The store** is missing from every [file view](#file-views).
 
 **Built**: the [key agent](services/keys.md) with its scopes and store, for SSH keys, Git's and
-curl's passwords and Wi-Fi keys, and asking, by the [Policy service](services/policy.md#keys), whose
-answers the Privacy page lists. A password, unlike a key, is given to the program, which has to send
-it.
+curl's passwords, Wi-Fi keys and applications' secrets, and asking, by the
+[Policy service](services/policy.md#keys), whose answers the Privacy page lists. A password, unlike
+a key, is given to the program, which has to send it, and so is a secret, which the application
+encrypts with itself.
 
 ## Consent
 

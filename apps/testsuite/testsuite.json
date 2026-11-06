@@ -15,6 +15,7 @@
     "keys:password",
     "keys:manage",
     "keys:wireless",
+    "keys:secret",
     "wireless",
     "wirelesssim",
     "open:command",

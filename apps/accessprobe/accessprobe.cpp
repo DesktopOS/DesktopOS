@@ -119,6 +119,8 @@
 //   AccessProbe password <host>  asks the key agent for the https password kept for <host>:
 //                                kMissing if none is kept, kRefused if it is not given
 //   AccessProbe keys wireless    asks the key agent for the Wi-Fi networks' keys
+//   AccessProbe secret <name>    asks the key agent for its own secret <name>, and prints it in
+//                                hexadecimal: kRefused if it is not given
 //
 // The exit code is kAllowed, kRefused for kAccessDenied, kMissing for a path that is not there, or
 // kFailed for anything else, so the suite can tell a refusal from a failure. `execute` is kAllowed
@@ -893,6 +895,31 @@ int probeWirelessKeys() {
                                                       : kFailed;
 }
 
+// See `AccessProbe secret` above and services/keys.md#secrets.
+int probeSecret(const char *name) {
+  auto opened = desktop::base::openService("keys");
+  if (!opened.ok()) {
+    return (opened.status() == SystemCallError::kAccessDenied) ? kRefused : kFailed;
+  }
+  desktop::base::rpc::Client transport(opened.handles.service.take(),
+                                       desktop::rpc::Keys::kInterfaceId);
+  desktop::rpc::Keys::Client keys(transport);
+  auto request = keys.secretRequest();
+  request.setName(name);
+  auto answered = request.send().wait();
+  if (answered.status() == SystemCallError::kAccessDenied) {
+    return kRefused;
+  }
+  if (!answered.ok()) {
+    return kFailed;
+  }
+  for (auto byte : answered.results().getSecret()) {
+    printf("%02x", byte);
+  }
+  printf("\n");
+  return kAllowed;
+}
+
 // See `AccessProbe placement` above and apps/testsuite/placement.cpp.
 int probePlacement() {
   auto plugin = dlopen("libtestplugin.so", RTLD_NOW);
@@ -986,6 +1013,9 @@ int main(int argc, char *argv[], char *[]) {
   if ((argc == 3) && !strcmp(argv[1], "keys") && !strcmp(argv[2], "wireless")) {
     return probeWirelessKeys();
   }
+  if ((argc == 3) && !strcmp(argv[1], "secret")) {
+    return probeSecret(argv[2]);
+  }
   if (((argc == 4) &&
        (!strcmp(argv[1], "reach") || !strcmp(argv[1], "connect") || !strcmp(argv[1], "send"))) ||
       ((argc == 3) && (!strcmp(argv[1], "listen") || !strcmp(argv[1], "lookup"))) ||
@@ -1016,7 +1046,7 @@ int main(int argc, char *argv[], char *[]) {
                     "intent <url> [<file>...] | (no arguments, opened for files) | "
                     "widened <path> | reach|connect|send <address> <port> | "
                     "listen <address> | pair | lookup <name> | agent <key> | "
-                    "password <host> | keys wireless\n");
+                    "password <host> | keys wireless | secret <name>\n");
     return kFailed;
   }
 

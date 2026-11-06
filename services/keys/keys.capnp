@@ -63,6 +63,37 @@ interface Keys {
 
   # Forgets a network's key. kAccessDenied without `keys:wireless`; kNotFound if none is kept.
   forgetWirelessKey @10 (ssid :Data) -> ();
+
+  # The caller's own secret named `name`: 32 random bytes, made here the first time its application
+  # asks for one by that name and kept for that application, as the Loader names it, so that an
+  # application can encrypt what it keeps with a key only it is given. Another application asking
+  # for the same name is given a secret of its own. See services/keys.md#secrets.
+  #
+  # kAccessDenied unless the caller was given `keys:secret`, or `keys:secret/<name>`, and is a
+  # program secrets are kept for: the system's, or one in a bundle installed in /User/Apps. kInvalid
+  # for a name that cannot be one (services/keys.md#names). kUnexpected if a new secret could not be
+  # kept, in which case none is given, since what was encrypted with it could not be read again.
+  secret @11 (name :Text) -> (secret :Data);
+
+  # Every secret kept, by its application and name, without the secrets. kAccessDenied without
+  # `keys:manage`.
+  secrets @12 () -> (secrets :List(Secret));
+
+  # Forgets an application's secret, after which what it encrypted with it cannot be read, and the
+  # next time it asks it is given a new one. kAccessDenied without `keys:manage`; kNotFound if none
+  # is kept.
+  forgetSecret @13 (application :Text, name :Text) -> ();
+}
+
+# A secret kept for an application, as anyone with `keys:manage` may see it: never the secret.
+struct Secret {
+  # The application, as the Loader names it: its catalog name for a program in the system, its path
+  # for one in an installed bundle.
+  application @0 :Text;
+  name @1 :Text;
+
+  # When it was made, in seconds since the epoch.
+  added @2 :Int64;
 }
 
 # A Wi-Fi network's pairwise master key, which a WPA2 passphrase and the network's name stand for.

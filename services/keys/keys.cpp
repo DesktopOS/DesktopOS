@@ -10,6 +10,7 @@
 #include "keeper.h"
 
 #include <algorithm>
+#include <applications/identity.h>
 #include <base/channel.h>
 #include <base/error.h>
 #include <base/executor.h>
@@ -400,6 +401,63 @@ public:
       context.fail(SystemCallError::kNotFound);
       co_return;
     }
+    context.reply();
+    co_return;
+  }
+
+  base::rpc::Handled secret(SecretContext context) override {
+    std::string name = context.params().getName().cStr();
+    if (!caller_.mayHaveSecret(name)) {
+      base::logInfo("%s asked for its secret %s, which it may not have.",
+                    caller_.application.c_str(), name.c_str());
+      context.fail(SystemCallError::kAccessDenied);
+      co_return;
+    }
+    // Only what has an identity of its own keeps one: a program anywhere else is whatever was last
+    // written at its path.
+    if (!applications::keptFor(caller_.application)) {
+      base::logInfo("%s asked for a secret, but none is kept for a program that is not installed.",
+                    caller_.application.c_str());
+      context.fail(SystemCallError::kAccessDenied);
+      co_return;
+    }
+    const KeptSecret *found = nullptr;
+    auto status = keeper_.secret(caller_.application, name, found);
+    if (status != SystemCallError::kSuccess) {
+      context.fail(status);
+      co_return;
+    }
+    context.results().setSecret(capnp::Data::Reader(found->secret.data(), found->secret.size()));
+    context.reply();
+    co_return;
+  }
+
+  base::rpc::Handled secrets(SecretsContext context) override {
+    if (!mayManage(context)) {
+      co_return;
+    }
+    const auto &kept = keeper_.secrets();
+    auto list = context.results().initSecrets(static_cast<unsigned>(kept.size()));
+    for (unsigned index = 0; index < list.size(); ++index) {
+      list[index].setApplication(kept[index].application.c_str());
+      list[index].setName(kept[index].name.c_str());
+      list[index].setAdded(kept[index].added);
+    }
+    context.reply();
+    co_return;
+  }
+
+  base::rpc::Handled forgetSecret(ForgetSecretContext context) override {
+    if (!mayManage(context)) {
+      co_return;
+    }
+    auto params = context.params();
+    if (!keeper_.forgetSecret(params.getApplication().cStr(), params.getName().cStr())) {
+      context.fail(SystemCallError::kNotFound);
+      co_return;
+    }
+    base::logInfo("%s forgot the secret %s of %s.", caller_.application.c_str(),
+                  params.getName().cStr(), params.getApplication().cStr());
     context.reply();
     co_return;
   }

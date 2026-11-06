@@ -9059,6 +9059,68 @@ static int useKeyAgent() {
   expectProbe(probe({"keys:ssh", "keys:password"}, nullptr, "wireless", "keys"), kRefused,
               "the Wi-Fi networks' keys");
 
+  // Secrets: an application's own, made when it first asks and the same when it asks again, apart
+  // from another application's of the same name, given as far as its scopes name it, and listed and
+  // forgotten with keys:manage.
+  auto secretOf = [&](const char *name, desktop::SystemCallError *status = nullptr) {
+    auto request = keys.secretRequest();
+    request.setName(name);
+    auto answered = request.send().wait();
+    if (status) {
+      *status = answered.status();
+    }
+    std::string text;
+    if (answered.ok()) {
+      for (auto byte : answered.results().getSecret()) {
+        char digits[3] = {};
+        snprintf(digits, sizeof(digits), "%02x", byte);
+        text += digits;
+      }
+    }
+    return text;
+  };
+  auto forgetSecret = [&](const char *application, const char *name) {
+    auto request = keys.forgetSecretRequest();
+    request.setApplication(application);
+    request.setName(name);
+    return request.send().wait().status();
+  };
+  for (const auto *application : {"TestSuite", "AccessProbe"}) {
+    (void)forgetSecret(application, "suite");
+  }
+  (void)forgetSecret("TestSuite", "suite-other");
+  auto secret = secretOf("suite");
+  auto invalid = desktop::SystemCallError::kSuccess;
+  (void)secretOf("bad name", &invalid);
+  if ((secret.size() != 64) || (secretOf("suite") != secret) ||
+      (secretOf("suite-other") == secret) || (invalid != desktop::SystemCallError::kInvalid)) {
+    desktop::base::logError("The key agent did not keep the suite's secrets as it should.");
+    ++failures;
+  }
+  auto probed = run({"AccessProbe", "secret", "suite"}, 0, nullptr);
+  if ((probed.size() < 64) || (probed.substr(0, 64) == secret) ||
+      (run({"AccessProbe", "secret", "suite"}, 0, nullptr) != probed)) {
+    desktop::base::logError("AccessProbe's secret was not its own: %s", probed.c_str());
+    ++failures;
+  }
+  expectProbe(probe({"keys:secret/suite"}, nullptr, "suite", "secret"), kAllowed,
+              "the secret a scope names");
+  expectProbe(probe({"keys:secret/other"}, nullptr, "suite", "secret"), kRefused,
+              "a secret no scope names");
+  expectProbe(probe({"keys:ssh", "keys:password"}, nullptr, "suite", "secret"), kRefused,
+              "a secret without keys:secret");
+  run({"keys", "secrets"}, 0, "AccessProbe");
+  if ((forgetSecret("TestSuite", "suite") != desktop::SystemCallError::kSuccess) ||
+      (forgetSecret("TestSuite", "suite") != desktop::SystemCallError::kNotFound) ||
+      (secretOf("suite") == secret)) {
+    desktop::base::logError("A forgotten secret was not made again.");
+    ++failures;
+  }
+  for (const auto *application : {"TestSuite", "AccessProbe"}) {
+    (void)forgetSecret(application, "suite");
+  }
+  (void)forgetSecret("TestSuite", "suite-other");
+
   if (auto http = desktop::base::commandLineOption("nethttp"); http && !http->empty()) {
     const auto host = "10.0.2.2:" + *http;
     const auto login = "http://" + host + "/login";

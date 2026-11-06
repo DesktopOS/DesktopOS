@@ -12,11 +12,13 @@
 #include <base/log.h>
 #include <base/registry.h>
 #include <base/rpc/client.h>
+#include <cerrno>
 #include <ctime>
 #include <filesystem/name.h>
 #include <policy.rpc.h>
 #include <service_registry.rpc.h>
 #include <settings/state.h>
+#include <unistd.h>
 #include <utility>
 
 namespace desktop::keys {
@@ -73,6 +75,14 @@ base::Async<bool> consent(base::Executor &executor, const Caller &caller, std::s
 
 bool Caller::mayUseWireless() const {
   return std::ranges::any_of(scopes, [](const std::string &scope) { return scope == "wireless"; });
+}
+
+bool Caller::mayHaveSecret(std::string_view name) const {
+  return std::ranges::any_of(scopes, [&](const std::string &scope) {
+    std::string_view held(scope);
+    return (held == "secret") ||
+           (held.starts_with("secret/") && filesystem::sameName(held.substr(7), name));
+  });
 }
 
 bool Caller::mayUsePassword(std::string_view host) const {
@@ -287,7 +297,45 @@ bool Keeper::forgetWirelessKey(const std::vector<uint8_t> &ssid) {
   return true;
 }
 
-void Keeper::save() {
+SystemCallError Keeper::secret(std::string_view application, std::string_view name,
+                               const KeptSecret *&found) {
+  ensureLoaded();
+  found = others_.findSecret(application, name);
+  if (found) {
+    return SystemCallError::kSuccess;
+  }
+  if (!checkName(name)) {
+    return SystemCallError::kInvalid;
+  }
+  KeptSecret made{std::string(application), std::string(name), std::vector<uint8_t>(kSecretBytes),
+                  now()};
+  if (getentropy(made.secret.data(), made.secret.size())) {
+    base::logWarning("No secret could be made for %s: %d.", made.application.c_str(), errno);
+    return SystemCallError::kUnexpected;
+  }
+  if (!others_.keepSecret(std::move(made))) {
+    return SystemCallError::kInvalid;
+  }
+  if (!save()) {
+    others_.forgetSecret(application, name);
+    return SystemCallError::kUnexpected;
+  }
+  base::logInfo("Made the secret %.*s for %.*s.", static_cast<int>(name.size()), name.data(),
+                static_cast<int>(application.size()), application.data());
+  found = others_.findSecret(application, name);
+  return found ? SystemCallError::kSuccess : SystemCallError::kUnexpected;
+}
+
+bool Keeper::forgetSecret(std::string_view application, std::string_view name) {
+  ensureLoaded();
+  if (!others_.forgetSecret(application, name)) {
+    return false;
+  }
+  save();
+  return true;
+}
+
+bool Keeper::save() {
   Store store;
   for (const auto &held : held_) {
     store.keep(held.record);
@@ -298,11 +346,15 @@ void Keeper::save() {
   for (const auto &network : others_.wirelessKeys()) {
     store.keepWirelessKey(network);
   }
+  for (const auto &secret : others_.secrets()) {
+    store.keepSecret(secret);
+  }
   settings::Diagnostic error;
   if (!settings::state::write(storePath(), store.save(), error)) {
     base::logWarning("The keys could not be kept: %s.", error.format().c_str());
-    return;
+    return false;
   }
   loaded_ = true;
+  return true;
 }
 } // namespace desktop::keys

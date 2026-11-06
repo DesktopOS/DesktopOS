@@ -137,6 +137,36 @@ void testPasswords() {
             (hostName("[::1]") == "[::1]"),
         "a host loses its port");
 }
+
+// Secrets, by their application and name, each application's apart from another's.
+void testSecrets() {
+  using desktop::keys::KeptSecret;
+  Store store;
+  const std::vector<uint8_t> one(32, 1), two(32, 2);
+  check(store.keepSecret({"/User/Apps/Chromium/Chromium", "safe-storage", one, 1}) &&
+            store.keepSecret({"Files", "safe-storage", two, 2}),
+        "secrets are kept for two applications under one name");
+  check(!store.keepSecret({"", "safe-storage", one}) &&
+            !store.keepSecret({"Files", "not a name", one}) &&
+            !store.keepSecret({"Files", "short", std::vector<uint8_t>(16, 1)}),
+        "a secret without an application, with a bad name or of another size is refused");
+
+  const auto *found = store.findSecret("/user/apps/chromium/Chromium", "Safe-Storage");
+  check(found && (found->secret == one), "an application and name match ignoring case");
+  check(!store.findSecret("/User/Apps/Chromium", "safe-storage") &&
+            !store.findSecret("/User/Apps/Chromium/Chromium/x", "safe-storage") &&
+            !store.findSecret("Chromium", "safe-storage") &&
+            !store.findSecret("/User/Apps/Chromium/Chromium", "other"),
+        "another application or name finds nothing");
+
+  Store reread;
+  check(reread.load(store.save()) && (reread.secrets() == store.secrets()), "secrets read back");
+  check(store.forgetSecret("files", "safe-storage") &&
+            !store.forgetSecret("Files", "safe-storage") &&
+            !store.findSecret("Files", "safe-storage") &&
+            store.findSecret("/User/Apps/Chromium/Chromium", "safe-storage"),
+        "a secret is forgotten once, and only its application's");
+}
 } // namespace
 
 int main() {
@@ -144,6 +174,7 @@ int main() {
   testNameFor();
   testStore();
   testPasswords();
+  testSecrets();
   if (failures) {
     fprintf(stderr, "%d key store check(s) failed.\n", failures);
     return 1;

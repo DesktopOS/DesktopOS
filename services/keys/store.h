@@ -68,6 +68,24 @@ struct KeptWirelessKey {
 inline constexpr size_t kLongestSsid = 32;
 inline constexpr size_t kWirelessKeyBytes = 32;
 
+// A secret the agent made for an application, by the application as the Loader names it and the
+// name it asked for, which checkName allows. See Keys.secret in keys.capnp.
+struct KeptSecret {
+  std::string application;
+  std::string name;
+  std::vector<uint8_t> secret;
+  int64_t added = 0;
+
+  // Whether this is the secret `application` asked for as `name`: its application and name the
+  // same, ignoring case, as the file names that hold the application are compared.
+  bool same(std::string_view application, std::string_view name) const;
+
+  bool operator==(const KeptSecret &) const = default;
+};
+
+// The size of a secret: a key for AES-256.
+inline constexpr size_t kSecretBytes = 32;
+
 // A login's host without its port, as a scope names it (keys:password/<host>).
 std::string_view hostName(std::string_view host);
 
@@ -125,9 +143,22 @@ public:
   // Forgets a network's key. False if none is kept.
   bool forgetWirelessKey(const std::vector<uint8_t> &ssid);
 
+  const std::vector<KeptSecret> &secrets() const { return secrets_; }
+
+  // The secret kept for `application` as `name`, or null.
+  const KeptSecret *findSecret(std::string_view application, std::string_view name) const;
+
+  // Keeps a secret, replacing the one for the same application and name. False for an empty
+  // application, a name checkName refuses or a secret not of kSecretBytes.
+  bool keepSecret(KeptSecret secret);
+
+  // Forgets the secret for `application` and `name`. False if none is kept.
+  bool forgetSecret(std::string_view application, std::string_view name);
+
 private:
   std::vector<KeptKey> keys_;
   std::vector<KeptPassword> passwords_;
   std::vector<KeptWirelessKey> wireless_;
+  std::vector<KeptSecret> secrets_;
 };
 } // namespace desktop::keys

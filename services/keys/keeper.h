@@ -39,6 +39,9 @@ struct Caller {
 
   // keys:wireless: the Wi-Fi networks' keys, which only the wireless service is given.
   bool mayUseWireless() const;
+
+  // keys:secret, or keys:secret/<name> for this name.
+  bool mayHaveSecret(std::string_view name) const;
 };
 
 // Whether the person lets `caller` use the key or password the agent identifies as `key` and calls
@@ -48,10 +51,10 @@ struct Caller {
 base::Async<bool> consent(base::Executor &executor, const Caller &caller, std::string key,
                           std::string name, bool every);
 
-// The SSH keys, passwords and Wi-Fi keys, read from the store when the service starts and written
-// back whenever they change. This service alone writes the store; one changed by anything else
-// while it runs is not read again until it restarts. A store that is not there is read again at
-// each use until one is written, since the service can start, for the wireless service at boot,
+// The SSH keys, passwords, Wi-Fi keys and secrets, read from the store when the service starts and
+// written back whenever they change. This service alone writes the store; one changed by anything
+// else while it runs is not read again until it restarts. A store that is not there is read again
+// at each use until one is written, since the service can start, for the wireless service at boot,
 // before the user volume that holds it is mounted.
 class Keeper {
 public:
@@ -101,6 +104,18 @@ public:
   bool keepWirelessKey(KeptWirelessKey key);
   bool forgetWirelessKey(const std::vector<uint8_t> &ssid);
 
+  // The secret kept for `application` as `name`, made and kept if there is none, or why not:
+  // kInvalid for a name checkName refuses, kUnexpected if a new one could not be written to the
+  // store, which leaves it unmade, since what was encrypted with a secret the store lost could not
+  // be read again.
+  SystemCallError secret(std::string_view application, std::string_view name,
+                         const KeptSecret *&found);
+  const std::vector<KeptSecret> &secrets() {
+    ensureLoaded();
+    return others_.secrets();
+  }
+  bool forgetSecret(std::string_view application, std::string_view name);
+
 private:
   void ensureLoaded() {
     if (!loaded_) {
@@ -108,12 +123,12 @@ private:
     }
   }
 
-  // Writes the keys to the store, logging why not if it cannot.
-  void save();
+  // Writes the keys to the store, logging why not if it cannot, and answering whether it did.
+  bool save();
 
   std::vector<Held> held_;
 
-  // The passwords and Wi-Fi keys, in a store of their own; its SSH keys are unused.
+  // The passwords, Wi-Fi keys and secrets, in a store of their own; its SSH keys are unused.
   Store others_;
 
   // Whether the store was read, or found unreadable, or written: anything but not there.

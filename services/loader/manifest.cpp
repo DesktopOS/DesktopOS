@@ -889,11 +889,12 @@ BundleUse bundleUse(std::string_view entry) {
   }
 
   // The key sheet asks the first time an application uses one of the person's SSH keys or
-  // passwords, so it is not asked before. Changing what is kept is the system's
-  // (services/keys.md#scopes).
+  // passwords, so it is not asked before, and an application's secrets are its own. Changing what
+  // is kept is the system's (services/keys.md#scopes).
   auto use = splitUse(entry);
   if ((use.name == "keys") && use.scoped && !use.wildcard &&
-      (holdsScope("ssh", use.scope) || holdsScope("password", use.scope))) {
+      (holdsScope("ssh", use.scope) || holdsScope("password", use.scope) ||
+       holdsScope("secret", use.scope))) {
     return BundleUse::kGiven;
   }
   return BundleUse::kRefused;

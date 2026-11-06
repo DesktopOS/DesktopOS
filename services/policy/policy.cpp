@@ -14,6 +14,7 @@
 #include "sheet.h"
 
 #include <algorithm>
+#include <applications/identity.h>
 #include <base/channel.h>
 #include <base/error.h>
 #include <base/executor.h>
@@ -223,7 +224,7 @@ public:
     if (!filesystem::view::checkPath(path)) {
       return SystemCallError::kInvalid;
     }
-    if (!keptFor(application)) {
+    if (!applications::keptFor(application)) {
       return SystemCallError::kSuccess;
     }
     auto made = newToken();
@@ -237,7 +238,8 @@ public:
 
   // The grant `token` names for `application`, marked as given now, or null.
   const Grant *redeemFile(const std::string &application, const std::string &token) {
-    const auto *grant = keptFor(application) ? grants().use(application, token, now()) : nullptr;
+    const auto *grant =
+        applications::keptFor(application) ? grants().use(application, token, now()) : nullptr;
     if (grant) {
       keepGrants();
     }

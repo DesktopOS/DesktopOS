@@ -539,8 +539,8 @@ int run() {
       ++failures;
     }
     if (!loader::allows(full, "keys", scopes) ||
-        (scopes != std::vector<std::string>{"ssh", "password", "manage"})) {
-      std::fprintf(stderr, "Full access did not use the person's keys.\n");
+        (scopes != std::vector<std::string>{"ssh", "password", "manage", "secret"})) {
+      std::fprintf(stderr, "Full access did not use the person's keys and its own secrets.\n");
       ++failures;
     }
 
@@ -790,6 +790,7 @@ int run() {
     expectBundle(R"({"program":"Doom","uses":["keys:password","keys:password/example.com"]})", true,
                  "");
     expectBundle(R"({"program":"Doom","uses":["keys"]})", true, "");
+    expectBundle(R"({"program":"Doom","uses":["keys:secret","keys:secret/saves"]})", true, "");
     expectBundle(R"({"program":"Doom","uses":["keys:manage"]})", false, "system");
     expectBundle(R"({"program":"Doom","uses":["keys:wireless"]})", false, "system");
     expectBundle(R"({"program":"Doom","uses":["keys:sshx"]})", false, "system");
@@ -816,6 +817,8 @@ int run() {
              std::pair{"open", BundleUse::kGiven},
              std::pair{"keys:ssh/github", BundleUse::kGiven},
              std::pair{"keys:password", BundleUse::kGiven},
+             std::pair{"keys:secret/saves", BundleUse::kGiven},
+             std::pair{"keys:secrets", BundleUse::kRefused},
              std::pair{"network:internet", BundleUse::kAsked},
              std::pair{"network:local", BundleUse::kAsked},
              std::pair{"devices:gpu", BundleUse::kAsked},

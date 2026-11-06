@@ -6,7 +6,8 @@ be given the use of one key without being able to read it or any other. OpenSSH 
 through the ssh-agent protocol on `/dev/ssh-agent`, unchanged; the `keys` command and other system
 programs through the `Keys` interface, [keys.capnp](keys/keys.capnp). It keeps passwords too, for
 Git's and curl's logins, which it gives only to the programs their scopes name
-([Passwords](#passwords)).
+([Passwords](#passwords)), and secrets that applications encrypt what they keep with, each given only
+to its own application ([Secrets](#secrets)).
 
 [keys.cpp](keys/keys.cpp) is the service, [agent.cpp](keys/agent.cpp) the protocol,
 [keeper.cpp](keys/keeper.cpp) the keys it holds and [sshkey.cpp](keys/sshkey.cpp) their wire format
@@ -26,20 +27,23 @@ message.
 | `keys:ssh/<name>` | Signing with the key named `<name>`, and listing it |
 | `keys:password` | Being given the password for any login, and keeping one for a login none is kept for |
 | `keys:password/<host>` | The same, for logins to `<host>`, its name without the port |
-| `keys:manage` | Adding, making, removing and renaming keys, keeping, replacing and forgetting passwords, and listing them all |
+| `keys:manage` | Adding, making, removing and renaming keys, keeping, replacing and forgetting passwords, forgetting applications' secrets, and listing them all |
 | `keys:wireless` | Having, keeping and forgetting the Wi-Fi networks' keys, which only the wireless service declares |
+| `keys:secret` | Being given the program's own secrets, which the agent makes for it |
+| `keys:secret/<name>` | The same, for the one named `<name>` |
 
 A scope holds the scopes below it, so `keys:ssh` holds `keys:ssh/github`. That is what lets a
 program's manifest set a ceiling without knowing the person's keys: ssh, scp and sftp declare
 `keys:ssh`, so ssh started under a [sandbox profile](../library/loader.md#sandbox-profiles) naming
 `keys:ssh/github` has that one key, and ssh started from a full-access terminal has them all.
 
-- **Full access** carries `keys:ssh`, `keys:password` and `keys:manage` (`kFullAccessScopes` in
-  [manifest.h](loader/manifest.h)), as any program run by the person can use and change what
-  `ssh-agent` or a keychain holds on another system, but not `keys:wireless`.
-- **Installed bundles** may declare `keys:ssh` and `keys:password` and the scopes below them, which
-  their [review sheet](policy.md#the-review-sheet) does not ask about, since the key sheet asks at
-  each key's first use, but not `keys:manage` or any other scope.
+- **Full access** carries `keys:ssh`, `keys:password`, `keys:manage` and `keys:secret`
+  (`kFullAccessScopes` in [manifest.h](loader/manifest.h)), as any program run by the person can
+  use and change what `ssh-agent` or a keychain holds on another system, but not `keys:wireless`.
+- **Installed bundles** may declare `keys:ssh`, `keys:password` and `keys:secret` and the scopes
+  below them, which their [review sheet](policy.md#the-review-sheet) does not ask about, since the
+  key sheet asks at each key's first use and a secret is the application's own, but not
+  `keys:manage` or any other scope.
   Git declares `keys:ssh` and `keys:password`, so the ssh and the helper it starts have them.
 - **Confined programs**, those in a sandbox with a private `/tmp` and opened applications, sign with
   a key or are given a password only once the person has allowed their sandbox to: the first use
@@ -69,7 +73,7 @@ rules.
 
 The keys are kept in `/User/State/KeyAgent/Keys.json`: each key's name, when it was added, its
 constraints and its private parts in the form the protocol adds them, in base64, each password
-with its login, and each Wi-Fi network's key. The path is missing
+with its login, each Wi-Fi network's key, and each secret with its application and name. The path is missing
 from every [file view](files.md#file-views), however a view grants `/User`, so no sandboxed program
 or opened application can read it, and no other program needs to. The agent reads the store when it
 starts and writes it whenever what it keeps changes; it is the only writer, and a store changed
@@ -103,6 +107,38 @@ program that wants it; the key sheet says so.
 A login's fields cannot hold a line break, which Git's protocol could not carry, and a scope names a
 host without its port, since a scope cannot hold a colon: `keys:password/example.com` covers
 `example.com:8443`.
+
+## Secrets
+
+An application can have the agent keep a secret for it, to encrypt what it keeps with: 32 random
+bytes, a key for AES-256, that the agent makes the first time the application asks for one by a name
+(`Keys.secret`), from `getentropy`, and gives it from then on. Chromium keeps its saved passwords and
+cookies encrypted with one. The secret is kept for the application as the Loader names it to the
+agent, so a program asks only for its own, by name alone, and another application asking for the
+same name is given a different one. That is why nothing asks the person, as the key sheet does for
+a key: no program can name another's secret.
+
+- **Who keeps one.** Only a program with an identity of its own: one of the system's, which the
+  Loader names by its catalog name, or one inside a bundle installed in `/User/Apps`, named by its
+  path (`keptFor` in [identity.h](../user-include/applications/identity.h), the rule the Policy
+  service keeps a powerbox's files by). Any other program is whatever was last written at its path,
+  so it is refused (`kAccessDenied`) rather than given what an earlier one there was given.
+- **Wherever it runs.** A secret goes with the application, not the sandbox, so Chromium has the same
+  one opened from the launcher, in its own sandbox, and started from a full-access terminal. What
+  bounds it is the scope: a program started under a sandbox profile, or a restriction, without
+  `keys:secret` is refused, as a browser's renderer would be.
+- **Kept before it is given.** A new secret is given only once the store holds it. If the store
+  cannot be written, the request fails (`kUnexpected`) and nothing is kept, since what the
+  application encrypted with a secret the agent then lost could never be read again.
+- **Forgetting.** `keys secrets` lists every secret, by its application and name, without the
+  secret, and `keys forget-secret APPLICATION NAME` forgets one, both with `keys:manage`. What its
+  application encrypted with it cannot then be read, and the next time it asks it is given a new one.
+  Removing a bundle does not forget its secrets.
+
+A secret is given to the program, unlike a key, since an application encrypts with it in its own
+processes; it protects what the application keeps from a program that can read the files but cannot
+ask the agent as the application. It is in the store as the keys are, so it protects nothing from a
+program that can read the store ([Limitations](#limitations)).
 
 ## Wi-Fi keys
 
@@ -150,6 +186,8 @@ keys remove personal
 keys keep-password https://andrew@github.com   # then the token, on standard input
 keys logins
 keys forget-password https://andrew@github.com
+keys secrets                       # application, name and when it was made, never the secret
+keys forget-secret /User/Apps/Chromium/Chromium safe-storage
 ```
 
 A key made with `generate` never exists outside the agent. `ssh-add` adds one from a file, which then
@@ -161,7 +199,7 @@ it was started with full access.
 
 - **Not encrypted.** The store is hidden from file views, not encrypted, so a program that sees the
   whole namespace, such as one run from a full-access terminal, can read it, as it could read keys
-  in `~/.ssh`. Such a program can already start others with any scope, so hiding the store from it
+  in `~/.ssh`, and with the applications' secrets in it, what they encrypted. Such a program can already start others with any scope, so hiding the store from it
   would protect nothing; encrypting it under a passphrase asked at the lock screen would.
 - **Lifetimes end late.** A key given a lifetime is forgotten the next time the agent is asked
   anything after it ends, not at that moment, and is never used after it.
@@ -180,7 +218,9 @@ has `git-credential-desktop get` answer with it, gives it to a scope naming its 
 naming another, and to a sandbox allowed it, and logs in to the HTTP fixture's `/login` with
 `curl --netrc`. Git's helper, from a full-access terminal and from the `Agent` sandbox after Allow
 on the sheet, was checked by hand with `git credential fill` on aarch64 on 2026-10-30. AccessProbe,
-given every other `keys` scope, is refused the Wi-Fi keys, and `useWirelessService` checks that a
+given every other `keys` scope, is refused the Wi-Fi keys. The suite has the agent make secrets for
+itself, and checks that asking again gives the same one, that AccessProbe's of the same name is
+another, that a scope naming one secret reaches only it and that a forgotten one is made anew. And `useWirelessService` checks that a
 key written into `system.wireless` is moved to the agent and joins its network. `useSsh` logs in to the
 host's sshd with the client key held by the agent. The `key store` host test checks names and the
-store's records.
+store's records, secrets among them.

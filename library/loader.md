@@ -156,9 +156,9 @@ program has what its declaration and its launcher's **authority** both allow, as
   It covers every declaration, so each of them has its whole declaration. A program with
   full access may open every service and make executable memory, and its opens carry only the
   scopes any program has on a system without sandboxes, `kFullAccessScopes` in
-  [manifest.h](../services/loader/manifest.h): `network:internet`, `network:local`, and `keys:ssh`,
-  `keys:password` and `keys:manage` for the person's keys and passwords. Any other scope is a
-  privilege a provider gives only where a declaration names it.
+  [manifest.h](../services/loader/manifest.h): `network:internet`, `network:local`, `keys:ssh`,
+  `keys:password` and `keys:manage` for the person's keys and passwords, and `keys:secret` for its
+  own secrets. Any other scope is a privilege a provider gives only where a declaration names it.
 - **A program without a declaration** has its launcher's authority, as a program with
   one bounded only by it would: zsh started from a terminal with full access has full
   access, and a program built under `~/bin` can open a socket when its launcher could.
@@ -596,6 +596,7 @@ approves them on its [review sheet](../services/policy.md#the-review-sheet):
 | `stats` | Given: what the computer is doing, its programs, memory, devices and free space |
 | `open` | Given: the file dialogs, where choosing a file is the consent, and opening other applications, which have only what they were approved |
 | `keys`, `keys:ssh`, `keys:password` and the scopes below them | Given: the [key sheet](../services/policy.md#keys) asks the first time it uses each key or password |
+| `keys:secret` and the scopes below it | Given: its own [secrets](../services/keys.md#secrets), which no other application is given |
 | `network:internet`, `network:local` | Asked |
 | `wireless` | Asked: seeing and changing the Wi-Fi networks |
 | `devices:gpu` | Asked: a `gpu` device, which cannot set modes, blank the screen or present on it ([drivers/gpu.md](../drivers/gpu.md)) |

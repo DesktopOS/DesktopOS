@@ -7,6 +7,7 @@
  **********************************************************/
 #include "grants.h"
 
+#include <applications/identity.h>
 #include <cstdio>
 #include <settings/json.h>
 #include <string>
@@ -86,6 +87,7 @@ int run() {
 
   // Files are kept only for applications: the system's, named by their catalog names, and what is
   // inside a bundle installed in /User/Apps.
+  using applications::keptFor;
   check(keptFor("Notes") && keptFor("/User/Apps/Paint/Paint") &&
             keptFor("/user/apps/Git/libexec/git-core/git-remote-https"),
         "an application's files were not kept");

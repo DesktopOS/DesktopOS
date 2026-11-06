@@ -27,8 +27,9 @@
 #include <termios.h>
 #include <unistd.h>
 
-// Lists, makes, removes and renames the SSH keys the key agent keeps, and keeps and forgets its
-// passwords. Adding a key from a file is ssh-add's. See services/keys.md#the-keys-command.
+// Lists, makes, removes and renames the SSH keys the key agent keeps, keeps and forgets its
+// passwords, and lists and forgets applications' secrets. Adding a key from a file is ssh-add's.
+// See services/keys.md#the-keys-command.
 namespace {
 
 using desktop::SystemCallError;
@@ -44,11 +45,15 @@ int usage(int status) {
           "       keys logins\n"
           "       keys keep-password PROTOCOL://USER@HOST[:PORT][/PATH]\n"
           "       keys forget-password PROTOCOL://USER@HOST[:PORT][/PATH]\n"
+          "       keys secrets\n"
+          "       keys forget-secret APPLICATION NAME\n"
           "  The key agent keeps the keys and signs with them, so no program holds one.\n"
           "  generate makes a key there, Ed25519 unless another type is named, and prints\n"
           "  its public half for a server's authorized_keys. Add a key from a file with\n"
           "  ssh-add. keep-password reads the password from standard input, without\n"
-          "  echoing it on a terminal, for Git's and curl's logins.\n");
+          "  echoing it on a terminal, for Git's and curl's logins. secrets lists the\n"
+          "  secrets applications keep there; once one is forgotten, what its application\n"
+          "  encrypted with it cannot be read.\n");
   return status;
 }
 
@@ -206,6 +211,29 @@ int logins(desktop::rpc::Keys::Client &keys) {
   return 0;
 }
 
+int secrets(desktop::rpc::Keys::Client &keys) {
+  auto answered = keys.secretsRequest().send().wait();
+  if (!answered.ok()) {
+    return refused("listing", "the secrets", answered.status());
+  }
+  for (auto secret : answered.results().getSecrets()) {
+    auto when = static_cast<time_t>(secret.getAdded());
+    char text[64] = {};
+    strftime(text, sizeof(text), "%Y-%m-%d %H:%M", localtime(&when));
+    printf("%-40s %-24s %s\n", secret.getApplication().cStr(), secret.getName().cStr(), text);
+  }
+  return 0;
+}
+
+int forgetSecret(desktop::rpc::Keys::Client &keys, std::string_view application,
+                 std::string_view name) {
+  auto request = keys.forgetSecretRequest();
+  request.setApplication(std::string(application));
+  request.setName(std::string(name));
+  auto answered = request.send().wait();
+  return answered.ok() ? 0 : refused("forgetting", "the secret", answered.status());
+}
+
 // Reads one line from standard input, with echo off while a terminal is reading it.
 std::string readPassword(const Login &login) {
   termios saved{};
@@ -311,6 +339,12 @@ int main(int argc, char *argv[], char *[]) {
   }
   if ((command == "logins") && (argc == 2)) {
     return logins(keys);
+  }
+  if ((command == "secrets") && (argc == 2)) {
+    return secrets(keys);
+  }
+  if ((command == "forget-secret") && (argc == 4)) {
+    return forgetSecret(keys, argv[2], argv[3]);
   }
   if (((command == "keep-password") || (command == "forget-password")) && (argc == 3)) {
     auto login = loginOf(argv[2]);
