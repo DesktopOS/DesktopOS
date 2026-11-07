@@ -1,5 +1,6 @@
 {
   "icons": {
+    "editor": { "source": "apps/editor.svg" },
     "files": { "source": "apps/files.svg" },
     "python": { "source": "apps/python.svg" },
     "settings": { "source": "apps/settings.svg" },

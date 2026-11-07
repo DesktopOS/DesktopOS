@@ -222,6 +222,7 @@ The [drawing demo](../apps/ui-demo/README.md) exercises safe frame leases,
 resizing, clipping and paced updates through Skia. The Terminal and compositor
 use the same drawing engine. Settings exercises schema-generated declarative controls
 and persists edits through the settings registry.
+The [Editor](../apps/editor/README.md) exercises the multi-line [editor control](ui/editor.md).
 Text composition, proportional multi-line layout, an accessibility service and GPU drawing inside
 clients remain future work.
 

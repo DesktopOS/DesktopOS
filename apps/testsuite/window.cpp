@@ -1925,7 +1925,7 @@ int testWindowPresentation() {
     removeSettingsTree(root);
     failures += test.failures;
   }
-  for (const char *program : {"Settings", "Shell", "Files"}) {
+  for (const char *program : {"Settings", "Shell", "Files", "Editor"}) {
     const char *arguments[] = {program, "--smoke"};
     base::SpawnRequest request;
     request.name = program;
@@ -1954,7 +1954,22 @@ int testWindowPresentation() {
       ++failures;
     }
   }
-  // An application's settings window: the same form, over the Terminal's own domain.
+  // An application's settings window: the same form, over the Terminal's own domain, and the
+  // Editor's.
+  {
+    const char *arguments[] = {"Editor", "--settings", "--smoke"};
+    base::SpawnRequest request;
+    request.name = "Editor";
+    request.arguments = arguments;
+    request.argumentCount = 3;
+    uint64_t id = 0, ended = 0;
+    int status = -1;
+    if (base::spawn(request, &id) || base::waitFor(id, true, &ended, &status) || ended != id ||
+        status != 0) {
+      base::logError("Editor's settings window failed its smoke test.");
+      ++failures;
+    }
+  }
   {
     const char *arguments[] = {"Terminal", "--settings", "--smoke"};
     base::SpawnRequest request;

@@ -3,7 +3,8 @@
 The editor control edits many lines of text in a fixed-width face, with the system's standard keys,
 vi's or Emacs's. [`ui::editor::view`](../../user-include/ui/editor/editor.h) declares one showing a
 [document](#documents) the application owns and gives it by a weak reference; an expired document
-disables it. It fills what it is offered.
+disables it. It fills what it is offered. The [Editor](../../apps/editor/README.md) application is a
+window around one.
 
 `Options` say which [keys](#keys) it answers, whether long lines wrap, whether line numbers,
 white space and the caret's line show, the tab and indent widths, whether indenting inserts spaces

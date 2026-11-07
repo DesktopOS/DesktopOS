@@ -104,7 +104,8 @@ installed program that declares either as a handler (`Catalog::handlers`), a bun
 system program's of its name as its entries do, and one may declare `opens` without launch entries.
 `parseApplication` checks the names; the build refuses a system manifest naming a type the registry
 lacks, and a bundle's such type is never matched. Files opens folders, `inode/directory`, and the
-Terminal text, which it [edits](terminal.md#opening-files).
+[Editor](../apps/editor/README.md) text, before the Terminal, which declares text too and runs an
+editor on it in a terminal ([opening files](terminal.md#opening-files)).
 
 ### Choosing an application
 

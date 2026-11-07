@@ -1078,6 +1078,14 @@ editor_test = executable(
 )
 test('editor control', editor_test, env: {'ICU_DATA': icu_data_directory})
 
+# Edits a text file in a window; see apps/editor/README.md.
+program_sources += {'Editor': files('editor/main.cpp')}
+program_libraries += {'Editor': ['settings', 'ui', 'window', 'skia', 'drawing', 'open']}
+program_schemas += {'Editor': ['keyboard', 'pointer', 'open', 'service_registry']}
+program_extra_flags += {'Editor': skia_public_flags}
+app_programs += ['Editor']
+package_manifests += files('editor/editor.json')
+
 program_sources += {'Files': files('files/main.cpp')}
 program_libraries += {'Files': ['settings', 'ui', 'window', 'skia', 'drawing', 'locale', 'open']}
 program_schemas += {'Files': ['keyboard', 'pointer', 'open', 'service_registry']}

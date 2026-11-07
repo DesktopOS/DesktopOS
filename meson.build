@@ -1903,6 +1903,7 @@ test_desktop_inputs += sdk_fixtures[0]
 # below. They are also placed in the boot archive at the same paths, for services that read them
 # before this volume is mounted.
 settings_schemas = {
+  'apps.editor': files('apps/editor/settings.json')[0],
   'apps.terminal': files('services/terminal/settings.json')[0],
   'system.appearance': files('library/ui/appearance.json')[0],
   'system.audio': files('services/audio/volume.json')[0],

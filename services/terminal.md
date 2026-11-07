@@ -60,8 +60,9 @@ The font is the system's `fonts.monospace` appearance setting; see
 ## Opening files
 
 The Terminal declares that it opens text, `text/plain`, so the [Open service](open.md#handlers)
-opens it for any text file no application declares more particularly, as the Files window does
-when one is double-clicked. Opened with a file and given no program, it runs its `editor` setting
+offers it for any text file, after the [Editor](../apps/editor/README.md), which declares text too
+and comes first by name, unless a person chooses the Terminal for a type with Open With. Opened with
+a file and given no program, it runs its `editor` setting
 on the file's path, after `lineArgument` when the intent names a line, under its sandbox profile as
 it runs any program, and ends when the editor does. Only the first file of the intent is edited.
 The file is in the Terminal's view, as an opened program's given files are; the editor sees it

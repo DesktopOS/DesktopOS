@@ -1,0 +1,14 @@
+{
+  "program": "Editor",
+  "uses": ["windows", "open"],
+  "application": {
+    "launch": [
+      {
+        "name": "Editor",
+        "keywords": ["text", "notepad", "notes", "edit", "vi", "vim", "emacs", "code"],
+        "icon": "editor"
+      }
+    ],
+    "opens": { "types": ["text/plain"] }
+  }
+}

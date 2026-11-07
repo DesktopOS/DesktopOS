@@ -619,8 +619,9 @@ void handled(Checks &checks, const std::string &root) {
                 true, "the type of a file known by its contents, and the application opening it");
   auto named = handlers({misnamed});
   checks.expect(named.types == std::vector<std::string>{"text/plain"} &&
-                    named.handlers.size() >= 2 && named.handlers[0].first == "Terminal",
-                true, "a file whose contents contradict its name, opened by the system's handler");
+                    named.handlers.size() >= 3 && named.handlers[0].first == "Editor" &&
+                    named.handlers[1].first == "Terminal",
+                true, "a file whose contents contradict its name, opened by the system's handlers");
   auto mixed = handlers({text, sound});
   checks.expect(mixed.type == "application/octet-stream" && mixed.handlers.size() == 1 &&
                     mixed.handlers[0].first == program,
