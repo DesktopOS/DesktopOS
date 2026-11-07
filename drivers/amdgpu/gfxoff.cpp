@@ -69,7 +69,7 @@ bool GfxOff::start() {
 
   // Watched for a while, so the log says whether it works on this machine. The power status is
   // outside the graphics core, so reading it never wakes the engine.
-  executor_.spawn(watch("it was first allowed"));
+  executor_.spawn(watch("it was first allowed", seenOff_));
 
   return true;
 }
@@ -136,6 +136,12 @@ void GfxOff::release() {
     waiting_ = true;
     executor_.spawn(allowWhenIdle());
   }
+  // Once, so the log says whether the engine goes off again after a hold, such as the video
+  // engine's.
+  if (started_ && !watchedRelease_) {
+    watchedRelease_ = true;
+    executor_.spawn(watch("its last hold was released", seenOffAfterHold_));
+  }
 }
 
 void GfxOff::suspend() {
@@ -159,19 +165,19 @@ void GfxOff::resume() {
     waiting_ = true;
     executor_.spawn(allowWhenIdle());
   }
-  executor_.spawn(watch("the device woke"));
+  executor_.spawn(watch("the device woke", seenOff_));
 }
 
-base::Task GfxOff::watch(const char *when) {
+base::Task GfxOff::watch(const char *when, bool &seen) {
   auto timer = base::Timer::create();
   for (uint64_t waited = 0; waited < kWatch; waited += kWatchPeriod) {
     timer.setAfter(std::chrono::microseconds(kWatchPeriod));
     (void)co_await base::Awaitable(executor_, timer.handle());
-    if (seenOff_ || !started_) {
+    if (seen || !started_) {
       co_return;
     }
     if (allowed_ && !engineOn()) {
-      seenOff_ = true;
+      seen = true;
       base::logInfo("The graphics engine powered off while idle (GFXOFF), %llu ms after %s.",
                     static_cast<unsigned long long>((waited + kWatchPeriod) / 1000), when);
       co_return;

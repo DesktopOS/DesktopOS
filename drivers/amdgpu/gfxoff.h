@@ -55,8 +55,9 @@ public:
 private:
   // Allows it again once kIdle has passed with no graphics-core access. One runs at a time.
   base::Task allowWhenIdle();
-  // Looks for the engine off for a while after GFXOFF is first allowed from `when`, and logs it.
-  base::Task watch(const char *when);
+  // Looks for the engine off for a while after `when`, and logs whether it was seen off, setting
+  // `seen` if it was. Ends early once `seen` is set.
+  base::Task watch(const char *when, bool &seen);
 
   bool engineOn() const;
 
@@ -66,6 +67,9 @@ private:
   bool allowed_ = false;
   bool waiting_ = false;
   bool seenOff_ = false;
+  // Whether the engine has been watched after a hold's release, and was seen off then.
+  bool watchedRelease_ = false;
+  bool seenOffAfterHold_ = false;
   unsigned holds_ = 0;
   uint64_t lastAccess_ = 0;
   uint64_t wakes_ = 0;

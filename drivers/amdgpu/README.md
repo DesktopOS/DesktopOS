@@ -338,7 +338,8 @@ offset `0x458` as amdgpu uses), since the RLC gates the CP once it sees it idle 
 gated CP misses register writes. For 10 s after the first
 `AllowGfxOff` the driver reads `PWR_MISC_CNTL_STATUS`, which is outside the
 graphics core, every 100 ms, and logs when it first finds the engine off or that it
-never did. A wake that finds the engine had been off is logged too.
+never did, and does the same once after the first time a hold on it, such as the video
+engine's, is released. A wake that finds the engine had been off is logged too.
 
 On the HP EliteBook 745 G6 (x86_64 test build, compositor on the GPU, kept log of
 2026-10-01), a temporary sampler read the status every 20 ms. The engine was off in
@@ -449,8 +450,10 @@ driver's flush of it. Once none of the three has had work pending for a second (
 engine is stopped and powered down and GFXOFF let go, and a suspend does the same after the
 rings have drained. A start that fails refuses the submission, which the client sees as a
 failed command. A GPUVM fault in a client's VMID on the MMHUB marks it lost as one on the GFXHUB
-does, and `GPUVM_FAULT` names the MMHUB (hub 8) for it. The first power-up after the first
-start, the check's in step 5, is logged; later ones are logged at debug.
+does, and `GPUVM_FAULT` names the MMHUB (hub 8) for it. The check's power-up in step 5 and
+the first client's are logged, and so is the first power-down after a second idle, with
+`UVD_POWER_STATUS` and `UVD_PGFSM_STATUS`, which answer while the engine is down; later ones
+are logged at debug.
 
 The start and stop follow the laptop's Linux trace (see
 [Reference data](#the-video-engines-start)) register for register.

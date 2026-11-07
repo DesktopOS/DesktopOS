@@ -2094,9 +2094,10 @@ private:
     auto took = std::chrono::duration_cast<std::chrono::microseconds>(
                     std::chrono::steady_clock::now() - started)
                     .count();
-    // The first is checkVideoContext's, at bring-up.
+    // The first is logged: checkVideoContext's at bring-up, and a client's after it (see
+    // checkVideo).
     if (videoWakes_ == 1) {
-      base::logInfo("The video engine powered up again in %lld us.", static_cast<long long>(took));
+      base::logInfo("The video engine powered up in %lld us.", static_cast<long long>(took));
     } else {
       base::logDebug("The video engine powered up for a client in %lld us (%llu times so far).",
                      static_cast<long long>(took), static_cast<unsigned long long>(videoWakes_));
@@ -2138,8 +2139,17 @@ private:
       }
       auto due = videoLastUse_ + kVideoIdle;
       if (now >= due) {
-        base::logDebug("Powering the video engine down after a second idle.");
         sleepVideo();
+        // The first is logged, with the power registers, which answer while it is down, so the
+        // log says whether it powers down after a client's work.
+        if (++videoSleeps_ == 1) {
+          base::logInfo("The video engine powered down after a second idle: UVD_POWER_STATUS "
+                        "%08x, UVD_PGFSM_STATUS %08x.",
+                        read(kUvdPowerStatus), read(kUvdPgfsmStatus));
+        } else {
+          base::logDebug("The video engine powered down after a second idle (%llu times so far).",
+                         static_cast<unsigned long long>(videoSleeps_));
+        }
         break;
       }
       timer.setAfter(std::chrono::duration_cast<std::chrono::microseconds>(due - now));
@@ -2331,6 +2341,8 @@ private:
     }
 
     sleepVideo();
+    // So a client's first power-up is logged as the check's was.
+    videoWakes_ = 0;
     base::logInfo("The video engine passed its checks%s and is powered down until a client "
                   "needs it.",
                   videoSubmitters_[1] ? "" : " for decoding");
@@ -3358,6 +3370,7 @@ private:
   bool watchingVideo_ = false;
   bool videoHoldsGfx_ = false;
   uint64_t videoWakes_ = 0;
+  uint64_t videoSleeps_ = 0;
   std::optional<InterruptRing> ih_;
   // The kernel's record of the function, through which its message interrupt and system memory are
   // allocated.
