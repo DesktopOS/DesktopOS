@@ -14,6 +14,12 @@ ui_library = static_library(
     'context.cpp',
     'control.cpp',
     'controls.cpp',
+    'editor/control.cpp',
+    'editor/document.cpp',
+    'editor/emacs.cpp',
+    'editor/session.cpp',
+    'editor/standard.cpp',
+    'editor/vi.cpp',
     'faces.cpp',
     'files.cpp',
     'fonts.cpp',
@@ -108,3 +114,16 @@ launcher_test = executable(
   ] + first_party_warning_flags,
 )
 test('launcher model', launcher_test)
+
+# The editor's document: its gap buffer, line starts and history against a plain string.
+document_test = executable(
+  'document-test',
+  files('editor/document.cpp', 'editor/document_test.cpp'),
+  native: true,
+  cpp_args: [
+    '-std=gnu++23',
+    '-I' + meson.project_source_root() / 'user-include',
+    '-I' + meson.project_source_root() / 'common-include',
+  ] + first_party_warning_flags,
+)
+test('editor document', document_test)

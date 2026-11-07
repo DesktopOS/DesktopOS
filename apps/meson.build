@@ -1039,6 +1039,45 @@ ui_test = executable(
 # The file browser writes sizes and times through liblocale, in UTC over the installed ICU data.
 test('declarative controls', ui_test, env: {'ICU_DATA': icu_data_directory, 'TZ': 'UTC'})
 
+# The editor control and its keys, driven through a tree as a window's input would.
+editor_test = executable(
+  'editor-test',
+  files(
+    '../library/ui/editor/editor_test.cpp',
+    '../library/ui/editor/emacs_test.cpp',
+    '../library/ui/editor/vi_test.cpp',
+    '../library/ui/editor/control.cpp',
+    '../library/ui/editor/document.cpp',
+    '../library/ui/editor/emacs.cpp',
+    '../library/ui/editor/session.cpp',
+    '../library/ui/editor/standard.cpp',
+    '../library/ui/editor/vi.cpp',
+    '../library/ui/appearance.cpp',
+    '../library/ui/buttons.cpp',
+    '../library/ui/color.cpp',
+    '../library/ui/combo.cpp',
+    '../library/ui/context.cpp',
+    '../library/ui/control.cpp',
+    '../library/ui/controls.cpp',
+    '../library/ui/faces.cpp',
+    '../library/ui/layout.cpp',
+    '../library/ui/paint.cpp',
+    '../library/ui/slider.cpp',
+    '../library/ui/table.cpp',
+    '../library/ui/text.cpp',
+    '../library/settings/value.cpp',
+    '../library/settings/path.cpp',
+    '../library/settings/files.cpp',
+    '../library/settings/settings.cpp',
+    '../library/settings/json.cpp',
+  ),
+  sources: icon_headers,
+  native: true,
+  link_with: [drawing_host_library, skia_native_library, icu_i18n_native_library],
+  cpp_args: skia_flags + font_native_flags + boost_include + icon_native_flags + first_party_warning_flags + icu_public_flags,
+)
+test('editor control', editor_test, env: {'ICU_DATA': icu_data_directory})
+
 program_sources += {'Files': files('files/main.cpp')}
 program_libraries += {'Files': ['settings', 'ui', 'window', 'skia', 'drawing', 'locale', 'open']}
 program_schemas += {'Files': ['keyboard', 'pointer', 'open', 'service_registry']}

@@ -8,7 +8,8 @@ which therefore links `libwindow.so`. A program outside the tree finds it throug
 package.
 
 [Launchers](launcher.md), searchable menus such as the Shell's launcher and each application's
-menu, are built on these controls, as are the [file browser and dialogs](files.md).
+menu, are built on these controls, as are the [file browser and dialogs](files.md). The
+[editor](editor.md) edits many lines of text with standard, vi or Emacs keys.
 
 ## State and identity
 
@@ -198,7 +199,8 @@ A key pressed with Control or Alt held reaches the focused control as a chord, a
 that does would type, since neither modifier changes it: Control+Z is `Key::Character` with "z".
 Each control decides what a chord means, as a text field takes Control+A, Control+Z and Control+Y.
 A control can claim a key (`Control::claims`), which then reaches it before Tab moves focus or Enter
-presses the default button, and not its containers. Only a control that claims a chord with Alt hears it; no other control, overlay or root does.
+presses the default button, and not its containers: an [editor](editor.md) claims Tab, Enter and
+Escape. Only a control that claims a chord with Alt hears it; no other control, overlay or root does.
 
 Enter, on the key press, activates `Tree::entered`: the focused push button, icon or table, or a
 focused text field with an action, as an address bar has, or otherwise the window's default
@@ -499,7 +501,7 @@ selection. Paste remains enabled and an empty or unavailable clipboard leaves th
 A command asks for its edit with `Tree::requestEdit`, which whatever reads the window's input
 carries out as it would the window's own editing request, with the same normalization, validation
 and undo rules as keyboard editing. A control can also ask for text of its own to be copied with
-`Tree::requestCopy`. The field keeps its selection while the menu's popup has
+`Tree::requestCopy`, as an [editor](editor.md#the-clipboard)'s yank does. The field keeps its selection while the menu's popup has
 focus. A change to the field's value or selection closes the menu. Settings, the Shell launcher
 and workspace rename dialog have it through their window hosts.
 
@@ -726,7 +728,7 @@ changes. A [`ui::Fonts`](../../user-include/ui/fonts.h) opens the font `Appearan
 the same family in bold, follows the appearance with `restyle`, and sizes a `ui::Faces` for the
 window scale with `at`: the UI font at its size for controls' text, the bold at a fixed size
 for figures, the size the battery's picture is drawn to hold, and the fixed-width font
-(`Appearance::monospace`) text laid out in cells is drawn in. The window host gives the tree that
+(`Appearance::monospace`) an [editor](editor.md#laying-out-text) draws in. The window host gives the tree that
 font's cell (`Tree::cell`) as it gives it the measure. The program gives its `Fonts`,
 `Pictures` and colors to its window hosts, which size the faces for each frame and pass them to
 `paint`. The compositor, which does not draw with

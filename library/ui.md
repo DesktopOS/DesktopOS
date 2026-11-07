@@ -62,7 +62,7 @@ contracts rather than adding a separate display path for each toolkit.
 |---|---|---|
 | Surfaces and presentation | Render a window and submit damaged regions; pace updates and retire buffers. | Ozone/Viz software output initially; GPU-backed presentation later. |
 | Window roles and state | Tiled stacks, floating windows, fullscreen, the desktop panel, client-placed overlays, owner-anchored popups, [passive tooltips](ui/README.md#tooltips), native menu controls, parent-modal dialogs, client-selected cursors and client cursor pictures exist; there are no minimize/maximize buttons. | BrowserWindow integration, submenus, tooltips and browser popups. |
-| Input and text composition | [Relative pointer capture](../services/windows.md#relative-pointer-capture) and [keyboard capture](../services/windows.md#keyboard-capture) exist. [Single-line UTF-8 editing](ui/README.md#text-editing) moves by grapheme cluster and Unicode word, with measured pointer placement, selection and undo. Multi-line editing, other keyboard layouts and IME composition remain framework work. | Chromium event and input-method adapters. |
+| Input and text composition | [Relative pointer capture](../services/windows.md#relative-pointer-capture) and [keyboard capture](../services/windows.md#keyboard-capture) exist. [Single-line UTF-8 editing](ui/README.md#text-editing) moves by grapheme cluster and Unicode word, with measured pointer placement, selection and undo, and the multi-line [editor](ui/editor.md) lays text out in fixed-width cells with standard, vi and Emacs keys. Controls see key chords with Control and Alt. Other keyboard layouts and IME composition remain framework work. | Chromium event and input-method adapters. |
 | Font resources | [Installed fonts](drawing/README.md#where-fonts-are-found) with family/style lookup and fallback exist, and [locale conventions](locale.md) come from ICU's data. | Native font discovery and access for Chromium's own text stack. |
 | Clipboard and drag-and-drop | A [session clipboard](../services/windows.md#clipboard) of MIME-typed formats is shared through Window capabilities; text fields use plain text and Files its own format. Drag-and-drop remains a proposal. | Browser clipboard and drag adapters with permission policy. |
 | Accessibility | Controls report [roles, names, values, states and actions](ui/README.md#accessibility) in the process; an OS protocol for them and for focus changes remains. | Export Chromium's accessibility tree through the same OS protocol. |
@@ -86,7 +86,8 @@ Some existing limits affect the first native framework:
   [`Delivery`](executor.md#other-threads), so trees and callbacks stay on the owning UI thread.
   There is no worker pool.
 - [Text](drawing/README.md#text) is shaped with fallback through Skia's text stack ([text](text.md)),
-  a line at a time. Fields edit by grapheme cluster; composed text and multi-line layout through
+  a line at a time. Fields and the [editor](ui/editor.md) edit by grapheme cluster, and the editor
+  lays out many lines in fixed-width cells; composed text and proportional multi-line layout through
   `SkParagraph` remain.
 
 Define input, clipboard and accessibility as capability-controlled protocols.
@@ -221,15 +222,15 @@ The [drawing demo](../apps/ui-demo/README.md) exercises safe frame leases,
 resizing, clipping and paced updates through Skia. The Terminal and compositor
 use the same drawing engine. Settings exercises schema-generated declarative controls
 and persists edits through the settings registry.
-Text composition, multi-line layout, an accessibility service and GPU drawing inside clients
-remain future work.
+Text composition, proportional multi-line layout, an accessibility service and GPU drawing inside
+clients remain future work.
 
 The next increments are proposals:
 
 1. **Framework:** [incremental updates](#incremental-updates-proposal).
 2. **Native integration:** submenus (which nested
-   [anchored popups](../services/windows.md#anchored-popups) can carry), multi-line and composed text
-   editing, drag and drop, and an accessibility provider. Implement
+   [anchored popups](../services/windows.md#anchored-popups) can carry), composed text and
+   proportional multi-line text, drag and drop, and an accessibility provider. Implement
    services independently of the toolkit so other clients can consume them.
 3. **Second client:** exercise those protocols from a small client without the
    toolkit, then implement an Ozone backend when Chromium's runtime foundations

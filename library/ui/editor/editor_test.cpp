@@ -1,0 +1,489 @@
+#include "include/core/SkPixmap.h"
+#include "include/core/SkSurface.h"
+#include <cstdio>
+#include <string>
+#include <text/utf8.h>
+#include <ui/control.h>
+#include <ui/editor/editor.h>
+#include <ui/fonts.h>
+#include <ui/paint.h>
+#include <vector>
+
+#include "editor_test.h"
+
+// The editor control and its keys, driven through a tree as a window's input reaches it.
+namespace desktop::ui::editor::test {
+int failures = 0;
+void check(bool condition, const char *message) {
+  if (!condition) {
+    std::fprintf(stderr, "FAILED: %s\n", message);
+    ++failures;
+  }
+}
+
+Fixture::Fixture(std::string text, Options given, float width, float height)
+    : document(std::make_shared<Document>(text)), options(std::move(given)) {
+  options.owner = lifetime.token();
+  options.requested = [this](const Request &request) { requests.push_back(request); };
+  tree.cell({8, 16});
+  tree.update(view("editor", document, options));
+  tree.layout(width, height);
+  tree.act("editor", Act::Focus);
+}
+const Node &Fixture::node() const { return *tree.find("editor"); }
+Selection Fixture::selection() const { return Editor::selection(node()); }
+size_t Fixture::caret() const { return selection().caret; }
+std::string Fixture::text() const { return document->text(); }
+std::string Fixture::mode() const { return Editor::mode(node()); }
+std::string Fixture::status() const { return Editor::status(node()); }
+std::pair<size_t, size_t> Fixture::place() const { return Editor::place(node()); }
+void Fixture::relayout() {
+  tree.update(view("editor", document, options));
+  tree.relayout();
+}
+std::string Fixture::selected() {
+  auto target = tree.textTarget();
+  return target ? target->selected : std::string();
+}
+
+// Keys written as vi's documentation writes them: characters type themselves, and <Esc>, <CR>,
+// <BS>, <C-x>, <M-x>, <S-Tab>, <Up> and their like are keys and chords. <lt> is a <.
+void Fixture::keys(std::string_view written) {
+  for (size_t at = 0; at < written.size();) {
+    if (written[at] == '<') {
+      auto end = written.find('>', at + 1);
+      // A > that is itself the key, as in <M->>.
+      if (end == at + 3 && written.substr(at + 1, 2) == "M-" && at + 4 < written.size() &&
+          written[at + 4] == '>') {
+        end = at + 4;
+      }
+      if (end != std::string_view::npos) {
+        named(written.substr(at + 1, end - at - 1));
+        at = end + 1;
+        continue;
+      }
+    }
+    // A space is a key first, as Input sends it, and typed only when nothing takes it.
+    if (written[at] == ' ') {
+      named("Space");
+      ++at;
+      continue;
+    }
+    auto start = at;
+    text::next(written, at);
+    tree.text(std::string(written.substr(start, at - start)));
+    service();
+  }
+}
+
+void Fixture::service() {
+  if (auto copy = tree.takeCopy()) {
+    clipboard = std::move(*copy);
+  }
+  auto edit = tree.takeEdit();
+  auto target = tree.textTarget();
+  if (!edit || !target) {
+    return;
+  }
+  switch (*edit) {
+  case Tree::Edit::Copy:
+    clipboard = target->selected;
+    break;
+  case Tree::Edit::Cut:
+    clipboard = target->selected;
+    tree.edit(*target, Tree::Edit::Cut);
+    break;
+  case Tree::Edit::Paste:
+    tree.edit(*target, Tree::Edit::Paste,
+              clipboard.empty() ? std::nullopt : std::optional<std::string>(clipboard));
+    break;
+  }
+}
+
+void Fixture::named(std::string_view name) {
+  KeyPress press;
+  for (;;) {
+    if (name.starts_with("C-") && name.size() > 2) {
+      press.control = true;
+    } else if ((name.starts_with("M-") || name.starts_with("A-")) && name.size() > 2) {
+      press.alt = true;
+    } else if (name.starts_with("S-") && name.size() > 2) {
+      press.shift = true;
+    } else {
+      break;
+    }
+    name.remove_prefix(2);
+  }
+  struct Named {
+    std::string_view name;
+    Key key;
+  };
+  static const Named kNamed[] = {
+      {"Esc", Key::Escape},    {"CR", Key::Enter},          {"Enter", Key::Enter},
+      {"BS", Key::Backspace},  {"Del", Key::Delete},        {"Tab", Key::Tab},
+      {"Left", Key::Left},     {"Right", Key::Right},       {"Up", Key::Up},
+      {"Down", Key::Down},     {"Home", Key::Home},         {"End", Key::End},
+      {"PageUp", Key::PageUp}, {"PageDown", Key::PageDown}, {"Insert", Key::Insert},
+      {"F3", Key::F3},         {"Space", Key::Space},
+  };
+  for (const auto &entry : kNamed) {
+    if (name == entry.name) {
+      press.key = entry.key;
+      if (!tree.key(press) && entry.key == Key::Space && !press.control && !press.alt) {
+        tree.text(" ");
+      }
+      service();
+      return;
+    }
+  }
+  if (name == "lt") {
+    name = "<";
+  }
+  if (!press.control && !press.alt) {
+    tree.text(std::string(name));
+    service();
+    return;
+  }
+  press.key = Key::Character;
+  press.text = std::string(name);
+  if (press.shift && press.text.size() == 1 && press.text[0] >= 'a' && press.text[0] <= 'z') {
+    press.text[0] = static_cast<char>(press.text[0] - 32);
+  }
+  tree.key(press);
+  service();
+}
+
+// Where a column of a row shown is, in the tree's coordinates, with the 8 by 16 cell.
+float Fixture::x(size_t column) const {
+  return node().bounds.x + 1 + (options.numbers ? 0 : 0) + 3 + static_cast<float>(column) * 8;
+}
+float Fixture::y(size_t row) const {
+  return node().bounds.y + 1 + static_cast<float>(row) * 16 + 8;
+}
+
+namespace {
+void documents() {
+  Fixture f("one\ntwo\n");
+  check(f.caret() == 0 && f.mode().empty() && f.place() == std::pair<size_t, size_t>{1, 1},
+        "an editor starts at the top of its document");
+  f.document->reset("other");
+  f.tree.relayout();
+  check(f.caret() == 0, "a reset document starts again at the top");
+  f.keys("<C-End>");
+  check(f.caret() == 5, "Control+End goes to the end");
+  auto expired = std::make_shared<Document>("gone");
+  f.tree.update(view("editor", expired, f.options));
+  expired.reset();
+  f.tree.relayout();
+  check(!f.tree.key(Key::Right) && !f.tree.text("x"), "an expired document disables the editor");
+}
+
+void typing() {
+  Fixture f("  a");
+  f.keys("<C-End><CR>b");
+  check(f.text() == "  a\n  b", "Enter starts a line indented as the one it was made from");
+  f.keys("<C-z>");
+  check(f.text() == "  a", "the new line and what was typed on it undo together");
+  f.keys("<C-y>");
+  check(f.text() == "  a\n  b", "Control+Y redoes");
+  f.keys("<C-a>hello world");
+  check(f.text() == "hello world", "typing replaces what Control+A selected");
+  f.keys("<C-z>");
+  check(f.text() == "hello", "typing is undone a word at a time");
+  f.keys("<C-z>");
+  check(f.text() == "h", "and replacing the selection is a step of its own");
+  f.keys("<C-z>");
+  check(f.text() == "  a\n  b", "undo gives back what was selected");
+  f.keys("<C-S-z>");
+  check(f.text() == "h", "Control+Shift+Z redoes too");
+
+  Fixture home("   abc");
+  home.keys("<End><Home>");
+  check(home.caret() == 3, "Home goes to the first character that is not white space");
+  home.keys("<Home>");
+  check(home.caret() == 0, "and from there to the start of the line");
+  home.keys("<S-Right><S-Right>");
+  check(home.selected() == "  ", "Shift extends the selection");
+  home.keys("<Right>");
+  check(home.caret() == 2 && home.selected().empty(), "Right collapses a selection to its end");
+
+  Fixture words("one two_three, four");
+  words.keys("<C-Right>");
+  check(words.caret() == 4, "Control+Right goes past a word and the space after it");
+  words.keys("<C-Right><C-Right>");
+  check(words.caret() == 15, "a word holds underscores and punctuation is a word of its own");
+  words.keys("<C-BS>");
+  check(words.text() == "one two_threefour", "Control+Backspace deletes back to a word's start");
+
+  Fixture goal("abcdef\nab\nabcdef");
+  goal.keys("<Right><Right><Right><Right><Right><Down>");
+  check(goal.caret() == 9, "Down stops at the end of a shorter line");
+  goal.keys("<Down>");
+  check(goal.caret() == 15, "and keeps to the column it came from");
+  goal.keys("<Down>");
+  check(goal.caret() == goal.text().size(), "Down on the last line goes to its end");
+
+  Fixture overwrite("abc");
+  overwrite.keys("<Insert>xy");
+  check(overwrite.text() == "xyc" && overwrite.mode() == "OVERWRITE",
+        "Insert makes typing replace characters");
+  overwrite.keys("zw");
+  check(overwrite.text() == "xyzw", "but not the end of the line");
+}
+
+void indenting() {
+  Options options;
+  options.indentWidth = 4;
+  Fixture f("one\ntwo\nthree", options);
+  f.keys("<Tab>");
+  check(f.text() == "\tone\ntwo\nthree", "Tab types a tab");
+  f.keys("<C-z><S-Down><S-Right><Tab>");
+  check(f.text() == "    one\n    two\nthree", "Tab indents the lines a selection spans");
+  f.keys("<S-Tab>");
+  check(f.text() == "one\ntwo\nthree", "Shift+Tab outdents them");
+
+  options.expandTabs = true;
+  Fixture spaces("ab", options);
+  spaces.keys("<Right><Tab>");
+  check(spaces.text() == "a   b", "with tabs expanded, Tab types spaces to the next stop");
+  spaces.keys("<Home><C-]>");
+  check(spaces.text() == "    a   b", "Control+] indents");
+  spaces.keys("<End><Home><BS>");
+  check(spaces.text() == "a   b", "Backspace in the indentation goes back a whole stop");
+}
+
+void lines() {
+  Fixture f("one\ntwo\nthree");
+  f.keys("<A-Down>");
+  check(f.text() == "two\none\nthree" && f.place().first == 2, "Alt+Down moves a line down");
+  f.keys("<A-Up>");
+  check(f.text() == "one\ntwo\nthree", "Alt+Up moves it back");
+  f.keys("<C-S-d>");
+  check(f.text() == "one\none\ntwo\nthree" && f.place().first == 2, "Control+Shift+D duplicates");
+  f.keys("<C-S-k>");
+  check(f.text() == "one\ntwo\nthree", "Control+Shift+K deletes the line");
+  f.keys("<C-l>");
+  check(f.selected() == "two\n", "Control+L selects the line");
+}
+
+void finding() {
+  Fixture f("alpha beta\nAlpha gamma\nbeta");
+  f.keys("<C-f>beta");
+  check(f.selected() == "beta" && f.caret() == 10, "a search finds as the pattern is typed");
+  f.keys("<CR><F3>");
+  check(f.selection().first() == 23, "F3 finds the next match");
+  f.keys("<F3>");
+  check(f.selection().first() == 6, "and wraps past the end");
+  f.keys("<S-F3>");
+  check(f.selection().first() == 23, "Shift+F3 goes back");
+  f.keys("<Esc><C-Home><C-f>alpha<CR>");
+  check(f.selection().first() == 0, "a pattern without capitals matches either case");
+  f.keys("<F3>");
+  check(f.selection().first() == 11, "so it finds Alpha too");
+  f.keys("<C-f>zzz");
+  check(f.status() == "Find: zzz", "the prompt shows what is typed");
+  f.keys("<Esc>");
+  check(f.selection().first() == 11 && f.status().empty(), "Escape goes back to where it began");
+
+  f.keys("<C-h>beta<CR>BETA<CR>");
+  check(f.text() == "alpha BETA\nAlpha gamma\nBETA", "Control+H replaces every match");
+  check(f.status() == "Replaced 2 occurrences", "and says how many");
+  f.keys("<C-z>");
+  check(f.text() == "alpha beta\nAlpha gamma\nbeta", "replacing is one undo step");
+
+  f.keys("<C-g>3<CR>");
+  check(f.place() == std::pair<size_t, size_t>{3, 1}, "Control+G goes to a line");
+  f.keys("<C-g>2:4<CR>");
+  check(f.place() == std::pair<size_t, size_t>{2, 4}, "and to a line and column");
+}
+
+void requests() {
+  Fixture f("text");
+  f.keys("<C-s><C-S-s><C-o><C-n><C-w>");
+  std::vector<Request::Kind> kinds;
+  for (const auto &request : f.requests) {
+    kinds.push_back(request.kind);
+  }
+  check(kinds == std::vector<Request::Kind>{Request::Kind::Save, Request::Kind::SaveAs,
+                                            Request::Kind::Open, Request::Kind::New,
+                                            Request::Kind::Close},
+        "the standard keys ask the application to save, open, start and close");
+  f.lifetime.cancel();
+  f.keys("<C-s>");
+  check(f.requests.size() == 5, "nothing is asked once the owner is gone");
+}
+
+void clipboard() {
+  Fixture f("one two\nthree");
+  f.keys("<C-Right><S-End>");
+  auto target = f.tree.textTarget();
+  check(target && target->selected == "two" && target->plumbed == "two",
+        "the clipboard takes the selection");
+  check(f.tree.edit(*target, Tree::Edit::Paste, "a\r\nb"), "a paste replaces it");
+  check(f.text() == "one a\nb\nthree", "with its line endings as newlines");
+  f.keys("<C-z>");
+  check(f.text() == "one two\nthree", "and is undone as one step");
+  f.keys("<C-End>");
+  target = f.tree.textTarget();
+  check(target && target->selected.empty() && target->plumbed == "three",
+        "with nothing selected, Super+O takes the word around the caret");
+  f.keys("<S-Home>");
+  target = f.tree.textTarget();
+  f.keys("x");
+  check(!f.tree.edit(*target, Tree::Edit::Cut),
+        "a cut of text that has changed since does nothing");
+  f.keys("<C-a>");
+  target = f.tree.textTarget();
+  check(f.tree.edit(*target, Tree::Edit::Cut) && f.text().empty(), "a cut deletes the selection");
+}
+
+void pointer() {
+  Fixture f("one two three\nfour five");
+  f.tree.press(f.x(5), f.y(0));
+  f.tree.release(f.x(5), f.y(0));
+  check(f.caret() == 5, "a click places the caret at the nearest boundary");
+  f.tree.press(f.x(3), f.y(1), true);
+  f.tree.release(f.x(3), f.y(1));
+  check(f.selection().anchor == 5 && f.caret() == 17, "Shift+click extends the selection");
+  f.tree.press(f.x(5), f.y(0), false, 2);
+  f.tree.release(f.x(5), f.y(0));
+  check(f.selected() == "two", "a double click selects a word");
+  f.tree.press(f.x(5), f.y(0), false, 2);
+  f.tree.hover(f.x(11), f.y(0));
+  f.tree.release(f.x(11), f.y(0));
+  check(f.selected() == "two three", "dragging a double click extends by words");
+  f.tree.press(f.x(1), f.y(1), false, 3);
+  f.tree.release(f.x(1), f.y(1));
+  check(f.selected() == "four five", "a triple click selects the line");
+  f.tree.press(f.x(1), f.y(0));
+  f.tree.hover(f.x(2), f.y(1));
+  f.tree.release(f.x(2), f.y(1));
+  check(f.selected() == "ne two three\nfo", "a drag selects across lines");
+}
+
+void wrapping() {
+  Options options;
+  options.wrap = true;
+  // The tree's padding and the editor's rule, margin and scroll bar leave 8 columns.
+  Fixture f("one two three four\nx", options, 16 + 20 + 8 * 8, 200);
+  auto rows = f.document->lines();
+  check(rows == 2, "wrapping leaves the lines alone");
+  f.keys("<Down>");
+  check(f.caret() == 8, "Down moves to the next row of a wrapped line");
+  f.keys("<End>");
+  check(f.caret() == 18, "End goes to the line's end");
+  f.keys("<C-Home>");
+  f.tree.press(f.x(1), f.y(2));
+  f.tree.release(f.x(1), f.y(2));
+  check(f.caret() == 15, "a click finds the wrapped row under it");
+}
+
+void scrolling() {
+  std::string text;
+  for (int line = 1; line <= 100; ++line) {
+    text += "line " + std::to_string(line) + "\n";
+  }
+  Fixture f(text);
+  auto shown = Editor::top(f.node());
+  f.keys("<PageDown>");
+  check(Editor::top(f.node()) > shown && f.place().first > 1, "Page Down scrolls and moves");
+  f.keys("<C-End>");
+  f.tree.relayout();
+  check(f.place().first == 101 && Editor::top(f.node()) > 80, "the caret is kept in view");
+  f.tree.wheel(f.x(1), f.y(1), -kWheelDetent);
+  check(Editor::top(f.node()) < 100 && f.place().first == 101, "the wheel scrolls rows");
+  Editor::moveTo(f.tree, "editor", 40, 3);
+  f.tree.relayout();
+  check(f.place() == std::pair<size_t, size_t>{40, 3},
+        "an application can put the caret on a line");
+}
+
+// Paints an editor at twice the logical size, and writes it as a PPM when given a path.
+void picture(Fixture &f, ui::Faces &faces, float width, float height, const char *output) {
+  int pw = static_cast<int>(width * 2), ph = static_cast<int>(height * 2);
+  auto surface = SkSurfaces::Raster(SkImageInfo::MakeN32Premul(pw, ph));
+  surface->getCanvas()->clear(SK_ColorWHITE);
+  check(ui::paint(*surface->getCanvas(), f.tree, faces, ui::Pictures{}, ui::Colors{}),
+        "a realistic editor paints");
+  if (!output) {
+    return;
+  }
+  SkPixmap pixels;
+  if (!surface->peekPixels(&pixels)) {
+    return;
+  }
+  if (auto *file = std::fopen(output, "wb")) {
+    std::fprintf(file, "P6\n%d %d\n255\n", pw, ph);
+    for (int y = 0; y < ph; ++y) {
+      for (int x = 0; x < pw; ++x) {
+        auto color = pixels.getColor(x, y);
+        unsigned char rgb[] = {static_cast<unsigned char>(SkColorGetR(color)),
+                               static_cast<unsigned char>(SkColorGetG(color)),
+                               static_cast<unsigned char>(SkColorGetB(color))};
+        std::fwrite(rgb, 1, 3, file);
+      }
+    }
+    std::fclose(file);
+  }
+}
+
+void painting(const char *output) {
+  Options options;
+  options.numbers = true;
+  options.whitespace = true;
+  Fixture f("one\ttwo \xc3\xa9\xe4\xb8\xad\x01\nsecond line\n", options);
+  auto faces = ui::Faces::open("Noto Sans", 12, 240, false, nullptr);
+  ui::Font mono{"JetBrainsMono Nerd Font Mono", 12, false};
+  auto withMono = ui::Faces::open("Noto Sans", 12, 240, false, &mono);
+  check(withMono && withMono->monospace(), "the faces carry the fixed-width font");
+  if (!withMono) {
+    return;
+  }
+  f.tree.cell(withMono->cell());
+  f.tree.relayout();
+  f.keys("<S-Down>");
+  auto surface = SkSurfaces::Raster(SkImageInfo::MakeN32Premul(800, 600));
+  check(ui::paint(*surface->getCanvas(), f.tree, *withMono, ui::Pictures{}, ui::Colors{}),
+        "an editor paints");
+  f.keys("<C-f>two");
+  check(ui::paint(*surface->getCanvas(), f.tree, *faces, ui::Pictures{}, ui::Colors{}),
+        "and paints a prompt without a fixed-width font");
+
+  Options shown;
+  shown.numbers = true;
+  shown.wrap = true;
+  std::string code =
+      "#include <cstdio>\n\n// A comment long enough to wrap onto the row below it in a "
+      "narrow window.\nint main() {\n\tstd::printf(\"hello, w\xc3\xb6rld "
+      "\xe4\xb8\xad\xe6\x96\x87\\n\");"
+      "\n\treturn 0;\n}\n";
+  Fixture realistic(code, shown, 520, 260);
+  realistic.tree.cell(withMono->cell());
+  realistic.tree.relayout();
+  realistic.keys("<Down><Down><Down><End><S-Up><S-Left><S-Left>");
+  picture(realistic, *withMono, 520, 260, output);
+}
+} // namespace
+} // namespace desktop::ui::editor::test
+
+int main(int argc, char **argv) {
+  using namespace desktop::ui::editor::test;
+  documents();
+  typing();
+  indenting();
+  lines();
+  finding();
+  requests();
+  clipboard();
+  pointer();
+  wrapping();
+  scrolling();
+  painting(argc > 1 ? argv[1] : nullptr);
+  vi();
+  emacs();
+  if (failures) {
+    std::fprintf(stderr, "%d failures\n", failures);
+    return 1;
+  }
+  return 0;
+}
