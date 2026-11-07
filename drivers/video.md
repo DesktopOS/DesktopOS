@@ -148,10 +148,14 @@ so a change of firmware is the only variable when it is tried.
    its surfaces, for each profile it decodes, which on the laptop it did on 2026-11-07, in the
    production build of `74412625d`. The TestSuite's `useVaapi` loads the driver, and
    runs vainfo, which must succeed where the AMD GPU driver serves a GPU and report no driver
-   elsewhere. Still to do, as a **proposal**: decoding a short clip of each codec and comparing
-   the frames with a software decoder's. VA-API takes a stream already parsed, so this needs a
-   parser for each codec; FFmpeg, ported with its VA-API decoding, would give the parsers and
-   the software decoder both, comparing its `framemd5` of each in the guest.
+   elsewhere. Still to do: decoding a short clip of each codec and comparing the frames with a
+   software decoder's. VA-API takes a stream already parsed, so this needs a parser for each
+   codec; the Ports repository's `ffmpeg`, built with its VA-API decoding, gives the parsers and
+   the software decoder both, and compares its `framemd5` of each in the guest. On the laptop
+   on 2026-11-07, in the production build of `b21248f69`, its first decode through VA-API, of
+   an H.264 clip, ended the program: the driver refused radeonsi's first decode submission,
+   the session's creation, and radeonsi's winsys aborts on a refused submission. The driver
+   did not yet log why it refuses one.
 4. **Chromium decodes on the GPU.** `use_vaapi` for the DesktopOS target, `VaapiWrapper` opening
    the VA display through the OS's libva rather than a DRM render node, and the Ozone platform
    allocating the frames' buffers (`SurfaceFactoryOzone::CreateNativePixmap`) as exportable GPU

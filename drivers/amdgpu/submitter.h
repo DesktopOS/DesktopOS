@@ -38,8 +38,12 @@ public:
       : ring_(ring), hub_(hub), engine_(engine), retiredPointer_(ring.writePointer()) {}
 
   // kUnavailable: the context's VMID does not translate through the ring's hub, or the ring's
-  // engine could not be woken.
-  enum class Refused { kNone, kTimeline, kUnmapped, kSize, kFull, kUnavailable };
+  // engine could not be woken. kUnflushed: the hub did not acknowledge the processor's flush of
+  // the VMID (see flushFromProcessor).
+  enum class Refused { kNone, kTimeline, kUnmapped, kSize, kFull, kUnavailable, kUnflushed };
+
+  // What a refusal means, for the log.
+  static const char *describe(Refused refused);
 
   struct Submitted {
     Refused refused = Refused::kNone;
@@ -79,7 +83,7 @@ public:
   // Has the processor flush a VMID's translations, through the hub's registers, before giving the
   // ring a submission that needs it, rather than the ring itself. For a ring whose engine cannot
   // write the hub's registers: the video engine's never finished a register command on the
-  // laptop. A flush the hub does not acknowledge refuses the submission (kUnavailable).
+  // laptop. A flush the hub does not acknowledge refuses the submission (kUnflushed).
   void flushFromProcessor() { processorFlushes_ = true; }
 
   // Publishes every submission whose fence the ring has written. The context of each still waiting

@@ -482,6 +482,11 @@ int NativeContext::bufferVaOp(const uint8_t *command) {
   if ((address < kVaReservedBottom) || ((address >= kVaHoleStart) && (address < kVaHoleEnd)) ||
       __builtin_add_overflow(address & kVaMask, size, &end) || (end > kVaSize - kVaReservedTop) ||
       (request.flags & ~kKnownVaFlags)) {
+    base::logWarning("GPU context in VMID %u: a mapping operation on resource %u (%llu bytes) at "
+                     "%llx was refused: the range is reserved or the flags %llx are unknown.",
+                     context_->vmid(), request.res_id, static_cast<unsigned long long>(size),
+                     static_cast<unsigned long long>(address),
+                     static_cast<unsigned long long>(request.flags));
     answer.ret = -EINVAL;
     reportAsyncError();
     return 0;
@@ -493,6 +498,11 @@ int NativeContext::bufferVaOp(const uint8_t *command) {
   auto *object = this->object(request.res_id);
   if ((request.flags2 & AMDGPU_CCMD_BO_VA_OP_SPARSE_BO) || !object ||
       ((request.op != AMDGPU_VA_OP_MAP) && (request.op != AMDGPU_VA_OP_UNMAP))) {
+    base::logWarning("GPU context in VMID %u: mapping operation %u on resource %u at %llx was "
+                     "refused: %s.",
+                     context_->vmid(), request.op, request.res_id,
+                     static_cast<unsigned long long>(address),
+                     !object ? "the resource is unknown" : "sparse binding is not offered");
     answer.ret = -EINVAL;
     reportAsyncError();
     return 0;
@@ -524,7 +534,10 @@ base::Async<int> NativeContext::submit(const uint8_t *command, uint32_t length, 
                                        uint32_t &sequence) {
   const auto &request = as<amdgpu_ccmd_cs_submit_req>(command);
   auto &answer = this->answer<amdgpu_ccmd_rsp>(request.hdr);
-  auto fail = [&](int error) {
+  // Each refusal is logged with its reason, since the client learns only that the command failed.
+  auto fail = [&](int error, const char *why) {
+    base::logWarning("GPU context in VMID %u: a submission on timeline %u was refused: %s.",
+                     context_->vmid(), timeline, why);
     answer.ret = error;
     reportAsyncError();
     return error;
@@ -535,7 +548,7 @@ base::Async<int> NativeContext::submit(const uint8_t *command, uint32_t length, 
       (request.ring_idx != timeline) || !timeline || (timeline >= kTimelines) ||
       !device_.rings[timeline] ||
       (std::find(contexts_.begin(), contexts_.end(), request.ctx_id) == contexts_.end())) {
-    co_return fail(-EINVAL);
+    co_return fail(-EINVAL, "its ring, timeline or context is not one this context has");
   }
 
   struct Descriptor {
@@ -546,7 +559,7 @@ base::Async<int> NativeContext::submit(const uint8_t *command, uint32_t length, 
   size_t descriptorsEnd = offsetof(amdgpu_ccmd_cs_submit_req, payload) +
                           size_t{request.num_chunks} * sizeof(Descriptor);
   if (descriptorsEnd > length) {
-    co_return fail(-EINVAL);
+    co_return fail(-EINVAL, "its chunk descriptors run past the command");
   }
 
   std::vector<IndirectBuffer> buffers;
@@ -560,7 +573,7 @@ base::Async<int> NativeContext::submit(const uint8_t *command, uint32_t length, 
     size_t at = descriptorsEnd + descriptor.offset;
     size_t size = size_t{descriptor.dwords} * 4;
     if ((at > length) || (size > length - at) || (at % 4)) {
-      co_return fail(-EINVAL);
+      co_return fail(-EINVAL, "a chunk runs past the command or is unaligned");
     }
     const auto *data = command + at;
 
@@ -568,13 +581,14 @@ base::Async<int> NativeContext::submit(const uint8_t *command, uint32_t length, 
     case AMDGPU_CHUNK_ID_IB: {
       drm_amdgpu_cs_chunk_ib ib;
       if (size != sizeof(ib)) {
-        co_return fail(-EINVAL);
+        co_return fail(-EINVAL, "an indirect buffer's chunk has the wrong size");
       }
       memcpy(&ib, data, sizeof(ib));
       if ((timelineOf(ib.ip_type, ib.ring) != timeline) || ib.ip_instance ||
           (ib.flags & ~kKnownIbFlags) || !ib.ib_bytes || (ib.ib_bytes % 4) ||
           (buffers.size() == kMaxIndirectBuffers)) {
-        co_return fail(-EINVAL);
+        co_return fail(-EINVAL, "an indirect buffer names another ring, unknown flags or no "
+                                "dwords, or there are too many");
       }
       buffers.push_back({ib.va_start & kVaMask, ib.ib_bytes / 4});
       break;
@@ -582,14 +596,14 @@ base::Async<int> NativeContext::submit(const uint8_t *command, uint32_t length, 
     case AMDGPU_CHUNK_ID_BO_HANDLES: {
       // Every buffer stays resident, so the list only has to name real buffers.
       if (listed || (size % sizeof(drm_amdgpu_bo_list_entry))) {
-        co_return fail(-EINVAL);
+        co_return fail(-EINVAL, "its buffer list is repeated or malformed");
       }
       listed = true;
       for (size_t entry = 0; entry < size / sizeof(drm_amdgpu_bo_list_entry); ++entry) {
         drm_amdgpu_bo_list_entry listing;
         memcpy(&listing, data + entry * sizeof(listing), sizeof(listing));
         if (!object(listing.bo_handle)) {
-          co_return fail(-EINVAL);
+          co_return fail(-EINVAL, "its buffer list names an unknown buffer");
         }
       }
       break;
@@ -600,13 +614,14 @@ base::Async<int> NativeContext::submit(const uint8_t *command, uint32_t length, 
       // amdgpu's do not (no_user_fence).
       drm_amdgpu_cs_chunk_fence fence;
       if ((size < sizeof(fence)) || isVideo(timeline)) {
-        co_return fail(-EINVAL);
+        co_return fail(-EINVAL, "it asks for a user fence on a ring that takes none, or the "
+                                "fence's chunk is too small");
       }
       memcpy(&fence, data, sizeof(fence));
       auto *found = object(fence.handle);
       if (!found || (fence.offset % sizeof(uint64_t)) ||
           (uint64_t{fence.offset} + sizeof(uint64_t) > found->buffer->size())) {
-        co_return fail(-EINVAL);
+        co_return fail(-EINVAL, "its user fence is not in a buffer of this context");
       }
       fenceBuffer = found->buffer;
       fenceOffset = fence.offset;
@@ -614,7 +629,7 @@ base::Async<int> NativeContext::submit(const uint8_t *command, uint32_t length, 
     }
     case AMDGPU_CHUNK_ID_DEPENDENCIES: {
       if (size % sizeof(drm_amdgpu_cs_chunk_dep)) {
-        co_return fail(-EINVAL);
+        co_return fail(-EINVAL, "its dependencies are malformed");
       }
       for (size_t entry = 0; entry < size / sizeof(drm_amdgpu_cs_chunk_dep); ++entry) {
         drm_amdgpu_cs_chunk_dep dependency;
@@ -623,18 +638,18 @@ base::Async<int> NativeContext::submit(const uint8_t *command, uint32_t length, 
         if (!on || !device_.rings[on] || dependency.ip_instance ||
             (std::find(contexts_.begin(), contexts_.end(), dependency.ctx_id) == contexts_.end()) ||
             (dependency.handle > context_->issued(on))) {
-          co_return fail(-EINVAL);
+          co_return fail(-EINVAL, "it depends on work that was never submitted");
         }
         dependencies.emplace_back(on, static_cast<uint32_t>(dependency.handle));
       }
       break;
     }
     default:
-      co_return fail(-EINVAL);
+      co_return fail(-EINVAL, "it has a chunk of an unknown kind");
     }
   }
   if (buffers.empty()) {
-    co_return fail(-EINVAL);
+    co_return fail(-EINVAL, "it has no indirect buffer");
   }
 
   // Work on another ring this depends on is waited for here, before the ring is given anything,
@@ -642,7 +657,7 @@ base::Async<int> NativeContext::submit(const uint8_t *command, uint32_t length, 
   auto &ring = *device_.rings[timeline];
   for (;;) {
     if (lost_) {
-      co_return fail(-ECANCELED);
+      co_return fail(-ECANCELED, "the context is lost");
     }
     bool waiting = std::any_of(dependencies.begin(), dependencies.end(), [&](const auto &entry) {
       return !reached(progress().completed[entry.first], entry.second);
@@ -664,7 +679,7 @@ base::Async<int> NativeContext::submit(const uint8_t *command, uint32_t length, 
   }
   auto result = ring.submit(*context_, timeline, buffers, std::move(retired));
   if (result.refused != Submitter::Refused::kNone) {
-    co_return fail(-EINVAL);
+    co_return fail(-EINVAL, Submitter::describe(result.refused));
   }
   *written = result.sequence;
   sequence = result.sequence;

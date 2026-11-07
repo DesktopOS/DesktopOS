@@ -12,6 +12,26 @@
 
 namespace desktop::amdgpu {
 
+const char *Submitter::describe(Refused refused) {
+  switch (refused) {
+  case Refused::kNone:
+    return "accepted";
+  case Refused::kTimeline:
+    return "its timeline is out of range";
+  case Refused::kUnmapped:
+    return "an indirect buffer lies outside the context's mappings";
+  case Refused::kSize:
+    return "it has no indirect buffers or too many, or one is empty, too large or unaligned";
+  case Refused::kFull:
+    return "the ring has no room";
+  case Refused::kUnavailable:
+    return "the context does not reach the ring's hub, or the ring's engine could not be woken";
+  case Refused::kUnflushed:
+    return "the hub did not acknowledge the processor's flush of the context's VMID";
+  }
+  return "unknown";
+}
+
 bool Submitter::hasRoom(size_t buffers) const {
   if (held_) {
     return false;
@@ -54,7 +74,7 @@ Submitter::Submitted Submitter::submit(Context &context, uint32_t timeline,
   auto flushing = flushed != context.generation();
   if (flushing && processorFlushes_) {
     if (!hub_.flush(context.vmid())) {
-      return {.refused = Refused::kUnavailable};
+      return {.refused = Refused::kUnflushed};
     }
   } else if (flushing) {
     submission.flush = hub_.ringFlush(context.vmid(), context.root(), engine_);

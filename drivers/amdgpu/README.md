@@ -260,8 +260,9 @@ Manager; the rest follow, so the screen does not wait for them. On binding it:
       GC 9.1: the memory type the client asks for, NC by default, UC for buffers made
       uncached or coherent, and system memory snooped. An unmapped range is free for another
       mapping at once, and its entries are cleared once the context's submissions issued
-      before it have completed (see [drivers/gpu.md](../gpu.md#the-amd-native-context)). A
-      refused map or unmap is logged, since the client learns of it only as a context reset.
+      before it have completed (see [drivers/gpu.md](../gpu.md#the-amd-native-context)). Each
+      refused map or unmap is logged with its reason, since the client learns of it only as a
+      context reset.
       Sparse buffers, PRT mappings, `CLEAR` and `REPLACE` are refused.
     - `CS_SUBMIT` runs up to 64 indirect buffers on the graphics ring (timeline 1), the
       compute queue (timeline 2), or, with the video engine, its decode ring (timeline 3) or
@@ -269,7 +270,9 @@ Manager; the rest follow, so the screen does not wait for them. On binding it:
       for its dependencies and for room in the ring, then writes its user fence when it
       completes. The video engine's rings take no user fence, which is refused as amdgpu
       refuses it (`no_user_fence`). It answers once the work is
-      queued; the progress page reports completion. `CREATE_CTX`, `SET_METADATA`,
+      queued; the progress page reports completion. Each refused submission is logged with its
+      reason, since the client sees only a failed command; radeonsi's winsys aborts the
+      program on one unless its context is robust. `CREATE_CTX`, `SET_METADATA`,
       `BO_QUERY_INFO`, `RESERVE_VMID`, `SET_PSTATE` (reporting no stable power state) and
       `CS_QUERY_FENCE_STATUS` (answered without waiting out its timeout) complete the set.
     - `GpuContext.attach` gives another context's buffer a resource ID in this one, which

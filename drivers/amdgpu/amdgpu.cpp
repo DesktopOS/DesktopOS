@@ -1942,7 +1942,7 @@ private:
         IndirectBuffer buffer{indirectAddress + offset, dwords};
         auto result = submitter.submit(context, timeline, {&buffer, 1});
         if (result.refused != Submitter::Refused::kNone) {
-          base::logError("  The submission was refused (%d).", static_cast<int>(result.refused));
+          base::logError("  The submission was refused: %s.", Submitter::describe(result.refused));
           co_return outcome;
         }
         auto arrived = co_await waitForMore(counted, before);
@@ -2415,7 +2415,7 @@ private:
       auto submitted = std::chrono::steady_clock::now();
       auto result = submitter.submit(context, timeline, {&round.buffer, 1});
       if (result.refused != Submitter::Refused::kNone) {
-        base::logError("  The submission was refused (%d).", static_cast<int>(result.refused));
+        base::logError("  The submission was refused: %s.", Submitter::describe(result.refused));
         co_return false;
       }
       auto arrived = co_await waitForMore(traps, before);
