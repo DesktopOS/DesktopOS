@@ -76,6 +76,12 @@ public:
   // ring's engine is running. If it returns false, the submission is refused (kUnavailable).
   void onWake(std::function<bool()> wake) { wake_ = std::move(wake); }
 
+  // Has the processor flush a VMID's translations, through the hub's registers, before giving the
+  // ring a submission that needs it, rather than the ring itself. For a ring whose engine cannot
+  // write the hub's registers: the video engine's never finished a register command on the
+  // laptop. A flush the hub does not acknowledge refuses the submission (kUnavailable).
+  void flushFromProcessor() { processorFlushes_ = true; }
+
   // Publishes every submission whose fence the ring has written. The context of each still waiting
   // must outlive it.
   void retire();
@@ -117,6 +123,7 @@ private:
   uint32_t engine_;
   // The context generation this ring last flushed each VMID at; zero is never a generation.
   std::array<uint64_t, 16> flushed_{};
+  bool processorFlushes_ = false;
   std::deque<Pending> pending_;
   // Where the CP has certainly read up to: the end of the last retired submission.
   uint64_t retiredPointer_;

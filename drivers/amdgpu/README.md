@@ -418,12 +418,11 @@ each step:
 4. Makes a submitter for each ring, which clients' work then goes through, on the MMHUB with
    the invalidation engines amdgpu gives the rings there (1 for decode, 4 and 5 for encode),
    and runs the same sessions in the check's context, VMID 1, from buffers it maps there, as
-   a client's submissions run. Each ring's first submission flushes VMID 1 on the MMHUB
-   through the engine's processor, as `vcn_v1_0_dec_ring_emit_vm_flush` and
-   `vcn_v1_0_enc_ring_emit_vm_flush` do: the table base written again, the invalidation
-   requested and its acknowledgement awaited, then a wait for the table base. Picasso's
-   MMHUB takes no invalidation semaphore (`gmc_v9_0_use_invalidate_semaphore`). Each must
-   complete on the context's progress page with no fault.
+   a client's submissions run. Before each ring's first submission the driver flushes VMID 1
+   on the MMHUB itself, through the hub's registers, rather than having the ring do it as
+   `vcn_v1_0_dec_ring_emit_vm_flush` and `vcn_v1_0_enc_ring_emit_vm_flush` do: on the laptop
+   the VCPU never finished a register command (see below). Each must complete on the context's
+   progress page with no fault.
 5. Stops the engine as `vcn_v1_0_stop_spg_mode` does, once its memory traffic has drained, and
    sends the SMU `PowerDownVcn` (`0x0b`), as amdgpu does once the engine has been idle for a
    second.
@@ -438,8 +437,8 @@ rings, and encode capabilities of none.
 Clients then reach its rings through the native context (step 16). The engine is powered up
 and started at the first submission to any of them, as `vcn_v1_0_ring_begin_use` does: GFXOFF
 held off first, as amdgpu holds it off while the engine runs on Raven, then `PowerUpVcn` and the
-start, from a cleared stack and context, with each ring flushing a VMID again before its next
-use of it. Once none of the three has had work pending for a second (`VCN_IDLE_TIMEOUT`), the
+start, from a cleared stack and context, and each ring's next use of a VMID is preceded by the
+driver's flush of it. Once none of the three has had work pending for a second (`VCN_IDLE_TIMEOUT`), the
 engine is stopped and powered down and GFXOFF let go, and a suspend does the same after the
 rings have drained. A start that fails refuses the submission, which the client sees as a
 failed command. A GPUVM fault in a client's VMID on the MMHUB marks it lost as one on the GFXHUB
@@ -454,8 +453,14 @@ On the laptop on 2026-11-07, in the production build of `0a01e7f9`, the engine s
 each trap arriving about 3.8 ms after its submission. The first encoder's initialization, given
 its 13 dwords and three of zeros as one 16-dword indirect buffer, never finished: the ring's
 read pointer stayed at the indirect buffer's command and no fault was raised, so the driver,
-which then dropped the whole engine, served no video. The 13-dword length has not run there
-yet.
+which then dropped the whole engine, served no video. With 13 dwords, in `e6534881e`, both
+encoders initialized and closed their sessions. The decoder's first submission in VMID 1 then
+stalled at the first command of its flush, a `VCN_DEC_CMD_WRITE_REG` of the MMHUB's table base.
+Submitted alone in VMID 0, as amdgpu words it, a `WRITE_REG` of `UVD_SCRATCH9` stalled the same
+way, while an empty submission completed: the VCPU never finished the command,
+`UVD_GPCOM_VCPU_CMD` reading `80000009` and `UVD_STATUS` `00010027`. Why is not known; amdgpu
+issues the same words with the same firmware. The driver flushes the video rings' VMIDs itself
+since; that has not run on the laptop yet.
 
 ## Suspend and resume
 

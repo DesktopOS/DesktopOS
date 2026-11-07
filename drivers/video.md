@@ -132,8 +132,10 @@ so a change of firmware is the only variable when it is tried.
    fails its checks leaves the engine decoding alone. On the laptop on 2026-11-07 all of it but
    the encoders' sessions passed; see the driver's [README](amdgpu/README.md#the-video-engine).
 2. **Clients reach the rings** (written, not yet run on the laptop). Contexts on the MMHUB; the
-   rings behind the native context on timelines 3 to 5, flushing a VMID through the engine's
-   processor; MMHUB faults losing the context they name; `QUERY_INFO` answering the engine's
+   rings behind the native context on timelines 3 to 5, with the driver flushing a VMID on the
+   MMHUB before a ring's first use of it, since the engine's own processor never finished the
+   register command amdgpu flushes with (see the driver's
+   [README](amdgpu/README.md#the-video-engine)); MMHUB faults losing the context they name; `QUERY_INFO` answering the engine's
    rings (`HW_IP_INFO`, `HW_IP_COUNT`), firmware (`FW_VERSION`) and codecs (`VIDEO_CAPS`) as
    amdgpu does; and power as above. The driver's check runs a decode and an encode session in a
    client's VMID, and the TestSuite's native context test creates and destroys a decode session

@@ -51,8 +51,15 @@ Submitter::Submitted Submitter::submit(Context &context, uint32_t timeline,
 
   Submission submission{.vmid = context.vmid(), .buffers = buffers};
   auto &flushed = flushed_[context.vmid()];
-  if (flushed != context.generation()) {
+  auto flushing = flushed != context.generation();
+  if (flushing && processorFlushes_) {
+    if (!hub_.flush(context.vmid())) {
+      return {.refused = Refused::kUnavailable};
+    }
+  } else if (flushing) {
     submission.flush = hub_.ringFlush(context.vmid(), context.root(), engine_);
+  }
+  if (flushing) {
     flushed = context.generation();
   }
 
@@ -69,7 +76,7 @@ Submitter::Submitted Submitter::submit(Context &context, uint32_t timeline,
   if (submitted_) {
     submitted_();
   }
-  return {.sequence = sequence, .flushed = submission.flush.has_value()};
+  return {.sequence = sequence, .flushed = flushing};
 }
 
 void Submitter::retire() {

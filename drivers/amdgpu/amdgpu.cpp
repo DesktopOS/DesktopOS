@@ -2318,6 +2318,8 @@ private:
                          : static_cast<Vcn::Ring &>(vcn.decode());
       videoSubmitters_[index].emplace(ring, *hub_, kVideoInvalidationEngines[index]);
       videoSubmitters_[index]->onWake([this] { return wakeVideo(); });
+      // The VCPU never finished a register command on the laptop, which a ring's own flush is.
+      videoSubmitters_[index]->flushFromProcessor();
     }
     if (!(co_await checkVideoContext())) {
       fail("The video engine did not run a client's work");
@@ -2354,9 +2356,9 @@ private:
 
   // Sessions run on the video engine's submitters in the check's context, VMID 1, as a client's
   // would: a decode session created and destroyed, and an encode session initialized and closed,
-  // from buffers the context maps. Each ring's first submission flushes the VMID on the MMHUB
-  // through the engine's processor, and each completes on the context's progress page with no
-  // fault. False, after a report, if one does not.
+  // from buffers the context maps. Before each ring's first submission the driver flushes the VMID
+  // on the MMHUB, and each completes on the context's progress page with no fault. False, after a
+  // report, if one does not.
   base::Async<bool> checkVideoContext() {
     auto &context = *context_;
     using Heap = Buffer::Heap;
