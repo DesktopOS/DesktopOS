@@ -2,8 +2,7 @@
 """Build and boot DesktopOS under QEMU.
 Builds in build/<arch>, stages the mode's media in out/<arch>/<mode>, and boots them there with the QEMU arguments the
 build wrote; see README.md#the-build-directories. --fresh starts from a new data volume.
---headless captures the debug console and exits according to test results; a production
-build boots at log=info so that the line saying it came up is kept.
+--headless captures the debug console and exits according to test results.
 --command-line sets boot arguments for this run; see library/commandline.md.
 --tests runs only the named suites of the test build; see apps/testsuite/README.md.
 --hardware uses SATA disks, PS/2 or USB input, and a UEFI framebuffer display on x86_64.
@@ -1511,12 +1510,6 @@ def main() -> int:
         command = command[: command.index("-m")] + install_drive(install_disk, False) + command[command.index("-m") :]
 
     line = arguments.command_line
-
-    # Before --command-line's words, so an explicit log= still wins, since the Loader takes the last occurrence. The
-    # product logs only warnings and above, but the line announcing it came up is info, so a headless run that did not
-    # set a level would time out on a system that booted. The windowed run shows the screen and needs no such line.
-    if arguments.headless and arguments.mode == "production":
-        line = ("log=info " + line).strip()
 
     # After --command-line's words, so they do not conflict: the Loader takes the last occurrence, and --trace is the
     # more specific request.

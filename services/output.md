@@ -40,8 +40,8 @@ line, which starts it again
 Logger cannot take goes to the debug port.
 
 The Logger reads the `system.log` settings; the fallback does not. Both apply
-`DESKTOP_LOG` overrides. `system.log.level` is info in the test media and warning
-in production; the fallback's is warning in both, since one library serves both.
+`DESKTOP_LOG` overrides. `system.log.level` defaults to info; the fallback's is
+warning.
 `system.log` is [read only](../library/settings.md#read-only-domains): the Logger
 reads it from the boot archive, so no settings file changes it. See
 [commandline.md](../library/commandline.md) for boot-time configuration. `debugf`

@@ -126,9 +126,9 @@ so the build puts both schemas in the boot archive at the same paths as on the s
 defaults with Boost.JSON. None of the three uses this library: the Loader is statically linked, and
 `libsettings.so` is not in the boot archive.
 
-Their templates are `services/loader/boot.json.in` and `services/logger/log.json.in`, and
-`meson.build` fills in the defaults: the volume identities, the initial program and environment, the
-`trace_categories` option, and a log level of info in a test build or warning in the product.
+`services/logger/log.schema.json` is installed as it is. `meson.build` fills in the defaults of
+the boot schema from `services/loader/boot.json.in`: the volume identities, the initial program and
+environment, and the `trace_categories` option.
 
 Because those readers see only the defaults, both schemas carry `"readOnly": true`. A `readOnly`
 node applies to everything below it. `Store` refuses any layer -- system file, user file or runtime

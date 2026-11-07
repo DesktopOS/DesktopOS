@@ -47,9 +47,8 @@ a program's window is ready reaches another.
 draw with Vulkan. Keys and the pointer reach it as they reach ordinary QEMU, but its display gives QMP no picture and
 it has no VNC server, so the screenshot, golden and resize steps fail there; see tools/utm/README.md.
 
-Production logs only warnings, so the command line starts with log=info, and "Desktop shell is ready" is how to know
-the desktop is up. Writes the guest made in the last few seconds before QEMU ends may not reach Data.img; --fresh starts
-from the data volume the build made."""
+"Desktop shell is ready" in the log is how to know the desktop is up. Writes the guest made in the last few seconds
+before QEMU ends may not reach Data.img; --fresh starts from the data volume the build made."""
 
 from __future__ import annotations
 
@@ -381,9 +380,7 @@ class Machine:
         command += ["-display", "none", "-qmp", "unix:" + self.qmp_path + ",server=on,wait=off"]
         if not self.gpu:
             command += ["-vnc", "unix:" + self.vnc_path]
-        # As tools/run.py boots a headless production run, so the line saying the shell is ready is kept.
-        line = ("log=info " + arguments.command_line).strip()
-        run.set_command_line(self.directory, self.architecture, command, line)
+        run.set_command_line(self.directory, self.architecture, command, arguments.command_line)
         environment = None
         if self.gpu:
             runtime = Runtime(build_directory(self.architecture), self.architecture)

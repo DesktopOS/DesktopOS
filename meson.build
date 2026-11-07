@@ -182,15 +182,13 @@ shell_environment = [
 ]
 initial_environments = {'test': [], 'production': shell_environment}
 
-# The Logger's threshold: info for the test media, where the console is for watching a working boot,
-# and warning for production, where it is for problems. Only this choice belongs to the build; to
-# change it, edit the installed file and reboot. See services/output.md.
-log_levels = {'test': 'info', 'production': 'warning'}
+# The system.log settings schema, whose default level (info) is the same in both modes. See
+# services/output.md.
+log_schema = files('services/logger/log.schema.json')[0]
 
-# Each mode's system.boot and system.log settings schemas, whose defaults are these values. See
-# library/settings.md for why they are read-only.
+# Each mode's system.boot settings schema, whose defaults are these values. See library/settings.md
+# for why it is read-only.
 boot_configurations = {}
-log_configurations = {}
 foreach mode : build_modes
   quoted_environment = []
   foreach entry : initial_environments[mode]
@@ -211,16 +209,6 @@ foreach mode : build_modes
       input: 'services/loader/boot.json.in',
       output: mode + '-Boot.json',
       configuration: boot_configuration_data,
-    ),
-  }
-
-  log_configuration_data = configuration_data()
-  log_configuration_data.set('LOG_LEVEL', log_levels[mode])
-  log_configurations += {
-    mode: configure_file(
-      input: 'services/logger/log.json.in',
-      output: mode + '-Log.json',
-      configuration: log_configuration_data,
     ),
   }
 endforeach
@@ -2935,14 +2923,14 @@ foreach mode : build_modes
     boot_configurations[mode],
     '--entry',
     '/Settings/System/Log.schema.json',
-    log_configurations[mode],
+    log_schema,
     '--entry',
     '/Data/ssl/cert.pem',
     openssl_trust_stores[mode],
   ] + (testing ? test_desktop_command : []) + ['--seal-output', '@OUTPUT1@']
   mode_desktop_inputs = desktop_inputs + [
     boot_configurations[mode],
-    log_configurations[mode],
+    log_schema,
     openssl_trust_stores[mode],
   ] + (testing ? test_desktop_inputs : [])
 
@@ -2966,7 +2954,7 @@ foreach mode : build_modes
       cxx_shared_library[0],
       base_cpp_shared_library[0],
       boot_configurations[mode],
-      log_configurations[mode],
+      log_schema,
       desktop_seal,
     ],
     command: boot_archive_command + [
@@ -2975,7 +2963,7 @@ foreach mode : build_modes
       boot_configurations[mode],
       '--entry',
       '/Desktop/Settings/System/Log.schema.json',
-      log_configurations[mode],
+      log_schema,
       '--entry',
       '/Desktop/System/System.seal',
       desktop_seal,

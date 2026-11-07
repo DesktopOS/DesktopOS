@@ -11,7 +11,7 @@
       "title": "Level",
       "description": "The least severe level kept for a tag with no level of its own.",
       "enum": ["trace", "debug", "info", "warning", "error", "fatal"],
-      "default": "@LOG_LEVEL@"
+      "default": "info"
     },
     "tags": {
       "type": "object",
