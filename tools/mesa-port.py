@@ -845,7 +845,7 @@ def main() -> int:
         "-Dgbm=disabled",
         "-Dllvm=disabled",
         "-Dbuild-tests=false",
-        "-Dvideo-codecs=" + ("all_free" if radv else "[]"),
+        "-Dvideo-codecs=" + ("all" if radv else "[]"),
         "-Dshader-cache=disabled",
         "-Dzlib=disabled",
         "-Dzstd=disabled",
@@ -869,8 +869,8 @@ def main() -> int:
         options.append("-Damdgpu-virtio=true")
         targets.append("src/amd/vulkan/libvulkan_radeon.so")
         # radeonsi, for its VA frontend alone. The codecs, for VA-API and Vulkan Video alike, are
-        # those Mesa builds by default, free of patents: VP9, AV1, MPEG-2 and JPEG. See
-        # drivers/video.md#codecs.
+        # all Mesa has, H.264, HEVC and VC-1 among them, as Chromium's port builds its proprietary
+        # codecs. See drivers/video.md#codecs.
         options += ["-Dgallium-drivers=radeonsi", "-Dgallium-va=enabled"]
         targets.append("src/gallium/targets/va/libgallium_drv_video.so")
 

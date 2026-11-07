@@ -81,12 +81,12 @@ linker stubs that refuse an ELF object
 
 ### Codecs
 
-Mesa builds the codecs it builds by default, those it calls free of patents: VP9, AV1, MPEG-2
-and JPEG (`-Dvideo-codecs=all_free`). On this engine that is VP9, profiles 0 and 2, and MPEG-2;
-JPEG is the JPEG decoder's, which clients do not get. H.264, HEVC and VC-1 are left out, as
-Chromium's port leaves out H.264 and HEVC (`proprietary_codecs`, false in
-[chrome/port.py](../../DesktopOS-Ports/chrome/port.py) as in every Chromium not built as
-Google's); they are one decision, to make for both together.
+Mesa builds every codec it has (`-Dvideo-codecs=all`), the patented H.264, HEVC and VC-1 as well
+as those it builds by default, which it calls free of patents. On this engine that is H.264,
+HEVC, VP9, MPEG-2 and VC-1; JPEG is the JPEG decoder's, which clients do not get. Chromium's port
+builds its proprietary codecs to match (`proprietary_codecs` in
+[chrome/port.py](../../DesktopOS-Ports/chrome/port.py)), which every Chromium not built as
+Google's leaves out: the two are one decision, made on 2026-11-07.
 
 ### One VMID on both hubs
 

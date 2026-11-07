@@ -97,9 +97,9 @@ Graphics (RADV RAVEN)", and Graphite drew and read back its frames there (the fi
 
 radeonsi is built in the same configuration as RADV, for its Gallium VA frontend alone: no
 OpenGL, EGL or GBM. [drivers/video.md](../../drivers/video.md#radeonsi-with-graphics-and-compute)
-says why it is built with graphics and compute rather than for video alone. Mesa's codecs are
-those it builds by default, free of patents (`-Dvideo-codecs=all_free`), for RADV's Vulkan
-Video too; see [Codecs](../../drivers/video.md#codecs). The VA frontend is compiled against
+says why it is built with graphics and compute rather than for video alone. Mesa builds every
+codec it has (`-Dvideo-codecs=all`), the patented ones too, for RADV's Vulkan Video as well; see
+[Codecs](../../drivers/video.md#codecs). The VA frontend is compiled against
 [libva](../libva/README.md)'s headers, from the submodule as a subproject giving them alone, with
 the version header the system's libva is built with.
 
