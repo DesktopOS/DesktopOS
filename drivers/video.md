@@ -5,9 +5,9 @@ in hardware. This page is the plan for programs, Chromium first, to decode with 
 frames without copying them through the processor. The [AMD GPU driver](amdgpu/README.md#the-video-engine)
 starts the engine, checks it, and lets clients submit to it through the native context (phases 1
 and 2). The system has libva and radeonsi's VA driver over that context, with `vainfo` (phase 3,
-in part). On the laptop the engine has started and decoded a session's creation and destruction;
-its encoder stalled (see phase 1), so no client has reached it yet. Chromium's part, phase 4, is
-still a plan.
+in part). On the laptop the engine passes the driver's checks, decoding and encoding in a
+client's VMID, and `vainfo` runs. Nothing has been decoded through VA-API yet. Chromium's part,
+phase 4, is still a plan.
 
 ## What the engine can do
 
@@ -126,12 +126,12 @@ so a change of firmware is the only variable when it is tried.
 
 ## Phases
 
-1. **The driver starts the engine** (in part on the laptop). The PSP loads the firmware, the SMU
+1. **The driver starts the engine** (run on the laptop). The PSP loads the firmware, the SMU
    powers the engine up, and the driver starts it, tests each ring, has the decoder create and
    destroy a session and each encoder open and close one, and powers it down. An encoder that
-   fails its checks leaves the engine decoding alone. On the laptop on 2026-11-07 all of it but
-   the encoders' sessions passed; see the driver's [README](amdgpu/README.md#the-video-engine).
-2. **Clients reach the rings** (written, not yet run on the laptop). Contexts on the MMHUB; the
+   fails its checks leaves the engine decoding alone. On the laptop on 2026-11-07 all of it
+   passed; see the driver's [README](amdgpu/README.md#the-video-engine).
+2. **Clients reach the rings** (run on the laptop). Contexts on the MMHUB; the
    rings behind the native context on timelines 3 to 5, with the driver flushing a VMID on the
    MMHUB before a ring's first use of it, since the engine's own processor never finished the
    register command amdgpu flushes with (see the driver's
@@ -140,12 +140,13 @@ so a change of firmware is the only variable when it is tried.
    amdgpu does; and power as above. The driver's check runs a decode and an encode session in a
    client's VMID, and the TestSuite's native context test creates and destroys a decode session
    as a client, so the path is checked before Mesa runs.
-3. **VA-API in the system** (in part; written, not yet run on the laptop). libva as a system
+3. **VA-API in the system** (in part). libva as a system
    library with DesktopOS's display ([ports/libva](../ports/libva/README.md)); radeonsi's VA
    driver over the native context, `/Desktop/Libraries/radeonsi_drv_video.so` on x86-64
    ([Mesa port](../ports/mesa/README.md#radeonsi)); and [vainfo](../apps/video/vainfo.cpp), which
    lists the driver's profiles and entry points and creates and destroys a decode context, with
-   its surfaces, for each profile it decodes. The TestSuite's `useVaapi` loads the driver, and
+   its surfaces, for each profile it decodes, which on the laptop it did on 2026-11-07, in the
+   production build of `74412625d`. The TestSuite's `useVaapi` loads the driver, and
    runs vainfo, which must succeed where the AMD GPU driver serves a GPU and report no driver
    elsewhere. Still to do, as a **proposal**: decoding a short clip of each codec and comparing
    the frames with a software decoder's. VA-API takes a stream already parsed, so this needs a

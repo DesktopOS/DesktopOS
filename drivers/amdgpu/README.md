@@ -460,7 +460,9 @@ Submitted alone in VMID 0, as amdgpu words it, a `WRITE_REG` of `UVD_SCRATCH9` s
 way, while an empty submission completed: the VCPU never finished the command,
 `UVD_GPCOM_VCPU_CMD` reading `80000009` and `UVD_STATUS` `00010027`. Why is not known; amdgpu
 issues the same words with the same firmware. The driver flushes the video rings' VMIDs itself
-since; that has not run on the laptop yet.
+since, and with `74412625d` every check passed there: in VMID 1 the decoder created and
+destroyed a session in about 3.6 ms each, and the first encoder initialized one in 4.8 ms and
+closed it in 0.9 ms, each ring's first submission after the driver's flush.
 
 ## Suspend and resume
 

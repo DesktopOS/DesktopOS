@@ -42,5 +42,7 @@ the interface's, 1.24.0, as upstream's packages give it.
 destroys a decode context for each profile the driver decodes. The TestSuite's `useVaapi` runs
 it: it must succeed where the AMD GPU driver serves a GPU, and elsewhere, as in QEMU, report no
 driver. On x86-64 the test first loads the driver, so one that cannot be loaded fails everywhere.
+On the laptop on 2026-11-07, in the production build of `74412625d`, vainfo ran from a Terminal
+and succeeded, radeonsi making its context on the GPU; nothing was decoded.
 
 Upstream's [license](../../external/libva/COPYING) is installed as `/Desktop/Licenses/libva`.
