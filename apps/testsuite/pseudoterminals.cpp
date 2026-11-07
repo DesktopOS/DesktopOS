@@ -156,9 +156,18 @@ void changesMode(Checks &checks, int master, int slave) {
   termios reported{};
   checks.check(!tcgetattr(master, &reported) && !(reported.c_lflag & ICANON),
                "the master end did not report the mode the slave end set");
-  checks.check(type(master, "y\r") && (readSome(slave) == "y\r"),
-               "raw mode did not pass the bytes as typed");
+  checks.check((canonical.c_iflag & ICRNL) && type(master, "y\r") && (readSome(slave) == "y\n"),
+               "raw mode did not turn a carriage return into a newline with ICRNL");
   checks.check(drain(master).empty(), "raw mode echoed with echo off");
+
+  // Without ICRNL, as cfmakeraw leaves it, raw mode passes the bytes as typed.
+  auto untranslated = raw;
+  untranslated.c_iflag &= ~ICRNL;
+  checks.check(!tcsetattr(slave, TCSANOW, &untranslated) && !tcgetattr(master, &reported) &&
+                   !(reported.c_iflag & ICRNL),
+               "clearing ICRNL did not change the mode");
+  checks.check(type(master, "y\r\n") && (readSome(slave) == "y\r\n"),
+               "raw mode without ICRNL did not pass the bytes as typed");
 
   checks.check(!tcsetattr(slave, TCSANOW, &canonical), "canonical mode could not be set");
   checks.check(type(master, "ls\rpa"), "typing failed");

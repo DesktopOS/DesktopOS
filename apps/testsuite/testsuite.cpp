@@ -9390,7 +9390,7 @@ static int usePython() {
   expect({"python", "-m", "json.tool", "--help"}, 0, "usage");
 
   // A pseudoterminal through pty.openpty: a canonical line, then raw input once tty.setcbreak has
-  // turned ICANON and ECHO off through termios.
+  // turned ICANON and ECHO off through termios, with ICRNL left on to make Enter a newline.
   expect({"python", "-c",
           "import os, pty, tty\n"
           "m, s = pty.openpty()\n"
@@ -9400,7 +9400,7 @@ static int usePython() {
           "tty.setcbreak(s)\n"
           "os.write(m, b'x\\r')\n"
           "print(os.read(s, 16))\n"},
-         0, "True\nb'hi\\n'\nb'x\\r'\n");
+         0, "True\nb'hi\\n'\nb'x\\n'\n");
 
   // The one-user database, through both modules.
   expect({"python", "-c",
@@ -11369,8 +11369,10 @@ static int useTerminalModes() {
     ++failures;
   }
 
+  // Without carriage-return translation, so each key reads as the bytes it sends.
   desktop::base::TerminalSettings raw;
   raw.canonical = false;
+  raw.translateReturn = false;
   input.setMode(raw);
 
   // Echoed while echo is on, as a terminal does unless told otherwise.
@@ -11548,7 +11550,7 @@ static int useTerminalModes() {
     }
     view(::Key::A, ::KeyAction::PRESS, ViewCommand::kLive);
     view(::Key::ENTER, ::KeyAction::PRESS, ViewCommand::kLive);
-    if (viewing.read(64) != (canonical ? "a\n" : "a\r")) {
+    if (viewing.read(64) != "a\n") {
       debugf("  returning to live lost echo-disabled input.\n");
       ++failures;
     }
@@ -12037,6 +12039,7 @@ static int useTerminalPaste() {
   desktop::base::TerminalSettings raw;
   raw.canonical = false;
   raw.echo = false;
+  raw.translateReturn = false;
   TypedTerminal input;
   input.setMode(raw);
   check(input.paste("a\r\nb\rc\n", false).empty() && input.read(64) == "a\rb\rc\r",

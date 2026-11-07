@@ -78,6 +78,11 @@ struct TerminalSettings {
   bool canonical = true;
   bool echo = true;
   bool signals = true;
+
+  // ICRNL: a carriage return reaches a raw reader as a newline. Canonical mode ends a line at
+  // either whatever this says.
+  bool translateReturn = true;
+
   uint8_t minimum = 1;
 };
 

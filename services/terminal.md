@@ -145,9 +145,10 @@ Limitations:
 
 ## Modes and reads
 
-The mode contains canonical mode, echo, signal-key handling and a minimum read size; `tcgetattr`
-reports them as `ICANON`, `ECHO`, `ISIG` and `VMIN`, beside fixed flags and control characters that
-`tcsetattr` cannot change. Changing canonical mode preserves queued input, converting buffered
+The mode contains canonical mode, echo, signal-key handling, carriage-return translation and a
+minimum read size; `tcgetattr` reports them as `ICANON`, `ECHO`, `ISIG`, `ICRNL` and `VMIN`, beside
+fixed flags and control characters that `tcsetattr` cannot change. A new pseudoterminal has all
+four flags set and a minimum of one. Changing canonical mode preserves queued input, converting buffered
 lines to raw bytes or raw bytes to lines. The mode stays as it was last set when the program that
 set it exits; zsh sets its own before each prompt.
 
@@ -167,9 +168,11 @@ readable without a newline, or completes one empty read if the line is empty. A 
 most one line. A line holds at most 4,096 bytes with its newline; what is typed past that is
 dropped, and at most 1,024 complete lines wait unread. An escape sequence written in one piece,
 and any other control character, is dropped, so a navigation key or a Control combination does
-nothing to the line. Raw mode passes every byte as it comes, carriage returns and Ctrl-D included.
+nothing to the line. Raw mode passes every byte as it comes, Ctrl-D included, except that with
+`ICRNL` a carriage return becomes a newline, so Enter reads as `\n` unless a program clears it, as
+`cfmakeraw` does. Canonical mode ends a line at a carriage return whether `ICRNL` is set or not.
 With echo on, canonical mode shows what it keeps and erases what is removed (`\b \b` for each
-character), and raw mode shows bytes as they come.
+character), and raw mode shows bytes as they are queued.
 
 `VMIN` is retained in the mode but not enforced: raw input is readable as soon as
 bytes are queued. There is no `VTIME` deadline, so an isolated Escape can leave a

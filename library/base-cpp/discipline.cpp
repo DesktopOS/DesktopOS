@@ -118,6 +118,12 @@ size_t Discipline::accept(const base::TerminalSettings &mode, EditedLine &line, 
         return index;
       }
       auto run = bytes.substr(index, taken);
+      std::string translated;
+      if (mode.translateReturn && (run.find('\r') != std::string_view::npos)) {
+        translated = run;
+        std::replace(translated.begin(), translated.end(), '\r', '\n');
+        run = translated;
+      }
       queue.add(run);
       if (mode.echo) {
         echo += run;

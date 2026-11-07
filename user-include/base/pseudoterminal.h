@@ -54,7 +54,7 @@ struct TerminalLine {
 // the low bits and the minimum read size above them.
 inline constexpr uint32_t encodeTerminalMode(const TerminalSettings &mode) {
   return (mode.canonical ? 1u : 0u) | (mode.echo ? 2u : 0u) | (mode.signals ? 4u : 0u) |
-         (uint32_t{mode.minimum} << 8);
+         (mode.translateReturn ? 8u : 0u) | (uint32_t{mode.minimum} << 8);
 }
 
 inline constexpr TerminalSettings decodeTerminalMode(uint32_t word) {
@@ -62,6 +62,7 @@ inline constexpr TerminalSettings decodeTerminalMode(uint32_t word) {
   mode.canonical = (word & 1u) != 0;
   mode.echo = (word & 2u) != 0;
   mode.signals = (word & 4u) != 0;
+  mode.translateReturn = (word & 8u) != 0;
   mode.minimum = static_cast<uint8_t>(word >> 8);
   return mode;
 }

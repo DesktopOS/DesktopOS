@@ -2395,9 +2395,9 @@ int Sysdeps<Tcgetattr>::operator()(int fd, struct termios *attr) {
     return ENOTTY;
   }
 
-  // The three flags the terminal implements, read from the terminal. Everything else is fixed, so a
-  // program that reads the mode, changes one of the three and writes it back gets exactly that
-  // change. See services/terminal.md.
+  // The flags the terminal implements, read from the terminal. Everything else is fixed, so a
+  // program that reads the mode, changes one of them and writes it back gets exactly that change.
+  // See services/terminal.md.
   desktop::base::TerminalSettings mode;
   const auto *files = desktop::base::fileOperations();
   if (files && files->terminalMode) {
@@ -2407,7 +2407,7 @@ int Sysdeps<Tcgetattr>::operator()(int fd, struct termios *attr) {
   }
 
   *attr = {};
-  attr->c_iflag = ICRNL;
+  attr->c_iflag = mode.translateReturn ? ICRNL : 0;
   attr->c_oflag = OPOST | ONLCR;
   attr->c_cflag = B38400 | CS8 | CREAD;
   attr->c_lflag =
@@ -2437,6 +2437,7 @@ int Sysdeps<Tcsetattr>::operator()(int fd, int, const struct termios *attr) {
   mode.canonical = (attr->c_lflag & ICANON) != 0;
   mode.echo = (attr->c_lflag & ECHO) != 0;
   mode.signals = (attr->c_lflag & ISIG) != 0;
+  mode.translateReturn = (attr->c_iflag & ICRNL) != 0;
   mode.minimum = attr->c_cc[VMIN];
   return files->setTerminalMode(fd, &mode);
 }

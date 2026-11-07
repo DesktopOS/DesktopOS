@@ -73,7 +73,8 @@ public:
   //
   // In canonical mode, an escape sequence complete within these bytes, and any control character
   // with no editing meaning, is dropped: a key needing a cursor, or held with Control, has nothing
-  // to do to a line the terminal edits. Carriage return ends a line as newline does.
+  // to do to a line the terminal edits. Carriage return ends a line as newline does. In raw mode,
+  // with `translateReturn`, a carriage return is queued and echoed as a newline.
   static size_t accept(const base::TerminalSettings &mode, EditedLine &line, InputQueue &queue,
                        std::string_view bytes, std::string &echo, uint32_t &signals);
 
