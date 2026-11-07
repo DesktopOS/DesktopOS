@@ -130,6 +130,11 @@ from [vkinfo](../vulkan/vkinfo.cpp), libgpu calls from four threads at once all 
 and Graphite drawing that matches the CPU. vkinfo and Graphite also expect a device where the
 AMD GPU driver serves one, for RADV. Otherwise they require each to report no device cleanly.
 
+`useVaapi` loads radeonsi's VA driver on x86-64, the only architecture that installs it, and
+runs [vainfo](../video/vainfo.cpp), which must set up decoding with each profile the driver
+decodes where the AMD GPU driver serves a GPU, and report no driver anywhere else. Nothing is
+decoded; see [drivers/video.md](../../drivers/video.md#phases).
+
 The [amdgpu test](amdgpu.cpp) drives the AMD GPU driver's native-context protocol where one
 serves it, and logs its `QUERY_INFO` answers in the format of
 [amdgpu-linux-query.c](../../tools/amdgpu-linux-query.c) for comparison with Linux's. Where

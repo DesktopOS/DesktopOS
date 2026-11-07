@@ -1,0 +1,80 @@
+# libva.so, the VA-API core, and libva-desktop.so, its display on DesktopOS's GPUs, from the archives
+# ports/libva compiled. They are two libraries, as upstream's core and its displays are, so the core
+# carries no window system's dependencies.
+libva_shared_library = custom_target(
+  'libva.so',
+  output: ['libva.so', 'libva.so.dbg'],
+  input: [libva_library, base_shared_library[0], compiler_rt_library],
+  build_by_default: true,
+  command: [
+    link_tool,
+    '--ld',
+    cross_tools['ld'],
+    '--objcopy',
+    cross_tools['objcopy'],
+    '--output',
+    '@OUTPUT0@',
+    '--debug-output',
+    '@OUTPUT1@',
+    '--style',
+    'shared',
+    '--',
+    '-shared',
+    '-soname',
+    'libva.so',
+    '--no-undefined',
+    '--whole-archive',
+    '@INPUT0@',
+    '--no-whole-archive',
+    '@INPUT1@',
+    '@INPUT2@',
+    '-z',
+    'max-page-size=0x1000',
+    '--eh-frame-hdr',
+  ],
+)
+
+libva_desktop_shared_library = custom_target(
+  'libva-desktop.so',
+  output: ['libva-desktop.so', 'libva-desktop.so.dbg'],
+  input: [
+    libva_desktop_library,
+    libva_shared_library[0],
+    gpu_shared_library[0],
+    base_shared_library[0],
+    compiler_rt_library,
+  ],
+  build_by_default: true,
+  command: [
+    link_tool,
+    '--ld',
+    cross_tools['ld'],
+    '--objcopy',
+    cross_tools['objcopy'],
+    '--output',
+    '@OUTPUT0@',
+    '--debug-output',
+    '@OUTPUT1@',
+    '--style',
+    'shared',
+    '--',
+    '-shared',
+    '-soname',
+    'libva-desktop.so',
+    '--no-undefined',
+    '--whole-archive',
+    '@INPUT0@',
+    '--no-whole-archive',
+    '@INPUT1@',
+    '@INPUT2@',
+    '@INPUT3@',
+    '@INPUT4@',
+    '-z',
+    'max-page-size=0x1000',
+    '--eh-frame-hdr',
+  ],
+)
+
+user_libraries += {'libva': libva_shared_library[0], 'libva-desktop': libva_desktop_shared_library[0]}
+user_library_schemas += {'libva': [], 'libva-desktop': []}
+user_library_requires += {'libva-desktop': ['libva']}

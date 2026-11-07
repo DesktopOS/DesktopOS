@@ -160,6 +160,7 @@
 #include <ui/popup.h>
 #include <unistd.h>
 #include <utility>
+#include <va/va_version.h>
 #include <vector>
 #include <vfs.capnp.h>
 #include <vfs.rpc.h>
@@ -7137,6 +7138,38 @@ static int runProgram(const char *program, long expected) {
     desktop::base::logError("%s exited with %ld, expecting %ld.", program, code, expected);
   }
   return failures;
+}
+
+// Checks VA-API: that the installed VA driver loads, where one is installed, and that vainfo, which
+// sets up decoding with every profile the driver decodes, succeeds where the AMD GPU driver serves
+// a GPU and otherwise reports no driver. Only x86-64 installs one, radeonsi's; see
+// drivers/video.md.
+static int useVaapi() {
+  int failures = 0;
+#if defined(__x86_64__)
+  constexpr const char *kDriver = "/Desktop/Libraries/radeonsi_drv_video.so";
+  char entry[32];
+  snprintf(entry, sizeof(entry), "__vaDriverInit_%d_%d", VA_MAJOR_VERSION, VA_MINOR_VERSION);
+  if (auto *handle = dlopen(kDriver, RTLD_NOW); !handle) {
+    debugf("  %s cannot be loaded: %s\n", kDriver, dlerror());
+    ++failures;
+  } else {
+    if (!dlsym(handle, entry)) {
+      debugf("  %s has no %s.\n", kDriver, entry);
+      ++failures;
+    } else {
+      debugf("  %s loads, with %s.\n", kDriver, entry);
+    }
+    dlclose(handle);
+  }
+#endif
+
+  auto *gpu = desktop_gpu_open(DESKTOP_GPU_PROTOCOL_AMDGPU_NATIVE);
+  desktop_gpu_close(gpu);
+  constexpr long kNoDriver = 2;
+  auto expected = gpu ? 0 : kNoDriver;
+  debugf("Running vainfo, %s:\n", gpu ? "expecting a driver" : "expecting no driver");
+  return failures + runProgram("vainfo", expected);
 }
 
 // Runs a program that takes the screen through VK_KHR_display and presents frames.
@@ -28007,6 +28040,9 @@ int main(int argc, char *argv[], char *[]) {
     return result;
   }
   if (auto result = runTest("amdgpu native context", desktop::testAmdGpuNative)) {
+    return result;
+  }
+  if (auto result = runTest("useVaapi", useVaapi)) {
     return result;
   }
 

@@ -153,10 +153,12 @@ build does.
   [libwebp](../ports/libwebp/README.md)'s `libwebp`, `libsharpyuv`, `libwebpdemux` and
   `libwebpmux`, [dav1d](../ports/dav1d/README.md)'s `dav1d`,
   [libavif](../ports/libavif/README.md)'s `libavif`, [opus](../ports/opus/README.md)'s `opus`,
+  [libva](../ports/libva/README.md)'s `libva` and `libva-desktop`,
   [curl](../ports/curl/README.md)'s `libcurl`,
   [SQLite](../ports/sqlite/README.md)'s `sqlite3` and
   [OpenSSL](../ports/openssl/README.md)'s `libcrypto` and `libssl` carry their upstream
-  versions, and an `openssl` package requires both, as upstream installs it. `skia` carries Skia's public defines and include
+  versions (libva's the VA-API version, as upstream's do), and an `openssl` package requires
+  both, as upstream installs it. `libva-desktop` requires `libva`. `skia` carries Skia's public defines and include
   directories, `libavif` upstream's `AVIF_DLL`, and `libsharpyuv` and `opus` the directories of
   their headers, as their upstream packages do.
 - **`base-cpp`** names nothing to link, since every program links `libbase-cpp.so`.

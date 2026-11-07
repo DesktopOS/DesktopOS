@@ -4,8 +4,8 @@ The laptop's GPU, a Picasso APU, has a video engine, VCN 1.0, that decodes H.264
 in hardware. This page is the plan for programs, Chromium first, to decode with it and show the
 frames without copying them through the processor. The [AMD GPU driver](amdgpu/README.md#the-video-engine)
 starts the engine, checks it, and lets clients submit to it through the native context (phases 1
-and 2, not yet run on the laptop); everything after that is a **proposal**, written on 2026-11-06
-and awaiting review.
+and 2). The system has libva and radeonsi's VA driver over that context, with `vainfo` (phase 3,
+in part). None of it has run on the laptop yet. Chromium's part, phase 4, is still a plan.
 
 ## What the engine can do
 
@@ -40,13 +40,13 @@ in its Mesa build and the last in the [Chromium port](../../DesktopOS-Ports/chro
 4. **Chromium's decoder**, which parses the stream, calls that API, and hands the frames to its
    compositor as GPU buffers.
 
-## Decisions for review
+## Decisions
 
-Each has a recommendation, which the phases below assume.
+Decided on 2026-11-07.
 
 ### The decoding API: VA-API through radeonsi
 
-Recommended: **VA-API**, implemented by Mesa's radeonsi driver through its Gallium VA frontend
+**VA-API**, implemented by Mesa's radeonsi driver through its Gallium VA frontend
 (`radeonsi_drv_video.so`), with libva in front of it.
 
 - Chromium 156 decodes in hardware on Linux only through VA-API (`media/gpu/vaapi`) or V4L2. It
@@ -57,15 +57,40 @@ Recommended: **VA-API**, implemented by Mesa's radeonsi driver through its Galli
   memory, which Vulkan's events need (`radv_probe_video_decode`). Both share Mesa's VCN code
   (`ac_vcn_dec.c`), so the driver work is the same either way, and RADV's video stays a flag
   away for a Vulkan test.
-- The cost is in the Mesa build: radeonsi built without LLVM, compiling shaders with ACO as RADV
-  does; libelf, which radeonsi's shader loader (`ac_rtld.c`) needs and RADV does not, so a port
-  of elftoolchain's BSD-licensed libelf; libva as a system library; and a way for the VA
-  frontend to make its screen over `libgpu` rather than a DRM file descriptor, as
+- Chromium decodes in its GPU process with RADV under ANGLE beside it, so a Vulkan Video decoder
+  could share ANGLE's device and order its work with semaphores, which VA-API cannot (see
+  [Gaps](#gaps-this-exposes)). That does not outweigh writing and keeping the decoder.
+- The cost is in the Mesa build, as the [Mesa port](../ports/mesa/README.md#radeonsi) describes:
+  radeonsi in the same Meson configuration as RADV, without LLVM, so ACO compiles its shaders;
+  libva as a [system library](../ports/libva/README.md); and the VA frontend making its screen
+  over `libgpu` rather than a DRM file descriptor, as
   [radv_desktop.c](../ports/mesa/radv_desktop.c) does for RADV.
+
+### radeonsi with graphics and compute
+
+radeonsi is built whole, with its graphics and compute, rather than for video alone. Mesa builds
+it for video alone when nothing in the configuration needs graphics or compute
+(`with_gfx_compute` in its `meson.build`): no OpenGL, Vulkan, OpenCL or VA encoding. That needs
+neither ACO nor libelf, but the VA frontend then has no post-processing
+(`vl_proc.c`), since Picasso has no VPE engine to do it instead. Chromium uses post-processing to
+copy frames to ARGB when it cannot show them as they are, and to convert 10-bit frames. Built
+whole, radeonsi's shader linker would need libelf, but it only reads the ELF objects LLVM
+compiles shaders to: built without LLVM, every shader is ACO's raw binary, so the port gives the
+linker stubs that refuse an ELF object
+([ac_rtld_none.c](../ports/mesa/ac_rtld_none.c)) rather than porting a libelf.
+
+### Codecs
+
+Mesa builds the codecs it builds by default, those it calls free of patents: VP9, AV1, MPEG-2
+and JPEG (`-Dvideo-codecs=all_free`). On this engine that is VP9, profiles 0 and 2, and MPEG-2;
+JPEG is the JPEG decoder's, which clients do not get. H.264, HEVC and VC-1 are left out, as
+Chromium's port leaves out H.264 and HEVC (`proprietary_codecs`, false in
+[chrome/port.py](../../DesktopOS-Ports/chrome/port.py) as in every Chromium not built as
+Google's); they are one decision, to make for both together.
 
 ### One VMID on both hubs
 
-Recommended: a context keeps the VMID it has on the GFXHUB and is enabled with the same VMID and
+A context keeps the VMID it has on the GFXHUB and is enabled with the same VMID and
 page tables on the MMHUB, which the video engine reaches memory through. amdgpu instead grabs a
 VMID per hub at each submission (`amdgpu_vmid_grab`); here contexts already own their VMID for
 life, the limit of fourteen clients stays what it is, and no VMID changes hands while work is in
@@ -74,7 +99,7 @@ that never decode.
 
 ### Which rings clients get
 
-Recommended: the decode ring and both encode rings, not the JPEG decoder. Mesa encodes through
+The decode ring and both encode rings, not the JPEG decoder. Mesa encodes through
 the same native context, so the encode rings cost two timelines and nothing else. JPEG 1.0 needs
 a hardware workaround written into its ring (`jpeg_v1_0_decode_ring_set_patch_ring`) and a parser
 for clients' buffers (`jpeg_v1_dec_ring_parse_cs`), and Chromium accelerates JPEG only on
@@ -82,7 +107,7 @@ ChromeOS.
 
 ### Power
 
-Recommended, as amdgpu does on this chip: the engine powered up and started at the first
+As amdgpu does on this chip, the engine is powered up and started at the first
 submission to any of its rings and stopped and powered down once all three have been idle for
 a second (`VCN_IDLE_TIMEOUT`), with GFXOFF disallowed while it is up
 (`vcn_v1_0_set_pg_for_begin_use` disallows it on Raven). The SMU picks the engine's clocks, as it
@@ -94,8 +119,8 @@ showing it matters.
 
 The engine runs the `picasso_vcn.bin` Linux ran in the reference captures, from 2023, rather than
 the 2026-08-10 one in the linux-firmware tag the other files come from; see
-[firmware/README.md](../firmware/README.md#amdgpu). Recommended: move to the tag's once decoding
-works, so a change of firmware is the only variable when it is tried.
+[firmware/README.md](../firmware/README.md#amdgpu). It moves to the tag's once decoding works,
+so a change of firmware is the only variable when it is tried.
 
 ## Phases
 
@@ -110,16 +135,26 @@ works, so a change of firmware is the only variable when it is tried.
    amdgpu does; and power as above. The driver's check runs a decode and an encode session in a
    client's VMID, and the TestSuite's native context test creates and destroys a decode session
    as a client, so the path is checked before Mesa runs.
-3. **VA-API in the system.** libelf, libva and Mesa's VA driver over the native context, with
-   libva-utils' `vainfo`, and a TestSuite check on the laptop that decodes a short H.264 and VP9
-   clip and compares the frames with checksums recorded from a software decoder.
+3. **VA-API in the system** (in part; written, not yet run on the laptop). libva as a system
+   library with DesktopOS's display ([ports/libva](../ports/libva/README.md)); radeonsi's VA
+   driver over the native context, `/Desktop/Libraries/radeonsi_drv_video.so` on x86-64
+   ([Mesa port](../ports/mesa/README.md#radeonsi)); and [vainfo](../apps/video/vainfo.cpp), which
+   lists the driver's profiles and entry points and creates and destroys a decode context, with
+   its surfaces, for each profile it decodes. The TestSuite's `useVaapi` loads the driver, and
+   runs vainfo, which must succeed where the AMD GPU driver serves a GPU and report no driver
+   elsewhere. Still to do, as a **proposal**: decoding a short clip of each codec and comparing
+   the frames with a software decoder's. VA-API takes a stream already parsed, so this needs a
+   parser for each codec; FFmpeg, ported with its VA-API decoding, would give the parsers and
+   the software decoder both, comparing its `framemd5` of each in the guest.
 4. **Chromium decodes on the GPU.** `use_vaapi` for the DesktopOS target, `VaapiWrapper` opening
    the VA display through the OS's libva rather than a DRM render node, and the Ozone platform
    allocating the frames' buffers (`SurfaceFactoryOzone::CreateNativePixmap`) as exportable GPU
    memory. Decoded frames go to the compositor as Chromium's dma-buf-backed shared images, whose
    descriptors are libgpu's, which ANGLE imports through RADV
    (`EGL_EXT_image_dma_buf_import`, `VK_EXT_external_memory_dma_buf`), as the
-   [Mesa port](../ports/mesa/README.md#radv) imports buffers now.
+   [Mesa port](../ports/mesa/README.md#radv) imports buffers now. A decoded frame must be
+   finished before ANGLE samples it, which nothing here ensures yet (see the gaps below), and
+   Chromium's VA setup moves from the GPU process's start to its first decoder.
 
 ## Gaps this exposes
 
@@ -127,8 +162,22 @@ works, so a change of firmware is the only variable when it is tried.
   fault in a client's VMID, is no better recovered than the CP's: there is no GPU reset
   ([limitations](amdgpu/README.md#limitations)). Decoding untrusted media in a sandboxed GPU
   process makes this matter more than it does for drawing.
+- **Nothing orders a decode before the frame's use.** Chromium's `VaapiVideoDecoder` hands a
+  frame on after `vaEndPicture` without `vaSyncSurface`; on Linux, the fence the kernel keeps on
+  the frame's dma-buf makes the GPU wait for the decode before ANGLE samples it. Nothing here
+  waits for a buffer implicitly, and the syncobjs of
+  [vdrm_desktop.c](../ports/mesa/README.md#radv) belong to one driver in one process, with no
+  file descriptor to pass, so radeonsi's cannot reach RADV's. Phase 4 needs either a
+  `vaSyncSurface` before each frame goes out, a wait on the processor once a frame, or a fence
+  that crosses contexts, which sharing images between the GPU process and the compositor would
+  use too.
 - **Two drivers in one process.** Chromium's GPU process would run radeonsi for decoding and
   RADV under ANGLE, each with a context and so a VMID of its own, sharing frames through
-  `GpuContext.attach`. Fourteen contexts are shared by every client on the machine.
-- **System volume size.** radeonsi's VA driver and libva add to the system volume, whose slots
-  are 256 MB; their size is not measured yet.
+  `GpuContext.attach`. Fourteen contexts are shared by every client on the machine. Chromium
+  opens its VA display as the GPU process starts, before it sandboxes itself
+  (`VaapiWrapper::PreSandboxInitialization`, which asks the driver for its profiles), so every
+  Chromium would hold the second context whether or not it plays video, unless that moves.
+- **System volume size.** radeonsi's VA driver is 19.2 MB stripped, as large as RADV, since
+  each links its own copy of ACO and NIR; libva adds 0.25 MB. The system volume's slots are
+  256 MB; with the driver, the x86-64 test build's sealed volume (`out/x86_64/test/Desktop.img`)
+  was 136.8 MB on 2026-11-07.

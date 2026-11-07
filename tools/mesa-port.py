@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Build the pinned Mesa Vulkan ICDs against the DesktopOS user runtime: Venus on every
-architecture, and RADV on x86-64. Also collect the license notices of the Mesa and libdrm
-sources they are linked from."""
+"""Build the pinned Mesa drivers against the DesktopOS user runtime: the Venus Vulkan ICD on every
+architecture, and on x86-64 the RADV Vulkan ICD and radeonsi's VA-API driver. Also collect the license
+notices of the Mesa and libdrm sources they are linked from."""
 
 from __future__ import annotations
 
@@ -9,6 +9,7 @@ import argparse
 import json
 import os
 import pathlib
+import re
 import shutil
 import subprocess
 
@@ -33,7 +34,13 @@ def link_tree(source: pathlib.Path, destination: pathlib.Path) -> None:
     )
 
 
-def copy_source(root: pathlib.Path, destination: pathlib.Path, ports: pathlib.Path, radv: bool) -> None:
+def copy_source(
+    root: pathlib.Path,
+    destination: pathlib.Path,
+    ports: pathlib.Path,
+    radv: bool,
+    libva_version_header: pathlib.Path | None,
+) -> None:
     shutil.rmtree(destination, ignore_errors=True)
     link_tree(root / "external/mesa", destination)
     backend = ports / "vn_renderer_desktop.c"
@@ -245,6 +252,7 @@ def copy_source(root: pathlib.Path, destination: pathlib.Path, ports: pathlib.Pa
     patch_libdrm(root, destination)
     if radv:
         patch_radv(root, destination, ports)
+        patch_radeonsi(root, destination, ports, libva_version_header)
 
 
 def patch_window_wsi(destination: pathlib.Path, ports: pathlib.Path) -> None:
@@ -405,6 +413,18 @@ def patch_libdrm(root: pathlib.Path, destination: pathlib.Path) -> None:
         destination / "subprojects/libdrm/xf86drm.h",
         "#if defined(__linux__)\n\n#define DRM_IOCTL_NR(n)",
         "#if defined(__linux__) || defined(__managarm__)\n\n#include <sys/ioctl.h>\n#define DRM_IOCTL_NR(n)",
+    )
+    # libdrm_amdgpu's handle table shares a function's name with gallium's util/u_handle_table.c.
+    # Linux keeps them apart by making libdrm_amdgpu a shared library; linked statically into
+    # radeonsi's VA driver beside gallium, they collide, so libdrm's are renamed.
+    replace_once(
+        destination / "subprojects/libdrm/amdgpu/handle_table.h",
+        '#include "libdrm_macros.h"\n',
+        '#include "libdrm_macros.h"\n\n'
+        "#define handle_table_insert amdgpu_handle_table_insert\n"
+        "#define handle_table_remove amdgpu_handle_table_remove\n"
+        "#define handle_table_lookup amdgpu_handle_table_lookup\n"
+        "#define handle_table_fini amdgpu_handle_table_fini\n",
     )
     # With libdrm present, the WSI builds its DRM support, whose dma-buf header takes managarm for
     # Linux and wants Linux's uapi headers; it gets the portable definitions drm.h uses instead.
@@ -569,6 +589,90 @@ def patch_radv(root: pathlib.Path, destination: pathlib.Path, ports: pathlib.Pat
     )
 
 
+def patch_radeonsi(
+    root: pathlib.Path, destination: pathlib.Path, ports: pathlib.Path, libva_version_header: pathlib.Path
+) -> None:
+    """radeonsi's VA-API driver, over the same native context as RADV. See drivers/video.md."""
+    # Mesa compiles its VA frontend against libva's headers, which the system's libva.so is built
+    # from: the submodule's, with the version header ports/libva generates, as a subproject that
+    # provides them alone.
+    replace_once(destination / "subprojects/libva.wrap", "directory = libva-2.22.0", "directory = libva")
+    libva = destination / "subprojects/libva"
+    link_tree(root / "external/libva/va", libva / "va")
+    shutil.copyfile(libva_version_header, libva / "va/va_version.h")
+    version = re.search(r'#define VA_VERSION_S\s+"([0-9.]+)"', libva_version_header.read_text())
+    if not version:
+        raise SystemExit(f"No VA_VERSION_S in {libva_version_header}")
+    (libva / "meson.build").write_text(
+        f"project('libva', 'c', version : '{version.group(1)}')\n"
+        "libva_dep = declare_dependency(include_directories : include_directories('.'),\n"
+        f"                               version : '{version.group(1)}')\n"
+    )
+
+    # radeonsi's shader linker reads the ELF objects LLVM compiles shaders to, with libelf. Built
+    # without LLVM, ACO compiles every shader to a raw binary, so the linker is given stubs that
+    # refuse an ELF object, and libelf is not needed. See ac_rtld_none.c.
+    replace_once(
+        destination / "meson.build",
+        "elif with_gallium_radeonsi and with_gfx_compute\n  error('Gallium driver radeonsi requires libelf')",
+        "elif with_gallium_radeonsi and with_gfx_compute and amd_with_llvm\n"
+        "  error('Gallium driver radeonsi requires libelf')",
+    )
+    common = destination / "src/amd/common"
+    shutil.copyfile(ports / "ac_rtld_none.c", common / "ac_rtld_none.c")
+    replace_once(
+        common / "meson.build",
+        "if dep_elf.found()\n  amd_common_files += files(\n    'ac_rtld.c',",
+        "if not dep_elf.found() and with_gallium_radeonsi\n  amd_common_files += files('ac_rtld_none.c')\nendif\n"
+        "if dep_elf.found()\n  amd_common_files += files(\n    'ac_rtld.c',",
+    )
+
+    # There are no DRM nodes, so the GPU has no descriptor: -1 stands for the one libgpu reaches
+    # through the amdgpu native context, as it does for RADV. The pipe loader takes it for
+    # radeonsi's, and radeonsi reaches it through amdgpu_virtio as it does on Linux for
+    # AMD_FORCE_VPIPE.
+    loader = destination / "src/gallium/auxiliary/pipe-loader/pipe_loader_drm.c"
+    replace_once(
+        loader,
+        "   if (fd < 0 || (new_fd = os_dupfd_cloexec(fd)) < 0)\n     return false;",
+        "#ifdef __managarm__\n   if (fd < 0)\n      return pipe_loader_drm_probe_fd_nodup(dev, fd, zink);\n#endif\n"
+        "   if (fd < 0 || (new_fd = os_dupfd_cloexec(fd)) < 0)\n     return false;",
+    )
+    replace_once(
+        loader,
+        '   if (zink)\n      ddev->base.driver_name = strdup("zink");\n   else\n'
+        "      ddev->base.driver_name = loader_get_driver_for_fd(fd);",
+        '   if (zink)\n      ddev->base.driver_name = strdup("zink");\n#ifdef __managarm__\n'
+        '   else if (fd < 0)\n      ddev->base.driver_name = strdup("radeonsi");\n#endif\n   else\n'
+        "      ddev->base.driver_name = loader_get_driver_for_fd(fd);",
+    )
+    replace_once(
+        destination / "src/gallium/drivers/radeonsi/si_pipe.c",
+        "   version = drmGetVersion(fd);\n   if (!version)\n     return NULL;",
+        "#ifdef __managarm__\n   if (fd < 0) {\n"
+        "      driParseConfigFiles(config->options, config->options_info,\n"
+        '                          &(driConfigFileParseParams) { .driverName = "radeonsi" });\n'
+        "      rw = amdgpu_winsys_create(-1, config, radeonsi_screen_create_impl, true);\n"
+        "      return rw ? rw->screen : NULL;\n   }\n#endif\n\n"
+        "   version = drmGetVersion(fd);\n   if (!version)\n     return NULL;",
+    )
+
+    # The VA frontend makes its screen for the display vaGetDisplayDesktop gives.
+    context = destination / "src/gallium/frontends/va/context.c"
+    replace_once(
+        context,
+        "#include <va/va_drmcommon.h>",
+        "#include <va/va_drmcommon.h>\n#ifdef __managarm__\n#include <va/va_desktop.h>\n#endif",
+    )
+    replace_once(
+        context,
+        "   case VA_DISPLAY_ANDROID:\n      FREE(drv);\n      return VA_STATUS_ERROR_UNIMPLEMENTED;",
+        "#ifdef __managarm__\n   case VA_DISPLAY_DESKTOP:\n"
+        "      drv->vscreen = vl_drm_screen_create(-1, false);\n      break;\n#endif\n"
+        "   case VA_DISPLAY_ANDROID:\n      FREE(drv);\n      return VA_STATUS_ERROR_UNIMPLEMENTED;",
+    )
+
+
 def cross_flags(root: pathlib.Path, root_build: pathlib.Path, arch: str) -> list[str]:
     target = arch + "-unknown-desktopos"
     arch_flag = "-march=armv8-a" if arch == "aarch64" else "-march=x86-64"
@@ -683,7 +787,10 @@ def write_notices(
     # Generated sources are in the build directory, beside the tree.
     sources = [path for path in sources if path.startswith((str(source) + os.sep, str(build) + os.sep))]
     drm = source / "subprojects/libdrm"
-    ours = [path for path in sources if not path.startswith(str(drm) + os.sep)]
+    # libva's headers, which the VA driver is compiled against, are under libva's own license, which
+    # the system volume carries for libva.so.
+    libva = source / "subprojects/libva"
+    ours = [path for path in sources if not path.startswith((str(drm) + os.sep, str(libva) + os.sep))]
     theirs = [path for path in sources if path.startswith(str(drm) + os.sep)]
     mesa.write_text(license_notices.collect("Mesa", str(source), ours))
     libdrm.write_text(license_notices.collect("libdrm", str(drm), theirs))
@@ -711,15 +818,19 @@ def main() -> int:
     parser.add_argument("--manifest", type=pathlib.Path, required=True)
     parser.add_argument("--notices", type=pathlib.Path, required=True, help="Mesa's license notices.")
     parser.add_argument("--libdrm-notices", type=pathlib.Path, required=True)
-    # RADV, built when these are given.
+    # RADV and radeonsi's VA driver, built when these are given.
     parser.add_argument("--radv-output", type=pathlib.Path)
     parser.add_argument("--radv-manifest", type=pathlib.Path)
+    parser.add_argument("--va-output", type=pathlib.Path)
+    parser.add_argument("--libva-version-header", type=pathlib.Path)
     args = parser.parse_args()
     radv = args.radv_output is not None
+    if radv and (args.va_output is None or args.libva_version_header is None):
+        parser.error("RADV is built with radeonsi's VA driver, which needs --va-output and --libva-version-header")
 
     source = args.work / "source"
     build = args.work / "build"
-    copy_source(args.root, source, args.ports, radv)
+    copy_source(args.root, source, args.ports, radv, args.libva_version_header)
     cross = args.work / "desktop-cross.ini"
     args.work.mkdir(parents=True, exist_ok=True)
     write_cross_file(cross, args.root, args.root_build, args.arch)
@@ -734,7 +845,7 @@ def main() -> int:
         "-Dgbm=disabled",
         "-Dllvm=disabled",
         "-Dbuild-tests=false",
-        "-Dvideo-codecs=[]",
+        "-Dvideo-codecs=" + ("all_free" if radv else "[]"),
         "-Dshader-cache=disabled",
         "-Dzlib=disabled",
         "-Dzstd=disabled",
@@ -745,15 +856,23 @@ def main() -> int:
     # subproject only when asked, and Meson uses it only when forced to, since the wrap mode keeps
     # every other dependency from falling back. It is linked into the ICDs rather than installed:
     # nothing else on the system uses it.
+    # libva's headers, which radeonsi's VA driver is compiled against, come from a subproject the
+    # same way.
+    fallbacks = ["libdrm", "libva"] if radv else ["libdrm"]
     options += [
-        "-Dallow-fallback-for=libdrm",
-        "--force-fallback-for=libdrm",
+        "-Dallow-fallback-for=" + ",".join(fallbacks),
+        "--force-fallback-for=" + ",".join(fallbacks),
         "-Dlibdrm:default_library=static",
     ]
     targets = ["src/virtio/vulkan/libvulkan_virtio.so"]
     if radv:
         options.append("-Damdgpu-virtio=true")
         targets.append("src/amd/vulkan/libvulkan_radeon.so")
+        # radeonsi, for its VA frontend alone. The codecs, for VA-API and Vulkan Video alike, are
+        # those Mesa builds by default, free of patents: VP9, AV1, MPEG-2 and JPEG. See
+        # drivers/video.md#codecs.
+        options += ["-Dgallium-drivers=radeonsi", "-Dgallium-va=enabled"]
+        targets.append("src/gallium/targets/va/libgallium_drv_video.so")
 
     environment = dict(os.environ)
     environment["PATH"] = str(args.root / ".venv/bin") + ":/opt/homebrew/bin:/usr/bin:/bin"
@@ -780,6 +899,8 @@ def main() -> int:
     if radv:
         install(build / "src/amd/vulkan/libvulkan_radeon.so", args.radv_output, args.objcopy)
         write_manifest(args.radv_manifest, "libvulkan_radeon.so")
+        # libva names a driver <name>_drv_video.so; the library serves radeonsi alone.
+        install(build / "src/gallium/targets/va/libgallium_drv_video.so", args.va_output, args.objcopy)
     write_notices(build, source, targets, args.notices, args.libdrm_notices)
     return 0
 

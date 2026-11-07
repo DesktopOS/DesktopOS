@@ -402,7 +402,7 @@ program_extra_flags += {
     '-DDESKTOP_DISPLAY_HEIGHT=@0@'.format(display_height),
     # The amdgpu native-context test includes the driver's protocol header.
     '-I' + src_root / 'drivers',
-  ] + amdgpu_protocol_flags,
+  ] + amdgpu_protocol_flags + libva_include,
 }
 program_generated_headers += {'zsh': [zsh_generated[zsh_generated_dependency_index]]}
 
@@ -512,6 +512,15 @@ program_schemas += {'vkinfo': ['service_registry', 'terminal', 'logger']}
 program_extra_flags += {'vkinfo': ['-I' + src_root / 'external' / 'mesa' / 'include']}
 app_programs += ['vkinfo']
 package_manifests += files('vulkan/vkinfo.json')
+
+# Reports the VA-API driver and what it decodes and encodes, and sets up decoding with each profile
+# it decodes. It runs, and says so, on a machine without a GPU a VA driver serves.
+program_sources += {'vainfo': files('video/vainfo.cpp')}
+program_schemas += {'vainfo': ['service_registry', 'terminal', 'logger']}
+program_libraries += {'vainfo': ['libva', 'libva-desktop']}
+program_extra_flags += {'vainfo': libva_include}
+app_programs += ['vainfo']
+package_manifests += files('video/vainfo.json')
 
 # Takes the screen through VK_KHR_display and presents a cleared swapchain image each frame, timed.
 # Like vkinfo, it opens the loader at run time and says so where there is no display to present to.

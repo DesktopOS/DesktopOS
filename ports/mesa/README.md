@@ -5,18 +5,20 @@ Mesa is pinned to `8e87a503ebd91408c88596d1b9eeb5f4c0b2088d`
 [external/mesa/docs/license.rst](../../external/mesa/docs/license.rst) and at the top of
 each libdrm source file.
 
-The port builds two Vulkan drivers against the DesktopOS C runtime, both over the
+The port builds three drivers against the DesktopOS C runtime, all over the
 [native GPU service](../../drivers/gpu.md) through `libgpu.so`:
 
 - **Venus** (`libvulkan_virtio.so`), on both architectures, for the virtio-gpu device
   of a virtual machine.
 - **RADV** (`libvulkan_radeon.so`) with the ACO compiler, on x86-64 only, for the AMD
   GPU the [amdgpu driver](../../drivers/amdgpu/README.md) serves.
+- **radeonsi**'s VA-API driver (`radeonsi_drv_video.so`), on x86-64 only, for the same GPU's
+  video engine; see [drivers/video.md](../../drivers/video.md).
 
 [mesa-port.py](../../tools/mesa-port.py) makes a build-local hard-linked source tree,
 replaces the transport backends and patches the few places the C library differs, then
-builds both drivers in one Meson configuration. The pinned submodules remain unmodified.
-The drivers are installed with their manifests under `/Desktop/Libraries`, stripped, with
+builds the drivers in one Meson configuration. The pinned submodules remain unmodified.
+The drivers are installed under `/Desktop/Libraries`, the Vulkan ones with their manifests, stripped, with
 their debug data in `.dbg` files beside them in the build directory, where
 [faults.py](../../tools/faults.py) finds them; see
 [library/loader.md](../../library/loader.md#locating-a-fault). The Khronos loader opens a
@@ -24,7 +26,10 @@ driver only when an application requests Vulkan; CPU drawing does not load one.
 
 The port names its host system `managarm`, whose C library headers mlibc's are, so Mesa
 and libdrm treat it as a system with DRM. libdrm is built as Mesa's own subproject from
-the submodule and linked into the drivers, which are its only users.
+the submodule and linked into the drivers, which are its only users. Linked statically,
+`libdrm_amdgpu`'s handle table would collide with gallium's `util/u_handle_table.c` in the VA
+driver, so the port renames libdrm's, which Linux keeps apart by making `libdrm_amdgpu` a shared
+library.
 
 Building RADV needs the host's `glslangValidator` for its BVH and radix-sort shaders
 (`brew install glslang`); Meson says so if it is missing.
@@ -87,6 +92,34 @@ serves one. On 2026-09-29, the production build of 822f1729 netbooted on the HP 
 745 G6 (Picasso) passed both: vkinfo's fenced submission completed on "AMD Radeon Vega 8
 Graphics (RADV RAVEN)", and Graphite drew and read back its frames there (the first in
 201 ms, including shader compilation, the next in 1.3 ms).
+
+## radeonsi
+
+radeonsi is built in the same configuration as RADV, for its Gallium VA frontend alone: no
+OpenGL, EGL or GBM. [drivers/video.md](../../drivers/video.md#radeonsi-with-graphics-and-compute)
+says why it is built with graphics and compute rather than for video alone. Mesa's codecs are
+those it builds by default, free of patents (`-Dvideo-codecs=all_free`), for RADV's Vulkan
+Video too; see [Codecs](../../drivers/video.md#codecs). The VA frontend is compiled against
+[libva](../libva/README.md)'s headers, from the submodule as a subproject giving them alone, with
+the version header the system's libva is built with.
+
+- Built without LLVM, radeonsi compiles every shader with ACO, to a raw binary. Its shader linker,
+  `ac_rtld.c`, reads the ELF objects LLVM compiles to with libelf, which Mesa requires for
+  radeonsi; the port drops the requirement and gives the linker
+  [stubs](ac_rtld_none.c) that refuse an ELF object, saying so, rather than porting a libelf.
+- radeonsi reaches the GPU through `amdgpu_virtio` and the same [vdrm_desktop.c](vdrm_desktop.c)
+  as RADV, with no file descriptor. The pipe loader takes -1 for that GPU, which radeonsi
+  serves, and radeonsi takes it down the path it takes on Linux for `AMD_FORCE_VPIPE`.
+- The VA frontend makes its screen that way for a display of `VA_DISPLAY_DESKTOP`, which
+  [vaGetDisplayDesktop](../libva/va_desktop.c) gives.
+
+Mesa builds the frontend and radeonsi into `libgallium_drv_video.so`, installed as
+`radeonsi_drv_video.so`, the name libva looks for. Stripped, it is 19.2 MB: like RADV, it links
+its own ACO and NIR.
+
+A process using both VA-API and Vulkan, such as Chromium's GPU process would, holds two
+contexts on the GPU, one for each driver, whose syncobjs cannot wait for each other; see
+[drivers/video.md](../../drivers/video.md#gaps-this-exposes).
 
 ## Presenting
 
@@ -184,3 +217,8 @@ that cannot be loaded fails even where there is no device for it. [vkinfo](../..
 then creates an instance and a device and waits for one fenced empty submission. With
 `graphics=vulkan`, or where the amdgpu driver serves a GPU, it must complete, and
 otherwise it must report no device.
+
+`useVaapi` loads the VA driver on x86-64 for the same reason, then runs
+[vainfo](../../apps/video/vainfo.cpp), which must set up decoding with each profile the driver
+decodes where the amdgpu driver serves a GPU, and report no driver anywhere else; see
+[ports/libva](../libva/README.md#tests).

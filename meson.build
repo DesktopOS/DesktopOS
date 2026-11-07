@@ -723,6 +723,7 @@ subdir('ports/libwebp')
 subdir('ports/dav1d')
 subdir('ports/libavif')
 subdir('ports/opus')
+subdir('ports/libva')
 subdir('ports/libpng')
 subdir('ports/libjpeg-turbo')
 subdir('ports/openssl')
@@ -1182,7 +1183,7 @@ sdk_command += '--header=jconfig.h=' + libjpeg_config.full_path()
 foreach header : ['jpeglib.h', 'jmorecfg.h', 'jerror.h', 'turbojpeg.h']
   sdk_command += '--header=' + header + '=' + libjpeg_root / 'src' / header
 endforeach
-foreach header : openssl_sdk_headers + curl_sdk_headers + sqlite_sdk_headers + zstd_sdk_headers + brotli_sdk_headers + libwebp_sdk_headers + dav1d_sdk_headers + libavif_sdk_headers + opus_sdk_headers
+foreach header : openssl_sdk_headers + curl_sdk_headers + sqlite_sdk_headers + zstd_sdk_headers + brotli_sdk_headers + libwebp_sdk_headers + dav1d_sdk_headers + libavif_sdk_headers + opus_sdk_headers + libva_sdk_headers
   sdk_command += '--header=' + header
 endforeach
 
@@ -1272,6 +1273,9 @@ sdk_command += [
   '--package-version=dav1d=' + dav1d_version,
   '--package-version=libavif=' + libavif_version,
   '--package-version=opus=' + opus_version,
+  # As upstream's packages give them, the interface's version rather than the release's.
+  '--package-version=libva=' + '.'.join(libva_api_version),
+  '--package-version=libva-desktop=' + '.'.join(libva_api_version),
   # As upstream's packages give them: libavif's callers define AVIF_DLL, libsharpyuv's include its
   # headers as <sharpyuv/sharpyuv.h>, from the webp/ directory, and opus's include its headers
   # without the directory they are installed in, as <opus.h>.
@@ -1779,6 +1783,8 @@ system_libraries = {
   'libdav1d.so': dav1d_shared_library[0],
   'libavif.so': libavif_shared_library[0],
   'libopus.so': opus_shared_library[0],
+  'libva.so': libva_shared_library[0],
+  'libva-desktop.so': libva_desktop_shared_library[0],
   'libcrypto.so': openssl_crypto_library[0],
   'libssl.so': openssl_ssl_library[0],
   'libcurl.so': curl_shared_library[0],
@@ -1818,6 +1824,7 @@ if mesa_radv
   system_libraries += {
     'libvulkan_radeon.so': mesa_icds[3],
     'vulkan/icd.d/radeon_icd.json': mesa_icds[4],
+    'radeonsi_drv_video.so': mesa_icds[6],
   }
 endif
 
@@ -2131,6 +2138,7 @@ license_files = {
   'libjpeg-turbo/LICENSE.md': 'external/libjpeg-turbo/LICENSE.md',
   'libjpeg-turbo/README.ijg': 'external/libjpeg-turbo/README.ijg',
   'libsmarter': 'external/libsmarter/LICENSE',
+  'libva': 'external/libva/COPYING',
   'libwebp': 'external/libwebp/COPYING',
   'llvm/libc++': 'external/llvm-project/libcxx/LICENSE.TXT',
   'llvm/libc++abi': 'external/llvm-project/libcxxabi/LICENSE.TXT',

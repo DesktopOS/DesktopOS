@@ -115,3 +115,6 @@
 [submodule "external/opus"]
 	path = external/opus
 	url = https://github.com/xiph/opus.git
+[submodule "external/libva"]
+	path = external/libva
+	url = https://github.com/intel/libva.git

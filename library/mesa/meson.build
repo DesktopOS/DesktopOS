@@ -6,6 +6,7 @@ mesa_ports = files(
   '../../ports/mesa/futex_desktop.cpp',
   '../../ports/mesa/wsi_display_desktop.c',
   '../../ports/mesa/wsi_window_desktop.c',
+  '../../ports/mesa/ac_rtld_none.c',
 )
 # What the port patches in, and the DesktopOS headers the replaced backends include, which the
 # script's own build does not track.
@@ -16,10 +17,12 @@ mesa_port_depends = files(
   '../../user-include/vulkan/vk_icd_desktop.h',
   '../../user-include/vulkan/vulkan_desktop.h',
   '../../user-include/window/surface.h',
+  '../../user-include/va/va_desktop.h',
 )
 
-# RADV is built for the PC alone, whose AMD GPU the amdgpu driver serves. It compiles its BVH and
-# radix-sort shaders with the host's glslang.
+# RADV and radeonsi's VA driver are built for the PC alone, whose AMD GPU the amdgpu driver serves.
+# RADV compiles its BVH and radix-sort shaders with the host's glslang. The VA driver is compiled
+# against the headers of the system's libva, whose version header ports/libva generates.
 mesa_radv = arch == 'x86_64'
 mesa_outputs = ['libvulkan_virtio.so', 'virtio_icd.json', 'libvulkan_virtio.so.dbg']
 mesa_radv_arguments = []
@@ -30,7 +33,17 @@ if mesa_radv
     )
   endif
   mesa_outputs += ['libvulkan_radeon.so', 'radeon_icd.json', 'libvulkan_radeon.so.dbg']
-  mesa_radv_arguments = ['--radv-output', '@OUTPUT3@', '--radv-manifest', '@OUTPUT4@']
+  mesa_outputs += ['radeonsi_drv_video.so', 'radeonsi_drv_video.so.dbg']
+  mesa_radv_arguments = [
+    '--radv-output',
+    '@OUTPUT3@',
+    '--radv-manifest',
+    '@OUTPUT4@',
+    '--va-output',
+    '@OUTPUT6@',
+    '--libva-version-header',
+    libva_version_header.full_path(),
+  ]
 endif
 
 # The license notices of the sources the ICDs are linked from, which the system volume carries
@@ -47,7 +60,7 @@ mesa_notices_arguments = [
 mesa_icds = custom_target(
   'mesa-icds',
   output: mesa_outputs,
-  input: mesa_ports,
+  input: mesa_ports + (mesa_radv ? [libva_version_header] : []),
   depend_files: mesa_port_depends,
   depends: [
     gpu_shared_library,

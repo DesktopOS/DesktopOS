@@ -22,7 +22,8 @@ See [loader.md](loader.md) for dynamic linking and process startup, and
 | `libui.so` | [Declarative controls](ui/README.md), window host, launchers and file dialogs | `libwindow.so`, `libopen.so`, `libsettings.so`, `liblocale.so`, `libdrawing.so`, `libskia.so`, base C++ libraries |
 
 Ported libraries (zlib, zstd, brotli, libpng, libjpeg-turbo, libwebp, dav1d, libavif, opus,
-OpenSSL, curl, SQLite, HarfBuzz, ICU, Skia, the Vulkan loader and Mesa's Vulkan drivers) are built
+libva, OpenSSL, curl, SQLite, HarfBuzz, ICU, Skia, the Vulkan loader, and Mesa's Vulkan drivers and
+VA-API driver) are built
 from `external` by their directories here; each port's README is under [ports](../ports).
 
 `libbase` and `libbase-cpp` share the `<base/...>` headers and `desktop::base`

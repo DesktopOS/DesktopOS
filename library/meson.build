@@ -31,6 +31,7 @@ subdir('base-rpc')
 subdir('base-cpp')
 subdir('gpu')
 subdir('vulkan')
+subdir('libva')
 subdir('settings')
 subdir('applications')
 
