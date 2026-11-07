@@ -2105,7 +2105,9 @@ private:
                      static_cast<long long>(took), static_cast<unsigned long long>(videoWakes_));
     }
     for (auto &submitter : videoSubmitters_) {
-      (void)submitter->restarted();
+      if (submitter) {
+        (void)submitter->restarted();
+      }
     }
     if (!watchingVideo_) {
       watchingVideo_ = true;
@@ -2213,12 +2215,19 @@ private:
       fail("The video decode ring did not write UVD_SCRATCH9");
       co_return false;
     }
+    // The encoder serves clients only if every check of it passes; without it the engine decodes
+    // alone.
+    auto encoding = true;
     for (unsigned index = 0; index < Vcn::kEncodeRings; ++index) {
       base::logInfo("Ending video encode ring %u.", index);
       base::logSync();
       if (!vcn.testEncodeRing(index)) {
-        fail("A video encode ring did not move its read pointer");
-        co_return false;
+        base::logError("Video encode ring %u did not move its read pointer; the video engine will "
+                       "decode alone.",
+                       index);
+        reportVideo();
+        encoding = false;
+        break;
       }
     }
 
@@ -2244,6 +2253,8 @@ private:
       Vcn::Ring *ring;
       Counted *traps;
       IndirectBuffer buffer;
+      // Which encode ring, for an encoder's test.
+      std::optional<unsigned> encoder;
     };
     std::vector<Test> tests = {
         {"a decode session's creation", &vcn.decode(), &vcnTraps_[0],
@@ -2251,14 +2262,15 @@ private:
         {"its destruction", &vcn.decode(), &vcnTraps_[0],
          place(1, vcn.decodeIndirect(messages.gpu + kPspPage))},
     };
-    for (unsigned index = 0; index < Vcn::kEncodeRings; ++index) {
-      tests.push_back({"an encode session's initialization", &vcn.encode(index),
-                       &vcnTraps_[1 + index],
-                       place(2 + 2 * index,
-                             Vcn::encodeIndirect(kSession, session.gpu, Vcn::kEncodeInitialize))});
+    for (unsigned index = 0; encoding && (index < Vcn::kEncodeRings); ++index) {
+      tests.push_back(
+          {"an encode session's initialization", &vcn.encode(index), &vcnTraps_[1 + index],
+           place(2 + 2 * index, Vcn::encodeIndirect(kSession, session.gpu, Vcn::kEncodeInitialize)),
+           index});
       tests.push_back(
           {"its closing", &vcn.encode(index), &vcnTraps_[1 + index],
-           place(3 + 2 * index, Vcn::encodeIndirect(kSession, session.gpu, Vcn::kEncodeClose))});
+           place(3 + 2 * index, Vcn::encodeIndirect(kSession, session.gpu, Vcn::kEncodeClose)),
+           index});
     }
     publish();
 
@@ -2274,8 +2286,23 @@ private:
       if (!arrived || (completed != fence)) {
         base::logError("  Fence %x: its trap %s; the ring's fence reads %x.", fence,
                        arrived ? "arrived" : "did not arrive", completed);
-        fail("The video engine did not finish a check");
-        co_return false;
+        if (!test.encoder) {
+          fail("The video engine did not finish a check");
+          co_return false;
+        }
+        // The decoder has passed its checks, which ran first. The encoder's failure leaves the
+        // engine decoding alone, started again so nothing of the encoder's stall remains.
+        base::logError("The video encoder did not finish a check; the video engine will decode "
+                       "alone.");
+        reportVideo();
+        reportEncodeRing(vcn.encode(*test.encoder), test.buffer);
+        encoding = false;
+        stopVideo();
+        if (!startVideo()) {
+          fail("The video engine did not start again after its encoder's failure");
+          co_return false;
+        }
+        break;
       }
       base::logInfo("  Its trap arrived %lld us after submission, with fence %x written.",
                     static_cast<long long>(std::chrono::duration_cast<std::chrono::microseconds>(
@@ -2286,7 +2313,7 @@ private:
 
     // The rings as clients reach them: a submitter for each on the MMHUB, which wakes the engine
     // first, then the same sessions run in a client's VMID.
-    for (unsigned index = 0; index < kVideoRings; ++index) {
+    for (unsigned index = 0; index < (encoding ? kVideoRings : 1); ++index) {
       auto &ring = index ? static_cast<Vcn::Ring &>(vcn.encode(index - 1))
                          : static_cast<Vcn::Ring &>(vcn.decode());
       videoSubmitters_[index].emplace(ring, *hub_, kVideoInvalidationEngines[index]);
@@ -2298,9 +2325,31 @@ private:
     }
 
     sleepVideo();
-    base::logInfo("The video engine passed its checks and is powered down until a client needs "
-                  "it.");
+    base::logInfo("The video engine passed its checks%s and is powered down until a client "
+                  "needs it.",
+                  videoSubmitters_[1] ? "" : " for decoding");
     co_return true;
+  }
+
+  // After an encode ring stalled: its pointers, and its commands from where the engine stopped
+  // reading to where the driver last wrote, then the indirect buffer it was given.
+  void reportEncodeRing(const Vcn::EncodeRing &ring, const IndirectBuffer &buffer) const {
+    auto read = ring.readPointer();
+    auto written = ring.writePointer() % ring.capacity();
+    base::logError("  The encode ring read to dword %llx of %llx written:",
+                   static_cast<unsigned long long>(read), static_cast<unsigned long long>(written));
+    auto count = (written + ring.capacity() - read) % ring.capacity();
+    for (uint64_t offset = 0; offset < std::min<uint64_t>(count, 32); offset += 8) {
+      std::string line;
+      for (uint64_t index = offset; index < std::min<uint64_t>(count, offset + 8); ++index) {
+        char word[12];
+        snprintf(word, sizeof(word), " %08x", ring.at(read + index));
+        line += word;
+      }
+      base::logError("    %04llx:%s", static_cast<unsigned long long>(read + offset), line.c_str());
+    }
+    base::logError("  Its indirect buffer at GPU %llx, %u dwords.",
+                   static_cast<unsigned long long>(buffer.address), buffer.dwords);
   }
 
   // Sessions run on the video engine's submitters in the check's context, VMID 1, as a client's
@@ -2350,6 +2399,9 @@ private:
     publish();
 
     for (const auto &round : rounds) {
+      if (!videoSubmitters_[round.ring]) {
+        continue;
+      }
       auto timeline = kVideoDecodeTimeline + round.ring;
       auto &submitter = *videoSubmitters_[round.ring];
       auto &traps = vcnTraps_[round.ring];
@@ -2373,7 +2425,19 @@ private:
                        result.sequence, timeline, arrived ? "arrived" : "did not arrive", reported,
                        static_cast<unsigned long long>(faults_.count - faultsBefore), fault.status,
                        static_cast<unsigned long long>(fault.address));
-        co_return false;
+        if (round.ring == 0) {
+          co_return false;
+        }
+        // The decoder's rounds ran first. Without the encoder the engine decodes alone; it is
+        // powered down next, and a client's first submission starts it afresh.
+        base::logError("The video encoder did not run a client's work; the video engine will "
+                       "decode alone.");
+        reportVideo();
+        reportEncodeRing(vcn_->encode(round.ring - 1), round.buffer);
+        for (unsigned index = 1; index < kVideoRings; ++index) {
+          videoSubmitters_[index].reset();
+        }
+        co_return true;
       }
       if (result.flushed != round.flush) {
         base::logError("  It completed %s a VM flush, expected %s.",
@@ -3069,6 +3133,7 @@ private:
     facts.firmware[AMDGPU_INFO_FW_SMC] = {smuVersion_ >> 8, 0};
     // The video engine's, with no feature version, once it has passed its check.
     facts.video = videoSubmitters_[0].has_value();
+    facts.videoEncode = videoSubmitters_[1].has_value();
     if (facts.video) {
       facts.firmware[AMDGPU_INFO_FW_VCN] = version("vcn", 0);
     }
@@ -3099,16 +3164,18 @@ private:
     info_.emplace(mmio_, std::move(*facts));
     const auto &described = info_->facts();
     base::logInfo("Serving %s (%s): %u CUs (%08x), render backends %x, PCIe gen %u x%u, %llu MB "
-                  "of frame buffer heap, %s video engine.",
+                  "of frame buffer heap, %s.",
                   described.marketingName.c_str(), variant().name, described.activeCus,
                   described.cuBitmap[0][0], described.enabledBackends, described.pcieGen,
                   described.pcieLanes, static_cast<unsigned long long>(heap_->size() >> 20),
-                  described.video ? "with the" : "without a");
+                  !described.video        ? "without a video engine"
+                  : described.videoEncode ? "with the video engine"
+                                          : "with the video engine decoding alone");
     std::array<Submitter *, kTimelines> rings{};
     rings[kGraphicsTimeline] = &*gfxSubmitter_;
     rings[kComputeTimeline] = &*computeSubmitter_;
-    if (described.video) {
-      for (unsigned index = 0; index < kVideoRings; ++index) {
+    for (unsigned index = 0; index < kVideoRings; ++index) {
+      if (videoSubmitters_[index]) {
         rings[kVideoDecodeTimeline + index] = &*videoSubmitters_[index];
       }
     }

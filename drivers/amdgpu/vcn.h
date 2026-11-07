@@ -92,6 +92,9 @@ public:
     // The last fence value handed out.
     uint32_t issued() const { return fenceValue_; }
 
+    // The dword at `position`, in dwords from the ring's first, for a report after a stall.
+    uint32_t at(uint64_t position) const;
+
   protected:
     Ring(const Mmio &mmio, CarveOutRange ring, CarveOutRange fence)
         : mmio_(mmio), ring_(ring), fence_(fence) {}
@@ -174,14 +177,17 @@ public:
   // destroy it; each fills the start of a page, the rest of which is zero. An indirect buffer
   // (amdgpu_vcn_dec_send_msg's) hands the decoder a message by its address in the submission's
   // VMID. The encoder's (amdgpu_vcn_enc_get_create_msg and _destroy_msg) initialize or close a
-  // session whose memory is a buffer of kEncodeSessionSize.
+  // session whose memory is a buffer of kEncodeSessionSize. The encoder parses its indirect buffer
+  // to the length the ring gives as a series of packets, each led by its size, so the length counts
+  // the three packets alone, as amdgpu's does (its buffer is 16 dwords, its length 13): on the
+  // laptop, one that went on with three zero dwords never finished.
   static constexpr size_t kEncodeSessionSize = (128 << 10) + 4096;
   static constexpr uint32_t kEncodeInitialize = 0x08000001;
   static constexpr uint32_t kEncodeClose = 0x08000002;
   static std::array<uint32_t, 14> decodeCreateMessage(uint32_t session);
   static std::array<uint32_t, 6> decodeDestroyMessage(uint32_t session);
   std::array<uint32_t, 16> decodeIndirect(uint64_t message) const;
-  static std::array<uint32_t, 16> encodeIndirect(uint32_t session, uint64_t buffer,
+  static std::array<uint32_t, 13> encodeIndirect(uint32_t session, uint64_t buffer,
                                                  uint32_t operation);
 
   // What the engine's registers say, for a report after a ring stalls.

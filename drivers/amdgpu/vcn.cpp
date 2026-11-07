@@ -361,10 +361,9 @@ std::array<uint32_t, 16> Vcn::decodeIndirect(uint64_t message) const {
   return dwords;
 }
 
-std::array<uint32_t, 16> Vcn::encodeIndirect(uint32_t session, uint64_t buffer,
+std::array<uint32_t, 13> Vcn::encodeIndirect(uint32_t session, uint64_t buffer,
                                              uint32_t operation) {
-  // Session information naming the buffer, task information, then the operation, padded with
-  // zeros to 16 dwords.
+  // Session information naming the buffer, task information, then the operation.
   return {0x18,
           0x1,
           session,
@@ -381,6 +380,10 @@ std::array<uint32_t, 16> Vcn::encodeIndirect(uint32_t session, uint64_t buffer,
 }
 
 uint32_t Vcn::Ring::completed() const { return read32(fence_.cpu); }
+
+uint32_t Vcn::Ring::at(uint64_t position) const {
+  return read32(ring_.cpu + (position % (ring_.size / 4)) * 4);
+}
 
 void Vcn::Ring::emit(uint32_t dword) {
   write32(ring_.cpu + size_t{position()} * 4, dword);

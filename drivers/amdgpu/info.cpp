@@ -333,9 +333,10 @@ int32_t DeviceInfo::hardwareIp(uint32_t type, drm_amdgpu_info_hw_ip &ip) const {
     ip.ip_discovery_version = kVcnDiscoveryVersion;
     ip.ib_start_alignment = 256;
     ip.ib_size_alignment = (type == AMDGPU_HW_IP_VCN_ENC) ? 4 : 64;
-    ip.available_rings = (type == AMDGPU_HW_IP_VCN_DEC)   ? 1u
-                         : (type == AMDGPU_HW_IP_VCN_ENC) ? (1u << kVideoEncodeRings) - 1
-                                                          : 0u;
+    ip.available_rings = (type == AMDGPU_HW_IP_VCN_DEC) ? 1u
+                         : (type == AMDGPU_HW_IP_VCN_ENC && facts_.videoEncode)
+                             ? (1u << kVideoEncodeRings) - 1
+                             : 0u;
     return 0;
   default:
     return (type < AMDGPU_HW_IP_NUM) ? 0 : -EINVAL;
@@ -391,6 +392,9 @@ int32_t DeviceInfo::answer(const drm_amdgpu_info &request, std::span<uint8_t> ou
                  (type == AMDGPU_HW_IP_VCN_JPEG);
     if ((type != AMDGPU_HW_IP_GFX) && (type != AMDGPU_HW_IP_COMPUTE) &&
         (type != AMDGPU_HW_IP_DMA) && !(video && facts_.video)) {
+      return -EINVAL;
+    }
+    if ((type == AMDGPU_HW_IP_VCN_ENC) && !facts_.videoEncode) {
       return -EINVAL;
     }
     copyOut(out, uint32_t{1});
@@ -521,6 +525,8 @@ int32_t DeviceInfo::answer(const drm_amdgpu_info &request, std::span<uint8_t> ou
     counts[AMDGPU_HW_IP_COMPUTE] = kMaxIndirectBuffers;
     if (facts_.video) {
       counts[AMDGPU_HW_IP_VCN_DEC] = kMaxIndirectBuffers;
+    }
+    if (facts_.videoEncode) {
       counts[AMDGPU_HW_IP_VCN_ENC] = kMaxIndirectBuffers;
     }
     copyOut(out, counts);
@@ -575,7 +581,10 @@ int32_t DeviceInfo::answer(const drm_amdgpu_info &request, std::span<uint8_t> ou
       codecs = kDecodeCodecs;
       break;
     case AMDGPU_INFO_VIDEO_CAPS_ENCODE:
-      codecs = kEncodeCodecs;
+      // An engine decoding alone encodes nothing.
+      if (facts_.videoEncode) {
+        codecs = kEncodeCodecs;
+      }
       break;
     default:
       return -EINVAL;

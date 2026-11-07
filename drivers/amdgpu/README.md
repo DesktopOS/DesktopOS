@@ -410,9 +410,11 @@ each step:
    runs an `END` command, which must move its read pointer.
 3. Runs amdgpu's indirect buffer tests, each in VMID 0 from a buffer in the carve-out, with a
    fence and a trap after it: the decoder creates a session for a 1920x1088 stream from a
-   message in memory and destroys it, and each encoder initializes a session and closes it. Each
-   must raise its trap's interrupt (IH client `0x10`, source 124 for the decode ring and 119
-   and 120 for the encode rings) and write its fence within a second.
+   message in memory and destroys it, and then each encoder initializes a session and closes
+   it. Each must raise its trap's interrupt (IH client `0x10`, source 124 for the decode ring
+   and 119 and 120 for the encode rings) and write its fence within a second. An encoder's
+   indirect buffer is as long as its three packets, 13 dwords, as amdgpu's is; the encoder
+   parses all of the length it is given as packets.
 4. Makes a submitter for each ring, which clients' work then goes through, on the MMHUB with
    the invalidation engines amdgpu gives the rings there (1 for decode, 4 and 5 for encode),
    and runs the same sessions in the check's context, VMID 1, from buffers it maps there, as
@@ -426,9 +428,12 @@ each step:
    sends the SMU `PowerDownVcn` (`0x0b`), as amdgpu does once the engine has been idle for a
    second.
 
-A failure logs the engine's state and the MMHUB's last fault, powers the engine down, and leaves
-the driver without it; the rest of the GPU is served as before, and `QUERY_INFO` reports no
-video engine.
+A failure of the decoder's logs the engine's state and the MMHUB's last fault, powers the engine
+down, and leaves the driver without it; the rest of the GPU is served as before, and
+`QUERY_INFO` reports no video engine. A failure of an encoder's, after the decoder's have passed,
+logs the same and the encode ring's commands from where it stopped reading, then starts the
+engine again and leaves it decoding alone: `QUERY_INFO` reports the decode ring and no encode
+rings, and encode capabilities of none.
 
 Clients then reach its rings through the native context (step 16). The engine is powered up
 and started at the first submission to any of them, as `vcn_v1_0_ring_begin_use` does: GFXOFF
@@ -443,6 +448,14 @@ logged; later ones are logged at debug.
 
 The start and stop follow the laptop's Linux trace (see
 [Reference data](#the-video-engines-start)) register for register.
+
+On the laptop on 2026-11-07, in the production build of `0a01e7f9`, the engine started in
+10 ms, its three rings passed their tests, and the decoder created a session and destroyed it,
+each trap arriving about 3.8 ms after its submission. The first encoder's initialization, given
+its 13 dwords and three of zeros as one 16-dword indirect buffer, never finished: the ring's
+read pointer stayed at the indirect buffer's command and no fault was raised, so the driver,
+which then dropped the whole engine, served no video. The 13-dword length has not run there
+yet.
 
 ## Suspend and resume
 

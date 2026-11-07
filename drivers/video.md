@@ -5,7 +5,9 @@ in hardware. This page is the plan for programs, Chromium first, to decode with 
 frames without copying them through the processor. The [AMD GPU driver](amdgpu/README.md#the-video-engine)
 starts the engine, checks it, and lets clients submit to it through the native context (phases 1
 and 2). The system has libva and radeonsi's VA driver over that context, with `vainfo` (phase 3,
-in part). None of it has run on the laptop yet. Chromium's part, phase 4, is still a plan.
+in part). On the laptop the engine has started and decoded a session's creation and destruction;
+its encoder stalled (see phase 1), so no client has reached it yet. Chromium's part, phase 4, is
+still a plan.
 
 ## What the engine can do
 
@@ -124,10 +126,11 @@ so a change of firmware is the only variable when it is tried.
 
 ## Phases
 
-1. **The driver starts the engine** (written, not yet run on the laptop). The PSP loads the
-   firmware, the SMU powers the engine up, and the driver starts it, tests each ring, has the
-   decoder create and destroy a session and each encoder open and close one, and powers it down.
-   See the driver's [README](amdgpu/README.md#the-video-engine).
+1. **The driver starts the engine** (in part on the laptop). The PSP loads the firmware, the SMU
+   powers the engine up, and the driver starts it, tests each ring, has the decoder create and
+   destroy a session and each encoder open and close one, and powers it down. An encoder that
+   fails its checks leaves the engine decoding alone. On the laptop on 2026-11-07 all of it but
+   the encoders' sessions passed; see the driver's [README](amdgpu/README.md#the-video-engine).
 2. **Clients reach the rings** (written, not yet run on the laptop). Contexts on the MMHUB; the
    rings behind the native context on timelines 3 to 5, flushing a VMID through the engine's
    processor; MMHUB faults losing the context they name; `QUERY_INFO` answering the engine's

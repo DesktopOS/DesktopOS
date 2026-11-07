@@ -80,8 +80,9 @@ struct DeviceFacts {
   // The carve-out's size, which amdgpu reports as the VRAM heap's total.
   uint64_t vramTotal = 0;
   // Whether the video engine passed its check and serves clients, whose firmware version is then
-  // AMDGPU_INFO_FW_VCN's.
+  // AMDGPU_INFO_FW_VCN's; and whether its encoder did too, without which the engine decodes alone.
   bool video = false;
+  bool videoEncode = false;
   std::string marketingName;
 };
 
