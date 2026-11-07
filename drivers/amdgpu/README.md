@@ -480,8 +480,15 @@ every start then had them. The VCPU never reported idle, through ten resets: `UV
 `00000004` where the first start had read `00000002`, with the tiles powered as then
 (`UVD_POWER_STATUS` `00000902`, `UVD_PGFSM_STATUS` `002aaaa0`), so the submission was refused.
 amdgpu clears them only at init, and the Linux trace started the engine once. The driver now
-keeps them after the first start, and checks a second start at bring-up (step 5); whether that
-starts the engine again on the laptop is not yet known.
+keeps them after the first start, and checks a second start at bring-up (step 5). With
+`09a7f7f48` the check's second start powered the engine up in 11 ms, and FFmpeg decoded
+through it (see [drivers/video.md](../video.md#phases)).
+
+With `24aa628de`, on 2026-11-07, FFmpeg's check kept the engine powered from its first decode
+to its last, and a second later it powered down with its tiles off (`UVD_POWER_STATUS`
+`00000901`, `UVD_PGFSM_STATUS` `002aaaaa`, as before the first start); the graphics engine
+switched off (GFXOFF) 200 ms after the video engine released it. `battery --package --sample 10`
+read 2.48 W before the check and 2.43 W 15 s after it.
 
 ## Suspend and resume
 

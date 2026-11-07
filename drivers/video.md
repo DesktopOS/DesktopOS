@@ -157,8 +157,12 @@ so a change of firmware is the only variable when it is tried.
    an H.264 clip, ended the program: the driver refused radeonsi's first decode submission,
    the session's creation, and radeonsi's winsys aborts on a refused submission. The engine,
    powered down since bring-up, did not start again. The driver then cleared the VCPU's stack
-   and context before every start, where amdgpu clears them once; it now keeps them, which is
-   not yet tried on the laptop (see the driver's [README](amdgpu/README.md#the-video-engine)).
+   and context before every start, where amdgpu clears them once (see the driver's
+   [README](amdgpu/README.md#the-video-engine)). Keeping them, in `09a7f7f48`, the engine started
+   again, and the H.264, HEVC (8 and 10-bit) and VP9 (profiles 0 and 2) clips decoded to frames
+   identical to FFmpeg's software decode's. MPEG-2's differed, as two correct decoders may,
+   since MPEG-2 bounds its inverse DCT's error rather than defining it; the check now compares
+   its frames by PSNR (the Ports repository's `ffmpeg/README.md`).
 4. **Chromium decodes on the GPU.** `use_vaapi` for the DesktopOS target, `VaapiWrapper` opening
    the VA display through the OS's libva rather than a DRM render node, and the Ozone platform
    allocating the frames' buffers (`SurfaceFactoryOzone::CreateNativePixmap`) as exportable GPU
