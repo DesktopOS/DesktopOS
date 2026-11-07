@@ -402,7 +402,8 @@ its own, as `jpeg_v1_0_start` sets it up, and never used.
 Once the graphics and compute rings' checks have passed, the driver, calling `logSync` before
 each step:
 
-1. Sends the SMU `PowerUpVcn` (`0x0c`), then starts the engine as `vcn_v1_0_start_spg_mode`
+1. Clears the VCPU's stack and context, as `amdgpu_vcn_resume` clears them at init, then sends
+   the SMU `PowerUpVcn` (`0x0c`) and starts the engine as `vcn_v1_0_start_spg_mode`
    does: its tiles powered on, clock gating overridden, its memory interface set up, the
    VCPU's three cache windows pointed at the firmware where the PSP put it, the stack and the
    context, the tiling configuration (`GB_ADDR_CONFIG`) given to each unit, the registers an
@@ -428,7 +429,9 @@ each step:
    progress page with no fault.
 5. Stops the engine as `vcn_v1_0_stop_spg_mode` does, once its memory traffic has drained, and
    sends the SMU `PowerDownVcn` (`0x0b`), as amdgpu does once the engine has been idle for a
-   second.
+   second; then runs the same sessions in VMID 1 again, the first submission powering the engine
+   up and starting it as a client's does (below), and powers it down once more. This runs
+   before GFXOFF is first allowed, so it does not check holding GFXOFF off.
 
 A failure of the decoder's logs the engine's state and the MMHUB's last fault, powers the engine
 down, and leaves the driver without it; the rest of the GPU is served as before, and
@@ -440,13 +443,14 @@ rings, and encode capabilities of none.
 Clients then reach its rings through the native context (step 16). The engine is powered up
 and started at the first submission to any of them, as `vcn_v1_0_ring_begin_use` does: GFXOFF
 held off first, as amdgpu holds it off while the engine runs on Raven, then `PowerUpVcn` and the
-start, from a cleared stack and context, and each ring's next use of a VMID is preceded by the
+start, with the stack and context as the firmware left them, as amdgpu keeps them across power
+gating and restores them after a suspend, and each ring's next use of a VMID is preceded by the
 driver's flush of it. Once none of the three has had work pending for a second (`VCN_IDLE_TIMEOUT`), the
 engine is stopped and powered down and GFXOFF let go, and a suspend does the same after the
 rings have drained. A start that fails refuses the submission, which the client sees as a
 failed command. A GPUVM fault in a client's VMID on the MMHUB marks it lost as one on the GFXHUB
-does, and `GPUVM_FAULT` names the MMHUB (hub 8) for it. The first power-up for a client is
-logged; later ones are logged at debug.
+does, and `GPUVM_FAULT` names the MMHUB (hub 8) for it. The first power-up after the first
+start, the check's in step 5, is logged; later ones are logged at debug.
 
 The start and stop follow the laptop's Linux trace (see
 [Reference data](#the-video-engines-start)) register for register.
@@ -466,6 +470,15 @@ issues the same words with the same firmware. The driver flushes the video rings
 since, and with `74412625d` every check passed there: in VMID 1 the decoder created and
 destroyed a session in about 3.6 ms each, and the first encoder initialized one in 4.8 ms and
 closed it in 0.9 ms, each ring's first submission after the driver's flush.
+
+The engine was then powered down, and in the production build of `b21248f69` a client's first
+decode submission, minutes later, powered it up again with the stack and context cleared, as
+every start then had them. The VCPU never reported idle, through ten resets: `UVD_STATUS` read
+`00000004` where the first start had read `00000002`, with the tiles powered as then
+(`UVD_POWER_STATUS` `00000902`, `UVD_PGFSM_STATUS` `002aaaa0`), so the submission was refused.
+amdgpu clears them only at init, and the Linux trace started the engine once. The driver now
+keeps them after the first start, and checks a second start at bring-up (step 5); whether that
+starts the engine again on the laptop is not yet known.
 
 ## Suspend and resume
 

@@ -138,8 +138,9 @@ so a change of firmware is the only variable when it is tried.
    [README](amdgpu/README.md#the-video-engine)); MMHUB faults losing the context they name; `QUERY_INFO` answering the engine's
    rings (`HW_IP_INFO`, `HW_IP_COUNT`), firmware (`FW_VERSION`) and codecs (`VIDEO_CAPS`) as
    amdgpu does; and power as above. The driver's check runs a decode and an encode session in a
-   client's VMID, and the TestSuite's native context test creates and destroys a decode session
-   as a client, so the path is checked before Mesa runs.
+   client's VMID, then powers the engine down and runs them again, so the start a client's first
+   submission makes is checked too, and the TestSuite's native context test creates and destroys
+   a decode session as a client, so the path is checked before Mesa runs.
 3. **VA-API in the system** (in part). libva as a system
    library with DesktopOS's display ([ports/libva](../ports/libva/README.md)); radeonsi's VA
    driver over the native context, `/Desktop/Libraries/radeonsi_drv_video.so` on x86-64
@@ -154,8 +155,10 @@ so a change of firmware is the only variable when it is tried.
    the software decoder both, and compares its `framemd5` of each in the guest. On the laptop
    on 2026-11-07, in the production build of `b21248f69`, its first decode through VA-API, of
    an H.264 clip, ended the program: the driver refused radeonsi's first decode submission,
-   the session's creation, and radeonsi's winsys aborts on a refused submission. The driver
-   did not yet log why it refuses one.
+   the session's creation, and radeonsi's winsys aborts on a refused submission. The engine,
+   powered down since bring-up, did not start again. The driver then cleared the VCPU's stack
+   and context before every start, where amdgpu clears them once; it now keeps them, which is
+   not yet tried on the laptop (see the driver's [README](amdgpu/README.md#the-video-engine)).
 4. **Chromium decodes on the GPU.** `use_vaapi` for the DesktopOS target, `VaapiWrapper` opening
    the VA display through the OS's libva rather than a DRM render node, and the Ozone platform
    allocating the frames' buffers (`SurfaceFactoryOzone::CreateNativePixmap`) as exportable GPU

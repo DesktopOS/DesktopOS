@@ -2025,14 +2025,11 @@ private:
     };
   }
 
-  // Powers the video engine up and starts it, from a cleared stack and context as amdgpu_vcn_resume
-  // leaves them. False, with the engine powered down again, if the SMU refuses or the VCPU never
-  // reports idle.
+  // Powers the video engine up and starts it, with its stack and context as the firmware left them
+  // when it last stopped, as amdgpu keeps them across power gating and restores them after a
+  // suspend; only the first start has them cleared (see checkVideo). False, with the engine powered
+  // down again, if the SMU refuses or the VCPU never reports idle.
   bool startVideo() {
-    auto memory = videoMemory();
-    memset(const_cast<uint8_t *>(memory.stack.cpu), 0, memory.stack.size);
-    memset(const_cast<uint8_t *>(memory.context.cpu), 0, memory.context.size);
-    publish();
     vcn_->setFirmware(vcnFirmware_);
 
     Smu smu(mmio_);
@@ -2097,9 +2094,9 @@ private:
     auto took = std::chrono::duration_cast<std::chrono::microseconds>(
                     std::chrono::steady_clock::now() - started)
                     .count();
+    // The first is checkVideoContext's, at bring-up.
     if (videoWakes_ == 1) {
-      base::logInfo("The video engine powered up for a client in %lld us.",
-                    static_cast<long long>(took));
+      base::logInfo("The video engine powered up again in %lld us.", static_cast<long long>(took));
     } else {
       base::logDebug("The video engine powered up for a client in %lld us (%llu times so far).",
                      static_cast<long long>(took), static_cast<unsigned long long>(videoWakes_));
@@ -2184,6 +2181,13 @@ private:
     for (const auto *reg : {&kUvdPowerStatus, &kUvdPgfsmStatus}) {
       dump(*reg);
     }
+    // The VCPU's stack and context are cleared once, before the firmware's first start, as
+    // amdgpu_vcn_resume clears them at init. Every later start keeps what the firmware left there:
+    // on the laptop, a start after powering down with them cleared again never reported idle.
+    auto memory = videoMemory();
+    memset(const_cast<uint8_t *>(memory.stack.cpu), 0, memory.stack.size);
+    memset(const_cast<uint8_t *>(memory.context.cpu), 0, memory.context.size);
+    publish();
     base::logSync();
     auto started = std::chrono::steady_clock::now();
     if (!startVideo()) {
@@ -2357,8 +2361,10 @@ private:
   // Sessions run on the video engine's submitters in the check's context, VMID 1, as a client's
   // would: a decode session created and destroyed, and an encode session initialized and closed,
   // from buffers the context maps. Before each ring's first submission the driver flushes the VMID
-  // on the MMHUB, and each completes on the context's progress page with no fault. False, after a
-  // report, if one does not.
+  // on the MMHUB, and each completes on the context's progress page with no fault. Then the engine
+  // is powered down and the same sessions run again, the first submission starting it as a
+  // client's does after it has idled, which is the start clients depend on. False, after a report,
+  // if one does not.
   base::Async<bool> checkVideoContext() {
     auto &context = *context_;
     using Heap = Buffer::Heap;
@@ -2384,13 +2390,7 @@ private:
       writeDwords(indirect->cpu() + slot * kSlot, dwords);
       return IndirectBuffer{indirectAddress + slot * kSlot, static_cast<uint32_t>(dwords.size())};
     };
-    struct Round {
-      const char *what;
-      unsigned ring;
-      IndirectBuffer buffer;
-      bool flush;
-    };
-    const Round rounds[] = {
+    const VideoRound rounds[] = {
         {"creates a decode session", 0, place(0, vcn_->decodeIndirect(messageAddress)), true},
         {"destroys it", 0, place(1, vcn_->decodeIndirect(messageAddress + kPspPage)), false},
         {"initializes an encode session", 1,
@@ -2400,6 +2400,28 @@ private:
     };
     publish();
 
+    for (unsigned pass = 0; pass < 2; ++pass) {
+      if (pass) {
+        base::logInfo("Powering the video engine down, for the next submission to start it again.");
+        sleepVideo();
+      }
+      if (!(co_await runVideoRounds(context, rounds))) {
+        co_return false;
+      }
+    }
+    co_return true;
+  }
+
+  struct VideoRound {
+    const char *what;
+    unsigned ring;
+    IndirectBuffer buffer;
+    bool flush;
+  };
+
+  // Runs each round on its ring's submitter, skipping rings without one. An encoder's failure, once
+  // the decoder's rounds have passed, drops the encode rings, leaving the engine decoding alone.
+  base::Async<bool> runVideoRounds(Context &context, std::span<const VideoRound> rounds) {
     for (const auto &round : rounds) {
       if (!videoSubmitters_[round.ring]) {
         continue;
@@ -2431,7 +2453,7 @@ private:
           co_return false;
         }
         // The decoder's rounds ran first. Without the encoder the engine decodes alone; it is
-        // powered down next, and a client's first submission starts it afresh.
+        // powered down next, and the next submission starts it afresh.
         base::logError("The video encoder did not run a client's work; the video engine will "
                        "decode alone.");
         reportVideo();
