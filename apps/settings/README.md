@@ -79,7 +79,9 @@ edited. Apply writes every domain's edits, not only the shown one's. It disables
 itself for a pending update, or while any domain has an edited field left empty, unless the field
 is a plain string the schema lets be empty (no `format`, and no `minLength` above zero), such as a
 path left unset. A field that is empty because its optional key is unset, and that was not edited,
-is not written and does not disable Apply. Apply completes a half-second timer-backed preview update. Restore defaults puts the shown domain's controls back
+is not written and does not disable Apply. While one disables it, the status line names it, by
+domain, then any map entry, then setting, as in `Apply needs a value for System / Display / Display
+scaling (0.5-4 x).`, so one on a page not shown can be found. Apply completes a half-second timer-backed preview update. Restore defaults puts the shown domain's controls back
 to what its schema declares, without writing; a control it changes counts as edited. Closing during an update cancels it and drains outstanding
 window work.
 

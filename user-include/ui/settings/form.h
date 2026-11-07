@@ -447,7 +447,9 @@ public:
         ++index;
       }
     }
-    // Apply is the default, so Enter in a field applies the form.
+    // Apply is the default, so Enter in a field applies the form. While an edit has no value, the
+    // status line names it in place of the form's status, since it may be in another domain.
+    const auto needed = busy ? std::string() : missing();
     auto apply = defaultButton("apply", busy ? "Applying..." : "Apply",
                                {lifetime.token(),
                                 [this] {
@@ -455,7 +457,7 @@ public:
                                     save();
                                   }
                                 }},
-                               !busy && complete());
+                               !busy && needed.empty());
     auto reset = button("reset", "Restore defaults",
                         {lifetime.token(), [this] { restoreDefaults(); }}, !busy);
     // The fields' labels share one column, so their controls line up.
@@ -467,7 +469,7 @@ public:
         LabelStyle::Secondary);
     header.push_back(column(
         "footer", {row("actions", {std::move(reset), spacer("action-space"), std::move(apply)}),
-                   label("status", status), std::move(help)}));
+                   label("status", needed.empty() ? status : needed), std::move(help)}));
     return column("window", std::move(header), {.gap = 8});
   }
 
@@ -862,30 +864,51 @@ private:
     field.content.set(text::format(value));
   }
 
-  // Whether every edit Apply would write has a value, in every domain, not only the one shown. A
-  // field Apply leaves alone may be empty: an optional key the store does not hold, such as a
-  // plumbing rule's file when the rule makes a URL.
-  bool complete() const {
+  // What keeps Apply disabled: the first edit, in any domain and not only the one shown, that Apply
+  // would write without a value, named by where it is; nothing when every edit has one. A field
+  // Apply leaves alone may be empty: an optional key the store does not hold, such as a plumbing
+  // rule's file when the rule makes a URL.
+  std::string missing() const {
     auto filled = [](const std::vector<std::unique_ptr<Field>> &fields, const Field &field) {
       return field.type == "object" || field.type == "boolean" || field.map || field.readOnly ||
              !field.content.get().empty() || emptyAllowed(field) ||
              !written(fields, 0, fields.size(), field);
     };
+    // The domain's heading, then an array element's array, as their headings show them.
+    auto place = [this](const Field &field) {
+      for (const auto &group : groups_) {
+        if (group.name == field.domain) {
+          return group.heading + " / ";
+        }
+      }
+      return std::string();
+    };
+    auto titled = [](const std::vector<std::unique_ptr<Field>> &fields, const Field &field) {
+      if (field.array) {
+        for (const auto &other : fields) {
+          if (other->key == field.key && !other->array) {
+            return other->title + " / " + field.title;
+          }
+        }
+      }
+      return field.title;
+    };
     for (const auto &field : fields_) {
       if (!filled(fields_, *field)) {
-        return false;
+        return "Apply needs a value for " + place(*field) + titled(fields_, *field) + ".";
       }
     }
     for (const auto &map : maps_) {
       for (const auto &entry : map->entries) {
         for (const auto &field : entry->fields) {
           if (!entry->removed && !filled(entry->fields, *field)) {
-            return false;
+            return "Apply needs a value for " + place(*field) + map->title + " / " + entry->name +
+                   " / " + titled(entry->fields, *field) + ".";
           }
         }
       }
     }
-    return true;
+    return {};
   }
 
   // Whether an empty field is a value: a plain string the schema lets be empty, such as a path

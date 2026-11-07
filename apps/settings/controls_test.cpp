@@ -672,7 +672,9 @@ void mapForm() {
         "an optional key no entry sets, which has no empty spelling, leaves Apply enabled");
   form.field("apps.maps.schemes.Classic.rows")->content.set("");
   tree.update(form.view());
-  check(!ui::enabled(tree.find("apply")->element), "an entry's setting emptied disables Apply");
+  check(!ui::enabled(tree.find("apply")->element) &&
+            tree.find("status")->element.label.ends_with(" / Schemes / Classic / rows."),
+        "an entry's setting emptied disables Apply, and the status line names it");
   form.field("apps.maps.schemes.Classic.rows")->content.set("24");
 
   // An added name with a dot in it is one entry, and a shipped entry can go.
@@ -1165,8 +1167,16 @@ void controls() {
   name->content.set("");
   tree.update(form.view());
   check(!ui::enabled(tree.find("apply")->element), "an empty required field disables Apply");
+  form.select("system.display");
+  tree.update(form.view());
+  check(tree.find("status")->element.label.starts_with("Apply needs a value for ") &&
+            tree.find("status")->element.label.ends_with(" / Example name."),
+        "the status line names the empty field, though another domain is shown");
+  form.select("apps.example");
   name->content.set("My Desktop");
   tree.update(form.view());
+  check(tree.find("status")->element.label == form.status,
+        "and shows the form's status again once it has a value");
   check(form.field("apps.example.note")->content.get().empty() &&
             ui::enabled(tree.find("apply")->element),
         "a string the schema lets be empty leaves Apply enabled");
