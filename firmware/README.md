@@ -8,17 +8,23 @@ set is installed beside it, as those licenses require.
 ## amdgpu
 
 Microcode for AMD's Picasso APUs, which the [AMD GPU driver](../drivers/amdgpu/README.md)
-has the GPU's security processor (the PSP) load into the graphics, compute and SDMA
-engines. `picasso_rlc_am4.bin` replaces `picasso_rlc.bin` on a Picasso in an AM4
+has the GPU's security processor (the PSP) load into the graphics, compute, SDMA and video
+(VCN) engines. `picasso_rlc_am4.bin` replaces `picasso_rlc.bin` on a Picasso in an AM4
 socket, which the driver recognizes by PCI revision as amdgpu does. `picasso_gpu_info.bin`
 describes the shader layout. The PSP's trusted applications (`picasso_ta.bin`) and the
-video firmware are not included, since nothing uses them.
+display microcontroller's firmware are not included, since nothing uses them.
 
 From <https://gitlab.com/kernel-firmware/linux-firmware>, tag `20260916`
 (commit `ab23307cfe7f9366c819025ca3e4778299bc2db2`), directory `amdgpu/`.
 Redistributable under `LICENSE.amdgpu`, from `LICENSES/` in the same commit, which
 also forbids reverse engineering them. On 2026-09-27 each file matched, byte for
 byte, the copy Arch Linux installed on a Ryzen 5 PRO 3500U.
+
+`picasso_vcn.bin` is the exception: it is the copy that machine's Linux ran in the driver's
+reference captures, which is upstream's from commit `6fa9a1756cd3` (2023-07-24), checked
+against GitLab's SHA-256 of that commit's file on 2026-11-06. The tag above has a later one,
+from commit `7e20ec1d4147` (2026-08-10), which has not been tried; see
+[drivers/video.md](../drivers/video.md#firmware).
 
 Verify a file with `shasum -a 256`.
 
@@ -32,6 +38,7 @@ Verify a file with `shasum -a 256`.
     fac145d69ea654c75d7c0e307cf0ae2ea2aabb5d68977b0b27da2c6fa0f3ae63  picasso_rlc.bin
     919c8a8d0d9fe0bd02129173f235efb63cebbe7014c9e32de088c6485cf61410  picasso_rlc_am4.bin
     c7f19468456f1054fb7858f9bce82ce7245c455fe7e049f9e9397989d104372d  picasso_sdma.bin
+    87ba462537febcd0d6a312af3068db1dd5a89f2e6e95f7e09fbbbb6ec13ebf3e  picasso_vcn.bin
 
 ## iwlwifi
 

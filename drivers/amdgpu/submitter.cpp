@@ -19,7 +19,7 @@ bool Submitter::hasRoom(size_t buffers) const {
   // Everything after the last retired submission may still be unread, so a new one must fit in
   // what that leaves of the ring.
   auto used = ring_.writePointer() - retiredPointer_;
-  return used + submissionDwords(buffers) <= ring_.capacity();
+  return used + ring_.submissionDwords(buffers) <= ring_.capacity();
 }
 
 Submitter::Submitted Submitter::submit(Context &context, uint32_t timeline,

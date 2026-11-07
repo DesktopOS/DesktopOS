@@ -15,7 +15,8 @@ asks the SMU what it is running, reads the firmware the PSP will
 load, starts the PSP and has it load the engines' firmware, starts SDMA and checks that it writes
 memory, takes SDMA's interrupts through the IH, starts the CP's graphics ring and one
 compute queue, and takes their end-of-pipe interrupts, then runs a second compute queue
-in a translated address space and the kernel rings' work in it. It then serves clients
+in a translated address space and the kernel rings' work in it, and starts and checks the
+video engine and powers it down again. It then serves clients
 Mesa's amdgpu native-context protocol through [`Gpu`](../gpu.capnp), reached as the
 `gpu` device the display presents or as the display's accelerator (see
 [GPU devices](../gpu.md#gpu-devices)). Steps 1 to 3 and 6 run before the driver answers the Device
@@ -42,7 +43,8 @@ Manager; the rest follow, so the screen does not wait for them. On binding it:
    [firmware/README.md](../../firmware/README.md). Each file must pass amdgpu's one
    check, that its header's size is the file's, and hold its image within it. The
    versions are logged. Only Picasso's files are installed, so a Raven or Raven2 logs
-   that its files are missing.
+   that its files are missing. The video engine's file (VCN) is read last; without it
+   the driver goes on without the video engine.
 6. Maps the whole carve-out write-combining, as amdgpu maps the GPU's memory for the
    CPU, through a physical pageset at the location the memory controller reports; the
    manifest grants `physical-memory` for it, the only System right the driver holds,
@@ -76,8 +78,11 @@ Manager; the rest follow, so the screen does not wait for them. On binding it:
    page-aligned into a staging area in the same 4 MB and preceded by `logSync`. As
    amdgpu does, each compute file becomes two images, the engine's and its jump
    table's, and the RLC file four, its three save/restore lists before the RLC's own.
-   Twelve images in all, about 700 KB. Video and display firmware, ASD and the trusted
-   applications are not loaded. Loading starts nothing; every engine stays halted.
+   The video engine's image follows the RLC's: thirteen images in all, about 1 MB. The
+   PSP's answer to that one says where in its trusted region it put the image, which the
+   video engine's firmware window then covers; a refusal leaves only the video engine out.
+   Display firmware, ASD and the trusted applications are not loaded. Loading starts
+   nothing; every engine stays halted.
 9. Sets up the MMHUB's VMID 0, the address space SDMA's kernel queue uses, as
    `mmhub_v1_0.c` does: the system aperture over the frame buffer, so a carve-out
    address reaches memory untranslated; the L1 TLB and L2 cache on; and context 0 over a
@@ -204,7 +209,9 @@ Manager; the rest follow, so the screen does not wait for them. On binding it:
     ([gpu/progress.h](../../user-include/gpu/progress.h)). A round passes once the page
     reports it, the value is in the page the address maps to and nowhere else, and the
     ring flushed exactly when expected.
-    If every round passes, the driver serves clients (step 16). With `amdgpufault=1` on the
+    If every round passes, the driver checks the video engine (see
+    [The video engine](#the-video-engine)), whose failure leaves only the video engine out,
+    and serves clients (step 16). With `amdgpufault=1` on the
     boot command line it instead has the VMID 1 queue write to an unmapped page, and serves
     no one. VMID 1 allows retry faults, as amdgpu does on the Raven family, but the CPC does
     not retry: the write raises one no-retry fault. The pump decodes it as
@@ -343,8 +350,8 @@ acknowledge and page table base.
 SDMA's ring and writeback page, the page table and default page both hubs share, the
 fill buffer, the IH's ring and writeback, the RLC's and graphics ring's buffers, the
 first compute queue's ring, writeback page and end-of-pipe buffer, both compute queues'
-MQDs, and the kernel interface queue's ring, writeback page, MQD and end-of-pipe buffer
-share the 4 MB below the PSP's region with the PSP's structures. Contexts' page tables
+MQDs, the kernel interface queue's ring, writeback page, MQD and end-of-pipe buffer, and the
+video engine's memory share the 4 MB below the PSP's region with the PSP's structures. Contexts' page tables
 and frame buffer memory come from the heap.
 
 [clearstate_gfx9.h](clearstate_gfx9.h) is Linux's, unmodified and MIT licensed, as last
@@ -365,6 +372,49 @@ and the AtomBIOS interpreter) carry AMD's notice after their own header, and the
 installs those notices as `/Desktop/Licenses/amdgpu`.
 
 QEMU emulates no AMD GPU, so this driver runs only on hardware.
+
+## The video engine
+
+The video engine is VCN 1.0 ([vcn.cpp](vcn.cpp)), which decodes and encodes video; what it can
+decode and the plan for programs to use it are in [drivers/video.md](../video.md). A processor
+inside it, the VCPU, runs firmware the PSP loads and serves three rings: a decode ring, driven
+by a ring buffer controller with packets that write the VCPU's command registers, and two encode
+rings of the firmware's own commands. It reaches memory through the MMHUB. The driver drives it
+as `vcn_v1_0.c` does on Picasso, in static power gating mode with medium-grain clock gating.
+
+Its memory is in the last megabyte of the driver's 4 MB, above the firmware staging area, which
+waking reloads firmware through: the VCPU's 128 KB stack and 512 KB context, a 4 KB ring each, a
+page of fences, and what the check below uses. The JPEG decoder's ring is set up over a page of
+its own, as `jpeg_v1_0_start` sets it up, and never used.
+
+Once the graphics and compute rings' checks have passed, the driver, calling `logSync` before
+each step:
+
+1. Sends the SMU `PowerUpVcn` (`0x0c`), then starts the engine as `vcn_v1_0_start_spg_mode`
+   does: its tiles powered on, clock gating overridden, its memory interface set up, the
+   VCPU's three cache windows pointed at the firmware where the PSP put it, the stack and the
+   context, the tiling configuration (`GB_ADDR_CONFIG`) given to each unit, the registers an
+   indirect buffer may write limited, and the VCPU taken out of reset. It waits up to a second
+   for the VCPU to report idle, resetting it again up to ten times, then starts each ring from
+   its first dword.
+2. Tests each ring as amdgpu does: the decode ring writes `UVD_SCRATCH9`, and each encode ring
+   runs an `END` command, which must move its read pointer.
+3. Runs amdgpu's indirect buffer tests, each in VMID 0 from a buffer in the carve-out, with a
+   fence and a trap after it: the decoder creates a session for a 1920x1088 stream from a
+   message in memory and destroys it, and each encoder initializes a session and closes it. Each
+   must raise its trap's interrupt (IH client `0x10`, source 124 for the decode ring and 119
+   and 120 for the encode rings) and write its fence within a second.
+4. Stops the engine as `vcn_v1_0_stop_spg_mode` does, once its memory traffic has drained, and
+   sends the SMU `PowerDownVcn` (`0x0b`), as amdgpu does once the engine has been idle for a
+   second.
+
+A failure logs the engine's state and the MMHUB's last fault, powers the engine down, and leaves
+the driver without it; the rest of the GPU is served as before. Nothing yet submits to the
+engine after its check, so it stays powered down, and a suspend finds it so. Clients cannot
+reach it yet: `QUERY_INFO` reports it absent ([Reference data](#reference-data)).
+
+The start and stop follow the laptop's Linux trace (see
+[Reference data](#the-video-engines-start)) register for register.
 
 ## Suspend and resume
 
@@ -507,7 +557,7 @@ First, as `amdgpu_device_resume` posts the chip before any engine, the video BIO
 `asic_init` if its scratch register says the chip was not initialized since power came
 on: until it runs, the memory controller's view of the frame buffer is at its reset value
 (GPU address 0) and the PSP refuses its ring. Then, before the display: the PSP's ring,
-trusted region and the twelve firmware images, as at
+trusted region and the firmware images, as at
 bind; the MMHUB's VMID 0, which the display engine reaches memory through, whatever the
 PSP did; the function's MSI-X vector, which waking clears, and the IH's ring. After it: the
 graphics engines as at bind, with their ring test, their interrupts, and the three
@@ -623,8 +673,8 @@ trusted region at `f47fc00000`, the top 4 MB, and its allocator reported no part
 the carve-out reserved by firmware.
 
 The trace records registers, not the commands in memory, but amdgpu's code accounts
-for its twenty: `SETUP_TMR`, fifteen `LOAD_IP_FW` (this driver's twelve, video, and
-the display microcontroller's two), ASD, and the trusted applications, one of which
+for its twenty: `SETUP_TMR`, fifteen `LOAD_IP_FW` (this driver's thirteen and the display
+microcontroller's two), ASD, and the trusted applications, one of which
 fails with status `0x7` on every boot.
 
 In the trace amdgpu started SDMA about 200 ms after its PSP traffic: `PowerUpSdma`,
@@ -850,6 +900,21 @@ set. Those deadlines were computed for a linear surface fetched a row at a time,
 top rows of a tiled frame ever underflow, the next step is the display mode library's
 values for this mode.
 
+### The video engine's start
+
+In the trace, amdgpu started the video engine when its first ring test needed it, late in its
+init: `PowerUpVcn` with an argument of 0, then 100 us later the start,
+whose writes this driver's match. Its firmware window was at GPU `f47fd00000`, 1 MB into the PSP's
+trusted region, `0x5a000` bytes; its stack and context were frame buffer memory at
+`f400f00000`, and its rings in the GART. The VCPU reported idle about 10 ms after leaving reset,
+at the first poll after the first 10 ms wait. The decode ring wrote `UVD_SCRATCH9` and each encode
+ring's read pointer moved (to `0x10`, after an `END` and 63 NOPs) within 3 ms. The indirect
+buffer tests ran about 25 ms later, each submission taking 32 dwords of the decode ring and 64 of
+an encode ring. A second after the last, amdgpu stopped the engine and sent `PowerDownVcn`.
+
+The VCN firmware Linux loaded reported version `0310f000` (encoder 1.15, decoder 3), which is
+the file this driver loads.
+
 ### The backlight
 
 The laptop's ACPI tables give the panel `_BCL`, `_BCM` and `_BQC`, but `_BCM` only
@@ -912,8 +977,9 @@ then asked for a 141 MHz display clock through the second mailbox (message 4).
 
 ## Limitations
 
-- **No GPU reset.** Clock gating outside the graphics engine (memory hubs, ATHUB, HDP,
-  NBIO, SDMA), SDMA power gating, video decode, RAS and GPU reset are left out.
+- **No GPU reset.** Clock gating outside the graphics and video engines (memory hubs, ATHUB,
+  HDP, NBIO, SDMA), SDMA power gating, RAS and GPU reset are left out, and clients cannot
+  submit to the video engine yet ([drivers/video.md](../video.md)).
   A hang needs a reboot, and so does a command processor's fault on an unmapped page,
   which a user command buffer can cause: it stops the MEC or ME until the GPU is reset.
   A mode2 reset through the SMU has to come before the GPU runs untrusted work.

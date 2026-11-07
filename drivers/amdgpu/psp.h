@@ -37,6 +37,9 @@ public:
     bool completed = false;
     // The response's status: zero for success.
     uint32_t status = 0;
+    // For LOAD_IP_FW, where the PSP put the image in its trusted region, as a GPU address. An
+    // engine whose firmware the PSP does not start itself, such as VCN, is pointed there.
+    uint64_t firmwareAddress = 0;
   };
 
   // Reserves the trusted memory region the PSP loads firmware into (GFX_CMD_ID_SETUP_TMR).

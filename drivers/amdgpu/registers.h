@@ -37,7 +37,7 @@
 // byte offset in the register BAR is four times the sum. Only registers this driver uses are here.
 namespace desktop::amdgpu {
 
-enum class Block { kGc, kMmhub, kNbio, kMp0, kMp1, kSdma0, kOsssys, kPwr, kDce };
+enum class Block { kGc, kMmhub, kNbio, kMp0, kMp1, kSdma0, kOsssys, kPwr, kDce, kUvd };
 
 struct Register {
   Block block;
@@ -58,6 +58,7 @@ struct IpBases {
   uint32_t osssys[1];
   uint32_t pwr[1];
   uint32_t dce[3];
+  uint32_t uvd[2];
 };
 
 inline constexpr IpBases kVega10Bases{
@@ -70,6 +71,7 @@ inline constexpr IpBases kVega10Bases{
     .osssys = {0x000010A0},
     .pwr = {0x00016A00},
     .dce = {0x00000012, 0x000000C0, 0x000034C0},
+    .uvd = {0x00007800, 0x00007E00},
 };
 
 inline size_t byteOffset(const IpBases &bases, const Register &reg) {
@@ -101,6 +103,9 @@ inline size_t byteOffset(const IpBases &bases, const Register &reg) {
     break;
   case Block::kDce:
     base = bases.dce[reg.segment];
+    break;
+  case Block::kUvd:
+    base = bases.uvd[reg.segment];
     break;
   }
   return (size_t{base} + reg.offset) * 4;
@@ -838,6 +843,143 @@ inline constexpr uint32_t kIhWptrOffsetMask = 0x0003fffc;
 inline constexpr uint32_t kIhDoorbellEnable = 0x10000000;
 inline constexpr unsigned kFbLocationShift = 24;
 
+// VCN 1.0 (vcn_1_0_offset.h, vcn_1_0_sh_mask.h, and amdgpu_vcn.h's engine_status_constants), all
+// in the UVD block's second segment. See vcn.h.
+inline constexpr Register kUvdPgfsmConfig{Block::kUvd, 1, 0x00c0, "UVD_PGFSM_CONFIG"};
+inline constexpr Register kUvdPgfsmStatus{Block::kUvd, 1, 0x00c1, "UVD_PGFSM_STATUS"};
+inline constexpr Register kUvdPowerStatus{Block::kUvd, 1, 0x00c4, "UVD_POWER_STATUS"};
+inline constexpr uint32_t kUvdPowerStatusMask = 0x00000003;
+inline constexpr uint32_t kUvdPowerStatusTilesOff = 0x00000001;
+inline constexpr uint32_t kUvdPowerStatusPgEnable = 0x00000100;
+// UVD_PGFSM_CONFIG__UVDM_UVDU_PWR_ON, which vcn_1_0_disable_static_power_gating also writes into
+// UVD_POWER_STATUS.
+inline constexpr uint32_t kUvdPgfsmConfigPowerOn = 0x00000002;
+inline constexpr Register kUvdScratch2{Block::kUvd, 1, 0x00d6, "UVD_SCRATCH2"};
+inline constexpr Register kUvdScratch9{Block::kUvd, 1, 0x00dd, "UVD_SCRATCH9"};
+inline constexpr Register kUvdMifCurrUvAddrConfig{Block::kUvd, 1, 0x0184,
+                                                  "UVD_MIF_CURR_UV_ADDR_CONFIG"};
+inline constexpr Register kUvdMifRefUvAddrConfig{Block::kUvd, 1, 0x0185,
+                                                 "UVD_MIF_REF_UV_ADDR_CONFIG"};
+inline constexpr Register kUvdMifRecon1UvAddrConfig{Block::kUvd, 1, 0x0186,
+                                                    "UVD_MIF_RECON1_UV_ADDR_CONFIG"};
+inline constexpr Register kUvdMifCurrAddrConfig{Block::kUvd, 1, 0x0192, "UVD_MIF_CURR_ADDR_CONFIG"};
+inline constexpr Register kUvdMifRefAddrConfig{Block::kUvd, 1, 0x0193, "UVD_MIF_REF_ADDR_CONFIG"};
+inline constexpr Register kUvdMifRecon1AddrConfig{Block::kUvd, 1, 0x01c5,
+                                                  "UVD_MIF_RECON1_ADDR_CONFIG"};
+inline constexpr Register kUvdJpegAddrConfig{Block::kUvd, 1, 0x021f, "UVD_JPEG_ADDR_CONFIG"};
+inline constexpr Register kUvdJpegUvAddrConfig{Block::kUvd, 1, 0x0238, "UVD_JPEG_UV_ADDR_CONFIG"};
+inline constexpr Register kUvdGpcomVcpuCmd{Block::kUvd, 1, 0x03c3, "UVD_GPCOM_VCPU_CMD"};
+inline constexpr Register kUvdGpcomVcpuData0{Block::kUvd, 1, 0x03c4, "UVD_GPCOM_VCPU_DATA0"};
+inline constexpr Register kUvdGpcomVcpuData1{Block::kUvd, 1, 0x03c5, "UVD_GPCOM_VCPU_DATA1"};
+inline constexpr Register kUvdUdecDbwUvAddrConfig{Block::kUvd, 1, 0x03d2,
+                                                  "UVD_UDEC_DBW_UV_ADDR_CONFIG"};
+inline constexpr Register kUvdUdecAddrConfig{Block::kUvd, 1, 0x03d3, "UVD_UDEC_ADDR_CONFIG"};
+inline constexpr Register kUvdUdecDbAddrConfig{Block::kUvd, 1, 0x03d4, "UVD_UDEC_DB_ADDR_CONFIG"};
+inline constexpr Register kUvdUdecDbwAddrConfig{Block::kUvd, 1, 0x03d5, "UVD_UDEC_DBW_ADDR_CONFIG"};
+inline constexpr Register kUvdSuvdCgcGate{Block::kUvd, 1, 0x03e4, "UVD_SUVD_CGC_GATE"};
+inline constexpr Register kUvdSuvdCgcCtrl{Block::kUvd, 1, 0x03e6, "UVD_SUVD_CGC_CTRL"};
+inline constexpr Register kUvdVcpuCache1BarLow{Block::kUvd, 1, 0x03ec,
+                                               "UVD_LMI_VCPU_CACHE1_64BIT_BAR_LOW"};
+inline constexpr Register kUvdVcpuCache1BarHigh{Block::kUvd, 1, 0x03ed,
+                                                "UVD_LMI_VCPU_CACHE1_64BIT_BAR_HIGH"};
+inline constexpr Register kUvdVcpuCache2BarLow{Block::kUvd, 1, 0x03f0,
+                                               "UVD_LMI_VCPU_CACHE2_64BIT_BAR_LOW"};
+inline constexpr Register kUvdVcpuCache2BarHigh{Block::kUvd, 1, 0x03f1,
+                                                "UVD_LMI_VCPU_CACHE2_64BIT_BAR_HIGH"};
+inline constexpr Register kUvdNoOp{Block::kUvd, 1, 0x03ff, "UVD_NO_OP"};
+inline constexpr Register kUvdGpScratch8{Block::kUvd, 1, 0x040a, "UVD_GP_SCRATCH8"};
+// The encode rings: the first's registers, then the second's, which amdgpu numbers 2.
+inline constexpr Register kUvdRbBaseLo2{Block::kUvd, 1, 0x0421, "UVD_RB_BASE_LO2"};
+inline constexpr Register kUvdRbBaseHi2{Block::kUvd, 1, 0x0422, "UVD_RB_BASE_HI2"};
+inline constexpr Register kUvdRbSize2{Block::kUvd, 1, 0x0423, "UVD_RB_SIZE2"};
+inline constexpr Register kUvdRbRptr2{Block::kUvd, 1, 0x0424, "UVD_RB_RPTR2"};
+inline constexpr Register kUvdRbWptr2{Block::kUvd, 1, 0x0425, "UVD_RB_WPTR2"};
+inline constexpr Register kUvdRbBaseLo{Block::kUvd, 1, 0x0426, "UVD_RB_BASE_LO"};
+inline constexpr Register kUvdRbBaseHi{Block::kUvd, 1, 0x0427, "UVD_RB_BASE_HI"};
+inline constexpr Register kUvdRbSize{Block::kUvd, 1, 0x0428, "UVD_RB_SIZE"};
+inline constexpr Register kUvdRbRptr{Block::kUvd, 1, 0x0429, "UVD_RB_RPTR"};
+inline constexpr Register kUvdRbWptr{Block::kUvd, 1, 0x042a, "UVD_RB_WPTR"};
+inline constexpr Register kUvdJrbcRbRptr{Block::kUvd, 1, 0x0457, "UVD_JRBC_RB_RPTR"};
+inline constexpr Register kUvdVcpuCacheBarHigh{Block::kUvd, 1, 0x045e,
+                                               "UVD_LMI_VCPU_CACHE_64BIT_BAR_HIGH"};
+inline constexpr Register kUvdVcpuCacheBarLow{Block::kUvd, 1, 0x045f,
+                                              "UVD_LMI_VCPU_CACHE_64BIT_BAR_LOW"};
+inline constexpr Register kUvdRbcIbBarHigh{Block::kUvd, 1, 0x0466, "UVD_LMI_RBC_IB_64BIT_BAR_HIGH"};
+inline constexpr Register kUvdRbcIbBarLow{Block::kUvd, 1, 0x0467, "UVD_LMI_RBC_IB_64BIT_BAR_LOW"};
+inline constexpr Register kUvdRbcRbBarHigh{Block::kUvd, 1, 0x0468, "UVD_LMI_RBC_RB_64BIT_BAR_HIGH"};
+inline constexpr Register kUvdRbcRbBarLow{Block::kUvd, 1, 0x0469, "UVD_LMI_RBC_RB_64BIT_BAR_LOW"};
+inline constexpr Register kUvdJrbcRbBarLow{Block::kUvd, 1, 0x0503, "UVD_LMI_JRBC_RB_64BIT_BAR_LOW"};
+inline constexpr Register kUvdJrbcRbBarHigh{Block::kUvd, 1, 0x0504,
+                                            "UVD_LMI_JRBC_RB_64BIT_BAR_HIGH"};
+inline constexpr Register kUvdJrbcRbVmid{Block::kUvd, 1, 0x0508, "UVD_LMI_JRBC_RB_VMID"};
+inline constexpr Register kUvdJrbcRbWptr{Block::kUvd, 1, 0x0509, "UVD_JRBC_RB_WPTR"};
+inline constexpr Register kUvdJrbcRbCntl{Block::kUvd, 1, 0x050a, "UVD_JRBC_RB_CNTL"};
+inline constexpr uint32_t kUvdJrbcNoFetch = 0x00000001;
+inline constexpr uint32_t kUvdJrbcRptrWriteEnable = 0x00000002;
+inline constexpr Register kJpegCgcGate{Block::kUvd, 1, 0x0526, "JPEG_CGC_GATE"};
+// JPEG_CGC_GATE's JPEG and JPEG2.
+inline constexpr uint32_t kJpegCgcGateBoth = 0x00300000;
+inline constexpr Register kUvdCgcGate{Block::kUvd, 1, 0x052a, "UVD_CGC_GATE"};
+inline constexpr Register kUvdCgcCtrl{Block::kUvd, 1, 0x052c, "UVD_CGC_CTRL"};
+inline constexpr Register kUvdLmiCtrl2{Block::kUvd, 1, 0x053d, "UVD_LMI_CTRL2"};
+inline constexpr uint32_t kUvdLmiStallArbUmc = 0x00000100;
+inline constexpr Register kUvdMasterInterruptEnable{Block::kUvd, 1, 0x0540, "UVD_MASTINT_EN"};
+inline constexpr uint32_t kUvdMasterInterruptVcpu = 0x00000002;
+inline constexpr Register kUvdSystemInterruptEnable{Block::kUvd, 1, 0x0541, "UVD_SYS_INT_EN"};
+inline constexpr uint32_t kUvdSystemInterruptJrbc = 0x00000010;
+inline constexpr Register kJpegCgcCtrl{Block::kUvd, 1, 0x0565, "JPEG_CGC_CTRL"};
+inline constexpr Register kUvdLmiCtrl{Block::kUvd, 1, 0x0566, "UVD_LMI_CTRL"};
+inline constexpr uint32_t kUvdLmiWriteCleanTimerEnable = 0x00000100;
+inline constexpr uint32_t kUvdLmiMaskMcUrgent = 0x00001000;
+inline constexpr uint32_t kUvdLmiDataCoherency = 0x00002000;
+inline constexpr uint32_t kUvdLmiVcpuDataCoherency = 0x00200000;
+inline constexpr Register kUvdLmiStatus{Block::kUvd, 1, 0x0567, "UVD_LMI_STATUS"};
+inline constexpr uint32_t kUvdLmiReadClean = 0x00000001;
+inline constexpr uint32_t kUvdLmiWriteClean = 0x00000002;
+inline constexpr uint32_t kUvdLmiWriteCleanRaw = 0x00000004;
+inline constexpr uint32_t kUvdLmiVcpuWriteClean = 0x00000008;
+inline constexpr uint32_t kUvdLmiUmcWriteCleanRaw = 0x00000040;
+inline constexpr uint32_t kUvdLmiUmcReadCleanRaw = 0x00000200;
+inline constexpr Register kUvdLmiSwapCntl{Block::kUvd, 1, 0x056d, "UVD_LMI_SWAP_CNTL"};
+inline constexpr Register kUvdMpcCntl{Block::kUvd, 1, 0x0577, "UVD_MPC_CNTL"};
+inline constexpr uint32_t kUvdMpcReplacementModeMask = 0x00000038;
+inline constexpr unsigned kUvdMpcReplacementModeShift = 3;
+inline constexpr Register kUvdMpcSetMuxA0{Block::kUvd, 1, 0x0579, "UVD_MPC_SET_MUXA0"};
+inline constexpr Register kUvdMpcSetMuxB0{Block::kUvd, 1, 0x057b, "UVD_MPC_SET_MUXB0"};
+inline constexpr Register kUvdMpcSetMux{Block::kUvd, 1, 0x057d, "UVD_MPC_SET_MUX"};
+inline constexpr Register kUvdVcpuCacheOffset0{Block::kUvd, 1, 0x0582, "UVD_VCPU_CACHE_OFFSET0"};
+inline constexpr Register kUvdVcpuCacheSize0{Block::kUvd, 1, 0x0583, "UVD_VCPU_CACHE_SIZE0"};
+inline constexpr Register kUvdVcpuCacheOffset1{Block::kUvd, 1, 0x0584, "UVD_VCPU_CACHE_OFFSET1"};
+inline constexpr Register kUvdVcpuCacheSize1{Block::kUvd, 1, 0x0585, "UVD_VCPU_CACHE_SIZE1"};
+inline constexpr Register kUvdVcpuCacheOffset2{Block::kUvd, 1, 0x0586, "UVD_VCPU_CACHE_OFFSET2"};
+inline constexpr Register kUvdVcpuCacheSize2{Block::kUvd, 1, 0x0587, "UVD_VCPU_CACHE_SIZE2"};
+inline constexpr Register kUvdVcpuCntl{Block::kUvd, 1, 0x0598, "UVD_VCPU_CNTL"};
+inline constexpr uint32_t kUvdVcpuClockEnable = 0x00000200;
+inline constexpr Register kUvdSoftReset{Block::kUvd, 1, 0x05a0, "UVD_SOFT_RESET"};
+inline constexpr uint32_t kUvdSoftResetLmi = 0x00000004;
+inline constexpr uint32_t kUvdSoftResetVcpu = 0x00000008;
+inline constexpr uint32_t kUvdSoftResetLmiUmc = 0x00002000;
+inline constexpr Register kUvdRbcIbVmid{Block::kUvd, 1, 0x05a1, "UVD_LMI_RBC_IB_VMID"};
+inline constexpr Register kUvdRbcIbSize{Block::kUvd, 1, 0x05a2, "UVD_RBC_IB_SIZE"};
+inline constexpr Register kUvdRbcRbRptr{Block::kUvd, 1, 0x05a4, "UVD_RBC_RB_RPTR"};
+inline constexpr Register kUvdRbcRbWptr{Block::kUvd, 1, 0x05a5, "UVD_RBC_RB_WPTR"};
+inline constexpr Register kUvdRbcRbWptrCntl{Block::kUvd, 1, 0x05a6, "UVD_RBC_RB_WPTR_CNTL"};
+inline constexpr Register kUvdRbcRbCntl{Block::kUvd, 1, 0x05a9, "UVD_RBC_RB_CNTL"};
+inline constexpr unsigned kUvdRbcBufferSizeShift = 0;
+inline constexpr unsigned kUvdRbcBlockSizeShift = 8;
+inline constexpr uint32_t kUvdRbcNoFetch = 0x00010000;
+inline constexpr uint32_t kUvdRbcNoUpdate = 0x01000000;
+inline constexpr uint32_t kUvdRbcRptrWriteEnable = 0x10000000;
+inline constexpr Register kUvdRbcRbRptrAddr{Block::kUvd, 1, 0x05aa, "UVD_RBC_RB_RPTR_ADDR"};
+// vcn_v1_0.c's mmUVD_RBC_XX_IB_REG_CHECK_1_0 and mmUVD_REG_XX_MASK_1_0, which limit the registers
+// an indirect buffer may write.
+inline constexpr Register kUvdRbcIbRegCheck{Block::kUvd, 1, 0x05ab, "UVD_RBC_XX_IB_REG_CHECK"};
+inline constexpr Register kUvdRegMask{Block::kUvd, 1, 0x05ac, "UVD_REG_XX_MASK"};
+inline constexpr Register kUvdStatus{Block::kUvd, 1, 0x05af, "UVD_STATUS"};
+inline constexpr uint32_t kUvdStatusIdle = 0x00000002;
+inline constexpr uint32_t kUvdStatusBusy = 0x00000004;
+inline constexpr Register kUvdContextId{Block::kUvd, 1, 0x05bd, "UVD_CONTEXT_ID"};
+
 // MP 10.0 (mp_10_0_offset.h): the PSP's (MP0) and SMU's (MP1) message registers. The SMU's mailbox
 // is three of them, as smu10_smumgr.c uses them: the message, its argument (and afterwards its
 // result), and the response to the last message.
@@ -866,6 +1008,9 @@ inline constexpr uint16_t kGetMaxGfxclkFrequency = 0x2d;
 inline constexpr uint16_t kAllowGfxOff = 0x07;
 inline constexpr uint16_t kDisallowGfxOff = 0x08;
 inline constexpr uint16_t kPowerUpSdma = 0x0e;
+// VCN's power, which smu10_powergate_vcn switches around the engine's start and stop.
+inline constexpr uint16_t kPowerDownVcn = 0x0b;
+inline constexpr uint16_t kPowerUpVcn = 0x0c;
 inline constexpr uint16_t kSetGfxCgpg = 0x2f;
 // What the display needs of the data fabric and the display controller's clock (rv_ppsmc.h), as
 // amdgpu's display core asks through pp_smu.

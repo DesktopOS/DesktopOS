@@ -155,6 +155,7 @@ if arch == 'x86_64'
       'amdgpu/smu.cpp',
       'amdgpu/submitter.cpp',
       'amdgpu/vbios.cpp',
+      'amdgpu/vcn.cpp',
       'amdgpu/vm.cpp',
       'firmware/firmware.cpp',
     ),

@@ -2016,6 +2016,7 @@ if arch == 'x86_64'
     'picasso_rlc.bin',
     'picasso_rlc_am4.bin',
     'picasso_sdma.bin',
+    'picasso_vcn.bin',
     'LICENSE.amdgpu',
   ]
     desktop_command += ['--entry', '/Firmware/amdgpu/' + name, files('firmware/amdgpu' / name)[0]]

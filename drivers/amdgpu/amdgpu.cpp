@@ -26,6 +26,7 @@
 #include "smu.h"
 #include "submitter.h"
 #include "vbios.h"
+#include "vcn.h"
 
 #include <acpi.capnp.h>
 #include <acpi.rpc.h>
@@ -119,8 +120,9 @@ constexpr size_t kProbeBytes = 64;
 // below: the PSP's ring, fence and command buffer; the MMHUB's context 0 page table and default
 // page; SDMA's ring and writeback page; the IH's write pointer writeback and ring; the RLC's
 // clear-state buffer and jump tables; the CP's graphics ring and writeback page; the compute
-// queue's ring, writeback page, MQD and end-of-pipe buffer; the buffer SDMA fills; and the firmware
-// staging area.
+// queue's ring, writeback page, MQD and end-of-pipe buffer; the buffer SDMA fills; the firmware
+// staging area; and, in the last megabyte, the video engine's stack, context, rings and fences and
+// what its check runs.
 constexpr uint64_t kTmrSize = 4ull << 20;
 constexpr uint64_t kWorkSize = 4ull << 20;
 constexpr uint64_t kRingOffset = 0;
@@ -310,6 +312,23 @@ constexpr unsigned kLoggedEntries = 16;
 constexpr uint64_t kStagingOffset = 1ull << 20;
 constexpr uint64_t kStagingSize = 2ull << 20;
 
+// The video engine's memory, after the staging area, which waking reloads firmware through while
+// the engine's context must survive: the VCPU's stack and context, as amdgpu lays them out, its
+// rings, its fences, and the messages, indirect buffers and session buffer its check uses. The
+// encoder's session buffer is amdgpu_vcn_enc_ring_test_ib's 128 KB and a page.
+constexpr uint64_t kVcnStackOffset = 3ull << 20;
+constexpr uint64_t kVcnContextOffset = kVcnStackOffset + Vcn::kStackSize;
+constexpr uint64_t kVcnDecodeRingOffset = kVcnContextOffset + Vcn::kContextSize;
+constexpr uint64_t kVcnEncodeRingOffset = kVcnDecodeRingOffset + Vcn::kRingSize;
+constexpr uint64_t kVcnJpegRingOffset = kVcnEncodeRingOffset + 2 * Vcn::kRingSize;
+constexpr uint64_t kVcnFenceOffset = kVcnJpegRingOffset + Vcn::kRingSize;
+constexpr uint64_t kVcnMessageOffset = kVcnFenceOffset + 0x1000;
+constexpr uint64_t kVcnIndirectOffset = kVcnMessageOffset + 0x2000;
+constexpr uint64_t kVcnSessionOffset = kVcnIndirectOffset + 0x1000;
+constexpr size_t kVcnSessionSize = (128 << 10) + 0x1000;
+static_assert(kVcnSessionOffset + kVcnSessionSize <= kWorkSize);
+static_assert(kStagingOffset + kStagingSize <= kVcnStackOffset);
+
 // psp_gfx_if.h's psp_gfx_fw_type values for the images this driver loads.
 constexpr uint32_t kFwTypeCpMe = 1;
 constexpr uint32_t kFwTypeCpPfp = 2;
@@ -322,6 +341,7 @@ constexpr uint32_t kFwTypeSdma0 = 9;
 constexpr uint32_t kFwTypeRlcRestoreListGpm = 20;
 constexpr uint32_t kFwTypeRlcRestoreListSrm = 21;
 constexpr uint32_t kFwTypeRlcRestoreListCntl = 22;
+constexpr uint32_t kFwTypeVcn = 13;
 
 // Header offsets past amdgpu_ucode.h's common header, in bytes from the file's start: each header's
 // feature version (gfx_firmware_header_v1_0, sdma_firmware_header_v1_0, rlc_firmware_header_v2_0,
@@ -1045,6 +1065,25 @@ private:
     }
 
     base::logInfo("Firmware from %s: %s.", kFirmwareDirectory, versions.c_str());
+
+    // The video engine's, which the rest of the GPU does without.
+    auto video = Firmware::read(prefix, "vcn");
+    if (!video.valid()) {
+      base::logWarning("No video engine: not using %s: %s.", video.path().c_str(),
+                       video.error().c_str());
+      return;
+    }
+    // amdgpu_vcn_sw_init's decoding of the version, whose newer form has a nonzero encoder major
+    // version in bits 20-23.
+    auto version = video.version();
+    if ((version >> 20) & 0xf) {
+      base::logInfo("Video firmware %x: encoder %u.%u, decoder %u, revision %u.", version,
+                    (version >> 20) & 0xf, (version >> 12) & 0xff, (version >> 24) & 0xf,
+                    version & 0xfff);
+    } else {
+      base::logInfo("Video firmware %x.", version);
+    }
+    firmware_.emplace_back("vcn", std::move(video));
   }
 
   // Maps the frame buffer carve-out write-combining, as amdgpu maps the GPU's memory for the CPU,
@@ -1208,9 +1247,10 @@ private:
   }
 
   // The images amdgpu has the PSP load on this chip, in its order (the AMDGPU_UCODE_ID order), less
-  // video and display firmware, which nothing here uses. Each compute file is two images, the
-  // engine's and its jump table's; the RLC file is four, its three save/restore lists before the
-  // RLC's own. Empty, with `error` set, if a file is missing or its header points outside it.
+  // display firmware, which nothing here uses, and the video engine's if its file was not read.
+  // Each compute file is two images, the engine's and its jump table's; the RLC file is four, its
+  // three save/restore lists before the RLC's own. Empty, with `error` set, if a file is missing or
+  // its header points outside it.
   std::vector<Image> firmwareImages(std::string &error) const {
     std::vector<Image> images;
     auto add = [&](std::string name, uint32_t type, std::span<const uint8_t> bytes) {
@@ -1264,13 +1304,17 @@ private:
           rlc->slice(rlc->word(kRlcListSrmOffset), rlc->word(kRlcListSrmSize)));
     }
     add("RLC", kFwTypeRlcG, rlc->ucode());
+    if (const auto *vcn = findFirmware("vcn")) {
+      add("VCN", kFwTypeVcn, vcn->ucode());
+    }
 
     return error.empty() ? images : std::vector<Image>{};
   }
 
   // Copies each image into the staging area, page-aligned as amdgpu lays them out, and has the PSP
-  // load it. Stops at the first the PSP does not accept. Loading starts nothing: every engine stays
-  // halted until the driver starts it. False if any image was not loaded.
+  // load it. Stops at the first the PSP does not accept, but for the video engine's, whose refusal
+  // only leaves the GPU without it. Loading starts nothing: every engine stays halted until the
+  // driver starts it. False if any other image was not loaded.
   bool loadFirmware(Psp &psp, uint64_t work) {
     std::string error;
     auto images = firmwareImages(error);
@@ -1296,6 +1340,20 @@ private:
                     image.bytes.size(), image.type);
       base::logSync();
       auto result = psp.loadIpFirmware(image.type, staged);
+      if (image.type == kFwTypeVcn) {
+        vcnFirmware_ = 0;
+        if (!result.completed || result.status || !result.firmwareAddress) {
+          base::logError("The PSP did not load the video firmware (%s, status %x, at GPU %llx); "
+                         "there will be no video engine.",
+                         result.completed ? "completed" : "not completed", result.status,
+                         static_cast<unsigned long long>(result.firmwareAddress));
+          continue;
+        }
+        vcnFirmware_ = result.firmwareAddress;
+        base::logInfo("The PSP put the video firmware at GPU %llx.",
+                      static_cast<unsigned long long>(vcnFirmware_));
+        continue;
+      }
       if (!result.completed) {
         base::logError("The PSP did not complete loading %s; its status reads %x.",
                        image.name.c_str(), result.status);
@@ -1483,6 +1541,14 @@ private:
             server_->ringFailed(timeline);
           }
           counted = &rejected_;
+        } else if (entry.client == Vcn::kClient) {
+          // vcn_v1_0_process_interrupt: the decode ring's system message, or an encode ring's.
+          if (entry.source == Vcn::kSourceDecode) {
+            counted = &vcnTraps_[0];
+          } else if ((entry.source >= Vcn::kSourceEncode) &&
+                     (entry.source < Vcn::kSourceEncode + Vcn::kEncodeRings)) {
+            counted = &vcnTraps_[1 + entry.source - Vcn::kSourceEncode];
+          }
         } else if ((entry.client == kClientDce) && (entry.source == kSourceHubp0Flip)) {
           // Acknowledged at the pipe as amdgpu's display core does, or it would stay raised.
           counted = &flips_;
@@ -1716,6 +1782,7 @@ private:
       base::logError("Not serving clients, since a kernel ring may be stopped.");
       co_return;
     }
+    (void)co_await checkVideo();
     if (base::commandLineOption(kFaultCheckOption) != "1") {
       refusing.armed = !serve();
       co_return;
@@ -1891,6 +1958,242 @@ private:
     base::logInfo("The kernel rings ran %zu indirect buffers in VMID %u and reported each on the "
                   "context's progress page.",
                   std::size(kSubmissionRounds), context.vmid());
+    co_return true;
+  }
+
+  // The video engine's memory in the work area, with its firmware where the PSP last put it.
+  Vcn::Memory videoMemory() const {
+    const auto *file = findFirmware("vcn");
+    auto ring = [this](uint64_t offset) { return carveOut(work_ + offset, Vcn::kRingSize); };
+    return Vcn::Memory{
+        // vcn_v1_0_mc_resume_spg_mode's window over the firmware: the file's size and four bytes.
+        .firmware = vcnFirmware_,
+        .firmwareSize =
+            static_cast<uint32_t>(alignUp(file ? file->bytes().size() + 4 : 0, kPspPage)),
+        .stack = carveOut(work_ + kVcnStackOffset, Vcn::kStackSize),
+        .context = carveOut(work_ + kVcnContextOffset, Vcn::kContextSize),
+        .decodeRing = ring(kVcnDecodeRingOffset),
+        .encodeRings = {ring(kVcnEncodeRingOffset), ring(kVcnEncodeRingOffset + Vcn::kRingSize)},
+        .jpegRing = ring(kVcnJpegRingOffset),
+        .fences = carveOut(work_ + kVcnFenceOffset, kPspPage),
+    };
+  }
+
+  // Powers the video engine up and starts it, from a cleared stack and context as amdgpu_vcn_resume
+  // leaves them. False, with the engine powered down again, if the SMU refuses or the VCPU never
+  // reports idle.
+  bool startVideo() {
+    auto memory = videoMemory();
+    memset(const_cast<uint8_t *>(memory.stack.cpu), 0, memory.stack.size);
+    memset(const_cast<uint8_t *>(memory.context.cpu), 0, memory.context.size);
+    publish();
+    vcn_->setFirmware(vcnFirmware_);
+
+    Smu smu(mmio_);
+    auto power = smu.send(smu10::kPowerUpVcn, 0);
+    if (!power.ok()) {
+      base::logError("The SMU answered PowerUpVcn with %s (%x).", Smu::describe(power.response),
+                     power.response);
+      return false;
+    }
+    if (!vcn_->start()) {
+      base::logError("The video engine's VCPU did not report idle after ten resets.");
+      reportVideo();
+      (void)vcn_->stop();
+      (void)smu.send(smu10::kPowerDownVcn, 0);
+      return false;
+    }
+    return true;
+  }
+
+  // Stops the video engine and powers it down, as vcn_v1_0_idle_work_handler does once its rings
+  // are idle.
+  void stopVideo() {
+    if (!vcn_->stop()) {
+      base::logWarning("The video engine did not drain or power its tiles down in time.");
+      reportVideo();
+    }
+    Smu smu(mmio_);
+    auto power = smu.send(smu10::kPowerDownVcn, 0);
+    if (!power.ok()) {
+      base::logWarning("The SMU answered PowerDownVcn with %s (%x).", Smu::describe(power.response),
+                       power.response);
+    }
+  }
+
+  void reportVideo() const {
+    if (vcn_) {
+      vcn_->report([](const Vcn::Report &entry) {
+        base::logError("  %-28s %08x", entry.reg->name, entry.value);
+      });
+    }
+    if (hub_) {
+      auto fault = hub_->lastFault();
+      base::logError("  MMHUB fault status %08x at GPU %llx", fault.status,
+                     static_cast<unsigned long long>(fault.address));
+    }
+  }
+
+  // The video engine, as vcn_v1_0_hw_init and amdgpu's indirect buffer tests check it, in VMID 0:
+  // powered up and started, each ring's test, then the decoder creating and destroying a session
+  // from messages in memory and each encoder opening and closing one, each submission waited for
+  // through its trap's interrupt; then stopped and powered down until a client needs it. A failure
+  // leaves the GPU without the video engine and nothing else. True if every step passed.
+  base::Async<bool> checkVideo() {
+    if (!vcnFirmware_) {
+      co_return false;
+    }
+    // The tiling configuration amdgpu tells the engine, GB_ADDR_CONFIG after the golden settings.
+    auto addressConfig = read(kGbAddrConfig);
+    vcn_.emplace(mmio_, videoMemory(), addressConfig);
+    auto &vcn = *vcn_;
+    base::logInfo("Powering the video engine up and starting it, with its firmware at GPU %llx "
+                  "and address configuration %08x.",
+                  static_cast<unsigned long long>(vcnFirmware_), addressConfig);
+    // Only the power registers answer while the engine is powered down.
+    for (const auto *reg : {&kUvdPowerStatus, &kUvdPgfsmStatus}) {
+      dump(*reg);
+    }
+    base::logSync();
+    auto started = std::chrono::steady_clock::now();
+    if (!startVideo()) {
+      vcn_.reset();
+      co_return false;
+    }
+    base::logInfo("The video engine started in %lld ms.",
+                  static_cast<long long>(std::chrono::duration_cast<std::chrono::milliseconds>(
+                                             std::chrono::steady_clock::now() - started)
+                                             .count()));
+    for (const auto *reg : {&kUvdPowerStatus, &kUvdPgfsmStatus, &kUvdStatus, &kUvdSoftReset}) {
+      dump(*reg);
+    }
+
+    auto fail = [this](const char *what) {
+      base::logError("%s; there will be no video engine.", what);
+      reportVideo();
+      stopVideo();
+      vcn_.reset();
+    };
+
+    base::logInfo("Writing UVD_SCRATCH9 through the video decode ring.");
+    base::logSync();
+    if (!vcn.testDecodeRing()) {
+      fail("The video decode ring did not write UVD_SCRATCH9");
+      co_return false;
+    }
+    for (unsigned index = 0; index < Vcn::kEncodeRings; ++index) {
+      base::logInfo("Ending video encode ring %u.", index);
+      base::logSync();
+      if (!vcn.testEncodeRing(index)) {
+        fail("A video encode ring did not move its read pointer");
+        co_return false;
+      }
+    }
+
+    // amdgpu_vcn_dec_get_create_msg and _destroy_msg, for session 1: a decoder for a 1920x1088
+    // stream, then its end.
+    constexpr uint32_t kSession = 1;
+    constexpr uint32_t kCreate[] = {0x28, 0x38, 0x1, 0x0, kSession, 0x0,   0x1,
+                                    0x28, 0x10, 0x0, 0x7, 0x0,      0x780, 0x440};
+    constexpr uint32_t kDestroy[] = {0x28, 0x18, 0x0, 0x2, kSession, 0x0};
+    auto messages = carveOut(work_ + kVcnMessageOffset, 2 * kPspPage);
+    auto indirect = carveOut(work_ + kVcnIndirectOffset, kPspPage);
+    auto session = carveOut(work_ + kVcnSessionOffset, kVcnSessionSize);
+    memset(const_cast<uint8_t *>(messages.cpu), 0, messages.size);
+    memset(const_cast<uint8_t *>(indirect.cpu), 0, indirect.size);
+    memset(const_cast<uint8_t *>(session.cpu), 0, session.size);
+    for (size_t i = 0; i < std::size(kCreate); ++i) {
+      write32(messages.cpu + 4 * i, kCreate[i]);
+    }
+    for (size_t i = 0; i < std::size(kDestroy); ++i) {
+      write32(messages.cpu + kPspPage + 4 * i, kDestroy[i]);
+    }
+
+    // Each test's indirect buffer in its own 256-byte slot, as amdgpu aligns indirect buffers.
+    constexpr uint64_t kSlot = 0x100;
+    auto writeIndirect = [&](size_t slot, std::span<const uint32_t> dwords) {
+      for (size_t i = 0; i < dwords.size(); ++i) {
+        write32(indirect.cpu + slot * kSlot + 4 * i, dwords[i]);
+      }
+      return IndirectBuffer{indirect.gpu + slot * kSlot, static_cast<uint32_t>(dwords.size())};
+    };
+    // amdgpu_vcn_dec_send_msg: the message's address and command 0, then NOPs to 16 dwords.
+    auto decodeIndirect = [&](size_t slot, uint64_t message) {
+      uint32_t dwords[16] = {
+          mmio_.index(kUvdGpcomVcpuData0), static_cast<uint32_t>(message),
+          mmio_.index(kUvdGpcomVcpuData1), static_cast<uint32_t>(message >> 32),
+          mmio_.index(kUvdGpcomVcpuCmd),   0,
+      };
+      for (size_t i = 6; i < 16; i += 2) {
+        dwords[i] = mmio_.index(kUvdNoOp);
+      }
+      return writeIndirect(slot, dwords);
+    };
+    // amdgpu_vcn_enc_get_create_msg and _destroy_msg: session information naming the session
+    // buffer, task information, and an operation, initialize or close the session.
+    auto encodeIndirect = [&](size_t slot, uint32_t operation) {
+      uint32_t dwords[16] = {
+          0x18,
+          0x1,
+          kSession,
+          static_cast<uint32_t>(session.gpu >> 32),
+          static_cast<uint32_t>(session.gpu),
+          0x0,
+          0x14,
+          0x2,
+          0x1c,
+          0x0,
+          0x0,
+          0x8,
+          operation,
+      };
+      return writeIndirect(slot, dwords);
+    };
+    struct Test {
+      const char *what;
+      Vcn::Ring *ring;
+      Counted *traps;
+      IndirectBuffer buffer;
+    };
+    std::vector<Test> tests = {
+        {"a decode session's creation", &vcn.decode(), &vcnTraps_[0],
+         decodeIndirect(0, messages.gpu)},
+        {"its destruction", &vcn.decode(), &vcnTraps_[0],
+         decodeIndirect(1, messages.gpu + kPspPage)},
+    };
+    for (unsigned index = 0; index < Vcn::kEncodeRings; ++index) {
+      tests.push_back({"an encode session's initialization", &vcn.encode(index),
+                       &vcnTraps_[1 + index], encodeIndirect(2 + 2 * index, 0x08000001)});
+      tests.push_back({"its closing", &vcn.encode(index), &vcnTraps_[1 + index],
+                       encodeIndirect(3 + 2 * index, 0x08000002)});
+    }
+    publish();
+
+    for (const auto &test : tests) {
+      auto before = test.traps->count;
+      base::logInfo("Having the video engine run %s from an indirect buffer at GPU %llx.",
+                    test.what, static_cast<unsigned long long>(test.buffer.address));
+      base::logSync();
+      auto submitted = std::chrono::steady_clock::now();
+      auto fence = test.ring->submit(Submission{.vmid = 0, .buffers = {&test.buffer, 1}});
+      auto arrived = co_await waitForMore(*test.traps, before);
+      auto completed = test.ring->completed();
+      if (!arrived || (completed != fence)) {
+        base::logError("  Fence %x: its trap %s; the ring's fence reads %x.", fence,
+                       arrived ? "arrived" : "did not arrive", completed);
+        fail("The video engine did not finish a check");
+        co_return false;
+      }
+      base::logInfo("  Its trap arrived %lld us after submission, with fence %x written.",
+                    static_cast<long long>(std::chrono::duration_cast<std::chrono::microseconds>(
+                                               test.traps->last - submitted)
+                                               .count()),
+                    fence);
+    }
+
+    stopVideo();
+    base::logInfo("The video engine passed its checks and is powered down until a client needs "
+                  "it.");
     co_return true;
   }
 
@@ -2740,6 +3043,10 @@ private:
   // Where the driver's structures start in the carve-out; see kTmrSize.
   uint64_t work_ = 0;
   std::optional<Sdma> sdma_;
+  // Where the PSP last loaded the video firmware, or zero if it did not.
+  uint64_t vcnFirmware_ = 0;
+  // The video engine, once its check has passed; powered down between uses.
+  std::optional<Vcn> vcn_;
   std::optional<InterruptRing> ih_;
   // The kernel's record of the function, through which its message interrupt and system memory are
   // allocated.
@@ -2753,6 +3060,8 @@ private:
   Counted computeEndOfPipes_;
   Counted translatedEndOfPipes_;
   Counted flips_;
+  // The video engine's traps: the decode ring's, then each encode ring's.
+  Counted vcnTraps_[1 + Vcn::kEncodeRings];
   Counted faults_;
   Counted rejected_;
   uint32_t smuVersion_ = 0;

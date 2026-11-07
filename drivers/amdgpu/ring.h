@@ -34,17 +34,18 @@ struct Submission {
 // The most indirect buffers one submission carries.
 inline constexpr size_t kMaxIndirectBuffers = 64;
 
-// The most ring space a submission of `buffers` indirect buffers takes, in dwords: the pipeline
-// sync, VM flush and fence (34 dwords in all), four for each buffer, padded to the ring's
-// alignment.
-inline uint64_t submissionDwords(size_t buffers) {
+// The most ring space a submission of `buffers` indirect buffers takes on the CP's rings, in
+// dwords: the pipeline sync, VM flush and fence (34 dwords in all), four for each buffer, padded to
+// the ring's alignment.
+inline uint64_t pm4SubmissionDwords(size_t buffers) {
   constexpr uint64_t kFrame = 34;
   auto dwords = kFrame + 4 * uint64_t{buffers};
   return (dwords + pm4::kRingAlignment - 1) & ~(pm4::kRingAlignment - 1);
 }
 
-// A kernel ring, running in VMID 0, that runs submissions: the graphics ring or a compute queue.
-// Its fences are written in order, each a number one greater than the last.
+// A kernel ring, running in VMID 0, that runs submissions: the graphics ring, a compute queue or
+// one of the video engine's rings. Its fences are written in order, each a number one greater than
+// the last.
 class CommandRing {
 public:
   // Appends `submission` and tells the CP. Returns the value its fence will write. The caller
@@ -57,6 +58,9 @@ public:
   // Dwords written since the ring started, which only grows, and the ring's size in dwords.
   virtual uint64_t writePointer() const = 0;
   virtual uint64_t capacity() const = 0;
+
+  // The most ring space a submission of `buffers` indirect buffers takes, in dwords.
+  virtual uint64_t submissionDwords(size_t buffers) const = 0;
 
 protected:
   ~CommandRing() = default;

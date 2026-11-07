@@ -45,6 +45,8 @@ constexpr size_t kCommandBufferSize = 1024;
 constexpr size_t kCommandIdOffset = 8;
 constexpr size_t kCommandBodyOffset = 28;
 constexpr size_t kResponseStatusOffset = 864;
+constexpr size_t kResponseFirmwareLowOffset = 872;
+constexpr size_t kResponseFirmwareHighOffset = 876;
 
 // psp_gfx_cmd_setup_tmr's flag saying both addresses are given.
 constexpr uint32_t kTmrVirtualAndPhysical = 1u << 1;
@@ -129,6 +131,8 @@ Psp::Result Psp::submit(uint32_t command) {
   }
 
   result.status = read32(command_.cpu + kResponseStatusOffset);
+  result.firmwareAddress = (uint64_t{read32(command_.cpu + kResponseFirmwareHighOffset)} << 32) |
+                           read32(command_.cpu + kResponseFirmwareLowOffset);
   return result;
 }
 

@@ -1,0 +1,132 @@
+# Hardware video decoding
+
+The laptop's GPU, a Picasso APU, has a video engine, VCN 1.0, that decodes H.264, HEVC and VP9
+in hardware. This page is the plan for programs, Chromium first, to decode with it and show the
+frames without copying them through the processor. The [AMD GPU driver](amdgpu/README.md#the-video-engine)
+starts the engine and checks it (phase 1); everything after that is a **proposal**, written on
+2026-11-06 and awaiting review.
+
+## What the engine can do
+
+VCN 1.0 has one decode ring, two encode rings and a JPEG decoder, run by its own processor, the
+VCPU, from firmware the PSP loads. What Linux's amdgpu reports for the Raven family
+(`rv_video_codecs_decode` and `vega_video_codecs_encode` in `soc15.c`), which Mesa's
+`ac_video.c` agrees with:
+
+| Codec | Decode | Encode |
+| --- | --- | --- |
+| H.264 | 4096x4096, level 5.2 | 4096x4096 |
+| HEVC | 4096x4096, Main and Main 10 | 4096x4096 |
+| VP9 | 4096x4096, profiles 0 and 2 | No |
+| MPEG-2, MPEG-4 part 2, VC-1 | 1920x1088 | No |
+| JPEG | 8192x8192 | No |
+| AV1 | No | No |
+
+Everything else about the engine, as the driver drives it, is in the driver's
+[README](amdgpu/README.md#the-video-engine).
+
+## The layers
+
+A decoded frame passes through four layers, the first two in this repository's driver, the third
+in its Mesa build and the last in the [Chromium port](../../DesktopOS-Ports/chromium/README.md):
+
+1. **The driver** loads the engine's firmware, powers it up and down, and runs its rings.
+2. **The native context** lets clients submit to the rings, as they submit to the graphics and
+   compute rings now ([drivers/gpu.md](gpu.md#the-amd-native-context)). Mesa builds the
+   engine's messages and indirect buffers itself, as it does on Linux, where amdgpu checks them
+   only for secure playback (`vcn_v1_0_ring_patch_cs_in_place`), which there is none of here.
+3. **A decoding API** in user space, implemented by Mesa over the native context.
+4. **Chromium's decoder**, which parses the stream, calls that API, and hands the frames to its
+   compositor as GPU buffers.
+
+## Decisions for review
+
+Each has a recommendation, which the phases below assume.
+
+### The decoding API: VA-API through radeonsi
+
+Recommended: **VA-API**, implemented by Mesa's radeonsi driver through its Gallium VA frontend
+(`radeonsi_drv_video.so`), with libva in front of it.
+
+- Chromium 156 decodes in hardware on Linux only through VA-API (`media/gpu/vaapi`) or V4L2. It
+  has no Vulkan Video decoder, so the alternative would be one the port writes and keeps up
+  with every Chromium update.
+- radeonsi's VA driver is what Linux uses on this laptop. RADV offers Vulkan Video on VCN 1.0
+  only with `RADV_EXPERIMENTAL=video_decode`, since that engine's decode queue cannot write
+  memory, which Vulkan's events need (`radv_probe_video_decode`). Both share Mesa's VCN code
+  (`ac_vcn_dec.c`), so the driver work is the same either way, and RADV's video stays a flag
+  away for a Vulkan test.
+- The cost is in the Mesa build: radeonsi built without LLVM, compiling shaders with ACO as RADV
+  does; libelf, which radeonsi's shader loader (`ac_rtld.c`) needs and RADV does not, so a port
+  of elftoolchain's BSD-licensed libelf; libva as a system library; and a way for the VA
+  frontend to make its screen over `libgpu` rather than a DRM file descriptor, as
+  [radv_desktop.c](../ports/mesa/radv_desktop.c) does for RADV.
+
+### One VMID on both hubs
+
+Recommended: a context keeps the VMID it has on the GFXHUB and is enabled with the same VMID and
+page tables on the MMHUB, which the video engine reaches memory through. amdgpu instead grabs a
+VMID per hub at each submission (`amdgpu_vmid_grab`); here contexts already own their VMID for
+life, the limit of fourteen clients stays what it is, and no VMID changes hands while work is in
+flight. The cost is an MMHUB flush beside every GFXHUB flush of a context, including for contexts
+that never decode.
+
+### Which rings clients get
+
+Recommended: the decode ring and both encode rings, not the JPEG decoder. Mesa encodes through
+the same native context, so the encode rings cost two timelines and nothing else. JPEG 1.0 needs
+a hardware workaround written into its ring (`jpeg_v1_0_decode_ring_set_patch_ring`) and a parser
+for clients' buffers (`jpeg_v1_dec_ring_parse_cs`), and Chromium accelerates JPEG only on
+ChromeOS.
+
+### Power
+
+Recommended, as amdgpu does on this chip: the engine powered up and started at the first
+submission to any of its rings and stopped and powered down once all three have been idle for
+a second (`VCN_IDLE_TIMEOUT`), with GFXOFF disallowed while it is up
+(`vcn_v1_0_set_pg_for_begin_use` disallows it on Raven). The SMU picks the engine's clocks, as it
+picks the graphics clock now; amdgpu's automatic level also sets their range
+(`SetHardMinVcn`, `SetSoftMaxVcn` in `smu10_dpm_force_dpm_level`), which waits for a measurement
+showing it matters.
+
+### Firmware
+
+The engine runs the `picasso_vcn.bin` Linux ran in the reference captures, from 2023, rather than
+the 2026-08-10 one in the linux-firmware tag the other files come from; see
+[firmware/README.md](../firmware/README.md#amdgpu). Recommended: move to the tag's once decoding
+works, so a change of firmware is the only variable when it is tried.
+
+## Phases
+
+1. **The driver starts the engine** (done, not yet run on the laptop). The PSP loads the firmware,
+   the SMU powers the engine up, and the driver starts it, tests each ring, has the decoder create
+   and destroy a session and each encoder open and close one, and powers it down. See the
+   driver's [README](amdgpu/README.md#the-video-engine).
+2. **Clients reach the rings.** Contexts on the MMHUB; the rings behind the native context on
+   their own timelines, flushing a VMID through the engine's processor; MMHUB faults losing the
+   context they name; `QUERY_INFO` answering the engine's rings (`HW_IP_INFO`, `HW_IP_COUNT`),
+   firmware (`FW_VERSION`) and codecs (`VIDEO_CAPS`) as amdgpu does; and power as above. The
+   driver's check then runs a decode session in a client's VMID, and the TestSuite's native
+   context test creates and destroys one as a client, so the path is checked before Mesa runs.
+3. **VA-API in the system.** libelf, libva and Mesa's VA driver over the native context, with
+   libva-utils' `vainfo`, and a TestSuite check on the laptop that decodes a short H.264 and VP9
+   clip and compares the frames with checksums recorded from a software decoder.
+4. **Chromium decodes on the GPU.** `use_vaapi` for the DesktopOS target, `VaapiWrapper` opening
+   the VA display through the OS's libva rather than a DRM render node, and the Ozone platform
+   allocating the frames' buffers (`SurfaceFactoryOzone::CreateNativePixmap`) as exportable GPU
+   memory. Decoded frames go to the compositor as Chromium's dma-buf-backed shared images, whose
+   descriptors are libgpu's, which ANGLE imports through RADV
+   (`EGL_EXT_image_dma_buf_import`, `VK_EXT_external_memory_dma_buf`), as the
+   [Mesa port](../ports/mesa/README.md#radv) imports buffers now.
+
+## Gaps this exposes
+
+- **A client can stop the engine for everyone.** The VCPU's handling of a bad message, or a
+  fault in a client's VMID, is no better recovered than the CP's: there is no GPU reset
+  ([limitations](amdgpu/README.md#limitations)). Decoding untrusted media in a sandboxed GPU
+  process makes this matter more than it does for drawing.
+- **Two drivers in one process.** Chromium's GPU process would run radeonsi for decoding and
+  RADV under ANGLE, each with a context and so a VMID of its own, sharing frames through
+  `GpuContext.attach`. Fourteen contexts are shared by every client on the machine.
+- **System volume size.** radeonsi's VA driver and libva add to the system volume, whose slots
+  are 256 MB; their size is not measured yet.

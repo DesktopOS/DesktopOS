@@ -106,6 +106,7 @@ public:
 
   uint64_t writePointer() const override { return wptr_; }
   uint64_t capacity() const override { return memory_.ring.size / 4; }
+  uint64_t submissionDwords(size_t buffers) const override { return pm4SubmissionDwords(buffers); }
 
   uint64_t readPointer() const;
   uint64_t writtenBackReadPointer() const;
