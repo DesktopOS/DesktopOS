@@ -3,6 +3,7 @@
 #include <string>
 #include <ui/controls.h>
 #include <utility>
+#include <vector>
 #include <window/window.h>
 
 namespace desktop::ui {
@@ -16,8 +17,11 @@ public:
   // The owning input coroutine services clipboard work after each event. The answer reports
   // whether editing changed (copy returns false). No detached tasks are created. Keep this Input,
   // Tree and Window alive until the call completes or drains.
-  bool clipboardPending() const { return clipboard_.has_value(); }
+  bool clipboardPending() const { return clipboard_.has_value() || !copies_.empty(); }
   base::Async<bool> clipboard(Tree &tree, window::Window &window);
+
+  // Writes text a control asked to have copied (Tree::takeCopy) at the next clipboard().
+  void copy(std::string text);
 
   // What Super+O asked to be opened: the focused text field's selection, or all of it when nothing
   // is selected, which the owner sends to Open.plumb. Taken once. See services/open.md#plumbing.
@@ -25,12 +29,12 @@ public:
   std::string takePlumb() { return std::exchange(plumb_, std::nullopt).value_or(std::string()); }
 
 private:
-  enum class Clipboard { Copy, Cut, Paste };
   struct ClipboardRequest {
-    Clipboard kind;
+    Tree::Edit kind;
     TextTarget target;
   };
   std::optional<ClipboardRequest> clipboard_;
+  std::vector<std::string> copies_;
   uint64_t clipboardGeneration_ = 0;
   std::optional<std::string> plumb_;
   uint64_t clickTime_ = 0;

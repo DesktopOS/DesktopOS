@@ -229,7 +229,7 @@ public:
     if (tree.captured() == node.id) {
       tree.dropCapture();
     }
-    return edit(tree, node, press.key, press.shift, press.control);
+    return edit(tree, node, command(press), press.shift, press.control);
   }
   void interrupted(Tree &tree, Node &node) const override {
     if (tree.captured() == node.id) {
@@ -310,7 +310,7 @@ public:
     auto choose = [&](Tree::Edit edit) {
       return Action{state.menuLifetime.token(), [&tree, edit] { tree.requestEdit(edit); }};
     };
-    bool selected = !target->selected().empty();
+    bool selected = !target->selected.empty();
     state.menuTarget = std::move(*target);
     openMenu(
         tree, node, x, y,
@@ -318,6 +318,56 @@ public:
          menuItem("copy", "Copy", choose(Tree::Edit::Copy), selected, MenuMark::None, "Super+C"),
          menuItem("paste", "Paste", choose(Tree::Edit::Paste), true, MenuMark::None, "Super+V")});
     return true;
+  }
+
+  // Its selection for the clipboard, none in a secret field, and all of its value for Super+O when
+  // nothing is selected, as an address bar's.
+  std::optional<TextTarget> target(Tree &, Node &node) const override {
+    auto &state = *stateOf<TextState>(node);
+    sync(state);
+    TextTarget result{node.id, state.editing.identity, state.editing.revision, state.caret,
+                      state.anchor};
+    result.secret = options_.secret;
+    if (!options_.secret) {
+      auto first = std::min(state.caret, state.anchor);
+      result.selected =
+          state.editing.value.substr(first, std::max(state.caret, state.anchor) - first);
+      result.plumbed = result.selected.empty() ? state.editing.value : result.selected;
+    }
+    return result;
+  }
+  // A cut deletes the selection; a paste takes the clipboard's first line, with tabs as spaces, and
+  // leaves the selection when there is none, or when it holds what the field refuses.
+  bool edit(Tree &tree, Node &node, Tree::Edit edit,
+            std::optional<std::string> text) const override {
+    auto &state = *stateOf<TextState>(node);
+    tree.dropCapture();
+    if (edit == Tree::Edit::Copy) {
+      return false;
+    }
+    std::string value;
+    if (edit == Tree::Edit::Paste) {
+      if (!text) {
+        return false;
+      }
+      value = std::move(*text);
+      if (auto end = value.find_first_of("\r\n"); end != std::string::npos) {
+        value.resize(end);
+      }
+      std::replace(value.begin(), value.end(), '\t', ' ');
+      if (value.empty()) {
+        return false;
+      }
+    }
+    return replace(tree, node, std::min(state.caret, state.anchor),
+                   std::max(state.caret, state.anchor), std::move(value), TextEdit::None);
+  }
+  bool text(Tree &tree, Node &node, std::string_view value) const override {
+    auto &state = *stateOf<TextState>(node);
+    sync(state);
+    tree.dropCapture();
+    return replace(tree, node, std::min(state.caret, state.anchor),
+                   std::max(state.caret, state.anchor), std::string(value), TextEdit::Insert);
   }
 
   // The field a node with text state declares.
@@ -431,15 +481,49 @@ public:
     reveal(tree, node);
     return true;
   }
-  static bool edit(const Tree &tree, Node &node, Key key, bool shift, bool control) {
+  // What a key does: a key of its own, or one of the chords that select everything, undo and redo:
+  // Control+A, Control+Z, and Control+Y or Control+Shift+Z.
+  enum class Command { None, Key, SelectAll, Undo, Redo };
+  struct Commanded {
+    Command command = Command::None;
+    Key key = Key::Character;
+  };
+  static Commanded command(const KeyPress &press) {
+    if (press.alt) {
+      return {};
+    }
+    if (press.key != Key::Character) {
+      return {Command::Key, press.key};
+    }
+    if (!press.control) {
+      return {};
+    }
+    if (press.letter('a')) {
+      return {Command::SelectAll};
+    }
+    if (press.letter('z')) {
+      return {press.shift ? Command::Redo : Command::Undo};
+    }
+    if (press.letter('y')) {
+      return {Command::Redo};
+    }
+    return {};
+  }
+  static bool edit(const Tree &tree, Node &node, Commanded commanded, bool shift, bool control) {
     auto &state = *stateOf<TextState>(node);
     of(node).sync(state);
     auto &editing = state.editing;
     size_t first = std::min(state.caret, state.anchor), last = std::max(state.caret, state.anchor);
-    if (key == Key::Undo || key == Key::Redo) {
+    auto key = commanded.key;
+    if (commanded.command == Command::None) {
       editing.group = TextEdit::None;
-      auto &from = key == Key::Undo ? editing.undo : editing.redo;
-      auto &to = key == Key::Undo ? editing.redo : editing.undo;
+      return false;
+    }
+    if (commanded.command == Command::Undo || commanded.command == Command::Redo) {
+      editing.group = TextEdit::None;
+      bool undoing = commanded.command == Command::Undo;
+      auto &from = undoing ? editing.undo : editing.redo;
+      auto &to = undoing ? editing.redo : editing.undo;
       if (from.empty()) {
         return false;
       }
@@ -469,6 +553,13 @@ public:
                                                             : TextEdit::Delete);
     }
     size_t next = state.caret;
+    if (commanded.command == Command::SelectAll) {
+      editing.group = TextEdit::None;
+      state.anchor = 0;
+      state.caret = editing.value.size();
+      reveal(tree, node);
+      return true;
+    }
     switch (key) {
     case Key::Left:
       next = !shift && first != last ? first
@@ -485,11 +576,6 @@ public:
       break;
     case Key::End:
       next = editing.value.size();
-      break;
-    case Key::SelectAll:
-      state.anchor = 0;
-      next = editing.value.size();
-      shift = true;
       break;
     default:
       editing.group = TextEdit::None;
@@ -524,56 +610,6 @@ float TextField::offset(const Node &node) {
   return state ? state->offset : 0;
 }
 
-std::optional<TextTarget> Tree::textTarget() {
-  auto node = findMutable(focus_);
-  auto *state = node ? stateOf<TextState>(*node) : nullptr;
-  if (!active_ || !state || !enabled(node->element)) {
-    return {};
-  }
-  const auto &field = FieldControl::of(*node);
-  field.sync(*state);
-  return TextTarget{focus_,
-                    state->editing.identity,
-                    state->editing.revision,
-                    {state->editing.value, state->caret, state->anchor},
-                    field.secret()};
-}
-bool Tree::matches(const TextTarget &target) {
-  auto current = textTarget();
-  return current && current->id == target.id && current->identity == target.identity &&
-         current->revision == target.revision && current->state.value == target.state.value &&
-         current->state.caret == target.state.caret && current->state.anchor == target.state.anchor;
-}
-bool Tree::replace(const TextTarget &target, std::string value) {
-  if (!matches(target)) {
-    return false;
-  }
-  auto node = findMutable(target.id);
-  const auto &state = *stateOf<TextState>(*node);
-  dropCapture();
-  return FieldControl::replace(*this, *node, std::min(state.caret, state.anchor),
-                               std::max(state.caret, state.anchor), std::move(value),
-                               TextEdit::None);
-}
-bool Tree::text(std::string value) {
-  // An open overlay takes the keys, typing included.
-  if (!overlay_.empty() || value.empty()) {
-    return false;
-  }
-  auto target = textTarget();
-  if (!target) {
-    // Typing at a control that is not a field, as a table finds a row by its name.
-    auto *focused = active_ ? findMutable(focus_) : nullptr;
-    return focused && enabled(focused->element) &&
-           focused->element.control->text(*this, *focused, value);
-  }
-  auto node = findMutable(target->id);
-  const auto &state = *stateOf<TextState>(*node);
-  dropCapture();
-  return FieldControl::replace(*this, *node, std::min(state.caret, state.anchor),
-                               std::max(state.caret, state.anchor), std::move(value),
-                               TextEdit::Insert);
-}
 Element field(std::string key, std::string name, Binding<std::string> value, FieldOptions options) {
   Element result;
   result.key = std::move(key);

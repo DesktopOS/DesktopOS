@@ -1,11 +1,77 @@
 #include <cmath>
 #include <ctime>
 #include <keyboard.capnp.h>
+#include <optional>
 #include <pointer.capnp.h>
 #include <ui/input.h>
 #include <utility>
 
 namespace desktop::ui {
+namespace {
+// The keys that do not type, by their framework names.
+std::optional<Key> keyOf(::Key physical) {
+  switch (physical) {
+  case ::Key::TAB:
+    return Key::Tab;
+  case ::Key::ENTER:
+  case ::Key::KP_ENTER:
+    return Key::Enter;
+  case ::Key::SPACE:
+    return Key::Space;
+  case ::Key::BACKSPACE:
+    return Key::Backspace;
+  case ::Key::DELETE:
+    return Key::Delete;
+  case ::Key::INSERT:
+    return Key::Insert;
+  case ::Key::LEFT:
+    return Key::Left;
+  case ::Key::RIGHT:
+    return Key::Right;
+  case ::Key::HOME:
+    return Key::Home;
+  case ::Key::END:
+    return Key::End;
+  case ::Key::UP:
+    return Key::Up;
+  case ::Key::DOWN:
+    return Key::Down;
+  case ::Key::PAGE_UP:
+    return Key::PageUp;
+  case ::Key::PAGE_DOWN:
+    return Key::PageDown;
+  case ::Key::ESCAPE:
+    return Key::Escape;
+  case ::Key::F1:
+    return Key::F1;
+  case ::Key::F2:
+    return Key::F2;
+  case ::Key::F3:
+    return Key::F3;
+  case ::Key::F4:
+    return Key::F4;
+  case ::Key::F5:
+    return Key::F5;
+  case ::Key::F6:
+    return Key::F6;
+  case ::Key::F7:
+    return Key::F7;
+  case ::Key::F8:
+    return Key::F8;
+  case ::Key::F9:
+    return Key::F9;
+  case ::Key::F10:
+    return Key::F10;
+  case ::Key::F11:
+    return Key::F11;
+  case ::Key::F12:
+    return Key::F12;
+  default:
+    return std::nullopt;
+  }
+}
+} // namespace
+
 bool Input::accept(Tree &tree, const window::Event &event, const Id &popupTrigger) {
   if (event.kind == window::Input::kReset || event.kind == window::Input::kUnfocused ||
       event.kind == window::Input::kFocused) {
@@ -32,9 +98,8 @@ bool Input::accept(Tree &tree, const window::Event &event, const Id &popupTrigge
   }
   // A secret field's text is never sent anywhere.
   if (event.kind == window::Input::kPlumb) {
-    if (auto target = tree.textTarget(); target && !target->secret) {
-      auto selected = target->selected();
-      plumb_ = selected.empty() ? target->state.value : selected;
+    if (auto target = tree.textTarget(); target && !target->secret && !target->plumbed.empty()) {
+      plumb_ = std::move(target->plumbed);
     }
     return false;
   }
@@ -42,12 +107,12 @@ bool Input::accept(Tree &tree, const window::Event &event, const Id &popupTrigge
       event.kind == window::Input::kPaste) {
     auto target = tree.textTarget();
     if (clipboard_ || !target ||
-        (event.kind != window::Input::kPaste && target->selected().empty())) {
+        (event.kind != window::Input::kPaste && target->selected.empty())) {
       return false;
     }
-    auto kind = event.kind == window::Input::kCopy  ? Clipboard::Copy
-                : event.kind == window::Input::kCut ? Clipboard::Cut
-                                                    : Clipboard::Paste;
+    auto kind = event.kind == window::Input::kCopy  ? Tree::Edit::Copy
+                : event.kind == window::Input::kCut ? Tree::Edit::Cut
+                                                    : Tree::Edit::Paste;
     clipboard_ = ClipboardRequest{kind, std::move(*target)};
     return false;
   }
@@ -110,9 +175,6 @@ bool Input::accept(Tree &tree, const window::Event &event, const Id &popupTrigge
   bool press = event.keyAction != static_cast<uint8_t>(::KeyAction::RELEASE);
   bool repeat = event.keyAction == static_cast<uint8_t>(::KeyAction::REPEAT);
   auto physical = static_cast<::Key>(event.key);
-  if (physical == ::Key::KP_ENTER) {
-    physical = ::Key::ENTER;
-  }
   switch (physical) {
   case ::Key::LEFT_SHIFT:
     leftShift_ = press;
@@ -139,98 +201,65 @@ bool Input::accept(Tree &tree, const window::Event &event, const Id &popupTrigge
   if (physical == ::Key::SPACE && !press) {
     return tree.keyUp(Key::Space);
   }
-  if (!press || leftAlt_ || rightAlt_) {
+  if (!press) {
     return false;
   }
   clicks_ = 0;
-  bool shift = leftShift_ || rightShift_;
-  bool control = leftControl_ || rightControl_;
-  auto key = [&](Key value) { return tree.key(value, shift, repeat, control); };
-  if (control) {
-    switch (physical) {
-    case ::Key::A:
-      return key(Key::SelectAll);
-    case ::Key::Z:
-      return key(shift ? Key::Redo : Key::Undo);
-    case ::Key::Y:
-      return key(Key::Redo);
-    case ::Key::LEFT:
-      return key(Key::Left);
-    case ::Key::RIGHT:
-      return key(Key::Right);
-    case ::Key::HOME:
-      return key(Key::Home);
-    case ::Key::END:
-      return key(Key::End);
-    case ::Key::BACKSPACE:
-      return key(Key::Backspace);
-    case ::Key::DELETE:
-      return key(Key::Delete);
-    default:
-      return false;
-    }
-  }
-  switch (physical) {
-  case ::Key::TAB:
-    return key(Key::Tab);
-  case ::Key::ENTER:
-    return key(Key::Enter);
-  case ::Key::BACKSPACE:
-    return key(Key::Backspace);
-  case ::Key::DELETE:
-    return key(Key::Delete);
-  case ::Key::LEFT:
-    return key(Key::Left);
-  case ::Key::RIGHT:
-    return key(Key::Right);
-  case ::Key::HOME:
-    return key(Key::Home);
-  case ::Key::END:
-    return key(Key::End);
-  case ::Key::UP:
-    return key(Key::Up);
-  case ::Key::DOWN:
-    return key(Key::Down);
-  case ::Key::PAGE_UP:
-    return key(Key::PageUp);
-  case ::Key::PAGE_DOWN:
-    return key(Key::PageDown);
-  case ::Key::ESCAPE:
-    return key(Key::Escape);
-  case ::Key::SPACE:
-    if (key(Key::Space)) {
+  KeyPress chord;
+  chord.shift = leftShift_ || rightShift_;
+  chord.control = leftControl_ || rightControl_;
+  chord.alt = leftAlt_ || rightAlt_;
+  chord.repeat = repeat;
+  if (auto named = keyOf(physical)) {
+    chord.key = *named;
+    if (tree.key(chord)) {
       return true;
     }
-    return tree.text(" ");
-  default:
-    break;
+    // A space no control took is typed.
+    return physical == ::Key::SPACE && !chord.control && !chord.alt && tree.text(" ");
   }
-  // What the key types, from the compositor's keymap (window::Event::text).
-  return !event.text.empty() && tree.text(event.text);
+  // What the key types, from the compositor's keymap (window::Event::text): typed text without
+  // Control or Alt, and the chord with either.
+  if (event.text.empty()) {
+    return false;
+  }
+  if (!chord.control && !chord.alt) {
+    return tree.text(event.text);
+  }
+  chord.key = Key::Character;
+  chord.text = event.text;
+  return tree.key(chord);
 }
+
+void Input::copy(std::string text) {
+  // An edit already waiting goes first; this one is written after it.
+  copies_.push_back(std::move(text));
+}
+
 base::Async<bool> Input::clipboard(Tree &tree, window::Window &window) {
   auto generation = clipboardGeneration_;
+  // Text a control asked to have copied is written as it asked, whatever has focus since.
+  for (auto copies = std::exchange(copies_, {}); auto &text : copies) {
+    (void)co_await window.writeClipboard(text);
+  }
   auto pending = std::exchange(clipboard_, {});
   if (!pending) {
     co_return false;
   }
-  if (pending->kind != Clipboard::Paste) {
-    bool copied = co_await window.writeClipboard(pending->target.selected());
-    bool removed = copied && generation == clipboardGeneration_ &&
-                   pending->kind == Clipboard::Cut && tree.replace(pending->target, {});
-    co_return removed;
+  if (pending->kind != Tree::Edit::Paste) {
+    bool copied = co_await window.writeClipboard(pending->target.selected);
+    co_return copied &&generation == clipboardGeneration_ &&
+        pending->kind == Tree::Edit::Cut &&tree.edit(pending->target, Tree::Edit::Cut);
   }
+  // The control decides what of the text it takes: a field the first line. A clipboard without
+  // text pastes nothing, which the control hears too, as an editor falls back on what it yanked.
   std::string text;
-  if (!co_await window.readClipboard(text) || generation != clipboardGeneration_) {
+  bool read = co_await window.readClipboard(text);
+  if (generation != clipboardGeneration_) {
     co_return false;
   }
-  // A single-line field takes the first line and treats tabs as spaces. Unsupported bytes or
-  // a value above the field limit reject the entire insertion in Tree::replace.
-  auto end = text.find_first_of("\r\n");
-  if (end != std::string::npos) {
-    text.resize(end);
-  }
-  std::replace(text.begin(), text.end(), '\t', ' ');
-  co_return !text.empty() && tree.replace(pending->target, std::move(text));
+  co_return tree.edit(pending->target, Tree::Edit::Paste,
+                      read && !text.empty() ? std::optional<std::string>(std::move(text))
+                                            : std::nullopt);
 }
 } // namespace desktop::ui

@@ -22,6 +22,7 @@ void Control::arrange(Tree &, Node &) const {}
 void Control::arranged(Tree &, Node &) const {}
 Id Control::tabStop(Tree &, Node &node) const { return node.id; }
 bool Control::key(Tree &, Node &, const KeyPress &) const { return false; }
+bool Control::claims(const Tree &, const Node &, const KeyPress &) const { return false; }
 bool Control::reveal(Tree &, Node &, Rect) const { return false; }
 void Control::interrupted(Tree &, Node &) const {}
 Grip Control::press(Tree &, Node &, const PointerPress &) const { return Grip::Hold; }
@@ -29,6 +30,8 @@ bool Control::drag(Tree &, Node &, float, float) const { return false; }
 bool Control::release(Tree &, Node &, float, float) const { return false; }
 bool Control::moved(Tree &, Node &, float, float) const { return false; }
 bool Control::text(Tree &, Node &, std::string_view) const { return false; }
+std::optional<TextTarget> Control::target(Tree &, Node &) const { return std::nullopt; }
+bool Control::edit(Tree &, Node &, Tree::Edit, std::optional<std::string>) const { return false; }
 void Control::activate(Tree &, Node &node) const {
   auto action = node.element.action;
   action.invoke();

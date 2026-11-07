@@ -118,6 +118,9 @@ fallback to other installed fonts. Appearance settings name families as the font
 
 [Terminal](../services/terminal.md) cells follow `wcwidth`, as the programs writing to it count:
 wide characters take two cells, and combining marks join the character before them.
+[width.h](../user-include/text/width.h)'s `text::columns` counts cells the same way for code that
+lays text out in cells itself; it is generated from the same database and checked in, so host
+tests and the system agree.
 
 ## Keyboard text
 

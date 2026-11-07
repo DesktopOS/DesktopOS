@@ -21,12 +21,20 @@ bool Fonts::open(const Appearance &appearance) {
   faces_.reset();
   size_ = appearance.ui.size;
   family_ = installedFamily(appearance.ui, Appearance{}.ui);
+  monospace_ = appearance.monospace;
+  monospace_.family = installedFamily(appearance.monospace, Appearance{}.monospace);
   return installed(family_);
 }
 
 void Fonts::restyle(const Appearance &appearance) {
   faces_.reset();
   size_ = appearance.ui.size;
+  // A fixed-width family that is not installed keeps the one in use.
+  monospace_.size = appearance.monospace.size;
+  monospace_.bold = appearance.monospace.bold;
+  if (installed(appearance.monospace.family)) {
+    monospace_.family = appearance.monospace.family;
+  }
   if (appearance.ui.family == family_) {
     return;
   }
@@ -42,7 +50,8 @@ Faces *Fonts::at(uint32_t scale) {
   if (faces_ && faces_->scale() == scale) {
     return faces_.get();
   }
-  faces_ = Faces::open(family_, size_, scale);
+  faces_ =
+      Faces::open(family_, size_, scale, true, monospace_.family.empty() ? nullptr : &monospace_);
   ++generation_;
   return faces_.get();
 }

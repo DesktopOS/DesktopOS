@@ -83,11 +83,6 @@ struct Shown {
   bool entered = false;   // Enter would press it.
 };
 
-struct KeyPress {
-  Key key;
-  bool shift = false, control = false, repeat = false;
-};
-
 struct PointerPress {
   float x = 0, y = 0;
   bool extend = false;  // Shift is held.
@@ -174,6 +169,11 @@ public:
   // first, as Up and Down scroll the region around a button.
   virtual bool key(Tree &tree, Node &node, const KeyPress &press) const;
 
+  // Whether it takes `press` while it has focus before the tree acts on it, as an editor takes Tab
+  // and Enter rather than have them move focus or press the default button. Only a control that
+  // claims a key with Alt held is given it. Claimed keys go to key(), and not to the containers.
+  virtual bool claims(const Tree &tree, const Node &node, const KeyPress &press) const;
+
   // Scrolls the least that shows `area` of a descendant, in the tree's coordinates, as Tab and the
   // arrows reveal what they focus. Whether it moved.
   virtual bool reveal(Tree &tree, Node &node, Rect area) const;
@@ -192,9 +192,19 @@ public:
   // pointer moves over it, including when it has just become hovered.
   virtual bool moved(Tree &tree, Node &node, float x, float y) const;
 
-  // Typing while it has focus and is not a text field, as a table finds the row whose name begins
-  // with what was typed. Whether it changed anything.
+  // Typing while it has focus: a field inserts it, and a table finds the row whose name begins with
+  // what was typed. Whether it changed anything.
   virtual bool text(Tree &tree, Node &node, std::string_view value) const;
+
+  // The text it edits, for the clipboard and plumbing, while it has focus: what is selected, what
+  // Super+O sends, and what tells an edit finishing later whether it has changed
+  // (Tree::textTarget). None, unless overridden: it edits no text.
+  virtual std::optional<TextTarget> target(Tree &tree, Node &node) const;
+
+  // The end of a clipboard edit on the target it gave, which the tree has checked still matches: a
+  // Cut whose copy was written deletes the selection, and a Paste replaces it with `text`, or with
+  // nothing when the clipboard held no text. Whether it changed anything.
+  virtual bool edit(Tree &tree, Node &node, Tree::Edit edit, std::optional<std::string> text) const;
 
   // Space let go of, Enter on the default button, or a held press released over it. Invokes the
   // declaration's action unless overridden.

@@ -29,6 +29,11 @@ void check(bool condition, const char *message) {
   }
 }
 
+// Control with the key that types `text`, as Input passes a chord: Control+A is "a".
+ui::KeyPress control(std::string text, bool shift = false) {
+  return {.key = ui::Key::Character, .shift = shift, .control = true, .text = std::move(text)};
+}
+
 // A press and a release in the same place, which is what activates a control.
 bool click(ui::Tree &tree, float x, float y) {
   bool pressed = tree.press(x, y);
@@ -50,30 +55,30 @@ void editing() {
   tree.hover(x(3), 12);
   tree.unhover();
   tree.release(x(3), 12);
-  check(tree.textTarget()->selected() == "ne", "selection drag survives leaving the window");
+  check(tree.textTarget()->selected == "ne", "selection drag survives leaving the window");
   tree.key(ui::Key::Right);
   check(ui::TextField::caret(*tree.find("edit")) == 3 &&
             ui::TextField::anchor(*tree.find("edit")) == 3,
         "an arrow collapses selection toward its direction");
   tree.key(ui::Key::Right, true, false, true);
-  check(tree.textTarget()->selected() == " ", "Ctrl Shift moves the active end by a word");
+  check(tree.textTarget()->selected == " ", "Ctrl Shift moves the active end by a word");
   tree.key(ui::Key::Right, true, false, true);
-  check(tree.textTarget()->selected() == " two_three", "word navigation includes underscores");
+  check(tree.textTarget()->selected == " two_three", "word navigation includes underscores");
   tree.text("X");
   tree.text("Y");
   check(value.get() == "oneXY, four", "typing replaces selection then inserts at the caret");
-  tree.key(ui::Key::Undo);
+  tree.key(control("z"));
   check(value.get() == "oneX, four", "selection replacement is its own undo step");
-  tree.key(ui::Key::Undo);
-  check(value.get() == "one two_three, four" && tree.textTarget()->selected() == " two_three",
+  tree.key(control("z"));
+  check(value.get() == "one two_three, four" && tree.textTarget()->selected == " two_three",
         "undo restores the text and selection");
-  tree.key(ui::Key::Redo);
-  tree.key(ui::Key::Redo);
+  tree.key(control("y"));
+  tree.key(control("y"));
   tree.key(ui::Key::Home);
   tree.text("A");
   tree.update(view());
   tree.text("B");
-  tree.key(ui::Key::Undo);
+  tree.key(control("z"));
   check(value.get() == "oneXY, four", "typing groups survive declaration updates");
   tree.key(ui::Key::Home);
   tree.key(ui::Key::Delete, false, false, true);
@@ -83,19 +88,19 @@ void editing() {
   check(value.get() == ", ", "Ctrl Backspace removes the previous word");
   value.set("one two_three, four");
   tree.update(view());
-  check(!tree.key(ui::Key::Undo), "external bound values discard stale edit history");
+  check(!tree.key(control("z")), "external bound values discard stale edit history");
   tree.press(x(5), 12, false, 2);
   tree.release(x(5), 12);
-  check(tree.textTarget()->selected() == "two_three", "double click selects a word");
+  check(tree.textTarget()->selected == "two_three", "double click selects a word");
   tree.press(x(5), 12, false, 3);
   tree.release(x(5), 12);
-  check(tree.textTarget()->selected() == value.get(), "triple click selects the whole field");
+  check(tree.textTarget()->selected == value.get(), "triple click selects the whole field");
   tree.key(ui::Key::Home);
   tree.press(x(3), 12, true);
   tree.release(x(3), 12);
-  check(tree.textTarget()->selected() == "one", "Shift click extends the existing anchor");
+  check(tree.textTarget()->selected == "one", "Shift click extends the existing anchor");
   auto before = value.get();
-  check(tree.context(x(3) - 1, 12) && tree.textTarget()->selected() == "one" &&
+  check(tree.context(x(3) - 1, 12) && tree.textTarget()->selected == "one" &&
             ui::names(tree.overlay(), "edit"),
         "context click preserves selection through the last selected glyph and opens a menu");
   // The menu opens at the pointer: Cut, Copy and Paste, chosen by the arrows or the pointer.
@@ -110,8 +115,8 @@ void editing() {
   tree.press(230, 12);
   check(tree.overlay().empty(), "a press outside the menu dismisses it");
   tree.release(230, 12);
-  check(tree.textTarget()->selected() == "one", "context click does not begin a selection drag");
-  check(tree.context(x(5), 12) && tree.textTarget()->selected().empty() &&
+  check(tree.textTarget()->selected == "one", "context click does not begin a selection drag");
+  check(tree.context(x(5), 12) && tree.textTarget()->selected.empty() &&
             ui::TextField::caret(*tree.find("edit")) == 5,
         "context click outside selection places the caret");
   tree.key(ui::Key::Down);
@@ -124,14 +129,17 @@ void editing() {
   tree.key(ui::Key::Right, true);
   auto target = *tree.textTarget();
   tree.update(view());
-  check(tree.replace(target, "first"), "clipboard edit tokens survive unchanged declarations");
-  check(!tree.replace(target, "late"), "clipboard edit tokens reject changed values");
+  check(tree.edit(target, ui::Tree::Edit::Paste, "first"),
+        "clipboard edit tokens survive unchanged declarations");
+  check(!tree.edit(target, ui::Tree::Edit::Paste, "late"),
+        "clipboard edit tokens reject changed values");
   target = *tree.textTarget();
   tree.update(ui::column("root", {}));
   tree.update(view());
   tree.key(ui::Key::Tab);
-  check(!tree.replace(target, "late"), "removed and recreated IDs reject old clipboard edits");
-  tree.key(ui::Key::SelectAll);
+  check(!tree.edit(target, ui::Tree::Edit::Paste, "late"),
+        "removed and recreated IDs reject old clipboard edits");
+  tree.key(control("a"));
   tree.text("01234567890123456789");
   tree.layout(60, 40, 4);
   float offset = ui::TextField::offset(*tree.find("edit"));
@@ -146,8 +154,8 @@ void editing() {
   check(tree.text("abc") && value.get() == "abc",
         "selection replacement observes the resulting length");
   check(!tree.text("d"), "field limit rejects an insertion without changing the value");
-  tree.key(ui::Key::SelectAll);
-  check(tree.text("abc") && tree.textTarget()->selected().empty(),
+  tree.key(control("a"));
+  check(tree.text("abc") && tree.textTarget()->selected.empty(),
         "typing an identical value still collapses its selection");
   tree.focusWindow(false);
   check(!tree.textTarget() && !tree.text("x"),
@@ -930,7 +938,7 @@ void colorPicker() {
   tree.key(ui::Key::Tab);
   check(!ui::ColorPicker::panel(tree).shown && ui::names(tree.focus(), "color/hex"),
         "Tab dismisses the panel and reaches its hex field");
-  tree.key(ui::Key::SelectAll);
+  tree.key(control("a"));
   check(tree.text("#abcdef") && value.get() == "#abcdef" && !tree.text("0"),
         "the shared hex field accepts direct input and enforces seven bytes");
   tree.update(view());
@@ -1530,7 +1538,7 @@ void secretPainting() {
     tree.measure([&](std::string_view text) { return faces->measure(text); });
     tree.layout(width, height, 4);
     tree.key(ui::Key::Tab);
-    tree.key(ui::Key::SelectAll);
+    tree.key(control("a"));
     std::vector<uint32_t> pixels(width * height);
     auto surface = drawing::wrapRaster({pixels.data(), width, height, width * 4});
     check(surface &&
@@ -1718,7 +1726,7 @@ void raster(const char *output) {
       tree.layout(width, height);
       tree.key(ui::Key::Tab);
       tree.key(ui::Key::Tab);
-      tree.key(ui::Key::SelectAll);
+      tree.key(control("a"));
       sk_sp<SkPicture> picture;
       {
         auto faces = ui::Faces::open(kFamily, 14, scale);
@@ -2699,10 +2707,11 @@ int tests(const char *output) {
     click(tree, 20, 12);
     check(ui::TextField::caret(*tree.find("password")) == 2,
           "secret caret hit testing measures mask glyphs");
-    tree.key(ui::Key::SelectAll);
+    tree.key(control("a"));
     auto target = tree.textTarget();
-    check(target && target->selected().empty(), "secret selections expose no clipboard text");
-    check(tree.replace(*target, "new password") && value.get() == "new password",
+    check(target && target->selected.empty(), "secret selections expose no clipboard text");
+    check(tree.edit(*target, ui::Tree::Edit::Paste, "new password") &&
+              value.get() == "new password",
           "secret fields accept replacement text for paste");
 
     // An asterisk per character a person sees, however many bytes it takes.

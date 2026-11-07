@@ -21,6 +21,7 @@
 #include <ui/settings/window.h>
 #include <unistd.h>
 #include <window/fence.h>
+#include <window/keymap.h>
 #include <window/window.h>
 
 namespace desktop {
@@ -635,11 +636,16 @@ base::Task clipboardTests(Harness &test, bool hosted) {
   ui::Input input;
   window::Event event;
   event.kind = window::Input::kKey;
+  // Each key carries the text the compositor's keymap gives it, which Control does not change.
+  window::Keymap keymap;
   auto key = [&](::Key physical, ::KeyAction action = ::KeyAction::PRESS) {
     event.kind = window::Input::kKey;
     event.key = static_cast<uint16_t>(physical);
     event.keyAction = static_cast<uint8_t>(action);
-    return input.accept(tree, event);
+    event.text = keymap.key(event.key, event.keyAction);
+    auto changed = input.accept(tree, event);
+    event.text.clear();
+    return changed;
   };
   auto edit = [&](window::Input kind) -> base::Async<bool> {
     test.service.post({static_cast<compositor::Input>(kind)});
@@ -707,11 +713,11 @@ base::Task clipboardTests(Harness &test, bool hosted) {
   test.check(co_await test.window.writeClipboard(""), "empty text clears the clipboard");
   (void)co_await edit(window::Input::kPaste);
   test.check(!co_await input.clipboard(tree, test.window) &&
-                 tree.textTarget()->selected() == "alpha beta",
+                 tree.textTarget()->selected == "alpha beta",
              "empty clipboard paste preserves selection");
   auto secret = ui::field("field", "Password", value.bind(), {.compact = true, .secret = true});
   tree.update(std::move(secret));
-  tree.key(ui::Key::SelectAll);
+  tree.key(ui::KeyPress{.key = ui::Key::Character, .control = true, .text = "a"});
   (void)co_await edit(window::Input::kCopy);
   test.check(!input.clipboardPending(), "secret fields do not queue clipboard copies");
   (void)co_await edit(window::Input::kCut);
@@ -1626,15 +1632,19 @@ base::Task settingsTests(Harness &test, settings::FormWindow &application, bool 
   event.action = static_cast<uint8_t>(::KeyAction::PRESS);
   for (auto key : {::Key::LEFT_CONTROL, ::Key::A}) {
     event.code = static_cast<uint16_t>(key);
+    event.text = key == ::Key::A ? "a" : "";
     test.service.post(event);
   }
+  event.text.clear();
   event.kind = compositor::Input::kPaste;
   test.service.post(event);
   test.check(co_await eventually(test, [&] { return desktopName(application) == "Pasted name"; }),
              "Settings services Super paste through the combo host's parent input adapter");
   event.kind = compositor::Input::kKey;
   event.code = static_cast<uint16_t>(::Key::A);
+  event.text = "a";
   test.service.post(event);
+  event.text.clear();
   event.kind = compositor::Input::kCut;
   test.service.post(event);
   test.check(co_await eventually(test, [&] { return desktopName(application).empty(); }) &&
@@ -1642,7 +1652,9 @@ base::Task settingsTests(Harness &test, settings::FormWindow &application, bool 
              "Settings cut copies its current selection");
   event.kind = compositor::Input::kKey;
   event.code = static_cast<uint16_t>(::Key::Z);
+  event.text = "z";
   test.service.post(event);
+  event.text.clear();
   test.check(co_await eventually(test, [&] { return desktopName(application) == "Pasted name"; }),
              "Settings undo restores a cut through the physical keyboard adapter");
   event.code = static_cast<uint16_t>(::Key::LEFT_CONTROL);

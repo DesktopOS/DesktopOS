@@ -16237,7 +16237,8 @@ static int usePopups() {
                 "initialize context menu clipboard");
           host.invalidate();
           check(shown.act("edit", desktop::ui::Act::Focus), "the field takes focus");
-          shown.key(desktop::ui::Key::SelectAll);
+          shown.key(desktop::ui::KeyPress{
+              .key = desktop::ui::Key::Character, .control = true, .text = "a"});
           auto box = shown.find("edit")->bounds;
           before = losses;
           check(shown.context(box.x + 4, box.y + 4), "a secondary press opens a text menu");

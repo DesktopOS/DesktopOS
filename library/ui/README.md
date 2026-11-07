@@ -193,6 +193,13 @@ described below. Space holds the focused button, checkbox, radio button or icon,
 drawn pressed, and activates it on the key's release, as Windows does; any
 other key, a pointer press, or the window losing focus drops the hold first.
 
+A key pressed with Control or Alt held reaches the focused control as a chord, a
+[`KeyPress`](../../user-include/ui/controls.h) naming a key that does not type or the text a key
+that does would type, since neither modifier changes it: Control+Z is `Key::Character` with "z".
+Each control decides what a chord means, as a text field takes Control+A, Control+Z and Control+Y.
+A control can claim a key (`Control::claims`), which then reaches it before Tab moves focus or Enter
+presses the default button, and not its containers. Only a control that claims a chord with Alt hears it; no other control, overlay or root does.
+
 Enter, on the key press, activates `Tree::entered`: the focused push button, icon or table, or a
 focused text field with an action, as an address bar has, or otherwise the window's default
 button, declared with `ui::defaultButton`. So Enter in any other text field, a checkbox or a radio
@@ -403,9 +410,10 @@ buttons, icons, check boxes, radio buttons and menu items, whose presses are hol
 slider, text field, table, combo box and color picker. `ColorPicker` and `ComboBox` answer what their
 overlays show, and `TextField` a field's caret, selection and scroll. A slider's drag and a
 field's selection drag are pointer captures. A radio group's members share one Tab stop through
-`Control::tabStop`. `Tree::text`, `textTarget` and `replace` remain the way typed
-text and clipboard edits reach the focused field; typing at a focused control that is not a field
-goes to its `Control::text`, as a table finds a row by it. Rows, columns, grids, scroll regions and menus
+`Control::tabStop`. Typing reaches the focused control through `Tree::text` and its
+`Control::text`: a field inserts it, and a table finds a row by it. A control that edits text gives
+the clipboard and plumbing its text through `Control::target`, and hears a cut or paste finish
+through `Control::edit` (see [text editing](#text-editing)). Rows, columns, grids, scroll regions and menus
 are controls that place their children ([layout](#layout)). Scroll regions and menus scroll
 themselves: their bars, the wheel, Up, Down and the page keys, and revealing focus all go through
 the protocol, so an application's own container can scroll the same way. A menu, always a tree's
@@ -490,7 +498,8 @@ elsewhere it places the caret without starting a drag. Cut and Copy are disabled
 selection. Paste remains enabled and an empty or unavailable clipboard leaves the field unchanged.
 A command asks for its edit with `Tree::requestEdit`, which whatever reads the window's input
 carries out as it would the window's own editing request, with the same normalization, validation
-and undo rules as keyboard editing. The field keeps its selection while the menu's popup has
+and undo rules as keyboard editing. A control can also ask for text of its own to be copied with
+`Tree::requestCopy`. The field keeps its selection while the menu's popup has
 focus. A change to the field's value or selection closes the menu. Settings, the Shell launcher
 and workspace rename dialog have it through their window hosts.
 
@@ -500,24 +509,24 @@ uses the active selection colors while the field has keyboard focus and a muted
 fill on window focus loss. Caret rules align to the drawing target's device pixels.
 `Tree::text` is separate from physical key navigation. The input adapter inserts the text each key
 event carries ([keyboard text](../../services/windows.md#keyboard-text)), and none while Control or Alt
-is held.
+is held, when it passes the key as a chord instead.
 Super+C/X/V copy, cut and paste through the [session clipboard](../../services/windows.md#clipboard).
 The compositor delivers standard editing requests on the window input queue.
-Ctrl+C/X/V do not invoke clipboard operations. Copy and cut use the selection;
-with none, they leave the clipboard unchanged. Cut deletes only after a successful
-write. Paste takes the first line, changes tabs to
-spaces, and rejects unsupported bytes or an over-limit resulting value atomically.
-An empty paste preserves selection. Edit completions check the same binding,
-value, selection and focused field, and are discarded after input reset or window
-focus loss. Cut and paste are separate undo steps.
-Super+O asks for the focused field's selection, or all of its text when nothing is
-selected, to be [plumbed](../../services/open.md#plumbing): `Input` keeps it until
-`takePlumb`, and a secret field gives nothing.
+Ctrl+C/X/V do not invoke clipboard operations. Copy and cut use the selection, which the focused
+control gives as its `TextTarget`; with none, they leave the clipboard unchanged. Cut deletes only
+after a successful write. The control decides what a paste takes: a field takes the first line,
+changes tabs to spaces, and rejects unsupported bytes or an over-limit resulting value atomically.
+An empty paste preserves selection. Edit completions check the same control, value, revision and
+selection, and are discarded after input reset or window focus loss. Cut and paste are separate
+undo steps.
+Super+O asks for what the focused control's target names to be
+[plumbed](../../services/open.md#plumbing): a field's selection, or all of its text when nothing is
+selected. `Input` keeps it until `takePlumb`, and a secret field gives nothing.
 
 Whatever reads the window's input calls `Input::clipboard` whenever `clipboardPending()` is
 true after an event, as the [window host](#window-host) does; its result reports whether
 editing changed. It also takes `Tree::takeEdit` after each event and passes it to `Input::accept`
-as the matching editing request. This uses the existing Window lifetime rather than spawning
+as the matching editing request, and `Tree::takeCopy` to `Input::copy`. This uses the existing Window lifetime rather than spawning
 detached tasks.
 There is no composition protocol or input method; key text comes from the compositor's US
 [keymap](../../services/windows.md#keyboard-text).
@@ -715,8 +724,10 @@ schema's defaults built in so a program that cannot read the settings draws the 
 keeps a `ui::AppearanceSettings`, which opens the domain, and calls `follow` to hear about saved
 changes. A [`ui::Fonts`](../../user-include/ui/fonts.h) opens the font `Appearance::ui` names and
 the same family in bold, follows the appearance with `restyle`, and sizes a `ui::Faces` for the
-window scale with `at`: the UI font at its size for controls' text, and the bold at a fixed size
-for figures, the size the battery's picture is drawn to hold. The program gives its `Fonts`,
+window scale with `at`: the UI font at its size for controls' text, the bold at a fixed size
+for figures, the size the battery's picture is drawn to hold, and the fixed-width font
+(`Appearance::monospace`) text laid out in cells is drawn in. The window host gives the tree that
+font's cell (`Tree::cell`) as it gives it the measure. The program gives its `Fonts`,
 `Pictures` and colors to its window hosts, which size the faces for each frame and pass them to
 `paint`. The compositor, which does not draw with
 `paint`, opens and sizes its fonts itself for window frames, the desktop and the caption font.

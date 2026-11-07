@@ -489,13 +489,19 @@ void Tree::focusWindow(bool focused) {
     interrupt(focus_);
   }
 }
-bool Tree::key(Key key, bool shift, bool repeat, bool control) {
+bool Tree::key(const KeyPress &press) {
   if (!active_) {
     return false;
   }
-  // An open overlay takes the keys first. Tab it does not use closes it and moves on.
+  const auto key = press.key;
+  const auto shift = press.shift;
+  // An open overlay takes the keys first. Tab it does not use closes it and moves on. Alt reaches
+  // only a focused control that claims it.
   if (auto *open = findMutable(overlay_); open && open->element.control) {
-    if (open->element.control->overlayKey(*this, *open, {key, shift, control, repeat})) {
+    if (press.alt) {
+      return false;
+    }
+    if (open->element.control->overlayKey(*this, *open, press)) {
       return true;
     }
     if (key != Key::Tab) {
@@ -503,15 +509,26 @@ bool Tree::key(Key key, bool shift, bool repeat, bool control) {
     }
     closeOverlay();
   }
-  if (root_.element.control) {
-    if (auto taken = root_.element.control->rootKey(*this, root_, {key, shift, control, repeat})) {
+  if (root_.element.control && !press.alt) {
+    if (auto taken = root_.element.control->rootKey(*this, root_, press)) {
       return *taken;
     }
   }
-  if (control) {
+  // A control that claims a key has it before Tab, Enter or the containers, and only it hears Alt.
+  if (auto *node = findMutable(focus_); node && enabled(node->element) && node->element.control &&
+                                        node->element.control->claims(*this, *node, press)) {
+    if (pressedByKey_) {
+      cancel();
+    }
+    return node->element.control->key(*this, *node, press);
+  }
+  if (press.alt) {
+    return false;
+  }
+  if (press.control) {
     auto node = findMutable(focus_);
     return node && enabled(node->element) && node->element.control &&
-           node->element.control->key(*this, *node, {key, shift, control, repeat});
+           node->element.control->key(*this, *node, press);
   }
   if (key == Key::Tab) {
     interrupt(focus_);
@@ -551,7 +568,7 @@ bool Tree::key(Key key, bool shift, bool repeat, bool control) {
   }
   if (key == Key::Enter) {
     auto target = findMutable(entered());
-    if (!target || repeat) {
+    if (!target || press.repeat) {
       return false;
     }
     activateNode(*target);
@@ -561,7 +578,6 @@ bool Tree::key(Key key, bool shift, bool repeat, bool control) {
   if (!node || !enabled(node->element)) {
     return false;
   }
-  KeyPress press{key, shift, control, repeat};
   if (node->element.control->key(*this, *node, press)) {
     return true;
   }
@@ -733,6 +749,35 @@ bool Tree::act(std::string_view path, Act act) {
   }
   revealFocus();
   return true;
+}
+std::optional<TextTarget> Tree::textTarget() {
+  auto *node = active_ ? findMutable(focus_) : nullptr;
+  if (!node || !enabled(node->element) || !node->element.control) {
+    return std::nullopt;
+  }
+  return node->element.control->target(*this, *node);
+}
+bool Tree::matches(const TextTarget &target) {
+  auto current = textTarget();
+  return current && current->id == target.id && current->identity == target.identity &&
+         current->revision == target.revision && current->caret == target.caret &&
+         current->anchor == target.anchor;
+}
+bool Tree::edit(const TextTarget &target, Edit edit, std::optional<std::string> text) {
+  if (!matches(target)) {
+    return false;
+  }
+  auto *node = findMutable(target.id);
+  return node->element.control->edit(*this, *node, edit, std::move(text));
+}
+bool Tree::text(std::string value) {
+  // An open overlay takes the keys, typing included.
+  if (!overlay_.empty() || value.empty() || !active_) {
+    return false;
+  }
+  auto *focused = findMutable(focus_);
+  return focused && enabled(focused->element) && focused->element.control &&
+         focused->element.control->text(*this, *focused, value);
 }
 bool Tree::keyUp(Key key) {
   if (key != Key::Space || !pressedByKey_) {

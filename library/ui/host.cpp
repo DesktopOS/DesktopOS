@@ -650,6 +650,9 @@ void WindowHost::armRepeat() {
 // An edit the tree asks for, as a text field's context menu does, goes to the clipboard as the
 // window's own editing request would.
 void WindowHost::edited() {
+  if (auto copy = tree_.takeCopy()) {
+    input_.copy(std::move(*copy));
+  }
   auto edit = tree_.takeEdit();
   if (!edit) {
     return;
@@ -732,6 +735,7 @@ base::Task WindowHost::render() {
         auto *current = fonts_.current();
         return current ? current->measure(value) : 0.0f;
       });
+      tree_.cell(faces->cell());
     }
     {
       base::TraceScope span(TraceCategory::kUi, "ui layout");

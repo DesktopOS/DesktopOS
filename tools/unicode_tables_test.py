@@ -173,6 +173,16 @@ class FoldingTest(unittest.TestCase):
         )
 
 
+class WidthHeaderTest(unittest.TestCase):
+    def test_checked_in_header_is_current(self) -> None:
+        header = Path(__file__).parent.parent / "user-include" / "text" / "width.h"
+        self.assertEqual(
+            header.read_text(encoding="utf-8"),
+            tables.width_header(database),
+            "regenerate user-include/text/width.h with tools/unicode-tables.py width",
+        )
+
+
 class EncodingTest(unittest.TestCase):
     def test_class_tables_read_back(self) -> None:
         values = [point % 3 == 0 or 0x4E00 <= point < 0x9000 for point in range(tables.LIMIT)]

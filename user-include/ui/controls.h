@@ -60,6 +60,13 @@ struct Size {
   float width = 0, height = 0;
 };
 
+// The cell a fixed-width face lays text out in, in logical units: one character's advance, and the
+// distance between lines. See Tree::cell.
+struct Cell {
+  float width = 8, height = 16;
+  bool operator==(const Cell &) const = default;
+};
+
 // The room a container offers a child: a range for each axis.
 struct Constraints {
   float minWidth = 0, maxWidth = kUnbounded;
@@ -567,18 +574,16 @@ struct TextHistory {
   TextEdit group = TextEdit::None;
   uint64_t identity = 0, revision = 0;
 };
+// The text the focused control edits, as the clipboard and plumbing see it (Control::target), and
+// what tells an edit finishing later whether the control has changed since: the same control, the
+// same value (`identity`) at the same `revision`, and the same selection.
 struct TextTarget {
   Id id;
   uint64_t identity = 0, revision = 0;
-  TextSnapshot state;
+  size_t caret = 0, anchor = 0;
+  std::string selected; // What is selected, which copy and cut take: empty in a secret field.
+  std::string plumbed;  // What Super+O sends: the selection, or else what the caret is in.
   bool secret = false;
-  std::string selected() const {
-    if (secret) {
-      return {};
-    }
-    auto first = std::min(state.caret, state.anchor);
-    return state.value.substr(first, std::max(state.caret, state.anchor) - first);
-  }
 };
 struct Node {
   Id id; // The path of keys from the root to it.
@@ -721,12 +726,14 @@ struct ColorPanel {
   ColorHSV color;
 };
 
+// A key that does not type, or Character for one that does, which a KeyPress names by its text.
 enum class Key {
   Tab,
   Enter,
   Space,
   Backspace,
   Delete,
+  Insert,
   Left,
   Right,
   Home,
@@ -736,9 +743,37 @@ enum class Key {
   PageUp,
   PageDown,
   Escape,
-  SelectAll,
-  Undo,
-  Redo
+  F1,
+  F2,
+  F3,
+  F4,
+  F5,
+  F6,
+  F7,
+  F8,
+  F9,
+  F10,
+  F11,
+  F12,
+  Character
+};
+
+// A key pressed with the modifiers held. Typing without Control or Alt reaches a tree as text
+// (Tree::text) instead, so Character arrives here only with one of them held: Control+Z, Alt+F.
+// Controls decide what a chord means, as a text field takes Control+A to select everything.
+struct KeyPress {
+  Key key = Key::Character;
+  bool shift = false, control = false, repeat = false, alt = false;
+
+  // What a Character key types, which neither Control nor Alt changes: "z" for Control+Z, "Z" for
+  // Control+Shift+Z and "<" for Alt+Shift+Comma (services/windows.md#keyboard-text).
+  std::string text;
+
+  // Whether it is the Character key typing the ASCII `letter`, in either case.
+  bool letter(char letter) const {
+    return key == Key::Character && text.size() == 1 &&
+           (text[0] == letter || (text[0] >= 'A' && text[0] <= 'Z' && text[0] + 32 == letter));
+  }
 };
 
 // Matching paths preserve focus while the role matches, and a control's state while its type does.
@@ -759,26 +794,43 @@ public:
   // Down and Left a step down, Page Up and Page Down a page, and Home and End go to the minimum and
   // maximum. Enter activates, at once, the push button entered() names; with none it is left to the
   // caller, which is how a field without a default button can still submit. Any other key drops a
-  // Space hold.
-  bool key(Key key, bool shift = false, bool repeat = false, bool control = false);
+  // Space hold. A focused control that claims a key (Control::claims) takes it before any of that,
+  // as an editor takes Tab and Enter; a key with Alt held reaches only such a control.
+  bool key(const KeyPress &press);
+  bool key(Key key, bool shift = false, bool repeat = false, bool control = false) {
+    return this->key(KeyPress{key, shift, control, repeat});
+  }
   bool keyUp(Key key);
+  // Typing at the focused control (Control::text): a field inserts it, and a table finds a row by
+  // it.
   bool text(std::string value);
-  // Capture a field edit for asynchronous clipboard work. Replacement succeeds only while the
-  // same binding, value, selection and focused field still match; empty text deletes selection.
+
+  // An edit through the clipboard, which whatever reads the window's input carries out: Cut and
+  // Copy write what is selected, and Paste replaces it with what the clipboard holds.
+  enum class Edit : uint8_t { Cut, Copy, Paste };
+
+  // The focused control's text for an edit that finishes later (Control::target), and the edit's
+  // end: a Cut whose copy was written, or a Paste of the clipboard's text, or of nothing when it
+  // held none. It reaches the control only while the target still matches: the same control, value
+  // and selection, focused in an active tree.
   std::optional<TextTarget> textTarget();
   bool matches(const TextTarget &target);
-  bool replace(const TextTarget &target, std::string value);
+  bool edit(const TextTarget &target, Edit edit, std::optional<std::string> text = std::nullopt);
   // A secondary press, as the right button makes: it focuses the enabled control under it, which
   // may open a context menu as its overlay, as a text field and a table with a menu do
   // (Control::context). Whether that changed anything.
   bool context(float x, float y);
 
   // An edit a control asks of whatever reads the window's input, which has the clipboard: a text
-  // field's context menu asks for Cut, Copy or Paste on the field it was opened for. The reader
-  // takes it after each event and carries it out as it would the window's editing request.
-  enum class Edit : uint8_t { Cut, Copy, Paste };
+  // field's context menu asks for Cut, Copy or Paste on the field it was opened for, and an editor
+  // for a paste. The reader takes it after each event and carries it out as it would the window's
+  // editing request.
   void requestEdit(Edit edit) { edit_ = edit; }
   std::optional<Edit> takeEdit() { return std::exchange(edit_, std::nullopt); }
+  // Text a control asks to have put on the clipboard, as an editor's yank does, which the reader
+  // takes after each event too and writes. A later request replaces one not yet taken.
+  void requestCopy(std::string text) { copy_ = std::move(text); }
+  std::optional<std::string> takeCopy() { return std::exchange(copy_, std::nullopt); }
   // The wheel, `distance` units down, or up for a negative distance, given to the innermost enabled
   // control under the pointer that takes it (Control::wheel): a slider, or the scroll region around
   // what does not. A touchpad scrolls by fractions of a detent (kWheelDetent units), which a region
@@ -853,6 +905,11 @@ public:
   // The width of `text` in logical units, by the tree's measure or eight units a byte without one.
   float measureText(std::string_view text) const;
   const std::function<float(std::string_view)> &measurer() const { return measure_; }
+  // The cell of the fixed-width face the tree is drawn with (Faces::cell), which an editor lays its
+  // text out in: eight by sixteen units until its owner gives it one. Laid out again on the next
+  // layout().
+  void cell(Cell cell) { cell_ = cell; }
+  const Cell &cell() const { return cell_; }
   // The window, in logical units, and where the pointer last pressed or moved in it.
   Rect area() const { return {0, 0, width_, height_}; }
   float pointerX() const { return pointerX_; }
@@ -964,10 +1021,12 @@ private:
   Rect overlayArea_;
   bool overlayHosted_ = false;
   std::optional<Edit> edit_;
+  std::optional<std::string> copy_;
   Id wheeled_; // the control the wheel last stepped, and the distance not yet stepped
   float wheelCarried_ = 0;
   float pointerX_ = 0, pointerY_ = 0; // where the pointer last pressed or moved
   std::function<float(std::string_view)> measure_;
+  Cell cell_;
   float width_ = 0, height_ = 0, padding_ = 8;
   // While a layout runs, what each node's preferred size was at each width asked.
   bool laying_ = false;

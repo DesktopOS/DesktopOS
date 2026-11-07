@@ -6,6 +6,7 @@
 #include <string>
 #include <string_view>
 #include <ui/appearance.h>
+#include <ui/controls.h>
 
 namespace desktop::ui {
 
@@ -19,14 +20,20 @@ public:
 
   // Text in the installed `family`. `size` is Appearance::ui's, in logical units, and `scale` is in
   // 120ths. Null if the family is not installed. Without `figures`, pictures that hold numbers are
-  // drawn without them.
+  // drawn without them. `monospace` is the fixed-width font, Appearance::monospace, which an editor
+  // draws in; without it, or when its family is not installed, there is none.
   static std::unique_ptr<Faces> open(std::string_view family, uint32_t size, uint32_t scale,
-                                     bool figures = true);
+                                     bool figures = true, const Font *monospace = nullptr);
 
   drawing::Text &text() { return *text_; }
   drawing::Text &heading() { return *heading_; }
   drawing::Text *figures() { return figures_.get(); }
+  drawing::Text *monospace() { return monospace_.get(); }
   uint32_t scale() const { return scale_; }
+
+  // The cell the fixed-width face lays text out in, in logical units, as Tree::cell takes it: a
+  // character's advance and the distance between baselines. Eight by sixteen without one.
+  Cell cell() const;
 
   // How far a figure's ink rises above the baseline, in pixels, for centring figures by their ink
   // rather than by the face's ascent, which leaves room for accents above them.
@@ -41,6 +48,7 @@ private:
   std::unique_ptr<drawing::Text> text_;
   std::unique_ptr<drawing::Text> heading_;
   std::unique_ptr<drawing::Text> figures_;
+  std::unique_ptr<drawing::Text> monospace_;
   uint32_t scale_ = 0;
   int32_t figureTop_ = 0;
 };
@@ -54,8 +62,8 @@ Export std::string installedFamily(const Font &font, const Font &fallback);
 // scale.
 class Export Fonts {
 public:
-  // Takes Appearance::ui, falling back to the default family when it is not installed. False if
-  // neither is.
+  // Takes Appearance::ui, falling back to the default family when it is not installed, and
+  // Appearance::monospace in the same way. False if neither UI family is.
   bool open(const Appearance &appearance);
 
   // Follows a changed appearance. A family that is not installed keeps the current one; either way
@@ -75,6 +83,7 @@ public:
 private:
   std::string family_;
   uint32_t size_ = 0;
+  Font monospace_;
   std::unique_ptr<Faces> faces_;
   uint64_t generation_ = 0;
 };

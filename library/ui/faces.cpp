@@ -5,7 +5,7 @@
 // machine's tests can use it with the tree's fonts.
 namespace desktop::ui {
 std::unique_ptr<Faces> Faces::open(std::string_view family, uint32_t size, uint32_t scale,
-                                   bool figures) {
+                                   bool figures, const Font *monospace) {
   std::unique_ptr<Faces> faces(new Faces());
   auto pixels = window::pixelsFor(size, scale);
   faces->text_ = drawing::Text::open(family, false, pixels);
@@ -19,8 +19,21 @@ std::unique_ptr<Faces> Faces::open(std::string_view family, uint32_t size, uint3
       faces->figureTop_ = faces->figures_->inkTop('0');
     }
   }
+  if (monospace) {
+    faces->monospace_ = drawing::Text::open(monospace->family, monospace->bold,
+                                            window::pixelsFor(monospace->size, scale));
+  }
   faces->scale_ = scale;
   return faces;
+}
+
+Cell Faces::cell() const {
+  if (!monospace_ || !scale_) {
+    return {};
+  }
+  const auto &metrics = monospace_->metrics();
+  return {static_cast<float>(metrics.advance) * 120.0f / scale_,
+          static_cast<float>(metrics.lineHeight) * 120.0f / scale_};
 }
 
 float Faces::measure(std::string_view value) const {
