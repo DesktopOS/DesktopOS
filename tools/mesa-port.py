@@ -662,7 +662,34 @@ def patch_radeonsi(
     replace_once(
         context,
         "#include <va/va_drmcommon.h>",
-        "#include <va/va_drmcommon.h>\n#ifdef __managarm__\n#include <va/va_desktop.h>\n#endif",
+        '#include <va/va_drmcommon.h>\n#ifdef __managarm__\n#include <va/va_desktop.h>\n#include "util/log.h"\n#endif',
+    )
+    # Upstream answers each way initialization can fail with the same status, and says nothing, so
+    # the port says which it was. radeonsi offers no video when the GPU reports no video ring, as
+    # the amdgpu driver does when its video engine failed to start.
+    replace_once(
+        context,
+        "   if (!drv->vscreen)\n      goto error_screen;\n\n"
+        "   /* video cannot work if these are not supported */\n"
+        "   if (!drv->vscreen->pscreen->get_video_param || "
+        "!drv->vscreen->pscreen->is_video_format_supported)\n      goto error_pipe;",
+        "   if (!drv->vscreen) {\n#ifdef __managarm__\n"
+        '      mesa_loge("va: no screen: the driver could not reach the GPU");\n#endif\n'
+        "      goto error_screen;\n   }\n\n"
+        "   /* video cannot work if these are not supported */\n"
+        "   if (!drv->vscreen->pscreen->get_video_param || "
+        "!drv->vscreen->pscreen->is_video_format_supported) {\n#ifdef __managarm__\n"
+        '      mesa_loge("va: the GPU reports no video engine");\n#endif\n'
+        "      goto error_pipe;\n   }",
+    )
+    replace_once(
+        context,
+        "   drv->pipe = pipe_create_multimedia_context(drv->vscreen->pscreen, compute_only);\n"
+        "   if (!drv->pipe)\n      goto error_pipe;",
+        "   drv->pipe = pipe_create_multimedia_context(drv->vscreen->pscreen, compute_only);\n"
+        "   if (!drv->pipe) {\n#ifdef __managarm__\n"
+        '      mesa_loge("va: the driver could not create a context on the GPU");\n#endif\n'
+        "      goto error_pipe;\n   }",
     )
     replace_once(
         context,
