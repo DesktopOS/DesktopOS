@@ -862,20 +862,24 @@ private:
     field.content.set(text::format(value));
   }
 
+  // Whether every edit Apply would write has a value, in every domain, not only the one shown. A
+  // field Apply leaves alone may be empty: an optional key the store does not hold, such as a
+  // plumbing rule's file when the rule makes a URL.
   bool complete() const {
-    auto filled = [](const Field &field) {
+    auto filled = [](const std::vector<std::unique_ptr<Field>> &fields, const Field &field) {
       return field.type == "object" || field.type == "boolean" || field.map || field.readOnly ||
-             !field.content.get().empty() || emptyAllowed(field);
+             !field.content.get().empty() || emptyAllowed(field) ||
+             !written(fields, 0, fields.size(), field);
     };
     for (const auto &field : fields_) {
-      if (!filled(*field)) {
+      if (!filled(fields_, *field)) {
         return false;
       }
     }
     for (const auto &map : maps_) {
       for (const auto &entry : map->entries) {
         for (const auto &field : entry->fields) {
-          if (!entry->removed && !filled(*field)) {
+          if (!entry->removed && !filled(entry->fields, *field)) {
             return false;
           }
         }

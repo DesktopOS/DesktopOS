@@ -640,7 +640,8 @@ void mapForm() {
         "default": {"Classic": {}, "Paper": {"background": "#FFFFFF"}},
         "additionalProperties": {"type": "object", "additionalProperties": false, "properties": {
           "background": {"type": "string", "format": "color", "default": "#000000"},
-          "rows": {"type": "integer", "default": 24}}}}
+          "rows": {"type": "integer", "default": 24},
+          "link": {"type": "string", "minLength": 1}}}}
     }
   })json"),
         "map form fixture written");
@@ -667,6 +668,12 @@ void mapForm() {
   check(tree.find("apps.maps.chosen") &&
             tree.find("apps.maps.chosen")->element.role() == ui::Role::ComboBox,
         "a key naming a map's entries is a drop-down of them");
+  check(ui::enabled(tree.find("apply")->element),
+        "an optional key no entry sets, which has no empty spelling, leaves Apply enabled");
+  form.field("apps.maps.schemes.Classic.rows")->content.set("");
+  tree.update(form.view());
+  check(!ui::enabled(tree.find("apply")->element), "an entry's setting emptied disables Apply");
+  form.field("apps.maps.schemes.Classic.rows")->content.set("24");
 
   // An added name with a dot in it is one entry, and a shipped entry can go.
   check(!form.addEntry(*map, "Paper") && !form.addEntry(*map, "") &&

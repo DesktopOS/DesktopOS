@@ -76,9 +76,10 @@ Apply writes only the controls that were edited in the window, validating each
 domain's update against its JSON Schema before atomically replacing that domain's
 user file, one domain at a time. An array is written whole when any element was
 edited. Apply writes every domain's edits, not only the shown one's. It disables
-itself for a pending update, or for an empty field unless the field is a plain string the schema
-lets be empty (no `format`, and no `minLength` above zero), such as a path left unset and completes a half-second
-timer-backed preview update. Restore defaults puts the shown domain's controls back
+itself for a pending update, or while any domain has an edited field left empty, unless the field
+is a plain string the schema lets be empty (no `format`, and no `minLength` above zero), such as a
+path left unset. A field that is empty because its optional key is unset, and that was not edited,
+is not written and does not disable Apply. Apply completes a half-second timer-backed preview update. Restore defaults puts the shown domain's controls back
 to what its schema declares, without writing; a control it changes counts as edited. Closing during an update cancels it and drains outstanding
 window work.
 
