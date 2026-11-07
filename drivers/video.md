@@ -1,13 +1,13 @@
 # Hardware video decoding
 
-The laptop's GPU, a Picasso APU, has a video engine, VCN 1.0, that decodes H.264, HEVC and VP9
-in hardware. This page is the plan for programs, Chromium first, to decode with it and show the
+The laptop's GPU, a Picasso APU, has a video engine, VCN 1.0, that decodes H.264, HEVC, VP9
+and older codecs in hardware. This page is the plan for programs, Chromium first, to decode with it and show the
 frames without copying them through the processor. The [AMD GPU driver](amdgpu/README.md#the-video-engine)
 starts the engine, checks it, and lets clients submit to it through the native context (phases 1
-and 2). The system has libva and radeonsi's VA driver over that context, with `vainfo` (phase 3,
-in part). On the laptop the engine passes the driver's checks, decoding and encoding in a
-client's VMID, and `vainfo` runs. Nothing has been decoded through VA-API yet. Chromium's part,
-phase 4, is still a plan.
+and 2). The system has libva and radeonsi's VA driver over that context, with `vainfo` (phase 3).
+On the laptop the engine passes the driver's checks, decoding and encoding in a client's VMID,
+and FFmpeg, ported in the Ports repository, decodes through VA-API to the frames its software
+decoder gives. Chromium's part, phase 4, is still a plan.
 
 ## What the engine can do
 
@@ -141,28 +141,21 @@ so a change of firmware is the only variable when it is tried.
    client's VMID, then powers the engine down and runs them again, so the start a client's first
    submission makes is checked too, and the TestSuite's native context test creates and destroys
    a decode session as a client, so the path is checked before Mesa runs.
-3. **VA-API in the system** (in part). libva as a system
+3. **VA-API in the system** (run on the laptop). libva as a system
    library with DesktopOS's display ([ports/libva](../ports/libva/README.md)); radeonsi's VA
    driver over the native context, `/Desktop/Libraries/radeonsi_drv_video.so` on x86-64
    ([Mesa port](../ports/mesa/README.md#radeonsi)); and [vainfo](../apps/video/vainfo.cpp), which
    lists the driver's profiles and entry points and creates and destroys a decode context, with
-   its surfaces, for each profile it decodes, which on the laptop it did on 2026-11-07, in the
-   production build of `74412625d`. The TestSuite's `useVaapi` loads the driver, and
+   its surfaces, for each profile it decodes. The TestSuite's `useVaapi` loads the driver, and
    runs vainfo, which must succeed where the AMD GPU driver serves a GPU and report no driver
-   elsewhere. Still to do: decoding a short clip of each codec and comparing the frames with a
-   software decoder's. VA-API takes a stream already parsed, so this needs a parser for each
-   codec; the Ports repository's `ffmpeg`, built with its VA-API decoding, gives the parsers and
-   the software decoder both, and compares its `framemd5` of each in the guest. On the laptop
-   on 2026-11-07, in the production build of `b21248f69`, its first decode through VA-API, of
-   an H.264 clip, ended the program: the driver refused radeonsi's first decode submission,
-   the session's creation, and radeonsi's winsys aborts on a refused submission. The engine,
-   powered down since bring-up, did not start again. The driver then cleared the VCPU's stack
-   and context before every start, where amdgpu clears them once (see the driver's
-   [README](amdgpu/README.md#the-video-engine)). Keeping them, in `09a7f7f48`, the engine started
-   again, and the H.264, HEVC (8 and 10-bit) and VP9 (profiles 0 and 2) clips decoded to frames
-   identical to FFmpeg's software decode's. MPEG-2's differed, as two correct decoders may,
-   since MPEG-2 bounds its inverse DCT's error rather than defining it; the check now compares
-   its frames by PSNR (the Ports repository's `ffmpeg/README.md`).
+   elsewhere. Decoding is checked against a software decoder by the Ports repository's
+   `ffmpeg/vaapi-check.sh`, since VA-API takes a stream already parsed and FFmpeg gives the
+   parsers and the software decoder both. On the laptop on 2026-11-07, in the production build
+   of `24aa628de`, the H.264, HEVC (8 and 10-bit) and VP9 (profiles 0 and 2) clips decoded to
+   frames identical to FFmpeg's software decode's, and the MPEG-2 clip's frames were 61.8 dB
+   PSNR from the software decode's on average and 60.8 dB at worst, where FFmpeg's own inverse
+   DCTs differ by 63 to 66 dB: MPEG-2 bounds its inverse DCT's error rather than defining it.
+   MPEG-4 part 2 and VC-1 decoding, and VA-API encoding, are not checked.
 4. **Chromium decodes on the GPU.** `use_vaapi` for the DesktopOS target, `VaapiWrapper` opening
    the VA display through the OS's libva rather than a DRM render node, and the Ozone platform
    allocating the frames' buffers (`SurfaceFactoryOzone::CreateNativePixmap`) as exportable GPU
