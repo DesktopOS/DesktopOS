@@ -11,6 +11,7 @@
 #include "registers.h"
 #include "ring.h"
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 
@@ -167,6 +168,21 @@ public:
   // amdgpu_vcn_enc_ring_test_ring: an END command, and the ring's read pointer must move within
   // 100 ms.
   bool testEncodeRing(unsigned index);
+
+  // What amdgpu's indirect buffer tests give the engine. The decoder's messages
+  // (amdgpu_vcn_dec_get_create_msg and _destroy_msg) create a session for a 1920x1088 stream and
+  // destroy it; each fills the start of a page, the rest of which is zero. An indirect buffer
+  // (amdgpu_vcn_dec_send_msg's) hands the decoder a message by its address in the submission's
+  // VMID. The encoder's (amdgpu_vcn_enc_get_create_msg and _destroy_msg) initialize or close a
+  // session whose memory is a buffer of kEncodeSessionSize.
+  static constexpr size_t kEncodeSessionSize = (128 << 10) + 4096;
+  static constexpr uint32_t kEncodeInitialize = 0x08000001;
+  static constexpr uint32_t kEncodeClose = 0x08000002;
+  static std::array<uint32_t, 14> decodeCreateMessage(uint32_t session);
+  static std::array<uint32_t, 6> decodeDestroyMessage(uint32_t session);
+  std::array<uint32_t, 16> decodeIndirect(uint64_t message) const;
+  static std::array<uint32_t, 16> encodeIndirect(uint32_t session, uint64_t buffer,
+                                                 uint32_t operation);
 
   // What the engine's registers say, for a report after a ring stalls.
   struct Report {

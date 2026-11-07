@@ -35,6 +35,8 @@ struct Device {
   base::Executor &executor;
   const DeviceInfo &info;
   MemoryHub &hub;
+  // The MMHUB, which contexts are enabled on too, for the video engine.
+  MemoryHub *videoHub;
   CarveOutHeap &heap;
   VmidPool &vmids;
   Context::Limits limits;
@@ -44,7 +46,8 @@ struct Device {
   // of its part of this.
   const base::Pageset &carveOut;
   uint64_t carveOutBase;
-  // By timeline: the graphics ring at kGraphicsTimeline and the compute queue at kComputeTimeline.
+  // By timeline: the graphics ring at kGraphicsTimeline, the compute queue at kComputeTimeline,
+  // and the video engine's rings from kVideoDecodeTimeline if it serves clients; null elsewhere.
   std::array<Submitter *, kTimelines> rings{};
   // What the display shows. A buffer leaves the screen before its memory is freed.
   Presenter *presenter = nullptr;
@@ -142,10 +145,10 @@ public:
   // submitted after it starts. Always true.
   base::Async<bool> close();
 
-  // A GPUVM fault in this context's address space: reported to AMDGPU_INFO_GPUVM_FAULT, and the
-  // context is lost, as the client learns from the response memory's async_error and the progress
-  // page.
-  void fault(uint64_t address, uint32_t status);
+  // A GPUVM fault in this context's address space, through `hub` (kGfxhubNumber or kMmhubNumber):
+  // reported to AMDGPU_INFO_GPUVM_FAULT, and the context is lost, as the client learns from the
+  // response memory's async_error and the progress page.
+  void fault(uint64_t address, uint32_t status, uint32_t hub);
 
   // Marks the context lost.
   void lose();

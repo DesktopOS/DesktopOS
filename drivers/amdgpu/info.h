@@ -79,6 +79,9 @@ struct DeviceFacts {
   FirmwareVersion mec2;
   // The carve-out's size, which amdgpu reports as the VRAM heap's total.
   uint64_t vramTotal = 0;
+  // Whether the video engine passed its check and serves clients, whose firmware version is then
+  // AMDGPU_INFO_FW_VCN's.
+  bool video = false;
   std::string marketingName;
 };
 
@@ -91,20 +94,28 @@ struct MemoryReport {
   uint64_t gttUsed = 0;
 };
 
-// The last GPUVM fault in a client's address space, as AMDGPU_INFO_GPUVM_FAULT reports it.
+// The last GPUVM fault in a client's address space, as AMDGPU_INFO_GPUVM_FAULT reports it. `hub`
+// is amdgpu's number for the hub: AMDGPU_GFXHUB(0) or AMDGPU_MMHUB0(0).
 struct FaultReport {
   uint64_t address = 0;
   uint32_t status = 0;
   uint32_t hub = 0;
 };
+inline constexpr uint32_t kGfxhubNumber = 0;
+inline constexpr uint32_t kMmhubNumber = 8;
 
 // The rings the driver offers each client, as virtio timelines: amdgpu_virtio numbers them from 1
-// in the order of amdgpu's IP types, one for each available ring. After them comes the timeline a
+// in the order of amdgpu's IP types, one for each available ring, so the video engine's decode ring
+// and two encode rings follow the graphics ring and the compute queue. Without the video engine
+// its rings are not available and their timelines go unused. After them comes the timeline a
 // context's presentations complete on, which no ring runs.
 inline constexpr uint32_t kGraphicsTimeline = 1;
 inline constexpr uint32_t kComputeTimeline = 2;
-inline constexpr uint32_t kPresentTimeline = 3;
-inline constexpr uint32_t kTimelines = 4;
+inline constexpr uint32_t kVideoDecodeTimeline = 3;
+inline constexpr uint32_t kVideoEncodeTimeline = 4;
+inline constexpr uint32_t kVideoEncodeRings = 2;
+inline constexpr uint32_t kPresentTimeline = kVideoEncodeTimeline + kVideoEncodeRings;
+inline constexpr uint32_t kTimelines = kPresentTimeline + 1;
 
 // amdgpu's client address space on GMC 9 as it sets it up on Raven: a 48-bit space whose upper
 // half is reached through the sign-extended high range, less AMDGPU_VA_RESERVED_BOTTOM below and

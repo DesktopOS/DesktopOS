@@ -32,12 +32,14 @@ namespace desktop::amdgpu {
 // space it needs, and the caller waits for that.
 class Submitter {
 public:
-  // `engine` is the invalidation engine this ring's flushes use on the contexts' hub. Everything
-  // the ring holds when this is made has already run.
-  Submitter(CommandRing &ring, uint32_t engine)
-      : ring_(ring), engine_(engine), retiredPointer_(ring.writePointer()) {}
+  // `hub` is the memory hub the ring reaches memory through, and `engine` the invalidation engine
+  // its flushes use there. Everything the ring holds when this is made has already run.
+  Submitter(CommandRing &ring, MemoryHub &hub, uint32_t engine)
+      : ring_(ring), hub_(hub), engine_(engine), retiredPointer_(ring.writePointer()) {}
 
-  enum class Refused { kNone, kTimeline, kUnmapped, kSize, kFull };
+  // kUnavailable: the context's VMID does not translate through the ring's hub, or the ring's
+  // engine could not be woken.
+  enum class Refused { kNone, kTimeline, kUnmapped, kSize, kFull, kUnavailable };
 
   struct Submitted {
     Refused refused = Refused::kNone;
@@ -69,6 +71,10 @@ public:
 
   // Called after each accepted submission, such as to start watching for one that never completes.
   void onSubmit(std::function<void()> submitted) { submitted_ = std::move(submitted); }
+
+  // Called once a submission has been accepted and before the ring is given it, to make sure the
+  // ring's engine is running. If it returns false, the submission is refused (kUnavailable).
+  void onWake(std::function<bool()> wake) { wake_ = std::move(wake); }
 
   // Publishes every submission whose fence the ring has written. The context of each still waiting
   // must outlive it.
@@ -107,6 +113,7 @@ private:
   };
 
   CommandRing &ring_;
+  MemoryHub &hub_;
   uint32_t engine_;
   // The context generation this ring last flushed each VMID at; zero is never a generation.
   std::array<uint64_t, 16> flushed_{};
@@ -115,6 +122,7 @@ private:
   uint64_t retiredPointer_;
   std::optional<uint32_t> reported_;
   std::function<void()> submitted_;
+  std::function<bool()> wake_;
   bool held_ = false;
 };
 } // namespace desktop::amdgpu

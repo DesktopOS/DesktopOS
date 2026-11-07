@@ -3,8 +3,9 @@
 The laptop's GPU, a Picasso APU, has a video engine, VCN 1.0, that decodes H.264, HEVC and VP9
 in hardware. This page is the plan for programs, Chromium first, to decode with it and show the
 frames without copying them through the processor. The [AMD GPU driver](amdgpu/README.md#the-video-engine)
-starts the engine and checks it (phase 1); everything after that is a **proposal**, written on
-2026-11-06 and awaiting review.
+starts the engine, checks it, and lets clients submit to it through the native context (phases 1
+and 2, not yet run on the laptop); everything after that is a **proposal**, written on 2026-11-06
+and awaiting review.
 
 ## What the engine can do
 
@@ -98,16 +99,17 @@ works, so a change of firmware is the only variable when it is tried.
 
 ## Phases
 
-1. **The driver starts the engine** (done, not yet run on the laptop). The PSP loads the firmware,
-   the SMU powers the engine up, and the driver starts it, tests each ring, has the decoder create
-   and destroy a session and each encoder open and close one, and powers it down. See the
-   driver's [README](amdgpu/README.md#the-video-engine).
-2. **Clients reach the rings.** Contexts on the MMHUB; the rings behind the native context on
-   their own timelines, flushing a VMID through the engine's processor; MMHUB faults losing the
-   context they name; `QUERY_INFO` answering the engine's rings (`HW_IP_INFO`, `HW_IP_COUNT`),
-   firmware (`FW_VERSION`) and codecs (`VIDEO_CAPS`) as amdgpu does; and power as above. The
-   driver's check then runs a decode session in a client's VMID, and the TestSuite's native
-   context test creates and destroys one as a client, so the path is checked before Mesa runs.
+1. **The driver starts the engine** (written, not yet run on the laptop). The PSP loads the
+   firmware, the SMU powers the engine up, and the driver starts it, tests each ring, has the
+   decoder create and destroy a session and each encoder open and close one, and powers it down.
+   See the driver's [README](amdgpu/README.md#the-video-engine).
+2. **Clients reach the rings** (written, not yet run on the laptop). Contexts on the MMHUB; the
+   rings behind the native context on timelines 3 to 5, flushing a VMID through the engine's
+   processor; MMHUB faults losing the context they name; `QUERY_INFO` answering the engine's
+   rings (`HW_IP_INFO`, `HW_IP_COUNT`), firmware (`FW_VERSION`) and codecs (`VIDEO_CAPS`) as
+   amdgpu does; and power as above. The driver's check runs a decode and an encode session in a
+   client's VMID, and the TestSuite's native context test creates and destroys a decode session
+   as a client, so the path is checked before Mesa runs.
 3. **VA-API in the system.** libelf, libva and Mesa's VA driver over the native context, with
    libva-utils' `vainfo`, and a TestSuite check on the laptop that decodes a short H.264 and VP9
    clip and compares the frames with checksums recorded from a software decoder.

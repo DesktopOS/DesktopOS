@@ -58,16 +58,27 @@ constexpr uint64_t kMtypeWc = 1;
 constexpr uint64_t kMtypeCc = 2;
 constexpr uint64_t kMtypeUc = 3;
 
-// The timeline a CS_SUBMIT chunk's IP type runs on, or zero.
-uint32_t timelineOf(uint32_t ipType) {
+// The timeline a CS_SUBMIT chunk's IP type and ring run on, or zero. Whether the device serves that
+// ring is the device's rings to say.
+uint32_t timelineOf(uint32_t ipType, uint32_t ring) {
   switch (ipType) {
   case AMDGPU_HW_IP_GFX:
-    return kGraphicsTimeline;
+    return ring ? 0 : kGraphicsTimeline;
   case AMDGPU_HW_IP_COMPUTE:
-    return kComputeTimeline;
+    return ring ? 0 : kComputeTimeline;
+  case AMDGPU_HW_IP_VCN_DEC:
+    return ring ? 0 : kVideoDecodeTimeline;
+  case AMDGPU_HW_IP_VCN_ENC:
+    return (ring < kVideoEncodeRings) ? kVideoEncodeTimeline + ring : 0;
   default:
     return 0;
   }
+}
+
+// Whether a ring's timeline is one of the video engine's, whose rings take no user fence.
+bool isVideo(uint32_t timeline) {
+  return (timeline >= kVideoDecodeTimeline) &&
+         (timeline < kVideoEncodeTimeline + kVideoEncodeRings);
 }
 
 bool reached(uint32_t completed, uint32_t sequence) {
@@ -152,8 +163,8 @@ uint32_t requestSize(uint32_t command) {
 
 std::unique_ptr<NativeContext> NativeContext::create(Device &device, const char *&reason) {
   std::unique_ptr<NativeContext> native(new NativeContext(device));
-  native->context_ =
-      Context::create(device.hub, device.heap, device.vmids, device.limits, device.access, reason);
+  native->context_ = Context::create(device.hub, device.videoHub, device.heap, device.vmids,
+                                     device.limits, device.access, reason);
   if (!native->context_) {
     return nullptr;
   }
@@ -521,7 +532,8 @@ base::Async<int> NativeContext::submit(const uint8_t *command, uint32_t length, 
 
   // amdgpu_ccmd_cs_submit's checks. A submission names the ring of the timeline it is made on.
   if ((request.num_chunks > AMDGPU_CCMD_CS_SUBMIT_MAX_NUM_CHUNKS) ||
-      (request.ring_idx != timeline) || !timeline ||
+      (request.ring_idx != timeline) || !timeline || (timeline >= kTimelines) ||
+      !device_.rings[timeline] ||
       (std::find(contexts_.begin(), contexts_.end(), request.ctx_id) == contexts_.end())) {
     co_return fail(-EINVAL);
   }
@@ -559,7 +571,7 @@ base::Async<int> NativeContext::submit(const uint8_t *command, uint32_t length, 
         co_return fail(-EINVAL);
       }
       memcpy(&ib, data, sizeof(ib));
-      if ((timelineOf(ib.ip_type) != timeline) || ib.ip_instance || ib.ring ||
+      if ((timelineOf(ib.ip_type, ib.ring) != timeline) || ib.ip_instance ||
           (ib.flags & ~kKnownIbFlags) || !ib.ib_bytes || (ib.ib_bytes % 4) ||
           (buffers.size() == kMaxIndirectBuffers)) {
         co_return fail(-EINVAL);
@@ -584,9 +596,10 @@ base::Async<int> NativeContext::submit(const uint8_t *command, uint32_t length, 
     }
     case AMDGPU_CHUNK_ID_FENCE: {
       // The user fence: the submission's sequence, written to the buffer when it completes, as
-      // amdgpu writes it after the ring's own fence.
+      // amdgpu writes it after the ring's own fence. The video engine's rings take none, as
+      // amdgpu's do not (no_user_fence).
       drm_amdgpu_cs_chunk_fence fence;
-      if (size < sizeof(fence)) {
+      if ((size < sizeof(fence)) || isVideo(timeline)) {
         co_return fail(-EINVAL);
       }
       memcpy(&fence, data, sizeof(fence));
@@ -606,8 +619,8 @@ base::Async<int> NativeContext::submit(const uint8_t *command, uint32_t length, 
       for (size_t entry = 0; entry < size / sizeof(drm_amdgpu_cs_chunk_dep); ++entry) {
         drm_amdgpu_cs_chunk_dep dependency;
         memcpy(&dependency, data + entry * sizeof(dependency), sizeof(dependency));
-        auto on = timelineOf(dependency.ip_type);
-        if (!on || dependency.ip_instance || dependency.ring ||
+        auto on = timelineOf(dependency.ip_type, dependency.ring);
+        if (!on || !device_.rings[on] || dependency.ip_instance ||
             (std::find(contexts_.begin(), contexts_.end(), dependency.ctx_id) == contexts_.end()) ||
             (dependency.handle > context_->issued(on))) {
           co_return fail(-EINVAL);
@@ -758,12 +771,12 @@ int NativeContext::queryFenceStatus(const uint8_t *command) {
   // Answered at once: the timeout is not waited out, so a client waiting polls.
   const auto &request = as<amdgpu_ccmd_cs_query_fence_status_req>(command);
   auto &answer = this->answer<amdgpu_ccmd_cs_query_fence_status_rsp>(request.hdr);
-  auto timeline = timelineOf(request.ip_type);
+  auto timeline = timelineOf(request.ip_type, request.ring);
   if ((std::find(contexts_.begin(), contexts_.end(), request.ctx_id) == contexts_.end())) {
     answer.hdr.ret = -EINVAL;
     return -EINVAL;
   }
-  if (!timeline || request.ip_instance || request.ring ||
+  if (!timeline || !device_.rings[timeline] || request.ip_instance ||
       (request.fence > context_->issued(timeline))) {
     answer.hdr.ret = -EINVAL;
     return 0;
@@ -913,11 +926,11 @@ void NativeContext::reportFault(uint64_t address) const {
   }
 }
 
-void NativeContext::fault(uint64_t address, uint32_t status) {
+void NativeContext::fault(uint64_t address, uint32_t status, uint32_t hub) {
   if (!lost_) {
     reportFault(address);
   }
-  fault_ = {address, status, 0};
+  fault_ = {address, status, hub};
   lose();
 }
 

@@ -340,6 +340,46 @@ bool Vcn::testEncodeRing(unsigned index) {
   return ring.readPointer() != before;
 }
 
+std::array<uint32_t, 14> Vcn::decodeCreateMessage(uint32_t session) {
+  return {0x28, 0x38, 0x1, 0x0, session, 0x0, 0x1, 0x28, 0x10, 0x0, 0x7, 0x0, 0x780, 0x440};
+}
+
+std::array<uint32_t, 6> Vcn::decodeDestroyMessage(uint32_t session) {
+  return {0x28, 0x18, 0x0, 0x2, session, 0x0};
+}
+
+std::array<uint32_t, 16> Vcn::decodeIndirect(uint64_t message) const {
+  // The message's address, command 0 (a message), then NOPs to 16 dwords.
+  std::array<uint32_t, 16> dwords = {
+      packet0(mmio_.index(kUvdGpcomVcpuData0)), static_cast<uint32_t>(message),
+      packet0(mmio_.index(kUvdGpcomVcpuData1)), static_cast<uint32_t>(message >> 32),
+      packet0(mmio_.index(kUvdGpcomVcpuCmd)),   0,
+  };
+  for (size_t i = 6; i < dwords.size(); i += 2) {
+    dwords[i] = packet0(mmio_.index(kUvdNoOp));
+  }
+  return dwords;
+}
+
+std::array<uint32_t, 16> Vcn::encodeIndirect(uint32_t session, uint64_t buffer,
+                                             uint32_t operation) {
+  // Session information naming the buffer, task information, then the operation, padded with
+  // zeros to 16 dwords.
+  return {0x18,
+          0x1,
+          session,
+          static_cast<uint32_t>(buffer >> 32),
+          static_cast<uint32_t>(buffer),
+          0x0,
+          0x14,
+          0x2,
+          0x1c,
+          0x0,
+          0x0,
+          0x8,
+          operation};
+}
+
 uint32_t Vcn::Ring::completed() const { return read32(fence_.cpu); }
 
 void Vcn::Ring::emit(uint32_t dword) {

@@ -7,6 +7,7 @@
 #include <cstdio>
 #include <cstring>
 #include <gpu/native.h>
+#include <span>
 #include <string>
 #include <unistd.h>
 #include <vector>
@@ -16,6 +17,8 @@ namespace {
 
 constexpr uint32_t kGraphics = 1;
 constexpr uint32_t kCompute = 2;
+// The video engine's decode ring, the next ring amdgpu_virtio numbers where the driver offers it.
+constexpr uint32_t kVideoDecode = 3;
 constexpr uint64_t kResponseSize = 64 * 1024;
 constexpr uint64_t kBufferSize = 64 * 1024;
 
@@ -211,10 +214,17 @@ int mapBuffer(Client &client, const Bo &bo, uint64_t address, uint32_t op) {
   return client.send(request.hdr, sizeof(request)) ? answer->ret : -EIO;
 }
 
-// A CS_SUBMIT of one indirect buffer on `timeline`, with the buffer list and a user fence, and a
-// dependency when `after` is nonzero, as amdgpu_virtio lays it out.
+// The IP type amdgpu_virtio submits on one of the timelines above.
+uint32_t ipType(uint32_t timeline) {
+  return (timeline == kGraphics)  ? AMDGPU_HW_IP_GFX
+         : (timeline == kCompute) ? AMDGPU_HW_IP_COMPUTE
+                                  : AMDGPU_HW_IP_VCN_DEC;
+}
+
+// A CS_SUBMIT of one indirect buffer on `timeline`, with the buffer list, a user fence unless
+// `fence` is null, and a dependency when `after` is nonzero, as amdgpu_virtio lays it out.
 bool submit(Client &client, uint32_t context, uint32_t timeline, uint64_t ib, uint32_t dwords,
-            const Bo &list0, const Bo &list1, const Bo &fence, uint32_t fenceOffset,
+            const Bo &list0, const Bo &list1, const Bo *fence, uint32_t fenceOffset,
             uint32_t afterTimeline = 0, uint64_t after = 0) {
   struct Descriptor {
     uint16_t chunk;
@@ -224,11 +234,11 @@ bool submit(Client &client, uint32_t context, uint32_t timeline, uint64_t ib, ui
   drm_amdgpu_cs_chunk_ib chunk{};
   chunk.va_start = ib;
   chunk.ib_bytes = dwords * 4;
-  chunk.ip_type = (timeline == kGraphics) ? AMDGPU_HW_IP_GFX : AMDGPU_HW_IP_COMPUTE;
+  chunk.ip_type = ipType(timeline);
   drm_amdgpu_bo_list_entry list[2] = {{list0.id, 0}, {list1.id, 0}};
-  drm_amdgpu_cs_chunk_fence fenceChunk{fence.id, fenceOffset};
+  drm_amdgpu_cs_chunk_fence fenceChunk{fence ? fence->id : 0, fenceOffset};
   drm_amdgpu_cs_chunk_dep dependency{};
-  dependency.ip_type = (afterTimeline == kGraphics) ? AMDGPU_HW_IP_GFX : AMDGPU_HW_IP_COMPUTE;
+  dependency.ip_type = ipType(afterTimeline);
   dependency.ctx_id = context;
   dependency.handle = after;
 
@@ -239,7 +249,9 @@ bool submit(Client &client, uint32_t context, uint32_t timeline, uint64_t ib, ui
   };
   add(AMDGPU_CHUNK_ID_IB, &chunk, sizeof(chunk));
   add(AMDGPU_CHUNK_ID_BO_HANDLES, list, sizeof(list));
-  add(AMDGPU_CHUNK_ID_FENCE, &fenceChunk, sizeof(fenceChunk));
+  if (fence) {
+    add(AMDGPU_CHUNK_ID_FENCE, &fenceChunk, sizeof(fenceChunk));
+  }
   if (after) {
     add(AMDGPU_CHUNK_ID_DEPENDENCIES, &dependency, sizeof(dependency));
   }
@@ -294,6 +306,94 @@ uint32_t read32(const volatile uint8_t *at) {
 }
 uint64_t read64(const volatile uint8_t *at) {
   return *reinterpret_cast<const volatile uint64_t *>(at);
+}
+
+// The video engine as a client reaches it, where the driver serves it: its rings and codecs, then a
+// decode session created and destroyed from messages in `vram`, as Mesa's decoder hands the engine
+// its messages, each completing on the decode ring's timeline, and a user fence on that ring
+// refused, as amdgpu refuses one. Returns the failures.
+int checkVideo(Client &client, uint32_t amdgpuContext, const Bo &vram, const Bo &gtt) {
+  drm_amdgpu_info info{};
+  info.query = AMDGPU_INFO_HW_IP_INFO;
+  info.return_size = sizeof(drm_amdgpu_info_hw_ip);
+  info.query_hw_ip.type = AMDGPU_HW_IP_VCN_DEC;
+  drm_amdgpu_info_hw_ip ip{};
+  if (client.query(info, &ip) || !ip.available_rings) {
+    base::logInfo("amdgpu native context: no video engine.");
+    return 0;
+  }
+  for (uint32_t type : {AMDGPU_INFO_VIDEO_CAPS_DECODE, AMDGPU_INFO_VIDEO_CAPS_ENCODE}) {
+    drm_amdgpu_info_video_caps caps{};
+    drm_amdgpu_info request{};
+    request.query = AMDGPU_INFO_VIDEO_CAPS;
+    request.return_size = sizeof(caps);
+    request.video_cap.type = type;
+    dump((type == AMDGPU_INFO_VIDEO_CAPS_DECODE) ? "VIDEO_CAPS decode" : "VIDEO_CAPS encode",
+         client.query(request, &caps), &caps, sizeof(caps));
+  }
+
+  int failures = 0;
+  auto check = [&](bool condition, const char *what) {
+    if (!condition) {
+      base::logError("amdgpu native context: %s.", what);
+      ++failures;
+    }
+    return condition;
+  };
+
+  // amdgpu_vcn_dec_get_create_msg's and _destroy_msg's messages for session 3, in the VRAM
+  // buffer's second and third pages, and an indirect buffer for each in its fourth, which writes
+  // the message's address and command 0 to the VCPU's registers, then NOPs to 16 dwords. The
+  // registers are vcn_1_0_offset.h's, in the UVD block's second segment at 0x7e00.
+  constexpr uint32_t kSession = 3;
+  constexpr uint32_t kData0 = 0x7e00 + 0x3c4;
+  constexpr uint32_t kData1 = 0x7e00 + 0x3c5;
+  constexpr uint32_t kCommand = 0x7e00 + 0x3c3;
+  constexpr uint32_t kNoOp = 0x7e00 + 0x3ff;
+  const uint32_t create[] = {0x28, 0x38, 0x1, 0x0, kSession, 0x0,   0x1,
+                             0x28, 0x10, 0x0, 0x7, 0x0,      0x780, 0x440};
+  const uint32_t destroy[] = {0x28, 0x18, 0x0, 0x2, kSession, 0x0};
+  auto write = [](volatile uint8_t *at, std::span<const uint32_t> dwords) {
+    for (size_t i = 0; i < dwords.size(); ++i) {
+      *reinterpret_cast<volatile uint32_t *>(at + 4 * i) = dwords[i];
+    }
+  };
+  write(vram.cpu + 0x1000, create);
+  write(vram.cpu + 0x2000, destroy);
+  for (uint32_t index = 0; index < 2; ++index) {
+    auto message = kVramAddress + 0x1000 * (index + 1);
+    uint32_t ib[16] = {kData0,   static_cast<uint32_t>(message),
+                       kData1,   static_cast<uint32_t>(message >> 32),
+                       kCommand, 0};
+    for (size_t i = 6; i < 16; i += 2) {
+      ib[i] = kNoOp;
+    }
+    write(vram.cpu + 0x3000 + 0x100 * index, ib);
+  }
+  std::atomic_thread_fence(std::memory_order_seq_cst);
+
+  bool ran = true;
+  for (uint32_t index = 0; ran && (index < 2); ++index) {
+    auto what = index ? "destroying a decode session" : "creating a decode session";
+    char text[96];
+    snprintf(text, sizeof(text), "the video engine's submission %s was refused", what);
+    ran = check(submit(client, amdgpuContext, kVideoDecode, kVramAddress + 0x3000 + 0x100 * index,
+                       16, vram, gtt, nullptr, 0),
+                text);
+    snprintf(text, sizeof(text), "the video engine's submission %s did not complete", what);
+    ran = ran && check(client.wait(kVideoDecode), text);
+  }
+  if (ran) {
+    base::logInfo(
+        "amdgpu native context: the video engine created and destroyed a decode session.");
+  }
+
+  auto errors = client.shared().async_error;
+  check(!submit(client, amdgpuContext, kVideoDecode, kVramAddress + 0x3000, 16, vram, gtt, &gtt,
+                kUserFences),
+        "a user fence on the video decode ring was accepted");
+  check(client.shared().async_error == errors + 1, "the user fence's refusal was not reported");
+  return failures;
 }
 } // namespace
 
@@ -411,13 +511,13 @@ int testAmdGpuNative() {
     auto computeDwords = writeIb(vram.cpu + 0x100, {{kGttAddress + kComputeValue, 0x6a000002}});
     auto gfxFence = kUserFences;
     auto computeFence = kUserFences + 0x40;
-    if (check(submit(client, amdgpuContext, kGraphics, kVramAddress, dwords, vram, gtt, gtt,
+    if (check(submit(client, amdgpuContext, kGraphics, kVramAddress, dwords, vram, gtt, &gtt,
                      gfxFence),
               "the graphics submission was refused")) {
       auto graphics = client.completion();
       check(client.wait(kGraphics), "the graphics submission did not complete");
       if (check(submit(client, amdgpuContext, kCompute, kVramAddress + 0x100, computeDwords, vram,
-                       gtt, gtt, computeFence, kGraphics, static_cast<uint32_t>(graphics)),
+                       gtt, &gtt, computeFence, kGraphics, static_cast<uint32_t>(graphics)),
                 "the compute submission was refused")) {
         check(client.wait(kCompute), "the compute submission did not complete");
       }
@@ -470,9 +570,11 @@ int testAmdGpuNative() {
 
     // An indirect buffer outside every mapping is refused, and counted as an asynchronous error.
     auto errors = client.shared().async_error;
-    check(!submit(client, amdgpuContext, kGraphics, kUnmappedAddress, 8, vram, gtt, gtt, gfxFence),
+    check(!submit(client, amdgpuContext, kGraphics, kUnmappedAddress, 8, vram, gtt, &gtt, gfxFence),
           "an unmapped indirect buffer was accepted");
     check(client.shared().async_error == errors + 1, "the refusal was not reported");
+
+    failures += checkVideo(client, amdgpuContext, vram, gtt);
 
     check(!mapBuffer(client, gtt, kHighAddress, AMDGPU_VA_OP_UNMAP), "BO_VA_OP could not unmap");
   }

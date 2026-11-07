@@ -47,6 +47,14 @@ bool GfxOff::engineOn() const {
 }
 
 bool GfxOff::start() {
+  // Held already: allowed once the last hold is released, from when the engine is idle.
+  if (holds_) {
+    started_ = true;
+    allowed_ = false;
+    lastAccess_ = now();
+    return true;
+  }
+
   Smu smu(mmio_);
   auto answer = smu.send(smu10::kAllowGfxOff);
   if (!answer.ok()) {
@@ -114,6 +122,22 @@ void GfxOff::awaken() {
   }
 }
 
+void GfxOff::hold() {
+  ++holds_;
+  awaken();
+}
+
+void GfxOff::release() {
+  if (!holds_ || --holds_) {
+    return;
+  }
+  lastAccess_ = now();
+  if (started_ && !waiting_) {
+    waiting_ = true;
+    executor_.spawn(allowWhenIdle());
+  }
+}
+
 void GfxOff::suspend() {
   if (!started_) {
     return;
@@ -172,7 +196,8 @@ base::Task GfxOff::allowWhenIdle() {
   }
 
   waiting_ = false;
-  if (!started_) {
+  // Held, it is allowed again once the last hold is released.
+  if (!started_ || holds_) {
     co_return;
   }
   Smu smu(mmio_);

@@ -617,13 +617,15 @@ ResourceService *NativeServer::serving(uint64_t channel) {
   return nullptr;
 }
 
-void NativeServer::fault(uint32_t vmid, uint64_t address, uint32_t status) {
+void NativeServer::fault(uint32_t vmid, uint64_t address, uint32_t status, uint32_t hub) {
   for (auto &entry : contexts_) {
     auto *native = entry.service->native();
     if (native && (native->vm().vmid() == vmid)) {
-      base::logError("GPU context in VMID %u faulted at GPU %llx (status %08x); it is lost.", vmid,
-                     static_cast<unsigned long long>(address), status);
-      native->fault(address, status);
+      base::logError("GPU context in VMID %u faulted at GPU %llx on the %s (status %08x); it is "
+                     "lost.",
+                     vmid, static_cast<unsigned long long>(address),
+                     (hub == kMmhubNumber) ? "MMHUB" : "GFXHUB", status);
+      native->fault(address, status, hub);
     }
   }
 }

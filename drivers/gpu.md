@@ -71,11 +71,16 @@ What a client holding a `gpu` device can reach was reviewed by reading both driv
 for [security.md](../security.md#gpu); nothing below was tested by an attack.
 
 - **Memory.** In the AMD driver's own logic no client reaches memory it was not given. Clients
-  submit only to the graphics and compute engines; each context runs in its own VMID, which the
-  driver writes into the ring and the client cannot choose; mappings must lie inside the client's
+  submit only to the graphics and compute engines and, where it passed its check, the video
+  engine; each context runs in its own VMID, which the driver writes into the ring and the client
+  cannot choose; mappings must lie inside the client's
   own buffers, and it controls only their access and memory-type bits; new memory is zeroed; sharing
   goes only through channels a client holds. This rests on the command processor's firmware keeping
-  privileged registers from user command buffers, as Linux's amdgpu also assumes. VirtioGpu names no
+  privileged registers from user command buffers, as Linux's amdgpu also assumes, and for the video
+  engine, added after the review, on its firmware reaching a client's messages and frames through
+  the VMID the submission names, and on the engine's own limit on which registers an indirect
+  buffer may write, which the driver sets as amdgpu does; neither driver parses its buffers.
+  VirtioGpu names no
   virtio identifier to its clients, but Venus streams reach the host unparsed, so isolation between
   contexts is the host's virglrenderer's.
 - **Availability.** Any client can take the GPU from every other. There is no reset, so a hung or
@@ -114,7 +119,10 @@ protocol is not frozen: the capset carries a wire-format version, and Mesa and v
 pinned together in this tree.
 
 Each context owns a GPUVM page table and one of VMIDs 1 to 15 from creation to destruction, which
-a later context may reuse; with none free, a new context is refused with `kNotReady`. `GEM_NEW` makes a buffer in one of two
+a later context may reuse; with none free, a new context is refused with `kNotReady`. The VMID
+and table are the same on both of the GPU's memory hubs, the GFXHUB for the graphics and compute
+engines and the MMHUB for the video engine, rather than a VMID per hub as amdgpu grabs them
+([drivers/video.md](video.md#one-vmid-on-both-hubs)). `GEM_NEW` makes a buffer in one of two
 heaps:
 
 | Heap | Backing | Client mapping |

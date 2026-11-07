@@ -204,6 +204,22 @@ constexpr uint32_t kWriteWaitFeature = 42;
 constexpr uint32_t kGfxInvalidationEngine = 0;
 constexpr uint32_t kComputeInvalidationEngine = 1;
 
+// The video engine's rings, decode then the two encode rings, as the submitters and timelines
+// number them, and the invalidation engines amdgpu gives them on the MMHUB, where SDMA's ring has
+// engine 0 (on the laptop: "ring vcn_dec uses VM inv eng 1 on hub 8", then 4 and 5).
+constexpr unsigned kVideoRings = 1 + Vcn::kEncodeRings;
+constexpr uint32_t kVideoInvalidationEngines[kVideoRings] = {1, 4, 5};
+static_assert(kVideoDecodeTimeline + kVideoRings == kPresentTimeline);
+
+// How long the video engine's rings must be idle before it is powered down (VCN_IDLE_TIMEOUT).
+constexpr auto kVideoIdle = std::chrono::seconds(1);
+
+// Where the check's context maps what the video engine reads in VMID 1: an indirect buffer page,
+// the decoder's two messages and the encoder's session buffer.
+constexpr uint64_t kProcessVideoIndirectOffset = 0x50000;
+constexpr uint64_t kProcessVideoMessageOffset = 0x52000;
+constexpr uint64_t kProcessVideoSessionOffset = 0x60000;
+
 // The submission check's rounds: which kernel ring runs each, which of its two pages the context's
 // target address is mapped to when it does, and whether the ring should flush the VMID first. Each
 // ring flushes on its first round and after the page changes, where a stale translation would put
@@ -312,10 +328,9 @@ constexpr unsigned kLoggedEntries = 16;
 constexpr uint64_t kStagingOffset = 1ull << 20;
 constexpr uint64_t kStagingSize = 2ull << 20;
 
-// The video engine's memory, after the staging area, which waking reloads firmware through while
-// the engine's context must survive: the VCPU's stack and context, as amdgpu lays them out, its
-// rings, its fences, and the messages, indirect buffers and session buffer its check uses. The
-// encoder's session buffer is amdgpu_vcn_enc_ring_test_ib's 128 KB and a page.
+// The video engine's memory, after the staging area, which firmware is loaded through again on
+// waking: the VCPU's stack and context, as amdgpu lays them out, its rings, its fences, and the
+// messages, indirect buffers and session buffer its check uses.
 constexpr uint64_t kVcnStackOffset = 3ull << 20;
 constexpr uint64_t kVcnContextOffset = kVcnStackOffset + Vcn::kStackSize;
 constexpr uint64_t kVcnDecodeRingOffset = kVcnContextOffset + Vcn::kContextSize;
@@ -325,8 +340,7 @@ constexpr uint64_t kVcnFenceOffset = kVcnJpegRingOffset + Vcn::kRingSize;
 constexpr uint64_t kVcnMessageOffset = kVcnFenceOffset + 0x1000;
 constexpr uint64_t kVcnIndirectOffset = kVcnMessageOffset + 0x2000;
 constexpr uint64_t kVcnSessionOffset = kVcnIndirectOffset + 0x1000;
-constexpr size_t kVcnSessionSize = (128 << 10) + 0x1000;
-static_assert(kVcnSessionOffset + kVcnSessionSize <= kWorkSize);
+static_assert(kVcnSessionOffset + Vcn::kEncodeSessionSize <= kWorkSize);
 static_assert(kStagingOffset + kStagingSize <= kVcnStackOffset);
 
 // psp_gfx_if.h's psp_gfx_fw_type values for the images this driver loads.
@@ -376,6 +390,13 @@ struct Image {
 
 size_t alignUp(size_t value, size_t alignment) {
   return (value + alignment - 1) & ~(alignment - 1);
+}
+
+// Writes dwords to memory the GPU reads; the caller publishes them.
+void writeDwords(volatile uint8_t *at, std::span<const uint32_t> dwords) {
+  for (size_t i = 0; i < dwords.size(); ++i) {
+    write32(at + 4 * i, dwords[i]);
+  }
 }
 
 // Whether callers get a GPU. Callers that arrive while the driver is still bringing the GPU up wait
@@ -638,6 +659,8 @@ public:
       submitter->hold();
     }
     co_await drain();
+    // As vcn_v1_0_suspend does, whatever the idle timer had left.
+    sleepVideo();
 
     co_await presenter_->suspend();
     if (backlight_) {
@@ -707,9 +730,12 @@ public:
       auto ring = psp();
       engines = startPspRing(ring, true) && loadFirmware(ring, work);
     }
-    // The display reaches memory through the MMHUB, so it is set up whatever the PSP did.
+    // The display reaches memory through the MMHUB, so it is set up whatever the PSP did, and with
+    // it every client's VMID, which the video engine reaches memory through.
     if (hub_ && !startMmhub(work)) {
       engines = false;
+    } else if (hub_ && !hub_->restoreContexts()) {
+      base::logError("The MMHUB did not acknowledge the contexts' flushes after waking.");
     }
     if (ih_) {
       const char *reason = nullptr;
@@ -888,6 +914,11 @@ private:
     for (auto *submitter : {&gfxSubmitter_, &computeSubmitter_}) {
       if (*submitter) {
         all.push_back(&**submitter);
+      }
+    }
+    for (auto &submitter : videoSubmitters_) {
+      if (submitter) {
+        all.push_back(&*submitter);
       }
     }
     return all;
@@ -1543,11 +1574,20 @@ private:
           counted = &rejected_;
         } else if (entry.client == Vcn::kClient) {
           // vcn_v1_0_process_interrupt: the decode ring's system message, or an encode ring's.
+          std::optional<unsigned> ring;
           if (entry.source == Vcn::kSourceDecode) {
-            counted = &vcnTraps_[0];
+            ring = 0;
           } else if ((entry.source >= Vcn::kSourceEncode) &&
                      (entry.source < Vcn::kSourceEncode + Vcn::kEncodeRings)) {
-            counted = &vcnTraps_[1 + entry.source - Vcn::kSourceEncode];
+            ring = 1 + entry.source - Vcn::kSourceEncode;
+          }
+          if (ring) {
+            counted = &vcnTraps_[*ring];
+            videoLastUse_ = std::chrono::steady_clock::now();
+            if (videoSubmitters_[*ring]) {
+              videoSubmitters_[*ring]->retire();
+              retired = true;
+            }
           }
         } else if ((entry.client == kClientDce) && (entry.source == kSourceHubp0Flip)) {
           // Acknowledged at the pipe as amdgpu's display core does, or it would stay raised.
@@ -1566,10 +1606,16 @@ private:
               (uint64_t{entry.data[0]} << 12) | (uint64_t{entry.data[1] & 0xf} << 44);
           lastFault_.retry = entry.data[1] & 0x80;
           lastFault_.write = entry.data[1] & 0x20;
-          if (server_ && (entry.client == kClientUtcl2)) {
-            auto status = gfxHub_->lastFault().status;
-            gfxHub_->clearFault();
-            server_->fault(entry.vmid, lastFault_.address, status);
+          // A client's context faults on the GFXHUB through the graphics and compute engines, and
+          // on the MMHUB through the video engine.
+          auto &hub = (entry.client == kClientUtcl2) ? *gfxHub_ : *hub_;
+          if (server_) {
+            auto status = hub.lastFault().status;
+            hub.clearFault();
+            if (entry.vmid) {
+              server_->fault(entry.vmid, lastFault_.address, status,
+                             (entry.client == kClientUtcl2) ? kGfxhubNumber : kMmhubNumber);
+            }
           }
         }
         if (counted) {
@@ -1851,8 +1897,8 @@ private:
       base::logError("Not checking submissions: the context's buffers were not there.");
       co_return false;
     }
-    gfxSubmitter_.emplace(*gfx_, kGfxInvalidationEngine);
-    computeSubmitter_.emplace(*compute_, kComputeInvalidationEngine);
+    gfxSubmitter_.emplace(*gfx_, *gfxHub_, kGfxInvalidationEngine);
+    computeSubmitter_.emplace(*compute_, *gfxHub_, kComputeInvalidationEngine);
 
     uint32_t expected[2] = {0, 0};
     std::optional<unsigned> mappedPage;
@@ -2021,6 +2067,88 @@ private:
     }
   }
 
+  // Powers the video engine up for a submission to one of its rings, if it is not already, as
+  // vcn_v1_0_ring_begin_use does: GFXOFF held off while it runs, as amdgpu does on Raven, then the
+  // engine powered up and started, and a task that powers it down once idle. Each ring flushes a
+  // VMID again before its next use of it, since the engine's own translation cache did not keep
+  // its contents. False if it could not be started.
+  bool wakeVideo() {
+    videoLastUse_ = std::chrono::steady_clock::now();
+    if (videoPowered_) {
+      return true;
+    }
+    if (!vcn_ || !vcnFirmware_) {
+      return false;
+    }
+    if (gfxOff_) {
+      gfxOff_->hold();
+      videoHoldsGfx_ = true;
+    }
+    auto started = std::chrono::steady_clock::now();
+    if (!startVideo()) {
+      if (videoHoldsGfx_) {
+        gfxOff_->release();
+        videoHoldsGfx_ = false;
+      }
+      return false;
+    }
+    videoPowered_ = true;
+    ++videoWakes_;
+    auto took = std::chrono::duration_cast<std::chrono::microseconds>(
+                    std::chrono::steady_clock::now() - started)
+                    .count();
+    if (videoWakes_ == 1) {
+      base::logInfo("The video engine powered up for a client in %lld us.",
+                    static_cast<long long>(took));
+    } else {
+      base::logDebug("The video engine powered up for a client in %lld us (%llu times so far).",
+                     static_cast<long long>(took), static_cast<unsigned long long>(videoWakes_));
+    }
+    for (auto &submitter : videoSubmitters_) {
+      (void)submitter->restarted();
+    }
+    if (!watchingVideo_) {
+      watchingVideo_ = true;
+      executor_.spawn(watchVideo());
+    }
+    return true;
+  }
+
+  // Stops the video engine and powers it down, if it is powered, and lets GFXOFF go.
+  void sleepVideo() {
+    if (!videoPowered_) {
+      return;
+    }
+    videoPowered_ = false;
+    stopVideo();
+    if (videoHoldsGfx_) {
+      gfxOff_->release();
+      videoHoldsGfx_ = false;
+    }
+  }
+
+  // While the video engine is powered: powers it down once none of its rings has had work for
+  // kVideoIdle, as vcn_v1_0_idle_work_handler does.
+  base::Task watchVideo() {
+    auto timer = base::Timer::create();
+    while (videoPowered_) {
+      auto now = std::chrono::steady_clock::now();
+      if (std::any_of(videoSubmitters_.begin(), videoSubmitters_.end(),
+                      [](const auto &submitter) { return submitter && submitter->pending(); })) {
+        videoLastUse_ = now;
+      }
+      auto due = videoLastUse_ + kVideoIdle;
+      if (now >= due) {
+        base::logDebug("Powering the video engine down after a second idle.");
+        sleepVideo();
+        break;
+      }
+      timer.setAfter(std::chrono::duration_cast<std::chrono::microseconds>(due - now));
+      (void)co_await base::Awaitable(executor_, timer.handle());
+    }
+    watchingVideo_ = false;
+  }
+
   void reportVideo() const {
     if (vcn_) {
       vcn_->report([](const Vcn::Report &entry) {
@@ -2068,10 +2196,14 @@ private:
       dump(*reg);
     }
 
+    videoPowered_ = true;
     auto fail = [this](const char *what) {
       base::logError("%s; there will be no video engine.", what);
       reportVideo();
-      stopVideo();
+      sleepVideo();
+      for (auto &submitter : videoSubmitters_) {
+        submitter.reset();
+      }
       vcn_.reset();
     };
 
@@ -2090,64 +2222,22 @@ private:
       }
     }
 
-    // amdgpu_vcn_dec_get_create_msg and _destroy_msg, for session 1: a decoder for a 1920x1088
-    // stream, then its end.
+    // Session 1's messages, indirect buffers and session buffer, in the work area.
     constexpr uint32_t kSession = 1;
-    constexpr uint32_t kCreate[] = {0x28, 0x38, 0x1, 0x0, kSession, 0x0,   0x1,
-                                    0x28, 0x10, 0x0, 0x7, 0x0,      0x780, 0x440};
-    constexpr uint32_t kDestroy[] = {0x28, 0x18, 0x0, 0x2, kSession, 0x0};
     auto messages = carveOut(work_ + kVcnMessageOffset, 2 * kPspPage);
     auto indirect = carveOut(work_ + kVcnIndirectOffset, kPspPage);
-    auto session = carveOut(work_ + kVcnSessionOffset, kVcnSessionSize);
-    memset(const_cast<uint8_t *>(messages.cpu), 0, messages.size);
-    memset(const_cast<uint8_t *>(indirect.cpu), 0, indirect.size);
-    memset(const_cast<uint8_t *>(session.cpu), 0, session.size);
-    for (size_t i = 0; i < std::size(kCreate); ++i) {
-      write32(messages.cpu + 4 * i, kCreate[i]);
+    auto session = carveOut(work_ + kVcnSessionOffset, Vcn::kEncodeSessionSize);
+    for (const auto *range : {&messages, &indirect, &session}) {
+      memset(const_cast<uint8_t *>(range->cpu), 0, range->size);
     }
-    for (size_t i = 0; i < std::size(kDestroy); ++i) {
-      write32(messages.cpu + kPspPage + 4 * i, kDestroy[i]);
-    }
+    writeDwords(messages.cpu, Vcn::decodeCreateMessage(kSession));
+    writeDwords(messages.cpu + kPspPage, Vcn::decodeDestroyMessage(kSession));
 
     // Each test's indirect buffer in its own 256-byte slot, as amdgpu aligns indirect buffers.
     constexpr uint64_t kSlot = 0x100;
-    auto writeIndirect = [&](size_t slot, std::span<const uint32_t> dwords) {
-      for (size_t i = 0; i < dwords.size(); ++i) {
-        write32(indirect.cpu + slot * kSlot + 4 * i, dwords[i]);
-      }
+    auto place = [&](size_t slot, std::span<const uint32_t> dwords) {
+      writeDwords(indirect.cpu + slot * kSlot, dwords);
       return IndirectBuffer{indirect.gpu + slot * kSlot, static_cast<uint32_t>(dwords.size())};
-    };
-    // amdgpu_vcn_dec_send_msg: the message's address and command 0, then NOPs to 16 dwords.
-    auto decodeIndirect = [&](size_t slot, uint64_t message) {
-      uint32_t dwords[16] = {
-          mmio_.index(kUvdGpcomVcpuData0), static_cast<uint32_t>(message),
-          mmio_.index(kUvdGpcomVcpuData1), static_cast<uint32_t>(message >> 32),
-          mmio_.index(kUvdGpcomVcpuCmd),   0,
-      };
-      for (size_t i = 6; i < 16; i += 2) {
-        dwords[i] = mmio_.index(kUvdNoOp);
-      }
-      return writeIndirect(slot, dwords);
-    };
-    // amdgpu_vcn_enc_get_create_msg and _destroy_msg: session information naming the session
-    // buffer, task information, and an operation, initialize or close the session.
-    auto encodeIndirect = [&](size_t slot, uint32_t operation) {
-      uint32_t dwords[16] = {
-          0x18,
-          0x1,
-          kSession,
-          static_cast<uint32_t>(session.gpu >> 32),
-          static_cast<uint32_t>(session.gpu),
-          0x0,
-          0x14,
-          0x2,
-          0x1c,
-          0x0,
-          0x0,
-          0x8,
-          operation,
-      };
-      return writeIndirect(slot, dwords);
     };
     struct Test {
       const char *what;
@@ -2157,15 +2247,18 @@ private:
     };
     std::vector<Test> tests = {
         {"a decode session's creation", &vcn.decode(), &vcnTraps_[0],
-         decodeIndirect(0, messages.gpu)},
+         place(0, vcn.decodeIndirect(messages.gpu))},
         {"its destruction", &vcn.decode(), &vcnTraps_[0],
-         decodeIndirect(1, messages.gpu + kPspPage)},
+         place(1, vcn.decodeIndirect(messages.gpu + kPspPage))},
     };
     for (unsigned index = 0; index < Vcn::kEncodeRings; ++index) {
       tests.push_back({"an encode session's initialization", &vcn.encode(index),
-                       &vcnTraps_[1 + index], encodeIndirect(2 + 2 * index, 0x08000001)});
-      tests.push_back({"its closing", &vcn.encode(index), &vcnTraps_[1 + index],
-                       encodeIndirect(3 + 2 * index, 0x08000002)});
+                       &vcnTraps_[1 + index],
+                       place(2 + 2 * index,
+                             Vcn::encodeIndirect(kSession, session.gpu, Vcn::kEncodeInitialize))});
+      tests.push_back(
+          {"its closing", &vcn.encode(index), &vcnTraps_[1 + index],
+           place(3 + 2 * index, Vcn::encodeIndirect(kSession, session.gpu, Vcn::kEncodeClose))});
     }
     publish();
 
@@ -2191,9 +2284,108 @@ private:
                     fence);
     }
 
-    stopVideo();
+    // The rings as clients reach them: a submitter for each on the MMHUB, which wakes the engine
+    // first, then the same sessions run in a client's VMID.
+    for (unsigned index = 0; index < kVideoRings; ++index) {
+      auto &ring = index ? static_cast<Vcn::Ring &>(vcn.encode(index - 1))
+                         : static_cast<Vcn::Ring &>(vcn.decode());
+      videoSubmitters_[index].emplace(ring, *hub_, kVideoInvalidationEngines[index]);
+      videoSubmitters_[index]->onWake([this] { return wakeVideo(); });
+    }
+    if (!(co_await checkVideoContext())) {
+      fail("The video engine did not run a client's work");
+      co_return false;
+    }
+
+    sleepVideo();
     base::logInfo("The video engine passed its checks and is powered down until a client needs "
                   "it.");
+    co_return true;
+  }
+
+  // Sessions run on the video engine's submitters in the check's context, VMID 1, as a client's
+  // would: a decode session created and destroyed, and an encode session initialized and closed,
+  // from buffers the context maps. Each ring's first submission flushes the VMID on the MMHUB
+  // through the engine's processor, and each completes on the context's progress page with no
+  // fault. False, after a report, if one does not.
+  base::Async<bool> checkVideoContext() {
+    auto &context = *context_;
+    using Heap = Buffer::Heap;
+    constexpr uint32_t kSession = 2;
+    auto indirectAddress = kProcessBase + kProcessVideoIndirectOffset;
+    auto messageAddress = kProcessBase + kProcessVideoMessageOffset;
+    auto sessionAddress = kProcessBase + kProcessVideoSessionOffset;
+    auto *indirect = context.allocate(Heap::kVram, kPspPage);
+    auto *messages = context.allocate(Heap::kVram, 2 * kPspPage);
+    auto *session = context.allocate(Heap::kVram, Vcn::kEncodeSessionSize);
+    if (!indirect || !messages || !session ||
+        !context.map(indirectAddress, *indirect, 0, indirect->size()) ||
+        !context.map(messageAddress, *messages, 0, messages->size()) ||
+        !context.map(sessionAddress, *session, 0, session->size())) {
+      base::logError("The check's context could not map the video engine's buffers.");
+      co_return false;
+    }
+    writeDwords(messages->cpu(), Vcn::decodeCreateMessage(kSession));
+    writeDwords(messages->cpu() + kPspPage, Vcn::decodeDestroyMessage(kSession));
+
+    constexpr uint64_t kSlot = 0x100;
+    auto place = [&](size_t slot, std::span<const uint32_t> dwords) {
+      writeDwords(indirect->cpu() + slot * kSlot, dwords);
+      return IndirectBuffer{indirectAddress + slot * kSlot, static_cast<uint32_t>(dwords.size())};
+    };
+    struct Round {
+      const char *what;
+      unsigned ring;
+      IndirectBuffer buffer;
+      bool flush;
+    };
+    const Round rounds[] = {
+        {"creates a decode session", 0, place(0, vcn_->decodeIndirect(messageAddress)), true},
+        {"destroys it", 0, place(1, vcn_->decodeIndirect(messageAddress + kPspPage)), false},
+        {"initializes an encode session", 1,
+         place(2, Vcn::encodeIndirect(kSession, sessionAddress, Vcn::kEncodeInitialize)), true},
+        {"closes it", 1, place(3, Vcn::encodeIndirect(kSession, sessionAddress, Vcn::kEncodeClose)),
+         false},
+    };
+    publish();
+
+    for (const auto &round : rounds) {
+      auto timeline = kVideoDecodeTimeline + round.ring;
+      auto &submitter = *videoSubmitters_[round.ring];
+      auto &traps = vcnTraps_[round.ring];
+      auto before = traps.count;
+      auto faultsBefore = faults_.count;
+      base::logInfo("The video engine %s in VMID %u, from GPU %llx.", round.what, context.vmid(),
+                    static_cast<unsigned long long>(round.buffer.address));
+      base::logSync();
+      auto submitted = std::chrono::steady_clock::now();
+      auto result = submitter.submit(context, timeline, {&round.buffer, 1});
+      if (result.refused != Submitter::Refused::kNone) {
+        base::logError("  The submission was refused (%d).", static_cast<int>(result.refused));
+        co_return false;
+      }
+      auto arrived = co_await waitForMore(traps, before);
+      auto reported = context.progress().completed[timeline];
+      auto fault = hub_->lastFault();
+      if (!arrived || (reported != result.sequence) || (faults_.count != faultsBefore)) {
+        base::logError("  Sequence %u on timeline %u: its trap %s, the progress page reports %u, "
+                       "%llu faults since; MMHUB fault status %08x at GPU %llx.",
+                       result.sequence, timeline, arrived ? "arrived" : "did not arrive", reported,
+                       static_cast<unsigned long long>(faults_.count - faultsBefore), fault.status,
+                       static_cast<unsigned long long>(fault.address));
+        co_return false;
+      }
+      if (result.flushed != round.flush) {
+        base::logError("  It completed %s a VM flush, expected %s.",
+                       result.flushed ? "with" : "without", round.flush ? "with" : "without");
+        co_return false;
+      }
+      base::logInfo("  Completed %lld us after submission, %s a VM flush.",
+                    static_cast<long long>(std::chrono::duration_cast<std::chrono::microseconds>(
+                                               traps.last - submitted)
+                                               .count()),
+                    result.flushed ? "with" : "without");
+    }
     co_return true;
   }
 
@@ -2303,7 +2495,8 @@ private:
       return false;
     }
     const char *reason = nullptr;
-    context_ = Context::create(*gfxHub_, *heap_, gfxVmids_, kContextLimits, access_, reason);
+    context_ =
+        Context::create(*gfxHub_, &*hub_, *heap_, gfxVmids_, kContextLimits, access_, reason);
     if (!context_) {
       base::logError("Not starting the VMID 1 queue: no context, since %s.", reason);
       return false;
@@ -2411,7 +2604,11 @@ private:
   // ends when neither does; the next submission starts it again.
   base::Task watchSubmissions() {
     auto timer = base::Timer::create();
-    while (gfxSubmitter_->pending() || computeSubmitter_->pending()) {
+    auto busy = [this] {
+      auto all = submitters();
+      return std::any_of(all.begin(), all.end(), [](Submitter *s) { return s->pending() != 0; });
+    };
+    while (busy()) {
       timer.setAfter(std::chrono::microseconds(kOverdueCheckMicroseconds));
       (void)co_await base::Awaitable(executor_, timer.handle());
       reportOverdue("graphics ring", *gfxSubmitter_, endOfPipes_,
@@ -2421,6 +2618,14 @@ private:
                     });
       reportOverdue("compute queue", *computeSubmitter_, computeEndOfPipes_,
                     [this](const Submitter::Overdue &) { reportCompute(*compute_); });
+      static const char *const kVideoRingNames[] = {"video decode ring", "first video encode ring",
+                                                    "second video encode ring"};
+      for (unsigned index = 0; index < kVideoRings; ++index) {
+        if (videoSubmitters_[index]) {
+          reportOverdue(kVideoRingNames[index], *videoSubmitters_[index], vcnTraps_[index],
+                        [this](const Submitter::Overdue &) { reportVideo(); });
+        }
+      }
     }
     watchingSubmissions_ = false;
   }
@@ -2862,6 +3067,11 @@ private:
                                                                      rlc->word(kRlcListSrmFeature)};
     }
     facts.firmware[AMDGPU_INFO_FW_SMC] = {smuVersion_ >> 8, 0};
+    // The video engine's, with no feature version, once it has passed its check.
+    facts.video = videoSubmitters_[0].has_value();
+    if (facts.video) {
+      facts.firmware[AMDGPU_INFO_FW_VCN] = version("vcn", 0);
+    }
 
     if (auto *file = fopen(kMarketingNames, "rb")) {
       std::string table;
@@ -2889,20 +3099,21 @@ private:
     info_.emplace(mmio_, std::move(*facts));
     const auto &described = info_->facts();
     base::logInfo("Serving %s (%s): %u CUs (%08x), render backends %x, PCIe gen %u x%u, %llu MB "
-                  "of frame buffer heap.",
+                  "of frame buffer heap, %s video engine.",
                   described.marketingName.c_str(), variant().name, described.activeCus,
                   described.cuBitmap[0][0], described.enabledBackends, described.pcieGen,
-                  described.pcieLanes, static_cast<unsigned long long>(heap_->size() >> 20));
-    gpu_.reset(new Device{executor_,
-                          *info_,
-                          *gfxHub_,
-                          *heap_,
-                          gfxVmids_,
-                          kContextLimits,
-                          access_,
-                          carveOutPages_,
-                          frameBuffer().physical,
-                          {nullptr, &*gfxSubmitter_, &*computeSubmitter_},
+                  described.pcieLanes, static_cast<unsigned long long>(heap_->size() >> 20),
+                  described.video ? "with the" : "without a");
+    std::array<Submitter *, kTimelines> rings{};
+    rings[kGraphicsTimeline] = &*gfxSubmitter_;
+    rings[kComputeTimeline] = &*computeSubmitter_;
+    if (described.video) {
+      for (unsigned index = 0; index < kVideoRings; ++index) {
+        rings[kVideoDecodeTimeline + index] = &*videoSubmitters_[index];
+      }
+    }
+    gpu_.reset(new Device{executor_, *info_, *gfxHub_, &*hub_, *heap_, gfxVmids_, kContextLimits,
+                          access_, carveOutPages_, frameBuffer().physical, rings,
                           presenter_.get()});
     server_ = std::make_unique<NativeServer>(*gpu_, name_);
 
@@ -2933,7 +3144,7 @@ private:
     }
 
     // Watched only while something is outstanding, so an idle GPU does not wake the driver.
-    for (auto *submitter : {&*gfxSubmitter_, &*computeSubmitter_}) {
+    for (auto *submitter : submitters()) {
       submitter->onSubmit([this] {
         if (!watchingSubmissions_) {
           watchingSubmissions_ = true;
@@ -3047,6 +3258,15 @@ private:
   uint64_t vcnFirmware_ = 0;
   // The video engine, once its check has passed; powered down between uses.
   std::optional<Vcn> vcn_;
+  // Run clients' work on its rings, decode then encode, once its check has passed.
+  std::array<std::optional<Submitter>, kVideoRings> videoSubmitters_;
+  // Whether it is powered up and started, when one of its rings was last used, whether the task
+  // that powers it down once idle is running, and whether it is holding GFXOFF off.
+  bool videoPowered_ = false;
+  std::chrono::steady_clock::time_point videoLastUse_;
+  bool watchingVideo_ = false;
+  bool videoHoldsGfx_ = false;
+  uint64_t videoWakes_ = 0;
   std::optional<InterruptRing> ih_;
   // The kernel's record of the function, through which its message interrupt and system memory are
   // allocated.

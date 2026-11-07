@@ -106,13 +106,14 @@ public:
   };
 
   // A context with a VMID from `vmids`, its root table from `heap` and a zeroed progress page,
-  // enabled on `hub` over the whole 48-bit range. Null, with `reason` set, if any is exhausted or
-  // the hub does not acknowledge its flush.
-  static std::unique_ptr<Context> create(MemoryHub &hub, CarveOutHeap &heap, VmidPool &vmids,
-                                         const Limits &limits, base::DeviceRef device,
-                                         const char *&reason);
+  // enabled on `hub` over the whole 48-bit range, and with the same VMID and tables on `videoHub`
+  // if given, the MMHUB the video engine reaches memory through. Null, with `reason` set, if any is
+  // exhausted or a hub does not acknowledge its flush.
+  static std::unique_ptr<Context> create(MemoryHub &hub, MemoryHub *videoHub, CarveOutHeap &heap,
+                                         VmidPool &vmids, const Limits &limits,
+                                         base::DeviceRef device, const char *&reason);
 
-  // Unmaps and frees everything, disables the VMID on the hub and returns it to the pool.
+  // Unmaps and frees everything, disables the VMID on its hubs and returns it to the pool.
   ~Context();
 
   Context(const Context &) = delete;
@@ -120,6 +121,8 @@ public:
 
   uint32_t vmid() const { return vmid_; }
   MemoryHub &hub() const { return hub_; }
+  // Whether the context's VMID translates through `hub`.
+  bool on(const MemoryHub &hub) const { return (&hub == &hub_) || (&hub == videoHub_); }
   // The root directory's physical address.
   uint64_t root() const { return tables_.root(); }
   size_t tablePages() const { return tables_.pagesUsed(); }
@@ -189,7 +192,7 @@ public:
   // nearest mappings on either side. For reporting a fault.
   std::string describe(uint64_t address) const;
 
-  // Invalidates the VMID's translations. False if the hub does not acknowledge.
+  // Invalidates the VMID's translations on each of its hubs. False if one does not acknowledge.
   bool flush();
 
   // Whether `size` bytes from `address` lie in one mapping, as amdgpu_cs_find_mapping requires of
@@ -255,6 +258,7 @@ private:
   };
 
   MemoryHub &hub_;
+  MemoryHub *videoHub_ = nullptr;
   CarveOutHeap &heap_;
   VmidPool &vmids_;
   Limits limits_;

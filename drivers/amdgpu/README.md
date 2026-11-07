@@ -226,7 +226,10 @@ Manager; the rest follow, so the screen does not wait for them. On binding it:
     through [protocol.h](protocol.h)). A caller that arrives during bring-up waits for it;
     if bring-up stops early, every call answers `kNoCall`. Each `GpuContext` is a context
     with its own VMID from 2 up, VMID 1 staying with the check's queue, so at most 14
-    clients at once. Its commands run in order, one submission at a time:
+    clients at once. The context is enabled with the same VMID and page tables on both
+    hubs: the GFXHUB, which the graphics and compute engines reach memory through, and the
+    MMHUB, which the video engine does. Its commands run in order, one submission at a
+    time:
     - `QUERY_INFO` answers amdgpu's `AMDGPU_INFO_*` queries in Linux's layouts, from what
       amdgpu reads: the shader layout from `picasso_gpu_info.bin`, CU and render backend
       harvesting from the GC's registers, the graphics clock range and SMU version from the
@@ -239,6 +242,9 @@ Manager; the rest follow, so the screen does not wait for them. On binding it:
       hard minimum to its lowest. On the laptop, presenting 60 frames a second held it at
       200 MHz; only work submitted back to back raised it (see
       [the drawing library](../../library/drawing/README.md#presenting)).
+      With the video engine, `HW_IP_INFO` reports its decode ring and two encode rings (VCN
+      1.0 on UVD 1.0.0, as amdgpu reports Picasso's), `FW_VERSION` its firmware's version,
+      and `VIDEO_CAPS` what amdgpu's `soc15_query_video_codecs` gives for UVD 1.0.0.
       The capset is what libdrm builds from the same answers, with the
       product name from libdrm's `amdgpu.ids`, which the image installs at
       `/Desktop/Data/libdrm/amdgpu.ids`. How the answers differ from Linux's is under
@@ -257,9 +263,12 @@ Manager; the rest follow, so the screen does not wait for them. On binding it:
       before it have completed (see [drivers/gpu.md](../gpu.md#the-amd-native-context)). A
       refused map or unmap is logged, since the client learns of it only as a context reset.
       Sparse buffers, PRT mappings, `CLEAR` and `REPLACE` are refused.
-    - `CS_SUBMIT` runs up to 64 indirect buffers on the graphics ring (timeline 1) or the
-      compute queue (timeline 2), after waiting for its dependencies and for room in the
-      ring, then writes its user fence when it completes. It answers once the work is
+    - `CS_SUBMIT` runs up to 64 indirect buffers on the graphics ring (timeline 1), the
+      compute queue (timeline 2), or, with the video engine, its decode ring (timeline 3) or
+      encode rings (4 and 5), the order in which amdgpu_virtio numbers them, after waiting
+      for its dependencies and for room in the ring, then writes its user fence when it
+      completes. The video engine's rings take no user fence, which is refused as amdgpu
+      refuses it (`no_user_fence`). It answers once the work is
       queued; the progress page reports completion. `CREATE_CTX`, `SET_METADATA`,
       `BO_QUERY_INFO`, `RESERVE_VMID`, `SET_PSTATE` (reporting no stable power state) and
       `CS_QUERY_FENCE_STATUS` (answered without waiting out its timeout) complete the set.
@@ -404,14 +413,33 @@ each step:
    message in memory and destroys it, and each encoder initializes a session and closes it. Each
    must raise its trap's interrupt (IH client `0x10`, source 124 for the decode ring and 119
    and 120 for the encode rings) and write its fence within a second.
-4. Stops the engine as `vcn_v1_0_stop_spg_mode` does, once its memory traffic has drained, and
+4. Makes a submitter for each ring, which clients' work then goes through, on the MMHUB with
+   the invalidation engines amdgpu gives the rings there (1 for decode, 4 and 5 for encode),
+   and runs the same sessions in the check's context, VMID 1, from buffers it maps there, as
+   a client's submissions run. Each ring's first submission flushes VMID 1 on the MMHUB
+   through the engine's processor, as `vcn_v1_0_dec_ring_emit_vm_flush` and
+   `vcn_v1_0_enc_ring_emit_vm_flush` do: the table base written again, the invalidation
+   requested and its acknowledgement awaited, then a wait for the table base. Picasso's
+   MMHUB takes no invalidation semaphore (`gmc_v9_0_use_invalidate_semaphore`). Each must
+   complete on the context's progress page with no fault.
+5. Stops the engine as `vcn_v1_0_stop_spg_mode` does, once its memory traffic has drained, and
    sends the SMU `PowerDownVcn` (`0x0b`), as amdgpu does once the engine has been idle for a
    second.
 
 A failure logs the engine's state and the MMHUB's last fault, powers the engine down, and leaves
-the driver without it; the rest of the GPU is served as before. Nothing yet submits to the
-engine after its check, so it stays powered down, and a suspend finds it so. Clients cannot
-reach it yet: `QUERY_INFO` reports it absent ([Reference data](#reference-data)).
+the driver without it; the rest of the GPU is served as before, and `QUERY_INFO` reports no
+video engine.
+
+Clients then reach its rings through the native context (step 16). The engine is powered up
+and started at the first submission to any of them, as `vcn_v1_0_ring_begin_use` does: GFXOFF
+held off first, as amdgpu holds it off while the engine runs on Raven, then `PowerUpVcn` and the
+start, from a cleared stack and context, with each ring flushing a VMID again before its next
+use of it. Once none of the three has had work pending for a second (`VCN_IDLE_TIMEOUT`), the
+engine is stopped and powered down and GFXOFF let go, and a suspend does the same after the
+rings have drained. A start that fails refuses the submission, which the client sees as a
+failed command. A GPUVM fault in a client's VMID on the MMHUB marks it lost as one on the GFXHUB
+does, and `GPUVM_FAULT` names the MMHUB (hub 8) for it. The first power-up for a client is
+logged; later ones are logged at debug.
 
 The start and stop follow the laptop's Linux trace (see
 [Reference data](#the-video-engines-start)) register for register.
@@ -468,7 +496,7 @@ Bring-up must have finished first; a suspend waits for it. Then the driver:
 
 1. Holds clients: a context made or closed, a submission or a buffer freed waits until
    resume, and the kernel rings take nothing more. What they already have is given up to
-   2 s to complete.
+   2 s to complete. The video engine is then stopped and powered down if it was up.
 2. Blanks the pipe as `Display.blank` does and holds it: a flip meanwhile is taken as
    while blanked, and blanking waits. The backlight's PWM goes to zero.
 3. Records the pipe's configuration (below), then switches the panel off as amdgpu's
@@ -559,7 +587,7 @@ on: until it runs, the memory controller's view of the frame buffer is at its re
 (GPU address 0) and the PSP refuses its ring. Then, before the display: the PSP's ring,
 trusted region and the firmware images, as at
 bind; the MMHUB's VMID 0, which the display engine reaches memory through, whatever the
-PSP did; the function's MSI-X vector, which waking clears, and the IH's ring. After it: the
+PSP did, and every client's VMID on it with its own tables; the function's MSI-X vector, which waking clears, and the IH's ring. After it: the
 graphics engines as at bind, with their ring test, their interrupts, and the three
 end-of-pipe fences bind checks them with; every client's
 VMID on the GFXHUB with its own tables, which survive in memory; the compute queue; and,
@@ -812,10 +840,11 @@ queues, SDMA 4.1, and the three VCN engines.
 
 The driver answers the same except where it differs on purpose or cannot yet find the value:
 
-- One compute ring rather than four, and SDMA reported with no rings, since only the
-  graphics ring and one compute queue run clients' work. VCN, and the firmware versions of
-  video and display engines it does not load, are reported absent, as amdgpu reports them
-  for blocks it has not started. So are sensors, video capabilities and the VBIOS.
+- One compute ring rather than four, and SDMA and the JPEG decoder reported with no rings,
+  since only the graphics ring, one compute queue and the video engine's decode and encode
+  rings run clients' work. The firmware versions of the display engines it does not load
+  are reported absent, as amdgpu reports them for blocks it has not started, and so is the
+  video engine if it did not pass its check. So are sensors and the VBIOS.
 - `ids_flags` is `1` rather than `15`: no TMZ, since there is no secure memory, and no gang
   submission, since a submission names one ring.
 - Memory is reported against the client's quotas: the heaps are its limits, the usage its
@@ -978,8 +1007,8 @@ then asked for a 141 MHz display clock through the second mailbox (message 4).
 ## Limitations
 
 - **No GPU reset.** Clock gating outside the graphics and video engines (memory hubs, ATHUB,
-  HDP, NBIO, SDMA), SDMA power gating, RAS and GPU reset are left out, and clients cannot
-  submit to the video engine yet ([drivers/video.md](../video.md)).
+  HDP, NBIO, SDMA), SDMA power gating, RAS and GPU reset are left out. A video engine that
+  stops on a client's message or faults stays stopped too.
   A hang needs a reboot, and so does a command processor's fault on an unmapped page,
   which a user command buffer can cause: it stops the MEC or ME until the GPU is reset.
   A mode2 reset through the SMU has to come before the GPU runs untrusted work.

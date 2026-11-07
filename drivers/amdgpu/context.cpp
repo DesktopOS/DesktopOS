@@ -49,10 +49,11 @@ Context::Context(MemoryHub &hub, CarveOutHeap &heap, VmidPool &vmids, const Limi
 
 void Context::changed() { generation_ = ++lastGeneration; }
 
-std::unique_ptr<Context> Context::create(MemoryHub &hub, CarveOutHeap &heap, VmidPool &vmids,
-                                         const Limits &limits, base::DeviceRef device,
-                                         const char *&reason) {
+std::unique_ptr<Context> Context::create(MemoryHub &hub, MemoryHub *videoHub, CarveOutHeap &heap,
+                                         VmidPool &vmids, const Limits &limits,
+                                         base::DeviceRef device, const char *&reason) {
   std::unique_ptr<Context> context(new Context(hub, heap, vmids, limits, device));
+  context->videoHub_ = videoHub;
   if (!context->tables_.valid()) {
     reason = "the frame buffer heap has no page for its root table";
     return nullptr;
@@ -79,8 +80,11 @@ std::unique_ptr<Context> Context::create(MemoryHub &hub, CarveOutHeap &heap, Vmi
 
   context->vmid_ = *vmid;
   hub.enableContext(context->vmid_, context->tables_.root());
+  if (videoHub) {
+    videoHub->enableContext(context->vmid_, context->tables_.root());
+  }
   if (!context->flush()) {
-    reason = "the hub did not acknowledge the VMID's flush";
+    reason = "a hub did not acknowledge the VMID's flush";
     return nullptr;
   }
   return context;
@@ -115,6 +119,10 @@ Context::~Context() {
   if (vmid_) {
     hub_.disableContext(vmid_);
     (void)hub_.flush(vmid_);
+    if (videoHub_) {
+      videoHub_->disableContext(vmid_);
+      (void)videoHub_->flush(vmid_);
+    }
     vmids_.give(vmid_);
   }
 }
@@ -355,7 +363,10 @@ void Context::unmap(uint64_t address, uint64_t size) {
   reuse(address, size);
 }
 
-bool Context::flush() { return hub_.flush(vmid_); }
+bool Context::flush() {
+  auto acknowledged = hub_.flush(vmid_);
+  return (!videoHub_ || videoHub_->flush(vmid_)) && acknowledged;
+}
 
 bool Context::mapped(uint64_t address, uint64_t size) const {
   return std::any_of(mappings_.begin(), mappings_.end(), [&](const Mapping &mapping) {

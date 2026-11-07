@@ -35,6 +35,34 @@ constexpr uint32_t kGfxDiscoveryVersion = 0x090100;
 constexpr uint32_t kSdmaBlockMajor = 4;
 constexpr uint32_t kSdmaBlockMinor = 0;
 constexpr uint32_t kSdmaDiscoveryVersion = 0x040100;
+// And the video engine: vcn_v1_0_ip_block (1.0) on UVD 1.0.0, which amdgpu reports for Raven and
+// Picasso, and for the JPEG decoder, which is part of it on this chip.
+constexpr uint32_t kVcnBlockMajor = 1;
+constexpr uint32_t kVcnBlockMinor = 0;
+constexpr uint32_t kVcnDiscoveryVersion = 0x010000;
+
+// What the video engine decodes and encodes, as soc15_query_video_codecs answers for UVD 1.0.0
+// (rv_video_codecs_decode and vega_video_codecs_encode): by AMDGPU_INFO_VIDEO_CAPS_CODEC_IDX, the
+// largest frame and the highest level, zero where amdgpu gives none.
+struct VideoCodec {
+  uint32_t index;
+  uint32_t width;
+  uint32_t height;
+  uint32_t level;
+};
+constexpr VideoCodec kDecodeCodecs[] = {
+    {AMDGPU_INFO_VIDEO_CAPS_CODEC_IDX_MPEG2, 1920, 1088, 3},
+    {AMDGPU_INFO_VIDEO_CAPS_CODEC_IDX_MPEG4, 1920, 1088, 5},
+    {AMDGPU_INFO_VIDEO_CAPS_CODEC_IDX_MPEG4_AVC, 4096, 4096, 52},
+    {AMDGPU_INFO_VIDEO_CAPS_CODEC_IDX_VC1, 1920, 1088, 4},
+    {AMDGPU_INFO_VIDEO_CAPS_CODEC_IDX_HEVC, 4096, 4096, 186},
+    {AMDGPU_INFO_VIDEO_CAPS_CODEC_IDX_JPEG, 8192, 8192, 0},
+    {AMDGPU_INFO_VIDEO_CAPS_CODEC_IDX_VP9, 4096, 4096, 0},
+};
+constexpr VideoCodec kEncodeCodecs[] = {
+    {AMDGPU_INFO_VIDEO_CAPS_CODEC_IDX_MPEG4_AVC, 4096, 4096, 0},
+    {AMDGPU_INFO_VIDEO_CAPS_CODEC_IDX_HEVC, 4096, 4096, 0},
+};
 
 // gfx_v9_0_gpu_early_init's and gfx_v9_0_gfx_ring_init's constants for GC 9.1.
 constexpr uint32_t kHwContexts = 8;
@@ -271,9 +299,11 @@ drm_amdgpu_info_device DeviceInfo::deviceInfo() const {
 }
 
 int32_t DeviceInfo::hardwareIp(uint32_t type, drm_amdgpu_info_hw_ip &ip) const {
-  // amdgpu_hw_ip_info. The graphics ring and one compute queue are offered; SDMA runs but carries
-  // no client work, so it is reported with no rings, as amdgpu reports a block whose rings are not
-  // ready. Blocks the driver does not start are absent, which amdgpu answers with zeros.
+  // amdgpu_hw_ip_info. The graphics ring and one compute queue are offered, and with the video
+  // engine its decode ring and two encode rings; SDMA runs but carries no client work, and nor
+  // does the JPEG decoder, so they are reported with no rings, as amdgpu reports a block whose
+  // rings are not ready. Blocks the driver does not start are absent, which amdgpu answers with
+  // zeros.
   ip = {};
   switch (type) {
   case AMDGPU_HW_IP_GFX:
@@ -291,6 +321,21 @@ int32_t DeviceInfo::hardwareIp(uint32_t type, drm_amdgpu_info_hw_ip &ip) const {
     ip.ip_discovery_version = kSdmaDiscoveryVersion;
     ip.ib_start_alignment = 256;
     ip.ib_size_alignment = 4;
+    return 0;
+  case AMDGPU_HW_IP_VCN_DEC:
+  case AMDGPU_HW_IP_VCN_ENC:
+  case AMDGPU_HW_IP_VCN_JPEG:
+    if (!facts_.video) {
+      return 0;
+    }
+    ip.hw_ip_version_major = kVcnBlockMajor;
+    ip.hw_ip_version_minor = kVcnBlockMinor;
+    ip.ip_discovery_version = kVcnDiscoveryVersion;
+    ip.ib_start_alignment = 256;
+    ip.ib_size_alignment = (type == AMDGPU_HW_IP_VCN_ENC) ? 4 : 64;
+    ip.available_rings = (type == AMDGPU_HW_IP_VCN_DEC)   ? 1u
+                         : (type == AMDGPU_HW_IP_VCN_ENC) ? (1u << kVideoEncodeRings) - 1
+                                                          : 0u;
     return 0;
   default:
     return (type < AMDGPU_HW_IP_NUM) ? 0 : -EINVAL;
@@ -342,8 +387,10 @@ int32_t DeviceInfo::answer(const drm_amdgpu_info &request, std::span<uint8_t> ou
   case AMDGPU_INFO_HW_IP_COUNT: {
     // One instance of each block the driver started; others are not there.
     auto type = request.query_hw_ip.type;
+    auto video = (type == AMDGPU_HW_IP_VCN_DEC) || (type == AMDGPU_HW_IP_VCN_ENC) ||
+                 (type == AMDGPU_HW_IP_VCN_JPEG);
     if ((type != AMDGPU_HW_IP_GFX) && (type != AMDGPU_HW_IP_COMPUTE) &&
-        (type != AMDGPU_HW_IP_DMA)) {
+        (type != AMDGPU_HW_IP_DMA) && !(video && facts_.video)) {
       return -EINVAL;
     }
     copyOut(out, uint32_t{1});
@@ -472,6 +519,10 @@ int32_t DeviceInfo::answer(const drm_amdgpu_info &request, std::span<uint8_t> ou
     uint32_t counts[AMDGPU_HW_IP_NUM] = {};
     counts[AMDGPU_HW_IP_GFX] = kMaxIndirectBuffers;
     counts[AMDGPU_HW_IP_COMPUTE] = kMaxIndirectBuffers;
+    if (facts_.video) {
+      counts[AMDGPU_HW_IP_VCN_DEC] = kMaxIndirectBuffers;
+      counts[AMDGPU_HW_IP_VCN_ENC] = kMaxIndirectBuffers;
+    }
     copyOut(out, counts);
     return 0;
   }
@@ -512,8 +563,38 @@ int32_t DeviceInfo::answer(const drm_amdgpu_info &request, std::span<uint8_t> ou
     return 0;
   }
 
+  case AMDGPU_INFO_VIDEO_CAPS: {
+    // amdgpu_info_ioctl's answer from the tables above, each frame's largest size in pixels its
+    // width times its height.
+    if (!facts_.video) {
+      return -EINVAL;
+    }
+    std::span<const VideoCodec> codecs;
+    switch (request.video_cap.type) {
+    case AMDGPU_INFO_VIDEO_CAPS_DECODE:
+      codecs = kDecodeCodecs;
+      break;
+    case AMDGPU_INFO_VIDEO_CAPS_ENCODE:
+      codecs = kEncodeCodecs;
+      break;
+    default:
+      return -EINVAL;
+    }
+    drm_amdgpu_info_video_caps caps{};
+    for (const auto &codec : codecs) {
+      auto &entry = caps.codec_info[codec.index];
+      entry.valid = 1;
+      entry.max_width = codec.width;
+      entry.max_height = codec.height;
+      entry.max_pixels_per_frame = codec.width * codec.height;
+      entry.max_level = codec.level;
+    }
+    copyOut(out, caps);
+    return 0;
+  }
+
   default:
-    // Video capabilities, the VBIOS and the rest: nothing the driver can answer yet.
+    // The VBIOS and the rest: nothing the driver can answer yet.
     return -EINVAL;
   }
 }

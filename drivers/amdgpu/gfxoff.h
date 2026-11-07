@@ -36,6 +36,11 @@ public:
   // Before a graphics-core register access. Cheap when the engine is already being kept on.
   void awaken();
 
+  // Keeps the engine on, however long it is idle, until as many release() calls, as amdgpu keeps
+  // it on while the video engine runs on Raven (vcn_v1_0_set_pg_for_begin_use).
+  void hold();
+  void release();
+
   // Before a suspend: the engine kept on, and nothing more asked of the SMU until resume. Waking
   // leaves GFXOFF disallowed, as at power-up.
   void suspend();
@@ -61,6 +66,7 @@ private:
   bool allowed_ = false;
   bool waiting_ = false;
   bool seenOff_ = false;
+  unsigned holds_ = 0;
   uint64_t lastAccess_ = 0;
   uint64_t wakes_ = 0;
 };

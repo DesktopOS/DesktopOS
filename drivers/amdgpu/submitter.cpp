@@ -39,14 +39,20 @@ Submitter::Submitted Submitter::submit(Context &context, uint32_t timeline,
       return {.refused = Refused::kUnmapped};
     }
   }
+  if (!context.on(hub_)) {
+    return {.refused = Refused::kUnavailable};
+  }
   if (!hasRoom(buffers.size())) {
     return {.refused = Refused::kFull};
+  }
+  if (wake_ && !wake_()) {
+    return {.refused = Refused::kUnavailable};
   }
 
   Submission submission{.vmid = context.vmid(), .buffers = buffers};
   auto &flushed = flushed_[context.vmid()];
   if (flushed != context.generation()) {
-    submission.flush = context.hub().ringFlush(context.vmid(), context.root(), engine_);
+    submission.flush = hub_.ringFlush(context.vmid(), context.root(), engine_);
     flushed = context.generation();
   }
 

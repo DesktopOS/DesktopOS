@@ -40,8 +40,9 @@ public:
   base::rpc::Handled createContext(CreateContextContext context, bool presents);
   base::rpc::Handled adopt(AdoptContext context, bool presents);
 
-  // A GPUVM fault the IH reported in `vmid`: its context, if a client's, is lost.
-  void fault(uint32_t vmid, uint64_t address, uint32_t status);
+  // A GPUVM fault the IH reported in `vmid` on `hub` (kGfxhubNumber or kMmhubNumber): its context,
+  // if a client's, is lost.
+  void fault(uint32_t vmid, uint64_t address, uint32_t status, uint32_t hub);
 
   // A ring rejected a packet (a bad opcode or a privileged register or instruction): every context
   // with work on it is lost.
