@@ -517,7 +517,68 @@ bool cLocaleName(frg::string_view name) {
     source = replace_counted(
         source, "\n} // namespace\n\nnamespace mlibc {", helper + "\n} // namespace\n\nnamespace mlibc {", 1
     )
-    source = replace_counted(source, '"/usr/lib/locale/locale-archive"', '"/Desktop/Data/Locales/locale-archive"', 2)
+    source = replace_counted(
+        source,
+        """smarter::shared_ptr<file_window> localeArchive;
+""",
+        """struct archive_window {
+	archive_window(void *base, size_t length) : base_{base}, length_{length} {}
+	~archive_window() {
+		mlibc::sysdep<VmUnmap>(base_, length_);
+	}
+
+	void *get() const {
+		return base_;
+	}
+
+	size_t size() const {
+		return length_;
+	}
+
+private:
+	void *base_;
+	size_t length_;
+};
+
+// The archive mapped, or null if it cannot be: a window of its own, since a file_window panics
+// over a file that is not there, which a program's file view may well hide.
+smarter::shared_ptr<archive_window> mapLocaleArchive(const char *path) {
+	int fd;
+	if (mlibc::sysdep<Open>(path, O_RDONLY, 0, &fd))
+		return {};
+
+	struct stat info;
+	void *base = nullptr;
+	bool mapped = !mlibc::sysdep_or_panic<Stat>(mlibc::fsfd_target::fd, fd, "", 0, &info)
+			&& info.st_size
+			&& !mlibc::sysdep<VmMap>(nullptr, info.st_size, PROT_READ, MAP_PRIVATE, fd, 0, &base);
+	mlibc::sysdep<Close>(fd);
+	if (!mapped)
+		return {};
+
+	return smarter::allocate_shared<archive_window>(getAllocator(), base, size_t(info.st_size));
+}
+
+smarter::shared_ptr<archive_window> localeArchive;
+""",
+        1,
+    )
+    source = replace_counted(
+        source,
+        """	struct stat info;
+	if (mlibc::sysdep_or_enosys<Stat>(mlibc::fsfd_target::path, -1, "/usr/lib/locale/locale-archive", 0, &info))
+		return;
+
+	auto window = smarter::allocate_shared<file_window>(getAllocator(), "/usr/lib/locale/locale-archive");
+	if (window->size() < sizeof(LocaleArchive::Header))
+		return;
+""",
+        """	auto window = mapLocaleArchive("/Desktop/Data/Locales/locale-archive");
+	if (!window || window->size() < sizeof(LocaleArchive::Header))
+		return;
+""",
+        1,
+    )
     signature = "bool applyCategory(int category, frg::string_view name, localeinfo *info) {"
     source = replace_counted(
         source,
