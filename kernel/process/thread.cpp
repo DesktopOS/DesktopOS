@@ -152,19 +152,30 @@ void Thread::schedule() {
 
   Spinlock::Region lock(SchedulerLock);
 
-  // The highest non-empty priority. A lower queue is never a reason to interrupt a thread.
+  // A thread about to block gives this processor up within microseconds, and the switch takes the
+  // best thread queued. That thread needs no other processor, so everything below is decided for
+  // the rest of the queue.
+  size_t handedOver = currentPcb()->currentThread->handingOff_.load(std::memory_order_relaxed);
+  auto handingOver = handedOver;
+
+  // The highest priority with a thread to place. A lower queue is never a reason to interrupt a
+  // thread.
   int waiting = -1;
   for (auto priority = kMaxPriority; priority >= 0; --priority) {
-    queued += RunQueue[priority]->size();
+    auto here = RunQueue[priority]->size();
+    queued += here;
 
-    if ((waiting == -1) && !RunQueue[priority]->empty()) {
+    if ((waiting == -1) && (here > handingOver)) {
       waiting = priority;
     }
+    handingOver -= std::min(here, handingOver);
   }
 
   if (waiting == -1) {
     return;
   }
+
+  queued -= handedOver;
 
   // Kick idle processors first, ignoring the quantum. Interrupting an idle thread costs nothing,
   // and waiting would leave a processor halted while work is queued. It also avoids interrupting a
@@ -449,6 +460,16 @@ void Thread::noteWake(ObjectType signalled) {
 
   if (irql < Irql::kDispatch) {
     InterruptProtection::lower(previous);
+  }
+}
+
+Thread::Handoff::Handoff() : thread_(currentThread()) {
+  thread_->handingOff_.store(true, std::memory_order_relaxed);
+}
+
+Thread::Handoff::~Handoff() {
+  if (thread_->handingOff_.exchange(false, std::memory_order_relaxed)) {
+    schedule();
   }
 }
 

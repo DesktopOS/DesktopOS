@@ -440,6 +440,9 @@ SystemCallError channelCall(ChannelHandle channel, ChannelCallArguments *call, u
   waiting.txid = txid;
   waiting.wake = SemaphoreRef(&thread.parking());
 
+  // The caller blocks next, so the far end's thread can have this processor.
+  Thread::Handoff handoff;
+
   if (auto error = sendError(out.target->call(std::move(out.message), caller.handles(), out.slots,
                                               out.count, waiting));
       error != SystemCallError::kSuccess) {

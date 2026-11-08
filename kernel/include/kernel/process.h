@@ -507,6 +507,24 @@ public:
   Semaphore &parking();
   void start();
 
+  // Says that the calling thread is about to block, from here until it does or this is destroyed.
+  // Its processor is as good as free, so a thread it wakes meanwhile is left for that processor
+  // rather than given another one; see "Handing a processor over" in kernel/scheduling.md.
+  //
+  // A wait that blocks ends the declaration. If none did, destruction runs the scheduler for
+  // whatever the declaration left queued.
+  class Handoff {
+  public:
+    Handoff();
+    ~Handoff();
+
+    Handoff(const Handoff &) = delete;
+    Handoff &operator=(const Handoff &) = delete;
+
+  private:
+    Thread *thread_;
+  };
+
   // The frame the thread last entered the kernel from ring three with, recorded by the entry
   // stubs: where its ring-three state is while it is in the kernel. Null before it first runs, when
   // prepareKernelStack's frame is the state it will start with.
@@ -748,6 +766,10 @@ private:
   // one. -1 if it has never competed.
   int fairLevel_ = -1;
   bool competing_ = false;
+
+  // Set while a Handoff is in force. Only this thread writes it, and only the processor running
+  // this thread reads it, from schedule(), which an interrupt can reach partway through a write.
+  std::atomic<bool> handingOff_ = false;
 
   // The wake noteWake recorded, which selectThread reports with the switch to this thread and
   // clears. Written by the waker before it queues the thread and read by selectThread under the

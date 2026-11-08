@@ -449,6 +449,9 @@ int Object::waitMultiple(int number, ObjectRef objects[], int64_t timeout) {
     } while (thread->state_.load(std::memory_order_acquire) == Thread::State::kWaitCommitted);
   }
 
+  // The scheduler has run on this processor, so what a Handoff left queued has been dealt with.
+  thread->handingOff_.store(false, std::memory_order_relaxed);
+
   return thread->processWaitBlocks(false);
 }
 

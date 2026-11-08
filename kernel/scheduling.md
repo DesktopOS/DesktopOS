@@ -264,6 +264,28 @@ and wakes a thread with a 1 ms slice behind threads holding 9 ms ones. It measur
 per-thread service across a window rather than totals, since threads start staggered;
 equal spinners on every processor would pass whether or not slices were enforced.
 
+# Handing a processor over
+
+A thread that wakes another and blocks straight after, as a call does, would otherwise
+interrupt an idle processor for the woken thread, then leave its own processor to go
+idle a moment later. [`Thread::Handoff`](include/kernel/process.h) tells the scheduler
+that the running thread is about to block. While one is in force, `schedule()` plans
+for the queue less the thread this processor will take when the switch comes: the
+best one queued, as selection will choose it. No other processor is interrupted on
+its account, idle or preempted.
+
+- The processor is free for whoever is best when the switch happens, so a thread woken
+  by anything during the window counts the same, including one woken from an interrupt
+  on this processor, and the declaration can only ever discount one thread.
+- A wait that commits ends the declaration, since the scheduler interrupt it requests
+  takes the queue's best. One that does not block, because what it waits for has
+  already happened or it has a zero timeout, leaves the declaration in force, and the
+  `Handoff`'s destructor runs `schedule()` for whatever it left queued.
+- A thread preempted between the wake and the wait gives its processor up early, which
+  takes the queued thread just the same.
+
+`channelCall` holds one from before its write until its wait.
+
 # Timers and preemption
 
 Both architectures arm their timers in microseconds:
