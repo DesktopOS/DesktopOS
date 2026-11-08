@@ -7,7 +7,8 @@ starts the engine, checks it, and lets clients submit to it through the native c
 and 2). The system has libva and radeonsi's VA driver over that context, with `vainfo` (phase 3).
 On the laptop the engine passes the driver's checks, decoding and encoding in a client's VMID,
 and FFmpeg, ported in the Ports repository, decodes through VA-API to the frames its software
-decoder gives. Chromium's part, phase 4, is built and not yet run.
+decoder gives. Chromium's part, phase 4, plays H.264, HEVC and VP9 on the laptop through the
+engine; HEVC has also frozen on its first frame, for reasons not yet found.
 
 ## What the engine can do
 
@@ -156,7 +157,8 @@ so a change of firmware is the only variable when it is tried.
    PSNR from the software decode's on average and 60.8 dB at worst, where FFmpeg's own inverse
    DCTs differ by 63 to 66 dB: MPEG-2 bounds its inverse DCT's error rather than defining it.
    MPEG-4 part 2 and VC-1 decoding, and VA-API encoding, are not checked.
-4. **Chromium decodes on the GPU** (built, not yet run on the laptop). The Ports repository's
+4. **Chromium decodes on the GPU** (on the laptop; results in its
+   [README](../../DesktopOS-Ports/chrome/README.md#results)). The Ports repository's
    Chromium patches build Chromium's VA-API decoder for DesktopOS, as it is built for Linux, with
    HEVC. `VaapiWrapper` opens the display with libva-desktop's `vaGetDisplayDesktop()`, when a
    decoder or the list of profiles is first needed rather than whenever the GPU process starts,
