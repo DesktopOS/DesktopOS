@@ -650,7 +650,11 @@ firmware has left the RLC running when that message goes, but after a suspend to
 goes while the RLC is stopped, and the bit stays clear, even when the message is sent again
 once the RLC runs. So before GFXOFF is allowed again the bit is set in RLC safe mode as
 `gfx_v9_0_enable_gfx_cg_power_gating` sets it; on the laptop the engine then powered off
-200 ms after waking. Each ring starts empty,
+200 ms after waking. The video engine, which waking leaves as the GPU's reset does, is started
+and stopped with nothing to run, before GFXOFF is allowed, so its tiles are gated and the SMU
+told it is off, where amdgpu's resume gets by its ring test and idle timer; the driver logs its
+power registers from before and after. Whether this lowers the package's idle power after a
+wake has not been measured. Each ring starts empty,
 with its fence at the last value it handed out: fence numbers carry on, and a client's
 first submission waits for the previous fence before flushing its VMID. A submission
 still pending, which only a ring that did not drain leaves, never completes, and its
