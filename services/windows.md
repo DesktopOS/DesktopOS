@@ -939,10 +939,10 @@ one is held, are kept from windows along with those keys' repeats and releases
 ([shortcuts.h](compositor/shortcuts.h), tested on the build machine). A key already
 held when Super goes down was seen by its window and is released to it. A window
 with [keyboard capture](#keyboard-capture) receives them instead.
-Super+C/X/V send `copy`, `cut` and `paste` requests to the focused window on the same
-input queue, and Super+, sends `settings`, which asks for the application's settings window.
-Presses and repeats of Super+C/X/V issue requests; Super+, answers only its press, and no
-release issues one. These bindings
+Super+C/X/V/A send `copy`, `cut`, `paste` and `selectAll` requests to the focused window on the
+same input queue, and Super+, sends `settings`, which asks for the application's settings window.
+Presses and repeats of Super+C/X/V issue requests; Super+A and Super+, answer only their press,
+and no release issues one. These bindings
 match only without Shift or Control. Requests follow the current keyboard focus,
 including popup focus, and queue overflow discards them like key events. Clients
 implement the requested operation; the compositor does not edit application state.

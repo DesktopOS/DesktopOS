@@ -750,6 +750,8 @@ Input kindOf(::InputKind kind) {
     return Input::kShown;
   case ::InputKind::HIDDEN:
     return Input::kHidden;
+  case ::InputKind::SELECT_ALL:
+    return Input::kSelectAll;
   }
 
   return Input::kMotion;

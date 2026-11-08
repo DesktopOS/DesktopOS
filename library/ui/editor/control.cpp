@@ -133,6 +133,16 @@ public:
     result.plumbed = result.selected.empty() ? around(session) : result.selected;
     return result;
   }
+  // The status line's prompt has no selection, so Super+A does nothing while one is open.
+  bool selectAll(Tree &tree, Node &node) const override {
+    return run(tree, node, false, [](Session &session) {
+      if (session.prompt) {
+        return false;
+      }
+      selectEverything(session);
+      return true;
+    });
+  }
   bool edit(Tree &tree, Node &node, Tree::Edit edit,
             std::optional<std::string> text) const override {
     return run(tree, node, false, [&](Session &session) {
@@ -383,13 +393,8 @@ public:
                              s.close();
                            });
                          })};
-    auto all = Action{token, act([this](Tree &, Node &found) {
-                        withSession(found, [](Session &s) {
-                          s.span = Span::Characters;
-                          s.select(0, s.size());
-                          s.keymap->pointed(s, true);
-                        });
-                      })};
+    auto all =
+        Action{token, act([this](Tree &, Node &found) { withSession(found, selectEverything); })};
     openMenu(
         tree, node, x, y,
         {menuItem("undo", "Undo", undo, editable && document->canUndo()),
@@ -400,7 +405,7 @@ public:
          menuItem("paste", "Paste", request(Tree::Edit::Paste), editable, MenuMark::None,
                   "Super+V"),
          menuItem("delete", "Delete", remove, selected && editable), separator("clipboard"),
-         menuItem("select-all", "Select All", all)});
+         menuItem("select-all", "Select All", all, true, MenuMark::None, "Super+A")});
     return true;
   }
 
@@ -418,6 +423,14 @@ public:
   bool act(Tree &, Node &, Act) const override { return false; }
 
   void paint(Painter &p, const Tree &tree, const Node &node, const Shown &shown) const override;
+
+  // Selects the whole document, as the pointer would, so vi goes to visual mode and Emacs activates
+  // its mark.
+  static void selectEverything(Session &s) {
+    s.span = Span::Characters;
+    s.select(0, s.size());
+    s.keymap->pointed(s, true);
+  }
 
   // Calls `use` with the node's session bound to its document, if the document is live.
   template <typename Use> void withSession(Node &node, Use use) const {

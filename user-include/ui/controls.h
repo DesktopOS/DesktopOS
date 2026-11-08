@@ -760,7 +760,7 @@ enum class Key {
 
 // A key pressed with the modifiers held. Typing without Control or Alt reaches a tree as text
 // (Tree::text) instead, so Character arrives here only with one of them held: Control+Z, Alt+F.
-// Controls decide what a chord means, as a text field takes Control+A to select everything.
+// Controls decide what a chord means, as a text field takes Control+Z to undo.
 struct KeyPress {
   Key key = Key::Character;
   bool shift = false, control = false, repeat = false, alt = false;
@@ -804,6 +804,9 @@ public:
   // Typing at the focused control (Control::text): a field inserts it, and a table finds a row by
   // it.
   bool text(std::string value);
+  // Selects everything in the focused control (Control::selectAll), for the window's Super+A. An
+  // open overlay keeps it from the control, as it does typing.
+  bool selectAll();
 
   // An edit through the clipboard, which whatever reads the window's input carries out: Cut and
   // Copy write what is selected, and Paste replaces it with what the clipboard holds.

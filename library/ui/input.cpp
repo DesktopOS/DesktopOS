@@ -103,6 +103,9 @@ bool Input::accept(Tree &tree, const window::Event &event, const Id &popupTrigge
     }
     return false;
   }
+  if (event.kind == window::Input::kSelectAll) {
+    return tree.selectAll();
+  }
   if (event.kind == window::Input::kCopy || event.kind == window::Input::kCut ||
       event.kind == window::Input::kPaste) {
     auto target = tree.textTarget();

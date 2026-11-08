@@ -165,7 +165,12 @@ private:
     }
     if (press.letter('a')) {
       finish(s);
-      s.select(0, s.size());
+      s.moveTo(s.lineStart(s.lineOf(s.selection.caret)), press.shift);
+      return true;
+    }
+    if (press.letter('e')) {
+      finish(s);
+      s.moveTo(s.lineEnd(s.lineOf(s.selection.caret)), press.shift);
       return true;
     }
     if (press.letter('z')) {

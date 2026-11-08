@@ -22,6 +22,7 @@ enum class Command {
   kCopy,
   kCut,
   kPaste,
+  kSelectAll,
 
   // Ask the focused window to open what is selected in it, on its input queue like the editing
   // requests. See services/open.md#plumbing.
@@ -178,7 +179,8 @@ private:
   // Commands a held key would flip back and forth, or repeat, if its repeats gave them too.
   static bool isToggle(Command command) {
     return (command == Command::kFullScreen) || (command == Command::kLauncher) ||
-           (command == Command::kMenu) || (command == Command::kSettings);
+           (command == Command::kMenu) || (command == Command::kSettings) ||
+           (command == Command::kSelectAll);
   }
 
   struct Binding {

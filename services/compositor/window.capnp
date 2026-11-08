@@ -109,6 +109,10 @@ enum InputKind {
   # its owner hiding withdraws it. See services/windows.md, Input.
   shown @20;
   hidden @21;
+
+  # Super+A was pressed while this window or its popup had focus: select everything in what has
+  # keyboard focus. A standard request like copy, ordered with other input.
+  selectAll @22;
 }
 
 # One input event.

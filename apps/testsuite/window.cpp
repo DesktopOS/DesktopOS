@@ -662,7 +662,8 @@ base::Task clipboardTests(Harness &test, bool hosted) {
     co_return input.clipboardPending();
   };
   key(::Key::LEFT_CONTROL);
-  key(::Key::A);
+  (void)co_await edit(window::Input::kSelectAll);
+  test.check(tree.textTarget()->selected == "alpha beta", "Super select-all selects the field");
   for (auto physical : {::Key::C, ::Key::X, ::Key::V}) {
     key(physical);
     test.check(!input.clipboardPending(), "Ctrl C/X/V do not queue clipboard work");
@@ -698,7 +699,7 @@ base::Task clipboardTests(Harness &test, bool hosted) {
              "input reset invalidates in-flight clipboard work even after focus returns");
   test.check(co_await test.window.writeClipboard("\xc3\xa9"), "clipboard can hold non-ASCII text");
   key(::Key::LEFT_CONTROL);
-  key(::Key::A);
+  (void)co_await edit(window::Input::kSelectAll);
   (void)co_await edit(window::Input::kPaste);
   test.check(co_await input.clipboard(tree, test.window) && value.get() == "\xc3\xa9",
              "fields take pasted text beyond ASCII");
@@ -717,7 +718,7 @@ base::Task clipboardTests(Harness &test, bool hosted) {
              "empty clipboard paste preserves selection");
   auto secret = ui::field("field", "Password", value.bind(), {.compact = true, .secret = true});
   tree.update(std::move(secret));
-  tree.key(ui::KeyPress{.key = ui::Key::Character, .control = true, .text = "a"});
+  tree.selectAll();
   (void)co_await edit(window::Input::kCopy);
   test.check(!input.clipboardPending(), "secret fields do not queue clipboard copies");
   (void)co_await edit(window::Input::kCut);
@@ -1630,21 +1631,16 @@ base::Task settingsTests(Harness &test, settings::FormWindow &application, bool 
   test.check((co_await seed.send()).ok(), "seed Settings clipboard input");
   event.kind = compositor::Input::kKey;
   event.action = static_cast<uint8_t>(::KeyAction::PRESS);
-  for (auto key : {::Key::LEFT_CONTROL, ::Key::A}) {
-    event.code = static_cast<uint16_t>(key);
-    event.text = key == ::Key::A ? "a" : "";
-    test.service.post(event);
-  }
-  event.text.clear();
+  event.code = static_cast<uint16_t>(::Key::LEFT_CONTROL);
+  test.service.post(event);
+  event.kind = compositor::Input::kSelectAll;
+  test.service.post(event);
   event.kind = compositor::Input::kPaste;
   test.service.post(event);
   test.check(co_await eventually(test, [&] { return desktopName(application) == "Pasted name"; }),
              "Settings services Super paste through the combo host's parent input adapter");
-  event.kind = compositor::Input::kKey;
-  event.code = static_cast<uint16_t>(::Key::A);
-  event.text = "a";
+  event.kind = compositor::Input::kSelectAll;
   test.service.post(event);
-  event.text.clear();
   event.kind = compositor::Input::kCut;
   test.service.post(event);
   test.check(co_await eventually(test, [&] { return desktopName(application).empty(); }) &&

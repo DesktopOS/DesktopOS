@@ -59,6 +59,9 @@ enum class Input {
   // The window came on screen or went off it, which the Screen decides as it arranges.
   kShown,
   kHidden,
+
+  // Super+A: select everything in what has focus, ordered with other input.
+  kSelectAll,
 };
 
 // Pointer positions are local logical units; relative motion is in device counts.

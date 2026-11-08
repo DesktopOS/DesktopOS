@@ -19,6 +19,7 @@ using desktop::compositor::Shortcuts;
 constexpr uint16_t kLeftSuper = 72;
 constexpr uint16_t kRightSuper = 73;
 constexpr uint16_t kA = 1;
+constexpr uint16_t kB = 2;
 constexpr uint16_t kC = 3;
 constexpr uint16_t kX = 24;
 constexpr uint16_t kV = 22;
@@ -64,6 +65,7 @@ Shortcuts make() {
   shortcuts.bind(kC, Modifier::kNone, Command::kCopy);
   shortcuts.bind(kX, Modifier::kNone, Command::kCut);
   shortcuts.bind(kV, Modifier::kNone, Command::kPaste);
+  shortcuts.bind(kA, Modifier::kNone, Command::kSelectAll);
   shortcuts.bind(kPageDown, Modifier::kNone, Command::kNextTab);
   shortcuts.bind(kLeft, Modifier::kShift, Command::kMoveLeft);
   shortcuts.bind(kLeft, Modifier::kControl, Command::kPreviousWorkspace);
@@ -80,25 +82,25 @@ Shortcuts make() {
 int main() {
   {
     auto shortcuts = make();
-    expect("a key alone reaches windows", shortcuts, kA, kPress, true);
-    expect("a key alone reaches windows", shortcuts, kA, kRepeat, true);
-    expect("a key alone reaches windows", shortcuts, kA, kRelease, true);
+    expect("a key alone reaches windows", shortcuts, kB, kPress, true);
+    expect("a key alone reaches windows", shortcuts, kB, kRepeat, true);
+    expect("a key alone reaches windows", shortcuts, kB, kRelease, true);
   }
   {
     auto shortcuts = make();
     expect("Super is kept", shortcuts, kLeftSuper, kPress, false);
-    expect("a key under Super is kept", shortcuts, kA, kPress, false);
-    expect("its repeat is kept", shortcuts, kA, kRepeat, false);
-    expect("its release is kept", shortcuts, kA, kRelease, false);
+    expect("a key under Super is kept", shortcuts, kB, kPress, false);
+    expect("its repeat is kept", shortcuts, kB, kRepeat, false);
+    expect("its release is kept", shortcuts, kB, kRelease, false);
     expect("Super's release is kept", shortcuts, kLeftSuper, kRelease, false);
-    expect("a key after Super reaches windows", shortcuts, kA, kPress, true);
+    expect("a key after Super reaches windows", shortcuts, kB, kPress, true);
   }
   {
     auto shortcuts = make();
     expect("Super is kept", shortcuts, kRightSuper, kPress, false);
-    expect("a key under Super is kept", shortcuts, kA, kPress, false);
+    expect("a key under Super is kept", shortcuts, kB, kPress, false);
     expect("Super can come up first", shortcuts, kRightSuper, kRelease, false);
-    expect("the key's release is still kept", shortcuts, kA, kRelease, false);
+    expect("the key's release is still kept", shortcuts, kB, kRelease, false);
   }
   {
     auto shortcuts = make();
@@ -130,7 +132,7 @@ int main() {
     command("a bound key under Super", shortcuts, kPageDown, kPress, Command::kNextTab);
     command("and again as it repeats", shortcuts, kPageDown, kRepeat, Command::kNextTab);
     command("but not as it comes up", shortcuts, kPageDown, kRelease, Command::kNone);
-    command("an unbound key gives nothing", shortcuts, kA, kPress, Command::kNone);
+    command("an unbound key gives nothing", shortcuts, kB, kPress, Command::kNone);
     command("a key bound with Shift needs it", shortcuts, kLeft, kPress, Command::kNone);
     shortcuts.take(kLeft, kRelease);
     command("Shift under Super is kept", shortcuts, kRightShift, kPress, Command::kNone);
@@ -182,7 +184,8 @@ int main() {
             Command::kNone);
     command("Space release remains consumed", shortcuts, kSpace, kRelease, Command::kNone);
   }
-  for (auto [code, wanted] : {std::pair{kM, Command::kMenu}, {kComma, Command::kSettings}}) {
+  for (auto [code, wanted] :
+       {std::pair{kM, Command::kMenu}, {kComma, Command::kSettings}, {kA, Command::kSelectAll}}) {
     auto shortcuts = make();
     expect("the key alone reaches the app", shortcuts, code, kPress, true);
     shortcuts.take(code, kRelease);

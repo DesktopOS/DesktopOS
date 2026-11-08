@@ -95,7 +95,9 @@ vi keeps its cursor on a row shown. The scroll bar works as a scroll region's do
 I-beam over the text.
 
 A secondary press keeps a selection it lands in, or places the caret, and opens Undo, Redo, Cut,
-Copy, Paste, Delete and Select All, a [context menu](README.md#context-menus).
+Copy, Paste, Delete and Select All, a [context menu](README.md#context-menus). Super+A selects
+everything whichever keys the editor uses, leaving vi in visual mode and Emacs's mark active, and
+does nothing while the status line's prompt is open.
 
 ## The clipboard
 
@@ -144,7 +146,8 @@ commands are Super+C, X and V, as everywhere.
 | Alt+Up, Alt+Down | Move the selection's lines up or down |
 | Control+Shift+D, Control+Shift+K | Duplicate the line or selection; delete the lines |
 | Control+L | Select the line |
-| Control+A, Control+Z, Control+Y, Control+Shift+Z | Select everything, undo, redo |
+| Control+A, Control+E | Go to the start or end of the line; with Shift, select |
+| Super+A, Control+Z, Control+Y, Control+Shift+Z | Select everything, undo, redo |
 | Control+F, F3, Shift+F3 | Find, as the text is typed, then the next or previous match; a pattern without capitals ignores case |
 | Control+H | Replace every match, as one undo step |
 | Control+G | Go to a line, or line:column |

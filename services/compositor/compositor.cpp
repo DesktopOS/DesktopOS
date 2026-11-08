@@ -500,6 +500,7 @@ desktop::compositor::Shortcuts makeShortcuts() {
   shortcuts.bind(code(::Key::C), Modifier::kNone, Command::kCopy);
   shortcuts.bind(code(::Key::X), Modifier::kNone, Command::kCut);
   shortcuts.bind(code(::Key::V), Modifier::kNone, Command::kPaste);
+  shortcuts.bind(code(::Key::A), Modifier::kNone, Command::kSelectAll);
   shortcuts.bind(code(::Key::O), Modifier::kNone, Command::kPlumb);
   shortcuts.bind(code(::Key::Q), Modifier::kNone, Command::kClose);
   shortcuts.bind(code(::Key::W), Modifier::kNone, Command::kClose);
@@ -2595,13 +2596,15 @@ void Screen::command(desktop::compositor::Command command, uint32_t argument) {
   case Command::kCopy:
   case Command::kCut:
   case Command::kPaste:
+  case Command::kSelectAll:
   case Command::kPlumb:
     if (auto *window = windowFor(focused)) {
       desktop::compositor::Event event;
-      event.kind = command == Command::kCopy    ? desktop::compositor::Input::kCopy
-                   : command == Command::kCut   ? desktop::compositor::Input::kCut
-                   : command == Command::kPaste ? desktop::compositor::Input::kPaste
-                                                : desktop::compositor::Input::kPlumb;
+      event.kind = command == Command::kCopy        ? desktop::compositor::Input::kCopy
+                   : command == Command::kCut       ? desktop::compositor::Input::kCut
+                   : command == Command::kPaste     ? desktop::compositor::Input::kPaste
+                   : command == Command::kSelectAll ? desktop::compositor::Input::kSelectAll
+                                                    : desktop::compositor::Input::kPlumb;
       window->post(event);
     }
     return;

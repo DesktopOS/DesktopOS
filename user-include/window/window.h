@@ -106,6 +106,10 @@ enum class Input {
   // neither.
   kShown,
   kHidden,
+
+  // Super+A asked for everything in what has focus to be selected, a standard request like copy
+  // and paste.
+  kSelectAll,
 };
 
 // Pointer positions are in this window's logical units; relative motion is in device counts.

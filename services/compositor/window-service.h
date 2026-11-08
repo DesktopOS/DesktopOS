@@ -96,6 +96,8 @@ class WindowService : public desktop::rpc::Window::Service {
       return ::InputKind::SHOWN;
     case desktop::compositor::Input::kHidden:
       return ::InputKind::HIDDEN;
+    case desktop::compositor::Input::kSelectAll:
+      return ::InputKind::SELECT_ALL;
     }
 
     return ::InputKind::MOTION;

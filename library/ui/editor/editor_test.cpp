@@ -171,6 +171,14 @@ void documents() {
   check(f.caret() == 0, "a reset document starts again at the top");
   f.keys("<C-End>");
   check(f.caret() == 5, "Control+End goes to the end");
+  Fixture lines("  one\ntwo");
+  lines.keys("<Right><Right><Right><C-e>");
+  check(lines.caret() == 5, "Control+E goes to the end of the line");
+  lines.keys("<C-a>");
+  check(lines.caret() == 0, "Control+A goes to the very start of the line, past its indentation");
+  lines.keys("<C-S-e>");
+  auto chosen = lines.tree.textTarget();
+  check(chosen && chosen->selected == "  one", "Shift selects as they move");
   auto expired = std::make_shared<Document>("gone");
   f.tree.update(view("editor", expired, f.options));
   expired.reset();
@@ -186,8 +194,9 @@ void typing() {
   check(f.text() == "  a", "the new line and what was typed on it undo together");
   f.keys("<C-y>");
   check(f.text() == "  a\n  b", "Control+Y redoes");
-  f.keys("<C-a>hello world");
-  check(f.text() == "hello world", "typing replaces what Control+A selected");
+  f.tree.selectAll();
+  f.keys("hello world");
+  check(f.text() == "hello world", "typing replaces what Super+A selected");
   f.keys("<C-z>");
   check(f.text() == "hello", "typing is undone a word at a time");
   f.keys("<C-z>");
@@ -332,7 +341,7 @@ void clipboard() {
   f.keys("x");
   check(!f.tree.edit(*target, Tree::Edit::Cut),
         "a cut of text that has changed since does nothing");
-  f.keys("<C-a>");
+  f.tree.selectAll();
   target = f.tree.textTarget();
   check(f.tree.edit(*target, Tree::Edit::Cut) && f.text().empty(), "a cut deletes the selection");
 }
@@ -412,7 +421,7 @@ void scrolling() {
   Fixture shrinking(text);
   shrinking.keys("<C-End>");
   shrinking.tree.relayout();
-  shrinking.keys("<C-a>");
+  shrinking.tree.selectAll();
   shrinking.keys("x");
   shrinking.tree.relayout();
   check(Editor::top(shrinking.node()) == 0, "the view follows text that shrinks");

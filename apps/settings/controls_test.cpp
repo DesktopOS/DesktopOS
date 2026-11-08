@@ -29,7 +29,7 @@ void check(bool condition, const char *message) {
   }
 }
 
-// Control with the key that types `text`, as Input passes a chord: Control+A is "a".
+// Control with the key that types `text`, as Input passes a chord: Control+Z is "z".
 ui::KeyPress control(std::string text, bool shift = false) {
   return {.key = ui::Key::Character, .shift = shift, .control = true, .text = std::move(text)};
 }
@@ -139,7 +139,16 @@ void editing() {
   tree.key(ui::Key::Tab);
   check(!tree.edit(target, ui::Tree::Edit::Paste, "late"),
         "removed and recreated IDs reject old clipboard edits");
+  tree.selectAll();
+  tree.text("hello");
   tree.key(control("a"));
+  check(ui::TextField::caret(*tree.find("edit")) == 0, "Control+A goes to the start");
+  tree.key(control("e"));
+  check(ui::TextField::caret(*tree.find("edit")) == 5 && tree.textTarget()->selected.empty(),
+        "Control+E goes to the end");
+  tree.key(control("A", true));
+  check(tree.textTarget()->selected == "hello", "Shift selects as they move");
+  tree.selectAll();
   tree.text("01234567890123456789");
   tree.layout(60, 40, 4);
   float offset = ui::TextField::offset(*tree.find("edit"));
@@ -154,7 +163,7 @@ void editing() {
   check(tree.text("abc") && value.get() == "abc",
         "selection replacement observes the resulting length");
   check(!tree.text("d"), "field limit rejects an insertion without changing the value");
-  tree.key(control("a"));
+  tree.selectAll();
   check(tree.text("abc") && tree.textTarget()->selected.empty(),
         "typing an identical value still collapses its selection");
   tree.focusWindow(false);
@@ -938,7 +947,7 @@ void colorPicker() {
   tree.key(ui::Key::Tab);
   check(!ui::ColorPicker::panel(tree).shown && ui::names(tree.focus(), "color/hex"),
         "Tab dismisses the panel and reaches its hex field");
-  tree.key(control("a"));
+  tree.selectAll();
   check(tree.text("#abcdef") && value.get() == "#abcdef" && !tree.text("0"),
         "the shared hex field accepts direct input and enforces seven bytes");
   tree.update(view());
@@ -1538,7 +1547,7 @@ void secretPainting() {
     tree.measure([&](std::string_view text) { return faces->measure(text); });
     tree.layout(width, height, 4);
     tree.key(ui::Key::Tab);
-    tree.key(control("a"));
+    tree.selectAll();
     std::vector<uint32_t> pixels(width * height);
     auto surface = drawing::wrapRaster({pixels.data(), width, height, width * 4});
     check(surface &&
@@ -1726,7 +1735,7 @@ void raster(const char *output) {
       tree.layout(width, height);
       tree.key(ui::Key::Tab);
       tree.key(ui::Key::Tab);
-      tree.key(control("a"));
+      tree.selectAll();
       sk_sp<SkPicture> picture;
       {
         auto faces = ui::Faces::open(kFamily, 14, scale);
@@ -2707,7 +2716,7 @@ int tests(const char *output) {
     click(tree, 20, 12);
     check(ui::TextField::caret(*tree.find("password")) == 2,
           "secret caret hit testing measures mask glyphs");
-    tree.key(control("a"));
+    tree.selectAll();
     auto target = tree.textTarget();
     check(target && target->selected.empty(), "secret selections expose no clipboard text");
     check(tree.edit(*target, ui::Tree::Edit::Paste, "new password") &&

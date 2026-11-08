@@ -197,7 +197,7 @@ other key, a pointer press, or the window losing focus drops the hold first.
 A key pressed with Control or Alt held reaches the focused control as a chord, a
 [`KeyPress`](../../user-include/ui/controls.h) naming a key that does not type or the text a key
 that does would type, since neither modifier changes it: Control+Z is `Key::Character` with "z".
-Each control decides what a chord means, as a text field takes Control+A, Control+Z and Control+Y.
+Each control decides what a chord means, as a text field takes Control+E, Control+Z and Control+Y.
 A control can claim a key (`Control::claims`), which then reaches it before Tab moves focus or Enter
 presses the default button, and not its containers: an [editor](editor.md) claims Tab, Enter and
 Escape. Only a control that claims a chord with Alt hears it; no other control, overlay or root does.
@@ -477,10 +477,10 @@ closing a credential dialog; masking does not provide a secret store.
 Left/Right collapse a selection toward that edge, or move one character. A character
 here is what a person sees, a grapheme cluster from [drawing::breaks](../../user-include/drawing/text.h):
 an accent and its letter, a flag or a family of joined emoji moves, deletes and masks as
-one. Home/End go to the ends. Shift extends from the selection anchor; Ctrl+Left/Right and
+one. Home/End, or Ctrl+A/E as in Emacs, go to the ends. Shift extends from the selection anchor; Ctrl+Left/Right and
 Ctrl+Backspace/Delete move or delete by word, by Unicode's word boundaries (UAX #29), in
 which each punctuation mark is a unit of its own and white space between words is skipped.
-A double click selects the word, run of white space or mark under the pointer. Ctrl+A selects the whole value.
+A double click selects the word, run of white space or mark under the pointer. Super+A selects the whole value.
 Ctrl+Z undoes and Ctrl+Y or Ctrl+Shift+Z redoes. Adjacent typing and repeated ordinary
 deletions group into undo steps; selection replacement and bulk insertion are separate
 steps. History retains at most 100 steps and survives matching declaration updates,
@@ -521,6 +521,8 @@ changes tabs to spaces, and rejects unsupported bytes or an over-limit resulting
 An empty paste preserves selection. Edit completions check the same control, value, revision and
 selection, and are discarded after input reset or window focus loss. Cut and paste are separate
 undo steps.
+Super+A selects everything in the focused control (`Tree::selectAll`), which is not a clipboard
+edit, so `Input::accept` carries it out at once.
 Super+O asks for what the focused control's target names to be
 [plumbed](../../services/open.md#plumbing): a field's selection, or all of its text when nothing is
 selected. `Input` keeps it until `takePlumb`, and a secret field gives nothing.

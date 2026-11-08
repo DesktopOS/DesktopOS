@@ -231,6 +231,18 @@ public:
     }
     return edit(tree, node, command(press), press.shift, press.control);
   }
+  bool selectAll(Tree &tree, Node &node) const override {
+    if (tree.captured() == node.id) {
+      tree.dropCapture();
+    }
+    auto &state = *stateOf<TextState>(node);
+    of(node).sync(state);
+    state.editing.group = TextEdit::None;
+    state.anchor = 0;
+    state.caret = state.editing.value.size();
+    reveal(tree, node);
+    return true;
+  }
   void interrupted(Tree &tree, Node &node) const override {
     if (tree.captured() == node.id) {
       tree.dropCapture();
@@ -481,9 +493,9 @@ public:
     reveal(tree, node);
     return true;
   }
-  // What a key does: a key of its own, or one of the chords that select everything, undo and redo:
-  // Control+A, Control+Z, and Control+Y or Control+Shift+Z.
-  enum class Command { None, Key, SelectAll, Undo, Redo };
+  // What a key does: a key of its own, or one of the chords: Control+A and Control+E, which are
+  // Home and End as in Emacs, Control+Z to undo, and Control+Y or Control+Shift+Z to redo.
+  enum class Command { None, Key, Undo, Redo };
   struct Commanded {
     Command command = Command::None;
     Key key = Key::Character;
@@ -499,7 +511,10 @@ public:
       return {};
     }
     if (press.letter('a')) {
-      return {Command::SelectAll};
+      return {Command::Key, Key::Home};
+    }
+    if (press.letter('e')) {
+      return {Command::Key, Key::End};
     }
     if (press.letter('z')) {
       return {press.shift ? Command::Redo : Command::Undo};
@@ -553,13 +568,6 @@ public:
                                                             : TextEdit::Delete);
     }
     size_t next = state.caret;
-    if (commanded.command == Command::SelectAll) {
-      editing.group = TextEdit::None;
-      state.anchor = 0;
-      state.caret = editing.value.size();
-      reveal(tree, node);
-      return true;
-    }
     switch (key) {
     case Key::Left:
       next = !shift && first != last ? first

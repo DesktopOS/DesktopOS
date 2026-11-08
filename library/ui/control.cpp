@@ -30,6 +30,7 @@ bool Control::drag(Tree &, Node &, float, float) const { return false; }
 bool Control::release(Tree &, Node &, float, float) const { return false; }
 bool Control::moved(Tree &, Node &, float, float) const { return false; }
 bool Control::text(Tree &, Node &, std::string_view) const { return false; }
+bool Control::selectAll(Tree &, Node &) const { return false; }
 std::optional<TextTarget> Control::target(Tree &, Node &) const { return std::nullopt; }
 bool Control::edit(Tree &, Node &, Tree::Edit, std::optional<std::string>) const { return false; }
 void Control::activate(Tree &, Node &node) const {

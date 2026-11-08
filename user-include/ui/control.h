@@ -196,6 +196,9 @@ public:
   // what was typed. Whether it changed anything.
   virtual bool text(Tree &tree, Node &node, std::string_view value) const;
 
+  // Selects everything it edits, as Super+A asks while it has focus. Whether it changed anything.
+  virtual bool selectAll(Tree &tree, Node &node) const;
+
   // The text it edits, for the clipboard and plumbing, while it has focus: what is selected, what
   // Super+O sends, and what tells an edit finishing later whether it has changed
   // (Tree::textTarget). None, unless overridden: it edits no text.

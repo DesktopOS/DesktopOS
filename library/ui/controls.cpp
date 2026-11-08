@@ -779,6 +779,14 @@ bool Tree::text(std::string value) {
   return focused && enabled(focused->element) && focused->element.control &&
          focused->element.control->text(*this, *focused, value);
 }
+bool Tree::selectAll() {
+  if (!overlay_.empty() || !active_) {
+    return false;
+  }
+  auto *focused = findMutable(focus_);
+  return focused && enabled(focused->element) && focused->element.control &&
+         focused->element.control->selectAll(*this, *focused);
+}
 bool Tree::keyUp(Key key) {
   if (key != Key::Space || !pressedByKey_) {
     return false;

@@ -71,6 +71,8 @@ const char *nameOf(Input kind) {
     return "cut";
   case Input::kPaste:
     return "paste";
+  case Input::kSelectAll:
+    return "selectAll";
   case Input::kPlumb:
     return "plumb";
   case Input::kLauncher:
