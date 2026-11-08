@@ -7,7 +7,7 @@ starts the engine, checks it, and lets clients submit to it through the native c
 and 2). The system has libva and radeonsi's VA driver over that context, with `vainfo` (phase 3).
 On the laptop the engine passes the driver's checks, decoding and encoding in a client's VMID,
 and FFmpeg, ported in the Ports repository, decodes through VA-API to the frames its software
-decoder gives. Chromium's part, phase 4, is still a plan.
+decoder gives. Chromium's part, phase 4, is built and not yet run.
 
 ## What the engine can do
 
@@ -156,15 +156,17 @@ so a change of firmware is the only variable when it is tried.
    PSNR from the software decode's on average and 60.8 dB at worst, where FFmpeg's own inverse
    DCTs differ by 63 to 66 dB: MPEG-2 bounds its inverse DCT's error rather than defining it.
    MPEG-4 part 2 and VC-1 decoding, and VA-API encoding, are not checked.
-4. **Chromium decodes on the GPU.** `use_vaapi` for the DesktopOS target, `VaapiWrapper` opening
-   the VA display through the OS's libva rather than a DRM render node, and the Ozone platform
-   allocating the frames' buffers (`SurfaceFactoryOzone::CreateNativePixmap`) as exportable GPU
-   memory. Decoded frames go to the compositor as Chromium's dma-buf-backed shared images, whose
-   descriptors are libgpu's, which ANGLE imports through RADV
-   (`EGL_EXT_image_dma_buf_import`, `VK_EXT_external_memory_dma_buf`), as the
-   [Mesa port](../ports/mesa/README.md#radv) imports buffers now. A decoded frame must be
-   finished before ANGLE samples it, which nothing here ensures yet (see the gaps below), and
-   Chromium's VA setup moves from the GPU process's start to its first decoder.
+4. **Chromium decodes on the GPU** (built, not yet run on the laptop). The Ports repository's
+   Chromium patches build Chromium's VA-API decoder for DesktopOS, as it is built for Linux, with
+   HEVC. `VaapiWrapper` opens the display with libva-desktop's `vaGetDisplayDesktop()`, when a
+   decoder or the list of profiles is first needed rather than whenever the GPU process starts,
+   and Chromium's handles to it are counted, so radeonsi's context lasts only while one is held.
+   As on Linux, the driver allocates each frame and exports it (`vaExportSurfaceHandle`), here as
+   libgpu descriptors; DesktopOS's Ozone platform imports them into ANGLE
+   (`EGL_EXT_image_dma_buf_import`), which RADV samples as one NV12 or P010 image through a YCbCr
+   conversion, with the frame's own matrix. The decoder waits for each frame on the processor
+   (`vaSyncSurface`) before it goes out (see the gaps below). Chromium's patches and their
+   limitations are in its `chrome/README.md` there.
 
 ## Gaps this exposes
 
@@ -177,16 +179,17 @@ so a change of firmware is the only variable when it is tried.
   the frame's dma-buf makes the GPU wait for the decode before ANGLE samples it. Nothing here
   waits for a buffer implicitly, and the syncobjs of
   [vdrm_desktop.c](../ports/mesa/README.md#radv) belong to one driver in one process, with no
-  file descriptor to pass, so radeonsi's cannot reach RADV's. Phase 4 needs either a
-  `vaSyncSurface` before each frame goes out, a wait on the processor once a frame, or a fence
-  that crosses contexts, which sharing images between the GPU process and the compositor would
-  use too.
-- **Two drivers in one process.** Chromium's GPU process would run radeonsi for decoding and
-  RADV under ANGLE, each with a context and so a VMID of its own, sharing frames through
-  `GpuContext.attach`. Fourteen contexts are shared by every client on the machine. Chromium
-  opens its VA display as the GPU process starts, before it sandboxes itself
-  (`VaapiWrapper::PreSandboxInitialization`, which asks the driver for its profiles), so every
-  Chromium would hold the second context whether or not it plays video, unless that moves.
+  file descriptor to pass, so radeonsi's cannot reach RADV's. Chromium therefore waits for each
+  frame on the processor before it goes out, which holds the decoder's thread for as long as the
+  engine takes. A fence that crosses contexts would let the GPU wait instead, and sharing images
+  between the GPU process and the compositor would use it too.
+- **Two drivers in one process.** Chromium's GPU process runs radeonsi for decoding and RADV
+  under ANGLE, each with a context and so a VMID of its own, sharing frames through
+  `GpuContext.attach`. The contexts are shared by every client on the machine (see
+  [drivers/gpu.md](gpu.md)). On DesktopOS, Chromium opens its VA display only when a decoder or
+  its list of profiles is needed, and closes it when the last handle goes, so radeonsi's context
+  is held while a video plays. A renderer asks for the profiles as it starts, since HEVC's
+  support is optional, which opens the display briefly.
 - **System volume size.** radeonsi's VA driver is 19.2 MB stripped, as large as RADV, since
   each links its own copy of ACO and NIR; libva adds 0.25 MB. The system volume's slots are
   256 MB; with the driver, the x86-64 test build's sealed volume (`out/x86_64/test/Desktop.img`)
