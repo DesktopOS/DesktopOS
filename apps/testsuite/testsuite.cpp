@@ -22555,6 +22555,120 @@ static int usePosixWrites() {
   return failures;
 }
 
+// msync with MS_SYNC flushes the file behind a shared mapping, which the file system otherwise
+// writes back on its own timer about five seconds after a volume's first change. A store through a
+// mapping is reported to watchers when its pages are collected, so a flush shows as a report at
+// once (see services/files.md#watching-directories). The mapping is split by unmapping its middle
+// page and the program's descriptor is closed first, so the store reaches the file only through
+// the C library's own record of the mapping.
+static int useMsync() {
+  debugf("Flushing a shared mapping with msync:\n");
+
+  const std::string directory = onTestData("/msync");
+  const std::string path = directory + "/mapped";
+  constexpr size_t kPage = 0x1000;
+  constexpr size_t kLength = 3 * kPage;
+
+  int failures = 0;
+  unlink(path.c_str());
+  rmdir(directory.c_str());
+  if (mkdir(directory.c_str(), 0755)) {
+    debugf("  mkdir said errno %d.\n", errno);
+    return failures + 1;
+  }
+
+  auto descriptor = open(path.c_str(), O_CREAT | O_RDWR, 0644);
+  if (descriptor < 0) {
+    debugf("  open said errno %d.\n", errno);
+    rmdir(directory.c_str());
+    return failures + 1;
+  }
+  std::vector<unsigned char> zeros(kLength);
+  failures += write(descriptor, zeros.data(), zeros.size()) != static_cast<ssize_t>(kLength);
+  failures += fsync(descriptor) != 0;
+
+  // The arguments, refused as Linux refuses them.
+  auto *anonymous =
+      mmap(nullptr, kPage, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+  if (anonymous == MAP_FAILED) {
+    debugf("  an anonymous mapping said errno %d.\n", errno);
+    ++failures;
+  } else {
+    errno = 0;
+    failures += !msync(static_cast<char *>(anonymous) + 1, kPage - 1, MS_SYNC) || (errno != EINVAL);
+    errno = 0;
+    failures += !msync(anonymous, kPage, MS_SYNC | MS_ASYNC) || (errno != EINVAL);
+    errno = 0;
+    failures += !msync(anonymous, kPage, 0x100) || (errno != EINVAL);
+    // Nothing to write behind anonymous memory.
+    failures += msync(anonymous, kPage, MS_SYNC) != 0;
+    failures += msync(anonymous, kPage, MS_ASYNC | MS_INVALIDATE) != 0;
+    munmap(anonymous, kPage);
+  }
+
+  // The file's reports, counted on an executor of their own thread.
+  desktop::base::Executor executor;
+  std::atomic<unsigned> calls{0};
+  std::unique_ptr<desktop::vfs::PathWatch> watch;
+  std::thread runner([&executor] { executor.run(); });
+  executor.post([&] {
+    watch = std::make_unique<desktop::vfs::PathWatch>(executor, path, [&calls] { ++calls; });
+  });
+  auto reaches = [&calls](unsigned wanted, int milliseconds) {
+    for (int waited = 0; (calls < wanted) && (waited < milliseconds); waited += 10) {
+      usleep(10000);
+    }
+    return calls >= wanted;
+  };
+  if (!reaches(1, 30000)) {
+    debugf("  the watch never began.\n");
+    ++failures;
+  }
+
+  auto *mapped = static_cast<unsigned char *>(
+      mmap(nullptr, kLength, PROT_READ | PROT_WRITE, MAP_SHARED, descriptor, 0));
+  close(descriptor);
+  if (mapped == MAP_FAILED) {
+    debugf("  the shared mapping said errno %d.\n", errno);
+    ++failures;
+  } else {
+    failures += munmap(mapped + kPage, kPage) != 0;
+
+    // Whatever the write above reports is waited out first.
+    usleep(500000);
+    auto reported = calls + 1;
+    mapped[2 * kPage] = 0x5a;
+    failures += msync(mapped + 2 * kPage, kPage, MS_SYNC) != 0;
+    // Well inside the file system's own five seconds.
+    if (!reaches(reported, 1500)) {
+      debugf("  the store was not reported within 1.5 s of msync, so it was not collected.\n");
+      ++failures;
+    }
+
+    auto reading = open(path.c_str(), O_RDONLY);
+    unsigned char stored = 0;
+    failures += (reading < 0) || (pread(reading, &stored, 1, 2 * kPage) != 1) || (stored != 0x5a);
+    if (reading >= 0) {
+      close(reading);
+    }
+
+    failures += munmap(mapped, kPage) != 0;
+    failures += munmap(mapped + 2 * kPage, kPage) != 0;
+    // Nothing is recorded there any more, which is not refused (see Sysdeps<Msync>).
+    failures += msync(mapped + 2 * kPage, kPage, MS_SYNC) != 0;
+  }
+
+  executor.post([&] {
+    watch.reset();
+    executor.stop();
+  });
+  runner.join();
+
+  unlink(path.c_str());
+  rmdir(directory.c_str());
+  return failures;
+}
+
 // Signals a program raises at itself, which is all raise() and kill() can do here.
 //
 // The handler runs on the raising thread, and real handlers call into the C library: zsh's SIGWINCH
@@ -28445,6 +28559,10 @@ int main(int argc, char *argv[], char *[]) {
 
   // Writing through the same descriptors.
   if (auto result = runTest("usePosixWrites", usePosixWrites)) {
+    return result;
+  }
+
+  if (auto result = runTest("useMsync", useMsync)) {
     return result;
   }
 

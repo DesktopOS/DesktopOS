@@ -627,7 +627,12 @@ offset, and `fsync` requests `File.flush`. `pread` and `pwrite` (`readAt` and `w
 offset under the description's lock and leave its position alone, `pwrite` even
 with `O_APPEND`; only files and memory descriptors have offsets, and the rest
 fail with `ESPIPE`. `MAP_SHARED` maps the file pageset; `MAP_PRIVATE` uses
-copy-on-write. Standard streams are ordinary descriptor entries and return their
+copy-on-write. `msync` with `MS_SYNC` requests `File.flush` for the file behind each writable
+shared mapping in its range, as `fsync` would, which writes the whole file: the C library keeps a
+hidden duplicate of the descriptor each such mapping was made from, so it can, however the
+program's own descriptors change. `MS_ASYNC` and `MS_INVALIDATE` change nothing, since writeback's
+timer already collects what a mapping stored and every mapping of a file shows its one set of
+pages, and a range with nothing mapped is not refused with `ENOMEM`. Standard streams are ordinary descriptor entries and return their
 actual kind through `fstat` and terminal queries. Each `Stream` message carries at
 most 32 KiB, under the kernel's 64 KiB channel message limit: a larger blocking write
 is sent as several messages, ending early only if the stream takes less than it was

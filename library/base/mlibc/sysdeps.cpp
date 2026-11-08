@@ -33,6 +33,7 @@
 #include <bits/ensure.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <frg/vector.hpp>
 #include <limits.h>
 #include <mlibc/all-sysdeps.hpp>
 #include <mlibc/allocator.hpp>
@@ -1373,6 +1374,80 @@ static desktop::VmarAllocRequest anonymousRequest(desktop::VmarHandle vmar, uint
 
 // Maps a file descriptor's pages. `offset` is relative to the file, and the pageset window is added
 // to it: boot archive files are windows onto one shared pageset.
+namespace {
+
+// Writable shared file mappings, each with a hidden duplicate of the descriptor it was made from
+// (FileOperations::duplicateHidden): msync reaches a file only through a descriptor, and the
+// program may close or replace its own while the mapping lives. A read-only shared mapping cannot
+// be made writable (see mapFile), so it never has anything to write and is not recorded.
+struct SharedFileMapping {
+  uintptr_t start;
+  uintptr_t end;
+  int file;
+};
+
+struct SharedFileMappings {
+  FutexLock lock;
+  frg::vector<SharedFileMapping, MemoryAllocator> mappings{getAllocator()};
+};
+
+mlibc::lazy_eternal<SharedFileMappings> sharedFileMappings;
+
+void rememberSharedFileMapping(uintptr_t start, uintptr_t end, int file) {
+  auto &state = sharedFileMappings.get();
+  frg::unique_lock guard{state.lock};
+  state.mappings.push({start, end, file});
+}
+
+// Drops what [start, end) covers of the recorded mappings, once it is unmapped or replaced. A
+// mapping left in two pieces keeps its file in both, the second through a duplicate of its own.
+void forgetSharedFileMappings(uintptr_t start, uintptr_t end) {
+  const auto *files = desktop::base::fileOperations();
+  if (!files) {
+    return;
+  }
+
+  auto &state = sharedFileMappings.get();
+  frg::vector<int, MemoryAllocator> closing{getAllocator()};
+  {
+    frg::unique_lock guard{state.lock};
+    auto &mappings = state.mappings;
+    for (size_t i = 0; i < mappings.size();) {
+      auto mapping = mappings[i];
+      if ((mapping.end <= start) || (mapping.start >= end)) {
+        ++i;
+        continue;
+      }
+
+      auto keepsHead = mapping.start < start;
+      auto keepsTail = mapping.end > end;
+      if (keepsHead) {
+        mappings[i].end = start;
+      } else if (keepsTail) {
+        mappings[i].start = end;
+      } else {
+        closing.push(mapping.file);
+        mappings[i] = mappings.back();
+        mappings.pop();
+        continue;
+      }
+
+      // A hole in the middle: the tail is a mapping of its own.
+      int copy = -1;
+      if (keepsHead && keepsTail && !files->duplicateHidden(mapping.file, &copy)) {
+        mappings.push({end, mapping.end, copy});
+      }
+      ++i;
+    }
+  }
+
+  for (auto file : closing) {
+    files->close(file);
+  }
+}
+
+} // namespace
+
 static int mapFile(int fd, void *hint, size_t size, off_t offset,
                    desktop::MemoryPermissions permissions, int flags, void **window) {
   constexpr size_t kPageSize = 0x1000;
@@ -1437,6 +1512,19 @@ static int mapFile(int fd, void *hint, size_t size, off_t offset,
       desktop::base::vmarFree(vmar, placed, rounded);
       return errorOf(error);
     }
+  }
+
+  // Stores through a writable shared mapping are stores to the file, which msync must be able to
+  // flush; see Sysdeps<Msync>.
+  auto writable = (permissions == desktop::MemoryPermissions::kReadWrite) ||
+                  (permissions == desktop::MemoryPermissions::kReadWriteExecute);
+  if (!isPrivate && writable) {
+    int copy = -1;
+    if (auto error = files->duplicateHidden(fd, &copy)) {
+      desktop::base::vmarFree(vmar, placed, rounded);
+      return error;
+    }
+    rememberSharedFileMapping(placed, placed + rounded, copy);
   }
 
   *window = reinterpret_cast<void *>(placed);
@@ -1506,6 +1594,11 @@ int Sysdeps<VmMap>::operator()(void *hint, size_t size, int prot, int flags, int
     return errorOf(result);
   }
 
+  // A file mapping the fixed range replaced is gone.
+  if (flags & MAP_FIXED) {
+    forgetSharedFileMappings(start, start + ((size + 0xfff) & ~uintptr_t{0xfff}));
+  }
+
   *window = reinterpret_cast<void *>(start);
   return 0;
 }
@@ -1521,7 +1614,63 @@ int Sysdeps<VmUnmap>::operator()(void *pointer, size_t size) {
     result = desktop::base::vmarFree(lent, start, size);
   }
 
-  return failed(result) ? errorOf(result) : 0;
+  if (failed(result)) {
+    return errorOf(result);
+  }
+  forgetSharedFileMappings(start, start + ((size + 0xfff) & ~uintptr_t{0xfff}));
+  return 0;
+}
+
+// A store through a shared mapping is a store to the file's pages, which the file system writes
+// back on its own about five seconds after the first, and whenever the file is flushed
+// (services/files.md). So MS_SYNC flushes the file behind each writable shared mapping the range
+// touches, as fsync does, which writes the whole file rather than only the range, and returns once
+// that is done. MS_ASYNC has nothing to start, since the file system's timer will, and
+// MS_INVALIDATE nothing to discard, since every mapping of a file shows its one set of pages.
+// Private, anonymous and read-only mappings have nothing to write. A range with nothing mapped is
+// not refused, as Linux refuses it with ENOMEM: only writable shared file mappings are recorded.
+int Sysdeps<Msync>::operator()(void *pointer, size_t size, int flags) {
+  if ((flags & ~(MS_ASYNC | MS_SYNC | MS_INVALIDATE)) ||
+      ((flags & MS_ASYNC) && (flags & MS_SYNC))) {
+    return EINVAL;
+  }
+  auto start = reinterpret_cast<uintptr_t>(pointer);
+  if (start % 0x1000) {
+    return EINVAL;
+  }
+  if (!(flags & MS_SYNC) || !size) {
+    return 0;
+  }
+
+  const auto *files = desktop::base::fileOperations();
+  if (!files) {
+    return ENOSYS;
+  }
+
+  // Duplicates, so a file stays reachable while it is flushed even if another thread unmaps it
+  // meanwhile, and the lock is not held across the flush.
+  auto end = start + size;
+  frg::vector<int, MemoryAllocator> flushing{getAllocator()};
+  {
+    auto &state = sharedFileMappings.get();
+    frg::unique_lock guard{state.lock};
+    for (const auto &mapping : state.mappings) {
+      int copy = -1;
+      if ((mapping.end > start) && (mapping.start < end) &&
+          !files->duplicateHidden(mapping.file, &copy)) {
+        flushing.push(copy);
+      }
+    }
+  }
+
+  int error = 0;
+  for (auto file : flushing) {
+    if (auto result = files->sync(file); result && !error) {
+      error = result;
+    }
+    files->close(file);
+  }
+  return error;
 }
 
 // Advice is a hint, and only discarding has an effect: the rest are accepted and ignored, as they
