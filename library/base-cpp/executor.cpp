@@ -9,12 +9,32 @@
 #include <base/executor.h>
 #include <base/handle.h>
 #include <base/log.h>
+#include <base/system/channel.h>
 #include <base/trace.h>
 #include <cstdlib>
 #include <new>
 #include <utility>
 
 namespace desktop::base {
+namespace {
+
+// The message this thread's next wait writes, if any. One per thread rather than per executor, so
+// a nested executor's wait writes it too.
+thread_local Executor::WriteAtWait Waiting;
+} // namespace
+
+void Executor::writeAtWait(const WriteAtWait &write) { Waiting = write; }
+
+void Executor::flushWrites() {
+  if (!Waiting.finished) {
+    return;
+  }
+
+  auto write = std::exchange(Waiting, {});
+  auto status =
+      channelWrite(write.channel, write.bytes, write.size, write.handles, write.handleCount);
+  write.finished(write.context, status);
+}
 
 // Uses the system call directly rather than Port::create, so a failure is reported through valid()
 // and the caller decides. Past construction, this class throws.
@@ -78,6 +98,10 @@ std::coroutine_handle<> Executor::next() {
   if (link == &queue_) {
     return {};
   }
+
+  // Before another coroutine runs, so a message left for the wait waits on nothing but the code
+  // that left it.
+  flushWrites();
 
   link->unlink();
 
@@ -160,7 +184,33 @@ void Executor::run(void (*stray)(const PortPacket &)) {
     // rather than between the steps of the work being traced; see library/trace.md#messages.
     PortPacket packets[16];
     size_t count = 16;
-    auto waited = portWait(port_, packets, &count, traceQuietDeadline());
+    SystemCallError waited;
+    if (Waiting.finished) {
+      auto write = std::exchange(Waiting, {});
+
+      ChannelWriteWaitArguments arguments{};
+      arguments.bytes = write.bytes;
+      arguments.size = write.size;
+      arguments.handles = write.handles;
+      arguments.handleCount = write.handleCount;
+      arguments.port = port_.handle();
+      arguments.packets = packets;
+      arguments.count = count;
+      arguments.deadline = traceQuietDeadline();
+
+      waited = channelWriteWait(write.channel, &arguments);
+      count = arguments.count;
+
+      write.finished(write.context, arguments.written ? SystemCallError::kSuccess : waited);
+
+      // Nothing waited, and whatever the failure made ready runs first.
+      if (!arguments.written) {
+        continue;
+      }
+    } else {
+      waited = portWait(port_, packets, &count, traceQuietDeadline());
+    }
+
     if (waited == SystemCallError::kTimedOut) {
       traceFlush();
       continue;
@@ -221,6 +271,7 @@ void Executor::run(void (*stray)(const PortPacket &)) {
     }
   }
 
+  flushWrites();
   running_ = false;
 }
 
@@ -229,6 +280,7 @@ void Executor::drain() {
   while (auto handle = next()) {
     handle.resume();
   }
+  flushWrites();
   traceSetFlow(outside);
 }
 

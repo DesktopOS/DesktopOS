@@ -9,6 +9,7 @@
 #include "syscall_int.h"
 #include <algorithm>
 #include <kernel/channel.h>
+#include <kernel/port.h>
 #include <memory>
 #include <new>
 #include <utility>
@@ -494,6 +495,72 @@ SystemCallError channelCall(ChannelHandle channel, ChannelCallArguments *call, u
   deliver(caller, reply, size, arguments.replyBytes, arguments.replyHandles, nullptr);
   return SystemCallError::kSuccess;
 }
+
+SystemCallError channelWriteWait(ChannelHandle channel, ChannelWriteWaitArguments *call) {
+  auto &caller = *currentProcess();
+  auto &space = caller.addressSpace();
+
+  if (!isWritable(space, call)) {
+    return SystemCallError::kFault;
+  }
+
+  ChannelWriteWaitArguments arguments;
+  if (!space.copyOut(&arguments, call, sizeof(arguments))) {
+    return SystemCallError::kFault;
+  }
+
+  // portWait's checks, all made before the write, so a wait that could not be made is reported
+  // with the message unwritten.
+  size_t requested = 0;
+  if (auto error = readCapacity(space, &call->count, Port::kMaxBatch, requested);
+      error != SystemCallError::kSuccess) {
+    return error;
+  }
+
+  if (!isWritable(space, arguments.packets, requested * sizeof(*arguments.packets))) {
+    return SystemCallError::kFault;
+  }
+
+  auto portSlot = slotOf(arguments.port);
+  if (!portSlot) {
+    return SystemCallError::kBadFile;
+  }
+
+  PortRights portRights;
+  auto port = caller.handles().lookup<Port>(portSlot, portRights);
+  if (!port) {
+    return SystemCallError::kBadFile;
+  }
+
+  if (!hasRights(portRights, PortRights::kWait)) {
+    return SystemCallError::kAccessDenied;
+  }
+
+  auto timeout = timeoutFor(arguments.deadline);
+
+  Outgoing out;
+  if (auto error = prepare(caller, channel, ChannelRights::kWrite, arguments.bytes, arguments.size,
+                           arguments.handles, arguments.handleCount, out);
+      error != SystemCallError::kSuccess) {
+    return error;
+  }
+
+  // The caller waits next, so the far end's thread can have this processor.
+  Thread::Handoff handoff;
+
+  if (auto error = sendError(
+          out.target->send(std::move(out.message), caller.handles(), out.slots, out.count));
+      error != SystemCallError::kSuccess) {
+    return error;
+  }
+
+  // Reported at once, as channelCall does.
+  uint32_t written = 1;
+  space.copyIn(&call->written, &written, sizeof(written));
+
+  return waitForPackets(*port, arguments.packets, requested, &call->count, timeout);
+}
+
 SystemCallError channelSignal(ChannelHandle channel, uint32_t clear, uint32_t set) {
   // Programs change only the bits whose meaning they agree on; the kernel owns the rest.
   if ((clear | set) & ~kSignalUser) {

@@ -134,7 +134,9 @@ cannot grow its memory without bound.
 A server reads no more calls while it has replies kept. A caller that does not
 read its replies therefore stops being served once its channel is full, and its
 later calls wait in its own outbox and channel rather than in the service. The
-server resumes reading when the caller catches up.
+server resumes reading when the caller catches up. A reply
+[left for the wait](#replying-and-waiting) is not known to be refused until it is
+written, so the server reads one more call before it stops.
 
 ## Shutdown
 
@@ -182,6 +184,36 @@ Use one where a caller cannot run an executor or must not share one with other
 threads, as the C library's descriptor table does. A service with many
 concurrent clients still wants an executor, since a blocking call holds its
 thread for the round trip.
+
+## Replying and waiting
+
+A server's reply is usually the last thing a handler does before the loop goes back to
+waiting, so [`Outbox::reply`](../user-include/base/rpc/message.h) leaves it for the
+thread's next wait (`Executor::writeAtWait`). `channelWriteWait`
+([channel.h](../common-include/base/system/channel.h)) then writes it and waits on the
+port in one system call, and the thread the write wakes takes this processor when the
+wait blocks ([handing a processor over](../kernel/scheduling.md#handing-a-processor-over)).
+
+The message is written earlier when anything else this thread does could overtake it:
+before another coroutine is resumed; before any other RPC write or blocking call on this
+thread, and before any outbox is abandoned; and when `run` or `drain` ends. So a handler
+that replies and then keeps working delays its reply only until it suspends or returns.
+Blocking some other way after replying, on a futex or a raw `portWait`, holds the reply
+back until that returns; such code calls `Executor::flushWrites` first.
+
+A reply left for the wait counts as written, as a [kept](#full-channels) one does:
+`reply()` returns `kSuccess`, and reports only a message too large to send. If the
+channel is full when it is written it is kept and written later; refused for another
+reason, its handles are closed and it is reported to `onFailure`, except when the peer
+has closed.
+
+Only replies are left for the wait. A call's `send()` writes at once, since callers may
+do other work before they await it, and some send a call they never await at all.
+
+The batch `channelWriteWait` returns is whatever the port holds, as `portWait` returns.
+Delivering the woken message itself, seL4's reply-and-receive, would need the kernel to
+pick which of the packets to read, which is the question
+[work contexts](../kernel/scheduling-design.md#where-contexts-attach) leaves open.
 
 ## Mutual exclusion
 
@@ -242,27 +274,23 @@ The client's count is exact. The service's comes from a call made before and aft
 the run, so it includes about one extra round trip spread over 200. With `rpc`
 tracing on, each call's span adds two clock reads to the client's count.
 
-Measured with QEMU 11.1.1 (TCG, no hardware acceleration) on an Apple M1 Pro, 4
-processors and 1 GiB, test builds: the edge-triggered rows on 2026-10-08 with the
-aarch64 and x86_64 runs going at once and with
-`--command-line "log=info,TestSuite=debug"`, the blocking rows on 2026-10-10 one
-architecture at a time. Times are medians in microseconds; calls are per round trip,
-client and service. Under TCG, three aarch64 boots of builds that differed only
-outside this path measured from 359 to 546 microseconds for the small echo, so
-compare the call counts, which repeat exactly, and treat times as rough.
+Measured 2026-11-08 under HVF with QEMU 11.1.2 on an Apple M4 Mac mini, 4 processors
+and 1 GiB, a test build, three runs of `tools/run.py test aarch64 --headless --tests
+"RPC benchmark"` with nothing else running. Times are the range of the three medians in
+microseconds; calls are per round trip, client and service. TCG timings of this path vary
+widely between boots, so under TCG compare the call counts, which repeat exactly.
 
-| Client | Architecture | 64-byte echo | 16 KiB echo | Calls, 64 bytes | Calls, 16 KiB |
-|---|---|---|---|---|---|
-| Edge-triggered reader, outbox | aarch64 | 256 | 505 | 4.00, 4.00 | 4.00, 4.00 |
-| Edge-triggered reader, outbox | x86_64 | 198 | 430 | 4.00, 4.00 | 4.00, 4.00 |
-| Blocking client (`channelCall`) | aarch64 | 189 | 330 | 0.99, 3.99 | 0.99, 3.99 |
-| Blocking client (`channelCall`) | x86_64 | 177 | 387 | 0.99, 3.99 | 0.99, 3.99 |
+| Client | 64-byte echo | 16 KiB echo | Calls, 64 bytes | Calls, 16 KiB |
+|---|---|---|---|---|
+| Edge-triggered reader, outbox | 13.0-13.7 | 22.1-22.9 | 3.99, 2.99 | 4.00, 2.99 |
+| Blocking client (`channelCall`) | 11.0-11.7 | 18.9-20.3 | 0.99, 2.99 | 0.99, 2.99 |
 
-Each side of an executor's round trip makes four calls: the wait that returns the
-message's packet; reading the message; writing the reply or the next call; and
-reading the empty channel. A [blocking client](#blocking-calls) makes one,
-`channelCall`. A level binding would cost a second wait and a second empty read on
-each side; see [waiting on objects](#waiting-on-objects).
+A service's side of a round trip makes three calls: the wait, which writes the reply it
+left and returns the next message's packet; reading the message; and reading the empty
+channel. An executor client's makes four, since its write is its own call. A [blocking
+client](#blocking-calls) makes one, `channelCall`. A level binding would cost a second
+wait and a second empty read on each side; see
+[waiting on objects](#waiting-on-objects).
 
 Allocation in this path makes no system calls in steady state, as the counts show.
 On aarch64, allocating a call record, a flat copy of the message and a buffer to frame
@@ -282,8 +310,8 @@ These are proposals, not implemented.
 
 - `channelRead` reporting how many messages remain would let an edge-triggered
   reader skip the read that finds the channel empty, since a message arriving
-  afterwards would raise `kSignalReady` and be reported: three calls per round
-  trip.
+  afterwards would raise `kSignalReady` and be reported: one call fewer on each side
+  of a round trip.
 - A gathering `channelWrite`, taking the header and each segment as separate
   ranges, would remove the one copy `send()` makes. That copy is one pass over the
   message among about five per direction (zeroing a new segment, building into it,

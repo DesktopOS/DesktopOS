@@ -284,7 +284,9 @@ its account, idle or preempted.
 - A thread preempted between the wake and the wait gives its processor up early, which
   takes the queued thread just the same.
 
-`channelCall` holds one from before its write until its wait.
+`channelCall` and `channelWriteWait` hold one from before their write until their wait.
+A plain `channelWrite` does not: nothing says what its thread does next. The
+[RPC benchmark](../library/executor.md#rpc-cost) measures the result.
 
 # Timers and preemption
 

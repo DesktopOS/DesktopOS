@@ -225,15 +225,15 @@ public:
   base::rpc::Handled attach(AttachContext context) override {
     context.handles.pages = base::Pageset::create(0x1000);
     offered = context.handles.pages.handle();
-    replied = context.reply();
+    context.reply();
     co_return;
   }
 
   PagesetHandle offered;
-  SystemCallError replied = SystemCallError::kSuccess;
 };
 
-// A reply that cannot be written leaves its handles in the context, which closes them.
+// A reply that cannot be written has its handles closed, when the write it was left for finds the
+// caller gone.
 void failedReply(Checks &checks) {
   base::Executor executor;
   auto pair = base::Channel::create();
@@ -254,8 +254,6 @@ void failedReply(Checks &checks) {
   executor.drain();
   checks.check(server.finished(), "the server did not finish after its caller closed");
   checks.check(service.offered.isValid(), "the service was not called");
-  checks.check(service.replied != SystemCallError::kSuccess,
-               "a reply to a closed caller was written");
   checks.check(base::handleClose(service.offered) == SystemCallError::kBadFile,
                "a reply that was not written leaked its result handle");
 }
@@ -595,8 +593,8 @@ int readReplies(ChannelHandle channel) {
   return replies;
 }
 
-// A caller that does not read its replies stops being served once its channel is full, with one
-// reply kept, and is served again from where it stopped once it reads.
+// A caller that does not read its replies stops being served once its channel is full, with two
+// replies kept, and is served again from where it stopped once it reads.
 void stalledCaller(Checks &checks) {
   constexpr int kMore = 20;
   base::Executor executor;
@@ -618,8 +616,8 @@ void stalledCaller(Checks &checks) {
   executor.run();
   checks.check(service.attached == sent, "the service did not answer a full channel of calls");
 
-  // The replies now fill the caller's channel. More calls get one answer, which is kept, and the
-  // rest wait unread.
+  // The replies now fill the caller's channel. More calls get two answers, the first found full
+  // only when the second is written and both kept, and the rest wait unread.
   service.attachedHook = {};
   for (int call = 0; call < kMore; ++call) {
     checks.check(rawAttach(pair.first.handle(), ++sent) == SystemCallError::kSuccess,
@@ -628,10 +626,10 @@ void stalledCaller(Checks &checks) {
   auto timer = base::Timer::create();
   executor.spawn(stopAfter(executor, timer, 200'000));
   executor.run();
-  checks.check(service.attached == (sent - kMore + 1),
+  checks.check(service.attached == (sent - kMore + 2),
                "the service kept reading calls from a caller that read none of its replies");
 
-  // Reading the replies lets the kept one through and the rest be served.
+  // Reading the replies lets the kept ones through and the rest be served.
   auto replies = readReplies(pair.first.handle());
   service.attachedHook = [&] {
     if (service.attached == sent) {

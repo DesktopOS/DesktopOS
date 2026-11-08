@@ -114,11 +114,18 @@ SystemCallError portWait(PortHandle port, PortPacket *packets, size_t *count, ui
     return SystemCallError::kAccessDenied;
   }
 
+  return waitForPackets(*target, packets, requested, count, timeout);
+}
+
+SystemCallError waitForPackets(Port &target, PortPacket *packets, size_t requested, size_t *count,
+                               int64_t timeout) {
+  auto &space = currentProcess()->addressSpace();
+
   // The thread is asking for its next packet, so it is no longer servicing a pager request. Cleared
   // before the wait so page faults are not refused while it is parked here.
   currentThread()->setServicingPager(false);
 
-  auto taken = target->claimPackets(requested, timeout);
+  auto taken = target.claimPackets(requested, timeout);
   if (!taken) {
     return SystemCallError::kTimedOut;
   }
@@ -128,12 +135,12 @@ SystemCallError portWait(PortHandle port, PortPacket *packets, size_t *count, ui
   // its claims having taken nothing. This keeps the call all or nothing without reserving slots for
   // packets in flight.
   if (!isWritable(space, packets, taken * sizeof(*packets))) {
-    target->giveBack(taken);
+    target.giveBack(taken);
     return SystemCallError::kFault;
   }
 
   Port::Delivery deliveries[Port::kMaxBatch];
-  target->take(deliveries, taken);
+  target.take(deliveries, taken);
 
   for (size_t i = 0; i < taken; ++i) {
     space.copyIn(&packets[i], &deliveries[i].packet, sizeof(PortPacket));
@@ -141,7 +148,7 @@ SystemCallError portWait(PortHandle port, PortPacket *packets, size_t *count, ui
 
   // Rearm bindings only once packets have been delivered, so a source is re-offered only after its
   // ready packet reached the caller.
-  target->rearm(deliveries, taken);
+  target.rearm(deliveries, taken);
 
   for (size_t i = 0; i < taken; ++i) {
     if (deliveries[i].packet.type == PortPacket::Type::kPager) {

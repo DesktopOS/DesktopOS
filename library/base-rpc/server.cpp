@@ -110,7 +110,7 @@ SystemCallError Server::reply(const MessageHeader &to, capnp::MessageBuilder &re
   // Before the write, which can wake the caller, so the reply leaves before it arrives in the
   // trace.
   traceFlowOut(TraceCategory::kRpc, name ? name : "rpc reply", header.flow, header.txid);
-  return outbox_.send(header, results, handles, handleCount, Outbox::Limit::kNone);
+  return outbox_.reply(header, results, handles, handleCount);
 }
 
 SystemCallError Server::fail(const MessageHeader &to, SystemCallError status, const char *name) {

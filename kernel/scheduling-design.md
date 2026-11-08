@@ -53,8 +53,10 @@ temporarily be the client's.
 
 ## Work contexts
 
-User space here is asynchronous. `portWait` and `futexWait` are the only system
-calls that block; everything else returns rather than waiting. A logical request
+User space here is asynchronous. `portWait`, `futexWait`, `channelCall` and
+`channelWriteWait` are the only system calls that block, and a service's executor blocks
+only in `portWait` and `channelWriteWait`; everything else returns rather than waiting.
+A logical request
 crosses several processes without any thread staying blocked for it:
 
 ```text
@@ -103,6 +105,7 @@ Two problems have to be settled before writing the ABI:
   kernel installs none and the executor adopts per packet — which gives up the
   syscall-free fast path — or it installs the most urgent and the executor adopts as
   it dispatches. This choice shapes the ABI and should be made first.
+  `channelWriteWait` returns the same batch, so whatever is decided applies to it too.
 
 **Channels** are the hard case, and the largest piece of work in this design.
 [`channelWrite`/`channelRead`](../common-include/base/system/channel.h) have no

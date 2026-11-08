@@ -14,6 +14,8 @@
 
 namespace desktop {
 
+struct PortPacket;
+
 // One call and the room for its reply, for channelCall.
 struct ChannelCallArguments {
   // The call, as channelWrite takes it. Its first four bytes are its transaction ID, which must not
@@ -30,6 +32,26 @@ struct ChannelCallArguments {
   size_t replyHandleCount;
 
   // Set nonzero once the call is written, so its handles have left the caller, whatever the call
+  // returns afterwards.
+  uint32_t written;
+  uint32_t reserved;
+};
+
+// A message to write and a port to wait on afterwards, for channelWriteWait.
+struct ChannelWriteWaitArguments {
+  // The message, as channelWrite takes it.
+  const void *bytes;
+  size_t size;
+  const Handle *handles;
+  size_t handleCount;
+
+  // The wait, as portWait takes it: `count` is the capacity in and the packets taken out.
+  PortHandle port;
+  PortPacket *packets;
+  size_t count;
+  uint64_t deadline;
+
+  // Set nonzero once the message is written, so its handles have left the caller, whatever the call
   // returns afterwards.
   uint32_t written;
   uint32_t reserved;
@@ -141,6 +163,20 @@ SystemCall SystemCallError channelWrite(ChannelHandle channel, const void *buffe
 // and write rights.
 SystemCall SystemCallError channelCall(ChannelHandle channel, ChannelCallArguments *call,
                                        uint64_t deadline);
+
+// Writes one message and waits on a port, in one call: channelWrite on `channel`, then portWait
+// with the arguments' port, packets and deadline. The wait returns packets as portWait does, a
+// batch of whatever is queued, not the message's answer: nothing is read from any channel.
+//
+// A thread that writes and then blocks gives its processor to the thread the write wakes; see
+// "Handing a processor over" in kernel/scheduling.md.
+//
+// Everything is checked before anything is written. A failure with `written` still zero means the
+// message was not written and nothing waited: channelWrite's errors, including kNotReady for a full
+// queue, or portWait's for its arguments. Once written, the call returns what portWait returns. The
+// end needs the write right and the port kWait.
+SystemCall SystemCallError channelWriteWait(ChannelHandle channel,
+                                            ChannelWriteWaitArguments *arguments);
 
 // Clears the bits in `clear`, then sets the bits in `set`, on this end, as eventSignal does on an
 // event end (event.h). They are the user bits (kSignalUser in object.h), which the kernel never

@@ -169,6 +169,12 @@ public:
                        const Handle *handles, size_t handleCount, Limit limit);
   SystemCallError send(const MessageHeader &header, Limit limit);
 
+  // As send() with no limit, for a reply, but leaving the write for the executor's next wait when
+  // it can (Executor::writeAtWait). It counts as written, as a kept message does: its handles are
+  // the outbox's from then on.
+  SystemCallError reply(const MessageHeader &header, capnp::MessageBuilder &payload,
+                        const Handle *handles, size_t handleCount);
+
   // Whether nothing is kept.
   bool empty() const;
 

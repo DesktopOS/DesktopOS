@@ -128,6 +128,31 @@ public:
   // still exists. A continuation that keeps readying itself prevents this from returning.
   void drain();
 
+  // A message to be written by this thread's next wait; see writeAtWait. `finished` is told how the
+  // write went, on this thread, and `bytes` and `handles` stay valid until then.
+  struct WriteAtWait {
+    ChannelHandle channel;
+    const void *bytes = nullptr;
+    size_t size = 0;
+    const Handle *handles = nullptr;
+    size_t handleCount = 0;
+    void (*finished)(void *context, SystemCallError status) = nullptr;
+    void *context = nullptr;
+  };
+
+  // Leaves one message for the calling thread's executor to write as it next waits, in the one
+  // system call that does both. It is written sooner if a coroutine is resumed first or
+  // flushWrites is called, so nothing else this thread does through an executor runs ahead of it.
+  // A thread holds at most one; the caller flushes first.
+  //
+  // For a reply and nothing else, since it waits until the code that sends it goes back to its
+  // executor, and a thread that blocks somewhere other than in an executor's wait or an RPC call
+  // first needs to call flushWrites. See library/executor.md#replying-and-waiting.
+  static void writeAtWait(const WriteAtWait &write);
+
+  // Writes the message writeAtWait left, if any.
+  static void flushWrites();
+
 private:
   // Wakes the port's wait with a user packet naming this, unless one is already on its way, which
   // keeps posting from filling the port. The caller holds postLock_.

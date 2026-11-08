@@ -41,6 +41,14 @@ struct Buffers {
   // Where send() assembles each message.
   std::vector<uint64_t> outgoing;
 
+  // A reply left for this thread's next wait (Executor::writeAtWait): the outbox it came from, and
+  // the handles it carries. Its bytes are in `outgoing`, so anything else assembling there flushes
+  // it first.
+  std::shared_ptr<Outbox::State> replying;
+  size_t replyBytes = 0;
+  size_t replyHandleCount = 0;
+  Handle replyHandles[kMaxMessageHandles];
+
   // Where a blocking call's reply lands: the largest a message can be, since a reply that does not
   // fit is discarded rather than kept for a second read. Copied into the reply's own buffer.
   std::vector<uint64_t> incoming;
@@ -511,6 +519,8 @@ namespace {
 SystemCallError sendMessage(ChannelHandle channel, const MessageHeader &header,
                             capnp::MessageBuilder &payload, const Handle *handles,
                             size_t handleCount, bool final) {
+  Executor::flushWrites();
+
   // Refused here rather than by the channel, so a message that could never be written is never kept
   // for a full one either. The caller still holds the handles.
   if (handleCount > kMaxMessageHandles) {
@@ -541,6 +551,8 @@ SystemCallError sendMessage(ChannelHandle channel, const MessageHeader &header,
 }
 
 SystemCallError sendHeader(ChannelHandle channel, const MessageHeader &header, bool final) {
+  Executor::flushWrites();
+
   Note note(channel, &header, sizeof(header), nullptr, 0);
   auto status = channelWrite(channel, &header, sizeof(header), nullptr, 0);
   note.written(status, final);
@@ -560,6 +572,8 @@ SystemCallError send(ChannelHandle channel, const MessageHeader &header) {
 SystemCallError call(ChannelHandle channel, const MessageHeader &header,
                      capnp::MessageBuilder &payload, const Handle *handles, size_t handleCount,
                      Message &reply, bool &sent) {
+  Executor::flushWrites();
+
   sent = false;
   if (handleCount > kMaxMessageHandles) {
     return SystemCallError::kOutOfBounds;
@@ -692,6 +706,9 @@ Outbox::Outbox(Executor &executor, ChannelHandle channel)
 Outbox::~Outbox() { abandon(); }
 
 void Outbox::abandon() {
+  // A reply left for the wait goes now, while the channel it is written to is still open.
+  Executor::flushWrites();
+
   auto &state = *state_;
   state.alive = false;
   state.discard();
@@ -732,8 +749,84 @@ static SystemCallError keep(const std::shared_ptr<Outbox::State> &shared, KeptMe
   return SystemCallError::kSuccess;
 }
 
+// Reports how a reply left for the wait went. Written, it is done. Refused for room, it is kept and
+// counts as written, as any message a full channel refuses does. Refused for anything else, its
+// handles are still this process's, and it is reported as a kept message would be.
+static void replyFinished(void *context, SystemCallError status) {
+  auto &buffers = *static_cast<Buffers *>(context);
+  auto owner = std::move(buffers.replying);
+  auto &state = *owner;
+
+  auto *words = buffers.outgoing.data();
+  auto bytes = buffers.replyBytes;
+  auto count = buffers.replyHandleCount;
+
+  if (status == SystemCallError::kNotReady && state.alive) {
+    KeptMessage message;
+    message.words.assign(words, words + (bytes + sizeof(uint64_t) - 1) / sizeof(uint64_t));
+    message.bytes = bytes;
+    message.handles.assign(buffers.replyHandles, buffers.replyHandles + count);
+    (void)keep(owner, std::move(message), Outbox::Limit::kNone);
+  } else if (status != SystemCallError::kSuccess) {
+    for (size_t index = 0; index < count; ++index) {
+      (void)handleClose(buffers.replyHandles[index]);
+    }
+
+    MessageHeader header;
+    memcpy(&header, words, sizeof(header));
+    if ((status != SystemCallError::kPeerClosed) && state.alive && state.failed) {
+      state.failed(state.failedState, header, status);
+    }
+  }
+
+  // As sendMessage does after a write.
+  if (buffers.outgoing.capacity() > kSpareWords) {
+    std::vector<uint64_t>().swap(buffers.outgoing);
+  }
+}
+
+SystemCallError Outbox::reply(const MessageHeader &header, capnp::MessageBuilder &payload,
+                              const Handle *handles, size_t handleCount) {
+  Executor::flushWrites();
+
+  auto &state = *state_;
+  auto *kept = buffers();
+
+  // Whatever cannot be left for the wait goes the ordinary way. A traced message is one of them, so
+  // its write is timed where it happens, and a message already behind others must stay behind them.
+  if (!state.alive || (handleCount > kMaxMessageHandles) || !kept || !state.kept.empty() ||
+      traceCaptures(header.flow)) {
+    return send(header, payload, handles, handleCount, Limit::kNone);
+  }
+
+  auto bytes = assemble(header, payload, kept->outgoing);
+  if (!bytes) {
+    return SystemCallError::kOutOfBounds;
+  }
+
+  kept->replying = state_;
+  kept->replyBytes = bytes;
+  kept->replyHandleCount = handleCount;
+  if (handleCount) {
+    memcpy(kept->replyHandles, handles, handleCount * sizeof(Handle));
+  }
+
+  Executor::WriteAtWait write;
+  write.channel = state.channel;
+  write.bytes = kept->outgoing.data();
+  write.size = bytes;
+  write.handles = kept->replyHandles;
+  write.handleCount = handleCount;
+  write.finished = &replyFinished;
+  write.context = kept;
+  Executor::writeAtWait(write);
+  return SystemCallError::kSuccess;
+}
+
 SystemCallError Outbox::send(const MessageHeader &header, capnp::MessageBuilder &payload,
                              const Handle *handles, size_t handleCount, Limit limit) {
+  Executor::flushWrites();
+
   auto &state = *state_;
   if (!state.alive) {
     return SystemCallError::kBadFile;
@@ -763,6 +856,8 @@ SystemCallError Outbox::send(const MessageHeader &header, capnp::MessageBuilder 
 }
 
 SystemCallError Outbox::send(const MessageHeader &header, Limit limit) {
+  Executor::flushWrites();
+
   auto &state = *state_;
   if (!state.alive) {
     return SystemCallError::kBadFile;

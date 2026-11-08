@@ -18,7 +18,16 @@
 #include <kernel/runtime.h>
 #include <kernel/syscall.h>
 
+namespace desktop::kernel {
+class Port;
+}
+
 namespace desktop::kernel::syscall {
+
+// The part of portWait after its arguments are checked: waits up to `timeout` for packets, up to
+// `requested`, and copies them and their number to the caller.
+SystemCallError waitForPackets(Port &port, PortPacket *packets, size_t requested, size_t *count,
+                               int64_t timeout);
 
 // Charges `bytes` of kernel memory for an object a call just created to the calling process, before
 // any handle names it. False if that would pass the caller's kernel limit: the call then returns

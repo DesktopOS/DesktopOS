@@ -132,10 +132,11 @@ public:
   ChannelHandle channel() const { return channel_.handle(); }
   uint64_t interfaceId() const { return interfaceId_; }
 
-  // Replies to a call with results. A reply the caller's full channel cannot take yet is kept and
-  // counts as written; see Outbox in <base/rpc/message.h>. While anything is kept the loop reads no
-  // more calls, so a caller that does not read its replies stalls its own calls rather than growing
-  // the service's memory.
+  // Replies to a call with results, usually in the executor's next wait (see
+  // library/executor.md#replying-and-waiting), which counts as written. So does a reply the
+  // caller's full channel cannot take yet, which is kept; see Outbox in <base/rpc/message.h>. While
+  // anything is kept the loop reads no more calls, so a caller that does not read its replies
+  // stalls its own calls rather than growing the service's memory.
   //
   // The reply carries the call's flow, and `name`, the method's "Interface.method", names its
   // leaving in a trace ("rpc reply" for null). `flags` is kSecret for a $secret method, whose
