@@ -803,7 +803,8 @@ to avoid this.
 `RTLD_GLOBAL` and `RTLD_LOCAL` are honored: a locally opened object is visible through
 its own handle and its dependencies, but not through `RTLD_DEFAULT`. An object binds
 against the global scope and then its own dependencies, including any an earlier local
-open already placed. Opening
+open already placed, whether it is opened locally or globally: libva, opened locally,
+opens its driver globally. Opening
 it again with `RTLD_GLOBAL` promotes it. `RTLD_NOLOAD` succeeds only for an object that
 is already loaded. `RTLD_LAZY` and `RTLD_NOW` are accepted and ignored, since binding is
 eager. `dlvsym` always fails, since no object here is versioned.

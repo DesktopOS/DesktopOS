@@ -133,23 +133,35 @@ Scope scopeFor(const std::vector<Object> &objects, size_t group) {
     }
   }
 
-  // A local group is searched after everything visible, and only for itself and what it needs: a
-  // dependency an earlier local open already placed is in that open's group, not this one, and
-  // must still be reachable from here.
+  // A local group is searched after everything visible, and only for itself and what it needs.
   if (!reachable) {
-    auto first = scope.size();
     for (auto i = objects.size(); i-- > 0;) {
       if (objects[i].group == group) {
         scope.push_back(&objects[i]);
       }
     }
+  }
 
-    for (auto at = first; at < scope.size(); ++at) {
-      for (const auto &name : scope[at]->needed) {
-        auto *needed = byName(objects, name);
-        if (needed && (std::find(scope.begin(), scope.end(), needed) == scope.end())) {
-          scope.push_back(needed);
-        }
+  // Then whatever the group needs that is not visible: a dependency an earlier local open already
+  // placed is in that open's group, not this one, and must still be reachable from here, whether
+  // this group is global or local, as glibc keeps each object's dependencies in its scope. libva,
+  // opened locally, opens its driver globally, and the driver needs libraries an earlier local
+  // open placed.
+  std::vector<const Object *> walked;
+  for (auto i = objects.size(); i-- > 0;) {
+    if (objects[i].group == group) {
+      walked.push_back(&objects[i]);
+    }
+  }
+  for (size_t at = 0; at < walked.size(); ++at) {
+    for (const auto &name : walked[at]->needed) {
+      auto *needed = byName(objects, name);
+      if (!needed || (std::find(walked.begin(), walked.end(), needed) != walked.end())) {
+        continue;
+      }
+      walked.push_back(needed);
+      if (std::find(scope.begin(), scope.end(), needed) == scope.end()) {
+        scope.push_back(needed);
       }
     }
   }

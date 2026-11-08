@@ -994,6 +994,47 @@ test_dependent_library = custom_target(
   ],
 )
 
+# A third, which needs the first and is opened globally while the first is opened only locally.
+test_global_dependent_object = static_library(
+  'testglobaldependent',
+  files('apps/testsuite/global_dependent.cpp'),
+  cpp_args: test_plugin_flags + user_cxx_flags + first_party_warning_flags,
+  pic: true,
+)
+
+test_global_dependent_library = custom_target(
+  'libtestglobaldependent.so',
+  output: ['libtestglobaldependent.so', 'libtestglobaldependent.so.dbg'],
+  input: [test_global_dependent_object, test_plugin_library[0], base_shared_library[0]],
+  build_by_default: true,
+  command: [
+    link_tool,
+    '--ld',
+    cross_tools['ld'],
+    '--objcopy',
+    cross_tools['objcopy'],
+    '--output',
+    '@OUTPUT0@',
+    '--debug-output',
+    '@OUTPUT1@',
+    '--style',
+    'shared',
+    '--',
+    '-shared',
+    '-soname',
+    'libtestglobaldependent.so',
+    '--no-undefined',
+    '--whole-archive',
+    '@INPUT0@',
+    '--no-whole-archive',
+    '@INPUT1@',
+    '@INPUT2@',
+    '-z',
+    'max-page-size=0x1000',
+    '--eh-frame-hdr',
+  ],
+)
+
 # Fixed-offset TLS cannot be added to a running thread's static block.
 test_tls_rejected_object = static_library(
   'testtlsrejected',
@@ -1804,6 +1845,7 @@ system_libraries = {
 test_system_libraries = {
   'libtestplugin.so': test_plugin_library[0],
   'libtestdependent.so': test_dependent_library[0],
+  'libtestglobaldependent.so': test_global_dependent_library[0],
   'libtesttlsrejected.so': test_tls_rejected_library[0],
   'libbundlefixture.so': sdk_fixtures[1],
 }

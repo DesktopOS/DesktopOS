@@ -59,6 +59,8 @@ constexpr const char *kPluginPath = "/Desktop/Libraries/libtestplugin.so";
 
 // Needs libtestplugin.so. See apps/testsuite/dependent.cpp.
 constexpr const char *kDependent = "libtestdependent.so";
+// Also needs it, and is opened globally. See apps/testsuite/global_dependent.cpp.
+constexpr const char *kGlobalDependent = "libtestglobaldependent.so";
 constexpr const char *kVulkanLoader = "libvulkan.so";
 
 int report(const char *what) {
@@ -333,6 +335,21 @@ int desktop::testRuntimeObjects() {
     }
   }
 
+  // A global open whose object needs the plugin while the plugin is still only local, as libva
+  // opens its driver after a local open placed the libraries the driver needs: the plugin is in the
+  // scope because this object needs it, though nothing global holds it.
+  auto *globalDependent = dlopen(kGlobalDependent, RTLD_NOW | RTLD_GLOBAL);
+  if (!globalDependent) {
+    failures += report("an object opened globally could not reach a dependency only a local open "
+                       "placed");
+  } else {
+    auto *globalAnswer =
+        reinterpret_cast<int (*)()>(dlsym(globalDependent, "globalDependentAnswer"));
+    if (!globalAnswer || (globalAnswer() != 44)) {
+      failures += report("an object opened globally did not bind to its locally placed dependency");
+    }
+  }
+
   auto *shared = dlopen(kPlugin, RTLD_NOW | RTLD_GLOBAL);
   if (shared != handle) {
     failures += report("opening the same object twice answered with two different handles");
@@ -425,7 +442,7 @@ int desktop::testRuntimeObjects() {
 
   if (dlclose(handle) || dlclose(shared) || dlclose(asked) || dlclose(atPath) || dlclose(self) ||
       (atPathAgain && dlclose(atPathAgain)) || (dependent && dlclose(dependent)) ||
-      (vulkan && dlclose(vulkan))) {
+      (globalDependent && dlclose(globalDependent)) || (vulkan && dlclose(vulkan))) {
     failures += report("closing an open handle failed");
   }
 
