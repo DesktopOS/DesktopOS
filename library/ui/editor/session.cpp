@@ -1115,7 +1115,7 @@ bool Session::promptText(std::string_view typed) {
 bool Session::scroll(long count) {
   auto before = top;
   if (count > 0) {
-    top = down(top, static_cast<size_t>(count));
+    top = std::min(down(top, static_cast<size_t>(count)), lastTop());
   } else {
     top = up(top, static_cast<size_t>(-count));
   }
@@ -1178,18 +1178,19 @@ void Session::arrange(Rect bounds, Cell cell) {
   } else if (reveal) {
     keepCaretShown();
   }
-  // The scroll bar counts lines, which rows only estimate when wrapping: the last line can be
-  // scrolled to the top.
-  float row = cell.height;
-  float offset = static_cast<float>(top.line) * row;
-  if (view.wrap && top.row) {
-    offset += row * static_cast<float>(top.row) / static_cast<float>(rows(top.line));
-  }
-  // There is no bar while everything shows from the top.
-  bool fits =
-      lines() <= view.rows && top == Place{} && !(view.wrap && distance({}, last()) >= view.rows);
-  float content = fits ? body.height : static_cast<float>(lines() + view.rows - 1) * row;
-  view.bar = ScrollBar::in(body, content, std::min(offset, std::max(0.0f, content - body.height)));
+  // Whatever put the top here, the text may since have shrunk or the view grown.
+  auto furthest = lastTop();
+  top = std::min(top, furthest);
+  // The scroll bar counts lines, which rows only estimate when wrapping. Its travel ends where the
+  // view stops, and there is no bar when the view cannot move.
+  auto offsetOf = [&](Place place) {
+    float offset = static_cast<float>(place.line);
+    if (view.wrap && place.row) {
+      offset += static_cast<float>(place.row) / static_cast<float>(rows(place.line));
+    }
+    return offset * cell.height;
+  };
+  view.bar = ScrollBar::in(body, offsetOf(furthest) + body.height, offsetOf(top));
 }
 
 void Session::keepCaretShown() {

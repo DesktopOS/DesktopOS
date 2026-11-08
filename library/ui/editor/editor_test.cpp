@@ -389,13 +389,54 @@ void scrolling() {
   check(Editor::top(f.node()) > shown && f.place().first > 1, "Page Down scrolls and moves");
   f.keys("<C-End>");
   f.tree.relayout();
-  check(f.place().first == 101 && Editor::top(f.node()) > 80, "the caret is kept in view");
+  // 101 lines, counting the empty one after the last newline, in 16 rows.
+  check(f.place().first == 101 && Editor::top(f.node()) == 85,
+        "the end of the text is at the bottom");
+  f.tree.wheel(f.x(1), f.y(1), kWheelDetent * 3);
+  f.tree.relayout();
+  check(Editor::top(f.node()) == 85, "the wheel stops with the last row at the bottom");
   f.tree.wheel(f.x(1), f.y(1), -kWheelDetent);
-  check(Editor::top(f.node()) < 100 && f.place().first == 101, "the wheel scrolls rows");
+  check(Editor::top(f.node()) < 85 && f.place().first == 101, "the wheel scrolls rows");
   Editor::moveTo(f.tree, "editor", 40, 3);
   f.tree.relayout();
   check(f.place() == std::pair<size_t, size_t>{40, 3},
         "an application can put the caret on a line");
+
+  Options viKeys;
+  viKeys.keys = Keys::Vi;
+  Fixture aligned(text, viKeys);
+  aligned.keys("Gzt");
+  aligned.tree.relayout();
+  check(Editor::top(aligned.node()) == 85, "putting the last line at the top stops at the end");
+
+  Fixture shrinking(text);
+  shrinking.keys("<C-End>");
+  shrinking.tree.relayout();
+  shrinking.keys("<C-a>");
+  shrinking.keys("x");
+  shrinking.tree.relayout();
+  check(Editor::top(shrinking.node()) == 0, "the view follows text that shrinks");
+
+  Fixture shortText("one\ntwo\n");
+  shortText.tree.wheel(shortText.x(1), shortText.y(1), kWheelDetent * 3);
+  shortText.tree.relayout();
+  check(Editor::top(shortText.node()) == 0, "text that fits does not scroll");
+
+  Options wrapped;
+  wrapped.wrap = true;
+  std::string pairs;
+  for (int line = 0; line < 20; ++line) {
+    pairs += "aaaaaaa bbbbbbb\n";
+  }
+  pairs.pop_back();
+  // 16 rows of 8 columns, over 40 rows.
+  Fixture wrappedEnd(pairs, wrapped, 16 + 20 + 8 * 8, 300);
+  wrappedEnd.keys("<C-End>");
+  wrappedEnd.tree.relayout();
+  check(Editor::top(wrappedEnd.node()) == 12, "a wrapped end is at the bottom");
+  wrappedEnd.tree.wheel(wrappedEnd.x(1), wrappedEnd.y(1), kWheelDetent * 3);
+  wrappedEnd.tree.relayout();
+  check(Editor::top(wrappedEnd.node()) == 12, "the wheel stops at a wrapped end");
 }
 
 // Paints an editor at twice the logical size, and writes it as a PPM when given a path.

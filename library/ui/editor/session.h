@@ -238,6 +238,8 @@ public:
   // Rows from one place to a later one.
   size_t distance(Place from, Place to);
   Place last();
+  // The furthest the top row goes, which puts the last row at the bottom of the view.
+  Place lastTop() { return up(last(), view.rows - 1); }
 
   // Moves the caret, extending the selection or collapsing it, and forgets the goal column.
   void moveTo(size_t offset, bool extend = false);
@@ -297,8 +299,8 @@ public:
   bool promptKey(const KeyPress &press);
   bool promptText(std::string_view text);
 
-  // Scrolls by rows without moving the caret, and puts the caret's row at the top, middle or
-  // bottom.
+  // Scrolls by rows without moving the caret, stopping at either end, and puts the caret's row at
+  // the top, middle or bottom, as near as the next layout's stop at the end allows.
   bool scroll(long rows);
   enum class Align { Top, Center, Bottom };
   void align(Align where);

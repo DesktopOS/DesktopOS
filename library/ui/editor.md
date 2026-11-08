@@ -82,8 +82,8 @@ Control+A, E, B, F, K, U, W and H as in a shell, Up and Down bringing back what 
 Enter to take it and Escape or Control+G to drop it. Text a prompt opens with is selected: typing or
 deleting replaces it.
 
-The scroll bar counts lines, which rows only estimate when wrapping, and can scroll the last line to
-the top; it is not shown while everything shows from the top.
+Scrolling stops with the last row at the bottom of the view. The scroll bar counts lines, which rows
+only estimate when wrapping, and is not shown while everything fits.
 
 ## Pointer
 

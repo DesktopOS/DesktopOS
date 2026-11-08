@@ -224,9 +224,12 @@ public:
       float travel = view.bar.channel.height - view.bar.thumb.height;
       if (travel > 0) {
         float along = std::clamp(y - state.grab - view.bar.channel.y, 0.0f, travel);
-        auto line =
-            static_cast<size_t>(along / travel * static_cast<float>(session.lines() - 1) + 0.5f);
-        session.top = {std::min(line, session.lines() - 1), 0};
+        // A top partway through a wrapped line rounds up to the next line, which the stop brings
+        // back, so the end of the travel reaches the end of the text.
+        auto furthest = session.lastTop();
+        auto lines = furthest.line + (furthest.row ? 1 : 0);
+        auto line = static_cast<size_t>(along / travel * static_cast<float>(lines) + 0.5f);
+        session.top = std::min(Place{line, 0}, furthest);
         session.keymap->scrolled(session);
         session.arrange(node.bounds, tree.cell());
       }
