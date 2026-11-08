@@ -156,8 +156,13 @@ Task Server::serve(std::shared_ptr<Shared> shared) {
   // report them again after every packet, keeping the executor busy taking them.
   Watch readable(executor_, channel_.handle(), kAwaitSignals, kWaitEdge);
 
-  // Kept across reads, so a read that finds nothing reuses the buffer. A handler takes it with it.
+  // Kept across reads, so a read after a wait reuses the buffer. A handler takes it with it.
   Message message;
+
+  // Whether the last read left nothing to read, so the next step is to wait rather than to find
+  // that out with another read. Never true before the first read: the channel may have been written
+  // to before the watch was bound, and an edge-triggered binding reports only what comes after.
+  auto drained = false;
 
   while (running_) {
     // A caller that is not reading its replies is not read from either until it catches up, so its
@@ -172,7 +177,8 @@ Task Server::serve(std::shared_ptr<Shared> shared) {
       continue;
     }
 
-    auto status = message.receive(channel_.handle());
+    auto status = std::exchange(drained, false) ? SystemCallError::kNotReady
+                                                : message.receive(channel_.handle());
 
     if (status == SystemCallError::kNotReady) {
       auto woken = co_await readable;
@@ -198,6 +204,8 @@ Task Server::serve(std::shared_ptr<Shared> shared) {
     if (status != SystemCallError::kSuccess) {
       break;
     }
+
+    drained = message.drained();
 
     auto framing = message.validate(interfaceId_);
     if (framing != HeaderError::kValid) {

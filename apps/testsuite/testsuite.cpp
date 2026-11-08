@@ -5691,6 +5691,23 @@ static int useChannelReceive() {
             (arguments.size == 1) && (buffer[0] == 'j') && (queued().queuedMessages == 0),
         "a whole read did not take the rest of a partly read message");
 
+  // A read reports the end's signals as it left them: ready while anything is left, and not once
+  // the last message is taken.
+  (void)desktop::base::channelWrite(writer, first, 8, nullptr, 0);
+  (void)desktop::base::channelWrite(writer, second, 2, nullptr, 0);
+  check((receive(desktop::ChannelReadMode::kWhole, 64, arguments) ==
+         desktop::SystemCallError::kSuccess) &&
+            (arguments.signals & desktop::kSignalReady),
+        "a read that left a message did not report the end still ready");
+  check((receive(desktop::ChannelReadMode::kPeek, 64, arguments) ==
+         desktop::SystemCallError::kSuccess) &&
+            (arguments.signals & desktop::kSignalReady),
+        "a peek did not report the end still ready");
+  check((receive(desktop::ChannelReadMode::kWhole, 64, arguments) ==
+         desktop::SystemCallError::kSuccess) &&
+            !(arguments.signals & (desktop::kSignalReady | desktop::kSignalPeerClosed)),
+        "a read that emptied the channel reported it ready or its peer closed");
+
   // A truncated read takes the message and drops the rest; the size says how much there was.
   (void)desktop::base::channelWrite(writer, first, 8, nullptr, 0);
   check((receive(desktop::ChannelReadMode::kTruncate, 2, arguments) ==
@@ -5753,8 +5770,8 @@ static int useChannelReceive() {
         "a partial read after the writer closed failed");
   check((receive(desktop::ChannelReadMode::kPartial, 4, arguments) ==
          desktop::SystemCallError::kSuccess) &&
-            (buffer[0] == 'j'),
-        "the rest after the writer closed was not read");
+            (buffer[0] == 'j') && (arguments.signals & desktop::kSignalPeerClosed),
+        "the rest after the writer closed was not read with the closing reported");
   check(receive(desktop::ChannelReadMode::kPartial, 4, arguments) ==
             desktop::SystemCallError::kPeerClosed,
         "a drained channel whose writer closed did not report it");

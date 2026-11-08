@@ -69,6 +69,11 @@ public:
   // pattern the channel interface describes.
   SystemCallError receive(ChannelHandle channel);
 
+  // After a successful receive: whether that read left nothing more to read and the far end open.
+  // A reader that watches the channel with kWaitEdge can then wait without reading again. Read it
+  // before the message is moved.
+  bool drained() const { return drained_; }
+
   // Makes a call of `size` bytes with channelCall and holds its reply, as receive() holds a
   // message. `sent` says whether the call was written, so its handles have gone. A full channel is
   // waited out on this thread rather than refused.
@@ -113,6 +118,7 @@ private:
   std::vector<uint64_t> words_;
   size_t size_ = 0;
   size_t handleCount_ = 0;
+  bool drained_ = false;
   MessageHeader header_ = {};
   HandleInfo handles_[kMaxMessageHandles] = {};
 };

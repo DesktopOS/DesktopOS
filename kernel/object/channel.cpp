@@ -118,7 +118,7 @@ void Channel::create(ChannelRef &end0, ChannelRef &end1) {
 
 Channel::ReceiveResult Channel::receive(ChannelMessage &message, size_t maxSize, size_t maxHandles,
                                         ChannelReadMode mode, size_t &copied, size_t &size,
-                                        size_t &handles) {
+                                        size_t &handles, uint32_t &signals) {
   // Declared before the lock so it outlives it and can be delivered afterwards.
   Object::Notifications pending;
 
@@ -141,6 +141,7 @@ Channel::ReceiveResult Channel::receive(ChannelMessage &message, size_t maxSize,
     message.data = head.data;
     message.offset = head.offset;
     copied = std::min(size, maxSize);
+    signals = this->signals();
     return ReceiveResult::kRead;
   }
 
@@ -150,6 +151,7 @@ Channel::ReceiveResult Channel::receive(ChannelMessage &message, size_t maxSize,
     message.data = head.data;
     message.offset = head.offset;
     copied = maxSize;
+    signals = this->signals();
     if (!size) {
       copied = 0;
       return ReceiveResult::kRead;
@@ -179,7 +181,8 @@ Channel::ReceiveResult Channel::receive(ChannelMessage &message, size_t maxSize,
   copied = std::min(size, maxSize);
 
   // The queue is this end's, and its signals follow it under the same lock.
-  changeSignals(side.messages.empty() ? kSignalReady : 0, 0, side.messages.size(), pending);
+  signals =
+      changeSignals(side.messages.empty() ? kSignalReady : 0, 0, side.messages.size(), pending);
 
   // It is also the queue the peer writes into, so taking from it can make room for the peer.
   if (auto *peer = core_->sides[index_ ^ 1].endpoint; peer && !hadRoom && hasRoom(side)) {

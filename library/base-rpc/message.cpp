@@ -327,33 +327,36 @@ SystemCallError Message::receive(ChannelHandle channel) {
     words_.resize(kInitialWords);
   }
 
-  auto attempt = [&](size_t &size, size_t &count) {
-    size = words_.size() * sizeof(uint64_t);
-    count = kMaxMessageHandles;
-    return channelRead(channel, words_.data(), &size, handles_, &count);
+  ChannelReceiveArguments arguments{};
+  auto attempt = [&] {
+    arguments.bytes = words_.data();
+    arguments.size = words_.size() * sizeof(uint64_t);
+    arguments.handles = handles_;
+    arguments.handleCount = kMaxMessageHandles;
+    arguments.mode = ChannelReadMode::kWhole;
+    return channelReceive(channel, &arguments);
   };
 
-  size_t size = 0;
-  size_t count = 0;
-  auto status = attempt(size, count);
+  auto status = attempt();
 
   // When the buffer is too small, the message stays queued and the required size is reported, so
   // growing the buffer and retrying reads the same message.
   if (status == SystemCallError::kBufferTooSmall) {
-    if (size > kMaxMessageSize) {
+    if (arguments.messageSize > kMaxMessageSize) {
       return SystemCallError::kOutOfBounds;
     }
 
-    words_.resize(wordsFor(size));
-    status = attempt(size, count);
+    words_.resize(wordsFor(arguments.messageSize));
+    status = attempt();
   }
 
   if (status != SystemCallError::kSuccess) {
     return status;
   }
 
-  size_ = size;
-  handleCount_ = count;
+  size_ = arguments.size;
+  handleCount_ = arguments.handleCount;
+  drained_ = !(arguments.signals & (kSignalReady | kSignalPeerClosed));
   Note::read(channel, words_.data(), size_, handles_, handleCount_);
   return SystemCallError::kSuccess;
 }

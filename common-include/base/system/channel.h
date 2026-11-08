@@ -85,7 +85,13 @@ struct ChannelReceiveArguments {
   size_t handleCount;
 
   ChannelReadMode mode;
-  uint32_t reserved;
+
+  // Out, when the call succeeds: this end's signals as the call left them (see object.h). With
+  // neither kSignalReady nor kSignalPeerClosed set, nothing more can be read until a later rise of
+  // one of them, so a reader that watches with kWaitEdge can wait without reading again. A count
+  // of the messages left would not do: a close that lands while a packet is on its way raises no
+  // packet of its own, and only a further read or this field reveals it.
+  uint32_t signals;
 
   // Out: the bytes the head message held before this call, not counting any earlier partial reads
   // took, and the handles it carried. Set whether or not anything was copied, unless the queue was

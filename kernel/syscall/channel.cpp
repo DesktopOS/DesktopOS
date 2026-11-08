@@ -272,9 +272,10 @@ SystemCallError channelRead(ChannelHandle channel, void *buffer, size_t *bufferS
   size_t copied;
   size_t size;
   size_t count;
+  uint32_t signals;
 
-  switch (
-      target->receive(message, maxSize, maxHandles, ChannelReadMode::kWhole, copied, size, count)) {
+  switch (target->receive(message, maxSize, maxHandles, ChannelReadMode::kWhole, copied, size,
+                          count, signals)) {
   case Channel::ReceiveResult::kRead:
     break;
 
@@ -351,8 +352,9 @@ SystemCallError channelReceive(ChannelHandle channel, ChannelReceiveArguments *a
   size_t copied = 0;
   size_t size = 0;
   size_t count = 0;
+  uint32_t signals = 0;
   auto result =
-      target->receive(message, provedSize, provedHandles, taken.mode, copied, size, count);
+      target->receive(message, provedSize, provedHandles, taken.mode, copied, size, count, signals);
 
   switch (result) {
   case Channel::ReceiveResult::kEmpty:
@@ -366,6 +368,7 @@ SystemCallError channelReceive(ChannelHandle channel, ChannelReceiveArguments *a
     break;
   }
 
+  taken.signals = signals;
   taken.messageSize = size;
   taken.messageHandles = count;
   taken.size = 0;

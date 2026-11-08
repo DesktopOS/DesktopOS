@@ -104,7 +104,12 @@ sees one.
 The RPC client's reader and server's loop use `kWaitEdge` instead. Each reads
 until the channel is empty before awaiting, so the next message raises
 `kSignalReady` again and is reported; nothing is reported for messages already
-queued, so there is no second packet per message. A server that stops reading
+queued, so there is no second packet per message. `channelReceive` reports the end's
+signals as the read left them, so the read that takes the last message is the last
+read: with neither `kSignalReady` nor `kSignalPeerClosed` set, the reader awaits at
+once. A closing peer has to be part of that test, since a close that lands while a
+packet is on its way raises no packet of its own, and reading on is what finds it. A
+server that stops reading
 while its outbox is full (see [full channels](#full-channels)) leaves calls
 queued, which a level binding would report after every packet.
 
@@ -282,15 +287,14 @@ widely between boots, so under TCG compare the call counts, which repeat exactly
 
 | Client | 64-byte echo | 16 KiB echo | Calls, 64 bytes | Calls, 16 KiB |
 |---|---|---|---|---|
-| Edge-triggered reader, outbox | 13.0-13.7 | 22.1-22.9 | 3.99, 2.99 | 4.00, 2.99 |
-| Blocking client (`channelCall`) | 11.0-11.7 | 18.9-20.3 | 0.99, 2.99 | 0.99, 2.99 |
+| Edge-triggered reader, outbox | 12.0-12.5 | 20.0-21.2 | 2.99, 1.99 | 3.00, 1.99 |
+| Blocking client (`channelCall`) | 10.4-11.2 | 18.1-19.3 | 0.99, 1.99 | 0.99, 1.99 |
 
-A service's side of a round trip makes three calls: the wait, which writes the reply it
-left and returns the next message's packet; reading the message; and reading the empty
-channel. An executor client's makes four, since its write is its own call. A [blocking
-client](#blocking-calls) makes one, `channelCall`. A level binding would cost a second
-wait and a second empty read on each side; see
-[waiting on objects](#waiting-on-objects).
+A service's side of a round trip makes two calls: the wait, which writes the reply it
+left and returns the next message's packet, and reading the message. An executor client's
+makes three, since its write is its own call. A [blocking client](#blocking-calls) makes
+one, `channelCall`. A level binding would cost a second wait and an empty read on each
+side; see [waiting on objects](#waiting-on-objects).
 
 Allocation in this path makes no system calls in steady state, as the counts show.
 On aarch64, allocating a call record, a flat copy of the message and a buffer to frame
@@ -304,14 +308,10 @@ allocates is the request's builder and the reply's reader, and on the service th
 handler's coroutine frame and the reply's builder. See
 [message.h](../user-include/base/rpc/message.h).
 
-### Proposed system call changes
+### Proposed system call change
 
-These are proposals, not implemented.
+This is a proposal, not implemented.
 
-- `channelRead` reporting how many messages remain would let an edge-triggered
-  reader skip the read that finds the channel empty, since a message arriving
-  afterwards would raise `kSignalReady` and be reported: one call fewer on each side
-  of a round trip.
 - A gathering `channelWrite`, taking the header and each segment as separate
   ranges, would remove the one copy `send()` makes. That copy is one pass over the
   message among about five per direction (zeroing a new segment, building into it,

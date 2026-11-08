@@ -276,11 +276,15 @@ Task Client::reader(std::shared_ptr<bool> alive) {
   // was delivered, costing a wait and an empty read per message.
   Watch readable(*executor_, channel_.handle(), kAwaitSignals, kWaitEdge);
 
-  // Kept across reads, so a read that finds nothing reuses the buffer. A reply takes it with it.
+  // Kept across reads, so a read after a wait reuses the buffer. A reply takes it with it.
   Message message;
 
+  // Whether the last read left nothing to read, as in Server::serve.
+  auto drained = false;
+
   while (running_) {
-    auto status = message.receive(channel_.handle());
+    auto status = std::exchange(drained, false) ? SystemCallError::kNotReady
+                                                : message.receive(channel_.handle());
 
     if (status == SystemCallError::kNotReady) {
       auto woken = co_await readable;
@@ -305,6 +309,8 @@ Task Client::reader(std::shared_ptr<bool> alive) {
     if (status != SystemCallError::kSuccess) {
       break;
     }
+
+    drained = message.drained();
 
     // A message that is not a reply for this interface is dropped, along with its handles, since
     // nothing else will close them.

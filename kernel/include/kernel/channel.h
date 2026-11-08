@@ -209,11 +209,12 @@ public:
   // On kRead, `message` holds what the caller is to copy: `copied` bytes of its payload, from its
   // offset, and the handles that left the queue with it. That is the message itself when it was
   // taken whole, and otherwise a reference to its payload with no handles, the queued message
-  // keeping them.
+  // keeping them. `signals` receives this end's signals as the read left them.
   //
   // Does not wait; callers either have been notified or will retry, as the interface describes.
   ReceiveResult receive(ChannelMessage &message, size_t maxSize, size_t maxHandles,
-                        ChannelReadMode mode, size_t &copied, size_t &size, size_t &handles);
+                        ChannelReadMode mode, size_t &copied, size_t &size, size_t &handles,
+                        uint32_t &signals);
 
   // Queues a message the kernel wrote, with handles it built, for the far end. Exception channels
   // are written this way (see kernel/exceptions.md). Not bound by the queue's limits: each thread
