@@ -52,6 +52,14 @@ public:
   uint64_t wakes() const { return wakes_; }
   bool seenOff() const { return seenOff_; }
 
+  // Where things stand, for Gpu.powerReport. Reading it does not wake the engine.
+  struct State {
+    bool allowed;
+    unsigned holds;
+    bool engineOn;
+  };
+  State state() const { return {allowed_, holds_, engineOn()}; }
+
 private:
   // Allows it again once kIdle has passed with no graphics-core access. One runs at a time.
   base::Task allowWhenIdle();

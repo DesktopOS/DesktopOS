@@ -441,6 +441,13 @@ program_schemas += {'battery': ['power', 'stats', 'service_registry', 'terminal'
 app_programs += ['battery']
 package_manifests += files('power/battery.json')
 
+# What of the AMD GPU is powered and how it is clocked; see drivers/amdgpu/README.md.
+program_sources += {'gpupower': files('power/gpupower.cpp')}
+program_schemas += {'gpupower': ['service_registry', 'terminal', 'logger']}
+program_libraries += {'gpupower': ['gpu']}
+app_programs += ['gpupower']
+package_manifests += files('power/gpupower.json')
+
 # What the network service has configured, and echo requests through it; see services/network.md.
 program_sources += {'net': files('network/net.cpp')}
 program_schemas += {

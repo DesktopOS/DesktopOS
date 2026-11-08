@@ -22,6 +22,8 @@
 #include <service_registry.capnp.h>
 #include <service_registry.rpc.h>
 
+#include <algorithm>
+#include <cstring>
 #include <exception>
 #include <functional>
 #include <limits>
@@ -271,6 +273,15 @@ desktop::base::Task createContext(desktop_gpu &gpu, const char *name, uint32_t t
   } else {
     desktop::base::logWarning("Creating GPU context %s failed with %ld.", name,
                               static_cast<long>(created.status()));
+  }
+  done.signal();
+}
+
+desktop::base::Task powerReport(desktop_gpu &gpu, std::string &text, bool &okay, Completion &done) {
+  auto answer = co_await gpu.client->powerReportRequest().send();
+  okay = answer.ok();
+  if (okay) {
+    text = answer.results().getReport().cStr();
   }
   done.signal();
 }
@@ -685,6 +696,22 @@ int desktop_gpu_get_capabilities(desktop_gpu *gpu, desktop_gpu_capabilities *cap
   capabilities->present_modifiers = gpu->presentModifiers.data();
   capabilities->present_modifier_count = gpu->presentModifiers.size();
   return 0;
+}
+
+int desktop_gpu_power_report(desktop_gpu *gpu, char *report, size_t capacity) {
+  if (!gpu || !report || !capacity) {
+    return -1;
+  }
+  std::string text;
+  bool okay = false;
+  call(*gpu, [&](Completion &done) { return powerReport(*gpu, text, okay, done); });
+  if (!okay) {
+    return -1;
+  }
+  auto copied = std::min(text.size(), capacity - 1);
+  memcpy(report, text.data(), copied);
+  report[copied] = 0;
+  return static_cast<int>(text.size());
 }
 
 desktop_gpu_context *desktop_gpu_context_create(desktop_gpu *gpu, const char *name,

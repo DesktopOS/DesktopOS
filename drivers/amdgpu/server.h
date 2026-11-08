@@ -10,6 +10,7 @@
 #include "native.h"
 
 #include <base/executor.h>
+#include <functional>
 #include <gpu.rpc.h>
 #include <memory>
 #include <string>
@@ -32,6 +33,7 @@ public:
   using CapabilitiesContext = rpc::Gpu::Service::CapabilitiesContext;
   using CreateContextContext = rpc::Gpu::Service::CreateContextContext;
   using AdoptContext = rpc::Gpu::Service::AdoptContext;
+  using PowerReportContext = rpc::Gpu::Service::PowerReportContext;
 
   NativeServer(Device &device, std::string name);
   ~NativeServer();
@@ -39,6 +41,13 @@ public:
   base::rpc::Handled capabilities(CapabilitiesContext context);
   base::rpc::Handled createContext(CreateContextContext context, bool presents);
   base::rpc::Handled adopt(AdoptContext context, bool presents);
+  base::rpc::Handled powerReport(PowerReportContext context);
+
+  // Gives the text of Gpu.powerReport, which the driver that owns the engines composes.
+  void onPowerReport(std::function<std::string()> report) { powerReport_ = std::move(report); }
+
+  // How many contexts clients hold.
+  size_t contextCount() const { return contexts_.size(); }
 
   // A GPUVM fault the IH reported in `vmid` on `hub` (kGfxhubNumber or kMmhubNumber): its context,
   // if a client's, is lost.
@@ -76,6 +85,7 @@ private:
   std::string name_;
   std::vector<uint8_t> capset_;
   std::vector<Entry> contexts_;
+  std::function<std::string()> powerReport_;
   uint32_t nextId_ = 1;
 };
 } // namespace desktop::amdgpu

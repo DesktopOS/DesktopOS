@@ -7169,7 +7169,8 @@ static int useVaapi() {
   constexpr long kNoDriver = 2;
   auto expected = gpu ? 0 : kNoDriver;
   debugf("Running vainfo, %s:\n", gpu ? "expecting a driver" : "expecting no driver");
-  return failures + runProgram("vainfo", expected);
+  failures += runProgram("vainfo", expected);
+  return failures + runProgram("gpupower", expected);
 }
 
 // Runs a program that takes the screen through VK_KHR_display and presents frames.

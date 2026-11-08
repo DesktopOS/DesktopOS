@@ -47,6 +47,8 @@
 #include <base/vmar.h>
 #include <base/waiters.h>
 #include <chrono>
+#include <cstdarg>
+#include <cstdio>
 #include <cstring>
 #include <device.capnp.h>
 #include <device.rpc.h>
@@ -468,10 +470,30 @@ public:
     server->adopt(std::move(context), presents_);
   }
 
+  base::rpc::Handled powerReport(PowerReportContext context) override {
+    auto *server = co_await gate_.server();
+    if (!server) {
+      context.fail(SystemCallError::kNoCall);
+      co_return;
+    }
+    server->powerReport(std::move(context));
+  }
+
 private:
   Gate &gate_;
   const bool presents_;
 };
+
+// Appends a line, formatted as by printf, to a report.
+[[gnu::format(printf, 2, 3)]] void appendLine(std::string &report, const char *format, ...) {
+  char text[240];
+  va_list arguments;
+  va_start(arguments, format);
+  vsnprintf(text, sizeof(text), format, arguments);
+  va_end(arguments);
+  report += text;
+  report += '\n';
+}
 
 // What suspending and resuming the device does, which the driver supplies.
 class Suspendable {
@@ -2127,6 +2149,53 @@ private:
     }
   }
 
+  // Gpu.powerReport's text. The power status registers are outside the engines they describe, so
+  // reading them wakes neither, and the SMU answers whether they are on or off.
+  std::string powerReport() const {
+    std::string report;
+    auto status = mmio_.read(kPwrMiscCntlStatus);
+    size_t graphics = gfxSubmitter_ ? gfxSubmitter_->pending() : 0;
+    size_t compute = computeSubmitter_ ? computeSubmitter_->pending() : 0;
+    if (gfxOff_) {
+      auto state = gfxOff_->state();
+      appendLine(report,
+                 "Graphics: %s; GFXOFF %s, %u hold(s); %zu submission(s) pending, %zu on compute; "
+                 "PWR_MISC_CNTL_STATUS %08x",
+                 state.engineOn ? "on" : "off", state.allowed ? "allowed" : "disallowed",
+                 state.holds, graphics, compute, status);
+    } else {
+      appendLine(report,
+                 "Graphics: on, GFXOFF not in use; %zu submission(s) pending, %zu on compute; "
+                 "PWR_MISC_CNTL_STATUS %08x",
+                 graphics, compute, status);
+    }
+
+    if (vcn_) {
+      size_t video[kVideoRings] = {};
+      for (unsigned index = 0; index < kVideoRings; ++index) {
+        video[index] = videoSubmitters_[index] ? videoSubmitters_[index]->pending() : 0;
+      }
+      appendLine(
+          report,
+          "Video: %s, %s; %llu start(s) and %llu idle power-down(s) for clients; %zu+%zu+%zu "
+          "submission(s) pending; UVD_POWER_STATUS %08x, UVD_PGFSM_STATUS %08x",
+          videoPowered_ ? "on" : "off", watchingVideo_ ? "being watched" : "not watched",
+          static_cast<unsigned long long>(videoWakes_),
+          static_cast<unsigned long long>(videoSleeps_), video[0], video[1], video[2],
+          mmio_.read(kUvdPowerStatus), mmio_.read(kUvdPgfsmStatus));
+    } else {
+      appendLine(report, "Video: no engine");
+    }
+
+    Smu smu(mmio_);
+    auto clock = smu.send(smu10::kGetGfxclkFrequency);
+    auto fabric = smu.send(smu10::kGetFclkFrequency);
+    appendLine(report, "Clocks: graphics %u MHz, fabric %u MHz", clock.ok() ? clock.value : 0,
+               fabric.ok() ? fabric.value : 0);
+    appendLine(report, "Contexts: %zu", server_ ? server_->contextCount() : size_t{0});
+    return report;
+  }
+
   // While the video engine is powered: powers it down once none of its rings has had work for
   // kVideoIdle, as vcn_v1_0_idle_work_handler does.
   base::Task watchVideo() {
@@ -3219,6 +3288,7 @@ private:
                           access_, carveOutPages_, frameBuffer().physical, rings,
                           presenter_.get()});
     server_ = std::make_unique<NativeServer>(*gpu_, name_);
+    server_->onPowerReport([this] { return powerReport(); });
 
     // Last, since the checks above touch the engine's registers throughout, and from here every
     // access goes through the guard.

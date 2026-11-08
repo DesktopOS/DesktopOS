@@ -44,6 +44,10 @@ interface Gpu {
   # if `resource` does not lead to one of this driver's resources, and kNoCall where the driver
   # cannot share resources.
   adopt @2 (resource :UInt32 $Rpc.handle(channel)) -> (resource :UInt32 $Rpc.handle(channel));
+
+  # What of the device is powered, what keeps it on and how it is clocked, in a few lines for a
+  # person to read: `gpupower` prints them. kNoCall where the driver has nothing to report.
+  powerReport @3 () -> (report :Text);
 }
 
 interface GpuContext {

@@ -18,6 +18,10 @@ thread wakeups: on 2026-09-26, 20 queued frames of the
 [Graphite test](../../apps/testsuite/graphite.cpp) took 71 ms that way and 38 ms this
 way (`tools/run.py test aarch64 --headless --graphics vulkan`, UTM 5.0.6).
 
+`desktop_gpu_power_report` gives a driver's account of what is powered and how it is clocked, as
+a few lines of text for a person, which [gpupower](../../apps/power/gpupower.cpp) prints; a driver
+with nothing to report gives none.
+
 `desktop_gpu_submit` returns once the command is queued.
 `desktop_gpu_completed` reads the context's progress page, sending no message, and
 `desktop_gpu_wait_progress` blocks on it until a submission completes; see the

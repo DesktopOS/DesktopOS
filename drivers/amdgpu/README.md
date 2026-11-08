@@ -341,6 +341,13 @@ graphics core, every 100 ms, and logs when it first finds the engine off or that
 never did, and does the same once after the first time a hold on it, such as the video
 engine's, is released. A wake that finds the engine had been off is logged too.
 
+`Gpu.powerReport`, which [gpupower](../../apps/power/gpupower.cpp) prints, says what is powered
+at the moment it is asked, for telling what draws power while the processor's cores are idle: the
+graphics engine on or off with GFXOFF's state and holds and the submissions pending, the video
+engine on or off with its watcher, its starts and idle power-downs for clients, the submissions
+pending on its rings and its two power registers, the graphics and fabric clocks the SMU reports,
+and how many contexts clients hold. Reading it wakes neither engine.
+
 On the HP EliteBook 745 G6 (x86_64 test build, compositor on the GPU, kept log of
 2026-10-01), a temporary sampler read the status every 20 ms. The engine was off in
 95% of samples over the first 15 s with the desktop idle and the screen on. While

@@ -617,6 +617,13 @@ ResourceService *NativeServer::serving(uint64_t channel) {
   return nullptr;
 }
 
+base::rpc::Handled NativeServer::powerReport(PowerReportContext context) {
+  auto report = powerReport_ ? powerReport_() : std::string();
+  context.results().setReport(report.c_str());
+  context.reply();
+  co_return;
+}
+
 void NativeServer::fault(uint32_t vmid, uint64_t address, uint32_t status, uint32_t hub) {
   for (auto &entry : contexts_) {
     auto *native = entry.service->native();

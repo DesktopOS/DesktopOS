@@ -45,6 +45,11 @@ Export int desktop_gpu_display_mode(desktop_gpu *gpu, uint32_t *width, uint32_t 
 Export void desktop_gpu_close(desktop_gpu *gpu);
 Export int desktop_gpu_get_capabilities(desktop_gpu *gpu, desktop_gpu_capabilities *capabilities);
 
+// What of the GPU is powered, what keeps it on and how it is clocked, in a few lines for a person
+// to read, NUL-terminated and cut to fit `capacity`. The length of the whole report, which may be
+// more than was written, or -1 if the driver has none to give.
+Export int desktop_gpu_power_report(desktop_gpu *gpu, char *report, size_t capacity);
+
 Export desktop_gpu_context *desktop_gpu_context_create(desktop_gpu *gpu, const char *name,
                                                        uint32_t timelines);
 Export void desktop_gpu_context_destroy(desktop_gpu_context *context);
