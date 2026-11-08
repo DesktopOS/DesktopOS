@@ -810,9 +810,6 @@ public:
                          lost);
       }
     }
-    if (engines) {
-      gateVideoAfterWaking();
-    }
     if (engines && gfxDoorbell_) {
       gfx_->useDoorbell(doorbells_ + size_t{kGraphicsDoorbellIndex} * 4, kGraphicsDoorbellIndex);
       if (clockGating_ && !gfx_->enableClockGating()) {
@@ -2150,25 +2147,6 @@ private:
       gfxOff_->release();
       videoHoldsGfx_ = false;
     }
-  }
-
-  // Waking leaves the video engine as the GPU's reset does, and only stopping it gates its tiles
-  // and tells the SMU it is off. amdgpu's resume gets there through its ring test, whose idle timer
-  // powers the engine down a second later; this starts and stops it with nothing to run. GFXOFF is
-  // not allowed yet, so it needs no hold.
-  void gateVideoAfterWaking() {
-    if (!vcn_ || !vcnFirmware_) {
-      return;
-    }
-    auto power = read(kUvdPowerStatus);
-    auto tiles = read(kUvdPgfsmStatus);
-    if (!startVideo()) {
-      return;
-    }
-    stopVideo();
-    base::logInfo("The video engine woke with UVD_POWER_STATUS %08x, UVD_PGFSM_STATUS %08x; "
-                  "powered down they read %08x, %08x.",
-                  power, tiles, read(kUvdPowerStatus), read(kUvdPgfsmStatus));
   }
 
   // Gpu.powerReport's text. The power status registers are outside the engines they describe, so
