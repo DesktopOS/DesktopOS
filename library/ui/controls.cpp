@@ -164,6 +164,8 @@ std::string_view roleKey(Role role) {
     return "color";
   case Role::Slider:
     return "slider";
+  case Role::SpinBox:
+    return "spin";
   case Role::Menu:
     return "menu";
   case Role::MenuItem:

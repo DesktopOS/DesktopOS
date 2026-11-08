@@ -128,7 +128,19 @@ public:
     }
   }
 
-  Size measure(const Tree &, const Node &, Constraints) const override { return {0, 240}; }
+  // A header's columns decide how wide it is. Without one, it is as wide as its widest first cell,
+  // with the cell's insets, its rule and room for its bar.
+  Size measure(const Tree &tree, const Node &, Constraints) const override {
+    float widest = 0;
+    if (!table_.header && table_.count && tree.measurer()) {
+      for (size_t index = 0; index < table_.count; ++index) {
+        auto row = table_.row(index);
+        widest = std::max(widest, row.cells.empty() ? 0.0f : tree.measureText(row.cells.front()));
+      }
+      widest = std::ceil(widest) + 2 * kInset + ScrollBar::kWidth + 2;
+    }
+    return {widest, 240};
+  }
 
   void arranged(Tree &, Node &node) const override {
     auto &state = *stateOf<TableState>(node);
@@ -148,7 +160,9 @@ public:
     p.box(node.bounds, colors.window);
     p.ring(node.bounds, colors.shadow, colors.shadow);
     auto pointed = shown.pointed ? at(geometry, tree.pointerX(), tree.pointerY()) : kNothing;
-    paintHeader(p, state, geometry, shown, pointed);
+    if (table_.header) {
+      paintHeader(p, state, geometry, shown, pointed);
+    }
     paintRows(p, geometry, shown);
     p.scrollBar(geometry.bar, pointed == kBar, state.part, state.sunk);
   }
@@ -198,6 +212,9 @@ public:
         disclose(*index, row.disclosure == Disclosure::Closed);
         return Grip::Taken;
       }
+    }
+    if (!index && table_.keepSelection) {
+      return Grip::Taken;
     }
     bool again = index && press.clicks == 2 && table_.selected.get() == index;
     auto opened = again ? node.element.action : Action{};
@@ -436,7 +453,7 @@ public:
   TableGeometry geometryOf(const Node &node, float offset) const {
     TableGeometry result;
     auto inner = inset(node.bounds, 1);
-    float header = std::min(TableGeometry::kHeader, inner.height);
+    float header = table_.header ? std::min(TableGeometry::kHeader, inner.height) : 0;
     result.header = {inner.x, inner.y, inner.width, header};
     result.body = {inner.x, inner.y + header, inner.width, inner.height - header};
     result.count = table_.count;
@@ -445,7 +462,7 @@ public:
 
     // The fixed columns first, then what is left shared among the fills by weight. Fixed columns
     // that overflow are shrunk in proportion, and leave nothing to the fills.
-    float available = std::max(0.0f, inner.width - ScrollBar::kWidth);
+    float available = std::max(0.0f, inner.width - (scrollRoom(result) ? ScrollBar::kWidth : 0));
     float fixed = 0, weights = 0;
     auto lengths = this->lengths();
     for (const auto &column : lengths) {
@@ -475,6 +492,12 @@ public:
 
 private:
   float content() const { return static_cast<float>(table_.count) * TableGeometry::kRow; }
+
+  // A header's columns keep their place whether or not the bar is shown. A list box's one column
+  // takes the whole width while it has no bar.
+  bool scrollRoom(const TableGeometry &geometry) const {
+    return table_.header || geometry.bar.shown;
+  }
 
   bool resizable() const { return table_.widths.valid(); }
 
@@ -807,5 +830,18 @@ Element table(std::string key, Table table, Action opened) {
   result.control = std::make_shared<const TableControl>(std::move(table));
   result.action = std::move(opened);
   return result;
+}
+
+Element listBox(std::string key, std::vector<std::string> items,
+                Binding<std::optional<size_t>> selected, Action changed) {
+  Table list;
+  list.columns = {{"item", {}, fill()}};
+  list.count = items.size();
+  list.row = [items = std::move(items)](size_t index) { return TableRow{.cells = {items[index]}}; };
+  list.selected = std::move(selected);
+  list.selectionChanged = std::move(changed);
+  list.header = false;
+  list.keepSelection = true;
+  return table(std::move(key), std::move(list));
 }
 } // namespace desktop::ui

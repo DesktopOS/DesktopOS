@@ -155,6 +155,7 @@ enum class Role {
   ComboBox,
   ColorPicker,
   Slider,
+  SpinBox,
   Menu,
   MenuItem,
   Separator
@@ -411,6 +412,14 @@ struct Table {
   // What the rows are of, such as a folder's path. A change scrolls back to the top.
   std::string contents;
 
+  // Whether it has a header. Without one the rows take its place, the columns have no titles to
+  // sort or resize by, and its natural width is its widest first cell (see ui::listBox).
+  bool header = true;
+
+  // Whether a press below the last row leaves the selection as it is, as in a list of choices,
+  // rather than selecting nothing.
+  bool keepSelection = false;
+
   // Shows the rows as an outline: each first cell indented by its row's depth, after room for a
   // disclosure triangle. A press on a triangle, or Right or Left on the selected row, asks
   // `disclose` to show the rows beneath the row at an index, or to hide them; the application
@@ -439,6 +448,14 @@ struct Table {
 // beneath the selected one, or move into them and back out. 240 units tall unless declared
 // otherwise.
 Export Element table(std::string key, Table table, Action opened = {});
+
+// A list of rows to choose one from, such as a window's pages: a table of one column with no
+// header, one row per item, which shares a table's selection and keys. `changed` runs after input
+// changes the selection. As wide as its widest item, with room for its scroll bar, once the tree
+// has a text measure, and 240 units tall unless declared otherwise. See
+// library/ui/README.md#list-boxes.
+Export Element listBox(std::string key, std::vector<std::string> items,
+                       Binding<std::optional<size_t>> selected, Action changed = {});
 
 // One line of text: regular, a same-sized bold heading, or secondary. It clips what does not fit.
 Export Element label(std::string key, std::string text, LabelStyle style = LabelStyle::Normal);
@@ -494,6 +511,20 @@ Export Element radioButton(std::string key, std::string name, std::string choice
 // the list or from Up and Down on the closed box. See Tree for how it is operated.
 Export Element comboBox(std::string key, std::vector<std::string> choices,
                         Binding<std::string> value, Action changed = {});
+
+// A number in a text field, with two arrows at its right that step it. `page` is what Page Up and
+// Page Down step by, ten steps or the whole range by default.
+struct SpinOptions {
+  double minimum = 0, maximum = 100, step = 1, page = 0;
+};
+
+// A field holding a number as text, between arrows that step it, as the Up and Down keys do. A step
+// lands on a whole number of steps from the minimum, kept to the range; `changed` runs after one.
+// Typing edits it as a field, taking only digits, a minus sign and a point, and a typed number
+// outside the range is brought to its nearer end when focus leaves. The wheel steps it only while
+// it has focus, so scrolling past one leaves it alone. 72 units wide unless declared otherwise.
+Export Element spinBox(std::string key, std::string name, Binding<std::string> value,
+                       SpinOptions options, Action changed = {});
 
 // A compact swatch and hex field sharing a #RRGGBB binding. The swatch opens an inline HSV
 // panel confined to the window. The two are a row with `key`, holding "swatch" and "hex". Picker
@@ -610,7 +641,7 @@ struct Semantics {
   std::string value;
   std::vector<std::string> options; // A combo box's choices.
 
-  // A slider's range and value, or how far a scroll region can scroll and has.
+  // A slider's or spin box's range and value, or how far a scroll region can scroll and has.
   float minimum = 0, maximum = 0, current = 0;
 
   // A check box's state, whether a radio button is the one selected, or whether a menu item has

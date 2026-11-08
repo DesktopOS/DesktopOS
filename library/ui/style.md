@@ -123,6 +123,9 @@ ascending and down for descending. Rows 18 tall with a 16-unit icon
 4 in; the Name header's text also starts 4 in. A selected row is `selectionRow` with its label on
 `selection`; in an unfocused window, `inactiveSelectionRow` with its label on `face`.
 
+**List box.** A list view with no header, in the same 18-unit rows. Its selected row is tinted as a
+list view's is.
+
 **Toolbar strip.** 26 tall, holding 22-unit controls with 2 above and below. A grip (3 × 18,
 raised) starts it; separators are 2 × 18 etched lines with 3 either side.
 
@@ -191,7 +194,7 @@ describes the pipeline.
 
 - **Splitter.** Tiles each draw a full border, so neighbors have 6 units of border between them
   rather than sharing one 3-unit splitter.
-- **Missing controls.** See the [implemented controls](README.md). Spin boxes, group boxes,
+- **Missing controls.** See the [implemented controls](README.md). Group boxes,
   menu bars, submenus, toolbar strips and status bars remain future work. The list view
   ([`ui::table`](README.md#tables)) has its details view only, and its header items have no
   grip for resizing them.

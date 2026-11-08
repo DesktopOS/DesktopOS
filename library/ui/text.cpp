@@ -1,4 +1,7 @@
 #include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
 #include <drawing/pixels.h>
 #include <drawing/text.h>
 #include <icons/cursors.h>
@@ -18,6 +21,11 @@ struct TextState : ContextMenuState {
   // range the press selected, which a word drag extends from.
   unsigned clicks = 1;
   size_t first = 0, last = 0;
+
+  // A spin box's arrows: which a press holds, whether the pointer is still on it, and which the
+  // pointer was over when it last moved: 1 for up, -1 for down, 0 for neither.
+  int arrow = 0, pointedArrow = 0;
+  bool arrowSunk = false;
 
   // The edit target an open context menu was opened for, and what guards its items.
   TextTarget menuTarget;
@@ -182,7 +190,9 @@ public:
       p.sink(field);
     }
     SkAutoCanvasRestore fieldRestore(&p.canvas, true);
-    p.canvas.clipRect(rect(inset(field, 2)));
+    auto inner = inset(field, 2);
+    inner.width = std::max(0.0f, inner.width - trailing());
+    p.canvas.clipRect(rect(inner));
     auto value = masked();
     std::string_view edited = state.editing.value;
     float caret = p.width(asDrawn(edited, state.caret));
@@ -424,7 +434,7 @@ public:
   static void reveal(const Tree &tree, Node &node) {
     auto &state = *stateOf<TextState>(node);
     const auto &field = of(node);
-    float visible = std::max(0.0f, box(node).width - 9);
+    float visible = std::max(0.0f, box(node).width - 9 - field.trailing());
     float caret = tree.measureText(field.asDrawn(state.editing.value, state.caret));
     state.offset =
         std::clamp(state.offset, 0.0f, std::max(0.0f, tree.measureText(field.masked()) - visible));
@@ -598,9 +608,208 @@ public:
     return true;
   }
 
-private:
+protected:
+  // How much of the field's right end something else draws on, which its text keeps clear of.
+  virtual float trailing() const { return 0; }
+
   Binding<std::string> value_;
   FieldOptions options_;
+};
+
+// A field whose text is a number, with two 11 x 9 arrows stacked inside its right edge. See
+// library/ui/README.md#spin-boxes.
+class SpinControl final : public FieldControl {
+public:
+  SpinControl(Binding<std::string> value, SpinOptions options)
+      : FieldControl(std::move(value), {.compact = true, .maxLength = 32}), spin_(options) {}
+
+  Role role() const override { return Role::SpinBox; }
+  // Enter goes on to the default button; the element's action is what a step runs.
+  bool enters(const Element &, bool) const override { return false; }
+  Size measure(const Tree &, const Node &, Constraints) const override { return {72, 22}; }
+
+  void paint(Painter &p, const Tree &tree, const Node &node, const Shown &shown) const override {
+    FieldControl::paint(p, tree, node, shown);
+    const auto &state = *stateOf<TextState>(node);
+    const auto &colors = p.colors;
+    bool holding = tree.captured() == node.id && state.arrowSunk;
+    for (int arrow : {1, -1}) {
+      auto r = arrowRect(node, arrow);
+      bool sunk = holding && state.arrow == arrow;
+      p.box(r, colors.face);
+      if (sunk) {
+        p.sink(r);
+      } else if (shown.available && shown.pointed && r.contains(tree.pointerX(), tree.pointerY())) {
+        p.raise(r);
+      } else {
+        p.ring(r, colors.window, colors.window);
+      }
+      float press = sunk ? 1 : 0;
+      p.spinArrow(r.x + 3 + press, r.y + 3 + press, arrow > 0,
+                  shown.available ? colors.text : colors.grayText);
+    }
+  }
+
+  // Its range and value, and that it can be moved a step either way.
+  Semantics semantics(const Tree &tree, const Node &node) const override {
+    auto result = FieldControl::semantics(tree, node);
+    result.minimum = static_cast<float>(spin_.minimum);
+    result.maximum = static_cast<float>(spin_.maximum);
+    result.current = static_cast<float>(number().value_or(spin_.minimum));
+    if (result.focusable) {
+      result.actions = {Act::Focus, Act::Increment, Act::Decrement};
+    }
+    return result;
+  }
+  bool act(Tree &tree, Node &node, Act act) const override {
+    if (!enabled(node.element) || (act != Act::Increment && act != Act::Decrement)) {
+      return false;
+    }
+    return step(tree, node, act == Act::Increment ? spin_.step : -spin_.step);
+  }
+
+  // Up and Down step it and the page keys step it further; anything else edits it as a field.
+  // They do not go on to the region around it at either end of the range.
+  bool key(Tree &tree, Node &node, const KeyPress &press) const override {
+    if (!press.control && !press.alt) {
+      double by = press.key == Key::Up         ? spin_.step
+                  : press.key == Key::Down     ? -spin_.step
+                  : press.key == Key::PageUp   ? spin_.page
+                  : press.key == Key::PageDown ? -spin_.page
+                                               : 0;
+      if (by != 0) {
+        step(tree, node, by);
+        return true;
+      }
+    }
+    return FieldControl::key(tree, node, press);
+  }
+  bool text(Tree &tree, Node &node, std::string_view value) const override {
+    if (value.find_first_not_of("0123456789-.") != value.npos) {
+      return false;
+    }
+    return FieldControl::text(tree, node, value);
+  }
+
+  // The arrows are held to repeat, as a scroll bar's are; the rest of it is a field.
+  Grip press(Tree &tree, Node &node, const PointerPress &press) const override {
+    auto &state = *stateOf<TextState>(node);
+    state.arrow = arrowAt(node, press.x, press.y);
+    state.arrowSunk = state.arrow != 0;
+    if (!state.arrow) {
+      return FieldControl::press(tree, node, press);
+    }
+    step(tree, node, state.arrow * spin_.step);
+    return Grip::Capture;
+  }
+  bool drag(Tree &tree, Node &node, float x, float y) const override {
+    auto &state = *stateOf<TextState>(node);
+    if (!state.arrow) {
+      return FieldControl::drag(tree, node, x, y);
+    }
+    bool sunk = arrowAt(node, x, y) == state.arrow;
+    return std::exchange(state.arrowSunk, sunk) != sunk;
+  }
+  bool release(Tree &tree, Node &node, float x, float y) const override {
+    auto &state = *stateOf<TextState>(node);
+    if (!state.arrow) {
+      return FieldControl::release(tree, node, x, y);
+    }
+    state.arrow = 0;
+    state.arrowSunk = false;
+    return true;
+  }
+  bool repeating(const Tree &tree, const Node &node) const override {
+    return FieldControl::repeating(tree, node) ||
+           (tree.captured() == node.id && stateOf<TextState>(node)->arrow != 0);
+  }
+  bool repeat(Tree &tree, Node &node) const override {
+    if (FieldControl::repeating(tree, node)) {
+      return FieldControl::repeat(tree, node);
+    }
+    auto &state = *stateOf<TextState>(node);
+    return state.arrowSunk && step(tree, node, state.arrow * spin_.step);
+  }
+  bool moved(Tree &, Node &node, float x, float y) const override {
+    auto arrow = arrowAt(node, x, y);
+    return std::exchange(stateOf<TextState>(node)->pointedArrow, arrow) != arrow;
+  }
+  std::string_view cursor(const Tree &tree, const Node &node) const override {
+    return arrowAt(node, tree.pointerX(), tree.pointerY()) ? icons::cursors::kArrow
+                                                           : FieldControl::cursor(tree, node);
+  }
+
+  // The wheel is left to the region around it unless it has focus.
+  std::optional<bool> wheel(Tree &tree, Node &node, float distance) const override {
+    if (tree.focus() != node.id) {
+      return {};
+    }
+    auto moved = tree.wheelSteps(node.id, distance, kWheelDetent);
+    return moved != 0 && step(tree, node, -static_cast<double>(moved) * spin_.step);
+  }
+
+  // A number typed out of range is brought to its nearer end; anything else is left for whoever
+  // reads the field to refuse.
+  void interrupted(Tree &tree, Node &node) const override {
+    FieldControl::interrupted(tree, node);
+    if (auto typed = number(); typed && (*typed < spin_.minimum || *typed > spin_.maximum)) {
+      value_.set(spelled(std::clamp(*typed, spin_.minimum, spin_.maximum)));
+    }
+  }
+
+protected:
+  float trailing() const override { return kArrowWidth + 2; }
+
+private:
+  static constexpr float kArrowWidth = 11, kArrowHeight = 9;
+
+  static Rect arrowRect(const Node &node, int arrow) {
+    auto field = box(node);
+    return {field.x + field.width - 2 - kArrowWidth, field.y + 2 + (arrow > 0 ? 0 : kArrowHeight),
+            kArrowWidth, kArrowHeight};
+  }
+  static int arrowAt(const Node &node, float x, float y) {
+    return arrowRect(node, 1).contains(x, y) ? 1 : arrowRect(node, -1).contains(x, y) ? -1 : 0;
+  }
+
+  // The number the field holds, if it holds one and nothing else.
+  std::optional<double> number() const {
+    const auto value = value_.get();
+    char *end = nullptr;
+    const double parsed = std::strtod(value.c_str(), &end);
+    return end != value.c_str() && *end == '\0' && std::isfinite(parsed) ? std::optional(parsed)
+                                                                         : std::nullopt;
+  }
+  // Seven significant digits, which keeps binary fractions out of a stepped decimal value.
+  static std::string spelled(double value) {
+    char buffer[32];
+    std::snprintf(buffer, sizeof buffer, "%.7g", value);
+    return buffer;
+  }
+
+  // Moves by `by`, to a whole number of steps from the minimum within the range, as an edit undo
+  // can take back, and runs the action last if that changed the value. From anything that is not a
+  // number, the minimum.
+  bool step(Tree &tree, Node &node, double by) const {
+    auto &state = *stateOf<TextState>(node);
+    sync(state);
+    double next = std::clamp(number().value_or(spin_.minimum) + by, spin_.minimum, spin_.maximum);
+    if (next != spin_.minimum && next != spin_.maximum) {
+      next =
+          std::clamp(spin_.minimum + std::round((next - spin_.minimum) / spin_.step) * spin_.step,
+                     spin_.minimum, spin_.maximum);
+    }
+    auto text = spelled(next);
+    if (text == state.editing.value) {
+      return false;
+    }
+    auto action = node.element.action;
+    replace(tree, node, 0, state.editing.value.size(), std::move(text), TextEdit::None);
+    action.invoke();
+    return true;
+  }
+
+  SpinOptions spin_;
 };
 
 } // namespace
@@ -616,6 +825,20 @@ size_t TextField::anchor(const Node &node) {
 float TextField::offset(const Node &node) {
   const auto *state = stateOf<TextState>(node);
   return state ? state->offset : 0;
+}
+
+Element spinBox(std::string key, std::string name, Binding<std::string> value, SpinOptions options,
+                Action changed) {
+  options.step = options.step > 0 ? options.step : 1;
+  options.maximum = std::max(options.minimum, options.maximum);
+  options.page = options.page > 0 ? options.page
+                                  : std::min(options.maximum - options.minimum, 10 * options.step);
+  Element result;
+  result.key = std::move(key);
+  result.control = std::make_shared<const SpinControl>(std::move(value), options);
+  result.label = std::move(name);
+  result.action = std::move(changed);
+  return result;
 }
 
 Element field(std::string key, std::string name, Binding<std::string> value, FieldOptions options) {

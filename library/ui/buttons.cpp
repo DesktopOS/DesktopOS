@@ -40,7 +40,9 @@ public:
   }
   void paint(Painter &p, const Tree &tree, const Node &node, const Shown &) const override {
     const auto &e = node.element;
-    auto color = style_ == LabelStyle::Secondary ? p.colors.secondaryText : p.colors.text;
+    auto color = !e.enabled                        ? p.colors.grayText
+                 : style_ == LabelStyle::Secondary ? p.colors.secondaryText
+                                                   : p.colors.text;
     if (!wrap_) {
       p.styled(e.label, node.bounds.x, node.bounds.y, node.bounds.height, color, style_);
       return;

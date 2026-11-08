@@ -349,6 +349,28 @@ tree. Endpoints remain reachable when the range is not an exact multiple of the
 step. Matching declaration updates retain a drag; changing its binding or
 orientation, removing or disabling it, or canceling input drops it.
 
+### Spin boxes
+
+A spin box (`ui::spinBox`) binds a number, held as text, to a range. It is a
+[field](#text-editing) with two arrows stacked inside its right edge: 72 units wide unless declared
+otherwise and 22 tall. An arrow, held to repeat on a scroll arrow's schedule, Up and Down, and the
+wheel while the box has focus (so scrolling past one leaves it alone) step it to a whole number of
+steps from the minimum, kept to the range; Page Up and Page Down step it by the box's page, which
+defaults to ten steps or the whole range. A step is an edit undo can take back, and its action runs
+after a step. Typing and pasting edit it as a field, typing only taking digits, a minus sign and
+a point, and a number typed outside the range is brought to its nearer end when focus leaves. Its
+role is `SpinBox`, its semantics give its range and value, and `Increment` and `Decrement` step it.
+
+### List boxes
+
+A list box (`ui::listBox`) binds an index to one of a list of strings: a [table](#tables) of one
+untitled column with no header, sharing a table's selection keys and type-ahead. It is as wide as
+its widest item with its insets, rule and a scroll bar's room, once the tree has a text measure, and
+240 units tall unless declared otherwise. A press below its rows keeps its selection, unlike a
+table's (`Table::keepSelection`), and its column takes the width the bar would use while it has no
+bar. `changed` runs after input changes the selection. The rows are measured when it lays out, so
+a list of very many strings is a table's job.
+
 ### Color picking
 
 `ui::colorPicker` builds a compact swatch and an ordinary hex field sharing one string
@@ -409,7 +431,7 @@ over it, until it closes: Tab, a cancel, the window losing focus or the node goi
 
 Every element is a control: labels and separators, which only show;
 buttons, icons, check boxes, radio buttons and menu items, whose presses are holds; and the
-slider, text field, table, combo box and color picker. `ColorPicker` and `ComboBox` answer what their
+slider, spin box, text field, table, list box, combo box and color picker. `ColorPicker` and `ComboBox` answer what their
 overlays show, and `TextField` a field's caret, selection and scroll. A slider's drag and a
 field's selection drag are pointer captures. A radio group's members share one Tab stop through
 `Control::tabStop`. Typing reaches the focused control through `Tree::text` and its

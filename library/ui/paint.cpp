@@ -174,6 +174,10 @@ void Painter::riseArrow(float x, float y, uint32_t color) {
   const SkPoint outline[] = {{0, 0}, {7, 0}, {3.5f, 4}};
   polygon(canvas, x, y, outline, true, 4, color);
 }
+void Painter::spinArrow(float x, float y, bool up, uint32_t color) {
+  const SkPoint outline[] = {{0, 0}, {5, 0}, {2.5f, 3}};
+  polygon(canvas, x, y, outline, up, 3, color);
+}
 void Painter::sideArrow(float x, float y, uint32_t color) {
   const SkPoint outline[] = {{0, 0}, {4, 3.5f}, {0, 7}};
   polygon(canvas, x, y, outline, false, 7, color);

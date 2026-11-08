@@ -1925,6 +1925,92 @@ void fixedFooter() {
   removeTree(root);
 }
 
+// A number stepped by its arrows, the keys and the wheel, typed within its limits.
+void spinBoxes() {
+  ui::Lifetime owner;
+  ui::State<std::string> value(std::string("4"));
+  ui::State<std::string> other{std::string()};
+  int changes = 0;
+  ui::Tree tree;
+  bool enabled = true;
+  auto view = [&] {
+    auto spin =
+        ui::spinBox("count", "Count", value.bind(), {.minimum = 0, .maximum = 10, .step = 2},
+                    {owner.token(), [&] { ++changes; }});
+    spin.enabled = enabled;
+    return ui::column("root", {std::move(spin), ui::field("other", "Other", other.bind())});
+  };
+  tree.update(view());
+  tree.layout(200, 100);
+  auto bounds = tree.find("count")->bounds;
+  check(tree.find("count")->element.role() == ui::Role::SpinBox && bounds.width == 72 &&
+            bounds.height == 22,
+        "a spin box is a compact, narrow field");
+  tree.key(ui::Key::Tab);
+  check(tree.key(ui::Key::Up) && value.get() == "6" && changes == 1,
+        "Up steps the value and reports it");
+  check(tree.key(ui::Key::PageUp) && value.get() == "10", "Page Up steps further, to the maximum");
+  check(tree.key(ui::Key::Up) && value.get() == "10" && changes == 2,
+        "a step at the end of the range changes nothing but is still taken");
+  value.set("3");
+  tree.update(view());
+  tree.key(ui::Key::Down);
+  check(value.get() == "2", "a step from between steps lands on a whole step");
+  check(!tree.text("x") && value.get() == "2", "letters are not typed into a number");
+  tree.text("9");
+  check(value.get() == "29", "digits are typed as into a field");
+  tree.key(ui::Key::Tab);
+  check(value.get() == "10", "a number out of range is brought to its nearer end as focus leaves");
+  value.set("4");
+  tree.update(view());
+  check(!tree.wheel(bounds.x + 4, bounds.y + 4, -40) && value.get() == "4",
+        "the wheel over a spin box without focus is left for scrolling");
+  click(tree, bounds.x + bounds.width - 8, bounds.y + 6);
+  check(value.get() == "6" && ui::names(tree.focus(), "count"),
+        "a press on the upper arrow focuses and steps up");
+  check(tree.wheel(bounds.x + 4, bounds.y + 4, -40) && value.get() == "8",
+        "the wheel steps the focused spin box");
+  click(tree, bounds.x + bounds.width - 8, bounds.y + 16);
+  check(value.get() == "6", "a press on the lower arrow steps down");
+  tree.press(bounds.x + bounds.width - 8, bounds.y + 6);
+  check(tree.repeating() && tree.repeat() && value.get() == "10", "a held arrow repeats");
+  tree.release(bounds.x + bounds.width - 8, bounds.y + 6);
+  enabled = false;
+  tree.update(view());
+  check(!tree.press(bounds.x + bounds.width - 8, bounds.y + 6) && value.get() == "10",
+        "a disabled spin box takes no input");
+}
+
+// A list of choices: as wide as its widest item, selecting on a press and keeping the selection
+// below its rows.
+void listBoxes() {
+  ui::Lifetime owner;
+  ui::State<std::optional<size_t>> selected(std::optional<size_t>(1));
+  int changes = 0;
+  ui::Tree tree;
+  auto view = [&] {
+    return ui::column("root", {ui::listBox("items", {"One", "Three", "Eleven"}, selected.bind(),
+                                           {owner.token(), [&] { ++changes; }})});
+  };
+  tree.measure([](std::string_view text) { return float(text.size()) * 6; });
+  tree.update(view());
+  tree.layout(300, 300);
+  auto *node = tree.find("items");
+  check(node && node->bounds.width == 36 + 8 + 15 + 2,
+        "a list box is as wide as its widest item, with its insets, rule and scroll bar's room");
+  auto rows = ui::TableGeometry::of(*node);
+  check(rows.header.height == 0 && rows.body.y == node->bounds.y + 1, "a list box has no header");
+  auto row = rows.row(2);
+  click(tree, row.x + 2, row.y + 2);
+  check(selected.get() == 2u && changes == 1, "a press on a row selects it");
+  click(tree, row.x + 2, row.y + 100);
+  check(selected.get() == 2u && changes == 1, "a press below the rows keeps the selection");
+  tree.key(ui::Key::Up);
+  check(selected.get() == 1u && changes == 2, "the keys move the selection");
+  tree.text("e");
+  check(selected.get() == 2u, "typing finds a row");
+}
+
 // Lengths: fills share by weight, fixed and content lengths stay, and minimums and maximums hold.
 void lengths() {
   ui::Tree tree;
@@ -3716,6 +3802,8 @@ int tests(const char *output) {
   controls();
   pages();
   fixedFooter();
+  spinBoxes();
+  listBoxes();
   lengths();
   cursors();
   appearance();

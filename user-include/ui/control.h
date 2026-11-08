@@ -58,6 +58,9 @@ public:
   // A triangle 7 wide and 4 tall pointing down, or up, with its top-left corner at `x`, `y`.
   void dropArrow(float x, float y, uint32_t color);
   void riseArrow(float x, float y, uint32_t color);
+  // A triangle 5 wide and 3 tall pointing up or down, as a spin box's arrows are, with its top-left
+  // corner at `x`, `y`.
+  void spinArrow(float x, float y, bool up, uint32_t color);
   // A triangle 4 wide and 7 tall pointing right, with its top-left corner at `x`, `y`.
   void sideArrow(float x, float y, uint32_t color);
 
