@@ -12,7 +12,8 @@
       "minimum": 0,
       "maximum": 100,
       "default": 75,
-      "x-ui-unit": "%"
+      "x-ui-unit": "%",
+      "x-ui-control": "slider"
     },
     "muted": {
       "type": "boolean",

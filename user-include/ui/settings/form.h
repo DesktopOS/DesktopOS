@@ -1,10 +1,12 @@
 #pragma once
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <fstream>
 #include <functional>
 #include <map>
 #include <memory>
+#include <optional>
 #include <settings/path.h>
 #include <settings/registry.h>
 #include <string>
@@ -18,28 +20,17 @@ namespace desktop::settings {
 // A settings form, generated from the schemas of a registry's domains: the system's in the Settings
 // window, or an application's own in its settings window.
 //
-// With more than one domain, a drop-down list at the top chooses one, and the form shows that
-// domain's settings. Edits in a domain are kept while another is shown, and Apply writes every
-// domain's edits. The drop-down also lists the window's own pages (Page), after the domains.
+// With more than one domain, a list down the window's left side chooses one, and the form shows
+// that domain's settings beside it. Edits in a domain are kept while another is shown, and Apply
+// writes every domain's edits. The list also names the window's own pages (Page), after the
+// domains.
 //
-// One control per leaf key, chosen by the schema: a boolean is a checkbox, a property with an
-// `enum` is a column of radio buttons captioned by its `x-ui-enum-titles`, or a drop-down of them
-// with `x-ui-control: "dropdown"`, a string with `format: "color"` is a color picker,
-// bounded numbers annotated with `x-ui-control: "slider"` are horizontal sliders with a readout,
-// and anything else is a text field. Each setting has its label -- the title, range and unit the
-// schema declares -- in a column the form's labels share,
-// and its control beside it. Objects become headed groups, and arrays of booleans become groups of
-// checkboxes. A map -- an object whose members the schema does not name, only their shape, by
-// `additionalProperties` -- is a list of named entries to choose, add and remove, with the chosen
-// entry's settings below it. Adding a schema property is enough to add a setting here; this file
-// names none.
-//
-// Slider steps come from `x-ui-step` (one by default); `x-ui-unit` is shown in the label. A string
-// with `x-ui-keys-of` naming a map in the same domain is a drop-down of that map's entries, and one
-// with `x-ui-control: "zone"` is a time zone: a drop-down of regions and one of the chosen region's
-// places, from zoneTable. One with `x-ui-control: "file"` is a path: a text field with Browse
-// beside it, which asks `browse` to choose a file of the kinds `x-ui-file-types` lists. A key under
-// `"readOnly": true` is shown as its label and value rather than a control.
+// One control per leaf key, chosen by the schema, as apps/settings/README.md tabulates. Each
+// setting has its label in a column the form's labels share, and its control beside it. Objects
+// become headed groups. A map -- an object whose members the schema does not name, only their
+// shape, by `additionalProperties` -- is a list of named entries to choose, add and remove, with
+// the chosen entry's settings below it, and so is an array of objects with `x-ui-entry-title`.
+// Adding a schema property is enough to add a setting here; this file names none.
 class Form {
 public:
   // What one control edits. Text or a flag holds the preview; sliders mirror the numeric text.
@@ -58,6 +49,8 @@ public:
     size_t element = 0;              // index within an array-valued key
     bool array = false;
     bool readOnly = false; // shown, but never collected: the store would refuse it
+    bool hidden = false;   // loaded and written, but no control is shown for it
+    std::string range;     // the limits for its tooltip, where its caption has no room for them
 
     ui::State<std::string> content{std::string()};
     ui::State<bool> flag{false};
@@ -69,6 +62,9 @@ public:
     // A zone picker's region and place, as its drop-downs show them; content is the zone's name.
     ui::State<std::string> region{std::string()};
     ui::State<std::string> place{std::string()};
+    // A list editor's selected row and the item being typed; content is the whole list.
+    ui::State<std::optional<size_t>> row{std::nullopt};
+    ui::State<std::string> item{std::string()};
 
     // The store's value when this control last loaded from it, in the control's format. A control
     // that differs from it has been edited, and only edited controls are written back.
@@ -83,6 +79,8 @@ public:
   // Apply, like edits to a control.
   struct Entry {
     std::string name;
+    std::string key; // its settings' prefix: the map's key and its name, or its place in an array
+    Value stored;    // what an array element holds, members with no control included
     bool added = false;   // made in this form, and not in the store
     bool removed = false; // to be removed from the store
     bool reset = false;   // to be put back to what the layers below the user's give it
@@ -94,21 +92,26 @@ public:
     std::string title;
     std::string domain;
     const Value *node = nullptr;  // the map's schema
-    const Value *entry = nullptr; // each entry's: its additionalProperties
+    const Value *entry = nullptr; // each entry's: its additionalProperties or items
+    std::string noun = "entry";   // what its controls call an entry: x-ui-entry-noun
+    // An array of objects has no names of its own: an entry is named by this member of it, which
+    // is written with the entry and has no control. Empty for a map.
+    std::string titleKey;
+    size_t added = 0; // how many entries have been made, so each has its own key
     std::vector<std::unique_ptr<Entry>> entries;
     ui::State<std::string> selected{std::string()}; // the entry shown
     ui::State<std::string> name{std::string()};     // the name of one to add
   };
 
   // A page of the window's own in place of a domain's settings, such as the Settings window's
-  // Privacy page. The drop-down lists pages after the domains. A page acts as it is used, so the
+  // Privacy page. The list of pages names them after the domains. A page acts as it is used, so the
   // footer shows only its own status line with one, not Apply, Restore defaults or the form's
   // status.
   struct Page {
     std::string name;    // as select names it, such as "privacy"
-    std::string heading; // as the drop-down shows it
+    std::string heading; // as the list of pages shows it
     std::function<ui::Element()> view;
-    // Runs each time the page is chosen, as by select or the drop-down, to bring it up to date.
+    // Runs each time the page is chosen, as by select or the list, to bring it up to date.
     std::function<void()> shown;
     // What the footer's status line says, or nothing.
     std::function<std::string()> status;
@@ -125,55 +128,68 @@ public:
   // Unset, as on the build machine, the field's Browse button is disabled.
   std::function<void(Field &field, std::vector<ui::files::Filter> types)> browse;
 
+  // The installed font families, for a font setting (`x-ui-control: "font"`), or only those with
+  // fixed-pitch faces. Unset, as on the build machine, the setting is a text field.
+  std::function<std::vector<std::string>(bool fixedPitch)> fontFamilies;
+
+  // A choice of the installed applications (`x-ui-control: "application"`), each as people see it
+  // and as a setting names it. Asked once, when the form is built; unset, the setting is a text
+  // field.
+  struct Choice {
+    std::string title;
+    std::string value;
+  };
+  std::function<std::vector<Choice>()> applications;
+
   // The time zone database's table of zones, which a zone picker lists: tab-separated lines whose
   // third column names a zone. See services/time.md.
   std::string zoneTable = "/Desktop/Data/Zoneinfo/zone1970.tab";
 
   // Builds the controls from every domain's schema and fills them with current values. Domains are
-  // ordered with `system` first, then the rest, each alphabetically. The window's registry holds
-  // only the system's domains (see main.cpp), but the order holds for any registry it is given.
+  // ordered with `system` first, then the rest, each by the name the list shows. The window's
+  // registry holds only the system's domains (see main.cpp), but the order holds for any registry
+  // it is given.
   void build(const Registry &registry) {
+    const auto keep = selected();
     fields_.clear();
     groups_.clear();
     maps_.clear();
-    auto names = registry.domains();
-    std::sort(names.begin(), names.end(), [](const std::string &left, const std::string &right) {
-      const bool leftSystem = left.rfind("system.", 0) == 0;
-      const bool rightSystem = right.rfind("system.", 0) == 0;
-      return leftSystem == rightSystem ? left < right : leftSystem;
+    struct Named {
+      std::string name, title;
+      const Store *store;
+    };
+    std::vector<Named> named;
+    for (const auto &name : registry.domains()) {
+      if (const auto *store = registry.domain(name)) {
+        named.push_back({name, pageTitle(name, store->schema().document()), store});
+      }
+    }
+    std::sort(named.begin(), named.end(), [](const Named &left, const Named &right) {
+      const bool leftSystem = left.name.rfind("system.", 0) == 0;
+      const bool rightSystem = right.name.rfind("system.", 0) == 0;
+      return leftSystem == rightSystem ? left.title < right.title : leftSystem;
     });
 
-    for (const auto &name : names) {
-      const auto *store = registry.domain(name);
-      if (store == nullptr) {
-        continue;
-      }
-      groups_.push_back({name, heading(name, store->schema().document()), fields_.size(), 0});
+    for (const auto &[name, title, store] : named) {
+      groups_.push_back(
+          {name, heading(name, store->schema().document()), title, fields_.size(), 0});
       domain_ = name;
       addObject(store->schema().document(), name, store->schema().readOnly({}));
       groups_.back().count = fields_.size() - groups_.back().first;
     }
     // Keep showing the same domain or page across a rebuild, or the first if it has gone.
-    if (!shownGroup() && !shownPage() && !groups_.empty()) {
-      shown_.set(groups_.front().heading);
+    shown_.set(indexOf(keep));
+    if (!shown_.get() && !groups_.empty()) {
+      shown_.set(size_t(0));
     }
     load(registry);
   }
 
   // Shows a domain's settings or a page, by its name; a name with neither leaves the form as it is.
   void select(std::string_view name) {
-    for (const auto &group : groups_) {
-      if (group.name == name) {
-        shown_.set(group.heading);
-        return;
-      }
-    }
-    for (const auto &page : pages) {
-      if (page.name == name) {
-        shown_.set(page.heading);
-        chosen();
-        return;
-      }
+    if (auto index = indexOf(name)) {
+      shown_.set(index);
+      chosen();
     }
   }
 
@@ -335,6 +351,10 @@ public:
           take(*field, *fallback);
           set(*field, *fallback);
         }
+        // Written with the entry, as it is what names it.
+        if (!map.titleKey.empty() && field->key == path::join(entry->key, map.titleKey)) {
+          field->content.set(name);
+        }
       }
       map.entries.push_back(std::move(entry));
     }
@@ -403,30 +423,82 @@ public:
 
   ui::Element view() {
     using namespace ui;
-    std::vector<Element> header;
-    std::vector<Element> body;
-    if (groups_.empty()) {
-      header.push_back(label("empty", "No settings schemas are installed."));
-    } else if (groups_.size() + pages.size() > 1) {
-      std::vector<std::string> headings;
-      for (const auto &group : groups_) {
-        headings.push_back(group.heading);
+    const bool list = groups_.size() + pages.size() > 1;
+    auto window = list ? pane() : pane("window");
+    if (!list) {
+      return window;
+    }
+    std::vector<std::string> titles;
+    for (const auto &group : groups_) {
+      titles.push_back(group.title);
+    }
+    for (const auto &page : pages) {
+      titles.push_back(page.heading);
+    }
+    auto chooser = listBox("pages", std::move(titles), shown_.bind(),
+                           {lifetime.token(), [this] { chosen(); }});
+    chooser.height = fill();
+    window.width = fill();
+    return row("window", {std::move(chooser), std::move(window)}, {.gap = 8});
+  }
+
+private:
+  struct Group {
+    std::string name;    // the domain these fields belong to
+    std::string heading; // the status line's name for it, with where it is
+    std::string title;   // the list of pages' name for it
+    size_t first = 0;
+    size_t count = 0;
+  };
+
+  // The list's row for a domain or page, by its name.
+  std::optional<size_t> indexOf(std::string_view name) const {
+    for (size_t index = 0; index < groups_.size(); ++index) {
+      if (groups_[index].name == name) {
+        return index;
       }
-      for (const auto &page : pages) {
-        headings.push_back(page.heading);
+    }
+    for (size_t index = 0; index < pages.size(); ++index) {
+      if (pages[index].name == name) {
+        return groups_.size() + index;
       }
-      header.push_back(
-          grid("domain-grid", {labelled("domain-row", label("domain-label", "Settings for"),
-                                        {comboBox("domain", std::move(headings), shown_.bind(),
-                                                  {lifetime.token(), [this] { chosen(); }})})}));
+    }
+    return std::nullopt;
+  }
+
+  // The group the list has selected, or null.
+  const Group *shownGroup() const {
+    const auto index = shown_.get();
+    return index && *index < groups_.size() ? &groups_[*index] : nullptr;
+  }
+
+  // The page the list has selected, or null.
+  const Page *shownPage() const {
+    const auto index = shown_.get();
+    return index && *index >= groups_.size() && *index - groups_.size() < pages.size()
+               ? &pages[*index - groups_.size()]
+               : nullptr;
+  }
+
+  // What is shown beside the list of pages, or as the whole window with no list: the settings or
+  // page, then the footer. A page or domain's content is keyed by its name, so each keeps its own
+  // scroll position and a new one starts at its top.
+  ui::Element pane(std::string name = "pane") {
+    using namespace ui;
+    std::vector<Element> contents;
+    if (groups_.empty() && pages.empty()) {
+      contents.push_back(label("empty", "No settings schemas are installed."));
     }
     if (const auto *page = shownPage()) {
       auto shown = scroll("page", {page->view()});
       shown.height = fill();
-      header.push_back(std::move(shown));
-      header.push_back(column("footer", {label("status", page->status ? page->status() : "")}));
-      return column("window", std::move(header), {.gap = 8});
+      auto keyed = column(page->name, {std::move(shown)});
+      keyed.height = fill();
+      contents.push_back(std::move(keyed));
+      contents.push_back(column("footer", {label("status", page->status ? page->status() : "")}));
+      return column(std::move(name), std::move(contents), {.gap = 8});
     }
+    std::vector<Element> body;
     if (const auto *shown = shownGroup()) {
       const auto &group = *shown;
       for (size_t index = group.first; index < group.first + group.count;) {
@@ -463,42 +535,17 @@ public:
     // The fields' labels share one column, so their controls line up.
     auto settings = scroll("settings", {grid("fields", std::move(body))});
     settings.height = fill();
-    header.push_back(std::move(settings));
+    auto keyed =
+        column(shownGroup() ? shownGroup()->name : std::string("none"), {std::move(settings)});
+    keyed.height = fill();
+    contents.push_back(std::move(keyed));
     auto help = paragraph(
         "help", "Tab / Shift+Tab: focus. Space: toggle/select. Arrows: choose, edit or scroll.",
         LabelStyle::Secondary);
-    header.push_back(column(
+    contents.push_back(column(
         "footer", {row("actions", {std::move(reset), spacer("action-space"), std::move(apply)}),
                    label("status", needed.empty() ? status : needed), std::move(help)}));
-    return column("window", std::move(header), {.gap = 8});
-  }
-
-private:
-  struct Group {
-    std::string name; // the domain these fields belong to
-    std::string heading;
-    size_t first = 0;
-    size_t count = 0;
-  };
-
-  // The group the drop-down names, or null.
-  const Group *shownGroup() const {
-    for (const auto &group : groups_) {
-      if (group.heading == shown_.get()) {
-        return &group;
-      }
-    }
-    return nullptr;
-  }
-
-  // The page the drop-down names, or null.
-  const Page *shownPage() const {
-    for (const auto &page : pages) {
-      if (page.heading == shown_.get()) {
-        return &page;
-      }
-    }
-    return nullptr;
+    return column(std::move(name), std::move(contents), {.gap = 8});
   }
 
   // A domain or page was chosen: a page is brought up to date.
@@ -565,12 +612,22 @@ private:
       before.emplace_back(entry->name, std::string());
     }
     map.entries.clear();
-    if (const auto *value = registry.get(map.key); value && value->isObject()) {
+    map.added = 0;
+    const auto *value = registry.get(map.key);
+    if (value && value->isObject()) {
       for (const auto &[name, member] : value->asObject()) {
         auto entry = makeEntry(map, name);
         for (auto &field : entry->fields) {
           loadField(*field, registry);
         }
+        map.entries.push_back(std::move(entry));
+      }
+    } else if (value && value->isArray() && !map.titleKey.empty()) {
+      for (const auto &element : value->asArray()) {
+        const auto *title = element.find(map.titleKey);
+        auto entry = makeEntry(map, title && title->isString() ? title->asString() : "");
+        entry->stored = element;
+        restoreEntry(map, *entry, element);
         map.entries.push_back(std::move(entry));
       }
     }
@@ -592,17 +649,33 @@ private:
   std::unique_ptr<Entry> makeEntry(Map &map, const std::string &name) {
     auto entry = std::make_unique<Entry>();
     entry->name = name;
+    // An array element's fields are named by when they were made, which only tells them apart; its
+    // values are read and written whole (loadMap, collectMap).
+    entry->key = map.titleKey.empty() ? path::join(map.key, name)
+                                      : path::join(map.key, "#" + std::to_string(map.added++));
     auto *form = target_;
     auto domain = std::move(domain_);
     target_ = &entry->fields;
     domain_ = map.domain;
     inEntry_ = true;
-    addObject(*map.entry, path::join(map.key, name), false);
+    if (typeOf(*map.entry) == "object") {
+      addObject(*map.entry, entry->key, false);
+    } else {
+      addProperty(*map.entry, entry->key, "Value", false);
+    }
     inEntry_ = false;
     target_ = form;
     domain_ = std::move(domain);
+    if (!map.titleKey.empty()) {
+      for (auto &field : entry->fields) {
+        field->hidden = field->hidden || field->key == path::join(entry->key, map.titleKey);
+      }
+    }
     return entry;
   }
+
+  // Whether a map's entries are one value each rather than an object of settings.
+  static bool scalar(const Map &map) { return typeOf(*map.entry) != "object"; }
 
   static Entry *find(Map &map, std::string_view name) {
     for (auto &entry : map.entries) {
@@ -638,6 +711,24 @@ private:
   // shipped entry back to the layers below the user's.
   void restoreMap(Map &map) {
     const auto *shipped = map.node->find("default");
+    if (!map.titleKey.empty()) {
+      for (auto &entry : map.entries) {
+        entry->removed = true;
+      }
+      if (shipped && shipped->isArray()) {
+        for (const auto &element : shipped->asArray()) {
+          const auto *title = element.find(map.titleKey);
+          auto entry = makeEntry(map, title && title->isString() ? title->asString() : "");
+          entry->added = true;
+          entry->stored = element;
+          restoreEntry(map, *entry, element);
+          map.entries.push_back(std::move(entry));
+        }
+      }
+      const auto names = entryNames(map);
+      map.selected.set(names.empty() ? std::string() : names.front());
+      return;
+    }
     for (auto &entry : map.entries) {
       const auto *value = (shipped && shipped->isObject()) ? shipped->find(entry->name) : nullptr;
       if (!value) {
@@ -668,10 +759,12 @@ private:
   // Shows a shipped entry's settings: what the shipped value says, else each setting's default.
   // They count as unedited, since putting the entry back writes them.
   static void restoreEntry(const Map &map, Entry &entry, const Value &shipped) {
-    const auto entryKey = path::join(map.key, entry.name);
+    const auto &entryKey = entry.key;
     for (auto &field : entry.fields) {
       const Value *value = nullptr;
-      if (field->key.size() > entryKey.size() + 1) {
+      if (field->key == entryKey) {
+        value = &shipped;
+      } else if (field->key.size() > entryKey.size() + 1) {
         value = element(*field,
                         shipped.atPath(std::string_view(field->key).substr(entryKey.size() + 1)));
       }
@@ -706,16 +799,28 @@ private:
     return readable;
   }
 
+  // A domain's name in the list of pages: its title alone for the system's, as the list holds
+  // little else, and its heading otherwise.
+  static std::string pageTitle(const std::string &name, const Value &document) {
+    const auto *title = document.find("title");
+    return name.rfind("system.", 0) == 0 && title && title->isString() ? title->asString()
+                                                                       : heading(name, document);
+  }
+
   static std::string typeOf(const Value &node) {
     const auto *type = node.find("type");
     return type && type->isString() ? type->asString() : std::string();
   }
 
   // A control's caption: the schema's title, then any range and unit it declares, so the user knows
-  // the limits before entering a value.
-  static std::string caption(const Value &node, const std::string &fallback) {
+  // the limits before entering a value. A control that shows them itself, as a slider and a spin
+  // box do, or that offers only values within them, is captioned by the title alone.
+  static std::string caption(const Value &node, const std::string &fallback, bool limits = true) {
     const auto *title = node.find("title");
     std::string result = title && title->isString() ? title->asString() : fallback;
+    if (!limits) {
+      return result;
+    }
     const auto *minimum = node.find("minimum");
     const auto *maximum = node.find("maximum");
     if (minimum != nullptr && maximum != nullptr) {
@@ -754,6 +859,22 @@ private:
            (!properties || !properties->isObject() || properties->asObject().empty());
   }
 
+  void addMap(const Value &node, const std::string &key, const std::string &name,
+              const Value &entry, std::string titleKey) {
+    auto map = std::make_unique<Map>();
+    map->key = key;
+    map->title = caption(node, name);
+    map->domain = domain_;
+    map->node = &node;
+    map->entry = &entry;
+    map->titleKey = std::move(titleKey);
+    if (const auto *noun = node.find("x-ui-entry-noun"); noun && noun->isString()) {
+      map->noun = noun->asString();
+    }
+    add(key, map->title, "map", node).map = map.get();
+    maps_.push_back(std::move(map));
+  }
+
   void addProperty(const Value &node, const std::string &key, const std::string &name,
                    bool readOnly) {
     const auto type = typeOf(node);
@@ -762,14 +883,7 @@ private:
       if (inEntry_ || readOnly) {
         return;
       }
-      auto map = std::make_unique<Map>();
-      map->key = key;
-      map->title = caption(node, name);
-      map->domain = domain_;
-      map->node = &node;
-      map->entry = node.find("additionalProperties");
-      add(key, map->title, "map", node).map = map.get();
-      maps_.push_back(std::move(map));
+      addMap(node, key, name, *node.find("additionalProperties"), {});
       return;
     }
     if (type == "object") {
@@ -782,9 +896,30 @@ private:
       return;
     }
 
-    auto &field = add(key, caption(node, name), type, node);
+    const bool slider = rangeOf(type, &node, "slider").has_value();
+    const auto spin = rangeOf(type, &node, "spin");
+    const bool presets = node.find("x-ui-presets") != nullptr;
+    auto &field =
+        add(key, caption(node, name, readOnly || (!slider && !spin && !presets)), type, node);
     field.readOnly = readOnly;
-    if (const auto *choices = node.find("enum"); choices && choices->isArray()) {
+    if (const auto *hidden = node.find("x-ui-hidden");
+        hidden && hidden->isBoolean() && hidden->asBoolean()) {
+      field.hidden = true;
+    }
+    if (spin) {
+      field.range = text::format(*node.find("minimum")) + " to " +
+                    text::format(*node.find("maximum")) + unitOf(node, true);
+    }
+    if (const auto *kind = node.find("x-ui-control");
+        applications && kind && kind->isString() && kind->asString() == "application") {
+      for (const auto &choice : applications()) {
+        field.choices.emplace_back(choice.value);
+        field.titles.push_back(choice.title);
+      }
+      return;
+    }
+    if (const auto *choices = presets ? node.find("x-ui-presets") : node.find("enum");
+        choices && choices->isArray()) {
       field.choices = choices->asArray();
       const auto *titles = node.find("x-ui-enum-titles");
       for (size_t i = 0; i < field.choices.size(); ++i) {
@@ -797,16 +932,27 @@ private:
     }
   }
 
-  // An array becomes one control per element; a schema-driven form cannot go further without a way
-  // to add and remove rows. Its length is whatever the schema fixes, so variable-length arrays are
-  // edited in the file or from the command line.
+  // An array of a fixed length is one control per element. One that varies is a list to add to,
+  // remove from and reorder if its items are single values, or a map's entries by a name if they
+  // are objects and the schema says which member names one (x-ui-entry-title); others are edited
+  // in the file or from the command line.
   void addArray(const Value &node, const std::string &key, const std::string &name, bool readOnly) {
     const auto *items = node.find("items");
     const auto *minimum = node.find("minItems");
     const auto *maximum = node.find("maxItems");
-    if (items == nullptr || minimum == nullptr || maximum == nullptr || !minimum->isInteger() ||
+    if (items == nullptr) {
+      return;
+    }
+    if (minimum == nullptr || maximum == nullptr || !minimum->isInteger() ||
         !maximum->isInteger() || minimum->asInteger() != maximum->asInteger() ||
         minimum->asInteger() <= 0) {
+      if (const auto type = typeOf(*items);
+          type == "string" || type == "integer" || type == "number") {
+        add(key, caption(node, name), "array", node).readOnly = readOnly;
+      } else if (const auto *title = node.find("x-ui-entry-title");
+                 type == "object" && title && title->isString() && !readOnly && !inEntry_) {
+        addMap(node, key, name, *items, title->asString());
+      }
       return;
     }
     add(key, caption(node, name), "object", node);
@@ -870,8 +1016,8 @@ private:
   // rule's file when the rule makes a URL.
   std::string missing() const {
     auto filled = [](const std::vector<std::unique_ptr<Field>> &fields, const Field &field) {
-      return field.type == "object" || field.type == "boolean" || field.map || field.readOnly ||
-             !field.content.get().empty() || emptyAllowed(field) ||
+      return field.type == "object" || field.type == "boolean" || field.type == "array" ||
+             field.map || field.readOnly || !field.content.get().empty() || emptyAllowed(field) ||
              !written(fields, 0, fields.size(), field);
     };
     // The domain's heading, then an array element's array, as their headings show them.
@@ -901,7 +1047,9 @@ private:
     for (const auto &map : maps_) {
       for (const auto &entry : map->entries) {
         for (const auto &field : entry->fields) {
-          if (!entry->removed && !filled(entry->fields, *field)) {
+          // An entry that is one value has nothing to write until it has that value.
+          const bool empty = entry->added && scalar(*map) && field->content.get().empty();
+          if (!entry->removed && (empty || !filled(entry->fields, *field))) {
             return "Apply needs a value for " + place(*field) + map->title + " / " + entry->name +
                    " / " + titled(entry->fields, *field) + ".";
           }
@@ -940,8 +1088,11 @@ private:
   // An entry added here is written as an empty object, which takes its entry schema's defaults,
   // then with any of its settings edited since.
   static bool collectMap(const Map &map, Changes &changes, Diagnostic &error) {
+    if (!map.titleKey.empty()) {
+      return collectArray(map, changes, error);
+    }
     for (const auto &entry : map.entries) {
-      const auto key = path::join(map.key, entry->name);
+      const auto &key = entry->key;
       if (entry->removed) {
         if (!entry->added) {
           changes.removals.push_back(key);
@@ -951,7 +1102,7 @@ private:
       if (entry->reset) {
         changes.resets.push_back(key);
       }
-      if (entry->added) {
+      if (entry->added && !scalar(map)) {
         changes.updates.push_back({key, Value(Value::Object{})});
       }
       for (const auto &field : entry->fields) {
@@ -959,6 +1110,36 @@ private:
           return false;
         }
       }
+    }
+    return true;
+  }
+
+  // An array is written whole if any entry changed: each element as it was, with what was edited
+  // of it, so members the form has no control for are kept.
+  static bool collectArray(const Map &map, Changes &changes, Diagnostic &error) {
+    bool changed = false;
+    Value::Array elements;
+    for (const auto &entry : map.entries) {
+      changed = changed || entry->added || entry->removed;
+      if (entry->removed) {
+        continue;
+      }
+      Value element = entry->stored.isObject() ? entry->stored : Value(Value::Object{});
+      for (const auto &field : entry->fields) {
+        if (field->type == "object" || field->readOnly || !edited(*field)) {
+          continue;
+        }
+        changed = true;
+        Value single;
+        if (!value(*field, single, error)) {
+          return false;
+        }
+        element.setPath(field->key.substr(entry->key.size() + 1), std::move(single));
+      }
+      elements.push_back(std::move(element));
+    }
+    if (changed) {
+      changes.updates.push_back({map.key, Value(std::move(elements))});
     }
     return true;
   }
@@ -1020,16 +1201,18 @@ private:
     double minimum, maximum, step;
   };
 
-  // Unsupported or incomplete slider annotations leave the ordinary numeric text field.
-  static std::optional<SliderRange> sliderRange(const Field &field, const Value *schema) {
-    if (!schema || (field.type != "number" && field.type != "integer")) {
+  // The range of a number annotated as this kind of control. Unsupported or incomplete annotations
+  // leave the ordinary numeric text field.
+  static std::optional<SliderRange> rangeOf(std::string_view type, const Value *schema,
+                                            std::string_view kind) {
+    if (!schema || (type != "number" && type != "integer")) {
       return {};
     }
     const auto *control = schema->find("x-ui-control");
     const auto *minimum = schema->find("minimum");
     const auto *maximum = schema->find("maximum");
     const auto *step = schema->find("x-ui-step");
-    if (!control || !control->isString() || control->asString() != "slider" || !minimum ||
+    if (!control || !control->isString() || control->asString() != kind || !minimum ||
         !minimum->isNumber() || !maximum || !maximum->isNumber() || (step && !step->isNumber())) {
       return {};
     }
@@ -1041,7 +1224,7 @@ private:
       return {};
     }
     // Every integer in this range is representable by the toolkit's float binding.
-    if (field.type == "integer" &&
+    if (type == "integer" &&
         (std::abs(range.minimum) > 16777216 || std::abs(range.maximum) > 16777216 ||
          std::floor(range.minimum) != range.minimum || std::floor(range.maximum) != range.maximum ||
          std::floor(range.step) != range.step)) {
@@ -1072,7 +1255,73 @@ private:
                                                            : Value(number)));
   }
 
+  // Adds what shows a field to `into`: its row or rows, with the schema's description as their
+  // tooltip and disabled while the setting another one depends on says so.
   void control(Field &field, std::vector<ui::Element> &into) {
+    if (field.hidden) {
+      return;
+    }
+    const size_t first = into.size();
+    controlRows(field, into);
+    const bool enabled = available(field);
+    auto tip = tooltip(field);
+    for (size_t index = first; index < into.size(); ++index) {
+      decorate(into[index], enabled, tip);
+    }
+  }
+
+  static void decorate(ui::Element &element, bool enabled, const std::string &tip) {
+    element.enabled = element.enabled && enabled;
+    if (element.tooltip.empty()) {
+      element.tooltip = tip;
+    }
+    for (auto &child : element.children) {
+      decorate(child, enabled, tip);
+    }
+  }
+
+  // Its description, and the limits its caption has no room for.
+  static std::string tooltip(const Field &field) {
+    const auto *schema = field.array && field.node ? field.node->find("items") : field.node;
+    const auto *description = schema ? schema->find("description") : nullptr;
+    auto text = description && description->isString() ? description->asString() : std::string();
+    if (!field.range.empty()) {
+      text += (text.empty() ? "" : "\n") + field.range + ".";
+    }
+    return text;
+  }
+
+  // Whether the setting the schema makes this one depend on, `x-ui-enabled-when` naming a sibling
+  // key and the value it has to have, has it. A sibling that is not there is no reason to disable.
+  bool available(const Field &field) {
+    const auto *schema = field.array && field.node ? field.node->find("items") : field.node;
+    const auto *when = schema ? schema->find("x-ui-enabled-when") : nullptr;
+    const auto *key = when && when->isObject() ? when->find("key") : nullptr;
+    const auto *wanted = when && when->isObject() ? when->find("value") : nullptr;
+    const auto dot = field.key.rfind('.');
+    if (!key || !key->isString() || !wanted || dot == std::string::npos) {
+      return true;
+    }
+    const auto *sibling = this->field(field.key.substr(0, dot + 1) + key->asString());
+    if (!sibling) {
+      return true;
+    }
+    return sibling->type == "boolean"
+               ? wanted->isBoolean() && sibling->flag.get() == wanted->asBoolean()
+               : sibling->content.get() == text::format(*wanted);
+  }
+
+  static std::string unitOf(const Value &node, bool spaced) {
+    const auto *unit = node.find("x-ui-unit");
+    if (!unit || !unit->isString()) {
+      return {};
+    }
+    const auto &name = unit->asString();
+    const bool joined = name == "%" || name == "x";
+    return (spaced || !joined ? " " : "") + name;
+  }
+
+  void controlRows(Field &field, std::vector<ui::Element> &into) {
     using namespace ui;
     if (field.map) {
       mapControl(*field.map, into);
@@ -1085,10 +1334,15 @@ private:
       return;
     }
     // Each setting is one line: its label in the column the form's labels share, then its control.
-    const auto id = field.key + suffix(field);
+    const auto id = identity(field);
     if (field.readOnly) {
-      const auto shown = field.type == "boolean" ? std::string(field.flag.get() ? "true" : "false")
-                                                 : field.content.get();
+      auto shown = field.type == "boolean" ? std::string(field.flag.get() ? "true" : "false")
+                                           : field.content.get();
+      for (size_t i = 0; i < field.choices.size(); ++i) {
+        if (text::format(field.choices[i]) == shown) {
+          shown = field.titles[i];
+        }
+      }
       into.push_back(
           labelled(id, label(id + "-label", field.title), {label(id + "-value", shown)}));
       return;
@@ -1103,9 +1357,14 @@ private:
                                          }})}));
       return;
     }
+    if (field.type == "array") {
+      listControl(field, id, into);
+      return;
+    }
     if (!field.choices.empty()) {
       if (const auto *kind = field.node ? field.node->find("x-ui-control") : nullptr;
-          kind && kind->isString() && kind->asString() == "dropdown") {
+          kind && kind->isString() &&
+          (kind->asString() == "dropdown" || kind->asString() == "application")) {
         dropdownControl(field, id, into);
         return;
       }
@@ -1148,7 +1407,25 @@ private:
         return;
       }
     }
-    if (auto range = sliderRange(field, schema)) {
+    if (const auto *kind = schema ? schema->find("x-ui-control") : nullptr;
+        kind && kind->isString() && kind->asString() == "font" && field.type == "string" &&
+        fontFamilies) {
+      fontControl(field, id, *schema, into);
+      return;
+    }
+    if (auto range = rangeOf(field.type, schema, "spin")) {
+      std::vector<Element> controls;
+      controls.push_back(spinBox(
+          id, field.title, field.content.bind(), {range->minimum, range->maximum, range->step},
+          {lifetime.token(), [this] { status = "Preview updated; not yet applied."; }}));
+      if (const auto *unit = schema->find("x-ui-unit"); unit && unit->isString()) {
+        controls.push_back(label(id + "-unit", unit->asString()));
+      }
+      into.push_back(
+          labelled(id + "-row", label(id + "-label", title(field)), std::move(controls)));
+      return;
+    }
+    if (auto range = rangeOf(field.type, schema, "slider")) {
       Value number;
       if (text::parse(field.content.get(), field.type, number) && number.isNumber()) {
         field.number.set(static_cast<float>(number.asNumber()));
@@ -1159,7 +1436,7 @@ private:
                              slide(field, range);
                              status = "Preview updated; not yet applied.";
                            }});
-      auto readout = label(id + "-value", field.content.get());
+      auto readout = label(id + "-value", field.content.get() + unitOf(*schema, false));
       readout.width = 64;
       into.push_back(labelled(id + "-row", label(id + "-label", title(field)),
                               {std::move(track), std::move(readout)}));
@@ -1177,12 +1454,17 @@ private:
     into.push_back(labelled(id + "-row", label(id + "-label", title(field)), {field_(field)}));
   }
 
-  // An enum as a drop-down of its titles, for a list too long for radio buttons. A value the enum
-  // does not list, which the store would refuse, is shown as it is spelled.
+  // A choice as a drop-down of its titles, for a list too long for radio buttons or values with
+  // better names. A value it does not list, as a number between its presets or an application no
+  // longer installed, is shown as it is spelled.
   void dropdownControl(Field &field, const std::string &id, std::vector<ui::Element> &into) {
     using namespace ui;
     auto titles = field.titles;
-    std::string current = field.content.get();
+    auto current = field.content.get();
+    if (const auto *unit = field.node ? field.node->find("x-ui-unit") : nullptr;
+        unit && unit->isString() && !current.empty()) {
+      current += " " + unit->asString();
+    }
     for (size_t i = 0; i < field.choices.size(); ++i) {
       if (text::format(field.choices[i]) == field.content.get()) {
         current = field.titles[i];
@@ -1202,6 +1484,135 @@ private:
                                          }
                                          status = "Preview updated; not yet applied.";
                                        }})}));
+  }
+
+  // A font family as a drop-down of the installed ones, or of those with fixed-pitch faces with
+  // `x-ui-font: "fixed"`. A family not installed is still shown, as what the setting says.
+  void fontControl(Field &field, const std::string &id, const Value &schema,
+                   std::vector<ui::Element> &into) {
+    using namespace ui;
+    const auto *pitch = schema.find("x-ui-font");
+    auto families = fontFamilies(pitch && pitch->isString() && pitch->asString() == "fixed");
+    const auto &value = field.content.get();
+    if (!value.empty() && std::find(families.begin(), families.end(), value) == families.end()) {
+      families.push_back(value);
+    }
+    into.push_back(labelled(
+        id + "-row", label(id + "-label", title(field)),
+        {comboBox(id, std::move(families), field.content.bind(),
+                  {lifetime.token(), [this] { status = "Preview updated; not yet applied."; }})}));
+  }
+
+  // A list of values to add to, remove from and reorder: the rows, with what edits them beside
+  // them, and below them a field to add one by. The whole list is the field's content, in its JSON
+  // spelling, so it loads, compares and applies as any other value does.
+  void listControl(Field &field, const std::string &id, std::vector<ui::Element> &into) {
+    using namespace ui;
+    const auto values = listValues(field);
+    std::vector<std::string> rows;
+    for (const auto &value : values) {
+      rows.push_back(text::format(value));
+    }
+    auto selected = field.row.get();
+    if (selected && *selected >= rows.size()) {
+      selected = rows.empty() ? std::nullopt : std::optional<size_t>(rows.size() - 1);
+      field.row.set(selected);
+    }
+    const bool any = selected.has_value() && !busy;
+    auto action = [this, &field](auto &&act) {
+      return ui::Action{lifetime.token(), [this, &field, act] {
+                          act(field);
+                          status = "Preview updated; not yet applied.";
+                        }};
+    };
+    auto rowsBox = listBox(id, std::move(rows), field.row.bind());
+    rowsBox.height = 92;
+    rowsBox.width = fill();
+    auto wide = [](Element element) {
+      element.width = 88;
+      return element;
+    };
+    auto buttons = column(
+        id + "-edit",
+        {wide(button(id + "-up", "Move up", action([](Field &item) { moveItem(item, -1); }),
+                     any && *selected > 0)),
+         wide(button(id + "-down", "Move down", action([](Field &item) { moveItem(item, 1); }),
+                     any && *selected + 1 < values.size())),
+         wide(button(id + "-remove", "Remove", action([](Field &item) { removeItem(item); }),
+                     any))});
+    auto typed = ui::field(id + "-item", "", field.item.bind(), {.compact = true});
+    auto add = [this, &field] { addItem(field); };
+    typed.action = {lifetime.token(), add};
+    auto adding =
+        row(id + "-add-row",
+            {std::move(typed), wide(button(id + "-add", "Add", {lifetime.token(), add}, !busy))});
+    into.push_back(labelled(
+        id + "-row", label(id + "-label", title(field)),
+        {column(id + "-editor",
+                {row(id + "-rows", {std::move(rowsBox), std::move(buttons)}), std::move(adding)})},
+        {.alignTop = true}));
+  }
+
+  static std::vector<Value> listValues(const Field &field) {
+    Value list;
+    if (field.content.get().empty() || !text::parse(field.content.get(), "array", list) ||
+        !list.isArray()) {
+      return {};
+    }
+    return list.asArray();
+  }
+
+  static void setList(Field &field, std::vector<Value> values) {
+    field.content.set(text::format(Value(Value::Array(std::move(values)))));
+  }
+
+  static void moveItem(Field &field, int by) {
+    auto values = listValues(field);
+    const auto selected = field.row.get();
+    if (!selected || *selected + by >= values.size()) {
+      return;
+    }
+    std::swap(values[*selected], values[*selected + by]);
+    field.row.set(*selected + by);
+    setList(field, std::move(values));
+  }
+
+  static void removeItem(Field &field) {
+    auto values = listValues(field);
+    const auto selected = field.row.get();
+    if (!selected || *selected >= values.size()) {
+      return;
+    }
+    values.erase(values.begin() + static_cast<long>(*selected));
+    setList(field, std::move(values));
+  }
+
+  // Adds what was typed after the selected row, or at the end, as a value of the items' type.
+  // Refused, with the reason in the status line, if it is empty or already listed.
+  void addItem(Field &field) {
+    const auto typed = field.item.get();
+    if (typed.empty()) {
+      status = "Type an item to add first.";
+      return;
+    }
+    auto values = listValues(field);
+    const auto *items = field.node ? field.node->find("items") : nullptr;
+    Value added;
+    if (!text::parse(typed, items ? typeOf(*items) : "string", added)) {
+      status = typed + " is not a value " + field.title + " can hold.";
+      return;
+    }
+    if (std::find(values.begin(), values.end(), added) != values.end()) {
+      status = typed + " is already in " + field.title + ".";
+      return;
+    }
+    const auto selected = field.row.get();
+    const size_t at = selected && *selected < values.size() ? *selected + 1 : values.size();
+    values.insert(values.begin() + static_cast<long>(at), std::move(added));
+    field.row.set(at);
+    field.item.set(std::string());
+    setList(field, std::move(values));
+    status = "Added " + typed + "; not yet applied.";
   }
 
   // The zones zoneTable lists, by region and sorted: America to New_York,
@@ -1337,21 +1748,22 @@ private:
     auto heading = label(map.key, map.title, LabelStyle::Heading);
     heading.height = 26;
     into.push_back(std::move(heading));
+    auto named = map.noun;
+    named[0] = static_cast<char>(std::toupper(static_cast<unsigned char>(named[0])));
     auto names = entryNames(map);
     if (names.empty()) {
-      into.push_back(labelled(map.key + "-entries-row",
-                              label(map.key + "-entries-label", "Entries"),
+      into.push_back(labelled(map.key + "-entries-row", label(map.key + "-entries-label", named),
                               {label(map.key + "-none", "None")}));
     } else {
       into.push_back(labelled(
-          map.key + "-entries-row", label(map.key + "-entries-label", "Entry"),
+          map.key + "-entries-row", label(map.key + "-entries-label", named),
           {comboBox(map.key + "-entries", std::move(names), map.selected.bind()),
            button(map.key + "-remove", "Remove",
                   {lifetime.token(), [this, &map] { removeEntry(map, map.selected.get()); }},
                   !busy)}));
     }
     into.push_back(labelled(
-        map.key + "-add-row", label(map.key + "-add-label", "New entry"),
+        map.key + "-add-row", label(map.key + "-add-label", "New " + map.noun),
         {ui::field(map.key + "-name", "", map.name.bind(), {.compact = true}),
          button(map.key + "-add", "Add",
                 {lifetime.token(), [this, &map] { addEntry(map, map.name.get()); }}, !busy)}));
@@ -1366,6 +1778,14 @@ private:
     return field.array ? "-" + std::to_string(field.element) : std::string();
   }
 
+  // What keys a field's control: its key, with any slash a map entry's name holds, as a media
+  // type's does, spelled as an element's key can hold it.
+  static std::string identity(const Field &field) {
+    auto id = field.key + suffix(field);
+    std::replace(id.begin(), id.end(), '/', '|');
+    return id;
+  }
+
   // A field without its own caption, since its label is beside it: compact, with no hint.
   static ui::Element field_(Field &item) {
     ui::FieldOptions options{.compact = true};
@@ -1374,7 +1794,7 @@ private:
     if (maximum && maximum->isInteger() && maximum->asInteger() >= 0) {
       options.maxLength = std::min(options.maxLength, static_cast<size_t>(maximum->asInteger()));
     }
-    return ui::field(item.key + suffix(item), "", item.content.bind(), options);
+    return ui::field(identity(item), "", item.content.bind(), options);
   }
 
   // Held by pointer since ui::State can be neither copied nor moved, and a field's address must
@@ -1388,8 +1808,8 @@ private:
   std::string domain_;
   bool inEntry_ = false;
 
-  // The heading of the domain shown, which the drop-down binds to.
-  ui::State<std::string> shown_{std::string()};
+  // The row selected in the list of pages: a domain, or a page after them.
+  ui::State<std::optional<size_t>> shown_{std::nullopt};
 
   // zoneTable's zones, once read.
   bool zonesRead_ = false;

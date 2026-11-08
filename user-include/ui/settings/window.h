@@ -2,12 +2,14 @@
 #include <base/async.h>
 #include <base/log.h>
 #include <base/timer.h>
+#include <functional>
 #include <memory>
 #include <settings/registry.h>
 #include <settings/watcher.h>
 #include <string>
 #include <ui/appearance.h>
 #include <ui/files/listing.h>
+#include <ui/fonts.h>
 #include <ui/host.h>
 #include <ui/settings/form.h>
 #include <utility>
@@ -41,6 +43,8 @@ public:
     std::string domain;
     // Pages of the window's own, after the domains (Form::Page).
     std::vector<Form::Page> pages;
+    // The applications an application setting chooses among (Form::applications), if any does.
+    std::function<std::vector<Form::Choice>()> applications;
   };
 
   FormWindow(base::Executor &executor, Registry registry, Options options)
@@ -50,6 +54,8 @@ public:
             hostOptions()),
         dialog_(executor, host), smoke_(options_.smoke) {
     form.pages = std::move(options_.pages);
+    form.applications = std::move(options_.applications);
+    form.fontFamilies = ui::installedFamilies;
     form.save = [this] {
       if (!running_ || form.busy) {
         return;
@@ -83,6 +89,7 @@ public:
 
   base::Task start(base::Channel channel = {}) {
     Work held(*this);
+    const bool own = !channel.valid();
     auto opened = channel.valid()
                       ? co_await host.window().attach(std::move(channel))
                       : co_await host.window().open(options_.name.c_str(), window::Role::kTiled,
@@ -97,6 +104,14 @@ public:
     loadModel();
     follow();
     style();
+    // Its own, not a window a test made for it. Half the screen, where a floating window opens with
+    // no size of its own, is too little to read a form in. The compositor keeps it on the screen.
+    if (own) {
+      (void)co_await host.window().setSize(width(), kHeight);
+      if (!running_) {
+        co_return;
+      }
+    }
     if (!fonts_.open(appearance_)) {
       fail("Could not load the settings window's font.");
       co_return;
@@ -116,12 +131,17 @@ public:
   void close() { host.close(); }
 
 private:
+  // The size it asks for, in logical units: wider beside the list of pages it has with several.
+  static constexpr uint32_t kHeight = 540;
+  uint32_t width() const { return registry_.domains().size() + form.pages.size() > 1 ? 760 : 560; }
+
   // The form. A file dialog over it is the Open service's, in a dialog of this window.
   ui::Element view() { return form.view(); }
 
   ui::WindowHost::Options hostOptions() {
     ui::WindowHost::Options options;
     options.name = options_.name;
+    options.tooltips = true;
     options.ended = [this](ui::WindowHost::End end) {
       if (end != ui::WindowHost::End::Closed) {
         result = 1;

@@ -1,56 +1,71 @@
 # Settings
 
 Run `Settings` from the launcher or a shell. Its window opens
-[floating](../../services/windows.md#floating-windows) in the middle of the screen.
+[floating](../../services/windows.md#floating-windows) in the middle of the screen, 760 by 540
+units, or as much of that as fits.
 
 The window is generated from the installed schemas. [The form](../../user-include/ui/settings/form.h) walks
 every system domain -- each `system.*` schema in `/Desktop/Settings/System` --
 and builds one control per leaf key using the
-[native controls](../../library/ui/README.md). A drop-down list at the top names
-each domain, and the window shows the settings of the one chosen there; choosing
-another shows its settings instead. After the domains, it names the [Privacy](#privacy) page. Applications' domains are not shown: an
+[native controls](../../library/ui/README.md). A [list](../../library/ui/README.md#list-boxes) down
+the window's left side names each domain, and the window shows the settings of the one selected
+there beside it; choosing another shows its settings instead. After the domains, it names the
+[Privacy](#privacy) page. Applications' domains are not shown: an
 application presents its own settings in a window of its own, though the
 command line below reaches them. The schema chooses each control:
 
 | Schema | Control |
 |---|---|
-| anything under `"readOnly": true` | a label showing the value |
+| anything under `"readOnly": true` | a label showing the value, an enum's by its title |
 | `"type": "boolean"` | checkbox |
 | a property with `enum` | a column of radio buttons bound to the selected value, captioned by the parallel `x-ui-enum-titles` where the schema gives them |
 | a property with `enum` and `"x-ui-control": "dropdown"` | a drop-down of the same captions, for a list too long for radio buttons |
+| a number with `"x-ui-control": "dropdown"` and `x-ui-presets` | a drop-down of those values, captioned by the parallel `x-ui-enum-titles`, for a range people choose a few round values from; the presets do not constrain the value, and one between them is shown as it is spelled, with its unit |
 | `"type": "string", "format": "color"` | a color picker with a swatch and hex field |
-| a bounded number or integer with `"x-ui-control": "slider"` | a horizontal slider with a value readout |
+| a bounded number or integer with `"x-ui-control": "slider"` | a horizontal slider with a readout of its value and unit |
+| a bounded number or integer with `"x-ui-control": "spin"` | a [spin box](../../library/ui/README.md#spin-boxes) stepping by `x-ui-step`, with its unit beside it, for an exact value from a small range |
 | `"type": "object"` | a heading, and the properties below it |
-| an object with only `additionalProperties`, a map | a heading, a drop-down of its entries with Remove, a name field with Add, and the chosen entry's settings |
+| an object with only `additionalProperties`, a map | a heading, a drop-down of its entries with Remove, a name field with Add, and the chosen entry's settings, or its one control if the entries are single values; see [Maps](#maps) |
+| an array of objects with `x-ui-entry-title` | the same, each element named by that member; see [Maps](#maps) |
 | a string with `"x-ui-keys-of": "<map>"` | a drop-down of that map's entries, the map's key relative to the domain |
+| a string with `"x-ui-control": "font"` | a drop-down of the installed font families, or with `"x-ui-font": "fixed"` of those with fixed-pitch faces |
+| a string with `"x-ui-control": "application"` | a drop-down of the installed applications that open files or URLs, by the names people see |
 | a string with `"x-ui-control": "zone"` | a time zone: a drop-down of regions, UTC first, and one of the chosen region's places from the database's `zone1970.tab`; see [time zones](../../services/time.md#the-systems-zone) |
 | a string with `"x-ui-control": "file"` | a path: a text field with Browse, which opens an [open dialog](../../library/ui/files.md#dialogs) offering the kinds of file `x-ui-file-types` lists, each a `name` and its `extensions`; the path chosen fills the field |
 | a fixed-length array | a bounded scroll of one control per element |
+| an array of single values of any length | a list of its items with Move up, Move down and Remove, and a field with Add; items are written in the order shown |
 | anything else | a text field |
 
-The category selector stays at the top. Settings scroll in the space between it and a fixed
-footer: Restore defaults on the left, Apply on the right, followed by status and quieter keyboard
-help. Object and array headings use bold text and extra space around their rows. The viewport
-grows with the window; arrays retain their own bounded scrolling inside it.
+Besides those, `"x-ui-enabled-when": {"key": "<sibling>", "value": <value>}` disables a setting and
+its caption while the sibling key has another value, such as a static address while addressing is
+automatic. `"x-ui-hidden": true` shows no control for a key the form still loads and writes, and
+`x-ui-entry-noun` names a map's entries in its controls. A control's tooltip is the schema's
+`description`, with a spin box's limits after it.
+
+The list of pages runs the height of the window. Settings scroll in the space beside it and above a
+fixed footer: Restore defaults on the left, Apply on the right, followed by status and quieter
+keyboard help. Object and array headings use bold text and extra space around their rows. The
+viewport grows with the window; arrays retain their own bounded scrolling inside it. Each page keeps
+its scroll position while another is shown.
 
 Each setting has its label, then its control; radio choices form a column whose
 caption aligns with the first option. The labels share a column as wide as the
 domain's widest, so the controls line up, and a check box sits in the
-control column with its title after it. A label is the schema's `title` followed by
+control column with its title after it. A text field's label is the schema's `title` followed by
 any `minimum`, `maximum` and `x-ui-unit` it declares, so the range is visible before
-it is enforced. Adding
-a property to a schema adds a setting to this window; `form.h` names none.
+it is enforced; a slider, spin box or drop-down of presets shows those itself and is labeled by the
+title alone. Adding a property to a schema adds a setting to this window; `form.h` names none.
 
-Slider annotations require numeric `minimum` and `maximum` with a nonempty range
+Slider and spin box annotations require numeric `minimum` and `maximum` with a nonempty range
 the toolkit's float binding can represent. `x-ui-step` supplies a positive step,
-one by default; Page Up/Down moves ten steps, capped at the range. Integer sliders
+one by default; Page Up/Down moves ten steps, capped at the range. Integer sliders and spin boxes
 require integer bounds and steps, with bounds within ±16777216. Incomplete or
 unsupported annotations use a text field. Enum and read-only declarations take
 precedence. These annotations select the UI; they do not constrain values written
 through the settings registry.
 
 Mouse and touchpad pointer speeds and touchpad tap sensitivity use steps of
-0.05; display brightness uses steps of one percent. Dragging, arrow keys and the
+0.05; display brightness, audio volume and the desktop bar's opacity use steps of one percent. Dragging, arrow keys and the
 wheel update the preview and readout; Apply saves it. Values loaded between steps retain their exact stored spelling
 until the slider is moved. Number gestures write seven significant decimal digits,
 with exact schema bounds at the endpoints. Defaults, domain switching and changes
@@ -65,12 +80,12 @@ reading the domain through its registry rather than opening it a second time. Sc
 shapes no installed schema uses yet are covered by
 [the host test](controls_test.cpp) with its own fixtures.
 
-The drop-down lists domains with `system` first, then the rest, each alphabetically,
-and the window opens on the first, or on the one `--domain` names, as in
+The list names domains with `system` first, then the rest, each alphabetically by the title it
+shows, and the window opens on the first, or on the one `--domain` names, as in
 `Settings --domain system.display`, or a `settings:system.display`
 [intent](../../services/open.md#intents) does, which is how the [launcher](../shell/launcher.md)'s
 Settings menu opens it. A form over one domain, as an application's
-settings window is, has no drop-down. Edits in a domain are kept while another is shown.
+settings window is, has no list. Edits in a domain are kept while another is shown.
 Values are loaded from the installed domains and saved under `/User/Settings`.
 Apply writes only the controls that were edited in the window, validating each
 domain's update against its JSON Schema before atomically replacing that domain's
@@ -80,8 +95,7 @@ itself for a pending update, or while any domain has an edited field left empty,
 is a plain string the schema lets be empty (no `format`, and no `minLength` above zero), such as a
 path left unset. A field that is empty because its optional key is unset, and that was not edited,
 is not written and does not disable Apply. While one disables it, the status line names it, by
-domain, then any map entry, then setting, as in `Apply needs a value for System / Display / Display
-scaling (0.5-4 x).`, so one on a page not shown can be found. Apply completes a half-second timer-backed preview update. Restore defaults puts the shown domain's controls back
+domain, then any map entry, then setting, as in `Apply needs a value for System / Install / Source.`, so one on a page not shown can be found. Apply completes a half-second timer-backed preview update. Restore defaults puts the shown domain's controls back
 to what its schema declares, without writing; a control it changes counts as edited. Closing during an update cancels it and drains outstanding
 window work.
 
@@ -102,9 +116,10 @@ list or color panel handles it. Appearance colors use the
 the form until Apply, and Restore defaults resets its bound value. Text
 fields use the [native editing contract](../../library/ui/README.md#text-editing).
 Wheel and Page Up/Page Down scroll the list; Up/Down scroll when focus is outside
-a radio group, combo box or open color panel. Tab also brings focused controls into the settings
+a radio group, combo box, list, spin box or open color panel; in the list of pages they choose a
+page. Tab also brings focused controls into the settings
 viewport. In a short window the settings
-body scrolls while the selector and footer stay visible, provided the window has room for their
+body scrolls while the list and footer stay visible, provided the window has room for their
 fixed heights. The scroll bar's arrows, channel and thumb work with the pointer. Labels clip
 rather than wrap, including status and help text in narrow windows.
 
@@ -114,7 +129,7 @@ A map is a collection a person adds to, such as the Terminal's color schemes: an
 object whose members its schema does not name, only their shape. The form lists
 its entries in a drop-down and shows the chosen entry's settings below. Add makes
 an entry of the name typed beside it, with its settings at the entry schema's
-defaults; a name already in the map, or none, is refused with the reason in the
+defaults, or a single value to give before Apply; a name already in the map, or none, is refused with the reason in the
 status line. Remove takes the chosen entry out, whether a person added it or the
 schema ships it. Like any edit, both stay in the window until Apply, which writes
 an added entry as an empty object with any settings edited since, and a removed
@@ -123,6 +138,11 @@ shipped entry as the `null` that removes it (see
 Restore defaults shows the schema's entries again with their shipped settings,
 dropping the others; Apply then puts each shipped entry back with `reset`.
 
+An array of objects shows the same way, each element named by the member `x-ui-entry-title` gives
+(which has no control of its own, and which Add sets from the name typed), such as a known Wi-Fi
+network by its name. Apply writes the array whole, each element with what was edited of it, so
+members the form has no control for are kept.
+
 A map being edited keeps its entries when its domain changes elsewhere, with its
 controls refreshed as any others are; one nobody is editing is read again whole,
 so an entry another program adds appears. A map inside a map's entry is not
@@ -130,7 +150,7 @@ edited in the window.
 
 ## Privacy
 
-The last entry in the drop-down is the Privacy page rather than a domain: what each application was
+The last entry in the list is the Privacy page rather than a domain: what each application was
 allowed, as the [Policy service](../../services/policy.md#the-privacy-page) keeps it
 ([privacy.cpp](privacy.cpp)). `Settings --domain privacy`, or a `settings:privacy` intent, opens on
 it. Its introduction says that what an application has without being asked, such as its windows and
@@ -154,7 +174,8 @@ appears then. Settings holds `policy:manage` for it, which no bundle may declare
 
 ## Application settings windows
 
-An application shows its own settings in a window of its own, built the same way:
+An application shows its own settings in a window of its own, 560 by 540 units, built the same
+way:
 [`FormWindow`](../../user-include/ui/settings/window.h) over a `Registry` that holds
 only the application's domain, opened with `domain::openApplication` and given to
 it with `Registry::adopt`. `Terminal --settings` is the Terminal's, which the Terminal's menu
@@ -179,7 +200,7 @@ change is noticed.
 - A control that has not been edited shows the new value, and the status line
   says the window was updated.
 - A control being edited keeps the edit. Its caption names the new stored
-  value (`Display scaling (0.5-4 x) [changed elsewhere to 1.25]`) until the
+  value (`Display scaling [changed elsewhere to 1.25]`) until the
   edit is changed to match it or applied, and the status line says Apply keeps
   the edits. Applying writes the edit over the other change.
 - A read-only key always shows the new value.

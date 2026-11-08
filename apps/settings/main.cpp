@@ -2,6 +2,7 @@
 #include <ui/settings/text.h>
 #include <ui/settings/window.h>
 
+#include <applications/catalog.h>
 #include <base/process.h>
 #include <cstdio>
 #include <cstdlib>
@@ -182,9 +183,20 @@ int run(int argc, char **argv) {
   }
   // The Privacy page follows the domains; settings:privacy opens on it.
   PrivacyPage privacy(executor);
-  FormWindow application(
-      executor, std::move(registry),
-      {.name = "Settings", .smoke = smoke, .domain = std::move(domain), .pages = {privacy.page()}});
+  FormWindow application(executor, std::move(registry),
+                         {.name = "Settings",
+                          .smoke = smoke,
+                          .domain = std::move(domain),
+                          .pages = {privacy.page()},
+                          .applications = [] {
+                            applications::Catalog catalog;
+                            catalog.read();
+                            std::vector<Form::Choice> choices;
+                            for (const auto &handler : catalog.handlers()) {
+                              choices.push_back({handler.name, handler.application()});
+                            }
+                            return choices;
+                          }});
   privacy.attach(application.host);
   executor.spawn(application.start());
   executor.run();

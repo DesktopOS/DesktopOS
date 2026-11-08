@@ -1001,7 +1001,7 @@ program_generated_headers += {
 }
 
 program_sources += {'Settings': files('settings/main.cpp', 'settings/privacy.cpp')}
-program_libraries += {'Settings': ['settings', 'ui', 'window', 'skia', 'drawing', 'open']}
+program_libraries += {'Settings': ['settings', 'ui', 'window', 'skia', 'drawing', 'open', 'applications']}
 program_schemas += {'Settings': ['keyboard', 'pointer', 'policy', 'loader', 'service_registry']}
 program_extra_flags += {'Settings': skia_public_flags}
 app_programs += ['Settings', 'Terminal']

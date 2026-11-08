@@ -32,14 +32,16 @@
             "enum": ["open", "wpa2Personal"],
             "title": "Security",
             "description": "What the network asks of a station joining it: nothing, or WPA2 with a pre-shared key.",
-            "default": "wpa2Personal"
+            "default": "wpa2Personal",
+            "x-ui-enum-titles": ["None", "WPA2 Personal"]
           },
           "key": {
             "type": "string",
             "title": "Key",
             "description": "A WPA2 pairwise master key to give the key agent: 64 hexadecimal digits, which a passphrase stands for. The wireless service moves a key written here to the agent, which keeps the networks' keys, and removes it from here; it never writes one.",
             "minLength": 64,
-            "maxLength": 64
+            "maxLength": 64,
+            "x-ui-hidden": true
           },
           "hidden": {
             "type": "boolean",
@@ -54,7 +56,9 @@
             "default": true
           }
         }
-      }
+      },
+      "x-ui-entry-title": "ssid",
+      "x-ui-entry-noun": "network"
     },
     "radios": {
       "type": "object",
@@ -72,7 +76,8 @@
             "default": true
           }
         }
-      }
+      },
+      "x-ui-entry-noun": "radio"
     }
   }
 }

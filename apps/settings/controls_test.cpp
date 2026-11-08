@@ -471,7 +471,8 @@ void removeTree(const std::string &root) {
         "/User/Apps/Sliders.json", "/User/System/Display.json", "/User/Apps/Example.json",
         "/System/Apps/Maps.schema.json", "/User/Apps/Maps.json", "/System/Apps/Zones.schema.json",
         "/User/Apps/Zones.json", "/zone1970.tab", "/System/Apps/Paths.schema.json",
-        "/User/Apps/Paths.json", "/System/Apps/Titled.schema.json", "/User/Apps/Titled.json"}) {
+        "/User/Apps/Paths.json", "/System/Apps/Titled.schema.json", "/User/Apps/Titled.json",
+        "/System/Apps/Rich.schema.json", "/User/Apps/Rich.json"}) {
     ::unlink((root + leaf).c_str());
   }
   for (const char *leaf :
@@ -1043,12 +1044,12 @@ void controls() {
   check(tree.update(form.view()), "generated Settings declaration accepted");
   tree.layout(400, 600);
 
-  // A drop-down lists every domain, system ones first, and the form shows one domain at a time,
-  // opening on the first.
-  const auto *picker = tree.find("domain");
-  check(picker && tree.semantics(picker->id)->options.size() == 3 &&
-            form.selected() == "system.boot",
-        "the drop-down lists each domain and the form opens on the first");
+  // A list down the left names every domain, system ones first, and the form shows one domain at a
+  // time beside it, opening on the first.
+  const auto *picker = tree.find("pages");
+  check(picker && picker->element.role() == ui::Role::Table &&
+            tree.semantics(picker->id)->maximum == 3 && form.selected() == "system.boot",
+        "the list names each domain and the form opens on the first");
   check(tree.find("system.boot.traceCategories") && !tree.find("system.display.scale") &&
             !tree.find("apps.example.name"),
         "only the chosen domain's settings are shown");
@@ -1058,35 +1059,26 @@ void controls() {
             ui::enabled(tree.find("apply")->element),
         "a read-only key is a label that leaves Apply enabled");
 
-  // Down on the focused drop-down chooses the next domain, and the form shows its settings instead.
-  check(tree.key(ui::Key::Tab) && ui::names(tree.focus(), "domain"),
-        "Tab reaches the drop-down first");
+  // Down on the focused list chooses the next domain, and the form shows its settings instead.
+  check(tree.key(ui::Key::Tab) && ui::names(tree.focus(), "pages"), "Tab reaches the list first");
   check(tree.key(ui::Key::Down) && form.selected() == "system.display",
-        "Down on the drop-down chooses the next domain");
+        "Down on the list chooses the next domain");
   tree.update(form.view());
   check(tree.find("system.display.scale") && !tree.find("system.boot.traceCategories"),
         "and the form shows that domain's settings instead");
   check(scale->title == "Display scaling (0.5-4 x)", "a numeric caption carries range and unit");
 
-  // The pointer opens the list, and a release on a row chooses it.
-  const auto box = tree.find("domain")->bounds;
-  check(tree.press(box.x + 2, box.y + 2) && ui::names(ui::ComboBox::opened(tree), "domain"),
-        "a press opens the list");
-  tree.update(form.view());
-  check(ui::names(ui::ComboBox::opened(tree), "domain"),
-        "and it stays open when the window rebuilds its view");
-  auto list = ui::ComboBox::list(tree);
-  check(list.shown && list.count == 3 && ui::ComboBox::highlighted(tree) == 1,
-        "the list shows every domain with the current one highlighted");
-  auto last = list.row(2);
-  check(tree.hover(last.x + 2, last.y + 2) && ui::ComboBox::highlighted(tree) == 2,
-        "the pointer highlights the row under it");
-  check(tree.release(last.x + 2, last.y + 2) && ui::ComboBox::opened(tree).empty() &&
-            form.selected() == "apps.example",
-        "a release on a row chooses it and closes the list");
+  // A press on a row chooses it, and one below the rows changes nothing.
+  auto rows = ui::TableGeometry::of(*tree.find("pages"));
+  auto last = rows.row(2);
+  click(tree, last.x + 2, last.y + 2);
+  check(form.selected() == "apps.example", "a press on a row chooses it");
   tree.update(form.view());
   check(tree.find("apps.example.name") && !tree.find("system.display.scale"),
         "and the chosen domain replaces the last");
+  click(tree, last.x + 2, last.y + 40);
+  check(form.selected() == "apps.example", "a press below the rows keeps the page shown");
+  tree.update(form.view());
 
   // The schema chooses a field, checkbox or radio group for each leaf value.
   check(tree.find("apps.example.rotation-90")->element.role() == ui::Role::RadioButton,
@@ -1845,7 +1837,7 @@ void colorPainting(const char *output) {
   }
 }
 
-// A page of the window's own follows the domains in the drop-down, and shows in place of settings,
+// A page of the window's own follows the domains in the list, and shows in place of settings,
 // without Apply.
 void pages() {
   const auto root = scratchRoot();
@@ -1861,11 +1853,9 @@ void pages() {
   ui::Tree tree;
   tree.update(form.view());
   tree.layout(400, 600);
-  const auto *picker = tree.find("domain");
-  check(picker && tree.semantics(picker->id)->options.size() == 4 &&
-            tree.semantics(picker->id)->options.back() == "Privacy" &&
-            form.selected() == "system.boot",
-        "the drop-down lists a page after the domains, and the form opens on the first domain");
+  const auto *picker = tree.find("pages");
+  check(picker && tree.semantics(picker->id)->maximum == 4 && form.selected() == "system.boot",
+        "the list names a page after the domains, and the form opens on the first domain");
 
   form.select("privacy");
   tree.update(form.view());
@@ -1876,9 +1866,9 @@ void pages() {
   form.select("apps.example");
   tree.update(form.view());
   tree.key(ui::Key::Tab);
-  check(ui::names(tree.focus(), "domain") && tree.key(ui::Key::Down) &&
+  check(ui::names(tree.focus(), "pages") && tree.key(ui::Key::Down) &&
             form.selected() == "privacy" && shown == 2,
-        "choosing the page in the drop-down brings it up to date again");
+        "choosing the page in the list brings it up to date again");
   form.build(*registry);
   check(form.selected() == "privacy", "a rebuild keeps the page shown");
   removeTree(root);
@@ -1894,24 +1884,24 @@ void fixedFooter() {
   tree.update(form.view());
   tree.measure([](std::string_view value) { return float(value.size()) * 6; });
   tree.layout(400, 220);
-  auto category = tree.find("domain")->bounds;
+  auto category = tree.find("pages")->bounds;
   auto apply = tree.find("apply")->bounds;
   auto status = tree.find("status")->bounds;
   auto viewport = tree.find("settings")->bounds;
   auto footer = tree.find("footer")->bounds;
   check(ui::ScrollBar::of(*tree.find("settings")).shown &&
-            viewport.y > category.y + category.height && viewport.y + viewport.height < footer.y &&
+            viewport.x >= category.x + category.width && viewport.y + viewport.height < footer.y &&
             footer.y + footer.height <= 212,
-        "a short Settings window reserves its selector and footer around the scroll viewport");
+        "a short Settings window keeps its list beside and its footer below the scroll viewport");
   tree.wheel(viewport.x + 1, viewport.y + 1, 10000);
   check(ui::ScrollRegion::offset(*tree.find("settings")) > 0, "the settings body scrolls");
   tree.update(form.view());
   auto same = [](ui::Rect a, ui::Rect b) {
     return a.x == b.x && a.y == b.y && a.width == b.width && a.height == b.height;
   };
-  check(same(category, tree.find("domain")->bounds) && same(apply, tree.find("apply")->bounds) &&
+  check(same(category, tree.find("pages")->bounds) && same(apply, tree.find("apply")->bounds) &&
             same(status, tree.find("status")->bounds),
-        "scrolling and rebuilding keep the selector, Apply and status fixed");
+        "scrolling and rebuilding keep the list, Apply and status fixed");
   tree.key(ui::Key::Tab);
   tree.key(ui::Key::Tab);
   auto field = tree.find("apps.example.name")->bounds;
@@ -2009,6 +1999,173 @@ void listBoxes() {
   check(selected.get() == 1u && changes == 2, "the keys move the selection");
   tree.text("e");
   check(selected.get() == 2u, "typing finds a row");
+}
+
+// The controls the schema's annotations choose beyond a field: a spin box, presets, a font, a list
+// to reorder, a map of single values and an array of objects, and a setting depending on another.
+void richForm() {
+  const auto root = scratchRoot();
+  auto registry = scratchRegistry(root);
+  check(writeTree(root + "/System/Apps/Rich.schema.json", R"json({
+    "type": "object", "properties": {
+      "size": {"type": "integer", "minimum": 8, "maximum": 24, "default": 12, "title": "Size",
+               "x-ui-control": "spin", "x-ui-unit": "units"},
+      "timeout": {"type": "number", "minimum": 0, "maximum": 240, "default": 5, "title": "Timeout",
+                  "x-ui-unit": "min", "x-ui-control": "dropdown", "x-ui-presets": [0, 5, 10],
+                  "x-ui-enum-titles": ["Never", "5 minutes", "10 minutes"]},
+      "auto": {"type": "boolean", "default": true, "title": "Automatic"},
+      "servers": {"type": "array", "title": "Servers", "default": ["a", "b"],
+                  "items": {"type": "string"},
+                  "x-ui-enabled-when": {"key": "auto", "value": true}},
+      "family": {"type": "string", "default": "Noto Sans", "title": "Family",
+                 "x-ui-control": "font"},
+      "opens": {"type": "object", "title": "Opens", "default": {}, "x-ui-entry-noun": "type",
+                "additionalProperties": {"type": "string", "minLength": 1, "title": "Application",
+                                         "x-ui-control": "application"}},
+      "nets": {"type": "array", "title": "Nets", "default": [], "x-ui-entry-title": "name",
+               "x-ui-entry-noun": "net",
+               "items": {"type": "object", "additionalProperties": false, "required": ["name"],
+                         "properties": {
+                           "name": {"type": "string", "minLength": 1},
+                           "join": {"type": "boolean", "default": true, "title": "Join"},
+                           "secret": {"type": "string", "x-ui-hidden": true}}}}
+    }
+  })json"),
+        "rich form fixture written");
+  std::vector<Diagnostic> diagnostics;
+  check(registry->load(diagnostics), "rich form fixture loaded");
+  Form form;
+  form.fontFamilies = [](bool) { return std::vector<std::string>{"Mono", "Serif"}; };
+  form.applications = [] {
+    return std::vector<Form::Choice>{{"Text editor", "Editor"}, {"Web", "/User/Apps/Web/Web"}};
+  };
+  form.build(*registry);
+  form.select("apps.rich");
+  auto declare = [&](ui::Tree &tree) {
+    tree.update(form.view());
+    tree.layout(640, 900);
+  };
+  ui::Tree tree;
+  declare(tree);
+
+  auto *size = form.field("apps.rich.size");
+  check(size && size->title == "Size" && tree.find("apps.rich.size") &&
+            tree.find("apps.rich.size")->element.role() == ui::Role::SpinBox &&
+            tree.find("apps.rich.size-unit")->element.label == "units",
+        "an annotated number is a spin box captioned by its title, with its unit beside it");
+
+  auto *timeout = form.field("apps.rich.timeout");
+  check(timeout && timeout->title == "Timeout" && timeout->shown.get() == "5 minutes" &&
+            tree.find("apps.rich.timeout")->element.role() == ui::Role::ComboBox,
+        "a number with presets is a drop-down of their titles");
+  Diagnostic error;
+  check(registry->set("apps.rich.timeout", Value(7), error) && form.refresh(*registry, "apps.rich"),
+        "a value between the presets loads");
+  declare(tree);
+  check(timeout->shown.get() == "7 min",
+        "a value between the presets is still shown, with its unit");
+
+  check(tree.find("apps.rich.family")->element.role() == ui::Role::ComboBox &&
+            tree.semantics("apps.rich.family")->options ==
+                std::vector<std::string>{"Mono", "Serif", "Noto Sans"},
+        "a font setting lists the families, and one not installed as what the setting says");
+
+  auto *servers = form.field("apps.rich.servers");
+  check(servers && servers->content.get() == R"(["a","b"])" &&
+            tree.find("apps.rich.servers")->element.role() == ui::Role::Table,
+        "a list of strings is a list box of them");
+  servers->row.set(size_t(0));
+  servers->item.set("c");
+  declare(tree);
+  check(!ui::enabled(tree.find("apps.rich.servers-up")->element) &&
+            ui::enabled(tree.find("apps.rich.servers-down")->element),
+        "the first row cannot be moved up");
+  auto *adding = tree.find("apps.rich.servers-add");
+  click(tree, adding->bounds.x + 4, adding->bounds.y + 4);
+  check(servers->content.get() == R"(["a","c","b"])" && servers->row.get() == 1u &&
+            servers->item.get().empty(),
+        "an item is added after the selected row and selected");
+  declare(tree);
+  auto *down = tree.find("apps.rich.servers-down");
+  click(tree, down->bounds.x + 4, down->bounds.y + 4);
+  check(servers->content.get() == R"(["a","b","c"])" && servers->row.get() == 2u,
+        "a row moves down and stays selected");
+  servers->item.set("c");
+  declare(tree);
+  adding = tree.find("apps.rich.servers-add");
+  click(tree, adding->bounds.x + 4, adding->bounds.y + 4);
+  check(servers->content.get() == R"(["a","b","c"])" &&
+            form.status.ends_with("already in Servers."),
+        "an item already listed is refused");
+  servers->row.set(size_t(0));
+  declare(tree);
+  auto *remove = tree.find("apps.rich.servers-remove");
+  click(tree, remove->bounds.x + 4, remove->bounds.y + 4);
+  check(form.apply(*registry, error), "Apply writes a list");
+  const auto *written = registry->get("apps.rich.servers");
+  check(written && written->isArray() && written->asArray().size() == 2 &&
+            written->asArray()[0].asString() == "b" && written->asArray()[1].asString() == "c",
+        "a list is written whole in its order");
+
+  // A setting that depends on another, with its caption too, is disabled until the other allows it.
+  check(ui::enabled(tree.find("apps.rich.servers")->element), "a dependent setting starts enabled");
+  form.field("apps.rich.auto")->flag.set(false);
+  declare(tree);
+  check(!ui::enabled(tree.find("apps.rich.servers")->element) &&
+            !ui::enabled(tree.find("apps.rich.servers-add")->element) &&
+            !tree.find("apps.rich.servers-label")->element.enabled,
+        "a dependent setting and its caption are disabled when the other does not allow it");
+  form.field("apps.rich.auto")->flag.set(true);
+
+  // A map of single values, chosen from the applications.
+  auto *opens = form.mapAt("apps.rich.opens");
+  check(form.addEntry(*opens, "text/plain"), "an entry is added to a map of single values");
+  declare(tree);
+  check(tree.find("status")->element.label.ends_with("Opens / text/plain / Application.") &&
+            !ui::enabled(tree.find("apply")->element),
+        "a new entry of a single value needs that value before Apply");
+  auto *chosen = form.field("apps.rich.opens.text/plain");
+  check(chosen && tree.find("apps.rich.opens.text|plain")->element.role() == ui::Role::ComboBox &&
+            tree.semantics("apps.rich.opens.text|plain")->options.front() == "Text editor",
+        "an application setting lists them by the names people see");
+  chosen->content.set("/User/Apps/Web/Web");
+  check(form.apply(*registry, error) &&
+            registry->get("apps.rich.opens.text/plain")->asString() == "/User/Apps/Web/Web",
+        "the chosen application is written by the name a setting uses");
+
+  // An array of objects, as named entries: what the form cannot show of one is kept.
+  auto *nets = form.mapAt("apps.rich.nets");
+  check(nets && nets->noun == "net" && form.addEntry(*nets, "home"), "an array entry is added");
+  auto *join = form.field("apps.rich.nets.#0.join");
+  check(join && join->flag.get(), "an added array entry starts at its schema's defaults");
+  check(form.apply(*registry, error), "Apply writes an array of objects");
+  check(registry->set(
+            "apps.rich.nets",
+            [] {
+              Value::Array elements;
+              elements.emplace_back(Value::Object{
+                  {"name", Value("home")}, {"join", Value(true)}, {"secret", Value("kept")}});
+              elements.emplace_back(Value::Object{{"name", Value("work")}});
+              return Value(std::move(elements));
+            }(),
+            error) &&
+            form.refresh(*registry, "apps.rich") &&
+            Form::entryNames(*nets) == std::vector<std::string>{"home", "work"},
+        "an array changed elsewhere is read again, its entries named by the title member");
+  declare(tree);
+  nets->selected.set("work");
+  declare(tree);
+  check(tree.find("apps.rich.nets.#1.join") && !tree.find("apps.rich.nets.#1.name") &&
+            !tree.find("apps.rich.nets.#0.join") && !tree.find("apps.rich.nets.#1.secret"),
+        "only the chosen entry is shown, without the member that names it or a hidden one");
+  form.field("apps.rich.nets.#0.join")->flag.set(false);
+  check(form.removeEntry(*nets, "work") && form.apply(*registry, error), "Apply writes the array");
+  const auto *array = registry->get("apps.rich.nets");
+  check(array && array->asArray().size() == 1 &&
+            array->asArray()[0].find("join")->asBoolean() == false &&
+            array->asArray()[0].find("secret")->asString() == "kept",
+        "an array is written whole, keeping what the form cannot show");
+  removeTree(root);
 }
 
 // Lengths: fills share by weight, fixed and content lengths stay, and minimums and maximums hold.
@@ -3804,6 +3961,7 @@ int tests(const char *output) {
   fixedFooter();
   spinBoxes();
   listBoxes();
+  richForm();
   lengths();
   cursors();
   appearance();

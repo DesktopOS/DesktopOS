@@ -9,7 +9,8 @@
       "enum": ["standard", "vi", "emacs"],
       "title": "Keys",
       "description": "Standard keys are the system's own, as in a text field. vi has its modes, operators and command line; Emacs its prefix keys, mark and kill ring.",
-      "default": "standard"
+      "default": "standard",
+      "x-ui-enum-titles": ["Standard", "vi", "Emacs"]
     },
     "wrap": {
       "type": "boolean",
@@ -41,7 +42,8 @@
       "minimum": 1,
       "maximum": 16,
       "x-ui-unit": "columns",
-      "default": 8
+      "default": 8,
+      "x-ui-control": "spin"
     },
     "indentWidth": {
       "type": "integer",
@@ -50,7 +52,8 @@
       "minimum": 1,
       "maximum": 16,
       "x-ui-unit": "columns",
-      "default": 4
+      "default": 4,
+      "x-ui-control": "spin"
     },
     "expandTabs": {
       "type": "boolean",

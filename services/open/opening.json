@@ -12,8 +12,11 @@
       "default": {},
       "additionalProperties": {
         "type": "string",
-        "minLength": 1
-      }
+        "minLength": 1,
+        "title": "Application",
+        "x-ui-control": "application"
+      },
+      "x-ui-entry-noun": "type"
     },
     "schemes": {
       "type": "object",
@@ -22,8 +25,11 @@
       "default": {},
       "additionalProperties": {
         "type": "string",
-        "minLength": 1
-      }
+        "minLength": 1,
+        "title": "Application",
+        "x-ui-control": "application"
+      },
+      "x-ui-entry-noun": "scheme"
     },
     "rules": {
       "type": "object",
@@ -90,7 +96,8 @@
             "maxLength": 64
           }
         }
-      }
+      },
+      "x-ui-entry-noun": "rule"
     }
   }
 }

@@ -1,5 +1,8 @@
+#include <algorithm>
 #include <base/log.h>
+#include <drawing/text.h>
 #include <ui/fonts.h>
+#include <utility>
 
 namespace desktop::ui {
 namespace {
@@ -44,6 +47,26 @@ void Fonts::restyle(const Appearance &appearance) {
     return;
   }
   family_ = appearance.ui.family;
+}
+
+std::vector<std::string> installedFamilies(bool fixedPitch) {
+  static const auto lists = [] {
+    std::pair<std::vector<std::string>, std::vector<std::string>> found;
+    auto fonts = drawing::installedFonts();
+    for (int index = 0; index < fonts->countFamilies(); ++index) {
+      SkString family;
+      fonts->getFamilyName(index, &family);
+      found.first.emplace_back(family.c_str());
+      sk_sp<SkFontStyleSet> styles = fonts->createStyleSet(index);
+      if (auto face = styles ? styles->createTypeface(0) : nullptr; face && face->isFixedPitch()) {
+        found.second.emplace_back(family.c_str());
+      }
+    }
+    std::sort(found.first.begin(), found.first.end());
+    std::sort(found.second.begin(), found.second.end());
+    return found;
+  }();
+  return fixedPitch ? lists.second : lists.first;
 }
 
 Faces *Fonts::at(uint32_t scale) {

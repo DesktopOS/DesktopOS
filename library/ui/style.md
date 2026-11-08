@@ -207,7 +207,5 @@ describes the pipeline.
   menus have none yet.
 - **Metrics are code.** Sizes stay constants in the toolkit and frame rather than settings, since
   the centering rule above constrains them in pairs that a schema cannot express.
-- **Fonts by family.** The Settings window offers a text field rather than a list of installed
-  families (see [drawing](../drawing/README.md#text)).
 - **Icons.** There is no 32-unit set, and no icons yet for menus. Lists have a folder and a page,
   and toolbars back, forward and up arrows.

@@ -24,17 +24,20 @@
             "enum": ["dhcp", "static"],
             "title": "Addressing",
             "description": "How the interface gets its IPv4 address: from a DHCP server, or from the address and gateway below.",
-            "default": "dhcp"
+            "default": "dhcp",
+            "x-ui-enum-titles": ["Automatic (DHCP)", "Static"]
           },
           "address": {
             "type": "string",
             "title": "Address",
-            "description": "The IPv4 address and prefix length when addressing is static, such as 192.168.1.20/24."
+            "description": "The IPv4 address and prefix length when addressing is static, such as 192.168.1.20/24.",
+            "x-ui-enabled-when": {"key": "method", "value": "static"}
           },
           "gateway": {
             "type": "string",
             "title": "Gateway",
-            "description": "The IPv4 router when addressing is static. Absent for a network with no way off it."
+            "description": "The IPv4 router when addressing is static. Absent for a network with no way off it.",
+            "x-ui-enabled-when": {"key": "method", "value": "static"}
           },
           "dns": {
             "type": "array",
@@ -43,7 +46,8 @@
             "items": {"type": "string"}
           }
         }
-      }
+      },
+      "x-ui-entry-noun": "interface"
     }
   }
 }

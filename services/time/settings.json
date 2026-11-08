@@ -23,7 +23,8 @@
       "title": "Time servers",
       "description": "Servers to ask in order, each a host name or an IPv4 or IPv6 address, optionally with a port, such as pool.ntp.org, 192.0.2.123:1123 or [2001:db8::123]:1123.",
       "default": ["pool.ntp.org"],
-      "items": {"type": "string"}
+      "items": {"type": "string"},
+      "x-ui-enabled-when": {"key": "synchronize", "value": true}
     }
   }
 }

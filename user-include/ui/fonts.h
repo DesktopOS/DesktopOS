@@ -7,8 +7,13 @@
 #include <string_view>
 #include <ui/appearance.h>
 #include <ui/controls.h>
+#include <vector>
 
 namespace desktop::ui {
+
+// The installed font families' names, sorted, or only those with fixed-pitch faces, for a setting
+// that chooses one. Read from drawing::installedFonts() the first time they are asked for.
+Export std::vector<std::string> installedFamilies(bool fixedPitch);
 
 // The text ui::paint draws with at one scale: regular labels, same-sized bold headings, and smaller
 // bold figures for numbers inside pictures, such as the battery's percentage.

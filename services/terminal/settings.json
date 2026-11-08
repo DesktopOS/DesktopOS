@@ -46,7 +46,9 @@
       "minimum": 0,
       "maximum": 10000,
       "x-ui-unit": "rows",
-      "default": 4096
+      "default": 4096,
+      "x-ui-control": "spin",
+      "x-ui-step": 100
     },
     "wheelRows": {
       "type": "integer",
@@ -58,6 +60,7 @@
       "default": 3
     },
     "schemes": {
+      "x-ui-entry-noun": "scheme",
       "type": "object",
       "title": "Color schemes",
       "description": "Color schemes by name: the default text and background colors and the sixteen ANSI colors programs choose from. Each color a scheme leaves out is Classic's.",

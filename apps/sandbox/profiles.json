@@ -55,7 +55,8 @@
             "description": "Whether it sees a /tmp of its own, shared only with others started under the same profile, rather than the one it was started from sees."
           }
         }
-      }
+      },
+      "x-ui-entry-noun": "profile"
     }
   }
 }

@@ -31,7 +31,8 @@
       "default": 1.0,
       "x-ui-unit": "x",
       "x-ui-control": "slider",
-      "x-ui-step": 0.05
+      "x-ui-step": 0.05,
+      "x-ui-enabled-when": {"key": "tapToClick", "value": true}
     },
     "naturalScrolling": {
       "type": "boolean",

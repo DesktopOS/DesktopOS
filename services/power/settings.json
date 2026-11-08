@@ -12,7 +12,10 @@
       "minimum": 0,
       "maximum": 240,
       "default": 5,
-      "x-ui-unit": "min"
+      "x-ui-unit": "min",
+      "x-ui-control": "dropdown",
+      "x-ui-presets": [0, 1, 2, 3, 5, 10, 15, 20, 30, 45, 60, 120, 180, 240],
+      "x-ui-enum-titles": ["Never", "1 minute", "2 minutes", "3 minutes", "5 minutes", "10 minutes", "15 minutes", "20 minutes", "30 minutes", "45 minutes", "1 hour", "2 hours", "3 hours", "4 hours"]
     },
     "displayOffOnAC": {
       "type": "number",
@@ -21,7 +24,10 @@
       "minimum": 0,
       "maximum": 240,
       "default": 10,
-      "x-ui-unit": "min"
+      "x-ui-unit": "min",
+      "x-ui-control": "dropdown",
+      "x-ui-presets": [0, 1, 2, 3, 5, 10, 15, 20, 30, 45, 60, 120, 180, 240],
+      "x-ui-enum-titles": ["Never", "1 minute", "2 minutes", "3 minutes", "5 minutes", "10 minutes", "15 minutes", "20 minutes", "30 minutes", "45 minutes", "1 hour", "2 hours", "3 hours", "4 hours"]
     },
     "sleepOnBattery": {
       "type": "number",
@@ -30,7 +36,10 @@
       "minimum": 0,
       "maximum": 240,
       "default": 15,
-      "x-ui-unit": "min"
+      "x-ui-unit": "min",
+      "x-ui-control": "dropdown",
+      "x-ui-presets": [0, 1, 2, 3, 5, 10, 15, 20, 30, 45, 60, 120, 180, 240],
+      "x-ui-enum-titles": ["Never", "1 minute", "2 minutes", "3 minutes", "5 minutes", "10 minutes", "15 minutes", "20 minutes", "30 minutes", "45 minutes", "1 hour", "2 hours", "3 hours", "4 hours"]
     },
     "sleepOnAC": {
       "type": "number",
@@ -39,13 +48,17 @@
       "minimum": 0,
       "maximum": 240,
       "default": 30,
-      "x-ui-unit": "min"
+      "x-ui-unit": "min",
+      "x-ui-control": "dropdown",
+      "x-ui-presets": [0, 1, 2, 3, 5, 10, 15, 20, 30, 45, 60, 120, 180, 240],
+      "x-ui-enum-titles": ["Never", "1 minute", "2 minutes", "3 minutes", "5 minutes", "10 minutes", "15 minutes", "20 minutes", "30 minutes", "45 minutes", "1 hour", "2 hours", "3 hours", "4 hours"]
     },
     "lidClose": {
       "enum": ["sleep", "blank"],
       "title": "When the lid is closed",
       "description": "Sleep suspends the machine to memory until the lid opens or the power button is pressed, if every device can sleep; otherwise the screen goes dark instead. Blank only turns the screen off, and leaves everything running.",
-      "default": "sleep"
+      "default": "sleep",
+      "x-ui-enum-titles": ["Sleep", "Turn the screen off"]
     }
   }
 }

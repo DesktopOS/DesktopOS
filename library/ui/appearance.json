@@ -121,7 +121,7 @@
           "additionalProperties": false,
           "properties": {
             "background": {"type": "string", "format": "color", "default": "#1C2026", "title": "Background"},
-            "opacity": {"type": "integer", "minimum": 50, "maximum": 100, "default": 88, "title": "Opacity", "x-ui-unit": "%", "description": "How much of the background covers what is beneath. Text and the selection stay opaque."},
+            "opacity": {"type": "integer", "minimum": 50, "maximum": 100, "default": 88, "title": "Opacity", "x-ui-unit": "%", "description": "How much of the background covers what is beneath. Text and the selection stay opaque.", "x-ui-control": "slider"},
             "field": {"type": "string", "format": "color", "default": "#2A3039", "title": "Search field"},
             "text": {"type": "string", "format": "color", "default": "#EEF1F5", "title": "Text"},
             "secondaryText": {"type": "string", "format": "color", "default": "#98A2B0", "title": "Secondary text"},
@@ -148,7 +148,9 @@
           "enum": ["fill", "fit", "stretch", "center", "tile"],
           "default": "fill",
           "title": "Placement",
-          "description": "Fill covers the screen and crops what does not fit. Fit shows the whole picture, with the desktop color beside it. Stretch covers the screen without keeping the picture's proportions. Center and tile show the picture at one pixel per logical unit, once in the middle or repeated from the top left."
+          "description": "Fill covers the screen and crops what does not fit. Fit shows the whole picture, with the desktop color beside it. Stretch covers the screen without keeping the picture's proportions. Center and tile show the picture at one pixel per logical unit, once in the middle or repeated from the top left.",
+          "x-ui-control": "dropdown",
+          "x-ui-enum-titles": ["Fill the screen", "Fit inside the screen", "Stretch to the screen", "Center", "Tile"]
         }
       }
     },
@@ -163,8 +165,8 @@
           "title": "Window text",
           "additionalProperties": false,
           "properties": {
-            "family": {"type": "string", "minLength": 1, "default": "Noto Sans", "title": "Family", "description": "A family installed in /User/Fonts or /Desktop/Fonts, by any family name its fonts carry. One that is not installed falls back to Noto Sans."},
-            "size": {"type": "integer", "minimum": 8, "maximum": 24, "default": 12, "title": "Size", "x-ui-unit": "units"}
+            "family": {"type": "string", "minLength": 1, "default": "Noto Sans", "title": "Family", "description": "A family installed in /User/Fonts or /Desktop/Fonts, by any family name its fonts carry. One that is not installed falls back to Noto Sans.", "x-ui-control": "font"},
+            "size": {"type": "integer", "minimum": 8, "maximum": 24, "default": 12, "title": "Size", "x-ui-unit": "units", "x-ui-control": "spin"}
           }
         },
         "caption": {
@@ -172,8 +174,8 @@
           "title": "Title bar text",
           "additionalProperties": false,
           "properties": {
-            "family": {"type": "string", "minLength": 1, "default": "Noto Sans", "title": "Family", "description": "A family installed in /User/Fonts or /Desktop/Fonts, by any family name its fonts carry. One that is not installed falls back to Noto Sans."},
-            "size": {"type": "integer", "minimum": 8, "maximum": 14, "default": 12, "title": "Size", "x-ui-unit": "units", "description": "At most 14, the largest that fits the 20-unit title bar at every scale (Frame::kLargestTitle)."},
+            "family": {"type": "string", "minLength": 1, "default": "Noto Sans", "title": "Family", "description": "A family installed in /User/Fonts or /Desktop/Fonts, by any family name its fonts carry. One that is not installed falls back to Noto Sans.", "x-ui-control": "font"},
+            "size": {"type": "integer", "minimum": 8, "maximum": 14, "default": 12, "title": "Size", "x-ui-unit": "units", "description": "At most 14, the largest that fits the 20-unit title bar at every scale (Frame::kLargestTitle).", "x-ui-control": "spin"},
             "bold": {"type": "boolean", "default": true, "title": "Bold"}
           }
         },
@@ -183,8 +185,8 @@
           "description": "The fixed-width font the Terminal draws its cells in. A larger size gives fewer columns and rows in the same window.",
           "additionalProperties": false,
           "properties": {
-            "family": {"type": "string", "minLength": 1, "default": "JetBrainsMono Nerd Font Mono", "title": "Family", "description": "A family installed in /User/Fonts or /Desktop/Fonts, by any family name its fonts carry. One that is not installed falls back to JetBrainsMono Nerd Font Mono."},
-            "size": {"type": "integer", "minimum": 8, "maximum": 24, "default": 12, "title": "Size", "x-ui-unit": "units"}
+            "family": {"type": "string", "minLength": 1, "default": "JetBrainsMono Nerd Font Mono", "title": "Family", "description": "A family installed in /User/Fonts or /Desktop/Fonts, by any family name its fonts carry. One that is not installed falls back to JetBrainsMono Nerd Font Mono.", "x-ui-control": "font", "x-ui-font": "fixed"},
+            "size": {"type": "integer", "minimum": 8, "maximum": 24, "default": 12, "title": "Size", "x-ui-unit": "units", "x-ui-control": "spin"}
           }
         }
       }
