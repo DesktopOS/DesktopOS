@@ -3,6 +3,7 @@
  *   Copyright (C) Andrew Harper
  *   SPDX-License-Identifier: MIT
  **********************************************************/
+#include <algorithm>
 #include <base/log.h>
 #include <cerrno>
 #include <cstring>
@@ -190,6 +191,63 @@ void exercise(Checks &checks, const std::string &root) {
   }
   checks.check(rmdir(root.c_str()) == 0, "the test left something behind");
 }
+
+// What a directory descriptor walks from: the directory it holds, so a walk reaches it whatever
+// has happened to the name it was opened by.
+void descriptorWalks(Checks &checks, const std::string &root) {
+  auto before = root + "/before";
+  auto after = root + "/after";
+  auto file = after + "/file";
+  checks.check(mkdir(root.c_str(), 0777) == 0, "making the test's directory failed");
+  checks.check(mkdir(before.c_str(), 0777) == 0, "making the directory to rename failed");
+
+  auto writer = open((before + "/file").c_str(), O_CREAT | O_WRONLY, 0666);
+  checks.check(writer >= 0, "making a file failed");
+  checks.check(write(writer, "held", 4) == 4, "writing it failed");
+  close(writer);
+
+  auto directory = open(before.c_str(), O_RDONLY | O_DIRECTORY);
+  checks.check(directory >= 0, "opening the directory failed");
+  checks.check(rename(before.c_str(), after.c_str()) == 0, "renaming the directory failed");
+
+  struct stat described{};
+  checks.check(fstatat(directory, "file", &described, 0) == 0,
+               "fstatat through a renamed directory's descriptor failed");
+  auto reader = openat(directory, "file", O_RDONLY);
+  checks.check(reader >= 0, "openat through a renamed directory's descriptor failed");
+  close(reader);
+  checks.check((fstatat(directory, ".", &described, 0) == 0) && S_ISDIR(described.st_mode),
+               "fstatat of the descriptor's own directory was not a directory");
+
+  // A path's own ".." is text, resolved against the name the descriptor was opened by, which the
+  // rename above took away.
+  checks.check(fstatat(directory, "../before", &described, 0) != 0,
+               "a path's own .. did not resolve against the descriptor's name");
+
+  // A link climbing out of the directory, on /User out of the volume too, and back into it, which
+  // only comes out right if the walk knows where the descriptor really is.
+  std::string climbing = "../after/file";
+  if (root.starts_with("/User/")) {
+    auto below = root.substr(5) + "/after";
+    climbing.clear();
+    for (auto steps = std::count(below.begin(), below.end(), '/') + 1; steps; --steps) {
+      climbing += "../";
+    }
+    auto volume = linkText("/User");
+    climbing += volume.substr(volume.rfind('/') + 1) + below + "/file";
+  }
+  checks.check(symlink(climbing.c_str(), (after + "/inner").c_str()) == 0, "making a link failed");
+  checks.check(fstatat(directory, "inner", &described, 0) == 0,
+               "a link climbing out of the directory did not reach back in");
+  auto deeper = openat(directory, "inner/", O_RDONLY | O_DIRECTORY);
+  checks.check((deeper < 0) && (errno == ENOTDIR), "a file opened as a directory");
+
+  checks.check(unlink((after + "/inner").c_str()) == 0, "removing the link failed");
+  close(directory);
+  checks.check(unlink(file.c_str()) == 0, "removing the file failed");
+  checks.check(rmdir(after.c_str()) == 0, "removing the directory failed");
+  checks.check(rmdir(root.c_str()) == 0, "the test left something behind");
+}
 } // namespace
 } // namespace desktop::links_test
 
@@ -203,6 +261,11 @@ int useSymbolicLinks(const std::string &dataRoot) {
   exercise(temporary, "/tmp/links");
 
   // Where nothing may be written, a link is refused as anything else is.
+  Checks descriptor{.where = "directory descriptors under /User"};
+  descriptorWalks(descriptor, "/User/descriptors");
+  Checks temporaryDescriptor{.where = "directory descriptors in /tmp"};
+  descriptorWalks(temporaryDescriptor, "/tmp/descriptors");
+
   Checks readOnly{.where = "read-only directories"};
   readOnly.check(fails(symlink("x", "/Desktop/link"), EROFS),
                  "a link on the sealed system volume was not refused with EROFS");
@@ -213,5 +276,6 @@ int useSymbolicLinks(const std::string &dataRoot) {
   readOnly.check(fails(symlink("", "/tmp/empty"), ENOENT),
                  "an empty target was not refused with ENOENT");
 
-  return volume.failures + temporary.failures + readOnly.failures;
+  return volume.failures + temporary.failures + descriptor.failures + temporaryDescriptor.failures +
+         readOnly.failures;
 }

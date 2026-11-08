@@ -145,9 +145,10 @@ static std::unique_ptr<base::rpc::Client> connect(base::Executor *executor, base
 
 // openPath on an executor, or blocking with none, in which case nothing it awaits suspends.
 static base::Async<Opened> walkPath(base::Executor *executor, rpc::Directory::Client &from,
-                                    std::string_view path, uint64_t device, bool followLast) {
+                                    std::string_view path, uint64_t device, bool followLast,
+                                    const Resume *resume = nullptr) {
   Opened opened;
-  opened.device = device;
+  opened.device = resume ? resume->device : device;
 
   std::vector<std::string> names;
   if (!components(path, names)) {
@@ -168,10 +169,10 @@ static base::Async<Opened> walkPath(base::Executor *executor, rpc::Directory::Cl
   std::vector<std::unique_ptr<base::rpc::Client>> walked;
   std::vector<std::unique_ptr<rpc::Directory::Client>> clients;
 
-  auto *at = &from;
+  auto *at = resume ? resume->directory : &from;
   unsigned follows = 0;
 
-  for (size_t index = 0; index < names.size();) {
+  for (size_t index = resume ? resume->depth : 0; index < names.size();) {
     std::string name = names[index];
     bool restart = false;
 
@@ -210,6 +211,10 @@ static base::Async<Opened> walkPath(base::Executor *executor, rpc::Directory::Cl
         opened.directory = directory.handles.directory.take();
         if (auto changed = directory.results().getDevice()) {
           opened.device = changed;
+        }
+        for (const auto &component : names) {
+          opened.path += '/';
+          opened.path += component;
         }
         break;
       }
@@ -459,8 +464,8 @@ base::Async<Opened> openPath(base::Executor &executor, rpc::Directory::Client &f
 }
 
 Opened openPath(rpc::Directory::Client &from, std::string_view path, uint64_t device,
-                bool followLast) {
-  return walkPath(nullptr, from, path, device, followLast).wait();
+                bool followLast, const Resume *resume) {
+  return walkPath(nullptr, from, path, device, followLast, resume).wait();
 }
 
 base::Async<Parent> openParent(base::Executor &executor, rpc::Directory::Client &from,

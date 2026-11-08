@@ -365,7 +365,8 @@ public:
   base::Executor &executor() { return executor_; }
 
   // Mounts a source again and returns a fresh root. Sending a handle transfers it, so the held one
-  // cannot be handed out; the file system service's caching makes remounting cheap.
+  // cannot be handed out; the file system service's caching makes remounting cheap, and a client
+  // keeps the root it is given (see services/files.md#the-namespace-table), so it is asked once.
   base::Async<base::Channel> remount(const std::string &source, size_t format, bool readOnly) {
     if ((format >= formats_.size()) || !co_await reach(format)) {
       co_return base::Channel();

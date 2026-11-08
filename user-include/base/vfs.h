@@ -56,7 +56,23 @@ struct Opened {
   uint64_t inode = 0;
   bool readOnly = false;
 
+  // For a directory: where it is from the root, with every link on the way replaced by its target,
+  // which is what a walk resuming from it needs. See Resume.
+  std::string path;
+
   bool ok() const { return status == SystemCallError::kSuccess; }
+};
+
+// Part of a walk the caller has already made, so this one starts at `directory`, `depth` components
+// along its path, rather than at `from`.
+//
+// The path is still the whole path from `from`, and none of its first `depth` components may be a
+// link: a link met later whose target is absolute, or climbs out of `directory`, starts again from
+// `from`. `directory` stays the caller's, and must leave at least one component to walk.
+struct Resume {
+  rpc::Directory::Client *directory = nullptr;
+  size_t depth = 0;
+  uint64_t device = 0;
 };
 
 // A channel to this process's root directory (the one open() walks from), and its device. Separate
@@ -79,7 +95,7 @@ Export base::Async<Opened> openPath(base::Executor &executor, rpc::Directory::Cl
 // openPath on this thread, for a blocking `from` (see base::rpc::Client). The directories opened on
 // the way get blocking clients too.
 Export Opened openPath(rpc::Directory::Client &from, std::string_view path, uint64_t device = 0,
-                       bool followLast = true);
+                       bool followLast = true, const Resume *resume = nullptr);
 
 // The directory containing a path's last component, and the component, as creating and removing
 // need.

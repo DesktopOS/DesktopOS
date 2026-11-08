@@ -44,6 +44,7 @@
 #include <filesystem/name.h>
 #include <filesystem/state.h>
 #include <limits.h>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <service_registry.capnp.h>
@@ -82,6 +83,10 @@ constexpr size_t kStreamChunk = 32 * 1024;
 // Nothing underneath runs out; the limit exists to refuse things like dup2(fd, 1 << 30) rather than
 // sizing a table for them.
 constexpr int kDescriptorLimit = 4096;
+
+// How many of the namespace's links one path may pass through before the walker is left to judge
+// it, which has its own limit. The links it makes lead to mounts, so any path needs few.
+constexpr unsigned kNamespaceLinks = 8;
 
 // Where hidden descriptors are numbered (Files::duplicateHidden): at the hard limit and above,
 // which no limit can be raised past, so open(), dup(), dup2() and fcntl() never reach them.
@@ -123,6 +128,29 @@ base::SharedStreamKind sharedStreamKind(PagesetHandle pages) {
     return base::SharedStreamKind{};
   }
 }
+
+// A directory kept open: by a descriptor, so a walk relative to it starts there, or by the
+// namespace table, so a walk through a mount point does not ask for the mount again.
+struct HeldDirectory {
+  HeldDirectory(base::Channel channel, uint64_t device, std::string path)
+      : transport(std::move(channel), rpc::Directory::kInterfaceId), client(transport),
+        device(device), path(std::move(path)) {}
+
+  base::rpc::Client transport;
+  rpc::Directory::Client client;
+  uint64_t device;
+
+  // Where it is from the root, with the links on the way replaced by their targets, so a relative
+  // link met below it finds its parents.
+  std::string path;
+};
+
+// Where a walk starts other than the root. A null `directory` means the root. `path` is the whole
+// walk from the root, with the links already passed replaced; see vfs::Resume.
+struct WalkStart {
+  std::shared_ptr<HeldDirectory> directory;
+  std::string path;
+};
 
 // One open file: its pageset, where it is mapped, and the read position.
 struct FileDescription {
@@ -189,6 +217,10 @@ struct FileDescription {
   // Only for a local socket's name, which has nothing to open: stat() reports it, open() refuses
   // it.
   bool socket = false;
+
+  // Only for a directory: the channel the walk ended with, so opening one uses it rather than
+  // walking there again. Null for the root.
+  std::shared_ptr<HeldDirectory> heldDirectory;
 };
 
 // A descriptor over a fixed run of caller-supplied bytes, read once.
@@ -240,6 +272,10 @@ struct DirectoryDescription {
   size_t position = 0;
   uint64_t modified = 0;
   std::mutex lock;
+
+  // The directory itself, which walks relative to the descriptor start from, so they need not
+  // pass through what led here again and still reach it if it has been renamed. Null for the root.
+  std::shared_ptr<HeldDirectory> held;
 };
 
 // A kernel handle behind a descriptor: the DesktopOS form of what Linux gives as a dma-buf or other
@@ -358,7 +394,8 @@ public:
   int writeAt(int descriptor, const void *buffer, size_t count, int64_t offset, long *transferred);
   int seek(int descriptor, int64_t offset, int whence, int64_t *position);
   int close(int descriptor);
-  int measure(int descriptor, const char *path, bool follow, base::FileInformation *into);
+  int measure(int descriptor, const char *path, bool follow, base::FileInformation *into,
+              const WalkStart &start = {});
   int measureAt(int directory, const char *path, bool follow, base::FileInformation *into);
   int pages(int descriptor, PagesetHandle *pages, uint64_t *offset, uint64_t *size);
   int openDirectory(const char *path, int *descriptor);
@@ -530,9 +567,25 @@ private:
   // table lock must be held, which orders this against watchSetControl adding it to another.
   static void forgetWatched(OpenFile &closed);
 
-  // Walks to a path and maps what it names. Returns an errno.
-  int locate(const char *path, FileDescription &into, bool &directory, bool followLast = true);
-  int list(const char *path, DirectoryDescription &directory);
+  // Walks to a path and maps what it names, from `start` if it has a directory, and otherwise as
+  // far along the path as the namespace table reaches. Returns an errno.
+  int locate(const char *path, FileDescription &into, bool &directory, bool followLast = true,
+             const WalkStart &start = {});
+
+  // One walk from where `start` says. ESTALE if what it held has gone.
+  int walkFrom(const WalkStart &start, FileDescription &into, bool &directory, bool followLast);
+
+  // The namespace's own names: how far along `normalized` a walk can skip, and the names once its
+  // links are replaced. A walk that is not told where to start asks here.
+  WalkStart startInNamespace(const std::string &normalized, bool followLast);
+
+  // Where a path relative to a directory descriptor can be walked from: the directory the
+  // descriptor holds. No directory if the path's own ".." takes it elsewhere.
+  WalkStart startAt(int directory, const char *path);
+
+  // Makes a descriptor for a directory a walk found, listing it. `path` is normalized.
+  int placeDirectory(FileDescription &found, const std::string &path, int *descriptor);
+
   int normalize(const char *path, std::string &normalized) const;
 
   // Creates a name in its parent directory, as O_CREAT and mkdir() do. Takes an already resolved
@@ -614,6 +667,24 @@ private:
   std::unique_ptr<base::rpc::Client> rootTransport_;
   std::unique_ptr<rpc::Directory::Client> root_;
   uint64_t rootDevice_ = 0;
+
+  // What this process has learned about the namespace's own names, its mount points and the links
+  // it makes, keyed by their paths without a leading slash. Each is asked for once, so a path
+  // under one costs what a path on the volume costs. A name the namespace does not have is not
+  // recorded. See services/files.md#the-namespace-table.
+  struct NamespaceEntry {
+    // A link's target. Empty for a directory.
+    std::string target;
+    std::shared_ptr<HeldDirectory> directory;
+    bool mount = false;
+  };
+  using NamespaceTable = std::map<std::string, NamespaceEntry, std::less<>>;
+  NamespaceTable::iterator learnName(const std::string &key, const std::string &name,
+                                     HeldDirectory *parent);
+
+  // Held across the one call that learns a name, so two threads do not both ask for it.
+  std::mutex namespaceLock_;
+  NamespaceTable namespace_;
 
   // Null for a closed number.
   std::vector<std::shared_ptr<OpenFile>> descriptors_;
@@ -887,17 +958,24 @@ int readinessEventOfStream(rpc::Stream::Client &stream, const base::rpc::Client 
   return 0;
 }
 
-// Describes the root, which locate() handles without walking since it has no components. It must
-// still report its attributes, or stat("/") gives inode zero and every comparison against it
-// matches.
-void describeRoot(rpc::Directory::Client &root, uint64_t device, FileDescription &into) {
+// Describes a directory a walk ended at, and the root, which locate() handles without walking since
+// it has no components. stat("/") must still report its attributes, or it gives inode zero and
+// every comparison against it matches.
+//
+// A directory's own attributes are in its parent's entry, and a walk opens each component by name
+// rather than listing it, so they take a message of their own. A backend that records nothing
+// returns zero, and one that does not answer leaves zero; neither fails the walk. See
+// Directory.info in services/filesystem.capnp. The answer is whether the directory could be asked.
+SystemCallError describeDirectory(rpc::Directory::Client &directory, uint64_t device,
+                                  FileDescription &into) {
   into.device = device;
-  auto described = root.infoRequest().send().wait();
+  auto described = directory.infoRequest().send().wait();
   if (described.ok()) {
     into.modified = described.results().getModified();
     into.readOnly = described.results().getReadOnly();
     into.inode = described.results().getInode();
   }
+  return described.status();
 }
 
 // Maps the file a File channel is open on into `into`, whose `writable` says how. Returns an errno.
@@ -962,14 +1040,33 @@ int mapFile(base::Channel channel, FileDescription &into) {
   return 0;
 }
 
-// Walks to a path, and maps what it names if it is a file. Returns an errno.
+// A path's components, without empty ones.
+std::vector<std::string> pathNames(std::string_view path) {
+  std::vector<std::string> names;
+  size_t at = 0;
+  while (at < path.size()) {
+    auto end = std::min(path.find('/', at), path.size());
+    if (end != at) {
+      names.emplace_back(path.substr(at, end - at));
+    }
+    at = end + 1;
+  }
+  return names;
+}
+
+// Walks to a path, and maps what it names if it is a file. Returns an errno. ESTALE, which locate
+// answers for, says the channel the walk went through has gone.
 int walk(rpc::Directory::Client &root, const std::string &path, uint64_t device,
-         FileDescription &into, bool &directory, bool followLast) {
-  auto opened = vfs::openPath(root, path, device, followLast);
+         FileDescription &into, bool &directory, bool followLast,
+         const vfs::Resume *resume = nullptr) {
+  auto opened = vfs::openPath(root, path, device, followLast, resume);
   if (!opened.ok()) {
     return (opened.status == SystemCallError::kInvalid)        ? EINVAL
            : (opened.status == SystemCallError::kTooManyLinks) ? ELOOP
-                                                               : ENOENT;
+           : (opened.status == SystemCallError::kPeerClosed) ||
+                   (opened.status == SystemCallError::kCanceled)
+               ? ESTALE
+               : ENOENT;
   }
   into.device = opened.device;
 
@@ -999,20 +1096,9 @@ int walk(rpc::Directory::Client &root, const std::string &path, uint64_t device,
 
   if (opened.directory.valid()) {
     directory = true;
-
-    // One more message to get the directory's modification time. The walk cannot provide it: a
-    // directory's own attributes are in its parent's entry, and each component was opened by name
-    // rather than listed. A backend that records nothing returns zero, and one that does not answer
-    // leaves zero; neither fails the open. See Directory.info in services/filesystem.capnp.
-    base::rpc::Client transport(std::move(opened.directory), rpc::Directory::kInterfaceId);
-    rpc::Directory::Client asked(transport);
-
-    auto described = asked.infoRequest().send().wait();
-    if (described.ok()) {
-      into.modified = described.results().getModified();
-      into.readOnly = described.results().getReadOnly();
-      into.inode = described.results().getInode();
-    }
+    into.heldDirectory = std::make_shared<HeldDirectory>(std::move(opened.directory), opened.device,
+                                                         std::move(opened.path));
+    (void)describeDirectory(into.heldDirectory->client, opened.device, into);
     return 0;
   }
 
@@ -1191,86 +1277,6 @@ std::string parentOf(const std::string &path) {
   return slash ? path.substr(0, slash) : "/";
 }
 
-// A directory's inode, for one the caller is not otherwise opening. Zero if it cannot be reached or
-// the backend has no inode numbers; the caller substitutes a value.
-uint64_t inodeOf(rpc::Directory::Client &root, const std::string &path, uint64_t device) {
-  if (path == "/") {
-    auto described = root.infoRequest().send().wait();
-    return described.ok() ? described.results().getInode() : uint64_t{0};
-  }
-
-  auto opened = vfs::openPath(root, path, device);
-  if (!opened.ok() || !opened.directory.valid()) {
-    return 0;
-  }
-
-  base::rpc::Client transport(std::move(opened.directory), rpc::Directory::kInterfaceId);
-  rpc::Directory::Client asked(transport);
-  auto described = asked.infoRequest().send().wait();
-  return described.ok() ? described.results().getInode() : uint64_t{0};
-}
-
-// Returns an errno.
-int listDirectory(rpc::Directory::Client &root, uint64_t rootDevice, const std::string &path,
-                  DirectoryDescription &into) {
-  std::unique_ptr<base::rpc::Client> transport;
-  std::unique_ptr<rpc::Directory::Client> openedClient;
-  auto *directory = &root;
-  into.device = rootDevice;
-
-  if (path != "/") {
-    auto opened = vfs::openPath(root, path, rootDevice);
-    if (!opened.ok() || !opened.directory.valid()) {
-      return opened.ok() ? ENOTDIR : ENOENT;
-    }
-
-    into.device = opened.device;
-    transport = std::make_unique<base::rpc::Client>(std::move(opened.directory),
-                                                    rpc::Directory::kInterfaceId);
-    openedClient = std::make_unique<rpc::Directory::Client>(*transport);
-    directory = openedClient.get();
-  }
-
-  // A directory descriptor must report the same identity and attributes as stat(path). The listing
-  // describes the children, so ask the directory about itself once before closing its channel.
-  auto described = directory->infoRequest().send().wait();
-  if (described.ok()) {
-    into.modified = described.results().getModified();
-    into.readOnly = described.results().getReadOnly();
-    into.inode = described.results().getInode();
-  }
-
-  // The two entries every directory has and no backend records. Added here so the namespace's own
-  // directories and mount points have them too, and so backends checking whether a directory is
-  // empty still see it as empty.
-  auto above = parentOf(path);
-  auto aboveInode = into.inode;
-  if (above != path) {
-    aboveInode = inodeOf(root, above, rootDevice);
-  }
-
-  into.entries.push_back({".", ::Kind::DIRECTORY, into.inode});
-  into.entries.push_back({"..", ::Kind::DIRECTORY, aboveInode});
-
-  uint32_t cursor = 0;
-  for (;;) {
-    auto request = directory->listRequest();
-    request.setCursor(cursor);
-    auto result = request.send().wait();
-    if (!result.ok()) {
-      return EIO;
-    }
-
-    for (auto entry : result.results().getEntries()) {
-      into.entries.push_back({entry.getName().cStr(), entry.getKind(), entry.getInode()});
-    }
-    cursor = result.results().getNext();
-    if (!result.results().getMore()) {
-      return 0;
-    }
-  }
-}
-
 // Whether a path names a directory by how it is written: ending in a slash, ".", or "..". POSIX
 // resolves such a path as if "." were appended, so its last component is never a symbolic link,
 // which makes lstat(".") describe the directory rather than a link followed to reach it.
@@ -1337,7 +1343,8 @@ int Files::normalize(const char *path, std::string &normalized) const {
   return 0;
 }
 
-int Files::locate(const char *path, FileDescription &into, bool &directory, bool followLast) {
+int Files::locate(const char *path, FileDescription &into, bool &directory, bool followLast,
+                  const WalkStart &start) {
   std::string normalized;
   if (auto error = normalize(path, normalized)) {
     return error;
@@ -1349,23 +1356,158 @@ int Files::locate(const char *path, FileDescription &into, bool &directory, bool
 
   if (normalized == "/") {
     directory = true;
-    describeRoot(*root_, rootDevice_, into);
+    (void)describeDirectory(*root_, rootDevice_, into);
     return 0;
   }
 
-  return walk(*root_, normalized, rootDevice_, into, directory, followLast);
+  auto from = start.directory ? start : startInNamespace(normalized, followLast);
+  if (from.directory) {
+    auto error = walkFrom(from, into, directory, followLast);
+
+    // What was held is gone, because its volume has, or sees less than the walk needs, because the
+    // view it was opened under has been widened since (see Vfs.extend). Either way the namespace
+    // knows better now, so start over at the root.
+    if ((error != ESTALE) && (error != EACCES)) {
+      return error;
+    }
+
+    std::lock_guard held(namespaceLock_);
+    namespace_.clear();
+  }
+
+  auto error = walk(*root_, normalized, rootDevice_, into, directory, followLast);
+  return (error == ESTALE) ? ENOENT : error;
 }
 
-int Files::list(const char *path, DirectoryDescription &directory) {
-  std::string normalized;
-  if (auto error = normalize(path, normalized)) {
-    return error;
-  }
-  if (!reach()) {
-    return ENOSYS;
+int Files::walkFrom(const WalkStart &start, FileDescription &into, bool &directory,
+                    bool followLast) {
+  auto &held = *start.directory;
+  if (start.path == held.path) {
+    directory = true;
+    into.heldDirectory = start.directory;
+    return streamGone(describeDirectory(held.client, held.device, into), held.transport) ? ESTALE
+                                                                                         : 0;
   }
 
-  return listDirectory(*root_, rootDevice_, normalized, directory);
+  vfs::Resume resume{&held.client, static_cast<size_t>(std::ranges::count(held.path, '/')),
+                     held.device};
+  return walk(*root_, start.path, rootDevice_, into, directory, followLast, &resume);
+}
+
+// Asks the namespace what a name is, and records what it says. The end of the table for a name that
+// is neither, which the walk that follows will report on.
+Files::NamespaceTable::iterator Files::learnName(const std::string &key, const std::string &name,
+                                                 HeldDirectory *parent) {
+  auto &at = parent ? parent->client : *root_;
+  auto request = at.openDirectoryRequest();
+  request.setName(name.c_str());
+
+  auto opened = request.send().wait();
+  if (opened.ok()) {
+    auto reported = opened.results().getDevice();
+    auto device = reported ? reported : (parent ? parent->device : rootDevice_);
+    NamespaceEntry entry;
+    entry.directory =
+        std::make_shared<HeldDirectory>(opened.handles.directory.take(), device, "/" + key);
+    entry.mount = reported != 0;
+    return namespace_.insert_or_assign(key, std::move(entry)).first;
+  }
+
+  if (opened.status() != SystemCallError::kInvalid) {
+    return namespace_.end();
+  }
+
+  auto linkRequest = at.readLinkRequest();
+  linkRequest.setName(name.c_str());
+  auto link = linkRequest.send().wait();
+  if (!link.ok()) {
+    return namespace_.end();
+  }
+
+  NamespaceEntry entry;
+  entry.target = link.results().getTarget().cStr();
+  return namespace_.insert_or_assign(key, std::move(entry)).first;
+}
+
+WalkStart Files::startInNamespace(const std::string &normalized, bool followLast) {
+  auto names = pathNames(normalized);
+  std::shared_ptr<HeldDirectory> at;
+  std::string prefix;
+  unsigned follows = 0;
+
+  std::lock_guard held(namespaceLock_);
+  for (size_t index = 0; index < names.size();) {
+    auto key = prefix + names[index];
+    auto found = namespace_.find(key);
+    if (found == namespace_.end()) {
+      found = learnName(key, names[index], at.get());
+      if (found == namespace_.end()) {
+        break;
+      }
+    }
+
+    const auto &entry = found->second;
+    if (!entry.target.empty()) {
+      // The walk reports this link itself, or follows one the namespace did not make absolute, and
+      // holds to the walker's limit on one that leads back here.
+      if (((index + 1 == names.size()) && !followLast) || (entry.target.front() != '/') ||
+          (++follows > kNamespaceLinks)) {
+        break;
+      }
+
+      auto rest = pathNames(entry.target);
+      rest.insert(rest.end(), names.begin() + static_cast<long>(index) + 1, names.end());
+      names = std::move(rest);
+      index = 0;
+      prefix.clear();
+      at = nullptr;
+      continue;
+    }
+
+    at = entry.directory;
+    ++index;
+    prefix = key + "/";
+
+    // Everything after a mount point is the file system's, which can change without the namespace
+    // knowing, so it is walked.
+    if (entry.mount) {
+      break;
+    }
+  }
+
+  WalkStart start;
+  start.directory = std::move(at);
+  for (const auto &name : names) {
+    start.path += '/';
+    start.path += name;
+  }
+  return start;
+}
+
+WalkStart Files::startAt(int directory, const char *path) {
+  if ((directory == AT_FDCWD) || !path || (path[0] == '/')) {
+    return {};
+  }
+
+  auto entry = find(directory);
+  if (!entry || !entry->directory || !entry->directory->held) {
+    return {};
+  }
+
+  // A ".." in the path is removed as text, which goes by the name the directory was opened with
+  // and leaves the walk nowhere to start but the root.
+  for (const auto &name : pathNames(path)) {
+    if (name == "..") {
+      return {};
+    }
+  }
+
+  WalkStart start;
+  start.directory = entry->directory->held;
+  if (normalize((start.directory->path + "/" + path).c_str(), start.path)) {
+    return {};
+  }
+  return start;
 }
 
 // Places a descriptor in the lowest free slot at or above `minimum`, as open() requires, which
@@ -1482,8 +1624,9 @@ int Files::openAt(int directory, const char *path, int flags, int *descriptor) {
   auto exclusive = (flags & O_CREAT) && (flags & O_EXCL);
   auto follow = !(flags & O_NOFOLLOW) && !exclusive;
 
+  auto start = startAt(directory, path);
   auto isDirectory = false;
-  auto error = locate(resolved.c_str(), *file, isDirectory, follow || namesDirectory(path));
+  auto error = locate(resolved.c_str(), *file, isDirectory, follow || namesDirectory(path), start);
   if (!error && file->symbolic) {
     return exclusive ? EEXIST : ELOOP;
   }
@@ -1508,7 +1651,7 @@ int Files::openAt(int directory, const char *path, int flags, int *descriptor) {
     }
 
     isDirectory = false;
-    error = locate(resolved.c_str(), *file, isDirectory);
+    error = locate(resolved.c_str(), *file, isDirectory, true, start);
   } else if (!error && exclusive) {
     return EEXIST;
   }
@@ -1522,11 +1665,7 @@ int Files::openAt(int directory, const char *path, int flags, int *descriptor) {
       return EISDIR;
     }
 
-    if (auto opened = openDirectory(resolved.c_str(), descriptor)) {
-      return opened;
-    }
-
-    return 0;
+    return placeDirectory(*file, resolved, descriptor);
   }
 
   if (flags & O_DIRECTORY) {
@@ -2373,7 +2512,8 @@ int Files::close(int descriptor) {
   return release(closed);
 }
 
-int Files::measure(int descriptor, const char *path, bool follow, base::FileInformation *into) {
+int Files::measure(int descriptor, const char *path, bool follow, base::FileInformation *into,
+                   const WalkStart &start) {
   *into = {};
 
   if (descriptor >= 0) {
@@ -2500,7 +2640,7 @@ int Files::measure(int descriptor, const char *path, bool follow, base::FileInfo
 
   FileDescription measured;
   auto directory = false;
-  if (auto error = locate(resolved.c_str(), measured, directory, follow)) {
+  if (auto error = locate(resolved.c_str(), measured, directory, follow, start)) {
     return error;
   }
 
@@ -3351,14 +3491,71 @@ int Files::setTimes(int directory, const char *path, bool follow, bool updateMod
 }
 
 int Files::openDirectory(const char *path, int *descriptor) {
-  auto directory = std::make_shared<DirectoryDescription>();
-  if (auto error = list(path, *directory)) {
+  std::string normalized;
+  if (auto error = normalize(path, normalized)) {
     return error;
+  }
+
+  FileDescription found;
+  auto isDirectory = false;
+  if (auto error = locate(normalized.c_str(), found, isDirectory)) {
+    return error;
+  }
+
+  if (!isDirectory) {
+    return ENOTDIR;
+  }
+
+  return placeDirectory(found, normalized, descriptor);
+}
+
+int Files::placeDirectory(FileDescription &found, const std::string &path, int *descriptor) {
+  auto directory = std::make_shared<DirectoryDescription>();
+  directory->device = found.device;
+  directory->modified = found.modified;
+  directory->readOnly = found.readOnly;
+  directory->inode = found.inode;
+  directory->held = std::move(found.heldDirectory);
+  auto &client = directory->held ? directory->held->client : *root_;
+
+  // The two entries every directory has and no backend records. Added here so the namespace's own
+  // directories and mount points have them too, and so backends checking whether a directory is
+  // empty still see it as empty. Zero if the parent cannot be reached or has no inode numbers;
+  // readEntries substitutes a value.
+  auto above = parentOf(path);
+  auto aboveInode = directory->inode;
+  if (above != path) {
+    FileDescription parent;
+    auto parentIsDirectory = false;
+    aboveInode = (!locate(above.c_str(), parent, parentIsDirectory) && parentIsDirectory)
+                     ? parent.inode
+                     : uint64_t{0};
+  }
+
+  directory->entries.push_back({".", ::Kind::DIRECTORY, directory->inode});
+  directory->entries.push_back({"..", ::Kind::DIRECTORY, aboveInode});
+
+  uint32_t cursor = 0;
+  for (;;) {
+    auto request = client.listRequest();
+    request.setCursor(cursor);
+    auto result = request.send().wait();
+    if (!result.ok()) {
+      return EIO;
+    }
+
+    for (auto entry : result.results().getEntries()) {
+      directory->entries.push_back({entry.getName().cStr(), entry.getKind(), entry.getInode()});
+    }
+    cursor = result.results().getNext();
+    if (!result.results().getMore()) {
+      break;
+    }
   }
 
   auto opened = std::make_shared<OpenFile>();
   opened->directory = std::move(directory);
-  normalize(path, opened->path);
+  opened->path = path;
   return place(std::move(opened), 0, descriptor);
 }
 
@@ -3368,7 +3565,8 @@ int Files::measureAt(int directory, const char *path, bool follow, base::FileInf
     return error;
   }
 
-  return measure(-1, resolved.c_str(), follow || namesDirectory(path), into);
+  return measure(-1, resolved.c_str(), follow || namesDirectory(path), into,
+                 startAt(directory, path));
 }
 
 int Files::readLink(int directory, const char *path, void *buffer, size_t capacity, size_t *used) {
@@ -3379,7 +3577,8 @@ int Files::readLink(int directory, const char *path, void *buffer, size_t capaci
 
   FileDescription found;
   auto isDirectory = false;
-  if (auto error = locate(resolved.c_str(), found, isDirectory, namesDirectory(path))) {
+  if (auto error = locate(resolved.c_str(), found, isDirectory, namesDirectory(path),
+                          startAt(directory, path))) {
     return error;
   }
   if (!found.symbolic) {

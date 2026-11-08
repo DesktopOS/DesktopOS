@@ -95,6 +95,28 @@ volume is available. Both feed the same image-placement machinery.
 [Temporary files](#temporary-files) and [POSIX names](#posix-names). `/tmp` is also the
 one place `AF_UNIX` sockets can be named; see [local sockets](local-sockets.md#names).
 
+### The namespace table
+
+Opening a mount point asks its file system for a new root channel, since a channel has one
+reader and the one Vfs holds can only be given away once. So the C library
+([files.cpp](../library/base-cpp/files.cpp)) asks for each of the namespace's own names once and
+keeps the answer for as long as the process lives: the channel for a mount point or `/Volumes`,
+and the target of a link. A walk starts at the deepest mount it knows along the path, and a path
+through `/User` or `/Home` has its links replaced before anything is sent. Each process pays one
+`FileSystem.mount` and one `readLink` for a volume, and nothing per path after that; what is on a
+volume is walked every time, since the file system can change it without the namespace knowing.
+
+A name the namespace has but this process has not asked about is never recorded as missing, so
+a volume that appears is seen. One that is removed fails what the process held with `kCanceled`
+or `kPeerClosed`; the walk then forgets the table and starts again from the root. So does a file
+it could not open as asked, since a [file view](#file-views) can be widened after a channel was
+opened under it and a read-only one kept, and starting again picks up the wider view.
+
+A directory descriptor keeps its own channel too, and a walk relative to it starts there, so
+`fstatat(descriptor, name)` costs a lookup in that directory and reaches it however the path to
+it has changed. A path's own `..` is the exception: it is removed as text
+([symbolic links](#symbolic-links)), so such a walk goes by the descriptor's name from the root.
+
 ## File views
 
 A program started with a file view sees subtrees of the one namespace, each read-only or
