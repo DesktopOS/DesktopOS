@@ -270,6 +270,12 @@ struct CompositionPass {
   # The pass composed nothing: the display showed a fullscreen window's buffer as it is. See
   # services/windows.md, Showing a buffer as it is.
   scannedOut @6 :Bool;
+
+  # For a pass on the GPU, how long before the refresh it aimed for it was to start, and whether it
+  # missed that refresh. Zero and false for a pass that was not aimed at one, as on the CPU. See
+  # services/windows.md, Backends.
+  marginMicroseconds @7 :UInt32;
+  missedRefresh @8 :Bool;
 }
 
 # One form of what the clipboard holds: its format, a MIME type such as "text/plain", and its
@@ -464,9 +470,16 @@ interface Window {
   # the time to the frame's presentation; see library/trace.md#input-to-photon. `presented` is when
   # the frame reached the display, on the monotonic clock, or zero if it did not, as for a hidden
   # window.
+  #
+  # `deadline` is the latest, on the monotonic clock, that the window's next commit can arrive and
+  # still be drawn for the next refresh, so a client can start drawing as late as it dares. A commit
+  # arriving later is shown a refresh after. The time is a prediction from recent passes, and moves
+  # from answer to answer. Zero where the compositor does not pace its passes, as on the CPU, for a
+  # window that is not shown, and while nothing predicts a refresh. See services/windows.md,
+  # Backends.
   commit @3 (buffer :UInt32, scale :UInt32, generation :UInt32, damage :List(Damage),
              ready :UInt32 $Rpc.handle(event), input :UInt64)
-      -> (released :List(UInt32), presented :UInt64);
+      -> (released :List(UInt32), presented :UInt64, deadline :UInt64);
 
   # Events since the last call.
   #

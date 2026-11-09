@@ -425,6 +425,11 @@ public:
   // clock, or zero if it was not shown, as while the window is hidden.
   uint64_t presented() const { return presented_; }
 
+  // The latest, in microseconds on the monotonic clock, the next commit can arrive and make the
+  // next refresh, as the last commit's answer predicted, or zero where nothing predicts one. See
+  // Window.commit.
+  uint64_t deadline() const { return deadline_; }
+
   // Updates configuration without allocating buffers or invalidating held memory.
   base::Async<bool> reconfigured();
   base::Async<bool> input(std::vector<Event> &into);
@@ -443,6 +448,7 @@ private:
   // The newest input time input() returned, and when the last frame was shown.
   uint64_t input_ = 0;
   uint64_t presented_ = 0;
+  uint64_t deadline_ = 0;
   bool acquiring_ = false;
   bool stopped_ = false;
   bool translucent_ = false;

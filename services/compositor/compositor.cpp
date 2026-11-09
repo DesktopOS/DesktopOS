@@ -1009,6 +1009,9 @@ public:
     uint32_t gpu = 0; // Microseconds.
     // Composed nothing, and showed a window's buffer as it is.
     bool scannedOut = false;
+    // How long before its refresh the pass was aimed to start, and whether it missed that refresh.
+    uint32_t margin = 0; // Microseconds.
+    bool missed = false;
   };
 
   // The recorded passes after `since`, oldest first.
@@ -1328,15 +1331,23 @@ private:
     uint64_t pass = 0;
     uint64_t composited = 0;
     std::optional<Pass> record;
+    // The refresh the pass aimed for, or zero, and what it cost the CPU up to submitting it.
+    uint64_t refresh = 0;
+    uint64_t cost = 0;
   };
   std::deque<Queued> presentsQueued_;
 
   // A GPU pass found every image shown or queued, and the next present to be shown wakes one.
   bool awaitingImage_ = false;
 
-  // When GPU passes start, from when presents were shown. While paced_, paceTo is waiting for
-  // one on paceTimer_.
+  // What the GPU last took to draw a pass, for one whose time has not arrived yet.
+  uint64_t lastGpu_ = 0;
+
+  // When GPU passes start, from when presents were shown and what passes cost. While paced_,
+  // paceTo is waiting for one on paceTimer_. plan_ is the refresh the next pass aims for, or
+  // nothing for a pass that was not paced.
   desktop::compositor::Pacing pacing_;
+  desktop::compositor::Pacing::Plan plan_;
   bool paced_ = false;
   desktop::base::Timer paceTimer_;
 
@@ -3944,8 +3955,8 @@ void Screen::wake() {
       return;
     }
     auto now = monotonicNow();
-    auto start = pacing_.start(now);
-    if (start > now) {
+    plan_ = pacing_.plan(now);
+    if (plan_.start > now) {
       if (!paceTimer_.valid()) {
         try {
           paceTimer_ = desktop::base::Timer::create();
@@ -3956,7 +3967,7 @@ void Screen::wake() {
       }
       if (paceTimer_.valid()) {
         paced_ = true;
-        executor_.spawn(paceTo(start));
+        executor_.spawn(paceTo(plan_.start));
         return;
       }
     }
@@ -4073,6 +4084,7 @@ desktop::base::Task Screen::present() {
       pass.pixels += uint64_t{rectangle.width} * rectangle.height;
     }
     pass.scannedOut = direct != nullptr;
+    pass.margin = static_cast<uint32_t>(pacing_.margin());
     auto drew = !rectangles.empty() || direct;
 
     // The trusted window takes input only once it has been on the screen a while, counted from the
@@ -4102,8 +4114,10 @@ desktop::base::Task Screen::present() {
       // newest present, which may still sample a buffer its commits replaced, or now if there is
       // none. A failed present leaves nothing on the screen, and the CPU path draws everything
       // again.
+      auto refresh = std::exchange(plan_, {}).refresh;
       if (direct) {
-        presentsQueued_.push_back({gpu_->scan(direct), pass.sequence, composited, pass});
+        presentsQueued_.push_back(
+            {gpu_->scan(direct), pass.sequence, composited, pass, refresh, 0});
         onScreen_ = direct;
         if (scanning_ != scanned) {
           scanning_ = scanned;
@@ -4119,7 +4133,8 @@ desktop::base::Task Screen::present() {
         }
       } else if (drew) {
         if (auto id = gpu_->finish()) {
-          presentsQueued_.push_back({id, pass.sequence, composited, pass});
+          presentsQueued_.push_back(
+              {id, pass.sequence, composited, pass, refresh, monotonicNow() - began});
           onScreen_.reset();
           if (std::exchange(scanning_, 0)) {
             desktop::base::logDebug("Composing the screen again.");
@@ -4251,11 +4266,14 @@ void Screen::record(const Pass &pass) {
 }
 
 void Screen::answer(uint64_t pass, uint64_t presented) {
+  auto deadline = (presented && onGpu() && !dark_) ? pacing_.deadline(monotonicNow()) : 0;
+
   // By identifier, because a client can close its channel while a rectangle of its frame is in
   // flight and reap() is then free to take the window away. A window not on the screen was answered
   // without being shown.
   for (auto &entry : windows_) {
-    entry.service->presented(pass, visible(entry.service->identifier()) ? presented : 0);
+    auto shown = visible(entry.service->identifier());
+    entry.service->presented(pass, shown ? presented : 0, shown ? deadline : 0);
   }
   std::erase_if(redrawing_, [pass](Redraw &redraw) {
     auto due = redraw.carried && (redraw.carried <= pass);
@@ -4284,21 +4302,40 @@ void Screen::shown(uint64_t present) {
     }
   }
 
+  // Told what reached the screen before anything is answered, so each answer's deadline is
+  // predicted from this present. A buffer the display would not show moved nothing.
+  auto refused = gpu_->takeRefused();
+  auto at = gpu_->shownAt();
+  if (!refused && at) {
+    pacing_.shown(at);
+  }
+  auto presented = (refused || !at) ? now : at;
+
   uint64_t upTo = 0;
   for (auto &queued : done) {
     if (queued.record) {
       queued.record->present = static_cast<uint32_t>(now - queued.composited);
+      if (!refused) {
+        queued.record->missed = pacing_.landed(queued.refresh, presented);
+      }
+
+      // A buffer shown as it is cost nothing to draw, so says nothing of what drawing costs. The
+      // GPU's time is the newest frame's, and it is absent if that frame has not finished.
+      if (!queued.record->scannedOut) {
+        lastGpu_ = queued.record->gpu ? queued.record->gpu : lastGpu_;
+        pacing_.drew(queued.cost + lastGpu_);
+      }
       record(*queued.record);
     }
     upTo = queued.pass;
   }
   if (upTo) {
-    answer(upTo, now);
+    answer(upTo, presented);
   }
 
   // A buffer the display would not show as it is left the screen as it was, older than the passes
   // just answered, so everything is composed again. The window's other buffers are each tried once.
-  if (gpu_->takeRefused()) {
+  if (refused) {
     if (scanning_ && (std::exchange(refusalLogged_, scanning_) != scanning_)) {
       const auto *entry = entryFor(scanning_);
       desktop::base::logInfo("The display would not show %s's buffer as it is; it is composed.",
@@ -4311,7 +4348,6 @@ void Screen::shown(uint64_t present) {
 
   // An image came free, and damage waiting for the queue to empty can be drawn, at the refresh
   // the Pacing predicts from this one.
-  pacing_.shown(gpu_->shownAt());
   awaitingImage_ = false;
   if (presentsQueued_.empty()) {
     wake();
@@ -4715,6 +4751,8 @@ public:
       entry.setPixels(pass.pixels);
       entry.setGpuMicroseconds(pass.gpu);
       entry.setScannedOut(pass.scannedOut);
+      entry.setMarginMicroseconds(pass.margin);
+      entry.setMissedRefresh(pass.missed);
     }
     context.reply();
     co_return;

@@ -387,12 +387,13 @@ public:
   }
 
   // Answers the commits carried by passes up to `pass`, now that their frames are on screen, which
-  // they reached at `at`, or zero if this window's were not shown.
+  // they reached at `at`, or zero if this window's were not shown. `deadline` is the commit's own
+  // answer: the latest the window's next commit can arrive and make the next refresh, or zero.
   //
   // The first frame carrying an input time newer than any before it is the one that showed that
   // input, so it is measured, from the input reaching the machine to the frame reaching the
   // display, as a ui span named "input to photon". See library/trace.md#input-to-photon.
-  void presented(uint64_t pass, uint64_t at) {
+  void presented(uint64_t pass, uint64_t at, uint64_t deadline = 0) {
     for (auto pending = committing_.begin(); pending != committing_.end();) {
       if (!pending->carried || (pending->carried > pass)) {
         ++pending;
@@ -405,6 +406,7 @@ public:
         released.set(index, pending->released[index]);
       }
       pending->context.results().setPresented(at);
+      pending->context.results().setDeadline(deadline);
 
       auto input = pending->context.params().getInput();
       if (at && (input > measured_) && (input <= at)) {

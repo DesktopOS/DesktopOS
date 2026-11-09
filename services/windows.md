@@ -55,15 +55,31 @@ draws into them as before, and Graphite samples the same memory in place, so a c
 copies nothing. The compositor also maps the pages, for the CPU path's raster image.
 
 A pass that would draw starts only once no present is queued, and then at the time `Pacing`
-([pacing.h](compositor/pacing.h)) gives: 6 ms before the next refresh it can still make,
-predicted from when the last present reached the screen. Damage from pointer reports and
-commits during a refresh is drawn by that one pass. A pass per report or commit would queue
-a present each, and a commit behind two queued presents would be answered two or three
-refreshes later, so a client that draws a frame per answer, as `ui-demo` does, would run at
-a half or a third of the rate. When nothing has been shown for 250 ms the pass starts at
-once, and its present gives the next prediction. A pass that draws nothing, or one while the
-display is dark, never waits. The margin is fixed; a pass that misses its refresh shows as a
-present time in `Compositor.passes` about a refresh longer than the rest.
+([pacing.h](compositor/pacing.h)) gives: a margin before the next refresh it can still make,
+predicted from when presents reached the screen. Damage from pointer reports and commits
+during a refresh is drawn by that one pass. A pass per report or commit would queue a present
+each, and a commit behind two queued presents would be answered two or three refreshes later,
+so a client that draws a frame per answer, as `ui-demo` does, would run at a half or a third
+of the rate. When nothing has been shown for 250 ms the pass starts at once, and its present
+gives the next prediction. A pass that draws nothing, or one while the display is dark, never
+waits.
+
+The margin is the costliest of the recent passes plus a guard. A pass's cost is what it took
+the CPU to record and submit and the GPU to draw. The guard stands for what those leave out:
+the timer starting the pass late, the present thread waking for the GPU's fence, and the
+flip's own write. Starting too late costs a whole refresh, and starting too early only the
+difference, so the two directions differ. A higher prediction takes effect at once. A lower
+one must stay clear of the margin for a run of passes, and then moves it a small step. A pass
+that misses its refresh raises the margin further and holds it for a few seconds of passes.
+`Pacing` has the numbers; they are not yet measured on the laptop. A present's report is the
+refresh plus the waiting thread's latency, so one slightly later than predicted does not move
+the prediction.
+
+`Compositor.passes` gives each pass's margin and whether it missed. A commit's answer gives
+when its frame reached the screen, and `deadline`: the latest the window's next commit can
+arrive and be drawn for the next refresh. The deadline is the start of the pass the Pacing
+predicts, so it holds only as well as the prediction does; zero means no pass is paced, as
+on the CPU.
 
 A pass acquires one of the swapchain's three images without waiting and damages what that
 image missed since it was last drawn. It composites the Scene into the image with Graphite,

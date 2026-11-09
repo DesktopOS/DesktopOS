@@ -144,11 +144,12 @@ struct Harness {
     (void)scene.composite(*surface->getCanvas());
     ++pass;
     service.carry(pass);
-    service.presented(pass, presentedAt);
+    service.presented(pass, presentedAt, deadlineAt);
   }
   uint64_t pass = 0;
   // When present() says each pass reached the display.
   uint64_t presentedAt = 1000000;
+  uint64_t deadlineAt = 0;
   void stop() {
     window.stop();
     transport.stop();
@@ -448,9 +449,12 @@ base::Task inputTimeTests(Harness &test) {
              "a frame that was not shown measures nothing");
 
   test.presentedAt = 900000;
+  test.deadlineAt = 910000;
   (void)co_await presentColor(test, 0x505050);
   test.check((test.service.measured() == 400000) && (test.window.presented() == 900000),
              "the frame after an input is measured showing it");
+  test.check(test.window.deadline() == 910000, "a commit's answer says when the next is due");
+  test.deadlineAt = 0;
 
   // The next frame carries the same input, which was measured already.
   key.time = 950000;
