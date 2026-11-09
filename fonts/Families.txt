@@ -24,12 +24,17 @@ alias Liberation Serif = Tinos
 alias Courier New = Cousine
 alias Courier = Cousine
 alias Liberation Mono = Cousine
+alias Calibri = Carlito
+alias Cambria = Caladea
+alias Georgia = Gelasio
+alias Comic Sans MS = Comic Relief
 alias Latin Modern Math = Noto Sans Math
 
 # The CSS generic families, for a program that asks for one by name.
 alias sans-serif = Arimo
 alias serif = Tinos
 alias monospace = Cousine
+alias cursive = Comic Relief
 alias system-ui = Noto Sans
 alias math = Noto Sans Math
 alias emoji = Noto Color Emoji
@@ -43,11 +48,22 @@ fallback Noto Sans Bengali
 fallback Noto Sans Devanagari
 fallback Noto Sans Ethiopic
 fallback Noto Sans Georgian
+fallback Noto Sans Gujarati
+fallback Noto Sans Gurmukhi
 fallback Noto Sans Hebrew
+fallback Noto Sans Kannada
+fallback Noto Sans Khmer
+fallback Noto Sans Lao
+fallback Noto Sans Malayalam
+fallback Noto Sans Myanmar
+fallback Noto Sans Oriya
+fallback Noto Sans Sinhala
 fallback Noto Sans Tamil
+fallback Noto Sans Telugu
 fallback Noto Sans Thai
 fallback Noto Sans Symbols 2
 fallback Noto Sans Math
+fallback Noto Sans Symbols
 fallback Noto Sans CJK JP
 fallback Noto Sans CJK KR
 fallback Noto Sans CJK SC

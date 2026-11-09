@@ -134,6 +134,10 @@ int main() {
         family(*manager, "times new roman") == "Tinos");
   check("Courier New is Cousine, in bold too",
         family(*manager, "Courier New", SkFontStyle::Bold()) == "Cousine");
+  check("Calibri is Carlito", family(*manager, "Calibri") == "Carlito");
+  check("Cambria is Caladea", family(*manager, "Cambria") == "Caladea");
+  check("Georgia is Gelasio", family(*manager, "Georgia") == "Gelasio");
+  check("Comic Sans MS is Comic Relief", family(*manager, "Comic Sans MS") == "Comic Relief");
   check("the generic serif family is installed", family(*manager, "serif") == "Tinos");
 
   // A Families.txt in an earlier directory decides a name before a later one's; an alias is the
@@ -153,6 +157,10 @@ int main() {
   // Hebrew, not from Arimo before it in file-name order.
   check("Hebrew falls back to its Noto font", fallback(*manager, 0x05d0) == "Noto Sans Hebrew");
   check("Arabic to its own", fallback(*manager, 0x0627) == "Noto Sans Arabic");
+  check("Telugu to its own", fallback(*manager, 0x0C15) == "Noto Sans Telugu");
+  check("Khmer to its own", fallback(*manager, 0x1780) == "Noto Sans Khmer");
+  // U+262F, the yin yang, is in Noto Sans Symbols and not Symbols 2 or Math.
+  check("Symbols fills what Symbols 2 lacks", fallback(*manager, 0x262F) == "Noto Sans Symbols");
 
   // U+76F4 is drawn differently in Japan, Korea, China, Taiwan and Hong Kong. The caller's
   // languages choose the face, the most significant first.

@@ -263,10 +263,10 @@ lz4_source = files('common/lz4.cpp')
 
 # The fonts the system draws with, installed at /Desktop/Fonts and found there by drawing's font
 # manager (library/drawing/README.md#text): Noto Sans for the UI, JetBrainsMono Nerd Font Mono for
-# the terminal, Arimo, Tinos and Cousine for pages that name Arial, Times New Roman and Courier New,
-# and the Noto fonts fallback draws other scripts, symbols, math and emoji with. Committed under
-# fonts/ rather than taken from a submodule; fonts/README.md explains why and records each font's
-# source and use.
+# the terminal, the fonts drawn to the metrics of the families pages name (Arial's and Times New
+# Roman's among them) and Roboto, and the Noto fonts fallback draws other scripts, symbols, math and
+# emoji with. Committed under fonts/ rather than taken from a submodule; fonts/README.md explains why
+# and records each font's source and use.
 font_files = [
   'NotoSans.ttf',
   'NotoSans-Italic.ttf',
@@ -284,16 +284,41 @@ font_files = [
   'Cousine-Bold.ttf',
   'Cousine-Italic.ttf',
   'Cousine-BoldItalic.ttf',
+  'Carlito-Regular.ttf',
+  'Carlito-Bold.ttf',
+  'Carlito-Italic.ttf',
+  'Carlito-BoldItalic.ttf',
+  'Caladea-Regular.ttf',
+  'Caladea-Bold.ttf',
+  'Caladea-Italic.ttf',
+  'Caladea-BoldItalic.ttf',
+  'Gelasio.ttf',
+  'Gelasio-Italic.ttf',
+  'ComicRelief-Regular.ttf',
+  'ComicRelief-Bold.ttf',
+  'Roboto.ttf',
+  'Roboto-Italic.ttf',
   'NotoSansArabic.ttf',
   'NotoSansArmenian.ttf',
   'NotoSansBengali.ttf',
   'NotoSansDevanagari.ttf',
   'NotoSansEthiopic.ttf',
   'NotoSansGeorgian.ttf',
+  'NotoSansGujarati.ttf',
+  'NotoSansGurmukhi.ttf',
   'NotoSansHebrew.ttf',
+  'NotoSansKannada.ttf',
+  'NotoSansKhmer.ttf',
+  'NotoSansLao.ttf',
+  'NotoSansMalayalam.ttf',
+  'NotoSansMyanmar.ttf',
+  'NotoSansOriya.ttf',
+  'NotoSansSinhala.ttf',
   'NotoSansTamil.ttf',
+  'NotoSansTelugu.ttf',
   'NotoSansThai.ttf',
   'NotoSansCJK-Regular.ttc',
+  'NotoSansSymbols.ttf',
   'NotoSansSymbols2-Regular.ttf',
   'NotoSansMath-Regular.ttf',
   'Noto-COLRv1.ttf',
@@ -2020,12 +2045,17 @@ endforeach
 foreach name : font_files + [
   'Families.txt',
   'OFL-Arimo.txt',
+  'OFL-Caladea.txt',
+  'OFL-Carlito.txt',
   'OFL-CascadiaCode.txt',
+  'OFL-ComicRelief.txt',
   'OFL-Cousine.txt',
+  'OFL-Gelasio.txt',
   'OFL-JetBrainsMono.txt',
   'OFL-Noto.txt',
   'OFL-NotoEmoji.txt',
   'OFL-NotoSansCJK.txt',
+  'OFL-Roboto.txt',
   'OFL-Tinos.txt',
   'README-JetBrainsMono-NerdFont.md',
 ]
