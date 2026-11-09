@@ -7,6 +7,7 @@
  *   Desktop Drivers
  **********************************************************/
 #include "display.h"
+#include "dcn.h"
 
 #include <algorithm>
 #include <base/log.h>
@@ -128,6 +129,8 @@ Presenter::Presenter(base::Executor &executor, const Mmio &mmio, Scanout mode)
   linear_ = {mmio.read(kHubp0AddrConfig), mmio.read(kHubp0TilingConfig),
              mmio.read(kHubp0SurfacePitch), mmio.read(kHubp0RequestSizeConfig)};
   programmed_ = linear_;
+  // The DP DTO's phase is the pixel clock in Hz, as panel.cpp reads it.
+  pixelClockKhz_ = mmio.read(kDpDto0Phase) / 1000;
   dumpHubp(mmio);
   if (underflowed()) {
     base::logError("The first pipe underflowed before the driver started.");
@@ -290,6 +293,98 @@ base::Task Presenter::watch(uint64_t generation) {
   }
 }
 
+// mpc1_cursor_lock's CUR0_VUPDATE_LOCK_SET0, held around everything a change writes so it takes
+// effect at one vertical update, as dcn10_cursor_lock does.
+void Presenter::programCursor() {
+  if (!cursorImage_) {
+    return;
+  }
+  auto address = cursorMemory_.gpu + kCursorBytes * cursorSlot_;
+  mmio_.write(kCursor0VupdateLock, 1);
+  mmio_.write(kCursor0SurfaceAddressHigh, static_cast<uint32_t>(address >> 32));
+  mmio_.write(kCursor0SurfaceAddress, static_cast<uint32_t>(address));
+  if (!cursorProgrammed_) {
+    cursorProgrammed_ = true;
+    mmio_.write(kCursor0Size, kCursorSize);
+    mmio_.write(kCursor0Control, kCursorControl);
+    mmio_.write(kHubp0CursorSettings, kCursorSettings);
+    mmio_.modify(kCnvcCursor0Control, kCursorColorModeMask, kCursorColorMode);
+
+    // Under the timing generator's lock, as amdgpu's mode set wrote them, since they are the
+    // pipe's delivery deadlines.
+    lock();
+    mmio_.write(kHubp0CursorTtuCntl0, kCursorTtuCntl0);
+    mmio_.write(kHubp0CursorTtuCntl1, kCursorTtuCntl1);
+    unlock();
+  }
+  mmio_.write(kCursor0VupdateLock, 0);
+
+  placeCursorRegisters();
+  if (!cursorAnnounced_) {
+    cursorAnnounced_ = true;
+    base::logInfo("Showing the cursor with the display engine, from GPU %llx.",
+                  static_cast<unsigned long long>(address));
+  }
+}
+
+// What hubp1_cursor_set_position and dpp1_cursor_set_position write. A blanked pipe fetches
+// nothing, so the cursor is off with it and on again as it unblanks.
+void Presenter::placeCursorRegisters() {
+  if (!cursorProgrammed_) {
+    return;
+  }
+  auto placed = placeCursor(cursorX_ - static_cast<int32_t>(cursorHotspotX_),
+                            cursorY_ - static_cast<int32_t>(cursorHotspotY_), cursorWidth_,
+                            cursorHeight_, mode_.width, mode_.height, pixelClockKhz_);
+  auto enable = (cursorVisible_ && placed.visible && !blanked_) ? kCursorEnable : 0u;
+  mmio_.write(kCursor0VupdateLock, 1);
+  mmio_.modify(kCursor0Control, kCursorEnable, enable);
+  mmio_.write(kCursor0Position, placed.position);
+  mmio_.write(kCursor0HotSpot, placed.hotspot);
+  mmio_.write(kCursor0DstOffset, placed.destination);
+  mmio_.modify(kCnvcCursor0Control, kCursorEnable, enable);
+  mmio_.write(kCursor0VupdateLock, 0);
+}
+
+// The picture goes into the image the pipe is not reading and takes over at the next vertical
+// update. Rows are the driver's fixed pitch, so it writes one row of the picture at a time.
+base::Async<bool> Presenter::setCursor(const uint8_t *pixels, uint32_t width, uint32_t height,
+                                       uint32_t hotspotX, uint32_t hotspotY) {
+  while (suspended_) {
+    co_await settled_;
+  }
+
+  cursorSlot_ = 1 - cursorSlot_;
+  auto *to = reinterpret_cast<volatile uint32_t *>(cursorMemory_.cpu + kCursorBytes * cursorSlot_);
+  const auto *from = reinterpret_cast<const uint32_t *>(pixels);
+  for (uint32_t row = 0; row < kCursorSide; ++row) {
+    for (uint32_t column = 0; column < kCursorSide; ++column) {
+      to[size_t{row} * kCursorSide + column] =
+          (row < height && column < width) ? from[size_t{row} * width + column] : 0;
+    }
+  }
+  publish();
+
+  cursorImage_ = true;
+  cursorWidth_ = width;
+  cursorHeight_ = height;
+  cursorHotspotX_ = hotspotX;
+  cursorHotspotY_ = hotspotY;
+  programCursor();
+  co_return true;
+}
+
+base::Async<bool> Presenter::moveCursor(int32_t x, int32_t y, bool visible) {
+  while (suspended_) {
+    co_await settled_;
+  }
+  cursorX_ = x;
+  cursorY_ = y;
+  cursorVisible_ = visible;
+  placeCursorRegisters();
+  co_return true;
+}
+
 // Polls until `reached`, or gives up and answers false once a flip would have.
 base::Async<bool> Presenter::until(std::function<bool()> reached) {
   auto timer = base::Timer::create();
@@ -335,6 +430,7 @@ base::Async<bool> Presenter::blank(bool blanked) {
     if (!co_await until([this] { return mmio_.read(kOtg0BlankControl) & kOtgCurrentBlankState; })) {
       base::logWarning("The timing generator did not blank its output.");
     }
+    placeCursorRegisters();
     mmio_.modify(kHubp0Cntl, kHubpBlankEnable | kHubpTtuDisable,
                  kHubpBlankEnable | kHubpTtuDisable);
     auto deadline = std::chrono::steady_clock::now() + kBlankDrain;
@@ -351,6 +447,7 @@ base::Async<bool> Presenter::blank(bool blanked) {
     }
     mmio_.modify(kHubp0Cntl, kHubpBlankEnable | kHubpTtuDisable, 0);
     unlock();
+    placeCursorRegisters();
     auto start = mmio_.read(kOtg0FrameCount);
     if (!co_await until([this, start] {
           return ((mmio_.read(kOtg0FrameCount) - start) & kOtgFrameCountMask) >= kUnblankFrames;
@@ -391,6 +488,10 @@ base::Async<bool> Presenter::resume() {
   }
   (void)underflowed();
   suspended_ = false;
+
+  // The pipe's registers were lost with the rest of the display engine.
+  cursorProgrammed_ = false;
+  programCursor();
   settled_.notify();
   if (showingAtSuspend_) {
     co_await blank(false);
@@ -554,6 +655,37 @@ base::rpc::Handled DisplayService::setBrightness(SetBrightnessContext context) {
     co_return;
   }
   backlight_->set(context.params().getLevel());
+  context.reply();
+}
+
+base::rpc::Handled DisplayService::setCursor(SetCursorContext context) {
+  if (!presenter_.hasCursor()) {
+    context.fail(SystemCallError::kNoCall);
+    co_return;
+  }
+  auto parameters = context.params();
+  auto width = parameters.getWidth();
+  auto height = parameters.getHeight();
+  auto hotspotX = parameters.getHotspotX();
+  auto hotspotY = parameters.getHotspotY();
+  auto pixels = parameters.getPixels();
+  if (!width || !height || (width > kCursorSide) || (height > kCursorSide) ||
+      (pixels.size() != size_t{width} * height * 4) || (hotspotX >= width) ||
+      (hotspotY >= height)) {
+    context.fail(SystemCallError::kInvalid);
+    co_return;
+  }
+  co_await presenter_.setCursor(pixels.begin(), width, height, hotspotX, hotspotY);
+  context.reply();
+}
+
+base::rpc::Handled DisplayService::moveCursor(MoveCursorContext context) {
+  if (!presenter_.hasCursor()) {
+    context.fail(SystemCallError::kNoCall);
+    co_return;
+  }
+  auto parameters = context.params();
+  co_await presenter_.moveCursor(parameters.getX(), parameters.getY(), parameters.getVisible());
   context.reply();
 }
 } // namespace desktop::amdgpu

@@ -8,6 +8,7 @@
  **********************************************************/
 #include "brightness.h"
 #include "buffers.h"
+#include "cursor-plane.h"
 #include "floating.h"
 #include "frame.h"
 #include "gestures.h"
@@ -1100,6 +1101,18 @@ private:
   // event does.
   bool passTrusted(const desktop::compositor::Event &event);
 
+  // The cursor changed: its image if `image`, or where it is. Tells the display where it draws the
+  // cursor, and wakes a pass where the Scene does.
+  void cursorChanged(bool image);
+
+  // Sends what the display has yet to be told about the cursor, one call at a time, until it is
+  // told everything. A failure means it draws no cursor, and the Scene goes back to drawing it.
+  desktop::base::Task sendCursor();
+
+  // Stops using the display's cursor, and hides it there.
+  void stopCursorPlane();
+  desktop::base::Task hideCursorPlane();
+
   // Chooses the cursor the pointer shows and updates the scene when it changes. Frames choose their
   // own chrome cursor and the client under the pointer chooses its content cursor. Called after
   // anything that can change either: a pointer report, a layout, or a window choosing a cursor or
@@ -1271,6 +1284,10 @@ private:
   // Every cursor in the Cursors set, by name, built once, since the cursor changes whenever the
   // pointer crosses an edge. These names are what Window.setCursor accepts.
   std::map<std::string, Scene::Cursor, std::less<>> cursors_;
+
+  // The cursor the display draws, where it can, and whether sendCursor is running.
+  desktop::compositor::CursorPlane cursorPlane_;
+  bool cursorSending_ = false;
 
   // The cursor the scene is showing. Empty until the first recursor().
   std::string shown_;
@@ -2308,7 +2325,7 @@ void Screen::recursor() {
     shownPicture_ = picture;
     shown_.clear();
     scene_.setCursor(*picture);
-    wake();
+    cursorChanged(true);
     return;
   }
   if (!shownPicture_ && name == shown_) {
@@ -2319,7 +2336,116 @@ void Screen::recursor() {
   shown_ = name;
   auto found = cursors_.find(name);
   scene_.setCursor(found != cursors_.end() ? std::optional(found->second) : std::nullopt);
-  wake();
+  cursorChanged(true);
+}
+
+void Screen::cursorChanged(bool image) {
+  if (cursorPlane_.started()) {
+    if (image) {
+      cursorPlane_.imageChanged();
+    }
+    cursorPlane_.moved(scene_.cursorX(), scene_.cursorY(), scene_.cursorShown());
+    if (!cursorSending_ && (cursorPlane_.next() != desktop::compositor::CursorPlane::Step::kNone)) {
+      cursorSending_ = true;
+      executor_.spawn(sendCursor());
+    }
+  }
+
+  // Input can damage the scene without moving what the display draws, and the Scene draws what the
+  // display does not.
+  if (!cursorPlane_.on() || scene_.dirty() || scene_.animating()) {
+    wake();
+  }
+}
+
+desktop::base::Task Screen::sendCursor() {
+  using Step = desktop::compositor::CursorPlane::Step;
+  auto stop = [this](const char *what, desktop::SystemCallError status) {
+    desktop::base::logWarning("The display could not %s (%ld); the compositor draws the cursor.",
+                              what, static_cast<long>(status));
+    stopCursorPlane();
+    wake();
+  };
+
+  for (;;) {
+    auto step = cursorPlane_.next();
+    if (step == Step::kNone) {
+      break;
+    }
+
+    if (step == Step::kImage) {
+      cursorPlane_.sendingImage();
+
+      // Too large for a message, or no cursor at all: the Scene draws that, and the display shows
+      // nothing until the next picture.
+      auto image = scene_.cursorImage(desktop::window::kMaximumCursorSide,
+                                      desktop::window::kMaximumCursorBytes);
+      if (!image) {
+        cursorPlane_.answered(false);
+        scene_.setCursorOnDisplay(false);
+        wake();
+        continue;
+      }
+
+      auto request = display_->setCursorRequest();
+      request.setWidth(image->width);
+      request.setHeight(image->height);
+      request.setHotspotX(image->hotspotX);
+      request.setHotspotY(image->hotspotY);
+      request.setPixels(capnp::Data::Reader(reinterpret_cast<const uint8_t *>(image->pixels.data()),
+                                            image->pixels.size() * sizeof(uint32_t)));
+      auto answered = co_await request.send();
+      if (!cursorPlane_.started()) {
+        break;
+      }
+      if (!answered.ok()) {
+        if (answered.status() == desktop::SystemCallError::kNoCall) {
+          desktop::base::logInfo("This display draws no cursor; the compositor draws it.");
+          cursorPlane_.stop();
+        } else {
+          stop("take the cursor's picture", answered.status());
+        }
+        break;
+      }
+      cursorPlane_.answered(true);
+      scene_.setCursorOnDisplay(true);
+      wake();
+      continue;
+    }
+
+    auto move = cursorPlane_.sendingMove();
+    auto request = display_->moveCursorRequest();
+    request.setX(move.x);
+    request.setY(move.y);
+    request.setVisible(move.visible);
+    auto answered = co_await request.send();
+    if (!cursorPlane_.started()) {
+      break;
+    }
+    if (!answered.ok()) {
+      stop("move the cursor", answered.status());
+      break;
+    }
+  }
+  cursorSending_ = false;
+}
+
+void Screen::stopCursorPlane() {
+  if (!cursorPlane_.started()) {
+    return;
+  }
+  auto shown = cursorPlane_.on();
+  cursorPlane_.stop();
+  scene_.setCursorOnDisplay(false);
+  if (shown && display_ != nullptr) {
+    executor_.spawn(hideCursorPlane());
+  }
+}
+
+desktop::base::Task Screen::hideCursorPlane() {
+  auto request = display_->moveCursorRequest();
+  request.setVisible(false);
+  (void)co_await request.send();
 }
 
 void Screen::deliver(std::vector<Delivery> &deliveries) {
@@ -2524,7 +2650,7 @@ void Screen::pointer(uint8_t motion, int32_t x, int32_t y, uint16_t button, uint
   recursor();
   if (seat_.placed() && !seat_.relativeOwner()) {
     scene_.placeCursor(seat_.x(), seat_.y());
-    wake();
+    cursorChanged(false);
   }
 }
 
@@ -3865,6 +3991,16 @@ void Screen::chooseBackend() {
   scene_.setSmoothResampling(true);
   scene_.setEffects(true);
   desktop::base::logInfo("Composing on the GPU: %s.", gpu_->deviceName().c_str());
+
+  // The display draws the cursor, if it can, so a pointer moving costs no pass.
+  if (desktop::base::commandLineOption("cursor") == "software") {
+    desktop::base::logInfo("Drawing the cursor in the compositor, as the boot command line asks.");
+    return;
+  }
+  cursorPlane_.start();
+  cursorPlane_.moved(scene_.cursorX(), scene_.cursorY(), scene_.cursorShown());
+  cursorSending_ = true;
+  executor_.spawn(sendCursor());
 }
 
 std::optional<desktop::compositor::WindowMemory> Screen::make(uint32_t width, uint32_t height,
@@ -3902,6 +4038,7 @@ Screen::attach(desktop::base::Channel resource, const desktop::compositor::GpuLa
 
 void Screen::stopGpu(const std::string &why) {
   desktop::base::logWarning("Composing on the CPU from now on: %s.", why.c_str());
+  stopCursorPlane();
   gpu_->close();
   scene_.setEffects(false);
   scene_.setSmoothResampling(false);

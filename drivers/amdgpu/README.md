@@ -982,6 +982,31 @@ set. Those deadlines were computed for a linear surface fetched a row at a time,
 top rows of a tiled frame ever underflow, the next step is the display mode library's
 values for this mode.
 
+### The hardware cursor
+
+DCN 1.0 draws a cursor per pipe. `Presenter::setCursor` and `moveCursor` write its registers in
+the sequence amdgpu used for its own 256x256 cursor (trace lines 34655-34696), a single
+`CUR0_VUPDATE_LOCK_SET0` hold around each change so the registers latch together:
+
+| Register | Value | Meaning |
+| --- | --- | --- |
+| `CURSOR0_CURSOR_SURFACE_ADDRESS_HIGH`/`LOW` | `f4`, `01c00000` | Image in the carve-out |
+| `CURSOR0_CURSOR_SIZE` | `01000100` | 256x256 |
+| `CURSOR0_CURSOR_CONTROL` | `01020200`, then bit 0 | 256-pixel pitch, premultiplied, 2 lines a chunk |
+| `HUBPREQ0_CURSOR_SETTINS` | `300` | Chunk deadline adjustment |
+| `CNVC_CUR0_CURSOR0_CONTROL` | `0003ff20`, then bit 0 | The pipe's cursor color mode |
+| `CURSOR0_CURSOR_POSITION` | `03bb021a` | x=955, y=538 |
+| `CURSOR0_CURSOR_HOT_SPOT` | 0 | Pixels cut off the top left |
+| `CURSOR0_CURSOR_DST_OFFSET` | `14a` | The position in reference clocks: x × 48 MHz / 138.65 MHz |
+
+The image is the one the compositor sends, in the top left corner of a clear 256x256 buffer, one
+of two in the carve-out so the one the pipe reads is never the one being written. A change takes
+effect at the next vertical update, so an image does not tear. `DCN_CUR0_TTU_CNTL0` and
+`CNTL1` are written once, as amdgpu's mode set wrote them; firmware has no cursor to set them
+for. [cursor.h](cursor.h) holds the values and the position arithmetic, and `AMD GPU hardware
+cursor` checks them against the trace. A blanked pipe has its cursor off, and resuming from a
+suspend writes all of it again. Its registers are unchanged by a flip or by a layout change.
+
 ### The video engine's start
 
 In the trace, amdgpu started the video engine when its first ring test needed it, late in its

@@ -2114,6 +2114,17 @@ public:
     co_return;
   }
 
+  // The compositor draws the cursor here, whichever way it composes.
+  desktop::base::rpc::Handled setCursor(SetCursorContext context) override {
+    context.fail(desktop::SystemCallError::kNoCall);
+    co_return;
+  }
+
+  desktop::base::rpc::Handled moveCursor(MoveCursorContext context) override {
+    context.fail(desktop::SystemCallError::kNoCall);
+    co_return;
+  }
+
 private:
   void answer(WatchContext &context) {
     context.results().setWidth(device_.width);

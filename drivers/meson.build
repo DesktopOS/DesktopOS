@@ -282,6 +282,15 @@ atom_test = executable(
 )
 test('AtomBIOS interpreter', atom_test)
 
+# The AMD GPU's hardware cursor registers, checked against the laptop's trace.
+amdgpu_cursor_test = executable(
+  'amdgpu-cursor-test',
+  files('amdgpu/cursor_test.cpp'),
+  native: true,
+  cpp_args: ['-std=gnu++23'] + first_party_warning_flags,
+)
+test('AMD GPU hardware cursor', amdgpu_cursor_test)
+
 # Fixed cyclic DMA accounting, including coalesced positions, starvation and wraparound.
 hda_ring_test = executable(
   'hda-ring-test',

@@ -8,6 +8,8 @@
  **********************************************************/
 #pragma once
 #include "backlight.h"
+#include "carveout.h"
+#include "cursor.h"
 #include "registers.h"
 
 #include <base/async.h>
@@ -131,6 +133,22 @@ public:
   // surface.
   void onShown(std::function<void(const void *owner)> shown) { onShown_ = std::move(shown); }
 
+  // Memory for the cursor's images, once the heap can give it: two of them, so one is written
+  // while the other is read.
+  static constexpr size_t kCursorMemory = 2 * kCursorBytes;
+  void giveCursorMemory(const CarveOutRange &memory) { cursorMemory_ = memory; }
+  bool hasCursor() const { return cursorMemory_.cpu != nullptr; }
+
+  // Display.setCursor: shows `pixels`, `width` by `height` premultiplied little-endian 0xAARRGGBB,
+  // with its hot spot where the next move puts it, from the next vertical update. Waits while the
+  // display is suspended. Always true.
+  base::Async<bool> setCursor(const uint8_t *pixels, uint32_t width, uint32_t height,
+                              uint32_t hotspotX, uint32_t hotspotY);
+
+  // Display.moveCursor: where the cursor's hot spot is, or hides it. Waits while the display is
+  // suspended. Always true.
+  base::Async<bool> moveCursor(int32_t x, int32_t y, bool visible);
+
 private:
   struct Flip {
     uint64_t address;
@@ -151,6 +169,11 @@ private:
   void unlock();
   void program(uint64_t address, const SurfaceLayout &layout);
   bool underflowed();
+
+  // The cursor's registers, whole or just where it is, each under the cursor's update lock. Before
+  // an image has been set they write nothing. Takes effect at the next vertical update.
+  void programCursor();
+  void placeCursorRegisters();
 
   base::Executor &executor_;
   const Mmio &mmio_;
@@ -175,6 +198,22 @@ private:
   std::optional<Surface> deferred_;
   base::Waiters settled_{executor_};
   std::function<void(const void *)> onShown_;
+
+  // The cursor's memory, and what it shows. The registers go back to their defaults across a
+  // suspend, so a resume writes them all again.
+  CarveOutRange cursorMemory_;
+  unsigned cursorSlot_ = 0;
+  bool cursorImage_ = false;
+  bool cursorProgrammed_ = false;
+  bool cursorVisible_ = false;
+  bool cursorAnnounced_ = false;
+  int32_t cursorX_ = 0;
+  int32_t cursorY_ = 0;
+  uint32_t cursorWidth_ = 0;
+  uint32_t cursorHeight_ = 0;
+  uint32_t cursorHotspotX_ = 0;
+  uint32_t cursorHotspotY_ = 0;
+  uint32_t pixelClockKhz_ = 0;
 };
 
 // Display for the panel firmware lit. CPU drawing goes to a RAM pageset and flush copies it into
@@ -196,6 +235,8 @@ public:
   base::rpc::Handled showing(ShowingContext context) override;
   base::rpc::Handled brightness(BrightnessContext context) override;
   base::rpc::Handled setBrightness(SetBrightnessContext context) override;
+  base::rpc::Handled setCursor(SetCursorContext context) override;
+  base::rpc::Handled moveCursor(MoveCursorContext context) override;
 
   // `caller`'s connection has ended: drops the calls it left waiting here, so its server can go
   // idle and be reaped.

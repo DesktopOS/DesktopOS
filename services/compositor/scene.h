@@ -209,6 +209,30 @@ public:
   void placeCursor(int32_t x, int32_t y);
   void hideCursor();
 
+  // Whether the display engine draws the cursor instead of this: it is then neither drawn nor
+  // damaged, so moving it costs a pass nothing, and what the Scene last drew of it is damaged away.
+  void setCursorOnDisplay(bool onDisplay);
+  bool cursorOnDisplay() const { return cursorOnDisplay_; }
+
+  // Where the pointer is, and whether a cursor is shown there.
+  int32_t cursorX() const { return cursorX_; }
+  int32_t cursorY() const { return cursorY_; }
+  bool cursorShown() const { return cursorShown_ && (arrow_ || picture_); }
+
+  // The cursor drawn on its own, for a display that draws it: premultiplied pixels, little-endian
+  // 0xAARRGGBB, rows packed, and where the pointer is in them.
+  struct CursorImage {
+    uint32_t width = 0;
+    uint32_t height = 0;
+    uint32_t hotspotX = 0;
+    uint32_t hotspotY = 0;
+    std::vector<uint32_t> pixels;
+  };
+
+  // The image for the current cursor, or none: there is no cursor, or it is larger than
+  // `maximumSide` to a side or `maximumBytes` of pixels.
+  std::optional<CursorImage> cursorImage(uint32_t maximumSide, size_t maximumBytes) const;
+
   // A pointer image from the Cursors set and the soft shadow it casts down and to the right. The
   // shadow's outline costs path operations, so the Screen builds one of these per cursor at startup
   // rather than whenever the cursor changes.
@@ -330,6 +354,12 @@ private:
   // glyph, so it follows the output scale, and it is not rounded, since the arrow is a path.
   float cursorFactor() const;
 
+  // What the image and its shadow cover, in pixels from the pointer, rounded outward.
+  SkIRect cursorExtent() const;
+
+  // The pointer image, in pixels from the pointer, onto `canvas`.
+  void paintCursor(SkCanvas &canvas) const;
+
   // The pointer image, or the client's picture instead. With neither, nothing is drawn or damaged
   // for it.
   std::optional<Cursor> arrow_;
@@ -376,6 +406,7 @@ private:
   int32_t cursorX_ = 0;
   int32_t cursorY_ = 0;
   bool cursorShown_ = false;
+  bool cursorOnDisplay_ = false;
 
   bool smoothResampling_ = false;
   bool effects_ = false;

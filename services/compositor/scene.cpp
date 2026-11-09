@@ -613,11 +613,7 @@ float Scene::cursorFactor() const {
   return factor > 0 ? factor : 1;
 }
 
-Rectangle Scene::cursor() const {
-  if (!cursorShown_ || (!arrow_ && !picture_)) {
-    return {};
-  }
-
+SkIRect Scene::cursorExtent() const {
   // Rounded outward so the damaged rectangle is never smaller than the arrow; a missed pixel would
   // leave part of an old arrow on screen. The hotspot is the pointer position, so the image extends
   // up and to the left of it by the hotspot offset.
@@ -632,10 +628,23 @@ Rectangle Scene::cursor() const {
     covered = arrow_->bounds;
     hotspot = arrow_->icon.hotspot();
   }
-  auto left = std::floor(static_cast<float>(cursorX_) + (covered.left() - hotspot.x()) * factor);
-  auto top = std::floor(static_cast<float>(cursorY_) + (covered.top() - hotspot.y()) * factor);
-  auto right = std::ceil(static_cast<float>(cursorX_) + (covered.right() - hotspot.x()) * factor);
-  auto bottom = std::ceil(static_cast<float>(cursorY_) + (covered.bottom() - hotspot.y()) * factor);
+  return SkIRect::MakeLTRB(
+      static_cast<int32_t>(std::floor((covered.left() - hotspot.x()) * factor)),
+      static_cast<int32_t>(std::floor((covered.top() - hotspot.y()) * factor)),
+      static_cast<int32_t>(std::ceil((covered.right() - hotspot.x()) * factor)),
+      static_cast<int32_t>(std::ceil((covered.bottom() - hotspot.y()) * factor)));
+}
+
+Rectangle Scene::cursor() const {
+  if (cursorOnDisplay_ || !cursorShown_ || (!arrow_ && !picture_)) {
+    return {};
+  }
+
+  auto extent = cursorExtent();
+  auto left = static_cast<float>(cursorX_ + extent.left());
+  auto top = static_cast<float>(cursorY_ + extent.top());
+  auto right = static_cast<float>(cursorX_ + extent.right());
+  auto bottom = static_cast<float>(cursorY_ + extent.bottom());
 
   left = std::max(left, 0.0f);
   top = std::max(top, 0.0f);
@@ -784,6 +793,49 @@ void Scene::hideCursor() {
   cursorShown_ = false;
 }
 
+void Scene::setCursorOnDisplay(bool onDisplay) {
+  if (cursorOnDisplay_ == onDisplay) {
+    return;
+  }
+
+  // What is drawn of it goes away, or is drawn again, as a change of its image would do.
+  damage(cursor());
+  cursorOnDisplay_ = onDisplay;
+  damage(cursor());
+}
+
+std::optional<Scene::CursorImage> Scene::cursorImage(uint32_t maximumSide,
+                                                     size_t maximumBytes) const {
+  if (!arrow_ && !picture_) {
+    return std::nullopt;
+  }
+
+  // The pointer must be inside the image, for a hot spot in it.
+  auto extent = cursorExtent();
+  extent.join(SkIRect::MakeWH(1, 1));
+  auto width = static_cast<uint32_t>(extent.width());
+  auto height = static_cast<uint32_t>(extent.height());
+  if ((width > maximumSide) || (height > maximumSide) ||
+      (size_t{width} * height * sizeof(uint32_t) > maximumBytes)) {
+    return std::nullopt;
+  }
+
+  CursorImage image{width, height, static_cast<uint32_t>(-extent.left()),
+                    static_cast<uint32_t>(-extent.top()),
+                    std::vector<uint32_t>(size_t{width} * height)};
+  auto surface =
+      SkSurfaces::WrapPixels(SkImageInfo::Make(extent.width(), extent.height(),
+                                               kBGRA_8888_SkColorType, kPremul_SkAlphaType),
+                             image.pixels.data(), size_t{width} * sizeof(uint32_t));
+  if (!surface) {
+    return std::nullopt;
+  }
+  surface->getCanvas()->translate(static_cast<float>(image.hotspotX),
+                                  static_cast<float>(image.hotspotY));
+  paintCursor(*surface->getCanvas());
+  return image;
+}
+
 void Scene::drawCursor(SkCanvas &canvas, const Rectangle &what) {
   if (!arrow_ && !picture_) {
     return;
@@ -792,6 +844,11 @@ void Scene::drawCursor(SkCanvas &canvas, const Rectangle &what) {
   SkAutoCanvasRestore restore(&canvas, true);
   canvas.clipRect(drawing::rectangle(what));
   canvas.translate(static_cast<float>(cursorX_), static_cast<float>(cursorY_));
+  paintCursor(canvas);
+}
+
+void Scene::paintCursor(SkCanvas &canvas) const {
+  SkAutoCanvasRestore restore(&canvas, true);
   auto factor = cursorFactor();
   canvas.scale(factor, factor);
   if (picture_) {

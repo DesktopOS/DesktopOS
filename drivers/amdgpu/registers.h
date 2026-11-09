@@ -246,6 +246,25 @@ inline constexpr uint32_t kFlipInterruptEnable = 0x00000001;
 inline constexpr uint32_t kFlipInterruptClear = 0x00000100;
 inline constexpr uint32_t kFlipOccurred = 0x00010000;
 
+// The first pipe's cursor, as drivers/amdgpu/cursor.h fills them. Double buffered like the pipe's
+// surface, and taken together at the vertical update after CUR0_VUPDATE_LOCK_SET0 is released.
+inline constexpr Register kCursor0Control{Block::kDce, 2, 0x05ec, "CURSOR0_CURSOR_CONTROL"};
+inline constexpr Register kCursor0SurfaceAddress{Block::kDce, 2, 0x05ed,
+                                                 "CURSOR0_CURSOR_SURFACE_ADDRESS"};
+inline constexpr Register kCursor0SurfaceAddressHigh{Block::kDce, 2, 0x05ee,
+                                                     "CURSOR0_CURSOR_SURFACE_ADDRESS_HIGH"};
+inline constexpr Register kCursor0Size{Block::kDce, 2, 0x05ef, "CURSOR0_CURSOR_SIZE"};
+inline constexpr Register kCursor0Position{Block::kDce, 2, 0x05f0, "CURSOR0_CURSOR_POSITION"};
+inline constexpr Register kCursor0HotSpot{Block::kDce, 2, 0x05f1, "CURSOR0_CURSOR_HOT_SPOT"};
+inline constexpr Register kCursor0DstOffset{Block::kDce, 2, 0x05f3, "CURSOR0_CURSOR_DST_OFFSET"};
+inline constexpr Register kHubp0CursorSettings{Block::kDce, 2, 0x05cb, "HUBPREQ0_CURSOR_SETTINS"};
+inline constexpr Register kHubp0CursorTtuCntl0{Block::kDce, 2, 0x05a2,
+                                               "HUBPREQ0_DCN_CUR0_TTU_CNTL0"};
+inline constexpr Register kHubp0CursorTtuCntl1{Block::kDce, 2, 0x05a3,
+                                               "HUBPREQ0_DCN_CUR0_TTU_CNTL1"};
+inline constexpr Register kCnvcCursor0Control{Block::kDce, 2, 0x0c58, "CNVC_CUR0_CURSOR0_CONTROL"};
+inline constexpr Register kCursor0VupdateLock{Block::kDce, 2, 0x175d, "CUR0_VUPDATE_LOCK_SET0"};
+
 // The first timing generator's update lock: while held, the double-buffered registers of the pipes
 // it drives keep their current values, and all take the new ones at the vertical update after it
 // is released. GLOBAL_CONTROL0 selects which generator the lock follows.

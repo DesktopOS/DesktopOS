@@ -29,6 +29,7 @@ the log and trace settings to child environments.
 | `tests=useExecutorQueue,channel-calls` | none | Set by `tools/run.py test --tests`: the test suite runs only the tests named, comma-separated; see [running some tests](../apps/testsuite/README.md#running-some-tests) |
 | `graphics=vulkan` | none | Set by `tools/run.py --graphics`; the test suite expects a Vulkan device only when it is `vulkan` |
 | `composition=cpu` | none | The compositor composes on the CPU even where it could use the GPU; see [backends](../services/windows.md#backends) |
+| `cursor=software` | none | The compositor draws the cursor even where the display engine could; see [input](../services/windows.md#input) |
 | `power=off` | none | Set by `tools/run.py test`: how the suite ends, `off`, `restart` or `none` (it starts a shell); see [services/power.md](../services/power.md#testing) |
 | `previouslog=Restarting-the-machine.` | none | Set by `tools/run.py test --power restart` and `--lockup` on the PC for the boot after the reset: text, hyphens standing for spaces, that the suite's `previous log` test requires in what the boot before kept; see [the kept log](../kernel/boot.md#the-kept-log) |
 | `lockuptest=soft` | none | Set by `tools/run.py test --lockup`: the suite's `lockup` test hangs a processor at dispatch level (`soft`) or with every interrupt masked (`hard`); see [kernel/watchdog.md](../kernel/watchdog.md#testing) |

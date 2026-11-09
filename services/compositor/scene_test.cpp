@@ -12,6 +12,7 @@
 #include "scene.h"
 #include "wallpaper.h"
 
+#include <algorithm>
 #include <drawing/raster.h>
 #include <stdio.h>
 #include <vector>
@@ -1661,6 +1662,49 @@ int main() {
     // Raising the top window changes and damages nothing.
     scene.raise(1);
     check("raising the top window is not a change", !scene.dirty());
+  }
+
+  {
+    // Drawn by the display, the cursor costs the scene nothing, and what it drew goes away.
+    Picture screen(40, 40, kNothing);
+    Picture bare(40, 40, kNothing);
+    TestScene scene;
+    TestScene withoutCursor;
+    scene.attach(screen.asOutput(desktop::compositor::kUnitScale), nullptr, windowIcons());
+    withoutCursor.attach(bare.asOutput(desktop::compositor::kUnitScale), nullptr, windowIcons());
+    (void)withoutCursor.composite();
+    scene.setCursor(arrow());
+    scene.placeCursor(10, 10);
+    (void)scene.composite();
+    check("the Scene draws the cursor to begin with", screen.pixels != bare.pixels);
+
+    scene.setCursorOnDisplay(true);
+    check("moving it to the display damages what was drawn", scene.dirty());
+    (void)scene.composite();
+    check("and what was drawn goes away", screen.pixels == bare.pixels);
+
+    scene.placeCursor(20, 20);
+    check("moving the cursor on the display damages nothing", !scene.dirty());
+    scene.setCursor(arrow());
+    check("nor does changing its picture", !scene.dirty());
+
+    auto image = scene.cursorImage(256, 48 * 1024);
+    check("the cursor can be drawn alone", image.has_value());
+    if (image) {
+      check("with the pointer inside it",
+            (image->hotspotX < image->width) && (image->hotspotY < image->height));
+      check("and every pixel is in the image",
+            image->pixels.size() == size_t{image->width} * image->height);
+      auto opaque = std::count_if(image->pixels.begin(), image->pixels.end(),
+                                  [](uint32_t pixel) { return (pixel >> 24) == 0xff; });
+      check("its picture is in the image", opaque > 0);
+    }
+    check("an image over the limits is refused", !scene.cursorImage(4, 48 * 1024).has_value());
+
+    scene.setCursorOnDisplay(false);
+    check("back on the Scene it is drawn again", scene.dirty());
+    (void)scene.composite();
+    check("at the pointer", screen.pixels != bare.pixels);
   }
 
   if (failures) {

@@ -133,6 +133,17 @@ public:
     co_return;
   }
 
+  // The firmware's framebuffer is memory; drawing the cursor is the compositor's.
+  base::rpc::Handled setCursor(SetCursorContext context) override {
+    context.fail(SystemCallError::kNoCall);
+    co_return;
+  }
+
+  base::rpc::Handled moveCursor(MoveCursorContext context) override {
+    context.fail(SystemCallError::kNoCall);
+    co_return;
+  }
+
   // Refused. Waking from suspend leaves the display engine as power-on left it, and firmware does
   // not run its graphics driver again on that path: QEMU's VGA, for one, comes back in text mode.
   // This driver only knows the framebuffer's memory, not how to program the device behind it, so

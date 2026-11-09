@@ -854,10 +854,24 @@ private:
         executor_, *presenter_, carveOut_ + (scanout->address - memory.gpu), callers_.displayGpu(),
         backlight_ ? &*backlight_ : nullptr);
     callers_.show(*display_);
+    giveCursorMemory();
     base::logInfo("Showing the first pipe's %ux%u surface at GPU %llx, %u pixels to a row.",
                   scanout->width, scanout->height,
                   static_cast<unsigned long long>(scanout->address), scanout->pitch);
     return true;
+  }
+
+  // Memory for the cursor's images, once the display and the heap both exist. Without it the
+  // display answers kNoCall for the cursor, and the compositor draws its own.
+  void giveCursorMemory() {
+    if (!presenter_ || !heap_ || presenter_->hasCursor()) {
+      return;
+    }
+    if (auto memory = heap_->allocate(Presenter::kCursorMemory, kCursorBytes)) {
+      presenter_->giveCursorMemory(*memory);
+    } else {
+      base::logWarning("No frame buffer memory for the hardware cursor's images.");
+    }
   }
 
   // Reads the video BIOS from ACPI's VFCT table and learns from it and the panel what lighting the
@@ -2648,6 +2662,7 @@ private:
       return false;
     }
     heap_.emplace(carveOut(0, memory.size), first, end - first);
+    giveCursorMemory();
     base::logInfo("Frame buffer heap: %llu MB from %llu MB, leaving firmware %llu KB.",
                   static_cast<unsigned long long>((end - first) >> 20),
                   static_cast<unsigned long long>(first >> 20),

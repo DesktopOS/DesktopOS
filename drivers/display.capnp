@@ -18,7 +18,8 @@ struct DisplayRectangle {
 # cross the RPC channel. Drivers retain private ownership of hardware scanout storage.
 #
 # The Compositor draws windows, decorations and the cursor into this framebuffer and flushes
-# damaged regions. The display interface supplies storage and presentation, not drawing operations.
+# damaged regions, and moves the cursor to the display engine where it has one, so a pointer moving
+# costs no drawing. The display interface supplies storage and presentation, not drawing operations.
 interface Display {
   # The picture's size and row pitch. The stride is reported rather than derived from the width,
   # since a device may align rows, and a caller computing width * 4 would then write diagonally.
@@ -106,4 +107,20 @@ interface Display {
   # unblanking. The compositor owns the brightness and is what sets it; other programs go through
   # Compositor.setBrightness, so the setting and the panel agree. See services/windows.md.
   setBrightness @8 (level :UInt16) -> ();
+
+  # The picture the display draws over everything as a cursor, where it can: `width` by `height`
+  # premultiplied pixels in little-endian 0xAARRGGBB, rows packed, the hot spot in its own pixels.
+  # Shown only once moveCursor says so, and replaced at a vertical update, so a change does not
+  # tear.
+  #
+  # kNoCall where the display draws no cursor, which leaves it to the caller, and kInvalid for a
+  # picture too large for the display, of another byte count, with an empty side or a hot spot
+  # outside it. Like blanking, the state is the device's and the compositor is the only caller.
+  # See services/windows.md, Input.
+  setCursor @9 (width :UInt32, height :UInt32, hotspotX :UInt32, hotspotY :UInt32, pixels :Data)
+      -> ();
+
+  # Where the cursor's hot spot is, in pixels, which may be off the screen, and whether it is shown.
+  # kNoCall as for setCursor.
+  moveCursor @10 (x :Int32, y :Int32, visible :Bool) -> ();
 }

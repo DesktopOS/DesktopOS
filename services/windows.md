@@ -105,10 +105,10 @@ The Vulkan context and the buffers it made stay for their clients.
 The GPU path also samples buffers clients drew on the GPU; see
 [Buffers drawn on a GPU](#buffers-drawn-on-a-gpu), and shows a fullscreen window's buffer on
 the display as it is when nothing else would be drawn; see
-[Showing a buffer as it is](#showing-a-buffer-as-it-is). It does not offer these, which would
-each be separate work: **overlay planes** for a window's buffer that does not cover the screen,
-**the display engine's hardware cursor**, and **a render thread** that would take drawing off
-the executor.
+[Showing a buffer as it is](#showing-a-buffer-as-it-is). The display engine draws the cursor;
+see [Input](#input). It does not offer these, which would each be separate work: **overlay
+planes** for a window's buffer that does not cover the screen, and **a render thread** that
+would take drawing off the executor.
 
 Its costs: the compositor loads Mesa at every boot where the AMD GPU is found (opening the
 display took about 70 ms in `graphitepresent`), and window buffers count against its GPU
@@ -979,7 +979,20 @@ erase it. This does not recover loss in upstream
 device queues. Pointer coordinates are whole logical units, so sub-unit precision
 is lost at higher scales.
 
-The Compositor draws one software cursor after the scene, positioned by its hotspot. Frame buttons
+The cursor is drawn by the display engine where the compositor composes on the GPU and the
+display takes a cursor (`Display.setCursor`, `Display.moveCursor`). The pointer moving then costs a
+few register writes and no GPU pass, so the GPU stays in its low-power state, and the cursor moves
+without waiting for a pass. A fullscreen window's buffer can be shown as it is with the cursor over
+it. Everywhere else, including the CPU path, QEMU and UTM, and with `cursor=software` on the boot
+command line, the Compositor draws one software cursor after the scene, positioned by its hotspot.
+
+`CursorPlane` ([cursor-plane.h](compositor/cursor-plane.h)) decides what the display is told,
+and the Screen makes those calls one at a time, so a burst of pointer reports sends the newest
+position. The Scene renders the current cursor, shadow included, into a picture at the output's
+scale and gives it to the display, and draws it itself until the display has answered. A picture
+that would not fit in a message, at most `window::kMaximumCursorBytes`, is drawn by the Scene
+until the next picture is tried. A failed call hands the cursor to the Scene for good, as does
+falling back to the CPU. Frame buttons
 come from the Window [icon set](../icons/README.md). The caption icon, and each tab's in a stack,
 is the program's own from its launcher entries, which the Compositor follows through the
 [application catalog](../user-include/applications/catalog.h) by the name the Loader gave the window
@@ -1558,16 +1571,16 @@ it. The suite's `useTrusted` checks the refusals, placement, modality and focus.
 
 ## Limits
 
-The compositor drives one output and has no subsurfaces. On the GPU path there is no direct
-scanout, hardware cursor or render thread;
-see [Backends](#backends). [window-management-proposal.md](window-management-proposal.md) proposes what window management
+The compositor drives one output and has no subsurfaces. On the GPU path there are no overlay
+planes or render thread; see [Backends](#backends). [window-management-proposal.md](window-management-proposal.md) proposes what window management
 does next.
 
 ## Validation
 
 The compositor's rules have host tests: `compositing` (the Scene), `window
 placement`, `floating windows`, `workspaces`, `window frames`, `input routing` (the Seat),
-`idle blanking`, `touchpad gestures`, `GPU pass pacing`, `brightness` and `window shortcuts`,
+`idle blanking`, `touchpad gestures`, `GPU pass pacing`, `display cursor`, `brightness` and
+`window shortcuts`,
 run with `meson test -C build/aarch64 <name> --print-errorlogs`. The Scene's tests compare
 scaled partial composition, with padded strides, against full redraws, and incremental effect
 damage against full redraws at scales 120, 180 and 240: screen-edge shadows, window fades,

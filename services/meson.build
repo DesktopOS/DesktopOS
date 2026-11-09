@@ -780,6 +780,18 @@ pacing_test = executable(
 )
 test('GPU pass pacing', pacing_test)
 
+# The cursor the display draws: what is told to it and when.
+cursor_plane_test = executable(
+  'cursor-plane-test',
+  files('compositor/cursor-plane_test.cpp'),
+  native: true,
+  cpp_args: [
+    '-std=gnu++23',
+    '-I' + meson.current_source_dir() / 'compositor',
+  ] + first_party_warning_flags,
+)
+test('display cursor', cursor_plane_test)
+
 # Brightness keys: where one press moves the brightness setting.
 brightness_test = executable(
   'brightness-test',
