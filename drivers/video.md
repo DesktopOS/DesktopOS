@@ -159,8 +159,8 @@ have not been repeated with it.
    PSNR from the software decode's on average and 60.8 dB at worst, where FFmpeg's own inverse
    DCTs differ by 63 to 66 dB: MPEG-2 bounds its inverse DCT's error rather than defining it.
    MPEG-4 part 2 and VC-1 decoding, and VA-API encoding, are not checked.
-4. **Chromium decodes on the GPU** (on the laptop; results in its
-   [README](../../DesktopOS-Ports/chromium/README.md#results)). The Ports repository's
+4. **Chromium decodes on the GPU** (on the laptop; see its
+   [README](../../DesktopOS-Ports/chromium/README.md#the-browser)). The Ports repository's
    Chromium patches build Chromium's VA-API decoder for DesktopOS, as it is built for Linux, with
    HEVC. `VaapiWrapper` opens the display with libva-desktop's `vaGetDisplayDesktop()`, when a
    decoder or the list of profiles is first needed rather than whenever the GPU process starts,
