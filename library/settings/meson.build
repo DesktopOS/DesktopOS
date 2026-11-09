@@ -7,64 +7,69 @@ settings_library_flags = user_flags + user_visibility_flags + user_type_visibili
   '-fmacro-prefix-map=../library/=',
 ]
 
-settings_library = static_library(
-  'settings',
-  files(
-    'value.cpp',
-    'path.cpp',
-    'files.cpp',
-    'settings.cpp',
-    'json.cpp',
-    'registry.cpp',
-    'state.cpp',
-    'watcher.cpp',
-    'application.cpp',
-  ),
-  sources: system_call_generated_headers,
-  cpp_args: settings_library_flags + user_cxx_flags + first_party_warning_flags,
-  pic: true,
-)
+settings_shared_libraries = {}
+foreach build, options : library_builds
+  settings_library = static_library(
+    options['prefix'] + 'settings',
+    files(
+      'value.cpp',
+      'path.cpp',
+      'files.cpp',
+      'settings.cpp',
+      'json.cpp',
+      'registry.cpp',
+      'state.cpp',
+      'watcher.cpp',
+      'application.cpp',
+    ),
+    sources: system_call_generated_headers,
+    cpp_args: settings_library_flags + user_cxx_flags + first_party_warning_flags + options['flags'],
+    pic: true,
+  )
 
-settings_shared_library = custom_target(
-  'libsettings.so',
-  output: ['libsettings.so', 'libsettings.so.dbg'],
-  input: [
-    settings_library,
-    base_cpp_shared_library[0],
-    cxx_shared_library[0],
-    base_shared_library[0],
-  ],
-  build_by_default: true,
-  command: [
-    link_tool,
-    '--ld',
-    cross_tools['ld'],
-    '--objcopy',
-    cross_tools['objcopy'],
-    '--output',
-    '@OUTPUT0@',
-    '--debug-output',
-    '@OUTPUT1@',
-    '--style',
-    'shared',
-    '--',
-    '-shared',
-    '-soname',
-    'libsettings.so',
-    '--no-undefined',
-    '--whole-archive',
-    '@INPUT0@',
-    '--no-whole-archive',
-    '@INPUT1@',
-    '@INPUT2@',
-    '@INPUT3@',
-    '-z',
-    'max-page-size=0x1000',
-    '--eh-frame-hdr',
-  ],
-)
-
+  settings_shared_library = custom_target(
+    options['prefix'] + 'libsettings.so',
+    output: [options['prefix'] + 'libsettings.so', options['prefix'] + 'libsettings.so.dbg'],
+    input: [
+      settings_library,
+      base_cpp_shared_libraries[build][0],
+      cxx_shared_library[0],
+      base_shared_libraries[build][0],
+    ],
+    build_by_default: true,
+    command: [
+      link_tool,
+      '--ld',
+      cross_tools['ld'],
+      '--objcopy',
+      cross_tools['objcopy'],
+      '--output',
+      '@OUTPUT0@',
+      '--debug-output',
+      '@OUTPUT1@',
+      '--style',
+      'shared',
+      '--',
+      '-shared',
+      '-soname',
+      'libsettings.so',
+      '--no-undefined',
+      '--whole-archive',
+      '@INPUT0@',
+      '--no-whole-archive',
+      '@INPUT1@',
+      '@INPUT2@',
+      '@INPUT3@',
+      '-z',
+      'max-page-size=0x1000',
+      '--eh-frame-hdr',
+    ],
+  )
+  settings_shared_libraries += {build: settings_shared_library}
+endforeach
+settings_shared_library = settings_shared_libraries['production']
 user_libraries += {'settings': settings_shared_library[0]}
+test_user_libraries += {'settings': settings_shared_libraries['test'][0]}
 user_library_schemas += {'settings': []}
 
 settings_test = executable(

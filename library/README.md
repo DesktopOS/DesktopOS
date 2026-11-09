@@ -187,6 +187,12 @@ A domain library normally has one directory here, one matching header directory
 under `user-include`, and one shared object. Static archives remain available for
 the Loader, which must start before it can load shared objects.
 
+Its `meson.build` compiles and links it inside a `foreach` over `library_builds`, once for
+production and once with the [undefined behavior checks](../README.md#undefined-behavior-checks)
+for the test media, each linking the same build of the first-party libraries below it. It registers
+the test build in `test_user_libraries`, and the top-level `test_library_builds` puts it on the
+media.
+
 First-party symbols are hidden by default. Mark public functions or classes with
 `Export` from `<desktop/export.h>`. Preserve `user_type_visibility_flags` on
 libraries and schema archives: vtables and RTTI must remain visible across shared

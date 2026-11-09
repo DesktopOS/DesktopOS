@@ -16,87 +16,95 @@ foreach name : base_cpp_schemas
   base_cpp_schema_libraries += schema_libraries[name]
 endforeach
 
-base_cpp_library = static_library(
-  'base-cpp',
-  files(
-    'commandline.cpp',
-    'counters.cpp',
-    'error.cpp',
-    'exception.cpp',
-    'executor.cpp',
-    'files.cpp',
-    'log.cpp',
-    'names.cpp',
-    'objects.cpp',
-    'pathwatch.cpp',
-    'spawn.cpp',
-    'stats.cpp',
-    'power.cpp',
-    'registry.cpp',
-    'localsockets.cpp',
-    'pipes.cpp',
-    'rings.cpp',
-    'terminals.cpp',
-    'discipline.cpp',
-    'sockets.cpp',
-    'vfs.cpp',
-    'watchset.cpp',
-    'region.cpp',
-  ),
-  # The interface headers include their generated .calls.h, so it must be generated first.
-  sources: system_call_generated_headers + base_cpp_schema_headers,
-  c_args: base_cpp_library_flags + first_party_warning_flags,
-  cpp_args: base_cpp_library_flags + user_cxx_flags + first_party_warning_flags,
-  pic: true,
-)
+base_cpp_libraries = {}
+base_cpp_shared_libraries = {}
+foreach build, options : library_builds
+  base_cpp_library = static_library(
+    options['prefix'] + 'base-cpp',
+    files(
+      'commandline.cpp',
+      'counters.cpp',
+      'error.cpp',
+      'exception.cpp',
+      'executor.cpp',
+      'files.cpp',
+      'log.cpp',
+      'names.cpp',
+      'objects.cpp',
+      'pathwatch.cpp',
+      'spawn.cpp',
+      'stats.cpp',
+      'power.cpp',
+      'registry.cpp',
+      'localsockets.cpp',
+      'pipes.cpp',
+      'rings.cpp',
+      'terminals.cpp',
+      'discipline.cpp',
+      'sockets.cpp',
+      'vfs.cpp',
+      'watchset.cpp',
+      'region.cpp',
+    ),
+    # The interface headers include their generated .calls.h, so it must be generated first.
+    sources: system_call_generated_headers + base_cpp_schema_headers,
+    c_args: base_cpp_library_flags + first_party_warning_flags + options['flags'],
+    cpp_args: base_cpp_library_flags + user_cxx_flags + first_party_warning_flags + options['flags'],
+    pic: true,
+  )
 
-# Export annotated first-party APIs and visible Cap'n Proto/KJ/schema symbols.
-# Take these archives whole because clients can use APIs beyond this library's
-# own references. --no-undefined resolves dependencies against libc++ and libbase.
-base_cpp_shared_inputs = [
-  base_cpp_library,
-  base_rpc_library,
-  capnp_library,
-  kj_library,
-] + base_cpp_schema_libraries
+  # Export annotated first-party APIs and visible Cap'n Proto/KJ/schema symbols.
+  # Take these archives whole because clients can use APIs beyond this library's
+  # own references. --no-undefined resolves dependencies against libc++ and libbase.
+  base_cpp_shared_inputs = [
+    base_cpp_library,
+    base_rpc_libraries[build],
+    capnp_library,
+    kj_library,
+  ] + base_cpp_schema_libraries
 
-base_cpp_shared_arguments = ['--whole-archive']
-base_cpp_shared_position = 0
-foreach input : base_cpp_shared_inputs
-  base_cpp_shared_arguments += '@INPUT' + base_cpp_shared_position.to_string() + '@'
-  base_cpp_shared_position += 1
+  base_cpp_shared_arguments = ['--whole-archive']
+  base_cpp_shared_position = 0
+  foreach input : base_cpp_shared_inputs
+    base_cpp_shared_arguments += '@INPUT' + base_cpp_shared_position.to_string() + '@'
+    base_cpp_shared_position += 1
+  endforeach
+  base_cpp_shared_arguments += ['--no-whole-archive']
+  foreach input : [cxx_shared_library[0], base_shared_libraries[build][0]]
+    base_cpp_shared_arguments += '@INPUT' + base_cpp_shared_position.to_string() + '@'
+    base_cpp_shared_position += 1
+  endforeach
+
+  base_cpp_shared_library = custom_target(
+    options['prefix'] + 'libbase-cpp.so',
+    output: [options['prefix'] + 'libbase-cpp.so', options['prefix'] + 'libbase-cpp.so.dbg'],
+    input: base_cpp_shared_inputs + [cxx_shared_library[0], base_shared_libraries[build][0]],
+    build_by_default: true,
+    command: [
+      link_tool,
+      '--ld',
+      cross_tools['ld'],
+      '--objcopy',
+      cross_tools['objcopy'],
+      '--output',
+      '@OUTPUT0@',
+      '--debug-output',
+      '@OUTPUT1@',
+      '--style',
+      'shared',
+      '--',
+      '-shared',
+      '-soname',
+      'libbase-cpp.so',
+      '--no-undefined',
+    ] + base_cpp_shared_arguments + [
+      '-z',
+      'max-page-size=0x1000',
+      '--eh-frame-hdr',
+    ],
+  )
+  base_cpp_shared_libraries += {build: base_cpp_shared_library}
+  base_cpp_libraries += {build: base_cpp_library}
 endforeach
-base_cpp_shared_arguments += ['--no-whole-archive']
-foreach input : [cxx_shared_library[0], base_shared_library[0]]
-  base_cpp_shared_arguments += '@INPUT' + base_cpp_shared_position.to_string() + '@'
-  base_cpp_shared_position += 1
-endforeach
-
-base_cpp_shared_library = custom_target(
-  'libbase-cpp.so',
-  output: ['libbase-cpp.so', 'libbase-cpp.so.dbg'],
-  input: base_cpp_shared_inputs + [cxx_shared_library[0], base_shared_library[0]],
-  build_by_default: true,
-  command: [
-    link_tool,
-    '--ld',
-    cross_tools['ld'],
-    '--objcopy',
-    cross_tools['objcopy'],
-    '--output',
-    '@OUTPUT0@',
-    '--debug-output',
-    '@OUTPUT1@',
-    '--style',
-    'shared',
-    '--',
-    '-shared',
-    '-soname',
-    'libbase-cpp.so',
-    '--no-undefined',
-  ] + base_cpp_shared_arguments + [
-    '-z',
-    'max-page-size=0x1000',
-    '--eh-frame-hdr',
-  ],
-)
+base_cpp_library = base_cpp_libraries['production']
+base_cpp_shared_library = base_cpp_shared_libraries['production']

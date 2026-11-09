@@ -23,18 +23,24 @@ cxxabi_library_flags = user_flags + user_visibility_flags + user_include + [
 # libc++abi omits on non-Linux targets.
 #
 # It is not compiled with the -w above, which silences upstream's warnings, not ours.
-cxxabi_port_library = static_library(
-  'c++abi_port',
-  files('thread_atexit.cpp'),
-  sources: system_call_generated_headers,
-  cpp_args: user_flags + user_visibility_flags + user_include + user_cxx_flags + first_party_warning_flags,
-  pic: true,
-)
+#
+# Apart from the archive below, and joined to it in libbase, so that only this has a test build.
+cxxabi_port_libraries = {}
+foreach build, options : library_builds
+  cxxabi_port_libraries += {
+    build: static_library(
+      options['prefix'] + 'c++abi_port',
+      files('thread_atexit.cpp'),
+      sources: system_call_generated_headers,
+      cpp_args: user_flags + user_visibility_flags + user_include + user_cxx_flags + first_party_warning_flags + options['flags'],
+      pic: true,
+    ),
+  }
+endforeach
 
 cxxabi_library = static_library(
   'c++abi',
   libcxxabi_sources + libcxxabi_user_sources + libunwind_cpp_sources + libunwind_c_sources + libunwind_asm_sources,
-  link_whole: [cxxabi_port_library],
   # The interface headers include their generated .calls.h, reachable through mlibc's headers, so the
   # generator must run first.
   sources: system_call_generated_headers,

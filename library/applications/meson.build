@@ -9,60 +9,65 @@ applications_library_flags = user_flags + user_visibility_flags + user_type_visi
   '-fmacro-prefix-map=../library/=',
 ]
 
-applications_library = static_library(
-  'applications',
-  files(
-    'catalog.cpp',
-    'types.cpp',
-    'watcher.cpp',
-    '../../services/loader/manifest.cpp',
-    '../../services/loader/json.cpp',
-  ),
-  sources: system_call_generated_headers,
-  cpp_args: applications_library_flags + user_cxx_flags + first_party_warning_flags,
-  pic: true,
-)
+applications_shared_libraries = {}
+foreach build, options : library_builds
+  applications_library = static_library(
+    options['prefix'] + 'applications',
+    files(
+      'catalog.cpp',
+      'types.cpp',
+      'watcher.cpp',
+      '../../services/loader/manifest.cpp',
+      '../../services/loader/json.cpp',
+    ),
+    sources: system_call_generated_headers,
+    cpp_args: applications_library_flags + user_cxx_flags + first_party_warning_flags + options['flags'],
+    pic: true,
+  )
 
-applications_shared_library = custom_target(
-  'libapplications.so',
-  output: ['libapplications.so', 'libapplications.so.dbg'],
-  input: [
-    applications_library,
-    base_cpp_shared_library[0],
-    cxx_shared_library[0],
-    base_shared_library[0],
-  ],
-  build_by_default: true,
-  command: [
-    link_tool,
-    '--ld',
-    cross_tools['ld'],
-    '--objcopy',
-    cross_tools['objcopy'],
-    '--output',
-    '@OUTPUT0@',
-    '--debug-output',
-    '@OUTPUT1@',
-    '--style',
-    'shared',
-    '--',
-    '-shared',
-    '-soname',
-    'libapplications.so',
-    '--no-undefined',
-    '--whole-archive',
-    '@INPUT0@',
-    '--no-whole-archive',
-    '@INPUT1@',
-    '@INPUT2@',
-    '@INPUT3@',
-    '-z',
-    'max-page-size=0x1000',
-    '--eh-frame-hdr',
-  ],
-)
-
+  applications_shared_library = custom_target(
+    options['prefix'] + 'libapplications.so',
+    output: [options['prefix'] + 'libapplications.so', options['prefix'] + 'libapplications.so.dbg'],
+    input: [
+      applications_library,
+      base_cpp_shared_libraries[build][0],
+      cxx_shared_library[0],
+      base_shared_libraries[build][0],
+    ],
+    build_by_default: true,
+    command: [
+      link_tool,
+      '--ld',
+      cross_tools['ld'],
+      '--objcopy',
+      cross_tools['objcopy'],
+      '--output',
+      '@OUTPUT0@',
+      '--debug-output',
+      '@OUTPUT1@',
+      '--style',
+      'shared',
+      '--',
+      '-shared',
+      '-soname',
+      'libapplications.so',
+      '--no-undefined',
+      '--whole-archive',
+      '@INPUT0@',
+      '--no-whole-archive',
+      '@INPUT1@',
+      '@INPUT2@',
+      '@INPUT3@',
+      '-z',
+      'max-page-size=0x1000',
+      '--eh-frame-hdr',
+    ],
+  )
+  applications_shared_libraries += {build: applications_shared_library}
+endforeach
+applications_shared_library = applications_shared_libraries['production']
 user_libraries += {'applications': applications_shared_library[0]}
+test_user_libraries += {'applications': applications_shared_libraries['test'][0]}
 user_library_schemas += {'applications': []}
 
 applications_test = executable(

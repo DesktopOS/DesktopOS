@@ -6,13 +6,18 @@ base_rpc_library_flags = user_flags + user_visibility_flags + user_include + cap
   '-fmacro-prefix-map=../library/=',
 ]
 
-base_rpc_library = static_library(
-  'base-rpc',
-  files('message.cpp', 'client.cpp', 'server.cpp'),
-  # The interface headers end with their generated .calls.h, so it has to be
-  # written before anything that reaches one of them compiles.
-  sources: system_call_generated_headers,
-  c_args: base_rpc_library_flags + first_party_warning_flags,
-  cpp_args: base_rpc_library_flags + user_cxx_flags + first_party_warning_flags,
-  pic: true,
-)
+base_rpc_libraries = {}
+foreach build, options : library_builds
+  base_rpc_libraries += {
+    build: static_library(
+      options['prefix'] + 'base-rpc',
+      files('message.cpp', 'client.cpp', 'server.cpp'),
+      # The interface headers end with their generated .calls.h, so it has to be
+      # written before anything that reaches one of them compiles.
+      sources: system_call_generated_headers,
+      c_args: base_rpc_library_flags + first_party_warning_flags + options['flags'],
+      cpp_args: base_rpc_library_flags + user_cxx_flags + first_party_warning_flags + options['flags'],
+      pic: true,
+    ),
+  }
+endforeach

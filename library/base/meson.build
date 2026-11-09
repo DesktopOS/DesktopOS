@@ -103,174 +103,195 @@ gwp_asan_library = static_library(
 # mimalloc's OS primitives, which are ours. Separate from the archive below, as library/cxxabi
 # separates thread_atexit.cpp, so first_party_warning_flags applies to them but not to upstream's
 # sources.
-mimalloc_port_library = static_library(
-  'mimalloc_port',
-  files('mlibc/mimalloc_prim.c'),
-  sources: [system_call_generated_headers],
-  c_args: base_port_c_flags + mimalloc_flags + first_party_warning_flags,
-  pic: true,
-)
+mimalloc_port_libraries = {}
+foreach build, options : library_builds
+  mimalloc_port_libraries += {
+    build: static_library(
+      options['prefix'] + 'mimalloc_port',
+      files('mlibc/mimalloc_prim.c'),
+      sources: [system_call_generated_headers],
+      c_args: base_port_c_flags + mimalloc_flags + first_party_warning_flags + options['flags'],
+      pic: true,
+    ),
+  }
+endforeach
 
 mimalloc_library = static_library(
   'mimalloc',
   mimalloc_sources,
-  link_whole: [mimalloc_port_library],
   sources: [system_call_generated_headers],
   c_args: base_port_c_flags + mimalloc_flags,
   cpp_args: base_port_flags + mimalloc_flags,
   pic: true,
 )
 
-# thread_entry.S is here rather than in the startup archive with crt1.S because the Clone sysdep
-# takes its address, so it must be in the same library. Threads are created by the C library, not
-# the program.
-#
-# tlsdesc.S must be in libbase.so: calls to it are compiled into every object the loader binds, and
-# the loader fills in the pointer by finding it by name.
-base_port_library = static_library(
-  'base_port',
-  files(
-    'mlibc/collate.cpp',
-    'mlibc/execinfo.cpp',
-    'mlibc/guarded.cpp',
-    'mlibc/ifaddrs.cpp',
-    'mlibc/lookup.cpp',
-    'mlibc/malloc.cpp',
-    'mlibc/mimalloc_platform.cpp',
-    'mlibc/nl_types.cpp',
-    'mlibc/pty.cpp',
-    'mlibc/spawn.cpp',
-    'mlibc/sysdeps.cpp',
-    'mlibc/temporary.cpp',
-    'mlibc/thread.cpp',
-    'mlibc/time.cpp',
-    'mlibc/timeformat.cpp',
-    'mlibc/tls.cpp',
-    'mlibc/users.cpp',
-    'mlibc/zone.cpp',
-  ) + [base_arch_dir / 'thread_entry.S', base_arch_dir / 'tlsdesc.S'],
-  # These use the system call interface, so its generated headers must exist first.
-  sources: system_call_generated_headers,
-  c_args: base_port_c_flags + first_party_warning_flags,
-  # users.cpp embeds the user and group files /etc serves, and collate.cpp names ICU's functions as
-  # its version suffixes them.
-  cpp_args: base_port_flags + gwp_asan_flags + first_party_warning_flags + [
-    '--embed-dir=' + meson.project_source_root() / 'services' / 'posixfs' / 'etc',
-    '-DDESKTOP_ICU_VERSION="' + icu_version + '"',
-  ],
-  pic: true,
-)
-
-# Process startup, which belongs to the program image rather than the C library. _start is the entry
-# point and __mlibc_entry calls main, so neither can be in a shared object (a library referencing
-# main would only link into programs defining it).
-#
-# Programs link this and the C library does not contain it, as with crt1.o elsewhere. mlibc's rtld
-# group goes here too: built with MLIBC_STATIC_BUILD it is the startup path __dlapi_enter runs in
-# the program, and it recompiles some mlibc internals with its own flags, so a shared object taking
-# both it and the C library whole would contain duplicates.
-base_startup_library = static_library(
-  'base_startup',
-  files('mlibc/entry.cpp') + [base_arch_dir / 'crt1.S'],
-  sources: system_call_generated_headers,
-  c_args: base_port_c_flags + first_party_warning_flags,
-  cpp_args: base_port_flags + first_party_warning_flags,
-  pic: true,
-)
-
-# The equivalent for dynamically linked programs.
-#
-# It replaces both base_startup_library and mlibc's rtld: there is no in-process interpreter, since
-# the loader binds every relocation before the program runs. What remains must happen inside: the
-# thread control block, constructors, dl_iterate_phdr, and the calls the C library expects a dynamic
-# linker to answer.
-#
-# crt1.S is in both archives rather than its own: _start is a few instructions, and a program links
-# one archive or the other.
-base_dynamic_library = static_library(
-  'base_dynamic',
-  files('mlibc/dynamic.cpp') + [base_arch_dir / 'crt1.S'],
-  sources: system_call_generated_headers,
-  c_args: base_port_c_flags + first_party_warning_flags,
-  cpp_args: base_port_flags + first_party_warning_flags,
-  pic: true,
-)
-
-base_library = static_library(
-  'base',
-  files(
-    'alarm.cpp',
-    'faults.cpp',
-    'files.cpp',
-    'spawn.cpp',
-    'log.cpp',
-    'memory.cpp',
-    'process.cpp',
-    'signal.cpp',
-    'attention.cpp',
-    'trace.cpp',
-  ) + [system_call_stubs],
-  # stubs.cpp is generated, so it is naturally ordered after its generator, but these three sources
-  # include the generated headers without being generated from them. Without this edge Ninja could
-  # compile them first, against stale headers from a previous configuration.
-  sources: system_call_generated_headers,
-  c_args: base_library_flags + first_party_warning_flags,
-  cpp_args: base_library_flags + user_cxx_flags + first_party_warning_flags,
-  link_whole: [
-    base_port_library,
-    compiler_rt_atomic_library,
-    cxxabi_library,
-    gwp_asan_library,
-    mimalloc_library,
-    mlibc_libc_library,
-    mlibc_math_library,
-    mlibc_regex_library,
-  ],
-  pic: true,
-)
-
-# libbase.so reuses the PIC archive objects. Startup code remains in executables.
-# This link permits unresolved mlibc loader hooks, supplied by the executable's
-# runtime support; see library/loader.md.
-
 base_version_script = meson.current_source_dir() / 'base.map'
 
-base_shared_library = custom_target(
-  'libbase.so',
-  output: ['libbase.so', 'libbase.so.dbg'],
-  input: [base_library, compiler_rt_library],
-  depend_files: files('base.map'),
-  build_by_default: true,
-  command: [
-    link_tool,
-    '--ld',
-    cross_tools['ld'],
-    '--objcopy',
-    cross_tools['objcopy'],
-    '--output',
-    '@OUTPUT0@',
-    '--debug-output',
-    '@OUTPUT1@',
-    '--style',
-    'shared',
-    '--',
-    '-shared',
-    '-soname',
-    'libbase.so',
-    '--version-script',
-    base_version_script,
-    # The whole C library, since programs resolve against it regardless of what this link
-    # references.
-    '--whole-archive',
-    '@INPUT0@',
-    '--no-whole-archive',
-    # Not whole: the link needs only the few builtins it references, not all 160.
-    '@INPUT1@',
-    '-z',
-    'max-page-size=0x1000',
-    '--eh-frame-hdr',
-  ],
-)
+base_startup_libraries = {}
+base_dynamic_libraries = {}
+base_libraries = {}
+base_shared_libraries = {}
+foreach build, options : library_builds
+  # thread_entry.S is here rather than in the startup archive with crt1.S because the Clone sysdep
+  # takes its address, so it must be in the same library. Threads are created by the C library, not
+  # the program.
+  #
+  # tlsdesc.S must be in libbase.so: calls to it are compiled into every object the loader binds, and
+  # the loader fills in the pointer by finding it by name.
+  base_port_library = static_library(
+    options['prefix'] + 'base_port',
+    files(
+      'mlibc/collate.cpp',
+      'mlibc/execinfo.cpp',
+      'mlibc/guarded.cpp',
+      'mlibc/ifaddrs.cpp',
+      'mlibc/lookup.cpp',
+      'mlibc/malloc.cpp',
+      'mlibc/mimalloc_platform.cpp',
+      'mlibc/nl_types.cpp',
+      'mlibc/pty.cpp',
+      'mlibc/spawn.cpp',
+      'mlibc/sysdeps.cpp',
+      'mlibc/temporary.cpp',
+      'mlibc/thread.cpp',
+      'mlibc/time.cpp',
+      'mlibc/timeformat.cpp',
+      'mlibc/tls.cpp',
+      'mlibc/users.cpp',
+      'mlibc/zone.cpp',
+    ) + [base_arch_dir / 'thread_entry.S', base_arch_dir / 'tlsdesc.S'],
+    # These use the system call interface, so its generated headers must exist first.
+    sources: system_call_generated_headers,
+    c_args: base_port_c_flags + first_party_warning_flags + options['flags'],
+    # users.cpp embeds the user and group files /etc serves, and collate.cpp names ICU's functions as
+    # its version suffixes them.
+    cpp_args: base_port_flags + gwp_asan_flags + first_party_warning_flags + options['flags'] + [
+      '--embed-dir=' + meson.project_source_root() / 'services' / 'posixfs' / 'etc',
+      '-DDESKTOP_ICU_VERSION="' + icu_version + '"',
+    ],
+    pic: true,
+  )
+
+  # Process startup, which belongs to the program image rather than the C library. _start is the entry
+  # point and __mlibc_entry calls main, so neither can be in a shared object (a library referencing
+  # main would only link into programs defining it).
+  #
+  # Programs link this and the C library does not contain it, as with crt1.o elsewhere. mlibc's rtld
+  # group goes here too: built with MLIBC_STATIC_BUILD it is the startup path __dlapi_enter runs in
+  # the program, and it recompiles some mlibc internals with its own flags, so a shared object taking
+  # both it and the C library whole would contain duplicates.
+  base_startup_library = static_library(
+    options['prefix'] + 'base_startup',
+    files('mlibc/entry.cpp') + [base_arch_dir / 'crt1.S'],
+    sources: system_call_generated_headers,
+    c_args: base_port_c_flags + first_party_warning_flags + options['flags'],
+    cpp_args: base_port_flags + first_party_warning_flags + options['flags'],
+    pic: true,
+  )
+
+  # The equivalent for dynamically linked programs.
+  #
+  # It replaces both base_startup_library and mlibc's rtld: there is no in-process interpreter, since
+  # the loader binds every relocation before the program runs. What remains must happen inside: the
+  # thread control block, constructors, dl_iterate_phdr, and the calls the C library expects a dynamic
+  # linker to answer.
+  #
+  # crt1.S is in both archives rather than its own: _start is a few instructions, and a program links
+  # one archive or the other.
+  base_dynamic_library = static_library(
+    options['prefix'] + 'base_dynamic',
+    files('mlibc/dynamic.cpp') + [base_arch_dir / 'crt1.S'],
+    sources: system_call_generated_headers,
+    c_args: base_port_c_flags + first_party_warning_flags + options['flags'],
+    cpp_args: base_port_flags + first_party_warning_flags + options['flags'],
+    pic: true,
+  )
+
+  base_library = static_library(
+    options['prefix'] + 'base',
+    files(
+      'alarm.cpp',
+      'faults.cpp',
+      'files.cpp',
+      'spawn.cpp',
+      'log.cpp',
+      'memory.cpp',
+      'process.cpp',
+      'signal.cpp',
+      'attention.cpp',
+      'trace.cpp',
+    ) + [system_call_stubs],
+    # stubs.cpp is generated, so it is naturally ordered after its generator, but these three sources
+    # include the generated headers without being generated from them. Without this edge Ninja could
+    # compile them first, against stale headers from a previous configuration.
+    sources: system_call_generated_headers,
+    c_args: base_library_flags + first_party_warning_flags + options['flags'],
+    cpp_args: base_library_flags + user_cxx_flags + first_party_warning_flags + options['flags'],
+    link_whole: [
+      base_port_library,
+      compiler_rt_atomic_library,
+      cxxabi_library,
+      cxxabi_port_libraries[build],
+      gwp_asan_library,
+      mimalloc_library,
+      mimalloc_port_libraries[build],
+      mlibc_libc_library,
+      mlibc_math_library,
+      mlibc_regex_library,
+    ],
+    pic: true,
+  )
+
+  # libbase.so reuses the PIC archive objects. Startup code remains in executables.
+  # This link permits unresolved mlibc loader hooks, supplied by the executable's
+  # runtime support; see library/loader.md.
+
+  base_shared_library = custom_target(
+    options['prefix'] + 'libbase.so',
+    output: [options['prefix'] + 'libbase.so', options['prefix'] + 'libbase.so.dbg'],
+    input: [base_library, compiler_rt_library],
+    depend_files: files('base.map'),
+    build_by_default: true,
+    command: [
+      link_tool,
+      '--ld',
+      cross_tools['ld'],
+      '--objcopy',
+      cross_tools['objcopy'],
+      '--output',
+      '@OUTPUT0@',
+      '--debug-output',
+      '@OUTPUT1@',
+      '--style',
+      'shared',
+      '--',
+      '-shared',
+      '-soname',
+      'libbase.so',
+      '--version-script',
+      base_version_script,
+      # The whole C library, since programs resolve against it regardless of what this link
+      # references.
+      '--whole-archive',
+      '@INPUT0@',
+      '--no-whole-archive',
+      # Not whole: the link needs only the few builtins it references, not all 160.
+      '@INPUT1@',
+      '-z',
+      'max-page-size=0x1000',
+      '--eh-frame-hdr',
+    ],
+  )
+
+  base_startup_libraries += {build: base_startup_library}
+  base_dynamic_libraries += {build: base_dynamic_library}
+  base_libraries += {build: base_library}
+  base_shared_libraries += {build: base_shared_library}
+endforeach
+base_startup_library = base_startup_libraries['production']
+base_dynamic_library = base_dynamic_libraries['production']
+base_library = base_libraries['production']
+base_shared_library = base_shared_libraries['production']
 
 # The time zone rules local time is computed from, on the build machine against tzcode reading the
 # same compiled zones; see services/time.md.

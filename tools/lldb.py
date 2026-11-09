@@ -19,10 +19,10 @@ The lldb run is the one tools/toolchain.py builds from the toolchain's LLVM revi
 
 lldb is given the build's stripped objects, from a tree shaped like the system's install: its Desktop/Apps and
 Desktop/Libraries, under build/<arch>/debug-root, hold links to each program and library the build linked, and to the
-debug file beside it, which the object's GNU debug link names. A program with both a production build and a test build
-keeps the latter under the name it installs as in a tree of its own, debug-root/test, which --mode test chooses. Nothing
-there is copied, so the tree is current as soon as the build is. The server names the loaded libraries by their paths
-on the machine, which lldb maps into the tree. See ports/lldb/README.md.
+debug file beside it, which the object's GNU debug link names. A program or library with both a production build and a
+test build keeps the latter under the name it installs as in a tree of its own, debug-root/test, which --mode test
+chooses. Nothing there is copied, so the tree is current as soon as the build is. The server names the loaded libraries
+by their paths on the machine, which lldb maps into the tree. See ports/lldb/README.md.
 
 A minidump is read from a file on this machine, or by name from /State/CrashReporter on the user volume of a run in
 QEMU (out/<arch>/<mode>/Data.img), which is copied to out/<arch>/<mode>/crashes first. Its objects are found in both
@@ -195,7 +195,7 @@ def main() -> int:
         # The dump names each object by its path on the machine; lldb looks for a file of that name in each of
         # these directories, and takes it only if its build ID is the one the dump records.
         trees = (
-            os.path.join(root, "test", "Desktop", "Apps"),
+            *(os.path.join(root, "test", "Desktop", each) for each in ("Apps", "Libraries")),
             *(os.path.join(root, "Desktop", each) for each in ("Apps", "Libraries")),
         )
         directories = " ".join(trees)
@@ -209,8 +209,9 @@ def main() -> int:
             arguments += ["-o", command]
         return subprocess.run(arguments).returncode
 
+    testing = options.mode == "test"
     program = os.path.join(root, "Desktop", "Apps", options.program)
-    if options.mode == "test":
+    if testing:
         checked = os.path.join(root, "test", "Desktop", "Apps", options.program)
         if os.path.exists(checked):
             program = checked
@@ -225,6 +226,7 @@ def main() -> int:
     arch = f"--arch {options.architecture}-unknown-desktopos " if knows else ""
     commands = [
         f"target create {arch}{program}",
+        *([f"target modules search-paths add /Desktop {os.path.join(root, 'test', 'Desktop')}"] if testing else []),
         f"target modules search-paths add /Desktop {os.path.join(root, 'Desktop')}",
         f"gdb-remote {options.connect}",
     ]

@@ -56,11 +56,11 @@ elif machine_arch[machine] != arch
   )
 endif
 
-# What the media are for. One build makes both modes' media from the same libraries and the same
-# program sources; a mode decides whether the kernel defines DBG (DbgPrintf, the kernel self-tests
-# and the checking that goes with them), whether the kernel and programs are built with the undefined
-# behavior checks (trap_sanitizer_flags), which program the Loader starts once the system volume is
-# mounted, the log level, and whether the test suite and its fixtures are installed. "test" boots the suite, which starts a
+# What the media are for. One build makes both modes' media from the same sources and upstream
+# libraries; a mode decides whether the kernel defines DBG (DbgPrintf, the kernel self-tests and the
+# checking that goes with them), whether first-party code is built with the undefined behavior
+# checks (trap_sanitizer_flags), which program the Loader starts once the system volume is mounted,
+# the log level, and whether the test suite and its fixtures are installed. "test" boots the suite, which starts a
 # shell once it has passed; "production" is the product, and boots the shell. Each mode's media are
 # staged in out/<arch>/<mode>; see README.md#the-build-directories.
 build_modes = ['test', 'production']
@@ -916,6 +916,16 @@ base_cpp_schemas = [
 # Filled in by library/, keyed by the names programs use in program_libraries: the shared object to
 # link, and the interfaces it already includes so a program naming one does not link a second copy.
 user_libraries = {}
+
+# Each first-party library is built for production and, with the undefined behavior checks, for the
+# test media, under its name with test- in front. Its build there links the test builds of the
+# first-party libraries below it, so building the test media needs only the production builds that
+# upstream libraries link against.
+library_builds = {
+  'production': {'prefix': '', 'flags': []},
+  'test': {'prefix': 'test-', 'flags': trap_sanitizer_flags},
+}
+test_user_libraries = {}
 user_library_schemas = {}
 # The other libraries in user_libraries a library's public headers use, which its pkg-config
 # package in the SDK requires.
@@ -1553,10 +1563,8 @@ foreach name, sources : program_sources
   # The interfaces the program's shared objects already include. A program using one of those
   # resolves it there; a static program links nothing shared and so includes every interface it
   # uses.
-  program_library_objects = []
   carried_schemas = static_programs.contains(name) ? [] : base_cpp_schemas
   foreach library : program_libraries.get(name, [])
-    program_library_objects += user_libraries[library]
     carried_schemas += user_library_schemas[library]
   endforeach
 
@@ -1618,21 +1626,28 @@ foreach name, sources : program_sources
       pic: false,
     )
 
+    # Each build links the same build of the libraries it names.
+    build = (variant == 'test') ? 'test' : 'production'
+    variant_library_objects = []
+    foreach library : program_libraries.get(name, [])
+      variant_library_objects += (build == 'test' and test_user_libraries.has_key(library)) ? test_user_libraries[library] : user_libraries[library]
+    endforeach
+
     # Force extraction of _start and include all program objects. Resolve dependencies in order,
     # placing schema archives before their encoding libraries and compiler-rt last. Dynamic programs
     # use shared libraries; the Loader uses static archives.
     if static_programs.contains(name)
       # Only the Loader's. It is why base-rpc, capnp and kj are still built as archives.
       link_libraries = [
-        base_startup_library,
+        base_startup_libraries[build],
         mlibc_rtld_library,
-        base_rpc_library,
-        base_cpp_library,
+        base_rpc_libraries[build],
+        base_cpp_libraries[build],
       ] + schema_archives + [
         capnp_library,
         kj_library,
         cxx_library,
-        base_library,
+        base_libraries[build],
         compiler_rt_library,
       ]
     else
@@ -1640,10 +1655,10 @@ foreach name, sources : program_sources
       # only resolves the undefined symbols outstanding when the linker reaches it.
       #
       # base-rpc, capnp and kj are not listed, since they are inside libbase-cpp.so.
-      link_libraries = program_link_archives.get(name, []) + schema_archives + [base_dynamic_library] + program_library_objects + [
-        base_cpp_shared_library[0],
+      link_libraries = program_link_archives.get(name, []) + schema_archives + [base_dynamic_libraries[build]] + variant_library_objects + [
+        base_cpp_shared_libraries[build][0],
         cxx_shared_library[0],
-        base_shared_library[0],
+        base_shared_libraries[build][0],
         compiler_rt_library,
       ]
     endif
@@ -1902,6 +1917,24 @@ system_libraries = {
   'libbar.so': bar_shared_library[0],
 }
 
+# The test media's own builds of the first-party libraries, which replace these there.
+test_library_builds = {
+  'libbase.so': base_shared_libraries['test'][0],
+  'libbase-cpp.so': base_cpp_shared_libraries['test'][0],
+  'libfilesystem.so': filesystem_shared_libraries['test'][0],
+  'libpci.so': pci_shared_libraries['test'][0],
+  'libvirtio.so': virtio_shared_libraries['test'][0],
+  'libwindow.so': window_shared_libraries['test'][0],
+  'libgpu.so': gpu_shared_libraries['test'][0],
+  'liblocale.so': locale_shared_libraries['test'][0],
+  'libdrawing.so': drawing_shared_libraries['test'][0],
+  'libui.so': ui_shared_libraries['test'][0],
+  'libsettings.so': settings_shared_libraries['test'][0],
+  'libapplications.so': applications_shared_libraries['test'][0],
+  'libopen.so': open_shared_libraries['test'][0],
+  'libbar.so': bar_shared_libraries['test'][0],
+}
+
 # The suite's run-time loading fixtures, which belong only to the test media.
 test_system_libraries = {
   'libtestplugin.so': test_plugin_library[0],
@@ -1931,10 +1964,6 @@ boot_libraries = {
   'libpci.so': pci_shared_library[0],
   'libvirtio.so': virtio_shared_library[0],
 }
-foreach name, file : boot_libraries
-  boot_archive_command += ['--entry', '/Desktop/Libraries/' + name, file]
-endforeach
-
 # Only declarations needed before the handover belong here. The system volume still receives all
 # package_manifests below.
 foreach manifest : boot_service_manifests
@@ -2049,10 +2078,6 @@ foreach name, file : python_module_bins
   desktop_inputs += file
 endforeach
 
-foreach name, file : system_libraries
-  desktop_command += ['--entry', '/Libraries/' + name, file]
-  desktop_inputs += file
-endforeach
 foreach name, file : test_system_libraries
   test_desktop_command += ['--entry', '/Libraries/' + name, file]
   test_desktop_inputs += file
@@ -3043,6 +3068,18 @@ foreach mode : build_modes
     mode_boot_inputs += mode_program_bins[name]
   endforeach
 
+  # Likewise for the libraries: where a library has a test build, the test media take it.
+  mode_libraries = system_libraries + (testing ? test_library_builds : {})
+  foreach name, file : mode_libraries
+    mode_program_command += ['--entry', '/Libraries/' + name, file]
+    mode_program_inputs += file
+  endforeach
+  foreach name, file : boot_libraries
+    build_of_library = testing and test_library_builds.has_key(name) ? test_library_builds[name] : file
+    mode_boot_command += ['--entry', '/Desktop/Libraries/' + name, build_of_library]
+    mode_boot_inputs += build_of_library
+  endforeach
+
   # Every manifest through the parser the Loader, Device Manager and Vfs read them with, as one
   # catalog per image; see services/loader/manifest_check.cpp. Both images depend on it.
   manifests_checked = custom_target(
@@ -3090,9 +3127,6 @@ foreach mode : build_modes
     mode + '-Boot.img',
     output: mode + '-Boot.img',
     input: mode_boot_inputs + boot_service_manifests + [
-      base_shared_library[0],
-      cxx_shared_library[0],
-      base_cpp_shared_library[0],
       boot_configurations[mode],
       log_schema,
       desktop_seal,

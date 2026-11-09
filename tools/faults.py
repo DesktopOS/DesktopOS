@@ -100,7 +100,7 @@ class DebugFiles:
     Executables and the Python extensions sit at the top of the build directory, and ported libraries such as Mesa's
     beside where they were built, so the whole tree is searched. Only once, and only when a fault needs it.
 
-    A log from the test media ran the checked build of each program that has one, test-<name>; see
+    A log from the test media ran the checked build of each program and library that has one, test-<name>; see
     trap_sanitizer_flags in meson.build."""
 
     def __init__(self, directory: str, testing: bool = False):
@@ -128,6 +128,9 @@ class DebugFiles:
                 for file in files:
                     if file.endswith(".dbg"):
                         self.found.setdefault(file[: -len(".dbg")], os.path.join(parent, file))
+
+        if self.testing and "test-" + name in self.found:
+            return self.found["test-" + name]
 
         return self.found.get(name)
 
