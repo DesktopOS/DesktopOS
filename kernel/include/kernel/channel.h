@@ -105,7 +105,7 @@ struct ChannelCore {
   //
   // Either end's object lock nests inside this, since a writer and a reader change signals while
   // holding it. Nothing takes this while holding an object lock.
-  Spinlock lock;
+  Spinlock lock{"channel"};
   ChannelSide sides[2];
 };
 

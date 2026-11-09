@@ -27,17 +27,38 @@ void Spinlock::Region::release() {
   }
 }
 
-Spinlock::Spinlock(Irql irql) noexcept : requiredIrql_(irql), value_(0) {
+#ifdef DBG
+void lockOrderCheckLevel(const Spinlock &lock);
+void lockOrderAcquired(Spinlock &lock, Spinlock::Access access);
+void lockOrderReleased(const Spinlock &lock, Irql previous);
+#endif
+
+#ifdef DBG
+Spinlock::Spinlock(LockClass lockClass, Irql irql) noexcept
+    : requiredIrql_(irql), value_(0), className_(lockClass.name()) {
+#else
+Spinlock::Spinlock(LockClass, Irql irql) noexcept : requiredIrql_(irql), value_(0) {
+#endif
   if ((irql < Irql::kDispatch) || (irql > Irql::kHigh)) {
     panic("Invalid interrupt protection level supplied to spinlock");
   }
 }
 
 Irql Spinlock::acquire(Access access) {
+#ifdef DBG
+  lockOrderCheckLevel(*this);
+#endif
+
   // Raise before taking the lock, so this processor cannot be interrupted into code wanting the
   // same lock. The previous level is returned to the caller rather than stored in the lock; see
   // acquire.
   auto previousIrql = InterruptProtection::raise(requiredIrql_);
+
+#ifdef DBG
+  // Before waiting for it, so that a deadlock this order would cause is reported rather than hung
+  // in.
+  lockOrderAcquired(*this, access);
+#endif
 
   if (access == Access::kExclusive) {
     // Compare until the lock has no holders, then set the exclusive value.
@@ -77,6 +98,10 @@ Irql Spinlock::acquire(Access access) {
 }
 
 void Spinlock::release(Irql previousIrql) {
+#ifdef DBG
+  lockOrderReleased(*this, previousIrql);
+#endif
+
   for (;;) {
     auto previous = value_.load();
     if (!previous) {

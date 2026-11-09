@@ -35,7 +35,7 @@ unsigned FirstInterrupt;
 unsigned InterruptCount;
 bool LineTaken[kInterruptCount];
 
-Spinlock MessageLock;
+Spinlock MessageLock{"interrupt messages"};
 
 bool allocate(uint32_t, unsigned &line) {
   if (!InterruptCount) {

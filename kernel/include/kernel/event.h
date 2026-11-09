@@ -25,7 +25,7 @@ struct EventCore {
   // Taken to reach an end through `ends`. The end's object lock nests inside it, since changing a
   // peer's bits takes that end's lock while holding this one. Nothing takes this while holding an
   // object lock.
-  Spinlock lock;
+  Spinlock lock{"event pair"};
 
   // Not references, which would recreate the cycle. Null once that end is destroyed. Only safe to
   // use under the lock and without taking a reference: an end whose last reference is gone is in

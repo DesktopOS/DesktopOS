@@ -109,7 +109,7 @@ struct Device {
 };
 
 Device Devices[kMessageInterruptCount];
-Spinlock MessageLock;
+Spinlock MessageLock{"interrupt messages"};
 
 uint32_t read32(const volatile uint8_t *base, size_t offset) {
   return *reinterpret_cast<const volatile uint32_t *>(base + offset);

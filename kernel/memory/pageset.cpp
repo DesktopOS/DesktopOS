@@ -42,7 +42,7 @@ boost::intrusive::list<Pageset, boost::intrusive::base_hook<ReclaimHook>> Reclai
 // changes, for a figure that is only slightly high while writes are outstanding.
 std::atomic<uint64_t> CachedPages;
 size_t ReclaimableCount = 0;
-Spinlock ReclaimLock;
+Spinlock ReclaimLock{"pageset reclaim list"};
 
 // Every pageset the kernel fills with zeroes, which is every page that can be compressed. Kept
 // separate from the list above because a sweep walks the two in order.
@@ -50,7 +50,7 @@ Spinlock ReclaimLock;
 // NOLINTNEXTLINE(bugprone-throwing-static-initialization)
 boost::intrusive::list<Pageset, boost::intrusive::base_hook<CompressHook>> Compressible;
 size_t CompressibleCount = 0;
-Spinlock CompressLock;
+Spinlock CompressLock{"pageset compression"};
 } // namespace
 
 // Where a pageset joins the list decides what a sweep takes first.

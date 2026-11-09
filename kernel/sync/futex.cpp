@@ -23,7 +23,7 @@ namespace {
 struct FutexBucket {
   FutexBucket() noexcept = default;
 
-  Spinlock lock;
+  Spinlock lock{"futex bucket"};
   boost::intrusive::slist<FutexWaiter> waiters;
 
   // Stamps each waiter as it joins, so a wake taking threads in several batches takes only those

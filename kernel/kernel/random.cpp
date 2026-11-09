@@ -109,7 +109,7 @@ public:
 
 // The key, which is the generator's entire state. Protected by KeyLock.
 uint8_t Key[kKeySize];
-Spinlock KeyLock;
+Spinlock KeyLock{"random key"};
 
 std::atomic<size_t> CreditedBits;
 std::atomic<bool> Seeded;

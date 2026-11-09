@@ -152,11 +152,11 @@ struct ProcessorControlBlock {
 
   // A lock rather than exclusive access, so a processor that runs out of memory can drain every
   // other processor's magazine before reporting failure. Uncontended on the fast path.
-  Spinlock pageMagazineLock;
+  Spinlock pageMagazineLock{"page magazine"};
   physaddr_t pageMagazine[kPageMagazineCapacity];
   unsigned pageMagazineCount;
 
-  Spinlock heapMagazineLock;
+  Spinlock heapMagazineLock{"heap magazine"};
   HeapMagazine heapMagazines[kHeapClassCount]{};
 
   void *tss;
@@ -195,6 +195,11 @@ struct ProcessorControlBlock {
   // Thread::noteWake). Set around each call and restored after, since a handler can interrupt a
   // deferred call.
   const void *servicing = nullptr;
+
+#ifdef DBG
+  // The locks this processor holds, for the order checker. See kernel/lock-order.md.
+  HeldLocks heldLocks{};
+#endif
 };
 
 ProcessorControlBlock *currentPcb();

@@ -19,7 +19,7 @@ enum class IpiShorthand { kNone, kSelf, kAll, kAllExcludingSelf };
 
 volatile uint32_t *ApicBase;
 uint32_t ApicCyclesInOneMillisecond;
-static Spinlock IoApicLock(Irql::kHigh);
+static Spinlock IoApicLock("io apic", Irql::kHigh);
 std::vector<IoApic> IoApics;
 
 uint32_t readApicRegister(ApicRegister reg) {

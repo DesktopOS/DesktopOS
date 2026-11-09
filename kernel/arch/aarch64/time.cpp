@@ -40,7 +40,7 @@ static std::atomic<uint64_t> NextDueTime(-1);
 // Boost's empty intrusive sets allocate nothing, but their constructors are not declared noexcept.
 MaxTimerQueue TimerQueueMax; // NOLINT(bugprone-throwing-static-initialization)
 MinTimerQueue TimerQueueMin; // NOLINT(bugprone-throwing-static-initialization)
-Spinlock TimerQueueLock(Irql::kTimer);
+Spinlock TimerQueueLock("timer queue", Irql::kTimer);
 
 namespace {
 constexpr uint64_t kTimerEnable = 1 << 0;

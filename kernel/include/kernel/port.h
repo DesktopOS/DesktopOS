@@ -138,6 +138,6 @@ private:
   //
   // Never held across a signal, so the two never nest: send fills a slot, releases this, then
   // signals.
-  Spinlock packetsLock_;
+  Spinlock packetsLock_{"port packets"};
 };
 } // namespace desktop::kernel

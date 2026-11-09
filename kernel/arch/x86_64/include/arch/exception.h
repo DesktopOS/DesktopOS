@@ -58,5 +58,5 @@ void serviceIpiCalls();
 // The std::terminate handler (not an entry stub): reports the uncaught exception and panics.
 void terminateHandler();
 
-extern Spinlock IsrListLock[kInterruptLineCount];
+extern InterruptLineLock IsrListLock[kInterruptLineCount];
 } // namespace desktop::kernel

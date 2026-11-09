@@ -27,7 +27,7 @@ constexpr unsigned kMaxLines = 384;
 // object before the destructor clears the slot (and the destructor waits on the lock, so the object
 // is alive) or sees null and does nothing.
 Interrupt *Owners[kMaxLines];
-Spinlock OwnersLock;
+Spinlock OwnersLock{"interrupt owners"};
 
 // Per-line arrival count and the DPC that queues the work. Both are static per line, so they
 // outlive every object that holds the line, which lets a handler already running when the last

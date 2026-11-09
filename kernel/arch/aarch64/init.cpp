@@ -105,6 +105,11 @@ void initializeKernel() {
   // Pages may be cached in control blocks from now on. Not before: currentPcb() reads a register
   // this function sets, and archPrepareKernelAddressSpace allocates well before this.
   PageMagazinesEnabled = true;
+
+#ifdef DBG
+  lockOrderStart();
+  lockOrderSelfTest();
+#endif
 }
 
 // Where a processor the kernel started arrives from start.S, on its own stack with the MMU on and

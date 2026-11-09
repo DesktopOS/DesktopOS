@@ -257,10 +257,8 @@ HandleTable::Entry *HandleTable::find(handle value) {
   return &entry;
 }
 
-// Exclusive rather than shared, even though this only reads. Spinlock::previousIrql_ is a single
-// non-atomic member written by every acquirer, so shared holders arriving at different levels would
-// restore whichever level won. It only works now because the one other shared caller arrives at
-// passive level; shared lookups are worth enabling once that is fixed.
+// Exclusive rather than shared, even though this only reads: the lock does not hold back readers
+// for a waiting writer, so a table under constant lookup could keep its writers out indefinitely.
 ObjectRef HandleTable::lookup(handle value, HandleRights &rights) {
   Spinlock::Region lock(lock_);
   auto entry = find(value);

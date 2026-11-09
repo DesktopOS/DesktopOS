@@ -72,7 +72,7 @@ struct StorePage {
 
 static_assert(sizeof(StorePage) <= kHeaderSize);
 
-Spinlock StoreLock;
+Spinlock StoreLock{"compressed store"};
 
 // One list head per class; class zero is unused.
 physaddr_t Partial[kMaxClass + 1];

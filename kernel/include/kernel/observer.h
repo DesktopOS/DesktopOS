@@ -159,7 +159,7 @@ private:
 
   // Protects `object` only, and nothing is taken while holding it. A leaf lock, so the source can
   // be read anywhere without ordering this against object locks.
-  mutable Spinlock sourceLock_;
+  mutable Spinlock sourceLock_{"observer source"};
 
   std::atomic<int> refCount_;
   KernelCharge charge_;

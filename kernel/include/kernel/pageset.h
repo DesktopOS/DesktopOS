@@ -173,7 +173,7 @@ private:
   const PagerCommand command_;
   const size_t offset_;
   size_t length_;
-  Spinlock queueLock_;
+  Spinlock queueLock_{"page request queue"};
   bool queued_ = false;
   std::atomic<bool> finished_ = false;
   std::atomic<SystemCallError> error_ = SystemCallError::kSuccess;
@@ -709,7 +709,7 @@ private:
   // This is the innermost lock on the fault path. The fault finds the reservation under
   // AddressSpace::regionLock_ first, and a pageset holds no reference back to an address space, so
   // the order is never reversed.
-  Spinlock pagesLock_;
+  Spinlock pagesLock_{"pageset pages"};
 
   // Paged pagesets only; null or empty otherwise.
   const std::shared_ptr<PagerState> pager_;
@@ -732,7 +732,7 @@ private:
   // release the lock before taking any region lock.
   boost::intrusive::list<PagesetMapping, boost::intrusive::base_hook<PagesetMappingHook>> mappings_;
   size_t mappingCount_ = 0;
-  Spinlock mappingsLock_;
+  Spinlock mappingsLock_{"pageset mappings"};
 
   // How many reservations show this as part of a program's image, and how many map it shared and
   // writable; never both nonzero. Under mappingsLock_.

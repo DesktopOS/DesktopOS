@@ -781,7 +781,7 @@ private:
 
   // Under nameLock_, a leaf lock, so threadList and objectInfo can copy it from any other thread.
   // Always terminated.
-  Spinlock nameLock_;
+  Spinlock nameLock_{"thread name"};
   char name_[desktop::kThreadNameSize] = {};
 
 #ifdef DBG

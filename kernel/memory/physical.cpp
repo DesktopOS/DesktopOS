@@ -30,7 +30,7 @@ constexpr uint64_t kReservedPages = 1024;
 
 // One lock for all regions. Nothing holds two, these machines have one to three regions, and
 // contention is avoided by the per-processor magazines below, not by lock granularity.
-static Spinlock regionLock;
+static Spinlock regionLock{"physical regions"};
 
 MemoryRegion *findRegion(physaddr_t address) {
   auto pfn = address / kPageSize;

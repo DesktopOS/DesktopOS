@@ -441,11 +441,12 @@ void writeMsr(uint32_t reg, uint64_t value) {
 // reach this control block before this processor has finished starting, so an uninitialized member
 // could be called through.
 ProcessorControlBlock::ProcessorControlBlock(unsigned number)
-    : self(this), currentProcess(nullptr), currentThread(nullptr), dpcLock(Irql::kHigh),
-      ipiContext(nullptr), ipiFunction(nullptr), ipiOutstandingProcessors(0), ipiRequesters(0),
-      pageDirectory(0), previousThread(nullptr), quantumStart(0), schedulerDeadline(kNoDeadline),
-      sliceExpiredDpc(sliceExpired), idleMicroseconds(0), idleStates{}, idleStateCount(0),
-      shortIdleHistory(0), idleStateEntries{}, idleStateMicroseconds{}, ipiCalls(0),
-      runningProcessId(desktop::kIdleProcessor), pageMagazineCount(0), tss(nullptr), ioPortRanges{},
-      ioPortRangeCount(0), kernelStack(nullptr), userStack(nullptr), number(number), apicId(0) {}
+    : self(this), currentProcess(nullptr), currentThread(nullptr),
+      dpcLock("processor dpc queue", Irql::kHigh), ipiContext(nullptr), ipiFunction(nullptr),
+      ipiOutstandingProcessors(0), ipiRequesters(0), pageDirectory(0), previousThread(nullptr),
+      quantumStart(0), schedulerDeadline(kNoDeadline), sliceExpiredDpc(sliceExpired),
+      idleMicroseconds(0), idleStates{}, idleStateCount(0), shortIdleHistory(0), idleStateEntries{},
+      idleStateMicroseconds{}, ipiCalls(0), runningProcessId(desktop::kIdleProcessor),
+      pageMagazineCount(0), tss(nullptr), ioPortRanges{}, ioPortRangeCount(0), kernelStack(nullptr),
+      userStack(nullptr), number(number), apicId(0) {}
 } // namespace desktop::kernel

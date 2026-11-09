@@ -19,7 +19,7 @@ namespace desktop::kernel {
 // The list holds the reference the caller transferred, with no ThreadRef to represent it, so the
 // take below adopts it carefully.
 static boost::intrusive::list<Thread, boost::intrusive::base_hook<ThreadReapHook>> DeadThreads;
-static Spinlock DeadThreadsLock;
+static Spinlock DeadThreadsLock{"dead threads"};
 static SemaphoreRef ReaperSemaphore;
 
 void reapThread(Thread *thread) {

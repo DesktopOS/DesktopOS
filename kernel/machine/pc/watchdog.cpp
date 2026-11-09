@@ -104,7 +104,7 @@ volatile uint32_t *FchTimer = nullptr;
 // and a suspend can come from different processors.
 bool Armed = false;
 unsigned Seconds = 0;
-Spinlock WatchdogLock(Irql::kHigh);
+Spinlock WatchdogLock("watchdog", Irql::kHigh);
 
 void *mapRegisters(physaddr_t address, size_t size) {
   return mapIoSpace(address, size, MemoryPermissions::kReadWrite, MemoryCache::kStrongUncacheable);

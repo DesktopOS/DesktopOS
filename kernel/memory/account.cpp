@@ -19,7 +19,7 @@ namespace desktop::kernel {
 //
 // Outside both of a pageset's own locks: moving a charge reads the mappings, then moves the counts
 // under the page lock. Nothing holding either takes this.
-Spinlock ChargeLock;
+Spinlock ChargeLock{"memory charge"};
 
 namespace {
 std::atomic<uint64_t> UnattributedPages;

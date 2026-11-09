@@ -75,7 +75,7 @@ volatile uint8_t *RedistributorBase;
 
 // Guards read-modify-write of GICD_ICFGR, which processors could otherwise do concurrently for
 // different interrupts sharing a register. Dispatch level, the lowest a spinlock can use.
-Spinlock ConfigurationLock;
+Spinlock ConfigurationLock{"interrupt configuration"};
 
 uint32_t readRegister(const volatile uint8_t *base, size_t offset) {
   return *reinterpret_cast<const volatile uint32_t *>(base + offset);
@@ -93,7 +93,7 @@ void writePriority(volatile uint8_t *base, size_t offset, unsigned interrupt, ui
 // Boost's empty intrusive list allocates nothing, but its constructor is not declared noexcept.
 boost::intrusive::slist<Isr>
     IsrList[kLogicalInterruptCount]; // NOLINT(bugprone-throwing-static-initialization)
-Spinlock IsrListLock[kLogicalInterruptCount];
+InterruptLineLock IsrListLock[kLogicalInterruptCount];
 
 // This processor's redistributor, found by matching each frame's GICR_TYPER affinity against
 // MPIDR_EL1 rather than indexing by processor number. The hardware decides the order, and indexing
@@ -257,7 +257,7 @@ void enableInterrupt(unsigned interrupt, Irql irql) {
   // one numbering.
   //
   // Safe to rebuild, since the interrupt has never been delivered and nothing can hold the lock.
-  new (&IsrListLock[interrupt]) Spinlock(irql);
+  new (&IsrListLock[interrupt]) InterruptLineLock(irql);
 
   // LPIs are enabled in their property table. There is no distributor enable bit for an individual
   // message interrupt, so the driver's acknowledgement needs no unmask.

@@ -92,7 +92,7 @@ unsigned EnergyShift = 0;
 
 // Guards the counters. A core's siblings share its counter, and any processor reads the package's.
 // Timer level, since the timer interrupt samples.
-Spinlock EnergyLock(Irql::kTimer);
+Spinlock EnergyLock("energy counters", Irql::kTimer);
 Counter Package;
 Core Cores[kMaxProcessorInfoCount];
 size_t CoreCount = 0;

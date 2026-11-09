@@ -37,7 +37,7 @@ namespace {
 
 // Every process that still has an address space. Walked only by largest() and list().
 boost::intrusive::list<Process, boost::intrusive::base_hook<ProcessHook>> Live;
-Spinlock LiveLock;
+Spinlock LiveLock{"live processes"};
 
 void leaveLive(Process &process) {
   Spinlock::Region lock(LiveLock);

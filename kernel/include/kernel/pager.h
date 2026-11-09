@@ -37,7 +37,7 @@ public:
 private:
   PortRef port_;
   boost::intrusive::list<Pageset, boost::intrusive::base_hook<PagerPagesetHook>> pagesets_;
-  Spinlock lock_;
+  Spinlock lock_{"pager pagesets"};
   bool active_ = true;
 };
 

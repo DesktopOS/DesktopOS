@@ -26,7 +26,7 @@ constexpr uint_fast64_t kNormalSlice = 3000;
 constexpr uint_fast64_t kBackgroundSlice = 9000;
 
 ThreadQueue *RunQueue[kMaxPriority + 1];
-static Spinlock SchedulerLock;
+static Spinlock SchedulerLock{"scheduler"};
 
 // Per-priority-level fairness state.
 //

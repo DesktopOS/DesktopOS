@@ -28,7 +28,7 @@ std::atomic<uint64_t> RealtimeClockOffset;
 // Boost's empty intrusive sets allocate nothing, but their constructors are not declared noexcept.
 MaxTimerQueue TimerQueueMax; // NOLINT(bugprone-throwing-static-initialization)
 MinTimerQueue TimerQueueMin; // NOLINT(bugprone-throwing-static-initialization)
-Spinlock TimerQueueLock(Irql::kTimer);
+Spinlock TimerQueueLock("timer queue", Irql::kTimer);
 uint64_t TscCyclesInOneMicrosecond;
 
 void processTimers(void *context) {

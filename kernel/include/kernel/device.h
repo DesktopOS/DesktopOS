@@ -68,6 +68,6 @@ private:
   // The memory allocated for the device, each entry holding a reference to its pageset. Intrusive
   // so linking and unlinking allocate nothing under the lock.
   boost::intrusive::list<Pageset, boost::intrusive::base_hook<DeviceMemoryHook>> memory_;
-  Spinlock memoryLock_;
+  Spinlock memoryLock_{"device memory"};
 };
 } // namespace desktop::kernel

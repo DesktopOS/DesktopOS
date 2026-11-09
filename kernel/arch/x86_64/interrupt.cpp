@@ -27,14 +27,14 @@ constexpr int kMessageLineBase = kWiredLineCount;
 // Boost's empty intrusive list allocates nothing, but its constructor is not declared noexcept.
 static boost::intrusive::slist<Isr>
     IsrList[kInterruptLineCount]; // NOLINT(bugprone-throwing-static-initialization)
-Spinlock IsrListLock[kInterruptLineCount];
+InterruptLineLock IsrListLock[kInterruptLineCount];
 static_assert(countof(IsrList) == countof(IsrListLock));
 
 // Which message lines are allocated. A legacy line is claimed by number, but a message line has no
 // number until one is allocated (the vector is its identity), so this allocates them.
 constexpr int kMessageLineCount = countof(IsrList) - kMessageLineBase;
 
-Spinlock MessageLineLock;
+Spinlock MessageLineLock{"interrupt message lines"};
 bool MessageLineTaken[kMessageLineCount];
 
 bool isMessageLine(int irq) { return irq >= kMessageLineBase; }
@@ -80,7 +80,7 @@ void configureInterrupt(int irq, bool level, bool activeLow, Irql) {
   }
 
   // Safe to rebuild: nothing can hold it, since the interrupt has never been delivered.
-  new (&IsrListLock[irq]) Spinlock(irqlForVector(kIrq0Vector + irq));
+  new (&IsrListLock[irq]) InterruptLineLock(irqlForVector(kIrq0Vector + irq));
 
   // Message lines have no redirection entry: the device writes the address and data directly to the
   // local APIC.

@@ -243,7 +243,7 @@ protected:
   // rather than decrementing and checking.
   int claimSignals(int max);
 
-  Spinlock lock_;
+  Spinlock lock_{"object"};
 
   friend class Observer;
 

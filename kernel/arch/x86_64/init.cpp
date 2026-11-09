@@ -365,7 +365,7 @@ void initializeExceptionHandling() {
   std::set_terminate(&terminateHandler);
 
   for (int i = 0; i < countof(IsrListLock); ++i) {
-    new (&IsrListLock[i]) Spinlock(static_cast<Irql>((kIrq0Vector + i) >> 4));
+    new (&IsrListLock[i]) InterruptLineLock(static_cast<Irql>((kIrq0Vector + i) >> 4));
   }
 }
 
@@ -416,6 +416,11 @@ void initializeKernel() {
   // Pages may be cached in control blocks from now on. Not before: currentPcb() reads a register
   // this function sets, and archPrepareKernelAddressSpace allocates well before this.
   PageMagazinesEnabled = true;
+
+#ifdef DBG
+  lockOrderStart();
+  lockOrderSelfTest();
+#endif
 }
 
 void initializeProcessors() {

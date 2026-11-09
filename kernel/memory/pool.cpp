@@ -81,7 +81,7 @@ static uint32_t FreeBlocks[kPoolOrderCount];
 static size_t FreePages;
 
 static bool PoolInitialized;
-static Spinlock poolLock;
+static Spinlock poolLock{"kernel pool"};
 
 static bool testBit(const uint64_t *words, size_t index) {
   return words[index / 64] & (uint64_t{1} << (index % 64));

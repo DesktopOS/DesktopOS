@@ -233,6 +233,6 @@ private:
   // The table's own lock rather than the process's. Object::lock_ is taken by Object::waitMultiple
   // on arbitrary objects, and taking a handle table lock in that set would order this against every
   // object.
-  Spinlock lock_;
+  Spinlock lock_{"handle table"};
 };
 } // namespace desktop::kernel

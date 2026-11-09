@@ -313,7 +313,7 @@ private:
   //
   // Also what keeps the page tables below the root in place: a release frees the tables it
   // empties (freeUserTables), so any walk of them, findUserPte included, holds this lock.
-  Spinlock regionLock_;
+  Spinlock regionLock_{"address space regions"};
 
   physaddr_t root_;
   uint64_t processId_ = 0;
