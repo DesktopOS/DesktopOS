@@ -73,6 +73,16 @@ on Skia's custom font manager:
   be asked for by any family name its fonts carry (name IDs 1, 16 and 21), in any ASCII case. A
   variable font's styles are its named instances. An earlier directory's family and style hide a
   later one's.
+- **An index**, `Index.txt` in a directory, holds what its fonts say about themselves: each style's
+  file, face, weight, width, slant and pitch, and the names its family goes by. The manager reads
+  it in place of opening the fonts, so a font is first opened when it is drawn. The build writes
+  `/Desktop/Fonts`'s with [font_index.cpp](font_index.cpp), through the same FreeType scanner, over
+  exactly the fonts the image installs. A directory without one, such as `/User/Fonts`, is scanned
+  by every process that makes a manager. An index is trusted, which suits the sealed system volume
+  it is built for and no directory that changes; one with a header this does not know is passed
+  over for the fonts beside it. Making a manager over the 54 system fonts took 0.27 ms with the
+  index and 38 ms without, warm, 6.5 ms and 103 ms on the first pass (timed around
+  `makeFontManager` in `useUserFonts`, `tools/run.py test aarch64 --headless` under HVF, 2026-11-08).
 - **`Families.txt`** in a directory adds what fonts do not say about themselves; the system's,
   [fonts/Families.txt](../../fonts/Families.txt), describes its lines. An alias gives a name, such
   as Arial or `serif`, the first of its families that is installed, unless a family is installed

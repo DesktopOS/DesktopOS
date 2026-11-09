@@ -12,20 +12,25 @@
 // SkFontMgr_custom_directory.cpp, which reads one directory; this reads several in order and lets
 // the first hold a family and style. The manager adds what SkFontMgr_Custom lacks: every family
 // name a font carries, matched without regard to ASCII case, the aliases, fallback order and
-// languages each directory's Families.txt gives, and a font for a character the requested one has
-// no glyph for.
+// languages each directory's Families.txt gives, a font for a character the requested one has no
+// glyph for, and an index that saves reading a directory's fonts at all.
 #include "include/core/SkData.h"
 #include "include/core/SkFontScanner.h"
 #include "include/core/SkFontTypes.h"
 #include "include/core/SkStream.h"
+#include "include/ports/SkFontScanner_FreeType.h"
 #include "src/core/SkOSFile.h"
 #include "src/ports/SkFontMgr_custom.h"
 #include "src/ports/SkTypeface_FreeType.h"
 #include "src/utils/SkOSPath.h"
 #include <algorithm>
+#include <array>
+#include <charconv>
 #include <cstdio>
 #include <map>
+#include <memory>
 #include <mutex>
+#include <set>
 #include <skia/fonts.h>
 #include <string>
 #include <unicode/uchar.h>
@@ -116,6 +121,177 @@ bool sameStyle(const SkFontStyle &left, const SkFontStyle &right) {
          left.slant() == right.slant();
 }
 
+// One style of an installed font: all a typeface needs to be made without opening the file.
+struct Face {
+  // The file's name in its directory.
+  std::string file;
+  // The face in the file, with the variable font instance above it, as SkTypeface_File takes it.
+  int index = 0;
+  SkFontStyle style;
+  bool fixedPitch = false;
+  std::string family;
+};
+
+// What a directory's fonts say about themselves, read from the fonts or from the directory's index.
+struct DirectoryFonts {
+  // In the order the families are numbered and fallback tries those Families.txt does not name.
+  std::vector<Face> faces;
+  // The folded names each family goes by other than its own.
+  std::map<std::string, std::set<std::string>> names;
+};
+
+// Adds the file at `path`, called `file` in its directory, to `fonts`. Says whether it was a font.
+bool scanFile(const SkFontScanner *scanner, const std::string &path, const std::string &file,
+              DirectoryFonts *fonts) {
+  auto stream = SkStream::MakeFromFile(path.c_str());
+  int faces = 0;
+  if (!stream || !scanner->scanFile(stream.get(), &faces)) {
+    return false;
+  }
+
+  for (int face = 0; face < faces; ++face) {
+    int instances = 0;
+    if (!scanner->scanFace(stream.get(), face, &instances)) {
+      continue;
+    }
+    // The names are the face's, the same in every instance, unless an instance has a family of its
+    // own.
+    SkString named;
+    // Instance zero is the face with every axis at its default, which a variable font also names
+    // among its instances; it is only a style of its own in a font that names none.
+    for (int instance = instances ? 1 : 0; instance <= instances; ++instance) {
+      bool fixedPitch = false;
+      SkString family;
+      SkFontStyle style;
+      if (!scanner->scanInstance(stream.get(), face, instance, &family, &style, &fixedPitch,
+                                 nullptr, nullptr)) {
+        continue;
+      }
+      auto index = (instance << 16) + face;
+      fonts->faces.push_back({file, index, style, fixedPitch, family.c_str()});
+      if (family.equals(named)) {
+        continue;
+      }
+      named = family;
+
+      // A font names its family more than once: FreeType reports the legacy family (name ID 1), and
+      // a font with more than four styles also carries a typographic one (16), which is what people
+      // and settings use, "JetBrainsMono Nerd Font Mono" rather than "JetBrainsMono NFM".
+      auto own = folded(family.c_str());
+      auto typeface =
+          sk_make_sp<SkTypeface_File>(style, fixedPitch, true, family, path.c_str(), index);
+      auto *names = typeface->createFamilyNameIterator();
+      SkTypeface::LocalizedString name;
+      while (names && names->next(&name)) {
+        if (auto other = folded(name.fString.c_str()); other != own) {
+          fonts->names[family.c_str()].insert(std::move(other));
+        }
+      }
+      if (names) {
+        names->unref();
+      }
+    }
+  }
+  return true;
+}
+
+// The index is text, a line for each thing with its fields separated by tabs: "face", then a Face's
+// fields, and "name", a family and another name it goes by. A family name cannot hold a tab or a
+// line end in any font this reads.
+constexpr const char *kIndexFile = "Index.txt";
+constexpr std::string_view kIndexHeader = "DesktopOS font index 1\n";
+
+std::string indexText(const DirectoryFonts &fonts) {
+  std::string text(kIndexHeader);
+  auto field = [&](std::string_view value, char end = '\t') {
+    text += value;
+    text += end;
+  };
+  for (const auto &face : fonts.faces) {
+    field("face");
+    field(face.file);
+    field(std::to_string(face.index));
+    field(std::to_string(face.style.weight()));
+    field(std::to_string(face.style.width()));
+    field(std::to_string(static_cast<int>(face.style.slant())));
+    field(face.fixedPitch ? "1" : "0");
+    field(face.family, '\n');
+  }
+  for (const auto &[family, names] : fonts.names) {
+    for (const auto &name : names) {
+      field("name");
+      field(family);
+      field(name, '\n');
+    }
+  }
+  return text;
+}
+
+bool number(std::string_view text, int *value) {
+  auto *end = text.data() + text.size();
+  auto [parsed, error] = std::from_chars(text.data(), end, *value);
+  return error == std::errc() && parsed == end;
+}
+
+// Reads `directory`'s index into `fonts`. Without one, or with one this does not understand, leaves
+// `fonts` empty and says no.
+bool readIndex(const std::string &directory, DirectoryFonts *fonts) {
+  auto data = SkData::MakeFromFileName(SkOSPath::Join(directory.c_str(), kIndexFile).c_str());
+  if (!data) {
+    return false;
+  }
+  std::string_view file(static_cast<const char *>(data->data()), data->size());
+  if (!file.starts_with(kIndexHeader)) {
+    return false;
+  }
+  file.remove_prefix(kIndexHeader.size());
+
+  // Up to `kFields` fields of `line`, and how many it had.
+  static constexpr size_t kFields = 8;
+  auto split = [](std::string_view line, std::array<std::string_view, kFields> *fields) {
+    size_t count = 0;
+    while (count < kFields) {
+      auto tab = line.find('\t');
+      (*fields)[count++] = line.substr(0, tab);
+      if (tab == std::string_view::npos) {
+        return count;
+      }
+      line.remove_prefix(tab + 1);
+    }
+    return kFields + 1;
+  };
+
+  while (!file.empty()) {
+    auto end = file.find('\n');
+    if (end == std::string_view::npos) {
+      *fonts = {};
+      return false;
+    }
+    std::array<std::string_view, kFields> fields;
+    auto count = split(file.substr(0, end), &fields);
+    file.remove_prefix(end + 1);
+
+    int weight = 0;
+    int width = 0;
+    int slant = 0;
+    Face face;
+    if (count == kFields && fields[0] == "face" && number(fields[2], &face.index) &&
+        number(fields[3], &weight) && number(fields[4], &width) && number(fields[5], &slant)) {
+      face.file = fields[1];
+      face.style = SkFontStyle(weight, width, static_cast<SkFontStyle::Slant>(slant));
+      face.fixedPitch = fields[6] == "1";
+      face.family = fields[7];
+      fonts->faces.push_back(std::move(face));
+    } else if (count == 3 && fields[0] == "name") {
+      fonts->names[std::string(fields[1])].emplace(fields[2]);
+    } else {
+      *fonts = {};
+      return false;
+    }
+  }
+  return true;
+}
+
 class Loader : public SkFontMgr_Custom::SystemFontLoader {
 public:
   explicit Loader(const std::vector<std::string> &directories) : directories_(directories) {}
@@ -125,19 +301,12 @@ public:
     for (const auto &directory : directories_) {
       // Families found before this directory, which hide its copies of their styles.
       auto earlier = families->size();
-      // In name order, which is the order families are numbered in, and so the order fallback
-      // tries those Families.txt does not name.
-      std::vector<std::string> names;
-      for (const char *suffix : {".ttf", ".otf", ".ttc"}) {
-        SkOSFile::Iter files(directory.c_str(), suffix);
-        SkString name;
-        while (files.next(&name, false)) {
-          names.emplace_back(name.c_str());
-        }
+      auto fonts = read(scanner, directory);
+      for (const auto &face : fonts.faces) {
+        add(face, directory, earlier, families);
       }
-      std::sort(names.begin(), names.end());
-      for (const auto &name : names) {
-        load(scanner, SkOSPath::Join(directory.c_str(), name.c_str()), earlier, families);
+      for (auto &[family, names] : fonts.names) {
+        names_[family].merge(names);
       }
     }
 
@@ -149,7 +318,32 @@ public:
     }
   }
 
+  // The folded names each family loaded goes by other than its own.
+  const std::map<std::string, std::set<std::string>, std::less<>> &names() const { return names_; }
+
 private:
+  // `directory`'s index if it has one, and otherwise its fonts, in name order.
+  static DirectoryFonts read(const SkFontScanner *scanner, const std::string &directory) {
+    DirectoryFonts fonts;
+    if (readIndex(directory, &fonts)) {
+      return fonts;
+    }
+    std::vector<std::string> files;
+    for (const char *suffix : {".ttf", ".otf", ".ttc"}) {
+      SkOSFile::Iter iterator(directory.c_str(), suffix);
+      SkString name;
+      while (iterator.next(&name, false)) {
+        files.emplace_back(name.c_str());
+      }
+    }
+    std::sort(files.begin(), files.end());
+    for (const auto &file : files) {
+      (void)scanFile(scanner, SkOSPath::Join(directory.c_str(), file.c_str()).c_str(), file,
+                     &fonts);
+    }
+    return fonts;
+  }
+
   static SkFontStyleSet_Custom *find(SkFontMgr_Custom::Families &families, const SkString &name,
                                      int *index) {
     for (int at = 0; at < families.size(); ++at) {
@@ -177,46 +371,25 @@ private:
     return false;
   }
 
-  static void load(const SkFontScanner *scanner, const SkString &path, int earlier,
-                   SkFontMgr_Custom::Families *families) {
-    auto stream = SkStream::MakeFromFile(path.c_str());
-    int faces = 0;
-    if (!stream || !scanner->scanFile(stream.get(), &faces)) {
+  static void add(const Face &face, const std::string &directory, int earlier,
+                  SkFontMgr_Custom::Families *families) {
+    SkString family(face.family.c_str());
+    int index = 0;
+    auto *addTo = find(*families, family, &index);
+    if (!addTo) {
+      addTo = new SkFontStyleSet_Custom(family);
+      index = families->size();
+      families->push_back().reset(addTo);
+    } else if (hidden(addTo, index, earlier, face.style)) {
       return;
     }
-
-    for (int face = 0; face < faces; ++face) {
-      int instances = 0;
-      if (!scanner->scanFace(stream.get(), face, &instances)) {
-        continue;
-      }
-      // Instance zero is the face with every axis at its default, which a variable font also
-      // names among its instances; it is only a style of its own in a font that names none.
-      for (int instance = instances ? 1 : 0; instance <= instances; ++instance) {
-        bool fixedPitch = false;
-        SkString family;
-        SkFontStyle style;
-        if (!scanner->scanInstance(stream.get(), face, instance, &family, &style, &fixedPitch,
-                                   nullptr, nullptr)) {
-          continue;
-        }
-
-        int index = 0;
-        auto *addTo = find(*families, family, &index);
-        if (!addTo) {
-          addTo = new SkFontStyleSet_Custom(family);
-          index = families->size();
-          families->push_back().reset(addTo);
-        } else if (hidden(addTo, index, earlier, style)) {
-          continue;
-        }
-        addTo->appendTypeface(sk_make_sp<SkTypeface_File>(style, fixedPitch, true, family,
-                                                          path.c_str(), (instance << 16) + face));
-      }
-    }
+    auto path = SkOSPath::Join(directory.c_str(), face.file.c_str());
+    addTo->appendTypeface(sk_make_sp<SkTypeface_File>(face.style, face.fixedPitch, true, family,
+                                                      path.c_str(), face.index));
   }
 
   std::vector<std::string> directories_;
+  mutable std::map<std::string, std::set<std::string>, std::less<>> names_;
 };
 
 // Whether `typeface` draws in color: COLR layers or paint graphs, or embedded color bitmaps.
@@ -311,27 +484,14 @@ bool writtenIn(SkUnichar character, const std::string &script) {
 class Manager : public SkFontMgr_Custom {
 public:
   Manager(const Loader &loader, const FamiliesFile &families) : SkFontMgr_Custom(loader) {
-    // A font names its family more than once: FreeType reports the legacy family (name ID 1), and a
-    // font with more than four styles also carries a typographic one (16), which is what people and
-    // settings use, "JetBrainsMono Nerd Font Mono" rather than "JetBrainsMono NFM". Each name is
-    // kept for the first family that carries it.
+    // Each name a family goes by is kept for the first family that carries it.
     for (int index = 0; index < countFamilies(); ++index) {
       SkString primary;
       getFamilyName(index, &primary);
       names_.emplace(folded(primary.c_str()), index);
-      auto set = createStyleSet(index);
-      for (int style = 0; set && style < set->count(); ++style) {
-        auto typeface = set->createTypeface(style);
-        if (!typeface) {
-          continue;
-        }
-        auto *names = typeface->createFamilyNameIterator();
-        SkTypeface::LocalizedString name;
-        while (names && names->next(&name)) {
-          names_.emplace(folded(name.fString.c_str()), index);
-        }
-        if (names) {
-          names->unref();
+      if (auto others = loader.names().find(primary.c_str()); others != loader.names().end()) {
+        for (const auto &name : others->second) {
+          names_.emplace(name, index);
         }
       }
     }
@@ -445,6 +605,11 @@ private:
       size_t bestWanted = wanted.size();
       int bestMatch = 0;
       for (auto index : order_) {
+        // Past the first font with the character only one drawn for a language can change the
+        // answer, so the others need not be opened to ask.
+        if (first && languages[index].empty()) {
+          continue;
+        }
         auto set = createStyleSet(index);
         auto typeface = set ? set->matchStyle(style) : nullptr;
         if (!typeface || (pass == 0 && !colored(*typeface)) ||
@@ -510,5 +675,29 @@ sk_sp<SkFontMgr> makeFontManager(const std::vector<std::string> &directories) {
     families.read(directory);
   }
   return sk_make_sp<Manager>(Loader(directories), families);
+}
+
+bool writeFontIndex(const std::vector<std::string> &paths, const std::string &output) {
+  auto fileName = [](const std::string &path) { return path.substr(path.rfind('/') + 1); };
+  auto sorted = paths;
+  std::sort(sorted.begin(), sorted.end(), [&](const std::string &left, const std::string &right) {
+    return fileName(left) < fileName(right);
+  });
+
+  auto scanner = SkFontScanner_Make_FreeType();
+  DirectoryFonts fonts;
+  for (const auto &path : sorted) {
+    if (!scanFile(scanner.get(), path, fileName(path), &fonts)) {
+      return false;
+    }
+  }
+
+  auto text = indexText(fonts);
+  auto *file = std::fopen(output.c_str(), "wb");
+  if (!file) {
+    return false;
+  }
+  auto written = std::fwrite(text.data(), 1, text.size(), file) == text.size();
+  return std::fclose(file) == 0 && written;
 }
 } // namespace desktop::skia

@@ -2063,6 +2063,22 @@ foreach name : font_files + [
   desktop_inputs += files('fonts' / name)
 endforeach
 
+font_index_inputs = []
+foreach name : font_files
+  font_index_inputs += files('fonts' / name)
+endforeach
+# What the font manager would otherwise read every font file for in each process that draws. Only
+# /Desktop can hold it, since the sealed volume is the one font directory that cannot change after
+# the build.
+font_index = custom_target(
+  'font-index',
+  input: font_index_inputs,
+  output: 'Index.txt',
+  command: [skia_font_index_tool, '@OUTPUT@', '@INPUT@'],
+)
+desktop_command += ['--entry', '/Fonts/Index.txt', font_index]
+desktop_inputs += font_index
+
 # The default wallpaper, the boot splash's scene rendered for a 2160-line screen, which
 # system.appearance names. artwork/README.md describes how it is made.
 desktop_command += ['--entry', '/Wallpapers/Hills.jpg', files('artwork/wallpapers/Hills.jpg')[0]]

@@ -22,8 +22,9 @@
 | `NotoSansMath-Regular.ttf` | Mathematics, with the OpenType `MATH` table a MathML layout reads |
 | `Noto-COLRv1.ttf` | Color emoji, which fallback draws characters presented as emoji with |
 
-The system image installs these files under `/Desktop/Fonts`, where drawing's font manager reads
-them; a font of the same family and style in `/User/Fonts` replaces one for every program started
+The system image installs these files under `/Desktop/Fonts` with
+[an index of them](../ports/skia/README.md#text) the build writes, which is how drawing's font
+manager knows them; a font of the same family and style in `/User/Fonts` replaces one for every program started
 afterward (see [library/drawing/README.md](../library/drawing/README.md#where-fonts-are-found)). Built font assets are committed directly;
 licenses and source revisions are recorded below. Rendering is described in
 [library/drawing/README.md](../library/drawing/README.md#text).

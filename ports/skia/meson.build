@@ -152,6 +152,15 @@ skia_native_library = static_library(
   native: true,
 )
 
+# Run at build time over the fonts the system image installs; see fonts.cpp.
+skia_font_index_tool = executable(
+  'skia-font-index',
+  files('font_index.cpp'),
+  link_with: skia_native_library,
+  cpp_args: skia_flags + ['-I' + src_root / 'user-include'] + first_party_warning_flags,
+  native: true,
+)
+
 skia_text_test = executable(
   'skia-text-test',
   files('text_test.cpp'),

@@ -61,9 +61,10 @@ read the first time anything asks; on the build machine, the tree's [fonts](../.
 It is [the Skia port's manager](../../ports/skia/README.md#text): families and styles come from the
 fonts themselves, by any family name they carry in any case, aliases and the order and languages
 fallback goes by from each directory's `Families.txt`, and a family and style on the user volume
-hides the system's. Only `.ttf`, `.otf` and `.ttc` files are read. A file is mapped when its font is first
-drawn, so every process that draws with it shares the pages. A font added to or removed from either
-directory is seen by processes started afterwards.
+hides the system's. Only `.ttf`, `.otf` and `.ttc` files are read. `/Desktop/Fonts` is known from
+[an index](../../ports/skia/README.md#text) its image is built with; `/User/Fonts` is scanned, so a
+font added to or removed from it is seen by processes started afterwards. A file is mapped when its
+font is first drawn, so every process that draws with it shares the pages.
 
 Nothing guards a user font against its volume being removed or its file being replaced while it is
 mapped: a process drawing with it may then fault, which is accepted rather than paid for with a copy

@@ -21,6 +21,7 @@
 #include "modules/skunicode/include/SkUnicode_icu.h"
 #include <cstdio>
 #include <cstdlib>
+#include <filesystem>
 #include <fstream>
 #include <skia/fonts.h>
 #include <string>
@@ -151,6 +152,49 @@ int main() {
     check("and leaves the later one's others", family(*overridden, "Courier New") == "Cousine");
     std::remove(file.c_str());
     rmdir(directory);
+  }
+
+  // An index stands in for the fonts: in a directory holding nothing else, it gives the same
+  // families and styles, and the other names they go by.
+  namespace fs = std::filesystem;
+  std::vector<std::string> fontPaths;
+  for (const auto &entry : fs::directory_iterator(FONT_DIRECTORY)) {
+    auto extension = entry.path().extension();
+    if (extension == ".ttf" || extension == ".otf" || extension == ".ttc") {
+      fontPaths.push_back(entry.path().string());
+    }
+  }
+  char indexed[] = "/tmp/skia-index-test-XXXXXX";
+  if (mkdtemp(indexed)) {
+    auto index = std::string(indexed) + "/Index.txt";
+    check("the index is written", desktop::skia::writeFontIndex(fontPaths, index));
+    auto unread = desktop::skia::makeFontManager({indexed});
+    auto same = unread->countFamilies() == manager->countFamilies();
+    for (int at = 0; same && at < manager->countFamilies(); ++at) {
+      SkString scanned, read;
+      manager->getFamilyName(at, &scanned);
+      unread->getFamilyName(at, &read);
+      auto scannedSet = manager->createStyleSet(at);
+      auto readSet = unread->createStyleSet(at);
+      same = scanned == read && scannedSet->count() == readSet->count();
+      for (int style = 0; same && style < scannedSet->count(); ++style) {
+        SkFontStyle left, right;
+        scannedSet->getStyle(style, &left, nullptr);
+        readSet->getStyle(style, &right, nullptr);
+        same = left == right;
+      }
+    }
+    check("an index gives the families and styles the fonts do", same);
+    auto typographic = unread->matchFamily("JetBrainsMono Nerd Font Mono");
+    check("and the other names they go by", typographic && typographic->count() > 0);
+
+    // An index this cannot read is passed over for the fonts beside it.
+    std::ofstream(index) << "not an index\n";
+    fs::copy_file(fs::path(FONT_DIRECTORY) / "Cousine-Regular.ttf",
+                  fs::path(indexed) / "Cousine-Regular.ttf");
+    auto scannedInstead = desktop::skia::makeFontManager({indexed});
+    check("a bad index is passed over", family(*scannedInstead, "Cousine") == "Cousine");
+    fs::remove_all(indexed);
   }
 
   // Fallback tries the Noto fonts for each script before the rest, so Hebrew comes from Noto Sans
