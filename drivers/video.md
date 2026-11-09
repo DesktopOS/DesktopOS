@@ -114,9 +114,9 @@ As amdgpu does on this chip, the engine is powered up and started at the first
 submission to any of its rings and stopped and powered down once all three have been idle for
 a second (`VCN_IDLE_TIMEOUT`), with GFXOFF disallowed while it is up
 (`vcn_v1_0_set_pg_for_begin_use` disallows it on Raven). The SMU picks the engine's clocks, as it
-picks the graphics clock now; amdgpu's automatic level also sets their range
-(`SetHardMinVcn`, `SetSoftMaxVcn` in `smu10_dpm_force_dpm_level`), which waits for a measurement
-showing it matters.
+picks the graphics clock now. The driver lowers their ceiling around each stop, which keeps the
+data fabric from staying at its fastest clock afterward; see
+[The video engine](amdgpu/README.md#the-video-engine).
 
 ### Firmware
 
@@ -124,7 +124,8 @@ The engine runs version `0310f009` of `picasso_vcn.bin`, from the linux-firmware
 files come from; see [firmware/README.md](../firmware/README.md#amdgpu). The reference captures
 and the laptop results below, from 2026-11-07 and 2026-11-08, are of version `0310f000`, from
 2023, which reports the same encoder (1.15) and decoder (3) versions at an earlier revision.
-Version `0310f009` has not yet run on the laptop.
+Version `0310f009` was running on the laptop on 2026-11-09, decoding for Chromium; the results below
+have not been repeated with it.
 
 ## Phases
 

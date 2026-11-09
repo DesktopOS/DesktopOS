@@ -462,6 +462,23 @@ the first client's are logged, and so is the first power-down after a second idl
 `UVD_POWER_STATUS` and `UVD_PGFSM_STATUS`, which answer while the engine is down; later ones
 are logged at debug.
 
+Stopping the engine is preceded by `SetSoftMaxVcn` (`0x34`) with amdgpu's
+`SMU10_UMD_PSTATE_MIN_VCE`, which lowers the ceiling on the engine's clocks, and followed, after
+`PowerDownVcn`, by the same message with `SMU10_UMD_PSTATE_VCE`, the value amdgpu's automatic level
+sets. amdgpu itself sends the message only when a performance level is chosen. While a client
+decodes, the SMU sometimes holds the data fabric at its fastest clock, ignoring
+`SetSoftMaxFclkByFreq` and `SetHardMinFclkByFreq`, and a stop during such a hold leaves it in
+place, with the engine off, until some later decoding ends it.
+
+On the laptop (production build, Chromium playing local video through VA-API, read with
+`gpupower` and `battery --package`, 2026-11-09), such a stop left the fabric at 1200 MHz and the
+idle package at about 5.5 W rather than about 2 W, with the graphics and video engines off and the
+cores near zero. A temporary probe that also capped the fabric at 933 MHz found it held at 10 of
+17 stops, and each time it was released as soon as the clocks' ceiling was lowered. With the
+ceiling alone, after a Chromium session, the fabric read 933 MHz, the package just over 2 W, and
+playback looked right. Why the hold outlives `PowerDownVcn` is not known, and whether Linux shows
+it has not been checked.
+
 The start and stop follow the laptop's Linux trace (see
 [Reference data](#the-video-engines-start)) register for register.
 

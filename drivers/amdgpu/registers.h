@@ -1030,6 +1030,11 @@ inline constexpr uint16_t kPowerUpSdma = 0x0e;
 // VCN's power, which smu10_powergate_vcn switches around the engine's start and stop.
 inline constexpr uint16_t kPowerDownVcn = 0x0b;
 inline constexpr uint16_t kPowerUpVcn = 0x0c;
+// The ceiling on VCN's clocks, and amdgpu's values for it (smu10_hwmgr.h): the lowest it sets
+// (SMU10_UMD_PSTATE_MIN_VCE) and the one its automatic level sets (SMU10_UMD_PSTATE_VCE).
+inline constexpr uint16_t kSetSoftMaxVcn = 0x34;
+inline constexpr uint32_t kVcnClocksLowest = 0x0190012c;
+inline constexpr uint32_t kVcnClocksAutomatic = 0x03c00320;
 inline constexpr uint16_t kSetGfxCgpg = 0x2f;
 // What the display needs of the data fabric and the display controller's clock (rv_ppsmc.h), as
 // amdgpu's display core asks through pp_smu.

@@ -2086,18 +2086,29 @@ private:
   }
 
   // Stops the video engine and powers it down, as vcn_v1_0_idle_work_handler does once its rings
-  // are idle.
+  // are idle. Its clocks' ceiling is lowered first and put back after, which amdgpu does not do:
+  // without it, the SMU can go on holding the data fabric at its fastest with the engine off.
   void stopVideo() {
+    Smu smu(mmio_);
+    auto limitClocks = [&smu](uint32_t clocks) {
+      auto answer = smu.send(smu10::kSetSoftMaxVcn, clocks);
+      if (!answer.ok()) {
+        base::logWarning("The SMU answered SetSoftMaxVcn with %s (%x).",
+                         Smu::describe(answer.response), answer.response);
+      }
+    };
+
+    limitClocks(smu10::kVcnClocksLowest);
     if (!vcn_->stop()) {
       base::logWarning("The video engine did not drain or power its tiles down in time.");
       reportVideo();
     }
-    Smu smu(mmio_);
     auto power = smu.send(smu10::kPowerDownVcn, 0);
     if (!power.ok()) {
       base::logWarning("The SMU answered PowerDownVcn with %s (%x).", Smu::describe(power.response),
                        power.response);
     }
+    limitClocks(smu10::kVcnClocksAutomatic);
   }
 
   // Powers the video engine up for a submission to one of its rings, if it is not already, as
