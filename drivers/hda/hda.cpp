@@ -847,23 +847,29 @@ public:
       co_return;
     }
     slot.done = slot.canceled = false;
+    // The buffer is this submission's from here, including while it waits out a suspend: leased
+    // again meanwhile, a second submission of it would take over the slot's one waiter.
+    slot.busy = true;
 
     // Queued after waking, since a period queued now would be on a ring resume lays out afresh.
     while (device_.suspended && !device_.dead) {
       co_await device_.resumed;
     }
 
-    if (!device_.progress()) {
+    // A stop that took the control lock on waking, ahead of this, canceled it and retired the
+    // samples.
+    if (slot.canceled || !device_.progress()) {
+      slot.busy = false;
       context.fail(SystemCallError::kCanceled);
       co_return;
     }
     auto period = device_.ring.append(static_cast<int>(index), device_.running);
     if (period < 0) {
+      slot.busy = false;
       context.fail(SystemCallError::kNotReady);
       co_return;
     }
     slot.done = slot.canceled = false;
-    slot.busy = true;
     std::atomic_thread_fence(std::memory_order_acquire);
     memcpy(device_.pool + kPcmOffset + period * kPageSize, device_.samples + index * kPageSize,
            device_.periodBytes);

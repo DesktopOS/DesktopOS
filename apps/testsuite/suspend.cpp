@@ -3,6 +3,10 @@
  *   Copyright (C) Andrew Harper
  *   SPDX-License-Identifier: MIT
  **********************************************************/
+#include <algorithm>
+#include <atomic>
+#include <audio.capnp.h>
+#include <audio.rpc.h>
 #include <base/channel.h>
 #include <base/executor.h>
 #include <base/log.h>
@@ -12,19 +16,25 @@
 #include <base/system/systemcall.h>
 #include <base/timer.h>
 #include <cerrno>
+#include <chrono>
 #include <cstdint>
 #include <ctime>
+#include <deque>
 #include <device.capnp.h>
 #include <device.rpc.h>
 #include <fcntl.h>
 #include <functional>
 #include <gpu/native.h>
+#include <optional>
+#include <playback.capnp.h>
+#include <playback.rpc.h>
 #include <power.capnp.h>
 #include <power.rpc.h>
 #include <settings/registry.h>
 #include <string>
 #include <string_view>
 #include <sys/stat.h>
+#include <thread>
 #include <unistd.h>
 #include <vector>
 
@@ -40,19 +50,17 @@ uint64_t microseconds(clockid_t clock) {
   return (static_cast<uint64_t>(now.tv_sec) * 1000000) +
          (static_cast<uint64_t>(now.tv_nsec) / 1000);
 }
-} // namespace
 
-// Whether a display is the firmware's framebuffer, whose driver refuses to suspend since it could
-// not bring the picture back; see drivers/firmwarefb. The hardware device set has one. The power
-// button's test uses it too.
-bool firmwareDisplay() {
+// Whether a device of `deviceClass` has an identifier starting with `prefix`.
+bool hasDevice(const char *deviceClass, std::string_view prefix) {
   base::Executor executor;
   if (!executor.valid()) {
     return false;
   }
 
   auto found = false;
-  executor.spawn([](base::Executor &executor, bool &found) -> base::Task {
+  executor.spawn([](base::Executor &executor, const char *deviceClass, std::string_view prefix,
+                    bool &found) -> base::Task {
     auto opened = co_await base::openService(executor, "devices");
     if (opened.ok()) {
       base::rpc::Client transport(executor, opened.handles.service.take(),
@@ -60,22 +68,32 @@ bool firmwareDisplay() {
       rpc::DeviceRegistry::Client devices(transport);
       transport.start();
       auto request = devices.describeRequest();
-      request.setClass("display");
+      request.setClass(deviceClass);
       auto answer = co_await request.send();
       if (answer.ok()) {
         for (auto device : answer.results().getDevices()) {
           for (auto identifier : device.getIdentifiers()) {
-            found = found || (std::string_view(identifier.cStr()) == "firmware:framebuffer");
+            found = found || std::string_view(identifier.cStr()).starts_with(prefix);
           }
         }
       }
       transport.stop();
     }
     executor.stop();
-  }(executor, found));
+  }(executor, deviceClass, prefix, found));
   executor.run();
   return found;
 }
+
+// Whether the sound device is virtio's, which only a virtual machine has and which does not carry
+// a playing stream across a suspend; see drivers/README.md#suspend-and-resume.
+bool virtioSound() { return hasDevice("audio-output", "pci:1af4:"); }
+} // namespace
+
+// Whether a display is the firmware's framebuffer, whose driver refuses to suspend since it could
+// not bring the picture back; see drivers/firmwarefb. The hardware device set has one. The power
+// button's test uses it too.
+bool firmwareDisplay() { return hasDevice("display", "firmware:framebuffer"); }
 
 // Whether a GPU speaks Venus, which only VirtioGpu's does on the UTM machine. Its driver refuses to
 // suspend, since resetting the device would discard every context's state on the host; see
@@ -180,6 +198,131 @@ int useDiskAfterWaking(const std::string &dataRoot) {
   unlink(kPath);
   return failures;
 }
+
+// Plays silence through the Audio service on a thread of its own, one submission after another,
+// to check that a stream carries on across a suspend. A submission needs no samples written: the
+// service's pool starts out zero, which is silence.
+class SilentStream {
+public:
+  enum class State { kStarting, kPlaying, kNoDevice, kFailed };
+
+  SilentStream() {
+    thread_ = std::thread([this] {
+      executor_.spawn(play());
+      executor_.run();
+      // Fails every call still outstanding, so the coroutine waiting for one finishes while what
+      // it uses exists. Closing is also how the service learns the stream has ended.
+      if (transport_) {
+        transport_->close();
+      }
+      executor_.drain();
+      audio_.reset();
+      transport_.reset();
+    });
+  }
+
+  ~SilentStream() {
+    executor_.post([this] { executor_.stop(); });
+    thread_.join();
+  }
+
+  // Waits until the stream has played something, or could not. The device is the service's to
+  // choose; a machine without one answers kNoDevice.
+  State started() {
+    auto deadline = std::chrono::steady_clock::now() + kPatience;
+    while ((state_ == State::kStarting) || ((state_ == State::kPlaying) && !finished_)) {
+      if (std::chrono::steady_clock::now() >= deadline) {
+        return State::kFailed;
+      }
+      usleep(1000);
+    }
+    return state_;
+  }
+
+  // Whether `count` more submissions finish in the time they could take many times over.
+  bool playsOn(uint64_t count) {
+    auto target = finished_ + count;
+    auto deadline = std::chrono::steady_clock::now() + kPatience;
+    while (finished_ < target) {
+      if ((state_ != State::kPlaying) || (std::chrono::steady_clock::now() >= deadline)) {
+        return false;
+      }
+      usleep(1000);
+    }
+    return true;
+  }
+
+  uint64_t finished() const { return finished_; }
+
+private:
+  static constexpr auto kPatience = std::chrono::seconds(10);
+
+  base::Task play() {
+    auto opened = co_await base::openService(executor_, "audio");
+    if (!opened.ok()) {
+      state_ = State::kFailed;
+      co_return;
+    }
+    transport_.emplace(executor_, opened.handles.service.take(), rpc::Audio::kInterfaceId);
+    audio_.emplace(*transport_);
+    transport_->start();
+
+    auto configure = audio_->configureRequest();
+    configure.setSampleRate(48000);
+    configure.setChannels(2);
+    auto configured = co_await configure.send();
+    if (!configured.ok()) {
+      state_ =
+          (configured.status() == SystemCallError::kNotFound) ? State::kNoDevice : State::kFailed;
+      co_return;
+    }
+    auto frames = std::min<uint32_t>(1024, configured.results().getMaxFrames());
+    auto depth = std::min<size_t>(4, configured.results().getQueueBuffers());
+
+    std::deque<rpc::Audio::SubmitSend> pending;
+    auto enqueue = [&]() -> base::Async<bool> {
+      auto acquired = co_await audio_->acquireRequest().send();
+      if (!acquired.ok()) {
+        co_return false;
+      }
+      auto submit = audio_->submitRequest();
+      submit.setBuffer(acquired.results().getBuffer());
+      submit.setLease(acquired.results().getLease());
+      submit.setFrames(frames);
+      pending.push_back(submit.send());
+      co_return true;
+    };
+
+    while (pending.size() < depth) {
+      if (!co_await enqueue()) {
+        state_ = State::kFailed;
+        co_return;
+      }
+    }
+    state_ = State::kPlaying;
+    while (!pending.empty()) {
+      auto played = co_await pending.front();
+      pending.pop_front();
+      if (!played.ok()) {
+        // A transport closed by the destructor; a stream already judged needs no more.
+        state_ = State::kFailed;
+        co_return;
+      }
+      ++finished_;
+      if (!co_await enqueue()) {
+        state_ = State::kFailed;
+        co_return;
+      }
+    }
+  }
+
+  base::Executor executor_;
+  std::optional<base::rpc::Client> transport_;
+  std::optional<rpc::Audio::Client> audio_;
+  std::atomic<State> state_{State::kStarting};
+  std::atomic<uint64_t> finished_{0};
+  std::thread thread_;
+};
 } // namespace
 } // namespace desktop::suspend_test
 #endif
@@ -237,6 +380,23 @@ int useSuspend(const std::string &dataRoot) {
                   "without it.");
   }
 
+  // Sound playing as the machine sleeps, on a machine with sound to play: it goes on after waking,
+  // and the device is given up when the last stream ends, which a later stream's configure waits
+  // for.
+  auto failures = 0;
+  std::optional<SilentStream> playing;
+  if (!virtioSound()) {
+    playing.emplace();
+    auto state = playing->started();
+    if (state != SilentStream::State::kPlaying) {
+      if (state != SilentStream::State::kNoDevice) {
+        base::logError("Suspend: a stream did not start playing before the suspend.");
+        ++failures;
+      }
+      playing.reset();
+    }
+  }
+
   // The harness waits for QEMU to report the guest asleep, which follows this by the flush and
   // the devices suspending, then wakes it a second later.
   base::logInfo("SUSPEND requested");
@@ -246,8 +406,24 @@ int useSuspend(const std::string &dataRoot) {
     return 1;
   }
 
+  if (playing) {
+    constexpr uint64_t kAfterWaking = 16;
+    if (!playing->playsOn(kAfterWaking)) {
+      base::logError("Suspend: the stream playing as the machine slept finished %llu submissions "
+                     "in all and stopped after waking.",
+                     static_cast<unsigned long long>(playing->finished()));
+      ++failures;
+    }
+    playing.reset();
+
+    SilentStream next;
+    if (next.started() != SilentStream::State::kPlaying) {
+      base::logError("Suspend: a stream did not start after the one playing across the suspend.");
+      ++failures;
+    }
+  }
+
   // The Device Manager has logged which.
-  auto failures = 0;
   if (woken.failed) {
     base::logError("Suspend: %u device(s) did not resume.", woken.failed);
     ++failures;

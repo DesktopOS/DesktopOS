@@ -204,7 +204,7 @@ the MSI capability; HDA writes its snooping or traffic class byte again.
 | Ethernet class | Takes back every buffer; frames being sent are dropped | Offers the receive buffers again and calls `opened` |
 | RTL8168 | Stops the chip as `halt` does | Bind's initialization, then its rings through `opened` |
 | Wi-Fi radio | Leaves the network, stopping the radio, and holds scans, joins and leaves until resume | iwm clears its retry timeout and programs its message interrupt again; the held calls run, and the wireless service joins again, as after losing a network |
-| HDA | Takes the control lock, stops the stream; queued periods are dropped as played | Resets the controller with its command rings from their first entry, waits for the codec to ask for an address, discovers and routes it again, configures the stream and starts it if it was playing |
+| HDA | Takes the control lock, stops the stream; queued periods are dropped as played, and a submission arriving meanwhile keeps its buffer and waits for waking | Resets the controller with its command rings from their first entry, waits for the codec to ask for an address, discovers and routes it again, configures the stream and starts it if it was playing |
 | AMD GPIO | Keeps every pin's register | Writes them back |
 | AMD MP2 | Takes the transfer lock | Enables again each bus it had enabled |
 | HID over I2C | Puts the device to sleep | Powers it on and resets it |
@@ -219,7 +219,11 @@ and refuses on a machine whose display it could not learn that way. Under QEMU e
 resume runs, since QEMU resets every device on waking, and must succeed for the suite
 to pass; on the hardware device set the suite forces the suspend past the framebuffer,
 the only device it lets refuse. QEMU's HDA controller is in the device set only with
-`--audio none --audio-device hda`, so HDA's resume runs under QEMU only then. On the
+`--audio none --audio-device hda`, so HDA's resume runs under QEMU only then. With it,
+the suite's suspend test keeps a stream playing as the machine sleeps, and checks that it
+goes on after waking and that the next stream can start. VirtioSound does not carry a
+playing stream across a suspend under QEMU 11.1.2, which returns the buffers it held
+before its reset on the new queues, so the test leaves it out. On the
 laptop a suspend to RAM wakes with the display, Ethernet, the PCI functions, sound and
 Wi-Fi back.
 
