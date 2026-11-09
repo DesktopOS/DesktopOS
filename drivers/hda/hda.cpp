@@ -77,7 +77,7 @@ struct Completion {
 };
 struct BoundDevice {
   explicit BoundDevice(base::Executor &executor)
-      : executor(executor), controls(executor), resumed(executor) {}
+      : executor(executor), controls(executor), resumed(executor), streamStarted(executor) {}
   base::Executor &executor;
   base::AsyncMutex controls;
   std::string name;
@@ -119,6 +119,9 @@ struct BoundDevice {
   bool suspended = false, resumeRunning = false;
   std::optional<base::AsyncMutex::Guard> suspendHeld;
   base::Waiters resumed;
+  // Told when `running` becomes true, and when the device fails. The position timer waits here
+  // while nothing plays, so an idle device takes no timer wakeups for it.
+  base::Waiters streamStarted;
   uint64_t messageAddress = 0;
   uint32_t messageData = 0;
   std::unique_ptr<rpc::DeviceProvider::Server> providerServer;
@@ -193,6 +196,7 @@ struct BoundDevice {
       slot.canceled = true;
       wake(slot);
     }
+    streamStarted.notify();
   }
   // Only callers holding controls issue verbs. CORB/RIRB DMA works on the AMD controller too;
   // immediate commands are optional in HDA and are not used. Unsolicited replies are ignored.
@@ -537,6 +541,7 @@ struct BoundDevice {
           observedClock = read<uint32_t>(kWallClock);
           progressedAt = now();
           running = true;
+          streamStarted.notify();
           write<uint8_t>(stream, 0x1c | kRun);
           require(co_await wait<uint8_t>(stream, kRun, kRun), "HDA stream did not start");
         }
@@ -672,11 +677,12 @@ base::Task pump(BoundDevice &device) {
 }
 base::Task watchdog(BoundDevice &device) {
   while (!device.dead) {
+    if (!device.running) {
+      co_await device.streamStarted;
+      continue;
+    }
     // Also collect positions if a device coalesces or loses completion interrupts.
-    auto delay =
-        device.running
-            ? std::clamp<uint32_t>(device.periodBytes * 1000000ull / 4 / 48000 / 2, 1000, 10000)
-            : 10000;
+    auto delay = std::clamp<uint32_t>(device.periodBytes * 1000000ull / 4 / 48000 / 2, 1000, 10000);
     device.timer.setAfter(std::chrono::microseconds(delay));
     auto status = co_await base::Awaitable(device.executor, device.timer.handle());
     if (device.dead)
@@ -900,6 +906,7 @@ public:
     device_.observedClock = device_.read<uint32_t>(kWallClock);
     device_.progressedAt = now();
     device_.running = true;
+    device_.streamStarted.notify();
     device_.write<uint8_t>(device_.stream, 0x1c | kRun);
     if (co_await device_.wait<uint8_t>(device_.stream, kRun, kRun))
       context.reply();

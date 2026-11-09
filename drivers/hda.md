@@ -64,8 +64,9 @@ until completion even though its samples have already been copied.
 `latencyFrames` estimates the remaining frames through the last scheduled period;
 it excludes codec and analog amplifier delay and is not an audible fence.
 
-Completion interrupts and a timer both collect link positions. The timer runs
-at half a period, bounded to 1–10 ms. Before replacing any private period, the
+While the stream runs, completion interrupts and a timer both collect link
+positions. The timer runs at half a period, bounded to 1–10 ms, and does not run
+when nothing is playing. Before replacing any private period, the
 24 MHz HDA wall clock must show an observation gap shorter than half the DMA
 ring's duration. A longer gap makes modulo position accounting ambiguous and
 fails the device. A link position outside the ring, FIFO or descriptor error,
