@@ -113,6 +113,8 @@ rewritten where this system has no POSIX equivalent underneath
 - **Case.** `tolower_l` and `toupper_l` map a byte through the locale's tables, as `tolower` and
   `toupper` do, so a byte that is not a whole character, as any above 0x7f is in UTF-8, is its own
   case, and `strcasecmp`, `strncasecmp` and `strcasecmp_l` order it by its value.
+- **Allocation.** `malloc` and its relatives are mimalloc, with a
+  [sample of allocations](guarded-allocation.md) taken from guarded memory instead.
 - **Memory.** Anonymous `mmap` places memory in the C library's one reservation, the heap, and
   `mprotect`, `madvise` and `munmap` act on it there; `mprotect` also reaches the program's own
   image ([protecting the image](loader.md#protecting-the-image)). A program that makes a

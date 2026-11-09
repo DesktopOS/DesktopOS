@@ -89,6 +89,10 @@ for it ([memory and regions](../kernel/exceptions.md#memory-and-regions)), so ca
 nothing, even when the crashed process is a pager. What cannot be read is left out: an object's
 build ID whose header page was never supplied is read from its file when frames are named.
 
+A fault in the [guarded heap](../library/guarded-allocation.md#reports) also reads what the
+allocator kept about that memory, so the crash is reported as what it was: a use after free, a
+double free or an overflow, with where the memory was allocated and, if it has been, freed.
+
 ## Unwinding
 
 [frames.cpp](crashreporter/frames.cpp) follows each thread's chain of frame records from its frame

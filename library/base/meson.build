@@ -79,6 +79,27 @@ mimalloc_flags = [
   meson.current_source_dir() / 'mlibc' / 'mimalloc_config.h',
 ]
 
+# GWP-ASan, from compiler-rt, built with the C library's flags since its platform layer here reaches
+# the C library's internals; see library/guarded-allocation.md. The POSIX platform files are replaced
+# by guarded.cpp, except for the mutex, which only needs pthreads. crash_handler.cpp is included for
+# the double free report the allocator raises itself, and CrashReporter uses its diagnosis through
+# this library.
+gwp_asan = llvm_compiler_rt / 'lib'
+gwp_asan_flags = ['-I' + gwp_asan]
+
+gwp_asan_library = static_library(
+  'gwp_asan',
+  files(
+    gwp_asan / 'gwp_asan/common.cpp',
+    gwp_asan / 'gwp_asan/crash_handler.cpp',
+    gwp_asan / 'gwp_asan/guarded_pool_allocator.cpp',
+    gwp_asan / 'gwp_asan/platform_specific/mutex_posix.cpp',
+    gwp_asan / 'gwp_asan/stack_trace_compressor.cpp',
+  ),
+  cpp_args: base_port_flags + gwp_asan_flags,
+  pic: true,
+)
+
 # mimalloc's OS primitives, which are ours. Separate from the archive below, as library/cxxabi
 # separates thread_atexit.cpp, so first_party_warning_flags applies to them but not to upstream's
 # sources.
@@ -111,6 +132,7 @@ base_port_library = static_library(
   files(
     'mlibc/collate.cpp',
     'mlibc/execinfo.cpp',
+    'mlibc/guarded.cpp',
     'mlibc/ifaddrs.cpp',
     'mlibc/lookup.cpp',
     'mlibc/malloc.cpp',
@@ -132,7 +154,7 @@ base_port_library = static_library(
   c_args: base_port_c_flags + first_party_warning_flags,
   # users.cpp embeds the user and group files /etc serves, and collate.cpp names ICU's functions as
   # its version suffixes them.
-  cpp_args: base_port_flags + first_party_warning_flags + [
+  cpp_args: base_port_flags + gwp_asan_flags + first_party_warning_flags + [
     '--embed-dir=' + meson.project_source_root() / 'services' / 'posixfs' / 'etc',
     '-DDESKTOP_ICU_VERSION="' + icu_version + '"',
   ],
@@ -198,6 +220,7 @@ base_library = static_library(
     base_port_library,
     compiler_rt_atomic_library,
     cxxabi_library,
+    gwp_asan_library,
     mimalloc_library,
     mlibc_libc_library,
     mlibc_math_library,

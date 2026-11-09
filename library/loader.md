@@ -838,6 +838,8 @@ labeled too, with its own start as the base:
 - `thread-stacks`: every later thread's stack, including its guard pages, allocated from a
   reservation of their own by [memory.cpp](base/memory.cpp) rather than from the heap.
 - `heap`: the reservation the C library allocates from, `mmap` included.
+- `guarded-heap`: the reservation [sampled allocations](guarded-allocation.md) come from. A fault
+  in it is what they are for, and the crash reporter says what happened.
 
 When a process takes a page fault or another exception that ends it, the kernel logs a
 report, in production builds as in test builds. An exception a handler resumes is not

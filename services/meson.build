@@ -397,6 +397,8 @@ program_schemas += {
   'CrashReporter': ['crashreporter', 'baritem', 'open', 'loader', 'service_registry', 'logger'],
 }
 program_libraries += {'CrashReporter': ['bar']}
+# GWP-ASan's headers, for what the guarded heap's allocator keeps; see capture.cpp.
+program_extra_flags += {'CrashReporter': ['-I' + llvm_compiler_rt / 'lib']}
 service_programs += ['CrashReporter']
 package_manifests += files('crashreporter/crashreporter.json')
 capnp_schemas += {'crashreporter': 'services/crashreporter/crashreporter.capnp'}

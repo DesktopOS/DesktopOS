@@ -29,6 +29,8 @@
 namespace desktop {
 int crashChild();
 int testCrashReporter();
+int guardedUseAfterFreeChild();
+int testGuardedHeap();
 
 namespace {
 
@@ -159,6 +161,68 @@ int crashChild() {
   }
   callingChild();
   return 0;
+}
+
+// Allocates, frees and writes the freed memory, which faults because the allocation is guarded.
+int guardedUseAfterFreeChild() {
+  auto *volatile memory = static_cast<char *>(malloc(64));
+  if (!memory) {
+    return 1;
+  }
+  free(memory);
+
+  // Reloaded through the volatile, so the compiler cannot see this use follows the free.
+  char *writing = memory;
+  *writing = 1;
+  return 2;
+}
+
+// A child of the suite run with every allocation sampled, so its next allocation is guarded. The
+// pool is sized to hold what starting a program allocates and keeps; a smaller one could be full by
+// the time the child allocates, and the memory would come from the regular heap. Fails if it
+// doesn't crash with the fault it should: the crash reporter is told it was a use after free, and
+// where the memory was allocated and freed. See library/guarded-allocation.md.
+int testGuardedHeap() {
+  uint64_t processId = 0;
+  ChildOptions options;
+  options.environment = "GWP_ASAN_OPTIONS=SampleRate=1:MaxSimultaneousAllocations=8192";
+  auto failures = runTestSuiteChild("--guarded-use-after-free", signalledExitCode(SIGSEGV), options,
+                                    [&processId](LaunchedChild &launched) {
+                                      ObjectInfo info{};
+                                      base::objectInfo(launched.process, &info);
+                                      processId = info.id;
+                                      return 0;
+                                    });
+
+  auto opened = base::openService("crashreporter");
+  if (!opened.ok()) {
+    return failures + report("the crash reporter could not be opened");
+  }
+  base::rpc::Client transport(opened.handles.service.take(), rpc::CrashReporter::kInterfaceId);
+  rpc::CrashReporter::Client crashes(transport);
+
+  auto recent = crashes.recentRequest().send().wait();
+  if (!recent.ok()) {
+    return failures + report("the crash reporter did not list its crashes");
+  }
+  for (auto summary : recent.results().getCrashes()) {
+    if (summary.getProcessId() != processId) {
+      continue;
+    }
+
+    if (!strstr(summary.getDescription().cStr(), "use after free")) {
+      failures += report("the crash's summary does not say it was a use after free");
+    }
+
+    auto text = contents(summary.getText().cStr());
+    auto freed = text.find("freed by thread");
+    if ((text.find("allocated by thread") == std::string::npos) || (freed == std::string::npos) ||
+        (text.find("guardedUseAfterFreeChild", freed) == std::string::npos)) {
+      failures += report("the text report does not say where the memory was allocated and freed");
+    }
+    return failures;
+  }
+  return failures + report("the crash reporter does not list the child's crash");
 }
 
 int testCrashReporter() {

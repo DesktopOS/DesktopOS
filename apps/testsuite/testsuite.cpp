@@ -187,6 +187,8 @@ int exceptionChild(const char *mode);
 int testExceptions();
 int crashChild();
 int testCrashReporter();
+int guardedUseAfterFreeChild();
+int testGuardedHeap();
 int debuggeeChild(bool input);
 int testDebugger();
 int testRpcHandleCleanup();
@@ -20855,6 +20857,10 @@ static desktop::base::Task childLauncher(desktop::base::Executor &executor,
     }
   } else {
     auto request = loader.launchRequest();
+    if (options.environment) {
+      auto environment = request.initEnvironment(1);
+      environment.set(0, options.environment);
+    }
     request.setName("TestSuite");
     auto arguments = request.initArguments(2);
     arguments.set(0, "TestSuite");
@@ -27697,6 +27703,9 @@ int main(int argc, char *argv[], char *[]) {
   if ((argc == 2) && !strncmp(argv[1], "--exception=", 12)) {
     return desktop::exceptionChild(argv[1] + 12);
   }
+  if ((argc == 2) && !strcmp(argv[1], "--guarded-use-after-free")) {
+    return desktop::guardedUseAfterFreeChild();
+  }
   if ((argc == 2) && !strcmp(argv[1], "--crash")) {
     return desktop::crashChild();
   }
@@ -28129,6 +28138,9 @@ int main(int argc, char *argv[], char *[]) {
   }
 
   if (auto result = runTest("crashreporter", desktop::testCrashReporter)) {
+    return result;
+  }
+  if (auto result = runTest("guarded heap", desktop::testGuardedHeap)) {
     return result;
   }
 

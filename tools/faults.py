@@ -166,7 +166,7 @@ def locate(fault: re.Match) -> tuple[str, str]:
 
 # The labels the base library and the Loader give memory that holds data rather than an object's code. See
 # library/base/memory.cpp and services/loader/image.cpp.
-DATA = ("heap", "stack", "thread-stacks")
+DATA = ("heap", "guarded-heap", "stack", "thread-stacks")
 
 
 def resolve(tool: str | None, files: DebugFiles, fault: re.Match) -> str:

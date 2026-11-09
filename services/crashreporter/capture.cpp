@@ -8,11 +8,15 @@
  **********************************************************/
 #include "capture.h"
 #include "frames.h"
+#include "gwp_asan/common.h"
+#include "gwp_asan/crash_handler.h"
 #include <algorithm>
+#include <base/guardedheap.h>
 #include <base/system/process.h>
 #include <base/system/thread.h>
 #include <cstring>
 #include <fcntl.h>
+#include <iterator>
 #include <memory>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -42,7 +46,8 @@ constexpr uint64_t kRedZone = 0;
 // The labels base::allocate and the Loader give memory that holds data rather than an object; see
 // library/loader.md#locating-a-fault.
 bool isData(const std::string &label) {
-  return label.empty() || (label == "stack") || (label == "thread-stacks") || (label == "heap");
+  return label.empty() || (label == "stack") || (label == "thread-stacks") || (label == "heap") ||
+         (label == kGuardedHeapLabel);
 }
 
 // The longest prefix of [address, address + size) the process lets this read, which is all of
@@ -148,8 +153,122 @@ std::string libraryPath(const Crash &crash, const std::string &label) {
 }
 } // namespace
 
+namespace {
+// What is in the guarded heap, if the fault was in it and its allocator knows what happened. See
+// library/guarded-allocation.md.
+void captureGuardedFault(ProcessHandle process, const std::vector<RegionEntry> &regions,
+                         Crash &crash) {
+  if (crash.report.type != ExceptionType::kPageFault) {
+    return;
+  }
+
+  for (const auto &region : regions) {
+    std::string label(region.label, strnlen(region.label, sizeof(region.label)));
+    if ((label != kGuardedHeapLabel) || (crash.report.address < region.start) ||
+        (crash.report.address >= region.start + region.size)) {
+      continue;
+    }
+
+    GuardedHeapHeader header{};
+    gwp_asan::AllocatorState state{};
+    if ((readMemory(process, region.start, &header, sizeof(header)) != sizeof(header)) ||
+        (header.magic != GuardedHeapHeader::kMagic) ||
+        (readMemory(process, header.state, &state, sizeof(state)) != sizeof(state))) {
+      return;
+    }
+
+    auto bytes = header.slots * sizeof(gwp_asan::AllocationMetadata);
+    std::vector<gwp_asan::AllocationMetadata> metadata(header.slots);
+    if (readMemory(process, header.metadata, metadata.data(), bytes) != bytes) {
+      return;
+    }
+
+    auto address = static_cast<uintptr_t>(crash.report.address);
+    if (auto internal = __gwp_asan_get_internal_crash_address(&state, address)) {
+      address = internal;
+    }
+
+    auto error = __gwp_asan_diagnose_error(&state, metadata.data(), address);
+    if (error == gwp_asan::Error::UNKNOWN) {
+      return;
+    }
+    const auto *allocation = __gwp_asan_get_metadata(&state, metadata.data(), address);
+    if (!allocation) {
+      return;
+    }
+
+    GuardedFault guarded;
+    switch (error) {
+    case gwp_asan::Error::USE_AFTER_FREE:
+      guarded.error = "use after free";
+      break;
+    case gwp_asan::Error::DOUBLE_FREE:
+      guarded.error = "double free";
+      break;
+    case gwp_asan::Error::INVALID_FREE:
+      guarded.error = "invalid free";
+      break;
+    case gwp_asan::Error::BUFFER_OVERFLOW:
+      guarded.error = "buffer overflow";
+      break;
+    case gwp_asan::Error::BUFFER_UNDERFLOW:
+      guarded.error = "buffer underflow";
+      break;
+    default:
+      guarded.error = "memory error";
+      break;
+    }
+
+    guarded.address = __gwp_asan_get_allocation_address(allocation);
+    guarded.size = __gwp_asan_get_allocation_size(allocation);
+    guarded.allocatingThread = __gwp_asan_get_allocation_thread_id(allocation);
+
+    uintptr_t frames[gwp_asan::AllocationMetadata::kMaxTraceLengthToCollect];
+    auto count = __gwp_asan_get_allocation_trace(allocation, frames, std::size(frames));
+    for (size_t index = 0; index < count; ++index) {
+      guarded.allocated.push_back(Frame{.pc = frames[index]});
+    }
+
+    guarded.freed = __gwp_asan_is_deallocated(allocation);
+    if (guarded.freed) {
+      guarded.freeingThread = __gwp_asan_get_deallocation_thread_id(allocation);
+      count = __gwp_asan_get_deallocation_trace(allocation, frames, std::size(frames));
+      for (size_t index = 0; index < count; ++index) {
+        guarded.freedAt.push_back(Frame{.pc = frames[index]});
+      }
+    }
+
+    crash.guarded = std::move(guarded);
+    return;
+  }
+}
+} // namespace
+
+// Leaves a guarded allocation's trace starting at the code that called the allocator, which is the
+// part that says anything.
+void dropAllocatorFrames(std::vector<Frame> &frames) {
+  constexpr const char *kAllocatorFunctions[] = {
+      "gwp_asan::", "MemoryAllocator::", "malloc",   "calloc",       "realloc",         "free",
+      "memalign",   "posix_memalign",    "aligned_", "operator new", "operator delete",
+  };
+  auto own = [&](const Frame &frame) {
+    if (frame.module != "libbase.so") {
+      return false;
+    }
+    return std::any_of(std::begin(kAllocatorFunctions), std::end(kAllocatorFunctions),
+                       [&](const char *name) { return !frame.function.rfind(name, 0); });
+  };
+
+  size_t first = 0;
+  while ((first < frames.size()) && own(frames[first])) {
+    ++first;
+  }
+  frames.erase(frames.begin(), frames.begin() + static_cast<long>(first));
+}
+
 void capture(ProcessHandle process, Crash &crash) {
   auto regions = regionsOf(process);
+  captureGuardedFault(process, regions, crash);
 
   // The objects, with the build IDs their headers give where those pages can be read.
   auto program = crash.path.substr(crash.path.rfind('/') + 1);
@@ -241,9 +360,12 @@ void name(Crash &crash, SymbolCache &symbols) {
     }
   }
 
-  for (auto &thread : crash.threads) {
-    for (size_t index = 0; index < thread.frames.size(); ++index) {
-      auto &frame = thread.frames[index];
+  // A return address is the instruction after the call, which can be the next function's first, so
+  // the call is looked up one byte back. A thread's first frame is the program counter, and every
+  // frame of a guarded allocation's traces is a return address.
+  auto nameFrames = [&](std::vector<Frame> &frames, bool firstIsPc) {
+    for (size_t index = 0; index < frames.size(); ++index) {
+      auto &frame = frames[index];
       const auto *module = moduleAt(crash.modules, frame.pc);
       if (!module) {
         continue;
@@ -251,9 +373,7 @@ void name(Crash &crash, SymbolCache &symbols) {
       frame.module = module->name;
       frame.offset = frame.pc - module->base;
 
-      // A return address is the instruction after the call, which can be the next function's
-      // first, so the call is looked up one byte back.
-      auto back = index ? 1 : 0;
+      auto back = (index || !firstIsPc) ? 1 : 0;
       auto table = symbols.find(module->path, module->buildId, openObject);
       if (!table || (frame.offset < static_cast<uint64_t>(back))) {
         continue;
@@ -263,6 +383,17 @@ void name(Crash &crash, SymbolCache &symbols) {
         frame.functionOffset = found->offset + back;
       }
     }
+  };
+
+  for (auto &thread : crash.threads) {
+    nameFrames(thread.frames, true);
+  }
+
+  if (crash.guarded) {
+    nameFrames(crash.guarded->allocated, false);
+    nameFrames(crash.guarded->freedAt, false);
+    dropAllocatorFrames(crash.guarded->allocated);
+    dropAllocatorFrames(crash.guarded->freedAt);
   }
 }
 } // namespace desktop::crashreporter

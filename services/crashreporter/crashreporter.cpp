@@ -616,7 +616,7 @@ private:
     into.setProcessId(crash.report.processId);
     into.setThreadId(crash.report.threadId);
     into.setTime(crash.time);
-    into.setDescription(describe(crash.report).c_str());
+    into.setDescription(whatHappened(crash).c_str());
     into.setText(crash.text.c_str());
     into.setDump(crash.dump.c_str());
   }

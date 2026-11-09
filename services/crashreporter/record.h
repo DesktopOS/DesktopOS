@@ -10,6 +10,7 @@
 #include <base/system/exception.h>
 #include <base/system/thread.h>
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -59,6 +60,19 @@ struct Memory {
   std::vector<uint8_t> bytes;
 };
 
+// What the guarded heap knows of a fault in it (library/guarded-allocation.md): what the access
+// was, and where the memory was allocated and, if it has been, freed.
+struct GuardedFault {
+  std::string error;
+  uint64_t address = 0;
+  uint64_t size = 0;
+  uint64_t allocatingThread = 0;
+  std::vector<Frame> allocated;
+  bool freed = false;
+  uint64_t freeingThread = 0;
+  std::vector<Frame> freedAt;
+};
+
 struct Crash {
   // Numbered from 1 by the service as crashes arrive.
   uint64_t identifier = 0;
@@ -80,6 +94,9 @@ struct Crash {
   std::vector<Module> modules;
   std::vector<Memory> memory;
 
+  // Set for a fault in the guarded heap.
+  std::optional<GuardedFault> guarded;
+
   // Where the text report and the minidump were written, empty for one that was not.
   std::string text;
   std::string dump;
@@ -95,6 +112,10 @@ const Module *moduleAt(const std::vector<Module> &modules, uint64_t address);
 
 // What happened, as a sentence's middle: "a page fault writing 0x0, where nothing is mapped".
 std::string describe(const ExceptionReport &report);
+
+// The same for a crash, which says what the guarded heap saw if it saw it: "a use after free of a
+// 64 byte allocation at 0x12000, a page fault writing 0x12000".
+std::string whatHappened(const Crash &crash);
 
 // The signal a POSIX system raises for the exception, as a minidump of a Linux process records it.
 uint32_t signalOf(const ExceptionReport &report);

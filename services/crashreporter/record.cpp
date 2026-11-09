@@ -134,11 +134,36 @@ std::string describe(const Frame &frame, size_t number) {
   return text;
 }
 
+std::string whatHappened(const Crash &crash) {
+  if (!crash.guarded) {
+    return describe(crash.report);
+  }
+
+  const auto &guarded = *crash.guarded;
+  return "a " + guarded.error + " of a " + std::to_string(guarded.size) + " byte allocation at " +
+         hex(guarded.address) + ", " + describe(crash.report);
+}
+
 std::vector<std::string> describe(const Crash &crash, size_t framesOfRaiser,
                                   size_t framesOfOthers) {
   std::vector<std::string> lines;
   lines.push_back(crash.program + " (process " + std::to_string(crash.report.processId) +
-                  ") crashed with " + describe(crash.report) + ".");
+                  ") crashed with " + whatHappened(crash) + ".");
+
+  // Where the memory came from, which is the point of having caught it.
+  if (crash.guarded) {
+    const auto &guarded = *crash.guarded;
+    lines.push_back("  allocated by thread " + std::to_string(guarded.allocatingThread) + ":");
+    for (size_t index = 0; index < guarded.allocated.size(); ++index) {
+      lines.push_back("    " + describe(guarded.allocated[index], index));
+    }
+    if (guarded.freed) {
+      lines.push_back("  freed by thread " + std::to_string(guarded.freeingThread) + ":");
+      for (size_t index = 0; index < guarded.freedAt.size(); ++index) {
+        lines.push_back("    " + describe(guarded.freedAt[index], index));
+      }
+    }
+  }
 
   // Raised by a fault's handler: the C library passes on the fault's program counter and address
   // (faultBeingHandled in <base/signal.h>).

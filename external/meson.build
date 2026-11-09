@@ -1029,7 +1029,8 @@ mlibc_include += ['-I' + meson.current_source_dir() / 'freestnd-cxx-hdrs' / mlib
 # meson.build. See tools/compiler-rt-sources.py.
 #############################################################
 
-compiler_rt_builtins = llvm / 'compiler-rt' / 'lib' / 'builtins'
+llvm_compiler_rt = llvm / 'compiler-rt'
+compiler_rt_builtins = llvm_compiler_rt / 'lib' / 'builtins'
 
 compiler_rt_found = run_command(
   find_program(src_root / 'tools' / 'compiler-rt-sources.py'),
@@ -1501,7 +1502,10 @@ mlibc_libc_base_flags = mlibc_common_flags + [
 ]
 
 mlibc_libc_c_flags = mlibc_libc_base_flags + mlibc_libc_warning_flags
-mlibc_libc_flags = mlibc_libc_base_flags + user_cxx_flags + mlibc_libc_warning_flags
+mlibc_libc_flags = mlibc_libc_base_flags + user_cxx_flags + mlibc_libc_warning_flags + [
+  # GWP-ASan's headers, which library/base/mlibc/allocator.cpp includes.
+  '-I' + llvm_compiler_rt / 'lib',
+]
 
 mlibc_rtld_warning_flags = mlibc_common_warning_flags + [
   '-Wno-extern-c-compat',
@@ -1517,7 +1521,10 @@ mlibc_rtld_base_flags = mlibc_common_flags + [
 ]
 
 mlibc_rtld_c_flags = mlibc_rtld_base_flags + mlibc_rtld_warning_flags
-mlibc_rtld_flags = mlibc_rtld_base_flags + user_cxx_flags + mlibc_rtld_warning_flags
+mlibc_rtld_flags = mlibc_rtld_base_flags + user_cxx_flags + mlibc_rtld_warning_flags + [
+  # Likewise; the Loader's static build compiles the allocator too.
+  '-I' + llvm_compiler_rt / 'lib',
+]
 
 # musl's math and regex routines are C, so they get none of user_cxx_flags. Upstream disables the
 # same warnings for them; they are imported code and will not be cleaned up here.

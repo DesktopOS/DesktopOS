@@ -76,6 +76,8 @@ bool tcb_available_flag = false;
 
 extern "C" {
 
+extern "C" void __desktop_guardedHeapStart(char **environment);
+
 // Thread storage is owned by libbase so runtime opens and thread startup share one registry.
 Tcb *__rtld_allocateTcb() { return static_cast<Tcb *>(__desktop_allocateTcb()); }
 
@@ -213,6 +215,10 @@ void __mlibc_entry(uintptr_t *entryStack, int (*mainFunction)(int, char **, char
 
   tcb->tid = static_cast<int>(self.id);
   mlibc::tcb_available_flag = true;
+
+  // Now that the control block exists, and before any constructor allocates. The environment is
+  // read from the entry stack, past the arguments.
+  __desktop_guardedHeapStart(reinterpret_cast<char **>(entryStack + 1 + *entryStack + 1));
 
   // The arguments, from the same stack. mlibc reads them again itself in a constructor through
   // __dlapi_entrystack.

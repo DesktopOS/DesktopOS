@@ -23,6 +23,9 @@ struct ChildOptions {
   bool debug = false;
   bool crashHandler = false;
   bool opened = false;
+
+  // One "NAME=value" for the child's environment, or null.
+  const char *environment = nullptr;
 };
 
 // A launched child as its watcher sees it. A watcher closes `suspension`, if valid, when the child
