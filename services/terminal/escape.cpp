@@ -57,6 +57,41 @@ Color indexedColor(unsigned index) {
 }
 } // namespace
 
+std::optional<std::string> pathOfFileUrl(std::string_view url, std::string *host) {
+  if (!url.starts_with("file://")) {
+    return std::nullopt;
+  }
+  url.remove_prefix(7);
+  auto slash = url.find('/');
+  if (slash == std::string_view::npos) {
+    return std::nullopt;
+  }
+  if (host) {
+    *host = url.substr(0, slash);
+  }
+  auto hex = [](char digit) {
+    return ((digit >= '0') && (digit <= '9'))   ? digit - '0'
+           : ((digit >= 'a') && (digit <= 'f')) ? digit - 'a' + 10
+           : ((digit >= 'A') && (digit <= 'F')) ? digit - 'A' + 10
+                                                : -1;
+  };
+  std::string path;
+  for (auto index = slash; index < url.size(); ++index) {
+    if (url[index] != '%') {
+      path.push_back(url[index]);
+      continue;
+    }
+    auto high = (index + 2 < url.size()) ? hex(url[index + 1]) : -1;
+    auto low = (index + 2 < url.size()) ? hex(url[index + 2]) : -1;
+    if (high < 0 || low < 0 || ((high | low) == 0)) {
+      return std::nullopt;
+    }
+    path.push_back(static_cast<char>((high << 4) | low));
+    index += 2;
+  }
+  return path;
+}
+
 unsigned Escape::parameter(size_t index, unsigned fallback) const {
   if ((index >= count_) || !parameters_[index]) {
     return fallback;
@@ -175,33 +210,16 @@ void Escape::dispatch(char final) {
 void Escape::dispatchString() {
   if (osc_ && (string_.starts_with("0;") || string_.starts_with("2;"))) {
     surface_.setTitle(std::string_view(string_).substr(2));
-  } else if (osc_ && string_.starts_with("7;file://")) {
-    // The host is the shell's, which is this machine's; the path follows it, with each byte that is
-    // not plain written as %XX. One that does not decode to an absolute path without NULs is
-    // dropped.
-    std::string_view url = std::string_view(string_).substr(9);
-    auto slash = url.find('/');
-    std::string path;
-    auto hex = [](char digit) {
-      return ((digit >= '0') && (digit <= '9'))   ? digit - '0'
-             : ((digit >= 'a') && (digit <= 'f')) ? digit - 'a' + 10
-             : ((digit >= 'A') && (digit <= 'F')) ? digit - 'A' + 10
-                                                  : -1;
-    };
-    bool valid = slash != std::string_view::npos;
-    for (size_t index = valid ? slash : url.size(); valid && (index < url.size()); ++index) {
-      if (url[index] != '%') {
-        path.push_back(url[index]);
-        continue;
-      }
-      auto high = (index + 2 < url.size()) ? hex(url[index + 1]) : -1;
-      auto low = (index + 2 < url.size()) ? hex(url[index + 2]) : -1;
-      valid = (high >= 0) && (low >= 0) && ((high | low) != 0);
-      path.push_back(static_cast<char>((high << 4) | low));
-      index += 2;
+  } else if (osc_ && string_.starts_with("7;")) {
+    if (auto path = pathOfFileUrl(std::string_view(string_).substr(2))) {
+      surface_.setDirectory(*path);
     }
-    if (valid) {
-      surface_.setDirectory(path);
+  } else if (osc_ && string_.starts_with("8;")) {
+    // `8;params;URI`, the parameters (an id joining a link's parts) being unused: cells are
+    // joined by their URI.
+    auto uri = std::string_view(string_).substr(2);
+    if (auto semicolon = uri.find(';'); semicolon != std::string_view::npos) {
+      surface_.setLink(uri.substr(semicolon + 1));
     }
   } else if (osc_ && string_.starts_with("133;") && string_.size() > 4 &&
              (string_.size() == 5 || string_[5] == ';')) {

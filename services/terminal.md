@@ -118,6 +118,27 @@ scheme's `brightBlack`, or a cross and the status in its `brightRed`. It is in b
 the right edge with a clear column before it, so on a row whose text reaches there nothing is shown.
 It is not part of the row's text and is neither copied nor selected.
 
+The directory a program names with OSC 7 ([Opening files](#opening-files)) is where
+**Control+Shift+N** (**New Terminal Here** in the menu) starts another Terminal, its shell having the
+window's sandbox profile; before any OSC 7 it starts where this Terminal started.
+
+## Links
+
+OSC 8 makes the text written after it a link: `ESC ] 8 ; params ; URI ST` begins one and an empty
+URI ends it, as does the next prompt a shell [marks](#shell-integration). The parameters, such as an
+`id` joining a link's parts, are ignored; cells are one link by their URI. A link's text is
+underlined, faintly until the pointer is over it, when its URI is shown over the bottom left
+of the text. A link leaving the top of the screen keeps its URI in scrollback.
+
+Control+click [plumbs](open.md#plumbing) a link, as does Super+O with the selection all within one
+link, or with nothing selected and the pointer over one: a `file://` URL naming this machine is
+sent as its path, decoded, and any other URI as it is. So a link goes through the same rules as a
+selected path or URL, and opens in what the person chose for it. A URI longer than plumbing takes is
+not sent. A click without Control selects as it would anywhere.
+
+At most 8,192 distinct URIs of 1 MiB in all are kept, the unused freed when that is reached; a link
+that still does not fit is drawn as plain text.
+
 ## Pseudoterminals
 
 A pseudoterminal is a pageset and an event pair, like a [pipe](files.md#pipes), with nothing
@@ -308,8 +329,8 @@ completed string changes the title. Updates queued before presentation coalesce 
 the latest title, and title-only output needs no content commit. Titles containing
 control bytes are ignored. OSC 7 names the program's working directory, which
 [plumbing](#opening-files) takes relative paths from; one that is not a `file://`
-URL decoding to an absolute path without NULs is ignored. OSC 133 marks a shell's commands; see
-[Shell integration](#shell-integration). Other control strings, such as iTerm2's OSC 1337, are
+URL decoding to an absolute path without NULs is ignored. OSC 133 marks a shell's commands and OSC 8 makes links; see [Shell integration](#shell-integration)
+and [Links](#links). Other control strings, such as iTerm2's OSC 1337, are
 consumed and ignored.
 CAN or SUB cancels a string; an escape followed by anything other than ST starts
 that sequence instead. A string longer than 4096 bytes, including the OSC selector

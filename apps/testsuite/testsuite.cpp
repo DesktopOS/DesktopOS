@@ -11718,11 +11718,13 @@ public:
   void commandMark(desktop::terminal::CommandMark mark, std::optional<int> status) override {
     marks.emplace_back(mark, status);
   }
+  void setLink(std::string_view uri) override { links.emplace_back(uri); }
   void setBracketedPaste(bool enabled) override { bracketedPaste = enabled; }
 
   std::vector<std::string> titles;
   std::vector<std::string> directories;
   std::vector<std::pair<desktop::terminal::CommandMark, std::optional<int>>> marks;
+  std::vector<std::string> links;
   bool bracketedPaste = false;
 
   std::u32string row(unsigned row) const {
@@ -11881,6 +11883,20 @@ static int useTerminalEscapes() {
     debugf("  OSC 7 did not give the decoded directory, or gave a malformed one.\n");
     ++failures;
   }
+  // OSC 8 names a link, and an empty URI ends it; a URI may hold semicolons.
+  write("\33]8;id=x;https://example/a;b\33\\\33]8;;\33\\\33]8;nothing\7");
+  if (surface.links != std::vector<std::string>{"https://example/a;b", ""}) {
+    debugf("  OSC 8 did not give the links written.\n");
+    ++failures;
+  }
+  if (!desktop::terminal::pathOfFileUrl("file://h/a%20b").has_value() ||
+      *desktop::terminal::pathOfFileUrl("file://h/a%20b") != "/a b" ||
+      desktop::terminal::pathOfFileUrl("https://h/a") ||
+      desktop::terminal::pathOfFileUrl("file://h/a%2")) {
+    debugf("  a file URL did not decode to its path.\n");
+    ++failures;
+  }
+
   // OSC 133 marks a shell's commands; only D carries a status, and other letters are ignored.
   surface.marks.clear();
   write("\33]133;A\7\33]133;B\33\\\33]133;C\7\33]133;D;7;aid=1\7\33]133;D\7\33]133;Z\7");

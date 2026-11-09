@@ -46,6 +46,7 @@
 #include <ui/appearance.h>
 #include <ui/launcher/menu.h>
 #include <ui/settings/window.h>
+#include <unistd.h>
 #include <utility>
 #include <vector>
 #include <window.capnp.h>
@@ -102,6 +103,14 @@ public:
   // View navigation stays local; the program receives only the bytes keys send.
   desktop::base::Async<bool> inputEvents(const std::vector<desktop::window::Event> &events) {
     for (const auto &event : events) {
+      // Control+click follows a link instead of selecting it.
+      if (event.kind == desktop::window::Input::kButton && event.button == 1 &&
+          event.buttonAction == 1 && keys_.control()) {
+        if (auto link = screen_.linkAt(event.x, event.y); !link.empty()) {
+          sendToPlumbing(plumbableLink(link));
+          continue;
+        }
+      }
       screen_.pointer(event, monotonicMicroseconds(), keys_.shifted());
       if (event.kind == desktop::window::Input::kButton && event.button == 1) {
         ++repeatGeneration_;
@@ -133,9 +142,8 @@ public:
       }
       // Not waited for, since opening may wait for a person to answer a review sheet.
       if (event.kind == desktop::window::Input::kPlumb) {
-        if (!plumbing_ || plumbing_->await_ready()) {
-          plumbing_.reset(new desktop::base::Async<bool>(plumb()));
-        }
+        auto link = screen_.linkToOpen();
+        sendToPlumbing(link.empty() ? screen_.selection() : plumbableLink(link));
         continue;
       }
       if (event.kind != desktop::window::Input::kKey) {
@@ -158,6 +166,14 @@ public:
     drain();
     co_return co_await present(terminal_.takeReading());
   }
+
+  // What starts another Terminal, for New Terminal Here, given the directory to start in.
+  void setNewTerminal(std::function<void(const std::string &)> open) {
+    newTerminal_ = std::move(open);
+  }
+
+  // The directory New Terminal Here starts in, which the program last named with OSC 7.
+  const std::string &directory() const { return screen_.directory(); }
 
   // The program this terminal runs, as its services know it, whose files a selection plumbed from
   // here names.
@@ -253,11 +269,33 @@ private:
 
   // Puts the selected text on the clipboard. Cut does the same, since the screen is the program's
   // output and nothing can be taken out of it. See services/terminal.md#copy-and-paste.
-  // Sends the selection to the Open service to be opened, as Super+O asks: a path is taken from the
-  // directory the program last named, and must be one the program sees. See
+  // What a link is plumbed as: a file link on this machine is the path it names, since the plumbing
+  // rules take paths, and anything else is the URL it is.
+  static std::string plumbableLink(const std::string &uri) {
+    std::string host;
+    auto path = desktop::terminal::pathOfFileUrl(uri, &host);
+    if (!path) {
+      return uri;
+    }
+    char here[256];
+    if (!host.empty() && host != "localhost" &&
+        (gethostname(here, sizeof(here)) != 0 || host != here)) {
+      return uri;
+    }
+    return *path;
+  }
+
+  // One plumbing request at a time.
+  void sendToPlumbing(std::string text) {
+    if (!plumbing_ || plumbing_->await_ready()) {
+      plumbing_.reset(new desktop::base::Async<bool>(plumb(std::move(text))));
+    }
+  }
+
+  // Sends text to the Open service to be opened, as Super+O and a followed link ask: a path is
+  // taken from the directory the program last named, and must be one the program sees. See
   // services/terminal.md#opening-files.
-  desktop::base::Async<bool> plumb() {
-    auto text = screen_.selection();
+  desktop::base::Async<bool> plumb(std::string text) {
     if (text.empty() || (text.size() > desktop::open::kMaximumPlumb)) {
       co_return false;
     }
@@ -355,6 +393,11 @@ private:
       break;
     case ViewCommand::kSelectOutput:
       screen_.selectOutput();
+      break;
+    case ViewCommand::kNewTerminal:
+      if (newTerminal_) {
+        newTerminal_(screen_.directory());
+      }
       break;
     case ViewCommand::kNone:
       break;
@@ -487,6 +530,7 @@ private:
   std::unique_ptr<desktop::base::Async<bool>> repeat_;
   std::unique_ptr<desktop::base::Async<bool>> plumbing_;
   uint64_t program_ = 0;
+  std::function<void(const std::string &)> newTerminal_;
 };
 
 // Follows the window's configuration while the terminal runs.
@@ -760,8 +804,79 @@ private:
   bool launching_ = false, stopped_ = false;
 };
 
+// Starts another Terminal in a directory, as New Terminal Here does: with a profile launch, so that
+// its shell has what this one's would, under the same `--profile` if this one was given one. See
+// services/terminal.md#shell-integration.
+class TerminalLauncher {
+public:
+  TerminalLauncher(desktop::base::Executor &executor, char **envp, const char *profile)
+      : executor_(executor), envp_(envp), profile_(profile) {}
+
+  void open(const std::string &directory) {
+    if (!stopped_) {
+      executor_.spawn(launch(directory));
+    }
+  }
+
+  void stop() { stopped_ = true; }
+
+private:
+  desktop::base::Task launch(std::string directory) {
+    using namespace desktop;
+    auto opened = co_await base::openService(executor_, "loader");
+    if (!opened.ok() || stopped_) {
+      if (opened.ok()) {
+        base::handleClose(opened.handles.service.release());
+      }
+      co_return;
+    }
+    base::rpc::Client transport(executor_, opened.handles.service.take(),
+                                rpc::Loader::kInterfaceId);
+    rpc::Loader::Client loader(transport);
+    transport.start();
+    auto request = loader.launchRequest();
+
+    // The working directory is the environment's PWD, which what it starts inherits.
+    std::vector<std::string> environment;
+    for (char **entry = envp_; entry && *entry; ++entry) {
+      if (directory.empty() || std::strncmp(*entry, "PWD=", 4) != 0) {
+        environment.emplace_back(*entry);
+      }
+    }
+    if (!directory.empty()) {
+      environment.push_back("PWD=" + directory);
+    }
+    std::vector<char *> pointers;
+    for (auto &entry : environment) {
+      pointers.push_back(entry.data());
+    }
+    pointers.push_back(nullptr);
+
+    const char *self = *base::programPath() ? base::programPath() : "Terminal";
+    std::vector<const char *> arguments = {"Terminal"};
+    if (profile_) {
+      arguments.push_back("--profile");
+      arguments.push_back(profile_);
+    }
+    describeLaunch(request, self, arguments, pointers.data());
+    request.setProfile(true);
+    auto launched = co_await request.send();
+    transport.stop();
+    if (!launched.ok()) {
+      base::logError("A new Terminal could not be opened (%ld).",
+                     static_cast<long>(launched.status()));
+    }
+  }
+
+  desktop::base::Executor &executor_;
+  char **envp_;
+  const char *profile_;
+  bool stopped_ = false;
+};
+
 // What the Terminal's menu holds. See services/terminal.md#menu.
-desktop::ui::launcher::Item menuOf(SettingsLauncher &settings, Session &session) {
+desktop::ui::launcher::Item menuOf(SettingsLauncher &settings, TerminalLauncher &terminals,
+                                   Session &session) {
   desktop::ui::launcher::Item root;
   root.kind = desktop::ui::launcher::Item::Kind::kMenu;
   auto action = [&root](std::string name, std::string identity, std::string shortcut,
@@ -783,6 +898,8 @@ desktop::ui::launcher::Item menuOf(SettingsLauncher &settings, Session &session)
          [&session] { session.jumpFromMenu(false); });
   action("Select Output", "select-output", "Control+Shift+O", {"command", "copy"},
          [&session] { session.selectOutputFromMenu(); });
+  action("New Terminal Here", "new-terminal", "Control+Shift+N", {"shell", "window", "directory"},
+         [&terminals, &session] { terminals.open(session.directory()); });
   action("Settings", "settings", "Super+,", {"preferences", "colors", "scheme", "scrollback"},
          [&settings] { settings.show(); });
   return root;
@@ -967,9 +1084,12 @@ int main(int argc, char *argv[], char *envp[]) {
   // and Super+, open.
   SettingsLauncher settingsLauncher(executor, envp);
   std::function<void()> showSettings = [&settingsLauncher] { settingsLauncher.show(); };
+  TerminalLauncher terminalLauncher(executor, envp, profileName);
+  session.setNewTerminal(
+      [&terminalLauncher](const std::string &directory) { terminalLauncher.open(directory); });
   desktop::ui::launcher::ApplicationMenu menu(executor, window, appearance.current(),
                                               {.program = "Terminal"});
-  menu.setRoot(menuOf(settingsLauncher, session));
+  menu.setRoot(menuOf(settingsLauncher, terminalLauncher, session));
 
   auto font = appearance.current().monospace;
   appearance.follow(executor, [&] {
@@ -1015,6 +1135,7 @@ int main(int argc, char *argv[], char *envp[]) {
   watcher.reset();
   menu.stop();
   settingsLauncher.stop();
+  terminalLauncher.stop();
   session.stop();
   // A closed window is a hang-up, which the program is given a moment to act on (a shell passes it
   // to the command it runs) before it is ended.

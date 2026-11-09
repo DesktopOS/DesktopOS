@@ -53,6 +53,10 @@
         "path": {
           "pattern": "[^\\s:#]*[/.][^\\s:]*",
           "file": "$0"
+        },
+        "absolute-path": {
+          "pattern": "/.*",
+          "file": "$0"
         }
       },
       "additionalProperties": {

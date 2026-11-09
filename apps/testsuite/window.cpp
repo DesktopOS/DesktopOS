@@ -1501,6 +1501,31 @@ base::Task terminalSelectionTests(Harness &test) {
   write("\33[H\33[2J");
   test.check(!screen.selectOutput() && !screen.jumpPrompt(true),
              "erasing the screen forgets the commands on it");
+
+  // OSC 8 makes text a link: it is underlined, names its URI to the pointer, and Super+O takes
+  // the URI rather than the text.
+  write("\33[H\33[2J");
+  write("plain");
+  test.check(co_await screen.show(false), "present plain text");
+  auto plain = test.pixels;
+  write("\33[H\33[2J\33]8;;https://example/x\7plain\33]8;;\7 more");
+  test.check(co_await screen.show(false) && test.pixels != plain, "a link is drawn differently");
+  auto y = screen.cellHeight() / 2.0f;
+  test.check(screen.linkAt(in(1), y) == "https://example/x" && screen.linkAt(in(7), y).empty(),
+             "a link names its URI under the pointer and ends where it was ended");
+  drag(at(0), 0, at(5), 0);
+  test.check(screen.linkToOpen() == "https://example/x", "a selection of one link opens the link");
+  drag(at(0), 0, at(10), 0);
+  test.check(screen.linkToOpen().empty(), "a selection reaching past a link opens the text");
+  click(at(0), 0, 1);
+  // Many links, each used once and gone from the screen, leave room for more.
+  for (unsigned index = 0; index < 20000; ++index) {
+    write("\33]8;;https://example/");
+    write(std::to_string(index));
+    write("\7a\33]8;;\7\33[H");
+  }
+  test.check(screen.linkAt(in(0), y) == "https://example/19999",
+             "links no cell uses are collected to make room for new ones");
   test.executor.stop();
 }
 

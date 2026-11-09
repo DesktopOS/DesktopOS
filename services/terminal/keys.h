@@ -31,6 +31,7 @@ public:
     kPreviousPrompt,
     kNextPrompt,
     kSelectOutput,
+    kNewTerminal,
   };
 
   // The bytes one key event sends, with the text it types as the compositor's keymap gives it
@@ -49,6 +50,9 @@ public:
   // Whether Shift is held, which extends a selection rather than starting one.
   bool shifted() const { return leftShift_ || rightShift_; }
 
+  // Whether Control is held, which makes a click on a link open it.
+  bool control() const { return leftControl_ || rightControl_; }
+
   // What the last event asked of the Terminal rather than the program. Shift+Page Up/Down,
   // Shift+Home/End and the Control+Shift commands are consumed; ordinary typing requests the live
   // view. See services/terminal.md.
@@ -59,7 +63,6 @@ public:
 
 private:
   std::string modified(const char *sequence) const;
-  bool control() const { return leftControl_ || rightControl_; }
   bool alt() const { return leftAlt_ || rightAlt_; }
 
   bool leftShift_ = false;

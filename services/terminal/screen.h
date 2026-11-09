@@ -68,6 +68,9 @@ private:
     bool wide = false;
     bool tail = false;
 
+    // The link it is part of: an index into links_, zero for none.
+    uint16_t link = 0;
+
     bool operator==(const Cell &) const = default;
   };
 
@@ -82,6 +85,9 @@ private:
 
     // The first cell of the row of the prompt last moved to, which carries a mark.
     bool jumped = false;
+
+    // Part of the link under the pointer, which is drawn more strongly than other links.
+    bool hovered = false;
 
     bool operator==(const Painted &) const = default;
   };
@@ -115,6 +121,15 @@ public:
   // The program's working directory, as it last told it with OSC 7, or empty.
   const std::string &directory() const { return directory_; }
   void commandMark(CommandMark mark, std::optional<int> status) override;
+  void setLink(std::string_view uri) override;
+
+  // The URI of the link under a pointer position in logical units, or empty.
+  std::string linkAt(float x, float y) const;
+
+  // What Super+O opens instead of the selected text: the link when the selection is all one link,
+  // and with nothing selected the link under the pointer, or empty. See
+  // services/terminal.md#links.
+  std::string linkToOpen();
 
   // Moves to the prompt before or after the one last moved to, or from the view when none was:
   // keeps it in view, marks it, and with no newer one returns to live output. Whether anything
@@ -286,6 +301,15 @@ private:
   // The exit status a viewport row shows, if any fits in its blanks.
   std::optional<Badge> badgeFor(uint32_t row) const;
 
+  // The link cell under a pointer position, zero for none.
+  uint16_t linkUnder(float x, float y) const;
+
+  // Frees the links no cell uses any more, once the table is full.
+  void collectLinks();
+
+  // Shows the URI of the link under the pointer over the corner of the text, or nothing.
+  void showLinkTarget();
+
   // Whether the prompt last moved to is on a viewport row.
   bool jumpedRow(uint32_t row) const;
 
@@ -346,6 +370,22 @@ private:
   // before anything else changes, so it is never visible while the screen changes.
   void lift();
   void place();
+
+  // Pixels shown over the image rather than in it, placed in the frame after the image is copied
+  // there: the cells beneath are painted as ever and come back when it goes. An overlay changing
+  // adds its rectangle to overlayDamage_. Its pixels are its own and it is drawn through a canvas.
+  struct Overlay {
+    uint32_t x = 0, y = 0, width = 0, height = 0;
+    std::vector<uint32_t> pixels;
+    sk_sp<SkSurface> surface;
+  };
+
+  // Places an overlay and returns a canvas of its size to draw it in, or null if it has none.
+  SkCanvas *placeOverlay(Overlay &overlay, uint32_t x, uint32_t y, uint32_t width, uint32_t height);
+  void removeOverlay(Overlay &overlay);
+
+  // Writes each shown overlay over a frame.
+  void placeOverlays(const window::Surface &surface);
 
   static uint32_t inkFor(desktop::terminal::Color color) {
     if (!color.direct()) {
@@ -441,6 +481,22 @@ private:
   unsigned clicks_ = 0;
 
   bool bracketedPaste_ = false;
+
+  // Link URIs cells name by index, interned so equal ones are equal cells, and the indices given up
+  // to be used again. Index zero is none. `link_` is what is being written; `hovered_` what the
+  // pointer is over, zero for none, which is drawn with a stronger line and shows its target.
+  static constexpr size_t kMaximumLinks = 8192;
+  static constexpr size_t kMaximumLinkBytes = 1024 * 1024;
+  std::vector<std::string> links_ = {{}};
+  std::unordered_map<std::string, uint16_t> linkIndices_;
+  std::vector<uint16_t> freeLinks_;
+  size_t linkBytes_ = 0;
+  uint16_t link_ = 0;
+  uint16_t hovered_ = 0;
+  Overlay linkTarget_;
+
+  // Overlay rectangles changed since the last commit, in pixels.
+  std::vector<window::Rectangle> overlayDamage_;
 
   // Marked commands, oldest first, and the line of the prompt last moved to.
   std::deque<Command> commands_;

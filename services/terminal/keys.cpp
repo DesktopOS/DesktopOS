@@ -195,6 +195,9 @@ std::string Keys::accept(::Key key, ::KeyAction action, std::string_view text) {
     case ::Key::O:
       viewCommand_ = ViewCommand::kSelectOutput;
       return {};
+    case ::Key::N:
+      viewCommand_ = ViewCommand::kNewTerminal;
+      return {};
     default:
       break;
     }

@@ -22,6 +22,11 @@ enum class Erase { kToEnd, kToStart, kAll };
 // and what is typed next is the command, the command's output began, and the command finished.
 enum class CommandMark { kPrompt, kInput, kOutput, kFinished };
 
+// The absolute path a `file://host/path` URL names, decoding `%XX`, and in `host` the host if
+// asked. Nothing for another scheme, or a URL that does not decode to an absolute path without
+// NULs.
+std::optional<std::string> pathOfFileUrl(std::string_view url, std::string *host = nullptr);
+
 // A terminal color as a sequence names it: one of the sixteen ANSI palette entries, which a
 // screen's color scheme gives pixels, or the pixels themselves. The indexed colors past the palette
 // -- the xterm color cube and gray ramp -- are fixed, and the parser resolves them, so they mean
@@ -81,6 +86,10 @@ public:
   // says. See services/terminal.md#shell-integration.
   virtual void commandMark(CommandMark mark, std::optional<int> status) = 0;
 
+  // A completed OSC 8 makes the text written after it a link to `uri` until one with an empty URI
+  // ends it. See services/terminal.md#links.
+  virtual void setLink(std::string_view uri) = 0;
+
   // DEC private mode 2004, which asks for pasted text to be marked so the program can tell it from
   // typing. The screen keeps it for the terminal's paste; see services/terminal.md#copy-and-paste.
   virtual void setBracketedPaste(bool enabled) = 0;
@@ -102,8 +111,8 @@ private:
   // Text, the byte after an escape, control sequence parameters, and the payload of a control
   // string (OSC, DCS, APC, PM or SOS) with the escape that may begin its terminator. An
   // unrecognized sequence is consumed through its final byte and dropped, since half a sequence on
-  // screen is worse than none. Only OSC 0, 2, 7 and 133 are dispatched; other control strings are
-  // dropped.
+  // screen is worse than none. Only OSC 0, 2, 7, 8 and 133 are dispatched; other control strings
+  // are dropped.
   enum class State { kText, kEscape, kParameters, kString, kStringEscape };
 
   // Both halves of an RGB foreground/background pair, plus ordinary attributes around them.

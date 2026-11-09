@@ -289,6 +289,91 @@ Screen::Cell Screen::shownCell(uint32_t column, uint32_t row,
   return cell;
 }
 
+void Screen::setLink(std::string_view uri) {
+  if (uri.empty()) {
+    link_ = 0;
+    return;
+  }
+  if (auto found = linkIndices_.find(std::string(uri)); found != linkIndices_.end()) {
+    link_ = found->second;
+    return;
+  }
+  if (linkBytes_ + uri.size() > kMaximumLinkBytes ||
+      (freeLinks_.empty() && links_.size() >= kMaximumLinks)) {
+    collectLinks();
+  }
+  if (linkBytes_ + uri.size() > kMaximumLinkBytes ||
+      (freeLinks_.empty() && links_.size() >= kMaximumLinks)) {
+    link_ = 0;
+    return;
+  }
+  uint16_t index;
+  if (!freeLinks_.empty()) {
+    index = freeLinks_.back();
+    freeLinks_.pop_back();
+    links_[index] = uri;
+  } else {
+    index = static_cast<uint16_t>(links_.size());
+    links_.emplace_back(uri);
+  }
+  linkBytes_ += uri.size();
+  linkIndices_.emplace(uri, index);
+  link_ = index;
+}
+
+void Screen::collectLinks() {
+  std::vector<bool> used(links_.size(), false);
+  for (const auto &cell : cells_) {
+    used[cell.link] = true;
+  }
+  for (const auto &line : history_) {
+    for (const auto &cell : line.cells) {
+      used[cell.link] = true;
+    }
+  }
+  used[0] = used[link_] = true;
+  for (size_t index = 1; index < links_.size(); ++index) {
+    if (used[index] || links_[index].empty()) {
+      continue;
+    }
+    linkIndices_.erase(links_[index]);
+    linkBytes_ -= links_[index].size();
+    links_[index].clear();
+    freeLinks_.push_back(static_cast<uint16_t>(index));
+  }
+}
+
+uint16_t Screen::linkUnder(float x, float y) const {
+  auto point = pointAt(x, y, true);
+  const auto *cell = lineCell(point.line, point.column);
+  return cell ? cell->link : 0;
+}
+
+std::string Screen::linkAt(float x, float y) const { return links_[linkUnder(x, y)]; }
+
+std::string Screen::linkToOpen() {
+  checkSelection();
+  if (!selecting()) {
+    return links_[hovered_];
+  }
+  uint16_t link = 0;
+  for (auto line = start_.line; line <= end_.line; ++line) {
+    auto last = line == end_.line ? end_.column : lineWidth(line);
+    for (auto column = line == start_.line ? start_.column : 0; column < last; ++column) {
+      const auto *cell = lineCell(line, column);
+      // Blanks a selection reaches past its text are left out, as textOf leaves them out.
+      if (!cell || (!cell->link && cell->character == U' ')) {
+        continue;
+      }
+      if (!cell->link || (link && cell->link != link)) {
+        return {};
+      }
+      link = cell->link;
+    }
+  }
+  return links_[link];
+}
+
 bool Screen::jumpedRow(uint32_t row) const {
   return jumped_ && *jumped_ == retired_ - viewOffset_ + row;
 }
@@ -298,6 +383,8 @@ void Screen::commandMark(CommandMark kind, std::optional<int> status) {
   auto *last = commands_.empty() ? nullptr : &commands_.back();
   switch (kind) {
   case CommandMark::kPrompt:
+    // The shell's prompt ends a link a program left open.
+    link_ = 0;
     // A prompt redrawn, or one left behind by a command never run, is not a command. Neither is
     // what the cursor moved back over, which the new prompt is writing on.
     while (!commands_.empty() && (!commands_.back().output || commands_.back().prompt >= here)) {
@@ -616,6 +703,11 @@ void Screen::pointer(const window::Event &event, uint64_t now, bool extend) {
     pointed_ = false;
     pointerX_ = pointerY_ = -1;
     damageBar();
+    if (hovered_) {
+      hovered_ = 0;
+      repaint();
+      showLinkTarget();
+    }
     return;
   }
   if (event.kind != Input::kMotion && event.kind != Input::kEnter && event.kind != Input::kButton) {
@@ -625,6 +717,14 @@ void Screen::pointer(const window::Event &event, uint64_t now, bool extend) {
   pointerX_ = event.x;
   pointerY_ = event.y;
   auto bar = scrollBar();
+  // A link shows where it goes before anyone follows it.
+  auto link = dragging_ || bar.bar.contains(pointerX_, pointerY_) ? uint16_t(0)
+                                                                  : linkUnder(pointerX_, pointerY_);
+  if (link != hovered_) {
+    hovered_ = link;
+    repaint();
+    showLinkTarget();
+  }
   auto part = partAt(bar, pointerX_, pointerY_);
   bool pointed = part != ui::ScrollPart::None;
   if (pointed != pointed_ || sunk != arrowSunk()) {
@@ -726,7 +826,10 @@ void Screen::paint(uint32_t row) {
   auto wanted = [&](uint32_t column) {
     return Painted{shownCell(column, row, badge),
                    cursorShown_ && (cursorY_ == row) && (cursorX_ == column),
-                   column >= selectedFrom && column < selectedTo, true, jumped && column == 0};
+                   column >= selectedFrom && column < selectedTo,
+                   true,
+                   jumped && column == 0,
+                   hovered_ && viewCellAt(column, row).link == hovered_};
   };
 
   for (uint32_t column = 0; column < columns_;) {
@@ -799,6 +902,20 @@ void Screen::paintCells(uint32_t row, uint32_t first, uint32_t last) {
     auto &text = cell.bold && boldText_ ? *boldText_ : *text_;
     auto color = drawing::opaque(selected(column) ? colors_.selectionText
                                                   : pixelFor(cell.foreground, scheme_.foreground));
+    // A link is underlined, faintly until the pointer is over it.
+    if (cell.link) {
+      SkPaint underline;
+      underline.setColor(color);
+      if (cell.link != hovered_) {
+        underline.setAlphaf(0.5f);
+      }
+      auto scale = static_cast<float>(window_->configuration().scale) / window::kUnitScale;
+      auto thickness = std::max(1.0f, std::round(scale));
+      canvas.drawRect(
+          SkRect::MakeXYWH(left, top + cellHeight() - thickness, span * cellWidth(), thickness),
+          underline);
+    }
+
     if (!cell.marks) {
       text.draw(canvas, cell.character, left, top + cell_.baseline, color);
       continue;
@@ -903,9 +1020,9 @@ void Screen::draw(char32_t character, int columns) {
   if (columns == 2) {
     unsplit(y_, x_ + 1);
   }
-  cellAt(x_, y_) = {character, foreground_, background_, 0, bold_, columns == 2, false};
+  cellAt(x_, y_) = {character, foreground_, background_, 0, bold_, columns == 2, false, link_};
   if (columns == 2) {
-    cellAt(x_ + 1, y_) = {' ', foreground_, background_, 0, bold_, false, true};
+    cellAt(x_ + 1, y_) = {' ', foreground_, background_, 0, bold_, false, true, link_};
   }
   dirty(y_);
 }
@@ -1197,7 +1314,7 @@ desktop::base::Async<bool> Screen::flush() {
     // to change nothing without taking a buffer and dropping it, which costs the buffer its age.
     render();
     auto marked = [](bool flag) { return flag; };
-    if (!dirtyBar_ && std::ranges::none_of(dirtyRows_, marked)) {
+    if (!dirtyBar_ && std::ranges::none_of(dirtyRows_, marked) && overlayDamage_.empty()) {
       break;
     }
 
@@ -1258,6 +1375,8 @@ desktop::base::Async<bool> Screen::flush() {
       dirtyBar_ = false;
       damage.push_back({textWidth_, 0, width_ - textWidth_, height_});
     }
+    damage.insert(damage.end(), overlayDamage_.begin(), overlayDamage_.end());
+    overlayDamage_.clear();
     // Cells rewritten with what they already showed change no pixels, and need no frame.
     if (damage.empty()) {
       pushed = title_.has_value();
@@ -1309,6 +1428,7 @@ void Screen::copy(const window::Frame &into, const std::vector<window::Rectangle
     for (uint32_t y = 0; y < height_; ++y) {
       std::memcpy(surface.rowAt(y), rowAt(y), static_cast<size_t>(width_) * 4);
     }
+    placeOverlays(surface);
     return;
   }
 
@@ -1335,6 +1455,83 @@ void Screen::copy(const window::Frame &into, const std::vector<window::Rectangle
       std::memcpy(surface.rowAt(y) + left, rowAt(y) + left, static_cast<size_t>(right - left) * 4);
     }
   }
+  placeOverlays(surface);
+}
+
+void Screen::placeOverlays(const window::Surface &surface) {
+  for (const auto *overlay : {&linkTarget_}) {
+    if (!overlay->width) {
+      continue;
+    }
+    auto bottom = std::min(overlay->y + overlay->height, height_);
+    auto copied = std::min(overlay->x + overlay->width, width_) - overlay->x;
+    for (auto y = overlay->y; y < bottom; ++y) {
+      std::memcpy(surface.rowAt(y) + overlay->x,
+                  overlay->pixels.data() + static_cast<size_t>(y - overlay->y) * overlay->width,
+                  static_cast<size_t>(copied) * 4);
+    }
+  }
+}
+
+SkCanvas *Screen::placeOverlay(Overlay &overlay, uint32_t x, uint32_t y, uint32_t width,
+                               uint32_t height) {
+  removeOverlay(overlay);
+  width = x < width_ ? std::min(width, width_ - x) : 0;
+  height = y < height_ ? std::min(height, height_ - y) : 0;
+  if (!width || !height) {
+    return nullptr;
+  }
+  overlay.x = x;
+  overlay.y = y;
+  overlay.width = width;
+  overlay.height = height;
+  overlay.pixels.assign(static_cast<size_t>(width) * height, 0);
+  overlay.surface = drawing::wrapRaster({overlay.pixels.data(), width, height, width * 4});
+  overlayDamage_.push_back({x, y, width, height});
+  return overlay.surface ? overlay.surface->getCanvas() : nullptr;
+}
+
+void Screen::removeOverlay(Overlay &overlay) {
+  if (overlay.width) {
+    overlayDamage_.push_back({overlay.x, overlay.y, overlay.width, overlay.height});
+  }
+  overlay.width = overlay.height = 0;
+  overlay.surface.reset();
+  overlay.pixels.clear();
+}
+
+void Screen::showLinkTarget() {
+  removeOverlay(linkTarget_);
+  const auto &uri = links_[hovered_];
+  if (uri.empty() || !text_) {
+    return;
+  }
+  auto pad = cellWidth() / 2;
+  auto available = (textWidth_ > 2 * pad ? textWidth_ - 2 * pad : 0) / cellWidth();
+  std::string shown;
+  uint32_t characters = 0;
+  for (size_t offset = 0; offset < uri.size() && characters < available;) {
+    desktop::text::append(shown, desktop::text::next(uri, offset));
+    ++characters;
+    if (offset < uri.size() && characters + 1 == available) {
+      desktop::text::append(shown, U'\u2026');
+      ++characters;
+      break;
+    }
+  }
+  auto height = cellHeight() + 2;
+  auto *canvas = placeOverlay(linkTarget_, 0, height_ > height ? height_ - height : 0,
+                              characters * cellWidth() + 2 * pad, height);
+  if (!canvas) {
+    return;
+  }
+  canvas->clear(drawing::opaque(colors_.face));
+  SkPaint rule;
+  rule.setColor(drawing::opaque(colors_.shadow));
+  canvas->drawRect(SkRect::MakeWH(linkTarget_.width, 1), rule);
+  canvas->drawRect(SkRect::MakeXYWH(linkTarget_.width - 1, 0, 1, linkTarget_.height), rule);
+  text_->draw(*canvas, std::string_view(shown), pad, 1 + cell_.baseline,
+              drawing::opaque(colors_.text));
 }
 
 desktop::base::Async<bool> Screen::show(bool cursor) {
@@ -1475,8 +1672,10 @@ bool Screen::resize() {
   pending_ = false;
 
   // Layout changes end any press or drag measured against the previous scrollbar geometry, and
-  // any selection, whose rows may have been cut short.
+  // any selection, whose rows may have been cut short. A link's tip is placed by the cell size.
   cancelPointer();
+  hovered_ = 0;
+  removeOverlay(linkTarget_);
   anchored_ = false;
   start_ = end_ = {};
   selectionText_.clear();

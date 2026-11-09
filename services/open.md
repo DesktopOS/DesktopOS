@@ -177,6 +177,7 @@ decides. The system's are:
 | `issue` | `owner/repository#number` | the URL of that GitHub issue |
 | `url` | a scheme, a colon and what follows | that URL |
 | `path` | a word holding a slash or a dot | that file |
+| `absolute-path` | anything starting with a slash, spaces included | that file |
 
 A person adds rules in their own layer, replaces one of the system's by naming theirs the same, and
 removes one with `null`; an issue number alone, `#123`, needs a rule naming a person's own
