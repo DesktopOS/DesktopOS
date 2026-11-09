@@ -476,7 +476,7 @@ stalled at the first command of its flush, a `VCN_DEC_CMD_WRITE_REG` of the MMHU
 Submitted alone in VMID 0, as amdgpu words it, a `WRITE_REG` of `UVD_SCRATCH9` stalled the same
 way, while an empty submission completed: the VCPU never finished the command,
 `UVD_GPCOM_VCPU_CMD` reading `80000009` and `UVD_STATUS` `00010027`. Why is not known; amdgpu
-issues the same words with the same firmware. The driver flushes the video rings' VMIDs itself
+issues the same words with the firmware these runs used, version `0310f000`. The driver flushes the video rings' VMIDs itself
 since, and with `74412625d` every check passed there: in VMID 1 the decoder created and
 destroyed a session in about 3.6 ms each, and the first encoder initialized one in 4.8 ms and
 closed it in 0.9 ms, each ring's first submission after the driver's flush.
@@ -994,8 +994,9 @@ ring's read pointer moved (to `0x10`, after an `END` and 63 NOPs) within 3 ms. T
 buffer tests ran about 25 ms later, each submission taking 32 dwords of the decode ring and 64 of
 an encode ring. A second after the last, amdgpu stopped the engine and sent `PowerDownVcn`.
 
-The VCN firmware Linux loaded reported version `0310f000` (encoder 1.15, decoder 3), which is
-the file this driver loads.
+The VCN firmware Linux loaded reported version `0310f000` (encoder 1.15, decoder 3). This
+driver loads `0310f009`, a later revision of the same encoder and decoder versions; see
+[Firmware](../video.md#firmware).
 
 ### The backlight
 

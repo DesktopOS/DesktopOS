@@ -120,10 +120,11 @@ showing it matters.
 
 ### Firmware
 
-The engine runs the `picasso_vcn.bin` Linux ran in the reference captures, from 2023, rather than
-the 2026-08-10 one in the linux-firmware tag the other files come from; see
-[firmware/README.md](../firmware/README.md#amdgpu). It moves to the tag's once decoding works,
-so a change of firmware is the only variable when it is tried.
+The engine runs version `0310f009` of `picasso_vcn.bin`, from the linux-firmware tag the other
+files come from; see [firmware/README.md](../firmware/README.md#amdgpu). The reference captures
+and the laptop results below, from 2026-11-07 and 2026-11-08, are of version `0310f000`, from
+2023, which reports the same encoder (1.15) and decoder (3) versions at an earlier revision.
+Version `0310f009` has not yet run on the laptop.
 
 ## Phases
 
