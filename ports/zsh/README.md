@@ -135,8 +135,9 @@ them; users edit or replace that line without changing the sealed system install
 made before the system file existed keeps the `.zshrc` it was seeded with.
 
 The system file configures `HISTFILE`, `HISTSIZE`, `SAVEHIST`, incremental append history, the
-prompt and `compinit`, and before each prompt tells the terminal the working directory with OSC 7,
-which the Terminal [plumbs](../../services/terminal.md#opening-files) relative paths from. History is written as commands are entered, subject to filesystem
+prompt and `compinit`, and tells the terminal what the shell is doing, which the Terminal uses for
+[shell integration](../../services/terminal.md#shell-integration): OSC 7 for the working directory
+and OSC 133 for each prompt, command and exit status. History is written as commands are entered, subject to filesystem
 writeback; it is not a guarantee of durability after sudden power loss.
 
 Test shells use `HOME=/` and read neither startup file. The modules named above are linked

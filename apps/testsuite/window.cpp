@@ -1449,6 +1449,58 @@ base::Task terminalSelectionTests(Harness &test) {
   // Resizing ends a selection.
   drag(at(0), 0, at(3), 0);
   test.check(screen.resize() && !screen.selecting(), "laying out again clears the selection");
+
+  // Commands a shell marks with OSC 133: jumping between their prompts, selecting what one wrote,
+  // and its exit status, shown at the end of its command's row but never copied.
+  write("\33[H\33[2J");
+  auto run = [&](std::string_view command, std::string_view output, std::string_view status) {
+    write("\33]133;A\7$ \33]133;B\7");
+    write(command);
+    write("\r\n\33]133;C\7");
+    write(output);
+    write("\33]133;D;");
+    write(status);
+    write("\7");
+  };
+  run("first", "one\r\ntwo\r\n", "0");
+  run("second", "three\r\n", "3");
+  write("\33]133;A\7$ \33]133;B\7");
+  test.check(screen.selectOutput() && screen.selection() == "three",
+             "with no prompt moved to, the last command's output is selected");
+  test.check(screen.jumpPrompt(true),
+             "a jump reaches the last command, not the prompt being typed");
+  test.check(screen.selectOutput() && screen.selection() == "three",
+             "the output selected is the jumped-to command's");
+  test.check(screen.jumpPrompt(true) && screen.selectOutput() && screen.selection() == "one\ntwo",
+             "a further jump reaches the command before it");
+  test.check(!screen.jumpPrompt(true), "there is nothing older than the oldest command");
+  test.check(screen.jumpPrompt(false) && screen.jumpPrompt(false) && !screen.jumpPrompt(false) &&
+                 screen.viewOffset() == 0,
+             "jumping past the newest command returns to live output");
+
+  // The status, on the command's own row, changes pixels but not the text.
+  test.check(co_await screen.show(false), "present commands with a status");
+  auto withStatus = test.pixels;
+  drag(at(0), 2, at(screen.columns()), 2);
+  test.check(screen.selection() == "$ second", "the status is not part of the row's text");
+  click(at(0), 2, 1);
+  write("\33[3;1H\33]133;A\7\33]133;C\7");
+  test.check(co_await screen.show(false) && test.pixels != withStatus,
+             "a prompt redrawn over the row takes the finished command's status away");
+
+  // A command never run is not a stop, and erasing the screen forgets those on it. Those above it
+  // in history are not erased, so this starts from none.
+  screen.setScrollback(0);
+  screen.setScrollback(terminal::Screen::kDefaultScrollback);
+  write("\33[H\33[2J");
+  run("kept", "output\r\n", "0");
+  write("\33]133;A\7$ \33]133;A\7$ \33]133;B\7");
+  test.check(screen.jumpPrompt(true) && !screen.jumpPrompt(true),
+             "prompts never run are not stops");
+  screen.clearJump();
+  write("\33[H\33[2J");
+  test.check(!screen.selectOutput() && !screen.jumpPrompt(true),
+             "erasing the screen forgets the commands on it");
   test.executor.stop();
 }
 

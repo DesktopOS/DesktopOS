@@ -22,7 +22,16 @@ namespace desktop::terminal {
 // every key can be tested without a device or another process.
 class Keys {
 public:
-  enum class ViewCommand { kNone, kPageUp, kPageDown, kOldest, kLive };
+  enum class ViewCommand {
+    kNone,
+    kPageUp,
+    kPageDown,
+    kOldest,
+    kLive,
+    kPreviousPrompt,
+    kNextPrompt,
+    kSelectOutput,
+  };
 
   // The bytes one key event sends, with the text it types as the compositor's keymap gives it
   // (window::Event::text). Empty for a modifier, a release, a view shortcut or a key that sends
@@ -40,8 +49,9 @@ public:
   // Whether Shift is held, which extends a selection rather than starting one.
   bool shifted() const { return leftShift_ || rightShift_; }
 
-  // The last event's local view action. Shift+Page Up/Down and Shift+Home/End are consumed;
-  // ordinary typing requests the live view.
+  // What the last event asked of the Terminal rather than the program. Shift+Page Up/Down,
+  // Shift+Home/End and the Control+Shift commands are consumed; ordinary typing requests the live
+  // view. See services/terminal.md.
   ViewCommand viewCommand() const { return viewCommand_; }
 
   // Focus loss and queue reset can omit releases. Forget held modifiers.

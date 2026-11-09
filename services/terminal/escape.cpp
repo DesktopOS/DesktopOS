@@ -203,6 +203,39 @@ void Escape::dispatchString() {
     if (valid) {
       surface_.setDirectory(path);
     }
+  } else if (osc_ && string_.starts_with("133;") && string_.size() > 4 &&
+             (string_.size() == 5 || string_[5] == ';')) {
+    // FinalTerm's marks, `133;` and a letter, and for D the exit status. Other options, which some
+    // shells add after a semicolon, and other letters are ignored.
+    std::optional<int> status;
+    if (string_[4] == 'D') {
+      int value = 0;
+      size_t digits = 0;
+      for (size_t index = 6;
+           index < string_.size() && string_[index] >= '0' && string_[index] <= '9' && digits < 9;
+           ++index, ++digits) {
+        value = value * 10 + (string_[index] - '0');
+      }
+      if (digits) {
+        status = value;
+      }
+    }
+    switch (string_[4]) {
+    case 'A':
+      surface_.commandMark(CommandMark::kPrompt, std::nullopt);
+      break;
+    case 'B':
+      surface_.commandMark(CommandMark::kInput, std::nullopt);
+      break;
+    case 'C':
+      surface_.commandMark(CommandMark::kOutput, std::nullopt);
+      break;
+    case 'D':
+      surface_.commandMark(CommandMark::kFinished, status);
+      break;
+    default:
+      break;
+    }
   }
   string_.clear();
 }

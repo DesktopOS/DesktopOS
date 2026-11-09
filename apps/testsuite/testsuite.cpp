@@ -11715,10 +11715,14 @@ public:
   void setBold(bool bold) override { bold_ = bold; }
   void setTitle(std::string_view title) override { titles.emplace_back(title); }
   void setDirectory(std::string_view path) override { directories.emplace_back(path); }
+  void commandMark(desktop::terminal::CommandMark mark, std::optional<int> status) override {
+    marks.emplace_back(mark, status);
+  }
   void setBracketedPaste(bool enabled) override { bracketedPaste = enabled; }
 
   std::vector<std::string> titles;
   std::vector<std::string> directories;
+  std::vector<std::pair<desktop::terminal::CommandMark, std::optional<int>>> marks;
   bool bracketedPaste = false;
 
   std::u32string row(unsigned row) const {
@@ -11875,6 +11879,19 @@ static int useTerminalEscapes() {
   write("\33]7;http://machine/elsewhere\7");
   if (surface.directories != std::vector<std::string>{"/User/Home/my notes%"}) {
     debugf("  OSC 7 did not give the decoded directory, or gave a malformed one.\n");
+    ++failures;
+  }
+  // OSC 133 marks a shell's commands; only D carries a status, and other letters are ignored.
+  surface.marks.clear();
+  write("\33]133;A\7\33]133;B\33\\\33]133;C\7\33]133;D;7;aid=1\7\33]133;D\7\33]133;Z\7");
+  using Mark = desktop::terminal::CommandMark;
+  if (surface.marks !=
+      std::vector<std::pair<Mark, std::optional<int>>>{{Mark::kPrompt, std::nullopt},
+                                                       {Mark::kInput, std::nullopt},
+                                                       {Mark::kOutput, std::nullopt},
+                                                       {Mark::kFinished, 7},
+                                                       {Mark::kFinished, std::nullopt}}) {
+    debugf("  OSC 133 did not give the marks written.\n");
     ++failures;
   }
   write("\33]1;icon\7\33P2;DCS\33\\\33]02;invalid\7\33]2\7");

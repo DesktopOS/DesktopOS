@@ -80,6 +80,9 @@ private:
     bool selected = false;
     bool valid = false;
 
+    // The first cell of the row of the prompt last moved to, which carries a mark.
+    bool jumped = false;
+
     bool operator==(const Painted &) const = default;
   };
 
@@ -111,6 +114,19 @@ public:
 
   // The program's working directory, as it last told it with OSC 7, or empty.
   const std::string &directory() const { return directory_; }
+  void commandMark(CommandMark mark, std::optional<int> status) override;
+
+  // Moves to the prompt before or after the one last moved to, or from the view when none was:
+  // keeps it in view, marks it, and with no newer one returns to live output. Whether anything
+  // moved. See services/terminal.md#shell-integration.
+  bool jumpPrompt(bool older);
+
+  // Selects what the command last moved to wrote, or with none the last command that wrote
+  // anything, and whether there was output to select.
+  bool selectOutput();
+
+  // Forgets which prompt was moved to, as returning to live output does.
+  void clearJump();
   void setBracketedPaste(bool enabled) override { bracketedPaste_ = enabled; }
 
   // Whether the program has asked for pasted text to be marked; see Input::paste.
@@ -196,6 +212,27 @@ private:
     bool wrapped = false;
   };
 
+  // A command of a shell that marks them with OSC 133, in the order they were run. `prompt` is
+  // where its prompt began and `input` where what was typed began; `output` is where its output
+  // began once it ran; and `end` and `status` are where it finished and what it exited with, once
+  // it did. A command begins with a prompt, so `prompt` is always there; the prompt it runs from is
+  // the last. Sorted by place, as a screen only writes marks where the cursor is.
+  struct Command {
+    Point prompt;
+    Point input;
+    std::optional<Point> output;
+    std::optional<Point> end;
+    std::optional<int> status;
+  };
+
+  // What a row shows of a finished command's exit status in the blanks at its right: where it
+  // starts, the text, and its ink.
+  struct Badge {
+    uint32_t first = 0;
+    std::u32string text;
+    uint32_t ink = 0;
+  };
+
   // What a press selects, and a drag from it extends by: characters, words or whole lines.
   enum class Unit { kCharacter, kWord, kLine };
 
@@ -239,6 +276,25 @@ private:
   }
 
   const Cell &viewCellAt(uint32_t column, uint32_t row) const;
+
+  // A viewport cell as it is shown: viewCellAt, or a character of `badge` over a blank.
+  Cell shownCell(uint32_t column, uint32_t row, const std::optional<Badge> &badge) const;
+
+  // The last command begun at or before a line, or null.
+  const Command *commandAtOrBefore(uint64_t line) const;
+
+  // The exit status a viewport row shows, if any fits in its blanks.
+  std::optional<Badge> badgeFor(uint32_t row) const;
+
+  // Whether the prompt last moved to is on a viewport row.
+  bool jumpedRow(uint32_t row) const;
+
+  // Forgets the commands whose prompt was on the part of the screen a program erased.
+  void dropCommands(Point from, Point to);
+  void expireCommands();
+
+  // Brings a line into view if it is not in view.
+  void reveal(uint64_t line);
   void remember(uint32_t row);
   void repaint();
   void damageBar();
@@ -385,6 +441,10 @@ private:
   unsigned clicks_ = 0;
 
   bool bracketedPaste_ = false;
+
+  // Marked commands, oldest first, and the line of the prompt last moved to.
+  std::deque<Command> commands_;
+  std::optional<uint64_t> jumped_;
 
   uint32_t width_ = 0;
   uint32_t height_ = 0;

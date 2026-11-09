@@ -167,6 +167,18 @@ public:
   void copyFromMenu() { executor_.spawn(menuCommand(false)); }
   void pasteFromMenu() { executor_.spawn(menuCommand(true)); }
 
+  // The menu's commands that move the view or select, as their keys do.
+  void jumpFromMenu(bool older) {
+    if (screen_.jumpPrompt(older)) {
+      queuePresent();
+    }
+  }
+  void selectOutputFromMenu() {
+    if (screen_.selectOutput()) {
+      queuePresent();
+    }
+  }
+
   // Keep the timer coroutines alive through Executor::drain: a timer completion may already have
   // queued a continuation. Their remaining waits are canceled when this is destroyed. The output
   // watcher is woken to see it should stop.
@@ -333,6 +345,16 @@ private:
       break;
     case ViewCommand::kLive:
       screen_.scrollView(-static_cast<int64_t>(screen_.scrollbackRows()));
+      screen_.clearJump();
+      break;
+    case ViewCommand::kPreviousPrompt:
+      screen_.jumpPrompt(true);
+      break;
+    case ViewCommand::kNextPrompt:
+      screen_.jumpPrompt(false);
+      break;
+    case ViewCommand::kSelectOutput:
+      screen_.selectOutput();
       break;
     case ViewCommand::kNone:
       break;
@@ -755,6 +777,12 @@ desktop::ui::launcher::Item menuOf(SettingsLauncher &settings, Session &session)
   action("Copy", "copy", "Super+C", {"clipboard", "selection"},
          [&session] { session.copyFromMenu(); });
   action("Paste", "paste", "Super+V", {"clipboard"}, [&session] { session.pasteFromMenu(); });
+  action("Previous Prompt", "previous-prompt", "Control+Shift+Up", {"command", "history", "jump"},
+         [&session] { session.jumpFromMenu(true); });
+  action("Next Prompt", "next-prompt", "Control+Shift+Down", {"command", "history", "jump"},
+         [&session] { session.jumpFromMenu(false); });
+  action("Select Output", "select-output", "Control+Shift+O", {"command", "copy"},
+         [&session] { session.selectOutputFromMenu(); });
   action("Settings", "settings", "Super+,", {"preferences", "colors", "scheme", "scrollback"},
          [&settings] { settings.show(); });
   return root;

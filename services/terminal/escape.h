@@ -9,6 +9,7 @@
 #pragma once
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <string_view>
 
@@ -16,6 +17,10 @@ namespace desktop::terminal {
 
 // How much of a line or a display an erase covers, counted from the cursor.
 enum class Erase { kToEnd, kToStart, kAll };
+
+// Where a shell's command has got to, as OSC 133 tells a terminal: a prompt began, the prompt ended
+// and what is typed next is the command, the command's output began, and the command finished.
+enum class CommandMark { kPrompt, kInput, kOutput, kFinished };
 
 // A terminal color as a sequence names it: one of the sixteen ANSI palette entries, which a
 // screen's color scheme gives pixels, or the pixels themselves. The indexed colors past the palette
@@ -71,6 +76,11 @@ public:
   // from it. See services/terminal.md#opening-files.
   virtual void setDirectory(std::string_view path) = 0;
 
+  // A completed OSC 133 marks the cursor's place in a shell's command, as a shell tells it around
+  // each prompt and command. `status` is what kFinished reports the command exited with, when it
+  // says. See services/terminal.md#shell-integration.
+  virtual void commandMark(CommandMark mark, std::optional<int> status) = 0;
+
   // DEC private mode 2004, which asks for pasted text to be marked so the program can tell it from
   // typing. The screen keeps it for the terminal's paste; see services/terminal.md#copy-and-paste.
   virtual void setBracketedPaste(bool enabled) = 0;
@@ -92,7 +102,7 @@ private:
   // Text, the byte after an escape, control sequence parameters, and the payload of a control
   // string (OSC, DCS, APC, PM or SOS) with the escape that may begin its terminator. An
   // unrecognized sequence is consumed through its final byte and dropped, since half a sequence on
-  // screen is worse than none. Only OSC 0, 2 and 7 are dispatched; other control strings are
+  // screen is worse than none. Only OSC 0, 2, 7 and 133 are dispatched; other control strings are
   // dropped.
   enum class State { kText, kEscape, kParameters, kString, kStringEscape };
 

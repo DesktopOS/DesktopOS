@@ -22,8 +22,22 @@ PROMPT='%F{cyan}%m%f %F{green}%~%f %# '
 autoload -Uz compinit
 compinit
 
-# Tells the terminal the working directory before each prompt, as OSC 7 does, so a path selected in
-# it opens from where it was printed (services/terminal.md#opening-files). A percent sign is written
-# as %25, so the terminal can decode the rest as it is.
-_desktop_directory() { print -rn -- $'\e]7;file://'"${HOST}${PWD//\%/%25}"$'\e\\' }
-precmd_functions+=(_desktop_directory)
+# Tells the terminal what the shell is doing (services/terminal.md#shell-integration): the working
+# directory and how the last command ended before each prompt, where each prompt and what is typed
+# after it begin, and where each command's output begins. A percent sign in the directory is written
+# as %25, so the terminal can decode the rest as it is. The prompt's marks are in the prompt so they
+# are written wherever zsh writes it, as often as it does, and are kept if a later .zshrc sets its
+# own PROMPT.
+_desktop_prompt_start=$'%{\e]133;A\a%}'
+_desktop_prompt_end=$'%{\e]133;B\a%}'
+_desktop_precmd() {
+  local code=$?
+  print -rn -- $'\e]133;D;'$code$'\a'
+  print -rn -- $'\e]7;file://'"${HOST}${PWD//\%/%25}"$'\e\\'
+  if [[ $PROMPT != $_desktop_prompt_start* ]]; then
+    PROMPT=$_desktop_prompt_start$PROMPT$_desktop_prompt_end
+  fi
+}
+_desktop_preexec() { print -rn -- $'\e]133;C\a' }
+precmd_functions+=(_desktop_precmd)
+preexec_functions+=(_desktop_preexec)

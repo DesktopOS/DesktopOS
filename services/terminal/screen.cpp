@@ -7,6 +7,7 @@
 #include <base/log.h>
 #include <cmath>
 #include <cstring>
+#include <iterator>
 #include <text/utf8.h>
 #include <tuple>
 #include <ui/fonts.h>
@@ -56,6 +57,7 @@ void Screen::remember(uint32_t row) {
   if (history_.size() > scrollback_) {
     history_.pop_front();
     checkSelection();
+    expireCommands();
   }
   if (viewOffset_) {
     viewOffset_ = std::min(viewOffset_ + 1, scrollbackRows());
@@ -231,6 +233,224 @@ std::string Screen::selection() {
   return selectionText_;
 }
 
+const Screen::Command *Screen::commandAtOrBefore(uint64_t line) const {
+  auto after = std::ranges::upper_bound(commands_, line, {},
+                                        [](const Command &command) { return command.prompt.line; });
+  return after == commands_.begin() ? nullptr : &*std::prev(after);
+}
+
+std::optional<Screen::Badge> Screen::badgeFor(uint32_t row) const {
+  auto line = retired_ - viewOffset_ + row;
+  const auto *command = commandAtOrBefore(line);
+  if (!command || !command->end || !command->status) {
+    return std::nullopt;
+  }
+  // The last row of what was typed: the one above where the output began, past any wrapping.
+  auto typed =
+      command->output->line > command->input.line ? command->output->line - 1 : command->input.line;
+  if (typed != line) {
+    return std::nullopt;
+  }
+  Badge badge;
+  if (*command->status == 0) {
+    badge.text = U"\u2713";
+    badge.ink = kPaletteInk | 8;
+  } else {
+    badge.text = U"\u2717 ";
+    for (auto digit : std::to_string(*command->status)) {
+      badge.text.push_back(static_cast<char32_t>(digit));
+    }
+    badge.ink = kPaletteInk | 9;
+  }
+
+  // At the right edge with a column clear before it, or not at all, so it never touches the row's
+  // own text.
+  auto length = static_cast<uint32_t>(badge.text.size());
+  if (columns_ < length + 2) {
+    return std::nullopt;
+  }
+  badge.first = columns_ - length - 1;
+  for (auto column = badge.first - 1; column < columns_; ++column) {
+    const auto &cell = viewCellAt(column, row);
+    if (cell.character != U' ' || cell.marks) {
+      return std::nullopt;
+    }
+  }
+  return badge;
+}
+
+Screen::Cell Screen::shownCell(uint32_t column, uint32_t row,
+                               const std::optional<Badge> &badge) const {
+  auto cell = viewCellAt(column, row);
+  if (badge && column >= badge->first && column - badge->first < badge->text.size()) {
+    cell.character = badge->text[column - badge->first];
+    cell.foreground = badge->ink;
+  }
+  return cell;
+}
+
+bool Screen::jumpedRow(uint32_t row) const {
+  return jumped_ && *jumped_ == retired_ - viewOffset_ + row;
+}
+
+void Screen::commandMark(CommandMark kind, std::optional<int> status) {
+  Point here{retired_ + y_, x_};
+  auto *last = commands_.empty() ? nullptr : &commands_.back();
+  switch (kind) {
+  case CommandMark::kPrompt:
+    // A prompt redrawn, or one left behind by a command never run, is not a command. Neither is
+    // what the cursor moved back over, which the new prompt is writing on.
+    while (!commands_.empty() && (!commands_.back().output || commands_.back().prompt >= here)) {
+      if (jumped_ && *jumped_ == commands_.back().prompt.line) {
+        jumped_.reset();
+        repaint();
+      }
+      commands_.pop_back();
+    }
+    commands_.push_back({here, here});
+    // Output that never ends a line, repeated at one place, cannot make more than the screen holds.
+    if (commands_.size() > scrollback_ + rows_) {
+      commands_.pop_front();
+    }
+    return;
+  case CommandMark::kInput:
+    if (last && !last->output) {
+      last->input = here;
+    }
+    return;
+  case CommandMark::kOutput:
+    if (last && !last->output) {
+      last->output = here;
+    }
+    return;
+  case CommandMark::kFinished: {
+    if (!last || !last->output || last->end) {
+      return;
+    }
+    last->end = here;
+    last->status = status;
+    // The row its status is shown on; badgeFor decides from the marks, which just changed.
+    auto typed = last->output->line > last->input.line ? last->output->line - 1 : last->input.line;
+    auto top = retired_ - viewOffset_;
+    if (typed >= top && typed < top + rows_) {
+      mark(static_cast<uint32_t>(typed - top));
+    }
+    return;
+  }
+  }
+}
+
+void Screen::dropCommands(Point from, Point to) {
+  auto dropped = std::erase_if(commands_, [&](const Command &command) {
+    return command.prompt >= from && command.prompt <= to;
+  });
+  if (dropped && jumped_ &&
+      !(commandAtOrBefore(*jumped_) && commandAtOrBefore(*jumped_)->prompt.line == *jumped_)) {
+    clearJump();
+  }
+}
+
+void Screen::expireCommands() {
+  while (!commands_.empty() && commands_.front().prompt.line < oldestLine()) {
+    commands_.pop_front();
+  }
+  if (jumped_ && *jumped_ < oldestLine()) {
+    clearJump();
+  }
+}
+
+void Screen::clearJump() {
+  if (jumped_) {
+    jumped_.reset();
+    repaint();
+  }
+}
+
+void Screen::reveal(uint64_t line) {
+  auto top = retired_ - viewOffset_;
+  if (line >= top && line < top + rows_) {
+    return;
+  }
+  scrollView(static_cast<int64_t>(retired_) - static_cast<int64_t>(line) -
+             static_cast<int64_t>(viewOffset_));
+}
+
+bool Screen::jumpPrompt(bool older) {
+  // The prompt to start from: the one last moved to; or the prompt being typed at, which is not a
+  // command yet, or the end of what is shown when the view is scrolled back.
+  uint64_t from;
+  auto typing = !commands_.empty() && !commands_.back().output;
+  if (jumped_) {
+    from = *jumped_;
+  } else if (viewOffset_) {
+    from = older ? retired_ - viewOffset_ : retired_ - viewOffset_ + rows_ - 1;
+  } else if (older) {
+    from = typing ? commands_.back().prompt.line : endLine();
+  } else {
+    return false;
+  }
+
+  const Command *found = nullptr;
+  if (older) {
+    auto before = std::ranges::lower_bound(
+        commands_, from, {}, [](const Command &command) { return command.prompt.line; });
+    found = before == commands_.begin() ? nullptr : &*std::prev(before);
+  } else {
+    auto after = std::ranges::upper_bound(
+        commands_, from, {}, [](const Command &command) { return command.prompt.line; });
+    found = after == commands_.end() || !after->output ? nullptr : &*after;
+  }
+
+  // Past the newest command there is only the live screen, where it started.
+  if (!found) {
+    if (older) {
+      return false;
+    }
+    clearJump();
+    scrollView(-static_cast<int64_t>(viewOffset_));
+    return true;
+  }
+  jumped_ = found->prompt.line;
+  reveal(*jumped_);
+  repaint();
+  return true;
+}
+
+bool Screen::selectOutput() {
+  const Command *command = nullptr;
+  if (jumped_) {
+    command = commandAtOrBefore(*jumped_);
+  } else {
+    for (auto candidate = commands_.rbegin(); candidate != commands_.rend(); ++candidate) {
+      if (candidate->output && (!candidate->end || *candidate->output < *candidate->end)) {
+        command = &*candidate;
+        break;
+      }
+    }
+  }
+  if (!command || !command->output) {
+    return false;
+  }
+
+  auto start = std::max(*command->output, Point{oldestLine(), 0});
+  // Where a command still running has got to.
+  auto end = command->end ? *command->end : Point{retired_ + y_, x_};
+  if (end <= start) {
+    return false;
+  }
+  // The newline that ended the output is not part of it.
+  if (end.column == 0 && end.line > start.line) {
+    end = {end.line - 1, lineWidth(end.line - 1)};
+  }
+  unit_ = Unit::kCharacter;
+  anchorStart_ = start;
+  anchorEnd_ = end;
+  anchored_ = true;
+  select(end);
+  reveal(start.line);
+  return true;
+}
+
 void Screen::repaint() {
   staleRows_.assign(rows_, true);
   scrolled_ = 0;
@@ -323,6 +543,7 @@ void Screen::setScrollback(uint32_t rows) {
   }
   history_.erase(history_.begin(), history_.end() - rows);
   checkSelection();
+  expireCommands();
   if (viewOffset_ > scrollbackRows()) {
     lift();
     viewOffset_ = scrollbackRows();
@@ -500,10 +721,12 @@ void Screen::blankRows(uint32_t row, uint32_t count) {
 void Screen::paint(uint32_t row) {
   auto *painted = &painted_[static_cast<size_t>(row) * columns_];
   auto [selectedFrom, selectedTo] = selectedColumns(row);
+  auto badge = badgeFor(row);
+  auto jumped = jumpedRow(row);
   auto wanted = [&](uint32_t column) {
-    return Painted{viewCellAt(column, row),
+    return Painted{shownCell(column, row, badge),
                    cursorShown_ && (cursorY_ == row) && (cursorX_ == column),
-                   column >= selectedFrom && column < selectedTo, true};
+                   column >= selectedFrom && column < selectedTo, true, jumped && column == 0};
   };
 
   for (uint32_t column = 0; column < columns_;) {
@@ -537,6 +760,9 @@ void Screen::paintCells(uint32_t row, uint32_t first, uint32_t last) {
     ++last;
   }
 
+  // A finished command's status is in cells of its own, though only for showing.
+  auto badge = badgeFor(row);
+
   // Selected cells are drawn in the appearance's selection colors rather than their own.
   auto [selectedFrom, selectedTo] = selectedColumns(row);
   auto selected = [&](uint32_t column) { return column >= selectedFrom && column < selectedTo; };
@@ -559,7 +785,7 @@ void Screen::paintCells(uint32_t row, uint32_t first, uint32_t last) {
   }
 
   for (uint32_t column = first; column < last; ++column) {
-    const auto &cell = viewCellAt(column, row);
+    const auto cell = shownCell(column, row, badge);
     if ((cell.character == ' ' && !cell.marks) || cell.tail) {
       continue;
     }
@@ -585,6 +811,15 @@ void Screen::paintCells(uint32_t row, uint32_t first, uint32_t last) {
       desktop::text::append(cluster, mark);
     }
     text.draw(canvas, std::string_view(cluster), left, top + cell_.baseline, color);
+  }
+
+  // Where a jump landed: a bar along the left of its prompt's row.
+  if (first == 0 && jumpedRow(row)) {
+    SkPaint bar;
+    bar.setColor(drawing::opaque(colors_.selection));
+    auto scale = static_cast<float>(window_->configuration().scale) / window::kUnitScale;
+    canvas.drawRect(SkRect::MakeXYWH(0, top, std::max(2.0f, std::round(2 * scale)), cellHeight()),
+                    bar);
   }
 
   if (cursorShown_ && (cursorY_ == row) && (cursorX_ >= first) && (cursorX_ < last)) {
@@ -860,18 +1095,23 @@ void Screen::eraseDisplay(desktop::terminal::Erase what) {
   lift();
   pending_ = false;
 
+  // What it erases held any commands on it. An erase leaves history alone, so only live lines.
+  Point here{retired_ + y_, x_}, first{retired_, 0}, last{endLine(), 0};
   switch (what) {
   case desktop::terminal::Erase::kToEnd:
+    dropCommands(here, last);
     blank(y_, x_, columns_);
     blankRows(y_ + 1, rows_ - y_ - 1);
     return;
 
   case desktop::terminal::Erase::kToStart:
+    dropCommands(first, here);
     blankRows(0, y_);
     blank(y_, 0, x_ + 1);
     return;
 
   case desktop::terminal::Erase::kAll:
+    dropCommands(first, last);
     blankRows(0, rows_);
     return;
   }
@@ -1217,6 +1457,13 @@ bool Screen::resize() {
   dirtyRows_.assign(rows_, false);
   committed_.clear();
   ++layouts_;
+
+  // Commands below the rows kept are gone with them.
+  std::erase_if(commands_,
+                [&](const Command &command) { return command.prompt.line >= endLine(); });
+  if (jumped_ && *jumped_ >= endLine()) {
+    jumped_.reset();
+  }
 
   y_ -= first;
   x_ = (x_ >= columns_) ? columns_ - 1 : x_;

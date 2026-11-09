@@ -80,9 +80,43 @@ it, whether or not the Terminal does. With nothing selected, Super+O does nothin
 
 The Terminal's window has an [application menu](../library/ui/launcher.md#application-menus),
 which its caption icon and Super+M open. It holds **Copy** and **Paste**, which work as Super+C
-and Super+V do (see [Copy and paste](#copy-and-paste)), and **Settings**, which opens the settings
-window above. Choices made in it are kept in `/User/State/Terminal/Menu.json`. The menu's
+and Super+V do (see [Copy and paste](#copy-and-paste)); the commands of
+[shell integration](#shell-integration); and **Settings**, which opens the settings window above. Choices made in it are kept in `/User/State/Terminal/Menu.json`. The menu's
 requests, Super+C/X/V and Super+, reach the Terminal's window and never the program it runs.
+
+## Shell integration
+
+A shell tells its terminal where its commands are with OSC 133, `ESC ] 133 ; ` and a letter:
+
+| Mark | Means |
+|---|---|
+| `A` | A prompt begins here. |
+| `B` | The prompt ended; what is typed next is the command. |
+| `C` | The command began running; its output starts here. |
+| `D ; status` | The command finished with this exit status, which may be left out. |
+
+Other letters are ignored, as is what follows the letter or the status. The system's zsh startup
+file ([zshrc](../ports/zsh/zshrc)) writes them, the prompt's marks inside its `PROMPT`.
+
+A prompt that ran no command is forgotten when the next prompt begins, so pressing Enter on an empty
+line leaves no stop, and neither does a prompt redrawn for a window change. A `D` without a `C` is
+ignored for the same reason. The marks are kept for a command's prompt line: those on rows a
+program erases are forgotten, as are those on rows that expire from scrollback.
+
+**Control+Shift+Up** and **Control+Shift+Down** (**Previous Prompt** and **Next Prompt** in the
+[menu](#menu)) move to the prompt before or after the one last moved to, or from the view when none
+was: a bar at the left of the row marks it, and the view scrolls only if the prompt is out of view.
+From the live screen the first move goes to the last command run, not the prompt being typed at. Past the newest
+command the view returns to live output; so does typing.
+
+**Control+Shift+O** (**Select Output** in the menu) [selects](#copy-and-paste) what the command last
+moved to wrote, or with none moved to, what the last command to write anything wrote. A command
+still running is selected to the cursor. The selection leaves out the line break ending the output.
+
+The cells past a finished command's last typed row show how it ended: a check mark for 0 in the
+scheme's `brightBlack`, or a cross and the status in its `brightRed`. It is in blank cells only, at
+the right edge with a clear column before it, so on a row whose text reaches there nothing is shown.
+It is not part of the row's text and is neither copied nor selected.
 
 ## Pseudoterminals
 
@@ -274,8 +308,9 @@ completed string changes the title. Updates queued before presentation coalesce 
 the latest title, and title-only output needs no content commit. Titles containing
 control bytes are ignored. OSC 7 names the program's working directory, which
 [plumbing](#opening-files) takes relative paths from; one that is not a `file://`
-URL decoding to an absolute path without NULs is ignored. Other control strings, including shell integration such
-as iTerm2's OSC 1337 and FinalTerm's OSC 133, are consumed and ignored.
+URL decoding to an absolute path without NULs is ignored. OSC 133 marks a shell's commands; see
+[Shell integration](#shell-integration). Other control strings, such as iTerm2's OSC 1337, are
+consumed and ignored.
 CAN or SUB cancels a string; an escape followed by anything other than ST starts
 that sequence instead. A string longer than 4096 bytes, including the OSC selector
 and semicolon, is abandoned and the rest drawn as text, so a lost terminator cannot
