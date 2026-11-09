@@ -198,6 +198,9 @@ std::string Keys::accept(::Key key, ::KeyAction action, std::string_view text) {
     case ::Key::N:
       viewCommand_ = ViewCommand::kNewTerminal;
       return {};
+    case ::Key::F:
+      viewCommand_ = ViewCommand::kFind;
+      return {};
     default:
       break;
     }

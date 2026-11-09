@@ -7,6 +7,7 @@
  *   Desktop Core Program
  **********************************************************/
 #include "escape.h"
+#include "findbar.h"
 #include "keys.h"
 #include "screen.h"
 
@@ -81,9 +82,12 @@ uint64_t monotonicMicroseconds() {
 class Session {
 public:
   Session(desktop::base::Executor &executor, desktop::window::Window &window, Screen &screen,
-          desktop::base::Pseudoterminal &terminal)
-      : executor_(executor), window_(window), screen_(screen), escape_(screen),
-        terminal_(terminal) {}
+          desktop::base::Pseudoterminal &terminal, const desktop::ui::Appearance &appearance)
+      : executor_(executor), window_(window), screen_(screen), escape_(screen), terminal_(terminal),
+        appearance_(appearance), findBar_({.changed = [this] { findChanged(); },
+                                           .older = [this] { findStep(true); },
+                                           .newer = [this] { findStep(false); },
+                                           .closed = [this] { closeFind(); }}) {}
 
   // Starts reading output, and tells the slave end the window's size.
   void start() {
@@ -96,6 +100,11 @@ public:
   desktop::base::Async<bool> resized() {
     terminal_.setWindowSize(static_cast<uint16_t>(screen_.columns()),
                             static_cast<uint16_t>(screen_.rows()));
+    if (findBar_.shown()) {
+      // The bar's pixels and its scale are both the window's.
+      findBar_.restyle(appearance_, window_.configuration().scale);
+      paintFindBar();
+    }
     co_return co_await screen_.show(!pacing_);
   }
 
@@ -103,6 +112,13 @@ public:
   // View navigation stays local; the program receives only the bytes keys send.
   desktop::base::Async<bool> inputEvents(const std::vector<desktop::window::Event> &events) {
     for (const auto &event : events) {
+      if (findBarInput(event)) {
+        if (findBar_.clipboardPending()) {
+          (void)co_await findBar_.clipboard(window_);
+          paintFindBar();
+        }
+        continue;
+      }
       // Control+click follows a link instead of selecting it.
       if (event.kind == desktop::window::Input::kButton && event.button == 1 &&
           event.buttonAction == 1 && keys_.control()) {
@@ -156,6 +172,7 @@ public:
       auto bytes = keys_.accept(static_cast<::Key>(event.key),
                                 static_cast<::KeyAction>(event.keyAction), event.text);
       moveView();
+      refreshFindBar();
       // Once the program has ended, keys only move the view: there is no one to read them.
       if (!ended_ && !bytes.empty()) {
         (void)terminal_.type(bytes.data(), bytes.size());
@@ -189,9 +206,21 @@ public:
       queuePresent();
     }
   }
+  void findFromMenu() {
+    openFind();
+    queuePresent();
+  }
   void selectOutputFromMenu() {
     if (screen_.selectOutput()) {
       queuePresent();
+    }
+  }
+
+  // The bar's colors and font follow the appearance, as the screen's do.
+  void restyleFindBar() {
+    if (findBar_.shown()) {
+      findBar_.restyle(appearance_, window_.configuration().scale);
+      paintFindBar();
     }
   }
 
@@ -249,6 +278,9 @@ private:
     for (;;) {
       auto got = terminal_.read(buffer_, sizeof(buffer_));
       if (!got) {
+        if (drew) {
+          refreshFindBar();
+        }
         return drew;
       }
       // Through the escape parser rather than directly to the screen, since some bytes position the
@@ -256,6 +288,133 @@ private:
       escape_.write(buffer_, got);
       drew = true;
     }
+  }
+
+  // What the Find bar says, kept current with what output changes.
+  void refreshFindBar() {
+    if (findBar_.shown()) {
+      paintFindBar();
+    }
+  }
+
+  void paintFindBar() {
+    using desktop::terminal::FindBar;
+    if (!findBar_.shown()) {
+      return;
+    }
+    findBar_.setStatus(screen_.findStatus());
+    auto logicalWidth =
+        std::min(FindBar::kWidth, static_cast<float>(screen_.textWidth()) *
+                                      desktop::window::kUnitScale / window_.configuration().scale);
+    if (auto *canvas = screen_.showPanel(logicalWidth, FindBar::kHeight)) {
+      findBar_.paint(*canvas, logicalWidth);
+    }
+  }
+
+  // Shows the bar, or moves the keyboard back to it. What was found is searched for again, for any
+  // output since it closed.
+  void openFind() {
+    if (!findBar_.shown()) {
+      findBar_.restyle(appearance_, window_.configuration().scale);
+    }
+    findBar_.open();
+    if (!findBar_.text().empty()) {
+      screen_.find(findBar_.text());
+    }
+    paintFindBar();
+  }
+
+  // What was found stays selected, for Super+C to take.
+  void closeFind() {
+    findBar_.close();
+    screen_.endFind();
+    screen_.hidePanel();
+  }
+
+  void findChanged() {
+    screen_.find(findBar_.text());
+    paintFindBar();
+  }
+
+  void findStep(bool older) {
+    (void)screen_.findNext(older);
+    paintFindBar();
+  }
+
+  // Gives an event to the Find bar if it is the bar's, and whether it was: a key while the bar has
+  // the keyboard, a pointer event over it or dragging out of it. A press in the text beside it
+  // takes the keyboard away, and is not the bar's.
+  bool findBarInput(const desktop::window::Event &event) {
+    using desktop::window::Input;
+    if (!findBar_.shown()) {
+      findBarPressed_ = false;
+      return false;
+    }
+    if (event.kind == Input::kFocused || event.kind == Input::kUnfocused ||
+        event.kind == Input::kReset) {
+      findBar_.accept(event, false);
+      paintFindBar();
+      return false; // The text still needs to hear it.
+    }
+    auto pointing = event.kind == Input::kMotion || event.kind == Input::kEnter ||
+                    event.kind == Input::kLeave ||
+                    (event.kind == Input::kButton && event.button == 1);
+    if (pointing) {
+      auto over = screen_.overPanel(event.x, event.y);
+      auto press = event.kind == Input::kButton && event.buttonAction == 1;
+      if (press && !over) {
+        findBar_.blur();
+        paintFindBar();
+        return false;
+      }
+      if (!over && !findBarPressed_) {
+        // Tell the bar the pointer left it, once, and let the text have the event.
+        if (findBarHover_) {
+          findBarHover_ = false;
+          auto left = event;
+          left.kind = Input::kLeave;
+          findBar_.accept(left, false);
+          paintFindBar();
+        }
+        return false;
+      }
+      if (press) {
+        findBarPressed_ = true;
+        findBar_.focus();
+      } else if (event.kind == Input::kButton) {
+        findBarPressed_ = false;
+      }
+      findBarHover_ = true;
+      auto translated = event;
+      translated.x -= static_cast<int32_t>(screen_.panelX());
+      translated.y -= static_cast<int32_t>(screen_.panelY());
+      findBar_.accept(translated, false);
+      paintFindBar();
+      return true;
+    }
+    if (!findBar_.focused()) {
+      return false;
+    }
+    if (event.kind == Input::kSelectAll || event.kind == Input::kPaste ||
+        event.kind == Input::kCut || (event.kind == Input::kCopy && findBar_.hasSelection())) {
+      findBar_.accept(event, false);
+      paintFindBar();
+      return true;
+    }
+    if (event.kind == Input::kKey) {
+      auto bytes = keys_.accept(static_cast<::Key>(event.key),
+                                static_cast<::KeyAction>(event.keyAction), event.text);
+      auto command = keys_.viewCommand();
+      // What would have typed goes to the field; only the Terminal's own commands act here.
+      if (bytes.empty() && command != desktop::terminal::Keys::ViewCommand::kNone) {
+        moveView();
+      } else {
+        findBar_.accept(event, keys_.shifted());
+      }
+      paintFindBar();
+      return true;
+    }
+    return false;
   }
 
   // Shows what changed: at once with the cursor if a reader is waiting, and otherwise without the
@@ -399,6 +558,9 @@ private:
         newTerminal_(screen_.directory());
       }
       break;
+    case ViewCommand::kFind:
+      openFind();
+      break;
     case ViewCommand::kNone:
       break;
     }
@@ -531,6 +693,10 @@ private:
   std::unique_ptr<desktop::base::Async<bool>> plumbing_;
   uint64_t program_ = 0;
   std::function<void(const std::string &)> newTerminal_;
+  const desktop::ui::Appearance &appearance_;
+  desktop::terminal::FindBar findBar_;
+  bool findBarPressed_ = false;
+  bool findBarHover_ = false;
 };
 
 // Follows the window's configuration while the terminal runs.
@@ -892,6 +1058,8 @@ desktop::ui::launcher::Item menuOf(SettingsLauncher &settings, TerminalLauncher 
   action("Copy", "copy", "Super+C", {"clipboard", "selection"},
          [&session] { session.copyFromMenu(); });
   action("Paste", "paste", "Super+V", {"clipboard"}, [&session] { session.pasteFromMenu(); });
+  action("Find", "find", "Control+Shift+F", {"search", "scrollback"},
+         [&session] { session.findFromMenu(); });
   action("Previous Prompt", "previous-prompt", "Control+Shift+Up", {"command", "history", "jump"},
          [&session] { session.jumpFromMenu(true); });
   action("Next Prompt", "next-prompt", "Control+Shift+Down", {"command", "history", "jump"},
@@ -1070,7 +1238,7 @@ int main(int argc, char *argv[], char *envp[]) {
     desktop::base::logError("Could not create a pseudoterminal.");
     return 1;
   }
-  Session session(executor, window, screen, *terminal);
+  Session session(executor, window, screen, *terminal, appearance.current());
   session.start();
   desktop::base::Process child;
   int result = 0;
@@ -1104,6 +1272,7 @@ int main(int argc, char *argv[], char *envp[]) {
     } else {
       session.appearanceChanged();
     }
+    session.restyleFindBar();
   });
   // Followed while the terminal runs, so a scheme chosen in the settings window recolors it.
   std::unique_ptr<desktop::settings::Watcher> watcher;

@@ -89,6 +89,9 @@ private:
     // Part of the link under the pointer, which is drawn more strongly than other links.
     bool hovered = false;
 
+    // Part of a match of the text being found.
+    bool matched = false;
+
     bool operator==(const Painted &) const = default;
   };
 
@@ -142,6 +145,33 @@ public:
 
   // Forgets which prompt was moved to, as returning to live output does.
   void clearJump();
+
+  // Finds every occurrence of `text` in the scrollback and the screen, ignoring case unless it
+  // holds a capital, and moves to the nearest at or above the bottom of the view. Empty ends the
+  // search. See services/terminal.md#finding-text.
+  void find(std::string_view text);
+
+  // Ends the search, leaving its current match selected.
+  void endFind();
+
+  // Moves to the next occurrence toward older or newer output, wrapping around, and selects it.
+  // Whether there was one.
+  bool findNext(bool older);
+
+  // What the search has found, as the find bar shows it, such as "3 of 12", counted from the
+  // newest. Empty with nothing to find.
+  std::string findStatus();
+
+  // The pixels of the find bar, which covers the top right of the text: a canvas of `width` by
+  // `height` logical units at the window's scale to draw it in. Null if the window has no room.
+  SkCanvas *showPanel(float width, float height);
+  void hidePanel();
+  bool panelShown() const { return panel_.width != 0; }
+
+  // Whether a logical pointer position is over the panel, and where the panel is.
+  bool overPanel(float x, float y) const;
+  float panelX() const;
+  float panelY() const;
   void setBracketedPaste(bool enabled) override { bracketedPaste_ = enabled; }
 
   // Whether the program has asked for pasted text to be marked; see Input::paste.
@@ -271,6 +301,23 @@ private:
 
   // The text of [start, end), as selection() gives it.
   std::string textOf(Point start, Point end) const;
+
+  // An occurrence of the text being found, [start, end).
+  struct Match {
+    Point start, end;
+  };
+
+  // Scans the text from a line on for the text being found, appending what it finds to matches_.
+  void searchFrom(uint64_t line);
+
+  // Finds what output changed since the last search and fits matches_ to it.
+  void updateFind();
+
+  // Marks which columns of a viewport row are part of a match, in matchedColumns_.
+  void matchRow(uint32_t row);
+
+  // Selects a match and brings it into view, past the panel.
+  void selectMatch(const Match &match);
 
   // The columns of a viewport row the selection covers, [first, second).
   std::pair<uint32_t, uint32_t> selectedColumns(uint32_t row) const;
@@ -497,6 +544,21 @@ private:
 
   // Overlay rectangles changed since the last commit, in pixels.
   std::vector<window::Rectangle> overlayDamage_;
+
+  // The text being found, folded if case is ignored; what it matched, oldest first and never
+  // overlapping; the start of the match moved to; and the first line output changed since the last
+  // search, kNoLine for none. matchedColumns_ is scratch for matchRow.
+  static constexpr uint64_t kNoLine = UINT64_MAX;
+  std::u32string needle_;
+  bool ignoreCase_ = false;
+  std::vector<Match> matches_;
+  std::optional<Point> currentMatch_;
+  uint64_t findFrom_ = kNoLine;
+  std::vector<bool> matchedColumns_;
+  bool selectedByFind_ = false;
+
+  // The find bar's pixels.
+  Overlay panel_;
 
   // Marked commands, oldest first, and the line of the prompt last moved to.
   std::deque<Command> commands_;

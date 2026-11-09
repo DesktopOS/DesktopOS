@@ -8,6 +8,7 @@
 #include <cmath>
 #include <cstring>
 #include <iterator>
+#include <text/casefold.h>
 #include <text/utf8.h>
 #include <tuple>
 #include <ui/fonts.h>
@@ -161,6 +162,7 @@ void Screen::select(Point head) {
 
 void Screen::clearSelection() {
   dragging_ = false;
+  selectedByFind_ = false;
   if (!selecting()) {
     return;
   }
@@ -373,6 +375,232 @@ std::string Screen::linkToOpen() {
   }
   return links_[link];
 }
+
+void Screen::find(std::string_view text) {
+  if (selectedByFind_) {
+    clearSelection();
+  }
+  matches_.clear();
+  currentMatch_.reset();
+  findFrom_ = kNoLine;
+  needle_.clear();
+  auto capitals = false;
+  for (size_t offset = 0; offset < text.size();) {
+    auto character = desktop::text::next(text, offset);
+    capitals = capitals || desktop::text::fold(character) != character;
+    needle_.push_back(character);
+  }
+  ignoreCase_ = !capitals;
+  if (ignoreCase_) {
+    for (auto &character : needle_) {
+      character = desktop::text::fold(character);
+    }
+  }
+  if (needle_.empty()) {
+    repaint();
+    return;
+  }
+  searchFrom(oldestLine());
+  repaint();
+
+  // What is nearest the bottom of the view, or failing that the newest.
+  Point bottom{retired_ - viewOffset_ + rows_, 0};
+  auto after = std::ranges::upper_bound(matches_, bottom, {},
+                                        [](const Match &match) { return match.start; });
+  if (after != matches_.begin()) {
+    selectMatch(*std::prev(after));
+  } else if (!matches_.empty()) {
+    selectMatch(matches_.back());
+  }
+}
+
+void Screen::endFind() {
+  selectedByFind_ = false;
+  find({});
+}
+
+void Screen::searchFrom(uint64_t from) {
+  // A match can begin on a row that wrapped from the one before.
+  while (from > oldestLine() && lineWrapped(from - 1)) {
+    --from;
+  }
+  std::u32string text;
+  std::vector<Point> places;
+  for (auto line = from; line < endLine();) {
+    text.clear();
+    places.clear();
+    for (;;) {
+      auto width = lineWidth(line);
+      auto wrapped = lineWrapped(line);
+      // The blanks ending a row that does not wrap are not text anyone wrote.
+      if (!wrapped) {
+        while (width && lineCell(line, width - 1)->character == U' ' &&
+               !lineCell(line, width - 1)->marks) {
+          --width;
+        }
+      }
+      for (uint32_t column = 0; column < width; ++column) {
+        const auto *cell = lineCell(line, column);
+        if (cell->tail) {
+          continue;
+        }
+        text.push_back(ignoreCase_ ? desktop::text::fold(cell->character) : cell->character);
+        places.push_back({line, column});
+        for (auto mark : marks_[cell->marks]) {
+          text.push_back(mark);
+          places.push_back({line, column});
+        }
+      }
+      ++line;
+      if (!wrapped || line >= endLine()) {
+        break;
+      }
+    }
+    for (auto position = text.find(needle_); position != std::u32string::npos;
+         position = text.find(needle_, position + needle_.size())) {
+      auto first = places[position], last = places[position + needle_.size() - 1];
+      const auto *cell = lineCell(last.line, last.column);
+      matches_.push_back({first, {last.line, last.column + (cell && cell->wide ? 2 : 1)}});
+    }
+  }
+}
+
+void Screen::updateFind() {
+  if (needle_.empty()) {
+    return;
+  }
+  // Output scrolled the oldest rows away.
+  auto expired = std::ranges::lower_bound(matches_, Point{oldestLine(), 0}, {},
+                                          [](const Match &match) { return match.start; });
+  matches_.erase(matches_.begin(), expired);
+  if (currentMatch_ && currentMatch_->line < oldestLine()) {
+    currentMatch_.reset();
+  }
+
+  // Only the logical lines output touched are searched again, so a long scrollback costs nothing
+  // while output streams.
+  if (findFrom_ == kNoLine) {
+    return;
+  }
+  auto first = findFrom_;
+  findFrom_ = kNoLine;
+  while (first > oldestLine() && lineWrapped(first - 1)) {
+    --first;
+  }
+  auto kept = std::ranges::lower_bound(matches_, Point{first, 0}, {},
+                                       [](const Match &match) { return match.start; });
+  matches_.erase(kept, matches_.end());
+  searchFrom(first);
+  repaint();
+}
+
+std::string Screen::findStatus() {
+  if (needle_.empty()) {
+    return {};
+  }
+  updateFind();
+  if (matches_.empty()) {
+    return "No matches";
+  }
+  auto total = std::to_string(matches_.size());
+  if (!currentMatch_) {
+    return total + " matches";
+  }
+  auto at = std::ranges::lower_bound(matches_, *currentMatch_, {},
+                                     [](const Match &match) { return match.start; });
+  if (at == matches_.end() || at->start != *currentMatch_) {
+    return total + " matches";
+  }
+  return std::to_string(matches_.end() - at) + " of " + total;
+}
+
+bool Screen::findNext(bool older) {
+  updateFind();
+  if (matches_.empty()) {
+    return false;
+  }
+  size_t index;
+  if (!currentMatch_) {
+    index = matches_.size() - 1;
+  } else {
+    auto at = std::ranges::lower_bound(matches_, *currentMatch_, {},
+                                       [](const Match &match) { return match.start; }) -
+              matches_.begin();
+    auto count = static_cast<ptrdiff_t>(matches_.size());
+    index =
+        static_cast<size_t>(older ? (at > 0 ? at - 1 : count - 1) : (at + 1 < count ? at + 1 : 0));
+  }
+  selectMatch(matches_[index]);
+  return true;
+}
+
+void Screen::selectMatch(const Match &match) {
+  currentMatch_ = match.start;
+  unit_ = Unit::kCharacter;
+  anchorStart_ = match.start;
+  anchorEnd_ = match.end;
+  anchored_ = true;
+  select(match.end);
+  selectedByFind_ = true;
+
+  // The rows the panel covers do not count as in view. Half a screen of what is around a match is
+  // shown when it has to move.
+  auto top = retired_ - viewOffset_;
+  auto covered = panel_.width ? (panel_.y + panel_.height + cellHeight() - 1) / cellHeight() : 0;
+  if (match.start.line >= top + covered && match.start.line < top + rows_) {
+    return;
+  }
+  auto wanted = match.start.line > rows_ / 2 ? match.start.line - rows_ / 2 : 0;
+  scrollView(static_cast<int64_t>(retired_) - static_cast<int64_t>(wanted) -
+             static_cast<int64_t>(viewOffset_));
+}
+
+void Screen::matchRow(uint32_t row) {
+  matchedColumns_.assign(columns_, false);
+  if (matches_.empty()) {
+    return;
+  }
+  auto line = retired_ - viewOffset_ + row;
+  auto first = std::ranges::lower_bound(matches_, Point{line, 0}, {},
+                                        [](const Match &match) { return match.end; });
+  for (auto match = first; match != matches_.end() && match->start.line <= line; ++match) {
+    auto from = match->start.line == line ? match->start.column : 0;
+    auto to = match->end.line == line ? std::min(match->end.column, columns_) : columns_;
+    for (auto column = from; column < to; ++column) {
+      matchedColumns_[column] = true;
+    }
+  }
+}
+
+SkCanvas *Screen::showPanel(float width, float height) {
+  auto scale = static_cast<float>(window_->configuration().scale) / window::kUnitScale;
+  auto pixelWidth = static_cast<uint32_t>(std::ceil(width * scale));
+  auto pixelHeight = static_cast<uint32_t>(std::ceil(height * scale));
+  // Against the right of the text, clear of the scrollbar.
+  if (pixelWidth > textWidth_) {
+    pixelWidth = textWidth_;
+  }
+  auto *canvas = placeOverlay(panel_, textWidth_ - pixelWidth, 0, pixelWidth, pixelHeight);
+  return canvas;
+}
+
+void Screen::hidePanel() { removeOverlay(panel_); }
+
+bool Screen::overPanel(float x, float y) const {
+  if (!panel_.width) {
+    return false;
+  }
+  auto scale = static_cast<float>(window_->configuration().scale) / window::kUnitScale;
+  auto left = panel_.x / scale;
+  return x >= left && x < left + panel_.width / scale && y >= 0 && y < panel_.height / scale;
+}
+
+float Screen::panelX() const {
+  auto scale = static_cast<float>(window_->configuration().scale) / window::kUnitScale;
+  return panel_.x / scale;
+}
+
+float Screen::panelY() const { return 0; }
 
 bool Screen::jumpedRow(uint32_t row) const {
   return jumped_ && *jumped_ == retired_ - viewOffset_ + row;
@@ -823,13 +1051,15 @@ void Screen::paint(uint32_t row) {
   auto [selectedFrom, selectedTo] = selectedColumns(row);
   auto badge = badgeFor(row);
   auto jumped = jumpedRow(row);
+  matchRow(row);
   auto wanted = [&](uint32_t column) {
     return Painted{shownCell(column, row, badge),
                    cursorShown_ && (cursorY_ == row) && (cursorX_ == column),
                    column >= selectedFrom && column < selectedTo,
                    true,
                    jumped && column == 0,
-                   hovered_ && viewCellAt(column, row).link == hovered_};
+                   hovered_ && viewCellAt(column, row).link == hovered_,
+                   matchedColumns_[column]};
   };
 
   for (uint32_t column = 0; column < columns_;) {
@@ -871,7 +1101,9 @@ void Screen::paintCells(uint32_t row, uint32_t first, uint32_t last) {
   auto selected = [&](uint32_t column) { return column >= selectedFrom && column < selectedTo; };
   auto backgroundAt = [&](uint32_t column) {
     return selected(column) ? colors_.selection
-                            : pixelFor(viewCellAt(column, row).background, scheme_.background);
+           : matchedColumns_[column]
+               ? colors_.selectionRow
+               : pixelFor(viewCellAt(column, row).background, scheme_.background);
   };
 
   // Backgrounds first, a rectangle per run of one color, since most of a row is one color.
@@ -900,7 +1132,9 @@ void Screen::paintCells(uint32_t row, uint32_t first, uint32_t last) {
     SkAutoCanvasRestore restore(&canvas, true);
     canvas.clipRect(SkRect::MakeXYWH(left, top, span * cellWidth(), cellHeight()));
     auto &text = cell.bold && boldText_ ? *boldText_ : *text_;
-    auto color = drawing::opaque(selected(column) ? colors_.selectionText
+    auto color =
+        drawing::opaque(selected(column)          ? colors_.selectionText
+                        : matchedColumns_[column] ? colors_.text
                                                   : pixelFor(cell.foreground, scheme_.foreground));
     // A link is underlined, faintly until the pointer is over it.
     if (cell.link) {
@@ -949,8 +1183,10 @@ void Screen::paintCells(uint32_t row, uint32_t first, uint32_t last) {
 }
 
 void Screen::render() {
-  // Output may have changed the selected text, which ends the selection before it is painted.
+  // Output may have changed the selected text, which ends the selection before it is painted, and
+  // what the search found.
   checkSelection();
+  updateFind();
 
   // The rows that stay on screen keep their pixels, moved up in one copy however many lines went
   // by. Their stale flags moved with their cells. Scrolling a whole screen or more leaves every row
@@ -990,6 +1226,9 @@ void Screen::render() {
 void Screen::mark(uint32_t row) { staleRows_[row] = true; }
 
 void Screen::dirty(uint32_t row) {
+  if (!needle_.empty()) {
+    findFrom_ = std::min(findFrom_, retired_ + row);
+  }
   if (selecting() && retired_ + row >= start_.line && retired_ + row <= end_.line) {
     selectionTouched_ = true;
   }
@@ -1459,8 +1698,8 @@ void Screen::copy(const window::Frame &into, const std::vector<window::Rectangle
 }
 
 void Screen::placeOverlays(const window::Surface &surface) {
-  for (const auto *overlay : {&linkTarget_}) {
-    if (!overlay->width) {
+  for (const auto *overlay : {&linkTarget_, &panel_}) {
+    if (!overlay->width || overlay->x >= width_ || overlay->y >= height_) {
       continue;
     }
     auto bottom = std::min(overlay->y + overlay->height, height_);
@@ -1676,6 +1915,9 @@ bool Screen::resize() {
   cancelPointer();
   hovered_ = 0;
   removeOverlay(linkTarget_);
+  // Columns may have been cut, so what was found is searched for again, and the panel placed anew.
+  findFrom_ = needle_.empty() ? kNoLine : oldestLine();
+  removeOverlay(panel_);
   anchored_ = false;
   start_ = end_ = {};
   selectionText_.clear();

@@ -32,6 +32,7 @@ public:
     kNextPrompt,
     kSelectOutput,
     kNewTerminal,
+    kFind,
   };
 
   // The bytes one key event sends, with the text it types as the compositor's keymap gives it

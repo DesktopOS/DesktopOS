@@ -1526,6 +1526,51 @@ base::Task terminalSelectionTests(Harness &test) {
   }
   test.check(screen.linkAt(in(0), y) == "https://example/19999",
              "links no cell uses are collected to make room for new ones");
+
+  // Finding text searches the scrollback and the screen, follows output, and leaves its current
+  // match selected.
+  screen.setScrollback(0);
+  screen.setScrollback(terminal::Screen::kDefaultScrollback);
+  write("\33[H\33[2J");
+  write("alpha Beta alpha\r\ngamma\r\n");
+  for (unsigned line = 0; line < screen.rows() + 5; ++line) {
+    write("filler\r\n");
+  }
+  write("ALPHA\r\n");
+  screen.find("alpha");
+  test.check(screen.findStatus() == "1 of 3", "a search counts every match, from the newest");
+  test.check(screen.selection() == "ALPHA", "the newest match in view is selected, ignoring case");
+  test.check(screen.findNext(true) && screen.findStatus() == "2 of 3" &&
+                 screen.selection() == "alpha" && screen.viewOffset() > 0,
+             "moving older reaches into the scrollback and scrolls to it");
+  test.check(screen.findNext(true) && screen.findNext(true) && screen.findStatus() == "1 of 3",
+             "moving past the oldest match wraps to the newest");
+  screen.find("Beta");
+  test.check(screen.findStatus() == "1 of 1", "a capital makes the search exact");
+  screen.find("beta");
+  test.check(screen.findStatus() == "1 of 1", "lower case matches either case");
+  screen.find("beta x");
+  test.check(screen.findStatus() == "No matches", "text not there is reported");
+  screen.find("alpha");
+  write("alpha again\r\n");
+  test.check(screen.findStatus().ends_with(" of 4"), "output is searched as it arrives");
+  screen.scrollView(1);
+  screen.scrollView(-1);
+  screen.endFind();
+  test.check(screen.findStatus().empty() && screen.selecting(),
+             "ending the search leaves the match selected");
+  click(at(0), 0, 1);
+
+  // A match across a wrapped row, and one in a row that is erased.
+  write("\33[H\33[2J");
+  std::string wrappedRow(screen.columns() - 2, 'x');
+  write(wrappedRow + "seam");
+  screen.find("seam");
+  test.check(screen.findStatus() == "1 of 1" && screen.selection() == "seam",
+             "a match can cross a row that wrapped");
+  write("\33[H\33[2J");
+  test.check(screen.findStatus() == "No matches", "erased text is no longer found");
+  screen.endFind();
   test.executor.stop();
 }
 
