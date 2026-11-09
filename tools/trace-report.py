@@ -504,10 +504,10 @@ class Symbols:
 
     Anything that cannot be named keeps its object and offset, or its address."""
 
-    def __init__(self, trace: Trace, directory: str | None, kernel: str | None):
+    def __init__(self, trace: Trace, directory: str | None, kernel: str | None, testing: bool = False):
         self.trace = trace
         self.tool = faults.symbolizer()
-        self.files = faults.DebugFiles(directory) if directory else None
+        self.files = faults.DebugFiles(directory, testing) if directory else None
         self.kernel = kernel if kernel and os.path.exists(kernel) else None
 
         self.by_process: dict[int, list[Image]] = defaultdict(list)
@@ -1647,7 +1647,7 @@ def main(argv: list[str] | None = None) -> int:
         trace.samples = within(trace, arguments.within)
 
     directory, kernel = debug_locations(arguments.log, arguments.symbols, arguments.kernel)
-    symbols = Symbols(trace, directory, kernel)
+    symbols = Symbols(trace, directory, kernel, bool(arguments.log) and faults.log_is_from_test_media(arguments.log))
 
     if arguments.messages:
         text = messages_report(trace, schemas_location(arguments.log, arguments.schemas), arguments.process)

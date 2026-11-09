@@ -56,10 +56,11 @@ elif machine_arch[machine] != arch
   )
 endif
 
-# What the media are for. One build makes both modes' media from the same programs and libraries; a
-# mode decides whether the kernel defines DBG (DbgPrintf, the kernel self-tests and the checking that
-# goes with them), which program the Loader starts once the system volume is mounted, the log level,
-# and whether the test suite and its fixtures are installed. "test" boots the suite, which starts a
+# What the media are for. One build makes both modes' media from the same libraries and the same
+# program sources; a mode decides whether the kernel defines DBG (DbgPrintf, the kernel self-tests
+# and the checking that goes with them), whether the kernel and programs are built with the undefined
+# behavior checks (trap_sanitizer_flags), which program the Loader starts once the system volume is
+# mounted, the log level, and whether the test suite and its fixtures are installed. "test" boots the suite, which starts a
 # shell once it has passed; "production" is the product, and boots the shell. Each mode's media are
 # staged in out/<arch>/<mode>; see README.md#the-build-directories.
 build_modes = ['test', 'production']
@@ -377,8 +378,21 @@ preproc_flags = standard_flags + kernel_target_flags + arch_preproc_flags[arch] 
   '-D__LLVM_LIBC__=1',
 ]
 
+# Undefined behavior checks that execute a trap instruction instead of calling a runtime, for code
+# that only ships in test media. The trap arrives as an exception, which the kernel's fault report
+# already locates. Keeping the checks unmerged costs a little size but lets the report name the line
+# that failed. vptr needs a runtime and is left out. So is function, which reads the word before
+# every function pointer it calls through: a page fault of its own for code at the start of a
+# mapping, such as what a JIT or the suite's execution tests write.
+trap_sanitizer_flags = [
+  '-fsanitize=undefined',
+  '-fsanitize-trap=undefined',
+  '-fno-sanitize=vptr,function',
+  '-fno-sanitize-merge=undefined',
+]
+
 # What the kernel's own code adds per mode; see kernel/meson.build.
-kernel_mode_flags = {'test': ['-DDBG'], 'production': []}
+kernel_mode_flags = {'test': ['-DDBG'] + trap_sanitizer_flags, 'production': []}
 
 c_flags = preproc_flags + [
   '-nostdlibinc',
@@ -1533,6 +1547,7 @@ lldb_server = custom_target(
 package_manifests += files('ports/lldb/lldb-server.json')
 
 program_bin_map = {}
+test_program_bin_map = {}
 
 foreach name, sources : program_sources
   # The interfaces the program's shared objects already include. A program using one of those
@@ -1575,122 +1590,144 @@ foreach name, sources : program_sources
     ]
   endif
 
-  lib = static_library(
-    'program_' + name,
-    sources,
-    sources: program_edges,
-    # Linked whole, so a port is one archive by the final link and that link names one archive per
-    # program.
-    link_whole: upstream_libs + program_archives.get(name, []),
-    c_args: program_flags + program_extra_c_flags.get(name, []) + first_party_warning_flags,
-    cpp_args: program_flags + user_cxx_flags + capnp_include + capnp_defines + program_extra_flags.get(name, []) + first_party_warning_flags,
-    pic: false,
-  )
-
-  # Force extraction of _start and include all program objects. Resolve dependencies in order,
-  # placing schema archives before their encoding libraries and compiler-rt last. Dynamic programs
-  # use shared libraries; the Loader uses static archives.
-  if static_programs.contains(name)
-    # Only the Loader's. It is why base-rpc, capnp and kj are still built as archives.
-    link_libraries = [
-      base_startup_library,
-      mlibc_rtld_library,
-      base_rpc_library,
-      base_cpp_library,
-    ] + schema_archives + [
-      capnp_library,
-      kj_library,
-      cxx_library,
-      base_library,
-      compiler_rt_library,
-    ]
+  # A program with source of its own is built twice, plainly for production and with the undefined
+  # behavior checks for test media (see trap_sanitizer_flags). The test media are the only place
+  # those run, so the checks cost production nothing. A program only the test media hold has just
+  # the checked build, under its plain name, and a port with no source of its own just the one.
+  if test_app_programs.contains(name) or test_service_programs.contains(name)
+    program_variants = ['test']
+  elif sources.length() == 0
+    program_variants = ['production']
   else
-    # Archives first, then shared objects, the same dependency order as the static link: an archive
-    # only resolves the undefined symbols outstanding when the linker reaches it.
+    program_variants = ['production', 'test']
+  endif
+
+  foreach variant : program_variants
+    variant_flags = (variant == 'test') ? trap_sanitizer_flags : []
+    variant_prefix = (variant == 'test' and program_variants.length() > 1) ? 'test-' : ''
+
+    lib = static_library(
+      'program_' + variant_prefix + name,
+      sources,
+      sources: program_edges,
+      # Linked whole, so a port is one archive by the final link and that link names one archive per
+      # program.
+      link_whole: upstream_libs + program_archives.get(name, []),
+      c_args: program_flags + program_extra_c_flags.get(name, []) + first_party_warning_flags + variant_flags,
+      cpp_args: program_flags + user_cxx_flags + capnp_include + capnp_defines + program_extra_flags.get(name, []) + first_party_warning_flags + variant_flags,
+      pic: false,
+    )
+
+    # Force extraction of _start and include all program objects. Resolve dependencies in order,
+    # placing schema archives before their encoding libraries and compiler-rt last. Dynamic programs
+    # use shared libraries; the Loader uses static archives.
+    if static_programs.contains(name)
+      # Only the Loader's. It is why base-rpc, capnp and kj are still built as archives.
+      link_libraries = [
+        base_startup_library,
+        mlibc_rtld_library,
+        base_rpc_library,
+        base_cpp_library,
+      ] + schema_archives + [
+        capnp_library,
+        kj_library,
+        cxx_library,
+        base_library,
+        compiler_rt_library,
+      ]
+    else
+      # Archives first, then shared objects, the same dependency order as the static link: an archive
+      # only resolves the undefined symbols outstanding when the linker reaches it.
+      #
+      # base-rpc, capnp and kj are not listed, since they are inside libbase-cpp.so.
+      link_libraries = program_link_archives.get(name, []) + schema_archives + [base_dynamic_library] + program_library_objects + [
+        base_cpp_shared_library[0],
+        cxx_shared_library[0],
+        base_shared_library[0],
+        compiler_rt_library,
+      ]
+    endif
+
+    # Passed positionally, since how many schemas a program uses varies.
+    link_inputs = [lib] + link_libraries
+    link_arguments = ['--whole-archive', '@INPUT0@', '--no-whole-archive']
+    position = 1
+    foreach input : link_libraries
+      link_arguments += '@INPUT' + position.to_string() + '@'
+      position += 1
+    endforeach
+
+    # A static program is one image whose class hierarchy ends at this link, so the optimizer may
+    # devirtualize across all of it. A dynamic program shares classes with the objects it links
+    # against, so that is not true. The Loader is the only static program.
     #
-    # base-rpc, capnp and kj are not listed, since they are inside libbase-cpp.so.
-    link_libraries = program_link_archives.get(name, []) + schema_archives + [base_dynamic_library] + program_library_objects + [
-      base_cpp_shared_library[0],
-      cxx_shared_library[0],
-      base_shared_library[0],
-      compiler_rt_library,
-    ]
-  endif
+    # It is also the only one linked at a fixed address. Its code is generated position-independent
+    # anyway, since lld otherwise generates ThinLTO code for a fixed address with 32-bit absolute
+    # references, which x86-64 cannot link above 4 GB.
+    visibility_arguments = []
+    #
+    # frigg declares frg_panic weak and calls it only if it is defined, and an archive member is not
+    # extracted for a weak reference, so a static link leaves it at zero, which x86-64 code above 4 GB
+    # cannot reach with a 32-bit call. Pulling in mlibc's definition reports frigg's assertions too.
+    if static_programs.contains(name)
+      placement_arguments = [
+        '--image-base=' + loader_load_address,
+        '-mllvm',
+        '-relocation-model=pic',
+        '--undefined',
+        'frg_panic',
+      ]
+      visibility_arguments = ['--lto-whole-program-visibility']
+    else
+      placement_arguments = ['-pie']
+    endif
 
-  # Passed positionally, since how many schemas a program uses varies.
-  link_inputs = [lib] + link_libraries
-  link_arguments = ['--whole-archive', '@INPUT0@', '--no-whole-archive']
-  position = 1
-  foreach input : link_libraries
-    link_arguments += '@INPUT' + position.to_string() + '@'
-    position += 1
+    # The symbols kept and exported for objects opened later. --gc-sections would otherwise drop most
+    # of them, since an exported symbol nothing in the image calls is unreachable from _start.
+    if exporting_programs.contains(name)
+      visibility_arguments += '--export-dynamic'
+    endif
+    foreach symbol : program_exports.get(name, [])
+      visibility_arguments += '--export-dynamic-symbol=' + symbol
+    endforeach
+
+    target = custom_target(
+      variant_prefix + name,
+      output: [variant_prefix + name, variant_prefix + name + '.dbg'],
+      input: link_inputs,
+      build_by_default: true,
+      command: [
+        link_tool,
+        '--ld',
+        cross_tools['ld'],
+        '--objcopy',
+        cross_tools['objcopy'],
+        '--output',
+        '@OUTPUT0@',
+        '--debug-output',
+        '@OUTPUT1@',
+        '--style',
+        'program',
+        '--',
+        '-z',
+        'max-page-size=0x1000',
+      ] + placement_arguments + [
+        '--gc-sections',
+        # PT_GNU_EH_FRAME, which an unwinder uses to find frame descriptions at run time: the tables
+        # are in .eh_frame, but looking anything up in them needs the index this builds.
+        '--eh-frame-hdr',
+        '--undefined',
+        '_start',
+      ] + (program_stack_sizes.has_key(name) ? ['-z', 'stack-size=' + program_stack_sizes[name].to_string()] : []) + visibility_arguments + link_arguments,
+    )
+
+
+    if variant == 'test'
+      test_program_bin_map += {name: target[0]}
+    else
+      program_bin_map += {name: target[0]}
+    endif
   endforeach
-
-  # A static program is one image whose class hierarchy ends at this link, so the optimizer may
-  # devirtualize across all of it. A dynamic program shares classes with the objects it links
-  # against, so that is not true. The Loader is the only static program.
-  #
-  # It is also the only one linked at a fixed address. Its code is generated position-independent
-  # anyway, since lld otherwise generates ThinLTO code for a fixed address with 32-bit absolute
-  # references, which x86-64 cannot link above 4 GB.
-  visibility_arguments = []
-  #
-  # frigg declares frg_panic weak and calls it only if it is defined, and an archive member is not
-  # extracted for a weak reference, so a static link leaves it at zero, which x86-64 code above 4 GB
-  # cannot reach with a 32-bit call. Pulling in mlibc's definition reports frigg's assertions too.
-  if static_programs.contains(name)
-    placement_arguments = [
-      '--image-base=' + loader_load_address,
-      '-mllvm',
-      '-relocation-model=pic',
-      '--undefined',
-      'frg_panic',
-    ]
-    visibility_arguments = ['--lto-whole-program-visibility']
-  else
-    placement_arguments = ['-pie']
-  endif
-
-  # The symbols kept and exported for objects opened later. --gc-sections would otherwise drop most
-  # of them, since an exported symbol nothing in the image calls is unreachable from _start.
-  if exporting_programs.contains(name)
-    visibility_arguments += '--export-dynamic'
-  endif
-  foreach symbol : program_exports.get(name, [])
-    visibility_arguments += '--export-dynamic-symbol=' + symbol
-  endforeach
-
-  target = custom_target(
-    name,
-    output: [name, name + '.dbg'],
-    input: link_inputs,
-    build_by_default: true,
-    command: [
-      link_tool,
-      '--ld',
-      cross_tools['ld'],
-      '--objcopy',
-      cross_tools['objcopy'],
-      '--output',
-      '@OUTPUT0@',
-      '--debug-output',
-      '@OUTPUT1@',
-      '--style',
-      'program',
-      '--',
-      '-z',
-      'max-page-size=0x1000',
-    ] + placement_arguments + [
-      '--gc-sections',
-      # PT_GNU_EH_FRAME, which an unwinder uses to find frame descriptions at run time: the tables
-      # are in .eh_frame, but looking anything up in them needs the index this builds.
-      '--eh-frame-hdr',
-      '--undefined',
-      '_start',
-    ] + (program_stack_sizes.has_key(name) ? ['-z', 'stack-size=' + program_stack_sizes[name].to_string()] : []) + visibility_arguments + link_arguments,
-  )
-
-  program_bin_map += {name: target[0]}
 endforeach
 
 # Python's extension modules not built into the interpreter. One object each, named with the ABI tag
@@ -1816,7 +1853,6 @@ if arch == 'x86_64'
 endif
 
 boot_archive_command = [mkbootarchive_tool, '--output', '@OUTPUT@']
-boot_program_bins = []
 
 # Every shared object, as the volume holds them: a program is bound against those its DT_NEEDED
 # entries name, looked up by soname in /Desktop/Libraries.
@@ -1899,15 +1935,6 @@ foreach name, file : boot_libraries
   boot_archive_command += ['--entry', '/Desktop/Libraries/' + name, file]
 endforeach
 
-foreach name : boot_service_programs
-  boot_archive_command += [
-    '--entry',
-    '/Desktop/Services/' + name,
-    program_bin_map[name],
-  ]
-  boot_program_bins += program_bin_map[name]
-endforeach
-
 # Only declarations needed before the handover belong here. The system volume still receives all
 # package_manifests below.
 foreach manifest : boot_service_manifests
@@ -1946,13 +1973,14 @@ desktop_inputs = []
 test_desktop_command = []
 test_desktop_inputs = []
 
+# Where each program goes on the system volume. Each mode's media take that mode's build of it.
+desktop_programs = {}
+test_desktop_programs = {}
 foreach name : app_programs
-  desktop_command += ['--entry', '/Apps/' + name, program_bin_map[name]]
-  desktop_inputs += program_bin_map[name]
+  desktop_programs += {'/Apps/' + name: name}
 endforeach
 foreach name : test_app_programs
-  test_desktop_command += ['--entry', '/Apps/' + name, program_bin_map[name]]
-  test_desktop_inputs += program_bin_map[name]
+  test_desktop_programs += {'/Apps/' + name: name}
 endforeach
 
 # Built through the SDK rather than the program rules above, and run from the system install as
@@ -2132,12 +2160,10 @@ foreach name : toybox_commands
 endforeach
 
 foreach name : service_programs
-  desktop_command += ['--entry', '/Services/' + name, program_bin_map[name]]
-  desktop_inputs += program_bin_map[name]
+  desktop_programs += {'/Services/' + name: name}
 endforeach
 foreach name : test_service_programs
-  test_desktop_command += ['--entry', '/Services/' + name, program_bin_map[name]]
-  test_desktop_inputs += program_bin_map[name]
+  test_desktop_programs += {'/Services/' + name: name}
 endforeach
 
 foreach file : jq_test_files
@@ -2992,6 +3018,31 @@ foreach mode : build_modes
 
   mode_manifests = package_manifests + (testing ? test_package_manifests : [])
 
+  # This mode's build of each program.
+  mode_program_bins = {}
+  foreach name, target : program_bin_map
+    mode_program_bins += {name: target}
+  endforeach
+  if testing
+    foreach name, target : test_program_bin_map
+      mode_program_bins += {name: target}
+    endforeach
+  endif
+
+  mode_program_command = []
+  mode_program_inputs = []
+  foreach path, name : desktop_programs + (testing ? test_desktop_programs : {})
+    mode_program_command += ['--entry', path, mode_program_bins[name]]
+    mode_program_inputs += mode_program_bins[name]
+  endforeach
+
+  mode_boot_command = []
+  mode_boot_inputs = []
+  foreach name : boot_service_programs
+    mode_boot_command += ['--entry', '/Desktop/Services/' + name, mode_program_bins[name]]
+    mode_boot_inputs += mode_program_bins[name]
+  endforeach
+
   # Every manifest through the parser the Loader, Device Manager and Vfs read them with, as one
   # catalog per image; see services/loader/manifest_check.cpp. Both images depend on it.
   manifests_checked = custom_target(
@@ -3006,7 +3057,7 @@ foreach mode : build_modes
   # The mode's settings schemas and trust store, and the test media's additions. The seal's digest
   # is a second output, which the boot archive carries so the namespace can tell this build's system
   # volume from another build's with the same UUID. See services/storage.md.
-  mode_desktop_command = desktop_command + [
+  mode_desktop_command = desktop_command + mode_program_command + [
     '--entry',
     '/Settings/System/Boot.schema.json',
     boot_configurations[mode],
@@ -3017,7 +3068,7 @@ foreach mode : build_modes
     '/Data/ssl/cert.pem',
     openssl_trust_stores[mode],
   ] + (testing ? test_desktop_command : []) + ['--seal-output', '@OUTPUT1@']
-  mode_desktop_inputs = desktop_inputs + [
+  mode_desktop_inputs = desktop_inputs + mode_program_inputs + [
     boot_configurations[mode],
     log_schema,
     openssl_trust_stores[mode],
@@ -3038,7 +3089,7 @@ foreach mode : build_modes
   boot_archive = custom_target(
     mode + '-Boot.img',
     output: mode + '-Boot.img',
-    input: boot_program_bins + boot_service_manifests + [
+    input: mode_boot_inputs + boot_service_manifests + [
       base_shared_library[0],
       cxx_shared_library[0],
       base_cpp_shared_library[0],
@@ -3046,7 +3097,7 @@ foreach mode : build_modes
       log_schema,
       desktop_seal,
     ],
-    command: boot_archive_command + [
+    command: boot_archive_command + mode_boot_command + [
       '--entry',
       '/Desktop/Settings/System/Boot.schema.json',
       boot_configurations[mode],

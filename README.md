@@ -293,9 +293,11 @@ out/<arch>/<mode>/     a mode's boot disk and volumes, and the logs of its runs
 ```
 
 One build per architecture makes the media of both modes, `test` and `production`, from the
-same programs and libraries, which are compiled once. The modes differ in the kernel, which
-defines `DBG` in the test mode, in the program the Loader starts (the test suite or the shell),
-in the log level, and in whether the suite and its fixtures are installed. Everything a mode
+same libraries, which are compiled once, and the same program sources. The modes differ in the
+kernel, which defines `DBG` in the test mode, in whether the kernel and programs carry
+[undefined behavior checks](#undefined-behavior-checks), in the program the Loader starts (the
+test suite or the shell), in the log level, and in whether the suite and its fixtures are
+installed. Everything a mode
 installs, and its own kernel, are built under names starting with the mode (`test-Kernel`,
 `production-Desktop.img`), and staged without it in `out/<arch>/<mode>`, which is where
 `tools/run.py` boots them and keeps `run.log`. The QEMU arguments for each of the machine's device
@@ -303,12 +305,27 @@ sets (`qemu-command*.txt`) are staged beside them, so the directory boots on its
 `tools/run.py --no-build` boots it as it is, without configuring or building, on a machine with a
 copy of the repository that has `out/` and QEMU but no `build/`.
 
+A program the test media hold alone, like the suite, is built just once, under its plain name.
 A plain `ninja -C build/<arch>` builds and stages both modes; `test-system` and
 `production-system` are one mode's boot disk and volumes. The PC's other boot media are
 `<mode>-usb` (`Desktop.usb`, which `tools/deploy.py` writes), `<mode>-ramdisk` (`RamDisk.disk`)
 and `<mode>-netboot` (`Netboot/`, which `tools/netboot.py` and `tools/publish.py` serve). The
 tools build through these targets while holding the directory's build lock
 ([tools/buildlock.py](tools/buildlock.py)); a plain `ninja` does not wait for it.
+
+### Undefined behavior checks
+
+The test mode's kernel and each program with source of its own are built with
+`trap_sanitizer_flags` from [meson.build](meson.build): UBSan's undefined behavior checks, which
+execute a trap instruction instead of calling a runtime, so the kernel and programs need nothing
+added to link them. A failed check arrives as an exception, in a report `tools/faults.py` resolves
+to the failing line, since the checks are kept unmerged: a breakpoint exception on aarch64 (`brk`)
+and an invalid opcode exception on x86_64 (`ud1`); in the kernel, a panic naming the same. The
+`undefinedBehaviorChild` test confirms the trap is reached. Checks are off in production, which
+ships the plainly built programs.
+
+Libraries, whose code both modes share (`libbase.so`, `libui.so` and the others), carry no checks,
+because splitting them would mean a second build of each.
 
 What is in `out/` is a copy, made by [tools/stage.py](tools/stage.py) on every build, which costs
 nothing on APFS. A file only the build writes, such as `Desktop.img`, is copied again whenever

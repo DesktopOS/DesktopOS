@@ -637,6 +637,13 @@ int abortChild() {
   return 2;
 }
 
+// Signed overflow, which this program's test build turns into a trap; see trap_sanitizer_flags in
+// meson.build. Through a volatile so that nothing can see it coming when compiling.
+[[gnu::noinline]] int undefinedBehaviorChild() {
+  volatile int largest = INT_MAX;
+  return largest + 1;
+}
+
 #if defined(__x86_64__)
 // Sets the trap flag, which ring three may: the next instruction raises a single-step trap.
 [[gnu::noinline]] int trapFlagChild() {
@@ -1009,6 +1016,9 @@ int watchRights(LaunchedChild &launched) {
 int exceptionChild(const char *mode) {
   if (!strcmp(mode, "breakpoint")) {
     return breakpointChild();
+  }
+  if (!strcmp(mode, "undefined-behavior")) {
+    return undefinedBehaviorChild();
   }
 #if defined(__x86_64__)
   if (!strcmp(mode, "trap-flag")) {

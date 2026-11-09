@@ -20994,6 +20994,14 @@ static int debugTrapsEndTheProcess() {
 #if defined(__x86_64__)
   failures += runFaultingChild("--exception=trap-flag", SIGTRAP);
 #endif
+
+  // What undefined behavior ends a program with: a trap, which is brk on aarch64 and an undefined
+  // instruction on x86_64.
+#if defined(__x86_64__)
+  failures += runFaultingChild("--exception=undefined-behavior", SIGILL);
+#else
+  failures += runFaultingChild("--exception=undefined-behavior", SIGTRAP);
+#endif
   return failures;
 }
 

@@ -19,13 +19,14 @@ The lldb run is the one tools/toolchain.py builds from the toolchain's LLVM revi
 
 lldb is given the build's stripped objects, from a tree shaped like the system's install: its Desktop/Apps and
 Desktop/Libraries, under build/<arch>/debug-root, hold links to each program and library the build linked, and to the
-debug file beside it, which the object's GNU debug link names. Both modes install the same ones. Nothing there is
-copied, so the tree is current as soon as the build is. The server names the loaded libraries by their paths on the
-machine, which lldb maps into the tree. See ports/lldb/README.md.
+debug file beside it, which the object's GNU debug link names. A program with both a production build and a test build
+keeps the latter under the name it installs as in a tree of its own, debug-root/test, which --mode test chooses. Nothing
+there is copied, so the tree is current as soon as the build is. The server names the loaded libraries by their paths
+on the machine, which lldb maps into the tree. See ports/lldb/README.md.
 
 A minidump is read from a file on this machine, or by name from /State/CrashReporter on the user volume of a run in
-QEMU (out/<arch>/<mode>/Data.img), which is copied to out/<arch>/<mode>/crashes first. Its objects are found in the
-same tree, by name, and used only if their build IDs are the ones that ran. See services/crashreporter.md."""
+QEMU (out/<arch>/<mode>/Data.img), which is copied to out/<arch>/<mode>/crashes first. Its objects are found in both
+trees, by name, and used only if their build IDs are the ones that ran. See services/crashreporter.md."""
 
 from __future__ import annotations
 
@@ -45,6 +46,9 @@ import toolchain
 CRASHES = "/State/CrashReporter"
 
 # Build outputs that are not what the system installs: the SDK fixtures' builds and lldb-server's own CMake build.
+# How a program built both ways names its test build; see trap_sanitizer_flags in meson.build.
+TEST_BUILD_PREFIX = "test-"
+
 SKIPPED = {"sdk-fixtures", "lldb", "debug-root", "rust-fixtures", "libc-test"}
 
 
@@ -71,12 +75,18 @@ def make_debug_root(build: str) -> str:
             if not os.path.isfile(stripped):
                 continue
             object_name = os.path.basename(stripped)
+            # A test build of a program that also has a production build goes in a tree of its own.
+            tree = "."
+            if object_name.startswith(TEST_BUILD_PREFIX):
+                object_name = object_name[len(TEST_BUILD_PREFIX) :]
+                tree = "test"
             # A library's name has .so in it; everything else is a program.
             installed = "Libraries" if ".so" in object_name else "Apps"
-            found.setdefault(os.path.join(installed, object_name), (stripped, stripped + ".dbg"))
+            found.setdefault(os.path.join(tree, installed, object_name), (stripped, stripped + ".dbg"))
 
     for installed, (stripped, debug) in found.items():
-        destination = os.path.join(root, "Desktop", installed)
+        tree, installed = installed.split(os.sep, 1)
+        destination = os.path.join(root, tree, "Desktop", installed)
         os.makedirs(os.path.dirname(destination), exist_ok=True)
         link(stripped, destination)
         link(debug, destination + ".dbg")
@@ -159,7 +169,11 @@ def main() -> int:
         metavar="FILE",
         help="open a minidump: a file here, or a name in the user volume's reports, the newest if none is given",
     )
-    parser.add_argument("--mode", choices=MODES, help="with --dump, whose user volume to read (default: the newer)")
+    parser.add_argument(
+        "--mode",
+        choices=MODES,
+        help="with --dump, whose user volume to read (default: the newer); otherwise, test for a program's test build",
+    )
     parser.add_argument(
         "--lldb", default=None, help="the lldb to run (default: the toolchain's if built, else Xcode's through xcrun)"
     )
@@ -180,7 +194,11 @@ def main() -> int:
             return 1
         # The dump names each object by its path on the machine; lldb looks for a file of that name in each of
         # these directories, and takes it only if its build ID is the one the dump records.
-        directories = " ".join(os.path.join(root, "Desktop", each) for each in ("Apps", "Libraries"))
+        trees = (
+            os.path.join(root, "test", "Desktop", "Apps"),
+            *(os.path.join(root, "Desktop", each) for each in ("Apps", "Libraries")),
+        )
+        directories = " ".join(trees)
         commands = [
             f"settings set target.exec-search-paths {directories}",
             f"target create --core {dump}",
@@ -192,6 +210,10 @@ def main() -> int:
         return subprocess.run(arguments).returncode
 
     program = os.path.join(root, "Desktop", "Apps", options.program)
+    if options.mode == "test":
+        checked = os.path.join(root, "test", "Desktop", "Apps", options.program)
+        if os.path.exists(checked):
+            program = checked
     if not os.path.exists(program):
         print(f"{options.program} is not a program {os.path.relpath(build, ROOT)} built.", file=sys.stderr)
         return 1

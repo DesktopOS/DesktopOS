@@ -72,6 +72,10 @@ RAISED = re.compile(r"Raising software exception (\d+); the kernel should end th
 DELIBERATE = re.compile(r"Child\([^)]*\)")
 
 
+# How the compiler names the frame holding a trap's reason; see describe.
+TRAP_REASON = "__clang_trap_msg$"
+
+
 def symbolizer() -> str | None:
     # The copy beside the compiler the images were built with reads its debug data best.
     built = os.path.join(ROOT, "build", "toolchain", "install", "bin", "llvm-symbolizer")
@@ -94,10 +98,14 @@ class DebugFiles:
     """The .dbg files under a build directory, by the name of the object each describes.
 
     Executables and the Python extensions sit at the top of the build directory, and ported libraries such as Mesa's
-    beside where they were built, so the whole tree is searched. Only once, and only when a fault needs it."""
+    beside where they were built, so the whole tree is searched. Only once, and only when a fault needs it.
 
-    def __init__(self, directory: str):
+    A log from the test media ran the checked build of each program that has one, test-<name>; see
+    trap_sanitizer_flags in meson.build."""
+
+    def __init__(self, directory: str, testing: bool = False):
         self.directory = directory
+        self.testing = testing
         self.found: dict[str, str] | None = None
 
     def find(self, name: str) -> str | None:
@@ -105,6 +113,11 @@ class DebugFiles:
         name = os.path.basename(name)
 
         # Most faults are in executables, which are at the top.
+        if self.testing:
+            beside = os.path.join(self.directory, "test-" + name + ".dbg")
+            if os.path.exists(beside):
+                return beside
+
         beside = os.path.join(self.directory, name + ".dbg")
         if os.path.exists(beside):
             return beside
@@ -126,7 +139,16 @@ def describe(tool: str, debug: str, address: str) -> str:
     if len(lines) < 2 or lines[0] == "??":
         return "no symbol"
 
-    return lines[0] + "  " + os.path.relpath(lines[1].split(":")[0], ROOT) + ":" + lines[1].split(":")[1]
+    def where(location: str) -> str:
+        path, line = location.split(":")[:2]
+        return os.path.relpath(path, ROOT) + ":" + line
+
+    # A failed undefined behavior check: the compiler records the check it was in a frame of its own at line zero,
+    # whose caller is the code that failed it.
+    if lines[0].startswith(TRAP_REASON) and len(lines) >= 4:
+        return lines[2] + "  " + where(lines[3]) + "  (" + lines[0].split("$")[-1] + ")"
+
+    return lines[0] + "  " + where(lines[1])
 
 
 def locate(fault: re.Match) -> tuple[str, str]:
@@ -258,6 +280,13 @@ def debug_directory(log: str) -> str:
     return directory
 
 
+def log_is_from_test_media(log: str) -> bool:
+    """Whether `log` is one tools/run.py kept in out/<arch>/test, which ran the programs' test builds."""
+    directory = os.path.realpath(os.path.dirname(os.path.abspath(log)))
+    parts = os.path.relpath(directory, os.path.realpath(OUT)).split(os.sep)
+    return len(parts) == 2 and parts[0] in ARCHITECTURES and parts[1] == "test"
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("log", nargs="?", help="a run.log captured by tools/run.py --headless")
@@ -275,7 +304,7 @@ def main() -> int:
     if not arguments.log:
         parser.error("a log is required")
 
-    files = DebugFiles(arguments.directory or debug_directory(arguments.log))
+    files = DebugFiles(arguments.directory or debug_directory(arguments.log), log_is_from_test_media(arguments.log))
     tool = symbolizer()
     if not tool:
         print("llvm-symbolizer was not found; addresses are printed unresolved.", file=sys.stderr)
