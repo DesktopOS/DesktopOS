@@ -496,6 +496,12 @@ bool Graphics::enableClockGating() {
     return false;
   }
 
+  if (!ungated_) {
+    ungated_ = Ungated{mmio_.read(kGcRlcCgttMgcgOverride), mmio_.read(kGcCpMemSlpCntl),
+                       mmio_.read(kGcRlcCgcgCglsCtrl3d), mmio_.read(kGcCpRbWptrPollCntl),
+                       mmio_.read(kGcRlcCgcgCglsCtrl)};
+  }
+
   mmio_.modify(kGcRlcCgttMgcgOverride, kMgcgOverrideFirst, 0);
   mmio_.modify(kGcCpMemSlpCntl, 0, kCpMemLightSleep);
   mmio_.modify(kGcRlcCgttMgcgOverride, kMgcgOverrideRlc, 0);
@@ -519,10 +525,18 @@ bool Graphics::disableClockGating() {
   }
 
   // Coarse-grain gating before medium-grain, as amdgpu orders it.
-  mmio_.modify(kGcRlcCgcgCglsCtrl, kCgcgCglsEnable, 0);
-  mmio_.modify(kGcRlcCgcgCglsCtrl3d, kCgcgCglsEnable, 0);
-  mmio_.modify(kGcRlcCgttMgcgOverride, 0, kMgcgOverrideFirst | kMgcgOverrideRlc);
-  mmio_.modify(kGcCpMemSlpCntl, kCpMemLightSleep, 0);
+  if (ungated_) {
+    mmio_.write(kGcRlcCgcgCglsCtrl, ungated_->cgcg);
+    mmio_.write(kGcRlcCgcgCglsCtrl3d, ungated_->cgcg3d);
+    mmio_.write(kGcRlcCgttMgcgOverride, ungated_->mgcgOverride);
+    mmio_.write(kGcCpMemSlpCntl, ungated_->memorySleep);
+    mmio_.write(kGcCpRbWptrPollCntl, ungated_->wptrPoll);
+  } else {
+    mmio_.modify(kGcRlcCgcgCglsCtrl, kCgcgCglsEnable, 0);
+    mmio_.modify(kGcRlcCgcgCglsCtrl3d, kCgcgCglsEnable, 0);
+    mmio_.modify(kGcRlcCgttMgcgOverride, 0, kMgcgOverrideFirst | kMgcgOverrideRlc);
+    mmio_.modify(kGcCpMemSlpCntl, kCpMemLightSleep, 0);
+  }
 
   mmio_.write(kGcRlcSafeMode, kRlcSafeModeCommand);
   return true;

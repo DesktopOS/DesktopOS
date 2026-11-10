@@ -12,6 +12,7 @@
 #include "ring.h"
 
 #include <cstdint>
+#include <optional>
 #include <span>
 
 namespace desktop::amdgpu {
@@ -83,9 +84,12 @@ public:
   bool enableClockGating();
 
   // gfx_v9_0_update_gfx_clock_gating turning gating off, as amdgpu's suspend does before the RLC
-  // and CP stop: coarse-grain and 3D gating and light sleep off, then medium-grain gating
-  // overridden and the CP's memory light sleep off, in RLC safe mode, so the RLC and CP start
-  // again as they did at bind. False if the RLC is not running or did not enter safe mode.
+  // and CP stop, in RLC safe mode, so the RLC and CP start again as they did at bind: the
+  // registers enableClockGating changed written back as its first call found them, coarse-grain
+  // and 3D gating before medium-grain gating and the CP's memory light sleep, as amdgpu orders
+  // them. amdgpu's own disable leaves the coarse-grain overrides cleared and 3D gating's other
+  // fields changed, and a reset that restarted the engines over them left the CP stalled before
+  // its ring test. False if the RLC is not running or did not enter safe mode.
   bool disableClockGating();
 
   // gfx_v9_0_enable_gfx_cg_power_gating: RLC_PG_CNTL's GFX_POWER_GATING_ENABLE set in RLC safe
@@ -144,5 +148,15 @@ private:
   // In dwords, from the ring's start; it only grows, and wraps when used as an index.
   uint64_t wptr_ = 0;
   uint32_t fenceValue_ = 0;
+
+  // What enableClockGating's first call found in the registers it changes.
+  struct Ungated {
+    uint32_t mgcgOverride;
+    uint32_t memorySleep;
+    uint32_t cgcg3d;
+    uint32_t wptrPoll;
+    uint32_t cgcg;
+  };
+  std::optional<Ungated> ungated_;
 };
 } // namespace desktop::amdgpu

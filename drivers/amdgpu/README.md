@@ -361,8 +361,11 @@ every sample. If 50 wakes in a row find it on, it logs
 that GFXOFF has not been seen to switch the engine off. `gfxoff=0` on the boot
 command line keeps the engine powered, and skips the clock gating and the doorbell
 switch too. `gfxcg=0` skips only the clock gating. After a reset, all of it stays off until
-the next suspend to RAM, as `gfxoff=0` leaves it (see [Resetting the GPU](#resetting-the-gpu)),
-and a suspend turns power gating off before the RLC stops, as amdgpu's does.
+the next suspend to RAM, as `gfxoff=0` leaves it (see [Resetting the GPU](#resetting-the-gpu)).
+A suspend turns power gating off before the RLC stops, as amdgpu's does, and clock gating off
+by writing back what the registers held before it was first turned on: amdgpu's own disable
+leaves the coarse-grain overrides cleared, and a reset that started the CP again over them
+failed its ring test the way a gated CP misses a write pointer moved by register.
 
 The check for a submission that has waited too long (1 s, every 250 ms) runs only
 while one is outstanding, so an idle GPU does not wake the driver. A ring that has then

@@ -1059,9 +1059,11 @@ private:
   // message registers, and each compute queue.
   void reportReset(const char *when) const {
     base::logInfo("%s", when);
-    for (const auto *reg : {&kMcVmFbLocationBase, &kMcVmFbLocationTop, &kGbAddrConfig, &kGrbmStatus,
-                            &kGrbmStatus2, &kCpMeCntl, &kCpMecCntl, &kRlcCntl, &kGcCpMec1InstrPntr,
-                            &kGcCpcUtcl1Status, &kMp0C2pMsg81, &kMp1C2pMsg90}) {
+    for (const auto *reg :
+         {&kMcVmFbLocationBase, &kMcVmFbLocationTop, &kGbAddrConfig, &kGrbmStatus, &kGrbmStatus2,
+          &kCpMeCntl, &kCpMecCntl, &kRlcCntl, &kGcCpMec1InstrPntr, &kGcCpcUtcl1Status,
+          &kGcRlcCgttMgcgOverride, &kGcRlcCgcgCglsCtrl, &kGcRlcCgcgCglsCtrl3d, &kGcCpMemSlpCntl,
+          &kGcCpRbWptrPollCntl, &kGcRlcPgCntl, &kGcCpIntCntlRing0, &kMp0C2pMsg81, &kMp1C2pMsg90}) {
       dump(*reg);
     }
     for (const auto *hub : {&gfxHub_, &hub_}) {
