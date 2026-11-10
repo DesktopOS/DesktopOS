@@ -331,8 +331,9 @@ kernel's own parser as well as `iasl`:
   controllers, and the hardware set's AHCI and NVMe, are on PCIe already. `tools/run.py test aarch64
   --headless --iommu` passes the whole suite under HVF with every PCI device translated
   (2026-11-09, QEMU 11.1.2), with no fault logged but the test device's. HVF keeps GICv2m, and a
-  TCG run with `msi=its` would cover interrupt isolation, which is untried. Making `--iommu` the
-  default is undecided: it moves the virtio set off virtio-mmio.
+  TCG run with `msi=its` would cover interrupt isolation, which is untried. `--iommu` stays opt-in:
+  it is measurably slower in one workload (below), and it cannot be combined with `--graphics
+  vulkan`, whose UTM machine has neither the test device nor message interrupts for virtio-pci.
 - **AMD-Vi under QEMU.** QEMU 11.1.2's `amd-iommu` builds an IVRS for its unit, which the kernel
   finds: one IVHD of type 11h with an entry for each function and the I/O APIC as 00:14.0, and no
   HPET, alias or ACPI device, so the laptop's table is the one that exercises those. How complete
@@ -356,10 +357,19 @@ kernel's own parser as well as `iasl`:
 - **The laptop.** The suite and ordinary use with the event log empty, across every device that
   does DMA: the GPU (graphics, compute, SDMA, VCN, display and the PSP's firmware loads), Wi-Fi,
   Ethernet, NVMe, HDA, xHCI and the MP2, and through suspend and resume.
-- **Cost.** Nothing has been measured. Suite time with and without `--iommu`, under HVF and TCG, is
-  to be recorded with the command, configuration and date. QEMU translates each access in software,
-  so translated devices will be slower there; on hardware the cost is IOTLB misses, which tables
-  that rarely change keep few.
+- **Cost under HVF.** On 2026-11-09, on an M4 Mac mini under HVF with QEMU 11.1.2, comparing
+  `tools/run.py test aarch64 --headless --fresh` with and without `--iommu`:
+  - The whole suite took 104.3 s without and 104.3 and 104.5 s with, over two runs each.
+  - `--tests measureWrites --command-line measure=writes` wrote back 32 MB written in 4 KB,
+    64 KB and 1 MB writes, through virtio-blk on close, in 60–62, 86–88 and 51–52 ms without, and
+    61–65, 86–87 and 51–52 ms with, over two runs each. (On the 1 MB pass the benchmark runs out
+    of room on the data volume and writes 29 MB.)
+  - `--tests measureComposition --command-line measure=composition` gave medians within 3% of each
+    other for every workload but one, over four runs each: presenting a moving overlay took a
+    median 1.25 ms without and 1.32 ms with, and every run with was slower than every run without.
+
+  Under TCG nothing has been measured. On hardware the cost is IOTLB misses, which tables that
+  rarely change keep few.
 
 ## Phases
 

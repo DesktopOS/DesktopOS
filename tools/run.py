@@ -1439,6 +1439,12 @@ def main() -> int:
             " across the reset, and it chooses its own tests."
         )
 
+    if arguments.iommu and arguments.graphics == "vulkan":
+        raise SystemExit(
+            "--iommu needs QEMU's own machine: UTM's, which --graphics vulkan boots, has no iommu-testdev and no"
+            " message interrupts for the virtio devices --iommu moves to PCI."
+        )
+
     if arguments.usb and arguments.headless:
         raise SystemExit(
             "--usb is for plugging a device in by hand, and --headless stops the machine as soon as it"
