@@ -12590,6 +12590,10 @@ static int commitFile(const std::string &path);
 // write, to close (which writes the file back) and to commit: 32 MB, or 8,192 writes where that is
 // less. On the user volume, then on /tmp, where nothing is written back and each write costs only
 // its round trips. See services/storage.md, Write throughput.
+//
+// The blocks of the pass before are free only once a commit releases them, and the test build's
+// data volume does not hold two passes' files. So each pass on the volume starts by removing that
+// file and committing, before its clock starts.
 static int measureWrites() {
   constexpr size_t kLength = 32 * 1024 * 1024;
   constexpr size_t kMostWrites = 8192;
@@ -12598,6 +12602,15 @@ static int measureWrites() {
     auto onVolume = path.starts_with("/Home/");
     for (size_t chunk : {size_t(256), size_t(4096), size_t(65536), size_t(1024 * 1024)}) {
       unlink(path.c_str());
+      if (onVolume) {
+        // Committing an empty file commits the removal with it, and the file is removed again.
+        auto empty = open(path.c_str(), O_CREAT | O_WRONLY | O_TRUNC, 0644);
+        failures += (empty < 0) || (fsync(empty) != 0);
+        if (empty >= 0) {
+          close(empty);
+        }
+        unlink(path.c_str());
+      }
       auto length = std::min(kLength, chunk * kMostWrites);
       std::vector<unsigned char> buffer(chunk, 0x5a);
       auto start = nowMicroseconds();

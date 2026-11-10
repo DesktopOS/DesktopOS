@@ -1969,11 +1969,21 @@ base::Async<SystemCallError> Volume::State::prepare(size_t index, uint64_t &offs
   // again. Only for large growth, since desktopfs counts its free space by walking every changed
   // file; a small range runs out at most a little way past the free space. Holes inside the old
   // length are not counted, so this refuses only what certainly cannot fit.
+  //
+  // What was freed since the last commit is not free until a commit releases it, which allocation
+  // makes when it runs short. So growth that does not fit commits and is measured again, rather
+  // than being refused space that allocating it would have found.
   constexpr uint64_t kCheckedGrowth = 1024 * 1024;
   if ((end > before) && (end - std::max(offset, before) >= kCheckedGrowth)) {
+    auto growth = end - std::max(offset, before);
     Space space;
-    if (co_await format->space(*reader, space) && space.blockSize &&
-        ((end - std::max(offset, before)) / space.blockSize > space.freeBlocks)) {
+    auto tooLarge = co_await format->space(*reader, space) && space.blockSize &&
+                    (growth / space.blockSize > space.freeBlocks);
+    if (tooLarge && co_await format->commit(*reader)) {
+      tooLarge = co_await format->space(*reader, space) && space.blockSize &&
+                 (growth / space.blockSize > space.freeBlocks);
+    }
+    if (tooLarge) {
       co_return SystemCallError::kNoMemory;
     }
   }

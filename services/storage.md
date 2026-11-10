@@ -306,7 +306,10 @@ device works on a piece, its blocks are marked used so nothing allocates and wri
 them, and `committing_` is held so no commit writes the map with them marked.
 An allocation that finds the volume full waits for the piece rather than failing,
 and the free space `statvfs` and `Stats.space` report counts the piece as free, as
-does the check that refuses a write growing a file by more than the volume has free.
+does the check that refuses a write growing a file by more than the volume has free (made
+for growth of a megabyte or more). That check commits and looks again before refusing, since blocks freed since the last
+commit are not counted free until one releases them; allocation commits for them the same way
+when it runs short (`DesktopFormat::obtain`).
 A failed discard stops discards on that volume until it is mounted again.
 
 `Stats.space` reports `discardedBlocks`, the blocks the device has been told about
