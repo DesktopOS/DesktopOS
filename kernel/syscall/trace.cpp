@@ -8,7 +8,11 @@
  **********************************************************/
 #include "syscall_int.h"
 
+#include <algorithm>
+#include <kernel/system.h>
 #include <kernel/trace.h>
+#include <memory>
+#include <new>
 #include <string.h>
 
 // The kernel side of common-include/base/system/trace.h.
@@ -34,16 +38,15 @@ SystemCallError traceControl(uint64_t categories, uint64_t *previous) {
   return SystemCallError::kSuccess;
 }
 
-SystemCallError traceFlushKernel() {
-  // Flush first. Scheduling records and samples carry only IDs (the scheduler should not copy names
-  // on every switch), so process names are added here, and a name appended to a full buffer would
-  // be dropped.
-  kernel::traceFlushAll();
-
-  // At passive level with nothing held, so walking the live list is allowed here, unlike at the
-  // switch. Only a process that started and exited between two flushes goes unnamed, and the report
-  // shows "process <id>" for it.
-  auto sampling = kernel::traceEnabled(TraceCategory::kSample);
+namespace {
+// Records the name of every live process, and the objects each has placed, into the buffers.
+// Samples and scheduling records carry only IDs (the scheduler should not copy names on every
+// switch), so a drain adds them first. At passive level with nothing held, so walking the live list
+// is allowed here, unlike at the switch. Only a process that started and exited between two drains
+// goes unnamed, and the report shows "process <id>" for it. `always` records them whether or not a
+// category that needs them is still on, for a reader that switched sampling off before draining.
+void nameProcesses(bool always) {
+  auto sampling = always || kernel::traceEnabled(TraceCategory::kSample);
   if (kernel::traceEnabled(TraceCategory::kSched) || sampling) {
     desktop::ProcessListEntry entries[kMaxProcessListBatch];
     uint64_t after = 0;
@@ -84,11 +87,69 @@ SystemCallError traceFlushKernel() {
   if (sampling) {
     uint64_t id = 0;
     while (auto space = Process::nextRunningSpace(id, id)) {
-      space->traceImages();
+      space->traceImages(always);
     }
   }
+}
+} // namespace
 
-  kernel::traceFlushAll();
+SystemCallError traceFlushKernel() {
+  // Flush first, since a name appended to a full buffer would be dropped.
+  auto result = kernel::traceFlushAll();
+  if (result != SystemCallError::kSuccess) {
+    return result;
+  }
+
+  nameProcesses(false);
+  return kernel::traceFlushAll();
+}
+
+SystemCallError traceReadKernel(SystemHandle system, bool name, void *buffer, size_t *length) {
+  auto &caller = *currentProcess();
+
+  SystemRights rights;
+  if (!caller.handles().lookup<System>(slotOf(system), rights)) {
+    return SystemCallError::kBadFile;
+  }
+
+  if (!hasRights(rights, SystemRights::kReadLog)) {
+    return SystemCallError::kAccessDenied;
+  }
+
+  auto &space = caller.addressSpace();
+  size_t capacity = 0;
+  if (!isWritable(space, length) || !space.copyOut(&capacity, length, sizeof(capacity)) ||
+      !isUserRange(buffer, capacity)) {
+    return SystemCallError::kFault;
+  }
+
+  // Through the kernel heap rather than the stack, since a reader asks for tens of kilobytes at a
+  // time, and not past what one RPC reply carries, which is all the Logger relays.
+  constexpr size_t kMostAtOnce = 64 * 1024;
+  capacity = std::min(capacity, kMostAtOnce);
+  std::unique_ptr<char[]> staged(new (std::nothrow) char[capacity ? capacity : 1]);
+  if (!staged) {
+    return SystemCallError::kNoMemory;
+  }
+
+  if (name) {
+    nameProcesses(true);
+  }
+
+  size_t copied = 0;
+  auto result = kernel::traceRead(staged.get(), capacity, copied);
+  if (result != SystemCallError::kSuccess) {
+    return result;
+  }
+
+  if (copied && !isWritable(space, buffer, copied)) {
+    return SystemCallError::kFault;
+  }
+
+  if (copied) {
+    space.copyIn(buffer, staged.get(), copied);
+  }
+  space.copyIn(length, &copied, sizeof(copied));
   return SystemCallError::kSuccess;
 }
 } // namespace desktop::kernel::syscall

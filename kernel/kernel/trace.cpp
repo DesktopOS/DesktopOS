@@ -40,13 +40,25 @@ constexpr uint64_t kKernelCategories =
     traceCategoryBit(TraceCategory::kCompress) | traceCategoryBit(TraceCategory::kPower) |
     traceCategoryBit(TraceCategory::kSample);
 
+// What one processor records into, and a spare it drains from. Records go only into `bytes`, by
+// the processor that owns it, with interrupts held off. Draining asks every processor to swap its
+// two (see swap()), which is atomic with its appends, and reads the spare, which nothing appends
+// to, at passive level and as slowly as the reader likes.
 struct Buffer {
   uint8_t *bytes;
   size_t used;
   uint64_t sequence;
   uint64_t dropped;
   bool named;
+
+  // Made by the first drain. What it holds runs from `spareRead` to `spareUsed`.
+  uint8_t *spare;
+  size_t spareUsed;
+  size_t spareRead;
 };
+
+// Held by whoever drains, so the spares are read by one at a time and swapped only once empty.
+std::atomic_bool Draining{false};
 
 // Allocated on the first trace request and kept, since tracing is often toggled repeatedly during
 // an investigation.
@@ -151,23 +163,107 @@ size_t blockEnd(const uint8_t *bytes, size_t used, size_t at) {
   return (end > at) ? end : used;
 }
 
-void writeBlock(Buffer &held, unsigned processor, const uint8_t *from, size_t length) {
-  char line[64 + (((kBlockBytes + 2) / 3) * 4) + 2];
+// The longest line a block makes.
+constexpr size_t kLineBytes = 64 + (((kBlockBytes + 2) / 3) * 4) + 2;
 
-  // The kernel is process ID zero, with per-processor rather than per-thread streams. The second
-  // field names a stream; the records carry the actual thread.
-  auto used = snprintf(line, sizeof(line), "%s0 %u %llu ", kTraceLinePrefix, processor,
+// One block as a line: the kernel is process ID zero, with per-processor rather than per-thread
+// streams. The second field names a stream; the records carry the actual thread. Zero if it would
+// not fit, which a block never does.
+size_t formatBlock(const Buffer &held, unsigned processor, const uint8_t *from, size_t length,
+                   char *line) {
+  auto used = snprintf(line, kLineBytes, "%s0 %u %llu ", kTraceLinePrefix, processor,
                        static_cast<unsigned long long>(held.sequence));
-  if ((used < 0) || (static_cast<size_t>(used) >= sizeof(line))) {
-    return;
+  if ((used < 0) || (static_cast<size_t>(used) >= kLineBytes)) {
+    return 0;
   }
 
   auto at = static_cast<size_t>(used);
   at += encodeBase64(from, length, line + at);
   line[at++] = '\n';
+  return at;
+}
 
-  debugWrite(line, at);
-  ++held.sequence;
+// Run on every processor by ipiCall: the records so far become the spare's, and recording goes on
+// into what the spare was. At IPI level, below what an append raises to, so never in the middle of
+// one.
+void swap(void *) {
+  auto *buffers = Buffers;
+  auto processor = currentPcb()->number;
+  if (!buffers || (processor >= buffers->size())) {
+    return;
+  }
+
+  InterruptProtection::Region protection(Irql::kHigh);
+  auto &held = (*buffers)[processor];
+  auto *drained = held.bytes;
+  held.bytes = held.spare;
+  held.spare = drained;
+  held.spareUsed = held.used;
+  held.spareRead = 0;
+  held.used = 0;
+
+  // Losses are reported in the next records, which need room to be; this is the first room.
+  if (held.dropped) {
+    auto lost = held.dropped;
+    held.dropped = 0;
+    append(held, TraceKind::kDrop, TraceCategory::kSched, "dropped", 0, lost, 0);
+  }
+}
+
+// Hands `sink` each line of what the processors have recorded, oldest first for each, until it
+// refuses one, which stays for the next drain. Swaps at most once, so a drain ends with what was
+// recorded before it started even while recording goes on. False only if the spares could not be
+// made.
+template <typename Sink> bool drain(Sink &&sink) {
+  auto *buffers = Buffers;
+  if (!buffers) {
+    return true;
+  }
+
+  // Waited for rather than refused: a drain is a reader's call or a test's flush, and both want
+  // what is recorded.
+  auto expected = false;
+  while (!Draining.compare_exchange_weak(expected, true, std::memory_order_acquire)) {
+    expected = false;
+    cpuRelax();
+  }
+
+  auto ok = true;
+  for (auto &held : *buffers) {
+    if (!held.spare) {
+      held.spare = new (std::nothrow) uint8_t[kBufferBytes];
+      ok = ok && held.spare;
+    }
+  }
+
+  for (auto swapped = false; ok;) {
+    for (unsigned processor = 0; processor < buffers->size(); ++processor) {
+      auto &held = (*buffers)[processor];
+      while (held.spareRead < held.spareUsed) {
+        auto end = blockEnd(held.spare, held.spareUsed, held.spareRead);
+        char line[kLineBytes];
+        auto length =
+            formatBlock(held, processor, held.spare + held.spareRead, end - held.spareRead, line);
+        if (length && !sink(line, length)) {
+          Draining.store(false, std::memory_order_release);
+          return true;
+        }
+
+        ++held.sequence;
+        held.spareRead = end;
+      }
+    }
+
+    if (swapped) {
+      break;
+    }
+
+    ipiCall(swap);
+    swapped = true;
+  }
+
+  Draining.store(false, std::memory_order_release);
+  return ok;
 }
 
 } // namespace
@@ -232,7 +328,7 @@ SystemCallError traceSetCategories(uint64_t categories, uint64_t *previous) {
         return SystemCallError::kNoMemory;
       }
 
-      made->push_back(Buffer{bytes, 0, 0, 0, false});
+      made->push_back(Buffer{bytes, 0, 0, 0, false, nullptr, 0, 0});
     }
 
     // Published only once every buffer exists, so a trace point cannot see a half-built vector.
@@ -253,40 +349,27 @@ SystemCallError traceSetCategories(uint64_t categories, uint64_t *previous) {
   return SystemCallError::kSuccess;
 }
 
-void traceFlushAll() {
-  auto *buffers = Buffers;
-  if (!buffers) {
-    return;
-  }
+SystemCallError traceFlushAll() {
+  // Each line written under the port's lock, outside any protection, since it would otherwise run
+  // at high level for the whole transfer.
+  auto ok = drain([](const char *line, size_t length) {
+    debugWrite(line, length);
+    return true;
+  });
+  return ok ? SystemCallError::kSuccess : SystemCallError::kNoMemory;
+}
 
-  for (unsigned processor = 0; processor < buffers->size(); ++processor) {
-    auto &held = (*buffers)[processor];
-
-    // Taken from the trace points under protection, so nothing is appending to the buffer being
-    // written. The write itself happens outside, since it takes the port's lock and would otherwise
-    // run at high level for the whole transfer.
-    size_t used = 0;
-    {
-      InterruptProtection::Region protection(Irql::kHigh);
-      used = held.used;
-      held.used = 0;
+SystemCallError traceRead(char *into, size_t capacity, size_t &copied) {
+  copied = 0;
+  auto ok = drain([&](const char *line, size_t length) {
+    if (length > capacity - copied) {
+      return false;
     }
 
-    for (size_t at = 0; at < used;) {
-      auto end = blockEnd(held.bytes, used, at);
-      writeBlock(held, processor, held.bytes + at, end - at);
-      at = end;
-    }
-
-    // Report drops now that there is room. Otherwise a drop is reported by the next appended
-    // record, and a buffer that filled and stayed full has none, so the run's losses would go
-    // unreported.
-    InterruptProtection::Region protection(Irql::kHigh);
-    if (held.dropped) {
-      auto lost = held.dropped;
-      held.dropped = 0;
-      append(held, TraceKind::kDrop, TraceCategory::kSched, "dropped", 0, lost, 0);
-    }
-  }
+    memcpy(into + copied, line, length);
+    copied += length;
+    return true;
+  });
+  return ok ? SystemCallError::kSuccess : SystemCallError::kNoMemory;
 }
 } // namespace desktop::kernel

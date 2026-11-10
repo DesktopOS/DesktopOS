@@ -7,7 +7,9 @@
  *   Desktop Kernel Core Component
  **********************************************************/
 #pragma once
+#include <base/system/handle.h>
 #include <base/system/systemcall.h>
+#include <stddef.h>
 #include <stdint.h>
 
 namespace desktop::base {
@@ -24,6 +26,18 @@ SystemCall SystemCallError traceControl(uint64_t categories, uint64_t *previous)
 // emulated device, which inside the scheduler would distort the measurement. So the buffers are
 // large and drain on request, at the end of a measurement, and overflow is counted and reported.
 SystemCall SystemCallError traceFlushKernel();
+
+// What traceFlushKernel would write, copied into `buffer` instead: as many whole lines as fit in
+// *length bytes, which it sets to the bytes written, removing them from the kernel's buffers. Each
+// call takes what the last left, then what was recorded until it was made, so a reader calls until
+// it is given nothing, which it is once recording has stopped. `name` first records the name of
+// every live process and the objects each has placed, as traceFlushKernel does, which samples are
+// read by; a reader passes it on its first call.
+//
+// Requires kReadLog on system: the records say what every program runs, and the same lines reach
+// the log through traceFlushKernel. See library/trace.md#sampling-a-running-system.
+SystemCall SystemCallError traceReadKernel(SystemHandle system, bool name, void *buffer,
+                                           size_t *length);
 } // namespace desktop::base
 
 // Generated wrappers require the types declared above.

@@ -13560,6 +13560,82 @@ static int useKernelTracing() {
   return failures;
 }
 
+// sample, which a person runs to see what a busy machine runs: it switches the kernel's sampling on
+// for a second, reads the records back through the Logger rather than the log, and writes them to a
+// file. A thread kept busy meanwhile gives it something to sample, and the file must hold samples:
+// records of the sample kind, in the lines tools/trace-report.py reads.
+static void logOutput(const char *program, const std::string &output);
+
+static int samplesARunningSystem() {
+  int failures = 0;
+  auto path = onTestData("/Sampled.trace");
+  unlink(path.c_str());
+
+  std::atomic_bool busy{true};
+  std::thread spinner([&busy] {
+    while (busy.load(std::memory_order_relaxed)) {
+    }
+  });
+
+  long code = 0;
+  auto output = runToybox({"/Desktop/Apps/sample", "-t", "1", "-o", path}, code, failures);
+  busy = false;
+  spinner.join();
+  logOutput("sample", output);
+  if (code) {
+    debugf("  sample exited with %ld.\n", code);
+    ++failures;
+  }
+
+  // Each line: the prefix, process zero for the kernel, its processor, a sequence number, then the
+  // records in base64.
+  constexpr std::string_view kPrefix = "TRACE 0 ";
+  std::ifstream file(path);
+  std::string line;
+  size_t lines = 0;
+  size_t samples = 0;
+  while (std::getline(file, line)) {
+    if (!line.starts_with(kPrefix)) {
+      continue;
+    }
+    ++lines;
+
+    auto encoded = std::string_view(line).substr(line.rfind(' ') + 1);
+    std::vector<uint8_t> bytes;
+    uint32_t group = 0;
+    int bits = 0;
+    for (auto c : encoded) {
+      auto at = std::string_view("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/")
+                    .find(c);
+      if (at == std::string_view::npos) {
+        break;
+      }
+      group = (group << 6) | static_cast<uint32_t>(at);
+      bits += 6;
+      if (bits >= 8) {
+        bits -= 8;
+        bytes.push_back(static_cast<uint8_t>(group >> bits));
+      }
+    }
+
+    for (size_t at = 0; at + sizeof(desktop::TraceRecord) <= bytes.size();) {
+      desktop::TraceRecord record;
+      memcpy(&record, bytes.data() + at, sizeof(record));
+      samples += record.kind == desktop::TraceKind::kSample;
+      at += desktop::traceRecordSpan(record);
+    }
+  }
+
+  debugf("  sample wrote %zu line(s) holding %zu sample(s).\n", lines, samples);
+  if (samples < 100) {
+    debugf("  a processor busy for a second was sampled fewer than 100 times.\n");
+    ++failures;
+  }
+
+  unlink(path.c_str());
+  return failures;
+}
+
 // Exercises a service nothing had started: declared in a manifest, found by name, and started on
 // request.
 //
@@ -28729,6 +28805,10 @@ int main(int argc, char *argv[], char *[]) {
   }
 
   if (auto result = runTest("kernel tracing", useKernelTracing)) {
+    return result;
+  }
+
+  if (auto result = runTest("sample", samplesARunningSystem)) {
     return result;
   }
 

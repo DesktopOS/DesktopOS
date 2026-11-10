@@ -73,8 +73,9 @@ public:
 
   // Records every labelled reservation as an image in the trace's sample category, so the host can
   // name the addresses samples find in them. Labelling one records it too while the category is on.
-  // See library/trace.md#sampling.
-  void traceImages();
+  // Only while it is, unless `always`: a reader draining samples after switching the category off
+  // still needs them named. See library/trace.md#sampling.
+  void traceImages(bool always = false);
 
   bool isSystem() const;
 

@@ -17,6 +17,7 @@
 #include <base/process.h>
 #include <base/rpc/server.h>
 #include <base/system/debug.h>
+#include <base/system/trace.h>
 #include <base/vmar.h>
 #include <cstring>
 #include <desktop/boot_archive.h>
@@ -376,6 +377,31 @@ public:
     auto data = context.results().initData(static_cast<unsigned>(copied));
     if (copied) {
       std::memcpy(data.begin(), buffer, copied);
+    }
+    context.reply();
+    co_return;
+  }
+
+  desktop::base::rpc::Handled readTrace(ReadTraceContext context) override {
+    if (!caller_.read) {
+      refuse(context, "read the kernel's trace", "logger:read");
+      co_return;
+    }
+
+    // Under the 64 KB a reply may carry, with room for its header.
+    constexpr size_t kTraceChunk = 48 * 1024;
+    std::vector<char> buffer(kTraceChunk);
+    auto copied = buffer.size();
+    auto error = desktop::base::traceReadKernel(
+        desktop::base::systemHandle(), context.params().getFirst(), buffer.data(), &copied);
+    if (error != desktop::SystemCallError::kSuccess) {
+      context.fail(error);
+      co_return;
+    }
+
+    auto data = context.results().initData(static_cast<unsigned>(copied));
+    if (copied) {
+      std::memcpy(data.begin(), buffer.data(), copied);
     }
     context.reply();
     co_return;

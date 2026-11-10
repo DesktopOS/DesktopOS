@@ -683,8 +683,8 @@ void AddressSpace::labelIn(Vmar &vmar, const char *label, size_t length, uintptr
   }
 }
 
-void AddressSpace::traceImages() {
-  if (!traceEnabled(TraceCategory::kSample)) {
+void AddressSpace::traceImages(bool always) {
+  if (!always && !traceEnabled(TraceCategory::kSample)) {
     return;
   }
 

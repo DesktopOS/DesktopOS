@@ -84,4 +84,12 @@ interface Logger {
   # boot on a PC, from position 0 to its end, after which the result is empty. Fails with kNotFound
   # when there is none. See kernel/boot.md#the-kept-log.
   read @5 (position :UInt64, previous :Bool) -> (start :UInt64, data :Data);
+
+  # Takes up to 48 KB of what the kernel's trace buffers hold, as whole lines in the form
+  # traceFlushKernel writes to the log, and removes it from them. `first` first records the name of
+  # every live process and the objects each has placed, which a sample is read by. An empty result
+  # means nothing is left, once recording has stopped. Given `logger:read`, as the log is, since the
+  # same lines reach it through traceFlushKernel. What `sample` uses; see
+  # library/trace.md#sampling-a-running-system.
+  readTrace @8 (first :Bool) -> (data :Data);
 }

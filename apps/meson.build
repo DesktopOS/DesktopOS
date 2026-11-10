@@ -499,6 +499,13 @@ program_schemas += {'logview': ['logger', 'service_registry', 'terminal']}
 app_programs += ['logview']
 package_manifests += files('logview/logview.json')
 
+# Samples what the processors run for a few seconds and writes the kernel's records for
+# tools/trace-report.py; see library/trace.md#sampling-a-running-system.
+program_sources += {'sample': files('sample/sample.cpp')}
+program_schemas += {'sample': ['logger', 'service_registry', 'terminal']}
+app_programs += ['sample']
+package_manifests += files('sample/sample.json')
+
 # Runs a command under a sandbox profile; see library/loader.md#sandbox-profiles.
 program_sources += {'sandbox': files('sandbox/sandbox.cpp')}
 program_schemas += {'sandbox': ['loader', 'service_registry', 'terminal', 'logger']}

@@ -1,0 +1,1 @@
+{ "program": "sample", "uses": ["logger:read"] }

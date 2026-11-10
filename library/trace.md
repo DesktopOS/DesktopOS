@@ -72,8 +72,14 @@ modifying the buffer being emitted.
 
 Kernel buffers are per processor. Trace paths never flush them: doing so could hold
 scheduler or memory locks while writing to the debug device. `traceFlushKernel`
-drains them explicitly and reports overflow. Process names are collected at flush
-time, outside scheduler context.
+drains them explicitly to the debug port and reports overflow, and `traceReadKernel`
+drains them to its caller instead ([sampling a running
+system](#sampling-a-running-system)). Process names are collected at drain time, outside
+scheduler context. Each processor has a spare buffer as well, made by the first drain: a
+drain has every processor swap its two, at IPI level, which an append's protection
+excludes, and then reads the spares, which nothing appends to, so recording goes on
+undisturbed while it does ([trace.cpp](../kernel/kernel/trace.cpp)). Drains take turns,
+and each swaps once, so it ends with what was recorded before it started.
 
 RPC spans are asynchronous and matched by identity because concurrent calls can
 overlap without nesting. Generated requests supply names such as `Directory.open`;
@@ -434,8 +440,8 @@ the page database first, so the walk reads only memory, never a device.
 
 Every labelled reservation is recorded as an image, with its label, range and the base its
 offsets count from: when the reservation is labelled while `sample` is traced, and for
-every live process when sampling starts and at each `traceFlushKernel`, which also names
-the processes. The Loader labels each object it places with its name and load bias
+every live process when sampling starts and at each drain, which also names the
+processes. The Loader labels each object it places with its name and load bias
 ([locating a fault](loader.md#locating-a-fault)), so an address in an object is the object's
 own address less the base. Since each file sits at one base in every process
 ([address randomization](address-randomization.md)), an image any process recorded names
@@ -490,10 +496,10 @@ driver's defaults. Exceptions still use the unwind tables
   `-C force-frame-pointers=yes` ([the Rust targets](../toolchain/README.md#the-rust-targets)).
   JIT code, such as V8's, has no image to name it.
 - **Capacity.** Samples share the kernel's 1 MiB per-processor buffers, which drain only on
-  `traceFlushKernel`. At the size measured below a buffer holds about fourteen thousand
-  samples, fourteen seconds of a busy processor, so a trace started at boot of a long
-  workload drops the later samples and says so. Trace the work alone where possible, with
-  `traceControl` around it or `--tests`.
+  request. At the size measured below a buffer holds about fourteen thousand samples,
+  fourteen seconds of a busy processor, so a trace started at boot of a long workload
+  drops the later samples and says so. Trace the work alone where possible, with
+  `traceControl` around it, `--tests`, or `sample`.
 
 ### Costs
 
@@ -512,6 +518,34 @@ Measured on 2026-10-30 on an Apple M4 Mac mini, aarch64 test builds under HVF wi
 - **Flushing** them is what costs: the end-of-run `traceFlushKernel` wrote the kernel's
   293 blocks, 213 KB, in 0.56 s of one processor, about 1.9 ms a block. Its samples came
   every 2 ms rather than every 1, since each waited for the console's lock to drop.
+
+### Sampling a running system
+
+`sample` ([sample.cpp](../apps/sample/sample.cpp)) samples a machine already running,
+production included, where nothing was traced at boot and the log is no place for
+megabytes of records:
+
+```sh
+sample -t 5 -o busy.trace
+```
+
+It switches the kernel's `sample` category on with `traceControl` for that many seconds,
+ten at most, then back to what it was, and reads what the buffers hold through the
+Logger's `readTrace`, which asks the kernel with `traceReadKernel` and needs the right to
+read the log: `sample` declares `logger:read`. The first read records the name of every
+live process and the objects each has placed, as `traceFlushKernel` does. Records
+already buffered when it starts, from a boot that traced, are read and dropped first.
+`-c` names other kernel categories, `sched` among them; what programs record themselves
+never reaches the kernel's buffers, so is not captured. The file is the `TRACE` lines a
+flush would have written, which the build machine reports on as on any log, naming
+addresses from that build:
+
+```sh
+tools/trace-report.py busy.trace --symbols build/x86_64 --kernel build/x86_64/kernel/production-Kernel.dbg
+```
+
+The suite's `sample` test runs it for a second while a thread spins, and checks the file
+holds at least a hundred samples.
 
 ## Launch benchmark
 

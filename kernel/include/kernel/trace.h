@@ -86,5 +86,11 @@ SystemCallError traceSetCategories(uint64_t categories, uint64_t *previous);
 // through an emulated device; doing that inside the scheduler would hold its lock throughout and
 // distort what is being measured. So the buffers are large, drain only on request, and count what
 // did not fit.
-void traceFlushAll();
+SystemCallError traceFlushAll();
+
+// Copies what the processors recorded into `into`, as the lines traceFlushAll writes, as many
+// whole lines as fit, and removes them. Each call takes what the last left, then, if there is room,
+// what was recorded until it was made. `copied` is zero once nothing is left. kNoMemory if the
+// buffers to drain into could not be made. See library/trace.md#sampling-a-running-system.
+SystemCallError traceRead(char *into, size_t capacity, size_t &copied);
 } // namespace desktop::kernel
