@@ -1052,8 +1052,13 @@ base::Async<bool> DesktopFormat::records(Reader &reader, Inode directory,
 
       // A record naming an object the table lacks outlived its object. Dropped for the same reason:
       // a name that cannot be looked up must not block creating that name, and the next change to
-      // this directory packs it away.
-      if (!co_await objectAt(reader, record.object)) {
+      // this directory packs it away. One already loaded is checked without a call, since this runs
+      // for every name on every change to the directory.
+      auto loaded = objects_.find(record.object);
+      auto present = (loaded != objects_.end())
+                         ? (loaded->second->header.type != desktopfs::kTypeNone)
+                         : (co_await objectAt(reader, record.object) != nullptr);
+      if (!present) {
         desktop::base::logWarning(
             "A directory names object %llu, which is not in the object table.",
             static_cast<unsigned long long>(record.object));
@@ -1460,6 +1465,16 @@ base::Async<DesktopFormat::Object *> DesktopFormat::objectOf(Reader &reader, con
     auto *object = co_await objectAt(reader, place.inode);
     number = place.inode;
     co_return (object && object->orphaned) ? object : nullptr;
+  }
+
+  // An object number names one file for as long as it exists, which a place the library holds
+  // with one does, so the file is found by it rather than by reading its directory's records, which
+  // cost every write in a directory of thousands what the directory holds. Until the library
+  // hears of a removal, its place names the orphan, which is still the same file.
+  if (place.inode) {
+    auto *object = co_await objectAt(reader, place.inode);
+    number = place.inode;
+    co_return (object && (object->header.type != desktopfs::kTypeNone)) ? object : nullptr;
   }
 
   // Under naming_, as list() reads, so the directory is not changed part way through the read.

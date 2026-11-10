@@ -12851,6 +12851,50 @@ static int measureManyFiles() {
 
   measure("after");
 
+  // Writing to a file among many in one directory, as a browser writes its cache entries: each
+  // write that grows the file asks the volume for space, which should not cost what the directory
+  // holds.
+  {
+    constexpr int kCrowd = 2000;
+    auto crowded = root + "/crowded";
+    failures += mkdir(crowded.c_str(), 0755) != 0;
+    for (int file = 0; file < kCrowd; ++file) {
+      auto made = open((crowded + "/" + std::to_string(file)).c_str(), O_CREAT | O_WRONLY, 0644);
+      failures += made < 0;
+      if (made >= 0) {
+        close(made);
+      }
+    }
+
+    ::sync();
+    auto growing = open((crowded + "/0").c_str(), O_WRONLY | O_APPEND);
+    std::vector<char> page(4096, 'g');
+    std::vector<uint64_t> times;
+    auto spent = desktopFsMicroseconds();
+    for (int round = 0; (round < kRounds) && (growing >= 0); ++round) {
+      auto began = nowMicroseconds();
+      failures += write(growing, page.data(), page.size()) != static_cast<ssize_t>(page.size());
+      times.push_back(nowMicroseconds() - began);
+    }
+    spent = desktopFsMicroseconds() - spent;
+    if (growing >= 0) {
+      close(growing);
+    }
+    if (!times.empty()) {
+      std::sort(times.begin(), times.end());
+      desktop::base::logInfo(
+          "Measuring many files: appending 4 KB to a file among %d: median %llu us, DesktopFs "
+          "%llu us of processor time a round.",
+          kCrowd, static_cast<unsigned long long>(times[times.size() / 2]),
+          static_cast<unsigned long long>(spent / times.size()));
+    }
+
+    for (int file = 0; file < kCrowd; ++file) {
+      unlink((crowded + "/" + std::to_string(file)).c_str());
+    }
+    rmdir(crowded.c_str());
+  }
+
   start = nowMicroseconds();
   for (int directory = 0; directory < kDirectories; ++directory) {
     auto path = root + "/" + std::to_string(directory);

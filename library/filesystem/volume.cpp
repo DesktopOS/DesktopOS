@@ -78,6 +78,10 @@ struct Volume::State {
 
     // Its place in State::files, which is also its pageset's pager key.
     size_t index = 0;
+
+    // File channels serving it whose caller has not closed its end, which fileChannelEnded counts
+    // down rather than looking through every channel the volume serves.
+    size_t channels = 0;
     Inode inode = 0;
     uint64_t size = 0;
     base::Pageset pages;
@@ -232,6 +236,12 @@ struct Volume::State {
   // finished server can still have calls in flight, and nothing is told when the last ends.
   std::vector<Served<DirectoryService, rpc::Directory::Server>> directoryChannels;
   std::vector<Served<FileService, rpc::File::Server>> fileChannels;
+
+  // How many of each were left after the last reaping. A list is reaped once it has doubled since,
+  // rather than on every open, which would look through every channel a busy program holds open
+  // each time it opens another: reaping costs a constant amount for each channel opened.
+  size_t directoryChannelsKept = 0;
+  size_t fileChannelsKept = 0;
   LockChannels lockChannels;
 
   // Both defined at the end of this file, where the services are complete types; the constructor
@@ -1475,11 +1485,12 @@ base::Async<bool> Volume::State::orphaned(std::optional<size_t> cached, const st
 void Volume::State::fileChannelEnded(size_t index) {
   // A file's record lasts as long as the volume, so the page publishing its length goes with the
   // last channel that could have mapped it, and the next map makes it again.
-  auto open = std::any_of(fileChannels.begin(), fileChannels.end(), [index](const auto &served) {
-    return (served.service->index() == index) && !served.server->finished();
-  });
-  if (!open) {
-    files[index]->state.release();
+  auto &file = *files[index];
+  if (file.channels) {
+    --file.channels;
+  }
+  if (!file.channels) {
+    file.state.release();
   }
 
   reapOrphan(index);
@@ -1646,7 +1657,11 @@ base::Async<Volume::State::Directory *> Volume::State::openDirectory(Inode inode
 }
 
 ChannelHandle Volume::State::serveDirectory(Directory &directory, bool restricted) {
-  std::erase_if(directoryChannels, [](const auto &channel) { return channel.over(); });
+  constexpr size_t kLeastReaped = 64;
+  if (directoryChannels.size() >= std::max(kLeastReaped, 2 * directoryChannelsKept)) {
+    std::erase_if(directoryChannels, [](const auto &channel) { return channel.over(); });
+    directoryChannelsKept = directoryChannels.size();
+  }
 
   auto service = std::make_unique<DirectoryService>(*this, directory, restricted);
   auto pair = base::Channel::create();
@@ -1705,7 +1720,12 @@ bool Volume::State::within(const Directory &directory, Inode ancestor) {
 }
 
 ChannelHandle Volume::State::serveFile(size_t index, bool restricted) {
-  std::erase_if(fileChannels, [](const auto &channel) { return channel.over(); });
+  constexpr size_t kLeastReaped = 64;
+  if (fileChannels.size() >= std::max(kLeastReaped, 2 * fileChannelsKept)) {
+    std::erase_if(fileChannels, [](const auto &channel) { return channel.over(); });
+    fileChannelsKept = fileChannels.size();
+  }
+  ++files[index]->channels;
 
   auto service = std::make_unique<FileService>(*this, index, restricted);
   auto pair = base::Channel::create();
